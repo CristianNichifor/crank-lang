@@ -1,8 +1,11 @@
 // expect: E303
-fn work(n: i64) -> !i64 {
+
+error Error { Failed }
+
+fn work(n: i64) -> Error!i64 {
     return n
 }
-fn main() -> !void {
+fn main() -> Error!void {
     mut kept: i64 = 0
     try task_scope outer = task.scope(task.sequential(), task.Policy.join_all) {
         let a = try spawn outer, work(1)

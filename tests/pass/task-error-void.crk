@@ -1,12 +1,12 @@
 // A task that returns E!void keeps its code on the way through its handle.
-error Low { First = "first", Second = "second" }
+error Low { include task.Error, First = "first", Second = "second" }
 
 fn low(n: i32) -> Low!void {
     if n == 1 { fail Low.First }
     if n == 2 { fail Low.Second }
 }
 
-fn joined(n: i32) -> !void {
+fn joined(n: i32) -> Low!void {
     try task_scope tasks = task.scope(task.sequential(), task.Policy.fail_fast) {
         let a = try spawn tasks, low(0)
         let b = try spawn tasks, low(n)
@@ -15,7 +15,7 @@ fn joined(n: i32) -> !void {
     }
 }
 
-fn closed(n: i32) -> !void {
+fn closed(n: i32) -> Low!void {
     try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
         let _a = try spawn tasks, low(n)
         let _b = try spawn tasks, low(2)
@@ -24,7 +24,7 @@ fn closed(n: i32) -> !void {
 
 fn main() {
     for n in 0 as i32..4 {
-        joined(n) catch |e| print("joined", n, e)
-        closed(n) catch |e| print("closed", n, e)
+        joined(n) catch |e| print("joined", n, error_message(e))
+        closed(n) catch |e| print("closed", n, error_message(e))
     }
 }

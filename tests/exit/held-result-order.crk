@@ -1,13 +1,16 @@
 // exit: 1
 // output: "7\nfirst failed\n"
-// Two !T results are held in let bindings before either is tried, so the
+// Two E!T results are held in let bindings before either is tried, so the
 // second call's failure must not overwrite the first one's message.
-fn pick(n: u64) -> !u64 {
-    if n == 1 { fail "first failed" }
-    if n == 2 { fail "second failed" }
+
+error Error { FirstFailed = "first failed", SecondFailed = "second failed" }
+
+fn pick(n: u64) -> Error!u64 {
+    if n == 1 { fail Error.FirstFailed }
+    if n == 2 { fail Error.SecondFailed }
     return n + 4
 }
-fn main() -> !void {
+fn main() -> Error!void {
     let ok = pick(3)
     let first = pick(1)
     let second = pick(2)

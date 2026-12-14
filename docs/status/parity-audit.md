@@ -79,7 +79,7 @@ These come from the owner and are not reopened:
 | L11 | Strings | `char*`, no encoding | `str`/`String`, UTF-8 | `string`, bytes, UTF-8 by convention | `[]const u8` | **dev**: `str` UTF-8 literal type, `core/utf8.crk` validation, `core/text.crk`, `core/bytebuf.crk` | **br** `feat/str-bytes` (`str` as `[]u8` view), `feat/text-intern` (`core/text_builder.crk`, `core/text_intern.crk`), `feat/iteration` (`core/code_points.crk`) | G6 |
 | L12 | Iterators | no | `Iterator` trait + adapters | range-over-func (1.23) | by convention (`next()`) | **dev**: `for` over built-in sequences only | **br** `feat/iteration` (slices 1-5: trait-based `for item in PLACE`), `feat/generic-for-mut`, `feat/itermut-map` | G7 |
 | L13 | Compile-time evaluation | preprocessor, `constexpr` (C23, objects only) | `const fn`, const generics | constants only | `comptime` (general) | **dev**: affine integer `comptime` forms and `where` intervals; general execution rejected (SPEC.md:81) | **br** `feat/static-tables` (module constant arrays as read-only tables) | G8 |
-| L14 | Error handling | return codes, `errno` | `Result<T, E>` + `?` | `error` values | error unions `!T` + `try`, error return traces | **dev**: `!T`, `try` at the failing line, string errors | **br** `feat/typed-errors` (typed error unions, `main` may return one); **des** `docs/typed-errors-design` | G9 |
+| L14 | Error handling | return codes, `errno` | `Result<T, E>` + `?` | `error` values | error unions `!T` + `try`, error return traces | **dev**: `E!T` with error enums, `include`, `try` at the failing line; no string errors | **br** `feat/typed-errors` (typed error unions, `main` may return one); **des** `docs/typed-errors-design` | G9 |
 | L15 | defer / cleanup | no (`goto` cleanup) | `Drop` (RAII) | `defer` (function scope) | `defer`, `errdefer` | **dev**: last-use destruction of owners, `defer` of a void call | **br** `feat/cleanup-s1` (user `Drop` on every engine, W330); **des** `docs/cleanup-design` | G10 |
 | L16 | Ownership and borrow checking | no | yes | no (GC) | no | **dev**: affine owners, borrows, origins (SPEC.md "Ownership") | **br** `feat/owned-elements`, `feat/field-borrows` | none (Crank leads C, Go, Zig) |
 | L17 | Integer types and overflow | UB on signed overflow | trap in debug, wrap in release | wrap | trap in safe modes, `+%` wrap | **dev**: i32, i64, u8, u32, u64, usize, f32, f64; overflow traps; `u64` wrapping add/mul only | **br** `feat/numerics-n1` (`base:int`: checked, saturating, carry, wide multiply, byte swap, `float.sqrt`); **des** `docs/numerics-design` (i8/i16/u16) | G11 |
@@ -195,7 +195,7 @@ because they lower to today's tag switch and record payload.
 *Design:* one generic enum `Option(T) { none, some(T) }` in `base:option`
 (freestanding, no allocation), with `option.unwrap_or(value, fallback)` and
 `option.is_some(value)`. No `?T` sugar and no implicit unwrap: absence is a
-value, failure stays `!T` + `try`. Existing ad hoc shapes in `core/` keep
+value, failure stays `E!T` + `try`. Existing ad hoc shapes in `core/` keep
 their names until their callers migrate.
 *Effort:* S for the type; M to migrate `core/` lookups (not moving files).
 
@@ -204,8 +204,8 @@ search, split, trim and case-insensitive compare.
 *Design:* after `feat/str-bytes` and `feat/text-intern`, add the missing
 read-only operations to `core:text` as functions over views:
 `text.find(haystack, needle) -> Option(usize)` (absence is not a failure, so
-not `!usize`; needs G5); `text.split_once`, `text.trim_ascii`,
-`text.starts_with`, `text.slice(s, from, to) -> !str` (fails at a non-boundary,
+not an error; needs G5); `text.split_once`, `text.trim_ascii`,
+`text.starts_with`, `text.slice(s, from, to) -> text.Error!str` (fails at a non-boundary,
 `try` at the call). Owned building stays in `text_builder` with an explicit
 allocator. No locale-aware case mapping.
 *Effort:* M.
@@ -254,7 +254,7 @@ and its result is `try`'d at that line, keeping the one failure rule).
 
 **G11. Integer types and arithmetic.** C, Rust and Zig have 8-, 16- and
 128-bit integers, wrapping/saturating/checked forms and bit intrinsics.
-*Design:* `feat/numerics-n1` adds `base:int` (checked returning `!T`,
+*Design:* `feat/numerics-n1` adds `base:int` (checked returning `number.Error!T`,
 saturating, carry, wide multiply, byte swap). Missing: `i8`, `i16`, `u16`
 per NUMERICS-DESIGN section 4 (needed for C layouts, G13), and
 `int.count_ones`, `int.leading_zeros`, `int.rotate_left`. No 128-bit type;
@@ -391,7 +391,7 @@ constructors take the seed as an argument; `main` obtains it once from
 **S4. Deque, heap and ordered map.** Rust `VecDeque`, `BinaryHeap`,
 `BTreeMap`; Go `container/heap`; Zig `PriorityQueue`.
 *Design:* three new files, each taking its allocator as an argument and
-returning `!T` from every growing call: `core/ring.crk` (`ring.push_back`,
+returning `mem.Error!T` from every growing call: `core/ring.crk` (`ring.push_back`,
 `ring.pop_front -> Option(T)`), `core/heap.crk` over `Ord`,
 `core/sorted_map.crk` as a sorted array with binary search (B-tree only if
 counts show inserts dominate). Names say what they are; no `Deque` alias.
@@ -409,12 +409,12 @@ intrinsics; under the module layout they must be host tokens, not globals:
 (GAPS 4.5). *Effort:* S to adapt the branch.
 
 **S7. Random.** *Design:* `core:random` with `random.fill(host.random,
-bytes: mut []u8) -> !void` from the OS or WASI, plus a seeded
+bytes: mut []u8) -> random.Error!void` from the OS or WASI, plus a seeded
 non-cryptographic generator `random.Xoshiro` in `base:random` whose state
 is an ordinary record passed by `mut`. *Effort:* S-M.
 
 **S8. Processes.** *Design:* `core:process`, `process.run(host.exec,
-command: []str, alloc) -> !ProcessResult` (blocking, waits for exit,
+command: []str, alloc) -> process.Error!ProcessResult` (blocking, waits for exit,
 captures output into an arena the caller names). No shell string. Not
 available in the freestanding profile or plain Wasm. *Effort:* M.
 
@@ -435,7 +435,7 @@ hardware or Wasm has (`sqrt`, `floor`, `ceil`, `trunc`, `abs`, `min`,
 pinned correctly-rounded or documented-error implementation shared by all
 engines, so results agree across backends. *Effort:* M.
 
-**S12. Parsing numbers.** *Design:* `text.parse_u64(s) -> !u64`,
+**S12. Parsing numbers.** *Design:* `text.parse_u64(s) -> text.Error!u64`,
 `text.parse_i64`, `text.parse_f64` (the inverse of the shortest
 round-trip formatter on `perf/float-ryu`; Eisel-Lemire with a slow
 fallback). *Effort:* S for integers, M for floats.
@@ -467,7 +467,7 @@ are named roots fetched from a URL or path and pinned by content hash in
 **T4. Tests, fuzzing, benchmarks, coverage.** Go and Zig ship all in the
 toolchain. *Design:* GAPS 4.8: `--filter`, `test "name" traps R004`,
 explicit test parameters (`alloc: mut Allocator`), leak check through the
-counting test allocator, `fn fuzz_NAME(input: []u8) -> !void` entry points
+counting test allocator, `fn fuzz_NAME(input: []u8) -> E!void` entry points
 driven by tooling (libFuzzer on native), `bench_NAME` driven by
 `feat/uni-profile` instruction counts, coverage from the existing
 instruction profiles. *Effort:* M (selection, traps, parameters) + M (fuzz,

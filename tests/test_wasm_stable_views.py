@@ -12,7 +12,8 @@ from crank_lang.frontend.frontend import Fault
 from crank_lang.interpreter.runtime import Interpreter
 import test_arena_domains as helpers
 
-VIEWS = '''
+VIEWS = '''pub error Error { Bad = "bad" }
+
 type Pair { left: u8, right: u8 }
 fn total(bytes:[]u8)->i32 {
     mut sum:i32=0
@@ -40,10 +41,10 @@ fn pairs(items:[]Pair)->i32 {
 }
 fn rows(grid:[][2]u8)->i32 {let row=grid[1] return row[0] as i32+row[1] as i32}
 fn note(trace:mut i32,bytes:[]u8){trace+=bytes.len as i32}
-fn early(bytes:[]u8,trace:mut i32,bad:bool)->!i32 {
+fn early(bytes:[]u8,trace:mut i32,bad:bool)->Error!i32 {
     defer note(mut trace,bytes)
     let view=bytes
-    if bad {fail "bad"}
+    if bad {fail Error.Bad}
     return total(view)
 }
 export extern "C" fn probe()->i32 {
@@ -171,10 +172,13 @@ class StableViewTests(unittest.TestCase):
 
     def test_owner_mutation_during_staged_view_is_rejected(self):
         with self.assertRaises(Fault) as caught:
-            self.compile('''
-                fn grow(bytes:mut Buffer(u8))->!i32 {try buffer_push(mut bytes,9 as u8) return 0}
+            self.compile('''import "base:mem"
+
+error Error { include mem.Error }
+
+                fn grow(bytes:mut Buffer(u8))->Error!i32 {try buffer_push(mut bytes,9 as u8) return 0}
                 fn observe(bytes:[]u8,ignored:i32)->i32 {return bytes.len as i32}
-                export fn probe()->!i32 {
+                export fn probe()->Error!i32 {
                     mut owner=try buffer(u8,2)
                     try buffer_push(mut owner,3 as u8)
                     let view=view(owner)

@@ -150,7 +150,7 @@ WORKLOAD_MODULE = 'examples.config-arena-report.'
 ENTRY_LINE = re.compile(r'(?:'
                         r'import [\w.]+(?:\.\{[\w, ]*\})?'
                         r'|import "[^"]*"'
-                        r'|fn main\((?:\w+: Host)?\) -> !?\w+ \{'
+                        r'|fn main\((?:\w+: Host)?\) -> (?:\w+!)?\w+ \{'
                         r'|with IO = (?:IO \{\}|(?:[\w.]+\.)?stdio\(\w+\)) \{'
                         r')?')
 

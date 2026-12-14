@@ -2,6 +2,9 @@ module examples.owning_slices
 
 import "core:text" as core_text
 import "core:owned_list"
+import "base:mem"
+
+error Error { include mem.Error, include core_text.Error }
 
 enum Parcel { Empty, Label(core_text.Text) }
 
@@ -9,7 +12,7 @@ fn items(list: ref owned_list.List(Parcel)) -> []Parcel {
     return owned_list.as_slice(list)
 }
 
-fn work() -> !usize {
+fn work() -> Error!usize {
     mut list = try owned_list.new(Parcel)
     let label = try core_text.from_slice([3]u8 {111, 110, 101})
     try owned_list.push(mut list, Parcel.Label(move label))
@@ -37,7 +40,7 @@ fn work() -> !usize {
     return length
 }
 
-fn main() -> !void {
+fn main() -> Error!void {
     let length = try work()
     assert_eq(live_allocations(), 0)
     print("owning slices", length)

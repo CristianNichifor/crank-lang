@@ -1,4 +1,5 @@
 // expect: E312
 error ReadError { Closed }
-fn f() -> ReadError!i32 { fail "closed" }
+error WriteError { Full }
+fn f() -> ReadError!i32 { fail WriteError.Full }
 fn main() {}

@@ -1,14 +1,16 @@
+error Error { LeftOperand = "left operand" }
+
 type Row { value: i32, calls: i32 }
 fn take(row: mut Row) -> i32 {
     row.calls += 1
     return row.value
 }
-fn get(x: i32) -> !i32 {
-    if x < 0 { fail "left operand" }
+fn get(x: i32) -> Error!i32 {
+    if x < 0 { fail Error.LeftOperand }
     return x
 }
-fn bad_count(x: i32) -> !i32 { return (try get(x)) >> 32 }
-fn bad_negative(x: i32) -> !i32 { return (try get(x)) << -1 }
+fn bad_count(x: i32) -> Error!i32 { return (try get(x)) >> 32 }
+fn bad_negative(x: i32) -> Error!i32 { return (try get(x)) << -1 }
 fn left(trace: mut i32) -> i32 { trace = trace * 10 + 1 return 8 }
 fn count(trace: mut i32) -> i32 { trace = trace * 10 + 2 return 1 }
 fn main() {}

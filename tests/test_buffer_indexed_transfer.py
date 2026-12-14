@@ -66,15 +66,18 @@ class IndexedTransferTests(unittest.TestCase):
         self.rejected(prefix + 'fn f(rows:mut Buffer(Item), item:Item) { buffer_replace(mut rows, 0, move item) print(item.bytes.len) }', 'E160')
 
     def test_fallible_offer_precedes_even_invalid_index(self):
-        checker = self.checked('''
+        checker = self.checked('''import "base:mem"
+
+error Error { include mem.Error, OfferFailed = "offer failed" }
+
             type Item { bytes:Buffer(u8) }
-            fn offer() -> !Item { fail "offer failed" }
-            fn expected() -> !void { fail "offer failed" }
-            fn attempt(rows:mut Buffer(Item), index:usize) -> !void {
+            fn offer() -> Error!Item { fail Error.OfferFailed }
+            fn expected() -> Error!void { fail Error.OfferFailed }
+            fn attempt(rows:mut Buffer(Item), index:usize) -> Error!void {
                 buffer_replace(mut rows, index, try offer())
                 return
             }
-            fn work(index:usize) -> !i32 {
+            fn work(index:usize) -> Error!i32 {
                 mut rows = try buffer_reserve(Item, 1)
                 try buffer_push(mut rows, Item {bytes:try buffer(u8, 1)})
                 assert(attempt(mut rows, index) == expected())
@@ -106,13 +109,16 @@ class IndexedTransferTests(unittest.TestCase):
 
     def test_prefix_bounds_before_wasm_index_narrowing(self):
         from crank_lang.backends.direct_wasm.direct_wasm import build as build_direct
-        checker = self.checked('''
-            fn replace(index:usize) -> !i32 {
+        checker = self.checked('''import "base:mem"
+
+error Error { include mem.Error }
+
+            fn replace(index:usize) -> Error!i32 {
                 mut rows = try buffer_reserve(i32, 8)
                 try buffer_push(mut rows, 3)
                 return buffer_replace(mut rows, index, 7)
             }
-            fn remove(index:usize) -> !i32 {
+            fn remove(index:usize) -> Error!i32 {
                 mut rows = try buffer_reserve(i32, 8)
                 try buffer_push(mut rows, 3)
                 return buffer_swap_remove(mut rows, index)

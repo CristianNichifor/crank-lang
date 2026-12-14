@@ -1,4 +1,7 @@
 import "base:drop"
+import "base:mem"
+
+error Error { include mem.Error, NoBytes = "no bytes" }
 
 error OpenError {
     Missing,
@@ -22,8 +25,8 @@ fn bytes(n: usize) -> OpenError!Buffer(u8) {
     return move b
 }
 
-fn plain(n: usize) -> !Buffer(u8) {
-    if n == 0 { fail "no bytes" }
+fn plain(n: usize) -> Error!Buffer(u8) {
+    if n == 0 { fail Error.NoBytes }
     return try buffer(u8, n)
 }
 
@@ -37,7 +40,7 @@ fn size_for(e: OpenError) -> usize {
 fn spare(n: usize) -> Buffer(u8) {
     let b = plain(n) catch |e| {
         assert(false)
-        return spare(e.len)
+        return spare(error_message(e).len)
     }
     return move b
 }
@@ -49,7 +52,7 @@ fn fallback(n: usize) -> usize {
 }
 
 fn string_fallback(n: usize) -> usize {
-    let b = plain(n) catch |e| spare(e.len)
+    let b = plain(n) catch |e| spare(error_message(e).len)
     return b.len
 }
 

@@ -12,6 +12,9 @@ from crank_lang.ir.ir import lower
 # One path gives the source away; the guard is still destroyed on it, and its Drop reads the bytes.
 DROP_ON_OTHER_PATH = r'''
 import "base:drop"
+import "base:mem"
+
+error Error { include mem.Error }
 
 type Entry { name: []u8, count: u64 }
 
@@ -23,7 +26,7 @@ impl drop.Drop for Guard {
 
 fn eat(bytes: Buffer(u8)) {}
 
-fn work(early: bool) -> !void {
+fn work(early: bool) -> Error!void {
     let bytes = try clone(view("abc"))
     let all = view(bytes)
     let guard = Guard { entry: Entry { name: all, count: 1 } }
@@ -34,11 +37,14 @@ fn work(early: bool) -> !void {
     print(guard.entry.name.len)
 }
 
-fn main() -> !void { try work(true) }
+fn main() -> Error!void { try work(true) }
 '''
 # The same without nesting: 221dd91d accepts it too.
 DROP_ON_OTHER_PATH_FLAT = r'''
 import "base:drop"
+import "base:mem"
+
+error Error { include mem.Error }
 
 type Guard { name: []u8 }
 
@@ -48,7 +54,7 @@ impl drop.Drop for Guard {
 
 fn eat(bytes: Buffer(u8)) {}
 
-fn work(early: bool) -> !void {
+fn work(early: bool) -> Error!void {
     let bytes = try clone(view("abc"))
     let all = view(bytes)
     let guard = Guard { name: all }
@@ -59,10 +65,13 @@ fn work(early: bool) -> !void {
     print(guard.name.len)
 }
 
-fn main() -> !void { try work(true) }
+fn main() -> Error!void { try work(true) }
 '''
 # job.part owns storage, so job itself is among the origins of job.part.entry, and job may view itself.
-SELF_VIEW_RETURNED = r'''
+SELF_VIEW_RETURNED = r'''import "base:mem"
+
+error Error { include mem.Error }
+
 type Entry { name: []u8, count: u64 }
 
 type Part { entry: Entry, data: Buffer(u8) }
@@ -71,13 +80,13 @@ type Job { part: Part, scratch: [4]u8 }
 
 fn entry_of(text: []u8) -> Entry { return Entry { name: text, count: 1 } }
 
-fn make() -> !Job {
+fn make() -> Error!Job {
     mut job = Job { part: Part { entry: entry_of("s"), data: try clone(view("d")) }, scratch: [4]u8 { 1, 2, 3, 4 } }
     job.part.entry = entry_of(job.scratch[0..])
     return move job
 }
 
-fn main() -> !void {
+fn main() -> Error!void {
     mut job = try make()
     job.scratch[0] = 99
     print(job.part.entry.name[0])
@@ -85,6 +94,9 @@ fn main() -> !void {
 '''
 SELF_VIEW_DROPPED = r'''
 import "base:drop"
+import "base:mem"
+
+error Error { include mem.Error }
 
 type Entry { name: []u8, count: u64 }
 
@@ -98,27 +110,33 @@ type Job { guard: Guard, bytes: Buffer(u8) }
 
 fn entry_of(text: []u8) -> Entry { return Entry { name: text, count: 1 } }
 
-fn main() -> !void {
+fn main() -> Error!void {
     mut job = Job { guard: Guard { entry: entry_of("s") }, bytes: try clone(view("abc")) }
     job.guard.entry = entry_of(view(job.bytes))
 }
 '''
 # The whole-value alias does not keep job alive: job.bytes is released before the read. Flat records too.
-ALIAS_OF_VALUE = r'''
+ALIAS_OF_VALUE = r'''import "base:mem"
+
+error Error { include mem.Error }
+
 type Entry { name: []u8, count: u64 }
 
 type Job { entry: Entry, bytes: Buffer(u8) }
 
-fn main() -> !void {
+fn main() -> Error!void {
     mut job = Job { entry: Entry { name: "s", count: 1 }, bytes: try clone(view("abc")) }
     let alias = mut job
     print(alias.bytes[0])
 }
 '''
-ALIAS_OF_VALUE_FLAT = r'''
+ALIAS_OF_VALUE_FLAT = r'''import "base:mem"
+
+error Error { include mem.Error }
+
 type Entry { name: []u8, bytes: Buffer(u8) }
 
-fn main() -> !void {
+fn main() -> Error!void {
     mut entry = Entry { name: "s", bytes: try clone(view("abc")) }
     let alias = mut entry
     print(alias.bytes[0])

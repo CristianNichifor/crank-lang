@@ -1,11 +1,14 @@
 module applications.graph_analyzer.main
 
-import parser.{parse, check}
-import analysis.{has_cycle}
+import parser.{parse, check, ParserError}
+import analysis.{has_cycle, AnalysisError}
 import model.{node_count, edge_count}
 import "core:host" as core_host
+import "core:io"
 
-fn run() -> !i32 using IO {
+error Error { include AnalysisError, include ParserError, include io.Error }
+
+fn run() -> Error!i32 using IO {
     let input = try read_stdin()
     if input.len > 1048576 { print("error: input exceeds 1048576 bytes"); return 1 }
     let syntax = check(input)
@@ -18,20 +21,20 @@ fn run() -> !i32 using IO {
 
 fn operation_failed() -> i32 { print("error: operation failed"); return 1 }
 
-fn main(host: core_host.Host) -> !i32 {
+fn main(host: core_host.Host) -> Error!i32 {
     mut status: i32 = 0
     with IO = core_host.stdio(host) { status = run() catch operation_failed() }
     assert(live_allocations() == 0)
     return status
 }
 
-fn duplicate_cycle_case() -> !void {
+fn duplicate_cycle_case() -> Error!void {
     let graph = try parse([24]u8 {97, 32, 45, 62, 32, 98, 10, 97, 32, 45, 62, 32, 98, 10, 98, 45, 62, 99, 10, 120, 45, 62, 120, 10})
     assert_eq(node_count(graph), 4)
     assert_eq(edge_count(graph), 3)
     assert(try has_cycle(graph))
 }
-fn acyclic_case() -> !void {
+fn acyclic_case() -> Error!void {
     let graph = try parse([13]u8 {10, 32, 32, 10, 97, 45, 62, 98, 10, 98, 45, 62, 99})
     assert_eq(node_count(graph), 3)
     assert_eq(edge_count(graph), 2)

@@ -1,0 +1,15 @@
+// print names the enum of a module as its source does, like error_name.
+import "base:mem"
+
+type Box(comptime T: Type) { value: T }
+
+fn full() -> mem.Error!void { fail mem.Error.BufferFull }
+
+fn main() {
+    full() catch |e| print(e, error_name(e))
+    print([1]mem.Error { mem.Error.OutOfMemory }, Box(mem.Error) { value: mem.Error.BufferFull })
+}
+
+test "error_name of a module enum" {
+    full() catch |e| assert_eq(error_name(e), "Error.BufferFull")
+}

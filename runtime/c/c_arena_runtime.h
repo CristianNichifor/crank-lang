@@ -160,6 +160,19 @@ static __attribute__((unused)) void uni_release(void *pointer) {
 #endif
 #endif
 }
+#if !defined(UNI_REGION_ONLY) && !defined(__wasm__) && !defined(UNI_MEMORY_LIMIT) && !defined(UNI_ALLOC_PROFILE)
+/* Of a block from uni_allocate, never one of an arena; a null pointer allocates.
+   It charges no limit and no profile, so those builds do not have it. */
+static __attribute__((unused)) void *uni_resize(void *pointer, uni_u64 bytes) {
+    bytes=(bytes+15)&~15ULL;
+    uni_domain_block *old=pointer ? ((uni_domain_block *)pointer)-1 : 0;
+    uni_domain_block *block=realloc(old,(size_t)(16+bytes));
+    if (!block) return 0;
+    if (!old) { block->next=0; block->state=0; }
+    block->size=bytes; UNI_COUNT_ADD(uni_live_allocations,!old);
+    return block+1;
+}
+#endif
 #ifndef UNI_REGION_ONLY
 static __attribute__((unused)) uni_u64 uni_arena_create(uni_u64 bytes) {
     if (!bytes || bytes>UNI_ALLOCATION_LIMIT) return 0;

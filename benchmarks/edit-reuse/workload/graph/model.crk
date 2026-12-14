@@ -1,13 +1,16 @@
 module workload.graph.model
 import "core:map"
 import "core:text" as core_text
+import "base:mem"
+
+pub error ModelError { include map.Error, include core_text.Error, include mem.Error }
 
 // Outgoing adjacency is a forward-star list. Each edge occupies one slot in
 // targets/next_edge; heads[node] points at that node's first edge.
 pub type Graph { names: Buffer(core_text.Text), heads: Buffer(usize), targets: Buffer(usize), next_edge: Buffer(usize), index: map.Map(usize) }
 fn none() -> usize { return 18446744073709551615 }
 
-fn grow_names(items: mut Buffer(core_text.Text)) -> !void {
+fn grow_names(items: mut Buffer(core_text.Text)) -> ModelError!void {
     let capacity = buffer_capacity(items)
     if items.len < capacity { return }
     let needed = items.len + 1
@@ -15,7 +18,7 @@ fn grow_names(items: mut Buffer(core_text.Text)) -> !void {
     else { try buffer_grow(mut items, needed) }
     return
 }
-fn grow_usizes(items: mut Buffer(usize)) -> !void {
+fn grow_usizes(items: mut Buffer(usize)) -> ModelError!void {
     let capacity = buffer_capacity(items)
     if items.len < capacity { return }
     let needed = items.len + 1
@@ -24,12 +27,12 @@ fn grow_usizes(items: mut Buffer(usize)) -> !void {
     return
 }
 
-export fn empty() -> !Graph { return Graph { names: try buffer_reserve(core_text.Text, 0), heads: try buffer_reserve(usize, 0), targets: try buffer_reserve(usize, 0), next_edge: try buffer_reserve(usize, 0), index: try map.new(usize, 0) } }
+export fn empty() -> ModelError!Graph { return Graph { names: try buffer_reserve(core_text.Text, 0), heads: try buffer_reserve(usize, 0), targets: try buffer_reserve(usize, 0), next_edge: try buffer_reserve(usize, 0), index: try map.new(usize, 0) } }
 export fn node_count(graph: ref Graph) -> usize { return graph.names.len }
 export fn edge_count(graph: ref Graph) -> usize { return graph.targets.len }
-export fn intern(graph: mut Graph, name: []u8) -> !usize {
+export fn intern(graph: mut Graph, name: []u8) -> ModelError!usize {
     if map.contains(usize, mut graph.index, name) { return try map.get(usize, mut graph.index, name) }
-    if graph.names.len == 18446744073709551615 { fail "allocation failed" }
+    if graph.names.len == 18446744073709551615 { fail ModelError.OutOfMemory }
     let id = graph.names.len
     let text = try core_text.from_slice(name)
     try grow_names(mut graph.names)
@@ -42,13 +45,13 @@ export fn intern(graph: mut Graph, name: []u8) -> !usize {
     buffer_push(mut graph.heads, none()) catch assert(false)
     return id
 }
-export fn add_edge(graph: mut Graph, from: usize, to: usize) -> !void {
+export fn add_edge(graph: mut Graph, from: usize, to: usize) -> ModelError!void {
     mut edge = graph.heads[from]
     while edge != none() {
         if graph.targets[edge] == to { return }
         edge = graph.next_edge[edge]
     }
-    if graph.targets.len == 18446744073709551615 { fail "allocation failed" }
+    if graph.targets.len == 18446744073709551615 { fail ModelError.OutOfMemory }
     try grow_usizes(mut graph.targets)
     try grow_usizes(mut graph.next_edge)
     let id = graph.targets.len

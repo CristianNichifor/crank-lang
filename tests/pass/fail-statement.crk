@@ -1,3 +1,5 @@
+error Error { TooLarge = "too large", None = "none" }
+
 error ReadError {
     Closed = "closed",
     Short = "short input",
@@ -11,8 +13,8 @@ fn read(n: i32) -> ReadError!i32 {
     return n * 2
 }
 
-fn check(n: i32) -> !void {
-    if n > 9 { fail "too large" }
+fn check(n: i32) -> Error!void {
+    if n > 9 { fail Error.TooLarge }
     return
 }
 
@@ -73,8 +75,8 @@ fn nested(n: i32) -> ReadError!i32 {
     return value
 }
 
-fn pick(n: i32) -> !ReadError {
-    if n == 0 { fail "none" }
+fn pick(n: i32) -> Error!ReadError {
+    if n == 0 { fail Error.None }
     return ReadError.Closed
 }
 

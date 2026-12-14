@@ -35,8 +35,10 @@ class FunctionEffectsTests(unittest.TestCase):
 
     def test_io_allocator_cleanup_and_mutation(self):
         summaries = self.effects('''
+            import "base:mem"
+            error Error { include mem.Error }
             fn output()->void {print(1)}
-            fn allocate()->!Buffer(u8) {return buffer(u8,1)}
+            fn allocate()->Error!Buffer(u8) {return try buffer(u8,1)}
             fn release(b:Buffer(u8)) {}
             fn mutate(x:mut i32) {x=2}
             fn read_allocations()->usize {return live_allocations()}
@@ -49,6 +51,8 @@ class FunctionEffectsTests(unittest.TestCase):
 
     def test_drop_bodies_are_call_edges(self):
         summaries = self.effects('''
+            import "base:mem"
+            error Error { include task.Error, include mem.ArenaError, include mem.Error }
             import "base:drop"
             type Noisy {id:i32}
             impl drop.Drop for Noisy {fn drop(self:mut Self) {report(self.id)}}
@@ -66,14 +70,14 @@ class FunctionEffectsTests(unittest.TestCase):
             fn generic(comptime T:Type,b:Box(T)) {}
             fn loud() {generic(Noisy,Box(Noisy) {value:Noisy {id:1}})}
             fn soft() {generic(Quiet,Box(Quiet) {value:Quiet {id:1}})}
-            fn carved()->!void {
+            fn carved()->Error!void {
                 mut space=try arena(256)
                 mut list=try arena_reserve(mut space,Noisy,1)
                 try buffer_push(mut list,Noisy {id:1})
             }
             fn replaces(b:mut Box(Noisy)) {b.value=Noisy {id:2}}
             fn clears(s:mut Slab(Noisy)) {slab_clear(mut s)}
-            fn spawns()->!void {
+            fn spawns()->Error!void {
                 try task_scope tasks=task.scope(task.sequential(),task.Policy.join_all) {
                     let a=try spawn tasks, local()
                 }
@@ -90,9 +94,11 @@ class FunctionEffectsTests(unittest.TestCase):
 
     def test_every_system_allocation_is_known(self):
         summaries = self.effects('''
-            fn reserves()->!Buffer(u8) {return buffer_reserve(u8,1)}
-            fn fills()->!Buffer(u8) {return buffer_fill(2,7 as u8)}
-            fn copies(x:[]u8)->!Buffer(u8) {return clone(x)}
+            import "base:mem"
+            error Error { include mem.Error }
+            fn reserves()->Error!Buffer(u8) {return try buffer_reserve(u8,1)}
+            fn fills()->Error!Buffer(u8) {return try buffer_fill(2,7 as u8)}
+            fn copies(x:[]u8)->Error!Buffer(u8) {return try clone(x)}
         ''')
         for name in ('reserves', 'fills', 'copies'):
             self.assertTrue(summaries[name]['may_allocate'], name)
@@ -100,7 +106,8 @@ class FunctionEffectsTests(unittest.TestCase):
 
     def test_clock_read_is_a_known_state_observation(self):
         summaries = self.effects('''
-            fn bounded(clock:time.Clock)->!void {
+            error Error { Failed }
+            fn bounded(clock:time.Clock)->Error!void {
                 try task_scope tasks=task.scope(task.sequential(),task.Policy.fail_fast) {
                     time.cancel_after(tasks,clock,1000)
                 }
@@ -141,7 +148,9 @@ class FunctionEffectsTests(unittest.TestCase):
 
     def test_allocator_operations_and_traps_are_conservative(self):
         summaries = self.effects('''
-            fn grow(b:mut Buffer(u8))->!void {try buffer_grow(mut b, 2) return}
+            import "base:mem"
+            error Error { include mem.Error }
+            fn grow(b:mut Buffer(u8))->Error!void {try buffer_grow(mut b, 2) return}
             fn inspect(b:Buffer(u8), i:usize)->u8 {return b[i]}
             fn arithmetic(x:i32, y:i32)->i32 {return (x+y)*y}
         ''')

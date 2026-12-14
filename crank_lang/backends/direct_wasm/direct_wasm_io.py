@@ -1,4 +1,5 @@
 """Private direct-Wasm helpers for synchronous host IO."""
+from crank_lang.frontend.error_handlers import failure_code, shown_name
 from crank_lang.frontend.frontend import HOST_FILE_INTRINSICS, Ty, VOID
 from crank_lang.backends.direct_wasm.wasm_abi import SCALARS
 from crank_lang.backends.shared.backend_layouts import niche_tag
@@ -45,7 +46,7 @@ def read_key(name, node, args):
     """What a read-all helper depends on: file or stdin, the result type and, where
     core.io or core.fs name the errors, their codes for the two failures."""
     ty = node.attrs["resolved"]
-    return name == "allocator_read_file", ty, tuple(cause.attrs["tag"] for cause in args[-2:]) if ty.size else ()
+    return name == "allocator_read_file", ty, tuple(cause.attrs["tag"] for cause in args[-2:]) if len(args) > 2 else ()
 
 
 def install_io_imports(backend):
@@ -225,7 +226,7 @@ def printer(backend, ty, node):
         code += at(address, ty.elem) + index + const(1, "i64") + OP["i64.add"] + local_set(1)
         return ("i64",), code + OP["br"] + uleb(0) + OP["end"] + OP["end"] + text("]")
     record = backend.ir.records[ty.name]
-    name = record.attrs.get("display_name", ty.name)
+    name = shown_name(record)
     if record.kind == "enum":
         code = b""
         niche = niche_tag(record)
@@ -249,13 +250,8 @@ def printer(backend, ty, node):
 
 
 def set_error(backend, out, ty, message):
-    layout = backend.layouts.layout(ty, "wasm32")
-    string = backend.layouts.layout(Ty("str"), "wasm32")
-    data = message.encode("utf-8")
-    offset = layout.offset("error")
-    code = out + const(1, "i32") + memory_op("i32.store", offset=layout.offset("failed"))
-    code += out + const(backend.strings[data], "i32") + memory_op("i32.store", offset=offset + string.offset("data"))
-    return code + out + const(len(data), "i64") + memory_op("i64.store", offset=offset + string.offset("len"))
+    code = failure_code(backend.ir.records, ty, message)
+    return out + const(code, "i32") + memory_op("i32.store", offset=backend.layouts.layout(ty, "wasm32").offset("failed"))
 
 
 def install_os_helpers(backend):
@@ -263,21 +259,19 @@ def install_os_helpers(backend):
     caller's allocator, then fill it."""
     wasi = bool(getattr(backend, "wasi", False) and backend.wasi_os_needed)
     kinds = backend.wasi_os_needed if wasi else backend.io_imports
-    ty = Ty("error", Ty("buffer", Ty("u8")))
     layout = backend.layouts.layout(Ty("buffer", Ty("u8")), "wasm32")
-    payload = backend.layouts.layout(ty, "wasm32").offset("value")
     alloc = backend.allocator
     backend.os_collect = {}
     out, name, count, token, total, data, attempt = range(7)
-    for kind in ("args", "env"):
-        if kind not in kinds:
-            continue
+    results = dict.fromkeys((OS_QUERIES[name], node.attrs["resolved"]) for name, node, _ in backend.io_calls if name in OS_QUERIES)
+    for kind, ty in sorted(results, key=lambda key: (key[0], str(key[1]))):
+        payload = backend.layouts.layout(ty, "wasm32").offset("value")
         def fail(message):
             return set_error(backend, local_get(out), ty, message) + OP["return"]
 
         if wasi:
             from crank_lang.backends.direct_wasm.wasi_os import install_wasi_collect
-            backend.os_collect[kind] = install_wasi_collect(backend, kind, fail, payload, layout, OS_MESSAGES, CAP)
+            backend.os_collect[kind, ty] = install_wasi_collect(backend, kind, fail, payload, layout, OS_MESSAGES, CAP)
             continue
         prefix = local_get(name) + local_get(count) if kind == "env" else b""
         query = call(backend.io_imports[kind])
@@ -303,7 +297,7 @@ def install_os_helpers(backend):
         code += local_get(out) + local_get(total) + OP["i64.extend_i32_u"] + memory_op("i64.store", offset=payload + layout.offset("capacity"))
         index = backend.module.declare_function(("i32", "i32", "i32", "i64"), None)
         backend.module.define_function(index, ("i32", "i32", "i32"), code)
-        backend.os_collect[kind] = index
+        backend.os_collect[kind, ty] = index
 
 
 def install_io_helpers(backend):
@@ -323,7 +317,7 @@ def install_io_helpers(backend):
 
 def read_error(backend, out, ty, codes, message):
     """Store one of the two read failures in a zeroed result."""
-    if not ty.size:
+    if not codes:
         return set_error(backend, out, ty, message)
     code = codes[("input read failed", "allocation failed").index(message)]
     return out + const(code, "i32") + memory_op("i32.store", offset=backend.layouts.layout(ty, "wasm32").offset("failed"))
@@ -528,7 +522,7 @@ def emit_io(emitter, node):
     if name in {"allocator_read_stdin", "allocator_read_file"}:
         return emit_read_all(emitter, name, node, args, result, ty)
     if name in OS_QUERIES:
-        collect = call(backend.os_collect[OS_QUERIES[name]])
+        collect = call(backend.os_collect[OS_QUERIES[name], ty])
         code, token = allocator_token(emitter, args[0])
         if name == "os.args":
             return code + emitter.zero(result, ty) + result + const(0, "i32") + const(0, "i32") + local_get(token) + collect + result

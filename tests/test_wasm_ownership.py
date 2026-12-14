@@ -80,10 +80,11 @@ class WasmOwnershipTests(unittest.TestCase):
         self.compare_engines(checker, cases, expected)
 
     def test_loop_and_try_unwind_without_heap(self):
-        checker = self.checked("""
+        checker = self.checked("""error Error { Expected = "expected" }
+
             fn digit(x: mut i32, d: i32) { x = x * 10 + d }
-            fn stop() -> !i32 { fail "expected" }
-            fn inner(x: mut i32, fail_last: bool) -> !i32 {
+            fn stop() -> Error!i32 { fail Error.Expected }
+            fn inner(x: mut i32, fail_last: bool) -> Error!i32 {
                 defer digit(mut x, 9)
                 mut n = 0
                 while n < 3 {
@@ -121,13 +122,16 @@ class WasmOwnershipTests(unittest.TestCase):
         self.compare_fixture('condition-cleanup.crk', [], [])
 
     def test_failed_clone_preserves_source_and_reclaims_heap(self):
-        checker = self.checked("""
-            fn copy_head(data: mut Buffer(u8)) -> !i32 {
+        checker = self.checked("""import "base:mem"
+
+error Error { include mem.Error }
+
+            fn copy_head(data: mut Buffer(u8)) -> Error!i32 {
                 let fresh = try clone(data)
                 return fresh[0] as i32
             }
-            fn expected_error() -> !i32 { fail "allocation failed" }
-            fn probe(length: usize) -> !i32 {
+            fn expected_error() -> Error!i32 { fail Error.OutOfMemory }
+            fn probe(length: usize) -> Error!i32 {
                 mut data = try buffer(u8, length)
                 data[0] = 23
                 let result = copy_head(mut data)

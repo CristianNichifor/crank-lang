@@ -158,7 +158,7 @@ clock. Proposal: two named classes, computed, not declared:
 - **arena-only**: empty authority, and every allocation goes through an
   `Arena` or `Allocator` parameter.
 
-An optional assertion locks a class in: `fn parse(...) -> !Ast effects()`
+An optional assertion locks a class in: `fn parse(...) -> Error!Ast effects()`
 means "authority and reach are empty"; `effects(fs)` allows exactly `fs`.
 A body that exceeds its assertion is E413 even if the caller passes the
 token. A module may write `effects()` once in its header to assert it for
@@ -181,7 +181,7 @@ an unsafe author's error, like any `unsafe` contract
 ### 4.5 Function values and closures
 
 A function type may carry a row: `fn(i32) -> i32` has the empty row;
-`fn(ref Path) -> !Buffer(u8) effects(fs)` allows `fs`. Converting a function
+`fn(ref Path) -> fs.Error!Buffer(u8) effects(fs)` allows `fs`. Converting a function
 to a value of a type whose row is smaller than its reach is E412. An indirect
 call then adds the row, not "unknown", to the caller's reach. For a closure
 the captured tokens count as authority (4.2), so a closure that captures
@@ -205,8 +205,8 @@ pub distinct type SegmentName = Buffer(u8) { base }
 pub enum Segment { Name(SegmentName) }
 pub type Path { private bytes: SafePath, private count: u32 }
 
-export fn parse(space: mut Allocator, raw: []u8) -> !Path
-export fn join(space: mut Allocator, base: ref Path, rest: ref Path) -> !Path
+export fn parse(space: mut Allocator, raw: []u8) -> Error!Path
+export fn join(space: mut Allocator, base: ref Path, rest: ref Path) -> mem.Error!Path
 export fn segments(p: ref Path) -> PathSegments   // iterator of Segment
 ```
 
@@ -234,10 +234,10 @@ export fn segments(p: ref Path) -> PathSegments   // iterator of Segment
 
 ```
 // core/fs.crk
-export fn open_dir(d: ref DirCap, p: ref Path) -> !DirCap
-export fn open_read(d: ref DirCap, p: ref Path) -> !FileCap
-export fn create(d: ref DirCap, p: ref Path) -> !FileCap
-export fn read_file(d: ref DirCap, space: mut Allocator, p: ref Path) -> !Buffer(u8)
+export fn open_dir(d: ref DirCap, p: ref Path) -> fs.Error!DirCap
+export fn open_read(d: ref DirCap, p: ref Path) -> fs.Error!FileCap
+export fn create(d: ref DirCap, p: ref Path) -> fs.Error!FileCap
+export fn read_file(d: ref DirCap, space: mut Allocator, p: ref Path) -> fs.Error!Buffer(u8)
 export fn read_only(d: DirCap) -> DirCap
 ```
 
@@ -273,7 +273,9 @@ export fn read_only(d: DirCap) -> DirCap
 ## 6. NemesIIS chain in Crank (illustrative)
 
 ```
-fn serve(root: ref DirCap, request: ref UntrustedText, space: mut Arena) -> !void {
+error ServeError { include path.Error, include fs.Error }
+
+fn serve(root: ref DirCap, request: ref UntrustedText, space: mut Arena) -> ServeError!void {
     let rel = try path.parse(mut space, untrusted.bytes_for_path(request))
     let page = try fs.read_file(root, mut space, ref rel)
     ...

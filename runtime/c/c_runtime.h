@@ -55,18 +55,11 @@ __attribute__((target("bulk-memory")))
 static __attribute__((unused)) void uni_move(uni_u8 *to, const uni_u8 *from, uni_u64 count) {
     if (count) __builtin_memmove(to, from, (__SIZE_TYPE__)count);
 }
-/* Internal (non-exported) calls return scalar error results without a result
-   struct; the message travels through a side slot written only on failure.
-   Native returns the value and the flag in two registers. wasm32 would return
-   that pair through memory, so it returns one i64: a payload of at most 32
-   bits carries the flag in bit 32, a wider one raises a flag the caller
-   clears. A successful return stores nothing either way. */
 #if !defined(UNI_THREADS) || defined(__wasm__)
 #undef UNI_THREADS
 #define UNI_THREADS 0
 #endif
 #if UNI_THREADS
-#define UNI_THREAD_LOCAL _Thread_local
 /* Process-wide counters a pool worker may change while the caller runs
    another task: relaxed atomics, since only the count matters, never the
    order. The system heap itself is malloc, whose per-thread caches already
@@ -76,13 +69,11 @@ static __attribute__((unused)) void uni_move(uni_u8 *to, const uni_u8 *from, uni
 #define UNI_COUNT_ADD(x, n) __atomic_add_fetch(&(x), (n), __ATOMIC_RELAXED)
 #define UNI_COUNT_SUB(x, n) __atomic_sub_fetch(&(x), (n), __ATOMIC_RELAXED)
 #else
-#define UNI_THREAD_LOCAL
 #define UNI_COUNT_UP(x) (++(x))
 #define UNI_COUNT_DOWN(x) (--(x))
 #define UNI_COUNT_ADD(x, n) ((x) += (n))
 #define UNI_COUNT_SUB(x, n) ((x) -= (n))
 #endif
-__attribute__((weak, visibility("hidden"))) UNI_THREAD_LOCAL uni_str uni_ires_error;
 #if UNI_THREADS
 /* Strategy B of docs/CONCURRENCY-DESIGN.md for effect-free scalar tasks: a
    fixed pool of UNI_THREADS - 1 workers plus the caller, one bounded FIFO run
@@ -173,42 +164,50 @@ static void uni_task_group(uni_task **tasks, unsigned n) {
     }
 }
 #endif
+/* Keeps the constant code of a failure in its own block. Clang would set it
+   before the test, which costs each success an instruction and, in a loop, a
+   register. */
+#define UNI_FAILURE_PATH() __asm__ volatile("")
+/* The same where no value is returned beside the code. Wasm then keeps nothing
+   free, and the block would cost every check in a loop two instructions. */
+#ifndef __wasm__
+#define UNI_NATIVE_FAILURE_PATH() UNI_FAILURE_PATH()
+#else
+#define UNI_NATIVE_FAILURE_PATH() ((void)0)
+#endif
+/* Makes the end of a range loop a plain value. Clang looks through it to the
+   expression that computed it, and when that is long it compares the index in
+   every round instead of counting down. A constant end stays one. */
+#ifndef __wasm__
+#define UNI_LOOP_END(n) do { if (!__builtin_constant_p(n)) __asm__("" : "+r"(n)); } while (0)
+#else
+#define UNI_LOOP_END(n) ((void)0)
+#endif
 #ifndef __wasm__
 typedef struct { uni_u64 value; uni_u64 failed; } uni_ires;
-#define UNI_IRES(T) uni_ires
-#define UNI_IPACK(T, x) __extension__ ({ T uni_r = (x); uni_ires uni_o = {0, 0}; \
-    if (uni_r.failed) { uni_ires_error.data = uni_r.error.data; \
-        uni_ires_error.len = uni_r.error.len; uni_o.failed = 1; } \
-    else { uni_o.value = (uni_u64)uni_r.value; } uni_o; })
-/* An E!void result is the code and an unused byte: one register as it is. */
+/* How an internal (non-exported) function returns an error result. An E!void
+   result is the code and an unused byte: one register as it is. */
 #define UNI_ERES(T) T
 #define UNI_EPACK(T, x) (x)
 #define UNI_EUNPACK(T, V, x) (x)
-#define UNI_IUNPACK(T, V, x) __extension__ ({ uni_ires uni_i = (x); T uni_r = {0}; \
-    if (uni_i.failed) { uni_r.failed = 1; uni_r.error.data = uni_ires_error.data; \
-        uni_r.error.len = uni_ires_error.len; } \
-    else { uni_r.value = (V)uni_i.value; } uni_r; })
+/* An E!T result with a value of at most 32 bits has the code in a register of
+   its own: as a struct, code and value would share one, and each return would
+   shift them together and each caller apart. */
+#define UNI_CRES(T) uni_ires
+#define UNI_CPACK(T, x) __extension__ ({ T uni_r = (x); (uni_ires){(uni_u64)uni_r.value, uni_r.failed}; })
+#define UNI_CUNPACK(T, V, x) __extension__ ({ uni_ires uni_i = (x); \
+    (T){.failed = (uni_u32)uni_i.failed, .value = (V)uni_i.value}; })
 #else
-__attribute__((weak, visibility("hidden"))) uni_u32 uni_ires_failed;
-#define UNI_IRES(T) uni_u64
-#define UNI_IWIDE(r) (sizeof((r).value) > 4)
-#define UNI_IPACK(T, x) __extension__ ({ T uni_r = (x); uni_u64 uni_o = 0; \
-    if (uni_r.failed) { uni_ires_error.data = uni_r.error.data; \
-        uni_ires_error.len = uni_r.error.len; \
-        if (UNI_IWIDE(uni_r)) uni_ires_failed = 1; else uni_o = 1ULL << 32; } \
-    else uni_o = UNI_IWIDE(uni_r) ? (uni_u64)uni_r.value \
-                                  : (uni_u64)uni_r.value & 0xffffffffULL; uni_o; })
-#define UNI_IUNPACK(T, V, x) __extension__ ({ uni_u64 uni_i = (x); T uni_r = {0}; \
-    if (UNI_IWIDE(uni_r) ? uni_ires_failed : (uni_u32)(uni_i >> 32)) { \
-        if (UNI_IWIDE(uni_r)) uni_ires_failed = 0; \
-        uni_r.failed = 1; uni_r.error.data = uni_ires_error.data; \
-        uni_r.error.len = uni_ires_error.len; } \
-    else uni_r.value = (V)uni_i; uni_r; })
 /* The wasm32 C ABI returns a struct through memory: an E!void result travels
-   as its code, in the half of the i64 where UNI_IPACK puts its status. */
+   as its code, in the high half of an i64 that holds a value of at most 32 bits
+   in the low one. */
 #define UNI_ERES(T) uni_u64
 #define UNI_EPACK(T, x) ((uni_u64)(x).failed << 32)
 #define UNI_EUNPACK(T, V, x) ((T){.failed = (uni_u32)((x) >> 32)})
+#define UNI_CRES(T) uni_u64
+#define UNI_CPACK(T, x) __extension__ ({ T uni_r = (x); (uni_u64)uni_r.failed << 32 | (uni_u32)uni_r.value; })
+#define UNI_CUNPACK(T, V, x) __extension__ ({ uni_u64 uni_i = (x); \
+    (T){.failed = (uni_u32)(uni_i >> 32), .value = (V)uni_i}; })
 #endif
 
 /* UNI_FLOAT_FORMATTER: the C backend puts c_pow5_tables.h and c_float_ryu.h here when the program prints a float. */
@@ -430,6 +429,13 @@ static __attribute__((unused)) void *uni_allocate(uni_u64 bytes) {
 static __attribute__((unused)) void uni_release(void *ptr) {
     if (ptr) { free(ptr); UNI_COUNT_DOWN(uni_live_allocations); }
 }
+/* A null ptr allocates, as in realloc. */
+static __attribute__((unused)) void *uni_resize(void *ptr, uni_u64 bytes) {
+    void *p=realloc(ptr,(size_t)bytes);
+    if (!p) return 0;
+    UNI_COUNT_ADD(uni_live_allocations,!ptr);
+    return p;
+}
 #endif
 #endif
 
@@ -510,6 +516,26 @@ static inline uni_i64 uni_monotonic_ns(void) {
 #else
 #define UNI_INPUT_FIRST_SLAB (1024ULL * 1024ULL)
 #endif
+/* A full slab moves to one of next bytes; on failure it stays as it was. The C
+   library can remap a large slab, where a copy faults in every page of both.
+   Only an allocation and a release keep the counts of a profiled build and the
+   peak of a --memory-limit build, which every backend charges alike. Not cold:
+   Clang would compile the copy for size, a byte in each round. */
+#if defined(__wasm__) || defined(UNI_MEMORY_LIMIT) || defined(UNI_ALLOC_PROFILE)
+static __attribute__((unused)) uni_u8 *uni_grow_input(uni_u8 *data, uni_u64 used, uni_u64 next) {
+    uni_u8 *fresh=uni_allocate(next);
+    if (!fresh || !data) return fresh;
+    for (uni_u64 i=0;i<used;++i) fresh[i]=data[i];
+    uni_release(data);
+    return fresh;
+}
+#else
+/* One call serves the first slab too: a second one costs the caller registers. */
+static __attribute__((unused)) uni_u8 *uni_grow_input(uni_u8 *data, uni_u64 used, uni_u64 next) {
+    (void)used;
+    return uni_resize(data,next);
+}
+#endif
 /* One read-all loop for every input source. A macro rather than a function
    pointer so the stdin path compiles to the same code at every optimization
    level; READ(pointer, capacity) returns a count, 0 at EOF, negative on error. */
@@ -526,10 +552,9 @@ static inline uni_i64 uni_monotonic_ns(void) {
                 uni_release(data); \
                 return count<0 ? (uni_str){"input read failed",17} : (uni_str){"allocation failed",17}; \
             } \
-            uni_u8 *fresh=uni_allocate(next); \
+            uni_u8 *fresh=uni_grow_input(data,used,next); \
             if (!fresh) { uni_release(data); return (uni_str){"allocation failed",17}; } \
-            for (uni_u64 i=0;i<used;++i) fresh[i]=data[i]; \
-            uni_release(data); data=fresh; capacity=next; \
+            data=fresh; capacity=next; \
         } \
         int count=READ(data+used,(uni_u32)(capacity-used)); \
         if (count<0) { uni_release(data); return (uni_str){"input read failed",17}; } \

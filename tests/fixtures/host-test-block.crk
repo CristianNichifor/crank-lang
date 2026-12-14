@@ -1,5 +1,6 @@
 import "core:host" as core_host
-fn count(host: ref core_host.Host) -> !void {
+
+fn count(host: ref core_host.Host) -> core_host.Error!void {
     mut system = system_allocator()
     let args = try os.args(host, mut system)
     assert_eq(args.len, 0)
@@ -12,4 +13,4 @@ test "host in a test" (host: core_host.Host) {
 test "plain test" {
     assert_eq(1 + 1, 2)
 }
-fn main() -> !void { return }
+fn main() -> core_host.Error!void { return }

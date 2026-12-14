@@ -1,10 +1,13 @@
 // expect: E108
-fn gate(n: i64) -> !i64 {
-    if n < 0 { fail "negative gate" }
+
+error Error { NegativeGate = "negative gate" }
+
+fn gate(n: i64) -> Error!i64 {
+    if n < 0 { fail Error.NegativeGate }
     return n
 }
-fn twice(n: i64) -> !i64 { return n * 2 }
-fn main() -> !void {
+fn twice(n: i64) -> Error!i64 { return n * 2 }
+fn main() -> Error!void {
     try task_scope tasks = task.scope(task.sequential(), task.Policy.fail_fast) {
         let g = try spawn tasks, gate(1)
         let a = try spawn tasks, twice(1, 2)

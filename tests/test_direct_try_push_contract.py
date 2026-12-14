@@ -9,7 +9,7 @@ import test_arena_domains as helpers
 class DirectTryPushContractTests(unittest.TestCase):
     compile = helpers.ArenaDomainTests.compile
     def compare(self,source,expected,*,fuse=True):
-        helper='fn reserve(comptime T:Type,cap:usize)->!Buffer(T){return buffer_reserve(T,cap)} fn reserve_in(comptime T:Type,a:mut Allocator,cap:usize)->!Buffer(T){return allocator_reserve(mut a,T,cap)}'
+        helper='import "base:mem"\nerror Error { include mem.Error, include mem.ArenaError, OfferedFailed = "offered failed" }\nfn reserve(comptime T:Type,cap:usize)->Error!Buffer(T){return try buffer_reserve(T,cap)} fn reserve_in(comptime T:Type,a:mut Allocator,cap:usize)->Error!Buffer(T){return try allocator_reserve(mut a,T,cap)}'
         # Only the Direct emitter receives this experimental option; native and
         # Clang remain independent semantic controls.
         with patch.object(helpers,'build_direct',partial(build_direct,fuse_try_push=fuse)):
@@ -21,7 +21,7 @@ class DirectTryPushContractTests(unittest.TestCase):
             context Counter{trace:mut i32}
             fn index()->usize using Counter {context.trace=context.trace*10+1 return 0}
             fn item()->u8 using Counter {context.trace=context.trace*10+2 return 9 as u8}
-            fn work()->!i32 {
+            fn work()->Error!i32 {
                 mut sinks=try reserve(Buffer(u8),1)
                 let inner=try buffer_reserve(u8,1)
                 try buffer_push(mut sinks,move inner)
@@ -39,7 +39,7 @@ class DirectTryPushContractTests(unittest.TestCase):
         self.compare('''
             type Packet{bytes:Buffer(u8),number:i32}
             fn digit(trace:mut i32,n:i32){trace=trace*10+n}
-            fn produce(trace:mut i32)->!Packet {
+            fn produce(trace:mut i32)->Error!Packet {
                 defer digit(mut trace,9)
                 let retained=try buffer_fill(1,4 as u8)
                 defer assert_eq(retained[0],4 as u8)
@@ -52,7 +52,7 @@ class DirectTryPushContractTests(unittest.TestCase):
                 }
                 return Packet{bytes:try buffer_fill(1,0 as u8),number:0}
             }
-            fn work()->!i32 {
+            fn work()->Error!i32 {
                 mut trace=0
                 let recovered=produce(mut trace) catch Packet{bytes:try buffer_fill(1,7 as u8),number:11}
                 assert_eq(trace,29) assert_eq(recovered.bytes[0],7 as u8)
@@ -65,14 +65,14 @@ class DirectTryPushContractTests(unittest.TestCase):
     def test_fallible_offered_value_exits_before_push_and_runs_defers(self):
         self.compare('''
             fn digit(trace:mut i32,n:i32){trace=trace*10+n}
-            fn offered(trace:mut i32)->!Buffer(u8) {digit(mut trace,1) fail "offered failed"}
-            fn produce(trace:mut i32)->!Buffer(u8) {
+            fn offered(trace:mut i32)->Error!Buffer(u8) {digit(mut trace,1) fail Error.OfferedFailed}
+            fn produce(trace:mut i32)->Error!Buffer(u8) {
                 mut sink=try reserve(Buffer(u8),1)
                 defer digit(mut trace,9)
                 try buffer_push(mut sink,try offered(mut trace))
                 return try buffer_fill(1,0 as u8)
             }
-            fn work()->!i32 {
+            fn work()->Error!i32 {
                 mut trace=0
                 let value=produce(mut trace) catch try buffer_fill(1,3 as u8)
                 assert_eq(trace,19)
@@ -83,7 +83,7 @@ class DirectTryPushContractTests(unittest.TestCase):
 
     def test_nonimmediate_error_value_and_catch_paths_remain_ordinary(self):
         self.compare('''
-            fn work()->!i32 {
+            fn work()->Error!i32 {
                 mut sink=try reserve(Buffer(u8),0)
                 let first=try buffer_fill(1,2 as u8)
                 let result=buffer_push(mut sink,move first)
@@ -99,7 +99,7 @@ class DirectTryPushContractTests(unittest.TestCase):
 
     def test_full_mixed_domain_owner_is_destroyed_before_defer_observes_live_count(self):
         self.compare('''
-            fn produce()->!i32 {
+            fn produce()->Error!i32 {
                 mut space=try arena(64)
                 mut sink=try reserve_in(Buffer(u8),mut space,0)
                 defer assert_eq(live_allocations(),2)
@@ -115,7 +115,7 @@ class DirectTryPushContractTests(unittest.TestCase):
         ''',71)
 
     def test_default_path_keeps_ordinary_result_and_error_semantics(self):
-        self.compare('''fn work()->!i32 {
+        self.compare('''fn work()->Error!i32 {
             mut sink=try buffer_reserve(u8,1)
             try buffer_push(mut sink,7 as u8)
             let failed=buffer_push(mut sink,8 as u8)

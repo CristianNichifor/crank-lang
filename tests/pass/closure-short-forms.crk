@@ -3,6 +3,8 @@
 import "core:bytes"
 import "core:option"
 
+error Error { Negative = "negative" }
+
 fn each(items: []i8, f: ref fn(i8)) { for item in items { f(item) } }
 
 fn map(items: []i16, f: ref fn(i16) -> option.Option(i16)) -> i32 {
@@ -21,8 +23,8 @@ fn pick(index: u16, f: ref fn(u16) -> str) -> str { return f(index) }
 
 fn add(total: mut i32, value: i8) { total += value as i32 }
 
-fn check(value: i8) -> !i8 {
-    if value < 0 { fail "negative" }
+fn check(value: i8) -> Error!i8 {
+    if value < 0 { fail Error.Negative }
     return value
 }
 

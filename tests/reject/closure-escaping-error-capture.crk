@@ -1,0 +1,15 @@
+// expect: E232
+import "base:mem"
+error Error { include mem.ArenaError, Odd }
+
+fn odd(n: i32) -> Error!i32 {
+    if n % 2 == 1 { fail Error.Odd }
+    return n
+}
+
+fn main() -> Error!void {
+    mut space = try arena(256)
+    let held = odd(2)
+    let f = try closure_in(mut space, fn [copy held](x: i32) -> i32 { return x + (held catch 0) })
+    print(f(1))
+}

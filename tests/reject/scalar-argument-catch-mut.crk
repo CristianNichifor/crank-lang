@@ -1,8 +1,12 @@
 // expect: E112
+import "base:mem"
+
+error Error { include mem.Error, No = "no" }
+
 fn cell(a: mut i32, b: i32) { a += b }
 fn pop(xs: mut Buffer(i32)) -> i32 { return buffer_pop(mut xs) catch 0 }
-fn other() -> !i32 { fail "no" }
-fn main() -> !void {
+fn other() -> Error!i32 { fail Error.No }
+fn main() -> Error!void {
     mut xs = try buffer_fill(3, 1)
     cell(mut xs[2], other() catch pop(mut xs))
     return

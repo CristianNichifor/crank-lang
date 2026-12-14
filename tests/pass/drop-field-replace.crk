@@ -1,5 +1,6 @@
 // Replacing a field drops its old value once and moves the new one in.
 import "base:drop"
+import "base:mem"
 
 type Token { id: i32 }
 impl drop.Drop for Token {
@@ -11,12 +12,12 @@ impl drop.Drop for Owner {
 }
 type Slot { token: Token, owner: Owner }
 
-fn owner(id: i32) -> !Owner { return Owner { id, data: try buffer(i32, 1) } }
+fn owner(id: i32) -> mem.Error!Owner { return Owner { id, data: try buffer(i32, 1) } }
 fn put(slot: mut Slot, token: Token, next: Owner) {
     slot.token = move token
     slot.owner = move next
 }
-fn probe() -> !i32 {
+fn probe() -> mem.Error!i32 {
     mut slot = Slot { token: Token { id: 1 }, owner: try owner(2) }
     put(mut slot, Token { id: 3 }, try owner(4))
     slot.token = Token { id: 5 }

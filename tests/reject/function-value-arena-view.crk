@@ -1,6 +1,8 @@
 // expect: E711
+import "base:mem"
+
 fn first(xs: []u8) -> u8 { return xs[0] }
-fn main() -> !void {
+fn main() -> mem.ArenaError!void {
     mut space = try arena(64)
     mut bytes = try arena_reserve(mut space, u8, 2)
     try buffer_push(mut bytes, 7 as u8)

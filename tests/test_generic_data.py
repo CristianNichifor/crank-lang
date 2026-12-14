@@ -81,8 +81,9 @@ class GenericDataTests(unittest.TestCase):
     def test_instantiation_reuses_field_types_and_keeps_variant_order(self):
         ir = lower(self.checked(BOX + CHOICE + """
             type Family(comptime A:Type, comptime B:Type) {
-                head:Box(A), mirror:Box(B), status:!Choice(Box(A))
+                head:Box(A), mirror:Box(B), status:Error!Choice(Box(A))
             }
+            error Error { Failed }
             fn plain(v:Family(i32,i32)) -> i32 { return v.head.value }
             fn owned(v:Family(i32,Buffer(u8))) -> usize { return v.mirror.value.len }
             fn repeat(v:Choice(Box(i32))) -> i32 {
@@ -104,7 +105,7 @@ class GenericDataTests(unittest.TestCase):
         self.assertEqual(plain_fields[0], plain_fields[1])
         self.assertEqual(owner.children[0].attrs['type'], plain_fields[0])
         choice_ty = ir.functions['repeat'].attrs['params'][0].attrs['type']
-        self.assertEqual(plain_fields[2], Ty('error', choice_ty))
+        self.assertEqual((plain_fields[2].name, plain_fields[2].elem), ('error', choice_ty))
         self.assertEqual([v.value for v in instances[choice_ty.name].children], ['None', 'Value', 'Last'])
         self.assertEqual(instances[choice_ty.name].children[1].attrs['type'], plain_fields[0])
         self.assertEqual(instances[choice_ty.name].attrs['display_name'], 'Choice(Box(i32))')
@@ -148,9 +149,9 @@ class GenericDataTests(unittest.TestCase):
             with self.subTest(usage=usage):
                 self.assertEqual(self.diagnostic(BOX + CHOICE + usage).code, code)
         self.assertEqual(self.diagnostic(BOX + 'fn f(a:Box([][]u8)){}').code, 'E120')
-        for arg in ('!i32', '[2]u8', 'void', 'Type', 'IO', 'Cap', 'unknown', 'Box'):
+        for arg in ('Error!i32', '[2]u8', 'void', 'Type', 'IO', 'Cap', 'unknown', 'Box'):
             with self.subTest(arg=arg):
-                self.assertEqual(self.diagnostic(BOX + 'context Cap {v:bool} fn f(a:Box(' +
+                self.assertEqual(self.diagnostic(BOX + 'context Cap {v:bool} error Error {Failed} fn f(a:Box(' +
                                                  arg + ')){}').code, 'E130')
 
     def test_storable_type_rules_apply_after_substitution_and_through_buffer(self):
@@ -298,8 +299,8 @@ class GenericDataTests(unittest.TestCase):
              'fn bad(){let x=Wrapped(Secret).Empty}', 'type Secret{y:i32}'),
             ('pub enum Wrapped(comptime A:Type){Empty}\n'
              'fn bad(e:Wrapped(Secret)){match e { Wrapped(Secret).Empty {} }}', 'type Secret{y:i32}'),
-            ('pub type Wrapped(comptime A:Type){x:A}\n'
-             'fn bad()->!void {let rows=try buffer_reserve(Wrapped(Secret),1) return}',
+            ('import "base:mem"\npub error Error { include mem.Error }\npub type Wrapped(comptime A:Type){x:A}\n'
+             'fn bad()->Error!void {let rows=try buffer_reserve(Wrapped(Secret),1) return}',
              'type Secret{bytes:Buffer(u8)}'),
         ]
         for lib, secret in cases:

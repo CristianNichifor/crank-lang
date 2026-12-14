@@ -14,11 +14,14 @@ from crank_lang.frontend.frontend import compile_source  # noqa: E402
 from crank_lang.ir.loop_accumulators import bounded_accumulator_operations  # noqa: E402
 
 SOURCE = """module tests.loop_accumulators
+import "core:io"
+
+error Error { include io.Error, TooLong = "too long" }
 
 fn digit(byte: u8) -> bool { return byte >= 48 and byte <= 57 }
 
 // The json shape: at most 18 steps of n * 10 + (0..9) from 0.
-fn digits(data: []u8) -> !i64 {
+fn digits(data: []u8) -> Error!i64 {
     mut pos: usize = 0
     let negative = data.len > 0 and data[0] == 45
     if negative { pos += 1 }
@@ -28,7 +31,7 @@ fn digits(data: []u8) -> !i64 {
         pos += 1
     } else {
         while pos < data.len and digit(data[pos]) {
-            if pos - start == 18 { fail "too long" }
+            if pos - start == 18 { fail Error.TooLong }
             n = n * 10 + ((data[pos] - 48) as i64)
             pos += 1
         }
@@ -38,12 +41,12 @@ fn digits(data: []u8) -> !i64 {
 }
 
 // 19 steps reach 10^19 - 1, past i64: every check stays.
-fn nineteen(data: []u8) -> !i64 {
+fn nineteen(data: []u8) -> Error!i64 {
     mut pos: usize = 0
     let start = pos
     mut n: i64 = 0
     while pos < data.len and digit(data[pos]) {
-        if pos - start == 19 { fail "too long" }
+        if pos - start == 19 { fail Error.TooLong }
         n = n * 10 + ((data[pos] - 48) as i64)
         pos += 1
     }
@@ -100,7 +103,7 @@ fn seeded(data: []u8, seed: i64) -> i64 {
     return n
 }
 
-fn main(host: Host) -> !void {
+fn main(host: Host) -> Error!void {
     with IO = stdio(host) {
         let input = try read_stdin()
         print(bytes(input), skipping(input), rewritten(input), seeded(input, 0))

@@ -104,9 +104,9 @@ expected concrete type; without one a byte literal is a `u8`, also beside a plai
 number (`'a' + 1`), and an integer an `i32`. Other numeric conversion is explicit (Integer types). Fields/bindings
 cannot have `void` or runtime `Type` values. Value-recursive record and enum layouts are
 rejected. All non-void functions require a syntactically provable return; loops are
-handled conservatively. `!void` functions may return without a payload. `return f()` with a void `f()` is
-`f()` and then a bare `return`, in a function or closure whose result is `void`,
-`!void` or `E!void`; elsewhere it is E103. `f` is called before deferred calls run
+handled conservatively. `E!void` functions may return without a payload. `return f()` with a void `f()` is
+`f()` and then a bare `return`, in a function or closure whose result is `void`
+or `E!void`; elsewhere it is E103. `f` is called before deferred calls run
 and owners are released. A fallible `f()` needs `try` or `catch` when the result is
 `void` (E103).
 
@@ -147,7 +147,7 @@ of the operands, which must agree (E103), and N its width in bits.
 | `int.wrapping_add`, `_sub`, `_mul(a, b)` | the low N bits of the exact result | never |
 | `int.wrapping_shift_left(a, count)` | `a << count`, dropping the bits shifted out | R005 unless `0 <= count < N` |
 | `int.saturating_add`, `_sub`, `_mul(a, b)` | the exact result, clamped to the range of `T` | never |
-| `try int.checked_add`, `_sub`, `_mul(a, b)` | `!T`, failing with `integer overflow` | never |
+| `int.checked_add`, `_sub`, `_mul(a, b)` | `number.Error!T`, failing with `Overflow` | never |
 | `int.floor_div`, `int.floor_rem(a, b)` | rounds down; the remainder has the sign of `b` | R005 for `b == 0`; R002 for the lowest value `floor_div` -1 |
 | `int.rotate_left`, `int.rotate_right(a, count)` | rotation of the N bits | R005 unless `0 <= count < N` |
 | `int.count_ones`, `int.leading_zeros`, `int.trailing_zeros(a)` | a count as a `T`; N zeros for `a == 0` | never |
@@ -452,7 +452,7 @@ No partial moves, implicit owner duplication, replacement of owning bindings,
 slices stored in arrays, buffers or contexts, or owning contexts.
 Owning-element iteration is limited to the scoped read-only buffer aliases described
 below. Mutable returned views are not supported. A function result may be a
-fallible view `![]T` (as `!ref T`), or `!Record` or `!Enum` whose views are all
+fallible view `E![]T` (as `E!ref T`), or `E!Record` or `E!Enum` whose views are all
 read-only: the success value follows the origin rules of the bare `[]T` or
 record, and `try` and every form of `catch` keep those origins, a fallback
 adding its own. A fallback may not view a temporary it makes, which ends with
@@ -460,12 +460,12 @@ the fallback (E171). A `let` may hold such a result, which pins its origins whil
 is live (E172, E715); a `mut` local is E170, and parameters, fields and elements
 of these types stay E120 or E713 (docs/reference/stored-views.md, slice 4).
 `clone(source)` explicitly allocates an independent owner of copyable elements
-and returns `!Buffer(T)`. The source is a `Buffer(T)` or a `[]T`, so
+and returns `mem.Error!Buffer(T)`. The source is a `Buffer(T)` or a `[]T`, so
 `clone(line[2..9])` keeps a part of a longer one; its elements may not own
 storage (E122).
 
 `buffer(T, count)` remains a numeric-only zero constructor.
-`buffer_fill(count: usize, value: T) -> !Buffer(T)` infers `T` from its initializer.
+`buffer_fill(count: usize, value: T) -> mem.Error!Buffer(T)` infers `T` from its initializer.
 It evaluates and captures count before evaluating value exactly once, including
 for zero or oversized counts. Error propagation from count skips value; an error
 from value precedes allocation or size failure. Each stored element and cloned
@@ -474,7 +474,7 @@ is assumed. Allocation checks use the target's padded physical element stride,
 including the sentinels for empty records and zero-length arrays, and compare
 count against the allocation limit divided by stride before multiplication.
 Zero count has no backing allocation. Oversize, overflow and unavailable storage
-return `allocation failed`. See [construction contract](docs/reference/buffer-foundation.md).
+fail with `OutOfMemory`. See [construction contract](docs/reference/buffer-foundation.md).
 
 Storage element height is bounded at 64 child edges. Scalars, bool, empty records
 and all-unit enums have height zero; each record field, non-unit enum payload,
@@ -485,13 +485,13 @@ bound reports E183 independently of declaration or query order. The existing
 accepted by `buffer_reserve` may not fit inside the additional `List(T)` wrapper.
 See [nested storage admission](docs/reference/operational-contract.md#8-nested-storage-admission).
 
-`buffer_reserve(Item, capacity: usize) -> !Buffer(Item)` creates an empty,
+`buffer_reserve(Item, capacity: usize) -> mem.Error!Buffer(Item)` creates an empty,
 buffer of any admitted storage element with explicitly reserved capacity. Positive capacity owns backing storage even
 at length zero; zero capacity does not allocate. The same stride and allocation
-limit checks apply. `buffer_push(mut items, item) -> !void` captures the destination
+limit checks apply. `buffer_push(mut items, item) -> mem.Error!void` captures the destination
 place before evaluating the item once, retaining exclusive access across that
 evaluation. Named owning items require `move`; copyable items copy. Success transfers the complete item and
-increments length. A full push destroys the offered item and returns `buffer full`,
+increments length. A full push destroys the offered item and fails with `BufferFull`,
 leaving the committed prefix unchanged. Argument propagation occurs before push.
 Cleanup destroys committed elements in ascending order, then releases backing.
 Owning-element projections support scalar reads and explicit call-scoped mutable
@@ -505,9 +505,9 @@ ByteBuf finish still transfers its allocation without copying. This is an intern
 layout migration; the public scalar ABI is unchanged. See the
 [owning-buffer contract](docs/reference/owning-buffer-test-contract.md).
 
-`buffer_pop(mut items) -> !Item` returns the last initialized element, disarms its
-slot and shrinks length without releasing backing; empty returns `buffer empty`
-and retains the reservation. `buffer_grow(mut items, min_capacity) -> !void`
+`buffer_pop(mut items) -> mem.PopError!Item` returns the last initialized element, disarms its
+slot and shrinks length without releasing backing; empty fails with `BufferEmpty`
+and retains the reservation. `buffer_grow(mut items, min_capacity) -> mem.Error!void`
 captures the exclusive destination before evaluating capacity once. Requests at
 or below capacity are no-ops. Larger requests allocate a new slab while the old
 one is live, relocate only the committed prefix, publish the descriptor and
@@ -834,16 +834,16 @@ A `ref` to an integer indexes as the integer it names.
 A result/local `ref T` is a nonowning read-only reference to stable storable T.
 `return ref place` captures the place once and transfers no ownership. Existing
 `parameter: ref T` syntax continues to borrow a T for the call. A function may
-return `ref T` or `!ref T` from shared ref, immutable slice or borrowed-result
+return `ref T` or `E!ref T` from shared ref, immutable slice or borrowed-result
 parameter origins. Mutable parameters, by-value owners and locals cannot back
-an escaping result. Immutable `!ref T` parameters may forward wrappers.
+an escaping result. Immutable `E!ref T` parameters may forward wrappers.
 
 The complete error wrapper retains possible roots before success is inspected;
 `try`, `catch` and helper summaries retain/union these roots. A borrowed success
 is a pointer payload, never a copy of T. Reference locals are immutable; shared
 copies keep the same roots. Projections and ref-parameter forwarding read the
 pointee; scalar arithmetic/inspection can copy scalar values. Mutation and owner
-transfer through a reference are rejected. Whole `!ref T` printing and equality
+transfer through a reference are rejected. Whole `E!ref T` printing and equality
 are rejected; no pointer identity API is defined. References cannot be stored in
 records, arrays, buffers or arbitrary enum payloads or passed as generic storage
 type arguments. Nested reference wrappers and public reference exports are excluded. A
@@ -851,7 +851,7 @@ mutable result is a place function, `fn f(c: mut C, i: usize) -> mut T { return 
 rooted at its one `mut` parameter and used only as `let x = mut f(mut c, i)`
 (E393-E397, docs/reference/iteration.md). It may take compile-time type parameters, as a
 generic impl's methods do; each call binds them from the borrowed argument's
-type, and an explicit type argument that differs is E103. The sole borrowed error payload is one `!ref T` wrapper.
+type, and an explicit type argument that differs is E103. The sole borrowed error payload is one `E!ref T` wrapper.
 A bare reference extraction with no possible successful backing is conservatively
 E171, even if a failure-only helper would always propagate an error.
 
@@ -1244,18 +1244,30 @@ Range proofs (Direct Wasm, `crank_lang/backends/direct_wasm/direct_wasm.py`) com
 
 ## Errors, capabilities, and allocation
 
-`!T` is either a T or an immutable UTF-8 string error. The statement `fail "reason"`
-leaves the enclosing error-returning function with that error, after the same
-cleanup as a `return`; in an `E!T` function it takes a value of `E`. The value
+`E!T` is either a T or a value of the error enum `E` ("Typed errors"). The enum
+is always written: `!T` and `fail` with a string are E316. A program
+declares its own in one line:
+
+```text
+error Bad { Digit = "not a digit" }
+
+fn digit(byte: u8) -> Bad!u8 {
+    if byte < '0' or byte > '9' { fail Bad.Digit }
+    return byte - '0'
+}
+```
+
+The statement `fail Bad.Digit` leaves the enclosing function with that error,
+after the same cleanup as a `return`. The value
 starts on the line of `fail` (E002), and `return fail(x)` is E002: the
 statement has one spelling. `fail` is a reserved word. `try` propagates; `catch`
 handles with a lazily evaluated fallback. Ignoring an error-valued expression is
 rejected. Error values may be stored explicitly.
-A function or closure that returns `!void` or `E!void` succeeds when its body ends,
+A function or closure that returns `E!void` succeeds when its body ends,
 as if a bare `return` stood before the closing brace; failure is always written.
 One that returns a value must return it on every path (E105).
 Implicit success conversion wraps values at typed value boundaries, including
-arguments, constructors and nested error unions. Returning `!T` as `!!T` produces
+arguments, constructors and nested error unions. Returning `E!T` as `E!E!T` produces
 an outer success containing the original result; explicit `try` instead propagates
 failure. View elements and mutable arguments require compatible storage layouts:
 borrowing cannot insert an error tag or change element stride.
@@ -1268,7 +1280,7 @@ with `with IO = stdio(host)`; the literal `IO {}` is E141 outside `core.host` (#
 fields are still erased at run time: `read_stdin` and `write_stdout` use the fixed host
 imports and no backend reads a handle.
 
-`read_stdin() -> !Buffer(u8)` and `write_stdout([]u8) -> !void` require `IO`.
+`read_stdin() -> io.Error!Buffer(u8)` and `write_stdout([]u8) -> io.Error!void` require `IO`.
 `core.io.read_stream(ref Stream, space: mut Allocator) -> io.Error!Buffer(u8)` and
 `core.io.write_stream(ref Stream, []u8) -> io.Error!void` need no context: the Stream
 token is the authority. `core.io.read(ref Stream, into: mut []u8) -> io.Error!usize`
@@ -1356,12 +1368,10 @@ same cause gives the same variant on all four backends:
 `io.Error` and `parse.Error` have different names, so one error enum may
 include all three. `core:dir` has no enum of its own.
 
-A function that still returns `!T` writes
-`catch |e| { fail error_message(e) }`; a bare `try` there is W311.
 Fixtures: `tests/fixtures/host-file-causes.crk`, `tests/test_file_errors.py`.
 
 Paths. `core:path` holds `path.Path`, a distinct type over `Buffer(u8)` that
-only `path.parse(space: mut Allocator, raw: []u8) -> !Path` and `path.join`
+only `path.parse(space: mut Allocator, raw: []u8) -> path.Error!Path` and `path.join`
 create (`Path.wrap` elsewhere is E401). A Path is one or more names joined by
 `/`; it has no parent, root, current-directory or empty segment, so it is
 always relative and cannot name anything above its starting directory. `parse`
@@ -1418,7 +1428,7 @@ Reading into an allocator. `read_stream` and `read_all` are
 straight into storage owned by `space`, with no temporary buffer and no second
 copy. The last two arguments, reserved to `core.*` modules, are constructors of
 one error enum and name the two ways a read can fail; `read_stdin(mut alloc)`
-has neither and fails with a string. Growth follows the allocator:
+has neither and fails with `io.Error`. Growth follows the allocator:
 
 - Arena: an arena is a fixed bump region and nothing else allocates during
   the read, so the input is read into the arena's free tail and only the
@@ -1426,8 +1436,9 @@ has neither and fails with a string. Growth follows the allocator:
   to 16, the same as `allocator_reserve(mut space, u8, n)`; an empty input
   charges the 16-byte header. Nothing is copied and no block is abandoned:
   the waste is at most 15 padding bytes. If the tail fills before the input
-  ends the read fails with `allocation failed`, the arena's remaining bytes
-  and live count are unchanged, and the bytes written are zeroed.
+  ends the read fails because the input is too large, the arena's remaining
+  bytes and live count are unchanged, and the bytes written are zeroed. That
+  read has taken one byte more than the tail holds; the rest stays unread.
 - SystemAllocator: the block doubles from 4096 bytes on Wasm and from 1 MiB
   (lazily mapped) natively; each outgrown block is released before the next
   read. The result reports `capacity == len`; the block behind it is smaller
@@ -1459,7 +1470,7 @@ Direct Wasm. The value is an integer with an optional unit: `B`, `KiB`, `MiB`,
   fills, so it is charged its slab schedule, including the old and new slab
   while it copies, and keeps the last slab.
 - Failure: an allocation that would pass the bound fails with
-  `"allocation failed"` through the `!T` result of the allocating call, so it
+  `mem.Error.OutOfMemory` at the allocating call, so it
   is handled by `try` or `catch` at that line like any other failure. Nothing
   traps and no failure is deferred.
 - Wasm pages: on a Wasm target the limit fixes linear memory (initial = maximum)
@@ -1557,18 +1568,16 @@ Fixtures: `tests/exit/host-capabilities.crk` (the corpus checks its
 `// exit:` and `// output:` header), `tests/reject/host-*.crk`,
 `tests/test_host_capabilities.py`.
 
-### Typed errors (slice T1)
+### Typed errors
 
 `error Name { Variant = "message", Other }` declares an error enum: payload-free
 variants, each with an optional static message (default `Name.Variant`); 1 to
 65535 variants, no duplicate variant or message (E310). `E!T` is "a T or an E"
 and E must be an error enum (E313). In a function returning `E!T`,
 `fail` takes a value of E, a variant constructor or any other expression of
-that type; a string there, or an error enum
-value in a `!T` function, is E312. `try` requires the operand's error type to
-be the enclosing function's error type, with two exceptions below: an enum the
-function's enum includes, and the migration bridge to `!T`. Anything else is
-E311. `error` is a reserved word.
+that type; a string is E316 and anything else is E312. `try` requires the
+operand's error type to be the enclosing function's error type or one that its
+enum includes. Anything else is E311. `error` is a reserved word.
 
 An error enum may include others:
 
@@ -1619,14 +1628,10 @@ A builtin that fails in a way of its own has an enum of its own:
 | `mem.ArenaError` | `mem.Error`, `InvalidArenaSize` `invalid arena size` | `arena`, `arena_from_slice`, `arena_from_address` |
 | `host.Error` of `core:host` | `mem.Error`, `HostQueryFailed` `host query failed`, `VariableNotSet` `environment variable not set` | `os.args`, `os.env` |
 
-These builtins still return `!T` with those strings, so a `!T` function and
-`catch |e|` see what they did before. A `try` written directly on such a call in
-a function whose enum is the builtin's, or includes it, returns the variant
-instead: the code is a constant on the failure path, or chosen by the message
-where the builtin has several, no string is built for the caller, and the success
-path is that of the `!T` function. Without the include it is
-E311, and the help names it. The same `try` on a stored result, or on another
-builtin, stays E311. Only the bundled enum counts, not one with equal names.
+A builtin's result is an `E!T` like that of any function: it can be stored, passed
+on by a later `try` and matched by `catch |e|`. A `try` in a function whose enum
+neither is nor includes the builtin's is E311, and the help names the include.
+Only the bundled enum counts, not one with equal names.
 Fixtures: `tests/pass/error-memory.crk`, `tests/pass/error-builtins.crk`, `tests/pass/error-include-diamond.crk`,
 `tests/reject/error-memory-*.crk`,
 `tests/reject/error-builtin-not-included.crk`.
@@ -1654,12 +1659,16 @@ Their messages are the strings these modules failed with before, and no name is
 used by two enums, so one error enum may include all of them together with
 `fs.Error`, `io.Error` and `parse.Error`. Fixtures: `tests/pass/*-errors.crk`.
 
-Migration bridge: `try x` of an `E!U` in a `!T` function means
-`x catch |e| { fail error_message(e) }`, in any position a `try` may
-take, and is reported as warning W311. It is meant for code moving from string
-errors to error enums and will be removed. A bridge inside a bundled module is
-not reported, since the program that uses the module cannot change it. There is
-no conversion from a string to an error enum.
+Other built-in functions fail with one of these enums: `read_stdin` and
+`write_stdout` with `io.Error`, `closure_in` and `native_allocator` with
+`mem.Error`, `int.checked_add`, `_sub` and `_mul` with `number.Error`
+(`core:number`), `os.args` and `os.env` with `host.Error`, `c.non_null` with
+`c.Error` (`Null`). A call of a builtin needs no import; to write the name of its
+enum, import the module.
+Fixture: `tests/pass/builtin-errors.crk`.
+
+There is no conversion between a string and an error enum. The text of an error
+is `error_message(e)`.
 
 `catch` may bind the error it caught:
 
@@ -1673,8 +1682,8 @@ let file = open(path) catch |e| {
 }
 ```
 
-- `e` is an immutable value, visible only in the handler: the enum value for
-  `E!T`, the `str` for `!T`. Using it after the handler, or capturing it in a
+- `e` is an immutable value, visible only in the handler: the value of the
+  error enum. Using it after the handler, or capturing it in a
   closure inside a fallback expression, is E314. A handler that never names it
   compiles to the same code as one without `|e|`.
 - `catch |e| fallback` evaluates the fallback only on failure, like
@@ -1688,7 +1697,7 @@ let file = open(path) catch |e| {
 - `catch { ... }` is the same block without the error, for a handler that does
   not read it. The rules of `catch |e| { ... }` hold: its statements give no
   fallback value, so `catch { 0 }` is E314; write `catch 0`.
-- When the caught expression is `!void` or `E!void` and the catch is the whole
+- When the caught expression is `E!void` and the catch is the whole
   statement, as in `save() catch |e| { print(e) }`, the block may also reach its
   end: the failure is handled and the next statement runs, or the function ends
   as after any last statement. Such a block is judged like the body of an `if`:
@@ -1721,13 +1730,13 @@ An error enum value is a `u32` code: variants are numbered from 1 in
 declaration order and 0 means "no error". `E!T` is stored as
 `{ code: u32, value: T }` on native C, Clang Wasm and Direct Wasm, and failure
 is `code != 0`; the interpreter keeps the enum value itself. `E!i32` takes 8
-bytes where `!i32` takes 32. No message is stored, copied or compared.
+bytes. No message is stored, copied or compared.
 
 `main` may return `E!void` or `E!i32`. An unhandled error writes the variant's
-static message and a newline and exits 1, as `!T` does. The messages of an
-error enum are emitted only when `main` returns it in the hosted profile, the
-program passes it to `error_message` or a `try` bridges it to a string; no
-other program contains any message bytes. "C exports" has the form an
+static message and a newline and exits 1. The messages of an
+error enum are emitted only when `main` returns it in the hosted profile or
+the program passes it to `error_message`; no other program contains any message
+bytes. "C exports" has the form an
 error takes for a C or Wasm caller.
 
 ## Modules and target contract
@@ -1833,7 +1842,7 @@ function; `export fn` and `pub fn` only let another module import it, in the ent
 module too. `module.json` lists the C exports with their signatures. This is not
 a WIT / Component Model ABI.
 
-`main` accepts no parameters or context and returns void/i32/!void/!i32. Integers
+`main` accepts no parameters or context and returns void/i32/E!void/E!i32. Integers
 become exit status; returned errors print a message and exit 1. Wasm exposes an
 adapter named `uni_run`. Primitive widths and overflow semantics match both
 backends; `usize` is fixed at 64 bits. Runtime traps fail the process/guest.
@@ -1890,10 +1899,9 @@ the rest are interpreter limits and interpreter-only checks. `traps` follows the
 overflow has no code in a native program with C imports (Call depth), so
 `traps R011` fails there.
 
-A test may use `try` on any error union, whatever its error type and without
-W311. The first error ends the test: owners are released and `defer` calls run as
+A test may use `try` on any error union, whatever its error type. The first error ends the test: owners are released and `defer` calls run as
 on any error return, then the test fails with the position of the `try` and the
-`Enum.Variant` name of the error, or the message of a string error
+`Enum.Variant` name of the error
 (`main.crk:12:17: error: LineError.BadLevel`). It is an error, not a trap, so it
 fails a `traps` test too. `try` inside a closure belongs to the closure, and
 `fail` in a test stays E151: use `assert`. A test without `try` compiles as before.
@@ -2037,13 +2045,13 @@ across bindings, argument evaluation and returns. Checks run before converting
 64-bit indices to wasm32 addresses, so an out-of-range index cannot wrap into valid
 storage. Equality compares fields and active enum payloads, never padding bytes.
 
-Stage 3 supports non-owning error unions, including `!void` and nested unions,
-`fail`, `try` and lazy `catch`. Results use the shared `failed/error/value` layout
-and hidden output pointer. Propagation copies the error descriptor into the
+Stage 3 supports non-owning error unions, including `E!void` and nested unions,
+`fail`, `try` and lazy `catch`. Results use the `{ code, value }` layout of "Typed
+errors" and a hidden output pointer. Propagation stores the code in the
 enclosing function's result, even when its payload type differs, and restores the
 function frame before returning. Catch handles language errors only; arithmetic,
 bounds and stack-exhaustion traps remain traps. Equality examines only the active
-success payload or failure string.
+success payload or the error code.
 
 Immutable string literals are deduplicated UTF-8 byte sequences in active data
 segments at or above address 65536. String values use a pointer/64-bit-byte-length
@@ -2127,7 +2135,7 @@ before invoking the host, so callbacks cannot invalidate its pending message.
 Public scalar exports and test/main manifest entries match the Clang backend.
 Raw foreign callers must supply valid
 language-typed arguments, including the ranges of bool and of integers below 32 bits. Main accepts no arguments
-and returns void, i32, !void or !i32. The generated uni_run wrapper returns an i32
+and returns void, i32, E!void or E!i32. The generated uni_run wrapper returns an i32
 exit status. An unhandled language error writes its exact message and a newline,
 then returns 1; success returns 0 or the i32 payload.
 
@@ -2210,7 +2218,7 @@ export extern "C" fn checksum(data: []u8) -> u32 { ... }
 - Parameters: every integer type, `f32`, `f64`, `bool`, an `extern "C" type` by
   value, and `[]T` or `mut []T` of integers, floats or such records. Results: the
   same types without slices, `void`, or `E!T` of one of these with an error enum
-  `E`. Anything else is **E325**: `!T`, owners, `str`, pointers, `[]bool`, comptime
+  `E`. Anything else is **E325**: owners, `str`, pointers, `[]bool`, comptime
   parameters, `using` and `where`. In the entry module a leading `host: Host` is allowed and is not part of the C signature.
 - A slice is a pointer and a `size_t` count named `NAME_len`; `usize` is
   `size_t` and `bool` is C `bool`. The memory is borrowed for the call. C must
@@ -2318,7 +2326,7 @@ like every C form; the types keep the bare spellings already in the tree.
   `u64`; only the C prototype differs, since `int64_t` is `long` on 64-bit Linux.
 - `CFn(fn(A..) -> R)` is a C function pointer. `extern "C" fn name(..) -> R {
   body }` defines a callback with that C symbol: no `using`, generics,
-  comptime, `mut`/`ref` parameters or `!T` result (**E215**). The symbol
+  comptime, `mut`/`ref` parameters or `E!T` result (**E215**). The symbol
   traps unless the calling thread is inside a foreign call: each foreign
   call raises a per-thread depth, and the callback saves it, clears it for
   its body and restores it. A call from another thread, or after the
@@ -2418,7 +2426,7 @@ type: a borrowed callable that the callee may call or pass on to another
   and no indirect call. A `ref` capture of a number or `bool` is passed by
   value, since the borrow already forbids writes during the call.
 - Unlike thin `fn` values (E711), a `ref fn` type may take and return any
-  value type, including records, slices and `!T`, since every call is direct.
+  value type, including records, slices and `E!T`, since every call is direct.
 - `try` in the body returns from the closure.
 - A call may omit the comptime types of such a function as of any other: they
   come from its plain arguments, then from the literal's parameter types, in
@@ -2440,7 +2448,7 @@ only by `closure_in(space, literal)`, which charges the environment to the
 named `Arena` and is fallible, so the creating line carries `try`:
 
 ```
-fn make_adder(space: mut Arena, k: i32) -> !own fn(i32) -> i32 {
+fn make_adder(space: mut Arena, k: i32) -> mem.Error!own fn(i32) -> i32 {
     return try closure_in(mut space, fn [copy k](x: i32) -> i32 { return x + k })
 }
 ```
@@ -2454,8 +2462,8 @@ fn make_adder(space: mut Arena, k: i32) -> !own fn(i32) -> i32 {
   and a missing result type is void.
 - Escaping captures are `copy x` (a copy of a non-owner) or `move x` (the
   environment takes the owner and the source binding is consumed). `ref` and
-  `mut` captures cannot escape, and `copy` of an owner or `move` of a
-  non-owner is E232. Duplicate captures, captures of non-locals and
+  `mut` captures cannot escape, and `copy` of an owner, `move` of a
+  non-owner or a capture of an unhandled `E!T` is E232. Duplicate captures, captures of non-locals and
   parameters shadowing a capture are E235.
 - A literal anywhere other than the last argument of `closure_in` or a
   `ref fn` argument is E233 (one code for every stray literal); `closure_in`
@@ -2525,7 +2533,7 @@ Arguments admit numeric types, bool, str, ordinary records/enums, nested concret
 
 A constructor may leave its type arguments out where its place already has a
 type: `return Option.Some(x)` in a function returning `Option(T)` or
-`!Option(T)` is `return Option(T).Some(x)`, and `Box { value: 7 }` in a
+`E!Option(T)` is `return Option(T).Some(x)`, and `Box { value: 7 }` in a
 `Box(u8)` field is `Box(u8) { value: 7 }`. Such places are a returned value, an
 annotated `let`, the right side of an assignment, a field, an array element, a
 variant's payload, an argument, a pushed or replaced buffer element, the fallback
@@ -2550,8 +2558,8 @@ A compilation admits 256 distinct instances, at most 64 concrete storage levels 
 copyable 32-bit index into a slab. Both are compiler-known types. A slab has
 the `Buffer(T)` layout and an id the `u32` layout on every backend.
 
-- `slab_reserve(T, capacity) -> !Slab(T)` allocates;
-  `slab_push(mut slab, value) -> !Id(T)` appends and fails with `slab full` (`mem.SlabError`)
+- `slab_reserve(T, capacity) -> mem.Error!Slab(T)` allocates;
+  `slab_push(mut slab, value) -> mem.SlabError!Id(T)` appends and fails with `SlabFull` (`slab full`)
   at capacity, leaving the length and every existing id unchanged.
 - `slab[id]` is a place (read, write, field access); `slab.len` is a
   `usize`; `slab_clear(mut slab)` sets the length to zero.
@@ -2714,7 +2722,7 @@ not stable.
 
 ## Configuration reference library
 
-`core.config.parse(input: []u8) -> !ParseResult` demonstrates library composition
+`core.config.parse(input: []u8) -> mem.Error!ParseResult` demonstrates library composition
 without additional language syntax. It validates UTF-8 first, parses a strict
 sectioned quoted-value format, and returns either owned source-order entries or
 a typed diagnostic with original-byte half-open spans. Allocation failures use
@@ -2727,7 +2735,7 @@ this is not a TOML implementation or a persistent validated Text abstraction.
 
 `Arena` is an opaque local owner. `mut a = try arena(bytes)` creates a positive
 hosted budget, `arena_reserve(mut a, T, capacity)` returns an empty-prefix
-`!Buffer(T)` for a supported finite storage element type, and `arena_remaining(mut a)` reports
+`mem.Error!Buffer(T)` for a supported finite storage element type, and `arena_remaining(mut a)` reports
 unused bytes. Each carve charges a 16-byte header plus 16-byte-rounded payload;
 zero-capacity reserves still own a header and retain their originating domain.
 Existing buffer growth stays in that domain and is transactional on failure.
@@ -2799,7 +2807,7 @@ try task_scope tasks = task.scope(task.sequential(), task.Policy.fail_fast) {
   `return`, `break` and `continue` cannot leave the block (E307).
 - `spawn scope, f(args)` takes a direct call to a named function (E301)
   that declares no `using` (E302), inside the block of the scope it names
-  (E300). The handle has the layout of the function's `!T` result.
+  (E300). The handle has the layout of the function's `E!T` result.
 - `task.join(move handle)` is the only use of a handle, and `spawn` the
   only use of a scope name (E303). At the closing brace the tasks not
   joined explicitly are joined in spawn order and the first error is the
@@ -2820,6 +2828,12 @@ try task_scope tasks = task.scope(task.sequential(), task.Policy.fail_fast) {
 - `task.Policy.fail_fast`: after a task fails, a later `spawn` of the
   scope does not call its function and its handle holds `task cancelled`.
   `task.Policy.join_all` runs every task.
+- `task.Error` has the variants `Cancelled` (`task cancelled`) and
+  `DeadlineExceeded` (`deadline exceeded`). The handle of a task that cannot
+  fail holds it, and `task.check` returns it. A task with an error enum of its
+  own keeps that enum, which includes `task.Error` when the scope can end the
+  task before it runs (E311).
+  Fixture: `tests/pass/task-errors.crk`.
 
 `crank_lang/frontend/task_forms.py` rewrites the forms into existing statements before
 checking, so no backend has a task node and a program without the forms

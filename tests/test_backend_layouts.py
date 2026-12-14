@@ -65,11 +65,11 @@ class BackendLayoutTests(unittest.TestCase):
 
     def test_errors_enums_and_nested_offsets(self):
         for target in ('wasm32', 'native64'):
-            for payload in (VOID, Ty('u8'), Ty('i64')):
-                error = self.layouts.layout(Ty('error', payload), target)
-                self.assertEqual((error.size, error.alignment), (32, 8))
-                self.assertEqual([f.offset for f in error.fields], [0, 8, 24])
-                self.assertEqual(error.offset('error', 'len'), 16)
+            # The code of a variant of Units, 0 for success, then the value.
+            for payload, size, alignment, offsets in ((VOID, 8, 4, [0, 4]), (Ty('u8'), 8, 4, [0, 4]), (Ty('i64'), 16, 8, [0, 8])):
+                error = self.layouts.layout(Ty('error', payload, Ty('Units')), target)
+                self.assertEqual((error.size, error.alignment), (size, alignment))
+                self.assertEqual([(f.name, f.offset) for f in error.fields], list(zip(('failed', 'value'), offsets)))
             units = self.layouts.layout(Ty('Units'), target)
             self.assertEqual((units.size, units.offset('payload', 'empty')), (8, 4))
             choice = self.layouts.layout(Ty('Choice'), target)
@@ -83,9 +83,8 @@ class BackendLayoutTests(unittest.TestCase):
     def test_references_preserve_c_type_identity(self):
         array = self.layouts.representation(Ty('array', Ty('Padded'), 3))
         self.assertEqual(array.fields[0].representation, Array(Reference(Ty('Padded')), 3))
-        error = self.layouts.representation(Ty('error', Ty('Padded')))
-        self.assertEqual(error.fields[1].representation, Reference(Ty('str')))
-        self.assertEqual(error.fields[2].representation, Reference(Ty('Padded')))
+        error = self.layouts.representation(Ty('error', Ty('Padded'), Ty('Units')))
+        self.assertEqual(error.fields[1].representation, Reference(Ty('Padded')))
         enum = self.layouts.representation(Ty('Choice'))
         self.assertEqual([f.name for f in enum.fields[1].representation.fields], ['v_2', 'v_3'])
         self.assertEqual(enum.fields[1].representation.fields[1].representation, Reference(Ty('Padded')))

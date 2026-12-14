@@ -36,8 +36,10 @@ PRELUDE = '''
         '    }\\n'
         '}\\n')
     MAIN = (
+        'import "base:mem"\\n'
         'import shapes.{Pair,Outcome,identity,make,total,bump,wrap,weigh}\\n'
-        'fn run()->!i32 {\\n'
+        'error Error { include mem.Error }\\n'
+        'fn run()->Error!i32 {\\n'
         '    mut pair = make(identity(i32,3))\\n'
         '    bump(mut pair)\\n'
         '    mut data = try buffer(u8,2)\\n'
@@ -190,7 +192,9 @@ class RecheckCarryTests(unittest.TestCase):
                 'fn make(data:Buffer(u8))->Packet { return Packet{bytes:move data} }\\n'
                 'fn pick(a:ref Packet, b:ref Packet)->[]u8 { return view(a.bytes) }\\n'
                 'fn consume(packet:Packet) {}\\n'
-                'fn work()->!i32 {\\n'
+                'import "base:mem"\\n'
+                'error Error { include mem.Error }\\n'
+                'fn work()->Error!i32 {\\n'
                 '    let a0 = try buffer_fill(2,7 as u8) let a = make(move a0)\\n'
                 '    let b0 = try buffer_fill(2,9 as u8) let b = make(move b0)\\n'
                 '    let view = pick(a,b)\\n'
@@ -255,7 +259,7 @@ class RecheckCarryTests(unittest.TestCase):
 
             write()
             base = revision()
-            assert base is not None and len(base) == 2 and base == revision()
+            assert base is not None and len(base) == 3 and base == revision()
             write(SHAPES.replace('Outcome.Empty { return 1 }', 'Outcome.Empty { return 7 }'),
                   MAIN.replace('data[0] = 4', 'data[0] = 5'))
             assert revision() == base

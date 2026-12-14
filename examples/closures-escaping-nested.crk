@@ -1,17 +1,21 @@
-// Escaping closures returning void or !T, and a closure that owns another.
-fn checked(space: mut Arena, limit: i32) -> !own fn(i32) -> !i32 {
+// Escaping closures returning void or E!T, and a closure that owns another.
+import "base:mem"
+
+error Error { include mem.Error, include mem.ArenaError }
+
+fn checked(space: mut Arena, limit: i32) -> Error!own fn(i32) -> Error!i32 {
     return try closure_in(mut space, fn [copy limit](x) {
             let doubled = try checked_double(x, limit)
             return doubled
     })
 }
 
-fn checked_double(x: i32, limit: i32) -> !i32 {
+fn checked_double(x: i32, limit: i32) -> Error!i32 {
     let scratch = try buffer_reserve(i32, limit as usize)
     return x * 2
 }
 
-fn exercise() -> !void {
+fn exercise() -> Error!void {
     mut space = try arena(512)
     let tag: i32 = 9
     let say = try closure_in(mut space, fn [copy tag](x: i32) {
@@ -26,7 +30,7 @@ fn exercise() -> !void {
     })
 }
 
-fn main() -> !void {
+fn main() -> Error!void {
     try exercise()
     print("live", live_allocations())
 }

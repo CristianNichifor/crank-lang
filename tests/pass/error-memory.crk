@@ -58,7 +58,7 @@ fn reserve_in(space: mut Arena, bytes: usize) -> AppError!usize {
     return buffer_capacity(held)
 }
 
-fn in_arena() -> !void {
+fn in_arena() -> mem.ArenaError!void {
     mut space = try arena(64)
     print(reserve_in(mut space, 16) catch 0)
     let failed = reserve_in(mut space, 4096) catch |e| {

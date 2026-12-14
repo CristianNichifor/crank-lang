@@ -1,3 +1,7 @@
+import "base:mem"
+
+error Error { include mem.Error, Odd = "odd", Negative = "negative" }
+
 type Table { count: usize, cells: [4]i32 }
 
 fn mark(trace: mut [4]i32, at: usize, by: i32) { trace[at] += by }
@@ -44,7 +48,7 @@ fn leaves(stop: i32, trace: mut [4]i32) -> i32 {
     return total
 }
 
-fn owners(rounds: usize) -> !i32 {
+fn owners(rounds: usize) -> Error!i32 {
     mut total = 0
     for i in 0..rounds {
         mut held = try buffer_reserve(i32, 2)
@@ -71,8 +75,8 @@ fn matched(values: []i32) -> i32 {
     return total
 }
 
-fn halve(value: i32) -> !i32 {
-    if value % 2 != 0 { fail "odd" }
+fn halve(value: i32) -> Error!i32 {
+    if value % 2 != 0 { fail Error.Odd }
     return value / 2
 }
 
@@ -81,8 +85,8 @@ fn step(calls: mut i32, value: i32) -> i32 {
     return value
 }
 
-fn limit(value: i32) -> !i32 {
-    if value < 0 { fail "negative" }
+fn limit(value: i32) -> Error!i32 {
+    if value < 0 { fail Error.Negative }
     return value
 }
 

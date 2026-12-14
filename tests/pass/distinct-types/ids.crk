@@ -1,3 +1,5 @@
+import "base:mem"
+
 pub distinct type UserId = u64 { wrap, unwrap }
 pub distinct type Ticket = u64
 pub distinct type Packet = Buffer(u8) { base }
@@ -5,7 +7,7 @@ pub distinct type Packet = Buffer(u8) { base }
 export fn ticket(seed: u64) -> Ticket { return Ticket.wrap(seed * 31) }
 export fn redeem(t: Ticket) -> u64 { return Ticket.unwrap(t) }
 
-export fn packet(length: usize, fill: u8) -> !Packet {
+export fn packet(length: usize, fill: u8) -> mem.Error!Packet {
     mut bytes = try buffer(u8, length)
     for i in 0..length {
         bytes[i] = fill

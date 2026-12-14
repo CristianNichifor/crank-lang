@@ -1,5 +1,7 @@
 // expect: E160
-fn main() -> !void {
+import "base:mem"
+
+fn main() -> mem.ArenaError!void {
     mut space = try arena(64)
     let items = try buffer_reserve(i32, 2)
     let f = try closure_in(mut space, fn [move items](x: i32) -> i32 { return x })

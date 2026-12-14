@@ -173,7 +173,7 @@ def compile_text(path, text, *, imported=False):
         if count and len(node.children) - 1 == len(callee.attrs["params"]) > count: found.explicit[node.token.start] = count
     checker.program_only = True
     try:
-        emitter = CBackend(checker)
+        emitter = CBackend(checker, whole=True)
         emitter.report_traps()
         emitter.source_site = lambda: '"SITE"'
         source, manifest = emitter.generate()
@@ -191,7 +191,7 @@ def compile_text(path, text, *, imported=False):
         results = []
         for inline in (True, False):  # inlining also removes functions that nothing calls, such as a library's
             try:
-                emitter = Direct(checker, inline_calls=inline)
+                emitter = Direct(checker, inline_calls=inline, whole=True)
                 emitter.trap_reports = True
                 binary, manifest = emitter.generate()
                 results.append((bytes(binary), repr(manifest)))

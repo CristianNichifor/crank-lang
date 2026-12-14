@@ -13,10 +13,11 @@ from crank_lang.ir.ir import lower
 from crank_lang.frontend.modules import compile_path
 
 ROOT = Path(__file__).resolve().parent.parent
-HELPERS = """fn spend(n: i32) -> !i32 { if n == 0 { fail "spent" } return n - 1 }
+HELPERS = """error Error { Spent = "spent" }
+fn spend(n: i32) -> Error!i32 { if n == 0 { fail Error.Spent } return n - 1 }
 fn note(n: i32) {}
 """
-# Each body belongs to fn f(n: i32) -> !i32.
+# Each body belongs to fn f(n: i32) -> Error!i32.
 ENDLESS = {
     "sequence": "let next = try f(n + 1) return next",
     "nested argument": "note(try f(n)) return 1",
@@ -54,7 +55,7 @@ def code(source):
 
 
 def program(body):
-    return f"{HELPERS}fn f(n: i32) -> !i32 {{ {body} }}\nfn g(n: i32) -> !i32 {{ return f(n) }}\nfn main() {{ print(f(1) catch 0) }}\n"
+    return f"{HELPERS}fn f(n: i32) -> Error!i32 {{ {body} }}\nfn g(n: i32) -> Error!i32 {{ return f(n) }}\nfn main() {{ print(f(1) catch 0) }}\n"
 
 
 MUTUAL = "fn f(n: i32) -> i32 {{ {first} }}\nfn g(n: i32) -> i32 {{ {second} }}\nfn h(n: i32) -> i32 {{ {third} }}\nfn main() {{ print(f(1)) }}\n"
@@ -138,7 +139,7 @@ class MutualRecursionTests(unittest.TestCase):
 class SelfRecursionTests(unittest.TestCase):
     def test_every_path_recurses(self):
         for name, body in ENDLESS.items():
-            with self.subTest(name): self.assertEqual(code(program(body)), ("E712", 3))
+            with self.subTest(name): self.assertEqual(code(program(body)), ("E712", 4))
 
     def test_a_path_that_may_stop_is_legal(self):
         for name, body in LEGAL.items():

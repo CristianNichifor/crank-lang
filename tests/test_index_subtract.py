@@ -10,12 +10,16 @@ ROOT = Path(__file__).resolve().parents[1]
 
 SOURCE = """module tests.index_subtract
 
+import "base:mem"
+
+error Error { include mem.Error }
+
 fn put(out: mut []u8, end: usize) -> u8 {
     out[end - 1] = 7
     return out[end - 2]
 }
 
-fn main() -> !i32 {
+fn main() -> Error!i32 {
     mut scratch = try buffer(u8, 4)
     print(put(mut scratch, 4))
     print(put(mut scratch, END))

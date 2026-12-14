@@ -5,6 +5,7 @@ branches and unused functions. W001 means unsupported lowering, never fallback.
 """
 from dataclasses import replace
 from pathlib import Path
+import copy
 import json
 import math
 import struct
@@ -15,7 +16,7 @@ from crank_lang.backends.shared.backend_ops import report_path
 from crank_lang.backends.shared.backend_cleanup import join_owners
 from crank_lang.backends.shared.backend_sequence import plan_eager, plan_assignment, plan_return, StepKind
 from crank_lang.backends.direct_wasm.wasm_binary import memory_init, memory_op, Module, OP, BLOCK_VOID, VALTYPE, uleb, local_get, local_set, local_tee, global_get, global_set, const, call, call_indirect
-from crank_lang.backends.shared.backend_arena import uses_arena, uses_fixed_regions
+from crank_lang.backends.shared.backend_arena import uses_arena, uses_fixed_regions, without_unused_arena
 from crank_lang.ir.float_facts import never_negative, record_binding
 from crank_lang.backends.shared.backend_layouts import BackendLayouts, niche_tag
 from crank_lang.integer_types import INTEGER_TYPES, LANGUAGE_INTEGERS
@@ -86,7 +87,7 @@ class DirectWasmBackend:
     trap_reports = False
     def __init__(self, checker, *, profile="hosted", wasm_memory_pages=None, memory_limit=None, fuse_try_push=True,
                  inline_numeric=True, elide_frames=True, inline_calls=True, _owned_lowering=False,
-                 wasi=False):
+                 wasi=False, whole=False):
         self.wasi = wasi
         from crank_lang.frontend.frontend import reject_foreign_features
         reject_foreign_features(checker.program if not hasattr(checker, "exports") else checker, "Direct Wasm")
@@ -133,10 +134,18 @@ class DirectWasmBackend:
         check_base_modules(self.ir)
         if profile == "freestanding":
             self.ir, self.reachability = prepare_freestanding(self.ir)
-        self.ir = drop_unused_parsers(self.ir)
+        self.program = drop_unused_parsers(self.ir)
+        self._start(whole)
+
+    def _start(self, whole):
+        """Begin an empty module of self.program; whole keeps the functions that no entry reaches."""
+        self.ir = self.program
         self.arena_enabled = uses_arena(self.ir)
+        if self.arena_enabled and not whole:
+            used = without_unused_arena(self.ir, (self.float_formatter or {}).values())
+            if used is not self.ir: self.ir, self.arena_enabled = used, False
         self.region_enabled = uses_fixed_regions(self.ir)
-        self.region_only = profile == "freestanding" and self.region_enabled
+        self.region_only = self.profile == "freestanding" and self.region_enabled
         self.module = Module()
         self.functions = {}
         self.helpers = {}
@@ -446,11 +455,11 @@ class DirectWasmBackend:
         if "main" in self.ir.functions:
             fn = self.ir.functions["main"]
             if fn.attrs["params"] or fn.attrs.get("using") or not entry_result(fn.attrs["return"]):
-                self.fail(fn, "main must take no parameters or capability and return void, i32, !void, !i32, E!void or E!i32")
+                self.fail(fn, "main must take no parameters or capability and return void, i32, E!void or E!i32")
             if fn.attrs["return"].name == "error" and self.profile == "hosted":
                 self.intern_string("\n", fn)
-                # A typed main is the only reader of its enum's messages.
-                for message in error_messages(self.ir.records, fn.attrs["return"]) or ():
+                # A fallible main is the only reader of its enum's messages.
+                for message in error_messages(self.ir.records, fn.attrs["return"]):
                     self.intern_string(message, fn)
         if self.ir.exports and self.profile != "freestanding":
             from crank_lang.backends.direct_wasm.wasm_c_exports import needs_memory
@@ -484,7 +493,18 @@ class DirectWasmBackend:
             self.helpers[key] = index
         return self.helpers[key]
 
+    left_out = None  # the only functions to emit, in the copy that checks them
+
+    def check_left_out(self):
+        """Emit the functions that the module leaves out into another one, for their diagnostics."""
+        checker = copy.copy(self)
+        checker.left_out = self.program.functions.keys() - self.ir.functions.keys()
+        checker.frameless, checker.float_writers = set(), {}
+        checker._start(whole=True)
+        checker.generate()
+
     def generate(self):
+        if self.ir is not self.program: self.check_left_out()
         self.validate()
         if self.wasi:
             from crank_lang.backends.shared.wasi_target import install_wasi_imports
@@ -537,7 +557,6 @@ class DirectWasmBackend:
             self.internal_result_ids = frozenset(id(self.ir.functions[name]) for name in self.internal_results)
             if self.internal_results:
                 self.result_globals = {ty: self.module.declare_global(ty, 0) for ty in ("i32", "i64")}
-                self.failure_globals = (self.module.declare_global("i32", 0), self.module.declare_global("i64", 0))
             for data, offset in self.strings.items():
                 if data:
                     self.module.add_data(offset, data)
@@ -560,6 +579,7 @@ class DirectWasmBackend:
             cyclic = call_cycle_functions(self.ir)
         emitted = {}
         for name, fn in self.ir.functions.items():
+            if self.left_out is not None and name not in self.left_out: continue
             if self.memory:
                 from crank_lang.backends.direct_wasm.direct_wasm_memory import MemoryEmitter
                 emitter = MemoryEmitter(self, fn)
@@ -578,6 +598,7 @@ class DirectWasmBackend:
             # typing valid for branch-only returns without inventing a value.
             if not self.memory and fn.attrs["return"] != VOID: code += OP["unreachable"]
             emitted[self.functions[name]] = wasm_inline.Function(*self.signature(fn), emitter.locals, code)
+        if self.left_out is not None: return None
         unreferenced = set()
         if self.inline_calls:
             # Wrappers and the run entry call these; nothing else outside
@@ -975,8 +996,6 @@ class FunctionEmitter:
         mul keeps the low 32 bits, so only rotates need code around the opcode."""
         if name == "float.sqrt": return self.eager(args) + OP[f"{ty.name}.sqrt"]
         if name in INT_WIDE_INTRINSICS: return self.wide_arithmetic(name, args, ty)
-        if name in INT_CHECKED_INTRINSICS:
-            self.backend.fail(args[0], f"{name} must be the direct operand of try in an error-returning function")
         carrier, bits = INTEGER_TYPES[ty.name].wasm_value, INTEGER_TYPES[ty.name].bits
         if name == "int.truncate":
             wide = INTEGER_TYPES[args[1].attrs["resolved"].name].wasm_value == "i64"
@@ -1466,14 +1485,14 @@ def _build(checker, output, *, profile, wasm_memory_pages, fuse_try_push, _owned
     if profile == "freestanding" or wasm_memory_pages is not None or has_wasm_evidence(output):
         with TemporaryDirectory(dir=output, prefix=".wasm-build-") as staging:
             staging = Path(staging)
-            artifacts = _write_artifacts(staging, binary, manifest, emitter.ir)
+            artifacts = _write_artifacts(staging, binary, manifest, emitter.program)
             if profile == "freestanding":
                 artifacts.append(write_profile_evidence(staging, "direct", emitter.reachability, binary, profile_verified))
             if wasm_memory_pages is not None:
                 artifacts.append(write_memory_evidence(staging, binary, memory_verified))
             artifacts = [artifact.replace(output / artifact.name) for artifact in artifacts]
     else:
-        artifacts = _write_artifacts(output, binary, manifest, emitter.ir)
+        artifacts = _write_artifacts(output, binary, manifest, emitter.program)
     if no_trap:
         artifacts.append(no_trap_wasm_evidence(output, binary))
     else:

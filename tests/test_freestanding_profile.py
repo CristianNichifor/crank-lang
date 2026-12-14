@@ -42,13 +42,15 @@ console.log(JSON.stringify({imports, values}));
 """
 
 PURE = """
+    import "base:mem"
+    error Error { include mem.Error, E = "@@" }
     type Pair { data: [2]i32 }
     context Offset { n: i32 }
     fn adjusted(pair: Pair) -> i32 using Offset {
         return pair.data[1] + context.n
     }
-    fn answer(x: i32) -> !i32 {
-        if x < 0 { fail "@@" }
+    fn answer(x: i32) -> Error!i32 {
+        if x < 0 { fail Error.E }
         with Offset = Offset {n: 2} {
             return adjusted(Pair {data: [2]i32 {3, x}})
         }
@@ -58,10 +60,10 @@ PURE = """
         return count(n - 1) + 1
     }
     export extern "C" fn probe(x: i32) -> i32 { return (answer(x) catch -64) + count(2) }
-    fn main() -> !i32 { return try answer(-1) }
+    fn main() -> Error!i32 { return try answer(-1) }
     test "pure export" { assert_eq(probe(38), 42) }
     fn __test_unreachable() { print(live_allocations()) }
-    fn unused() -> !Buffer(u8) { return buffer(u8, 8) }
+    fn unused() -> Error!Buffer(u8) { return try buffer(u8, 8) }
 """
 
 
@@ -192,6 +194,16 @@ export extern "C" fn probe() -> i32 { return leaf() }
                     self.assertEqual(caught.exception.diagnostic.code, 'P001')
                     self.assertGreater(caught.exception.diagnostic.token.line, 0)
 
+    def test_an_export_of_a_region_program_cannot_fail(self):
+        ir = self.checked('import "base:mem"\nexport extern "C" fn left(base: usize) -> mem.ArenaError!usize {\n    unsafe {\n'
+                          '        mut space = try arena_from_address(base, 64)\n        return arena_remaining(mut space)\n    }\n}\n')
+        for engine in ENGINES:
+            with self.subTest(engine=engine):
+                with self.assertRaises(Fault) as caught:
+                    self.build(engine, ir, self.directory / engine, profile='freestanding')
+                self.assertEqual(caught.exception.diagnostic.code, 'P001')
+                self.assertIn('external results that can fail are unavailable', caught.exception.diagnostic.message)
+
     def test_unknown_intrinsic_in_concrete_ir_fails_closed(self):
         ir = self.checked('fn main() { assert(true) }')
         # Model a future intrinsic that passes ordinary checking but has no
@@ -277,7 +289,7 @@ export extern "C" fn probe() -> i32 { return leaf() }
 
     def test_cli_target_and_api_compatibility(self):
         source = self.directory / 'entry.crk'
-        source.write_text('fn main() -> !i32 { return 7 }')
+        source.write_text('error Error { Failed }\nfn main() -> Error!i32 { return 7 }')
         out = self.directory / 'cli'
 
         def cli(*args):

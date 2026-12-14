@@ -2,20 +2,24 @@
 // output: "0\nc\n0\nv\n1\nc\n1\nv\n1\nc!\ncaught\n0\nv!\ncaught\n1\n9\n7\n"
 // Indexed destinations of push/pop/grow evaluate exactly once and before later
 // operands, on legacy-constructed copyable buffers, including try exits.
+import "base:mem"
+
+error Error { include mem.Error, include mem.PopError, Late = "late" }
+
 fn at(i: usize) -> usize { print(i) return i }
 fn val(v: u8) -> u8 { print("v") return v }
-fn cap(n: usize) -> !usize { print("c") return n }
-fn bad_u8() -> !u8 { print("v!") fail "late" }
-fn bad_cap() -> !usize { print("c!") fail "late" }
-fn late_grow(slots: mut [2]Buffer(u8)) -> !void {
+fn cap(n: usize) -> Error!usize { print("c") return n }
+fn bad_u8() -> Error!u8 { print("v!") fail Error.Late }
+fn bad_cap() -> Error!usize { print("c!") fail Error.Late }
+fn late_grow(slots: mut [2]Buffer(u8)) -> Error!void {
     try buffer_grow(mut slots[at(1)], try bad_cap())
     return
 }
-fn late_push(slots: mut [2]Buffer(u8)) -> !void {
+fn late_push(slots: mut [2]Buffer(u8)) -> Error!void {
     try buffer_push(mut slots[at(0)], try bad_u8())
     return
 }
-fn work() -> !void {
+fn work() -> Error!void {
     mut slots = [2]Buffer(u8) {try buffer(u8, 1), try buffer(u8, 0)}
     try buffer_grow(mut slots[at(0)], try cap(3))
     try buffer_push(mut slots[at(0)], val(7))
@@ -31,7 +35,7 @@ fn work() -> !void {
     print(slots[0][1])
     return
 }
-fn main() -> !void {
+fn main() -> Error!void {
     try work()
     assert_eq(live_allocations(), 0)
     return

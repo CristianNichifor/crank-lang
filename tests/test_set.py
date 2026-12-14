@@ -20,9 +20,6 @@ SET = 'import "core:set"\n'
 ERRORS = """import "core:map" as maps
 fn invalid() -> maps.Error!bool { fail maps.Error.InvalidUtf8 }
 fn oom_b() -> maps.Error!bool { fail maps.Error.OutOfMemory }
-fn too_large() -> !void { fail "map too large" }
-fn oom() -> !void { fail "allocation failed" }
-fn ok() -> !void { return }
 """
 
 
@@ -71,7 +68,7 @@ class SetTests(unittest.TestCase):
     def test_duplicates_return_false_without_allocating(self):
         # Every probe step returns a distinct negative code on failure.
         ir = self.source(SET + ERRORS + ascii_key() + """
-fn run() -> !i64 {
+fn run() -> maps.Error!i64 {
     mut s = try set.create(2)
     mut i: u32 = 0
     while i < 40 {
@@ -95,7 +92,7 @@ fn run() -> !i64 {
     return set.size(mut s) as i64
 }
 export extern "C" fn probe() -> i64 { return run() catch -100 }
-fn main() -> !void {
+fn main() -> maps.Error!void {
     print(try run())
     print(live_allocations())
     return
@@ -110,7 +107,7 @@ fn main() -> !void {
 
     def test_invalid_utf8_is_an_error_and_changes_nothing(self):
         ir = self.source(SET + ERRORS + """
-fn run() -> !i64 {
+fn run() -> maps.Error!i64 {
     mut s = try set.create(0)
     if !(try set.insert(mut s, view([2]u8 {104, 105}))) { return -1 }
     let live = live_allocations()
@@ -133,7 +130,7 @@ fn run() -> !i64 {
     return set.size(mut s) as i64
 }
 export extern "C" fn probe() -> i64 { return run() catch -100 }
-fn main() -> !void {
+fn main() -> maps.Error!void {
     print(try run())
     return
 }
@@ -151,7 +148,7 @@ fn main() -> !void {
 
     def test_stored_keys_are_independent_owned_copies(self):
         ir = self.source(SET + ERRORS + """
-fn run() -> !i64 {
+fn run() -> maps.Error!i64 {
     mut s = try set.create(4)
     mut word = try buffer(u8, 3)
     word[0] = 97
@@ -169,7 +166,7 @@ fn run() -> !i64 {
     return set.size(mut s) as i64
 }
 export extern "C" fn probe() -> i64 { return run() catch -100 }
-fn main() -> !void {
+fn main() -> maps.Error!void {
     print(try run())
     return
 }
@@ -192,7 +189,7 @@ fn main() -> !void {
 fn words() -> [{len(flat)}]u8 {{
     return {array(flat)}
 }}
-fn run() -> !i64 {{
+fn run() -> maps.Error!i64 {{
     mut s = try set.create(1)
     let all = words()
     mut i: usize = 0
@@ -212,7 +209,7 @@ fn run() -> !i64 {{
     return set.size(mut s) as i64
 }}
 export extern "C" fn probe() -> i64 {{ return run() catch -100 }}
-fn main() -> !void {{
+fn main() -> maps.Error!void {{
     print(try run())
     print(live_allocations())
     return
@@ -226,10 +223,13 @@ fn main() -> !void {{
 
     def test_create_limits(self):
         ir = self.source(SET + ERRORS + """
-fn made(n: usize) -> !void {
+error Error { include maps.Error, Bad = "bad" }
+fn too_large() -> Error!void { fail Error.MapTooLarge }
+fn ok() -> Error!void { return }
+fn made(n: usize) -> Error!void {
     mut s = try set.create(n)
-    if set.size(mut s) != 0 { fail "bad" }
-    if !(try set.insert(mut s, view([1]u8 {120}))) { fail "bad" }
+    if set.size(mut s) != 0 { fail Error.Bad }
+    if !(try set.insert(mut s, view([1]u8 {120}))) { fail Error.Bad }
     return
 }
 export extern "C" fn probe() -> i32 {
@@ -243,7 +243,7 @@ export extern "C" fn biggest() -> i32 {
     if made(1048576) == ok() { return 1 }
     return 0
 }
-fn main() -> !void {
+fn main() -> maps.Error!void {
     print(probe())
     return
 }
@@ -257,35 +257,44 @@ fn main() -> !void {
         # Three-page guests: fill until allocation failure; only that error may
         # occur, every acknowledged key stays present and the size is exact.
         ir = self.source(SET + ERRORS + """
+error Error {
+    include maps.Error,
+    Duplicate = "duplicate",
+    Lost = "lost",
+    Phantom = "phantom",
+    Size = "size",
+    Dup = "dup",
+    DupAlloc = "dup alloc",
+}
 fn key(i: u32) -> [5]u8 {
     return [5]u8 {107, (48 + i / 1000 % 10) as u8, (48 + i / 100 % 10) as u8,
                   (48 + i / 10 % 10) as u8, (48 + i % 10) as u8}
 }
-fn fill(s: mut set.Set, from: u32) -> !u32 {
+fn fill(s: mut set.Set, from: u32) -> Error!u32 {
     mut i = from
     while i < 9999 {
         let added = set.insert(mut s, view(key(i)))
         if added == oom_b() { return i }
-        if !(try added) { fail "duplicate" }
+        if !(try added) { fail Error.Duplicate }
         i += 1
     }
     return i
 }
-fn check(s: mut set.Set, count: u32) -> !void {
+fn check(s: mut set.Set, count: u32) -> Error!void {
     mut i: u32 = 0
     while i < count {
-        if !set.has(mut s, view(key(i))) { fail "lost" }
+        if !set.has(mut s, view(key(i))) { fail Error.Lost }
         i += 1
     }
-    if set.has(mut s, view(key(count))) { fail "phantom" }
-    if set.size(mut s) != count as usize { fail "size" }
+    if set.has(mut s, view(key(count))) { fail Error.Phantom }
+    if set.size(mut s) != count as usize { fail Error.Size }
     // Duplicates still answer false without allocating, even when full.
     let live = live_allocations()
-    if count > 0 and (try set.insert(mut s, view(key(0)))) { fail "dup" }
-    if live_allocations() != live { fail "dup alloc" }
+    if count > 0 and (try set.insert(mut s, view(key(0)))) { fail Error.Dup }
+    if live_allocations() != live { fail Error.DupAlloc }
     return
 }
-fn run() -> !i64 {
+fn run() -> Error!i64 {
     mut s = try set.create(1)
     let first = try fill(mut s, 0)
     try check(mut s, first)
@@ -307,13 +316,13 @@ export extern "C" fn probe() -> i64 {
             self.assertTrue(all(v >= 50 for v in values), (engine, values))
 
     def test_internals_stay_private(self):
-        base = SET + 'fn main() -> !void {\n    mut s = try set.create(1)\n'
+        base = SET + 'import "core:map"\nfn main() -> map.Error!void {\n    mut s = try set.create(1)\n'
         for body in ['    let m = s.members\n', '    s.members = s.members\n',
                      '    print(s.members)\n',
                      '    let set.Set {members: m} = move s\n']:
             self.rejected(base + body + '    return\n}\n', {'E206'})
         self.rejected(SET + 'import "core:map"\n'
-                            'fn main() -> !void {\n'
+                            'fn main() -> map.Error!void {\n'
                             '    let s = set.Set {members: try map.new(bool, 1)}\n'
                             '    return\n'
                             '}\n', {'E206'})

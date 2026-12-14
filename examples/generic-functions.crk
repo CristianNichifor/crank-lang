@@ -1,11 +1,14 @@
 module demo.generic_functions
 import "core:fixed_buffers"
+import "base:mem"
+
+error Error { include fixed_buffers.Error, include mem.Error }
 
 type Sample(comptime T: Type) { value: T }
 
-fn index_error() -> !i32 { fail "index out of range" }
+fn index_error() -> fixed_buffers.Error!i32 { fail fixed_buffers.Error.SlotOutOfRange }
 
-fn main() -> !void {
+fn main() -> Error!void {
     mut numbers = try fixed_buffers.filled(i32, 3, 7)
     let first = try fixed_buffers.get(mut numbers, 0)
     let last = try fixed_buffers.get(mut numbers, 2)

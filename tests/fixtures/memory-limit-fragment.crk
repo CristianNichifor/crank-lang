@@ -1,11 +1,13 @@
 // Live bytes, not address space: the moved-out middle block leaves a hole too
 // small for d, yet only a + c + d = 1008 + 1008 + 1504 bytes (16-byte rounding)
 // are live, so the outcome matches an unfragmented heap.
+import "base:mem"
+
 fn consume(data: Buffer(u8)) -> usize {
     return data.len
 }
 
-fn fragment() -> !i32 {
+fn fragment() -> mem.Error!i32 {
     let a = try buffer_fill(1000, 1 as u8)
     let b = try buffer_fill(1000, 2 as u8)
     let c = try buffer_fill(1000, 3 as u8)
@@ -14,7 +16,7 @@ fn fragment() -> !i32 {
     return (a[999] + c[999] + d[1499]) as i32 + hole as i32
 }
 
-fn allocation_failed() -> !i32 { fail "allocation failed" }
+fn allocation_failed() -> mem.Error!i32 { fail mem.Error.OutOfMemory }
 
 fn main() {
     let result = fragment()

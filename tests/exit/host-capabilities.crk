@@ -1,6 +1,7 @@
 // exit: 0
 // output: "rw 1 0 0 1\nhost io\n"
 import "core:host" as core_host
+import "core:io" as io_errors
 
 fn bit(value: bool) -> i32 {
     if value { return 1 }
@@ -22,7 +23,7 @@ fn probe(host: core_host.Host) -> i32 {
     return read * 1000 + narrowed(core_host.take_stdout(move host))
 }
 
-fn main(host: core_host.Host) -> !void {
+fn main(host: core_host.Host) -> io_errors.Error!void {
     print("rw", bit(core_host.can_read(host.stdin)), bit(core_host.can_write(host.stdin)), bit(core_host.can_read(host.stdout)), bit(core_host.can_write(host.stdout)))
     with IO = core_host.stdio(host) {
         try write_stdout([8]u8 { 104, 111, 115, 116, 32, 105, 111, 10 })

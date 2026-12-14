@@ -1,5 +1,8 @@
 // A str is a pointer and a length to static bytes, so a Buffer or a List stores it like a number.
 import "core:owned_list"
+import "base:mem"
+
+error Error { include mem.ArenaError, include mem.PopError, include mem.SlabError }
 
 enum Kind { Whole { low: u64, high: u64 }, Choice { first: str, second: str }, Free(str), Any }
 
@@ -26,7 +29,7 @@ fn total(rows: []Field) -> usize {
 
 fn first_name(rows: []Field) -> []u8 { return view(rows[0].name) }
 
-fn strings() -> !void {
+fn strings() -> Error!void {
     mut words = try buffer_fill(2, "fill")
     buffer_grow(mut words, 5) catch print("full")
     try buffer_push(mut words, "port")
@@ -39,7 +42,7 @@ fn strings() -> !void {
     assert(copy[2] == "port" and copy[0] != copy[1])
 }
 
-fn records() -> !void {
+fn records() -> Error!void {
     mut rows = try owned_list.new(Field)
     for i in 0..5 {
         try owned_list.push(Field, mut rows, row("port", Kind.Whole { low: i as u64, high: 9 }))
@@ -55,7 +58,7 @@ fn records() -> !void {
     print(kept.name, kept.aliases[0])
 }
 
-fn nested() -> !void {
+fn nested() -> Error!void {
     mut space = try arena(4096)
     mut fields = try arena_reserve(mut space, Field, 2)
     try buffer_push(mut fields, row("deep", Kind.Any))
@@ -66,7 +69,7 @@ fn nested() -> !void {
     }
 }
 
-fn owners() -> !void {
+fn owners() -> Error!void {
     mut groups = try buffer_reserve(Group, 1)
     try buffer_push(mut groups, Group { title: "old", fields: try buffer_reserve(Field, 0) })
     let before = groups[0].title
@@ -79,7 +82,7 @@ fn owners() -> !void {
 
 fn release(rows: owned_list.List(Field)) {}
 
-fn main() -> !void {
+fn main() -> Error!void {
     try strings()
     try records()
     try nested()

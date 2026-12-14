@@ -124,7 +124,7 @@ Rules:
   `base_mut` is the only spelling, which makes every invariant-breaking site
   greppable.
 - W4. Validation is not the compiler's job. A module that guarantees an
-  invariant exports a fallible factory (`fn parse(b: []u8) -> !SafePath`) and
+  invariant exports a fallible factory (`fn parse(b: []u8) -> Error!SafePath`) and
   keeps `wrap` private: Parse-Don't-Validate with the parser as the only
   door. W400 warns when such a module also exports `wrap`.
 - W5. Generic code keeps its defining module's authority (SPEC.md:848-850):
@@ -143,7 +143,7 @@ exported operations and the functions of its module that call `wrap`.
 
 - C1. **No implicit conversion.** `Name` and `Base` are different types at
   every typed boundary: argument, return, field, binding, element, `catch`
-  fallback and success wrapping into `!T` (SPEC.md:652-653). A mismatch is
+  fallback and success wrapping into `E!T` (SPEC.md:652-653). A mismatch is
   E400 with a hint naming `Name.wrap` or `Name.unwrap`. Two distinct types
   over one base do not convert to each other.
 - C2. **No cast.** `as` to or from a distinct type is E400, also when the base
@@ -232,11 +232,11 @@ token slice did, SPEC.md:792-796).
 ```
 // core/path.crk (proposal)
 pub distinct type SafePath = Buffer(u8) { base }
-export fn parse(space: mut Allocator, raw: []u8) -> !SafePath
+export fn parse(space: mut Allocator, raw: []u8) -> Error!SafePath
 
 // core/untrusted.crk (proposal)
 pub distinct type UntrustedText = text.Text
-export fn escape_html(space: mut Allocator, t: ref UntrustedText) -> !text.Text
+export fn escape_html(space: mut Allocator, t: ref UntrustedText) -> mem.Error!text.Text
 ```
 
 - `SafePath` exports `base` only: callers read the validated bytes but never
@@ -273,8 +273,8 @@ unchanged.
 ```
 pub distinct type SqlQuery = text.Text
 export fn query(comptime fragment: str) -> SqlQuery
-export fn bind_text(q: SqlQuery, value: ref UntrustedText) -> !SqlQuery
-export fn bind_i64(q: SqlQuery, value: i64) -> !SqlQuery
+export fn bind_text(q: SqlQuery, value: ref UntrustedText) -> mem.Error!SqlQuery
+export fn bind_i64(q: SqlQuery, value: i64) -> mem.Error!SqlQuery
 ```
 
 The builder module keeps `wrap` private. Its only entry for code text is a

@@ -1,5 +1,9 @@
 // A function that can fail returns a view of its input: E![]T and E!Record
 // with read-only view fields borrow what the bare view or record would.
+import "base:mem"
+
+error Error { include mem.Error, Short = "short" }
+
 error Bad {
     Short,
     NoSpace,
@@ -62,10 +66,10 @@ fn either(line: []u8, other: []u8) -> Bad!Entry {
     return entry(line, 1) catch Entry { service: other, rest: other[0..0], number: 0 }
 }
 
-fn plain(line: []u8) -> ![]u8 {
+fn plain(line: []u8) -> Error![]u8 {
     return word(line) catch |e| {
         match e {
-            Bad.Short { fail "short" }
+            Bad.Short { fail Error.Short }
             Bad.NoSpace { return line }
         }
     }
@@ -90,7 +94,7 @@ fn total(text: []u8) -> u64 {
     return sum_all
 }
 
-fn owned() -> !u64 {
+fn owned() -> Error!u64 {
     mut data = try buffer_fill(6, 'x')
     data[2] = ' '
     let found = entry(view(data), 3) catch return 0

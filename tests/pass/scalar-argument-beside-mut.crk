@@ -1,3 +1,7 @@
+import "base:mem"
+
+error Error { include task.Error, include mem.Error, Negative = "negative" }
+
 type Reader { start: usize, end: usize, items: Buffer(i32) }
 type Pair { left: Buffer(i32), right: Buffer(i32), count: i32 }
 type Writer { out: mut []u8, at: usize }
@@ -33,13 +37,13 @@ fn sum(xs: []i32) -> i32 {
 
 fn sum_buffer(xs: ref Buffer(i32)) -> i32 { return sum(view(xs)) }
 
-fn checked(x: i32) -> !i32 {
-    if x < 0 { fail "negative" }
+fn checked(x: i32) -> Error!i32 {
+    if x < 0 { fail Error.Negative }
     return x
 }
 
 // The callee moves the storage the argument was read from.
-fn grow_and_push(xs: mut Buffer(i32), n: usize, last: i32) -> !void {
+fn grow_and_push(xs: mut Buffer(i32), n: usize, last: i32) -> Error!void {
     try buffer_grow(mut xs, n * 4)
     try buffer_push(mut xs, last + n as i32)
 }
@@ -59,11 +63,11 @@ fn both(a: mut i32, n: i32, b: mut i32) {
     b += n
 }
 
-fn add_generic(comptime T: Type, xs: mut Buffer(T), item: T) -> !void { try buffer_push(mut xs, item) }
-fn reserve_more(comptime T: Type, xs: mut Buffer(T)) -> !void { try buffer_grow(mut xs, xs.len * 2) }
+fn add_generic(comptime T: Type, xs: mut Buffer(T), item: T) -> Error!void { try buffer_push(mut xs, item) }
+fn reserve_more(comptime T: Type, xs: mut Buffer(T)) -> Error!void { try buffer_grow(mut xs, xs.len * 2) }
 fn grow_by_size(comptime T: Type, x: mut T) where T: Grow { Grow.grow(mut x, Grow.size(x)) }
 
-fn buffers() -> !void {
+fn buffers() -> Error!void {
     mut xs = try buffer_reserve(i32, 1)
     try buffer_push(mut xs, xs.len as i32 + 5)
     for _ in 0..4 {
@@ -109,7 +113,7 @@ fn buffers() -> !void {
     r.items[1] = 1
 }
 
-fn fields() -> !void {
+fn fields() -> Error!void {
     mut p = Pair { left: try buffer_fill(2, 1), right: try buffer_fill(2, 2), count: 0 }
     cell(mut p.count, p.left[p.count as usize])
     cell(mut p.count, p.count)
@@ -165,19 +169,19 @@ fn count() using Counter {
     assert_eq(context.last, 9)
 }
 
-fn bytes() -> !void {
+fn bytes() -> Error!void {
     mut b = try bytebuf_with_capacity(2)
     try bytebuf_append_slice(mut b, "ab")
     try bytebuf_reserve(mut b, bytebuf_len(b) + 4)
     assert(bytebuf_capacity(b) >= 6)
 }
 
-fn add_task(total: mut i64, n: i64) -> !i64 {
+fn add_task(total: mut i64, n: i64) -> Error!i64 {
     total += n
     return n
 }
 
-fn tasks() -> !i64 {
+fn tasks() -> Error!i64 {
     mut total: i64 = 3
     try task_scope all = task.scope(task.sequential(), task.Policy.fail_fast) {
         let a = try spawn all, add_task(mut total, total + 1)
@@ -186,12 +190,12 @@ fn tasks() -> !i64 {
     return total
 }
 
-fn failing() -> !void {
+fn failing() -> Error!void {
     mut xs = try buffer_fill(2, -1)
     cell(mut xs[0], try checked(xs[1]))
 }
 
-fn main() -> !void {
+fn main() -> Error!void {
     try buffers()
     try fields()
     try bytes()
@@ -201,7 +205,7 @@ fn main() -> !void {
     assert_eq(hops([4]usize { 1, 2, 3, 1 }), 12)
     with Counter = Counter { n: 2, last: 1 } { count() }
     assert_eq(try tasks(), 21)
-    failing() catch |e| { print(e) }
+    failing() catch |e| { print(error_message(e)) }
     assert_eq(live_allocations(), 0)
     print("settled")
 }

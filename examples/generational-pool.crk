@@ -1,6 +1,9 @@
 import "core:pool"
+import "base:mem"
 
-fn exercise() -> !i32 {
+error Error { include mem.Error, include pool.Error }
+
+fn exercise() -> Error!i32 {
     mut left = try pool.new(Buffer(u8))
     mut right = try pool.new(Buffer(u8))
     let stale = try pool.insert(mut left, try buffer_fill(2, 17 as u8))
@@ -21,7 +24,7 @@ fn exercise() -> !i32 {
     ((try pool.get_ref(ref right, foreign))[0] as i32)
 }
 
-fn main() -> !void {
+fn main() -> Error!void {
     let score = try exercise()
     assert_eq(score, 51)
     assert_eq(live_allocations(), 0)

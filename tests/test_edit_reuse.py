@@ -75,10 +75,16 @@ class EditReuseWorkloadTests(unittest.TestCase):
                 self.assertEqual(row["counters"].get("session_bundle_hits", 0), int(reused))
                 self.assertIn("unattributed", row["phases"], scenario)
                 self.assertEqual(sum(row["eligibility"].values()), row["functions"])
-            # The workload enables arena and authority emission, which keeps
-            # every C body out of fragment reuse.
-            self.assertEqual(scenarios["scalar-leaf-body"]["c_bodies_emitted"], 0)
+            # The workload loads a function with an Allocator (io.Error brings
+            # io.read_stream) but never calls it, so it gets the plain runtime
+            # and its scalar bodies are reused: a scalar edit emits one body.
+            bodies = scenarios["cold"]["c_bodies_emitted"]
+            self.assertGreater(bodies, 1)
+            self.assertEqual(scenarios["cold"]["c_bodies_reused"], 0)
+            self.assertEqual(scenarios["scalar-leaf-body"]["c_bodies_emitted"], 1)
+            self.assertEqual(scenarios["scalar-leaf-body"]["c_bodies_reused"], bodies - 1)
             self.assertEqual(scenarios["leaf-body"]["c_bodies_emitted"], 0)
+            self.assertEqual(scenarios["leaf-body"]["c_bodies_reused"], bodies)
             self.assertEqual(scenarios["unchanged"]["c_bodies_reused"],
                              scenarios["cold"]["c_bodies_emitted"])
             # A reused bundle stages nothing. Otherwise a body edit rechecks the

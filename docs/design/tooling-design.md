@@ -39,7 +39,7 @@ check it.
 | Safety | A build reads only pinned bytes from outside the project; `unsafe` in a pinned root is visible at the root manifest (E805). |
 | Zero cost when unused | A project with no `crank.toml` and no named root never looks for one (`feat/collections:docs/COLLECTIONS.md:114-116`). No lock, no hashing. |
 | Explicit allocators and capabilities | Tests get no ambient authority. `core:crank` functions take an arena argument. No tool reads the environment for behaviour. |
-| One `try` failure rule | A test fails at the `try` line that failed. Library APIs in `core:crank` and `core:testing` return `!T` at the call that can fail; nothing is sticky. |
+| One `try` failure rule | A test fails at the `try` line that failed. Library APIs in `core:crank` and `core:testing` return `E!T` at the call that can fail; nothing is sticky. |
 | Qualified calls | `testing.next_i32(r, 0, 9)`, `parser.parse_file(arena, tokens)`. No `r.next()`. |
 | No hidden intent in naming | One word, one meaning (T6). Commands that change files say so (`fix`, `lock`); commands that only read never write. |
 
@@ -342,7 +342,7 @@ test "reads its input" using IO {
 
 1. Syntax is today's (`crank_lang/frontend/frontend.py:586-589`). A test lives in the module it
    tests and sees its private declarations, since file = module.
-2. A test body is a `!void` function body. Today it is lowered as `void`
+2. A test body is a `E!void` function body. Today it is lowered as `void`
    (`crank_lang/ir/ir.py:388`), so `try` cannot be used at test top level; that changes.
    A failed `try` fails the test at that line with the error text. A failed
    `assert`/`assert_eq` (`SPEC.md:612`) or any checked trap fails it too.
@@ -483,7 +483,7 @@ Additions to the design above:
 | --- | --- |
 | `catch-exit` | `A catch \|e\| { fail X }` to `A catch fail X` when `e` is unused; also `return`, `break`, `continue` |
 | `field-shorthand` | `Entry { level: level }` to `Entry { level }` |
-| `final-return` | the bare `return` that ends a `!void` function goes |
+| `final-return` | the bare `return` that ends a `E!void` function goes |
 | `byte-strings` | `view("INFO")` to `"INFO"` where `[]u8` is expected |
 | `repeat` | an array literal of three or more equal literals to `{ repeat v }` |
 | `range-loops` | `mut i = a` directly before `while i < b { ... i += 1 }` to `for i in a..b { ... }` |
@@ -543,7 +543,7 @@ Module list as in `feat/collections:docs/COLLECTIONS.md:225-240`: `token`,
    `freestanding`.
 2. Source errors are data. `lexer.tokenize` and `parser.parse_file` return a
    result that contains a diagnostics list (code, span, message, hint, the
-   fields of `frontend.Diagnostic`). They fail, through `!T` and the
+   fields of `frontend.Diagnostic`). They fail, through `E!T` and the
    caller's `try`, only when the arena is exhausted or a compiler limit
    (E900) is hit. A syntax error is never a failed `try`.
 3. Spans are byte offsets into the caller's source view. Tokens and nodes
@@ -672,7 +672,7 @@ reports no increase on the six benchmark programs.
 | --- | --- | --- | --- |
 | T-1 | `crank` launcher; `dev` command group; `--backend all` includes Direct Wasm; `crank env` | none | `crank <c>` and `crank <c>` give identical output for every existing command on `examples/semantics.crk`; `crank test --backend all` prints four backend tags per test |
 | T-2 | Baseline measurements this design left unchecked | T-1 | recorded in the PR with commands: (a) are `__test_` symbols present in a `--release` native binary and Direct Wasm module; (b) two Direct Wasm builds from two checkout paths compared with `cmp`; (c) the same for emitted C and the native binary |
-| T-3 | Test blocks not lowered outside `crank test`; test body is `!void`; `using IO` on tests; E813, E814 | T-2 | no `__test_` export in `crank build` output on all three compiled backends; artifact size of `examples/semantics.crk` does not grow; instruction-neutral |
+| T-3 | Test blocks not lowered outside `crank test`; test body is `E!void`; `using IO` on tests; E813, E814 | T-2 | no `__test_` export in `crank build` output on all three compiled backends; artifact size of `examples/semantics.crk` does not grow; instruction-neutral |
 | T-4 | One runner module shared with `tools/checks/fuzz_differential.py`; native `tests` executable; DIVERGED and SKIP reporting | T-3 | a fixture with a deliberately backend-dependent test is reported DIVERGED; wall time of `crank test --backend native` on a 20-test file is lower than today's per-test `crank call`, both measured with the same command |
 | T-5 | `core:testing` `Random`, property tests, size halving, `testdata/seeds.toml`, E815 | T-4, `feat/collections` merged | the first 1000 draws for seed 0 are byte-identical on four backends; a seeded failing property reports the same `(seed, size)` on all four; a program not importing `core:testing` is instruction-neutral |
 | T-6 | `[build]`, `[target.*]`, `[test]`, `[package]`; E800, E809, E810; session-key fields | `feat/collections`, `feat/memory-limit` merged | rejection fixtures for each code; a build with no manifest performs zero manifest `stat` calls (counted with `strace -c -e trace=newfstatat,openat` filtered on `crank.toml`) |

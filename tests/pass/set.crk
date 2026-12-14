@@ -3,7 +3,7 @@ import "core:set"
 
 fn invalid() -> map.Error!bool { fail map.Error.InvalidUtf8 }
 
-fn run() -> !usize {
+fn run() -> map.Error!usize {
     mut s = try set.create(0)
     // ant bee ant cow
     let words = [12]u8 {97, 110, 116, 98, 101, 101, 97, 110, 116, 99, 111, 119}
@@ -23,9 +23,9 @@ fn run() -> !usize {
     return set.size(mut s) - 3
 }
 
-fn main() -> !void {
+fn main() -> map.Error!void {
     print(try run())
 }
 
-fn succeeded() -> !void { }
+fn succeeded() -> map.Error!void { }
 test "set main succeeds" { assert(main() == succeeded()) }

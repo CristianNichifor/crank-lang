@@ -261,6 +261,11 @@ def check_creation(checker, n):
             checker.fail("E232", f"An escaping closure cannot capture with {mode}", capture,
                          "Escaping closures own their environment: capture with copy or move.")
         ty = checker.lookup(capture.value, capture).ty
+        held = ty
+        while held.name == "array": held = held.elem
+        if held.name == "error":
+            checker.fail("E232", f"An escaping closure cannot capture {capture.value}, a result that may have failed", capture,
+                         "Handle it with try or catch before the closure, and capture the value.")
         # An own fn is an owner even while the probe types it as plain data.
         owner = checker.owns_value(ty) or _mentions_own(ty)
         if mode == "copy" and owner:
@@ -291,9 +296,11 @@ def check_creation(checker, n):
             # The environment takes the owner; the probe consumes it like a move argument.
             checker.expr(Node("prefix", literal.token, "move", [Node("name", literal.token, value)]))
     ty = own_function_type(tuple(p.attrs["type"] for p in params), literal.attrs["return"])
+    from crank_lang.frontend.error_handlers import failure_enum
+    error = failure_enum(checker, "core.mem", "Error")
     checker.escaping_records["creations"][n.attrs["escaping_id"]] = {
-        "captures": captures, "type": ty}
-    return Ty("error", ty)
+        "captures": captures, "type": ty, "error": error}
+    return Ty("error", ty, error)
 
 
 def _refuse_type_parameters(checker, literal, captures, declared):
@@ -667,10 +674,11 @@ class _Rewriter:
         self.decls.extend(self.parse(f"type {env} {{\n{fields}\n}}\n"))
         capture_params = "".join(f", {name}: {self.spell(self.rename(cty))}" for name, _, cty in captures)
         values = ", ".join(f"{name}: {'move ' if mode == 'move' else ''}{name}" for name, mode, _ in captures)
+        error = self.spell(record["error"]) if record["error"] else ""
         if Ty(ty.name, ty.elem, ty.size, ty.args) in self.two_word:
-            self.two_word_creation(ty, enum, env, captures, number)
+            self.two_word_creation(ty, enum, env, captures, number, error)
         else: self.decls.extend(self.parse(
-            f"fn closure_make_{number}(space: mut Arena{capture_params}) -> !{enum} {{\n"
+            f"fn closure_make_{number}(space: mut Arena{capture_params}) -> {error}!{enum} {{\n"
             f"    mut environment = try arena_reserve(mut space, {env}, 1)\n"
             f"    try buffer_push(mut environment, {env}{{{values}}})\n"
             f"    return {enum}.{variant}(move environment)\n"
@@ -685,7 +693,7 @@ class _Rewriter:
         node.attrs["names_function"] = f"closure_body_{number}"
         node.attrs.pop("escaping_id", None)
 
-    def two_word_creation(self, ty, enum, env, captures, number):
+    def two_word_creation(self, ty, enum, env, captures, number, error):
         """closure_make_n for a two-word signature and the adapter its code word names.
 
         closure_entry_n(env, args...) reads the captures through the EnvPtr and
@@ -706,7 +714,7 @@ class _Rewriter:
             f"    {'return ' if ty.elem != VOID else ''}{call}\n"
             f"}}\n"))
         self.decls.extend(self.parse(
-            f"fn closure_make_{number}(space: mut Arena{capture_params}) -> !{enum} {{\n"
+            f"fn closure_make_{number}(space: mut Arena{capture_params}) -> {error}!{enum} {{\n"
             f"    mut environment = try arena_reserve(mut space, {env}, 1)\n"
             f"    try buffer_push(mut environment, {env}{{{values}}})\n"
             f"    return {enum}{{code: closure_entry_{number}, env: closure_env_address(environment)}}\n"

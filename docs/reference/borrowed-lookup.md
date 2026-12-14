@@ -8,14 +8,14 @@ returned references.
 
 | Module | API | Success |
 | --- | --- | --- |
-| core.map | `get_ref(V, map: ref Map(V), key: []u8) -> !ref V` | Stored value |
-| core.map | `get_key_ref(V, map: ref Map(V), key: []u8) -> ![]u8` | Stored key bytes |
-| core.key_map | `get_ref(K,V,P,map: ref Map(K,V,P),key: ref K) -> !ref V` | Stored value |
-| core.key_map | `get_key_ref(K,V,P,map: ref Map(K,V,P),key: ref K) -> !ref K` | Stored key |
-| core.set | `get_ref(set: ref Set, key: []u8) -> ![]u8` | Stored key bytes |
-| core.key_set | `get_ref(K,P,set: ref Set(K,P),key: ref K) -> !ref K` | Stored key |
+| core.map | `get_ref(V, map: ref Map(V), key: []u8) -> map.Error!ref V` | Stored value |
+| core.map | `get_key_ref(V, map: ref Map(V), key: []u8) -> map.Error![]u8` | Stored key bytes |
+| core.key_map | `get_ref(K,V,P,map: ref Map(K,V,P),key: ref K) -> key_map.Error!ref V` | Stored value |
+| core.key_map | `get_key_ref(K,V,P,map: ref Map(K,V,P),key: ref K) -> key_map.Error!ref K` | Stored key |
+| core.set | `get_ref(set: ref Set,key: []u8) -> map.Error![]u8` | Stored key bytes |
+| core.key_set | `get_ref(K,P,set: ref Set(K,P),key: ref K) -> key_map.Error!ref K` | Stored key |
 
-Every missing lookup returns `key not found`. Text-keyed lookups keep raw byte
+Every missing lookup fails with `KeyNotFound`. Text-keyed lookups keep raw byte
 equality: an invalid UTF-8 query matches no stored key and is missing. A present
 empty Text is successful and distinct from absence. Existing copy-returning
 `get`, consuming `take`, updates and removal keep their behavior.
@@ -23,7 +23,7 @@ empty Text is successful and distinct from absence. Existing copy-returning
 Lookup allocates nothing and neither copies nor transfers an owning key/value.
 Multiple results may coexist. The query key is borrowed only for the lookup;
 the result is rooted in the stored map/set, not the query. The entire result,
-including an uninspected `!ref V`, retains its possible backing until its last
+including an uninspected `E!ref V`, retains its possible backing until its last
 use and any deferred uses. Rehash, mutation, removal, move and backing-domain
 reset are blocked while a dependent result remains live.
 
@@ -35,7 +35,7 @@ returns access to stable storage, with no transfer or destructor registration.
 Parameter-origin summaries follow helpers and substitute the original caller
 roots. Local, by-value-owning, mutable-parameter and temporary-backed references
 cannot escape. `try` and `catch` preserve the roots, including unions of possible
-backings. Immutable `!ref T` parameters can forward the result descriptor.
+backings. Immutable `E!ref T` parameters can forward the result descriptor.
 
 Field/index inspection and forwarding to shared parameters read the pointee;
 scalar value contexts may copy scalar values. Copying a reference descriptor is
@@ -52,12 +52,12 @@ the public scalar ABI. No cross-thread sharing permission is implied.
 value references, a stored-key reference, a present empty value, a missing key,
 zero allocation during lookup and zero live owners after cleanup.
 
-Whole `!ref T` values are handled with `try` or `catch`, not printed or compared
+Whole `E!ref T` values are handled with `try` or `catch`, not printed or compared
 for pointer identity. Scalar reference inspection reads the scalar; it does not
 expose an address. Descriptor locals are immutable, so reassignment cannot
 redirect a loan in this slice.
 
-A failure-only helper can produce/forward a `!ref T` wrapper with no possible
+A failure-only helper can produce/forward a `E!ref T` wrapper with no possible
 backing roots. Catching it with a rooted fallback is supported. Extracting a bare
 reference with `try` when analysis finds no possible successful backing is
 conservatively rejected with E171, even if execution would always propagate the

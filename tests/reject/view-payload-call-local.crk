@@ -1,4 +1,7 @@
 // expect: E171
+
+error Error { Failed }
+
 type Entry { service: []u8, n: u64 }
 
 enum Next {
@@ -15,7 +18,7 @@ fn next(text: []u8) -> Next {
     return Next.Line(text)
 }
 
-fn bad() -> !Next {
+fn bad() -> Error!Next {
     let a = [1]u8 { 1 }
     return next(a[0..])
 }

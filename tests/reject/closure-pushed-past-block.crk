@@ -1,8 +1,10 @@
 // expect: E230
+import "base:mem"
+
 type Holder { f: own fn([]u8) -> usize }
 fn peek(f: ref own fn([]u8) -> usize) -> usize { return f("ab") }
 
-fn main() -> !void {
+fn main() -> mem.ArenaError!void {
     let k: usize = 3
     mut all = try buffer_reserve(Holder, 2)
     if k > 1 {

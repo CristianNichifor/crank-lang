@@ -1,4 +1,7 @@
 // The short forms together: each one is the long form before lowering.
+
+error Error { NoRoom = "no room", TooMany = "too many" }
+
 enum Level { Info, Warn, Custom(u8), Span { first: u8, last: u8 } }
 error Refused { Empty, Odd = "odd byte" }
 type Word { text: []u8, level: Level }
@@ -30,16 +33,16 @@ fn all_printable(bytes: []u8) -> Refused!void {
     }
 }
 
-fn fill(out: mut []u8, mark: u8) -> !void {
-    if out.len == 0 { fail "no room" }
+fn fill(out: mut []u8, mark: u8) -> Error!void {
+    if out.len == 0 { fail Error.NoRoom }
     for mut byte in out { byte = mark }
 }
 
-fn until(limit: u32, rounds: mut u32) -> !void {
+fn until(limit: u32, rounds: mut u32) -> Error!void {
     while true {
         rounds += 1
         if rounds == limit { return }
-        if rounds > 100 { fail "too many" }
+        if rounds > 100 { fail Error.TooMany }
     }
 }
 
@@ -75,7 +78,7 @@ test "try of bodies that end in success" {
     assert(false)
 }
 
-test "an endless loop in a !void body" {
+test "an endless loop in an E!void body" {
     mut rounds: u32 = 0
     try until(3, mut rounds)
     assert_eq(rounds, 3)

@@ -1,8 +1,10 @@
 // expect: E103
 module main
+import "base:mem"
+
 type Stack(comptime T: Type) { items: Buffer(T) }
 fn at(comptime T: Type, s: mut Stack(T), i: usize) -> mut T { return mut s.items[i] }
-fn main() -> !void {
+fn main() -> mem.Error!void {
     mut items = try buffer_reserve(i32, 1)
     try buffer_push(mut items, 1)
     mut s = Stack(i32) { items: move items }

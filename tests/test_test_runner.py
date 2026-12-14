@@ -90,10 +90,10 @@ class InterpreterRunnerTests(unittest.TestCase):
         self.assertEqual(len(json.loads(out)["failed"]), 4)
 
 
-    def test_try_needs_no_bridge_warning(self):
+    def test_try_needs_no_warning(self):
         status, out, err = crank_test(ROOT / "tests/pass/test-try.crk")
         self.assertEqual(status, 0, err)
-        self.assertNotIn("W311", out + err)
+        self.assertNotIn("warning", out + err)
 
 
 @TOOLS
@@ -133,23 +133,24 @@ class CompiledRunnerTests(unittest.TestCase):
         listed = out[out.index("32 failed:"):]
         for backend in BACKENDS:
             for start, name, line, text in (
-                    ("22:1", "typed", "27:16", "Fault.Broken"), ("31:1", "string in a loop", "34:22", "no luck"),
-                    ("39:1", "held result", "42:17", "no luck"), ("46:1", "owner", "46:27", "two\nlines"),
-                    ("48:1", "builtin", "51:5", "buffer full"), ("54:1", "slab", "58:18", "slab full"),
-                    ("62:1", "checked arithmetic", "64:15", "integer overflow")):
+                    ("23:1", "typed", "28:16", "Fault.Broken"), ("32:1", "try in a loop", "35:22", "Other.NoLuck"),
+                    ("40:1", "held result", "43:17", "Other.NoLuck"), ("47:1", "owner", "47:27", "Other.TwoLines"),
+                    ("49:1", "builtin", "52:5", "Error.BufferFull"), ("55:1", "slab", "59:18", "SlabError.SlabFull"),
+                    ("63:1", "checked arithmetic", "65:15", "Error.Overflow")):
                 with self.subTest(backend=backend, test=name):
                     self.assertIn(f"  {TRY_FAILURES}:{start}: {name} [{backend}]: {TRY_FAILURES}:{line}: error: {text}\n", listed)
-            self.assertIn(f"an error is not the trap [{backend}]: expected trap R010, got {TRY_FAILURES}:69:11: error: Fault.Late\n", listed)
+            self.assertIn(f"an error is not the trap [{backend}]: expected trap R010, got {TRY_FAILURES}:70:11: error: Fault.Late\n", listed)
 
     def test_try_changes_only_the_test_that_uses_it(self):
-        plain = ('fn value() -> !i32 { return 1 }\nfn main() { print(value() catch 2) }\n'
+        plain = ('error Error { Failed }\n\nfn value() -> Error!i32 { return 1 }\nfn main() { print(value() catch 2) }\n'
                  'test "plain" { assert_eq(value() catch 2, 1) }\n')
         program = checked_source(plain)
         self.assertEqual([t.value for t in program.tests], ["__test_0"])
         self.assertEqual(program.tests[0].attrs["return"].name, "void")
         self.assertFalse([name for name in program.functions if "failed" in name or "body" in name])
         both = checked_source(plain + 'test "try" { assert_eq(try value(), 1) }\n')
-        self.assertEqual(sorted(set(both.functions) - set(program.functions)), ["__test_1", "__test_1_body", "__test_failed"])
+        self.assertEqual(sorted(set(both.functions) - set(program.functions)), 
+                         ["__error_name_Error", "__test_1", "__test_1_body", "__test_failed_Error"])
         shown = [re.sub(r"'[^']*main.crk'", "", str(p.functions["__test_0"].dump())) for p in (program, both)]
         self.assertEqual(*shown)
 
@@ -207,11 +208,14 @@ class CompiledRunnerTests(unittest.TestCase):
                 self.assertEqual("crank_watch_stack" in (folder / "module.c").read_text(), not optimize)
 
 
-LOST = '''
+LOST = '''import "base:mem"
+
+error Error { include mem.Error, Refused = "refused" }
+
 type Lost { data: Buffer(u8) }
 type Kept { data: Buffer(u8) }
-fn lost() -> !Lost { return Lost { data: try buffer(u8, 40) } }
-fn refused() -> !void { fail "refused" }
+fn lost() -> Error!Lost { return Lost { data: try buffer(u8, 40) } }
+fn refused() -> Error!void { fail Error.Refused }
 test "kept" { let a = Kept { data: try buffer(u8, 8) } }
 test "lost" { let a = try lost() print("heard") }
 test "lost in a container" {
@@ -247,7 +251,7 @@ class LeakTests(unittest.TestCase):
             for position, name, reason in (
                     ("31:1", "one", raw if stops else "leaked 1 allocation"),
                     ("33:1", "two", raw if stops else "leaked 2 allocations"),
-                    ("39:1", "error first", raw if stops else f"{self.LEAKS}:41:5: error: refused"),
+                    ("39:1", "error first", raw if stops else f"{self.LEAKS}:41:5: error: Error.Refused"),
                     ("49:1", "trap missing", f"expected trap R010, got {raw}" if stops else
                      "expected trap R010, but the test finished without a trap")):
                 with self.subTest(backend=backend, test=name):
@@ -331,7 +335,7 @@ class LeakTests(unittest.TestCase):
                                      ("lost in an arena", "leaked 1 allocation" + " (48 bytes)" * sized)):
                     with self.subTest(backend=backend, test=name, limited=limited):
                         self.assertIn(f": {name} [{backend}]: {reason}\n", out)
-                self.assertRegex(out, rf"lost before an error \[{backend}\]: .*: error: refused\n")
+                self.assertRegex(out, rf"lost before an error \[{backend}\]: .*: error: Error.Refused\n")
 
     def test_a_count_below_the_start_fails(self):
         status, out = self.eager(count_only=True)

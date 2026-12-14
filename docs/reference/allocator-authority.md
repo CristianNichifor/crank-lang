@@ -5,7 +5,7 @@
 `Allocator` is a borrowed formal parameter, not a storable allocator object:
 
 ```
-fn storage(source: mut Allocator, n: usize) -> !Buffer(u8) {
+fn storage(source: mut Allocator, n: usize) -> mem.Error!Buffer(u8) {
     return allocator_reserve(mut source, u8, n)
 }
 mut heap = system_allocator()

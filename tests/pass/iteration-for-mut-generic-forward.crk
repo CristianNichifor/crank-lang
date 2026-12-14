@@ -1,5 +1,7 @@
 module main
 import "base:iter"
+import "base:mem"
+
 type Stack(comptime T: Type) { items: Buffer(T), len: usize }
 impl(comptime T: Type) iter.IterMut for Stack(T) {
     fn start(self: ref Stack(T)) -> usize { return 0 }
@@ -17,7 +19,7 @@ fn forward(comptime C: Type, c: mut C, z: C.Item) where C: iter.IterMut {
 fn fill_stack(comptime T: Type, s: mut Stack(T), z: T) {
     fill(Stack(T), mut s, z)
 }
-fn main() -> !void {
+fn main() -> mem.Error!void {
     mut items = try buffer_reserve(i64, 2)
     try buffer_push(mut items, 1)
     try buffer_push(mut items, 2)

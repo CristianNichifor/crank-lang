@@ -8,6 +8,9 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = """module tests.bounded_counters
+import "core:io"
+
+error Error { include io.Error }
 
 fn lines(data: []u8, start: u32) -> u32 {
     mut count: u32 = start
@@ -25,7 +28,7 @@ fn parity(data: []u8, start: u32) -> u32 {
     return counts[0] + counts[1]
 }
 
-fn main(host: Host) -> !void {
+fn main(host: Host) -> Error!void {
     with IO = stdio(host) {
         let input = try read_stdin()
         print(lines(input, 7), parity(input, 7))

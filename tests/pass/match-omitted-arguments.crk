@@ -1,4 +1,6 @@
 // Arms of a generic enum take their type arguments from the matched value.
+import "base:mem"
+
 enum Maybe(comptime T: Type) { None, Some(T) }
 enum Either(comptime A: Type, comptime B: Type) { Left(A), Right(B) }
 enum Op { Neg, Not }
@@ -48,8 +50,8 @@ fn pick(comptime T: Type, value: Maybe(T), fallback: T) -> T {
         Maybe.Some(inner) { return move inner }
     }
 }
-fn zeros(count: usize) -> !Buffer(i32) { return buffer(i32, count) }
-fn owned() -> !usize {
+fn zeros(count: usize) -> mem.Error!Buffer(i32) { return buffer(i32, count) }
+fn owned() -> mem.Error!usize {
     let some = Maybe(Buffer(i32)).Some(try zeros(3))
     let none = Maybe(Buffer(i32)).None
     let seen = length(some) + length(none)

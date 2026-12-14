@@ -1,11 +1,15 @@
-enum Maybe { Empty, Bytes(!Buffer(u8)) }
+import "base:mem"
+
+pub error Error { include mem.Error, Expected = "expected" }
+
+enum Maybe { Empty, Bytes(Error!Buffer(u8)) }
 fn require_live(expected: usize) { assert(live_allocations() == expected) }
 
-fn payload(ok: bool) -> !Buffer(u8) {
-    if ok { return buffer(u8, 3) }
-    fail "expected"
+fn payload(ok: bool) -> Error!Buffer(u8) {
+    if ok { return try buffer(u8, 3) }
+    fail Error.Expected
 }
-fn exercise(ok: bool) -> !i32 {
+fn exercise(ok: bool) -> Error!i32 {
     let choice = Maybe.Bytes(payload(ok))
     match move choice {
         Maybe.Empty { return 0 }
@@ -17,7 +21,7 @@ fn exercise(ok: bool) -> !i32 {
     }
 }
 fn observe_length(data: []u8, expected: usize) { assert(data.len == expected) }
-fn branch_lifetime(run: bool) -> !void {
+fn branch_lifetime(run: bool) -> Error!void {
     let before = try buffer(u8, 5)
     let length: usize = 5
     defer observe_length(before, length)

@@ -1,4 +1,7 @@
 module workload.report
+import "base:mem"
+
+pub error ReportError { include mem.Error }
 
 // Aggregate leaf module: a record, an owning enum, generic data and a generic
 // function. benchmark_edit_reuse.py anchors its scripted edits to this text.
@@ -9,7 +12,7 @@ enum Choice(comptime T: Type) { Empty, Value(T) }
 
 export fn identity(comptime T: Type, value: T) -> T { return value }
 
-export fn classify(value: u64) -> !Outcome {
+export fn classify(value: u64) -> ReportError!Outcome {
     if value == 0 { return Outcome.Empty }
     if value % 3 == 0 { return Outcome.Pair(Sample { id: value, weight: value % 7 }) }
     if value % 5 == 0 {
@@ -36,7 +39,7 @@ fn boxed(value: u64) -> u64 {
     }
 }
 
-export fn summarize(count: u64) -> !u64 {
+export fn summarize(count: u64) -> ReportError!u64 {
     mut total: u64 = 0
     mut i: u64 = 0
     while i < count {

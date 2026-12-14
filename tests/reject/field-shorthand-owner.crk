@@ -1,6 +1,8 @@
 // expect: E160
+import "base:mem"
+
 type Packet { bytes: Buffer(u8), id: i32 }
-fn pack(id: i32) -> !Packet {
+fn pack(id: i32) -> mem.Error!Packet {
     let bytes = try buffer(u8, 3)
     return Packet { bytes, id }
 }

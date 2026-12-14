@@ -1,0 +1,40 @@
+// read_stdin with an allocator fails with io.Error, like read_stdin without one.
+import "base:mem"
+import "core:host"
+import "core:io"
+
+error Failure { Odd, include io.Error }
+
+fn stored(p: mut Allocator) -> io.Error!Buffer(u8) using IO {
+    let result = allocator_read_stdin(mut p)
+    return move result
+}
+
+fn tried(p: mut Allocator) -> io.Error!Buffer(u8) using IO { return try read_stdin(mut p) }
+
+fn counted(p: mut Allocator) -> Failure!usize using IO {
+    let data = try read_stdin(mut p)
+    if data.len % 2 == 1 { fail Failure.Odd }
+    return data.len
+}
+
+fn run(h: host.Host) -> mem.ArenaError!void {
+    mut a = try arena(64)
+    with IO = stdio(h) {
+        let n = counted(mut a) catch |e| {
+            print(e, error_message(e))
+            return
+        }
+        let more = stored(mut a) catch |e| {
+            print(e)
+            return
+        }
+        let last = tried(mut a) catch |e| {
+            print(e)
+            return
+        }
+        print(n, more.len, last.len)
+    }
+}
+
+fn main(h: host.Host) { run(move h) catch |e| print(e) }

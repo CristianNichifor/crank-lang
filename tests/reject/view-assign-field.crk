@@ -1,9 +1,11 @@
 // expect: E172
 // The place is a field of an element.
+import "base:mem"
+
 type Plain { n: i32, m: i32 }
 fn count(ps: mut Buffer(Plain)) -> i32 { buffer_grow(mut ps, 1000) catch print("full") return 5 }
 
-fn work() -> !void {
+fn work() -> mem.Error!void {
     mut xs = try buffer_fill(3, 'a')
     mut ps = try buffer_fill(2, Plain { n: 1, m: 2 })
     ps[0].n = count(mut ps)

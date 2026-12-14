@@ -23,16 +23,20 @@ class PoolTests(unittest.TestCase):
     def test_failed_insert_leaves_logical_pool_unchanged(self):
         source = '''
 import "core:pool" as core_pool
-fn try_insert(pool: mut core_pool.Pool(Buffer(u8)), offered: Buffer(u8)) -> !void {
+import "base:mem"
+
+error Error { include mem.Error, include core_pool.Error }
+
+fn try_insert(pool: mut core_pool.Pool(Buffer(u8)), offered: Buffer(u8)) -> Error!void {
     let handle = try core_pool.insert(Buffer(u8), mut pool, move offered)
     return
 }
-fn value(byte: u8) -> !Buffer(u8) {
+fn value(byte: u8) -> Error!Buffer(u8) {
     mut result = try buffer(u8, 1)
     result[0] = byte
     return move result
 }
-fn probe() -> !i32 {
+fn probe() -> Error!i32 {
     mut pool = try core_pool.new(Buffer(u8))
     try_insert(mut pool, try value(17)) catch assert(true)
     assert_eq(core_pool.len(Buffer(u8), pool), 0)
@@ -69,16 +73,20 @@ fn main() {}
     def test_failed_insert_preserves_existing_entries_and_drops_offered_owner(self):
         source = '''
 import "core:pool" as core_pool
-fn value(byte: u8) -> !Buffer(u8) {
+import "base:mem"
+
+error Error { include mem.Error, include core_pool.Error }
+
+fn value(byte: u8) -> Error!Buffer(u8) {
     mut result = try buffer(u8, 1)
     result[0] = byte
     return move result
 }
-fn insert_owned(pool: mut core_pool.Pool(Buffer(u8)), offered: Buffer(u8)) -> !void {
+fn insert_owned(pool: mut core_pool.Pool(Buffer(u8)), offered: Buffer(u8)) -> Error!void {
     let handle = try core_pool.insert(Buffer(u8), mut pool, move offered)
     return
 }
-fn probe() -> !i32 {
+fn probe() -> Error!i32 {
     mut pool = try core_pool.new(Buffer(u8))
     let first = try core_pool.insert(Buffer(u8), mut pool, try value(11))
     let before = live_allocations()
@@ -120,7 +128,11 @@ fn main() {}
     def test_empty_buffer_owner_survives_insert_remove_and_reuse(self):
         source = '''
 import "core:pool" as core_pool
-fn probe() -> !i32 {
+import "base:mem"
+
+error Error { include mem.Error, include core_pool.Error }
+
+fn probe() -> Error!i32 {
     mut pool = try core_pool.new(Buffer(u8))
     let first = try core_pool.insert(Buffer(u8), mut pool, try buffer(u8, 0))
     assert_eq(core_pool.len(Buffer(u8), pool), 1)
@@ -160,17 +172,21 @@ fn main() {}
     def test_replace_preserves_handle_and_invalid_replace_drops_offered_owner(self):
         source = '''
 import "core:pool" as core_pool
-fn missing() -> !void { fail "invalid handle" }
-fn bytes(value: u8) -> !Buffer(u8) {
+import "base:mem"
+
+pub error Error { include mem.Error, include core_pool.Error }
+
+fn missing() -> Error!void { fail Error.InvalidHandle }
+fn bytes(value: u8) -> Error!Buffer(u8) {
     mut result = try buffer(u8, 1)
     result[0] = value
     return move result
 }
-fn rejected(pool: mut core_pool.Pool(Buffer(u8)), handle: core_pool.Handle) -> !void {
+fn rejected(pool: mut core_pool.Pool(Buffer(u8)), handle: core_pool.Handle) -> Error!void {
     let discarded = try core_pool.replace(Buffer(u8), mut pool, handle, try bytes(9))
     return
 }
-fn work() -> !i32 {
+fn work() -> Error!i32 {
     mut pool = try core_pool.new(Buffer(u8))
     mut other = try core_pool.new(Buffer(u8))
     let handle = try core_pool.insert(Buffer(u8), mut pool, try bytes(3))
@@ -208,14 +224,18 @@ fn main() {}
 
         source = '''
 import "core:pool" as core_pool
-fn make() -> !core_pool.Pool(i32) {
+import "base:mem"
+
+error Error { include mem.Error, include core_pool.Error }
+
+fn make() -> Error!core_pool.Pool(i32) {
     mut pool = try core_pool.new(i32)
     return move pool
 }
-fn add(pool: mut core_pool.Pool(i32), value: i32) -> !core_pool.Handle {
+fn add(pool: mut core_pool.Pool(i32), value: i32) -> Error!core_pool.Handle {
     return try core_pool.insert(i32, mut pool, value)
 }
-fn erase(pool: mut core_pool.Pool(i32), handle: core_pool.Handle) -> !i32 {
+fn erase(pool: mut core_pool.Pool(i32), handle: core_pool.Handle) -> Error!i32 {
     return try core_pool.remove(i32, mut pool, handle)
 }
 fn has(pool: ref core_pool.Pool(i32), handle: core_pool.Handle) -> bool {

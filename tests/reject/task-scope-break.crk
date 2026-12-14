@@ -1,8 +1,11 @@
 // expect: E307
-fn work(n: i64) -> !i64 {
+
+error Error { Failed }
+
+fn work(n: i64) -> Error!i64 {
     return n
 }
-fn main() -> !void {
+fn main() -> Error!void {
     mut n: i64 = 0
     while n < 3 {
         n += 1

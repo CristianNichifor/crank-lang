@@ -124,7 +124,6 @@ SCALARS = {name: Scalar(name, ctype, size, size or 1) for name, ctype, size in (
     ('bool', 'uni_u8', 1), ('f32', 'float', 4), ('f64', 'double', 8),
     ('void', 'void', 0), ('Arena', 'uni_u64', 8), ('NativeAllocator', 'uni_u64', 8), ('Allocator', 'uni_u64', 8), ('SystemAllocator', 'uni_u64', 8),
 )}
-C_INT = Scalar('c_int', 'int', 4, 4)
 STRING = Struct((Field('data', Pointer(Ty('char'), const=True)),
                  Field('len', SCALARS['u64'])))
 
@@ -257,12 +256,9 @@ class BackendLayouts:
             if ty.name == 'buffer':
                 fields += (Field('capacity', SCALARS['u64']),)
             return Struct(fields)
-        if ty.name == 'error' and ty.size is not None:
-            # Typed union: the flag word holds the error code, 0 for success.
-            return Struct((Field('failed', SCALARS['u32']),
-                           Field('value', Reference(ty.elem if ty.elem != VOID else Ty('u8')))))
         if ty.name == 'error':
-            return Struct((Field('failed', C_INT), Field('error', Reference(Ty('str'))),
+            # The flag word holds the error code, 0 for success.
+            return Struct((Field('failed', SCALARS['u32']),
                            Field('value', Reference(ty.elem if ty.elem != VOID else Ty('u8')))))
         if ty.name in self.records:
             record = self.records[ty.name]

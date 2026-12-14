@@ -1,7 +1,8 @@
 module main
 import "base:iter"
 import "core:map" as core_map
-fn main() -> !void {
+
+fn main() -> core_map.Error!void {
     let word = [5]u8 {104, 101, 108, 108, 111}
     mut map = try core_map.new(i32, 2)
     for k in 0..5 {

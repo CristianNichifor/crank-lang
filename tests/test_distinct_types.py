@@ -49,8 +49,8 @@ class DistinctTypeTests(unittest.TestCase):
 
     def test_inline_rejects(self):
         cases = {
-            "fn f() -> !UserId { return 5 }": "E400",
-            "fn f(r: !UserId) -> UserId { return r catch 0 }": "E400",
+            "error Error { Failed }\nfn f() -> Error!UserId { return 5 }": "E400",
+            "error Error { Failed }\nfn f(r: Error!UserId) -> UserId { return r catch 0 }": "E400",
             "fn f(a: UserId, b: UserId) -> bool { return a < b }": "E404",
             "fn f(a: UserId) -> UserId { return -a }": "E404",
             "fn f(ids: [2]UserId) { for id in ids[0] { } }": "E404",

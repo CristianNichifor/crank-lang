@@ -1,12 +1,12 @@
 // expect: E172
 import "core:pool" as core_pool
 
-fn attempt(pool: mut core_pool.Pool(i32), handle: core_pool.Handle) -> !void {
+fn attempt(pool: mut core_pool.Pool(i32), handle: core_pool.Handle) -> core_pool.Error!void {
     let value = try core_pool.remove(i32, mut pool, handle)
     assert(value == 0)
     return
 }
-fn main() -> !void {
+fn main() -> core_pool.Error!void {
     mut pool = try core_pool.new(i32)
     let handle = try core_pool.insert(i32, mut pool, 4)
     let borrowed = try core_pool.get_ref(i32, pool, handle)

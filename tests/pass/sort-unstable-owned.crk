@@ -3,7 +3,7 @@ import "core:text" as texts
 
 type Service { name: texts.Text, count: u64 }
 
-fn services(count: usize, kinds: u64) -> !Buffer(Service) {
+fn services(count: usize, kinds: u64) -> texts.Error!Buffer(Service) {
     mut items = try buffer_reserve(Service, count)
     mut state: u64 = 99
     while items.len < count {
@@ -15,7 +15,7 @@ fn services(count: usize, kinds: u64) -> !Buffer(Service) {
     return move items
 }
 
-fn main() -> !void {
+fn main() -> texts.Error!void {
     mut rows = try services(5, 10)
     sort_by.unstable_owned(Service, mut rows, fn (a, b) {
             return texts.as_bytes(a.name)[0] < texts.as_bytes(b.name)[0]
@@ -23,7 +23,7 @@ fn main() -> !void {
     for row in rows { print(texts.as_bytes(row.name)[0], row.count) }
 }
 
-fn descending(count: usize, kinds: u64) -> !bool {
+fn descending(count: usize, kinds: u64) -> texts.Error!bool {
     mut rows = try services(count, kinds)
     mut before: u64 = 0
     for row in rows { before += row.count }

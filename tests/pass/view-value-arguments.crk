@@ -1,5 +1,7 @@
 // A view value holds its storage until the call it is passed to returns. A
 // number read from it, or a finished call over it, does not.
+import "base:mem"
+
 type Rec { text: []u8, end: usize }
 fn rec(text: []u8) -> Rec { return Rec { text, end: text.len } }
 fn grow(xs: mut Buffer(u8)) -> u8 {
@@ -16,7 +18,7 @@ fn poke(a: mut [3]u8) -> u8 {
     return 1
 }
 
-fn run() -> !void {
+fn run() -> mem.Error!void {
     mut xs = try buffer_fill(3, 'a')
     mut ys = try buffer_fill(1, 'b')
     print(first(rec(view(xs)), grow(mut ys)))

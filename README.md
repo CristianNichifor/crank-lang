@@ -71,7 +71,7 @@ included Wasm runners use Node:
 ```
 
 Bound live heap bytes on any backend with `--memory-limit`; an allocation past
-it fails through its `!T` result, and on Wasm it also sizes linear memory
+it fails with `mem.Error.OutOfMemory`, and on Wasm it also sizes linear memory
 (see [SPEC.md](SPEC.md#memory-limit)):
 
 ```sh

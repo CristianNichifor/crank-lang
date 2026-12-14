@@ -1,7 +1,9 @@
 // expect: E230
+import "base:mem"
+
 type Holder { f: own fn([]u8) -> usize }
 
-fn made(k: usize) -> !Holder {
+fn made(k: usize) -> mem.ArenaError!Holder {
     mut space = try arena(64)
     let h = Holder { f: try closure_in(mut space, fn [copy k](x: []u8) -> usize { return x.len * k }) }
     return move h

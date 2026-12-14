@@ -26,13 +26,15 @@ class DirectBoundsFactsTests(unittest.TestCase):
         # Past the loop i == s.len, so the read must trap as in the interpreter.
         source_text = """module tests.loop_facts_leak
 
+error Error { Failed }
+
 fn after(s: []u8) -> u8 {
     mut i: usize = 0
     while i < s.len { i += 1 }
     return s[i]
 }
 
-fn main(host: Host) -> !i32 {
+fn main(host: Host) -> Error!i32 {
     let text = [3]u8 {1, 2, 3}
     print(after(text))
     return 0
@@ -53,6 +55,8 @@ fn main(host: Host) -> !i32 {
         # same read must still trap.
         source_text = """module tests.loop_invariant
 
+error Error { Failed }
+
 fn last_by_one(s: []u8) -> u8 {
     mut i: usize = 0
     while i < s.len { i += 1 }
@@ -67,7 +71,7 @@ fn last_by_two(s: []u8) -> u8 {
     return 0
 }
 
-fn main(host: Host) -> !i32 {
+fn main(host: Host) -> Error!i32 {
     let text = [3]u8 {1, 2, 3}
     print(last_by_one(text))
     print(last_by_two(text))

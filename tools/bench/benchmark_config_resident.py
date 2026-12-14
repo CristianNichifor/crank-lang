@@ -51,8 +51,9 @@ def adapter_source(emitter):
     c_outcome = emitter.ctype(outcome_type)
     outcome_rep = emitter.layouts.representation(outcome_type)
     assert isinstance(outcome_rep, Struct)
-    assert tuple(field.name for field in outcome_rep.fields) == ("failed","error","value")
-    failed, error, value = [field.name for field in outcome_rep.fields]
+    assert tuple(field.name for field in outcome_rep.fields) == ("failed","value")
+    failed, value = [field.name for field in outcome_rep.fields]
+    codes = {variant.attrs["message"]: code for code, variant in enumerate(emitter.ir.records[outcome_type.size.name].children, 1)}
     data_field, length_field = [field.name for field in slice_rep.fields]
     getters = "\n".join(f"case {i}: return resident_result.{members[name]};" for i, name in enumerate(FIELDS))
     assertions = []
@@ -73,8 +74,8 @@ static void resident_capture({c_outcome} outcome) {{
     if(!outcome.{failed}) {{resident_result=outcome.{value}; return;}}
     resident_result=({c_report}){{0}};
     resident_result.{members['status']}=1;
-    if(uni_str_eq(outcome.{error},(uni_str){{"allocation failed",17}})) resident_result.{members['diagnostic']}=5;
-    else if(uni_str_eq(outcome.{error},(uni_str){{"invalid arena size",18}})) resident_result.{members['diagnostic']}=6;
+    if(outcome.{failed}=={codes["allocation failed"]}) resident_result.{members['diagnostic']}=5;
+    else if(outcome.{failed}=={codes["invalid arena size"]}) resident_result.{members['diagnostic']}=6;
     else {{fputs("unexpected resident operational error\\n",stderr); abort();}}
 }}
 void resident_set_input(uni_u8 *bytes, uni_u64 length, uni_u64 budget) {{

@@ -22,7 +22,7 @@ Everything below follows from that sentence:
 | What is `defer`? | A block-scoped infallible call, LIFO, before the owners of that block (unchanged) |
 | `errdefer`? | No. Owners already unwind on `try`; there is nothing left for it to do |
 | Can a user type define destruction? | Yes: `impl Drop for T`, infallible, no `try`, no contexts, static dispatch |
-| What if cleanup can fail? | It is a consuming function returning `!void`; the type is marked `MustConsume` and a normal exit that drops it implicitly is E331 |
+| What if cleanup can fail? | It is a consuming function returning `E!void`; the type is marked `MustConsume` and a normal exit that drops it implicitly is E331 |
 | Arenas? | The arena's destruction is one bulk release; children are still owners, and their per-object release is elided when proven dead with the arena |
 | Moved-from values? | Never destroyed. All-path moves cost nothing; a `Drop` type may not be conditionally moved (E332) |
 | Traps? | Bypass all cleanup (unchanged) |
@@ -255,7 +255,7 @@ Under the one failure rule a failure must surface at a `try` line. A
 destructor has no line. So:
 
 - Fallible cleanup is an **ordinary consuming function**:
-  `fn close(file: File) -> !void`, called as `try fs.close(move f)`.
+  `fn close(file: File) -> fs.Error!void`, called as `try fs.close(move f)`.
 - `base:` declares the marker `trait MustConsume {}`. For a type that
   implements it, an **implicit** destruction on a normal exit
   (fall-through, last-use drop, `return`, `break`, `continue`, an ignored
@@ -359,7 +359,7 @@ tables or checked returns on every call, which fails goal 1.
 
 | | Locals | Fields | Defer | User destructor | Failure in cleanup | Source |
 | --- | --- | --- | --- | --- | --- | --- |
-| **Crank (this design)** | last use; reverse declaration when tied | reverse declaration | block, LIFO, late-evaluated | `Drop`, static, no `try` | consuming `!void` function, `MustConsume` | this document |
+| **Crank (this design)** | last use; reverse declaration when tied | reverse declaration | block, LIFO, late-evaluated | `Drop`, static, no `try` | consuming `E!void` function, `MustConsume` | this document |
 | C | none | none | none in ISO C | none | n/a | GCC `cleanup` attribute: https://gcc.gnu.org/onlinedocs/gcc/Common-Variable-Attributes.html (**unverified**); WG14 `defer` TS work (**unverified**, no URL checked) |
 | C++ | scope end, reverse construction | reverse declaration, after the destructor body | none | destructor, implicitly non-throwing | throwing from a destructor during unwinding terminates (**unverified**) | https://en.cppreference.com/w/cpp/language/destructor (**verified**: body, then members "in reverse order of declaration"; implicit destructors non-throwing) |
 | Rust | scope end, "reverse order of declaration"; inside out across scopes | "dropped in declaration order" | none in the language | `Drop::drop(&mut self)`; `Copy` and `Drop` exclusive | returns `()`; "should generally avoid" panicking, a double panic "will likely abort" | https://doc.rust-lang.org/reference/destructors.html and https://doc.rust-lang.org/std/ops/trait.Drop.html (**verified**). Conditional moves use runtime drop flags (**unverified**) |

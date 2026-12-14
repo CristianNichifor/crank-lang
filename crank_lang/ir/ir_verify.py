@@ -232,7 +232,9 @@ def verify_ir(ir):
                         fail('native constructor requires lexical unsafe and immediate try binding', node)
                     if len(args) != 1 or args[0].kind != 'name' or args[0].value not in ir.native_providers:
                         fail('native constructor has no declared descriptor', node)
-                    if node.attrs.get('native_provider_symbol') != ir.native_providers[args[0].value].attrs['c_symbol'] or node.attrs.get('resolved') != Ty('error', Ty('NativeAllocator')):
+                    result = node.attrs['resolved']
+                    if (node.attrs.get('native_provider_symbol') != ir.native_providers[args[0].value].attrs['c_symbol']
+                            or result.name != 'error' or result.elem != Ty('NativeAllocator')):
                         fail('native constructor descriptor or result mismatch', node)
                 if name in ir.foreign_functions:
                     if not unsafe_depth: fail('foreign call outside lexical unsafe scope', node)

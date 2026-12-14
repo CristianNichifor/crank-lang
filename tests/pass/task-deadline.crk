@@ -1,12 +1,13 @@
 // time.Clock and time.cancel_after: a scope deadline reads "deadline exceeded".
-fn work(n: i64, cancel: task.Cancel) -> !i64 {
+
+fn work(n: i64, cancel: task.Cancel) -> task.Error!i64 {
     try task.check(cancel)
     return n * 2
 }
 fn plain(n: i64) -> i64 {
     return n + 1
 }
-fn expired_now(clock: time.Clock) -> !i64 {
+fn expired_now(clock: time.Clock) -> task.Error!i64 {
     mut total: i64 = 0
     try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
         let cancel = task.cancel_token(tasks)
@@ -16,7 +17,7 @@ fn expired_now(clock: time.Clock) -> !i64 {
     }
     return total
 }
-fn spawn_after_expiry(clock: time.Clock) -> !i64 {
+fn spawn_after_expiry(clock: time.Clock) -> task.Error!i64 {
     mut total: i64 = 0
     try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
         time.cancel_after(tasks, clock, 0)
@@ -25,7 +26,7 @@ fn spawn_after_expiry(clock: time.Clock) -> !i64 {
     }
     return total
 }
-fn generous(clock: time.Clock) -> !i64 {
+fn generous(clock: time.Clock) -> task.Error!i64 {
     mut total: i64 = 0
     try task_scope tasks = task.scope(task.sequential(), task.Policy.fail_fast) {
         time.cancel_after(tasks, clock, 1000000000000)
@@ -36,7 +37,7 @@ fn generous(clock: time.Clock) -> !i64 {
     }
     return total
 }
-fn main(host: Host) -> !void {
+fn main(host: Host) -> task.Error!void {
     let test = time.test_clock()
     print(time.now(test))
     print(expired_now(test) catch -1)

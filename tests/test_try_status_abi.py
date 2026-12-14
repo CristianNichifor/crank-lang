@@ -1,4 +1,4 @@
-"""Small fallible leaves inline; internal !void results keep the packed result."""
+"""Small fallible leaves inline; internal E!void results are their code."""
 from pathlib import Path
 import shutil
 import subprocess
@@ -12,27 +12,29 @@ ROOT = Path(__file__).resolve().parents[1]
 SOURCE = textwrap.dedent('''\
     module scratch.try_status
 
-    fn step(value: i32) -> !void {
-        if value < 0 { fail "negative step" }
+    error Error { NegativeStep = "negative step" }
+
+    fn step(value: i32) -> Error!void {
+        if value < 0 { fail Error.NegativeStep }
         return
     }
-    fn level(value: i32) -> !void {
+    fn level(value: i32) -> Error!void {
         try step(value)
         try step(value - 1)
         return
     }
-    fn wide(value: i32) -> !i64 {
+    fn wide(value: i32) -> Error!i64 {
         try level(value)
         return value as i64 * 3000000000
     }
-    fn small(value: i32) -> !i32 {
+    fn small(value: i32) -> Error!i32 {
         let w = try wide(value)
         return (w / 1000000000) as i32
     }
     export extern "C" fn probe(value: i32) -> i32 {
         return small(value) catch -7
     }
-    fn main() -> !void {
+    fn main() -> Error!void {
         assert_eq(probe(5), 15)
         assert_eq(probe(0), -7)
         level(-3) catch print("caught", 1)
@@ -70,7 +72,7 @@ class TryStatusAbiTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             output = self.build(directory)
             c = (output / 'module.c').read_text()
-            self.assertIn('static inline __attribute__((always_inline)) __attribute__((unused)) UNI_IRES(', c)
+            self.assertIn('static inline __attribute__((always_inline)) __attribute__((unused)) UNI_ERES(', c)
             run = subprocess.run([str(output / 'program')], capture_output=True, text=True, timeout=30)
             self.assertEqual(run.returncode, 1)
             self.assertEqual(run.stdout.splitlines(), ['caught 1', 'negative step'])
@@ -86,9 +88,9 @@ class TryStatusAbiTests(unittest.TestCase):
         # Without it Clang keeps an inlined success value merged with the failure path.
         with tempfile.TemporaryDirectory() as directory:
             c = (self.build(directory, source=TYPED) / 'module.c').read_text()
-            # wasm32 returns a struct through memory, so E!void is packed and a scalar is not.
+            # E!void is its code; a value of at most 32 bits travels beside the code.
             self.assertRegex(c, r'UNI_ERES\(uni_type_\d+\) u_function_low_')
-            self.assertNotRegex(c, r'UNI_ERES\(uni_type_\d+\) u_function_high_')
+            self.assertRegex(c, r'UNI_CRES\(uni_type_\d+\) u_function_high_')
             self.assertRegex(c, r'\.failed=u_v_\d+\.failed \+ 1u\};\n(?:#line.*\n)?\s*UNI_ASSUME\(u_v_\d+\.failed != 0\);')
 
 

@@ -1,5 +1,9 @@
 // A spawn that writes or takes over storage a pooled spawn still views ends the batch, as a shared name does:
 // with --threads N the result is the one of the sequential executor. Spawns without shared storage stay together.
+import "base:mem"
+
+error Error { include task.Error, include mem.Error }
+
 type Entry { text: []u8, n: u64 }
 type Pair { left: Buffer(u8), right: Buffer(u8) }
 enum Next { Line([]u8), End }
@@ -21,7 +25,7 @@ fn clear(xs: mut Buffer(u8)) -> u64 {
 fn clear_pair(pair: mut Pair) -> u64 { return clear(mut pair.left) }
 fn next(text: []u8) -> Next { if text.len == 0 { return Next.End } return Next.Line(text) }
 
-fn through_view() -> !void {
+fn through_view() -> Error!void {
     mut xs = try buffer_fill(100, 1 as u8)
     let text = view(xs)
     let part = text[10..20]
@@ -37,7 +41,7 @@ fn through_view() -> !void {
     }
 }
 
-fn through_values(clearing: usize) -> !void {
+fn through_values(clearing: usize) -> Error!void {
     mut xs = try buffer_fill(100, 1 as u8)
     mut ys = try buffer_fill(100, 2 as u8)
     mut zs = try buffer_fill(100, 3 as u8)
@@ -84,7 +88,7 @@ fn through_values(clearing: usize) -> !void {
     }
 }
 
-fn through_place() -> !void {
+fn through_place() -> Error!void {
     mut pair = Pair { left: try buffer_fill(100, 1 as u8), right: try buffer_fill(100, 2 as u8) }
     let text = view(pair.left)
     try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
@@ -99,7 +103,7 @@ fn through_place() -> !void {
     }
 }
 
-fn through_move() -> !void {
+fn through_move() -> Error!void {
     let xs = try buffer_fill(100, 1 as u8)
     let text = view(xs)
     try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
@@ -110,7 +114,7 @@ fn through_move() -> !void {
     }
 }
 
-fn together() -> !void {
+fn together() -> Error!void {
     mut xs = try buffer_fill(100, 1 as u8)
     mut ys = try buffer_fill(100, 2 as u8)
     let text = view(xs)

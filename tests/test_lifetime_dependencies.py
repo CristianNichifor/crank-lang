@@ -109,7 +109,11 @@ class ScheduleTests(unittest.TestCase):
         return steps.index(('drop', owner)) - 1
 
     def test_owner_retained_through_view_of_view_then_dropped(self):
-        steps = self.schedule("""fn main() -> !void {
+        steps = self.schedule("""import "base:mem"
+
+error Error { include mem.Error }
+
+fn main() -> Error!void {
     let b = try buffer(u8, 4)
     let c = try buffer(u8, 2)
     let v = view(b)
@@ -129,7 +133,11 @@ class ScheduleTests(unittest.TestCase):
         self.assertEqual(steps[b + 1:], [('expr', 0), ('return', 0)])
 
     def test_owner_used_through_view_in_nested_block_drops_after_it(self):
-        steps = self.schedule("""fn main() -> !void {
+        steps = self.schedule("""import "base:mem"
+
+error Error { include mem.Error }
+
+fn main() -> Error!void {
     let b = try buffer(u8, 4)
     let v = view(b)
     if v.len > 1 {
@@ -144,11 +152,15 @@ class ScheduleTests(unittest.TestCase):
         self.assertEqual(steps[b + 1:], [('expr', 0), ('return', 0)])
 
     def test_deferred_view_use_retains_owner_to_exit(self):
-        steps = self.schedule("""fn show(s: []u8) -> void {
+        steps = self.schedule("""import "base:mem"
+
+error Error { include mem.Error }
+
+fn show(s: []u8) -> void {
     print(s.len)
     return
 }
-fn main() -> !void {
+fn main() -> Error!void {
     let b = try buffer(u8, 4)
     let c = try buffer(u8, 1)
     let v = view(b)
@@ -163,10 +175,14 @@ fn main() -> !void {
         self.assertLess(steps.index(('drop', 'c')), steps.index(('return', 0)))
 
     def test_view_from_slice_returning_helper_retains_owner(self):
-        steps = self.schedule("""fn middle(s: []u8) -> []u8 {
+        steps = self.schedule("""import "base:mem"
+
+error Error { include mem.Error }
+
+fn middle(s: []u8) -> []u8 {
     return s[1..3]
 }
-fn main() -> !void {
+fn main() -> Error!void {
     let b = try buffer(u8, 4)
     let m = middle(view(b))
     let n = middle(m)
@@ -181,8 +197,12 @@ fn main() -> !void {
         self.assertEqual(sum(1 for s in steps[:b] if s == ('expr', 0)), 2)
 
     def test_view_of_mutably_aliased_element_retains_container(self):
-        steps = self.schedule("""type Row { cells: Buffer(u8), n: i32 }
-fn main() -> !void {
+        steps = self.schedule("""import "base:mem"
+
+error Error { include mem.Error }
+
+type Row { cells: Buffer(u8), n: i32 }
+fn main() -> Error!void {
     mut rows = try buffer_reserve(Row, 2)
     try buffer_push(mut rows, Row {cells: try buffer(u8, 2), n: 1})
     let c = try buffer(u8, 1)
@@ -202,7 +222,11 @@ fn main() -> !void {
         # Pins today's batch order (reverse binding id). It is correct only while
         # every root is declared before its dependents; owner-root metadata
         # must make it dependency-aware or reject the inversion.
-        steps = self.schedule("""fn main() -> !void {
+        steps = self.schedule("""import "base:mem"
+
+error Error { include mem.Error }
+
+fn main() -> Error!void {
     let a = try buffer(u8, 1)
     let b = try buffer(u8, 2)
     let c = try buffer(u8, 3)

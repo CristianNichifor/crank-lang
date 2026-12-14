@@ -1,5 +1,9 @@
 // Call through an escaping closure versus a direct call with the same captures.
 // Profile: python3 tools/profiling/wasm_instruction_profile.py benchmarks/closures-escaping/main.crk --function <direct|through_closure>
+import "base:mem"
+
+pub error Error { include mem.Error, include mem.ArenaError }
+
 fn mix(x: i32, k: i32) -> i32 {
     return (x * 31 + k) % 1000003
 }
@@ -20,7 +24,7 @@ fn run_through(step: ref own fn(i32) -> i32, rounds: i64) -> i32 {
     return acc
 }
 
-fn closure_rounds(rounds: i64, k: i32) -> !i32 {
+fn closure_rounds(rounds: i64, k: i32) -> Error!i32 {
     mut space = try arena(64)
     let step = try closure_in(mut space, fn [copy k](x: i32) -> i32 { return mix(x, k) })
     return run_through(step, rounds)

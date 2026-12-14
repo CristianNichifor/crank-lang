@@ -1,6 +1,8 @@
 // expect: E160
+import "base:mem"
+
 fn consume(data: Buffer(u8)) {}
-fn main() -> !void {
+fn main() -> mem.Error!void {
     let data = try buffer(u8, 3)
     consume(move data)
     print(data.len)

@@ -10,9 +10,11 @@ class ReadonlyOwnerTests(unittest.TestCase):
 
     def test_owner_is_shared_without_consumption_or_callee_drop(self):
         self.compare('''
+            import "base:mem"
+            error Error { include mem.Error }
             fn first(bytes:ref Buffer(u8))->u8 {return bytes[0]}
             fn length(comptime T:Type,bytes:ref Buffer(T))->usize {return bytes.len}
-            fn work()->!i32 {
+            fn work()->Error!i32 {
                 let bytes=try buffer_fill(2,7 as u8)
                 assert_eq(first(bytes),7 as u8)
                 assert_eq(bytes[0],7 as u8)
@@ -25,6 +27,8 @@ class ReadonlyOwnerTests(unittest.TestCase):
 
     def test_owned_buffer_policy_borrows_both_operands(self):
         self.compare('''
+            import "base:mem"
+            error Error { include mem.Error }
             fn hash(bytes:ref Buffer(u8))->u64 {
                 mut h:u64=7
                 for byte in view(bytes) {h=(h*31+byte as u64)%1000000007}
@@ -32,7 +36,7 @@ class ReadonlyOwnerTests(unittest.TestCase):
             }
             fn equal(a:ref Buffer(u8),b:ref Buffer(u8))->bool {return view(a)==view(b)}
             keypolicy Bytes(Buffer(u8)){hash:hash,equal:equal}
-            fn work()->!i32 {
+            fn work()->Error!i32 {
                 let a=try buffer_fill(2,9 as u8) let b=try buffer_fill(2,9 as u8)
                 assert(key_equal(Bytes,a,b))
                 assert(key_equal(Bytes,a,a))
@@ -49,19 +53,21 @@ class ReadonlyOwnerTests(unittest.TestCase):
             'fn consume(p:Buffer(u8)){} fn bad(p:ref Buffer(u8)){consume(move p)}',
             'fn bad(p:ref Buffer(u8))->Buffer(u8){return move p}',
             'fn bad(p:Buffer(u8))->[]u8{return view(p)}',
-            'fn bad(comptime T:Type,p:ref T)->T{return move p} '
-            'fn main()->!void {let p=try buffer_fill(1,1 as u8) let q=bad(Buffer(u8),p) return}',
-            'fn use(p:ref Buffer(u8),n:usize)->u8{return p[0]} '
+            'import "base:mem"\nerror Error { include mem.Error }\nfn bad(comptime T:Type,p:ref T)->T{return move p} '
+            'fn main()->Error!void {let p=try buffer_fill(1,1 as u8) let q=bad(Buffer(u8),p) return}',
+            'import "base:mem"\nerror Error { include mem.Error }\nfn use(p:ref Buffer(u8),n:usize)->u8{return p[0]} '
             'fn change(p:mut Buffer(u8))->usize {buffer_grow(mut p,2) catch assert(true) return p.len} '
-            'fn main()->!void {mut p=try buffer_fill(1,1 as u8) print(use(p,change(mut p))) return}',
+            'fn main()->Error!void {mut p=try buffer_fill(1,1 as u8) print(use(p,change(mut p))) return}',
         ]
         for source in sources:
             with self.subTest(source=source[:60]):self.reject(source,('E110','E122','E160','E171','E172','E112'))
 
     def test_rooted_readonly_parameters_retain_roots_without_owning_cleanup(self):
-        source='''fn length(p:ref Buffer(u8))->usize {return p.len}
+        source='''import "base:mem"
+error Error { include mem.ArenaError, include mem.Error }
+fn length(p:ref Buffer(u8))->usize {return p.len}
             fn forward(p:ref Buffer(u8))->usize {return length(p)}
-            fn work()->!i32 {
+            fn work()->Error!i32 {
                 mut a=try arena(128) let b=try arena_reserve(mut a,u8,1)
                 assert_eq(forward(b),0)
                 assert_eq(live_allocations(),2)
@@ -95,8 +101,10 @@ class ReadonlyOwnerTests(unittest.TestCase):
 
     def test_public_ref_abi_and_owned_temporaries_are_rejected(self):
         self.reject('export extern "C" fn look(p:ref i32)->i32{return p}',('E325',))
-        self.reject('''fn read(p:ref Buffer(u8))->usize{return p.len}
-            fn main()->!void {print(read(try buffer_fill(1,1 as u8))) return}''',('E122','E160'))
+        self.reject('''import "base:mem"
+error Error { include mem.Error }
+fn read(p:ref Buffer(u8))->usize{return p.len}
+            fn main()->Error!void {print(read(try buffer_fill(1,1 as u8))) return}''',('E122','E160'))
         self.reject('fn write(p:ref i32){p=2}',('E110',))
 
     def test_owning_policy_requires_consistent_readonly_operands(self):
@@ -116,11 +124,13 @@ class ReadonlyOwnerTests(unittest.TestCase):
     def test_ref_fixed_raw_array_snapshots_and_views_after_loan_end(self):
         raw='[64]u8{'+','.join(['85']*64)+'}'
         self.compare('''
+            import "base:mem"
+            error Error { include mem.ArenaError, include mem.Error }
             fn inspect(raw:ref [64]u8)->i32 {
                 let copy=raw let view=view(raw)
                 return copy[0] as i32+view[63] as i32
             }
-            fn work()->!i32 {
+            fn work()->Error!i32 {
                 mut raw=BACKING mut a=try arena_from_slice(mut raw)
                 let b=try arena_reserve(mut a,u8,1) assert_eq(b.len,0)
                 assert_eq(arena_remaining(mut a),32)
@@ -131,8 +141,10 @@ class ReadonlyOwnerTests(unittest.TestCase):
 
     def test_synthetic_lengths_and_capacities_are_value_snapshots(self):
         self.compare('''
+            import "base:mem"
+            error Error { include mem.Error }
             fn read(n:ref usize)->usize {return n}
-            fn work()->!i32 {
+            fn work()->Error!i32 {
                 let bytes=try buffer_reserve(u8,5)
                 let filled=try buffer_fill(3,7 as u8)
                 let raw=[2]u8{1,2} let view=view(raw)

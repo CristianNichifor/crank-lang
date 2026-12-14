@@ -1,25 +1,25 @@
 import "core:pool" as core_pool
 
-fn missing() -> !void { fail "invalid handle" }
-fn bytes(value: u8) -> !Buffer(u8) {
+fn missing() -> core_pool.Error!void { fail core_pool.Error.InvalidHandle }
+fn bytes(value: u8) -> core_pool.Error!Buffer(u8) {
     mut result = try buffer(u8, 1)
     result[0] = value
     return move result
 }
-fn attempt_get(pool: ref core_pool.Pool(i32), handle: core_pool.Handle) -> !void {
+fn attempt_get(pool: ref core_pool.Pool(i32), handle: core_pool.Handle) -> core_pool.Error!void {
     let value = try core_pool.get_ref(pool, handle)
     assert(value == 0)
 }
-fn attempt_remove(pool: mut core_pool.Pool(i32), handle: core_pool.Handle) -> !void {
+fn attempt_remove(pool: mut core_pool.Pool(i32), handle: core_pool.Handle) -> core_pool.Error!void {
     let value = try core_pool.remove(mut pool, handle)
     assert(value == 0)
 }
 
-fn attempt_replace(pool: mut core_pool.Pool(Buffer(u8)), handle: core_pool.Handle) -> !void {
+fn attempt_replace(pool: mut core_pool.Pool(Buffer(u8)), handle: core_pool.Handle) -> core_pool.Error!void {
     let old = try core_pool.replace(mut pool, handle, try bytes(99))
 }
 
-fn basic() -> !i32 {
+fn basic() -> core_pool.Error!i32 {
     mut first = try core_pool.new(i32)
     mut other = try core_pool.new(i32)
     let a = try core_pool.insert(mut first, 11)
@@ -46,7 +46,7 @@ fn basic() -> !i32 {
     return 1
 }
 
-fn owning() -> !i32 {
+fn owning() -> core_pool.Error!i32 {
     mut pool = try core_pool.new(Buffer(u8))
     let base = live_allocations()
     let a = try core_pool.insert(mut pool, try bytes(7))

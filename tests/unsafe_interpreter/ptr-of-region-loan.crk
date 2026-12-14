@@ -1,7 +1,8 @@
 // expect: 7 R035
 import "base:ptr"
+import "base:mem"
 
-fn main() -> !void {
+fn main() -> mem.ArenaError!void {
     mut backing = [32]u8 {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}
     unsafe {
         let first = ptr.of_mut(mut backing)

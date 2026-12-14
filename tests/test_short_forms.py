@@ -118,7 +118,7 @@ export fn total(x: i32) -> i32 {
         self.assert_formatted(short)
 
     def test_field_shorthand_keeps_the_move_visible(self):
-        source = ("type Packet { bytes: Buffer(u8) }\nfn pack() -> !Packet {\n    let bytes = try buffer(u8, 3)\n"
+        source = ("import \"base:mem\"\ntype Packet { bytes: Buffer(u8) }\nfn pack() -> mem.Error!Packet {\n    let bytes = try buffer(u8, 3)\n"
                   "    return Packet { FIELD }\n}\nfn main() {}\n")
         self.assertEqual(self.diagnostics(source.replace("FIELD", "move bytes"))[0][:2],
                          ("E002", "Write bytes: move bytes; a moved field names its source"))
@@ -126,8 +126,10 @@ export fn total(x: i32) -> i32 {
         self.assertEqual(self.diagnostics("type P { a: i32, b: i32 }\nfn main() {\n    let a = 1\n    let p = P { a b: 2 }\n}\n")[0][:2],
                          ("E002", "Expected ':', found 'b'"))
 
-    ENDS = """error Refused { Negative }
-fn nothing() -> !void {
+    ENDS = """import "base:mem"
+error Error { include mem.Error, Negative = "negative" }
+error Refused { Negative }
+fn nothing() -> Error!void {
     RETURN
 }
 fn check(value: i32, seen: mut i32) -> Refused!void {
@@ -135,7 +137,7 @@ fn check(value: i32, seen: mut i32) -> Refused!void {
     while seen < value { seen += 1 }
     RETURN
 }
-fn pick(value: i32, seen: mut i32) -> !void {
+fn pick(value: i32, seen: mut i32) -> Error!void {
     let bytes = try buffer(u8, 3)
     match value {
         0 { return }
@@ -143,15 +145,15 @@ fn pick(value: i32, seen: mut i32) -> !void {
     }
     RETURN
 }
-fn keep(comptime T: Type, space: mut Buffer(T), value: T) -> !void {
+fn keep(comptime T: Type, space: mut Buffer(T), value: T) -> Error!void {
     try buffer_push(mut space, value)
     RETURN
 }
-fn all(value: i32, seen: mut i32) -> !void {
+fn all(value: i32, seen: mut i32) -> Error!void {
     mut items = try buffer_reserve(i32, 1)
     try keep(i32, mut items, value)
     try nothing()
-    check(value, mut seen) catch |_| { fail "negative" }
+    check(value, mut seen) catch |_| { fail Error.Negative }
     try pick(items[0], mut seen)
     RETURN
 }
@@ -169,14 +171,14 @@ export fn total(value: i32) -> i32 {
 
     def test_only_a_result_without_a_value_is_implicit(self):
         for result, body, found in (
-                ("!void", "", []), ("E!void", "", []), ("void", "", []),
-                ("!void", "if x > 0 { fail \"x\" }", []),
-                ("!void", "while x > 0 { }", []),
-                ("!i32", "", [("E105", "Function f may finish without returning !i32")]),
-                ("!!void", "", [("E105", "Function f may finish without returning !!void")]),
+                ("Error!void", "", []), ("E!void", "", []), ("void", "", []),
+                ("Error!void", "if x > 0 { fail Error.X }", []),
+                ("Error!void", "while x > 0 { }", []),
+                ("Error!i32", "", [("E105", "Function f may finish without returning Error!i32")]),
+                ("Error!Error!void", "", [("E105", "Function f may finish without returning Error!Error!void")]),
                 ("E!bool", "if x > 0 { return true }", [("E105", "Function f may finish without returning E!bool")])):
             with self.subTest(result=result, body=body):
-                source = f"error E {{ A }}\nfn f(x: i32) -> {result} {{ {body} }}\nfn main() {{}}\n"
+                source = f"error Error {{ X = \"x\" }}\nerror E {{ A }}\nfn f(x: i32) -> {result} {{ {body} }}\nfn main() {{}}\n"
                 self.assertEqual([d[:2] for d in self.diagnostics(source)], found)
 
     def test_an_owner_left_at_the_implicit_end_is_named_there(self):
@@ -199,8 +201,8 @@ export fn total(seed: i32, at: usize) -> i32 {
 """
 
     def test_a_test_with_try_ends_in_success_at_its_brace(self):
-        owner = ('import "base:drop"\n' "type File { data: ByteBuf }\nimpl drop.MustConsume for File {}\n"
-                 "fn open(size: usize) -> !File { return File { data: try bytebuf_with_capacity(size) } }\nfn main() {}\n")
+        owner = ('import "base:drop"\nimport "base:mem"\n' "type File { data: ByteBuf }\nimpl drop.MustConsume for File {}\n"
+                 "fn open(size: usize) -> mem.Error!File { return File { data: try bytebuf_with_capacity(size) } }\nfn main() {}\n")
         path = self.root / "main.crk"
         path.write_text(owner + 'test "leaks" {\n    let f = try open(3)\n    print(1)\n}\n')
         with self.assertRaises(Fault) as raised: checked(path)
@@ -238,7 +240,7 @@ export fn total(seed: i32, at: usize) -> i32 {
             with self.subTest(body):
                 # "repeat" names a parameter in value() and a function in main().
                 function = "fn repeat(v: i32) -> i32 { return v }\n" if "repeat(" in body else ""
-                source = (f"const TWO: usize = 2\ntype P {{ x: i32 }}\n{function}fn next() -> i32 {{ return 1 }}\nfn may() -> !i32 {{ return 1 }}\n"
+                source = (f"const TWO: usize = 2\ntype P {{ x: i32 }}\nerror Error {{ Failed }}\n{function}fn next() -> i32 {{ return 1 }}\nfn may() -> Error!i32 {{ return 1 }}\n"
                           f"fn value({'x' if function else 'repeat'}: i32) {{ let items = {body} print(items.len) }}\nfn main() {{ value(1) }}\n")
                 found = self.diagnostics(source)
                 self.assertEqual(found[0][:2] if found else (None, None), (code, message))

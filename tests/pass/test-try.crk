@@ -1,6 +1,8 @@
 // try in a test: the test fails at the first error, here none does.
 import "core:parse"
 
+error ProgramError { UnknownKind = "unknown kind", NotOk = "not ok" }
+
 error LimitError { include parse.Error, TooBig = "too big" }
 enum Kind { Small, Large }
 
@@ -10,15 +12,15 @@ fn limited(text: []u8) -> LimitError!u32 {
     return number
 }
 
-fn named(text: []u8) -> !Kind {
+fn named(text: []u8) -> ProgramError!Kind {
     if text == "small" { return Kind.Small }
     if text == "large" { return Kind.Large }
-    fail "unknown kind"
+    fail ProgramError.UnknownKind
 }
 
-fn checked(ok: bool) -> !void {
+fn checked(ok: bool) -> ProgramError!void {
     if ok { return }
-    fail "not ok"
+    fail ProgramError.NotOk
 }
 
 test "values of different error types" {

@@ -82,6 +82,73 @@ class SessionNativeBuildTests(unittest.TestCase):
             session.close()
         ''')
 
+    def test_builds_match_fresh_when_an_edit_switches_the_arena_runtime(self):
+        self.client('''
+            from crank_lang.backends.c.emitted_c import CEmissionSession
+            from crank_lang.frontend.modules import ModuleLoader
+            from crank_lang.ir.ir import lower
+            from crank_lang.backends.c.backend import CBackend, build as fresh_build
+            import shutil, subprocess
+
+            source = root / 'main.crk'
+            cached_out = root / 'cached'
+            fresh_out = root / 'fresh'
+            scalar = ('fn leaf(x:i32)->i32 { return x+STEP }\\n'
+                      'fn other(x:i32)->i32 { return x*2 }\\n')
+            space = ('fn reserved(count:usize)->usize {\\n'
+                     '    mut owner = system_allocator()\\n'
+                     '    let data = allocator_reserve(mut owner, u8, count) catch return 0\\n'
+                     '    return buffer_capacity(data)\\n'
+                     '}\\n')
+            plain = scalar + 'fn main() { print(leaf(40), other(4)) }\\n'
+            unreached = scalar + space + 'fn main() { print(leaf(40), other(4)) }\\n'
+            reached = scalar + space + 'fn main() { print(leaf(40), other(4), reserved(8)) }\\n'
+
+            def checked():
+                _, checker, diagnostics, _ = ModuleLoader(stable_identities=True).load(source)
+                assert not diagnostics, diagnostics
+                return lower(checker, stable_bindings=True)
+
+            def units(output):
+                # The unit names cover the output folder, so compare what they hold.
+                return {path.read_bytes() for path in (output / '.native-cache').iterdir()
+                        if path.suffix in ('.c', '.h')}
+
+            session = CEmissionSession()
+
+            def build(text, step):
+                source.write_text(text.replace('STEP', str(step)))
+                result = session.build(source, cached_out, native_artifact='exe')
+                shutil.rmtree(fresh_out, ignore_errors=True)
+                # Session bodies outlive line shifts, so they carry no trap sites.
+                fresh_build(checked(), fresh_out, target='native', native_artifact='exe',
+                            trap_reports=False)
+                for name in ('module.c', 'module.h', 'module.json', 'module.ir.json',
+                             'module.layouts.json'):
+                    assert ((cached_out / name).read_bytes()
+                            == (fresh_out / name).read_bytes()), (text, step, name)
+                assert units(fresh_out) and units(fresh_out) <= units(cached_out), (text, step)
+                ran = [subprocess.run([output / 'program'], capture_output=True, check=True).stdout
+                       for output in (cached_out, fresh_out)]
+                assert ran[0] == ran[1] and ran[0].split()[0] == str(40 + step).encode(), ran
+                backend = CBackend(checked())
+                backend.generate()
+                return backend.arena_enabled, result.body_hits, result.eligible_bodies_emitted
+
+            # A runtime switch emits every body again; an edit under one plain
+            # runtime emits only the edited body. The arena runtime reuses none.
+            assert build(plain, 1) == (False, 0, 2)
+            assert build(plain, 2) == (False, 1, 1)
+            assert build(reached, 2) == (True, 0, 0)
+            assert build(reached, 3) == (True, 0, 0)
+            assert build(unreached, 3) == (False, 0, 2)
+            assert build(unreached, 4) == (False, 1, 1)
+            assert build(reached, 4) == (True, 0, 0)
+            assert build(plain, 4) == (False, 0, 2)
+            assert build(plain, 5) == (False, 1, 1)
+            session.close()
+        ''')
+
     def test_native_executable_and_shared_variants_and_rejections(self):
         self.client('''
             from crank_lang.backends.c.emitted_c import CEmissionSession

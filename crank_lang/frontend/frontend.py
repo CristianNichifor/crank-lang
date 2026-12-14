@@ -327,7 +327,7 @@ def constant_integer(n):
         if a is None or b is None: return None
         return a + b if n.value == "+" else a - b if n.value == "-" else a * b
     return None
-# Return !T, failing with "integer overflow" where the exact result leaves the type.
+# Return number.Error!T, failing with Overflow where the exact result leaves the type.
 INT_CHECKED_INTRINSICS = frozenset({"int.checked_add", "int.checked_sub", "int.checked_mul"})
 # Return a checker-owned record per unsigned type: int.Carry(T) {value, carry}, int.Wide(T) {low, high}.
 INT_WIDE_INTRINSICS = frozenset({"int.add_carry", "int.mul_wide"})
@@ -600,7 +600,7 @@ def mentions_arena(ty):
 
 
 def fallible_view(ty):
-    """An error union whose success payload is a read-only view: ![]T."""
+    """An error union whose success payload is a read-only view: E![]T."""
     return isinstance(ty, Ty) and ty.name == "error" and isinstance(ty.elem, Ty) and ty.elem.name == "slice"
 
 
@@ -1256,6 +1256,7 @@ class Parser:
         self.tokens, self.token_symbols = [], array("I")
         self.lossless, self.diagnostics = lex(source, symbols=symbols, file=file,
                                               _view=(self.tokens, self.token_symbols))
+        self.source = source
         self.pos = 0
         # Binding catches of the statement being parsed, until error_handlers places them.
         self.caught = []
@@ -1290,7 +1291,8 @@ class Parser:
         if self.t.text == "error" or self.t.text == "fail": raise Fault("E002", f"{self.t.text} is a reserved word", self.t)
         return self.take()
     def typ(self, qualified=True):
-        if self.accept("!"): return Ty("error", self.typ())
+        if self.t.text == "!":
+            raise Fault("E316", "!T does not exist: a fallible function names its error enum", self.t, NAME_THE_ERROR)
         if self.accept("ref"): return Ty("ref", self.typ())
         if self.t.text == "own" and self.tokens[self.pos + 1].text == "fn":
             self.take()
@@ -1314,8 +1316,11 @@ class Parser:
         name = self.ident().text
         if name == "task" and self.accept("."):
             member = self.ident()
+            if member.text == "Error":
+                name = "task.Error"
+                return Ty("error", self.typ(), Ty(name)) if self.accept("!") else Ty(name)
             if member.text != "Cancel":
-                raise Fault("E309", f"task.{member.text} is not a type of this slice", member, "The task type is task.Cancel.")
+                raise Fault("E309", f"task.{member.text} is not a type of this slice", member, "The task types are task.Cancel and task.Error.")
             _TASK_FORMS_PARSED[0] = True
             return TASK_CANCEL
         if name == "int" and self.t.text == ".":
@@ -1385,6 +1390,8 @@ class Parser:
             nodes = resolve_aliases_and_constants(nodes, self.diagnostics, exports)
         from crank_lang.frontend.traits import expand
         attrs = dict(exports)
+        from crank_lang.frontend.error_handlers import enums_read
+        if read := enums_read(self.source, self.tokens): attrs["enums_read"] = read
         return Node("program", self.tokens[0], children=expand(nodes, self.diagnostics, attrs), attrs=attrs)
     def decl(self):
         t = self.take()
@@ -1577,7 +1584,7 @@ class Parser:
                                                   f"Use one of {', '.join(PORTABLE_TRAPS)}.").diagnostic)
             test = Node("test", t, label.text[1:-1], self.block(), attrs)
             from crank_lang.frontend.error_handlers import uses_try
-            if uses_try(test): attrs["body_end"] = self.tokens[self.pos - 1]  # as for a !void function
+            if uses_try(test): attrs["body_end"] = self.tokens[self.pos - 1]  # as for an E!void function
             return test
         raise Fault("E002", f"Expected a declaration, found {t.text!r}", t)
     def block(self):
@@ -1764,7 +1771,7 @@ class Parser:
         bare = self.t.kind == "eof" or self.t.text in ends or self.t.line > t.line
         if t.text == "fail":
             if bare:
-                raise Fault("E002", "fail needs the error to fail with on the same line", t, "Write fail Error.Variant or fail \"message\".")
+                raise Fault("E002", "fail needs the error to fail with on the same line", t, "Write fail Error.Variant.")
             # A failing return of the call fail(X); no later pass sees the statement form.
             return Node("return", t, children=[Node("call", t, children=[Node("name", t, "fail"), self.expr(record=record)])])
         if t.text == "return" and self.t.text == "fail" and not bare: raise Fault("E002", "fail leaves the function without return", t, "Write fail X.")
@@ -1993,8 +2000,8 @@ class Parser:
             n = Node("name", t, text)
             if record and tokens[self.pos].text == "{" and text[:1].isupper():
                 n = self.record_literal(t)
-            elif text == "time" and tokens[self.pos].text == ".":
-                _TASK_FORMS_PARSED[0] = True  # time.* forms lower in task_forms
+            elif (text == "time" or text == "task") and tokens[self.pos].text == ".":
+                _TASK_FORMS_PARSED[0] = True  # time.* and task.* forms lower in task_forms
             elif text == "task_scope" and tokens[self.pos].kind == "id" and tokens[self.pos + 1].text == "=":
                 scope = self.take(); self.take()
                 init = self.expr(record=False)
@@ -2076,9 +2083,12 @@ class Binding:
     # The start of a range loop over two literals, which counts in usize for want of a type.
     literal_start: object = None
 
+# The hint of E316, the string error of !T and fail "text".
+NAME_THE_ERROR = "Declare the errors with error Error { ... } and write Error!T, or use an enum of the library such as mem.Error."
+
 def error_messages(records, ty):
-    """Static messages of the error enum of E!T, indexed by code - 1; None for !T."""
-    if ty.name != "error" or ty.size is None: return None
+    """Static messages of the error enum of E!T, indexed by code - 1."""
+    if ty.name != "error": return None
     return [variant.attrs["message"] for variant in records[ty.size.name].children]
 
 def entry_result(ty):
@@ -2152,6 +2162,7 @@ class Checker(ViewTypes):
                    for value in (_analysis_reuse, _source_body_reuse)):
                 raise TypeError("Analysis reuse requires the compiler's private transaction")
         self.program = program
+        self.failure_enums = None  # error_handlers.failure_enum
         self.c_library = program.attrs.get("c_library", "module")  # the root file, for the C names of its exports
         self.source_folder, self.source_collections = None, ()  # the loader's: trap reports of a release library start there
         # Only the strict owned loader and lowerer may supply reuse hooks.
@@ -2217,11 +2228,14 @@ class Checker(ViewTypes):
         from crank_lang.frontend.error_handlers import TEST_RESULT
         return self.ret is TEST_RESULT
     def error_enum(self, ty, node):
-        """The declaration behind the E of a typed union E!T; None for !T."""
-        if not ty.size: return None
+        """The declaration behind the E of an error union E!T; None for the body of a test."""
+        from crank_lang.frontend.error_handlers import TEST_RESULT
+        if ty == TEST_RESULT: return None
         declaration = self.records.get(ty.size.name)
         if declaration is None or not declaration.attrs.get("error_enum"):
-            self.fail("E313", f"{ty.size} is not an error enum", node, "Declare it with error Name { ... }, or use !T.")
+            from crank_lang.frontend.error_handlers import declare_hint
+            shown = self.type_name(ty.size)
+            self.fail("E313", f"{shown} is not an error enum", node, declare_hint(shown, declaration))
         return declaration
     def index_declaration(self, name, binding, site):
         """Report a binding's declaring node to the index sink.
@@ -2514,7 +2528,7 @@ class Checker(ViewTypes):
                 size = affine.as_affine(ty.size)
                 if not size.symbols <= self.integer_params: self.fail("E180", "Array lengths may only reference integer comptime parameters", node)
                 if not size.terms: affine.concrete(size,node.token,affine.MAX_ARRAY)
-            # ![]T and !Record with views are admitted only as a function result or an
+            # E![]T and E!Record with views are admitted only as a function result or an
             # immutable local, with the origins of the success value.
             self.valid_type(ty.elem, node, allow_slice=view_result)
         elif ty.name not in TYPES and ty.name not in self.records and ty.name not in self.generics:
@@ -2804,6 +2818,8 @@ class Checker(ViewTypes):
         if want.name == "slice":
             self.require_viewable(got, node)
         if want.name == "error" and got.name != "error":
+            if got == want.size and got != want.elem:
+                self.fail("E103", f"Expected {want.elem}, found {got}", node, "Write fail in place of return to leave with an error.")
             return self.expect_type(want.elem, got, node)
         if got == STRING and want == _BYTE_VIEW and _string_literal(node):
             self.literal_view(node)
@@ -2828,7 +2844,9 @@ class Checker(ViewTypes):
                 distinct_hint = conversion_hint(self, want, got)
                 if distinct_hint is not None:
                     self.fail("E400", f"Expected {self.type_name(want)}, found {self.type_name(got)}", node, distinct_hint)
+            from crank_lang.frontend.error_handlers import text_hint
             hint = ("Use try or catch to handle this error union." if got.name == "error"
+                    else text if (text := text_hint(self, want, got)) is not None
                     else "Pass a token from task.cancel_token or task.never_cancelled." if want == TASK_CANCEL
                     else f"Write view({node.value if node.kind == 'name' else '...'}) to read the bytes of a str." if got == STRING and want == _BYTE_VIEW
                     else "Use an explicit 'as' conversion if appropriate.")
@@ -2855,7 +2873,7 @@ class Checker(ViewTypes):
                 rewrite(self.program)
             if _ERROR_INCLUDE_PARSED[0]:
                 from crank_lang.frontend.error_handlers import expand_includes
-                expand_includes(self.program)
+                expand_includes(self.program, self)
             if _ERROR_TEXT_PARSED[0]:
                 from crank_lang.frontend.error_handlers import add_text_functions
                 add_text_functions(self.program)
@@ -3026,10 +3044,9 @@ class Checker(ViewTypes):
                 if n.kind == "test":
                     from crank_lang.frontend.error_handlers import TEST_RESULT, uses_try
                     if uses_try(n): self.ret = TEST_RESULT
-                if self.ret.name == "error" and self.ret.size:
-                    try:
-                        self.error_enum(self.ret, n)
-                    except Fault as e: self.diagnostics.append(e.diagnostic); self.ret = Ty("error", self.ret.elem)
+                if self.ret.name == "error" and not self.in_fallible_test():
+                    try: self.error_enum(self.ret, n)
+                    except Fault as e: self.diagnostics.append(e.diagnostic); continue
                 params = n.attrs.get("params", [])
                 self.generics = {p.value for p in params if p.attrs["comptime"] and p.attrs["type"] == _TYPE_TYPE}
                 if n.attrs.get("bounds") and self.trait_dispatch:
@@ -3734,7 +3751,9 @@ class Checker(ViewTypes):
         for child in n.attrs.get("fields", {}).values(): self.check_repeated(child)
     def _expr(self, n):
         k = n.kind
-        if k == "call": return self.call(n)
+        if k == "call":
+            from crank_lang.frontend.error_handlers import builtin_result
+            return builtin_result(self, n, self.call(n))
         if k == "deref":
             source = self.expr(n.children[0])
             if source.name != 'ref': self.fail('E172', 'Internal borrowed projection requires a reference', n)
@@ -3966,11 +3985,11 @@ class Checker(ViewTypes):
             if n.value == "mut": self.fail("E111", "mut access is only allowed directly in call arguments", n)
             if n.value == "try":
                 if ty.name != "error": self.fail("E151", "try requires an error union", n)
-                if self.ret.name != "error": self.fail("E151", "try requires an error-returning function", n, "Handle the error with catch, or declare an !T return type.")
+                if self.ret.name != "error": self.fail("E151", "try requires an error-returning function", n, "Handle the error with catch, or return E!T with an error enum E.")
                 if self.in_fallible_test():
                     from crank_lang.frontend.error_handlers import report_try
                     report_try(self, n, ty)
-                elif ty.size != self.ret.size:
+                else:
                     from crank_lang.frontend.error_handlers import convert_try
                     convert_try(self, n, ty)
                 return ty.elem
@@ -4501,6 +4520,7 @@ class Checker(ViewTypes):
                 # build can reach it; hosted builds report allocation failure.
                 if not self.unsafe_depth:
                     self.fail("E375", "arena_from_address requires lexical unsafe", n)
+                self.unsafe_operations += 1
                 if len(args) != 2: self.fail("E108", "arena_from_address expects a base address and a byte count", n)
                 for arg in args: self.expect_type(Ty("usize"), self.expr(arg), arg)
                 return Ty("error", Ty("Arena"))
@@ -4837,15 +4857,12 @@ class Checker(ViewTypes):
             if name == "fail" and len(args) == 1:
                 if self.ret.name != "error" or self.in_fallible_test():
                     self.fail("E151", "fail requires an error-returning function", n, "In a test, use assert or a try that fails." if self.current.kind == "test" else "")
-                given = self.records.get(types[0].name)
-                if self.ret.size:
-                    declaration = self.error_enum(self.ret, n)
-                    if types[0] != self.ret.size:
-                        self.fail("E312", f"fail expects a value of {self.ret.size}, found {types[0]}", args[0])
-                    return self.ret
-                if given is not None and given.attrs.get("error_enum"):
-                    self.fail("E312", f"fail expects a string in a function returning {self.ret}, found {types[0]}", args[0])
-                self.expect_type(STRING, types[0], args[0])
+                if types[0] != self.ret.size:
+                    from crank_lang.frontend.error_handlers import enum_name
+                    expected = enum_name(self, self.ret.size, n)
+                    if types[0] == STRING:
+                        self.fail("E316", f"An error is a value of an enum, not a string: fail with a variant of {expected}", args[0], NAME_THE_ERROR)
+                    self.fail("E312", f"fail expects a value of {expected}, found {enum_name(self, types[0], n)}", args[0])
                 return self.ret
             if name == "sqrt" and len(args) == 1:
                 self.expect_type(FLOAT, types[0], args[0]); return FLOAT
@@ -5260,10 +5277,10 @@ def compile_source(source):
             parser.diagnostics.append(Diagnostic("E003", "Source nesting exceeds the prototype limit", parser.t))
             program = Node("program", parser.tokens[0])
     diagnostics = list(parser.diagnostics)
-    if not diagnostics and re.search(r"\b(?:Host|stdio)\b", source) \
-            and not any(node.kind == "import" for node in program.children):
-        # The prelude (Host, stdio) lives in core.host, so such sources go
-        # through the module loader with the source as an in-memory entry.
+    if not diagnostics and (re.search(r"\b(?:Host|stdio)", source) or program.attrs.get("enums_read")
+                            or any(node.kind == "import" for node in program.children)):
+        # Imports, the prelude (Host, stdio) and the error enums of the builtins
+        # need the module loader, which takes the source as an in-memory entry.
         from crank_lang.frontend.modules import ModuleLoader
         loader = ModuleLoader()
         from pathlib import Path
@@ -5279,8 +5296,6 @@ def compile_source(source):
         return program, parser, checker, diagnostics
     construct_units(program)
     checker = Checker(program)
-    for node in program.children:
-        if node.kind=="import": diagnostics.append(Diagnostic("E203","Imports require file-based compilation; use the CLI for modules",node.token))
     if not diagnostics:
         try:
             with phase("checking"):

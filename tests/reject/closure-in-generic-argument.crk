@@ -1,7 +1,9 @@
 // expect: E130
+import "base:mem"
+
 fn keep(comptime T: Type, value: T) -> T { return move value }
 
-fn main() -> !void {
+fn main() -> mem.ArenaError!void {
     mut space = try arena(256)
     let f = keep(try closure_in(mut space, fn (x: i32) -> i32 { return x + 1 }))
 }

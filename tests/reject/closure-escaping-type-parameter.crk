@@ -1,11 +1,13 @@
 // expect: E233
+import "base:mem"
+
 type Box(comptime T: Type) { value: T }
 
-fn keep(comptime T: Type, space: mut Arena, held: Box(T)) -> !own fn() -> i32 {
+fn keep(comptime T: Type, space: mut Arena, held: Box(T)) -> mem.ArenaError!own fn() -> i32 {
     return try closure_in(mut space, fn [copy held]() -> i32 { return 1 })
 }
 
-fn main() -> !void {
+fn main() -> mem.ArenaError!void {
     mut space = try arena(64)
     let f = try keep(i32, mut space, Box(i32) { value: 4 })
     print(f())

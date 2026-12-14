@@ -122,10 +122,10 @@ class ByteEscapeTests(SameCode):
 
 
 class OpenConstructorTests(SameCode):
-    SHORT = ("enum Maybe(comptime T: Type) { None, Some(T) }\n"
+    SHORT = ("error Error { Negative = \"negative\" }\n\nenum Maybe(comptime T: Type) { None, Some(T) }\n"
              "type Box(comptime T: Type) { value: T, spare: Maybe(T) }\n"
-             "fn find(wanted: i32) -> !Maybe(i32) {\n"
-             "    if wanted < 0 { fail \"negative\" }\n"
+             "fn find(wanted: i32) -> Error!Maybe(i32) {\n"
+             "    if wanted < 0 { fail Error.Negative }\n"
              "    if wanted == 0 { return Maybe.None }\n"
              "    return Maybe.Some(wanted)\n}\n"
              "fn boxed(comptime T: Type, value: T) -> Box(T) { return Box { value, spare: Maybe.None } }\n"

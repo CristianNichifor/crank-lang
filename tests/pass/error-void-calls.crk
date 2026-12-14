@@ -1,6 +1,8 @@
 // An E!void result is packed on Clang Wasm. Every way to call a function must
 // unpack it: directly, through a closure parameter, an escaping closure and its
 // dispatcher, a trait, a generic function and recursion.
+import "base:mem"
+
 error Low { First = "first", Second = "second" }
 error High { Own = "own", include Low }
 
@@ -96,7 +98,7 @@ fn method(n: i32) -> i32 {
     return 0
 }
 
-fn escaping() -> !void {
+fn escaping() -> mem.ArenaError!void {
     mut space = try arena(512)
     let base = 1
     let one = try closure_in(mut space, fn [copy base](x: i32) -> Low!void { return low(x + base) })

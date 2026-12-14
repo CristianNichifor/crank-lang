@@ -167,7 +167,7 @@ def field_shorthand(p):
 
 
 def final_returns(p):
-    """The bare return that ends a !void function goes"""
+    """The bare return that ends an E!void function goes"""
     for fn in p.functions:
         returned = fn.attrs.get("return")
         if returned is None or returned.name != "error" or returned.elem != VOID or id(fn.children) not in p.by_body: continue

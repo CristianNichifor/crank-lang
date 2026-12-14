@@ -1,9 +1,13 @@
 // A buffer element owning a closure that owns a buffer: drop runs through both.
+import "base:mem"
+
+error Error { include mem.Error, include mem.ArenaError }
+
 type Handler {
     run: own fn(i32) -> i32
 }
 
-fn exercise() -> !i32 {
+fn exercise() -> Error!i32 {
     mut space = try arena(256)
     mut handlers = try buffer_reserve(Handler, 2)
     mut table = try buffer_reserve(i32, 1)
@@ -19,7 +23,7 @@ fn exercise() -> !i32 {
     return total
 }
 
-fn main() -> !void {
+fn main() -> Error!void {
     print("total", try exercise())
     print("after", live_allocations())
 }
