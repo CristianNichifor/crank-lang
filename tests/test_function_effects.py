@@ -194,7 +194,7 @@ class FunctionEffectsTests(unittest.TestCase):
         class FakeIR:
             records = {}
             foreign_functions = {}
-            native_providers = imported = {}
+            native_providers = {}
             def __init__(self): self.functions = functions
             def call_parts(self, node): return node.children[0].value, node.children[1:]
         summaries = compute_function_effects(FakeIR())

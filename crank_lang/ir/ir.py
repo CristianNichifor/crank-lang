@@ -142,7 +142,7 @@ class Lowerer:
         }
         self._transfer_owned_functions = _owned_entry
         self.data = checker.data.fork()
-        self.ir = ProgramIR(native_providers=copy.deepcopy(checker.native_providers), records=copy.deepcopy(checker.records), contexts=copy.deepcopy(checker.contexts), c_library=checker.c_library, imported=checker.imported)
+        self.ir = ProgramIR(native_providers=clone_ast(checker.native_providers), records=clone_ast(checker.records), contexts=clone_ast(checker.contexts), c_library=checker.c_library, imported=checker.imported)
         # Generic definitions may disappear during specialization. Preserve their
         # target restrictions before erasing source declarations and bodies.
         from crank_lang.tooling.compiler_profile import phase
@@ -567,11 +567,11 @@ class Lowerer:
             analyze_origins(self.ir, _analysis_reuse=self._function_reuse)
         with phase("brands"):
             from crank_lang.semantics.origins import analyze_brands
-            analyze_brands(self.ir)
+            brands = analyze_brands(self.ir)
         from crank_lang.semantics.arena_provenance import analyze_arena_provenance, verify_arena_cleanup
         with phase("arena provenance"):
-            analyze_arena_provenance(self.ir)
-        if self._observe is not None: self._observe(self.ir)
+            provenance = analyze_arena_provenance(self.ir)
+        if self._observe is not None: self._observe(self.ir, provenance, brands)
         with phase("drop insertion"):
             insert_last_use_drops(self.ir)
         with phase("cleanup verification"):
@@ -627,7 +627,8 @@ def _readable_faults(checker):
 
 
 def lower(checker, *, stable_bindings=False, _function_reuse=None, _observe=None):
-    """_observe is called with the program once its bodies are analysed, before drops are inserted."""
+    """_observe is called once the bodies are analysed, before drops are inserted: with the program, its
+    ArenaProvenance, or None without allocators, and its Brands."""
     from crank_lang.tooling.compiler_profile import phase
     if getattr(checker, "__dict__", {}).get(_OWNED_LOWERING_CONSUMED):
         raise RuntimeError("Checker was already consumed by owned lowering")

@@ -293,9 +293,18 @@ in one process. No command uses it yet; slice E puts it on disk and behind `cran
 - A unit is the module's own tree and the declarations it can reach in the interfaces of its
   imports. A function of another module has no body there, only facts: `ProgramIR.imported`.
 - The store answers only "no fault", with the warnings of each module. After any fault it runs the
-  ordinary check, so the message of a fault never comes from the new path. The tests compare the first fault all the same.
+  ordinary check, so the message of a fault never comes from the new path. The tests compare the
+  first fault all the same.
 - A module keeps its number for the life of the store. That is enough for one process; on
   disk, slice E must write the stable names.
+- A module makes its digests only when a module that it used has been checked again. The first check
+  therefore makes none. It took 5% more instructions than the ordinary check for `log_summary` (22
+  modules) and for the generated program of 42 modules; with eager digests and second runs of the
+  analyses it was 46% and 49%.
+- An edit that makes nearly all modules stale is checked by module too: for a generic body that 40
+  modules copy it took 5% more than the ordinary check, which would leave no module for the next edit.
+- A unit has only the facts that the check reads. The effects and the C facts that emitters need are
+  left for slice F.
 - Two facts were missing in slice C: whether a key policy may call a function (E185), and the
   body of a function that returns `mut`, which every caller expands in place.
 - A `[permissions]` table is about the whole program. Each module keeps who calls what and which uses

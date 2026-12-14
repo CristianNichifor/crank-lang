@@ -11,8 +11,8 @@ sys.path.insert(0, str(ROOT))
 
 from crank_lang.frontend.frontend import Fault  # noqa: E402
 from crank_lang.frontend.modules import compile_path  # noqa: E402
-from crank_lang.incremental import module_store  # noqa: E402
 from crank_lang.incremental.module_store import ModuleStore, WholeProgram  # noqa: E402
+from crank_lang.incremental.module_unit import CheckedModule, ModuleUnit  # noqa: E402
 from crank_lang.ir.ir import lower  # noqa: E402
 from crank_lang.semantics.module_interface import Interface, compiled_by_importers  # noqa: E402
 from tests import test_permissions  # noqa: E402
@@ -24,12 +24,13 @@ PROJECT = {
         ("return a }", "return b }"), ("return x }", "print(x) return x }"), ("SIZE: usize = 3", "SIZE: usize = 4"),
         ("type Name = i32", "type Name = i64"), ("b: i32 }", "b: i32, c: i32 }"), ("buffer_reserve(u8, 4)", "allocator_reserve(mut space, u8, 4)"),
         ("impl Show for Pair { fn show(self: ref Pair) -> i32 { return self.a } }", ""), ("pub fn note", "fn note"),
-        ("return value }", "let held: T = value return held }"), ("{ return a == b }", "{ print(1) return a == b }"), ("x: i32) -> i32", "x: i64) -> i64"),
+        ("return value }", "let held: T = value return held }"), ("impl Show", "impl drop.Drop for Pair { fn drop(self: mut Pair) { } }\nimpl Show"), ("{ return a == b }", "{ print(1) return a == b }"), ("x: i32) -> i32", "x: i64) -> i64"),
     ],
     "middle.crk": ["", "// b comment\n", ("return pick(a, b) }", "return pick(b, a) }"), ("import deep.{Name}", ""), ("sum(p: Pair)", "sum(p: ref Pair)")],
     "main.crk": ["", "// c comment\n", ("total: i32 = 1", "total: i32 = 2"), ("choose(a, own[0..])", "choose(own[0..], a)"), ("{ return note(1) }", "{ return 1 }")],
 }
 DEEP = '''import "base:mem"
+import "base:drop"
 pub const SIZE: usize = 3
 pub type Name = i32
 pub type Pair { a: i32, b: i32 }
@@ -187,8 +188,9 @@ class ModuleStoreTests(unittest.TestCase):
                     self.check()
 
     def test_the_edits_find_a_missing_fact(self):
-        for group in module_store._FACTS:
-            with self.subTest(group), patch.object(module_store, "_FACTS", tuple(held for held in module_store._FACTS if held != group)):
+        real = CheckedModule.facts_of
+        for group in ("declared", "borrow", "key_policy"):
+            with self.subTest(group), patch.object(CheckedModule, "facts_of", lambda module, name: {**real(module, name), group: None}):
                 result = unittest.TestResult()
                 case = ModuleStoreTests("test_every_edit_and_its_return_agree_with_the_whole_program")
                 case.run(result)
@@ -215,7 +217,7 @@ class ModuleStoreTests(unittest.TestCase):
 
     def test_a_unit_holds_no_body_of_another_module(self):
         seen = []
-        real = module_store._Unit.check
+        real = ModuleUnit.check
 
         def check(unit, program, **options):
             for node in program.children:
@@ -223,7 +225,7 @@ class ModuleStoreTests(unittest.TestCase):
                     seen.append(node.value)
                     self.assertEqual(node.children, [], node.value)
             return real(unit, program, **options)
-        with patch.object(module_store._Unit, "check", check): self.check()
+        with patch.object(ModuleUnit, "check", check): self.check()
         self.assertTrue(seen)
 
     def test_interfaces_are_those_of_the_whole_program(self):
@@ -231,15 +233,18 @@ class ModuleStoreTests(unittest.TestCase):
         compared = set()
         for path in sorted((ROOT / "core").glob("*.crk")):
             self.write("main.crk", f'import "core:{path.stem}" as it\nfn main() {{ }}\n')
+            self.write("crank.toml", '[permissions]\nproject = []\n')  # the uses of the host are facts only under a table
             store = ModuleStore(self.folder / "main.crk")
             self.assertIsNone(store.check().whole, path.stem)
             for file, module in store.modules.items():
                 if file in compared or file.parent == self.folder: continue
                 compared.add(file)
                 expected = Interface(file).items
-                for name, item in module.interface.items.items():
-                    for group in module_store._FACTS:
-                        with self.subTest(file.stem, item=name, group=group): self.assertEqual(item.get(group), expected[name].get(group))
+                for name in module.forms:
+                    found, item = module.facts_of(name), expected[module.stable(name)]
+                    whole_facts = {"declared": {key: held for key, held in item["declared"].items() if key not in {"access", "facts"}}}
+                    if "borrow" in found: whole_facts |= {"borrow": item["borrow"], "host": item["effects"]["host"], "key_policy": item["effects"]["key_policy"]}
+                    with self.subTest(file.stem, item=name): self.assertEqual({**found, "host": sorted(found["host"])} if "host" in found else found, whole_facts)
         self.assertGreater(len(compared), 30)
 
     def test_a_table_of_permissions_gives_the_verdict_of_the_whole_program(self):
@@ -277,11 +282,11 @@ class ModuleStoreTests(unittest.TestCase):
 
     def test_the_corpus_has_the_same_first_diagnostic(self):
         accepted = refused = 0
-        for path in [path for folder in ("reject", "pass", "exit") for path in sorted((ROOT / "tests" / folder).glob("*.crk"))]:
+        for path in [path for folder in ("reject", "pass", "exit") for form in ("*.crk", "*/main.crk") for path in sorted((ROOT / "tests" / folder).glob(form))]:
             found = alone(path)
             if isinstance(found, str) and found != "ok": continue  # it needs the whole program, and says so
             expected = whole(path)
-            with self.subTest(path.name): self.assertEqual([] if found == "ok" else [found], expected[:1])
+            with self.subTest(str(path.relative_to(ROOT))): self.assertEqual([] if found == "ok" else [found], expected[:1])
             accepted += found == "ok"; refused += found != "ok"
         self.assertGreater(accepted, 200)
         self.assertGreater(refused, 900)

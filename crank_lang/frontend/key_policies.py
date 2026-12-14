@@ -145,14 +145,28 @@ def validate_effects(ir):
     for policy in ir.records.values():
         if 'key_policy_type' in policy.attrs:
             pending.extend((policy.attrs['key_policy_hash'], policy.attrs['key_policy_equal']))
-    if pending: check_calls(ir, pending)
-
-
-def check_calls(ir, pending):
-    """Refuse an operation that a key policy may not do in the functions pending, or in what they call."""
+    if not pending: return
     from crank_lang.semantics.drop_calls import DropCalls
-    drops = DropCalls(ir)
-    seen = set()
+    check_calls(ir, pending, DropCalls(ir), set())
+
+
+def allowed_calls(ir, names):
+    """Those of the functions names that a key policy may call."""
+    from crank_lang.semantics.drop_calls import DropCalls
+    drops, clean, allowed = DropCalls(ir), set(), set()
+    for name in names:
+        seen = set(clean)
+        try: check_calls(ir, [name], drops, seen)
+        except Fault: continue
+        clean = seen
+        allowed.add(name)
+    return allowed
+
+
+def check_calls(ir, pending, drops, seen):
+    """Refuse an operation that a key policy may not do in the functions pending, or in what they call.
+
+    seen holds the functions that need no visit, and gets those of this one."""
     while pending:
         name = pending.pop()
         if name in seen:
@@ -183,6 +197,9 @@ def check_calls(ir, pending):
                     pending.append(callee)
                 elif callee not in PURE_INTRINSICS:
                     raise Fault('E185', f'Key-policy call graph cannot use {callee}', node.token)
-            nodes.extend(expression_children(node))
+                nodes.extend(expression_children(node))
+            else:
+                nodes.extend(node.children)
+                if 'fields' in node.attrs: nodes.extend(node.attrs['fields'].values())
             for attribute in ('body', 'else', 'arms'):
-                nodes.extend(node.attrs.get(attribute, ()))
+                if attribute in node.attrs: nodes.extend(node.attrs[attribute])

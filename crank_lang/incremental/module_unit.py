@@ -1,0 +1,289 @@
+"""One module, checked against the interfaces of its imports, and what its importers then read of it.
+
+Nothing here is made for a reader before it asks: a digest is only needed when a module has been
+checked again, so the first check of a program makes none.
+"""
+from copy import deepcopy
+from functools import cached_property
+import re
+
+from crank_lang.frontend.frontend import Fault, Node, StaticTable, Token, Ty
+from crank_lang.frontend.modules import ModuleLoader, trait_module, _BUNDLED_FOLDERS
+from crank_lang.frontend.traits import impl_self_type
+from crank_lang.ir.ir import lower
+from crank_lang.ir.stable_names import StableNames
+from crank_lang.semantics.affine import Affine
+from crank_lang.semantics.arena_provenance import summaries_without_allocators
+from crank_lang.semantics.host_uses import HostUses, module_calls
+from crank_lang.semantics.interface_facts import ImportedFunction, borrow_facts
+from crank_lang.semantics.module_interface import DECLARATIONS, PlainData, compiled_by_importers, digest, without_body
+
+_NUMBERED = re.compile(r"@\w+|m\d+__\w+")
+
+
+def names_in(value):
+    """Every name of a declaration of some module in a tree."""
+    found, types, pending = set(), set(), [value]
+    pop, push, extend = pending.pop, pending.append, pending.extend
+    while pending:
+        part = pop()
+        kind = part.__class__
+        if kind is str:
+            if ("__" in part or "@" in part) and part not in found: found.add(part); found.update(_NUMBERED.findall(part))
+        elif kind is Node:
+            if part.value is not None: push(part.value)
+            if part.children: extend(part.children)
+            for held in part.attrs.values():
+                # Most attributes are flags, or a type that is already known.
+                if held is None or held is True or held is False: continue
+                if held.__class__ is not Ty or held not in types: push(held)
+        elif kind is Ty:
+            if part not in types: types.add(part); extend((part.name, part.elem, part.size, *part.args))
+        elif kind is list or kind is tuple or kind is set or kind is frozenset: extend(part)
+        elif kind is dict: extend(part); extend(part.values())
+        elif kind is Affine: extend(part.symbols)
+        elif kind is StaticTable: found.add(part.key) if part.key is not None else push(part.ty)
+    return found
+
+
+_SHARED = frozenset({str, int, bool, type(None), float, bytes, Token, Ty, Affine, StaticTable})  # copying them keeps the object
+
+
+def copy_form(value):
+    """A copy of a parsed declaration, for a checker to write into. No node occurs twice in one, which spares clone_ast's record of them."""
+    kind = value.__class__
+    if kind is Node:
+        return Node(value.kind, value.token, value.value if value.value.__class__ in _SHARED else copy_form(value.value),
+                    [copy_form(child) for child in value.children],
+                    {key: held if held.__class__ in _SHARED else copy_form(held) for key, held in value.attrs.items()})
+    if kind in _SHARED: return value
+    if kind is list or kind is tuple: return kind([copy_form(held) for held in value])
+    if kind is dict: return {key: copy_form(held) for key, held in value.items()}
+    return deepcopy(value)
+
+
+class CheckedModule(PlainData):
+    """A module without a fault."""
+
+    def __init__(self, path, source, spellings, targets):
+        self.path, self.source = path, source   # source is a digest
+        self.spellings, self.targets = spellings, targets  # its imports as written, with their tokens, and their files
+        self.placed, self.nodes = {}, {}
+        # For importers: declarations as they go into a program, names in them, facts of functions.
+        self.forms, self.mentions, self.imported = {}, {}, {}
+        self.constant_names = {}                # key of a constant -> its name
+        self.tables = {}                        # what ModuleLoader.visit leaves for importers
+        self.reach = self.direct = ()           # every module below this one, dependencies first; those it asked for itself
+        self.named = frozenset()                # those that an import names, as against read for one enum
+        self.used, self.items = {}, {}          # module below -> itself as it was; the declarations taken from it
+        self.warnings, self.warned = [], {}     # file with a warning -> its source digest
+        self.calls = {}                         # host_uses.module_calls, under a table of permissions
+        self._digests = {}
+
+    def check(self, unit, permissions):
+        program = unit.discover(self.path)
+        # The names of its own declarations have no module in front, wherever the module stands.
+        names = program.attrs["module_names"]
+        self.names, self.files = StableNames((*names[:unit.number], "", *names[unit.number + 1:])), [str(file) for file in unit.files]
+        self.nodes = {node.value: node for node in program.children if node.kind in DECLARATIONS and node.attrs.get("module_id") == unit.number}
+        # No module imports the entry. The checker writes into the nodes, so the forms are made before it runs.
+        if unit.number: self._declare(unit)
+        checker, diagnostics = unit.check(program)
+        if diagnostics:
+            first = diagnostics[0]
+            raise Fault(first.code, first.message, first.token, first.hint)
+        checker.include_tests = not unit.number
+        self.analysed = [name for name, form in self.forms.items() if form.kind == "fn" and not compiled_by_importers(form) and not form.attrs.get("trait_dispatch")]
+        ir = lower(checker, _observe=self._observe)
+        self._infer(ir, permissions)
+        self.warnings = checker.warnings
+        self.made, self.specialised, self.closures = ir.made_names, ir.copies, dict(getattr(checker, "closure_spec_counts", {}))
+        self._keep(unit)
+        del self.nodes, self.analysed, self.memory, self.brands
+
+    def _declare(self, unit):
+        """The exported declarations, and the private ones that those refer to."""
+        public = set(unit.modules[self.path].values())
+        pending = [name for name, node in self.nodes.items()
+                   if name in public or "trait_impl" in node.attrs or "trait_dispatch" in node.attrs and node.attrs["trait_dispatch"][0] in public]
+        constants = {node.attrs["constant"].key: name for name, node in self.nodes.items() if "constant" in node.attrs}
+        pending += names_in([unit.exported_constants[self.path], unit.exported_aliases[self.path]])
+        while pending:
+            name = pending.pop()
+            name = constants.get(name, name)
+            if name not in self.nodes or name in self.forms: continue
+            node = self.nodes[name]
+            # What data() leaves out is gone, but for positions and the spelling of fields, which only messages show.
+            form = self.forms[name] = copy_form(node if compiled_by_importers(node) else without_body(node))
+            # without_body shares the attributes, but a clone has its own.
+            for key in ("declaration_id", "export", "export_core"): form.attrs.pop(key, None)
+            pending += self._mention(name)
+
+    def _mention(self, name):
+        found = self.mentions[name] = names_in(self.forms[name])
+        return found
+
+    def _observe(self, ir, provenance, brands):
+        self.brands = brands
+        self.memory = provenance.summaries if provenance is not None else summaries_without_allocators(ir, [name for name in self.analysed if name in ir.functions])
+
+    def _infer(self, ir, permissions):
+        from crank_lang.frontend.key_policies import allowed_calls
+        names = [name for name in self.analysed if name in ir.functions]
+        allowed, brands = allowed_calls(ir, names), self.brands
+        graph = HostUses(ir) if permissions else None
+        for name in names:
+            origins = ir.functions[name].attrs.get("return_origins")
+            self.imported[name] = ImportedFunction(
+                None if origins is None else tuple(origins), self.memory[name], brands.requirements[name], frozenset(brands.results[name]),
+                frozenset(brands.clears[name]), tuple(graph.charged([name])) if permissions else (), name in allowed)
+        # Who calls what, for the rules of [permissions]: they are about the whole program.
+        if permissions: self.calls = module_calls(graph, _BUNDLED_FOLDERS)
+
+    def _keep(self, unit):
+        below = [held.tables for held in unit.adopted.values()]
+        def mine(table, name): return table.keys() - {key for tables in below for key in tables[name]}
+        path, tables = self.path, self.tables
+        for name in ("modules", "exported_constants", "exported_aliases", "core_only"): tables[name] = getattr(unit, name)[path]
+        for name in ("type_operands", "runtime_arity", "type_spellings"): tables[name] = {key: getattr(unit, name)[key] for key in mine(getattr(unit, name), name)}
+        tables["trait_table"] = {trait: {method: self.forms[node.value] for method, node in unit.trait_table[trait].items() if node.value in self.forms}
+                                 for trait in mine(unit.trait_table, "trait_table")}
+        for name in ("enums", "distinct_types"): tables[name] = getattr(unit, name).difference(*(held[name] for held in below))
+        tables["host_symbols"] = unit.host_symbols if hasattr(unit, "host_symbols") and not any(held["host_symbols"] is not None for held in below) else None
+        self.constant_names = {form.attrs["constant"].key: name for name, form in self.forms.items() if "constant" in form.attrs}
+        self.mentions |= {key: {name} for key, name in self.constant_names.items()}
+        self.reach, self.named = tuple(unit.adopted), frozenset(unit.named)
+        self.direct = tuple(dict.fromkeys(held for held in unit.asked if held != path))
+        self.used = dict(unit.adopted)
+        self.items = {held.path: unit.taken & held.forms.keys() for held in unit.adopted.values()}
+
+    def facts_of(self, name):
+        """A declaration and its facts as plain data: what an importer that uses it depends on."""
+        self.placed.clear()
+        facts, held = self.imported.get(name), {"declared": self.data(self.forms[name])}
+        if facts is None: return held
+        return {**held, "borrow": self.data(borrow_facts(facts.origins, facts.memory, facts.slabs, facts.ids, facts.clears)),
+                "host": list(facts.host), "key_policy": facts.key_policy}
+
+    def digest_of(self, name):
+        if name not in self._digests: self._digests[name] = digest(self.facts_of(name)) if name in self.forms else None
+        return self._digests[name]
+
+    @cached_property
+    def surface(self):
+        """The digest of what an importer sees without naming a declaration."""
+        self.placed.clear()
+        values = [self.data(self.tables[name]) for name in ("exported_constants", "exported_aliases")]
+        return digest([sorted(self.tables["modules"]), sorted(self.tables["core_only"]), values])
+
+    @cached_property
+    def traits(self):
+        """The digest of the traits and implementations."""
+        return digest(sorted([self.stable(name), self.digest_of(name)] for name, form in self.forms.items() if "trait_impl" in form.attrs or "trait_dispatch" in form.attrs))
+
+    def reads_the_same(self, path, new):
+        """Whether the module that now stands at path is for this one what it used before."""
+        old = self.used[path]
+        if old is new: return True
+        if old.traits != new.traits or path in self.direct and old.surface != new.surface: return False
+        if any(old.digest_of(name) != new.digest_of(name) for name in self.items[path]): return False
+        self.used[path] = new
+        return True
+
+    @cached_property
+    def copies(self):
+        """What this module made from generics, by what it is made of."""
+        made = StableNames(self.names.modules, self.made)
+        return {"functions": {made.text(copy) for copy in self.specialised}, "data": {made.text(name) for name in self.made if name.startswith("@data_")}}
+
+
+class ModuleUnit(ModuleLoader):
+    """Loads one module. An import gives the tables of its interface and no tree."""
+
+    def __init__(self, store, path, program):
+        super().__init__(parse_cache=self)
+        self.store, self.path, self.program = store, path, program
+        self.number, self.files = store.number(path), store.files
+        self._entry, self._named_collections = store.entry, store.named
+        self.adopted, self.named, self.asked = {}, set(), []
+
+    collect_identities = False
+
+    def parse(self, path, source): return self.program
+    def module_number(self, path): return self.number
+    def read_source(self, path): return self.store.sources[path]
+
+    def visit(self, path, entry=False, import_token=None):
+        path = self.real(path)
+        if path == self.path and path not in self.modules:
+            return super().visit(path, entry=self.number == 0, import_token=import_token)
+        self.asked.append(path)
+        known = self.store.module(path)
+        for below in (*known.reach, path): self._adopt(self.store.modules[below])
+        return self.modules[path]
+
+    def _adopt(self, module):
+        if module.path in self.adopted: return
+        self.adopted[module.path] = module
+        tables = module.tables
+        for name in ("modules", "exported_constants", "exported_aliases", "core_only"): getattr(self, name)[module.path] = tables[name]
+        for name in ("type_operands", "runtime_arity", "trait_table", "type_spellings"): getattr(self, name).update(tables[name])
+        self.enums |= tables["enums"]
+        self.distinct_types |= tables["distinct_types"]
+        if tables["host_symbols"] is not None: self.host_symbols = tables["host_symbols"]
+
+    def discover(self, path, implicit_modules=()):
+        self.trait_table = {}
+        self.visit(path)
+        self.adapt_entry()
+        own = self.units
+        direct = [*(file for _, _, file, _ in self.imports), *self.unnamed_imports]
+        for file in direct: self.named |= {file, *self.store.modules[file].named}
+        self.taken = self._reached(own)
+        units = [copy_form(form) for module in self.adopted.values() for name, form in module.forms.items() if name in self.taken]
+        program = Node("program", own[0].token if own else self.program.token, children=[*units, *own])
+        if any(node.attrs.get("type_params") for node in program.children): program.attrs["type_spellings"] = self.type_spellings
+        program.attrs["module_names"] = self.store.names()
+        return program
+
+    def _reached(self, own):
+        """The declarations of other modules that this one can reach, by name or through an implementation."""
+        owner, waiting = {}, []
+        found, pending = set(), [*names_in(own)]
+        for module in self.adopted.values():
+            for name, form in module.forms.items():
+                owner[name] = module
+                attrs = form.attrs
+                if "constant" in attrs: owner[attrs["constant"].key] = module
+                if ("trait_impl" in attrs or "trait_dispatch" in attrs) and module.path in self.named: waiting.append((name, form))
+                # The compiler looks these up by itself, for the faults of builtins.
+                if attrs.get("error_enum"): pending.append(name)
+        def close():
+            while pending:
+                name = pending.pop()
+                if name in found: continue
+                found.add(name)
+                if name in owner: pending.extend(owner[name].mentions.get(name, ()))
+        close()
+        while True:
+            left = []
+            for name, form in waiting:
+                tag = form.attrs.get("trait_impl") or form.attrs["trait_dispatch"]
+                # A trait of base: may be meant by an operator, a loop or the end of a scope, without its name.
+                wanted = tag[0] in found or self._shipped(tag[0])
+                if "trait_impl" in form.attrs and wanted:
+                    wanted = all(held in found for held in names_in(impl_self_type(form)) if held in owner)
+                if wanted: pending.append(name)
+                else: left.append((name, form))
+            if not pending: break
+            waiting = left
+            close()
+        return {owner[name].constant_names.get(name, name) for name in found if name in owner}
+
+    def _shipped(self, trait):
+        return trait in self.trait_table and trait_module(self.trait_table[trait]) is not None
+
+    def check(self, program, **options):
+        # Only what has facts stands without a body.
+        imported = {name: facts for module in self.adopted.values() for name, facts in module.imported.items() if name in self.taken}
+        return super().check(program, imported=imported, **options)

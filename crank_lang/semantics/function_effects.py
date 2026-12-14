@@ -88,10 +88,6 @@ def compute_function_effects(ir):
     seeds, calls, drops = {}, {}, DropCalls(ir)
     for name, function in sorted(ir.functions.items()):
         flags, reasons, targets = {key: False for key in _FLAGS}, set(), set(drops.of_function(function))
-        if name in ir.imported:
-            flags.update(dict.fromkeys(ir.imported[name].effects, True))
-            seeds[name], calls[name] = (flags, {'imported'}), set()
-            continue
         params = function.attrs.get('params', ())
         for parameter in params:
             if _owned(parameter.attrs.get('type'), ir):

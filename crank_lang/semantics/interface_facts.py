@@ -7,12 +7,13 @@ own fn value: which closures that can be follows from the whole program.
 """
 from dataclasses import dataclass
 
-from crank_lang.frontend.frontend import TYPES, Fault, Ty
+from crank_lang.frontend.frontend import TYPES, Ty
+from crank_lang.frontend.key_policies import allowed_calls
 from crank_lang.semantics.arena_provenance import ArenaProvenance, describe, walk
 from crank_lang.semantics.drop_calls import DropCalls, pool_safe
 from crank_lang.semantics.function_effects import _FLAGS, compute_function_effects
 from crank_lang.semantics.host_uses import HostUses
-from crank_lang.semantics.origins import STATIC, Brands
+from crank_lang.semantics.origins import STATIC
 from crank_lang.semantics.ownership import must_consume_predicate, owns
 
 UNKNOWN = "unknown"
@@ -23,15 +24,32 @@ _LAYOUTS = ("native64", "wasm32")
 
 @dataclass(frozen=True)
 class ImportedFunction:
-    """The facts of one function in the form that the passes read. The interface holds the same as plain data."""
-    origins: tuple      # origins.py: where a returned view may come from
+    """The facts of one function in the form that the passes of the check read (incremental/module_unit.py)."""
+    origins: tuple | None  # origins.py: where a returned view may come from
     memory: object      # arena_provenance.py: its Summary
     slabs: dict         # Brands: requirements
     ids: frozenset      # Brands: results
     clears: frozenset   # Brands
-    effects: tuple      # function_effects.py: the flags that are set
-    host: tuple         # host_uses.py: the uses it answers for
+    host: tuple         # host_uses.py: the uses it answers for, under a table of permissions
     key_policy: bool    # key_policies.py: whether a key policy may call it
+
+
+def borrow_facts(origins, summary, slabs, ids, clears):
+    """What a caller must know about memory that the function returns, stores, releases or clears, as plain data."""
+    atoms = lambda held: describe({(): held})[0]["roots"]
+    return {
+        # Where a returned view may come from; None for a result without a view.
+        "view_of": None if origins is None else [{STATIC: "static", -1: UNKNOWN}.get(origin, origin) for origin in origins],
+        "result": describe(summary.returned), "result_backing": atoms(summary.return_backing),
+        "stores": [{"parameter": index, "path": path, "from": describe(held)} for (index, path), held in sorted(summary.stores.items())],
+        "borrow_stores": [{"parameter": index, "from": atoms(held)} for index, held in sorted(summary.borrow_stores.items())],
+        "releases": atoms(summary.releases), "deferred": atoms(summary.deferred), "restricted": atoms(summary.restricted),
+        "ids": {"slab_of": [{"parameter": index, "slab": slab, "path": path}
+                            for index, (slab, path) in sorted(slabs.items())],
+                "result": [{"kind": kind, "parameter": index, "path": path[0] if path else ()}
+                           for kind, index, *path in sorted(ids)],
+                "clears": [{"parameter": index, "path": path} for index, path in sorted(clears)]},
+    }
 
 
 class TaskFacts:
@@ -48,45 +66,31 @@ class TaskFacts:
 
 
 class ModuleFacts:
-    """The facts of one checked module. bodies: the parsed body of each function, as plain data.
+    """The facts of one checked module. bodies: the parsed body of each function, as plain data."""
 
-    tasks and bodies are None in the check of one module: the cost of a callee and C code are not known there."""
-
-    def __init__(self, checker, tasks, bodies, tests=False):
+    def __init__(self, checker, tasks, bodies):
         from crank_lang.ir.ir import lower
         self.tasks, self.bodies = tasks, bodies
-        checker.include_tests = tests
+        checker.include_tests = False
         self.ir = lower(checker, _observe=self._analyse)
         self.must_consume = must_consume_predicate(checker, self.ir.records)
         self.effects = compute_function_effects(self.ir)
         self.hosts, self.drops = HostUses(self.ir), DropCalls(self.ir)
         self._closures = {}
 
-    def _analyse(self, ir):
-        # These passes keep no result, or do not run for a program without allocators or ids.
-        # They read the program before the drops of last uses are in it.
-        self.provenance, self.brands = ArenaProvenance(ir), Brands(ir)
-        self.provenance.run()
-        self.brands.run()
+    def _analyse(self, ir, provenance, brands):
+        self.provenance, self.brands = provenance, brands
+        if provenance is None:
+            # The check does not run this pass for a program without allocators.
+            # It reads the program before the drops of last uses are in it.
+            self.provenance = ArenaProvenance(ir)
+            self.provenance.run()
 
     def of_function(self, name):
         """fact group -> facts."""
         if name not in self.ir.functions or any(map(self._meets_closure, self.hosts.reachable([name]))):
             return dict.fromkeys((BORROW, EFFECTS, TASK, EMIT), UNKNOWN)
         return {BORROW: self._borrow(name), EFFECTS: self._function_effects(name), TASK: self._task(name), EMIT: self._emit(name)}
-
-    def imported(self, name):
-        """The facts of a function for the check of an importer."""
-        function, flags = self.ir.functions[name], self.effects[name]
-        return ImportedFunction(tuple(function.attrs.get("return_origins", ())), self.provenance.summaries[name],
-                                self.brands.requirements[name], frozenset(self.brands.results[name]), frozenset(self.brands.clears[name]),
-                                tuple(flag for flag in _FLAGS if flags[flag]), tuple(self.hosts.charged([name])), self._key_policy(name))
-
-    def _key_policy(self, name):
-        from crank_lang.frontend.key_policies import check_calls
-        try: check_calls(self.ir, [name])
-        except Fault: return False
-        return True
 
     def _meets_closure(self, name):
         if name not in self._closures:
@@ -112,26 +116,12 @@ class ModuleFacts:
         return held
 
     def _borrow(self, name):
-        summary, function = self.provenance.summaries[name], self.ir.functions[name]
-        origins = function.attrs.get("return_origins")
-        atoms = lambda held: describe({(): held})[0]["roots"]
-        return {
-            # Where a returned view may come from; None for a result without a view.
-            "view_of": None if origins is None else [{STATIC: "static", -1: UNKNOWN}.get(origin, origin) for origin in origins],
-            "result": describe(summary.returned), "result_backing": atoms(summary.return_backing),
-            "stores": [{"parameter": index, "path": path, "from": describe(held)} for (index, path), held in sorted(summary.stores.items())],
-            "borrow_stores": [{"parameter": index, "from": atoms(held)} for index, held in sorted(summary.borrow_stores.items())],
-            "releases": atoms(summary.releases), "deferred": atoms(summary.deferred), "restricted": atoms(summary.restricted),
-            "ids": {"slab_of": [{"parameter": index, "slab": slab, "path": path}
-                                for index, (slab, path) in sorted(self.brands.requirements[name].items())],
-                    "result": [{"kind": kind, "parameter": index, "path": path[0] if path else ()}
-                               for kind, index, *path in sorted(self.brands.results[name])],
-                    "clears": [{"parameter": index, "path": path} for index, path in sorted(self.brands.clears[name])]},
-        }
+        return borrow_facts(self.ir.functions[name].attrs.get("return_origins"), self.provenance.summaries[name],
+                            self.brands.requirements[name], self.brands.results[name], self.brands.clears[name])
 
     def _function_effects(self, name):
         summary = self.provenance.summaries[name]
-        return {**self._observable([name]), "key_policy": self._key_policy(name),
+        return {**self._observable([name]), "key_policy": bool(allowed_calls(self.ir, [name])),
                 "allocates_from": describe({(): summary.allocates_from})[0]["roots"],
                 "constructs": sorted(summary.constructs), "unknown_foreign": summary.unknown_foreign}
 
@@ -143,12 +133,10 @@ class ModuleFacts:
                 "host": sorted(uses), "host_through_arguments": sorted(every - uses)}
 
     def _task(self, name):
-        if self.tasks is None: return UNKNOWN
         facts = self.tasks[name]
         return {**facts, "safe": facts["safe"] and pool_safe((name,), self.drops, {})}
 
     def _emit(self, name):
-        if self.bodies is None: return UNKNOWN
         from crank_lang.backends.c.backend import CBackend
         from crank_lang.ir.loop_accumulators import is_comparison
         function = self.ir.functions[name]
