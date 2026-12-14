@@ -259,6 +259,7 @@ class Origins:
         result = set(self.forced_loans)
         for identity in self.live & self.active:
             if identity == through: continue
+            if identity in self.allocator_owners: result |= self.allocator_owners[identity]
             # A view-carrying record pins its sources whether or not its
             # scalar fields are mutable; writes through the record itself pass.
             if identity in self.views and (identity in self.view_records or not self.info[identity]["mutable"]) and identity not in self.parents and identity not in self.path_views:
@@ -353,6 +354,12 @@ class Origins:
         roots = roots - {STATIC} | ({through} if through in self.view_records else set())
         if self.enforce and any(roots & self.views[r] for r in self.live & self.active & self.view_records if r != through):
             self.fail("E715", "Cannot mutate storage borrowed by a live view-carrying record", node)
+        if self.enforce:
+            for identity in sorted(self.live & self.active & self.allocator_owners.keys() - {through}):
+                held = sorted(root for root in roots & self.allocator_owners[identity] if root >= 0)
+                if held:
+                    self.fail("E172", f"Cannot change or move {self.info[held[0]]['name']} while {self.info[identity]['name']}, the allocator of its storage, is live", node,
+                              "Finish the calls that allocate through it first, or make it again after this change.")
         if self.enforce and roots & (self.loans(self.place_identity(node)) | self.kept_temporaries | self.waiting | (borrowed - self.excused(roots & borrowed, node, self.held_partial))
                                      | (exclusive - self.excused(roots & exclusive, node))):
             names = [self.info[r]["name"] for r in sorted(roots) if r >= 0]
@@ -578,7 +585,7 @@ class Origins:
             self.check_write({CONTEXT}, held, writes, node)
         if name == "view" and arguments[0].attrs["resolved"].name == "str":
             return {STATIC}  # every str is a literal (SPEC.md, "String bytes"; tests/test_str_views.py)
-        if name in {"view", "arena_from_slice"}:
+        if name in {"view", "arena_from_slice", "allocator_of"}:
             return actual_origins[0]
         if name in self.summaries:
             result = set() if self.enforce or self.summaries[name] else {UNKNOWN}
@@ -734,7 +741,7 @@ class Origins:
             own = {(identity, path)}
             viewed = self.redirects[identity][0] if identity in self.redirects else self.views.get(identity, ())
             behind = {(root, ()) for root in viewed if root >= 0 and root != identity}
-            reads |= own | behind
+            reads |= own | behind | {(root, ()) for root in self.allocator_owners.get(identity, ())}
             if taken:
                 takes |= own
                 ty = self.info[identity]["type"]
@@ -873,6 +880,11 @@ class Origins:
                 elif self.view_value(node.attrs["resolved"]) or self.view_result(node.attrs["resolved"]):
                     self.bind_origins(node, roots)
                     if not fallible_view(node.attrs["resolved"]): self.view_records.add(node.attrs["binding"])
+                elif node.attrs["resolved"].name == "Allocator" and node.children[0].kind == "call":
+                    # allocator_of: the owner stays where it is, and alive, while its allocator is used.
+                    self.allocator_owners[node.attrs["binding"]] = roots
+                    self.info[node.attrs["binding"]]["origins"] = {root for root in roots if root >= 0}
+                    self.keep_owner(node.attrs["binding"], node.children[0].children[1].children[0])
                 elif node.attrs["resolved"].name == "Arena" and roots:
                     # Retain backing storage without treating Arena operations
                     # as reads/writes through an ordinary byte-view descriptor.
@@ -984,6 +996,7 @@ class Origins:
         self.live, self.guards, self.pinned, self.given, self.kept_temporaries = set(), set(), set(), set(), set()
         self.view_records = set()
         self.alias_owners = {}
+        self.allocator_owners = {}  # allocator_of locals, with the storage of their owner
         self.returned = set()
         self.forced_loans = set()
         self.active = set()

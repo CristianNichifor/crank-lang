@@ -1,0 +1,11 @@
+// expect: E172
+// It is a local with a name, so a reader sees how long the owner is held.
+import "base:mem"
+
+error Error { include mem.ArenaError }
+
+fn main() -> Error!void {
+    mut heap = system_allocator()
+    mut names = try buffer(u8, mut heap, 4)
+    let more = try buffer(u8, mut allocator_of(mut names), 4)
+}

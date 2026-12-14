@@ -378,7 +378,7 @@ class DirectWasmBackend:
                        "enum_is", "enum_take", "enum_borrow", "deref", "static_table"}
         allocation_calls = {"buffer", "buffer_fill", "buffer_reserve", "clone", "live_allocations",
                             "arena", "arena_from_slice", "arena_reserve", "arena_remaining", "arena_reset",
-                            "system_allocator", *ALLOCATOR_FORMS.values(), "allocator_bytebuf_with_capacity",
+                            "system_allocator", "allocator_of", *ALLOCATOR_FORMS.values(), "allocator_bytebuf_with_capacity",
                             "allocator_read_stdin", "allocator_read_file",
                             "slab_reserve", "slab_push", "slab_clear", "os.args", "os.env"}
         allocation_calls |= BUFFER_MUTATION_INTRINSICS | BYTEBUF_INTRINSICS

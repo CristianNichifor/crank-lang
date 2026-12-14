@@ -1,0 +1,15 @@
+// expect: E172
+// Replacing a field drops the block that the allocator came from.
+import "base:mem"
+
+error Error { include mem.ArenaError }
+
+type Table { rows: Buffer(u8) }
+fn main() -> Error!void {
+    mut region = [64]u8 { repeat 0 }
+    mut local = try arena_from_slice(mut region)
+    mut table = Table { rows: try buffer(u8, mut local, 4) }
+    mut space = allocator_of(mut table.rows)
+    table.rows = try buffer(u8, mut space, 8)
+    let more = try buffer(u8, mut space, 4)
+}

@@ -7,9 +7,9 @@ from crank_lang.semantics.host_uses import HostUses
 _ARENA_TYPES = frozenset({'Arena', 'Allocator', 'SystemAllocator', 'NativeAllocator'})
 _ARENA_CALLS = frozenset({
     'arena', 'arena_from_slice', 'arena_from_address', 'arena_reserve', 'arena_remaining', 'arena_reset',
-    'system_allocator', *ALLOCATOR_FORMS.values(), 'allocator_bytebuf_with_capacity',
+    'system_allocator', 'allocator_of', *ALLOCATOR_FORMS.values(), 'allocator_bytebuf_with_capacity',
     'allocator_read_stdin', 'allocator_read_file', 'os.args', 'os.env'})
-_AUTHORITY_CALLS = frozenset({'system_allocator', *ALLOCATOR_FORMS.values(),
+_AUTHORITY_CALLS = frozenset({'system_allocator', 'allocator_of', *ALLOCATOR_FORMS.values(),
                               'allocator_bytebuf_with_capacity',
                               'allocator_read_stdin', 'allocator_read_file', 'os.args', 'os.env'})
 _AUTHORITY_TYPES = frozenset({'Allocator', 'SystemAllocator', 'NativeAllocator'})

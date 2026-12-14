@@ -310,7 +310,7 @@ ALLOCATOR_TYPES = {"Arena", "NativeAllocator", "Allocator", "SystemAllocator"}
 # Traps that all four backends report, so a test may expect them. The others
 # are interpreter limits (R001, R003, R099) and interpreter-only raw pointer checks.
 PORTABLE_TRAPS = ("R002", "R004", "R005", "R006", "R010", "R011", "R030", "R031")
-ALLOCATOR_INTRINSICS = {"native_allocator", "system_allocator", "allocator_bytebuf_with_capacity",
+ALLOCATOR_INTRINSICS = {"native_allocator", "system_allocator", "allocator_of", "allocator_bytebuf_with_capacity",
                         "allocator_read_stdin", "allocator_read_file"} | set(ALLOCATOR_FORMS.values())
 # Host handle primitives behind core.fs and core.io (HOST-ABI.md file_* and read imports).
 HOST_FILE_INTRINSICS = frozenset({"host_file_open", "host_file_read", "host_file_write", "host_file_close", "host_stdin_read",
@@ -2240,6 +2240,7 @@ class Checker(ViewTypes):
         self.current = None
         # Functions with a call that names an allocator, for ir/allocator_lowering.py.
         self.allocating = set()
+        self.bound_allocator = None  # the allocator_of call that the binding being checked holds
         self.instances = set()
         # Names catch |e| bound in the current function, for E314 after the
         # handler; held catch results whose operand did not check.
@@ -3509,6 +3510,7 @@ class Checker(ViewTypes):
                 self.check_alias_bind(n, init)
                 if returned is not None: self.expect_type(returned, n.attrs["resolved"], init)
                 return
+            if init.kind == "call" and init.children[0].value == "allocator_of": self.bound_allocator = init
             self.expect_data(declared, init)
             ty = self.typed_constant(n.children[0], declared) or self.expr(n.children[0], readonly_slice=declared is not None and declared.name == "slice")
             want = declared or ty
@@ -4392,6 +4394,26 @@ class Checker(ViewTypes):
         target.attrs["allocator_provider_type"] = provider
         if self.current is not None: self.allocating.add(self.current.value)
 
+    def owner_allocator(self, args, n):
+        """allocator_of(mut owner): the allocator that holds the storage of a buffer, for the block that names it."""
+        form = "Write mut space = allocator_of(mut owner) and use space as the allocator of the calls below it."
+        if len(args) != 1: self.fail("E108", "allocator_of expects one owner of storage", n, form)
+        if self.bound_allocator is not n: self.fail("E172", "allocator_of must be bound to a local of its own", n, form)
+        target = args[0]
+        if target.kind != "prefix" or target.value != "mut":
+            self.fail("E111", "allocator_of requires an explicit mut owner", target, form)
+        place = base = target.children[0]
+        while base.kind in {"member", "index"}: base = base.children[0]
+        if base.kind != "name" or base.value == "context":
+            self.fail("E122", "allocator_of requires a stable local, parameter, or alias place", place)
+        ty = self.expr(place, projection_base=True)
+        self.check_projection(place, ty, owning_ok=True)
+        if ty.name not in {"buffer", "ByteBuf"}:
+            self.fail("E122", "allocator_of requires a Buffer, a ByteBuf or a Slab", place,
+                      "Name the field that holds the storage, as in allocator_of(mut table.rows).")
+        self.mutable(place, owning_ok=True)
+        return Ty("Allocator")
+
     def element_operand(self, name, operand):
         """The element type a storage builtin is given: T, Item or an applied type such as Buffer(u8)."""
         if operand.kind == "call":
@@ -4568,6 +4590,7 @@ class Checker(ViewTypes):
             if name == "system_allocator":
                 if args: self.fail("E108", "system_allocator expects no arguments", n)
                 return Ty("SystemAllocator")
+            if name == "allocator_of": return self.owner_allocator(args, n)
             in_core = self.current is not None and bool(self.current.attrs.get("core_module"))
             # core.io and core.fs name the errors for a failed read and for input that does not fit.
             causes = args[-2:] if name == "allocator_read_file" or (name == "allocator_read_stdin" and in_core and len(args) > 1) else []

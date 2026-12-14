@@ -1,0 +1,17 @@
+// expect: E172
+// What a generic function allocates beside its parameter belongs to the arena of the argument.
+import "base:mem"
+
+error Error { include mem.ArenaError }
+
+type Pair(comptime T: Type) { left: Buffer(T), right: Buffer(T) }
+fn beside(comptime T: Type, items: mut Buffer(T)) -> mem.Error!Pair(T) {
+    mut space = allocator_of(mut items)
+    return Pair(T) { left: try buffer_reserve(T, mut space, 1), right: try buffer_reserve(T, mut space, 1) }
+}
+fn leak() -> Error!Pair(u8) {
+    mut local = try arena(1024)
+    mut items = try buffer(u8, mut local, 4)
+    return try beside(u8, mut items)
+}
+fn main() {}

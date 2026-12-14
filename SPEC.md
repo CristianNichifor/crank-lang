@@ -2874,7 +2874,7 @@ See [Hosted arenas](docs/reference/arenas.md) for precise errors and validation 
 
 ## Borrowed allocator authority
 
-`Allocator` is a mutable-formal-only builtin authority. A direct mutable Arena,
+`Allocator` is a builtin authority: a `mut` parameter, or a local made by `allocator_of`. A direct mutable Arena,
 SystemAllocator or forwarded Allocator can supply it. `system_allocator()`
 constructs an opaque local System authority. The authority names where fresh
 storage comes from, and it is the first argument after the types:
@@ -2893,6 +2893,23 @@ operand is `mut` and a name, so `mut system_allocator()` in place is E172. A
 provider known at compile time is called directly, so naming the system heap
 costs nothing at run time. Existing owners continue to grow and release through their original domain.
 Authorities cannot be copied, returned, cast, compared, stored or deferred.
+
+`mut space = allocator_of(mut owner)` names the allocator that holds the storage
+of a Buffer, a ByteBuf or a Slab, so a function that adds to a container can put
+the new blocks beside the old ones without another parameter:
+
+```
+fn add_name(names: mut Buffer(Buffer(u8)), name: []u8) -> Error!void {
+    mut space = allocator_of(mut names)
+    try buffer_push(mut names, try clone(mut space, name))
+}
+```
+
+The result is an `Allocator` local. It allocates and frees and does nothing else:
+it cannot reset or end an arena. The owner is lent with `mut`; until the last use
+of `space` it cannot be changed, moved or dropped (E172), but it can be read. What
+`space` allocates depends on the arena of the owner, also through calls, and a task
+that uses it uses that arena. Effect reports count it as an allocation.
 Provider resource effects are tracked separately from owner lifetime provenance.
 Freestanding programs must prove all reachable allocations fixed-region-only,
 and emitted Wasm must have zero imports, no memory.grow and fixed memory limits.

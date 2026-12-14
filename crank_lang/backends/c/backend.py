@@ -1763,6 +1763,9 @@ class CBackend(NativeBoundsFacts):
             self.line(f"if (!{result}.value) {{ {self.failure(result, ty, error)} }}")
             return result
         if name == "system_allocator": return self.temporary(ty, "0")
+        if name == "allocator_of":
+            domain = "uni_allocation_authority" if self.provider_enabled else "uni_allocation_domain"
+            return self.temporary(ty, f"{domain}({self.place(args[0].children[0])}.data)")
         if name in {"arena_reserve", "allocator_reserve", "allocator_slab_reserve"}:
             arena = self.place(args[0].children[0])
             capacity = self.expr(args[2])

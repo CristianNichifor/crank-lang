@@ -1,0 +1,12 @@
+// expect: E103
+// It allocates; it does not reset.
+import "base:mem"
+
+error Error { include mem.ArenaError }
+
+fn main() -> Error!void {
+    mut local = try arena(1024)
+    mut names = try buffer(u8, mut local, 4)
+    mut space = allocator_of(mut names)
+    arena_reset(mut space)
+}

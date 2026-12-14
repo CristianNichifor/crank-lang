@@ -1,0 +1,11 @@
+// expect: E172
+// An allocator does not leave the function that asked for it.
+import "base:mem"
+
+error Error { include mem.ArenaError }
+
+fn space_of(items: mut Buffer(u8)) -> Allocator {
+    mut space = allocator_of(mut items)
+    return space
+}
+fn main() {}

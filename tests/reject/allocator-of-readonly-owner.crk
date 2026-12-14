@@ -1,0 +1,11 @@
+// expect: E122
+// A ref gives no right to allocate beside what it names.
+import "base:mem"
+
+error Error { include mem.ArenaError }
+
+fn more(names: ref Buffer(u8)) -> mem.Error!Buffer(u8) {
+    mut space = allocator_of(mut names)
+    return buffer(u8, mut space, 4)
+}
+fn main() {}

@@ -22,7 +22,7 @@ _IO = frozenset({'print', 'read_stdin', 'write_stdout', 'write_stderr', 'host_fi
 _STATE_OBSERVATION = frozenset({'identity_token', 'live_allocations', '__time_monotonic_ns'})
 _ALLOCATE = frozenset({'buffer_reserve', 'buffer_fill', 'clone', 'bytebuf_with_capacity', 'bytebuf_with_capacity_in',
                        'read_stdin', 'slab_reserve', 'slab_push', 'buffer', 'arena', 'arena_from_slice', 'arena_from_address', 'native_allocator',
-                       'system_allocator', *ALLOCATOR_FORMS.values(),
+                       'system_allocator', 'allocator_of', *ALLOCATOR_FORMS.values(),
                        'allocator_bytebuf_with_capacity', 'arena_reserve',
                        'allocator_read_stdin', 'allocator_read_file', 'os.args', 'os.env',
                        'buffer_push', 'buffer_grow', 'buffer_append', 'buffer_replace',

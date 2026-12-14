@@ -1,0 +1,13 @@
+// expect: E172
+// A deferred call runs when the owner may be gone.
+import "base:mem"
+
+error Error { include mem.ArenaError }
+
+fn use(allocator: mut Allocator) {}
+fn main() -> Error!void {
+    mut heap = system_allocator()
+    mut names = try buffer(u8, mut heap, 4)
+    mut space = allocator_of(mut names)
+    defer use(mut space)
+}

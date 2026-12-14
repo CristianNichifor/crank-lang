@@ -118,6 +118,10 @@ def verify_ir(ir):
             if contains_native(param.attrs['type']) and (param.attrs['type'] != Ty('NativeAllocator') or not param.attrs.get('mutable')):
                 fail('native authority requires a direct mutable parameter', param)
         def native_check(node, deferred):
+            if node.kind == 'bind' and node.attrs.get('resolved') == Ty('Allocator'):
+                init = node.children[0]
+                if node.attrs.get('borrow_alias') or init.kind != 'call' or init.children[0].value != 'allocator_of':
+                    fail('a local allocator has no owner', node)
             if node.kind == 'bind' and contains_native(node.attrs.get('resolved')):
                 init = node.children[0]
                 valid = (node.attrs['resolved'] == Ty('NativeAllocator') and node.attrs.get('mutable') and not node.attrs.get('borrow_alias')

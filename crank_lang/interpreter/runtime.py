@@ -1202,6 +1202,7 @@ class Interpreter:
             return self.invoke(fn, bindings)
         name, args = self.checker.call_parts(n)
         if name == "system_allocator": return SystemAllocator()
+        if name == "allocator_of": return self.ref(args[0].children[0]).get().arena or SystemAllocator()
         if name in {"allocator_reserve", "allocator_slab_reserve", "allocator_bytebuf_with_capacity"}:
             authority = self.ref(args[0].children[0]).get()
             if not isinstance(authority, (Arena, SystemAllocator)): raise ValueError("Invalid allocator authority")

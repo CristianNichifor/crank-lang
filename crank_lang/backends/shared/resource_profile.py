@@ -363,12 +363,13 @@ def _prepare_fixed_regions(ir):
         if info.get('type') not in {Ty('Arena'), Ty('Allocator')}: reject(node, "unknown or System allocation authority")
         if info.get('kind') == 'parameter':
             if not info.get('mutable'): reject(node, "Arena authority parameter is not mutable")
+        elif info.get('type') == Ty('Allocator'): pass  # allocator_of: its owner's allocator was checked where the owner was made
         elif info.get('kind') != 'local' or ('arena_backing_binding' not in info
                                              and not info.get('arena_device_region')):
             reject(node, "Arena authority is not proven to use fixed backing")
     allowed = _PURE_INTRINSICS | BUFFER_MUTATION_INTRINSICS | {
         "arena_from_slice", "arena_from_address", "arena_reserve", "arena_remaining", "arena_reset", "buffer_capacity", "live_allocations",
-        *ALLOCATOR_FORMS.values(), "allocator_bytebuf_with_capacity", "slab_push", "slab_clear", "id_index", "identity_token"}
+        "allocator_of", *ALLOCATOR_FORMS.values(), "allocator_bytebuf_with_capacity", "slab_push", "slab_clear", "id_index", "identity_token"}
     allowed |= BYTEBUF_INTRINSICS - {"bytebuf_with_capacity"}
     for name in pending:
         current = ir.functions[name]

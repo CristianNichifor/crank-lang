@@ -1,0 +1,48 @@
+// allocator_of names the allocator that holds an owner: new blocks go where the old ones are.
+import "base:mem"
+
+error Error { include mem.ArenaError }
+
+type Names { items: Buffer(Buffer(u8)), longest: usize }
+
+fn create(allocator: mut Allocator, capacity: usize) -> mem.Error!Names {
+    return Names { items: try buffer_reserve(Buffer(u8), mut allocator, capacity), longest: 0 }
+}
+
+fn add(names: mut Names, name: []u8) -> mem.Error!void {
+    if names.items.len == buffer_capacity(names.items) { try buffer_grow(mut names.items, 2 * names.items.len + 1) }
+    mut space = allocator_of(mut names.items)
+    let copy = try clone(mut space, name)
+    if name.len > names.longest { names.longest = name.len }
+    buffer_push(mut names.items, move copy) catch { fail(mem.Error.OutOfMemory) }
+}
+
+// A second container in the allocator of the first.
+fn beside(comptime T: Type, items: mut Buffer(T), capacity: usize) -> mem.Error!Buffer(T) {
+    mut space = allocator_of(mut items)
+    return buffer_reserve(T, mut space, capacity)
+}
+
+fn fill(allocator: mut Allocator) -> mem.Error!usize {
+    mut names = try create(mut allocator, 1)
+    try add(mut names, "one")
+    try add(mut names, "three")
+    try add(mut names, "five")
+    let spare = try beside(Buffer(u8), mut names.items, 2)
+    mut bytes: usize = 0
+    for name in names.items { bytes += name.len }
+    return bytes * 100 + names.longest * 10 + buffer_capacity(spare)
+}
+
+fn main() -> Error!void {
+    mut heap = system_allocator()
+    print("system", try fill(mut heap))
+    mut local = try arena(1024)
+    let before = arena_remaining(mut local)
+    print("arena", try fill(mut local), before - arena_remaining(mut local))
+    mut region = [512]u8 { repeat 0 }
+    mut fixed = try arena_from_slice(mut region)
+    print("region", try fill(mut fixed), 512 - arena_remaining(mut fixed))
+    mut small = try arena(64)
+    print("full", fill(mut small) catch 0)
+}

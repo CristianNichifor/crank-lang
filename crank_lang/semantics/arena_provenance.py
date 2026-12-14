@@ -16,7 +16,7 @@ SUCCESS = ('success',)
 ARENA = ('arena',)
 AUTHORITY_TYPES = {'Arena', 'NativeAllocator', 'Allocator', 'SystemAllocator'}
 _STORAGE_OPERATIONS = frozenset(ALLOCATOR_FORMS.values())
-ALLOCATOR_INTRINSICS = {'system_allocator', 'allocator_bytebuf_with_capacity',
+ALLOCATOR_INTRINSICS = {'system_allocator', 'allocator_of', 'allocator_bytebuf_with_capacity',
                         'allocator_read_stdin', 'allocator_read_file', 'os.args', 'os.env'} | _STORAGE_OPERATIONS
 MAX_PATHS = 8192
 MAX_UPDATES = 100000
@@ -413,7 +413,8 @@ class ArenaProvenance:
 
     def provider_atoms(self, ty, value):
         if ty == Ty('SystemAllocator'): return frozenset({Atom('system', 0)})
-        return frozenset(value.pv.get(ARENA, ()))
+        # Only allocator_of an owner that no arena holds names no source: its storage is on the system heap.
+        return frozenset(value.pv.get(ARENA, ())) or frozenset({Atom('system', 0)})
 
     @staticmethod
     def substitute_effects(atoms, providers, actuals):
@@ -592,6 +593,12 @@ class ArenaProvenance:
             if self.enforce and not constructor: fail(node, 'system_allocator must be immediately bound to a local authority')
             self.found.constructs |= frozenset({'system'})
             return Value()
+        if name == 'allocator_of':
+            if self.enforce and not constructor: fail(node, 'allocator_of must be immediately bound to a local authority')
+            owner = self.expr(args[0].children[0])
+            value = Value({ARENA: frozenset(owner.pv.get(SLAB, ()))})
+            self.found.allocates_from |= self.provider_atoms(node.attrs['resolved'], value)
+            return value
         if name in _STORAGE_OPERATIONS | {'allocator_bytebuf_with_capacity', 'allocator_read_stdin', 'allocator_read_file', 'os.args', 'os.env'}:
             source = args[0].children[0]
             if self.enforce and source.kind != 'name': fail(node, 'Allocator source must be a direct mutable authority name')
@@ -765,7 +772,9 @@ class ArenaProvenance:
                     self.expr(init, constructor=direct)
                     value = Value()
                 elif ty == Ty('Allocator'):
-                    fail(node, 'Allocator is a borrowed-formal-only type')
+                    direct = init.kind == 'call' and init.children[0].value == 'allocator_of' and not node.attrs.get('borrow_alias')
+                    if not direct: fail(node, 'An Allocator is a mut parameter or the result of allocator_of; aliases and copies are forbidden')
+                    value = self.expr(init, constructor=True)
                 else:
                     value = self.adapt(self.expr(init), init.attrs.get('resolved', VOID), ty)
                     if ty.name == 'slice': value = Value(prefix(project(value.pv, ELEMENT), ELEMENT), value.backing | self.address(init))

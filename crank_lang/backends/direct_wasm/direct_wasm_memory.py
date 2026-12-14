@@ -2501,6 +2501,10 @@ class MemoryEmitter(FunctionEmitter):
         if name == "system_allocator":
             result = self.slot(ty)
             return self.zero(result, ty) + result
+        if name == "allocator_of":
+            owner, result = args[0].children[0], self.slot(ty)
+            block = self.data(self.place(owner), owner.attrs["resolved"])
+            return result + block + call(self.backend.allocator.allocation_domain) + OP["i64.extend_i32_u"] + store(Ty("u64")) + result
         if name in {"arena_reserve", "allocator_reserve", "allocator_slab_reserve"}:
             buffer_ty = ty.elem
             width = self.layout(buffer_ty.elem).size
