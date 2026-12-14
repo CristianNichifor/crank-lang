@@ -1,6 +1,7 @@
 // Run a WASI preview 1 command module with Node's node:wasi; exits with its status.
 // Usage: node tools/wasi-run.mjs [--env=KEY=VALUE...] [--dir=HOST::GUEST...] module.wasm [args...]. Wasmtime is the
-// reference host (wasmtime run module.wasm); this is the fallback where it is not installed.
+// reference host (wasmtime run module.wasm); this is the fallback where it is not installed, and
+// not a sandbox if another program can change the directory.
 import { readFile } from 'node:fs/promises';
 import { WASI } from 'node:wasi';
 

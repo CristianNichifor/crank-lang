@@ -84,7 +84,8 @@ Files under WASI (`wasi-files` group): `tests/fixtures/wasi-files.crk` is built
 with `--wasi` and run once for each of 19 paths, each time on a fresh tree of
 which the module is given one directory. It reads, lists, creates and replaces
 files there, and reaches nothing outside through `..`, an absolute path or a
-symbolic link.
+symbolic link. Under `node:wasi`, which runs these modules without Wasmtime, this is
+not a sandbox if another program can change the directory.
 
 The expected outputs are written into the script and were taken from the
 reference interpreter when the corpus was assembled.
