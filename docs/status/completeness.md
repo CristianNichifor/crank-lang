@@ -45,7 +45,7 @@ merged), **designed** (a design, no code), **open** (no design or no work).
 | F16 | Per-target file variants for `core` modules | A WASI and a native `core:fs` | **met**: `name.native.crk` and `name.wasm.crk` with one compared interface (SPEC.md, "Files for one target"); `crank api` prints it for each target. No `core` module uses it yet: `core:fs` is one text, whose host calls each target serves |
 | F17 | Diagnostic registry on `dev`, with a test that fails on a missing code | Stable codes before a second compiler emits them | **met**: registry in docs/design/design-order.md section 3, `tests/test_diagnostic_registry.py` #155 |
 | F18 | The five showcase programs (section 4) build and agree on four backends | End-to-end proof that the pieces fit | partial: b `applications/log_summary` #171 and c `applications/config_check` #177, a `applications/search`, d `applications/link_check` and e `applications/kv` run on four backends (`tests/test_search.py`, `tests/test_link_check.py`, `tests/test_kv.py`); a, d and e also run under Wasmtime in CI with one folder. Open: e uses file I/O and `MustConsume` handles, but no arena and no `Drop`, and has not been measured against C |
-| F19 | Performance bar met (section 5) | Speed is a stated goal, not a later phase | partial: json is above 1.25x C (1.29x on medium and large input), sort (1.25x) and word-count (1.24x) on large input are at the limit, run 49266380539 (section 5) |
+| F19 | Performance bar met (section 5) | Speed is a stated goal, not a later phase | **met** for the starter gate: no workload is above 1.11x C on any input size, in two competitor runs on two processors (49303788959 and 49342811500, section 5). The target of 1.0x C is not reached yet: word-count 1.08x and json 1.06x on large input |
 | F20 | Specialisation limits (256 functions, 256 data instances) measured on a compiler-sized program | LANGUAGE-GAPS 3.2, X6 | **met** in batch 10: measured (section 6), and the limits are gone: a compiler needs about 1,000 function and 250 data instances, at most about 4,300 and 650 (estimates). Only a chain of copies without end is refused, E183 (SPEC.md, "Copies without end"; tests/test_endless_copies.py, `tests/pass/many-copies.crk`, `tests/reject/endless-copies-*.crk`) |
 | F21 | Another language can call a Crank library with slices, records and errors: `export extern "C" fn`, then error enums across the border | Replacing a program step by step starts at a C symbol; decided ahead of components (docs/design/language-direction.md section 8, Q1) | **met**: C exports with slices, records and typed errors, on native and both Wasm backends, #180 (SPEC.md, "C exports"; tests/test_c_exports.py, tests/test_c_exports_wasm.py, tests/test_c_export_errors.py); emitted C, static library and recipes, #180 (docs/guides/calling-crank.md, tests/test_recipes.py); trap reports with the hook `LIBRARY_on_trap`, #181 (tests/test_library_trap_reports.py). Not part of this item: owned handles for C, and a trap still ends the process |
 | F22 | An independent safety review: someone who did not write the checks attacks ownership, origins, cleanup and the `unsafe` border on four backends; no known hole is open, and each found one is a reject fixture | "Memory safe" is the main claim, and reviews of batch 5 still found holes | open: only reviews within the project so far (reject fixtures `view-drop-*`, `nested-view-*`, `const-table-for-*`, #179) |
@@ -155,31 +155,38 @@ backends (F18).
 - **Target:** **1.0x C or better on every workload.** The starter gate does
   not change this target. It only decides when self-hosting may start.
 
-**Wall time.** Competitor run 49266380539 (2026-12-14, `dev` at c2b6b394, after
-batch 8): medians of 5 rounds (config-arena 3) on one noisy shared runner, so
-direction only. Native is process time, Wasm is guest time. A new run starts
-with `gh workflow run "benchmark competitors" --ref dev`.
+**Wall time.** Two competitor runs of 2026-12-14: 49303788959 (4cb6ae52, batch 11,
+AMD EPYC 7763) and 49342811500 (c4e259a8, batch 12, Xeon 6975P-C). Each number is
+the median of the per-round ratios, with 41 rounds on medium and 21 on large input
+(config-arena: ratio of the medians of 3 rounds). The runners are shared, so a
+difference of a few percent means little. Native is process time, Wasm is guest
+time. A new run starts with `gh workflow run "benchmark competitors" --ref dev`.
 
-| Workload | Native vs C, medium | Native vs C, large | Direct vs Clang Wasm, medium | Direct vs Clang Wasm, large | Next lever |
+| Workload | Native vs C, medium: EPYC, Xeon | Native vs C, large: EPYC, Xeon | Direct vs Clang Wasm, medium (Xeon) | Direct vs Clang Wasm, large (Xeon) | Next lever |
 | --- | ---: | ---: | ---: | ---: | --- |
-| packets | 1.15x | 0.91x | 0.95x | 0.86x | none |
-| nbody | 0.87x | 0.93x | 0.80x | 0.75x | none |
-| config-arena | 1.06x | 0.94x | 1.11x | 1.23x | none |
-| group-by | 0.90x | 1.00x | 1.28x | 1.40x | D3 |
-| expressions | 1.22x | 1.06x | 1.15x | 1.03x | none |
-| binary-trees | 1.23x | 1.20x | 1.11x | 1.03x | handles or arena pointers (B5) |
-| word-count | 1.02x | 1.24x | 1.04x | 1.38x | wall-time profile |
-| sort | 1.13x | 1.25x | 1.09x | 1.36x | D3 |
-| json | **1.29x** | **1.29x** | 0.98x | 0.84x | wall-time profile (D2) |
+| packets | 1.02x, 1.02x | 0.99x, 1.01x | 0.89x | 0.86x | none |
+| nbody | 1.02x, 1.00x | 1.04x, 0.99x | 0.69x | 0.72x | none |
+| config-arena | 1.09x, 1.04x | 0.97x, 0.96x | 1.15x | 1.44x | none |
+| group-by | 1.01x, 1.03x | 1.00x, 1.02x | 1.34x | 1.48x | D3 |
+| expressions | 1.02x, 1.00x | 0.99x, 1.04x | 1.16x | 0.96x | none |
+| binary-trees | 0.84x, 0.83x | 0.84x, 0.83x | 0.98x | 0.93x | none |
+| word-count | 1.00x, 1.06x | 0.97x, 1.08x | 1.22x | 1.39x | wall-time profile |
+| sort | 1.03x, 0.99x | 1.05x, 0.97x | 1.13x | 1.33x | D3 |
+| json | 1.04x, 1.05x | 1.09x, 1.06x | 1.43x | 0.86x | wall-time profile (D2) |
 
-The ratios move between runs and processors. This run had a Xeon Platinum 8573C;
-run 49164189400 (#181, 162d93bf) and run 49104860090 (#179, 35035ca7) had a Xeon
-6975P-C. Native, large input, oldest run first: word-count 1.33x, 1.10x, 1.24x;
-json 1.26x, 1.28x, 1.29x; sort 1.14x, 1.14x, 1.25x; group-by 1.13x, 1.01x, 1.00x.
+On small input the highest ratio is config-arena with 1.11x, then 1.05x; these runs
+take about 0.5 ms, so process start weighs most.
 
-The config-arena Wasm columns are the first call; the fourth call is 1.08x on
-medium and 1.14x on large. On medium, expressions, packets, nbody, json and
-config-arena run for about 1 ms, so process start weighs on the ratio.
+Do not compare these numbers with runs before 9a494316. Until then all programs
+shared one fixed order of runs. That order gave json 1.17x to 1.28x C on the Xeon
+6975P-C, where 41 rounds of large runs alone gave 1.08x.
+
+Fewer instructions do not always mean less time: group-by needs 11.6% fewer native
+instructions after batch 12 (medium input), but its large input took no less time
+on the Xeon: 61.2 ms before batch 10 (run 49284309185), 62.2 ms now.
+
+The config-arena Wasm columns are the first call; the fourth call is 1.21x on
+medium and 0.92x on large.
 
 **Instructions.** They do not show page faults and cache misses, so they do not
 settle the starter gate: before the dense map, word-count on large input needed
