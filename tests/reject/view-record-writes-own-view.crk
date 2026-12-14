@@ -1,0 +1,15 @@
+// expect: E172
+// A write through one field would change what the other one shows.
+type Copy { out: mut []u8, text: []u8 }
+
+fn fill(out: mut []u8) {
+    let text = out[0..]
+    mut copy = Copy { out: out[0..], text }
+    copy.out[0] = 9
+    print(copy.text[0])
+}
+
+fn main() {
+    mut bytes = [4]u8 { 0, 0, 0, 0 }
+    fill(mut bytes[0..])
+}

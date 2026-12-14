@@ -275,6 +275,34 @@ fn main() { mut heap=system_allocator() mut b=buffer(u8,mut heap,1) catch { retu
                 self.compare(probe(body + 'return n as i32', call), 9)
                 self.refuse(probe(body + 'let gone=move b let d=try buffer(u8,mut space,1) return n as i32', call), 'E172', 'Cannot change or move b')
 
+    # A task keeps the allocator until it is joined, and the owner stays in place for as long.
+    TASKS = '''fn more(b:mut Buffer(u8))->mem.Error!usize { mut s=allocator_of(mut b) let c=try buffer(u8,mut s,4) return c.len }
+fn lent(p:mut Allocator)->mem.Error!usize { let c=try buffer(u8,mut p,4) return c.len }
+fn look(b:ref Buffer(u8))->usize { return b.len }
+fn run(f:ref fn()->usize)->usize { return f() }
+'''
+
+    def test_a_task_that_has_it_holds_the_owner(self):
+        mine, owner, arena = 'Cannot use s while task t has it', 'Cannot change or move y while task t reads it', 'belongs to task t until it is joined'
+        # (body, what refuses it on the system heap, and where x and y share an arena)
+        cases = (
+            ('let t=try spawn tasks,lent(mut s) try buffer_push(mut y,1)', owner, owner), ('let t=try spawn tasks,lent(mut s) let z=move y', owner, owner),
+            ('let t=try spawn tasks,lent(mut s) let u=try spawn tasks,lent(mut s)', mine, mine), ('let t=try spawn tasks,lent(mut s) let c=try buffer(u8,mut s,1)', mine, mine),
+            ('let t=try spawn tasks,lent(mut s) print(y.len)', None, None),
+            ('let t=try spawn tasks,lent(mut s) print(try task.join(move t)) try buffer_grow(mut y,9)', None, None),
+            ('let t=try spawn tasks,run(fn [mut s]()->usize { let c=buffer(u8,mut s,1) catch { return 0 } return c.len })', None, None),
+            ('let t=try spawn tasks,more(mut x) let u=try spawn tasks,more(mut y)', None, arena), ('let t=try spawn tasks,more(mut x) print(try more(mut y))', None, arena),
+            ('let t=try spawn tasks,look(x) let c=try buffer(u8,mut s,1)', None, arena))
+        head = ERRORS.replace('error Error { ', 'error Error { include task.Error, ') + self.TASKS
+        for kind, make in PROVIDERS:
+            for body, system, shared in cases:
+                source = (head + 'fn work()->Error!void { ' + make + ' mut x=try buffer(u8,mut a,4) mut y=try buffer(u8,mut a,4) mut s=allocator_of(mut y)\n'
+                          'try task_scope tasks=task.scope(task.sequential(),task.Policy.join_all) { ' + body + ' }\n}\nfn main() {}\n')
+                refusal = system if kind == 'system' else shared
+                with self.subTest(provider=kind, body=body):
+                    if refusal: self.refuse(source, 'E172', refusal)
+                    else: self.compile(source)
+
     def test_tasks_with_an_arena_each_may_use_it(self):
         source = '''import "base:mem"
 error Error { include task.Error, include mem.ArenaError }

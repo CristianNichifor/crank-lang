@@ -37,7 +37,9 @@ pinned by `crank_lang/semantics/origins.py` (slice 2, below).
   `s[a..]`, or from an array local through a slice, `a[0..]` (a bare array
   name is a value copy, so it is E714). A `[]u8` field also takes a string
   literal or `view(s)` of any `str`, or a slice of a constant, `TABLE[a..b]`, whose bytes are static and pin nothing. A `mut []T` field needs mutable
-  storage: a `mut []T` parameter or a `mut` local (E714). Temporaries
+  storage: a `mut []T` parameter or a `mut` local (E714), and not a parameter that was set
+  to read-only storage on some path (E172). No other field of the record may view what
+  a `mut []T` field can write (E172). Temporaries
   such as call results are E714.
 - A view-carrying record is not stored in an array or buffer (E713), in an
   error union only as a result (slice 4, below) and in another record or an

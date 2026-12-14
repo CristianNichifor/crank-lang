@@ -1,0 +1,18 @@
+// expect: E172
+// The caller would write through the returned record.
+type Writer { out: mut []u8, n: i32 }
+
+fn writer_of(out: mut []u8, text: []u8) -> Writer {
+    out = text[0..]
+    return Writer { out, n: 1 }
+}
+
+fn fill(out: mut []u8) {
+    mut writer = writer_of(mut out, "hello")
+    writer.out[0] = 65
+}
+
+fn main() {
+    mut bytes = [4]u8 { 0, 0, 0, 0 }
+    fill(mut bytes[0..])
+}
