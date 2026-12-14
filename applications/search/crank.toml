@@ -1,0 +1,8 @@
+[collections]
+matching = "matching"
+
+# The text of the files is untrusted, so the code that looks through it may use
+# nothing of the host. Only main.crk opens files, and it cannot call C.
+[permissions]
+project = ["files", "output", "args"]
+matching = []

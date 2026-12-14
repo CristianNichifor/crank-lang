@@ -19,8 +19,9 @@ fn poke(a: mut [3]u8) -> u8 {
 }
 
 fn run() -> mem.Error!void {
-    mut xs = try buffer_fill(3, 'a')
-    mut ys = try buffer_fill(1, 'b')
+    mut heap = system_allocator()
+    mut xs = try buffer_fill(mut heap, 3, 'a')
+    mut ys = try buffer_fill(mut heap, 1, 'b')
     print(first(rec(view(xs)), grow(mut ys)))
     print(plus(rec(view(xs)).text[0], grow(mut xs)))
     print(plus(first(rec(view(xs)), 0), grow(mut xs)))

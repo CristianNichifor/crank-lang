@@ -25,7 +25,7 @@ fn grow_usizes(items: mut Buffer(usize)) -> ModelError!void {
     else { try buffer_grow(mut items, needed) }
 }
 
-export fn empty() -> ModelError!Graph { return Graph { names: try buffer_reserve(core_text.Text, 0), heads: try buffer_reserve(usize, 0), targets: try buffer_reserve(usize, 0), next_edge: try buffer_reserve(usize, 0), index: try map.new(usize, 0) } }
+export fn empty() -> ModelError!Graph { mut heap = system_allocator() return Graph { names: try buffer_reserve(core_text.Text, mut heap, 0), heads: try buffer_reserve(usize, mut heap, 0), targets: try buffer_reserve(usize, mut heap, 0), next_edge: try buffer_reserve(usize, mut heap, 0), index: try map.new(usize, 0) } }
 export fn node_count(graph: ref Graph) -> usize { return graph.names.len }
 export fn edge_count(graph: ref Graph) -> usize { return graph.targets.len }
 export fn intern(graph: mut Graph, name: []u8) -> ModelError!usize {

@@ -144,8 +144,19 @@ class OsHost(unittest.TestCase):
         result = subprocess.run([sys.executable, str(ROOT / "crank"), "run", str(self.source)],
                                 capture_output=True, env=env, timeout=120)
         self.assertEqual(result.returncode, 0, result.stderr)
-        # The interpreter host has no program arguments.
         self.assertTrue(result.stdout.startswith(b"args 0\nenv 6\nh\xc3\xa9llo\nmissing\ntyped 6\nFailure.VariableNotSet\n"), result.stdout)
+
+    def test_crank_run_hands_on_the_arguments(self):
+        source = self.dir / "args.crk"
+        source.write_text('import "core:host" as core_host\nimport "core:io"\nerror Error { include core_host.Error, include io.Error }\n'
+                          "fn main(host: core_host.Host) -> Error!void {\n    mut system = system_allocator()\n"
+                          "    let args = try os.args(host, mut system)\n    return try io.write_stream(host.stdout, args)\n}\n")
+        for backend in ("interpreter", "native", "wasm", "direct-wasm"):
+            for words, expected in (((), b""), (("--",), b""), (("--", "--json", "--", "b c", "", VALUE), f"--json\0--\0b c\0\0{VALUE}\0".encode())):
+                with self.subTest(backend=backend, words=words):
+                    run = subprocess.run([sys.executable, str(ROOT / "crank"), "run", str(source), "--backend", backend, *words],
+                                         capture_output=True, timeout=120)
+                    self.assertEqual((run.returncode, run.stdout), (0, expected), run.stderr)
 
     def test_native(self):
         self.assertEqual(build(self.source, self.dir / "native", "--target", "native").returncode, 0)

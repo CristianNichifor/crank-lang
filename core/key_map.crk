@@ -19,15 +19,17 @@ pub type Map(comptime K: Type, comptime V: Type, comptime P: Type) {
 }
 
 fn empty_bucket(comptime K: Type, comptime V: Type, comptime P: Type) -> mem.Error!Bucket(K, V, P) {
-    return Bucket(K, V, P) { items: try buffer_reserve(Entry(K, V, P), 0) }
+    mut heap = system_allocator()
+    return Bucket(K, V, P) { items: try buffer_reserve(Entry(K, V, P), mut heap, 0) }
 }
 
 export fn new(comptime K: Type, comptime V: Type, comptime P: Type, buckets: usize) -> Error!Map(K, V, P) {
+    mut heap = system_allocator()
     key_policy_check(P, K)
     if buckets > 1048576 { fail Error.MapTooLarge }
     mut size: usize = 1
     while size < buckets { size *= 2 }
-    mut outer = try buffer_reserve(Bucket(K, V, P), size)
+    mut outer = try buffer_reserve(Bucket(K, V, P), mut heap, size)
     mut i: usize = 0
     while i < size {
         try buffer_push(mut outer, try empty_bucket(K, V, P))
@@ -83,6 +85,7 @@ export fn get_key_ref(comptime K: Type, comptime V: Type, comptime P: Type, map:
 }
 
 fn rehash(comptime K: Type, comptime V: Type, comptime P: Type, map: mut Map(K, V, P)) -> Error!void {
+    mut heap = system_allocator()
     let n = map.active
     if n >= 1048576 { fail Error.MapTooLarge }
     let doubled = n * 2
@@ -103,7 +106,7 @@ fn rehash(comptime K: Type, comptime V: Type, comptime P: Type, map: mut Map(K, 
         if map.buckets[i].items.len > longest { longest = map.buckets[i].items.len }
         i += 1
     }
-    mut scratch = try buffer_reserve(Entry(K, V, P), longest)
+    mut scratch = try buffer_reserve(Entry(K, V, P), mut heap, longest)
     i = 0
     while i < n {
         while map.buckets[i].items.len > 0 {
@@ -213,7 +216,7 @@ export fn remove(comptime K: Type, comptime V: Type, comptime P: Type, map: mut 
 }
 
 fn empty_bucket_in(comptime K: Type, comptime V: Type, comptime P: Type, a: mut Allocator) -> mem.Error!Bucket(K, V, P) {
-    return Bucket(K, V, P) { items: try allocator_reserve(mut a, Entry(K, V, P), 0) }
+    return Bucket(K, V, P) { items: try buffer_reserve(Entry(K, V, P), mut a, 0) }
 }
 
 export fn new_in(comptime K: Type, comptime V: Type, comptime P: Type, a: mut Allocator, buckets: usize) -> Error!Map(K, V, P) {
@@ -221,7 +224,7 @@ export fn new_in(comptime K: Type, comptime V: Type, comptime P: Type, a: mut Al
     if buckets > 1048576 { fail Error.MapTooLarge }
     mut size: usize = 1
     while size < buckets { size *= 2 }
-    mut outer = try allocator_reserve(mut a, Bucket(K, V, P), size)
+    mut outer = try buffer_reserve(Bucket(K, V, P), mut a, size)
     mut i: usize = 0
     while i < size {
         try buffer_push(mut outer, try empty_bucket_in(K, V, P, mut a))
@@ -251,7 +254,7 @@ fn rehash_in(comptime K: Type, comptime V: Type, comptime P: Type, a: mut Alloca
         if map.buckets[i].items.len > longest { longest = map.buckets[i].items.len }
         i += 1
     }
-    mut scratch = try allocator_reserve(mut a, Entry(K, V, P), longest)
+    mut scratch = try buffer_reserve(Entry(K, V, P), mut a, longest)
     i = 0
     while i < n {
         while map.buckets[i].items.len > 0 {

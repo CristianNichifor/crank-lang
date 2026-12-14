@@ -1,0 +1,14 @@
+pub type List(comptime T: Type) {
+    storage: Buffer(T)
+}
+pub fn new(comptime T: Type) -> mem.Error!List(T)
+pub fn with_capacity(comptime T: Type, capacity: usize) -> mem.Error!List(T)
+pub fn push(comptime T: Type, list: mut List(T), item: T) -> mem.Error!void
+pub fn pop(comptime T: Type, list: mut List(T)) -> mem.PopError!T
+pub fn replace(comptime T: Type, list: mut List(T), index: usize, item: T) -> T
+pub fn swap_remove(comptime T: Type, list: mut List(T), index: usize) -> T
+pub fn len(comptime T: Type, list: mut List(T)) -> usize
+pub fn len_readonly(comptime T: Type, list: ref List(T)) -> usize
+pub fn new_in(comptime T: Type, a: mut Allocator) -> mem.Error!List(T)
+pub fn with_capacity_in(comptime T: Type, a: mut Allocator, capacity: usize) -> mem.Error!List(T)
+pub fn as_slice(comptime T: Type, list: ref List(T)) -> []T

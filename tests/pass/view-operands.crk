@@ -11,8 +11,9 @@ fn growr(xs: mut Buffer(u8)) -> Rec { buffer_grow(mut xs, 1000) catch print("ful
 fn grows(xs: mut Buffer(u8)) -> []u8 { buffer_grow(mut xs, 1000) catch print("full") return "a" }
 
 fn work() -> mem.Error!void {
-    mut xs = try buffer_fill(3, 'a')
-    mut ys = try buffer_fill(2, 'b')
+    mut heap = system_allocator()
+    mut xs = try buffer_fill(mut heap, 3, 'a')
+    mut ys = try buffer_fill(mut heap, 2, 'b')
     print(next(view(xs)) == next(view(xs)), next(view(xs)) != next("aaa"))
     print(next(view(xs)) == grown(mut ys), rec(view(ys)) == rec("bb"))
     print(next("a") == grown(mut xs), rec("a") == growr(mut xs))

@@ -38,10 +38,10 @@ TASK_SAFE_INTRINSICS = frozenset({
     "fail", "error_message", "error_name", "sqrt", "assert", "assert_eq", "view", "bytes_move", "load_le", "store_le",
     "buffer", "buffer_capacity", "buffer_push", "buffer_pop", "buffer_grow", "buffer_replace", "buffer_swap_remove", "buffer_swap",
     "bytebuf_len", "bytebuf_capacity", "bytebuf_reserve", "bytebuf_append_slice", "bytebuf_clear",
-    "slab_reserve", "slab_push", "slab_clear", "system_allocator", "allocator_reserve", "allocator_bytebuf_with_capacity",
+    "slab_reserve", "slab_push", "slab_clear", "system_allocator", "buffer_reserve", "allocator_bytebuf_with_capacity",
 }) | NUMERIC_INTRINSICS
 _ALLOCATING_INTRINSICS = frozenset({"buffer", "buffer_push", "buffer_grow", "buffer_replace", "bytebuf_reserve",
-                                    "bytebuf_append_slice", "slab_reserve", "slab_push", "allocator_reserve",
+                                    "bytebuf_append_slice", "slab_reserve", "slab_push", "buffer_reserve",
                                     "allocator_bytebuf_with_capacity"})
 _PROBED = frozenset(NUMBERS - {"f32", "f64"} | {"bool"})  # a failure is the only way two catch fallbacks differ
 

@@ -42,8 +42,9 @@ fn drain(bytes: Buffer(u8)) { return assert_eq(bytes.len, 3) }
 
 // The argument moves, then the deferred call runs, then the other owner is released.
 fn owned() -> Error!void {
-    let kept = try buffer(u8, 2)
-    let sent = try buffer(u8, 3)
+    mut heap = system_allocator()
+    let kept = try buffer(u8, mut heap, 2)
+    let sent = try buffer(u8, mut heap, 3)
     defer show(kept.len as i32)
     return drain(move sent)
 }

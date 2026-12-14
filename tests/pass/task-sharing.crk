@@ -44,8 +44,9 @@ fn may_write(out: ref host.Stream) -> bool { return host.can_write(out) }
 
 // Any number of tasks, and the caller, read the same storage.
 fn readers(executor: task.Executor) -> Error!void {
-    let items = try buffer_fill(200, 3 as u8)
-    let row = Row { left: try buffer_fill(10, 1 as u8), right: try buffer_fill(10, 2 as u8), rounds: 0 }
+    mut heap = system_allocator()
+    let items = try buffer_fill(mut heap, 200, 3 as u8)
+    let row = Row { left: try buffer_fill(mut heap, 10, 1 as u8), right: try buffer_fill(mut heap, 10, 2 as u8), rounds: 0 }
     try task_scope tasks = task.scope(executor, task.Policy.join_all) {
         let a = try spawn tasks, total(view(items))
         let b = try spawn tasks, total(items[0..100])
@@ -64,15 +65,17 @@ fn fill_halves(executor: task.Executor, low: mut []u8, high: mut []u8) -> Error!
     }
 }
 fn halves(executor: task.Executor) -> Error!void {
-    mut items = try buffer_fill(300, 0 as u8)
+    mut heap = system_allocator()
+    mut items = try buffer_fill(mut heap, 300, 0 as u8)
     try fill_halves(executor, mut items[0..150], mut items[150..300])
     print("halves", items[0], items[149], items[150], items[299])
 }
 
 // Each field, and each element of a loop, is a place of its own.
 fn fields(executor: task.Executor) -> Error!void {
-    mut rows = try buffer_reserve(Row, 2)
-    for i in 0..2 { try buffer_push(mut rows, Row { left: try buffer_fill(100, 1 as u8), right: try buffer_fill(50, 2 as u8), rounds: 0 }) }
+    mut heap = system_allocator()
+    mut rows = try buffer_reserve(Row, mut heap, 2)
+    for i in 0..2 { try buffer_push(mut rows, Row { left: try buffer_fill(mut heap, 100, 1 as u8), right: try buffer_fill(mut heap, 50, 2 as u8), rounds: 0 }) }
     for mut row in rows {
         try task_scope tasks = task.scope(executor, task.Policy.join_all) {
             let a = try spawn tasks, clear(mut row.left)
@@ -85,7 +88,8 @@ fn fields(executor: task.Executor) -> Error!void {
 
 // A join gives back what the task had, inside the same scope.
 fn in_turn(executor: task.Executor) -> Error!void {
-    mut items = try buffer_fill(100, 1 as u8)
+    mut heap = system_allocator()
+    mut items = try buffer_fill(mut heap, 100, 1 as u8)
     try task_scope tasks = task.scope(executor, task.Policy.join_all) {
         let a = try spawn tasks, total(view(items))
         let before = try task.join(move a)
@@ -115,9 +119,10 @@ fn arenas(executor: task.Executor) -> Error!void {
 
 // Tasks may share what a closure reads, and what an id names.
 fn closures_and_ids(executor: task.Executor) -> Error!void {
+    mut heap = system_allocator()
     let scale: u64 = 3
     let table = [4]u64 { 1, 2, 3, 4 }
-    mut cells = try slab_reserve(Cell, 2)
+    mut cells = try slab_reserve(Cell, mut heap, 2)
     let id = try slab_push(mut cells, Cell { value: 7 })
     try task_scope tasks = task.scope(executor, task.Policy.join_all) {
         let a = try spawn tasks, apply(fn [copy scale](x) { return x * scale }, 1000)
@@ -141,10 +146,11 @@ fn tokens(executor: task.Executor, all: Host) -> Error!void {
 
 // Every defer of the scope runs after its tasks, and the last use of storage is its task's last use.
 fn endings(executor: task.Executor) -> Error!void {
-    mut items = try buffer_fill(400, 1 as u8)
+    mut heap = system_allocator()
+    mut items = try buffer_fill(mut heap, 400, 1 as u8)
     defer print("endings", items[0])
     try task_scope tasks = task.scope(executor, task.Policy.fail_fast) {
-        let inner = try buffer_fill(400, 2 as u8)
+        let inner = try buffer_fill(mut heap, 400, 2 as u8)
         let a = try spawn tasks, clear(mut items)
         let b = try spawn tasks, total(view(inner))
         defer print("endings", items.len)

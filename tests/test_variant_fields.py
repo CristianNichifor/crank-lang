@@ -31,6 +31,7 @@ fn take(s: Shape) -> i32 {
     }
 }
 fn build(n: i32) -> Error!i32 {
+    mut heap = system_allocator()
     let s = Shape.Rect RECT
     let t = Shape.Text TEXT
     let seen = area(s) + area(t)
@@ -50,7 +51,7 @@ NAMED = "enum Shape { Dot, Rect { w: i32, h: i32 }, Text { bytes: Buffer(u8), id
 def program(named):
     """One program in the named-field form or in the single-record form, with equal line numbers."""
     body = FAILS + (NAMED + "\n\n" if named else RECORDS) + BODY
-    for hole, variant, fields in (("RECT", "Rect", "{ w: n, h: 4 }"), ("TEXT", "Text", "{ bytes: try buffer(u8, 3), id: n }"),
+    for hole, variant, fields in (("RECT", "Rect", "{ w: n, h: 4 }"), ("TEXT", "Text", "{ bytes: try buffer(u8, mut heap, 3), id: n }"),
                                   ("PRINTED", "Rect", "{ w: 1, h: 2 }")):
         body = body.replace(hole, fields if named else f"({variant} {fields})")
     return body.replace("Rect (", "Rect(").replace("Text (", "Text(")

@@ -12,7 +12,7 @@ impl drop.Drop for Owner {
 }
 type Slot { token: Token, owner: Owner }
 
-fn owner(id: i32) -> mem.Error!Owner { return Owner { id, data: try buffer(i32, 1) } }
+fn owner(id: i32) -> mem.Error!Owner { mut heap = system_allocator() return Owner { id, data: try buffer(i32, mut heap, 1) } }
 fn put(slot: mut Slot, token: Token, next: Owner) {
     slot.token = move token
     slot.owner = move next

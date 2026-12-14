@@ -2,7 +2,8 @@ import "core:pool" as core_pool
 
 fn missing() -> core_pool.Error!void { fail core_pool.Error.InvalidHandle }
 fn bytes(value: u8) -> core_pool.Error!Buffer(u8) {
-    mut result = try buffer(u8, 1)
+    mut heap = system_allocator()
+    mut result = try buffer(u8, mut heap, 1)
     result[0] = value
     return move result
 }
@@ -20,8 +21,9 @@ fn attempt_replace(pool: mut core_pool.Pool(Buffer(u8)), handle: core_pool.Handl
 }
 
 fn basic() -> core_pool.Error!i32 {
-    mut first = try core_pool.new(i32)
-    mut other = try core_pool.new(i32)
+    mut heap = system_allocator()
+    mut first = try core_pool.new(i32, mut heap)
+    mut other = try core_pool.new(i32, mut heap)
     let a = try core_pool.insert(mut first, 11)
     let b = try core_pool.insert(mut first, 22)
     let c = try core_pool.insert(mut first, 33)
@@ -47,7 +49,8 @@ fn basic() -> core_pool.Error!i32 {
 }
 
 fn owning() -> core_pool.Error!i32 {
-    mut pool = try core_pool.new(Buffer(u8))
+    mut heap = system_allocator()
+    mut pool = try core_pool.new(Buffer(u8), mut heap)
     let base = live_allocations()
     let a = try core_pool.insert(mut pool, try bytes(7))
     let b = try core_pool.insert(mut pool, try bytes(8))

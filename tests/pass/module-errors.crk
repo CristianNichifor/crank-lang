@@ -51,7 +51,8 @@ fn members() -> key_map.Error!bool {
 }
 
 fn pooled(step: i32) -> Failure!i32 {
-    mut items = try pool.new(i32)
+    mut heap = system_allocator()
+    mut items = try pool.new(i32, mut heap)
     let handle = try pool.insert(mut items, 4)
     let old = try pool.replace(mut items, handle, 5)
     let last = try pool.remove(mut items, handle)

@@ -11,6 +11,7 @@ import re
 
 from crank_lang.frontend.frontend import Fault
 from crank_lang.frontend.modules import _parse_module, named_collections, parse_import, resolve_import
+from crank_lang.frontend.target_files import file_target
 
 FORMAT = "unified.resolver-observations.v1"
 POLICY = "local-selective-core-fallback.v1"
@@ -141,7 +142,8 @@ def _discover(entry_path, context):
             probes = []
             def observe(candidate, is_file):
                 probes.append(SearchProbe(str(candidate.absolute()), is_file))
-            target = resolve_import(path, module_name, observe=observe, named=named)
+            target = resolve_import(path, module_name, observe=observe, named=named,
+                                    target=target_name, token=node.token)
             resolved = target.resolve()
             index = len(imports)
             imports.append(None)  # Keep the occurrence before its DFS children.
@@ -157,6 +159,7 @@ names, token.file, token.start, token.end,
         return ordinal, path
 
     resolved_entry = Path(entry_path).resolve()
+    target_name = file_target(resolved_entry) or "native"  # as compile_path selects
     _, selected_entry = visit(entry_path)
     if selected_entry != resolved_entry:
         raise ResolutionChanged("Entry path changed during discovery")

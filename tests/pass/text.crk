@@ -9,7 +9,8 @@ fn invalid() -> text.Error!void { fail text.Error.InvalidUtf8 }
 fn status(r: text.Error!text.Text) -> text.Error!void { let t = try move r }
 fn adopt(source: Buffer(u8)) -> text.Error!text.Text { return try text.from_bytes(move source) }
 fn owned(a: u8, b: u8, c: u8) -> ProgramError!Buffer(u8) {
-    mut out = try buffer_reserve(u8, 3)
+    mut heap = system_allocator()
+    mut out = try buffer_reserve(u8, mut heap, 3)
     try buffer_push(mut out, a)
     try buffer_push(mut out, b)
     try buffer_push(mut out, c)
@@ -18,6 +19,7 @@ fn owned(a: u8, b: u8, c: u8) -> ProgramError!Buffer(u8) {
 type Named { label: text.Text, id: i32 }
 
 fn main() -> ProgramError!void {
+    mut heap = system_allocator()
     // BOM, NUL and noncharacters are valid scalar values.
     let special = [9]u8 {239, 187, 191, 0, 239, 183, 144, 239, 191}
     mut bom = try text.from_slice(special[0..4])
@@ -54,7 +56,7 @@ fn main() -> ProgramError!void {
     assert_eq(raw.len, 3)
     assert_eq(raw[2], 172)
     // Texts store in records and owning buffers like any owner.
-    mut rows = try buffer_reserve(Named, 2)
+    mut rows = try buffer_reserve(Named, mut heap, 2)
     try buffer_push(mut rows, Named {label: try text.from_slice(euro), id: 1})
     try buffer_push(mut rows, Named {label: move nc, id: 2})
     let Named {label: first, id: n} = try buffer_pop(mut rows)

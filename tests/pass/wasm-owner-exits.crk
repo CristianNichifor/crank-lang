@@ -9,12 +9,13 @@ fn observe(trace: mut i32, data: []u8) {
 }
 fn stop() -> Error!i32 { fail Error.Expected }
 fn exits(mode: i32, trace: mut i32) -> Error!i32 {
+    mut heap = system_allocator()
     defer record(mut trace, 9)
     mut iteration = 0
     while iteration < 2 {
         assert(live_allocations() == 0)
         iteration += 1
-        mut data = try buffer(u8, 1)
+        mut data = try buffer(u8, mut heap, 1)
         data[0] = 3
         defer observe(mut trace, data)
         defer record(mut trace, iteration)
@@ -51,9 +52,10 @@ fn inspect_clone(result: mem.Error!Buffer(u8), trace: mut i32) {
     trace = consume_clone(move result) catch 0
 }
 fn make_deferred_clone(trace: mut i32, fail_last: bool) -> Error!void {
-    mut bytes = try buffer(u8, 1)
+    mut heap = system_allocator()
+    mut bytes = try buffer(u8, mut heap, 1)
     bytes[0] = 3
-    defer inspect_clone(clone(bytes), mut trace)
+    defer inspect_clone(clone(mut heap, bytes), mut trace)
     assert(live_allocations() == 1)
     bytes[0] = 7
     if fail_last { let ignored = try stop() }

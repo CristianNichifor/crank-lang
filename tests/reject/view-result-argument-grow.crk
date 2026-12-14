@@ -10,6 +10,7 @@ fn grow(xs: mut Buffer(u8)) -> u8 {
 }
 fn first(r: Rec, n: u8) -> u8 { return r.text[0] + n }
 fn main() -> mem.Error!void {
-    mut xs = try buffer_fill(3, 97 as u8)
+    mut heap = system_allocator()
+    mut xs = try buffer_fill(mut heap, 3, 97 as u8)
     print(first(try tried(view(xs)), grow(mut xs)))
 }

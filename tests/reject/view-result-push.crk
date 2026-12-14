@@ -19,7 +19,8 @@ fn word(line: []u8) -> Error![]u8 {
 }
 
 fn work() -> Error!void {
-    mut data = try buffer_fill(2, 7 as u8)
+    mut heap = system_allocator()
+    mut data = try buffer_fill(mut heap, 2, 7 as u8)
     let found = try entry(view(data))
     try buffer_push(mut data, 1 as u8)
     print(found.service[0])

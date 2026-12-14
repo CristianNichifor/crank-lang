@@ -17,11 +17,12 @@ fn both(p: Buffer(u8), q: Buffer(u8)) -> Error!void {
 }
 
 fn go() -> Error!void {
+    mut heap = system_allocator()
     mut space = try arena(65536)
     let x = try arena_reserve(mut space, u8, 4)
     let y = try arena_reserve(mut space, u8, 1000)
-    try both(move x, try buffer_fill(3, 1 as u8))
-    try both(try buffer_fill(3, 1 as u8), move y)
+    try both(move x, try buffer_fill(mut heap, 3, 1 as u8))
+    try both(try buffer_fill(mut heap, 3, 1 as u8), move y)
 }
 
 fn main() { go() catch |e| print(error_message(e)) }

@@ -21,7 +21,8 @@ class OwnedLoweringApplicationTests(unittest.TestCase):
         source = '''
             fn main()->i32 { return owner_local() }
             fn owner_local()->i32 {
-                let pending = buffer(u8,2)
+                mut heap = system_allocator()
+                let pending = buffer(u8,mut heap,2)
                 let moved = move pending
                 return 7
             }
@@ -49,9 +50,10 @@ error Error { include mem.Error }
             enum Outcome { Empty, Scalar(i32), Owned(Buffer(u8)) }
             fn main()->i32 { return run() catch 99 }
             fn run()->Error!i32 {
+                mut heap = system_allocator()
                 mut pair = make(3)
                 bump(mut pair)
-                mut data = try buffer(u8,2)
+                mut data = try buffer(u8,mut heap,2)
                 data[0] = 4
                 let total = sum(ref pair) + (measure(ref data) as i32)
                 return total + weigh(wrap(move data)) + weigh(pick(total))

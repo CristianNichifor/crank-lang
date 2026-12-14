@@ -36,6 +36,15 @@ def emitted_c(source):
         return CBackend(lower(checker)).generate()[0]
 
 
+# A jump, the macro that jumps, or a label on a line of its own.
+JUMP = re.compile(r"\bgoto\b|\bUNI_LEAVE\b|^\s*(?!default\b)\w+\s*:", re.M)
+
+
+def without_macros(source):
+    """The C text without #define lines: the runtime defines a macro that jumps, for other functions."""
+    return re.sub(r"^#define (?:.*\\\n)*.*\n", "", source, flags=re.M)
+
+
 class LabelledLoopEmissionTests(unittest.TestCase):
     def test_outer_jumps_use_goto_labels(self):
         source = emitted_c(NESTED.replace("LABEL", "outer:").replace("OUTER", "outer"))
@@ -44,9 +53,13 @@ class LabelledLoopEmissionTests(unittest.TestCase):
         self.assertEqual(len(re.findall(r"u_loop_(?:break|continue)_\d+: ;", source)), 2)
 
     def test_unlabelled_loops_emit_no_labels(self):
-        source = emitted_c(NESTED.replace("LABEL ", "").replace(" OUTER", ""))
-        self.assertNotIn("goto", source)
-        self.assertNotIn("u_loop_", source)
+        self.assertEqual(JUMP.findall(without_macros(emitted_c(NESTED.replace("LABEL ", "").replace(" OUTER", "")))), [])
+
+    def test_a_jump_in_generated_code_is_found(self):
+        labelled = emitted_c(NESTED.replace("LABEL", "outer:").replace("OUTER", "outer"))
+        self.assertEqual(JUMP.findall(without_macros(labelled)).count("goto"), 2)
+        macro = "#define UNI_LEAVE(label, x) do { \\\n    goto label; } while (0)\n"
+        self.assertEqual(JUMP.findall(without_macros(macro + "    UNI_LEAVE(end, 1);\n    end: ;\n")), ["UNI_LEAVE", "    end:"])
 
 
 if __name__ == "__main__":

@@ -16,7 +16,7 @@ error Error { include mem.Error, Stop = "stop" }
 type Pair { a: i32, b: i32 }
 type Row { cells: Buffer(u8), id: i32, tags: Buffer(u8) }
 type Box(comptime T: Type) { item: T, n: i32 }
-fn row(id: i32) -> Error!Row { return Row {cells: try buffer(u8, 1), id: id, tags: try buffer(u8, 2)} }
+fn row(id: i32) -> Error!Row { mut heap = system_allocator() return Row {cells: try buffer(u8, mut heap, 1), id: id, tags: try buffer(u8, mut heap, 2)} }
 """
 
 

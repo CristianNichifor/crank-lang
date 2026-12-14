@@ -28,11 +28,12 @@ impl(comptime T: Type) iter.Iter for Stack(T) {
 }
 fn twice(comptime U: Type, c: ref U) -> u64 where U: iter.Iter { return length(c) * 2 }
 fn main() -> mem.Error!void {
+    mut heap = system_allocator()
     let r = Ring { data: [8]i32 {1, 2, 3, 4, 5, 6, 7, 8}, len: 5 }
     print(length(r))
     print(last(r, -1))
     print(twice(r))
-    mut items = try buffer_reserve(u32, 2)
+    mut items = try buffer_reserve(u32, mut heap, 2)
     try buffer_push(mut items, 7)
     try buffer_push(mut items, 9)
     let s = Stack(u32) { items: move items }

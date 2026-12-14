@@ -30,6 +30,7 @@ refuse it; available() then reports the reason instead of raising.
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager
 import hashlib
 import json
 import os
@@ -94,13 +95,23 @@ def parse(text):
     return counts
 
 
+@contextmanager
+def stdin_file(data):
+    """DATA as a file to read from. A pipe gives a program as much as its writer has written, so the
+    number of reads, and with it the instruction count, would change from run to run."""
+    with tempfile.TemporaryFile() as stream:
+        stream.write(data)
+        stream.seek(0)
+        yield stream
+
+
 def count(program, data=b'', args=(), timeout=300, cwd=None):
     """Run PROGRAM once with DATA on stdin: {'status', 'stdout', <event>: int, ...}."""
     binary = helper()
-    with tempfile.TemporaryDirectory(prefix='icount-') as tmp:
+    with tempfile.TemporaryDirectory(prefix='icount-') as tmp, stdin_file(data) as stdin:
         out = Path(tmp) / 'counts'
         run = subprocess.run([str(binary), str(out), str(Path(program).resolve()), *map(str, args)],
-                             input=data, capture_output=True, timeout=timeout, cwd=cwd)
+                             stdin=stdin, capture_output=True, timeout=timeout, cwd=cwd)
         text = out.read_text() if out.exists() else ''
     if run.returncode == UNAVAILABLE and text.startswith('error'):
         parse(text)
@@ -146,11 +157,11 @@ def functions(program, data=b'', args=(), top=20):
     perf = shutil.which('perf')
     if not perf:
         return None
-    with tempfile.TemporaryDirectory(prefix='icount-perf-') as tmp:
+    with tempfile.TemporaryDirectory(prefix='icount-perf-') as tmp, stdin_file(data) as stdin:
         record = Path(tmp) / 'perf.data'
         subprocess.run([perf, 'record', '-q', '-e', 'instructions:u', '-o', str(record), '--',
                         str(Path(program).resolve()), *map(str, args)],
-                       input=data, capture_output=True, check=True, timeout=600)
+                       stdin=stdin, capture_output=True, check=True, timeout=600)
         report = subprocess.run([perf, 'report', '-i', str(record), '--stdio', '--sort', 'symbol'],
                                 capture_output=True, text=True, check=True, timeout=600)
     return parse_report(report.stdout, top)
@@ -270,10 +281,10 @@ def attribute(maps, ips, symbols_of=_symbols, segments_of=_load_segments):
 def sample(program, data=b'', args=(), period=SAMPLE_PERIOD, timeout=300):
     """Sample one run of PROGRAM: {'status', 'stdout', 'samples': Counter, 'lost', 'throttled', 'period'}."""
     binary = sampler()
-    with tempfile.TemporaryDirectory(prefix='isample-') as tmp:
+    with tempfile.TemporaryDirectory(prefix='isample-') as tmp, stdin_file(data) as stdin:
         out = Path(tmp) / 'samples'
         run = subprocess.run([str(binary), str(out), str(period), str(Path(program).resolve()), *map(str, args)],
-                             input=data, capture_output=True, timeout=timeout)
+                             stdin=stdin, capture_output=True, timeout=timeout)
         text = out.read_text() if out.exists() else ''
     maps, ips, lost, throttled = parse_samples(text)
     return {'status': run.returncode, 'stdout': run.stdout, 'samples': attribute(maps, ips), 'lost': lost,

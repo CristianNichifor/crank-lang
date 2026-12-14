@@ -33,6 +33,9 @@ From this directory:
 ./crank run examples/telemetry.crk --backend wasm
 ```
 
+Words after `--` are the arguments of the program (`os.args`), options included:
+`./crank run FILE --backend native -- -c text`.
+
 All three run the **whole program**, including records, arrays, generic mutable
 slices, contexts, and errors. The telemetry driver remains an in-memory simulation;
 it does not contact a server.
@@ -113,6 +116,20 @@ it cannot run under a ptrace-based sandbox.
 `demo` is a quicker smoke demonstration. `--steps` controls the interpreter's
 execution budget. Compiled CLI executions have a 30-second launcher timeout;
 directly executing a generated binary has no language-level instruction budget.
+
+### Debug a native program
+
+A build without `--release` maps its code to source lines, so gdb and lldb stop at them:
+
+```sh
+./crank build main.crk -o out --target native
+gdb -ex "break main.crk:12" -ex run out/program
+```
+
+Clang Wasm has the same line table; Direct Wasm has none. Variables and functions appear
+under their C names (`u_total_4` for `total`). After a failed check the first frames are
+runtime helpers: `up` leads to the source line, which the trap report names too. The C
+of `--emit c` and of `--release` has no `#line`.
 
 ## Real programs and comparisons
 
@@ -261,15 +278,16 @@ fn consume(data: Buffer(u8)) -> usize {
 } // data is destroyed here
 
 fn example() -> mem.Error!usize {
-    let original = try buffer(u8, 8)
-    let duplicate = try clone(original)
+    mut heap = system_allocator()
+    let original = try buffer(u8, mut heap, 8)
+    let duplicate = try clone(mut heap, original)
     return consume(move duplicate)
 } // owners are cleaned up on success or error
 ```
 
 - Scalars, fixed arrays, records, and enums without owners copy by value.
 - Buffers and aggregates containing buffers are move-only. `move value` transfers
-  the complete binding; `clone(buffer)` explicitly duplicates storage and can fail.
+  the complete binding; `clone(mut heap, buffer)` explicitly duplicates storage and can fail.
 - Array/record/enum construction can take moved owners. Partial field/element moves
   and replacing owning bindings are rejected. Owning buffers support scoped
   read-only element iteration without copying owners.
@@ -289,18 +307,21 @@ fn example() -> mem.Error!usize {
   They evaluate their arguments at scope exit, use bindings resolved where they
   were declared, return `void`, and cannot propagate or transfer ownership.
 
-`buffer(T, length) -> mem.Error!Buffer(T)` allocates zero-initialized numeric elements.
-`buffer_fill(length, value) -> mem.Error!Buffer(T)` infers the element type and initializes
+Every call that creates storage names its allocator: `mut heap` after
+`mut heap = system_allocator()`, a `mut` arena, or a parameter `allocator: mut Allocator`.
+
+`buffer(T, mut allocator, length) -> mem.Error!Buffer(T)` allocates zero-initialized numeric elements.
+`buffer_fill(mut allocator, length, value) -> mem.Error!Buffer(T)` infers the element type and initializes
 each element with an independent copy of the value. It supports numeric scalars,
 bool, concrete fixed arrays, ordinary records and copyable enums recursively of those types.
 Count and value evaluate once, in that order, even for empty or oversized requests;
 an error from either operand propagates before allocation. Strings, slices, owning enums,
 errors, contexts, generic element types and owning elements remain excluded.
-`clone` creates independent backing storage, including nested record/array values.
+`clone(mut allocator, value)` creates independent backing storage, including nested record/array values.
 Try the [record-buffer byte histogram](../../examples/record-buffer.crk).
 
 For admitted copyable elements and finite nested owning records, enums, arrays and buffers,
-`buffer_reserve(Item, capacity)` creates a valid
+`buffer_reserve(Item, mut allocator, capacity)` creates a valid
 empty collection and `buffer_push(mut items, move item)` transfers one item into
 it. Push never grows implicitly; a full push consumes and destroys the offered item, returns
 `buffer full`, and preserves the existing prefix. Cleanup visits only committed

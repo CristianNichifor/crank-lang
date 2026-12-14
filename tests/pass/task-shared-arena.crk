@@ -20,7 +20,8 @@ fn extend_batch(batch: Batch, rounds: usize) -> Error!Batch {
     return Batch { items: try extend(move items, rounds), n: n + rounds }
 }
 fn filled(count: usize, value: u8) -> Error!Buffer(u8) {
-    mut items = try buffer(u8, count)
+    mut heap = system_allocator()
+    mut items = try buffer(u8, mut heap, count)
     for i in 0..count { items[i] = value }
     return move items
 }

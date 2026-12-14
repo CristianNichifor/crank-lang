@@ -2,8 +2,11 @@
 
 With --wasi the hosted intrinsics (stdout, stdin, exit status) are served by
 fd_write, fd_read and proc_exit instead of the private "env" host imports, and
-the module exports _start. Builds without --wasi are untouched.
+the module exports _start. Files go through path_open beneath a preopened
+directory (c_wasi_files_runtime.h, wasi_files.py). Builds without --wasi are untouched.
 """
+from pathlib import Path
+
 from crank_lang.backends.direct_wasm.wasm_binary import BLOCK_VOID, OP, call, const, local_get, local_set, memory_op
 
 WASI_MODULE = "wasi_snapshot_preview1"
@@ -15,9 +18,9 @@ WASI_IMPORTS = {
 # Imported only by a program that reads the clock: id, precision, address of the u64 result.
 CLOCK_IMPORT = ("clock_time_get", ("i32", "i64", "i32"), "i32")
 MONOTONIC_CLOCK = 1
-# The private host functions that WASI calls can serve; core.fs and core.dir need
-# a directory handle that WASI programs do not have yet.
-SERVED = frozenset({"write", "integer", "read", "write_bytes", "write_error", "monotonic_ns", "args", "env"})
+# The private host functions that WASI calls can serve.
+SERVED = frozenset({"write", "integer", "read", "write_bytes", "write_error", "monotonic_ns", "args", "env",
+                    "file_open", "file_read", "file_write", "file_close", "dir_open", "dir_list"})
 
 
 def float_output_error():
@@ -160,6 +163,22 @@ __attribute__((export_name("_start"))) void uni_wasi_start(void) { uni_wasi_proc
 #endif
 """
 
+# The env imports of c_files_runtime.h and c_dir_runtime.h that c_wasi_files_runtime.h defines.
+C_ENV_FILES = """__attribute__((import_module("env"), import_name("file_open")))
+extern int uni_host_file_open(const uni_u8 *, uni_u32, int);
+__attribute__((import_module("env"), import_name("file_read")))
+extern int uni_host_file_read(int, uni_u8 *, uni_u32);
+__attribute__((import_module("env"), import_name("file_write")))
+extern int uni_host_file_write(int, const uni_u8 *, uni_u32);
+__attribute__((import_module("env"), import_name("file_close")))
+extern int uni_host_file_close(int);
+"""
+C_ENV_DIRS = """__attribute__((import_module("env"), import_name("dir_open")))
+extern int uni_host_dir_open(int, const uni_u8 *, uni_u32, int);
+__attribute__((import_module("env"), import_name("dir_list")))
+extern int uni_host_dir_list(int, uni_u8 *, uni_u32);
+"""
+
 _C_REPLACEMENTS = (
     ('__attribute__((import_module("env"), import_name("write")))\nextern void uni_host_write(const char *, uni_u32);\n',
      C_WASI_WRITE),
@@ -178,6 +197,10 @@ def wasi_c_source(source, manifest):
     replacements = _C_REPLACEMENTS
     # The runtime defines uni_error_output twice, for Wasm and for native builds; the rest are calls.
     if source.count("uni_error_output(") > 2: replacements += ((C_ENV_WRITE_ERROR, C_WASI_WRITE_ERROR),)
+    if C_ENV_FILES in source:
+        files = (Path(__file__).parents[3] / "runtime/c/c_wasi_files_runtime.h").read_text()
+        replacements += ((C_ENV_FILES, files),)
+        if C_ENV_DIRS in source: replacements += ((C_ENV_DIRS, ""),)
     # One definition per kind of host; the rest are calls.
     if source.count("uni_monotonic_ns(") > 3: replacements += ((C_ENV_CLOCK, C_WASI_CLOCK),)
     for old, new in replacements:
@@ -238,7 +261,8 @@ def install_wasi_io(backend, needed, node):
         return write_all
 
     write_all = define_write_all(1)
-    functions = {}
+    from crank_lang.backends.direct_wasm.wasi_files import install_wasi_files
+    functions = install_wasi_files(backend, needed)
     if "write_error" in needed:
         functions["write_error"] = define_write_all(2)
     if "write" in needed or "integer" in needed:

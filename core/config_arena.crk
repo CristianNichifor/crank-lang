@@ -132,7 +132,7 @@ fn scan_line(input: []u8, start: usize, end: usize) -> Line {
 
 // Exact capacities; every owned byte slab belongs to the supplied arena.
 fn copy_name(space: mut Allocator, input: []u8) -> mem.Error!Buffer(u8) {
-    mut name = try allocator_reserve(mut space, u8, input.len)
+    mut name = try buffer_reserve(u8, mut space, input.len)
     mut cursor: usize = 0
     while cursor < input.len {
         try buffer_push(mut name, input[cursor])
@@ -142,7 +142,7 @@ fn copy_name(space: mut Allocator, input: []u8) -> mem.Error!Buffer(u8) {
 }
 
 fn decode_value(space: mut Allocator, input: []u8, length: usize) -> mem.Error!Buffer(u8) {
-    mut output = try allocator_reserve(mut space, u8, length)
+    mut output = try buffer_reserve(u8, mut space, length)
     mut cursor: usize = 0
     // scan_assignment validated every escape and the exact decoded length.
     while cursor < input.len {
@@ -200,7 +200,7 @@ export fn parse(space: mut Allocator, input: []u8) -> map.Error!ParseResult {
     // default eight-key index and its growth path are used instead.
     let expected = index_keys(pair_candidates(input))
     mut index = map.new_in(usize, mut space, expected) catch try map.new_in(usize, mut space, 8)
-    mut joined = try allocator_reserve(mut space, u8, 64)
+    mut joined = try buffer_reserve(u8, mut space, 64)
     mut section = Span {start: 0, end: 0}
     mut offset: usize = 0
     while offset < input.len {

@@ -180,7 +180,7 @@ class NativeProviderIntegrationTests(unittest.TestCase):
             let b=try allocator_bytebuf_with_capacity(mut p,0) return bytebuf_into_bytes(move b)
         }
         fn change(other:mut Allocator,b:mut Buffer(u8))->Error!void {
-            let temporary=try allocator_reserve(mut other,u8,0)
+            let temporary=try buffer_reserve(u8,mut other,0)
             assert_eq(buffer_capacity(temporary),0) try buffer_grow(mut b,1) return
         }
         fn work()->Error!i32 {unsafe {
@@ -235,20 +235,20 @@ class NativeProviderIntegrationTests(unittest.TestCase):
         type Holder { id: i32, bytes: Buffer(u8) }
         import "base:mem"
         error Error { include mem.ArenaError }
-        fn regrow(h:mut Holder,p:mut Allocator,n:usize)->Error!void {h.bytes=try allocator_reserve(mut p,u8,n) return}
-        fn work()->Error!i32 {unsafe {
+        fn regrow(h:mut Holder,p:mut Allocator,n:usize)->Error!void {h.bytes=try buffer_reserve(u8,mut p,n) return}
+        fn work()->Error!i32 { mut heap = system_allocator() unsafe {
             mut p=try native_allocator(custom_storage)
-            mut h=Holder{id:1,bytes:try allocator_reserve(mut p,u8,4)}
+            mut h=Holder{id:1,bytes:try buffer_reserve(u8,mut p,4)}
             let live=fixture_live()
             mut i:usize=0
             while i<5 {
-                h.bytes=try allocator_reserve(mut p,u8,i+1)
+                h.bytes=try buffer_reserve(u8,mut p,i+1)
                 assert_eq(fixture_live(),live)
                 i+=1
             }
             try regrow(mut h,mut p,9)
             assert_eq(fixture_live(),live)
-            h.bytes=try buffer_reserve(u8,3)
+            h.bytes=try buffer_reserve(u8,mut heap,3)
             assert_eq(fixture_live(),live-1)
             return 39+(buffer_capacity(h.bytes) as i32)
         }}
@@ -304,18 +304,18 @@ class NativeProviderIntegrationTests(unittest.TestCase):
         fn insert(p:mut Allocator,m:mut map.Map(Buffer(u8)),value:Buffer(u8))->map.Error!void {
             return map.add(Buffer(u8),mut m,[1]u8{113},move value)
         }
-        fn work()->Error!i32 {unsafe {
+        fn work()->Error!i32 { mut heap = system_allocator() unsafe {
             mut p=try native_allocator(custom_storage)
             mut m=try map.new_in(Buffer(u8),mut p,4)
             // Four keys fill the entries and half the index.
-            try map.add(Buffer(u8),mut m,[1]u8{97},try buffer_fill(1,7 as u8))
-            try map.add(Buffer(u8),mut m,[1]u8{99},try buffer_fill(1,8 as u8))
-            try map.add(Buffer(u8),mut m,[1]u8{103},try buffer_fill(1,9 as u8))
-            try map.add(Buffer(u8),mut m,[1]u8{109},try buffer_fill(1,10 as u8))
+            try map.add(Buffer(u8),mut m,[1]u8{97},try buffer_fill(mut heap,1,7 as u8))
+            try map.add(Buffer(u8),mut m,[1]u8{99},try buffer_fill(mut heap,1,8 as u8))
+            try map.add(Buffer(u8),mut m,[1]u8{103},try buffer_fill(mut heap,1,9 as u8))
+            try map.add(Buffer(u8),mut m,[1]u8{109},try buffer_fill(mut heap,1,10 as u8))
             fixture_set_limit(208)
             let before=live_allocations()
             let requests=fixture_requests()
-            let offered=try buffer_fill(1,11 as u8)
+            let offered=try buffer_fill(mut heap,1,11 as u8)
             assert(insert(mut p,mut m,move offered)==oom())
             assert_eq(fixture_requests(),requests+3)
             assert_eq(live_allocations(),before) assert_eq(map.len(Buffer(u8),mut m),4)
@@ -335,7 +335,7 @@ class NativeProviderIntegrationTests(unittest.TestCase):
         error Error { include mem.Error }
         fn work()->Error!i32 {unsafe {
             mut p=try native_allocator(custom_storage)
-            let b=try allocator_reserve(mut p,u8,0)
+            let b=try buffer_reserve(u8,mut p,0)
             assert_eq(buffer_capacity(b),0) return 42
         }}
         export extern "C" fn probe()->i32 {return work() catch -1}
@@ -376,14 +376,14 @@ class NativeProviderIntegrationTests(unittest.TestCase):
         fn consume(a:Buffer(u8),b:Buffer(u8)) {}
         fn early()->Error!void {unsafe {
             mut p=try native_allocator(custom_storage)
-            consume(try allocator_reserve(mut p,u8,0),try stop())
+            consume(try buffer_reserve(u8,mut p,0),try stop())
             return
         }}
         fn looping()->Error!void {
             mut i:i32=0
             while i<3 {unsafe {
                 mut p=try native_allocator(custom_storage)
-                let b=try allocator_reserve(mut p,u8,0)
+                let b=try buffer_reserve(u8,mut p,0)
                 assert_eq(buffer_capacity(b),0)
                 i+=1
                 if i==1 {continue}
@@ -418,7 +418,7 @@ class NativeProviderIntegrationTests(unittest.TestCase):
         error Error { include mem.ArenaError }
         fn work()->Error!i32 {unsafe {
             mut p=try native_allocator(custom_storage)
-            let b=try allocator_reserve(mut p,u8,0)
+            let b=try buffer_reserve(u8,mut p,0)
             assert_eq(buffer_capacity(b),0) return 42
         }}
         export extern "C" fn probe()->i32 {return work() catch -1}

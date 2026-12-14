@@ -36,7 +36,7 @@ pinned by `crank_lang/semantics/origins.py` (slice 2, below).
 - A view field is initialised from a slice binding `s`, `s[a..b]` or
   `s[a..]`, or from an array local through a slice, `a[0..]` (a bare array
   name is a value copy, so it is E714). A `[]u8` field also takes a string
-  literal or a slice of a constant, `TABLE[a..b]`, whose bytes are static and pin nothing. A `mut []T` field needs mutable
+  literal or `view(s)` of any `str`, or a slice of a constant, `TABLE[a..b]`, whose bytes are static and pin nothing. A `mut []T` field needs mutable
   storage: a `mut []T` parameter or a `mut` local (E714). Temporaries
   such as call results are E714.
 - A view-carrying record is not stored in an array or buffer (E713), in an
@@ -134,7 +134,7 @@ it binds.** The rules of view-carrying records then apply to the enum:
 - While it is live, and while a view an arm bound is live, the storage is
   pinned (E715, E172). An arm may return its view when a record could (E171).
 - A payload is written as a slice, `Next.Line(a[0..])`: an array or a buffer
-  there would be a value (E714). A string literal is static.
+  there would be a value (E714). A string literal and the view of a `str` are static.
 - A `mut` local is rebound only over the origins it was built with, to static
   bytes or to a variant without a view (E245). `mut found = Next.End` followed
   by a variant with a view is therefore E245: it has no origin to keep.

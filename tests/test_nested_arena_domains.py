@@ -12,12 +12,12 @@ class NestedArenaDomainTests(unittest.TestCase):
 
     def test_fill_still_rejects_repeated_owning_elements(self):
         for declaration, value in (
-            ('type Box { bytes:Buffer(u8) }', 'Box{bytes:try buffer(u8,1)}'),
+            ('type Box { bytes:Buffer(u8) }', 'Box{bytes:try buffer(u8, mut heap,1)}'),
             ('enum Choice {Empty,Owned(Buffer(u8))}', 'Choice.Empty'),
-            ('', 'try buffer(u8,1)'),
+            ('', 'try buffer(u8, mut heap,1)'),
         ):
             with self.subTest(value=value), self.assertRaises(Fault) as caught:
-                self.compile(declaration+'\nimport "base:mem"\nerror Error { include mem.Error }\nfn main()->Error!void {let rows=try buffer_fill(2,'+value+') print(rows.len) return}')
+                self.compile(declaration+'\nimport "base:mem"\nerror Error { include mem.Error }\nfn main()->Error!void {mut heap=system_allocator() let rows=try buffer_fill(mut heap,2,'+value+') print(rows.len) return}')
             self.assertEqual(caught.exception.diagnostic.code, 'E122')
 
     def test_default_child_can_outlive_arena_container(self):
@@ -26,9 +26,10 @@ class NestedArenaDomainTests(unittest.TestCase):
             error Error { include mem.ArenaError, include mem.Error, include mem.PopError }
             type Box { bytes:Buffer(u8) }
             fn detached()->Error!Buffer(u8) {
+                mut heap = system_allocator()
                 mut space=try arena(256)
                 mut rows=try arena_reserve(mut space,Box,1)
-                let child=try buffer_fill(1,9 as u8)
+                let child=try buffer_fill(mut heap,1,9 as u8)
                 try buffer_push(mut rows,Box{bytes:move child})
                 let Box{bytes:result}=try buffer_pop(mut rows)
                 return move result
@@ -103,7 +104,8 @@ type Box { bytes:Buffer(u8) }
         '''
         self.reject(helper+'''
             fn main()->Error!void {
-                mut dst=try buffer_reserve(Box,1)
+                mut heap = system_allocator()
+                mut dst=try buffer_reserve(Box,mut heap,1)
                 mut space=try arena(64)
                 let bytes=try arena_reserve(mut space,u8,1)
                 stash(mut dst,move bytes) catch assert(true)
@@ -113,8 +115,9 @@ type Box { bytes:Buffer(u8) }
         ''')
         self.reject(helper+'''
             fn main()->Error!void {
+                mut heap = system_allocator()
                 mut space=try arena(64)
-                mut dst=try buffer_reserve(Box,1)
+                mut dst=try buffer_reserve(Box,mut heap,1)
                 let bytes=try arena_reserve(mut space,u8,1)
                 stash(mut dst,move bytes) catch assert(true)
                 arena_reset(mut space)
@@ -170,8 +173,9 @@ type Box { bytes:Buffer(u8) }
                 buffer_push(mut dst,move item) catch assert(false)
             }
             fn leak(dst:mut Buffer(Box))->Error!void {
+                mut heap = system_allocator()
                 mut a=try arena(64)
-                mut src=try buffer_reserve(Box,1)
+                mut src=try buffer_reserve(Box,mut heap,1)
                 defer publish(mut dst,mut src)
                 let b=try arena_reserve(mut a,u8,1)
                 try buffer_push(mut src,Box{bytes:move b})
@@ -192,8 +196,9 @@ type Box { bytes:Buffer(u8) }
                 return true
             }
             fn leak(dst:mut Buffer(Box))->Error!void {
+                mut heap = system_allocator()
                 mut a=try arena(64)
-                mut src=try buffer_reserve(Box,1)
+                mut src=try buffer_reserve(Box,mut heap,1)
                 mut n=0
                 while n<2 and shift(mut dst,mut src) {
                     let b=try arena_reserve(mut a,u8,1)
@@ -218,8 +223,9 @@ type Box { bytes:Buffer(u8) }
                 return
             }
             fn main()->Error!void {
-                mut rows=try buffer_reserve(Row,1)
-                try buffer_push(mut rows,Row{slots:try buffer_reserve(Box,1)})
+                mut heap = system_allocator()
+                mut rows=try buffer_reserve(Row,mut heap,1)
+                try buffer_push(mut rows,Row{slots:try buffer_reserve(Box,mut heap,1)})
                 mut a=try arena(64)
                 try stash(mut rows,mut a)
                 print(rows.len)
@@ -249,12 +255,13 @@ type Box { bytes:Buffer(u8) }
             import "core:arena_text"
             import "core:text" as core_text
             fn work()->Error!i32 {
+                mut heap = system_allocator()
                 mut space=try arena(4096)
                 mut rows=try owned_list.new_in(Buffer(u8),mut space)
                 mut child=try arena_reserve(mut space,u8,1)
                 try buffer_push(mut child,7 as u8)
                 try owned_list.push(Buffer(u8),mut rows,move child)
-                let previous=owned_list.replace(Buffer(u8),mut rows,0,try buffer_fill(1,13 as u8))
+                let previous=owned_list.replace(Buffer(u8),mut rows,0,try buffer_fill(mut heap,1,13 as u8))
                 let n=previous[0] as i32
                 let last=try owned_list.pop(Buffer(u8),mut rows)
                 let text=try arena_text.from_slice(mut space,[2]u8{65,66})

@@ -19,7 +19,7 @@ self.onmessage = async ({data}) => {
       write: append,
       error: append,
       // No io.files: the browser has no file system, so core.fs fails with
-      // "files are not available" (HOST-ABI.md).
+      // "the host gives the program no file access" (HOST-ABI.md).
     });
     const values=args.map((a,i)=>['i64','u64','usize'].includes(spec.params[i])?BigInt(a):Number(a));
     if(values.length!==spec.params.length)throw new Error(`Expected ${spec.params.length} arguments`);

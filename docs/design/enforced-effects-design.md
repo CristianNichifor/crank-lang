@@ -245,9 +245,9 @@ The owner accepted the recommended answer to each question.
    no token. An exception would be a hidden rule.
 3. **A library without a line is refused everything.** A new dependency then
    starts with nothing, and the error names the line to add.
-4. **Memory is not a permission yet.** `buffer` and `clone` still allocate
-   silently (F6). Once allocators are explicit everywhere, `memory` can mean
-   "calls `system_allocator()`".
+4. **Memory is not a permission yet.** `buffer`, `clone` and the other
+   storage builtins name their allocator (F6), so `memory` can mean "calls
+   `system_allocator()`" once the library constructors and `read_stdin` do too.
 5. **There is no limit on one function**, such as "never prints", until a real
    program needs it; moving the code into its own library works.
 6. **The planned `allow-unsafe` key is dropped**

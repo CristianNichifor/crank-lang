@@ -10,19 +10,22 @@ type Table { rows: Buffer(Row), tags: [2]Buffer(u8) }
 fn full() -> mem.Error!void { fail mem.Error.BufferFull }
 fn missing() -> Error!Item { fail Error.Missing }
 fn item(n: i32) -> Error!Item {
-    mut b = try buffer(u8, 1)
+    mut heap = system_allocator()
+    mut b = try buffer(u8, mut heap, 1)
     b[0] = n as u8
     return Item {n, bytes: move b}
 }
 fn row(id: i32, count: usize) -> Error!Row {
-    mut items = try buffer_reserve(Item, count)
+    mut heap = system_allocator()
+    mut items = try buffer_reserve(Item, mut heap, count)
     for i in 0..count {
         try buffer_push(mut items, try item(id * 10 + (i as i32)))
     }
     return Row {id, items: move items}
 }
 fn failing_row(id: i32) -> Error!Row {
-    mut items = try buffer_reserve(Item, 3)
+    mut heap = system_allocator()
+    mut items = try buffer_reserve(Item, mut heap, 3)
     try buffer_push(mut items, try item(id))
     try buffer_push(mut items, try missing())
     return Row {id, items: move items}
@@ -43,7 +46,8 @@ fn find(rows: mut Buffer(Row), n: i32) -> bool {
     return false
 }
 fn build(fail_late: bool) -> Error!i32 {
-    mut table = Table {rows: try buffer_reserve(Row, 1), tags: [2]Buffer(u8) {try buffer(u8, 0), try buffer(u8, 1)}}
+    mut heap = system_allocator()
+    mut table = Table {rows: try buffer_reserve(Row, mut heap, 1), tags: [2]Buffer(u8) {try buffer(u8, mut heap, 0), try buffer(u8, mut heap, 1)}}
     defer print(table.rows.len)
     try buffer_push(mut table.rows, try row(1, 2))
     if fail_late { try buffer_push(mut table.rows, try failing_row(5)) }
@@ -51,7 +55,8 @@ fn build(fail_late: bool) -> Error!i32 {
 }
 
 fn work() -> Error!i32 {
-    mut table = Table {rows: try buffer_reserve(Row, 1), tags: [2]Buffer(u8) {try buffer(u8, 0), try buffer(u8, 1)}}
+    mut heap = system_allocator()
+    mut table = Table {rows: try buffer_reserve(Row, mut heap, 1), tags: [2]Buffer(u8) {try buffer(u8, mut heap, 0), try buffer(u8, mut heap, 1)}}
     try buffer_push(mut table.rows, try row(1, 2))
     // Outer slab, tag, inner slab and two item buffers.
     assert_eq(live_allocations(), 5)

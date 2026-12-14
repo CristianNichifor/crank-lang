@@ -21,7 +21,8 @@ fn word(line: []u8) -> Error![]u8 {
 fn lend(comptime T: Type, data: ref Buffer(T)) -> Error![]T { return view(data) }
 
 fn work() -> Error!void {
-    mut data = try buffer_fill(2, 7 as u8)
+    mut heap = system_allocator()
+    mut data = try buffer_fill(mut heap, 2, 7 as u8)
     let found = try lend(u8, data)
     try buffer_push(mut data, 1 as u8)
     print(found[0])

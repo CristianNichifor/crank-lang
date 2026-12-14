@@ -15,7 +15,8 @@ fn fill(comptime N: usize, comptime C: Type, c: mut C, z: C.Item) where C: iter.
     for mut x in c { x = z }
 }
 fn main() -> mem.Error!void {
-    mut items = try buffer_reserve(i64, 1)
+    mut heap = system_allocator()
+    mut items = try buffer_reserve(i64, mut heap, 1)
     try buffer_push(mut items, 1)
     mut stack = Stack(i64) { items: move items, len: 1 }
     fill(1, Stack(i64), mut stack, 0)

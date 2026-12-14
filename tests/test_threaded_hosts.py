@@ -63,7 +63,8 @@ fn spoken(n: i32) -> Error!i32 {
 }
 export extern "C" fn arenas(n: i32) -> E!void { nested(n) catch |_e| { fail E.Full } }
 export extern "C" fn take(bytes: usize) -> E!u64 {
-    let b = buffer(u8, bytes) catch |_e| { fail E.Full }
+    mut heap = system_allocator()
+    let b = buffer(u8, mut heap, bytes) catch |_e| { fail E.Full }
     return b.len as u64
 }
 export extern "C" fn token() -> u64 { return identity_token() }
@@ -135,9 +136,10 @@ fn part(n: i64) -> Error!i64 {
 }
 // Runs on the pool: it uses the system heap alone.
 fn pooled(n: i64) -> Error!i64 {
+    mut heap = system_allocator()
     mut sum: i64 = 0
     for k in 0 as i64..200 {
-        mut b = try buffer(i64, 4)
+        mut b = try buffer(i64, mut heap, 4)
         b[1] = n + k
         sum += b[0] + b[1]
     }
@@ -227,7 +229,7 @@ fn fill(n: i32) -> Error!i64 {
     try buffer_push(mut own, n)
     unsafe {
         mut p = try native_allocator(storage)
-        mut b = try allocator_reserve(mut p, i32, 40)
+        mut b = try buffer_reserve(i32, mut p, 40)
         for i in 0 as i32..40 { try buffer_push(mut b, n + i) }
         return (b[39] + own[0]) as i64
     }
@@ -327,8 +329,9 @@ fn spoken(n: i32) -> Error!i32 {
     return 1 + try spoken(n - 1)
 }
 fn pooled(n: i64) -> Error!i64 {
+    mut heap = system_allocator()
     mut sum: i64 = 0
-    for k in 0 as i64..40 { mut b = try buffer(i64, 4) b[1] = n + k sum += b[0] + b[1] }
+    for k in 0 as i64..40 { mut b = try buffer(i64, mut heap, 4) b[1] = n + k sum += b[0] + b[1] }
     return sum
 }
 fn both(executor: task.Executor, n: i64) -> Error!i64 {
@@ -348,7 +351,8 @@ export extern "C" fn NAME_job(n: i32) -> E!i64 {
 }
 export extern "C" fn NAME_tasks(host: Host, n: i64) -> i64 { return both(task.parallel(host), n) catch -1 }
 export extern "C" fn NAME_take(bytes: usize) -> E!u64 {
-    let b = buffer(u8, bytes) catch |_e| { fail E.Full }
+    mut heap = system_allocator()
+    let b = buffer(u8, mut heap, bytes) catch |_e| { fail E.Full }
     return b.len as u64
 }
 export extern "C" fn NAME_alive() -> u64 { return live_allocations() as u64 }

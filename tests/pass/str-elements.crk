@@ -30,12 +30,13 @@ fn total(rows: []Field) -> usize {
 fn first_name(rows: []Field) -> []u8 { return view(rows[0].name) }
 
 fn strings() -> Error!void {
-    mut words = try buffer_fill(2, "fill")
+    mut heap = system_allocator()
+    mut words = try buffer_fill(mut heap, 2, "fill")
     buffer_grow(mut words, 5) catch print("full")
     try buffer_push(mut words, "port")
     try buffer_push(mut words, "")
     words[0] = "host"
-    let copy = try clone(words)
+    let copy = try clone(mut heap, words)
     let last = try buffer_pop(mut words)
     print(copy.len, words.len, last.len)
     for word in copy { print(word) }
@@ -59,10 +60,11 @@ fn records() -> Error!void {
 }
 
 fn nested() -> Error!void {
+    mut heap = system_allocator()
     mut space = try arena(4096)
     mut fields = try arena_reserve(mut space, Field, 2)
     try buffer_push(mut fields, row("deep", Kind.Any))
-    mut groups = try buffer_reserve(Group, 2)
+    mut groups = try buffer_reserve(Group, mut heap, 2)
     try buffer_push(mut groups, Group { title: "main", fields: move fields })
     for group in groups {
         print(group.title, group.fields[0].name)
@@ -70,12 +72,13 @@ fn nested() -> Error!void {
 }
 
 fn owners() -> Error!void {
-    mut groups = try buffer_reserve(Group, 1)
-    try buffer_push(mut groups, Group { title: "old", fields: try buffer_reserve(Field, 0) })
+    mut heap = system_allocator()
+    mut groups = try buffer_reserve(Group, mut heap, 1)
+    try buffer_push(mut groups, Group { title: "old", fields: try buffer_reserve(Field, mut heap, 0) })
     let before = groups[0].title
     for mut group in groups { group.title = "new" }
     print(before, groups[0].title)
-    mut slab = try slab_reserve(Field, 1)
+    mut slab = try slab_reserve(Field, mut heap, 1)
     let id = try slab_push(mut slab, row("slab", Kind.Any))
     print(slab[id].name)
 }

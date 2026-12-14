@@ -262,7 +262,7 @@ slice-1 check, to be recorded in CI).
 | --- | --- | --- |
 | Interpreter | same output and same step count | holds by construction; no artifact |
 | Direct Wasm | byte-identical `.wasm`, on any machine and checkout path | the emitter is pure Python over sorted inputs; to be measured in slice 1 |
-| Native C, Clang Wasm | byte-identical emitted C; byte-identical binary given the same Clang version and target | emitted C: to be measured. Binary: **expected to fail today across checkout paths**, because `-g` is always on (`crank_lang/backends/c/backend.py:1740`) and no prefix map is passed. Fix: `-ffile-prefix-map=<build dir>=.` |
+| Native C, Clang Wasm | byte-identical emitted C; byte-identical binary given the same Clang version, system headers and target | holds across source, output and working folders for release builds (`tests/test_reproducible_builds.py`). A debug build also holds the path of its sources, for trap reports |
 
 The evidence file `build.json`, next to `module.profile.json` and
 `module.memory.json` (`crank_lang/backends/shared/resource_profile.py:19-20`), records compiler

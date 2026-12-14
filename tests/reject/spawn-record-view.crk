@@ -9,7 +9,8 @@ fn total(text: []u8) -> u64 { mut s: u64 = 0 for b in text { s += b as u64 } ret
 fn entry(e: Entry) -> u64 { return total(e.text) + e.n }
 
 fn work() -> Error!void {
-    mut xs = try buffer_fill(8, 1 as u8)
+    mut heap = system_allocator()
+    mut xs = try buffer_fill(mut heap, 8, 1 as u8)
     mut n: i64 = 1
     let t = view(xs)
     let e = Entry { text: t, n: 1 }

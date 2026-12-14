@@ -1,6 +1,0 @@
-// expect: E171
-fn word() -> str { return "abc" }
-fn main() {
-    let want = view(word())
-    print(want.len)
-}

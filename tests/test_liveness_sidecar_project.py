@@ -32,7 +32,8 @@ import model.{Row, State, identity}
 import "base:mem"
 pub error Error { include mem.Error }
 export fn make(seed:i32)->Error!Row {
-    mut bytes=try buffer_reserve(u8,2)
+    mut heap = system_allocator()
+    mut bytes=try buffer_reserve(u8,mut heap,2)
     try buffer_push(mut bytes,3 as u8)
     return Row{id:identity(i32,seed),bytes:move bytes,state:State.Ready(seed)}
 }

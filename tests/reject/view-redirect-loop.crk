@@ -11,7 +11,8 @@ fn set(out: mut []u8, text: []u8) {
 }
 
 fn work() -> mem.Error!void {
-    mut xs = try buffer_fill(3, 'a')
+    mut heap = system_allocator()
+    mut xs = try buffer_fill(mut heap, 3, 'a')
     let fixed = [2]u8 { 1, 2 }
     set(mut xs[0..], fixed[0..])
     print(fixed, xs)

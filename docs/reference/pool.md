@@ -5,6 +5,10 @@ identifies one pool, one slot and one slot generation. Removing an entry swaps
 the last dense value into its place and updates that value's slot mapping.
 Lookup and removal therefore do not depend on dense order.
 
+`pool.new(T, mut allocator)` makes an empty pool. Its storage comes from that
+allocator and grows in it, so a pool can live on the system heap, in an arena or
+in a fixed region of a freestanding program.
+
 See [generational-pool.crk](../../examples/generational-pool.crk) for an owning
 `Buffer(u8)` example. It exercises removal and slot reuse, verifies that stale
 and foreign handles fail lookup, and checks that all values and pool storage are

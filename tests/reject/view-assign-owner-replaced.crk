@@ -10,9 +10,10 @@ fn taken(rows: mut Buffer(Row)) -> Error!Buffer(u8) { let Row { cells, n } = try
     return move cells }
 
 fn work() -> Error!void {
-    mut xs = try buffer_fill(3, 'a')
-    mut rows = try buffer_reserve(Row, 2)
-    try buffer_push(mut rows, Row { cells: try buffer_fill(2, 1 as u8), n: 1 })
+    mut heap = system_allocator()
+    mut xs = try buffer_fill(mut heap, 3, 'a')
+    mut rows = try buffer_reserve(Row, mut heap, 2)
+    try buffer_push(mut rows, Row { cells: try buffer_fill(mut heap, 2, 1 as u8), n: 1 })
     rows[0].cells = try taken(mut rows)
     print(rows.len)
 }

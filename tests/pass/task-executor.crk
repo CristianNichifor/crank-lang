@@ -68,9 +68,10 @@ fn summed(items: Buffer(i64)) -> i64 {
 }
 
 fn main(host: Host) -> Error!void {
+    mut heap = system_allocator()
     for executor in [2]task.Executor { task.sequential(), task.parallel(host) } {
         print("sums", try sums(executor, 100), try planned(Plan { executor, rounds: 50 }))
-        mut items = try buffer_fill(100, 0 as i64)
+        mut items = try buffer_fill(mut heap, 100, 0 as i64)
         try numbers(executor, mut items[0..50], mut items[50..100])
         print("numbers", items[0], items[49], items[50], items[99])
         mut kept: i64 = 0

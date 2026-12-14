@@ -9,13 +9,14 @@ type Sample(comptime T: Type) { value: T }
 fn index_error() -> fixed_buffers.Error!i32 { fail fixed_buffers.Error.SlotOutOfRange }
 
 fn main() -> Error!void {
-    mut numbers = try fixed_buffers.filled(i32, 3, 7)
+    mut heap = system_allocator()
+    mut numbers = try fixed_buffers.filled(i32, mut heap, 3, 7)
     let first = try fixed_buffers.get(mut numbers, 0)
     let last = try fixed_buffers.get(mut numbers, 2)
     assert(fixed_buffers.get(mut numbers, 3) == index_error())
     print("numbers", first, last)
 
-    mut samples = try fixed_buffers.filled(2, Sample(u8) { value: 9 })
+    mut samples = try fixed_buffers.filled(mut heap, 2, Sample(u8) { value: 9 })
     let sample = try fixed_buffers.get(mut samples, 1)
     print("sample", sample)
 

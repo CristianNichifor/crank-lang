@@ -6,7 +6,8 @@ import "base:mem"
 fn grows(xs: mut Buffer(u8)) -> []u8 { buffer_grow(mut xs, 1000) catch print("full") return "a" }
 
 fn work() -> mem.Error!void {
-    mut xs = try buffer_fill(3, 'a')
+    mut heap = system_allocator()
+    mut xs = try buffer_fill(mut heap, 3, 'a')
     print(option.Option([]u8).Some(view(xs)) == option.Option([]u8).Some(grows(mut xs)))
 }
 

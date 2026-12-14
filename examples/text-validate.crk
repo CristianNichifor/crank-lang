@@ -10,7 +10,8 @@ fn bad_slice() -> Error!void {
 }
 
 fn bad_bytes() -> Error!void {
-    mut raw = try buffer(u8, 3)
+    mut heap = system_allocator()
+    mut raw = try buffer(u8, mut heap, 3)
     raw[0] = 226
     raw[1] = 130
     let t = try text.from_bytes(move raw)
@@ -21,6 +22,7 @@ fn out_of_range(t: mut text.Text) -> Error!void {
 }
 
 fn main() -> Error!void {
+    mut heap = system_allocator()
     // ASCII, a 2-byte, a 3-byte and a 4-byte sequence, NUL and a BOM.
     let good = [14]u8 { 239, 187, 191, 72, 0, 194, 162, 226, 130, 172, 240, 159, 152, 128 }
     mut t = try text.from_slice(good)
@@ -34,7 +36,7 @@ fn main() -> Error!void {
     mut e = move empty
     print("empty", text.len(mut e), text.eq_slice(mut e, good[0..0]))
 
-    mut moved = try buffer(u8, 2)
+    mut moved = try buffer(u8, mut heap, 2)
     moved[0] = 79
     moved[1] = 75
     mut kept = try text.from_bytes(move moved)

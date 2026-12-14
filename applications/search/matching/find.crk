@@ -1,0 +1,53 @@
+module matching.find
+
+import "core:option"
+
+const LOW_BITS: u64 = 72340172838076673 // 01 in every byte
+const SEVEN_BITS: u64 = 9187201950435737471 // 7f in every byte
+
+// The high bit of each byte of word that equals the byte repeated in pattern.
+fn equal_bytes(word: u64, pattern: u64) -> u64 {
+    let other = word ^ pattern
+    return (((other & SEVEN_BITS) + SEVEN_BITS) | other | SEVEN_BITS) ^ int.max_value(u64)
+}
+
+// The first position of wanted in text at or after from. Compares the first and
+// the last byte of wanted at eight positions at a time, and the rest only where
+// both are right.
+pub fn find(text: []u8, wanted: []u8, from: usize) -> option.Option(usize) {
+    if wanted.len == 0 or from > text.len or wanted.len > text.len - from { return option.Option.None }
+    let reach = wanted.len - 1
+    let last = text.len - wanted.len
+    let first_byte = wanted[0]
+    let last_byte = wanted[reach]
+    let first_pattern = first_byte as u64 * LOW_BITS
+    let last_pattern = last_byte as u64 * LOW_BITS
+    mut at = from
+    while text.len - at >= reach + 8 {
+        mut hits = equal_bytes(load_le(text, u64, at), first_pattern) & equal_bytes(load_le(text, u64, at + reach), last_pattern)
+        while hits != 0 {
+            let start = at + (int.trailing_zeros(hits) >> 3) as usize
+            if text[start..start + wanted.len] == wanted { return option.Option.Some(start) }
+            hits = hits & (hits - 1)
+        }
+        at += 8
+    }
+    while at <= last {
+        if text[at] == first_byte and text[at..at + wanted.len] == wanted { return option.Option.Some(at) }
+        at += 1
+    }
+    return option.Option.None
+}
+
+pub fn count_newlines(text: []u8) -> u64 {
+    mut lines: u64 = 0
+    for byte in text { if byte == '\n' { lines += 1 } }
+    return lines
+}
+
+// The characters of UTF-8 text; a byte that fits nowhere counts with the one before.
+pub fn count_characters(text: []u8) -> u64 {
+    mut characters: u64 = 0
+    for byte in text { if (byte & 192) != 128 { characters += 1 } }
+    return characters
+}

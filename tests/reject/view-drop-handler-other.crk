@@ -21,7 +21,8 @@ fn open(text: []u8, good: bool) -> Error!Guard {
 fn eat(bytes: Buffer(u8)) { print(bytes.len) }
 
 fn work(good: bool) -> Error!void {
-    let bytes = try clone(view("abc"))
+    mut heap = system_allocator()
+    let bytes = try clone(mut heap, view("abc"))
     let first = guard_of(view(bytes))
     let guard = open(view(bytes), good) catch |_e| {
         eat(move bytes)

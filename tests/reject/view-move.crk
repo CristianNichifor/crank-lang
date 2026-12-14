@@ -3,7 +3,8 @@ import "base:mem"
 
 fn consume(data: Buffer(u8)) {}
 fn main() -> mem.Error!void {
-    let data = try buffer(u8, 2)
+    mut heap = system_allocator()
+    let data = try buffer(u8, mut heap, 2)
     let borrowed = view(data)
     consume(move data)
     print(borrowed)

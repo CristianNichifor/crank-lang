@@ -8,7 +8,8 @@ fn total(text: []u8) -> u64 { mut s: u64 = 0 for b in text { s += b as u64 } ret
 fn clear(xs: mut Buffer(u8)) -> u64 { for i in 0..xs.len { xs[i] = 0 } return 1 }
 
 fn work() -> Error!void {
-    mut xs = try buffer_fill(8, 1 as u8)
+    mut heap = system_allocator()
+    mut xs = try buffer_fill(mut heap, 8, 1 as u8)
     mut n: i64 = 1
 
     try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {

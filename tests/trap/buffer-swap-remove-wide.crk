@@ -2,7 +2,8 @@
 import "base:mem"
 
 fn main() -> mem.Error!void {
-    mut items = try buffer_fill(1, 7 as i64)
+    mut heap = system_allocator()
+    mut items = try buffer_fill(mut heap, 1, 7 as i64)
     buffer_swap_remove(mut items, 18446744073709551615)
     return
 }

@@ -8,11 +8,12 @@ fn consume(data: Buffer(u8)) -> usize {
 }
 
 fn fragment() -> mem.Error!i32 {
-    let a = try buffer_fill(1000, 1 as u8)
-    let b = try buffer_fill(1000, 2 as u8)
-    let c = try buffer_fill(1000, 3 as u8)
+    mut heap = system_allocator()
+    let a = try buffer_fill(mut heap, 1000, 1 as u8)
+    let b = try buffer_fill(mut heap, 1000, 2 as u8)
+    let c = try buffer_fill(mut heap, 1000, 3 as u8)
     let hole = consume(move b)
-    let d = try buffer_fill(1500, 4 as u8)
+    let d = try buffer_fill(mut heap, 1500, 4 as u8)
     return (a[999] + c[999] + d[1499]) as i32 + hole as i32
 }
 

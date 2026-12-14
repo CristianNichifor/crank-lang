@@ -8,7 +8,8 @@ fn count(slot: mut i64, step: i64) {
 }
 
 fn go() -> Error!void {
-    mut sums = try buffer_fill(2, 0 as i64)
+    mut heap = system_allocator()
+    mut sums = try buffer_fill(mut heap, 2, 0 as i64)
     try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
         let a = try spawn tasks, count(mut sums[1], 1)
         try buffer_push(mut sums, 3)

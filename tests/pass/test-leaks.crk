@@ -13,30 +13,33 @@ enum Held { Empty, One(Buffer(u8)), Two(Pair) }
 const STATIC: [4]i32 = [4]i32 {1, 2, 3, 4}
 
 fn refused() -> Error!Buffer(u8) { fail Error.Refused }
-fn pair(n: usize) -> Error!Pair { return Pair { a: try buffer(u8, n), b: try buffer(u8, n + 1) } }
-fn partial() -> Error!Pair { return Pair { a: try buffer(u8, 4), b: try refused() } }
+fn pair(n: usize) -> Error!Pair { mut heap = system_allocator() return Pair { a: try buffer(u8, mut heap, n), b: try buffer(u8, mut heap, n + 1) } }
+fn partial() -> Error!Pair { mut heap = system_allocator() return Pair { a: try buffer(u8, mut heap, 4), b: try refused() } }
 fn size(b: Buffer(u8)) -> usize { return b.len }
 fn choose(flag: bool, b: Buffer(u8)) -> usize {
     if flag { return size(move b) }
     return 0
 }
 
-test "a binding nothing reads" { let data = try buffer(u8, 8) }
+test "a binding nothing reads" { mut heap = system_allocator() let data = try buffer(u8, mut heap, 8) }
 
 test "a result nothing binds" {
-    try buffer(u8, 8)
-    buffer(u8, 8) catch return
+    mut heap = system_allocator()
+    try buffer(u8, mut heap, 8)
+    buffer(u8, mut heap, 8) catch return
 }
 
 test "destroyed at the last use" {
-    let data = try buffer(u8, 8)
+    mut heap = system_allocator()
+    let data = try buffer(u8, mut heap, 8)
     assert_eq(data.len, 8)
     assert_eq(live_allocations(), 0)
 }
 
 test "owned by the argument" {
-    assert_eq(size(try buffer(u8, 9)), 9)
-    assert_eq(choose(true, try buffer(u8, 3)) + choose(false, try buffer(u8, 3)), 3)
+    mut heap = system_allocator()
+    assert_eq(size(try buffer(u8, mut heap, 9)), 9)
+    assert_eq(choose(true, try buffer(u8, mut heap, 3)) + choose(false, try buffer(u8, mut heap, 3)), 3)
 }
 
 test "an early return" {
@@ -51,9 +54,10 @@ test "a record whose second field fails" {
 }
 
 test "loop exits" {
+    mut heap = system_allocator()
     mut i = 0
     while i < 10 {
-        let data = try buffer(u8, 8)
+        let data = try buffer(u8, mut heap, 8)
         i += 1
         if i == 3 { continue }
         if i == 7 { break }
@@ -71,20 +75,22 @@ test "an enum payload" {
 }
 
 test "owners in containers" {
-    mut rows = try buffer_reserve(Row, 2)
-    try buffer_push(mut rows, Row { data: try buffer(u8, 4) })
-    try buffer_push(mut rows, Row { data: try buffer(u8, 4) })
-    let replaced = buffer_replace(mut rows, 0, Row { data: try buffer(u8, 5) })
+    mut heap = system_allocator()
+    mut rows = try buffer_reserve(Row, mut heap, 2)
+    try buffer_push(mut rows, Row { data: try buffer(u8, mut heap, 4) })
+    try buffer_push(mut rows, Row { data: try buffer(u8, mut heap, 4) })
+    let replaced = buffer_replace(mut rows, 0, Row { data: try buffer(u8, mut heap, 5) })
     assert_eq(replaced.data.len, 4)
     mut table = try map.new(Buffer(u8), 1)
-    try map.set(Buffer(u8), mut table, [1]u8 {97}, try buffer(u8, 7))
-    try map.set(Buffer(u8), mut table, [1]u8 {97}, try buffer(u8, 6))
+    try map.set(Buffer(u8), mut table, [1]u8 {97}, try buffer(u8, mut heap, 7))
+    try map.set(Buffer(u8), mut table, [1]u8 {97}, try buffer(u8, mut heap, 6))
 }
 
 test "a pool" {
-    mut slots = try pool.new(Buffer(u8))
-    let first = try pool.insert(Buffer(u8), mut slots, try buffer(u8, 2))
-    let second = try pool.insert(Buffer(u8), mut slots, try buffer(u8, 3))
+    mut heap = system_allocator()
+    mut slots = try pool.new(Buffer(u8), mut heap)
+    let first = try pool.insert(Buffer(u8), mut slots, try buffer(u8, mut heap, 2))
+    let second = try pool.insert(Buffer(u8), mut slots, try buffer(u8, mut heap, 3))
     let removed = try pool.remove(mut slots, first)
     assert_eq(removed.len, 2)
     assert(pool.contains(ref slots, second))
@@ -106,7 +112,8 @@ test "a fixed region" {
 }
 
 test "a deferred use" {
-    let data = try buffer(u8, 4)
+    mut heap = system_allocator()
+    let data = try buffer(u8, mut heap, 4)
     defer assert_eq(data.len, 4)
     refused() catch return
 }

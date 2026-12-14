@@ -113,7 +113,7 @@ def _is_parameter(ty, mapping):
 
 class Lowerer:
     def __init__(self, checker, *, stable_bindings=False, _function_reuse=None,
-                 _owned_entry=False):
+                 _owned_entry=False, _observe=None):
         if type(stable_bindings) is not bool:
             raise TypeError("stable_bindings must be a boolean")
         if _function_reuse is not None:
@@ -128,6 +128,7 @@ class Lowerer:
         self.checker = checker
         self.stable_bindings = stable_bindings
         self._function_reuse = _function_reuse
+        self._observe = _observe
         self.source_function_names = frozenset(checker.functions)
         self.function_signatures = {
             name: _FunctionSignature(
@@ -553,6 +554,8 @@ class Lowerer:
         if endless is None and len(self.ir.functions) > 1:
             from crank_lang.semantics.self_recursion import mutual_recursion
             endless = mutual_recursion(self.ir.functions)
+        from crank_lang.ir.allocator_lowering import lower_allocators
+        lower_allocators(self.ir, checked.allocating)
         from crank_lang.ir.enum_lowering import lower_matches
         lower_matches(self.ir, self.checker)
         from crank_lang.semantics.ownership import check_ownership, owns
@@ -588,6 +591,7 @@ class Lowerer:
         with phase("arena provenance"):
             analyze_arena_provenance(self.ir)
         if self.ir.task_functions: refuse_extern(self.ir)
+        if self._observe is not None: self._observe(self.ir)
         with phase("drop insertion"):
             insert_last_use_drops(self.ir)
         with phase("cleanup verification"):
@@ -641,13 +645,14 @@ def _readable_faults(checker):
         raise
 
 
-def lower(checker, *, stable_bindings=False, _function_reuse=None):
+def lower(checker, *, stable_bindings=False, _function_reuse=None, _observe=None):
+    """_observe is called with the program once its bodies are analysed, before drops are inserted."""
     from crank_lang.tooling.compiler_profile import phase
     if getattr(checker, "__dict__", {}).get(_OWNED_LOWERING_CONSUMED):
         raise RuntimeError("Checker was already consumed by owned lowering")
     with phase("lower"), _readable_faults(checker):
         return Lowerer(checker, stable_bindings=stable_bindings,
-                       _function_reuse=_function_reuse).lower()
+                       _function_reuse=_function_reuse, _observe=_observe).lower()
 
 
 class LoweredNativeEvidence:

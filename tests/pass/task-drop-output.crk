@@ -55,7 +55,8 @@ fn slotted(id: i64, work: i64) -> i64 {
 }
 
 fn listed(id: i64, work: i64) -> Error!i64 {
-    mut list = try buffer_reserve(Noisy, 2)
+    mut heap = system_allocator()
+    mut list = try buffer_reserve(Noisy, mut heap, 2)
     try buffer_push(mut list, Noisy { id: id })
     try buffer_push(mut list, Noisy { id: id + 1 })
     return spin(work)

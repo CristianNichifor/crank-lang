@@ -13,9 +13,10 @@ fn grown(items: Buffer(u8), size: usize) -> Error!usize {
 fn length(text: []u8) -> usize { return text.len }
 
 fn used_and_kept(host: ref Host) -> Error!void {
+    mut heap = system_allocator()
     mut space = try arena(16000000)
     let x = try arena_reserve(mut space, u8, 4)
-    let y = try buffer_fill(9, 1 as u8)
+    let y = try buffer_fill(mut heap, 9, 1 as u8)
     let first = try arena_reserve(mut space, u8, 1000)
     let second = try arena_reserve(mut space, u8, 500)
     try task_scope tasks = task.scope(task.parallel(host), task.Policy.join_all) {
@@ -39,6 +40,7 @@ fn arena_of_the_scope(host: ref Host) -> Error!void {
 }
 
 fn after_the_join(host: ref Host) -> Error!void {
+    mut heap = system_allocator()
     mut space = try arena(16000000)
     let x = try arena_reserve(mut space, u8, 4)
     let y = try arena_reserve(mut space, u8, 4)
@@ -47,7 +49,7 @@ fn after_the_join(host: ref Host) -> Error!void {
         let a = try spawn tasks, grown(move x, 600)
         print(try task.join(move a))
         if true { let z = move y print(z.len) }
-        row.left = try buffer_fill(3, 1 as u8)
+        row.left = try buffer_fill(mut heap, 3, 1 as u8)
         try task_scope more = task.scope(task.sequential(), task.Policy.join_all) {
             let b = try spawn more, length(row.left[0..])
             print(try task.join(move b))

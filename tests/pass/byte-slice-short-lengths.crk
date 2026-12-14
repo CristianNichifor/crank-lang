@@ -11,8 +11,9 @@ fn byte_loop(left: []u8, right: []u8) -> bool {
 }
 
 fn lengths() -> mem.Error!i32 {
-    mut a = try buffer(u8, 32)
-    mut b = try buffer(u8, 32)
+    mut heap = system_allocator()
+    mut a = try buffer(u8, mut heap, 32)
+    mut b = try buffer(u8, mut heap, 32)
     for i in 0..32 {
         a[i] = ((i * 37 + 11) % 256) as u8
         b[i] = a[i]

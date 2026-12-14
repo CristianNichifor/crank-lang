@@ -6,7 +6,8 @@ error Error { include texts.Error, include mem.PopError }
 type Named { name: texts.Text, order: u32 }
 
 fn named() -> Error!Buffer(Named) {
-    mut items = try buffer_reserve(Named, 3)
+    mut heap = system_allocator()
+    mut items = try buffer_reserve(Named, mut heap, 3)
     try buffer_push(mut items, Named { name: try texts.from_slice("one"), order: 1 })
     try buffer_push(mut items, Named { name: try texts.from_slice("second"), order: 2 })
     try buffer_push(mut items, Named { name: try texts.from_slice("three"), order: 3 })
@@ -19,11 +20,12 @@ fn next(index: mut usize) -> usize {
 }
 
 fn main() -> Error!void {
+    mut heap = system_allocator()
     mut items = try named()
     buffer_swap(mut items, 0, 2)
     buffer_swap(mut items, 1, 1)
     for item in items { print(item.order, texts.as_bytes(item.name).len) }
-    mut numbers = try clone(view("abc"))
+    mut numbers = try clone(mut heap, view("abc"))
     mut index: usize = 0
     buffer_swap(mut numbers, next(mut index), next(mut index))
     print(numbers[0], numbers[1], numbers[2], index)

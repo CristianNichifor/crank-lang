@@ -6,6 +6,7 @@ fn grow(xs: mut Buffer(i32)) -> usize {
     return 0
 }
 fn main() -> mem.Error!void {
-    mut xs = try buffer(i32, 2)
+    mut heap = system_allocator()
+    mut xs = try buffer(i32, mut heap, 2)
     buffer_swap(mut xs, 0, grow(mut xs))
 }

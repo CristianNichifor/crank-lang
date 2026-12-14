@@ -17,7 +17,8 @@ fn fallible(v: i32) -> Error!Pair {
     return Pair {a: note(v), b: note(v + 1)}
 }
 fn rows(v: i32) -> Error!i32 {
-    let Row {id: n, cells: c} = Row {id: note(v), cells: try buffer(u8, note(2) as usize)}
+    mut heap = system_allocator()
+    let Row {id: n, cells: c} = Row {id: note(v), cells: try buffer(u8, mut heap, note(2) as usize)}
     return n + (c.len as i32)
 }
 fn main() {

@@ -53,13 +53,14 @@ fn finish_dirty() -> ProgramError!Buffer(u8) {
     return bytebuf.into_bytes(move bytes)
 }
 fn finished() -> ProgramError!usize {
+    mut heap = system_allocator()
     let source = try finish_dirty()
     assert_eq(source.len, 2)
     let view_bytes = view(source)
     assert_eq(view_bytes.len, 2)
     mut total: usize = 0
     for byte in view_bytes {total += byte as usize}
-    mut duplicate = try clone(source)
+    mut duplicate = try clone(mut heap, source)
     assert_eq(duplicate.len, 2)
     duplicate[1] = 7
     assert_eq(source[1], 255)

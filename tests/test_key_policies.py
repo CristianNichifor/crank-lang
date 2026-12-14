@@ -69,10 +69,11 @@ fn main() { print(probe()) }
     def test_copyable_keys_owning_values_collision_growth_and_take(self):
         ir=self.source(POLICY+'''
 export extern "C" fn probe()->i32 {
+ mut heap = system_allocator()
  mut table=try key_map.new(i32,Buffer(u8),IntKey,1)
  mut i:i32=0
- while i<24 { let b=try buffer(u8,1) try key_map.add(i32,Buffer(u8),IntKey,mut table,i,move b) i+=1 }
- let old=try key_map.update(i32,Buffer(u8),IntKey,mut table,7,try buffer(u8,2))
+ while i<24 { let b=try buffer(u8,mut heap,1) try key_map.add(i32,Buffer(u8),IntKey,mut table,i,move b) i+=1 }
+ let old=try key_map.update(i32,Buffer(u8),IntKey,mut table,7,try buffer(u8,mut heap,2))
  assert(old.len==1)
  let result=try key_map.take(i32,Buffer(u8),IntKey,mut table,7)
  assert(result.len==2)
@@ -92,7 +93,7 @@ fn main() { print(probe()) }
             else:self.assertEqual(scalar.DirectWasmTests.execute(self,out,[('probe',[]),('probe',[])]),[{'value':'22'},{'value':'22'}])
 
     def test_effects_and_signatures_rejected(self):
-        for body in ['print(k) return 1','return live_allocations() as u64','let b=try buffer(u8,1) return b.len as u64']:
+        for body in ['print(k) return 1','return live_allocations() as u64','mut heap=system_allocator() let b=try buffer(u8,mut heap,1) return b.len as u64']:
             text=POLICY.replace('return (k as u64) % 4',body)+'fn main() {}'
             with self.assertRaises(Fault):self.source(text)
         self.reject(POLICY.replace('equal_key(a:i32,b:i32)','equal_key(a:i32,b:u32)')+'fn main() {}','E184')

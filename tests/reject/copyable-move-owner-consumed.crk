@@ -3,7 +3,8 @@ import "base:mem"
 
 type Mixed { n: i32, bytes: Buffer(u8) }
 fn main() -> mem.Error!void {
-    let a = Mixed {n: 1, bytes: try buffer(u8, 1)}
+    mut heap = system_allocator()
+    let a = Mixed {n: 1, bytes: try buffer(u8, mut heap, 1)}
     let b = move a
     print(a.n)
     return

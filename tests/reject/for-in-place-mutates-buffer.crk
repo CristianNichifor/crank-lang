@@ -3,7 +3,8 @@ import "base:mem"
 
 type Pair { key: u32, value: u32 }
 fn main() -> mem.Error!i32 {
-    mut rows = try buffer_reserve(Pair, 4)
+    mut heap = system_allocator()
+    mut rows = try buffer_reserve(Pair, mut heap, 4)
     try buffer_push(mut rows, Pair { key: 1, value: 10 })
     mut total: u32 = 0
     for row in rows {
