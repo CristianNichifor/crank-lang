@@ -275,10 +275,11 @@ def _loop_operations(loop, frames, functions, call_parts):
             statement = body[u]
             target = _accumulator(statement)
             if target is None: break
+            # Past a write of what the condition limits, its limits hold no more.
+            if any(target in _key_bindings(key) for key in facts): break
             if may_write(loop.children[0], target) or any(
                     may_write(other, target) for other in body if other is not statement):
                 continue
-            if any(target in _key_bindings(key) for key in facts): break
             entry = _entry_statement(frames, target, _sets(target))
             current = None if entry is None else _range(entry.children[-1], {}, set())
             if current is None: continue

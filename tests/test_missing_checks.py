@@ -74,6 +74,37 @@ fn main() {
 }
 ''')
 
+    def test_a_limit_ends_where_the_loop_writes_what_it_limits(self):
+        loop = ('''fn digit(byte: u32) -> bool { return byte >= 48 and byte <= 57 }
+fn f(s: []TYPE, n: TYPE) -> TYPE {
+    mut i: usize = 0
+    mut k: usize = 0
+    mut v: TYPE = 0
+    mut d: TYPE = START
+    while i < s.len and LIMIT {
+        if i == 9 { break }
+        BODY
+        i += 1
+    }
+    if v < 1 { return 1 }
+    return v
+}
+fn main() {
+    mut b = [12]TYPE { repeat 57 }
+    b[1] = LARGE
+    print(f(b[0..], LARGE))
+}
+''')
+        cases = {'local': ('u32', '0', 'd <= 9', 'd = n v = v * 10 + d d = 0', '4000000000'),
+                 # Signed: an overflow C calls undefined let Clang drop the test of v.
+                 'signed': ('i32', '0', 'd >= 0 and d <= 9', 'd = n v = v * 10 + d d = 0', '2000000000'),
+                 'index': ('u32', '0', 's[k] >= 48 and s[k] <= 57', 'k = 1 v = v * 10 + (s[k] - 48) k = 0', '0'),
+                 'predicate': ('u32', '48', 'digit(d)', 'd = n v = v * 10 + (d - 48) d = 48', '0')}
+        for name, (kind, start, limit, body, large) in cases.items():
+            with self.subTest(limit=name):
+                self.stops(loop.replace('TYPE', kind).replace('START', start).replace('LIMIT', limit)
+                           .replace('BODY', body).replace('LARGE', large))
+
 
 if __name__ == '__main__':
     unittest.main()
