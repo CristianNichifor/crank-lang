@@ -249,7 +249,7 @@ export extern "C" fn live()->usize {return live_allocations()}
 WASI_FILES = 'tests/fixtures/wasi-files.crk'
 WASI_CASES = [
     ('rplain.txt', b'plain\n\n'), ('fsub/deep.txt', b'deep\n\n'), ('dsub', b'deep\n\n'), ('lsub', b'fdeep.txt\nlup\n\n'),
-    ('cplain.txt', b'new\n\n'), ('nmade', b'\n'), ('nplain.txt', b'Failure.AlreadyExists\n'),
+    ('cplain.txt', b'new\n\n'), ('csub/made', b'new\n\n'), ('nmade', b'\n'), ('nplain.txt', b'Failure.AlreadyExists\n'),
     ('rmissing', b'Failure.NotFound\n'), ('rsub', b'Failure.IsDirectory\n'), ('rplain.txt/x', b'Failure.NotDirectory\n'),
     ('r../outside/secret', b'Failure.PermissionDenied\n'), ('r/etc/passwd', b'Failure.PermissionDenied\n'),
     ('c../outside/secret', b'Failure.PermissionDenied\n'), ('rlink', b'Failure.SymbolicLink\n'), ('flink', b'Failure.SymbolicLink\n'),

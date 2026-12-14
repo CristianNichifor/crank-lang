@@ -36,6 +36,9 @@ SHARED = {
     "nsecret": "AlreadyExists", "csub": "IsDirectory", "cmissing/x": "NotFound", "cclosed/x": "PermissionDenied",
     "cdenied": "PermissionDenied", "cplain.txt/x": "NotDirectory", "cloop": "SymbolicLink",
     "lempty": "", "lsub": "dinner\nlup", "lmissing": "NotFound", "lclosed": "PermissionDenied",
+    "csub/made": "new", "nsub/fresh": "", "csub/inner/made": "new", "csub/inner/deep.txt": "new", "nsub/inner/made": "AlreadyExists",
+    "cnone/": "IsDirectory", "nnone/": "IsDirectory", "csub/": "IsDirectory", "cplain.txt/": "IsDirectory", "cnone/x/": "NotFound",
+    "c.": "IsDirectory", "n.": "AlreadyExists", "n./": "AlreadyExists", "nsub/.": "AlreadyExists", "nnone/.": "NotFound", "n": "NotFound",
 }
 # Under --wasi core.fs follows no link and names nothing outside (SPEC.md, "Files under --wasi").
 REFUSED = {
@@ -163,6 +166,49 @@ class WasiFileTests(unittest.TestCase):
                         self.assertTrue(seen["swapped"])
                         self.assertEqual((output, seen["left"]), (f"Failure.{status}\n", 0))
                         self.assertEqual(outside(root), {"secret": b"secret\n"})
+
+    def test_only_a_name_that_is_no_link_is_made(self):
+        for backend in BACKENDS:
+            for name in ("plain.txt", "none"):
+                for back, text in (("", "Failure.SymbolicLink\n"), ("!", "new\n\n")):
+                    with self.subTest(backend=backend, name=name, back=back):
+                        root = self.tree()
+                        output, seen = self.probe(backend, root, f"{name}=../outside/made{back}", "c" + name)
+                        self.assertTrue(seen["swapped"])
+                        self.assertEqual((output, seen["left"]), (text, 0))
+                        self.assertEqual(outside(root), {"secret": b"secret\n"})
+
+    def test_a_listing_starts_again_when_an_entry_goes_away(self):
+        for backend in BACKENDS:
+            for times, text in (("3", "dinner\nlup\n\n"), ("15", "dinner\nlup\n\n"), ("16", "Failure.ReadFailed\n")):
+                with self.subTest(backend=backend, times=times):
+                    output, seen = self.probe(backend, self.tree(), times, "lsub")
+                    self.assertEqual((output, seen["left"]), (text, 0))
+
+    def test_one_call_lists_a_large_directory(self):
+        root = self.tree()
+        names = [f"{i:05}" for i in range(3000)]
+        for name in names:
+            (root / "empty" / name).touch()
+        for backend in BACKENDS:
+            with self.subTest(backend=backend):
+                output, seen = self.probe(backend, root, "", "lempty", "lsub")
+                self.assertEqual(output, "".join(f"f{name}\n" for name in names) + "\ndinner\nlup\n\n")
+                # Two that fill and one that holds all, then that size at once; and two for sub.
+                self.assertEqual(seen["listings"], 6)
+
+    def test_a_listing_without_memory_to_grow(self):
+        root = self.tree()
+        names = [f"{i:03}" + "n" * 100 for i in range(150)]
+        for name in names:
+            (root / "empty" / name).touch()
+        for backend in BACKENDS:
+            with self.subTest(backend=backend):
+                out = Path(self.scratch.name) / f"{backend}-limited"
+                result = build(FIXTURE, out, "--target", "wasm", "--wasi", "--wasm-backend", backend, "--memory-limit", "60KiB")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                for command in (wasi_command(out / "module.wasm", ["lempty"], folder=root), node_command(out / "module.wasm", ["lempty"], root)):
+                    self.assertEqual(self.answers(command, root, 1), "".join(f"f{name}\n" for name in names) + "\n")
 
     def test_a_long_listing_crosses_the_buffer(self):
         root = self.tree()

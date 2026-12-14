@@ -81,7 +81,7 @@ made on an instance after a trap, and no recovery, cleanup or unwinding is
 promised: a trap abandons the instance's state.
 
 Files under WASI (`wasi-files` group): `tests/fixtures/wasi-files.crk` is built
-with `--wasi` and run once for each of 18 paths, each time on a fresh tree of
+with `--wasi` and run once for each of 19 paths, each time on a fresh tree of
 which the module is given one directory. It reads, lists, creates and replaces
 files there, and reaches nothing outside through `..`, an absolute path or a
 symbolic link.

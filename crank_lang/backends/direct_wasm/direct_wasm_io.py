@@ -303,6 +303,9 @@ def install_os_helpers(backend):
 
 
 def install_io_helpers(backend):
+    if getattr(backend, "dir_list_scratch", None):
+        from crank_lang.backends.direct_wasm.wasi_files import define_dir_list
+        define_dir_list(backend)
     if "args" in backend.io_imports or "env" in backend.io_imports or getattr(backend, "wasi_os_needed", None):
         install_os_helpers(backend)
     # read_key to the helper for the system allocator, and to the one for an arena.
