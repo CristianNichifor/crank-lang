@@ -72,6 +72,22 @@ impl iter.Iter for Segments {
     fn advance(self: ref Segments, cursor: usize) -> usize { return segment_end(self.bytes, cursor) + 1 }
 }
 
+// A path of the host, such as the user writes, in two parts: the folder for
+// dir.open_path and the name in it for parse. "x" is in ".", "/x" in "/".
+export fn folder(name: []u8) -> []u8 {
+    let end = name.len - last(name).len
+    if end == 0 { return "." }
+    if end == 1 { return name[0..1] }
+    return name[0..end - 1]
+}
+
+// What follows the last '/': empty for a path that ends with one.
+export fn last(name: []u8) -> []u8 {
+    mut start = name.len
+    while start > 0 and name[start - 1] != 47 { start -= 1 }
+    return name[start..name.len]
+}
+
 fn is_utf8(bytes: []u8) -> utf8.Error!bool {
     try utf8.validate(bytes)
     return true

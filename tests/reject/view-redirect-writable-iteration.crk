@@ -1,0 +1,17 @@
+// expect: E172
+// for mut would write storage that the slice still refers to.
+
+fn filled(n: usize) -> Buffer(u8) { mut heap = system_allocator() return buffer_fill(mut heap, n, 1 as u8) catch { return filled(n) } }
+fn grow(own: mut Buffer(u8)) { buffer_grow(mut own, 5000) catch { return } }
+
+fn rest(out: mut []u8) {
+    mut own = filled(4)
+    out = own[0..]
+    for mut item in own { item = 2 }
+    print(out[0])
+}
+
+fn main() {
+    mut bytes = [4]u8 { 0, 0, 0, 0 }
+    rest(mut bytes[0..])
+}

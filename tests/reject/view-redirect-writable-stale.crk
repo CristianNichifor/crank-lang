@@ -1,0 +1,18 @@
+// expect: E172
+// The record was made from what the slice referred to before, so it does not write through it now.
+
+type Writer { out: mut []u8, n: i32 }
+fn two(left: mut []u8, right: mut []u8) {
+    left = right[0..]
+    mut writer = Writer { out: left[0..], n: 1 }
+    left = writer.out
+    writer.n = 2
+    writer.out[0] = 4
+    left[0] = 9
+}
+fn rest(out: mut []u8) { two(mut out[0..2], mut out[2..4]) }
+
+fn main() {
+    mut bytes = [4]u8 { 0, 0, 0, 0 }
+    rest(mut bytes[0..])
+}

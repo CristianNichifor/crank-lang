@@ -1,0 +1,19 @@
+// A generic function that only moves its values takes a distinct type; one that calculates takes
+// the unwrapped number.
+distinct type Key = u8
+
+fn pick(comptime T: Type, a: T, b: T, first: bool) -> T {
+    if first { return a }
+    return b
+}
+fn sum(comptime T: Type, a: T, b: T) -> T { return a + b }
+fn both(comptime T: Type, comptime U: Type, key: T, a: U) -> U {
+    let same = pick(key, key, true)
+    return sum(a, a)
+}
+
+fn main() {
+    let a = Key.wrap(3)
+    let b = Key.wrap(4)
+    print(Key.unwrap(pick(a, b, false)), sum(Key.unwrap(a), Key.unwrap(b)), both(a, 5 as i64))
+}

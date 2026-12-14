@@ -30,8 +30,11 @@ CALL = 'fn main() { lib.act() }\n'
 IDLE = 'pub fn idle() {}\n'
 # One per name: (lib, main, the library that uses it). A library module has no os.args, os.env or time.cancel_after.
 NAMES = {
-    'files': ('import "core:fs"\nimport "core:host"\npub fn act(files: ref host.Files) -> fs.Error!void {\ntry fs.write_file(files, "x", "y")\n}\n',
-              'import "core:fs"\nimport "core:host" as core_host\nfn main(host: Host) -> fs.Error!void {\nlet files = core_host.take_files(move host)\ntry lib.act(ref files)\n}\n', 'lib'),
+    'files': ('import "core:dir"\nimport "core:fs"\nimport "core:host"\npub fn act(files: ref host.DirCap) -> fs.Error!void {\ntry dir.sync(files)\n}\n',
+              'import "core:fs"\nfn main(host: Host) -> fs.Error!void {\ntry lib.act(host.files)\n}\n', 'lib'),
+    # What is opened is closed by the project, so the library uses nothing else.
+    'anywhere': ('import "core:dir"\nimport "core:fs"\nimport "core:host"\npub fn act(anywhere: ref host.AnywhereCap) -> fs.Error!host.DirCap {\nreturn dir.open_path(anywhere, "/etc")\n}\n',
+                 'import "core:dir"\nimport "core:fs"\nfn main(host: Host) -> fs.Error!void {\nlet root = try lib.act(host.anywhere)\ndir.discard(move root)\n}\n', 'lib'),
     'input': ('import "core:io"\npub error Error { include io.Error }\npub fn act() -> Error!void using IO {\nmut heap = system_allocator()\nlet t = try read_stdin(mut heap)\n}\n',
               'error Error { include lib.Error }\nfn main(host: Host) -> Error!void {\nwith IO = stdio(host) { try lib.act() }\n}\n', 'lib'),
     'output': ('pub fn act() { print(1) }\n', CALL, 'lib'),
@@ -62,16 +65,18 @@ ROWS = {
                                  DROP + NOISY + 'fn main() { lib.swallow(N, N { n: 1 }) }', 'project', 'lib'),
     'task': ('pub error Error { include task.Error }\npub fn work' + LOUD + '\npub fn act() -> Error!void {\ntry task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {\n'
              'let a = try spawn tasks, work(1)\n}\n}\n', 'error Error { include lib.Error }\nfn main() -> Error!void { try lib.act() }', 'lib', None),
-    'token in a record': ('import "core:fs"\n'
+    'token in a record': ('import "core:dir"\n'
+                          'import "core:fs"\n'
                           'import "core:host"\n'
-                          'pub type Config { files: host.Files }\n'
+                          'pub type Config { anywhere: host.AnywhereCap }\n'
                           'pub fn act(config: ref Config) -> fs.Error!void {\n'
-                          'try fs.write_file(ref config.files, "x", "y")\n'
+                          'let root = try dir.open_path(config.anywhere, "x")\n'
+                          'dir.discard(move root)\n'
                           '}\n',
                           'import "core:fs"\n'
                           'import "core:host" as core_host\n'
                           'fn main(host: Host) -> fs.Error!void {\n'
-                          'let config = lib.Config { files: core_host.take_files(move host) }\n'
+                          'let config = lib.Config { anywhere: core_host.take_anywhere(move host) }\n'
                           'try lib.act(ref config)\n'
                           '}', 'lib', None),
 }
@@ -125,14 +130,15 @@ class PermissionsTests(unittest.TestCase):
         for row, (lib, main, refused, free) in ROWS.items():
             with self.subTest(row=row):
                 self.program(lib, main)
-                use = 'files' if row == 'token in a record' else 'output'
-                lists = {'project': [use], 'lib': [use], refused: []}
+                # What the token opens is closed with files.
+                use, also = ('anywhere', ['files']) if row == 'token in a record' else ('output', [])
+                lists = {'project': [use, *also], 'lib': [use, *also], refused: also}
                 self.limit(**lists)
                 found, *others = [self.fault(use_) for use_ in (lower, CBackend, DirectWasmBackend)]
                 self.assertEqual(found.code, 'E410')
                 self.assertIn(f'{refused} uses {use},', found.message)
                 self.assertEqual({d.render('', 'x') for d in others}, {found.render('', 'x')})
-                lists[refused] = [use]
+                lists[refused] = [use, *also]
                 if free: lists[free] = []
                 self.limit(**lists)
                 lower(self.checker())

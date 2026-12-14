@@ -54,6 +54,10 @@ test "options come in any order" {
     assert_eq(all.text, "pump")
     assert_eq(all.name, "*.md")
     assert(all.count)
+    assert_eq(all.place.len, 0)
+    let there = try options.parse("pump\x00--count\x00../logs\x00")
+    assert_eq(there.text, "pump")
+    assert_eq(there.place, "../logs")
     let plain = try options.parse("--\x00--count\x00")
     assert_eq(plain.text, "--count")
     assert_eq(plain.name, "")
@@ -67,9 +71,10 @@ fn refusal(arguments: []u8) -> str {
 }
 
 test "wrong arguments are refused" {
-    let usage = "usage: search [--count] [--name PATTERN] TEXT"
+    let usage = "usage: search [--count] [--name PATTERN] TEXT [FOLDER or FILE]"
     assert_eq(refusal(""), usage)
-    assert_eq(refusal("a\x00b\x00"), usage)
+    assert_eq(refusal("a\x00b\x00c\x00"), usage)
+    assert_eq(refusal("a\x00\x00"), usage)
     assert_eq(refusal("a\x00--name\x00"), usage)
     assert_eq(refusal("a\x00--name\x00\x00"), usage)
     assert_eq(refusal("--lines\x00a\x00"), usage)

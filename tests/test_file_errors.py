@@ -31,7 +31,7 @@ read written NoReadRight
 write opened NoWriteRight
 read failure ReadFailed
 load failure ReadFailed
-write failure WriteFailed
+create over device NotRegularFile
 load too large ReadTooLarge
 beneath missing NotFound
 beneath denied PermissionDenied
@@ -92,18 +92,23 @@ class FileErrorTests(unittest.TestCase):
                 outputs.append(shown(lines[:-1]))
         self.assertTrue(all(output == outputs[0] for output in outputs))
 
-    def test_a_host_without_create_new_never_truncates(self):
+    def test_a_host_without_create_says_so(self):
         source = '''import "core:host" as core_host
+import "core:dir"
 import "core:fs"
-fn main(host: core_host.Host) -> fs.Error!void {
-    let file = try fs.create_new(host.files, view("x"))
-    return fs.close(move file)
+import "core:path"
+error Failure { include fs.Error, include path.Error }
+fn main(host: core_host.Host) -> Failure!void {
+    mut space = system_allocator()
+    let at = try path.parse(mut space, "x")
+    let file = try dir.create_new(host.files, at)
+    try fs.close(move file)
 }
 '''
         script = ("import {readFile} from 'node:fs/promises';"
                   "const [runtime, wasm] = process.argv.slice(1);"
                   "const {instantiate} = await import(runtime);"
-                  "const files = {open() { process.stdout.write('opened'); return 0; }, close() { return 0; }};"
+                  "const files = {openBeneath() { process.stdout.write('opened'); return 0; }, close() { return 0; }};"
                   "const instance = await instantiate(await readFile(wasm), t => process.stdout.write(t), {files});"
                   "process.exitCode = instance.exports.uni_run();")
         for backend in ('clang', 'direct'):

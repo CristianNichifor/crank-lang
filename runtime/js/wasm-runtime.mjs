@@ -244,18 +244,21 @@ export async function instantiate(bytes, write = text => console.log(text), io =
     write_error(ptr, length) {
       return io.error ? status(io.error(view(ptr, length))) : -1;
     },
-    // core.fs: io.files = {open(pathBytes, write), read(handle, view), write(handle, view), close(handle)}.
-    // open returns a non-negative handle or a negative status; read a count, 0 at EOF, or negative.
-    // createNew(pathBytes) is optional: without it open must not stand in, since it truncates.
-    file_open(ptr, length, mode) {
-      // -2 tells the module that this host supplies no file system at all.
-      if (!io.files || (mode === 2 && !io.files.createNew)) return -2;
-      const path = view(ptr, length).slice();
-      return status(mode === 2 ? io.files.createNew(path) : io.files.open(path, mode !== 0));
+    // core.fs: io.files = {openPath(pathBytes, directory), read(handle, view), write(handle, view), sync(handle),
+    // readAt(handle, view, position as a BigInt), close(handle)}. openPath returns a non-negative handle or a negative status; read a count, 0 at EOF, or negative.
+    // -2 tells the module that this host supplies no such files at all.
+    path_open(ptr, length, directory) {
+      return io.files?.openPath ? status(io.files.openPath(view(ptr, length).slice(), directory !== 0)) : -2;
     },
     file_read(handle, ptr, capacity) {
       if (!io.files) return -1;
       const count = status(io.files.read(handle, view(ptr, capacity)));
+      if (count > (capacity >>> 0)) throw new WebAssembly.RuntimeError('Read count exceeds capacity');
+      return count;
+    },
+    file_read_at(handle, ptr, capacity, at) {
+      if (!io.files?.readAt) return -1;
+      const count = status(io.files.readAt(handle, view(ptr, capacity), BigInt.asUintN(64, at)));
       if (count > (capacity >>> 0)) throw new WebAssembly.RuntimeError('Read count exceeds capacity');
       return count;
     },
@@ -265,7 +268,23 @@ export async function instantiate(bytes, write = text => console.log(text), io =
     file_close(handle) {
       return io.files ? status(io.files.close(handle)) : -1;
     },
-    // core.dir: optional io.files.openBeneath(handle, pathBytes, directory) and io.files.list(handle).
+    file_sync(handle) {
+      return io.files?.sync ? status(io.files.sync(handle)) : -1;
+    },
+    // core.dir: optional io.files.openBeneath(handle, pathBytes, directory), create(handle, pathBytes, how), mode(handle, pathBytes),
+    // change(handle, pathBytes, change), rename(handle, fromBytes, toBytes) and list(handle).
+    dir_create(handle, ptr, length, how) {
+      return io.files?.create ? status(io.files.create(handle, view(ptr, length).slice(), how)) : -2;
+    },
+    dir_mode(handle, ptr, length) {
+      return io.files?.mode ? status(io.files.mode(handle, view(ptr, length).slice())) : -2;
+    },
+    dir_change(handle, ptr, length, change) {
+      return io.files?.change ? status(io.files.change(handle, view(ptr, length).slice(), change)) : -2;
+    },
+    dir_rename(handle, from, fromLength, to, toLength) {
+      return io.files?.rename ? status(io.files.rename(handle, view(from, fromLength).slice(), view(to, toLength).slice())) : -2;
+    },
     dir_open(handle, ptr, length, directory) {
       return io.files?.openBeneath ? status(io.files.openBeneath(handle, view(ptr, length).slice(), directory !== 0)) : -2;
     },

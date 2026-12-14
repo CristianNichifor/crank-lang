@@ -1,6 +1,6 @@
 # File search
 
-Searches a text in all files beneath one folder. The same program runs native and as
+Searches a text in all files beneath one folder, or in one file. The same program runs native and as
 a WebAssembly module whose host gives it that folder and nothing else.
 
 ```sh
@@ -23,12 +23,13 @@ log/tuesday.csv:1:6: time,pump,bar
 ## Usage
 
 ```text
-search [--count] [--name PATTERN] TEXT
+search [--count] [--name PATTERN] TEXT [FOLDER or FILE]
 ```
 
 | Argument | Meaning |
 | --- | --- |
 | `TEXT` | bytes to look for in one line, upper and lower case apart; no pattern |
+| `FOLDER or FILE` | where to look, any path of the system, such as `../other` or `/etc/hosts`; without it the working directory |
 | `--count`, `-c` | print `file:lines` for each file with the text, not the lines |
 | `--name PATTERN`, `-n PATTERN` | only files whose name fits: `*` is any characters, `?` one |
 | `--` | what follows is the text, also when it starts with `-` |
@@ -46,10 +47,11 @@ stopped or a file or folder could not be read. That is named on standard error, 
 
 | Guard | What it stops |
 | --- | --- |
-| `[permissions]` in `crank.toml` | `matching/`, which goes through the untrusted files, uses nothing of the host; the rest uses files, output and arguments. Anything more is E410 at compile time. |
-| `DirCap` and `Path` | The program cannot open a name outside the folder, with `..`, an absolute path or a link. |
+| `[permissions]` in `crank.toml` | `matching/`, which goes through the untrusted files, uses nothing of the host; the rest uses files, what the user names (`anywhere`), output and arguments. Anything more is E410 at compile time. |
+| `DirCap` and `Path` | No name found in the folder leads out of it, by `..`, an absolute path or a link. |
+| `host.anywhere` | Only `open_place` and `search_file` in `main.crk` use it, for the path that the user gives. |
 | The imports of the module | Twelve WASI calls: write output, read, list, open, look, close, arguments and end. None makes, renames or removes a file, and none asks for environment or time. |
-| The host | The module reaches only the folder after `--dir`. |
+| The host | The module reaches only the folders after `--dir`. A path in none of them ends with status 2 and `the host gives the program no access to this path`. |
 
 `tests/test_search.py` checks each of them.
 

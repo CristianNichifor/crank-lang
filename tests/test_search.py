@@ -23,7 +23,7 @@ EXPECTED = (APPLICATION / "sample.txt").read_text()
 BACKENDS = ("clang", "direct")
 CALLS = {"fd_write", "fd_read", "fd_readdir", "path_open", "path_filestat_get", "fd_filestat_get", "fd_prestat_get",
          "fd_prestat_dir_name", "fd_close", "args_get", "args_sizes_get", "proc_exit"}
-USAGE = "search: usage: search [--count] [--name PATTERN] TEXT\n"
+USAGE = "search: usage: search [--count] [--name PATTERN] TEXT [FOLDER or FILE]\n"
 
 
 def crank(*arguments, cwd=ROOT):
@@ -99,6 +99,35 @@ class SearchTests(unittest.TestCase):
             (root / "na:me").unlink()
             self.assert_answer(root, ["étext"], 0, lines[2], "")
 
+    def test_a_place_that_the_user_names(self):
+        with tempfile.TemporaryDirectory() as folder:
+            (Path(folder) / "here").mkdir()
+            (Path(folder) / "there").mkdir()
+            (Path(folder) / "there/a.txt").write_text("no\ntext\n")
+            here, there = Path(folder) / "here", Path(folder) / "there"
+            call = ROOT / "runtime/js/wasm-call.mjs"
+            for place, shown in ((there, f"{there}/a.txt"), ("../there", "../there/a.txt"), ("../there/", "../there/a.txt"), (there / "a.txt", there / "a.txt")):
+                for name, command in {
+                        "interpreter": [sys.executable, ROOT / "crank", "run", APPLICATION / "main.crk", "--", "text", place],
+                        "native": [self.folder / "native/program", "text", place],
+                        **{b: ["node", call, self.folder / b, "__run", "text", place] for b in BACKENDS}}.items():
+                    with self.subTest(name, place=place):
+                        self.assertEqual(self.run_in(here, command), (0, f"{shown}:2:1: text\n", ""))
+            (there / "closed").write_text("text")
+            (there / "closed").chmod(0)
+            for place, why in (("../nothing", "no such file or directory"), ("../there/a.txt/b", "path is not a directory"), ("../there/closed", "permission denied")):
+                if place.endswith("closed") and os.geteuid() == 0: continue
+                with self.subTest("refused", place=place):
+                    found = self.run_in(here, [self.folder / "native/program", "text", place])
+                    self.assertEqual(found, (2, "", f"search: {place}: {why}\n"))
+            (there / "closed").unlink()
+            for backend in BACKENDS:
+                with self.subTest(f"{backend}-wasi"):
+                    self.assertEqual(self.run_in(here, self.wasi(backend, ["text", str(there)], here)),
+                                     (2, "", f"search: {there}: the host gives the program no access to this path\n"))
+                    given = wasi_command(self.folder / f"{backend}-wasi/module.wasm", ["text", "/logs"], folder=there, guest="/logs")
+                    self.assertEqual(self.run_in(here, given), (0, "/logs/a.txt:2:1: text\n", ""))
+
     def test_output_larger_than_one_piece(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
@@ -141,8 +170,8 @@ class PermissionTests(unittest.TestCase):
             return None
 
     def test_the_table_allows_the_program_and_no_more(self):
-        rights = ("files", "output", "args")
-        allowed = 'project = ["files", "output", "args"]'
+        rights = ("files", "anywhere", "output", "args")
+        allowed = 'project = ["files", "anywhere", "output", "args"]'
         self.assertIsNone(self.refusal("crank.toml", allowed, allowed))
         for left_out in rights:
             fewer = ", ".join(f'"{right}"' for right in rights if right != left_out)

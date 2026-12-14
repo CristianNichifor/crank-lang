@@ -1,0 +1,250 @@
+module applications.kv.main
+
+import "base:mem"
+import "core:bytes"
+import "core:dir"
+import "core:format"
+import "core:fs"
+import "core:host" as core_host
+import "core:io"
+import "core:map"
+import "core:option"
+import "core:path"
+import "log:checksum"
+import "project:commands"
+import "project:store" as stores
+
+// A small key-value store in one file of the working directory or beneath it:
+// crank.toml allows no use of host.anywhere.
+
+error Failure {
+    include mem.Error,
+    include core_host.Error,
+    include format.Error,
+    include io.Error,
+    include path.Error,
+    include commands.Error,
+    include stores.Error,
+    Locked = "another kv is writing to this store, or one was stopped; delete the .lock file if none is running",
+    NoSuchKey = "no such key",
+    BatchStopped = "the batch stopped there; what came before that line is kept",
+}
+
+const OUTPUT_BYTES: usize = 65536
+
+type Output { held: Buffer(u8) }
+
+fn flush(host: ref core_host.Host, output: mut Output) -> Failure!void {
+    if output.held.len == 0 { return }
+    try io.write_stream(host.stdout, output.held)
+    mut heap = system_allocator()
+    output.held = try buffer_reserve(u8, mut heap, OUTPUT_BYTES)
+    return
+}
+
+fn digits_of(digits: mut []u8, value: u64) -> format.Error!usize {
+    mut out = format.Writer { out: digits, used: 0 }
+    try format.decimal_u64(mut out, value)
+    return out.used
+}
+
+fn complain(host: ref core_host.Host, line: u64, why: str) -> Failure!void {
+    try io.write_stream(host.stderr, "kv: ")
+    if line > 0 {
+        mut digits = [20]u8 { repeat 0 }
+        let used = try digits_of(mut digits, line)
+        try io.write_stream(host.stderr, "line ")
+        try io.write_stream(host.stderr, digits[0..used])
+        try io.write_stream(host.stderr, ": ")
+    }
+    try io.write_stream(host.stderr, view(why))
+    return try io.write_stream(host.stderr, "\n")
+}
+
+// The name of the lock file of a store.
+fn lock_name(name: []u8) -> Failure!path.Path {
+    mut space = system_allocator()
+    mut text = try buffer_reserve(u8, mut space, name.len + 5)
+    try buffer_append(mut text, name)
+    try buffer_append(mut text, ".lock")
+    return try path.parse(mut space, text)
+}
+
+fn take_lock(folder: ref core_host.DirCap, lock: ref path.Path) -> Failure!void {
+    let made = try dir.create_new(folder, lock)
+    fs.discard(move made)
+}
+
+fn unlock(folder: ref core_host.DirCap, lock: ref path.Path) { dir.delete_file(folder, lock) catch return }
+
+// One command that only reads needs no lock: the log grows at its end, and compact
+// puts a new file in its place while this one stays open.
+fn read_store(host: ref core_host.Host, at: ref path.Path, command: ref commands.Command) -> Failure!void {
+    let tables = checksum.new_tables()
+    mut file = try dir.open_read(host.files, at)
+    defer fs.discard(move file)
+    let store = try stores.scan(tables, mut file)
+    if store.damaged { fail Failure.Damaged }
+    mut heap = system_allocator()
+    mut output = Output { held: try buffer_reserve(u8, mut heap, 0) }
+    match borrow command {
+        commands.Command.Get { key } { try say_value(store, mut file, key, mut output) }
+        _ {
+            let all = try stores.keys(move store)
+            for number in 0..stores.count(all) {
+                try buffer_append(mut output.held, stores.name(all, number))
+                try buffer_append(mut output.held, "\n")
+                if output.held.len >= OUTPUT_BYTES { try flush(host, mut output) }
+            }
+        }
+    }
+    return flush(host, mut output)
+}
+
+fn say_value(store: ref stores.Store, file: mut core_host.FileCap, key: []u8, output: mut Output) -> Failure!void {
+    if !try stores.get(store, mut file, key, mut output.held) { fail Failure.NoSuchKey }
+    try buffer_append(mut output.held, "\n")
+}
+
+fn write_store(host: ref core_host.Host, name: []u8, at: ref path.Path, command: ref commands.Command) -> Failure!u64 {
+    let lock = try lock_name(name)
+    take_lock(host.files, lock) catch |why| {
+        if why == Failure.AlreadyExists { fail Failure.Locked }
+        fail why
+    }
+    defer unlock(host.files, lock)
+    let tables = checksum.new_tables()
+    while true {
+        match try write_once(host, at, command, tables) {
+            option.Option.Some(missing) { return missing }
+            option.Option.None { continue }
+        }
+    }
+}
+
+fn open(folder: ref core_host.DirCap, at: ref path.Path) -> Failure!core_host.FileCap { return try dir.open_read(folder, at) }
+
+// Nothing when the store had to be made or repaired first; else how many keys of a
+// batch were not there.
+fn write_once(host: ref core_host.Host, at: ref path.Path, command: ref commands.Command, tables: ref checksum.Tables) -> Failure!option.Option(u64) {
+    mut file = open(host.files, at) catch |why| {
+        if why != Failure.NotFound or !makes(command) { fail why }
+        try stores.make(host.files, at)
+        return option.Option.None
+    }
+    defer fs.discard(move file)
+    mut store = try stores.scan(tables, mut file)
+    if store.damaged { fail Failure.Damaged }
+    if store.unfinished {
+        try stores.repair(store, mut file, host.files, at)
+        try complain(host, 0, "dropped an unfinished write at the end of the store")
+        return option.Option.None
+    }
+    mut missing: u64 = 0
+    match borrow command {
+        commands.Command.Compact { try stores.compact(move store, mut file, host.files, at) }
+        commands.Command.Batch { missing = try batch(host, at, mut store, mut file, tables) }
+        commands.Command.Set { key, value } {
+            mut end = try dir.append(host.files, at)
+            defer fs.discard(move end)
+            try stores.set(mut store, tables, mut end, key, value)
+            try finish(mut store, mut end)
+        }
+        commands.Command.Delete { key } {
+            if !stores.has(store, key) { fail Failure.NoSuchKey }
+            mut end = try dir.append(host.files, at)
+            defer fs.discard(move end)
+            try stores.delete(mut store, tables, mut end, key)
+            try finish(mut store, mut end)
+        }
+        _ {}
+    }
+    return option.Option.Some(missing)
+}
+
+fn makes(command: ref commands.Command) -> bool {
+    match borrow command {
+        commands.Command.Set { key: _key, value: _value } { return true }
+        commands.Command.Batch { return true }
+        _ { return false }
+    }
+}
+
+fn finish(store: mut stores.Store, end: mut core_host.FileCap) -> Failure!void {
+    try stores.flush(mut store, mut end)
+    try fs.sync(mut end)
+}
+
+// The lines of standard input, one after another. One that fails stops the batch, and
+// what came before it is kept.
+fn batch(host: ref core_host.Host, at: ref path.Path, store: mut stores.Store, file: mut core_host.FileCap, tables: ref checksum.Tables) -> Failure!u64 {
+    mut space = system_allocator()
+    let input = try io.read_stream(host.stdin, mut space)
+    mut end = try dir.append(host.files, at)
+    defer fs.discard(move end)
+    mut output = Output { held: try buffer_reserve(u8, mut space, OUTPUT_BYTES) }
+    mut missing: u64 = 0
+    mut number: u64 = 0
+    mut start: usize = 0
+    while start < input.len {
+        let stop = option.unwrap_or(bytes.index_of_from(input, 10, start), input.len)
+        number += 1
+        let found = run_line(input[start..stop], mut store, mut file, mut end, tables, mut output) catch |why| {
+            try finish(mut store, mut end)
+            try flush(host, mut output)
+            try complain(host, number, error_message(why))
+            fail Failure.BatchStopped
+        }
+        if !found {
+            missing += 1
+            try complain(host, number, error_message(Failure.NoSuchKey))
+        }
+        if output.held.len >= OUTPUT_BYTES { try flush(host, mut output) }
+        start = stop + 1
+    }
+    try finish(mut store, mut end)
+    try flush(host, mut output)
+    return missing
+}
+
+fn run_line(line: []u8, store: mut stores.Store, file: mut core_host.FileCap, end: mut core_host.FileCap, tables: ref checksum.Tables,
+    output: mut Output) -> Failure!bool {
+    match try commands.from_line(line) {
+        commands.Command.Get { key } {
+            if !try stores.get(store, mut file, key, mut output.held) { return false }
+            try buffer_append(mut output.held, "\n")
+        }
+        commands.Command.Set { key, value } { try stores.set(mut store, tables, mut end, key, value) }
+        commands.Command.Delete { key } {
+            if !stores.has(store, key) { return false }
+            try stores.delete(mut store, tables, mut end, key)
+        }
+        _ {}
+    }
+    return true
+}
+
+fn run(host: ref core_host.Host) -> Failure!u64 {
+    mut space = system_allocator()
+    let arguments = try os.args(host, mut space)
+    let name = try commands.store_name(arguments)
+    let command = try commands.from_arguments(arguments)
+    let at = try path.parse(mut space, name)
+    match borrow command {
+        commands.Command.Get { key: _key } { try read_store(host, at, command) }
+        commands.Command.List { try read_store(host, at, command) }
+        _ { return write_store(host, name, at, command) }
+    }
+    return 0
+}
+
+// 0 when all went well, 1 when a key was not there, 2 when the program stopped.
+fn main(host: core_host.Host) -> Failure!i32 {
+    let missing = run(host) catch |why| {
+        try complain(host, 0, error_message(why))
+        if why == Failure.NoSuchKey { return 1 }
+        return 2
+    }
+    if missing > 0 { return 1 }
+    return 0
+}

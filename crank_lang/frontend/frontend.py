@@ -182,6 +182,11 @@ class Diagnostic:
         return (f"{filename}:{self.token.line}:{self.token.col}: {severity}[{self.code}]: {self.message}\n"
                 f"  {line}\n  {caret}" + (f"\n  help: {self.hint}" if self.hint else ""))
 
+def in_source_order(diagnostics):
+    """Each diagnostic once, by its place. The copies of a generic function repeat what is at one place."""
+    placed = {(d.token.file or "", d.token.line, d.token.col, d.code, d.message, d.hint): d for d in diagnostics}
+    return [placed[place] for place in sorted(placed)]
+
 class Fault(Exception):
     def __init__(self, code, message, token, hint=""):
         message = message.replace("@c.", "c.")  # the symbol that the c namespace binds
@@ -241,6 +246,13 @@ BOOL = Ty("bool")
 TASK_CANCEL = Ty("i64", None, "task.Cancel")
 # time.Clock: a u8 at run time (0 test clock reading 0, 1 host monotonic), nominal.
 TIME_CLOCK = Ty("u8", None, "time.Clock")
+# The types that are numbers at run time and names in the checker: no operator and no builtin
+# for numbers takes one or makes one (Checker.number_operand). size -> the error of an attempt.
+TOKEN_NUMBERS = {
+    "id": ("E249", "An Id is not a number: use id_index to read it; only slab_push creates one"),
+    "task.Cancel": ("E103", "task.Cancel is not a number: a token comes only from task.cancel_token or task.never_cancelled"),
+    "time.Clock": ("E103", "time.Clock is not a number: a clock comes only from time.monotonic(host) or time.test_clock"),
+}
 INT = Ty("i32")
 FLOAT = Ty("f64")
 STRING = Ty("str")
@@ -314,8 +326,13 @@ ALLOCATOR_TYPES = {"Arena", "NativeAllocator", "Allocator", "SystemAllocator"}
 PORTABLE_TRAPS = ("R002", "R004", "R005", "R006", "R010", "R011", "R030", "R031")
 ALLOCATOR_INTRINSICS = {"native_allocator", "system_allocator", "allocator_of", "allocator_read_stdin", "allocator_read_file"} | set(ALLOCATOR_FORMS.values())
 # Host handle primitives behind core.fs and core.io (HOST-ABI.md file_* and read imports).
-HOST_FILE_INTRINSICS = frozenset({"host_file_open", "host_file_read", "host_file_write", "host_file_close", "host_stdin_read",
+HOST_FILE_INTRINSICS = frozenset({"host_path_open", "host_file_sync", "host_dir_create", "host_dir_change", "host_dir_rename", "host_dir_mode", "host_file_read", "host_file_read_at", "host_file_write", "host_file_close", "host_stdin_read",
                                   "host_dir_open", "host_dir_open_file", "host_dir_list"})
+HOST_LEAVES = {"stdin", "stdout", "stderr", "files", "anywhere"}
+def is_host(declaration):
+    """Whether this is the Host record of core.host: the capability type with these fields."""
+    return (declaration.kind == "type" and bool(declaration.attrs.get("capability"))
+            and {f.value for f in declaration.children} == HOST_LEAVES)
 # For a local of type Arena the IR has direct operations: buffer_reserve is arena_reserve there.
 ARENA_FORMS = {"buffer_reserve": "arena_reserve", "bytebuf_with_capacity": "bytebuf_with_capacity_in"}
 ARENA_INTRINSICS = {"arena", "arena_from_slice", "arena_from_address", "arena_remaining", "arena_reset"} | set(ARENA_FORMS.values())
@@ -2260,7 +2277,13 @@ class Checker(ViewTypes):
         # Distinct type declarations by name (distinct_types.index); empty
         # unless the program declares one, so the hooks below cost one test.
         self.distinct = {}
+        # For check_generic_numbers: function -> comptime type -> (node, operator) of its arithmetic,
+        # and function -> (callee, its comptime arguments, call). Filled only beside distinct types.
+        self.generic_numbers, self.generic_calls = {}, {}
         self.inferred_calls = []
+        # Functions without a body here: their own module was checked, and its
+        # interface says what follows from the body (incremental/module_store.py).
+        self.imported = {}
     def fail(self, code, message, node, hint=""): raise Fault(code, message, node.token, hint)
     def in_fallible_test(self):
         """Whether the code being checked belongs to a test that uses try."""
@@ -2764,6 +2787,12 @@ class Checker(ViewTypes):
         if ty.name in self.distinct:
             self.fail("E404", f"{operation} does not apply to distinct type {self.type_name(ty)}", node,
                       "Unwrap the value in its declaring module, or give the type a function for it.")
+    def number_operand(self, ty, node, operation):
+        """Refuse an operator or a builtin for numbers on a value that only its own operations may make."""
+        if ty.size is not None and ty.size in TOKEN_NUMBERS: self.fail(*TOKEN_NUMBERS[ty.size], node)
+        if self.distinct:
+            self.reject_distinct_operand(ty, node, operation)
+            if ty.name in self.generics: self.generic_numbers.setdefault(self.current.value, {}).setdefault(ty.name, (node, operation))
     def compatible(self, want, got):
         if want == got: return True
         if want.name == "slice" and got.name in {"array", "slice", "buffer"}:
@@ -3075,7 +3104,7 @@ class Checker(ViewTypes):
         self.constants = {n.attrs["constant"].key: n for n in self.functions.values() if "constant" in n.attrs}
         # A call to an instance-checked generic appends its copy, which this loop reaches.
         for n in self.program.children:
-            if n.kind in {"fn", "test"}:
+            if n.kind in {"fn", "test"} and n.value not in self.imported:
                 self.handler_names = set(); self.failed_catches = set()
                 self.scopes = [{}]; self.caps = []; self.loop = 0; self.loop_labels = []; self.unsafe_depth = 0
                 self.previous_statement = None
@@ -3200,7 +3229,9 @@ class Checker(ViewTypes):
             if not getattr(self, "escaping_probe", False): constant_values.drop_functions(self)
         if self.distinct and not self.diagnostics and not getattr(self, "escaping_probe", False):
             from crank_lang.frontend import distinct_types
-            distinct_types.erase(self)
+            try: distinct_types.check_generic_numbers(self)
+            except Fault as error: self.diagnostics.append(error.diagnostic)
+            else: distinct_types.erase(self)
         return self.diagnostics
     def check_literal_match(self, n):
         info = n.attrs["literal_match"]; body = n.attrs["body"]; arms = info["arms"]
@@ -3560,6 +3591,7 @@ class Checker(ViewTypes):
             if self.raw_derived_slice(right):
                 self.fail("E371", "A slice from c.slice_from cannot be stored: it borrows from its unsafe block", right,
                           "Copy the elements into owned storage inside the unsafe block.")
+            if n.value != "=": self.number_operand(ty, n, n.value)
             if n.value != "=" and ty.name not in NUMBERS and ty.name not in self.generics: self.fail("E103", "Compound assignment requires numeric operands", n)
         elif n.kind == "return":
             if n.children: self.expect_data(self.ret, n.children[0])
@@ -4001,15 +4033,13 @@ class Checker(ViewTypes):
                           "Use the type's wrap and unwrap operations.")
             if self.capability_type(source) or self.capability_type(target):
                 self.fail("E141", "Host capabilities cannot be cast", n)
-            if is_id(target) or (is_id(source) and not n.attrs.get("id_index")):
-                self.fail("E249", "An Id is not a number: use id_index to read it; only slab_push creates one", n)
+            if is_id(target) or (is_id(source) and not n.attrs.get("id_index")): self.fail(*TOKEN_NUMBERS["id"], n)
             if n.attrs.get("raw_address"):
                 # Internal base:ptr lowering: a raw pointer is an address word.
                 return target
-            if TASK_CANCEL in (source, target) and source != target and not n.attrs.get("task_internal"):
-                self.fail("E103", "task.Cancel is not a number: a token comes only from task.cancel_token or task.never_cancelled", n)
-            if TIME_CLOCK in (source, target) and source != target and not n.attrs.get("task_internal"):
-                self.fail("E103", "time.Clock is not a number: a clock comes only from time.monotonic(host) or time.test_clock", n)
+            if source != target and not n.attrs.get("task_internal") and not n.attrs.get("id_index"):
+                for ty in (source, target):
+                    if ty.size is not None and ty.size in TOKEN_NUMBERS: self.fail(*TOKEN_NUMBERS[ty.size], n)
             if source.name not in NUMBERS or target.name not in NUMBERS: self.fail("E103", "Only numeric casts are supported", n)
             return target
         if k == "prefix":
@@ -4039,7 +4069,7 @@ class Checker(ViewTypes):
                     convert_try(self, n, ty)
                 return ty.elem
             ty = self.read_through(source, ty)
-            if self.distinct: self.reject_distinct_operand(ty, n, n.value)
+            self.number_operand(ty, n, n.value)
             if n.value == "!": self.expect_type(BOOL, ty, n); return BOOL
             if ty.name not in NUMBERS and ty.name not in self.generics: self.fail("E103", "Negation requires a number", n)
             return ty
@@ -4050,10 +4080,11 @@ class Checker(ViewTypes):
             bt = self.expr(b)
             if n.value != "catch":
                 at = self.read_through(a, at); bt = self.read_through(b, bt)
-                if self.distinct:
-                    self.reject_distinct_operand(at, n, n.value); self.reject_distinct_operand(bt, n, n.value)
-            if n.value not in {"catch", "==", "!="} and (is_id(at) or is_id(bt)):
-                self.fail("E249", "An Id is not a number: use id_index to read it; only slab_push creates one", n)
+                if n.value in {"==", "!="}:
+                    if self.distinct:
+                        self.reject_distinct_operand(at, n, n.value); self.reject_distinct_operand(bt, n, n.value)
+                elif self.distinct or at.size is not None or bt.size is not None:
+                    self.number_operand(at, n, n.value); self.number_operand(bt, n, n.value)
             if n.value == "catch":
                 if at.name != "error": self.fail("E151", "catch requires an error union", n)
                 self.expect_type(at.elem, bt, b); return at.elem
@@ -4662,9 +4693,9 @@ class Checker(ViewTypes):
         if name in OS_INTRINSICS:
             return self.os_call(name, args, n)
         if name == "read_host_file":
-            self.fail("E204", "read_host_file is removed", n, "Use fs.read_file(files, mut alloc, path) from core.fs.")
+            self.fail("E204", "read_host_file is removed", n, "Use dir.read_file beneath host.files, or fs.read_path with host.anywhere.")
         if name == "write_host_file":
-            self.fail("E204", "write_host_file is removed", n, "Use fs.write_file(files, path, bytes) or fs.create from core.fs.")
+            self.fail("E204", "write_host_file is removed", n, "Use dir.write_file or dir.replace_file beneath host.files.")
         if name in HOST_FILE_INTRINSICS:
             return self.host_file_call(name, args, n)
         if name in {"write_stdout","write_stderr"}:
@@ -4816,6 +4847,8 @@ class Checker(ViewTypes):
             if len(args) != 2: self.fail("E108", f"{name} expects an integer type and a value", n)
             target = args[0].value if args[0].kind == "name" else None
             source = self.value_expr(args[1])
+            self.number_operand(source, args[1], name)
+            if target in self.generics: self.number_operand(Ty(target), args[0], name)
             for ty, at in ((target, args[0]), (source.name, args[1])):
                 if ty not in LANGUAGE_INTEGERS and ty not in self.generics:
                     self.fail("E380", f"{name} expects an integer type and an integer", at,
@@ -4836,6 +4869,7 @@ class Checker(ViewTypes):
             arity = 2 if name in INT_BINARY_INTRINSICS else 1
             if len(args) != arity: self.fail("E108", f"{name} expects {arity} operand{'s' if arity > 1 else ''}", n)
             ty = self.value_expr(args[0])
+            self.number_operand(ty, args[0], name)
             if ty.name in self.generics and name not in FLOAT_INTRINSICS:
                 # Checked again for each concrete type.
                 for arg in args[1:]: self.expect_type(ty, self.value_expr(arg), arg)
@@ -4870,6 +4904,7 @@ class Checker(ViewTypes):
             count = 3 if name == "load_le" else 4
             if len(args) != count: self.fail("E108", f"{name} expects {count} operands", n)
             target = args[1].value if args[1].kind == "name" else None
+            if target in self.generics: self.number_operand(Ty(target), args[1], name)
             if target not in self.generics and (target not in LANGUAGE_INTEGERS or INTEGER_TYPES[target].bits == 8):
                 self.fail("E380", f"{target or 'this'} is not an integer of 16, 32 or 64 bits", args[1],
                           "A single byte is an element: data[at].")
@@ -4904,6 +4939,7 @@ class Checker(ViewTypes):
             if name == "print":
                 for arg, ty in zip(args, types):
                     if is_id(ty): self.fail("E249", "An Id is not a number: print id_index(id)", arg)
+                    if ty.size is not None and ty.size in TOKEN_NUMBERS: self.fail(*TOKEN_NUMBERS[ty.size], arg)
                     if not self.printable(ty):
                         self.fail("E193", f"Cannot print {ty}; every field and variant payload must be printable", arg,
                                   "Handle error unions with try/catch, or match the enum and print its handled payload.")
@@ -4922,7 +4958,10 @@ class Checker(ViewTypes):
                     expected = enum_name(self, self.ret.size, n)
                     if types[0] == STRING:
                         self.fail("E316", f"An error is a value of an enum, not a string: fail with a variant of {expected}", args[0], NAME_THE_ERROR)
-                    self.fail("E312", f"fail expects a value of {expected}, found {enum_name(self, types[0], n)}", args[0])
+                    found = enum_name(self, types[0], n)
+                    self.fail("E312", f"fail expects a value of {expected}, found {found}", args[0],
+                              f"Only try turns one error into another: {expected} must include {found}. Move the call into a function "
+                              f"that returns {expected}!T with try in front of it, and catch the error of that function here.")
                 return self.ret
             if name == "sqrt" and len(args) == 1:
                 self.expect_type(FLOAT, types[0], args[0]); return FLOAT
@@ -5075,6 +5114,7 @@ class Checker(ViewTypes):
                 declaration = ", ".join(affine.describe(c) for c in fn.attrs.get("constraints", []))
                 self.fail("E182", f"Cannot prove compile-time requirements for {name} with {arguments}", n,
                           f"Required: {declaration}. Supply valid arguments or strengthen the caller's where constraints.")
+        if mapping and self.distinct: self.generic_calls.setdefault(self.current.value, []).append((name, mapping, n))
         if mapping: self.instances.add((name, tuple(str(mapping.get(p.value, "")) for p in params if p.attrs["comptime"])))
         return self.substitute(fn.attrs["return"], mapping)
     def host_file_call(self, name, args, n):
@@ -5084,17 +5124,19 @@ class Checker(ViewTypes):
         core.io turn it into their error enums."""
         if not (self.current is not None and self.current.attrs.get("core_module")):
             self.fail("E204", f"{name} is reserved to core.* modules", n, "Use core.fs or core.io with a host capability.")
-        arity = 1 if name in {"host_file_close", "host_stdin_read"} else 2
+        arity = {"host_file_close": 1, "host_file_sync": 1, "host_stdin_read": 1, "host_dir_create": 3, "host_dir_change": 3,
+                 "host_dir_rename": 3, "host_file_read_at": 3}.get(name, 2)
         if len(args) != arity: self.fail("E108", f"{name} expects {arity} argument{'s' if arity != 1 else ''}", n)
         if name == "host_stdin_read": return self.read_into_view(name, args[0])
-        if name == "host_file_open":
-            self.expect_type(Ty("slice", Ty("u8")), self.expr(args[0], readonly_slice=True), args[0])
-            self.expect_type(Ty("i32"), self.expr(args[1]), args[1])
-            return Ty("i32")
-        self.expect_type(Ty("i32"), self.expr(args[0]), args[0])
-        if name in {"host_dir_open", "host_dir_open_file", "host_file_write"}:
-            self.expect_type(Ty("slice", Ty("u8")), self.expr(args[1], readonly_slice=True), args[1])
-        elif name != "host_file_close": return self.read_into_view(name, args[1])
+        if name in {"host_file_read", "host_file_read_at", "host_dir_list"}:
+            self.expect_type(Ty("i32"), self.expr(args[0]), args[0])
+            if name == "host_file_read_at": self.expect_type(Ty("u64"), self.expr(args[2]), args[2])
+            return self.read_into_view(name, args[1])
+        # The places of the []u8 arguments; the others are i32.
+        texts = {"host_path_open": {0}, "host_dir_rename": {1, 2}}.get(name, {1})
+        for index, arg in enumerate(args):
+            if index in texts: self.expect_type(Ty("slice", Ty("u8")), self.expr(arg, readonly_slice=True), arg)
+            else: self.expect_type(Ty("i32"), self.expr(arg), arg)
         return Ty("i32")
     def read_into_view(self, name, target):
         if target.kind != "prefix" or target.value != "mut":

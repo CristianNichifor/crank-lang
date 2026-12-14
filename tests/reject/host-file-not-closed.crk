@@ -2,7 +2,7 @@
 import "core:host" as core_host
 import "core:fs"
 fn main(host: core_host.Host) -> fs.Error!void {
-    mut file = try fs.open_read(host.files, view("x"))
+    mut file = try fs.open_path(host.anywhere, view("x"))
     print(1)
     return
 }

@@ -61,7 +61,7 @@ DIRECT_REQUIRED = {
     "tests/pass/generic-view-records.crk", "tests/trap/generic-view-bounds.crk", "tests/pass/generic-view-results.crk", "tests/pass/view-value-arguments.crk", "tests/pass/error-builtins-views.crk",
     "tests/pass/view-operands.crk", "tests/pass/view-temporaries.crk", "tests/pass/view-defers.crk",
     "tests/pass/assign-element-value.crk", "tests/pass/assign-order.crk",
-    "tests/pass/view-redirects.crk", "tests/pass/task-view-batch.crk",
+    "tests/pass/view-redirects.crk", "tests/pass/view-redirect-writable.crk", "tests/pass/task-view-batch.crk",
     "tests/pass/task-shared-arena.crk", "tests/pass/task-wait-lowered.crk",
     "tests/pass/task-drop-output.crk",
     "tests/pass/view-catch-fallback.crk",

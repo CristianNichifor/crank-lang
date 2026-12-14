@@ -1,0 +1,7 @@
+// expect: E404
+// Only the operations of Key make a Key, also inside a generic function.
+distinct type Key = u8
+type Pair(comptime T: Type) { a: T, b: T }
+fn sum(comptime T: Type, pair: Pair(T)) -> T { return pair.a + pair.b }
+fn outer(comptime U: Type, a: U, b: U) -> U { return sum(Pair(U) { a, b }) }
+fn main() { print(Key.unwrap(outer(Key.wrap(3), Key.wrap(4)))) }

@@ -1,0 +1,4 @@
+// expect: E103
+fn main() {
+    print(int.truncate(u8, time.test_clock()))
+}

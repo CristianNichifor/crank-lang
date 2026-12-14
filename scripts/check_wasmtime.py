@@ -250,16 +250,21 @@ export extern "C" fn live()->usize {return live_allocations()}
 WASI_FILES = 'tests/fixtures/wasi-files.crk'
 WASI_CASES = [
     ('rplain.txt', b'plain\n\n'), ('fsub/deep.txt', b'deep\n\n'), ('dsub', b'deep\n\n'), ('lsub', b'fdeep.txt\nlup\n\n'),
-    ('cplain.txt', b'new\n\n'), ('csub/made', b'new\n\n'), ('nmade', b'\n'), ('nplain.txt', b'Failure.AlreadyExists\n'),
+    ('cplain.txt', b'new\n\n'), ('csub/made', b'new\n\n'), ('nmade', b'new\n\n'), ('nplain.txt', b'Failure.AlreadyExists\n'),
     ('rmissing', b'Failure.NotFound\n'), ('rsub', b'Failure.IsDirectory\n'), ('rplain.txt/x', b'Failure.NotDirectory\n'),
-    ('r../outside/secret', b'Failure.PermissionDenied\n'), ('r/etc/passwd', b'Failure.PermissionDenied\n'),
-    ('c../outside/secret', b'Failure.PermissionDenied\n'), ('rlink', b'Failure.SymbolicLink\n'), ('flink', b'Failure.SymbolicLink\n'),
+    ('r../outside/secret', b'Failure.NotGranted\n'), ('r/etc/passwd', b'Failure.NotGranted\n'),
+    ('c../outside/secret', b'Failure.PathEscapes\n'), ('rlink', b'Failure.SymbolicLink\n'), ('flink', b'Failure.SymbolicLink\n'),
     ('clink', b'Failure.SymbolicLink\n'), ('rsub/up/secret', b'Failure.SymbolicLink\n'), ('dsub/up', b'Failure.SymbolicLink\n'),
+    ('pplain.txt', b'next\n\n'), ('plink', b'Failure.SymbolicLink\n'), ('psub/up/secret', b'Failure.SymbolicLink\n'), ('knew', b'\n'),
+    ('xplain.txt', b'\n'), ('xsub/up', b'\n'), ('xsub/up/secret', b'Failure.SymbolicLink\n'), ('zsub', b'Failure.NotEmpty\n'),
+    ('mplain.txt>sub/deep.txt', b'\n'), ('mplain.txt>sub/up/secret', b'Failure.SymbolicLink\n'), ('s', b'Failure.SyncUnsupported\n'),
+    ('aplain.txt', b'plain\nmore\n\n'), ('amade', b'more\n\n'),
 ]
 
 
 # Programs that get their sample folder in the first round and no folder in the second.
-SHOWCASES = {'applications/link_check/main.crk': ([], 1), 'applications/search/main.crk': (['pump'], 0)}
+SHOWCASES = {'applications/link_check/main.crk': ([], 1), 'applications/search/main.crk': (['pump'], 0),
+             'applications/kv/main.crk': (['plants.kv', 'list'], 0)}
 
 
 def showcase_rounds(root, source):

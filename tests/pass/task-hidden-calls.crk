@@ -1,0 +1,108 @@
+// A task that reaches an effect through a call the source does not spell, or spells like a
+// builtin or a plain function, runs on its caller, also with threads.
+import "base:drop"
+import "base:mem"
+import "base:iter"
+error Error { include task.Error, include mem.Error, include mem.ArenaError }
+
+fn used(n: usize) -> Error!usize {
+    mut heap = system_allocator()
+    mut space = try arena(mut heap, 65536)
+    let part = try buffer_reserve(u8, mut space, n)
+    return part.len + n
+}
+
+// A trait method with the name of a function and one with the name of a builtin.
+fn scratch(n: usize) -> usize { return n }
+trait Odd {
+    fn scratch(self: ref Self) -> usize
+    fn sqrt(self: ref Self) -> usize
+}
+type Box { n: usize }
+impl Odd for Box {
+    fn scratch(self: ref Box) -> usize { return used(self.n) catch 7 }
+    fn sqrt(self: ref Box) -> usize { return used(self.n) catch 7 }
+}
+fn by_function_name(n: usize) -> usize {
+    mut t = scratch(0)
+    for i in 0..300 { t += Odd.scratch(Box { n }) }
+    return t
+}
+fn by_builtin_name(n: usize) -> usize {
+    mut t: usize = 0
+    for i in 0..300 { t += Odd.sqrt(Box { n }) }
+    return t
+}
+
+// The methods a for loop calls.
+type Ring { len: u64 }
+impl iter.Iter for Ring {
+    fn start(self: ref Ring) -> u64 { return 0 }
+    fn has_item(self: ref Ring, cursor: u64) -> bool { return cursor < self.len }
+    fn item(self: ref Ring, cursor: u64) -> u64 { return (used(3) catch 0) as u64 }
+    fn advance(self: ref Ring, cursor: u64) -> u64 { return cursor + 1 }
+}
+fn iterated(n: usize) -> usize {
+    mut t: usize = 0
+    let ring = Ring { len: 300 }
+    for x in ring { t += x as usize + n }
+    return t
+}
+
+// A bounded generic function, a closure and a Drop.
+fn generic(comptime T: Type, value: ref T) -> usize where T: Odd { return Odd.scratch(value) }
+fn bounded(n: usize) -> usize {
+    mut t: usize = 0
+    for i in 0..300 { t += generic(Box { n }) }
+    return t
+}
+fn each(n: usize, f: ref fn(usize) -> usize) -> usize {
+    mut t: usize = 0
+    for i in 0..300 { t += f(n) }
+    return t
+}
+fn closed(n: usize) -> usize { return each(n, fn (m) { return Odd.sqrt(Box { n: m }) }) }
+type Held { n: usize }
+impl drop.Drop for Held { fn drop(self: mut Held) { self.n = used(self.n) catch 0 } }
+fn dropped(n: usize) -> usize {
+    mut t: usize = 0
+    for i in 0..300 {
+        let held = Held { n }
+        t += held.n
+    }
+    return t
+}
+
+// The same shapes without an effect may use the pool.
+trait Even { fn scratch(self: ref Self) -> usize }
+impl Even for Ring { fn scratch(self: ref Ring) -> usize { return self.len as usize } }
+fn pure(n: usize) -> usize {
+    mut t: usize = 0
+    for i in 0..300 { t += Even.scratch(Ring { len: n as u64 }) }
+    return t
+}
+
+fn main() -> Error!void {
+    try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
+        let a = try spawn tasks, by_function_name(1)
+        let b = try spawn tasks, by_function_name(2)
+        let c = try spawn tasks, by_builtin_name(1)
+        let d = try spawn tasks, by_builtin_name(2)
+        let e = try spawn tasks, iterated(1)
+        let f = try spawn tasks, iterated(2)
+        let g = try spawn tasks, bounded(1)
+        let h = try spawn tasks, bounded(2)
+        let i = try spawn tasks, closed(1)
+        let j = try spawn tasks, closed(2)
+        let k = try spawn tasks, dropped(1)
+        let l = try spawn tasks, dropped(2)
+        print(try task.join(move a), try task.join(move b), try task.join(move c), try task.join(move d))
+        print(try task.join(move e), try task.join(move f), try task.join(move g), try task.join(move h))
+        print(try task.join(move i), try task.join(move j), try task.join(move k), try task.join(move l))
+    }
+    try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
+        let a = try spawn tasks, pure(1)
+        let b = try spawn tasks, pure(2)
+        print(try task.join(move a), try task.join(move b))
+    }
+}

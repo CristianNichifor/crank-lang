@@ -1,0 +1,19 @@
+// expect: E172
+// The slice is redirected in one step and read in the next.
+
+fn filled(n: usize) -> Buffer(u8) { mut heap = system_allocator() return buffer_fill(mut heap, n, 1 as u8) catch { return filled(n) } }
+fn grow(own: mut Buffer(u8)) { buffer_grow(mut own, 5000) catch { return } }
+
+fn rest(out: mut []u8) {
+    mut own = filled(4)
+    for i in 0..3 {
+        if i > 0 { out[0] = 3 }
+        out = own[0..]
+        if i == 1 { grow(mut own) }
+    }
+}
+
+fn main() {
+    mut bytes = [4]u8 { 0, 0, 0, 0 }
+    rest(mut bytes[0..])
+}

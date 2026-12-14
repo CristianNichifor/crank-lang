@@ -1,0 +1,5 @@
+// expect: E103
+fn main() -> task.Error!void {
+    let token = task.never_cancelled()
+    try task.check(int.checked_add(token, token) catch token)
+}

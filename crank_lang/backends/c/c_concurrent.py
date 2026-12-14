@@ -4,7 +4,7 @@ A C host may call the exports of a program from any number of threads at once.
 The runtime of such a program claims arena slots atomically, counts with atomics
 and keeps per-call state per thread. Every other program compiles the headers as
 they are, so its module.c and binaries do not change. That includes --threads
-without exports: a task that opens an arena runs on its caller (task_forms.py),
+without exports: a task that opens an arena runs on its caller (drop_calls.py),
 and c_runtime.h has the atomics that pooled tasks need.
 The edits apply after those of c_memory_limit.py, and each anchor must occur
 exactly once. Wasm memory is not shared, so Wasm keeps the plain code.
@@ -107,9 +107,6 @@ def concurrent_arena_runtime(text, memory_limit):
                      (RUNTIME / "c_arena_slots_runtime.h").read_text())
     text = wasm_only(name, text, "#ifndef UNI_REGION_ONLY\n" + unused + "uni_u64 uni_arena_create(",
                      unused + "void *uni_arena_allocate(")
-    text = replace_once(name, text, "    slot->backing=0; slot->budget=0; slot->used=0;\n",
-                        "    slot->backing=0; slot->budget=0; slot->used=0;\n"
-                        "#ifndef __wasm__\n    uni_arena_unclaim(slot);\n#endif\n")
     if memory_limit:
         text = replace_once(name, text, LIMIT_PLAIN, LIMIT_ATOMIC)
         allocated = "    block=malloc((size_t)(16+bytes));\n"

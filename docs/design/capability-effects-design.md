@@ -109,7 +109,8 @@ per component). This design adopts those path rules and makes them a type.
 
 | Kind | Capability types | Root |
 | --- | --- | --- |
-| `fs` | `DirCap`, `FileCap`; legacy `Files` | `host.fs` (a `DirCap` on the program's directory), `host.files` until removed |
+| `files` | `DirCap`, `FileCap` | `host.files` (a `DirCap` on the program's directory) |
+| `anywhere` | `AnywhereCap` | `host.anywhere` (any path of the host, as the user names it) |
 | `process` | `ProcessCap` | `host.process` |
 | `net` | `NetCap` | `host.net` |
 | `clock` | `MonotonicClock`, `WallClock` | `host.clock`, `host.wall_clock` |
@@ -253,11 +254,17 @@ export fn read_only(d: DirCap) -> DirCap
   with `path escapes directory`.
 - F4. The host receives segments. The native runtime walks them with one
   `openat` each; the private Wasm ABI gains `dir_open(handle, ptr, len)`
-  over the joined `SafePath` bytes, which P5 makes unambiguous. `file_open`
-  (HOST-ABI.md:33) stays for the legacy `Files` API only.
-- F5. `host.fs` is a `DirCap` on the process's working directory, minted
-  once. There is no API that opens an absolute path. A program that needs
-  `/etc` receives it from its embedder as a second preopen (later slice).
+  over the joined `SafePath` bytes, which P5 makes unambiguous.
+- F5. `host.files` is a `DirCap` on the process's working directory, minted
+  once. What the user names on the command line, an absolute path or one with
+  `..`, opens only through `host.anywhere`, a capability of its own under the
+  permission `anywhere`: a program without it stays beneath its directory, and
+  the check is E410. Under `--wasi` such a path must be in a directory that the
+  embedder gave.
+
+Built: section "Directories" of SPEC.md. The operations that take a `DirCap` are in
+`core:dir`, rights are read and write, and `Files` was removed with no deprecation
+(M5 without M3's W413, and no E416): nothing is kept for old sources before launch.
 
 ### 5.3 ProcessCap and NetCap
 
@@ -297,9 +304,9 @@ fn serve(root: ref DirCap, request: ref UntrustedText, space: mut Arena) -> Serv
 | --- | --- | --- |
 | M1 | `crank dev effects` reports kinds (`fs`, `process`, `net`, `clock`, `stdio`) and authority; schema `uni.function_effects` version 2 | nothing; version 1 fields stay |
 | M2 | E410 and E412 as warnings W411 for one release; `extern` without an `effects` clause warns W412 | nothing |
-| M3 | `core:path`, `DirCap`, `host.fs`; `Files` and `core.fs.read_file(ref Files, ...)` deprecated (W413) with `crank fix capabilities` rewriting literal-path calls to `DirCap` + parsed literal | nothing |
+| M3 | `core:path`, `DirCap`, `host.files` as a `DirCap` (done) | nothing |
 | M4 | W411 becomes E410/E412; `time.monotonic(host)` becomes `time.monotonic(ref host.clock)` | sources that ignored M2 warnings |
-| M5 | `Files`, `file_open` and the raw-path intrinsics removed | sources that ignored W413 |
+| M5 | `Files`, `file_open` and the raw-path intrinsics removed (done) | every source with `Files` |
 
 `ProcessCap` and `NetCap` are new, so their rules are errors from the
 start. Existing tests in `tests/reject/host-*.crk` keep their codes
@@ -361,12 +368,12 @@ takes E400-E409.
 | E413 | body exceeds its `effects(...)` assertion (function or module header) |
 | E414 | malformed `effects(...)` clause: unknown kind, duplicate kind |
 | E415 | string literal given to `path.parse` is not a valid path |
-| E416 | raw-path file API (`Files`, `file_open`) used after its removal |
+| E416 | not used: the raw-path `Files` API went without a warning release |
 | E417-E419 | reserved |
 | W410 | whole `Host` passed below `main`; pass the leaf |
 | W411 | E410 or E412 during the migration release |
 | W412 | `extern` declaration without an `effects` clause |
-| W413 | deprecated raw-path `Files` API; `crank fix capabilities` |
+| W413 | not used, as E416 |
 
 E141, E143, E144, E204 and E206 keep their meanings (SPEC.md:757-772).
 

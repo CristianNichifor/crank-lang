@@ -12,7 +12,7 @@ error Failure {
 fn main(host: core_host.Host) -> Failure!void {
     mut space = system_allocator()
     let path = try io.read_stream(host.stdin, mut space)
-    let bytes = try fs.read_file(host.files, mut space, path)
+    let bytes = try fs.read_path(host.anywhere, mut space, path)
     try io.write_stream(host.stdout, bytes)
     return
 }
