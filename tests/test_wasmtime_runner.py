@@ -5,12 +5,59 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import types
 import unittest
 from unittest.mock import patch
 
 HAS_WASMTIME=importlib.util.find_spec('wasmtime') is not None
 if HAS_WASMTIME:
     from scripts import check_wasmtime as runner
+
+
+class Trap(Exception):
+    trap_code = 'UNREACHABLE'
+
+
+class BuiltPrograms(unittest.TestCase):
+    """The runner stops at the first program that does not build, and only CI has Wasmtime."""
+
+    def test_every_group_builds_without_wasmtime(self):
+        engine = types.SimpleNamespace(__file__='none', Trap=Trap, TrapCode=types.SimpleNamespace(UNREACHABLE=Trap.trap_code))
+        path = Path(__file__).resolve().parents[1] / 'scripts/check_wasmtime.py'
+        spec = importlib.util.spec_from_file_location('check_wasmtime_without_engine', path)
+        script = importlib.util.module_from_spec(spec)
+        with patch.dict(sys.modules, wasmtime=engine), patch.object(sys, 'path', list(sys.path)):
+            spec.loader.exec_module(script)
+
+        class Guest:
+            """Takes every call as answered; only the trap group looks at an answer, the trap of at(3)."""
+            def __init__(self, out):
+                self.memory_limits = script.memory_limits(out / 'module.wasm')
+                self.abi = json.loads((out / 'module.json').read_text())
+
+            def call(self, name='__run', args=(), data=b''):
+                if name not in self.abi: raise KeyError(name)
+                self.consumed = len(data)
+                if args == (3,): raise Trap()
+                return 0, b''
+
+        kept, checked = script.check, []
+
+        def check(label, actual, expected):
+            if label[-1] == 'memory': kept(label, actual, expected)
+            checked.append(label)
+
+        with (tempfile.TemporaryDirectory() as folder, patch.object(script, 'Guest', Guest), patch.object(script, 'check', check),
+              patch.object(script, 'wasi_command', lambda *args, **options: [sys.executable, '-c', '']),
+              patch.object(script.importlib.metadata, 'version', lambda name: 'none'), patch('builtins.print')):
+            for group in script.GROUPS:
+                with self.subTest(group):
+                    dest = Path(folder) / group
+                    checked.clear()
+                    with patch.object(sys, 'argv', ['check_wasmtime', '--group', group, '--output-dir', str(dest)]): script.main()
+                    variants = json.loads((dest / 'report.json').read_text())['variants']
+                    self.assertEqual({variant['backend'] for variant in variants}, {'direct', 'clang'})
+                    self.assertTrue(checked)
 
 
 @unittest.skipUnless(HAS_WASMTIME,'standalone Wasmtime Python bindings unavailable')

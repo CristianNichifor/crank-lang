@@ -233,8 +233,8 @@ fn work()->Error!i32 {
     mut words=try set.create(mut a,1)
     assert(try set.insert(mut words,view([1]u8{120})))
     assert(set.has(mut words,view([1]u8{120})))
-    let text=try text.from_slice(mut a,view([2]u8{65,66}))
-    let bytes=core_text.into_bytes(move text) assert_eq(bytes[1],66 as u8)
+    let word=try text.from_slice(mut a,view([2]u8{65,66}))
+    let bytes=core_text.into_bytes(move word) assert_eq(bytes[1],66 as u8)
     mut bb=try bytebuf_with_capacity(mut a,0)
     try bytebuf_append_slice(mut bb,view([1]u8{42}))
     let out=bytebuf_into_bytes(move bb) let answer=out[0] as i32
