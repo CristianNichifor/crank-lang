@@ -2938,9 +2938,14 @@ try task_scope tasks = task.scope(task.sequential(), task.Policy.fail_fast) {
   given an `Arena`, an `Allocator` or an owner allocated from the arena of a
   pending one, or that reads `live_allocations()`; a parameter stands for
   every arena the program passes it. The system heap is thread-safe: spawns
-  that use only it, or arenas of their own, stay together. A task that may
-  destroy a value whose `Drop` body prints, or has another effect a second task
-  can see, runs on the caller, so its output keeps the sequential order. With
+  that use only it, or arenas of their own, stay together. A
+  task runs beside others only when the compiler knows everything that it reaches:
+  computation, and storage from the system heap or an allocator it was given. A
+  task that may print, open an arena or have another effect a second task can see
+  runs on the caller, so its output keeps the sequential order. It counts also
+  when the source does not show the call: a trait method, the methods of a `for`
+  loop, a generic function, a closure or a `Drop` body. A call of a function
+  that only the running program knows keeps the task on the caller too. With
   `--memory-limit` every task runs on the caller, since which allocation meets
   the bound depends on their order. The `module.so` of such a build stays loaded
   after `dlclose`, because its workers never end.
