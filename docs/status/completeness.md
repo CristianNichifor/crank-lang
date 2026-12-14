@@ -128,7 +128,7 @@ in the C, Rust, Go, Zig, Odin and Swift columns is **(general knowledge)**.
 | Language server | have | `crank lsp` (#136): diagnostics, hover, rename, completion, formatting | clangd | rust-analyzer | gopls | zls | ols | sourcekit-lsp |
 | Formatter | have | `crank fmt`, `crank_lang/tooling/source_formatter.py`, format workflow | clang-format | rustfmt | gofmt | `zig fmt` | odinfmt | swift-format |
 | Test runner | have | `test` blocks on four backends, `--filter`, `traps`, leak check (SPEC.md, "Tests"); no fuzzing or coverage | none | `cargo test` | `go test`, fuzzing | `zig test`, leak check | `core:testing` | XCTest |
-| Debugger | partial | debug builds, and C libraries in every build, name the `.crk` line of a trap; emitted C built with `-g`, no mapping to `.crk` lines (`feat/debug-lines`); no DWARF from Direct Wasm | gdb | gdb, lldb | delve | lldb | debuggers via PDB/DWARF | lldb |
+| Debugger | partial | debug builds, and C libraries in every build, name the `.crk` line of a trap; emitted C built with `-g` (a release build records lines only, no variables), no mapping to `.crk` lines (`feat/debug-lines`); no DWARF from Direct Wasm | gdb | gdb, lldb | delve | lldb | debuggers via PDB/DWARF | lldb |
 | Profiler | have | `crank profile --alloc / --functions / --compiler` | perf | perf | pprof | perf | external | Instruments |
 | Standard library breadth | partial | map, set, list, pool, option, sort, text, parse, format, path, dir, fs, io, host; no process, net, random, JSON or regex module | libc | large | very large | large | large | large |
 | Compile speed | missing | 0.96-1.15 s per native build against 0.08-0.34 s for C (run 49266380539, 2026-12-14) | fast | slow | very fast | slow | fast | slow |
