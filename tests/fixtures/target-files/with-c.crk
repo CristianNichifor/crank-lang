@@ -1,0 +1,3 @@
+import absolute.{absolute}
+
+fn main() { print(absolute(-7)) }

@@ -171,9 +171,10 @@ def run_cachegrind(root, workload, key, expected, out):
     out.mkdir(parents=True, exist_ok=True)
     data = out / f'{workload}.{key}.cachegrind.out'
     program = root / workload / key / 'program'
-    run = subprocess.run(['valgrind', '--tool=cachegrind', '--cache-sim=yes', '--branch-sim=yes', *CACHES,
-                          f'--cachegrind-out-file={data}', str(program)],
-                         input=(root / workload / 'input').read_bytes(), capture_output=True, timeout=3600)
+    with open(root / workload / 'input', 'rb') as stdin:  # not a pipe: its reads, and so the count, vary
+        run = subprocess.run(['valgrind', '--tool=cachegrind', '--cache-sim=yes', '--branch-sim=yes', *CACHES,
+                              f'--cachegrind-out-file={data}', str(program)],
+                             stdin=stdin, capture_output=True, timeout=3600)
     if (run.returncode, run.stdout.decode('ascii', 'replace')) != (expected['status'], expected['stdout']):
         raise SystemExit(f'{workload}/{key} under cachegrind: wrong output\n{run.stderr.decode()[-2000:]}')
     annotate = subprocess.run(['cg_annotate', str(data)], capture_output=True, text=True)

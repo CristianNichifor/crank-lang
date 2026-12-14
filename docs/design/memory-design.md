@@ -25,11 +25,11 @@ without a citation is a decision or a plan, not a description of what exists.
 
 ## What exists today
 
-### Providers and the default domain
+### Providers and the system heap
 
-- The default domain is implicit. `buffer`, `buffer_fill`, `buffer_reserve`
-  and `clone` allocate from an allocator with process or Wasm-instance
-  lifetime (`SPEC.md:520`).
+- `buffer`, `buffer_fill`, `buffer_reserve`, `clone` and `slab_reserve` name their
+  allocator (D3); none falls back to the system heap. The system heap has process
+  or Wasm-instance lifetime.
 - Native C calls `malloc` (`runtime/c/c_runtime.h:171`). Clang Wasm keeps a free list
   of `{size, next, free}` blocks over linear memory (`runtime/c/c_runtime.h:123`).
   Direct Wasm has its own allocator and grows memory when no block fits
@@ -96,7 +96,7 @@ without a citation is a decision or a plan, not a description of what exists.
 
 ### Failure
 
-- Allocating operations return `E!T` (for example `allocator_reserve`,
+- Allocating operations return `E!T` (for example `buffer_reserve`,
   `crank_lang/frontend/frontend.py:1682`); ignoring an error value is rejected (`SPEC.md:506`). Failed growth leaves the old contents,
   descriptor and bump position unchanged (`docs/reference/arenas.md:62`).
 - Language errors unwind and release owners. Traps do not unwind and give no
@@ -124,13 +124,12 @@ the freestanding profile.**
 | Primitive | Collection | Reason |
 | --- | --- | --- |
 | `Allocator` (borrowed authority) | `base:` | A type and a calling rule; no storage of its own |
-| `allocator_reserve`, `allocator_bytebuf_with_capacity` | `base:` | Work with any provider, including a fixed region |
+| `buffer`, `buffer_fill`, `buffer_reserve`, `clone`, `slab_reserve`, `allocator_bytebuf_with_capacity` | `base:` | Work with any provider, including a fixed region |
 | `Arena`, `arena_from_slice`, `arena_reserve`, `arena_remaining`, `arena_reset` | `base:` | Fixed backing needs no heap (`docs/reference/fixed-regions.md:5`) |
 | `Buffer`, `ByteBuf`, slices, `E!T`, `Slab`/`Id` when merged | `base:` | Storage shapes; their fresh storage comes from the authority passed in |
-| Pool | `base:pool` | After it takes an allocator; today it calls `buffer_reserve` (`core/pool.crk:24`), so today it is hosted |
+| Pool, FixedBuffer | `base:pool`, `base:fixed_buffers` | Their storage comes from the allocator passed in |
 | `system_allocator()`, `SystemAllocator` | `core:mem` | `malloc` on native, `memory.grow` on Wasm |
 | `arena(bytes)` | `core:mem` | Its backing is a system allocation (`runtime/c/c_arena_runtime.h:93`) |
-| `buffer`, `buffer_fill`, `buffer_reserve`, `clone` | `core:mem` | Shorthand for the system provider (`SPEC.md:520`) |
 | `native_allocator`, `NativeAllocator` | `vendor:` wrappers only, when one ships | Needs `unsafe` and a C descriptor (`crank_lang/frontend/frontend.py:1657`) |
 
 Module rules that bear on this design (owner decisions, 2026-12-10; none is
@@ -172,7 +171,7 @@ Mapping of today's files, for planning only:
 
 | File today | Target |
 | --- | --- |
-| `core/pool.crk` | `base:pool` once rule 1 holds |
+| `core/pool.crk` | `base:pool`; rule 1 holds |
 | `core/owned_list.crk`, `core/map.crk`, `core/key_map.crk`, `core/set.crk`, `core/key_set.crk` | `core:collections/<name>`, for example `core:collections/map`; their `_in` functions already satisfy rule 2 |
 | `core/text.crk`, `core/arena_text.crk`, `core/utf8.crk` | `core:text` |
 | `core/bytes.crk`, `core/bytebuf.crk`, `core/arena_bytebuf.crk` | `core:bytes` |
@@ -197,8 +196,12 @@ Mapping of today's files, for planning only:
 - Authority cannot be copied, returned, stored, compared or deferred
   (`SPEC.md:842`). This stays: an allocator is a borrowed right, not a value.
 
-Cost when unused: a program that never names an authority keeps its current
-code. The claim is checked by artifact comparison, as
+- The storage builtins follow the same order: types, the allocator, then
+  values, as in `buffer(T, mut allocator, length)` and
+  `clone(mut allocator, value)`. None has a form without an allocator.
+
+Cost when unused: a program that names only the system heap calls it directly
+and keeps the code it had before the argument existed. The claim is checked by artifact comparison, as
 `docs/reference/arenas.md:84` already requires.
 
 ## D4, D5: resource profiles
@@ -259,7 +262,7 @@ fail.
 
 | Operation | Form |
 | --- | --- |
-| Create storage: `arena`, `arena_from_slice`, `buffer`, `buffer_reserve`, `buffer_fill`, `clone`, `allocator_reserve`, `arena_reserve`, `slab_reserve`, every library constructor | `E!T`, `try` at the call |
+| Create storage: `arena`, `arena_from_slice`, `buffer`, `buffer_reserve`, `buffer_fill`, `clone`, `arena_reserve`, `slab_reserve`, every library constructor | `E!T`, `try` at the call |
 | Append to an existing container: `buffer_push`, ByteBuf appends, `slab_push`, map and set insert | `E!T`, `try` at the call |
 | Trap (bounds, overflow, stale arena token) | no unwinding; the instance is not reused, unchanged (`docs/reference/arenas.md:77`) |
 
@@ -274,7 +277,7 @@ fail.
 ### Where the speed comes from
 
 1. **Visible reserve.** The program states its capacity in source, as
-   `try slab_reserve(Node, n)`, so later pushes fall on the fast path of the
+   `try slab_reserve(Node, mut allocator, n)`, so later pushes fall on the fast path of the
    capacity compare.
 2. **Compiler proofs.** A proof removes a check the program has already paid
    for: the slab brand proof drops the index check
@@ -364,7 +367,7 @@ target, a total-memory proof that includes stack depth.
 | 1 | `bounded` profile name and `--memory-limit <bytes with units>` on Wasm, with `--wasm-memory-pages` as its alias | nothing |
 | 2 | Native and interpreter live-byte limit; exhaustion fixtures | 1 |
 | 3 | Evidence file fields; byte-identity test for the default profile | 1 |
-| 4 | `base:pool` over `allocator: mut Allocator`; freestanding build test | collections landing |
+| 4 | `base:pool` over `allocator: mut Allocator`; freestanding build test: done | collections landing |
 | 5 | `IO` capability | host ABI design |
 | 6 | Reserve-covers-push proof, only if a program shows a measured gain under `tools/bench/bench_changed.py --max-count-increase 1` | a measured candidate |
 

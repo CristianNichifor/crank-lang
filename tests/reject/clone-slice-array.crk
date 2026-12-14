@@ -2,6 +2,7 @@
 import "base:mem"
 
 fn main() -> mem.Error!void {
+    mut heap = system_allocator()
     let items = [2]u8 { 1, 2 }
-    let again = try clone(items)
+    let again = try clone(mut heap, items)
 }

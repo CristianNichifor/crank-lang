@@ -8,6 +8,7 @@ import tempfile
 import unittest
 
 from crank_lang.backends.c.backend import CBackend, build
+from crank_lang.frontend.modules import compile_path
 from tools.checks.conformance import checked
 
 SHAPES = '''import "base:iter"
@@ -121,6 +122,21 @@ pub fn added(w: []u8) -> New { return New { q: tag(), w: w } }
         lines = PROGRAM['app/main.crk'].split('\n')
         self.assertEqual(self.edited({'app/main.crk': '\n'.join([*reversed(lines[:6]), *lines[6:]])}), set())
 
+    def test_modules_of_one_name_keep_their_folders_without_a_collection(self):
+        # No import of a collection: all names come from the entry's folder.
+        files = {f'app/{folder}/util.crk': f'pub fn {folder}() -> i32 {{ return tag() }}\nfn tag() -> i32 {{ return {value} }}\n'
+                 for folder, value in (('one', 1), ('two', 2))}
+        files['app/one/near.crk'] = 'import util.{one}\npub fn near() -> i32 { return one() }\n'
+        imports = ['import one.near.{near}\n', 'import one.util.{one}\n', 'import two.util.{two}\n']
+        with tempfile.TemporaryDirectory() as folder:
+            made = []
+            for lines in (imports, imports[::-1]):
+                write(folder, files | {'app/main.crk': ''.join(lines) + 'fn main() { print(near(), one(), two()) }\n'})
+                made.append(emitted(folder)[2])
+                names = compile_path(Path(folder, 'app/main.crk'))[0].attrs['module_names']
+                self.assertEqual(sorted(names), ['', 'one/near', 'one/util', 'two/util'])
+            self.assertEqual(changed(*made), set())
+
     def test_a_new_instance_changes_the_units_that_use_and_hold_it_and_no_name(self):
         edit = {'app/main.crk': PROGRAM['app/main.crk'].replace('print(first(i32,', 'print(first(u16, Pair(u16) { a: 9, b: 9 }), first(i32,')}
         self.assertEqual(self.edited(edit), {'app/two/util.crk', 'app/main.crk'})
@@ -196,7 +212,8 @@ import project.left.{left, add}
 import project.right.{right, sum}
 error Error { include mem.Error, include mem.SlabError }
 fn main() -> Error!void {
-    mut nodes = try slab_reserve(Node, 2)
+    mut heap = system_allocator()
+    mut nodes = try slab_reserve(Node, mut heap, 2)
     let last = try add(mut nodes, 1, Link.End)
     let first = try add(mut nodes, 20, Link.Next { id: last })
     print(right(left(5)), sum(nodes, first))

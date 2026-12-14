@@ -9,7 +9,8 @@ fn size(n: ref Next) -> u8 {
     }
 }
 fn main() -> mem.Error!void {
-    mut xs = try buffer_reserve(u8, 4)
+    mut heap = system_allocator()
+    mut xs = try buffer_reserve(u8, mut heap, 4)
     let next = Next.Line(xs[0..])
     try buffer_push(mut xs, size(next))
 }

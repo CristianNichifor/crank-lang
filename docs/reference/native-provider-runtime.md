@@ -13,7 +13,7 @@ extern "C" allocator custom_storage;
 fn main() -> mem.Error!void {
     unsafe {
         mut storage = try native_allocator(custom_storage)
-        mut bytes = try allocator_reserve(mut storage, u8, 8)
+        mut bytes = try buffer_reserve(u8, mut storage, 8)
         try buffer_push(mut bytes, 42 as u8)
         assert_eq(bytes[0], 42 as u8)
     }

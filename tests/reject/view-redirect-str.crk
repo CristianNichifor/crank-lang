@@ -1,0 +1,6 @@
+// expect: E171
+fn redirect(rest: mut []u8, name: str) { rest = view(name) }
+fn main() {
+    mut data = [2]u8 { 1, 2 }
+    redirect(mut data, "abc")
+}

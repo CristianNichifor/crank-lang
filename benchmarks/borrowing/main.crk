@@ -68,7 +68,8 @@ fn read_phase(map: ref core_map.Map(Parcel), list: ref owned_list.List(Parcel), 
 // Buffer before the identical digest. No UTF-8 validation or changed fold order.
 // This measures allocation/copy work; it is not a compiler or locking comparison.
 fn bytes_digest_clone(digest: u64, bytes: []u8) -> Error!u64 {
-    mut copy = try buffer(u8, bytes.len)
+    mut heap = system_allocator()
+    mut copy = try buffer(u8, mut heap, bytes.len)
     for index in 0..bytes.len {
         copy[index] = bytes[index]
     }

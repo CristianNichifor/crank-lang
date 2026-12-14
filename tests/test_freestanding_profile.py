@@ -63,7 +63,7 @@ PURE = """
     fn main() -> Error!i32 { return try answer(-1) }
     test "pure export" { assert_eq(probe(38), 42) }
     fn __test_unreachable() { print(live_allocations()) }
-    fn unused() -> Error!Buffer(u8) { return try buffer(u8, 8) }
+    fn unused() -> Error!Buffer(u8) { mut heap = system_allocator() return try buffer(u8, mut heap, 8) }
 """
 
 
@@ -171,7 +171,7 @@ export extern "C" fn probe() -> i32 { return leaf() }
                 fn hidden() -> usize { return live_allocations() }
                 fn main() { defer log_row(Row {n: hidden()}) }
             """,
-            'constant branch': 'fn main() { if false { let b = buffer_fill(0, true) } }',
+            'constant branch': 'fn main() { mut heap = system_allocator() if false { let b = buffer_fill(mut heap, 0, true) } }',
             'short circuit rhs': 'fn main() { assert(true or live_allocations() == 0) }',
             'IO marker alone': 'fn main(host: Host) { with IO = stdio(host) {} }',
             'IO token hidden inside data': 'type R { io: IO } fn main(host: Host) { let r = R {io: stdio(host)} }',

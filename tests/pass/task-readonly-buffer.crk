@@ -2,7 +2,8 @@
 import "base:mem"
 
 fn filled(count: usize, seed: u8) -> mem.Error!Buffer(u8) {
-    mut bytes = try buffer(u8, count)
+    mut heap = system_allocator()
+    mut bytes = try buffer(u8, mut heap, count)
     for i in 0..count { bytes[i] = seed }
     return move bytes
 }
@@ -20,7 +21,8 @@ fn both(sizes: ref Buffer(usize)) -> mem.Error!i64 {
 }
 
 fn main() -> mem.Error!void {
-    mut sizes = try buffer(usize, 2)
+    mut heap = system_allocator()
+    mut sizes = try buffer(usize, mut heap, 2)
     sizes[0] = 5
     sizes[1] = 6
     print(try both(ref sizes))

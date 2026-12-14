@@ -296,7 +296,7 @@ class GenericDataTests(unittest.TestCase):
             ('pub enum Wrapped(comptime A:Type){Empty}\n'
              'fn bad(e:Wrapped(Secret)){match e { Wrapped(Secret).Empty {} }}', 'type Secret{y:i32}'),
             ('import "base:mem"\npub error Error { include mem.Error }\npub type Wrapped(comptime A:Type){x:A}\n'
-             'fn bad()->Error!void {let rows=try buffer_reserve(Wrapped(Secret),1) return}',
+             'fn bad()->Error!void { mut heap = system_allocator() let rows=try buffer_reserve(Wrapped(Secret),mut heap,1) return}',
              'type Secret{bytes:Buffer(u8)}'),
         ]
         for lib, secret in cases:

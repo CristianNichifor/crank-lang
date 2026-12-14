@@ -1,7 +1,8 @@
 import "base:mem"
 
 fn recovered() -> mem.Error!Buffer(u8) {
-    let value = buffer(u8, 1000000000) catch try buffer(u8, 2)
+    mut heap = system_allocator()
+    let value = buffer(u8, mut heap, 1000000000) catch try buffer(u8, mut heap, 2)
     return move value
 }
 fn test_recovery() -> mem.Error!i32 {
@@ -9,7 +10,8 @@ fn test_recovery() -> mem.Error!i32 {
     return value.len as i32
 }
 fn make_two() -> mem.Error![2]Buffer(u8) {
-    return [2]Buffer(u8) { try buffer(u8, 2), try buffer(u8, 3) }
+    mut heap = system_allocator()
+    return [2]Buffer(u8) { try buffer(u8, mut heap, 2), try buffer(u8, mut heap, 3) }
 }
 fn use_two() -> mem.Error!void {
     let data = try make_two()

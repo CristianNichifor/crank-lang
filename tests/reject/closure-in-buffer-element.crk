@@ -2,6 +2,7 @@
 import "base:mem"
 
 fn main() -> mem.ArenaError!void {
+    mut heap = system_allocator()
     mut space = try arena(256)
-    mut all = try buffer_reserve(own fn(i32) -> i32, 2)
+    mut all = try buffer_reserve(own fn(i32) -> i32, mut heap, 2)
 }

@@ -31,7 +31,7 @@ export fn parse(space: mut Allocator, raw: []u8) -> Error!Path {
         try check_segment(raw[start..end])
         start = end + 1
     }
-    mut bytes = try allocator_reserve(mut space, u8, raw.len)
+    mut bytes = try buffer_reserve(u8, mut space, raw.len)
     for byte in raw { try buffer_push(mut bytes, byte) }
     return Path.wrap(move bytes)
 }
@@ -40,7 +40,7 @@ export fn parse(space: mut Allocator, raw: []u8) -> Error!Path {
 export fn join(space: mut Allocator, base: ref Path, rest: ref Path) -> mem.Error!Path {
     let head = as_bytes(base)
     let tail = as_bytes(rest)
-    mut bytes = try allocator_reserve(mut space, u8, head.len + 1 + tail.len)
+    mut bytes = try buffer_reserve(u8, mut space, head.len + 1 + tail.len)
     for byte in head { try buffer_push(mut bytes, byte) }
     try buffer_push(mut bytes, 47)
     for byte in tail { try buffer_push(mut bytes, byte) }

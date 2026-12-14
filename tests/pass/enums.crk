@@ -43,27 +43,29 @@ fn deferred(packet: Packet) {
     }
 }
 fn owning() -> Error!void {
-    let buffer_one = try buffer(u8, 3)
+    mut heap = system_allocator()
+    let buffer_one = try buffer(u8, mut heap, 3)
     let packet = Packet.Bytes(move buffer_one)
     let extracted = try take(move packet)
     inspect(extracted)
     assert(live_allocations() == 0)
 
-    let a = try buffer(u8, 2)
-    let b = try buffer(u8, 5)
+    let a = try buffer(u8, mut heap, 2)
+    let b = try buffer(u8, mut heap, 5)
     let pair_packet = Packet.Pair(Pair {first: move a, second: move b})
-    let fallback = take(move pair_packet) catch try buffer(u8, 3)
+    let fallback = take(move pair_packet) catch try buffer(u8, mut heap, 3)
     inspect(fallback)
     assert(live_allocations() == 0)
 
-    deferred(Packet.Bytes(try buffer(u8, 3)))
+    deferred(Packet.Bytes(try buffer(u8, mut heap, 3)))
     assert(live_allocations() == 0)
 }
 fn loop_cleanup() -> Error!void {
+    mut heap = system_allocator()
     mut count = 0
     while count < 4 {
         count += 1
-        let packet = Packet.Bytes(try buffer(u8, 3))
+        let packet = Packet.Bytes(try buffer(u8, mut heap, 3))
         match move packet {
             Packet.Empty { break }
             Packet.Bytes(bytes) {
@@ -79,7 +81,8 @@ fn loop_cleanup() -> Error!void {
     assert(live_allocations() == 0)
 }
 fn nested() -> Error!void {
-    let wrapped = Envelope.Inner(Packet.Bytes(try buffer(u8, 3)))
+    mut heap = system_allocator()
+    let wrapped = Envelope.Inner(Packet.Bytes(try buffer(u8, mut heap, 3)))
     match move wrapped {
         Envelope.Inner(inner) { deferred(move inner) }
         Envelope.None {}
@@ -87,8 +90,9 @@ fn nested() -> Error!void {
     assert(live_allocations() == 0)
 }
 fn compare_owners() -> Error!void {
-    let first = Packet.Bytes(try buffer(u8, 3))
-    let second = Packet.Bytes(try buffer(u8, 3))
+    mut heap = system_allocator()
+    let first = Packet.Bytes(try buffer(u8, mut heap, 3))
+    let second = Packet.Bytes(try buffer(u8, mut heap, 3))
     assert(first == second)
     assert(first != Packet.Empty)
     assert(Packet.Count(5) != second)
@@ -147,8 +151,9 @@ fn choose_view(mode: Mode, a: []i32, b: []i32) -> []i32 {
     match mode { Mode.Off { return a } Mode.On { return b } }
 }
 fn shadow() -> Error!void {
+    mut heap = system_allocator()
     let bytes = 9
-    let packet = Packet.Bytes(try buffer(u8, 3))
+    let packet = Packet.Bytes(try buffer(u8, mut heap, 3))
     match move packet {
         Packet.Empty {}
         Packet.Bytes(bytes) {
@@ -158,7 +163,7 @@ fn shadow() -> Error!void {
         Packet.Count(_) {}
     }
     assert(bytes == 9)
-    Packet.Bytes(try buffer(u8, 3))
+    Packet.Bytes(try buffer(u8, mut heap, 3))
     assert(live_allocations() == 0)
 }
 test "matches preserve generic specialization and returned view origins" {
@@ -171,8 +176,9 @@ test "matches preserve generic specialization and returned view origins" {
     assert(a[0] == 9)
 }
 test "owning error payloads and shadowed pattern bindings clean correctly" {
-    consume_attempt(Attempt.Data(buffer(u8, 3))) catch assert(false)
-    consume_attempt(Attempt.Data(buffer(u8, 67108865))) catch assert(true)
+    mut heap = system_allocator()
+    consume_attempt(Attempt.Data(buffer(u8, mut heap, 3))) catch assert(false)
+    consume_attempt(Attempt.Data(buffer(u8, mut heap, 67108865))) catch assert(true)
     shadow() catch assert(false)
     assert(live_allocations() == 0)
 }

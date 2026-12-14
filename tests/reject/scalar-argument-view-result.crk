@@ -5,7 +5,8 @@ type Rec { text: []u8, end: usize }
 fn rec(text: []u8) -> mem.Error!Rec { return Rec { text: text, end: text.len } }
 fn touch(xs: mut Buffer(u8), n: usize) { xs[0] = n as u8 }
 fn main() -> mem.Error!void {
-    mut xs = try clone(view("abc"))
+    mut heap = system_allocator()
+    mut xs = try clone(mut heap, view("abc"))
     let r = try rec(view(xs))
     touch(mut xs, r.end)
 }

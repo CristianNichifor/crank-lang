@@ -115,8 +115,9 @@ class ByteBufTests(unittest.TestCase):
             import "base:mem"
             fn oom()->mem.Error!void {fail mem.Error.OutOfMemory}
             fn work()->ProgramError!i32 {
+                mut heap = system_allocator()
                 mut b=try bytebuf.with_capacity(24000)
-                let chunk=try buffer_fill(1000,7 as u8)
+                let chunk=try buffer_fill(mut heap,1000,7 as u8)
                 mut n=0
                 while n<24 { try bytebuf.append_slice(mut b,chunk) n+=1 }
                 // A 48000-byte slab cannot coexist with the current 24000.
@@ -139,8 +140,9 @@ class ByteBufTests(unittest.TestCase):
                 return v
             }
             fn finish_full()->ProgramError!i32 {
+                mut heap = system_allocator()
                 mut b=try bytebuf.with_capacity(40000)
-                let chunk=try buffer_fill(1000,19 as u8)
+                let chunk=try buffer_fill(mut heap,1000,19 as u8)
                 mut n=0
                 while n<30 {try bytebuf.append_slice(mut b,chunk) n+=1}
                 // There is no room in this guest for a copy-to-fit allocation.
@@ -279,7 +281,7 @@ error Error { include mem.Error }
             ('let exposed=view(b)', 'E103'),
             ('let same=b==b', 'E122'),
             ('print(b)', 'E193'),
-            ('let dup=try clone(b)', 'E103'),
+            ('mut heap=system_allocator() let dup=try clone(mut heap, b)', 'E103'),
             ('let r=token(ByteBuf)', 'E130'),
             ('try bytebuf.append_slice(mut state.sink,tail(state.input))', 'E112'),
             ('let aliased=tail(state.input) try bytebuf.append_slice(mut state.sink,aliased)', 'E172'),

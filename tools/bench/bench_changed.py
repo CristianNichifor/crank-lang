@@ -794,7 +794,8 @@ def changed_files(base, candidate_commit=None, candidate_dir=None):
 
 
 def tool_identity():
-    identity = {'python': sys.version.split()[0]}
+    # A cached base counted by another profiler is not comparable.
+    identity = {'python': sys.version.split()[0], 'native profiler': _sha(NATIVE_PROFILER)}
     for name, args in (('node', ['--version']), ('clang', ['--version'])):
         try:
             identity[name] = subprocess.run([name, *args], capture_output=True, text=True).stdout.splitlines()[0]

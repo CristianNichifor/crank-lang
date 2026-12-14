@@ -48,7 +48,7 @@ int main(int argc, char **argv) { int64_t x[1] = {argc}; return (int)go(x); }
             self.assertEqual(done.returncode, 0, done.stderr)
         source = 'import "base:mem"\nerror Error { include mem.Error }\n' + ''.join(f'extern "C" fn set_{ty}(v: mut []{ty}) -> void;\n'
                          f'fn go_{ty}(v: mut []{ty}) -> {ty} {{ v[0] = 1 unsafe {{ set_{ty}(mut v) }} return v[0] }}\n' for ty in types)
-        source += ('fn run() -> Error!void {\n' + ''.join(f'    mut {ty}_row = try buffer({ty}, 2)\n    print(go_{ty}(mut {ty}_row))\n' for ty in types)
+        source += ('fn run() -> Error!void {\n    mut heap = system_allocator()\n' + ''.join(f'    mut {ty}_row = try buffer({ty}, mut heap, 2)\n    print(go_{ty}(mut {ty}_row))\n' for ty in types)
                    + '}\nfn main() { run() catch |_e| { return } }\n')
         # Clang's own LTO inlines the C stores, and needs no tool beyond lld.
         self.built('lto', source, '--release', '--foreign-object', 'set.o')

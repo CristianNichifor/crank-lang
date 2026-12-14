@@ -71,7 +71,8 @@ fn show_again(text: []u8, stack: mut Buffer(u64)) {
 }
 
 fn run() -> mem.Error!void {
-    mut stack = try buffer_reserve(u64, 1)
+    mut heap = system_allocator()
+    mut stack = try buffer_reserve(u64, mut heap, 1)
     show_maybe("abc", mut stack)
     show_again("abc", mut stack)
     for at in [4]u64 { 2, 3, 9, 1 } {

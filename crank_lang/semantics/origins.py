@@ -4,8 +4,8 @@ A returned view may originate only from read-only slice parameters. Local views
 pin all possible backing bindings until their final use. The analysis is deliberately
 conservative about branches, loops, fields of the same root, and ambient contexts.
 """
-from collections import defaultdict, deque
 from crank_lang.frontend.frontend import BOOL, NUMBERS, VOID, borrowed_type, fallible_view, holds_view, is_slab, Fault, BUFFER_MUTATION_INTRINSICS, TYPE_OPERAND_POSITIONS, BYTEBUF_MUTATION_INTRINSICS, ARENA_INTRINSICS, ALLOCATOR_INTRINSICS
+from crank_lang.semantics.arena_provenance import scc_order
 from crank_lang.semantics.liveness import effective_live, expression_children
 from crank_lang.semantics.ownership import owns
 
@@ -17,6 +17,9 @@ EXPIRED = -3
 UNSAFE_BLOCK = -4
 # The bytes of a string literal, which live for the whole program.
 STATIC = -5
+# The result of a call to a function of which no return is known yet, while the
+# summaries grow. It is never part of a summary: the function is read again.
+UNKNOWN = -6
 
 
 class Origins:
@@ -29,7 +32,8 @@ class Origins:
         self.ir = ir
         self.info = ir.binding_info
         self.views_held = {}  # holds_view's answer per type
-        self.summaries = {name: set() for name, fn in ir.functions.items()
+        # No call of an unreachable function (closures_escaping.py) runs: its result borrows nothing.
+        self.summaries = {name: {STATIC} if fn.attrs.get("unreachable") else set() for name, fn in ir.functions.items()
                           if fn.attrs["return"].name == "slice" or borrowed_type(fn.attrs["return"])
                           or self.view_result(fn.attrs["return"]) or self.view_value(fn.attrs["return"])}
         self.enforce = False
@@ -558,7 +562,7 @@ class Origins:
                 # Slice arguments and builtin inspection keep storage borrowed for
                 # the entire call, including evaluation of later arguments.
                 is_view = parameter is not None and (parameter.attrs["type"].name == "slice" or borrowed_type(parameter.attrs["type"]) or self.view_value(parameter.attrs["type"]) or parameter.attrs.get("readonly"))
-                inspected = not function and name in {"view", "print", "assert_eq", "clone", "write_stdout", "write_stderr", "host_file_open", "host_file_write", "host_dir_open", "host_dir_open_file"}
+                inspected = not function and name in {"view", "print", "assert_eq", "clone", "allocator_clone", "write_stdout", "write_stderr", "host_file_open", "host_file_write", "host_dir_open", "host_dir_open_file"}
                 if is_view or inspected:
                     if span: span_held.update(roots - held)
                     place = self.node_path(actual) if self.field_argument(actual) else None
@@ -572,12 +576,12 @@ class Origins:
         self.partial, self.held_partial, self.waiting = outer_partial, outer_held_partial, outer_waiting
         if function and function.attrs.get("using"):
             self.check_write({CONTEXT}, held, writes, node)
-        if name == "view" and arguments[0].kind == "literal":
-            return {STATIC}
+        if name == "view" and arguments[0].attrs["resolved"].name == "str":
+            return {STATIC}  # every str is a literal (SPEC.md, "String bytes"; tests/test_str_views.py)
         if name in {"view", "arena_from_slice"}:
             return actual_origins[0]
         if name in self.summaries:
-            result = set()
+            result = set() if self.enforce or self.summaries[name] else {UNKNOWN}
             for index in self.summaries[name]:
                 if index < 0:
                     result.add(STATIC if index == STATIC else TEMPORARY)
@@ -711,7 +715,7 @@ class Origins:
     def leave_scope(self, active):
         # A loop can create a new binding at the same declaration on its next
         # iteration. A descriptor into the prior instance stays expired.
-        return {key: (roots if roots <= active else (roots & active) | {EXPIRED}, writable)
+        return {key: (roots if roots - {UNKNOWN} <= active else (roots & active) | {EXPIRED}, writable)
                 for key, (roots, writable) in self.redirects.items()}
 
     def task_uses(self, call):
@@ -887,7 +891,7 @@ class Origins:
                     roots = self.expression(right)
                     if STATIC in roots:
                         if self.enforce:
-                            self.fail("E171", "A mut []u8 cannot refer to a string literal: its bytes are read-only", right)
+                            self.fail("E171", "A mut []u8 cannot refer to the bytes of a str: they are read-only", right)
                         roots = roots - {STATIC} | {TEMPORARY}
                     self.validate_view(roots, right)
                     self.redirects[identity] = (roots, self.writable_backing(right))
@@ -1008,7 +1012,7 @@ class Origins:
                 self.info[identity]["origins"] = {identity}
         self.block(function.children)
         result = set()
-        for root in self.returned:
+        for root in self.returned - {UNKNOWN}:
             info = self.info.get(root)
             if info and self.returned_parameter(root, info):
                 result.add(info["parameter"])
@@ -1017,11 +1021,14 @@ class Origins:
         return result
 
     def run(self):
-        callers = defaultdict(set)
+        """Summaries first, then every check. A summary starts as nothing known and only grows. The
+        functions of a recursive group are read together against the summaries of the round before,
+        callees before callers, so the order of declarations cannot change a result."""
+        callees = {name: set() for name in self.summaries}
 
         def find_calls(node, caller):
             if node.kind == "call" and "indirect" not in node.attrs and node.children[0].value in self.summaries:
-                callers[node.children[0].value].add(caller)
+                callees[caller].add(node.children[0].value)
             for child in expression_children(node):
                 find_calls(child, caller)
             for key in ("body", "else"):
@@ -1031,19 +1038,14 @@ class Origins:
         for name in self.summaries:
             for node in self.ir.functions[name].children:
                 find_calls(node, name)
-        pending = deque(self.summaries)
-        queued = set(pending)
         iterations = 0
-        while pending:
-            name = pending.popleft()
-            queued.remove(name)
-            iterations += 1
-            found = self.analyze_function(self.ir.functions[name])
-            if not found <= self.summaries[name]:
-                self.summaries[name].update(found)
-                for caller in callers[name] - queued:
-                    queued.add(caller)
-                    pending.append(caller)
+        for group in scc_order(self.summaries, callees):
+            recursive, grown = any(callees[name] & set(group) for name in group), True
+            while grown:
+                found = {name: self.analyze_function(self.ir.functions[name]) for name in group}
+                iterations += len(group)
+                grown = recursive and any(not found[name] <= self.summaries[name] for name in group)
+                for name in group: self.summaries[name] |= found[name]
         self.enforce = True
         for name, function in self.ir.functions.items():
             if (name not in self.summaries and self._analysis_reuse is not None

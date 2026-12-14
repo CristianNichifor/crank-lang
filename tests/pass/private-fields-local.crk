@@ -12,6 +12,7 @@ fn grow(b: mut Box) -> mem.Error!void {
 }
 
 fn main() -> mem.Error!void {
+    mut heap = system_allocator()
     mut p = make(1, 2)
     p.y += 3
     let q = move p
@@ -19,7 +20,7 @@ fn main() -> mem.Error!void {
     print(q)
     let shape = Shape.Dot(q)
     match borrow shape { Shape.Dot(d) { assert_eq(d.y, 5) } Shape.Empty {} }
-    mut b = Box {bytes: try buffer(u8, 0), label: 1}
+    mut b = Box {bytes: try buffer(u8, mut heap, 0), label: 1}
     defer print(b.bytes.len)
     try grow(mut b)
     for v in b.bytes { assert_eq(v, 7) }

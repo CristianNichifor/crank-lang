@@ -15,6 +15,7 @@ SOURCE_SUFFIX = ".crk"
 _BASE_ATOMIC = (Path(__file__).parents[2] / "base" / "atomic.crk").resolve()
 from crank_lang.frontend.frontend import RAW_POINTER_TYPES, PTR_INTRINSIC_PREFIX, PTR_OPERATIONS
 from crank_lang.frontend.c_interop import C_INTRINSIC_PREFIX, C_MODULE_TYPES, C_OPERATIONS
+from crank_lang.frontend.target_files import TARGETS, compare_interfaces, file_target, has_module, module_stem, other_files, select_file
 from crank_lang.semantics.affine import Affine
 from crank_lang.frontend.frontend import BOOL, Parser, Checker, construct_unit, Node, Ty, Fault, Diagnostic, Token, TYPES, RESERVED_DECLARATIONS, TYPE_OPERAND_POSITIONS, type_operand, FIXED_SYMBOL_COUNT, replace_constant_names, substitute_constant_sizes, NUMERIC_INTRINSICS
 
@@ -344,7 +345,7 @@ def parse_import(node, named=None):
                         + "; name a root with --collection name=dir or crank.toml")
     if collection == "base" and module_path not in BASE_MODULES and f"base:{module_path}" not in COMPILER_MODULES:
         known = sorted({*BASE_MODULES, *(name.removeprefix("base:") for name in COMPILER_MODULES)})
-        in_core = BUNDLED_CORE.joinpath(*module_path.split("/")).with_suffix(SOURCE_SUFFIX).is_file()
+        in_core = has_module(BUNDLED_CORE.joinpath(*module_path.split("/")).with_suffix(SOURCE_SUFFIX))
         raise Fault("E292", f"Module {module_path} is not part of base:", node.token,
                     "base: holds only freestanding modules; " + (
                         f'import "core:{module_path}"' if in_core else "it has " + ", ".join(known)))
@@ -355,7 +356,7 @@ def parse_import(node, named=None):
 def bundled_spelling(name):
     """How a source imports the bundled module of this name, or None."""
     if name in BASE_MODULES or f"base:{name}" in COMPILER_MODULES: return f"base:{name}"
-    return f"core:{name}" if (BUNDLED_CORE / name).with_suffix(SOURCE_SUFFIX).is_file() else None
+    return f"core:{name}" if has_module((BUNDLED_CORE / name).with_suffix(SOURCE_SUFFIX)) else None
 
 def builtin_module_name(path):
     """The dotted name of a module shipped with the compiler (base/, core/), or None for user code."""
@@ -363,32 +364,36 @@ def builtin_module_name(path):
     if path.parent == COMPILER_ENUMS: return f"compiler.{path.stem}"
     try: relative = path.relative_to(Path(__file__).resolve().parents[2])
     except ValueError: return None
-    return ".".join(relative.with_suffix("").parts) if relative.parts[0] in {"base", "core"} else None
+    return ".".join([*relative.parts[:-1], module_stem(path)]) if relative.parts[0] in {"base", "core"} else None
 
 def trait_module(methods):
     """The shipped module that declares a trait, read from its dispatcher table."""
     return next((fn.attrs.get("trait_module") for fn in methods.values()), None)
 
-def resolve_import(importer, module_name, *, observe=None, named=None):
+def resolve_import(importer, module_name, *, observe=None, named=None, target="native", token=None):
     """The one file an import names: beside the importer, or under the root of its collection.
 
-    observe receives whether the local file exists. A missing target is
-    reported by visit, not here.
+    A module with files for single targets gives the one for target (target_files).
+    observe receives whether the local file and each file for a single target
+    exists. A missing plain file is reported by visit, not here.
     """
     if ':' in module_name:
         collection, module_path = module_name.split(':', 1)
         root = bundled_root(collection, module_path) or named()[collection]
-        return root.joinpath(*module_path.split('/')).with_suffix(SOURCE_SUFFIX)
-    target = Path(importer).parent.joinpath(*module_name.split('.')).with_suffix(SOURCE_SUFFIX)
-    if observe is not None: observe(target, target.is_file())
-    return target
+        return select_file(root.joinpath(*module_path.split('/')).with_suffix(SOURCE_SUFFIX), target, token, observe)
+    plain = Path(importer).parent.joinpath(*module_name.split('.')).with_suffix(SOURCE_SUFFIX)
+    if observe is not None: observe(plain, plain.is_file())
+    return select_file(plain, target, token, observe)
 
 
 class ModuleLoader:
     def __init__(self, parse_cache=None, *, stable_identities=False,
-                 _certify_source_node=None, _certify_source_call=None):
+                 _certify_source_node=None, _certify_source_call=None, target=None):
         if type(stable_identities) is not bool:
             raise TypeError("stable_identities must be a boolean")
+        if target is not None and target not in TARGETS: raise ValueError(f"Unknown target {target!r}")
+        self.target = target  # None until visit reads it from the name of the entry file
+        self.target_files = {}  # file for this target -> {file for another target: its text}
         self.parse_cache = parse_cache
         self.stable_identities = stable_identities
         # One realpath per path in this load: each import resolves its target several times.
@@ -421,8 +426,14 @@ class ModuleLoader:
         self._closed_source_bodies = set()
         self._certify_source_call = _certify_source_call
         self._scalar_call_bodies = set()
-    def resolve_import(self, importer, module_name):
-        return resolve_import(importer, module_name, named=self.named_collections)
+    def resolve_import(self, importer, module_name, token=None):
+        return resolve_import(importer, module_name, named=self.named_collections, target=self.target, token=token)
+    def check_target_files(self, path):
+        """Record that path is for one target, and compare its interface with the module's other files."""
+        if path in self.target_files: return
+        others = self.target_files[path] = {file: self.read_source(file) for file in other_files(path)}
+        for file, source in others.items():
+            compare_interfaces(path, self.sources[str(self.real(path))], file, source, self.named_collections)
     def read_source(self, path):
         """Source text for a resolved module path; editors overlay unsaved buffers."""
         return path.read_text()
@@ -528,7 +539,11 @@ class ModuleLoader:
         return found
     def visit(self, path, entry=False, import_token=None):
         path = self.real(path)
-        if self._entry is None: self._entry = path
+        if self._entry is None:
+            self._entry = path
+            own = file_target(path)
+            if self.target is None: self.target = own or "native"
+            if own not in {None, self.target}: self.error("E297", f"{path.name} is a file for target {own}, not {self.target}", Parser("", file=str(path)).t)
         if len(self.active)>128: self.error("E201","Import nesting exceeds 128 modules",import_token)
         if path in self.active: self.error("E201", "Import cycle: " + " -> ".join(p.name for p in [*self.active, path]), import_token)
         if path in self.modules: return self.modules[path]
@@ -625,9 +640,9 @@ class ModuleLoader:
                 # Compiler-provided module: its members are intrinsics, not source.
                 symbols, package_only, scope = COMPILER_MODULES[module_name], frozenset(), "base: modules"
             else:
-                target = self.resolve_import(path, module_name)
+                target = self.resolve_import(path, module_name, n.token)
                 if module_name.startswith(("core.", "base.")) and not target.is_file():
-                    if Path(__file__).parents[2].joinpath(*module_name.split(".")).with_suffix(SOURCE_SUFFIX).is_file():
+                    if has_module(Path(__file__).parents[2].joinpath(*module_name.split(".")).with_suffix(SOURCE_SUFFIX)):
                         spelled = module_name.replace(".", ":", 1).replace(".", "/")
                         self.error("E203", f'{module_name} is imported as a whole: import "{spelled}"', n.token,
                                    f"Qualify its names: {module_name.rsplit('.', 1)[-1]}.{names[0]}")
@@ -635,6 +650,7 @@ class ModuleLoader:
                     self.error("E203", "A program given as text has no folder: it can import only base: and core: modules", n.token)
                 self.imports.append((path, module_name, self.real(target), n.token))
                 symbols = self.visit(target, import_token=n.token)
+                if file_target(target): self.check_target_files(target)
                 # Names the target exports only to its package, hidden from this importer.
                 package_only = self.core_only[self.real(target)]
                 if package_only and same_package(path, self.real(target)): package_only = frozenset()
@@ -689,7 +705,7 @@ class ModuleLoader:
         # The enums that the builtins called here fail with; no name is bound.
         enums_read = program.attrs.get("enums_read", ())
         for module in sorted(name for name in enums_read if name.startswith("core.") and name != "core.Error"):
-            declared = BUNDLED_CORE.parent.joinpath(*module.split(".")).with_suffix(SOURCE_SUFFIX)
+            declared = select_file(BUNDLED_CORE.parent.joinpath(*module.split(".")).with_suffix(SOURCE_SUFFIX), self.target)
             if declared.resolve() != Path(path).resolve():
                 self.visit(declared)
                 self.read_for_enum = True
@@ -1010,8 +1026,9 @@ class ModuleLoader:
         from crank_lang.tooling.compiler_profile import phase
         with phase("resolution"):
             self.visit(path,entry=True)
+            if file_target(self._entry): self.check_target_files(self._entry)
             self.adapt_entry()
-            implicit = {name: BUNDLED_CORE.parent.joinpath(*name.split('.')).with_suffix(SOURCE_SUFFIX)
+            implicit = {name: select_file(BUNDLED_CORE.parent.joinpath(*name.split('.')).with_suffix(SOURCE_SUFFIX), self.target)
                         for name in implicit_modules}
             self.unnamed_imports |= {self.real(declared) for declared in implicit.values()}
             self.implicit_symbols = {name: self.visit(declared) for name, declared in implicit.items()}
@@ -1039,6 +1056,8 @@ class ModuleLoader:
         checker.index_sink = index_sink
         checker.source_inputs = dict(self.sources)
         checker.module_scopes = self.scopes
+        # What the backends compare with the target they emit for (target_files.require_target).
+        checker.target_files = (self.target, tuple(sorted({module_stem(path) for path in self.target_files}))) if self.target_files else None
         with phase("checking"):
             diagnostics=checker.check()
         checker.module_imports = self._entry, tuple(self.imports)
@@ -1049,18 +1068,20 @@ class ModuleLoader:
         checker, diagnostics = self.check(program)
         return program,checker,diagnostics,self.sources
 
-def compile_path(path, *, parse_cache=None):
-    return ModuleLoader(parse_cache=parse_cache).load(path)
+def compile_path(path, *, parse_cache=None, target=None):
+    """target selects among the files of a module that has one per target; without it the target
+    in the name of the entry file, or native."""
+    return ModuleLoader(parse_cache=parse_cache, target=target).load(path)
 
 
-def _compile_path_owned(path, implicit_modules=(), library_name=None):
+def _compile_path_owned(path, implicit_modules=(), library_name=None, target=None):
     """Check a fresh no-cache parse whose AST the caller never sees.
 
     Generic data expansion may consume the parser's declaration graphs, as
     on the unexposed session path. The caller must lower the checker once
     with owned lowering and then discard it.
     """
-    loader = ModuleLoader()
+    loader = ModuleLoader(target=target)
     loader.library_name = library_name
     program = loader.discover(path, implicit_modules)
     checker, diagnostics = loader.check(program, _owned_generic_data=True)

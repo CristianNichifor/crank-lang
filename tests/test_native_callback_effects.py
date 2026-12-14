@@ -34,7 +34,7 @@ class NativeCallbackEffectsTests(unittest.TestCase):
     def test_owned_temporaries_discard_and_later_try_arguments_are_effectful(self):
         summaries=self.effects('''import "base:mem"
 error Error { include mem.Error, No = "no" }
-fn make()->Error!Buffer(u8) {return try buffer(u8,1)}
+fn make()->Error!Buffer(u8) { mut heap = system_allocator() return try buffer(u8,mut heap,1)}
         fn failer()->Error!i32 {fail Error.No}
         fn consume(b:Buffer(u8), n:i32) {}
         fn run()->Error!void {consume(try make(),try failer()) return}
@@ -49,11 +49,11 @@ fn make()->Error!Buffer(u8) {return try buffer(u8,1)}
 error Error { include mem.Error }
 type Box {bytes:Buffer(u8)}
         fn consume(b:Buffer(u8)) {}
-        fn nested()->Error!Box {return Box{bytes:try buffer(u8,1)}}
+        fn nested()->Error!Box { mut heap = system_allocator() return Box{bytes:try buffer(u8,mut heap,1)}}
         fn recur(n:i32)->Error!void {if n>0 {try other(n-1)} return}
-        fn other(n:i32)->Error!void {if n>0 {try recur(n-1)} let b=try buffer(u8,1) consume(move b) return}
+        fn other(n:i32)->Error!void { mut heap = system_allocator() if n>0 {try recur(n-1)} let b=try buffer(u8,mut heap,1) consume(move b) return}
         fn borrowed(b:mut Buffer(u8)) {}
-        fn defer_owned()->Error!void {mut b=try buffer(u8,1) defer borrowed(mut b) return}
+        fn defer_owned()->Error!void { mut heap = system_allocator() mut b=try buffer(u8,mut heap,1) defer borrowed(mut b) return}
         ''')
         for name in ('consume','nested','recur','other','defer_owned'):
             self.assertTrue(summaries[name]['may_callback'],name)

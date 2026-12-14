@@ -8,7 +8,8 @@ fn bump(s: mut Stack(i32), i: usize) {
     x = x + 40
 }
 fn main() -> mem.Error!void {
-    mut items = try buffer_reserve(i32, 2)
+    mut heap = system_allocator()
+    mut items = try buffer_reserve(i32, mut heap, 2)
     try buffer_push(mut items, 1)
     try buffer_push(mut items, 2)
     mut s = Stack(i32) { items: move items }

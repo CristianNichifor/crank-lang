@@ -38,8 +38,9 @@ class RefReturnViewTests(unittest.TestCase):
                 if left {return relay(a)} return relay(b)
             }
             fn work()->Error!i32 {
-                let a0=try buffer_fill(2,7 as u8) let a=make(move a0)
-                let b0=try buffer_fill(3,9 as u8) let b=make(move b0)
+                mut heap = system_allocator()
+                let a0=try buffer_fill(mut heap,2,7 as u8) let a=make(move a0)
+                let b0=try buffer_fill(mut heap,3,9 as u8) let b=make(move b0)
                 let first=relay(a) let second=bytes(a)
                 let left=choose(a,b,true) let right=choose(a,b,false)
                 assert_eq(live_allocations(),2)
@@ -84,8 +85,9 @@ class RefReturnViewTests(unittest.TestCase):
                 trace+=1 try fail_now() return
             }
             fn work()->Error!i32 {
-                mut packets=try buffer_reserve(Packet,1)
-                let data=try buffer_fill(1,6 as u8) let packet=make(move data)
+                mut heap = system_allocator()
+                mut packets=try buffer_reserve(Packet,mut heap,1)
+                let data=try buffer_fill(mut heap,1,6 as u8) let packet=make(move data)
                 try buffer_push(mut packets,move packet)
                 mut trace=0
                 for item in packets {visit(item,mut trace) catch assert(true)}
@@ -115,7 +117,8 @@ fn choose(a:ref Buffer(u8),b:ref Buffer(u8),left:bool)->[]u8 {
                 if left {return view(a)} return view(b)
             }
             fn work()->Error!void {
-                mut a=try buffer_fill(1,7 as u8) mut b=try buffer_fill(1,9 as u8)
+                mut heap = system_allocator()
+                mut a=try buffer_fill(mut heap,1,7 as u8) mut b=try buffer_fill(mut heap,1,9 as u8)
                 let borrowed=choose(a,b,true)
         '''
         for owner in ('a','b'):
@@ -125,7 +128,7 @@ fn choose(a:ref Buffer(u8),b:ref Buffer(u8),left:bool)->[]u8 {
     def test_owned_local_fresh_mutable_by_value_and_temporary_backing_cannot_escape(self):
         for source in (
             'fn bad()->[]u8 {let b=[1]u8{7} return view(b)}',
-            'import "base:mem"\nerror Error { include mem.Error }\nfn bad()->Error![]u8 {let b=try buffer_fill(1,7 as u8) return view(b)}',
+            'import "base:mem"\nerror Error { include mem.Error }\nfn bad()->Error![]u8 { mut heap = system_allocator() let b=try buffer_fill(mut heap,1,7 as u8) return view(b)}',
             'fn bad(b:Buffer(u8))->[]u8 {return view(b)}',
             'fn bad(b:mut Buffer(u8))->[]u8 {return view(b)}',
             'fn bad(b:ref [1]u8)->[]u8 {let local=b return view(local)}',
@@ -180,7 +183,7 @@ fn lend(bytes:ref Buffer(u8))->[]u8{return view(bytes)}
                 fn inspect(view:[]u8){assert_eq(view[0],7 as u8)}
                 fn observe(view:[]u8,n:usize){assert_eq(view.len,n)}
                 fn change(bytes:mut Buffer(u8))->usize {bytes[0]=1 as u8 return bytes.len}
-                fn work()->Error!void {mut bytes=try buffer_fill(1,7 as u8)
+                fn work()->Error!void { mut heap = system_allocator() mut bytes=try buffer_fill(mut heap,1,7 as u8)
             '''+middle+' return}')
 
     def test_returned_view_cannot_borrow_implicit_adaptation_storage(self):
@@ -261,15 +264,15 @@ type Plain{data:[2]u8}
         self.reject('''import "base:mem"
 error Error { include mem.Error }
 fn lend(data:ref Buffer(u8))->[]u8{return view(data)}
-            fn work()->Error!void {let data=try buffer_fill(1,7 as u8)
+            fn work()->Error!void { mut heap = system_allocator() let data=try buffer_fill(mut heap,1,7 as u8)
                 let view=lend(data) view[0]=0 as u8 return}
         ''',('E110','E172'))
         self.reject('type Stored{view:[2][]u8}',('E120',))
-        self.reject('import "base:mem"\nerror Error { include mem.Error }\nfn bad()->Error![]u8 {let b=try buffer_fill(1,7 as u8) return view(b)}',('E171',))
+        self.reject('import "base:mem"\nerror Error { include mem.Error }\nfn bad()->Error![]u8 { mut heap = system_allocator() let b=try buffer_fill(mut heap,1,7 as u8) return view(b)}',('E171',))
         self.reject('''import "base:mem"
 error Error { include mem.Error }
 fn lend(data:ref Buffer(u8))->Error![]u8{return view(data)}
-            fn work()->Error!void {mut data=try buffer_fill(1,7 as u8) let view=try lend(data)
+            fn work()->Error!void { mut heap = system_allocator() mut data=try buffer_fill(mut heap,1,7 as u8) let view=try lend(data)
                 try buffer_push(mut data,1 as u8) assert_eq(view[0],7 as u8) return}
         ''',('E172',))
 
@@ -282,7 +285,8 @@ fn lend(data:ref Buffer(u8))->Error![]u8{return view(data)}
                 return view(data)
             }
             fn work()->Error!i32 {
-                let data=try buffer_fill(2,7 as u8)
+                mut heap = system_allocator()
+                let data=try buffer_fill(mut heap,2,7 as u8)
                 let view=try lend(data,false)
                 let fallback=lend(data,true) catch view(data)[1..2]
                 assert_eq(fallback.len,1)

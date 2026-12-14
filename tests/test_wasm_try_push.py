@@ -27,7 +27,8 @@ class TryPushTests(unittest.TestCase):
             fn full()->mem.Error!void {fail mem.Error.BufferFull}
             fn push(b:mut Buffer(u8),n:u8)->Error!void {try buffer_push(mut b,n) return}
             fn work()->Error!i32 {
-                mut b=try buffer_reserve(u8,2)
+                mut heap = system_allocator()
+                mut b=try buffer_reserve(u8,mut heap,2)
                 try push(mut b,17 as u8)
                 try buffer_push(mut b,19 as u8)
                 let result=buffer_push(mut b,23 as u8)
@@ -46,8 +47,8 @@ class TryPushTests(unittest.TestCase):
             type Box {bytes:Buffer(u8)}
             fn work()->Error!i32 {
                 mut raw=BACKING mut a=try arena_from_slice(mut raw)
-                mut outer=try allocator_reserve(mut a,Box,1)
-                mut child=try allocator_reserve(mut a,u8,1)
+                mut outer=try buffer_reserve(Box,mut a,1)
+                mut child=try buffer_reserve(u8,mut a,1)
                 try buffer_push(mut child,31 as u8)
                 try buffer_push(mut outer,Box{bytes:move child})
                 let Box{bytes:taken}=try buffer_pop(mut outer)
@@ -65,7 +66,8 @@ class TryPushTests(unittest.TestCase):
             fn immediate(b:mut Buffer(u8))->Error!void {try buffer_push(mut b,7 as u8) return}
             fn saved(b:mut Buffer(u8))->Error!void {let result=buffer_push(mut b,9 as u8) return try result}
             fn work()->Error!i32 {
-                mut b=try buffer_reserve(u8,2)
+                mut heap = system_allocator()
+                mut b=try buffer_reserve(u8,mut heap,2)
                 try immediate(mut b) try saved(mut b)
                 return b[0] as i32+b[1] as i32
             }
@@ -107,7 +109,7 @@ class TryPushTests(unittest.TestCase):
             import "base:mem"
             error Error { include mem.Error }
             fn push(b:mut Buffer(u8))->Error!void {try buffer_push(mut b,7 as u8) return}
-            fn work()->Error!i32 {mut b=try buffer_reserve(u8,1) try push(mut b) return b[0] as i32}
+            fn work()->Error!i32 { mut heap = system_allocator() mut b=try buffer_reserve(u8,mut heap,1) try push(mut b) return b[0] as i32}
             export extern "C" fn probe()->i32 {return work() catch -1}''')
         from crank_lang.backends.direct_wasm.direct_wasm import DirectWasmBackend
         default,_=DirectWasmBackend(ir).generate()

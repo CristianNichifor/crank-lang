@@ -13,7 +13,7 @@ import subprocess
 import threading
 from tempfile import TemporaryDirectory
 from crank_lang.frontend.error_handlers import BUILTIN_FAILURES, diverges, failure_code, shown_name
-from crank_lang.frontend.frontend import (Fault, Ty, VOID, BOOL, NUMBERS, NUMERIC_INTRINSICS, INT_COUNT_INTRINSICS, static_tables, entry_result,
+from crank_lang.frontend.frontend import (Fault, Ty, VOID, BOOL, NUMBERS, WRITTEN_OUT_LIMIT, NUMERIC_INTRINSICS, INT_COUNT_INTRINSICS, static_tables, entry_result,
                       error_messages, HOST_FILE_INTRINSICS)
 from crank_lang.integer_types import INTEGER_RANGES, INTEGER_TYPES, LANGUAGE_INTEGERS
 from crank_lang.ir.ir import lower, _lower_owned_fresh
@@ -36,7 +36,7 @@ from crank_lang.tooling.compiler_profile import phase
 from crank_lang.backends.c.native_freestanding import (build_freestanding_native, literal_count, proven_operator, reject_trap_site,
                                  reject_kernel_atomics, reject_kernel_providers)
 from crank_lang.backends.c.c_memory_limit import apply_memory_limit
-from crank_lang.backends.c import c_concurrent
+from crank_lang.backends.c import c_concurrent, compiler_process
 from crank_lang.backends.c.os_host import OS_HOST_C, uses_os_host
 from crank_lang.backends.shared.resource_profile import (MEMORY_ARTIFACT, PROFILE_ARTIFACT, WASM_PAGE_BYTES,
                               check_base_modules, emitted_profile, has_wasm_evidence, prepare_freestanding,
@@ -719,10 +719,12 @@ class CBackend(NativeBoundsFacts):
         # and out-of-line hash and compare calls. Growth is amortized, so the
         # extra call costs little.
         cache = self.__dict__.setdefault("_grows_storage", {})
-        if fn.value not in cache:
-            from crank_lang.semantics.arena_provenance import walk
-            cache[fn.value] = any(n.kind == "call" and self.ir.call_parts(n)[0] == "buffer_grow" for n in walk(fn))
+        if fn.value not in cache: cache[fn.value] = self.calls_growth(self.ir, fn)
         return cache[fn.value]
+    @staticmethod
+    def calls_growth(ir, fn):
+        from crank_lang.semantics.arena_provenance import walk
+        return any(n.kind == "call" and ir.call_parts(n)[0] == "buffer_grow" for n in walk(fn))
     SMALL_LEAF_NODES = 32
     def small_fallible_leaf(self, fn):
         """A fallible function calling no program function, with a small body."""
@@ -753,6 +755,29 @@ class CBackend(NativeBoundsFacts):
         if not self.internal_result: return value
         macro = "UNI_EPACK" if self.return_type.elem == VOID else "UNI_CPACK"
         return f"{macro}({self.ctype(self.return_type)}, {value})"
+    def leave_function(self, result):
+        """Return result, inside a joined arm through the arm's one exit."""
+        if self.joined_exit is None:
+            self.line(f"return {self.returned(result) if result else result};")
+        else:
+            self.line(f"UNI_LEAVE({self.joined_exit}, {self.returned(result)});")
+    def joined_arm(self, body):
+        """The `if` before a function's last return whose exits are joined, or None.
+
+        Clang saves registers only where they are needed when one block ends that
+        region. Error returns inside the arm go straight to the function's end, as
+        does the path around the arm, so that path would save registers as well.
+        """
+        if len(body) < 2 or not self.internal_result: return None
+        arm, last = body[-2:]
+        if arm.kind != "if" or arm.attrs.get("match_scope") or arm.attrs["else"] or last.kind != "return": return None
+        if last.children and last.children[0].kind not in {"name", "literal"}: return None
+        if arm.attrs["body"][-1:] and arm.attrs["body"][-1].kind in {"return", "break", "continue"}: return None
+        from crank_lang.semantics.arena_provenance import walk
+        calls = any(n.kind == "prefix" and n.value == "try" and n.children[0].kind == "call"
+                    and self.ir.call_parts(n.children[0])[0] in self.ir.functions
+                    for statement in arm.attrs["body"] for n in walk(statement))
+        return (arm, last) if calls else None
     def below(self, index, bound):
         """Loop condition; a zero-length array loop never runs, and i<0 on
         an unsigned index draws -Wtype-limits."""
@@ -1058,7 +1083,7 @@ class CBackend(NativeBoundsFacts):
                 elif k == StepKind.CLEANUP_ALL:
                     self.cleanup(0)
                 elif k == StepKind.RETURN:
-                    self.line(f"return {self.returned(result) if result else result};")
+                    self.leave_function(result)
                 elif k == StepKind.INITIALIZE_RESULT:
                     initial = f"{values[i]}.value" if step.operator == "catch" else values[i]
                     result = "0" if step.target_type == VOID else self.temporary(step.target_type, initial)
@@ -1085,6 +1110,20 @@ class CBackend(NativeBoundsFacts):
     def eager(self, operands):
         _, values = self.sequence(plan_eager(self.ty(n) for n in operands), operands)
         return [values[i] for i in range(len(operands))]
+    def filled_array(self, n, ty):
+        """A large { repeat value }: the value once, then a loop, which Clang makes a memset where it can."""
+        value = self.adapt(self.expr(n.children[0]), self.ty(n.children[0]), ty.elem)
+        name, index = self.fresh(), self.fresh("fill")
+        self.line(f"{self.ctype(ty)} {name};")
+        self.line(f"for (uni_u64 {index} = 0; {index} < {ty.size}ULL; ++{index}) {name}.data[{index}] = {value};")
+        return name
+    def written_numbers(self, n, ty):
+        """The C initialiser of a large array written out as numbers, which needs no variable for each, or None."""
+        if len(n.children) <= WRITTEN_OUT_LIMIT or ty.elem.name not in NUMBERS: return None
+        values = [c.value if c.kind == "literal" else -c.children[0].value
+                  if c.kind == "prefix" and c.value == "-" and c.children[0].kind == "literal" else None for c in n.children]
+        if None in values or any(self.ty(c) != ty.elem for c in n.children): return None
+        return ", ".join(self.numeric_literal(value, ty.elem) for value in values)
     def constructor(self, operands, ty, build):
         steps = plan_constructor((self.ty(n) for n in operands), ty)
         return self.sequence(steps, operands,
@@ -1156,6 +1195,9 @@ class CBackend(NativeBoundsFacts):
                 self.line(f"memcpy(&{value}, {raw}, sizeof({self.ctype(ty)}));")
                 return value
             return self.place(n) if owns(ty,self.ir.records) else self.temporary(ty, self.place(n))
+        if k == "array" and attrs.get("filled"): return self.filled_array(n, ty)
+        if k == "array" and (written := self.written_numbers(n, ty)) is not None:
+            return self.temporary(ty, f"({self.ctype(ty)}){{.data={{{written}}}}}")
         if k == "array":
             return self.constructor(n.children, ty, lambda values:
                 f"({self.ctype(ty)}){{.data={{{', '.join(self.adapt(v,self.ty(c),ty.elem) for v,c in zip(values,n.children)) or '0'}}}}}")
@@ -1246,12 +1288,16 @@ class CBackend(NativeBoundsFacts):
                     added = f"{runs[0][1] % 2 ** 32}u"
                     for first, offset in runs[1:]: added = f"({v}.failed >= {first}u ? {offset % 2 ** 32}u : {added})"
                     error = f".failed={v}.failed" + (f" + {added}" if added != "0u" else "")
+                    # The value of a failure is never read. Passing it on leaves both
+                    # registers as the callee set them, so success needs no jump around a reset.
+                    if self.joined_exit is not None and self.ty(n.children[0]).elem == self.return_type.elem != VOID:
+                        error += f", .value=UNI_FAILED_VALUE({v}.value)"
                 ret = self.temporary(self.return_type, f"({self.ctype(self.return_type)}){{{error}}}", track=False)
                 # Clang must see that a mapped code is still a failure: with a sum that could
                 # wrap to 0, an inlined caller keeps the success value merged with this path.
                 if " + " in error: self.line(f"UNI_ASSUME({ret}.failed != 0);")
                 self.cleanup(0)
-                self.line(f"return {self.returned(ret)};"); self.indent -= 1; self.line("}")
+                self.leave_function(ret); self.indent -= 1; self.line("}")
                 result = "0" if ty==VOID else self.temporary(ty, f"{v}.value")
                 self.clear(v,self.ty(n.children[0]))
                 return result
@@ -1751,13 +1797,13 @@ class CBackend(NativeBoundsFacts):
             self.line(f"if (!{result}.value) {{ {self.failure(result, ty, error)} }}")
             return result
         if name == "system_allocator": return self.temporary(ty, "0")
-        if name in {"arena_reserve", "allocator_reserve"}:
+        if name in {"arena_reserve", "allocator_reserve", "allocator_slab_reserve"}:
             arena = self.place(args[0].children[0])
             capacity = self.expr(args[2])
             element = self.ctype(ty.elem.elem)
             result = self.temporary(ty, f"({self.ctype(ty)}){{0}}")
             self.line(f"if ({capacity} <= UNI_ALLOCATION_LIMIT / sizeof({element}))")
-            allocate = "uni_allocate_from" if name == "allocator_reserve" else "uni_arena_allocate"
+            allocate = "uni_arena_allocate" if name == "arena_reserve" else "uni_allocate_from"
             self.line(f"    {result}.value.data={allocate}({arena}, {capacity} * sizeof({element}));")
             empty = f" || (!{arena} && !{capacity})" if name.startswith("allocator_") else ""
             self.line(f"if (!({result}.value.data{empty})) {{ {self.failure(result, ty, 'allocation failed')} }}")
@@ -1841,9 +1887,12 @@ class CBackend(NativeBoundsFacts):
             return self.grow_buffer(ty, args[0].children[0], args[1])
         if name == "buffer_append":
             return self.append_buffer(ty, args[0].children[0], args[1])
-        if name in {"buffer", "buffer_fill", "clone"}:
+        if name in {"buffer", "buffer_fill", "clone", "allocator_buffer", "allocator_buffer_fill", "allocator_clone"}:
             element = ty.elem.elem
             i = self.fresh("alloc")
+            provider = None
+            if name.startswith("allocator_"):
+                provider, args, name = self.place(args[0].children[0]), args[1:], name.removeprefix("allocator_")
             if name == "clone":
                 source = self.expr(args[0])
                 length = self.temporary(Ty("usize"), f"{source}.len")
@@ -1857,8 +1906,11 @@ class CBackend(NativeBoundsFacts):
             self.indent+=1; self.line(f"{self.failure(result, ty, 'allocation failed')}")
             self.indent-=1; self.line("} else {"); self.indent+=1
             self.line(f"{result}.value.len={length}; {result}.value.capacity={length};")
-            self.line(f"{result}.value.data=uni_allocate({length} * sizeof({self.ctype(element)}));")
-            self.line(f"if ({length} && !{result}.value.data) {{ {self.failure(result, ty, 'allocation failed')} }}")
+            allocate = f"uni_allocate_from({provider}, " if provider else "uni_allocate("
+            self.line(f"{result}.value.data={allocate}{length} * sizeof({self.ctype(element)}));")
+            # An arena charges a header even for an empty block, so that growth stays in it.
+            needed = f"({provider} || {length})" if provider else length
+            self.line(f"if ({needed} && !{result}.value.data) {{ {self.failure(result, ty, 'allocation failed')} }}")
             self.line("else {"); self.indent+=1
             self.line(f"for (uni_u64 {i}=0; {i}<{length}; ++{i}) {result}.value.data[{i}]={initial};")
             self.indent-=1; self.line("}"); self.indent-=1; self.line("}")
@@ -2472,8 +2524,23 @@ class CBackend(NativeBoundsFacts):
             outer = self.proven
             self.proven = outer | self.guard_facts(n.children[0])
             before = self.scopes.snapshot()
+            joined = self.joined is not None and self.joined[0] is n
+            if joined:
+                self.joined_exit = self.fresh("joined_exit")
+                macro = "UNI_ERES" if self.return_type.elem == VOID else "UNI_CRES"
+                self.line("{"); self.indent += 1
+                self.lines.append("#ifndef __wasm__")
+                self.line(f"{macro}({self.ctype(self.return_type)}) joined_result;"); self.lines.append("#endif")
             self.block(n.attrs["body"])
-            after_body = self.scopes.snapshot(); self.scopes.restore(before)
+            after_body = self.scopes.snapshot()
+            if joined:
+                self.lines.append("#ifndef __wasm__")  # Wasm has no registers to save: it goes on to the last return
+                self.stmt(self.joined[1])
+                macro = "UNI_EJOIN" if self.return_type.elem == VOID else "UNI_CJOIN"
+                self.line(f"{self.joined_exit}: {macro}(joined_result); return joined_result;")
+                self.lines.append("#endif")
+                self.indent -= 1; self.line("}"); self.joined_exit = None
+            self.scopes.restore(before)
             if n.attrs["else"]:
                 self.proven = (outer | self.guard_facts(n.children[0], holds=False)
                                | self.refuted_facts(n.children[0], n))
@@ -2824,6 +2891,7 @@ class CBackend(NativeBoundsFacts):
                 if self.debug_lines: self.trap_site = fn
                 self.line(signature)
                 header = self.lines[-1]
+                self.joined, self.joined_exit = self.joined_arm(fn.children), None
                 self.block(fn.children)
                 if descriptors:
                     if self.debug_lines: descriptors = map(self.mark_line, descriptors)
@@ -3170,6 +3238,8 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
         raise ValueError("--emit c runs no C compiler: drop --native-artifact, --foreign-header and --target-cpu")
     if target not in {"both", "native", "wasm"}:
         raise ValueError(f"Unknown build target: {target}")
+    from crank_lang.frontend.target_files import require_target
+    require_target(checker, target)
     validate_profile(profile, target)
     validate_memory_bound(profile, memory_limit, wasm_memory_pages)
     bounded = profile == "bounded"
@@ -3549,11 +3619,14 @@ def _link_reusing(command, output, *, reusable):
     tool environment; the receipt pins the produced file's digest, so an
     edited or replaced output is linked again. Foreign inputs always relink.
     """
-    if not reusable:
-        return subprocess.run(command, check=True, capture_output=True, text=True, timeout=60)
     import os
-    from crank_lang.backends.c.native_build import TOOL_ENV, content_key, digest_file, write_atomic
+    from crank_lang.backends.c.native_build import (COMPILER_SECONDS, TOOL_ENV, compiler_limit, content_key, digest_file,
+                                                    write_atomic)
     dest = Path(command[command.index("-o") + 1])
+    def link():
+        with compiler_limit(f"linking {dest.name}"):
+            compiler_process.run(command, check=True, capture_output=True, text=True, timeout=COMPILER_SECONDS)
+    if not reusable: return link()
     compiler = Path(shutil.which(command[0]) or command[0]).resolve()
     linker = shutil.which("ld")
     key = content_key({"format": "unified.native-link.v1", "command": command,
@@ -3568,7 +3641,7 @@ def _link_reusing(command, output, *, reusable):
     except (OSError, ValueError, KeyError, TypeError):
         pass
     receipt_path.unlink(missing_ok=True)
-    subprocess.run(command, check=True, capture_output=True, text=True, timeout=60)
+    link()
     receipt_path.parent.mkdir(parents=True, exist_ok=True)
     write_atomic(receipt_path, json.dumps({"key": key, "output": digest_file(dest)}) + "\n")
     return None
@@ -3602,13 +3675,14 @@ class _WasmBuild:
         self.thread.start()
 
     def _spawn(self, command):
-        # subprocess.run, not Popen: a cancelled build lets the running step end
-        # (bounded by its timeout) and skips the rest, and tests that wrap
-        # subprocess.run see every Wasm command.
+        # A cancelled build lets the running step end (bounded by its timeout)
+        # and skips the rest.
         if self.stopped.is_set():
             raise RuntimeError("Wasm build cancelled")
-        return subprocess.run(command, stdin=subprocess.DEVNULL, check=True, capture_output=True,
-                              text=True, timeout=60, cwd=self.folder).stdout
+        from crank_lang.backends.c.native_build import COMPILER_SECONDS, compiler_limit
+        with compiler_limit("the Wasm module"):
+            return compiler_process.run(command, stdin=subprocess.DEVNULL, check=True, capture_output=True,
+                                        text=True, timeout=COMPILER_SECONDS, cwd=self.folder).stdout
 
     def _key(self):
         import os
@@ -3653,7 +3727,10 @@ class _WasmBuild:
             self.error = error
 
     def finish(self):
-        self.thread.join()
+        try: self.thread.join()
+        except KeyboardInterrupt:
+            compiler_process.stop_all()
+            raise
         if self.error is not None:
             raise self.error
 
@@ -3739,7 +3816,7 @@ def _build_artifacts(emitter, source, manifest, compiler, output, target, optimi
         run_foreign_header_probe(compiler, declarations, emitter.c_records, foreign_headers, output)
     # An optimized build records lines but no variables. Clang 22 keeps the value of
     # every variable it removes as an expression, and in a long function those grow
-    # with each step: 80 checked additions in a row took InstCombine 60 s, not 0.3 s.
+    # with each step: 80 checked additions in a row took InstCombine a minute, not 0.3 s.
     common=[compiler,"-std=c11",*(["-O2","-gline-tables-only"] if optimize else ["-O0","-g"]),"-ffp-contract=off","-fno-fast-math","-Wall","-Werror","-Wno-unused-variable","-Wno-unused-function",
             "-Wno-infinite-recursion",str(cfile)]  # E712 reports these at the source, on every backend
     artifacts=[cfile,output/"module.h",output/"module.json",output/"module.ir.json",output/"module.layouts.json"]
@@ -3767,9 +3844,10 @@ def _build_artifacts(emitter, source, manifest, compiler, output, target, optimi
         if memory_limit is not None:
             # A sizing link: wasm-ld's default initial memory is the stack and
             # static data rounded up to pages, which the heap reserve adds to.
-            with phase("Clang Wasm compile/link"):
-                subprocess.run([*wasm_command, "-o", str(wasm_dest)], check=True,
-                               capture_output=True, text=True, timeout=60, cwd=output)
+            from crank_lang.backends.c.native_build import COMPILER_SECONDS, compiler_limit
+            with phase("Clang Wasm compile/link"), compiler_limit("the Wasm module"):
+                compiler_process.run([*wasm_command, "-o", str(wasm_dest)], check=True,
+                                     capture_output=True, text=True, timeout=COMPILER_SECONDS, cwd=output)
             wasm_memory_pages = memory_limit_pages(memory_limit, wasm_initial_pages(wasm_dest.read_bytes()))
         if wasm_memory_pages is not None:
             size = wasm_memory_pages * WASM_PAGE_BYTES
@@ -3784,7 +3862,8 @@ def _build_artifacts(emitter, source, manifest, compiler, output, target, optimi
             artifacts.extend(_build_native(emitter, source, manifest, compiler, output, target, optimize,
                                            common, native_artifact, debug_dir, native_lto, foreign_objects,
                                            foreign_inputs, target_cpu, foreign_bitcode, bitcode_pin, libraries))
-    except BaseException:
+    except BaseException as error:
+        if isinstance(error, KeyboardInterrupt): compiler_process.stop_all()
         if wasm_build is not None:
             wasm_build.cancel()
         raise

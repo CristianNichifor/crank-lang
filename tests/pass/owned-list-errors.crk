@@ -6,8 +6,9 @@ error Failure { include mem.Error, Odd }
 type Row { id: u64, name: Buffer(u8) }
 
 fn row(id: u64) -> Failure!Row {
+    mut heap = system_allocator()
     if id == 3 { fail Failure.Odd }
-    return Row { id, name: try buffer(u8, 4) }
+    return Row { id, name: try buffer(u8, mut heap, 4) }
 }
 
 fn rows(count: u64) -> Failure!owned_list.List(Row) {

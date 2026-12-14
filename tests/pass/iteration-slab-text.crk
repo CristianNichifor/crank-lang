@@ -12,7 +12,8 @@ fn last(comptime T: Type, c: ref T, fallback: T.Item) -> T.Item where T: iter.It
     return found
 }
 fn slab_total() -> Error!usize {
-    mut nodes = try slab_reserve(Node, 4)
+    mut heap = system_allocator()
+    mut nodes = try slab_reserve(Node, mut heap, 4)
     let a = try slab_push(mut nodes, Node {left: 1, right: 2})
     let b = try slab_push(mut nodes, Node {left: 3, right: 4})
     mut total: usize = 0

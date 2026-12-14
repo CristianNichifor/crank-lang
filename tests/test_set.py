@@ -149,8 +149,9 @@ fn main() -> maps.Error!void {
     def test_stored_keys_are_independent_owned_copies(self):
         ir = self.source(SET + ERRORS + """
 fn run() -> maps.Error!i64 {
+    mut heap = system_allocator()
     mut s = try set.create(4)
-    mut word = try buffer(u8, 3)
+    mut word = try buffer(u8, mut heap, 3)
     word[0] = 97
     word[1] = 98
     word[2] = 99

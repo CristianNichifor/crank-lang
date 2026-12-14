@@ -283,10 +283,11 @@ class _RecordingLoader(ModuleLoader):
         finally:
             self._owned_program = None
 
-    def resolve_import(self, importer, module_name):
+    def resolve_import(self, importer, module_name, token=None):
         def observe(path, is_file):
             self.resolution_probes.append(ResolutionProbe(str(path.absolute()), is_file))
-        return resolve_import(importer, module_name, observe=observe, named=self.named_collections)
+        return resolve_import(importer, module_name, observe=observe, named=self.named_collections,
+                              target=self.target, token=token)
 
     def visit(self, path, entry=False, import_token=None):
         if import_token is not None:
@@ -367,7 +368,9 @@ def _manifest_for_loader(loader, entry_path, resolved_entry, compiler, *,
         if Path(probe.path).is_file() != probe.is_file:
             raise DependencyChanged(f"Import search changed during checking: {probe.path}")
     identities = []
-    for path, source in loader.sources.items():
+    # The files for other targets are read too: the interface of one must equal the others' (E299).
+    others = {str(path): text for files in loader.target_files.values() for path, text in files.items()}
+    for path, source in {**loader.sources, **others}.items():
         raw = Path(path).read_bytes()
         # Match Path.read_text's default encoding and universal-newline handling.
         with TextIOWrapper(BytesIO(raw)) as stream:

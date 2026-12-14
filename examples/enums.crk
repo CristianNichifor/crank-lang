@@ -18,8 +18,9 @@ fn describe(message: Message) -> i32 {
 }
 
 fn main() -> Error!void {
+    mut heap = system_allocator()
     print(Message.Count(42))
-    let payload = try buffer(u8, 3)
+    let payload = try buffer(u8, mut heap, 3)
     let message = Message.Bytes(move payload)
     print("length:", describe(move message))
     assert(live_allocations() == 0)

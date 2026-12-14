@@ -18,9 +18,10 @@ fn redirect_and_check(data: mut []u8, expected: []u8) -> bool {
 }
 
 fn bytes() -> mem.Error!void {
-    let empty = try buffer(u8, 0)
-    mut a = try buffer(u8, 256)
-    mut b = try buffer(u8, 256)
+    mut heap = system_allocator()
+    let empty = try buffer(u8, mut heap, 0)
+    mut a = try buffer(u8, mut heap, 256)
+    mut b = try buffer(u8, mut heap, 256)
     for i in 0..256 {
         a[i] = i as u8
         b[i] = i as u8
@@ -53,7 +54,7 @@ fn bytes() -> mem.Error!void {
     let periodic = [5]u8 {0, 255, 0, 255, 0}
     assert(same(periodic[0..3], periodic[2..5]))
     assert(!same(periodic[0..3], periodic[1..4]))
-    assert(same(try buffer(u8, 3), try buffer(u8, 3)))
+    assert(same(try buffer(u8, mut heap, 3), try buffer(u8, mut heap, 3)))
 }
 
 fn check_elements() {

@@ -17,7 +17,7 @@ type Held { guard: Guard, entry: Entry }
 
 type Outer { job: Job, n: u64 }
 
-fn job_of(text: []u8) -> mem.Error!Job { return Job { entry: Entry { name: "s", count: 1 }, bytes: try clone(text) } }
+fn job_of(text: []u8) -> mem.Error!Job { mut heap = system_allocator() return Job { entry: Entry { name: "s", count: 1 }, bytes: try clone(mut heap, text) } }
 
 fn each(body: ref fn(u64)) { body(0) }
 

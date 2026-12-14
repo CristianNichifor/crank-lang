@@ -12,20 +12,21 @@ keypolicy TextKey(text.Text) { hash: hash_key, equal: same_key }
 fn duplicate() -> key_map.Error!void { fail key_map.Error.DuplicateKey }
 
 fn work() -> ProgramError!i32 {
+    mut heap = system_allocator()
     mut table = try key_map.new(text.Text, Buffer(u8), TextKey, 1)
     mut i: u8 = 0
     while i < 40 {
         let key = try text.from_slice(view([1]u8 {65 + i}))
-        try key_map.add(mut table, move key, try buffer_fill(1, i))
+        try key_map.add(mut table, move key, try buffer_fill(mut heap, 1, i))
         i += 1
     }
     let query = try text.from_slice(view([1]u8 {82}))
     assert(key_map.contains(mut table, query))
     let live = live_allocations()
     assert(key_map.add(mut table,
-            try text.from_slice(view([1]u8 {82})), try buffer_fill(1, 255 as u8)) == duplicate())
+            try text.from_slice(view([1]u8 {82})), try buffer_fill(mut heap, 1, 255 as u8)) == duplicate())
     assert_eq(live_allocations(), live)
-    let previous = try key_map.update(mut table, query, try buffer_fill(1, 99 as u8))
+    let previous = try key_map.update(mut table, query, try buffer_fill(mut heap, 1, 99 as u8))
     assert_eq(previous[0], 17 as u8)
     let taken = try key_map.take(mut table, query)
     assert_eq(taken[0], 99 as u8)

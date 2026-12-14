@@ -23,6 +23,7 @@ def module_names(files, entry, imports):
     imports holds (importer, module as written, file, token).
     """
     from crank_lang.frontend.modules import builtin_module_name
+    from crank_lang.frontend.target_files import module_stem
     names = {entry: ""}
     for file in files:
         shipped = builtin_module_name(file)
@@ -30,7 +31,8 @@ def module_names(files, entry, imports):
     found = {}
     for _, module, file, _ in imports:
         if ":" in module and file not in names: found.setdefault(file, set()).add(module)
-    while found:
+    searching = True
+    while searching:
         names |= {file: min(spellings) for file, spellings in found.items()}
         found = {}
         for importer, module, file, _ in imports:
@@ -38,10 +40,11 @@ def module_names(files, entry, imports):
             collection, colon, path = names[importer].rpartition(":")
             folder = PurePosixPath(path).parent
             found.setdefault(file, set()).add(collection + colon + str(folder.joinpath(*module.split("."))))
+        searching = bool(found)
     # Two files can share a name only through a link to a module's file.
     taken, result = {}, []
     for file in files:
-        name = names.get(file, file.stem)
+        name = names[file] if file in names else module_stem(file)
         taken[name] = taken.get(name, 0) + 1
         result.append(name if taken[name] == 1 else f"{name}~{taken[name]}")
     return tuple(result)

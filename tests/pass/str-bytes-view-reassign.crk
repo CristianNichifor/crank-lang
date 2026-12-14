@@ -1,0 +1,57 @@
+type Named { name: str, count: i32 }
+
+fn replace(bytes: []u8, name: mut str) -> usize {
+    name = "a longer one"
+    return bytes.len
+}
+
+fn change(name: mut str) -> usize {
+    name = "changed it"
+    return name.len
+}
+
+fn pair(a: usize, b: usize) -> usize { return a * 100 + b }
+
+fn size(bytes: []u8) -> usize { return bytes.len }
+
+// A view keeps the text it was taken of: assigning a str writes no byte of the old one.
+test "a variable gets another text" {
+    mut name = "abc"
+    let bytes = view(name)
+    let tail = bytes[1..]
+    name = "x"
+    assert_eq(bytes, "abc")
+    assert_eq(tail, "bc")
+    assert_eq(name.len, 1)
+}
+
+test "a call changes the variable" {
+    mut name = "abc"
+    let bytes = view(name)
+    assert_eq(replace(bytes, mut name), 3)
+    assert_eq(bytes, "abc")
+    assert_eq(pair(size(view(name)), change(mut name)), 1210)
+    assert_eq(view(name), "changed it")
+}
+
+test "a field and an element change" {
+    mut value = Named { name: "field", count: 1 }
+    let held = view(value.name)
+    value.name = "other text"
+    assert_eq(held, "field")
+    value = Named { name: "", count: 2 }
+    assert_eq(held, "field")
+    assert_eq(value.count, 2)
+    mut names = [2]str { "one", "two" }
+    let second = view(names[1])
+    names[1] = "another"
+    assert_eq(second, "two")
+    assert_eq(names[1].len, 7)
+}
+
+fn main() {
+    mut s = "abc"
+    let v = view(s)
+    s = "xyz"
+    print(v[0], view(s)[0])
+}

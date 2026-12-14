@@ -1,0 +1,7 @@
+// expect: E172
+import "base:mem"
+
+fn main() -> mem.Error!void {
+    let bytes = try buffer_fill(mut system_allocator(), 2, 1 as u8)
+    print(bytes.len)
+}

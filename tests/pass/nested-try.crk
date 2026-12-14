@@ -51,8 +51,9 @@ fn sum(p: Pair, x: i32) -> Error!i32 {
 }
 
 fn bytes(x: i32) -> Error!Buffer(u8) {
+    mut heap = system_allocator()
     if x == 8 { fail Error.Same }
-    return try buffer(u8, x as usize)
+    return try buffer(u8, mut heap, x as usize)
 }
 
 fn both(x: i32) -> Error!i32 { return try f(try g(x)) }
@@ -185,11 +186,12 @@ fn sum_typed(p: Pair_typed, x: i32) -> Fault!i32 {
     return p.a + p.b as i32 + x
 }
 
-fn spare() -> Buffer(u8) { return buffer(u8, 1) catch spare() }
+fn spare() -> Buffer(u8) { mut heap = system_allocator() return buffer(u8, mut heap, 1) catch spare() }
 
 fn bytes_typed(x: i32) -> Fault!Buffer(u8) {
+    mut heap = system_allocator()
     if x == 8 { fail Fault.Same }
-    return buffer(u8, x as usize) catch spare()
+    return buffer(u8, mut heap, x as usize) catch spare()
 }
 
 fn both_typed(x: i32) -> Fault!i32 { return try f_typed(try g_typed(x)) }

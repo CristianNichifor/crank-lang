@@ -47,8 +47,9 @@ fn pair(n: i32) -> FileError!Pair {
 }
 
 fn bytes(n: i32) -> MemError!Buffer(u8) {
+    mut heap = system_allocator()
     if n == 7 { fail MemError.InvalidSize }
-    let b = buffer(u8, 8) catch fail MemError.OutOfMemory
+    let b = buffer(u8, mut heap, 8) catch fail MemError.OutOfMemory
     return move b
 }
 

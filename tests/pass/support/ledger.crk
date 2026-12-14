@@ -20,8 +20,9 @@ fn checked_amount(value: i32) -> Error!i32 {
 fn bump(value: mut i32, by: i32) { value += by }
 
 export fn open(owner: i32, initial: i32) -> Error!Account {
+    mut heap = system_allocator()
     let amount = try checked_amount(initial)
-    mut history = try buffer_reserve(u8, 4)
+    mut history = try buffer_reserve(u8, mut heap, 4)
     try buffer_push(mut history, 1)
     return Account {owner, balance: amount, history: move history, kind: Kind.Open}
 }

@@ -92,7 +92,7 @@ These come from the owner and are not reopened:
 | L24 | Inline assembly | compiler extension | `asm!` | Go assembler files | `asm volatile` | **none** | **des** `docs/kernel-suitability` 3.7 (analysis only) | G18 |
 | L25 | Freestanding / no runtime | yes | `#![no_std]` | no (runtime required) | yes | **dev**: `--profile freestanding` on Wasm (docs/reference/freestanding.md) | **br** `feat/kernel-k0` (native freestanding object), `feat/kernel-k2` (`arena_from_address`) | G19 |
 | L26 | Allocators | `malloc` | global allocator, `allocator_api` unstable | GC | explicit `Allocator` arguments | **dev**: arenas, pools, slabs and ids, allocation domains, borrowed allocator authority | **br** `feat/explicit-host-alloc`, `feat/memory-limit` (`--memory-limit`) | none (parity with Zig) |
-| L27 | Conditional compilation | `#if` | `cfg` | build tags, `_GOOS` files | `if (builtin.os...)` at comptime | **none** | **des** GAPS 4.7 (per-file target variants) | G20 |
+| L27 | Conditional compilation | `#if` | `cfg` | build tags, `_GOOS` files | `if (builtin.os...)` at comptime | a file per target, `name.native.crk` and `name.wasm.crk` (E297-E299) | by target only, not by system or profile | G20 |
 | L28 | Constants and statics | `const`, globals | `const`, `static` | `const`, package vars | `const`, `var` | **dev**: no mutable globals; constants partial | **br** `feat/static-tables`; **des** GAPS 4.2 | G8 |
 | L29 | Operator overloading | no | via traits | no | no | **no (decided)**: D1-1, operators never call user code | none | none |
 | L30 | Exceptions, GC, inheritance, implicit conversions | no | no | GC yes | no | **no (decided)**: LANGUAGE-GAPS section 1 non-goals | none | none |
@@ -331,8 +331,8 @@ handler and stack limit from GAPS 4.6 (`trap_handler`, R011,
 
 **G20. Conditional compilation.** C `#if`, Rust `cfg`, Go build tags,
 Zig comptime branches.
-*Design:* GAPS 4.7: per-file variants `name.linux.crk`, `name.wasm32.crk`
-with identical exported signatures (E715), no `#if`. This is Go's model and
+*Done:* GAPS 4.7: a file per target, `name.native.crk` and `name.wasm.crk`,
+with one interface (E299), no `#if`. This is Go's model and
 keeps every compiled line checked.
 *Effort:* M.
 

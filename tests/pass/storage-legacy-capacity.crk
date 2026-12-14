@@ -11,16 +11,17 @@ fn sum(values: []u8) -> i32 {
 fn bump(values: mut []u8) { values[0] = values[0] + 1 }
 
 fn main() -> mem.Error!void {
-    mut zero = try buffer(u8, 3)
+    mut heap = system_allocator()
+    mut zero = try buffer(u8, mut heap, 3)
     assert_eq(buffer_capacity(zero), 3)
-    let none = try buffer(u8, 0)
+    let none = try buffer(u8, mut heap, 0)
     assert_eq(buffer_capacity(none), 0)
     assert_eq(live_allocations(), 1)
-    let rows = try buffer_fill(2, Row {a: 1, b: 2})
+    let rows = try buffer_fill(mut heap, 2, Row {a: 1, b: 2})
     assert_eq(buffer_capacity(rows), 2)
-    let copy = try clone(zero)
+    let copy = try clone(mut heap, zero)
     assert_eq(buffer_capacity(copy), 3)
-    let empty_fill = try buffer_fill(0, Row {a: 0, b: 0})
+    let empty_fill = try buffer_fill(mut heap, 0, Row {a: 0, b: 0})
     assert_eq(buffer_capacity(empty_fill), 0)
     assert_eq(live_allocations(), 3)
 

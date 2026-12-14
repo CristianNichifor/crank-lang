@@ -58,7 +58,8 @@ fn rebound(a: []i64, b: []i64) -> i64 {
     return sum
 }
 fn numbers(n: usize) -> mem.Error!Buffer(i64) {
-    mut all = try buffer(i64, n)
+    mut heap = system_allocator()
+    mut all = try buffer(i64, mut heap, n)
     for i in 0..n { all[i] = i as i64 + 1 }
     return move all
 }
@@ -88,39 +89,45 @@ fn bytes(xs: []u8, start: i32) -> i32 {
     return total
 }
 fn filled(n: usize, value: i32) -> mem.Error!Buffer(i32) {
-    mut all = try buffer(i32, n)
+    mut heap = system_allocator()
+    mut all = try buffer(i32, mut heap, n)
     for mut v in all { v = value }
     return move all
 }
 
 test "equal and longer slices" {
+    mut heap = system_allocator()
     let a = try numbers(40)
-    mut out = try buffer(i64, 40)
+    mut out = try buffer(i64, mut heap, 40)
     axpy(mut out, a, a)
     assert_eq(out[39], 160)
     axpy(mut out[2..5], a[0..3], a[1..])
     assert_eq(out[4], 13)
 }
 test "slices of f64" {
-    mut a = try buffer(f64, 9)
+    mut heap = system_allocator()
+    mut a = try buffer(f64, mut heap, 9)
     for mut v in a { v = 0.5 }
-    mut out = try buffer(f64, 9)
+    mut out = try buffer(f64, mut heap, 9)
     scaled(mut out, a, a)
     assert_eq(out[8], 2.0)
 }
 test "a shorter left traps at the assertion" traps R010 {
+    mut heap = system_allocator()
     let a = try numbers(9)
-    mut out = try buffer(i64, 9)
+    mut out = try buffer(i64, mut heap, 9)
     axpy(mut out, a[0..8], a)
 }
 test "a shorter right traps at the assertion" traps R010 {
+    mut heap = system_allocator()
     let a = try numbers(9)
-    mut out = try buffer(i64, 9)
+    mut out = try buffer(i64, mut heap, 9)
     axpy(mut out, a, a[1..])
 }
 test "the wrong direction proves nothing" traps R004 {
+    mut heap = system_allocator()
     let a = try numbers(9)
-    mut out = try buffer(i64, 10)
+    mut out = try buffer(i64, mut heap, 10)
     longer(mut out, a)
 }
 test "one side of or proves nothing" traps R004 {
@@ -193,12 +200,14 @@ test "large magnitudes that never overflow do not trap" {
     assert_eq(sum_i32(xs, 0), -1)
 }
 test "sums of u32 reach the top" {
-    mut xs = try buffer(u32, 32)
+    mut heap = system_allocator()
+    mut xs = try buffer(u32, mut heap, 32)
     for mut v in xs { v = 134217727 }
     assert_eq(sum_u32(xs, 31), 4294967295)
 }
 test "a sum of u32 one past the top" traps R002 {
-    mut xs = try buffer(u32, 32)
+    mut heap = system_allocator()
+    mut xs = try buffer(u32, mut heap, 32)
     for mut v in xs { v = 134217727 }
     assert(sum_u32(xs, 32) != 0)
 }
@@ -220,21 +229,24 @@ test "a wide sum one past the bottom" traps R002 {
     assert(wide(down, -9223371950955429889) != 0)
 }
 test "wide sums of unsigned parts" {
-    mut xs = try buffer(u32, 20)
+    mut heap = system_allocator()
+    mut xs = try buffer(u32, mut heap, 20)
     for mut v in xs { v = 4294967295 }
     assert_eq(wide_u32(xs, 0), 85899345900)
     assert_eq(wide_u32(xs, 9223372036854775807 - 85899345900), 9223372036854775807)
-    mut small = try buffer(u8, 100)
+    mut small = try buffer(u8, mut heap, 100)
     for mut v in small { v = 255 }
     assert_eq(bytes(small, 2147483647 - 25500), 2147483647)
 }
 test "a wide sum of unsigned parts one past the top" traps R002 {
-    mut xs = try buffer(u32, 20)
+    mut heap = system_allocator()
+    mut xs = try buffer(u32, mut heap, 20)
     for mut v in xs { v = 4294967295 }
     assert(wide_u32(xs, 9223372036854775807 - 85899345899) != 0)
 }
 test "a sum of bytes one past the top" traps R002 {
-    mut small = try buffer(u8, 100)
+    mut heap = system_allocator()
+    mut small = try buffer(u8, mut heap, 100)
     for mut v in small { v = 255 }
     assert(bytes(small, 2147483647 - 25499) != 0)
 }

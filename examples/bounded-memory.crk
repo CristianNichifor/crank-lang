@@ -18,8 +18,9 @@ type Item {
 }
 
 fn make_rows() -> Error!Buffer(Item) {
-    mut rows = try buffer_reserve(Item, 2)
-    let bytes = try buffer_fill(24, 5 as u8)
+    mut heap = system_allocator()
+    mut rows = try buffer_reserve(Item, mut heap, 2)
+    let bytes = try buffer_fill(mut heap, 24, 5 as u8)
     try buffer_push(mut rows, Item { id: 19, bytes: move bytes })
     return move rows
 }
@@ -32,19 +33,22 @@ fn failure_bit(attempt: Error!i32, bit: i32) -> Error!i32 {
 }
 
 fn fill_attempt() -> Error!i32 {
-    let bytes = try buffer_fill(131072, 17 as u8)
+    mut heap = system_allocator()
+    let bytes = try buffer_fill(mut heap, 131072, 17 as u8)
     if bytes.len != 131072 { fail Error.UnexpectedFillLength }
     return 0
 }
 
 fn reserve_attempt() -> Error!i32 {
-    let rows = try buffer_reserve(Item, 16384)
+    mut heap = system_allocator()
+    let rows = try buffer_reserve(Item, mut heap, 16384)
     if rows.len != 0 { fail Error.ReservationPublishedAnElement }
     return 0
 }
 
 fn clone_attempt(source: mut Buffer(u8)) -> Error!i32 {
-    let copy = try clone(source)
+    mut heap = system_allocator()
+    let copy = try clone(mut heap, source)
     if copy.len != 40960 or copy[0] != 11 or copy[40959] != 29 {
         fail Error.UnexpectedCloneContents
     }
@@ -52,8 +56,9 @@ fn clone_attempt(source: mut Buffer(u8)) -> Error!i32 {
 }
 
 fn pressure() -> Error!i32 {
+    mut heap = system_allocator()
     // Take the large block first so whole-block reuse cannot spend it on a row.
-    mut source = try buffer_fill(40960, 11 as u8)
+    mut source = try buffer_fill(mut heap, 40960, 11 as u8)
     source[40959] = 29
     let rows = try make_rows()
 
@@ -74,8 +79,9 @@ fn pressure() -> Error!i32 {
 }
 
 fn reuse() -> Error!i32 {
+    mut heap = system_allocator()
     // After pressure returns, its 40 KiB block can serve this request.
-    let bytes = try buffer_fill(40960, 47 as u8)
+    let bytes = try buffer_fill(mut heap, 40960, 47 as u8)
     if bytes[0] != 47 or bytes[40959] != 47 { fail Error.ReusedBlockWasNotFilled }
     return 47
 }

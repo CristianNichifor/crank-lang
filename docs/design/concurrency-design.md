@@ -353,7 +353,7 @@ Consequences for tasks:
 - **Memory bound.** Pool stacks, task records and (on Wasm) the shared
   memory maximum all count against the one `--memory-limit`; there is no
   per-thread or per-task limit flag.
-- **The process/instance default allocator** (`buffer`, `clone`, ...) stays
+- **The process/instance allocator** (`system_allocator()`) stays
   usable from tasks. It only needs to be thread-safe in artifacts that link a
   parallel executor (section 5).
   Under strategy B it is the only mutable memory that tasks share without a

@@ -5,13 +5,15 @@ type Table { rows: Buffer(Item) }
 enum Delivery { Empty, Ready(mem.Error!Table) }
 
 fn dirty() -> mem.Error!void {
-    mut bytes = try buffer(u8, 256)
+    mut heap = system_allocator()
+    mut bytes = try buffer(u8, mut heap, 256)
     for mut b in bytes { b = 255 }
 }
 fn make_table(n: usize) -> mem.Error!Table {
-    mut rows = try buffer_reserve(Item, 6)
+    mut heap = system_allocator()
+    mut rows = try buffer_reserve(Item, mut heap, 6)
     for i in 0..n {
-        mut bytes = try buffer(u8, 3)
+        mut bytes = try buffer(u8, mut heap, 3)
         bytes[2] = (i + 2) as u8
         try buffer_push(mut rows, Item {id: (i as i32) + 1, bytes: move bytes})
     }

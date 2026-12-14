@@ -133,13 +133,13 @@ class CompiledRunnerTests(unittest.TestCase):
         listed = out[out.index("32 failed:"):]
         for backend in BACKENDS:
             for start, name, line, text in (
-                    ("23:1", "typed", "28:16", "Fault.Broken"), ("32:1", "try in a loop", "35:22", "Other.NoLuck"),
-                    ("40:1", "held result", "43:17", "Other.NoLuck"), ("47:1", "owner", "47:27", "Other.TwoLines"),
-                    ("49:1", "builtin", "52:5", "Error.BufferFull"), ("55:1", "slab", "59:18", "SlabError.SlabFull"),
-                    ("63:1", "checked arithmetic", "65:15", "Error.Overflow")):
+                    ("24:1", "typed", "29:16", "Fault.Broken"), ("33:1", "try in a loop", "36:22", "Other.NoLuck"),
+                    ("41:1", "held result", "44:17", "Other.NoLuck"), ("48:1", "owner", "48:27", "Other.TwoLines"),
+                    ("50:1", "builtin", "54:5", "Error.BufferFull"), ("57:1", "slab", "62:18", "SlabError.SlabFull"),
+                    ("66:1", "checked arithmetic", "68:15", "Error.Overflow")):
                 with self.subTest(backend=backend, test=name):
                     self.assertIn(f"  {TRY_FAILURES}:{start}: {name} [{backend}]: {TRY_FAILURES}:{line}: error: {text}\n", listed)
-            self.assertIn(f"an error is not the trap [{backend}]: expected trap R010, got {TRY_FAILURES}:70:11: error: Fault.Late\n", listed)
+            self.assertIn(f"an error is not the trap [{backend}]: expected trap R010, got {TRY_FAILURES}:73:11: error: Fault.Late\n", listed)
 
     def test_try_changes_only_the_test_that_uses_it(self):
         plain = ('error Error { Failed }\n\nfn value() -> Error!i32 { return 1 }\nfn main() { print(value() catch 2) }\n'
@@ -214,12 +214,13 @@ error Error { include mem.Error, Refused = "refused" }
 
 type Lost { data: Buffer(u8) }
 type Kept { data: Buffer(u8) }
-fn lost() -> Error!Lost { return Lost { data: try buffer(u8, 40) } }
+fn lost() -> Error!Lost { mut heap = system_allocator() return Lost { data: try buffer(u8, mut heap, 40) } }
 fn refused() -> Error!void { fail Error.Refused }
-test "kept" { let a = Kept { data: try buffer(u8, 8) } }
+test "kept" { mut heap = system_allocator() let a = Kept { data: try buffer(u8, mut heap, 8) } }
 test "lost" { let a = try lost() print("heard") }
 test "lost in a container" {
-    mut rows = try buffer_reserve(Lost, 2)
+    mut heap = system_allocator()
+    mut rows = try buffer_reserve(Lost, mut heap, 2)
     try buffer_push(mut rows, try lost())
     try buffer_push(mut rows, try lost())
 }
@@ -231,7 +232,7 @@ test "lost in an arena" {
 }
 test "lost before an error" { let a = try lost() try refused() }
 test "lost before a trap" traps R010 { let a = try lost() assert(a.data.len == 0) }
-test "kept again" { let a = Kept { data: try buffer(u8, 8) } }
+test "kept again" { mut heap = system_allocator() let a = Kept { data: try buffer(u8, mut heap, 8) } }
 fn main() {}
 '''
 
@@ -247,12 +248,12 @@ class LeakTests(unittest.TestCase):
         listed = out[out.index("16 failed:"):]
         for backend in BACKENDS:
             stops = backend == "interpreter"
-            raw = f"{self.LEAKS}:19:22: error[R035]: Raw access conflicts with a live loan"
+            raw = f"{self.LEAKS}:20:22: error[R035]: Raw access conflicts with a live loan"
             for position, name, reason in (
-                    ("31:1", "one", raw if stops else "leaked 1 allocation"),
-                    ("33:1", "two", raw if stops else "leaked 2 allocations"),
-                    ("39:1", "error first", raw if stops else f"{self.LEAKS}:41:5: error: Error.Refused"),
-                    ("49:1", "trap missing", f"expected trap R010, got {raw}" if stops else
+                    ("33:1", "one", raw if stops else "leaked 1 allocation"),
+                    ("35:1", "two", raw if stops else "leaked 2 allocations"),
+                    ("41:1", "error first", raw if stops else f"{self.LEAKS}:43:5: error: Error.Refused"),
+                    ("52:1", "trap missing", f"expected trap R010, got {raw}" if stops else
                      "expected trap R010, but the test finished without a trap")):
                 with self.subTest(backend=backend, test=name):
                     self.assertIn(f"  {self.LEAKS}:{position}: {name} [{backend}]: {reason}\n", listed + "\n")
@@ -381,13 +382,31 @@ class LeakTests(unittest.TestCase):
             self.assertEqual(made.returncode, 0, made.stderr)
             source = folder / "main.crk"
             source.write_text('extern "C" fn keep_bytes(n: i32) -> i32;\ntype Lost { data: Buffer(u8) }\n'
-                              'test "c keeps" { let data = try buffer(u8, 4) unsafe { assert_eq(keep_bytes(64), 1) } }\n'
+                              'test "c keeps" { mut heap = system_allocator() let data = try buffer(u8, mut heap, 4) unsafe { assert_eq(keep_bytes(64), 1) } }\n'
                               'fn main() {}\n')
             ir = checked(source)
             _, manifest = build(ir, folder / "out", target="native", foreign_objects=[folder / "keep.o"])
             found = run_tests.cases(ir.tests, source)
             (_, outcome), = run_tests.run_native(folder / "out", manifest, found)
             self.assertEqual((outcome.ended, outcome.leaked), (None, 0), outcome)
+
+    def test_native_tests_link_c(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            folder = Path(temporary)
+            (folder / "triple.c").write_text("int triple(int value) { return value * 3; }\n")
+            made = command(["clang", "-fPIC", "-c", folder / "triple.c", "-o", folder / "triple.o"])
+            self.assertEqual(made.returncode, 0, made.stderr)
+            source = folder / "main.crk"
+            source.write_text('extern "C" fn triple(value: i32) -> i32;\nextern "C" fn abs(value: i32) -> i32;\n'
+                              'test "object" { unsafe { assert(triple(3) == 9) } }\n'
+                              'test "library" { unsafe { assert(abs(-3) == 3) } }\nfn main() {}\n')
+            links = ("--foreign-object", folder / "triple.o", "--link-library", "c")
+            status, out, errors = crank_test(source, "--backend", "native", *links)
+            self.assertEqual((status, out), (0, "PASS [native] object\nPASS [native] library\n[native] 2/2 tests passed\n"), errors)
+            for backend in ("interpreter", "wasm", "direct-wasm", "all"):
+                status, out, errors = crank_test(source, "--backend", backend, *links)
+                self.assertEqual((status, out), (1, ""), backend)
+                self.assertIn("require --backend native", errors)
 
 
 class NativeOutcomeTests(unittest.TestCase):

@@ -126,7 +126,8 @@ class OwnedLoweringTests(unittest.TestCase):
             }
             fn borrowed(data:ref Buffer(u8))->usize { return data.len }
             fn owner_path()->Error!usize {
-                mut data = try buffer(u8,2)
+                mut heap = system_allocator()
+                mut data = try buffer(u8,mut heap,2)
                 return borrowed(ref data)
             }
             error Error { include mem.Error }

@@ -16,7 +16,8 @@ extern "C" type Wide { tag: u8, size: usize, half: f32 }
 export extern "C" fn grow(w: Wide, by: usize) -> Wide { return Wide { tag: w.tag + 1, size: w.size + by, half: w.half / 2.0 } }
 
 export extern "C" fn keep(data: []u8) -> i64 {
-    let copy = buffer_fill(data.len, 1 as u8) catch { return -1 }
+    mut heap = system_allocator()
+    let copy = buffer_fill(mut heap, data.len, 1 as u8) catch { return -1 }
     return copy.len as i64
 }
 '''

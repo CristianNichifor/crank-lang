@@ -134,7 +134,7 @@ FALLIBLE = ('error Bad { Low }\ntype Holder { h: Handle, n: i32 }\ntype Owner { 
             'impl drop.Drop for Owner { fn drop(self: mut Owner) { print(self.id) } }\ntype Box { o: Owner, n: i32 }\n'
             'fn made(v: i32) -> Error!Handle {\n    let h = Handle { fd: v }\n    if v < 0 { fail Error.Negative }\n    return move h\n}\n'
             'fn typed(v: i32) -> Bad!Handle {\n    let h = Handle { fd: v }\n    if v < 0 { fail Bad.Low }\n    return move h\n}\n'
-            'fn owner(v: i32) -> Error!Owner {\n    let o = Owner { data: try buffer(i32, 1), id: v }\n    return move o\n}\n'
+            'fn owner(v: i32) -> Error!Owner {\n    mut heap = system_allocator()\n    let o = Owner { data: try buffer(i32, mut heap, 1), id: v }\n    return move o\n}\n'
             'fn pass(h: Handle) -> Error!Handle { return move h }\n')
 
 # Moves out of a fallible function and out of a replaced place: a backend that
@@ -162,7 +162,7 @@ RUNS_ONCE_FALLIBLE = {
         ['101', '1', '3', '2', '12', '101', '1', '2', '60']),
     'owned_parameter': ('fn run() -> Error!void {\n    let a = try made(1)\n    let b = try pass(try pass(move a))\n    print(b.fd + 10)\n    return\n}\nfn main() { run() catch print(99) }\n',
         ['11', '1']),
-    'moved_into_containers': ('fn fill() -> Error!Buffer(Owner) {\n    mut xs = try buffer_reserve(Owner, 2)\n    let a = try owner(1)\n    try buffer_push(mut xs, move a)\n    try buffer_push(mut xs, try owner(2))\n    return move xs\n}\nfn pair() -> Error![2]Handle {\n    let a = try made(3)\n    let xs = [2]Handle {move a, try made(4)}\n    return move xs\n}\nfn run() -> Error!void {\n    let xs = try fill()\n    print(xs.len)\n    let ys = try pair()\n    print(ys.len)\n    return\n}\nfn main() { run() catch print(99) }\n',
+    'moved_into_containers': ('fn fill() -> Error!Buffer(Owner) {\n    mut heap = system_allocator()\n    mut xs = try buffer_reserve(Owner, mut heap, 2)\n    let a = try owner(1)\n    try buffer_push(mut xs, move a)\n    try buffer_push(mut xs, try owner(2))\n    return move xs\n}\nfn pair() -> Error![2]Handle {\n    let a = try made(3)\n    let xs = [2]Handle {move a, try made(4)}\n    return move xs\n}\nfn run() -> Error!void {\n    let xs = try fill()\n    print(xs.len)\n    let ys = try pair()\n    print(ys.len)\n    return\n}\nfn main() { run() catch print(99) }\n',
         ['2', '1', '2', '2', '3', '4']),
     'replaced_field': ('fn run() -> Error!void {\n    mut b = Box { o: try owner(1), n: 10 }\n    b.o = try owner(2)\n    let c = try owner(3)\n    b.o = move c\n    print(b.n)\n    return\n}\nfn main() { run() catch print(99) }\n',
         ['1', '2', '10', '3']),

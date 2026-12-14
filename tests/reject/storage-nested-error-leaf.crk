@@ -5,6 +5,7 @@ type Item { n: i32, bytes: Buffer(u8) }
 enum Status { Ok, Failed(mem.Error!i32) }
 type Row { status: Status, items: Buffer(Item) }
 fn main() -> mem.Error!void {
-    let rows = try buffer_reserve(Row, 1)
+    mut heap = system_allocator()
+    let rows = try buffer_reserve(Row, mut heap, 1)
     return
 }

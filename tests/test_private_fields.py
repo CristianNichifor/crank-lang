@@ -15,7 +15,8 @@ pub type Plain { value: i32 }
 fn secret() -> i32 { return 42 }
 type Hidden { x: i32 }
 export fn open(owner: i32) -> Error!Account {
-    return Account {owner: owner, balance: 1, history: try buffer(u8, 1), kind: Kind.Open}
+    mut heap = system_allocator()
+    return Account {owner: owner, balance: 1, history: try buffer(u8, mut heap, 1), kind: Kind.Open}
 }
 export fn reveal() -> i32 { return secret() }
 """
@@ -54,14 +55,14 @@ class PrivateFieldTests(unittest.TestCase):
             'match borrow a.kind { Kind.Open {} Kind.Frozen(_) {} }',
             'print(buffer_capacity(a.history))', 'try buffer_push(mut a.history, 1)',
             'defer print(a.balance)', 'let h = a.history',
-            'mut rows = try buffer_reserve(Account, 1) try buffer_push(mut rows, move b) bump(mut rows[0].balance)',
+            'mut heap = system_allocator() mut rows = try buffer_reserve(Account, mut heap, 1) try buffer_push(mut rows, move b) bump(mut rows[0].balance)',
         ]:
             with self.subTest(statement=statement):
                 self.rejected(self.body(statement))
 
     def test_constructor_literals_are_controlled(self):
-        self.rejected(PREFIX + 'fn main() -> Error!void { let a = Account {owner: 1, balance: 2, '
-                      'history: try buffer(u8, 0), kind: Kind.Open} return }\n')
+        self.rejected(PREFIX + 'fn main() -> Error!void { mut heap = system_allocator() let a = Account {owner: 1, balance: 2, '
+                      'history: try buffer(u8, mut heap, 0), kind: Kind.Open} return }\n')
         # A record of only public fields keeps its literal.
         self.compile(PREFIX + 'fn main() { let p = Plain {value: 1} print(p.value) }\n')
 
@@ -86,7 +87,7 @@ class PrivateFieldTests(unittest.TestCase):
         self.compile(PREFIX + 'type Wrap { a: Account }\n'
                      'fn pass(a: Account) -> Account { return move a }\n'
                      'fn main() -> Error!void { let a = try open(1) let w = Wrap {a: pass(move a)} '
-                     'mut rows = try buffer_reserve(Wrap, 1) try buffer_push(mut rows, move w) '
+                     'mut heap = system_allocator() mut rows = try buffer_reserve(Wrap, mut heap, 1) try buffer_push(mut rows, move w) '
                      'print(reveal()) return }\n')
 
     def test_forged_flattened_names_are_rejected(self):
@@ -104,7 +105,7 @@ class PrivateFieldTests(unittest.TestCase):
         for body in ['export extern "C" fn probe() -> i32 { return entry_secret() }\n',
                      'export extern "C" fn probe() -> i32 { let p = EntryHidden {x: 5} return p.x }\n',
                      'fn take(h: EntryHidden) -> i32 { return 1 }\nexport extern "C" fn probe() -> i32 { return 1 }\n',
-                     'export extern "C" fn probe() -> i32 { let r = buffer_reserve(EntryHidden, 0) catch return 0 return 1 }\n',
+                     'export extern "C" fn probe() -> i32 { mut heap = system_allocator() let r = buffer_reserve(EntryHidden, mut heap, 0) catch return 0 return 1 }\n',
                      'fn arm(k: EntryKind) -> i32 { match k { EntryKind.A { return 1 } EntryKind.B { return 2 } } }\nexport extern "C" fn probe() -> i32 { return 1 }\n',
                      'fn ctx() -> i32 using EntryCtx { return context.n }\nexport extern "C" fn probe() -> i32 { return 1 }\n']:
             with self.subTest(body=body):

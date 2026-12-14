@@ -6,7 +6,8 @@ pub error Error { include mem.Error, include mem.PopError, MissingItem = "missin
 type Item { code: u8, bytes: Buffer(u8) }
 
 fn item(code: u8) -> Error!Item {
-    mut bytes = try buffer(u8, 2)
+    mut heap = system_allocator()
+    mut bytes = try buffer(u8, mut heap, 2)
     bytes[1] = code
     return Item {code, bytes: move bytes}
 }
@@ -55,8 +56,9 @@ test "move a grown list, traverse borrowed elements, then reuse the empty reserv
 enum Allocation { Absent, Items(Buffer(Item)) }
 
 fn reservation(calls: mut usize, n: usize) -> mem.Error!Buffer(Item) {
+    mut heap = system_allocator()
     calls += 1
-    return buffer_reserve(Item, n)
+    return buffer_reserve(Item, mut heap, n)
 }
 fn inspect() -> Error!usize {
     mut calls: usize = 0
@@ -75,6 +77,7 @@ fn inspect() -> Error!usize {
     return calls
 }
 fn capacities() -> Error!i32 {
+    mut heap = system_allocator()
     mut list = try owned_list.new(Item)
     assert_eq(buffer_capacity(list.storage), 0)
     try owned_list.push(mut list, try item(1))
@@ -92,7 +95,7 @@ fn capacities() -> Error!i32 {
     try owned_list.push(mut list, try item(6))
     assert_eq(buffer_capacity(list.storage), 9)
     // A structurally constructed list uses the capacity of the supplied slab.
-    mut structural = owned_list.List(Item) {storage: try buffer_reserve(Item, 3)}
+    mut structural = owned_list.List(Item) {storage: try buffer_reserve(Item, mut heap, 3)}
     mut i: u8 = 0
     while i < 4 { try owned_list.push(mut structural, try item(i)) i += 1 }
     mut moved = try handoff(move structural)

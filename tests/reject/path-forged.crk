@@ -3,6 +3,7 @@ import "core:path"
 import "base:mem"
 
 fn main() -> mem.Error!void {
-    let forged = path.Path.wrap(try buffer(u8, 2))
+    mut heap = system_allocator()
+    let forged = path.Path.wrap(try buffer(u8, mut heap, 2))
     return
 }

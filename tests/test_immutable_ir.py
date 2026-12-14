@@ -21,7 +21,8 @@ error Error { include mem.Error }
 type Pair {second:i32,first:i32}
 fn inspect(bytes:ref Buffer(u8))->usize {return bytes.len}
 fn work()->Error!usize {
-    let bytes = try buffer(u8,2)
+    mut heap = system_allocator()
+    let bytes = try buffer(u8,mut heap,2)
     let pair = Pair{second:2,first:1}
     assert_eq(pair.first,1)
     return inspect(ref bytes)

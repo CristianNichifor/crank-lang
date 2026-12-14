@@ -48,7 +48,7 @@ fn listed(folder: ref core_host.DirCap) -> Failure!Buffer(u8) {
     let list = try dir.entries(folder, mut space)
     mut size: usize = 0
     for i in 0..dir.count(list) { size += dir.name(list, i).len + 2 }
-    mut text = try allocator_reserve(mut space, u8, size)
+    mut text = try buffer_reserve(u8, mut space, size)
     for i in 0..dir.count(list) {
         match dir.kind(list, i) {
             dir.Kind.File { try buffer_push(mut text, 102) }

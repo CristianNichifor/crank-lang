@@ -15,7 +15,7 @@ MAIN = 'fn main(host: Host) { }\n'
 # An expression that fails, the enum it fails with as the reader writes it, and
 # what the function around it needs.
 FAILING = {
-    'buffer': ('try buffer(u8, 3)', 'mem.Error', ''),
+    'buffer': ('try buffer(u8, mut s, 3)', 'mem.Error', ''),
     'arena': ('try arena(64)', 'mem.ArenaError', ''),
     'checked': ('try int.checked_add(1, 2)', 'number.Error', ''),
     'input': ('try read_stdin()', 'io.Error', 'using IO'),
@@ -51,7 +51,7 @@ class ErrorHelp(unittest.TestCase):
         bodies = {
             'checked': 'fn main() { let n = int\n        .checked_add(1, 2) catch 0\n    print(n)\n}\n',
             'checked after a comment': 'fn main() { let n = int.checked_add // the sum\n        (1, 2) catch 0\n    print(n)\n}\n',
-            'buffer': 'fn main() { let b = buffer // three bytes\n        (u8, 3) catch |_e| { return }\n    print(b.len)\n}\n',
+            'buffer': 'fn main() { mut heap = system_allocator() let b = buffer // three bytes\n        (u8, mut heap, 3) catch |_e| { return }\n    print(b.len)\n}\n',
             'task': 'fn main() { let c = task // none\n        .never_cancelled()\n    task.check(c) catch |_e| { return }\n    print(3)\n}\n',
         }
         from crank_lang.tooling.source_formatter import format_source
@@ -66,7 +66,7 @@ class ErrorHelp(unittest.TestCase):
         for name, (call, enum, using) in FAILING.items():
             head = 'import "core:map"\n' if name == 'library' else ''
             body = lambda call: (f'fn f(host: ref Host) -> Error!void {using} {{\n    mut s = system_allocator()\n'
-                                 f'    let x = {call}\n}}\n' if name == 'arguments' else
+                                 f'    let x = {call}\n}}\n' if name in {'arguments', 'buffer'} else
                                  f'fn f() -> Error!void {using} {{\n    {"" if name == "task" else "mut x = "}{call}\n}}\n')
             with self.subTest(name=name):
                 hint = self.rejected(head + OWN + body(call) + MAIN, 'E311', f'try would change the error type from {enum} to Error')
@@ -83,7 +83,7 @@ class ErrorHelp(unittest.TestCase):
                 self.accepted(head + OWN + (handled if '|_e|' in catch else handled.replace('{ fail', '{ print(error_message(e)) fail')) + MAIN)
 
     def test_an_include_that_cannot_compile_is_not_proposed(self):
-        call = 'fn f() -> Error!void { let b = try buffer(u8, 3) }\n' + MAIN
+        call = 'fn f() -> Error!void { mut heap = system_allocator() let b = try buffer(u8, mut heap, 3) }\n' + MAIN
         hint = self.rejected('error Error { OutOfMemory }\n' + call, 'E311', 'try would change the error type from mem.Error to Error')
         self.assertIn('both declare OutOfMemory', hint)
         self.assertNotIn('add include', hint)

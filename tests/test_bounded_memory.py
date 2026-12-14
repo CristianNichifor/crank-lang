@@ -33,16 +33,18 @@ error Error { include mem.Error }
 
     type Row { id: i32, prefix: Buffer(u8), data: Buffer(u8) }
     fn add(rows: mut Buffer(Row), n: usize, id: i32) -> Error!void {
+        mut heap = system_allocator()
         try buffer_push(mut rows, Row {
-            id: id, prefix: try buffer(u8, 8), data: try buffer_fill(n, id as u8)
+            id: id, prefix: try buffer(u8, mut heap, 8), data: try buffer_fill(mut heap, n, id as u8)
         })
         return
     }
     fn oom() -> Error!void { fail Error.OutOfMemory }
     fn work() -> Error!i32 {
-        let data = try buffer_fill(40000, 13 as u8)
-        mut rows = try buffer_reserve(Row, 2)
-        try buffer_push(mut rows, Row {id: 11, prefix: try buffer(u8, 8), data: move data})
+        mut heap = system_allocator()
+        let data = try buffer_fill(mut heap, 40000, 13 as u8)
+        mut rows = try buffer_reserve(Row, mut heap, 2)
+        try buffer_push(mut rows, Row {id: 11, prefix: try buffer(u8, mut heap, 8), data: move data})
         let result = add(mut rows, 40000, 19)
         mut recovered = 0
         if result == oom() {
@@ -242,7 +244,7 @@ class BoundedMemoryTests(unittest.TestCase):
                 raise subprocess.CalledProcessError(1, args, stderr='failed Wasm link')
             return run(args, **opts)
 
-        with patch('crank_lang.backends.c.backend.subprocess.run', side_effect=fail_wasm_link):
+        with patch('crank_lang.backends.c.compiler_process.run', side_effect=fail_wasm_link):
             with self.assertRaises(subprocess.CalledProcessError):
                 clang_build(self.checked('fn main() -> i32 { return 7 }'), out, target='both')
         self.assertEqual(snapshot(), original)
@@ -264,7 +266,7 @@ class BoundedMemoryTests(unittest.TestCase):
                     self.assertEqual(path.read_bytes(), data, path.name)
                 if engine != 'direct':
                     rejection = subprocess.CalledProcessError(1, ['clang'], stderr='failed link')
-                    with patch('crank_lang.backends.c.backend.subprocess.run', side_effect=rejection):
+                    with patch('crank_lang.backends.c.compiler_process.run', side_effect=rejection):
                         with self.assertRaises(subprocess.CalledProcessError):
                             self.build(engine, other, out)
                     for path, data in original.items():

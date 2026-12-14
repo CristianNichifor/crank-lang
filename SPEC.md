@@ -67,7 +67,7 @@ field-value  = identifier [":" expression] ;
 ```
 
 Arrays use `[N]T { elements }`; `[N]T { repeat value }` is the array whose N
-elements all equal `value`, and emits the code of the elements written out. N is a
+elements all equal `value`, which is computed once or once per element. N is a
 literal or a constant, not a `comptime` parameter (E180), and at most 8192 values
 are written out (E181). The value must be copyable (E160) and is computed without
 calls that run code, `try` or `catch`; bind such a result first. Right after the
@@ -76,7 +76,11 @@ and `repeat(` calls a function. Records use `Name { field: value }`, where `fiel
 alone is short for `field: field`, also in a variant with named fields. An owning
 field keeps the long form `field: move field` (E160). Record
 constructor names begin uppercase in source. Comments use `//`; strings use JSON
-escapes and `\xNN`. A byte literal `'a'` is another spelling of the number 97: one
+escapes, `\0` and `\xNN`. An integer is written in decimal, in hexadecimal as `0x1f`
+or in binary as `0b1010`: the same number, with the same type and range checks. The
+prefix is lower case, the digits `a` to `f` may be either, there are no
+separators, and a float is always decimal; anything else after the prefix is E001.
+A byte literal `'a'` is another spelling of the number 97: one
 printable ASCII character other than `'` and `\`, one of `\n \r \t \0 \\ \'`, or
 `\xNN`, the byte with that value from `'\x00'` to `'\xff'`. It stands wherever a
 number may, match ranges (`'a'..='z'`) included, and prints as a number.
@@ -84,16 +88,18 @@ Anything else between single quotes is E001; text is a string in double quotes.
 
 In a string `\xNN`, with exactly two hexadecimal digits, is one byte of its
 UTF-8 text: `"\xc3\xa9"` is `"é"` and `"\x1b[0m"` starts with an escape
-character. A `str` always holds UTF-8, so a string whose bytes together are not
+character. `\0` is the zero byte, whatever follows it: `"\01"` is that byte and a `1`.
+A `str` always holds UTF-8, so a string whose bytes together are not
 valid UTF-8, such as `"\xff"`, is E001, also where a `[]u8` is expected. Bytes
 that are no text are an array: `[2]u8 { 'a', '\xff' }`.
 
 A bare return ends at a newline. Imports occupy a source line and use
 `import module.path.{public_name,another_name}`.
 
-Precedence, low to high: `catch`; `or`; `and`; `|`; `^`; `&`; `== !=`;
-`< <= > >=`; `<< >>`; `+ -`; `* / %`; numeric `as`; prefix `- ! try mut move`;
-call/member/index/range postfix. Binary operators associate left. Assignment is a
+Precedence, low to high: `catch`; `or`; `and`; `== !=`; `< <= > >=`; `|`; `^`; `&`;
+`<< >>`; `+ -`; `* / %`; numeric `as`; prefix `- ! try mut move`;
+call/member/index/range postfix. Binary operators associate left. `flags & mask != 0`
+is therefore `(flags & mask) != 0`, unlike in C. Assignment is a
 statement. Boolean operators and `catch` short-circuit. Prefix `mut` is permitted
 only in a mutable call argument; `move` only in ownership-transfer positions.
 
@@ -368,33 +374,33 @@ target loop's block. Programs without labels emit the same code as before.
 `view(s)` on a `str` returns a `[]u8` over its UTF-8 bytes. It copies only the
 pointer/length descriptor, never the bytes, so `view(s).len == s.len`. Like every
 view it is read-only: a `let` binding cannot be written, `mut` bindings and
-`mut` arguments reject views (E170, E110), a `str` is never a `mut []u8`
-argument (E103), and the source binding cannot be reassigned while the view is
-live (E172). Indexing traps out of bounds as for any slice. A view of a string
-temporary must be passed directly; binding one needs a named `str` (E171).
+`mut` arguments reject views (E170, E110), and a `str` is never a `mut []u8`
+argument (E103). Indexing traps out of bounds as for any slice. The bytes of every
+`str` live for the whole program, so its view borrows nothing: the view may be
+bound, kept in a record and returned, also when the `str` is a local, an element or
+the result of a call, and it keeps its text when the variable gets another one.
 
 A string literal where a `[]u8` is expected is `view("...")` and compiles to the
 same code: an argument, a returned value, a `let line: []u8 = "..."`, a `[]u8`
 record field as in `Line { text: "..." }` (E714 for a `mut []u8` field), and either
 side of `==` or `!=` against a `[]u8`, `[N]u8` or `Buffer(u8)`. This is a rule for
-the literal only: a `str` variable there is E103 and needs `view(name)`. The bytes
-of a literal live for the whole program, so a view of one may be bound, kept and
-returned freely. It is still read-only, and a `mut []u8` parameter cannot be
+the literal only: a `str` variable there is E103 and needs `view(name)`. Either view
+is still read-only: a `mut []u8` parameter cannot be
 pointed at it (E171), and no field, subslice or `for mut` reaches it for writing
 (E110, E245, E714). A literal given to a `[]T` parameter binds no comptime
 parameter, like a number (E360).
 
 `str` bytes are immutable on every backend. A `str` comes only from a literal
 or a runtime failure message that is itself a literal; no operation builds a
-`str` from runtime bytes, and none may be added: storing a `str` in an element
-relies on it. Native and Clang Wasm emit C string literals, Direct
+`str` from runtime bytes, no `str` comes from C (E210, E213, E215, E325) or through
+a raw pointer (E370), and no such way may be added: storing a `str` in an element
+and the views above rely on it. Native and Clang Wasm emit C string literals, Direct
 Wasm interns them in its static string pool, and the interpreter keeps an
 immutable string whose views are copies. Every write route through `view(s)` or
 `bytes(s)` is rejected: indexed assignment and `mut` arguments, foreign
 `mut []u8` included (E110), `mut` bindings (E170), `for mut` (E122), and a
 `str` as a `mut []u8` argument (E103). A read-only foreign `[]u8` parameter is
-declared `const uint8_t *`. A function may therefore return a view of a
-read-only `str` parameter.
+declared `const uint8_t *`.
 
 ### Byte search and moves
 
@@ -473,13 +479,19 @@ adding its own. A fallback may not view a temporary it makes, which ends with
 the fallback (E171). A `let` may hold such a result, which pins its origins while it
 is live (E172, E715); a `mut` local is E170, and parameters, fields and elements
 of these types stay E120 or E713 (docs/reference/stored-views.md, slice 4).
-`clone(source)` explicitly allocates an independent owner of copyable elements
+Every constructor below takes its storage from the allocator it names:
+`mut heap` after `mut heap = system_allocator()`, a `mut` arena, or a parameter
+`allocator: mut Allocator` (see [Borrowed allocator authority](#borrowed-allocator-authority)).
+A call that names none is E108.
+
+`clone(mut allocator, source)` explicitly allocates an independent owner of copyable elements
 and returns `mem.Error!Buffer(T)`. The source is a `Buffer(T)` or a `[]T`, so
-`clone(line[2..9])` keeps a part of a longer one; its elements may not own
+`clone(mut allocator, line[2..9])` keeps a part of a longer one; its elements may not own
 storage (E122).
 
-`buffer(T, count)` remains a numeric-only zero constructor.
-`buffer_fill(count: usize, value: T) -> mem.Error!Buffer(T)` infers `T` from its initializer.
+`buffer(T, mut allocator, count)` is a numeric-only zero constructor.
+`buffer_fill(mut allocator, count: usize, value: T) -> mem.Error!Buffer(T)` infers `T`
+from its initializer.
 It evaluates and captures count before evaluating value exactly once, including
 for zero or oversized counts. Error propagation from count skips value; an error
 from value precedes allocation or size failure. Each stored element and cloned
@@ -487,7 +499,8 @@ buffer has independent value semantics. No default or all-zero aggregate value
 is assumed. Allocation checks use the target's padded physical element stride,
 including the sentinels for empty records and zero-length arrays, and compare
 count against the allocation limit divided by stride before multiplication.
-Zero count has no backing allocation. Oversize, overflow and unavailable storage
+Zero count has no backing allocation on the system heap; an arena charges its
+header, so that a later growth stays in that arena. Oversize, overflow and unavailable storage
 fail with `OutOfMemory`. See [construction contract](docs/reference/buffer-foundation.md).
 
 Storage element height is bounded at 64 child edges. Scalars, bool, empty records
@@ -499,9 +512,9 @@ bound reports E183 independently of declaration or query order. The existing
 accepted by `buffer_reserve` may not fit inside the additional `List(T)` wrapper.
 See [nested storage admission](docs/reference/operational-contract.md#8-nested-storage-admission).
 
-`buffer_reserve(Item, capacity: usize) -> mem.Error!Buffer(Item)` creates an empty,
-buffer of any admitted storage element with explicitly reserved capacity. Positive capacity owns backing storage even
-at length zero; zero capacity does not allocate. The same stride and allocation
+`buffer_reserve(Item, mut allocator, capacity: usize) -> mem.Error!Buffer(Item)`
+creates an empty buffer of any admitted storage element with explicitly reserved capacity. Positive capacity owns backing storage even
+at length zero; zero capacity does not allocate on the system heap. The same stride and allocation
 limit checks apply. `buffer_push(mut items, item) -> mem.Error!void` captures the destination
 place before evaluating the item once, retaining exclusive access across that
 evaluation. Named owning items require `move`; copyable items copy. Success transfers the complete item and
@@ -677,7 +690,7 @@ ordering, `==`, indexing, ranges, `for` iteration and `match` are E404.
 Printing it or comparing it with `assert_eq` is E405. Copying and
 ownership follow the base, so a distinct type over `Buffer(u8)` is an owner
 with the buffer's cleanup. A distinct type over a number is admitted where
-the number is, including `buffer(Name, n)`.
+the number is, including `buffer(Name, mut allocator, n)`.
 
 The checker erases every distinct type to its base before IR lowering, and
 each operation lowers to its operand, so all four backends see the base
@@ -1488,7 +1501,7 @@ has neither and fails with `io.Error`. Growth follows the allocator:
 - Arena: an arena is a fixed bump region and nothing else allocates during
   the read, so the input is read into the arena's free tail and only the
   bytes read are committed. A read of `n` bytes charges `16 + n` rounded up
-  to 16, the same as `allocator_reserve(mut space, u8, n)`; an empty input
+  to 16, the same as `buffer_reserve(u8, mut space, n)`; an empty input
   charges the 16-byte header. Nothing is copied and no block is abandoned:
   the waste is at most 15 padding bytes. If the tail fills before the input
   ends the read fails because the input is too large, the arena's remaining
@@ -1505,11 +1518,11 @@ has neither and fails with `io.Error`. Growth follows the allocator:
 On Wasm, `core.fs` imports each of `env.file_open`, `file_read`, `file_write`
 and `file_close` (HOST-ABI.md) only when a program reaches the function that
 uses it.
-`buffer(T, usize)`, `buffer_fill(usize, value)`, `buffer_reserve(Item, usize)`
-and `clone` explicitly allocate; their allocator has
-process/Wasm-instance lifetime. A per-allocation 64 MiB ceiling provides predictable
-failure. Native uses malloc/free; Wasm reuses released blocks of linear memory by size.
-There is no user allocator interface yet.
+`buffer`, `buffer_fill`, `buffer_reserve`, `clone` and `slab_reserve` allocate from
+the allocator they name. The system allocator has process/Wasm-instance
+lifetime. A per-allocation 64 MiB ceiling provides predictable failure. Native
+uses malloc/free; Wasm reuses released blocks of linear memory by size.
+A program cannot supply an allocator of its own yet.
 
 ### Memory limit
 
@@ -1671,7 +1684,7 @@ Running out of storage is one error, `mem.Error` of `base:mem`:
 
 | Variant | Message | Fails with it |
 | --- | --- | --- |
-| `OutOfMemory` | `allocation failed` | `buffer`, `buffer_fill`, `buffer_reserve`, `buffer_grow`, `buffer_append`, `clone`, `arena_reserve`, `allocator_reserve`, `slab_reserve` and the `bytebuf_*` builtins |
+| `OutOfMemory` | `allocation failed` | `buffer`, `buffer_fill`, `buffer_reserve`, `buffer_grow`, `buffer_append`, `clone`, `arena_reserve`, `slab_reserve` and the `bytebuf_*` builtins |
 | `BufferFull` | `buffer full` | `buffer_push` |
 
 A builtin that fails in a way of its own has an enum of its own:
@@ -1778,7 +1791,8 @@ let file = open(path) catch |e| {
 
 `error_message(e)` returns the static message of an error enum value and
 `error_name(e)` its `Enum.Variant` name, both as `str` and without allocating.
-Their text is emitted only for the enums a program passes to them. Any other
+Like every view of a `str`, `view(error_message(e))` may be bound, kept and returned.
+The text is emitted only for the enums a program passes to them. Any other
 argument is E103. Both names are reserved.
 
 An error enum value is a `u32` code: variants are numbered from 1 in
@@ -1815,12 +1829,12 @@ Collection imports are qualified: `import "core:text"` binds the namespace
 `text` (or the name after `as`), functions are called as `text.from_bytes(b)`
 and types written `text.Text`. `core:` and `base:` resolve only in the bundled
 library, never beside the importer; `base:` admits only the freestanding
-modules. Every build, under every profile, checks that no function of
-`base:views`, `base:atomic` or `base:iter` reaches an
+modules. Every build, under every profile, checks that no function of a
+`base:` module reaches an
 intrinsic backed by the OS, libc or the system heap; a violation is E740 with
 the call chain (`CHECKED_BASE_MODULES` in `crank_lang/backends/shared/resource_profile.py`). `base:pool` and
-`base:fixed_buffers` still allocate from the system heap and join the check
-once they take an allocator parameter.
+`base:fixed_buffers` take their storage from an `allocator: mut Allocator` parameter,
+so a freestanding program can keep them in a fixed region.
 Malformed imports are E290, unknown collections E291, non-base modules E292,
 namespace conflicts and shadowing E293, and a namespace used as a value or an
 unbound namespace E294. Further roots are named with `--collection name=dir` or
@@ -1833,7 +1847,34 @@ descriptors only (E002). `pub(package)` limits importers to the declaring file's
 constant, type alias or trait too (E204). See [collections](docs/reference/collections.md) for the design,
 the migration from selective imports and the slices not yet implemented.
 
-Source files end in `.crk`, and an import of `name` resolves `name.crk` only.
+Source files end in `.crk`, and an import of `name` resolves `name.crk`, or the file
+of the module for the target.
+
+### Files for one target
+
+A module may have a file per target instead of one plain file: `os.native.crk` and
+`os.wasm.crk` both serve `import os.{name}`. The targets are the words of
+`crank build --target`; a `--wasi` build is for `wasm`. There is no conditional
+compilation inside a file.
+
+- Exactly one file serves a target. A module without a file for the selected target is
+  **E297**, which names the files that exist. A plain `os.crk` serves every target, so
+  beside a file for one target it is **E298**, whichever target is selected.
+- All files of a module declare the same interface, and the compiler compares them
+  whenever it reads one (**E299**, with both declarations): each exported declaration,
+  each private one that an exported one names, with the values of constants, and the
+  `impl` blocks of these types. Parameter names count; layout, comments, order, import
+  names, bodies and other private declarations do not. What the compiler infers from
+  a body, such as the parameter that a returned view borrows from, is not compared: each
+  target is checked with its own file.
+- `crank check` checks such a program for every target, so no file goes unchecked, and
+  says so; `--target` selects one. Checked for native, it may use C. `crank run` and
+  `crank test` take the files of their `--backend`, and the interpreter those for native.
+  `ast`, `ir` and `effects` take `--target`, by default native.
+- One build has the files of one target: `crank build` needs `--target native` or
+  `--target wasm` for such a program, and a backend refuses a program that was checked
+  with the files of another target.
+- An entry file such as `os.wasm.crk` selects its own target; another one is E297.
 
 Source identifiers beginning with `m` followed by digits and `__` are
 reserved for compiler-generated names (E207); this closes forged private-symbol
@@ -1953,6 +1994,11 @@ the rest are interpreter limits and interpreter-only checks. `traps` follows the
 `(host: Host)` parameter when there is one and is not a reserved word. A stack
 overflow has no code in a native program with C imports (Call depth), so
 `traps R011` fails there.
+
+Tests of a program that calls C run with `--backend native` and the options
+`--foreign-object PATH` and `--link-library NAME` of `crank build`. The tests are
+a shared library, so the code of an object or archive must be position-independent
+(`-fPIC`). The interpreter and Wasm cannot call C, so `--backend all` refuses them.
 
 A test may use `try` on any error union, whatever its error type. The first error ends the test: owners are released and `defer` calls run as
 on any error return, then the test fails with the position of the `try` and the
@@ -2557,9 +2603,10 @@ and calls the body directly. A whole-program flow pass finds the literals
 that can reach each call site (through bindings, moves, returns, `own fn`
 parameters and record fields); a site reached by at most four calls a dispatcher that
 handles only those directly, so one literal costs a tag compare and an
-inlinable call. The checker runs a probe pass and a check of the rewritten
-program only when the program uses `closure_in` or `own fn`; other programs
-are checked once and compile unchanged.
+inlinable call. A signature that is called but never created has no values: its
+calls check like any other and are unreachable. The checker runs a probe pass
+and a check of the rewritten program only when the program uses `closure_in`
+or `own fn`; other programs are checked once and compile unchanged.
 
 - `closure_in` may stand wherever a value may: a record field, also of a nested
   record, a variant's payload, an array element, a record pushed into a buffer,
@@ -2616,7 +2663,7 @@ A compilation admits any number of distinct instances ("Copies without end"), at
 copyable 32-bit index into a slab. Both are compiler-known types. A slab has
 the `Buffer(T)` layout and an id the `u32` layout on every backend.
 
-- `slab_reserve(T, capacity) -> mem.Error!Slab(T)` allocates;
+- `slab_reserve(T, mut allocator, capacity) -> mem.Error!Slab(T)` allocates;
   `slab_push(mut slab, value) -> mem.SlabError!Id(T)` appends and fails with `SlabFull` (`slab full`)
   at capacity, leaving the length and every existing id unchanged.
 - `slab[id]` is a place (read, write, field access); `slab.len` is a
@@ -2797,7 +2844,8 @@ hosted budget, `arena_reserve(mut a, T, capacity)` returns an empty-prefix
 unused bytes. Each carve charges a 16-byte header plus 16-byte-rounded payload;
 zero-capacity reserves still own a header and retain their originating domain.
 Existing buffer growth stays in that domain and is transactional on failure.
-`clone` allocates independent default-domain storage.
+`arena_reserve(mut a, T, n)` and `buffer_reserve(T, mut a, n)` do the same.
+`clone(mut a, value)` copies into the arena; `clone(mut heap, value)` out of it.
 
 `arena_reset(mut a)` is a standalone operation on a directly constructed local.
 Actual dependent-owner cleanup and live views are checked after drop insertion;
@@ -2828,9 +2876,22 @@ See [Hosted arenas](docs/reference/arenas.md) for precise errors and validation 
 
 `Allocator` is a mutable-formal-only builtin authority. A direct mutable Arena,
 SystemAllocator or forwarded Allocator can supply it. `system_allocator()`
-constructs an opaque local System authority. `allocator_reserve(mut source,T,n)`
-and `allocator_bytebuf_with_capacity(mut source,n)` select fresh storage;
-existing owners continue to grow and release through their original domain.
+constructs an opaque local System authority. The authority names where fresh
+storage comes from, and it is the first argument after the types:
+
+| Call | Result |
+| --- | --- |
+| `buffer(T, mut allocator, length)` | `length` zeros of a numeric `T` |
+| `buffer_fill(mut allocator, length, value)` | `length` copies of `value` |
+| `buffer_reserve(T, mut allocator, capacity)` | an empty buffer |
+| `clone(mut allocator, value)` | a copy of a buffer or a slice |
+| `slab_reserve(T, mut allocator, capacity)` | an empty slab |
+| `allocator_bytebuf_with_capacity(mut allocator, capacity)` | an empty builder |
+
+No call falls back to the system heap: one that names no allocator is E108. The
+operand is `mut` and a name, so `mut system_allocator()` in place is E172. A
+provider known at compile time is called directly, so naming the system heap
+costs nothing at run time. Existing owners continue to grow and release through their original domain.
 Authorities cannot be copied, returned, cast, compared, stored or deferred.
 Provider resource effects are tracked separately from owner lifetime provenance.
 Freestanding programs must prove all reachable allocations fixed-region-only,

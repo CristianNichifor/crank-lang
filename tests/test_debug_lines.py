@@ -13,10 +13,10 @@ from crank_lang.frontend.modules import compile_path
 PROGRAM = """import "base:mem"
 import dep.{pick}
 type Held { items: Buffer(i32) }
-fn main() -> mem.Error!void {
+fn main() -> mem.Error!void { mut heap = system_allocator()
     let values = [3]i32 { 1, 2, 3 }
     for i in 0..2 {
-        let held = Held { items: try buffer(i32, 4) }
+        let held = Held { items: try buffer(i32, mut heap, 4) }
         print(held.items.len, pick(values,
                                    i * 2))
     }
@@ -70,7 +70,7 @@ class DebugLineTests(unittest.TestCase):
 
     def test_a_buffer_passed_as_two_words_stays_in_its_function(self):
         self.main.write_text('import "base:mem"\nfn first(data: ref Buffer(i32)) -> i32 {\n    return data[0]\n}\n'
-                             'fn main() -> mem.Error!void {\n    mut data = try buffer(i32, 1)\n    print(first(ref data))\n}\n')
+                             'fn main() -> mem.Error!void {\n    mut heap = system_allocator()\n    mut data = try buffer(i32, mut heap, 1)\n    print(first(ref data))\n}\n')
         places = self.places((self.build() / "module.c").read_text())
         self.assertEqual([(file, line) for file, line, c in places if c.startswith("const") and ".data=data_data" in c], [("main.crk", 2)])
 

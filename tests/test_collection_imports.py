@@ -127,14 +127,17 @@ class CollectionImportTests(unittest.TestCase):
         loader.discover(path)
         self.assertEqual([p.name for p in loader.modules], ['main.crk', 'pool.crk', 'mem.crk'])
 
-    def test_collection_import_ignores_a_local_file_and_records_no_probe(self):
+    def test_collection_import_ignores_a_local_file(self):
         (self.folder / 'core').mkdir()
         self.write('core/bytebuf.crk', 'export fn with_capacity(n: usize) -> i32 { return 0 }\n')
         entry = self.write('main.crk', QUALIFIED)
         record = freshness.capture_resolution(entry)
-        self.assertEqual([(i.module, i.symbols, i.probes) for i in record.imports],
-                         [('core:bytebuf', (), ()), ('base:mem', (), ()), ('base:views', (), ()),
-                          ('base:iter', (), ()), ('base:mem', (), ())])
+        self.assertEqual([(i.module, i.symbols) for i in record.imports],
+                         [('core:bytebuf', ()), ('base:mem', ()), ('base:views', ()), ('base:iter', ()), ('base:mem', ())])
+        # Only the files for single targets are probed: one of them would change the choice.
+        self.assertEqual([(Path(p.path).name, p.is_file) for p in record.imports[0].probes],
+                         [('bytebuf.native.crk', False), ('bytebuf.wasm.crk', False)])
+        self.assertFalse(any(Path(p.path).is_relative_to(self.folder) for i in record.imports for p in i.probes))
         self.assertEqual(Path(record.imports[0].resolved_path),
                          (modules.BUNDLED_CORE / 'bytebuf.crk').resolve())
         record.revalidate()
