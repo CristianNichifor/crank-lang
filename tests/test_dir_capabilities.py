@@ -14,6 +14,7 @@ from crank_lang.frontend.frontend import Fault
 ROOT = Path(__file__).resolve().parents[1]
 BACKENDS = ('interpreter', 'native', 'wasm', 'direct-wasm')
 FIXTURE = ROOT / 'tests/fixtures/host-dir.crk'
+WALK = ROOT / 'tests/fixtures/dir-walk.crk'
 REJECTED = {'host-dir-forged': 'E141', 'host-dir-open-direct': 'E204', 'host-dir-raw-path': 'E400',
             'host-dir-closed-twice': 'E160', 'host-dir-not-closed': 'E331',
             'host-dir-typed-try-leaks': 'E331', 'path-forged': 'E401'}
@@ -76,6 +77,23 @@ class DirCapabilityTests(unittest.TestCase):
                 run = crank('run', '--backend', backend, FIXTURE, cwd=build_tree(folder))
                 self.assertEqual(run.returncode, 0, run.stderr.decode())
                 self.assertEqual(run.stdout, EXPECTED)
+
+    @unittest.skipIf(os.geteuid() == 0, 'root can list every directory')
+    def test_a_walk_agrees_on_all_backends(self):
+        skipped = ('a', 'a:b', 'plain.txt', 'closed: permission denied', 'odd:name: invalid path', 'sub/z.txt',
+                   'sub/inner/deep.txt', 'end')
+        visited = ('.first', *skipped[:3], '.git/config', *skipped[3:-1], 'sub/inner/.rc/x', 'end')
+        for backend in BACKENDS:
+            with self.subTest(backend=backend), tempfile.TemporaryDirectory() as folder:
+                root = build_tree(folder)
+                for name in ('.git', 'odd:name', 'closed', 'sub/inner/.rc'): (root / name).mkdir()
+                for name in ('.git/config', '.first', 'odd:name/x', 'closed/x', 'sub/z.txt', 'sub/inner/.rc/x'): (root / name).touch()
+                (root / 'closed').chmod(0)
+                self.addCleanup(lambda at=root / 'closed': at.exists() and at.chmod(0o700))
+                run = crank('run', '--backend', backend, WALK, cwd=root)
+                (root / 'closed').chmod(0o700)
+                self.assertEqual((run.returncode, run.stdout.decode()), (0, ''.join(f'{line}\n' for line in skipped + visited)),
+                                 run.stderr.decode())
 
     def test_hosts_refuse_an_unparsed_path(self):
         # The guest only sends parsed paths; each host still checks the names.

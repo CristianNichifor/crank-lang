@@ -8,16 +8,12 @@ import "core:fs"
 import "core:host" as core_host
 import "core:io"
 import "core:option"
-import "core:owned_list"
 import "core:path"
 import "markdown:links"
 import "markdown:target"
 
 // Checks the links between the Markdown pages of the working directory. It is
 // the only folder the program can open, and it opens it only for reading.
-
-const SLASH: u8 = 47
-const DOT: u8 = 46
 
 // Why the program stops. A page or folder that cannot be read is a problem to
 // print, and the check goes on.
@@ -55,15 +51,6 @@ fn say_totals(output: ref core_host.Stream, totals: Totals) -> Failure!void {
     try io.write_stream(output, " local links, ")
     try say_number(output, totals.problems)
     return try io.write_stream(output, " problems\n")
-}
-
-// name in folder, where the empty folder is the working directory.
-fn beneath(folder: []u8, name: []u8) -> mem.Error!Buffer(u8) {
-    mut out = try buffer_reserve(u8, folder.len + 1 + name.len)
-    for byte in folder { try buffer_push(mut out, byte) }
-    if folder.len > 0 { try buffer_push(mut out, SLASH) }
-    for byte in name { try buffer_push(mut out, byte) }
-    return move out
 }
 
 // A name that core:path refuses cannot be opened on every system.
@@ -128,55 +115,22 @@ fn check_page(output: ref core_host.Stream, root: ref core_host.DirCap, page: []
     }
 }
 
-fn entries(root: ref core_host.DirCap, folder: []u8) -> fs.Error!dir.Entries {
-    mut space = system_allocator()
-    if folder.len == 0 { return dir.entries(root, mut space) }
-    let at = try parsed(mut space, folder)
-    let opened = try dir.open_dir(root, at)
-    defer dir.discard(move opened)
-    return dir.entries(opened, mut space)
-}
-
-// Checks the pages of folder and leaves the folders in it in pending, the
-// first name last. Hidden names and symbolic links are passed over.
-fn check_folder(output: ref core_host.Stream, root: ref core_host.DirCap, folder: []u8, pending: mut owned_list.List(Buffer(u8)), totals: mut Totals) -> Failure!void {
-    let list = entries(root, folder) catch |why| {
-        totals.problems += 1
-        try io.write_stream(output, folder)
-        return try say_reason(output, error_message(why))
-    }
-    let count = dir.count(list)
-    for i in 0..count {
-        let name = dir.name(list, i)
-        if name[0] == DOT or !bytes.ends_with(name, ".md") { continue }
-        match dir.kind(list, i) {
-            dir.Kind.File {
-                let page = try beneath(folder, name)
-                try check_page(output, root, page, mut totals)
-            }
-            _ {}
-        }
-    }
-    for i in 0..count {
-        let name = dir.name(list, count - 1 - i)
-        if name[0] == DOT { continue }
-        match dir.kind(list, count - 1 - i) {
-            dir.Kind.Directory { try owned_list.push(mut pending, try beneath(folder, name)) }
-            _ {}
-        }
-    }
-    return
-}
-
 fn run(files: ref core_host.Files, output: ref core_host.Stream) -> Failure!Totals {
     let root = try dir.open_working(files)
     defer dir.discard(move root)
     mut totals = Totals { pages: 0, links: 0, problems: 0 }
-    mut pending = try owned_list.new(Buffer(u8))
-    try owned_list.push(mut pending, try beneath("", ""))
+    mut space = system_allocator()
+    mut walk = try dir.walk(mut space, dir.Hidden.Skip)
     while true {
-        let folder = owned_list.pop(mut pending) catch { break }
-        try check_folder(output, root, folder, mut pending, mut totals)
+        match try dir.next_file(root, mut space, mut walk) {
+            dir.Found.File { file } { if bytes.ends_with(file, ".md") { try check_page(output, root, file, mut totals) } }
+            dir.Found.Unread { folder, why } {
+                totals.problems += 1
+                try io.write_stream(output, folder)
+                try say_reason(output, error_message(why))
+            }
+            dir.Found.End { break }
+        }
     }
     try say_totals(output, totals)
     return totals

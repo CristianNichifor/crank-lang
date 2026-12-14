@@ -1402,6 +1402,14 @@ E141 to construct). Nothing it offers reaches outside that directory:
   `space`. `count`, `name(list, i)` and `kind(list, i)` read it; a kind is
   `File`, `Directory`, `Link` or `Other`. A name is raw bytes and may be one
   `path.parse` refuses.
+- `walk(space: mut Allocator, hidden: Hidden) -> fs.Error!Walk` goes over all files
+  beneath a directory, and `next_file(ref DirCap, space: mut Allocator, mut Walk)
+  -> fs.Error!Found` gives them one at a time: `File { file }` with its path from that
+  directory, `Unread { folder, why }` for a directory that cannot be listed, after
+  which the walk goes on, and at last `End`. The files of a directory come before
+  those of the directories in it, both sorted by name bytes. Links and other kinds
+  are passed over, and with `Hidden.Skip` the names that start with `.` too. The call
+  itself fails only when `space` is full, with `ReadTooLarge`.
 - `close(DirCap) -> fs.Error!void` consumes the token; `discard(DirCap)` does too and
   ignores the host's status. An unclosed one is E331, as for a `File`.
 
@@ -1418,7 +1426,7 @@ and `env.dir_list` (HOST-ABI.md), which the Node host supplies on Linux; any
 other host fails with `Unavailable`. The
 `host_dir_open`, `host_dir_open_file` and `host_dir_list` intrinsics and
 `core.host.dir_from_handle` and `dir_handle` are reserved to `core.*` modules
-(E204). Fixtures: `tests/fixtures/host-dir.crk`, `tests/reject/host-dir-*.crk`,
+(E204). Fixtures: `tests/fixtures/host-dir.crk`, `tests/fixtures/dir-walk.crk`, `tests/reject/host-dir-*.crk`,
 `tests/test_dir_capabilities.py`.
 
 Files under `--wasi`. A `--wasi` module has the files of one directory, the one
