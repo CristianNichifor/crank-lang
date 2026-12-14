@@ -1,0 +1,15 @@
+// expect: E172
+// A slice that comes back out of a record is as read-only as before.
+type Writer { out: mut []u8, n: i32 }
+
+fn fill(out: mut []u8, text: []u8) {
+    out = text[0..]
+    mut writer = Writer { out: out[0..], n: 1 }
+    out = writer.out
+    out[0] = 65
+}
+
+fn main() {
+    mut bytes = [4]u8 { 0, 0, 0, 0 }
+    fill(mut bytes[0..], "hello")
+}

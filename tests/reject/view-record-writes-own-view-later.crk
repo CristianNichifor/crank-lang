@@ -1,0 +1,12 @@
+// expect: E172
+// The inner record gets the view after the record was made.
+type Text { bytes: []u8, n: i32 }
+type Copy { text: Text, out: mut []u8 }
+
+fn main() {
+    mut own = [4]u8 { 1, 2, 3, 4 }
+    mut copy = Copy { text: Text { bytes: "abc", n: 1 }, out: own[0..] }
+    copy.text = Text { bytes: own[0..], n: 2 }
+    copy.out[0] = 9
+    print(copy.text.bytes[0])
+}

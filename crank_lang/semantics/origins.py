@@ -251,48 +251,79 @@ class Origins:
         return identity is not None and (self.info[identity]["mutable"] or identity in self.parents)
 
     def require_writable_redirect(self, node):
+        """Every place that writes through a mut slice or makes another one of it asks this."""
         identity = self.place_identity(node)
-        if self.enforce and identity in self.redirects and not self.redirects[identity][1]:
+        if self.enforce and (identity in self.redirects and not self.redirects[identity][1] or self.readonly_view(node)):
             self.fail("E172", "Cannot write through a slice redirected to read-only backing", node)
 
-    def loans(self, through=None):
-        result, lenders = set(self.forced_loans), self.lenders(through)
+    def loans(self, node):
+        """What a write through node may not touch: the storage behind the live views."""
+        result, through = set(self.forced_loans), self.place_identity(node)
         for identity in self.live & self.active:
             if identity == through: continue
             # A view-carrying record pins its sources whether or not its
             # scalar fields are mutable; writes through the record itself pass.
             if identity in self.views and (identity in self.view_records or not self.info[identity]["mutable"]) and identity not in self.parents and identity not in self.path_views:
                 result.update(self.views[identity])
-            if identity in self.redirects and identity not in lenders: result.update(self.redirects[identity][0])
+            if identity in self.redirects and not self.redirects[identity][1]: result.update(self.redirects[identity][0])
         return result
 
-    def lenders(self, identity):
-        """The redirected slices that all the storage behind identity was taken from: they lent it, so a write
-        through identity is a write through them."""
-        found = set()
-        while identity is not None and identity not in found:
+    def redirect_holder(self, roots, node):
+        """The live mut slice, if there is one, that was redirected to storage which a write through node changes."""
+        held = [identity for identity in sorted(self.live & self.active & self.redirects.keys()) if self.redirects[identity][1]]
+        if not held: return None
+        through = self.place_identity(node)
+        if through in self.view_records and self.stays_inside(node): roots = {through}
+        return next((identity for identity in held if identity != through and roots & self.redirects[identity][0]
+                     and identity not in self.lenders(node)), None)
+
+    def stays_inside(self, node):
+        """Whether a write of node, a part of a record with views, reaches only the record itself."""
+        if self.mut_view_record(node.attrs.get("resolved")): return False
+        while node.kind in {"member", "index", "slice", "enum_borrow", "prefix", "deref"}:
+            node = node.children[0]
+            if node.attrs["resolved"].name == "slice": return False
+        return True
+
+    def lenders(self, node):
+        """The redirected slices that the storage behind node was taken from: they lent it, so a write
+        through node is a write through them."""
+        found, place = set(), self.access_path(node)
+        pending = [] if place is None else [place[1:]]
+        while pending:
+            identity, path = pending.pop()
+            if identity in found: continue
             found.add(identity)
-            identity = self.lent_by.get(identity)
+            lent, apart = self.lent_by.get(identity, ({}, False))
+            if path and path[0] in lent and not apart: pending.append(lent[path[0]])
+            elif apart or len(set(lent.values())) == 1: pending.extend(lent.values())
         return found
 
     def lend(self, identity, value):
-        """Record the one redirected slice that a mut binding of value borrows through, if there is one."""
-        places = self.lending_places(value)
-        self.lent_by.pop(identity, None)
-        if len(places) == 1 and None not in places: self.lent_by[identity], = places
+        """Record where the mut slices in a new binding were taken from: {field: place}, or {None: place},
+        and whether no two fields can write the same storage."""
+        lent, written = self.lending_places(value), self.field_writes.get(id(value), {})
+        apart = sum(map(len, written.values())) == len(set().union(*written.values()))
+        if None in lent.values(): self.lent_by.pop(identity, None)
+        else: self.lent_by[identity] = lent, apart
 
     def lending_places(self, value):
         if value.kind == "record":
-            types = {field.value: field.attrs["type"] for field in self.ir.records[value.attrs["resolved"].name].children}
-            return set().union(*(self.lending_places(held) for name, held in value.attrs["fields"].items()
-                                 if types[name].name == "slice" or self.view_value(types[name])))
+            fields = {field.value: field.attrs for field in self.ir.records[value.attrs["resolved"].name].children}
+            return {name: self.lending_place(held) for name, held in value.attrs["fields"].items()
+                    if fields[name]["type"].name == "slice" and fields[name]["mutable"]}
+        return {None: self.lending_place(value)}
+
+    def lending_place(self, value):
         while value.kind == "prefix": value = value.children[0]
         if value.kind == "call" and (function := self.ir.functions.get(self.ir.call_parts(value)[0])):
             # The storage that the result can write comes from what the call could write.
-            return set().union(*(self.lending_places(argument) for argument, parameter in zip(self.ir.call_parts(value)[1], function.attrs["params"])
-                                 if self.mut_view_record(parameter.attrs["type"])
-                                 or parameter.attrs["type"].name == "slice" and parameter.attrs["mutable"]))
-        return {self.place_identity(value)}
+            places = {self.lending_place(argument) for argument, parameter in zip(self.ir.call_parts(value)[1], function.attrs["params"])
+                      if self.mut_view_record(parameter.attrs["type"])
+                      or parameter.attrs["type"].name == "slice" and parameter.attrs["mutable"]}
+            return places.pop() if len(places) == 1 else None
+        place = self.access_path(value)
+        return place and place[1:]
 
     def node_path(self, node):
         # The binding and field path a read or write of node reaches, or None
@@ -378,18 +409,18 @@ class Origins:
         roots = roots - {STATIC} | ({through} if through in self.view_records else set())
         if self.enforce and any(roots & self.views[r] for r in self.live & self.active & self.view_records if r != through):
             self.fail("E715", "Cannot mutate storage borrowed by a live view-carrying record", node)
-        if self.enforce and roots & (self.loans(self.place_identity(node)) | self.kept_temporaries | self.waiting | (borrowed - self.excused(roots & borrowed, node, self.held_partial))
-                                     | (exclusive - self.excused(roots & exclusive, node))):
-            names = ', '.join(self.info[r]["name"] for r in sorted(roots) if r >= 0) or 'storage'
-            holder = next((r for r in sorted(self.live & self.active & self.redirects.keys() - self.lenders(through))
-                           if self.redirects[r][1] and r not in roots and max(roots & self.redirects[r][0], default=-1) >= 0), None)
-            if holder is not None:
-                out, owner = self.info[holder]["name"], self.info[min(r for r in roots & self.redirects[holder][0] if r >= 0)]
-                own, lent = owner["name"], "[0..]" if owner["type"].name in {"array", "buffer", "slice"} else ".field[0..]"
-                self.fail("E172", f"Cannot mutate or move {names} while the slice {out} refers to it", node,
-                          f"{out} is used again later, and setting it again does not end that use. Make every change of {own} first and set {out} "
-                          f"after the last one; until then lend {own} to one call at a time, as in fill(mut {own}{lent}).")
-            self.fail("E172", f"Cannot mutate or move {names} while a read-only view or argument is live", node)
+        if not self.enforce: return
+        names = lambda: ', '.join(self.info[r]["name"] for r in sorted(roots) if r >= 0) or 'storage'
+        holder = self.redirect_holder(roots, node) if self.redirects else None
+        if holder is not None:
+            out, owner = self.info[holder]["name"], self.info[min((r for r in roots & self.redirects[holder][0] if r >= 0), default=holder)]
+            own, lent = owner["name"], "[0..]" if owner["type"].name in {"array", "buffer", "slice"} else ".field[0..]"
+            self.fail("E172", f"Cannot mutate or move {names()} while the slice {out} refers to it", node,
+                      f"{out} is used again later, and setting it again does not end that use. Make every change of {own} first and set {out} "
+                      f"after the last one; until then lend {own} to one call at a time, as in fill(mut {own}{lent}).")
+        if roots & (self.loans(node) | self.kept_temporaries | self.waiting | (borrowed - self.excused(roots & borrowed, node, self.held_partial))
+                    | (exclusive - self.excused(roots & exclusive, node))):
+            self.fail("E172", f"Cannot mutate or move {names()} while a read-only view or argument is live", node)
 
     def expression(self, node, borrowed=frozenset(), exclusive=frozenset()):
         roots = self.origins_of(node, borrowed, exclusive)
@@ -514,15 +545,34 @@ class Origins:
             return {TEMPORARY}
         if kind == "record" and self.view_record(node.attrs["resolved"]):
             # Fields run in written order; a later one cannot write what an earlier view borrows.
-            roots = set()
-            types = {field.value: field.attrs["type"] for field in self.ir.records[node.attrs["resolved"].name].children}
+            roots, written, viewed = set(), {}, set()
+            fields = {field.value: field.attrs for field in self.ir.records[node.attrs["resolved"].name].children}
             for name, value in node.attrs["fields"].items():
                 found = self.expression(value, borrowed | roots, exclusive)
-                if types[name].name == "slice" or self.view_value(types[name]): roots |= found
+                mutable = fields[name]["type"].name == "slice" and fields[name]["mutable"]
+                if mutable: self.require_writable_redirect(value)
+                if fields[name]["type"].name == "slice" or self.view_value(fields[name]["type"]):
+                    self.check_fields(found, viewed if mutable else set().union(*written.values()), value)
+                    roots |= found
+                    if mutable: written[name] = found
+                    else: viewed |= found
+            self.field_writes[id(node)] = written
             return roots or {TEMPORARY}
         if kind == "record":
             return {TEMPORARY}
         return set()
+
+    def written(self, value, roots):
+        """The roots that a new record can write: those of its mut fields, or all of them for the result of a call."""
+        fields = self.field_writes.get(id(value))
+        return roots if fields is None else set().union(*fields.values())
+
+    def check_fields(self, roots, others, node):
+        """A record that can write storage through one field holds no read-only view of it in another."""
+        shared = sorted(self.info[root]["name"] for root in roots & others if root >= 0)
+        if self.enforce and shared:
+            self.fail("E172", f"One field of this record could write {shared[0]} while another one views it", node,
+                      "Keep the view in a local of its own, or copy what it shows.")
 
     def lends_itself(self, function, index):
         # A view-carrying ref argument may lend a view of its own storage, not only
@@ -859,7 +909,7 @@ class Origins:
                     self.forced_loans.update(roots)
         head = entry
         while True:
-            self.redirects, static = head.copy(), self.static_views()
+            self.redirects, static, lent, locks = head.copy(), self.static_views(), self.lent_by.copy(), self.locks.copy()
             self.live = self.live_at(node)
             if node.kind == "while":
                 outer_temporaries = self.kept_temporaries.copy()
@@ -871,7 +921,9 @@ class Origins:
             self.loop_exits.pop()
             back = self.join_redirects(jumps["continue"], self.redirects if reaches_back else None)
             next_head = self.join_redirects(entry, back)
-            if next_head == head and self.static_views() == static:
+            # A binding from before the loop may lose its lender in the body, for the next step too.
+            settled = all(self.lent_by.get(held) == places for held, places in lent.items())
+            if next_head == head and self.static_views() == static and settled and self.locks == locks:
                 self.redirects = self.join_redirects(head, jumps["break"])
                 break
             head = next_head
@@ -908,6 +960,7 @@ class Origins:
                 elif self.view_value(node.attrs["resolved"]) or self.view_result(node.attrs["resolved"]):
                     self.bind_origins(node, roots)
                     self.lend(node.attrs["binding"], node.children[0])
+                    self.writes[node.attrs["binding"]] = self.written(node.children[0], roots)
                     if not fallible_view(node.attrs["resolved"]): self.view_records.add(node.attrs["binding"])
                 elif node.attrs["resolved"].name == "Arena" and roots:
                     # Retain backing storage without treating Arena operations
@@ -932,13 +985,13 @@ class Origins:
                     self.validate_view(roots, right)
                     self.redirects[identity] = (roots, self.writable_backing(right))
                     # What was taken from it before is another name for the old storage.
-                    self.lent_by = {held: lender for held, lender in self.lent_by.items() if lender != identity}
+                    self.lent_by = {held: lender for held, lender in self.lent_by.items() if all(place[0] != identity for place in lender[0].values())}
                     if self.redirects[identity][1] and any(roots & backing for backing in self.iterations.values()):
                         self.locks[identity] = self.locks.get(identity, set()) | roots
                     self.info[identity]["origins"].update(roots)
                 else:
                     roots = self.expression(left)
-                    self.lent_by.pop(self.place_identity(left) if self.view_value(left.attrs["resolved"]) else None, None)
+                    if identity in self.view_records and identity in self.lent_by and self.lent_by[identity][0] != self.lending_places(right): del self.lent_by[identity]
                     self.require_writable_redirect(left)
                     # A field that holds views is written where the record is, not where its views point.
                     viewed = left.kind == "member" and self.view_value(left.attrs["resolved"])
@@ -951,6 +1004,9 @@ class Origins:
                     if viewed and right.kind == "member" and self.view_value(right.attrs["resolved"]): found = found - self.holders(right)  # a copy
                     if self.enforce and (viewed or left.kind == "name" and self.view_value(left.attrs["resolved"])) and not found <= roots - self.holders(left) | {STATIC}:
                         self.fail("E245", f"{left.value} cannot be rebound to borrow from other storage", right)
+                    if owner in self.writes and self.view_value(left.attrs["resolved"]):
+                        if left.kind == "name": self.writes[owner] = self.writes[owner] | self.written(right, found)
+                        elif self.mut_view_record(self.info[owner]["type"]): self.check_fields(found, self.writes[owner], right)
                     if self.enforce and viewed and any(root >= 0 and self.lent_mutably(root) for root in found):
                         # One id stands for the storage of a mut parameter and for what its views
                         # borrow, so the value may be a view of the parameter itself.
@@ -1037,7 +1093,8 @@ class Origins:
         self.path_views = set()
         self.parents = {}
         self.locks = {}
-        self.lent_by = {}  # a binding -> the redirected slice, or the binding of one, that its storage was taken from
+        self.lent_by = {}  # a binding -> ({field, or None: the place that its mut slice was taken from}, apart)
+        self.field_writes, self.writes = {}, {}  # a record literal -> {mut field: roots}, a binding -> all of them
         self.scopes = []
         self.loop_exits = []
         self.assigned = None
