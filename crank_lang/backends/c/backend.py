@@ -585,6 +585,10 @@ class CBackend(NativeBoundsFacts):
         else: return call
         ty = self.ir.functions[name].attrs["return"]
         return f"{macro}({self.ctype(ty)}, {self.ctype(Ty('u8') if ty.elem == VOID else ty.elem)}, {call})"
+    def mark_failure_path(self):
+        """Start the block that returns an error; see UNI_FAILURE_PATH."""
+        self.line("UNI_NATIVE_FAILURE_PATH();" if self.return_type.elem == VOID else "UNI_FAILURE_PATH();")
+
     def returned(self, value):
         if not self.internal_result: return value
         macro = "UNI_EPACK" if self.return_type.elem == VOID else "UNI_CPACK"
@@ -1075,7 +1079,7 @@ class CBackend(NativeBoundsFacts):
                     self.expr(report_call(n, Node("name", n.token, "@failure", attrs=caught.attrs)))
                 if "error_code" in n.attrs:
                     error = f".failed={n.attrs['error_code']}u"
-                    self.line("UNI_FAILURE_PATH();")
+                    self.mark_failure_path()
                 else:
                     runs = n.attrs.get("error_runs", ((1, 0),))
                     added = f"{runs[0][1] % 2 ** 32}u"
@@ -1729,7 +1733,7 @@ class CBackend(NativeBoundsFacts):
                 self.line(f"if (!({cond})) {self.trap('R010', 'Assertion failed')};")
                 return "0"
             if name == "fail":
-                self.line("UNI_FAILURE_PATH();")
+                self.mark_failure_path()
                 return self.temporary(ty, f"({self.ctype(ty)}){{.failed={values[0]}.tag}}")
             if not never_negative(args[0], self.nonnegative_bindings):
                 self.line(f"if ({values[0]} < 0) {self.trap('R005', 'sqrt requires a nonnegative argument')};")
