@@ -9,6 +9,8 @@ import types
 import unittest
 from unittest.mock import patch
 
+from crank_lang.backends.shared.wasi_target import wasm_imports
+
 HAS_WASMTIME=importlib.util.find_spec('wasmtime') is not None
 if HAS_WASMTIME:
     from scripts import check_wasmtime as runner
@@ -34,6 +36,10 @@ class BuiltPrograms(unittest.TestCase):
             def __init__(self, out):
                 self.memory_limits = script.memory_limits(out / 'module.wasm')
                 self.abi = json.loads((out / 'module.json').read_text())
+                # What the Guest of the runner supplies; it refuses a module that wants more.
+                known = {('env', name) for name in ('read', 'write', 'write_bytes', 'write_error', 'integer')}
+                unknown = {tuple(item[:2]) for item in wasm_imports((out / 'module.wasm').read_bytes())} - known
+                if unknown: raise AssertionError((str(out), unknown))
 
             def call(self, name='__run', args=(), data=b''):
                 if name not in self.abi: raise KeyError(name)
