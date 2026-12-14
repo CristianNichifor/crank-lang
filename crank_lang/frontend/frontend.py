@@ -182,6 +182,11 @@ class Diagnostic:
         return (f"{filename}:{self.token.line}:{self.token.col}: {severity}[{self.code}]: {self.message}\n"
                 f"  {line}\n  {caret}" + (f"\n  help: {self.hint}" if self.hint else ""))
 
+def in_source_order(diagnostics):
+    """Each diagnostic once, by its place. The copies of a generic function repeat what is at one place."""
+    placed = {(d.token.file or "", d.token.line, d.token.col, d.code, d.message, d.hint): d for d in diagnostics}
+    return [placed[place] for place in sorted(placed)]
+
 class Fault(Exception):
     def __init__(self, code, message, token, hint=""):
         message = message.replace("@c.", "c.")  # the symbol that the c namespace binds

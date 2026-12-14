@@ -539,6 +539,7 @@ class Lowerer:
             endless = mutual_recursion(self.ir.functions)
         from crank_lang.ir.enum_lowering import lower_matches
         lower_matches(self.ir, self.checker)
+        from crank_lang.frontend.frontend import in_source_order
         from crank_lang.semantics.ownership import check_ownership, owns
         for context in self.ir.contexts.values():
             if owns(Ty(context.value),self.ir.records):
@@ -546,9 +547,9 @@ class Lowerer:
         with phase("ownership"):
             from crank_lang.semantics.ownership import must_consume_predicate, drop_predicate
             has_drop = drop_predicate(self.checker, self.ir.records)
-            self.checker.warnings += check_ownership(
+            self.checker.warnings = in_source_order([*self.checker.warnings, *check_ownership(
                 self.ir, _analysis_reuse=self._function_reuse,
-                must_consume=must_consume_predicate(self.checker, self.ir.records), has_drop=has_drop)
+                must_consume=must_consume_predicate(self.checker, self.ir.records), has_drop=has_drop)])
             if has_drop is not None:
                 from crank_lang.semantics.ownership import bind_drop_functions
                 bind_drop_functions(self.checker, self.ir)

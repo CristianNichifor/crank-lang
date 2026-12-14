@@ -292,8 +292,8 @@ in one process. No command uses it yet; slice E puts it on disk and behind `cran
 
 - A unit is the module's own tree and the declarations it can reach in the interfaces of its
   imports. A function of another module has no body there, only facts: `ProgramIR.imported`.
-- The store answers only "no fault". After any fault or warning it runs the ordinary check,
-  so a message never comes from the new path. The tests compare the first fault all the same.
+- The store answers only "no fault", with the warnings of each module. After any fault it runs the
+  ordinary check, so the message of a fault never comes from the new path. The tests compare the first fault all the same.
 - A module keeps its number for the life of the store. That is enough for one process; on
   disk, slice E must write the stable names.
 - Two facts were missing in slice C: whether a key policy may call a function (E185), and the
@@ -301,8 +301,8 @@ in one process. No command uses it yet; slice E puts it on disk and behind `cran
 - A `[permissions]` table is about the whole program. Each module keeps who calls what and which uses
   its functions answer for; one step joins them with the owners of the files. After a refusal, the
   ordinary check writes the message with its call chain.
-- These programs are still checked whole: C declarations, `own fn`, `spawn`, and any warning. They
-  are the rest of slice D.
+- These programs are still checked whole: C declarations, `own fn`, `spawn`. They are the rest
+  of slice D.
 
 Each slice lands alone. D is the risky one: if it cannot match today's diagnostics, stop after C.
 

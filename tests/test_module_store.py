@@ -70,12 +70,13 @@ def shown(diagnostics):
     return [(d.code, d.message, d.token.file, d.token.line, d.token.col, d.hint) for d in diagnostics]
 
 
-def whole(path):
-    """The diagnostics of the ordinary check."""
+def whole(path, warnings=None):
+    """The diagnostics of the ordinary check; its warnings are added to the list warnings."""
     try:
         _, checker, diagnostics, _ = compile_path(path)
         if not diagnostics: lower(checker)
     except Fault as fault: return shown([fault.diagnostic])
+    if warnings is not None and not diagnostics: warnings += shown(checker.warnings)
     return shown(diagnostics)
 
 
@@ -111,8 +112,10 @@ class ModuleStoreTests(unittest.TestCase):
 
     def check(self):
         """One check of the store, compared with an ordinary one; the names of the modules it read again."""
-        found, expected = self.store.check(), whole(self.folder / "main.crk")
+        warnings = []
+        found, expected = self.store.check(), whole(self.folder / "main.crk", warnings)
         self.assertEqual(shown(found.diagnostics), expected)
+        if not expected: self.assertEqual(shown(found.warnings), warnings)
         # The store must also come to the verdict by itself.
         self.assertEqual(found.whole is not None, bool(expected), found.whole)
         return [Path(path).stem for path in found.modules]
@@ -144,6 +147,23 @@ class ModuleStoreTests(unittest.TestCase):
                 self.check()
                 self.vary("deep.crk", "")
                 self.check()
+
+    def test_warnings_stay_with_their_place(self):
+        # The copy for Loud is made by main.crk, and its warning stands in deep.crk.
+        self.write("deep.crk", 'pub fn held(comptime T: Type, value: T) { let kept = move value }\npub fn plain() { unsafe { print(2) } }\n')
+        self.write("middle.crk", 'import "base:drop"\npub type Loud { n: i32 }\nimpl drop.Drop for Loud { fn drop(self: mut Self) { print(self.n) } }\n')
+        main = ('import deep.{held, plain}\nimport middle.{Loud}\nfn main() {\n    let first = Loud { n: 1 }\n    unsafe { print(1) }\n'
+                '    held(Loud, Loud { n: 2 })\n    plain()\n}\n')
+        self.write("main.crk", main)
+        self.assertEqual(self.check()[-3:], ["drop", "middle", "main"])
+        places = [(Path(d.token.file).name, d.token.line, d.code) for d in self.store.check().warnings]
+        self.assertEqual(places, [("deep.crk", 1, "W330"), ("deep.crk", 2, "W370"), ("main.crk", 4, "W330"), ("main.crk", 5, "W370")])
+        self.assertEqual(self.check(), [])
+        self.write("deep.crk", "// moved\n" + (self.folder / "deep.crk").read_text())
+        self.assertEqual(self.check(), ["deep", "main"])
+        self.write("main.crk", main.replace("held(Loud, Loud { n: 2 })", ""))
+        self.assertEqual(self.check(), ["main"])
+        self.assertEqual(len(self.store.check().warnings), 3)
 
     def walk(self, steps):
         choice = random.Random(20261214)

@@ -7,7 +7,7 @@ function has facts in place of its body. The tree of another module is not there
 A store lives in one process and belongs to one entry file. It keeps a module while its
 source, its import targets and everything it used of other interfaces stay the same.
 
-A store only ever answers "no fault". Any fault, warning or construct that needs the whole
+A store only ever answers "no fault", with the warnings. Any fault or construct that needs the whole
 program sends the program through the ordinary check, whose diagnostics are the answer.
 """
 from dataclasses import dataclass, field
@@ -15,7 +15,7 @@ from hashlib import sha256
 from pathlib import Path
 import re
 
-from crank_lang.frontend.frontend import Fault, Node, StaticTable, Ty
+from crank_lang.frontend.frontend import Fault, Node, StaticTable, Ty, in_source_order
 from crank_lang.frontend.modules import ModuleLoader, builtin_module_name, module_owners, parse_import, COMPILER_MODULES, _BUNDLED_FOLDERS, _parse_module
 from crank_lang.ir.ir import lower
 from crank_lang.ir.stable_names import module_names
@@ -63,6 +63,7 @@ class _Module:
     mentions: dict = field(default_factory=dict)  # declaration -> names in it
     surface: str = ""           # digest of what importers see without naming a declaration
     traits: str = ""            # digest of the traits and implementations
+    warned: dict = field(default_factory=dict)  # file with a warning of this module -> its source digest
 
 
 def names_in(value):
@@ -207,7 +208,8 @@ class ModuleStore:
             self._start()
             self.module(self.entry)
             self._whole_program_rules()
-            return Checked([], [], self.rechecked, None)
+            warnings = [found for path in (*self.modules[self.entry].reach, self.entry) for found in self.modules[path].interface.warnings]
+            return Checked([], in_source_order(warnings), self.rechecked, None)
         except WholeProgram as reason: return self._check_whole(str(reason))
         except Fault as fault: return self._check_whole(fault.diagnostic.code)
         except RecursionError: return self._check_whole("nesting")
@@ -285,6 +287,8 @@ class ModuleStore:
             if path not in self.modules and path not in self.texts and not path.is_file(): return False
             self.module(path)
         reach = tuple(dict.fromkeys(below for path in known.direct for below in (*self.modules[path].reach, path)))
+        # A warning in a copy of a generic function has its place in the file of that function.
+        if any(self.texts[path] != text for path, text in known.warned.items()): return False
         return reach == known.reach and all(self._use(known, path, names) == known.used[path] for path, names in known.items.items())
 
     def _use(self, known, path, names):
@@ -298,7 +302,6 @@ class ModuleStore:
         self.modules.pop(path, None)
         unit = _Unit(self, module, program)
         interface = module.interface = Interface(path, unit)
-        if interface.warnings: raise WholeProgram("warnings")
         self._keep(module, unit)
         self.modules[path] = module
         self.rechecked.append(str(path))
@@ -325,6 +328,7 @@ class ModuleStore:
         module.surface = digest([sorted(module.tables["modules"]), sorted(module.tables["core_only"]), values])
         module.traits = digest(sorted([stable[name], module.hashes[name]] for name, form in interface.forms.items() if "trait_impl" in form.attrs or "trait_dispatch" in form.attrs))
         module.items = {held.path: frozenset(unit.taken & held.interface.forms.keys()) for held in unit.adopted.values()}
+        module.warned = {held: self.texts[held] for held in (path, *module.reach) if any(found.token.file == str(held) for found in interface.warnings)}
         module.used = {held: self._use(module, held, names) for held, names in module.items.items()}
 
     def _whole_program_rules(self):
