@@ -1,0 +1,97 @@
+module applications.link_check.checks
+
+import "core:option"
+import "markdown:links"
+import "markdown:target"
+
+// Tests of the markdown library.
+
+// The only link of page, or "" when there is none.
+fn only(page: []u8) -> []u8 {
+    mut scan = links.scan()
+    match links.next(page, mut scan) {
+        option.Option.None { return "" }
+        option.Option.Some(link) {
+            assert(!option.is_some(links.next(page, mut scan)))
+            return page[link.start..link.end]
+        }
+    }
+}
+
+test "links, images and definitions have targets" {
+    assert_eq(only("see [the guide](guide.md)."), "guide.md")
+    assert_eq(only("![a picture]( img/a.svg \"title\")"), "img/a.svg")
+    assert_eq(only("[a [nested] name](b(1).md)"), "b(1).md")
+    assert_eq(only("[spaces](<two words.md>)"), "two words.md")
+    assert_eq(only("  [guide]: guide.md \"title\""), "guide.md")
+    assert_eq(only("[a](b.md"), "b.md")
+}
+
+test "code, escapes and footnotes have none" {
+    assert_eq(only("`[a](b.md)` and ``[c](`d.md)``"), "")
+    assert_eq(only("```text\n[a](b.md)\n````\n"), "")
+    assert_eq(only("~~~\n```\n[a](b.md)\n~~~ no\n[a](b.md)"), "")
+    assert_eq(only("[a\\](b.md)"), "")
+    assert_eq(only("[^note]: not.md"), "")
+    assert_eq(only("[a]() [b](<c\n"), "")
+    assert_eq(only("`open [a](b.md)"), "b.md")
+    assert_eq(only("```\n```\n[a](b.md)"), "b.md")
+}
+
+test "a link knows its line" {
+    let page = view("one\n\n```\n[x](y)\n```\n[a](b.md) [c]\n(d)\n[e]: f")
+    mut scan = links.scan()
+    mut seen: u64 = 0
+    while true {
+        match links.next(page, mut scan) {
+            option.Option.None { break }
+            option.Option.Some(link) { seen = seen * 10 + link.line }
+        }
+    }
+    assert_eq(seen, 68)
+}
+
+test "only names of files are local" {
+    assert(target.is_local("a/b:c.md"))
+    assert(target.is_local("/a.md"))
+    assert(target.is_local("a.md#part"))
+    assert(!target.is_local("https://example.com/a.md"))
+    assert(!target.is_local("mailto:a"))
+    assert(!target.is_local("//example.com/a.md"))
+    assert(!target.is_local("#part"))
+    assert(!target.is_local(""))
+}
+
+fn expect(page: []u8, link: []u8, want: []u8) -> target.Error!void {
+    mut space = system_allocator()
+    let found = try target.resolve(mut space, page, link)
+    assert_eq(view(found), want)
+    return
+}
+
+fn resolved() -> target.Error!void {
+    try expect("a.md", "b.md#part", "b.md")
+    try expect("guide/a.md", "./img//b.svg", "guide/img/b.svg")
+    try expect("guide/a.md", "../b%20c.md?raw", "b c.md")
+    try expect("guide/deep/a.md", "/b.md", "b.md")
+    try expect("guide/a.md", "..", "")
+    return
+}
+
+test "a target is resolved from its page" {
+    resolved() catch assert(false)
+    assert_eq(live_allocations(), 0)
+}
+
+fn refusal(page: []u8, link: []u8) -> str {
+    expect(page, link, "") catch |why| { return error_name(why) }
+    return "none"
+}
+
+test "a target that leaves the folder or is malformed is refused" {
+    assert(refusal("a.md", "../b.md") == "Error.LeavesFolder")
+    assert(refusal("guide/a.md", "/%2e%2e/b.md") == "Error.LeavesFolder")
+    assert(refusal("a.md", "b%2.md") == "Error.BadEscape")
+    assert(refusal("a.md", "b%2") == "Error.BadEscape")
+}
+fn main() {}

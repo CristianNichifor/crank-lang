@@ -1,0 +1,169 @@
+module markdown.links
+
+import "core:option"
+
+// Finds the targets of inline links, images and reference definitions. Code
+// spans, fenced code and escaped characters hold none.
+
+const NEWLINE: u8 = 10
+const TAB: u8 = 9
+const RETURN: u8 = 13
+const SPACE: u8 = 32
+const OPEN: u8 = 40
+const CLOSE: u8 = 41
+const COLON: u8 = 58
+const LESS: u8 = 60
+const GREATER: u8 = 62
+const BRACKET: u8 = 91
+const BACKSLASH: u8 = 92
+const END_BRACKET: u8 = 93
+const CARET: u8 = 94
+const BACKTICK: u8 = 96
+const TILDE: u8 = 126
+
+// The target is page[start..end].
+pub type Link { start: usize, end: usize, line: u64 }
+
+// Where the search in one page stands.
+pub type Scan {
+    private at: usize,
+    private line: u64,
+    private fence: u8,
+    private fence_length: usize,
+    private line_start: bool,
+}
+
+pub fn scan() -> Scan { return Scan { at: 0, line: 1, fence: 0, fence_length: 0, line_start: true } }
+
+fn blank(byte: u8) -> bool { return byte == SPACE or byte == TAB or byte == RETURN }
+
+fn skip_blanks(page: []u8, from: usize) -> usize {
+    mut at = from
+    while at < page.len and blank(page[at]) { at += 1 }
+    return at
+}
+
+fn line_end(page: []u8, from: usize) -> usize {
+    mut at = from
+    while at < page.len and page[at] != NEWLINE { at += 1 }
+    return at
+}
+
+// How often the byte at from repeats.
+fn run_length(page: []u8, from: usize) -> usize {
+    mut at = from
+    while at < page.len and page[at] == page[from] { at += 1 }
+    return at - from
+}
+
+// A line that opens or closes a fence, or lies inside one, holds no links.
+fn in_fence(page: []u8, s: mut Scan) -> bool {
+    let at = skip_blanks(page, s.at)
+    let marked = at < page.len and (page[at] == BACKTICK or page[at] == TILDE)
+    mut length: usize = 0
+    if marked { length = run_length(page, at) }
+    let rest = skip_blanks(page, at + length)
+    let alone = rest == page.len or page[rest] == NEWLINE
+    if s.fence_length > 0 {
+        if length >= s.fence_length and page[at] == s.fence and alone { s.fence_length = 0 }
+        return true
+    }
+    if length < 3 { return false }
+    if page[at] == BACKTICK {
+        // ```code``` on one line is a code span.
+        for byte in page[at + length..line_end(page, at)] { if byte == BACKTICK { return false } }
+    }
+    s.fence = page[at]
+    s.fence_length = length
+    return true
+}
+
+// The end of the target at from: a blank, or a ")" that the target did not open.
+fn target_end(page: []u8, from: usize) -> usize {
+    mut at = from
+    mut depth: usize = 0
+    while at < page.len and !blank(page[at]) and page[at] != NEWLINE {
+        if page[at] == OPEN { depth += 1 }
+        if page[at] == CLOSE {
+            if depth == 0 { return at }
+            depth -= 1
+        }
+        at += 1
+    }
+    return at
+}
+
+fn link_at(page: []u8, s: mut Scan, from: usize) -> option.Option(Link) {
+    let start = skip_blanks(page, from)
+    s.at = start
+    if start < page.len and page[start] == LESS {
+        mut end = start + 1
+        while end < page.len and page[end] != GREATER and page[end] != NEWLINE { end += 1 }
+        if end == page.len or page[end] == NEWLINE { return option.Option.None }
+        s.at = end + 1
+        return option.Option.Some(Link { start: start + 1, end, line: s.line })
+    }
+    let end = target_end(page, start)
+    s.at = end
+    if end == start { return option.Option.None }
+    return option.Option.Some(Link { start, end, line: s.line })
+}
+
+// The target of "[name]: target" on the line at s.at, but of no footnote.
+fn definition(page: []u8, s: mut Scan) -> option.Option(Link) {
+    mut at = skip_blanks(page, s.at)
+    if at + 1 >= page.len or page[at] != BRACKET or page[at + 1] == CARET { return option.Option.None }
+    while at < page.len and page[at] != END_BRACKET and page[at] != NEWLINE { at += 1 }
+    if at + 1 >= page.len or page[at] != END_BRACKET or page[at + 1] != COLON { return option.Option.None }
+    return link_at(page, mut s, at + 2)
+}
+
+// After the code span that the run of backticks at from opens, or after the
+// run when nothing on the line closes it.
+fn after_code(page: []u8, from: usize) -> usize {
+    let length = run_length(page, from)
+    mut at = from + length
+    while at < page.len and page[at] != NEWLINE {
+        if page[at] != BACKTICK {
+            at += 1
+            continue
+        }
+        let found = run_length(page, at)
+        at += found
+        if found == length { return at }
+    }
+    return from + length
+}
+
+// The next link of page, or None at its end.
+pub fn next(page: []u8, s: mut Scan) -> option.Option(Link) {
+    while s.at < page.len {
+        if s.line_start {
+            s.line_start = false
+            if in_fence(page, mut s) {
+                s.at = line_end(page, s.at)
+            } else {
+                let found = definition(page, mut s)
+                if option.is_some(found) { return found }
+            }
+            if s.at == page.len { break }
+        }
+        let byte = page[s.at]
+        if byte == NEWLINE {
+            s.line += 1
+            s.line_start = true
+            s.at += 1
+        } else if byte == BACKTICK {
+            s.at = after_code(page, s.at)
+        } else if byte == BACKSLASH and s.at + 1 < page.len and page[s.at + 1] != NEWLINE {
+            s.at += 2
+        } else if byte == END_BRACKET and s.at + 1 < page.len and page[s.at + 1] == OPEN {
+            let from = s.at + 2
+            let found = link_at(page, mut s, from)
+            if option.is_some(found) { return found }
+        } else {
+            s.at += 1
+        }
+    }
+    return option.Option.None
+}

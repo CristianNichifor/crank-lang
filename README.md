@@ -109,6 +109,7 @@ See the [quickstart](docs/guides/mvp-quickstart.md) and
 - [Function effect reports](docs/reference/function-effects.md)
 - [Graph analyzer application](applications/graph_analyzer/README.md)
 - [Log summary application](applications/log_summary/README.md)
+- [Link check application](applications/link_check/README.md), native and as a WASI module with one folder
 - [Self-hosted lexer slice](docs/internals/selfhost-lexer.md)
 - [Bounded self-hosted parser](docs/internals/selfhost-parser.md)
 - [Contributing](CONTRIBUTING.md)

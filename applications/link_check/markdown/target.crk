@@ -1,0 +1,103 @@
+module markdown.target
+
+import "base:mem"
+
+// What a link target names, worked out on its text alone: nothing here looks
+// at a file.
+
+const HASH: u8 = 35
+const PERCENT: u8 = 37
+const DOT: u8 = 46
+const SLASH: u8 = 47
+const COLON: u8 = 58
+const QUESTION: u8 = 63
+
+pub error Error {
+    include mem.Error,
+    LeavesFolder = "leaves the folder",
+    BadEscape = "a % needs two hexadecimal digits",
+}
+
+// The part that names a file: what comes before "#" and "?".
+fn file_part(target: []u8) -> []u8 {
+    mut end: usize = 0
+    while end < target.len and target[end] != HASH and target[end] != QUESTION { end += 1 }
+    return target[0..end]
+}
+
+// Whether target names a file of the folder: not a URL such as https://a or
+// mailto:a, not //host, and not a place in the same page.
+pub fn is_local(target: []u8) -> bool {
+    let name = file_part(target)
+    if name.len == 0 { return false }
+    if name.len > 1 and name[0] == SLASH and name[1] == SLASH { return false }
+    for byte in name {
+        if byte == SLASH { return true }
+        if byte == COLON { return false }
+    }
+    return true
+}
+
+fn digit(byte: u8) -> Error!u8 {
+    if byte >= 48 and byte <= 57 { return byte - 48 }
+    if byte >= 65 and byte <= 70 { return byte - 55 }
+    if byte >= 97 and byte <= 102 { return byte - 87 }
+    fail Error.BadEscape
+}
+
+// name with each %20 and its like as the byte it stands for.
+fn decoded(space: mut Allocator, name: []u8) -> Error!Buffer(u8) {
+    mut out = try allocator_reserve(mut space, u8, name.len)
+    mut at: usize = 0
+    while at < name.len {
+        if name[at] != PERCENT {
+            try buffer_push(mut out, name[at])
+            at += 1
+            continue
+        }
+        if at + 2 >= name.len { fail Error.BadEscape }
+        let high = try digit(name[at + 1])
+        let low = try digit(name[at + 2])
+        try buffer_push(mut out, high * 16 + low)
+        at += 3
+    }
+    return move out
+}
+
+// Remove the last name of path and the "/" before it.
+fn leave(path: mut Buffer(u8)) {
+    mut end = path.len
+    while end > 0 and path[end - 1] != SLASH { end -= 1 }
+    if end > 0 { end -= 1 }
+    while path.len > end { buffer_pop(mut path) catch return }
+}
+
+fn enter(path: mut Buffer(u8), name: []u8) -> Error!void {
+    if path.len > 0 { try buffer_push(mut path, SLASH) }
+    for byte in name { try buffer_push(mut path, byte) }
+    return
+}
+
+// The path from the folder to what target names in the page at page. A target
+// that starts with "/" starts at the folder. Empty is the folder itself.
+pub fn resolve(space: mut Allocator, page: []u8, target: []u8) -> Error!Buffer(u8) {
+    let name = try decoded(mut space, file_part(target))
+    mut path = try allocator_reserve(mut space, u8, page.len + name.len + 1)
+    if name.len > 0 and name[0] != SLASH {
+        for byte in page { try buffer_push(mut path, byte) }
+        leave(mut path)
+    }
+    mut start: usize = 0
+    while start < name.len {
+        mut end = start
+        while end < name.len and name[end] != SLASH { end += 1 }
+        let part = name[start..end]
+        start = end + 1
+        if part.len == 0 or part == "." { continue }
+        if part == ".." {
+            if path.len == 0 { fail Error.LeavesFolder }
+            leave(mut path)
+        } else { try enter(mut path, part) }
+    }
+    return move path
+}
