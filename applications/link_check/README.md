@@ -33,8 +33,8 @@ of a folder before the folders in it. Hidden names and symbolic links are passed
 over, and a link that crosses a symbolic link is a problem. A link is the target of
 `[text](target)`, `![image](target)` or `[name]: target` outside code. What
 follows `#` or `?` is not checked, and neither are URLs. A target that starts with
-`/` starts at the folder, and `%20` stands for a space. The text of a link may go over
-several lines, a code span may not.
+`/` starts at the folder, and `%20` stands for a space. The text of a link and a
+code span may go over several lines.
 
 ## What it may do
 

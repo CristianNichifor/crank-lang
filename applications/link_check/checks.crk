@@ -34,12 +34,14 @@ test "code, escapes and footnotes have none" {
     assert_eq(only("[a\\](b.md)"), "")
     assert_eq(only("[^note]: not.md"), "")
     assert_eq(only("[a]() [b](<c\n"), "")
+    assert_eq(only("`two [a](b.md)\nlines [c](d.md)` [e](f.md)"), "f.md")
     assert_eq(only("`open [a](b.md)"), "b.md")
+    assert_eq(only("`open [a](b.md)\n\n` `"), "b.md")
     assert_eq(only("```\n```\n[a](b.md)"), "b.md")
 }
 
 test "a link knows its line" {
-    let page = view("one\n\n```\n[x](y)\n```\n[a](b.md) [c]\n(d)\n[e]: f")
+    let page = view("one\n\n```\n[x](y)\n```\n`a\nb` [a](b.md) [c]\n(d)\n[e]: f")
     mut scan = links.scan()
     mut seen: u64 = 0
     while true {
@@ -48,7 +50,7 @@ test "a link knows its line" {
             option.Option.Some(link) { seen = seen * 10 + link.line }
         }
     }
-    assert_eq(seen, 68)
+    assert_eq(seen, 79)
 }
 
 test "only names of files are local" {

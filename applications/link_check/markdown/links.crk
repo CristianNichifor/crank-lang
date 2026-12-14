@@ -118,13 +118,22 @@ fn definition(page: []u8, s: mut Scan) -> option.Option(Link) {
     return link_at(page, mut s, at + 2)
 }
 
+// Whether a paragraph ends before the line at from: the line is empty or opens
+// fenced code.
+fn paragraph_ends(page: []u8, from: usize) -> bool {
+    let at = skip_blanks(page, from)
+    if at == page.len or page[at] == NEWLINE { return true }
+    return (page[at] == BACKTICK or page[at] == TILDE) and run_length(page, at) >= 3
+}
+
 // After the code span that the run of backticks at from opens, or after the
-// run when nothing on the line closes it.
+// run when nothing in the paragraph closes it.
 fn after_code(page: []u8, from: usize) -> usize {
     let length = run_length(page, from)
     mut at = from + length
-    while at < page.len and page[at] != NEWLINE {
+    while at < page.len {
         if page[at] != BACKTICK {
+            if page[at] == NEWLINE and paragraph_ends(page, at + 1) { break }
             at += 1
             continue
         }
@@ -154,7 +163,9 @@ pub fn next(page: []u8, s: mut Scan) -> option.Option(Link) {
             s.line_start = true
             s.at += 1
         } else if byte == BACKTICK {
-            s.at = after_code(page, s.at)
+            let end = after_code(page, s.at)
+            for skipped in page[s.at..end] { if skipped == NEWLINE { s.line += 1 } }
+            s.at = end
         } else if byte == BACKSLASH and s.at + 1 < page.len and page[s.at + 1] != NEWLINE {
             s.at += 2
         } else if byte == END_BRACKET and s.at + 1 < page.len and page[s.at + 1] == OPEN {
