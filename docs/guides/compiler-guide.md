@@ -33,6 +33,9 @@ From this directory:
 ./crank run examples/telemetry.crk --backend wasm
 ```
 
+Words after `--` are the arguments of the program (`os.args`), options included:
+`./crank run FILE --backend native -- -c text`.
+
 All three run the **whole program**, including records, arrays, generic mutable
 slices, contexts, and errors. The telemetry driver remains an in-memory simulation;
 it does not contact a server.

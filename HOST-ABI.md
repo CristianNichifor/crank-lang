@@ -83,7 +83,8 @@ caller's allocator and compacts the payload into it. An unset
 variable is `environment variable not set`. Programs that do not call them import
 neither function and their artifacts are unchanged. JavaScript hosts supply
 `io.args` (strings) and `io.env` (an object); native builds read `argv` and
-`environ`; the interpreter sees no arguments and its process environment.
+`environ`; `crank run` hands on the words after `--` on every backend, and the
+interpreter sees its process environment.
 
 `write_bytes` does not return a partial-write count. Adapters backed by partial-write
 APIs must complete the write or report failure. Binary output must not pass through
