@@ -551,6 +551,7 @@ class _Rewriter:
         self.partial = {}         # enum name -> {tuple of literal numbers}
         self.two_word = set()     # own fn Ty lowered to {code, env}
         self.stand_ins = {}       # name in synthesised text -> type it stands for
+        self.made = {}            # made name -> what it was made from, for ir/stable_names.py
 
     def spell(self, ty):
         """Spelling of a type for synthesised declarations.
@@ -590,6 +591,8 @@ class _Rewriter:
         if ty not in self.signatures:
             name = f"ClosureFn_{len(self.signatures)}"
             self.signatures[ty] = name
+            self.made[name] = f"ClosureFn for {ty}"
+            self.made["closure_call_" + name[len("ClosureFn_"):]] = f"closure_call for {ty}"
             self.variants[name] = []
         return self.signatures[ty]
 
@@ -613,13 +616,21 @@ class _Rewriter:
     def run(self):
         creations = []
         calls = []
-        for node in nodes(self.program.children):
-            if node.kind == "call" and node.attrs.get("escaping_id") in self.records["creations"]:
-                creations.append(node)
-            elif node.kind == "call" and node.attrs.get("escaping_id") in self.records["calls"]:
-                calls.append(node)
+        origins = {}
+        for declaration in self.program.children:
+            count = 0
+            for node in nodes([declaration]):
+                if node.kind == "call" and node.attrs.get("escaping_id") in self.records["creations"]:
+                    creations.append(node)
+                    count += 1
+                    origins[node.attrs["escaping_id"]] = f"closure_in {count} of {declaration.value}"
+                elif node.kind == "call" and node.attrs.get("escaping_id") in self.records["calls"]:
+                    calls.append(node)
         self.two_word = self.two_word_signatures()
         for number, node in enumerate(sorted(creations, key=lambda n: n.attrs["escaping_id"])):
+            origin = origins[node.attrs["escaping_id"]]
+            for made in ("ClosureEnv", "Closure", "closure_body", "closure_make", "closure_entry"):
+                self.made[f"{made}_{number}"] = f"{made} for {origin}"
             self.creation(node, number)
         for node in calls:
             self.call(node)
@@ -631,6 +642,7 @@ class _Rewriter:
         for node in self.decls:
             if node.value in lowered: node.attrs["closure_value"] = True  # arena_provenance.py reports these as E230
             self.program.children.append(node)
+        self.program.attrs["made_names"] = self.made
         return self.program
 
     def two_word_signatures(self):
@@ -738,6 +750,7 @@ class _Rewriter:
             if literals and len(literals) == len(known) and narrower and len(literals) <= DIRECT_LITERALS:
                 self.partial.setdefault(enum, set()).add(literals)
                 target = f"closure_call_{index}_only_{'_'.join(map(str, literals))}"
+                self.made[target] = f"closure_call_{index} only " + ", ".join(sorted(f"closure_body_{n}" for n in literals))
         node.children = [Node("name", head.token, target),
                          Node("name", head.token, head.value), *node.children[1:]]
         node.attrs["supplied"] = "value"

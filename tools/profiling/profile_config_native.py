@@ -106,7 +106,7 @@ def duplicate_region(source, parse):
         source,
         r"^(?P<indent> *)for \(uni_u64 (?P<index>u_index_\d+)=0; "
         r"(?P=index)<u_v_\d+; \+\+(?P=index)\) \{\n"
-        r" +const uni_type_\d+ \*(?P<prior>u_prior_\d+) = "
+        r" +const uni_type_\w+ \*(?P<prior>u_prior_\d+) = "
         r"&\(\(\(\*u_collection_\d+\)\)\.data\[(?P=index)\]\);$",
         1, "borrowed prior-entry loop", parse,
     )[0]
@@ -117,7 +117,7 @@ def duplicate_region(source, parse):
     comparisons = {}
     for field in ("section", "key"):
         comparisons[field] = matches(
-            source, rf"^ +uni_type_\d+ u_v_\d+ = \(uni_type_\d+\)\{{"
+            source, rf"^ +uni_type_\w+ u_v_\d+ = \(uni_type_\w+\)\{{"
             rf"\(\(\(\*{loop['prior']}\)\)\.f_{field}\)\.data, "
             rf"\(\(\(\*{loop['prior']}\)\)\.f_{field}\)\.len\}};$",
             1, f"prior {field} comparison", (loop.end(), end),
@@ -125,7 +125,7 @@ def duplicate_region(source, parse):
     comparisons_body = (comparisons["section"].start(), end)
     # Byte slices compare by length, then as words or memcmp (no per-byte loop).
     matches(source, r"__SIZE_TYPE__ uni_n = ", 2, "byte equality comparisons", comparisons_body)
-    reject = matches(source, r"\(uni_type_\d+\)\{\.tag=4\}", 1,
+    reject = matches(source, r"\(uni_type_\w+\)\{\.tag=4\}", 1,
                      "DuplicateKey tag", comparisons_body)[0]
     returns = matches(source, RETURN, 1, "duplicate early return", (reject.end(), end))
     if comparisons["key"].start() <= comparisons["section"].end():

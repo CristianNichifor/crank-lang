@@ -1027,6 +1027,8 @@ class ModuleLoader:
         if any(node.attrs.get("c_export") for node in self.units):
             from crank_lang.frontend.c_interop import c_library_name
             program.attrs["c_library"] = self.library_name or c_library_name(self._entry)
+        from crank_lang.ir.stable_names import module_names
+        program.attrs["module_names"] = module_names(tuple(self.modules), self.real(self._entry), self.imports)
         return program
     def check(self, program, *, _source_body_reuse=None, _owned_generic_data=False, index_sink=None):
         from crank_lang.tooling.compiler_profile import phase

@@ -1,9 +1,12 @@
-"""The C of a program does not depend on the folder that holds it."""
+"""The C names and units of a program follow its modules, not the order in which they are met."""
+from getpass import getuser
 from pathlib import Path
+import re
+import subprocess
 import tempfile
 import unittest
 
-from crank_lang.backends.c.backend import CBackend
+from crank_lang.backends.c.backend import CBackend, build
 from tools.checks.conformance import checked
 
 SHAPES = '''import "base:iter"
@@ -66,6 +69,7 @@ pub fn twice(n: i32) -> i32 {
 }
 ''',
 }
+OUTPUT = '320 4000 50000\n1 3 5 8\n15 -7 7\n6 30\n'
 
 
 def write(folder, files):
@@ -85,17 +89,77 @@ def emitted(folder):
     return backend, source, units | {'entry': backend.native_entry}
 
 
+def changed(before, after):
+    return {name for name in before.keys() | after.keys() if before.get(name) != after.get(name)}
+
+
 class StableNames(unittest.TestCase):
+    def edited(self, edit):
+        """The units that differ after edit, a dict of new file texts."""
+        with tempfile.TemporaryDirectory() as folder:
+            write(folder, PROGRAM)
+            before = emitted(folder)[2]
+            write(folder, edit)
+            return changed(before, emitted(folder)[2])
+
+    def test_a_new_import_changes_only_the_unit_of_its_importer(self):
+        main = PROGRAM['app/main.crk']
+        new = '''pub type New { q: u8, w: []u8 }
+fn tag() -> u8 { return 1 }
+pub fn added(w: []u8) -> New { return New { q: tag(), w: w } }
+'''
+        edit = {'app/added.crk': new,
+                'app/main.crk': 'import added.{added}\n' + main.replace('    let k: i32 = 5', '    print(added("ab").w.len)\n    let k: i32 = 5')}
+        self.assertEqual(self.edited(edit), {'app/added.crk', 'app/main.crk'})
+
+    def test_a_new_function_changes_only_its_unit(self):
+        edit = {'app/two/util.crk': 'fn early(n: i32) -> i32 { return n - 1 }\n' + SHAPES.replace('n + tag()', 'early(n) + tag()')}
+        self.assertEqual(self.edited(edit), {'app/two/util.crk'})
+
+    def test_the_order_of_imports_changes_no_unit(self):
+        lines = PROGRAM['app/main.crk'].split('\n')
+        self.assertEqual(self.edited({'app/main.crk': '\n'.join([*reversed(lines[:6]), *lines[6:]])}), set())
+
+    def test_a_new_instance_changes_the_units_that_use_and_hold_it_and_no_name(self):
+        edit = {'app/main.crk': PROGRAM['app/main.crk'].replace('print(first(i32,', 'print(first(u16, Pair(u16) { a: 9, b: 9 }), first(i32,')}
+        self.assertEqual(self.edited(edit), {'app/two/util.crk', 'app/main.crk'})
+        with tempfile.TemporaryDirectory() as folder:
+            write(folder, PROGRAM)
+            before = set(emitted(folder)[0].function_symbols.values())
+            write(folder, edit)
+            self.assertLess(before, set(emitted(folder)[0].function_symbols.values()))
+
     def test_two_folders_give_the_same_c(self):
         results = []
         for prefix in ('first', 'second-and-longer'):
             with tempfile.TemporaryDirectory(prefix=prefix) as folder:
                 write(folder, PROGRAM)
                 backend, source, units = emitted(folder)
-                self.assertNotIn(Path(folder).name, source)
-                self.assertIn('uni_table_SIZES_', source)
                 results.append((source, backend.native_header, units))
+                part = Path(folder).name
+                names = ' '.join([*backend.function_symbols.values(), *(name for name, _ in backend.types.values()),
+                                  *backend.table_names.values()])
+                self.assertNotIn(part, source)
+                self.assertNotIn(getuser(), names)
+                self.assertIn('uni_table_SIZES_', names)
         self.assertEqual(*results)
+
+    def test_names_are_distinct_and_the_program_runs(self):
+        with tempfile.TemporaryDirectory() as folder:
+            write(folder, PROGRAM)
+            backend, source, units = emitted(folder)
+            names = backend.function_symbols
+            self.assertEqual(len(set(names.values())), len(names))
+            self.assertEqual(len({name for name, _ in backend.types.values()}), len(backend.types))
+            for readable in ('one_util_tag', 'two_util_tag', 'one_other_tag', 'left_util_tag', 'right_util_tag',
+                             'two_util_first', 'two_util_each_of', 'closure_1_in_main', 'closure_in_1_of_main'):
+                self.assertTrue(any(readable in name for name in names.values()), (readable, sorted(names.values())))
+            self.assertFalse([name for name in names.values() if re.search(r'm\d+__|__ct_\d|closure\d', name)])
+            self.assertRegex(source, r'(?m)^int32_t exported\(int32_t ')
+            out = Path(folder, 'out')
+            build(checked(Path(folder, 'app/main.crk')), out, target='native', native_artifact='exe')
+            run = subprocess.run([out / 'program'], capture_output=True, text=True, timeout=60)
+            self.assertEqual((run.stdout, run.returncode), (OUTPUT, 0))
 
 
 if __name__ == '__main__':

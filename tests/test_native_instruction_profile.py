@@ -62,12 +62,9 @@ class AttributionTests(unittest.TestCase):
     def test_crank_symbols_follow_function_names(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / 'module.ir.json'
-            path.write_text('{"functions": [{"value": "build"}, {"value": "check"}]}')
+            path.write_text('{"functions": [], "c_symbols": {"build": "u_function_build_0", "check": "uni_check"}}')
             names = profile.crank_symbols(path)
-        from crank_lang.backends.c.native_build import internal_function_symbol
-        self.assertEqual(names[internal_function_symbol('build')], 'build')
-        self.assertEqual(names[internal_function_symbol('check')], 'check')
-        self.assertEqual(names['uni_check'], 'check')
+        self.assertEqual(names, {'u_function_build_0': 'build', 'uni_check': 'check'})
 
     def test_binary_trees_mapping(self):
         rename = {'u_function_0': 'bottom_up', 'u_function_1': 'check', 'u_function_2': 'run'}

@@ -20,6 +20,7 @@ from crank_lang.ir.ir import lower, _lower_owned_fresh
 from crank_lang.semantics.ownership import owns
 from crank_lang.ir.call_count_sums import call_count_additions
 from crank_lang.ir.loop_accumulators import bounded_accumulator_operations
+from crank_lang.ir.stable_names import StableNames
 from crank_lang.backends.shared.backend_arena import uses_arena, uses_regions_and_authority, uses_native_providers, without_unused_arena
 from crank_lang.backends.shared.backend_layouts import BackendLayouts, Scalar, Pointer, Reference, Array, Struct, Union, SCALARS, niche_tag, NICHE_EMPTY
 from crank_lang.backends.shared.backend_cleanup import (DestructionPlans, ReleaseArena, ReleaseNativeProvider, ReleaseBuffer, OnSuccess, ForEach, ForEachBuffer,
@@ -206,10 +207,13 @@ class CBackend(NativeBoundsFacts):
         # A C host may call exports from any number of threads at once (c_concurrent.py).
         self.concurrent = bool(self.c_exports)
         self.native_shared_functions = {name for name, fn in self.foreign_functions.items() if fn.attrs.get("callback")} | set(self.c_exports)
-        from crank_lang.backends.c.native_build import internal_function_symbol
+        self.names = StableNames(self.ir.module_names, self.ir.made_names)
+        # An internal name depends on its module and declaration, never on their
+        # position in the program, so adding an import or a function leaves the
+        # other units, their objects and their ThinLTO backend jobs as they are.
         self.function_symbols = {
             name: "uni_" + name if name in external
-            else internal_function_symbol(name, fn.attrs.get("specialization_identity"))
+            else self.names.symbol("u_function_", name, fn.attrs.get("specialization_identity"))
             for name, fn in self.ir.functions.items()}
         if len(set(self.function_symbols.values())) != len(self.function_symbols):
             raise ValueError("Two functions map to one C symbol")
@@ -227,6 +231,7 @@ class CBackend(NativeBoundsFacts):
         self.layouts = BackendLayouts(self.ir.records)
         self.destruction = DestructionPlans(self.ir.records)
         self.types = {}
+        self.table_names = {}
         self.helpers = set()
         self.counter = 0
         self.lines = []
@@ -284,12 +289,21 @@ class CBackend(NativeBoundsFacts):
         """The C call for a failed check; the code is the interpreter's for the same fault."""
         if not self.trap_reports: return "uni_trap()"
         return f"uni_trap_at({c_string(code)}, {c_string(message)}, {self.source_site()})"
+    def type_name(self, prefix, ty):
+        return prefix + self.names.digest(self.names.text(repr(ty)))
+    def table_name(self, table):
+        # table.symbol holds the names of the checker.
+        name = self.table_names.get(table.symbol)
+        if name is None:
+            digest = self.names.digest(self.names.text(repr(table.ty)) + repr(table.values))
+            name = self.table_names[table.symbol] = f"uni_table_{table.name}_{digest}"
+        return name
     def ctype(self, ty):
         if ty.name in CTYPES: return CTYPES[ty.name]
         c_spelling = self.c_boundary_ctype(ty)
         if c_spelling is not None: return c_spelling
         if ty in self.types: return self.types[ty][0]
-        name = f"uni_type_{len(self.types)}"
+        name = self.type_name("uni_type_", ty)
         self.types[ty] = (name, "")
         decl = "typedef " + self.declaration(self.layouts.representation(ty), name) + ";"
         # Insert after dependencies, preserving definition order.
@@ -310,7 +324,7 @@ class CBackend(NativeBoundsFacts):
         if is_c_pointer(ty): return c_type_name(ty, None)
         if is_c_function(ty):
             if ty not in self.types:
-                name = f"uni_cfn_{len(self.types)}"
+                name = self.type_name("uni_cfn_", ty)
                 signature = ty.args[0]
                 # C spellings (int64_t, not the guest's uni_i64) so the typedef is
                 # the exact type of the C prototype that receives it.
@@ -649,7 +663,7 @@ class CBackend(NativeBoundsFacts):
             return f"(*{self.expr(n.children[0])})"
         if n.kind == "static_table":
             # Read-only data: callers only read through this place.
-            return n.attrs["static_table"].symbol
+            return self.table_name(n.attrs["static_table"])
         if n.kind == "name":
             raw = self.byte_storage(n)
             if raw is not None: return self.raw_array_lvalue(n, raw)
@@ -782,11 +796,11 @@ class CBackend(NativeBoundsFacts):
         lines = []
         for table in static_tables(roots):
             if table.key is not None:
-                lines.append(f"static const {self.ctype(table.ty)} {table.symbol} = {self.static_value(table.values, table.ty)};")
+                lines.append(f"static const {self.ctype(table.ty)} {self.table_name(table)} = {self.static_value(table.values, table.ty)};")
                 continue
             elem = table.ty.elem
             items = ", ".join(str(int(v)) if elem == BOOL else self.numeric_literal(v, elem) for v in table.values)
-            lines.append(f"static const {self.ctype(table.ty)} {table.symbol} = {{.data={{{items}}}}};")
+            lines.append(f"static const {self.ctype(table.ty)} {self.table_name(table)} = {{.data={{{items}}}}};")
         return "\n".join(lines) + ("\n" if lines else "")
     def static_value(self, value, ty):
         """A folded constant (constant_values.py) as a C static initialiser."""
@@ -2790,6 +2804,10 @@ class CBackend(NativeBoundsFacts):
         # multiply, which on wasm32 calls __multi3.
         if prints_floats and WASM_MULTI3 not in support: support = WASM_MULTI3+"\n"+support
         prelude=include_float_formatter(header, prints_floats)+"\n"+support
+        # The order of a unit comes from its source alone: specialisations are
+        # created in the order in which the program meets them.
+        for parts in native_modules.values():
+            parts.sort(key=lambda part: (part[0].token.line, part[0].token.col, self.function_symbols[part[0].value]))
         # Native units are split per source module. A function referenced only
         # inside its own unit keeps static linkage so Clang can inline and drop
         # it; one referenced from another unit, the shared prelude or the entry
@@ -2849,7 +2867,7 @@ class CBackend(NativeBoundsFacts):
                              for fn, signature in zip(self.ir.functions.values(), signatures)
                              if fn.value in shared and fn.value not in header_inline}
         def declarations(names):
-            return [text for name, text in shared_signatures.items() if name in names]
+            return [shared_signatures[name] for name in sorted(names & shared_signatures.keys(), key=self.function_symbols.get)]
         # Leaf bodies call nothing but themselves, so they go first and the
         # capability bodies after them may call them.
         inline_text = [native_linkage(fn, body) for parts in native_modules.values()
@@ -3494,7 +3512,7 @@ def _build_artifacts(emitter, source, manifest, compiler, output, target, optimi
                      foreign_bitcode=(), bitcode_pin=None, memory_limit=None, wasi=False, libraries=()):
     cfile=output/"module.c"; cfile.write_text(source)
     (output/"module.json").write_text(json.dumps(manifest,indent=2)+"\n")
-    (output/"module.ir.json").write_text(json.dumps(emitter.ir.dump(),indent=2)+"\n")
+    (output/"module.ir.json").write_text(json.dumps({**emitter.ir.dump(), "c_symbols": emitter.function_symbols},indent=2)+"\n")
     (output/"module.layouts.json").write_text(json.dumps(emitter.layout_manifest(),indent=2)+"\n")
     imports_header = emitter.foreign_header() if emitter.foreign_functions or emitter.provider_enabled else ""
     (output/"module.h").write_text(module_header(emitter))

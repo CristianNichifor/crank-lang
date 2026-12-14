@@ -152,13 +152,23 @@ every later symbol, changed the common header and rebuilt every module object
 and every backend job (10 of 10 in the same check, adding a private function
 `release_probe` to the evaluator). Symbols are now named by the function, or
 for a specialization by its function and compile-time arguments
-(`native_build.internal_function_symbol`); the same edit then reran 2 of the
+(`crank_lang/ir/stable_names.py`); the same edit then reran 2 of the
 10 backend jobs (the evaluator and `main`, which inlines its single-call
 `evaluate`). Shared function signatures were also all in the common header, so
 adding or changing a function another module calls recompiled every object;
 each unit now declares the shared functions it defines or calls, and the
 common header keeps the layouts, helpers and the declarations the prelude
-itself names. When the common header does change, the backend cache does not
+itself names. The checker's own names still hold a number per module, copy
+and closure (`m3__push`, `push__ct_2`, `closure4__main`), and those follow the
+order in which the program meets them, so one more import in `main` renamed
+functions in every other module. The C backend replaces each number by what it
+stands for: a module by its path as imports spell it (`core:map`,
+`geo:shapes/area`, or the path from the folder of the entry), a closure by its
+place in its function, a copy by the function and what was substituted. Types
+and constant tables are named by a digest of their own description in the same
+way. A C name is the readable end of that text and 12 hexadecimal digits of its
+SHA-256; none holds a folder of the machine. `module.ir.json` maps the
+checker's names to the C names in `c_symbols`. When the common header does change, the backend cache does not
 help: every module's debug info records the header's name and MD5 checksum,
 so its bitcode, and with it the backend key, changes too.
 
