@@ -265,10 +265,10 @@ No unit parses more text than before. The names alone cost Clang 0.03 % on the 4
   without the limit on C lines, which is known only then.
 - A generic function, and a default method, has no facts. Importers have the body and
   infer the facts for their own type arguments.
-- One fact still depends on the order of declarations. When a function stands before the one
-  whose view it returns through a local, origins.py keeps "temporary" beside the right origin.
-  The same fault makes the compiler refuse such a program (E171). In the library only
-  `segments` of `core:path` is of this form, and its order is the good one.
+- No fact depends on the order of declarations. The slice found one that did: when a function
+  stood before the one whose view it returns through a local, origins.py kept "temporary"
+  beside the right origin, and refused some programs (E171). Each group of functions that
+  call each other now grows its origins from "nothing known".
 
 How often an edit changes a fact but no declaration, over the past commits to `core/` and
 `base/`. Old sources were read by the compiler of this slice, after replacing four old

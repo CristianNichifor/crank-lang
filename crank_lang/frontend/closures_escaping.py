@@ -550,6 +550,7 @@ class _Rewriter:
         self.numbers = {}         # creation escaping_id -> literal number
         self.partial = {}         # enum name -> {tuple of literal numbers}
         self.two_word = set()     # own fn Ty lowered to {code, env}
+        self.called = set()       # enum names with a call through a value
         self.stand_ins = {}       # name in synthesised text -> type it stands for
         self.made = {}            # made name -> what it was made from, for ir/stable_names.py
 
@@ -736,6 +737,7 @@ class _Rewriter:
         ty = self.records["calls"][node.attrs["escaping_id"]]
         enum = self.enum_for(ty)
         head = node.children[0]
+        self.called.add(enum)
         index = enum[len('ClosureFn_'):]
         target = f"closure_call_{index}"
         known = self.records.get("sites", {}).get(node.attrs["escaping_id"])
@@ -762,6 +764,7 @@ class _Rewriter:
             if not variants:
                 # A signature named but never created still needs a type; it has no values.
                 self.decls.extend(self.parse(f"enum {enum} {{\n    Unreachable\n}}\n"))
+                if enum in self.called: self.emit_unreachable(ty, enum)
                 continue
             if Ty(ty.name, ty.elem, ty.size, ty.args) in self.two_word:
                 self.emit_two_word(ty, enum, variants)
@@ -801,6 +804,15 @@ class _Rewriter:
                 self.decls.extend(self.parse(
                     f"fn {name}(f: ref {enum}{params}){result} {{\n"
                     f"    match borrow f {{\n" + "\n".join(partial_arms) + "\n    }\n}\n"))
+
+    def emit_unreachable(self, ty, enum):
+        """The dispatcher of a signature that is called but never created. No value reaches it, and the
+        calls still need a function of the right type; its body does not return, so it makes no result."""
+        params = "".join(f", a{i}: {self.spell(self.rename(p))}" for i, p in enumerate(ty.args))
+        result = "" if ty.elem == VOID else f" -> {self.spell(self.rename(ty.elem))}"
+        function, = self.parse(f"fn closure_call_{enum[len('ClosureFn_'):]}(f: ref {enum}{params}){result} {{\n    while true {{\n    }}\n}}\n")
+        function.attrs["unreachable"] = True  # origins.py: its result borrows nothing
+        self.decls.append(function)
 
     def emit_two_word(self, ty, enum, variants):
         """The {code, env} record, its indirect dispatcher and the devirtualised ones.

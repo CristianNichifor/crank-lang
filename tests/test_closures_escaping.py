@@ -111,6 +111,22 @@ class EscapingClosureTests(unittest.TestCase):
                 self.assertEqual(lines, ['field 6', 'typed 7', 'nested 2', 'payload 5', 'named 6', 'array 31', 'buffer 400',
                                          'option -5', 'generic 12', 'owning 4 -3', 'inside 16 15', 'live 0'])
 
+    def test_a_signature_that_is_called_but_never_created(self):
+        for backend in ('interpreter', 'native', 'wasm', 'direct-wasm'):
+            with self.subTest(backend=backend):
+                result = subprocess.run([sys.executable, 'crank', 'run', '--backend', backend,
+                                         str(ROOT / 'tests' / 'pass' / 'closure-never-created.crk')],
+                                        cwd=ROOT, capture_output=True, text=True, check=True)
+                lines = [line for line in result.stdout.splitlines() if not line.startswith('[')]
+                self.assertEqual(lines, ['doubled 8', 'live 0'])
+
+    def test_only_a_called_signature_gets_a_dispatcher(self):
+        for body, made in (('return x(1)', ['closure_call_0']), ('return 1', [])):
+            _, _, checker, diagnostics = compile_source(
+                f'fn call(x: own fn(i32) -> i32) -> i32 {{ {body} }}\nfn main() -> i32 {{ return 0 }}\n')
+            self.assertEqual(diagnostics, [])
+            self.assertEqual([n.value for n in checker.program.children if n.value.startswith('closure_call_')], made)
+
     def test_closure_from_another_module(self):
         for backend in ('interpreter', 'native', 'wasm', 'direct-wasm'):
             with self.subTest(backend=backend):
