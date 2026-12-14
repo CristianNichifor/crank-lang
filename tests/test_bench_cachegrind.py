@@ -1,6 +1,11 @@
+import contextlib
+import io
+import json
 from pathlib import Path
 import tempfile
+from types import SimpleNamespace
 import unittest
+from unittest import mock
 
 from scripts import bench_cachegrind as cg
 
@@ -90,6 +95,84 @@ class GateTests(unittest.TestCase):
         rows = results([('nbody', 'unified-release', 1000, 1005)])
         self.assertEqual(cg.gate(rows, 0.01), [])
         self.assertEqual(len(cg.gate(rows, 0.001)), 1)
+
+
+BASE = 'a' * 40
+ROW = f'0.30% [expressions/unified-release {BASE}] one nop per call'
+
+
+class AcceptedTests(unittest.TestCase):
+    def offenders(self, text, base, workload, candidate):
+        rows = results([(workload, 'unified-release', 1000000, candidate)])
+        return cg.gate(rows, accepted=cg.accepted_rises(text, base))
+
+    def test_accepted_row_passes_up_to_its_percent(self):
+        self.assertEqual(self.offenders(ROW, BASE, 'expressions', 1003000), [])
+        self.assertEqual(len(self.offenders(ROW, BASE, 'expressions', 1003001)), 1)
+
+    def test_another_base_or_program_fails(self):
+        for base in ('b' * 40, BASE[:12], None):
+            with self.subTest(base=base):
+                self.assertEqual(len(self.offenders(ROW, base, 'expressions', 1002800)), 1)
+        self.assertEqual(len(self.offenders(ROW, BASE, 'packets', 1002800)), 1)
+
+    def test_a_row_never_lowers_the_limit(self):
+        self.assertEqual(self.offenders(ROW.replace('0.30', '0.05'), BASE, 'expressions', 1001000), [])
+
+    def test_comments_and_blank_lines_are_ignored(self):
+        self.assertEqual(cg.accepted_rises(f'# {ROW}\n\n', BASE), {})
+
+    def test_malformed_rows_are_errors_for_every_base(self):
+        bad = (f'0.30% [expressions/unified-release {BASE}]', f'0.30% [expressions/unified-release {BASE}]  ',
+               f'0% [expressions/unified-release {BASE}] reason', f'-1% [expressions/unified-release {BASE}] reason',
+               f'nan% [expressions/unified-release {BASE}] reason', '0.30% [expressions/unified-release] reason',
+               f'0.30% [expressions/unified-release {BASE[:12]}] reason', '0.30% reason',
+               f'0.30% [unknown/unified-release {BASE}] reason', f'0.30% [expressions/c {BASE}] reason')
+        for line in bad:
+            for base in (BASE, 'b' * 40):
+                with self.subTest(line=line, base=base), self.assertRaises(SystemExit):
+                    cg.accepted_rises(line, base)
+        with self.assertRaises(SystemExit):
+            cg.accepted_rises(f'{ROW}\n{ROW}', BASE)
+
+    def test_the_committed_file_is_well_formed(self):
+        cg.accepted_rises((cg.ROOT / cg.ACCEPTED).read_text(), None)
+
+    def report(self, base_commit, candidate):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            file = root / cg.ACCEPTED
+            file.parent.mkdir(parents=True)
+            file.write_text(ROW + '\n')
+            for arm in ('base', 'candidate'):
+                (root / arm).mkdir()
+                (root / arm / 'manifest.json').write_text(json.dumps({'size': 'medium', 'workloads': {'expressions': {}}}))
+
+            def count(tree, workload, key, expected, out):
+                return out, metrics(candidate if tree.name == 'candidate' and key != 'c' else 1000000)
+
+            args = SimpleNamespace(base=root / 'base', candidate=root / 'candidate', out=root,
+                                   base_commit=base_commit, max_instruction_increase=cg.MAX_INSTRUCTION_INCREASE)
+            failed = False
+            with mock.patch.object(cg, 'ROOT', root), mock.patch.object(cg, 'run_cachegrind', count), \
+                    mock.patch.object(cg.subprocess, 'run', return_value=SimpleNamespace(stdout='', stderr='')), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                try:
+                    cg.cachegrind(args)
+                except SystemExit:
+                    failed = True
+            return failed, (root / 'cachegrind.md').read_text()
+
+    def test_report_prints_the_accepted_row(self):
+        failed, text = self.report(BASE, 1002800)
+        self.assertFalse(failed)
+        self.assertIn(f'- {ROW} (measured +0.280%)', text)
+        failed, text = self.report(BASE, 1003100)
+        self.assertTrue(failed)
+        self.assertIn(f'- {ROW} (measured +0.310%)', text)
+        failed, text = self.report('b' * 40, 1002800)
+        self.assertTrue(failed)
+        self.assertNotIn(ROW, text)
 
 
 if __name__ == '__main__':
