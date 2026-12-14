@@ -50,7 +50,7 @@ class NativeLTOTests(unittest.TestCase):
         self.execute(22)
 
     def test_a_long_function_compiles_in_release(self):
-        # With -g Clang needs more than the 60 s that native_build allows for a unit of this form.
+        # With -g Clang needs minutes for a function of this form.
         self.main.write_text('import dep.{twice}\nfn main()->i32{\n    mut total: i32 = 0\n'
                              + ''.join(f'    let part_{i}: i32 = twice({i})\n    total += part_{i} % 97\n' for i in range(100))
                              + '    return total % 100\n}\n')

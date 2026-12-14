@@ -3385,11 +3385,14 @@ def _link_reusing(command, output, *, reusable):
     tool environment; the receipt pins the produced file's digest, so an
     edited or replaced output is linked again. Foreign inputs always relink.
     """
-    if not reusable:
-        return subprocess.run(command, check=True, capture_output=True, text=True, timeout=60)
     import os
-    from crank_lang.backends.c.native_build import TOOL_ENV, content_key, digest_file, write_atomic
+    from crank_lang.backends.c.native_build import (COMPILER_SECONDS, TOOL_ENV, compiler_limit, content_key, digest_file,
+                                                    write_atomic)
     dest = Path(command[command.index("-o") + 1])
+    def link():
+        with compiler_limit(f"linking {dest.name}"):
+            subprocess.run(command, check=True, capture_output=True, text=True, timeout=COMPILER_SECONDS)
+    if not reusable: return link()
     compiler = Path(shutil.which(command[0]) or command[0]).resolve()
     linker = shutil.which("ld")
     key = content_key({"format": "unified.native-link.v1", "command": command,
@@ -3404,7 +3407,7 @@ def _link_reusing(command, output, *, reusable):
     except (OSError, ValueError, KeyError, TypeError):
         pass
     receipt_path.unlink(missing_ok=True)
-    subprocess.run(command, check=True, capture_output=True, text=True, timeout=60)
+    link()
     receipt_path.parent.mkdir(parents=True, exist_ok=True)
     write_atomic(receipt_path, json.dumps({"key": key, "output": digest_file(dest)}) + "\n")
     return None
@@ -3443,8 +3446,10 @@ class _WasmBuild:
         # subprocess.run see every Wasm command.
         if self.stopped.is_set():
             raise RuntimeError("Wasm build cancelled")
-        return subprocess.run(command, stdin=subprocess.DEVNULL, check=True, capture_output=True,
-                              text=True, timeout=60).stdout
+        from crank_lang.backends.c.native_build import COMPILER_SECONDS, compiler_limit
+        with compiler_limit("the Wasm module"):
+            return subprocess.run(command, stdin=subprocess.DEVNULL, check=True, capture_output=True,
+                                  text=True, timeout=COMPILER_SECONDS).stdout
 
     def _key(self):
         import os
@@ -3577,7 +3582,7 @@ def _build_artifacts(emitter, source, manifest, compiler, output, target, optimi
         run_foreign_header_probe(compiler, declarations, emitter.c_records, foreign_headers, output)
     # An optimized build records lines but no variables. Clang 22 keeps the value of
     # every variable it removes as an expression, and in a long function those grow
-    # with each step: 80 checked additions in a row took InstCombine 60 s, not 0.3 s.
+    # with each step: 80 checked additions in a row took InstCombine a minute, not 0.3 s.
     common=[compiler,"-std=c11",*(["-O2","-gline-tables-only"] if optimize else ["-O0","-g"]),"-ffp-contract=off","-fno-fast-math","-Wall","-Werror","-Wno-unused-variable","-Wno-unused-function",
             "-Wno-infinite-recursion",str(cfile)]  # E712 reports these at the source, on every backend
     if debug_dir is not None:
@@ -3606,9 +3611,10 @@ def _build_artifacts(emitter, source, manifest, compiler, output, target, optimi
         if memory_limit is not None:
             # A sizing link: wasm-ld's default initial memory is the stack and
             # static data rounded up to pages, which the heap reserve adds to.
-            with phase("Clang Wasm compile/link"):
+            from crank_lang.backends.c.native_build import COMPILER_SECONDS, compiler_limit
+            with phase("Clang Wasm compile/link"), compiler_limit("the Wasm module"):
                 subprocess.run([*wasm_command, "-o", str(wasm_dest)], check=True,
-                               capture_output=True, text=True, timeout=60)
+                               capture_output=True, text=True, timeout=COMPILER_SECONDS)
             wasm_memory_pages = memory_limit_pages(memory_limit, wasm_initial_pages(wasm_dest.read_bytes()))
         if wasm_memory_pages is not None:
             size = wasm_memory_pages * WASM_PAGE_BYTES

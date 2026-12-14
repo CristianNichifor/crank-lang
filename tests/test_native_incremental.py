@@ -1,10 +1,12 @@
 """Real module-to-object compilation, invalidation and cache failure safety."""
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
 import tempfile
 import threading
+import time
 import unittest
 from unittest.mock import patch
 
@@ -135,6 +137,24 @@ class NativeIncrementalTests(unittest.TestCase):
             header.write_text("#define EXTERNAL_HEADER_VERSION 2\n")
             self.assertEqual(len(self.compile()), 4)
             self.assertEqual(self.compile(), [])
+
+    def test_a_compiler_that_does_not_end_is_stopped_and_its_work_named(self):
+        real, tools = shutil.which("clang"), self.root / "tools"
+        tools.mkdir()
+        for work, slow, target in (
+                (f"the module {self.dep}", 'case "$*" in *" -c "*.c*) cat $(echo "$*" | tr " " "\\n" | grep "[.]c$") | grep -q i32_mul ;; *) false ;; esac', "native"),
+                ("linking program", 'case "$*" in *" -c "*) false ;; *"/program") true ;; *) false ;; esac', "native"),
+                ("the Wasm module", 'case "$*" in *--target=wasm32*) true ;; *) false ;; esac', "wasm")):
+            (tools / "clang").write_text(f'#!/bin/sh\nif {slow}; then exec sleep 60; fi\nexec {real} "$@"\n')
+            (tools / "clang").chmod(0o755)
+            shutil.rmtree(self.output, ignore_errors=True)
+            started = time.monotonic()
+            with self.subTest(work), patch.dict(os.environ, {"PATH": f"{tools}:{os.environ['PATH']}"}), \
+                    patch.object(native_build, "COMPILER_SECONDS", 4):
+                with self.assertRaises(ValueError) as caught:
+                    build(self.checker(), self.output, target=target)
+                self.assertEqual(str(caught.exception), f"clang did not finish {work} in 4 s, so the build stopped it")
+                self.assertLess(time.monotonic() - started, 40)
 
     def test_staged_mixed_target_builds_reuse_the_persistent_native_cache(self):
         build(self.checker(), self.output, target="wasm", wasm_memory_pages=3)

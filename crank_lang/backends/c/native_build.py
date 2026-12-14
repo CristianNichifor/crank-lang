@@ -6,7 +6,7 @@ published after successful compilation; linking remains the caller's job.
 """
 from crank_lang.tooling.compiler_profile import phase
 from concurrent.futures import Future, ThreadPoolExecutor, wait
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 import functools
 from hashlib import sha256
 import json
@@ -15,7 +15,7 @@ from pathlib import Path
 import re
 import shlex
 import shutil
-from subprocess import run
+from subprocess import TimeoutExpired, run
 from tempfile import NamedTemporaryFile
 import threading
 
@@ -112,13 +112,34 @@ def native_jobs():
     return int(value)
 
 
-def _compile_object(compile_command, source_path, cache):
+# How long the C compiler may work on one unit, on a link or on a Wasm module.
+COMPILER_SECONDS = 600
+
+
+@contextmanager
+def compiler_limit(work):
+    """Say what the compiler was doing when its time ran out, not how it was started."""
+    try:
+        yield
+    except TimeoutExpired as error:
+        tool = Path(error.cmd[0]).name
+        raise ValueError(f"{tool} did not finish {work} in {error.timeout:g} s, so the build stopped it") from None
+
+
+def unit_description(name):
+    kind, colon, path = name.partition(":")
+    return f"the module {path}" if colon else {"runtime": "the C runtime", "entry": "the entry point of the program",
+                                               "program": "the program, which is one C file here"}[kind]
+
+
+def _compile_object(name, compile_command, source_path, cache):
     """Compile one unit to a private temporary; the caller decides publication."""
     with NamedTemporaryFile(dir=cache, suffix=".o", delete=False) as stream:
         temporary = Path(stream.name)
     try:
-        run([*compile_command, "-c", str(source_path), "-o", str(temporary)],
-            check=True, capture_output=True, text=True, timeout=60)
+        with compiler_limit(unit_description(name)):
+            run([*compile_command, "-c", str(source_path), "-o", str(temporary)],
+                check=True, capture_output=True, text=True, timeout=COMPILER_SECONDS)
         # Never publish an empty result from a failed/misbehaving tool.
         if not temporary.stat().st_size:
             raise ValueError("Native compiler produced an empty object")
@@ -351,11 +372,11 @@ def build_objects(emitter, output, command, *, cache_output=None, link_options=(
                     # touch the thread-local recorder.
                     compiling.enter_context(phase("native compilation"))
                 if jobs == 1:
-                    future = _compile_now(compile_command, source_path, cache)
+                    future = _compile_now(name, compile_command, source_path, cache)
                 else:
                     if pool is None:
                         pool = ThreadPoolExecutor(max_workers=jobs, thread_name_prefix="uni-native")
-                    future = pool.submit(_compile_object, compile_command, source_path, cache)
+                    future = pool.submit(_compile_object, name, compile_command, source_path, cache)
                 future.add_done_callback(
                     lambda done: stop.set() if not done.cancelled() and done.exception() else None)
                 entry["future"] = future
