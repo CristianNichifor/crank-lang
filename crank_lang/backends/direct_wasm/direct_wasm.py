@@ -16,8 +16,9 @@ from crank_lang.backends.shared.backend_ops import report_path
 from crank_lang.backends.shared.backend_cleanup import join_owners
 from crank_lang.backends.shared.backend_sequence import plan_eager, plan_assignment, plan_return, StepKind
 from crank_lang.backends.direct_wasm.wasm_binary import memory_init, memory_op, Module, OP, BLOCK_VOID, VALTYPE, uleb, local_get, local_set, local_tee, global_get, global_set, const, call, call_indirect
-from crank_lang.backends.shared.backend_arena import uses_arena, uses_fixed_regions, without_unused_arena
+from crank_lang.backends.shared.backend_arena import uses_arena, uses_fixed_regions, reached_program
 from crank_lang.ir.float_facts import never_negative, record_binding
+from crank_lang.semantics.host_uses import HostUses
 from crank_lang.backends.shared.backend_layouts import BackendLayouts, niche_tag
 from crank_lang.integer_types import INTEGER_TYPES, LANGUAGE_INTEGERS
 from crank_lang.backends.direct_wasm.wasm_abi import SCALARS, is_aggregate, value_type, signature, align, STACK_TOP, MEMORY_PAGES
@@ -135,15 +136,14 @@ class DirectWasmBackend:
         if profile == "freestanding":
             self.ir, self.reachability = prepare_freestanding(self.ir)
         self.program = drop_unused_parsers(self.ir)
+        self.graph = HostUses(self.program)
         self._start(whole)
 
     def _start(self, whole):
         """Begin an empty module of self.program; whole keeps the functions that no entry reaches."""
-        self.ir = self.program
+        keep = (self.float_formatter or {}).values()
+        self.ir = self.program if whole else reached_program(self.program, keep, self.graph)
         self.arena_enabled = uses_arena(self.ir)
-        if self.arena_enabled and not whole:
-            used = without_unused_arena(self.ir, (self.float_formatter or {}).values())
-            if used is not self.ir: self.ir, self.arena_enabled = used, False
         self.region_enabled = uses_fixed_regions(self.ir)
         self.region_only = self.profile == "freestanding" and self.region_enabled
         self.module = Module()
@@ -216,6 +216,7 @@ class DirectWasmBackend:
                     nodes.extend(attrs["fields"].values())
         for name in owned - reached:
             del functions[name]
+            if name not in self.checked: self.program.functions.pop(name, None)
 
     def signature(self, fn):
         params, result = signature(fn)
@@ -443,7 +444,8 @@ class DirectWasmBackend:
                 for child in n.children: expression(child)
                 for key in ("body", "else"):
                     block(n.attrs.get(key, ()))
-        for fn in self.ir.functions.values():
+        for name, fn in self.ir.functions.items():
+            if self.left_out is not None and name not in self.left_out: continue
             if fn.attrs.get("using"):
                 self.check_type(Ty(fn.attrs["using"]), fn)
             self.type(fn.attrs["return"], fn, allow_void=True)
@@ -493,15 +495,19 @@ class DirectWasmBackend:
             self.helpers[key] = index
         return self.helpers[key]
 
-    left_out = None  # the only functions to emit, in the copy that checks them
+    left_out = None  # the only functions to check and emit, in the copy that does it
+    checked = ()  # what that copy used
 
     def check_left_out(self):
         """Emit the functions that the module leaves out into another one, for their diagnostics."""
         checker = copy.copy(self)
         checker.left_out = self.program.functions.keys() - self.ir.functions.keys()
+        checker.program = replace(self.program, functions=dict(self.program.functions))
         checker.frameless, checker.float_writers = set(), {}
+        checker.wasi = False  # the module does not import what they would: no E215 for them
         checker._start(whole=True)
         checker.generate()
+        self.checked = checker.ir.functions.keys()
 
     def generate(self):
         if self.ir is not self.program: self.check_left_out()
@@ -576,7 +582,7 @@ class DirectWasmBackend:
             define_float_writers(self)
         if self.memory and self.elide_frames:
             from crank_lang.backends.direct_wasm.direct_wasm_memory import call_cycle_functions
-            cyclic = call_cycle_functions(self.ir)
+            cyclic = call_cycle_functions(self.ir, self.graph)
         emitted = {}
         for name, fn in self.ir.functions.items():
             if self.left_out is not None and name not in self.left_out: continue
