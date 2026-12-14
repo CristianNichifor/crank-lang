@@ -15,9 +15,6 @@ from crank_lang.frontend.frontend import Fault  # noqa: E402
 from crank_lang.tooling.module_api import _Declarations  # noqa: E402
 from tools.checks.conformance import checked  # noqa: E402
 
-# Both orders refuse it, but two rules are broken and the first one found is reported.
-TWO_FAULTS = {"view-assign-slice-owning.crk": "E110"}
-
 TEXT = ["type Text { data: Buffer(u8) }", "type Window { bytes: []u8 }"]
 BYTES_OF = "fn bytes_of(path: ref Text) -> []u8 { return view(path.data) }"
 MAIN = "fn main() -> i32 { return 0 }"
@@ -105,7 +102,7 @@ class DeclarationOrderTests(unittest.TestCase):
             if moved is None: continue
             seen += 1
             path.write_text(moved)
-            expected = TWO_FAULTS.get(path.name) or source.splitlines()[0].removeprefix("// expect: ").strip()
+            expected = source.splitlines()[0].removeprefix("// expect: ").strip()
             with self.subTest(path.name), self.assertRaises(Fault) as caught:
                 checked(path)
             with self.subTest(path.name): self.assertEqual(caught.exception.diagnostic.code, expected)
