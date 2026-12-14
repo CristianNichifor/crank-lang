@@ -4,6 +4,7 @@ The emitter supplies structured module bodies and a common ABI/runtime header.
 Only objects with a matching receipt and digest may be reused. Cache entries are
 published after successful compilation; linking remains the caller's job.
 """
+from crank_lang.backends.c.compiler_process import run, stop_all
 from crank_lang.tooling.compiler_profile import phase
 from concurrent.futures import Future, ThreadPoolExecutor, wait
 from contextlib import ExitStack, contextmanager
@@ -15,7 +16,7 @@ from pathlib import Path
 import re
 import shlex
 import shutil
-from subprocess import TimeoutExpired, run
+from subprocess import TimeoutExpired
 from tempfile import NamedTemporaryFile
 import threading
 
@@ -404,6 +405,9 @@ def build_objects(emitter, output, command, *, cache_output=None, link_options=(
                 entries[failure]["future"].result()
         for entry in entries:
             publish(entry)
+    except KeyboardInterrupt:
+        stop_all()  # or the pool would wait for the compilers
+        raise
     finally:
         if pool is not None:
             pool.shutdown(wait=True, cancel_futures=True)

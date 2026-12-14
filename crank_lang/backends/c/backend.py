@@ -36,7 +36,7 @@ from crank_lang.tooling.compiler_profile import phase
 from crank_lang.backends.c.native_freestanding import (build_freestanding_native, literal_count, proven_operator, reject_trap_site,
                                  reject_kernel_atomics, reject_kernel_providers)
 from crank_lang.backends.c.c_memory_limit import apply_memory_limit
-from crank_lang.backends.c import c_concurrent
+from crank_lang.backends.c import c_concurrent, compiler_process
 from crank_lang.backends.c.os_host import OS_HOST_C, uses_os_host
 from crank_lang.backends.shared.resource_profile import (MEMORY_ARTIFACT, PROFILE_ARTIFACT, WASM_PAGE_BYTES,
                               check_base_modules, emitted_profile, has_wasm_evidence, prepare_freestanding,
@@ -3391,7 +3391,7 @@ def _link_reusing(command, output, *, reusable):
     dest = Path(command[command.index("-o") + 1])
     def link():
         with compiler_limit(f"linking {dest.name}"):
-            subprocess.run(command, check=True, capture_output=True, text=True, timeout=COMPILER_SECONDS)
+            compiler_process.run(command, check=True, capture_output=True, text=True, timeout=COMPILER_SECONDS)
     if not reusable: return link()
     compiler = Path(shutil.which(command[0]) or command[0]).resolve()
     linker = shutil.which("ld")
@@ -3441,15 +3441,14 @@ class _WasmBuild:
         self.thread.start()
 
     def _spawn(self, command):
-        # subprocess.run, not Popen: a cancelled build lets the running step end
-        # (bounded by its timeout) and skips the rest, and tests that wrap
-        # subprocess.run see every Wasm command.
+        # A cancelled build lets the running step end (bounded by its timeout)
+        # and skips the rest.
         if self.stopped.is_set():
             raise RuntimeError("Wasm build cancelled")
         from crank_lang.backends.c.native_build import COMPILER_SECONDS, compiler_limit
         with compiler_limit("the Wasm module"):
-            return subprocess.run(command, stdin=subprocess.DEVNULL, check=True, capture_output=True,
-                                  text=True, timeout=COMPILER_SECONDS).stdout
+            return compiler_process.run(command, stdin=subprocess.DEVNULL, check=True, capture_output=True,
+                                        text=True, timeout=COMPILER_SECONDS).stdout
 
     def _key(self):
         import os
@@ -3496,7 +3495,10 @@ class _WasmBuild:
             self.error = error
 
     def finish(self):
-        self.thread.join()
+        try: self.thread.join()
+        except KeyboardInterrupt:
+            compiler_process.stop_all()
+            raise
         if self.error is not None:
             raise self.error
 
@@ -3613,8 +3615,8 @@ def _build_artifacts(emitter, source, manifest, compiler, output, target, optimi
             # static data rounded up to pages, which the heap reserve adds to.
             from crank_lang.backends.c.native_build import COMPILER_SECONDS, compiler_limit
             with phase("Clang Wasm compile/link"), compiler_limit("the Wasm module"):
-                subprocess.run([*wasm_command, "-o", str(wasm_dest)], check=True,
-                               capture_output=True, text=True, timeout=COMPILER_SECONDS)
+                compiler_process.run([*wasm_command, "-o", str(wasm_dest)], check=True,
+                                     capture_output=True, text=True, timeout=COMPILER_SECONDS)
             wasm_memory_pages = memory_limit_pages(memory_limit, wasm_initial_pages(wasm_dest.read_bytes()))
         if wasm_memory_pages is not None:
             size = wasm_memory_pages * WASM_PAGE_BYTES
@@ -3630,7 +3632,8 @@ def _build_artifacts(emitter, source, manifest, compiler, output, target, optimi
             artifacts.extend(_build_native(emitter, source, manifest, compiler, output, target, optimize,
                                            common, native_artifact, debug_dir, native_lto, foreign_objects,
                                            foreign_inputs, target_cpu, foreign_bitcode, bitcode_pin, libraries))
-    except BaseException:
+    except BaseException as error:
+        if isinstance(error, KeyboardInterrupt): compiler_process.stop_all()
         if wasm_build is not None:
             wasm_build.cancel()
         raise

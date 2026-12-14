@@ -40,7 +40,7 @@ class NativeLTOTests(unittest.TestCase):
         self.execute(22)
 
     def test_lto_flags_do_not_reach_wasm_and_debug_flags_remain(self):
-        with patch("crank_lang.backends.c.backend.subprocess.run", wraps=subprocess.run) as link:
+        with patch("crank_lang.backends.c.compiler_process.run", wraps=subprocess.run) as link:
             self.compile(target="both", native_lto="thin")
         commands = [call.args[0] for call in link.call_args_list]
         wasm = next(command for command in commands if "--target=wasm32" in command)
@@ -81,7 +81,7 @@ class NativeLTOTests(unittest.TestCase):
             if "-shared" in command:
                 raise subprocess.CalledProcessError(1, command, stderr="injected LTO link failure")
             return real_run(command, **kwargs)
-        with patch("crank_lang.backends.c.backend.subprocess.run", side_effect=fail_link):
+        with patch("crank_lang.backends.c.compiler_process.run", side_effect=fail_link):
             with self.assertRaises(subprocess.CalledProcessError):
                 build(self.checker(), self.output, target="both", native_lto="thin")
         self.assertEqual(snapshot(), before)
@@ -128,7 +128,7 @@ class NativeLTOTests(unittest.TestCase):
             if "-shared" in command:
                 raise subprocess.CalledProcessError(1, command, stderr="injected LTO link failure")
             return real_run(command, **kwargs)
-        with patch("crank_lang.backends.c.backend.subprocess.run", side_effect=fail_link):
+        with patch("crank_lang.backends.c.compiler_process.run", side_effect=fail_link):
             with self.assertRaises(subprocess.CalledProcessError):
                 build(self.checker(), self.output, target="both", optimize=True, native_lto="thin")
         self.assertEqual(native_build.thinlto_cache_entries(self.output), before)

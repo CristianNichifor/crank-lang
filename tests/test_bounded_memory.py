@@ -242,7 +242,7 @@ class BoundedMemoryTests(unittest.TestCase):
                 raise subprocess.CalledProcessError(1, args, stderr='failed Wasm link')
             return run(args, **opts)
 
-        with patch('crank_lang.backends.c.backend.subprocess.run', side_effect=fail_wasm_link):
+        with patch('crank_lang.backends.c.compiler_process.run', side_effect=fail_wasm_link):
             with self.assertRaises(subprocess.CalledProcessError):
                 clang_build(self.checked('fn main() -> i32 { return 7 }'), out, target='both')
         self.assertEqual(snapshot(), original)
@@ -264,7 +264,7 @@ class BoundedMemoryTests(unittest.TestCase):
                     self.assertEqual(path.read_bytes(), data, path.name)
                 if engine != 'direct':
                     rejection = subprocess.CalledProcessError(1, ['clang'], stderr='failed link')
-                    with patch('crank_lang.backends.c.backend.subprocess.run', side_effect=rejection):
+                    with patch('crank_lang.backends.c.compiler_process.run', side_effect=rejection):
                         with self.assertRaises(subprocess.CalledProcessError):
                             self.build(engine, other, out)
                     for path, data in original.items():
