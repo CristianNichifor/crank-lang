@@ -263,20 +263,28 @@ are imported only by a module with file calls:
 | the working directory | `fd_prestat_get` and `fd_prestat_dir_name` from descriptor 3 up: the first directory named `.` or `/` |
 | `file_open`, `dir_open` | for each name of the path `path_filestat_get`, `path_open`, `path_filestat_get`, `fd_filestat_get`; `fd_close` for each directory on the way |
 | `file_read`, `file_write`, `file_close` | `fd_read`, `fd_write` until every byte is accepted, `fd_close` |
-| `dir_list` | `fd_readdir`, 4096 bytes at a time |
+| `dir_list` | `fd_readdir` from the start into 4096 bytes, then 16 times as many while they fill; again from the start on `noent`, at most 16 times |
 
 The guest refuses `..`, absolute paths and links itself. `path_open` gets one name
 and no `symlink_follow`, and what it opened must have the device and inode of the
-name itself, because `node:wasi` follows a last link all the same. A file opened
-for writing is truncated (`fd_filestat_set_size`) only after that. A descriptor
-asks for the rights it uses: a `DirCap` can open, list and look, never write or
-create.
+name itself, because `node:wasi` follows a last link all the same. A missing file is
+made with `creat` and `excl`, which follow no link, and a file that exists is opened
+without `creat` and truncated (`fd_filestat_set_size`) only after that check. When
+the name is made or removed in between, the module looks again, at most 16 times.
+A descriptor asks for the rights it uses: a `DirCap` can open, list and look, never
+write or create. The directory of a file opened for writing also has `fd_seek` among its
+inheriting rights, because `node:wasi` refuses the file without it.
+
+`fd_readdir` of Wasmtime looks at every entry of the directory in each call, so one
+call for all of them keeps a long listing from taking quadratic time. The larger
+buffer comes from the allocator of the program and is released at the end; without
+memory for it the listing goes on in more calls.
 
 Wasmtime resolves each name from the open directory, so nothing outside can be
 reached even while another program changes the tree. `node:wasi` resolves a
 directory descriptor by its path, so a directory replaced by a link between two
-names can lead outside. Node documents that its WASI is no sandbox; use Wasmtime
-where another program can write to the directory.
+names can lead outside, also for a file that is made or written. Node documents that
+its WASI is no sandbox; use Wasmtime where another program can write to the directory.
 
 ## Scope and future adapters
 

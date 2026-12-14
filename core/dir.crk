@@ -175,7 +175,8 @@ fn beneath(space: mut Allocator, folder: []u8, last: []u8) -> fs.Error!Buffer(u8
 }
 
 // The host's listing: a kind byte, the name and a NUL for each entry. The
-// first call sizes it; a directory that grows in between is asked again.
+// first call sizes it; a directory that grows in between is asked again, with
+// room to grow further.
 fn listing(dir: ref host.DirCap, space: mut Allocator) -> fs.Error!Buffer(u8) {
     mut none = [1]u8 { 0 }
     mut size = try list_into(dir, mut none)
@@ -190,7 +191,7 @@ fn listing(dir: ref host.DirCap, space: mut Allocator) -> fs.Error!Buffer(u8) {
             while bytes.len > total { buffer_pop(mut bytes) catch fail fs.Error.ReadFailed }
             return move bytes
         }
-        size = total
+        size = total + total / 4 + 1024
         attempt += 1
     }
     fail fs.Error.ReadFailed

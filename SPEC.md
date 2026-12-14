@@ -1434,18 +1434,31 @@ the host gives it under the name `.` or `/` (`wasmtime run --dir . module.wasm`,
 or `--dir data::.`). `dir.open_working` opens that directory and the paths of
 `core:fs` start from it. Without it every open fails with `Unavailable`; a
 directory given under another name is never used in its place. `core:dir` behaves
-as on every other backend. `core:fs` differs from a native build, where a path is
-any path of the system:
+as on every other backend, but for the last three rows below. `core:fs` differs from
+a native build, where a path is any path of the system:
 
 | Path given to `core:fs` | Native | `--wasi` |
 | --- | --- | --- |
 | an absolute path | opens | `PermissionDenied` |
 | a path with `..`, even one that stays inside | opens | `PermissionDenied` |
 | a symbolic link on the way, or at the end | followed | `SymbolicLink` |
-| `create_new` over a link | `AlreadyExists` | `AlreadyExists` |
+| a directory on the way that may be searched but not read | passed | `PermissionDenied` |
+| more than 4095 bytes | `InvalidPath` | opens, one name at a time |
+| a FIFO | waits for the other end | under Wasmtime also `ReadFailed` or `WriteFailed` |
+| a directory that may not be searched, opened as a file | `PermissionDenied` | `IsDirectory` |
+| a socket | `NotRegularFile` | under Wasmtime `OpenFailed` |
+| a name that is not UTF-8 | opens | under Wasmtime `InvalidPath` |
 
-Every other cause gives the same `fs.Error` as natively. A file that another
-program replaces while it is being opened can fail with `OpenFailed`. Fixtures:
+Every other cause gives the same `fs.Error` as natively, `AlreadyExists` of a
+`create_new` over a link included. A file that another program replaces while it is
+being opened can fail with `OpenFailed`.
+
+A listing under Wasmtime has two limits of that host. One name that is not UTF-8
+fails the whole listing with `ReadFailed`; no entry is left out in silence. And the
+host fails when an entry goes away while it lists; the module then starts again, and
+after 16 such starts the listing fails with `ReadFailed`. On every backend a directory
+that keeps growing between the two calls of a listing fails with `ReadFailed` after
+three attempts. Fixtures:
 `tests/fixtures/wasi-files.crk`, `tests/test_wasi_files.py`.
 
 Reading into an allocator. `read_stream` and `read_all` are
