@@ -36,7 +36,7 @@ with B001, "Public exports currently require scalar parameters/results". Every o
 | 1 | **Export real functions to C**: slices, records and errors in, out and through a generated header | Makes "replace one function" possible in C, C++, Rust, Zig, Go and Python at once |
 | 2 | **Match real C headers**: `size_t`, `char *`, `void *`, small integers, system libraries, then header import | `strlen` and `qsort` cannot be declared today |
 | 3 | **Make the emitted C an official product**, with a static library and recipes for make, CMake, Cargo, Zig, Go and Python | The generated file already builds in each tool chain we tried (section 5.4). It needs a promise, recipes and a test |
-| 4 | **Give the optimizer what the checker already knows**: no overlap, equal lengths, bounded sums | Speed from facts C does not have, without new syntax |
+| 4 | **Give the optimizer what the checker already knows**: equal lengths, bounded sums; no overlap only later (section 7) | Speed from facts C does not have, without new syntax |
 | 5 | **Compile a module against the interfaces of its imports**, not their source | The one change that helps both large programs and the edit loop, and it does not wait for self-hosting |
 
 ### Where the current direction is weak or wrong
@@ -350,7 +350,7 @@ Order is build order. "Before" means before the rest of the completeness list, "
 | 1 | **Exports that carry data**: `export extern "C" fn` with slices, C records, `bool`, `u8`, `usize`; exact symbol; listed in `module.h`; checked by `--foreign-header`; an ordinary function on the other backends | section 5.3 without `shim.c`, in C, C++, Rust, Zig, Go and Python, in CI; `crank test` runs the border file | M | none | **new, before**; add as F21 |
 | 2 | **Real C types in imports**: `usize`, `bool`, small integers, `c.Char`, `c.Opaque`; no libc header in the unit that declares imports; `--link-library NAME`, recorded in the build report | `strlen`, `qsort` and zlib's `crc32` called with their real headers checked | M | F11 for `i8`, `i16`, `u16` only | part of F11 and F15 |
 | 3 | **Emitted C as a product**: `--emit c`, static library, dependency file, recipes | every row of 5.4 builds in CI with GCC and Clang | S-M | 1 | before; part of F21 |
-| 4 | **Facts for the optimizer**: `restrict` on exclusive slices, length asserts, bounded sums | the three scalar loops of section 2 are vectorised; no count rises; overlap reject fixtures | M | none | part of F19; it is ROADMAP next action 2, not a new lane |
+| 4 | **Facts for the optimizer**: length asserts, bounded sums. `restrict` on exclusive slices is **later**, see below | the three scalar loops of section 2 are vectorised; no count rises | M | none | part of F19; it is ROADMAP next action 2, not a new lane |
 | 5 | **Errors and traps at the border**: error enum plus out parameter, `crank_on_trap`, `#line` for debuggers | a C caller prints the error name; a debugger stops at a `.crk` line | M | 1 | part of F12 |
 | 6 | **Keyed hash seed** | the collision program in examples/map-words.crk no longer collides; counts within the gate | S-M | choice of seed source | before any network library |
 | 7 | **Enforced permissions** as designed | E410 on a library that reaches C without `extern` | M | the effect report still misses output printed by a `Drop` (probe) | part of F9 |
@@ -359,6 +359,12 @@ Order is build order. "Before" means before the rest of the completeness list, "
 | 10 | **`crank bindgen`**, with annotated pointers as slices | golden output for three headers; the zlib wrapper uses it | M | 2 | part of F15 |
 | 11 | **Python package**: generated `ctypes` file with types, and a wheel recipe | `pip install` of a wheel, call with `bytes` and `bytearray` without a copy | S-M | 1, 3 | after |
 | 12 | **Compile-time calls and `Columns(T)`** | a CRC table built by a function; a particle program beats its array-of-records version by instructions | M each | 4, 7 | after |
+
+**Later: `restrict` on exclusive slices** (decided 2026-12-14). Condition: a benchmark loses to C and the cause is that
+Clang cannot rule out overlap. The measured gain is at most 0.03% of the instructions on eight programs, each built as one C
+unit ([review, E3](ideas-review-2026-12.md#experiments)). The risk is a silent wrong result: C callers can pass slices that
+overlap, and atomic cells behind a reference change during a call. So it would never go on parameters that C supplies or on
+such references, and it needs the overlap reject fixtures first.
 
 **Plans to change**
 
