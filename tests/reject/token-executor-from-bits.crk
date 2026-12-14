@@ -1,0 +1,11 @@
+// expect: E103
+// The bits of the sequential executor are not a parallel one: only a Host gives threads.
+fn one() -> i64 { return 1 }
+
+fn main() -> task.Error!void {
+    let executor = int.leading_zeros(task.sequential())
+    try task_scope tasks = task.scope(executor, task.Policy.join_all) {
+        let a = try spawn tasks, one()
+        print(try task.join(move a))
+    }
+}

@@ -1,0 +1,5 @@
+// expect: E103
+fn main() {
+    let clock = time.test_clock()
+    print(clock < clock)
+}

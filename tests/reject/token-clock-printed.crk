@@ -1,0 +1,4 @@
+// expect: E103
+fn main() {
+    print(time.test_clock())
+}

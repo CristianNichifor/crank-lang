@@ -691,7 +691,9 @@ token (E402); a cycle through bases is E709, as for aliases. Generic
 distinct types are not supported yet (E402).
 
 A distinct value inherits no operation of its base: arithmetic, bitwise,
-ordering, `==`, indexing, ranges, `for` iteration and `match` are E404.
+ordering, `==`, indexing, ranges, `for` iteration, `match` and the `int` and
+`float` builtins are E404. So is a call that makes a copy of a generic function
+which calculates with a type parameter that stands for the distinct type.
 Printing it or comparing it with `assert_eq` is E405. Copying and
 ownership follow the base, so a distinct type over `Buffer(u8)` is an owner
 with the buffer's cleanup. A distinct type over a number is admitted where
@@ -2951,10 +2953,14 @@ try task_scope tasks = task.scope(task.sequential(), task.Policy.fail_fast) {
   [What tasks may share](#what-tasks-may-share).
 - `task.parallel(host)` runs consecutive spawns together. A spawn that reads
   `live_allocations()`, or with an argument that can fail, first waits for the
-  pending ones. A task stays on the caller, at its spawn, when a second task can see
-  what it does: it prints, uses the host, or may destroy a value whose `Drop` body
-  does. So does one that opens a scope of its own, and one that `fail_fast` could skip
-  or whose failure could skip a later one. A very small one does too, because the pool
+  pending ones. A task runs beside others only when the compiler knows everything that
+  it reaches: computation, and storage from the system heap or an allocator it was
+  given. A task stays on the caller, at its spawn, when it may print, use the host, open
+  an arena or a scope of its own, or have another effect a second task can see. That
+  counts also when the source does not show the call: a trait method, the methods of a
+  `for` loop, a generic function, a closure or a `Drop` body. A call of a function that only
+  the running program knows keeps the task on the caller too. So does `fail_fast` when it
+  could skip the task or a later one. A very small task stays there because the pool
   would cost more than it. When a task traps, a later one on the caller may already
   have printed. With
   `--memory-limit` every task runs on the caller, since which allocation meets
@@ -3055,7 +3061,9 @@ Fixtures: `tests/pass/task-sharing.crk`, `tests/pass/task-lent-places.crk`,
 Capabilities are explicit: reading the host clock is authority, so it
 descends from the `Host` token like `stdio`.
 
-- `time.Clock` is a copyable nominal token (E103 on a cast to or from it).
+- `time.Clock` is a copyable nominal token. It is not a number, and neither is
+  `task.Cancel`: a cast, an operator other than `==` and `!=`, `print` or a builtin
+  for numbers is E103, so only the functions below make one.
 - `time.monotonic(host)` borrows the `Host` and returns the host
   monotonic clock (`clock_time_get` under `--wasi`). `time.monotonic()` without it, or a program with no
   `Host`, is E309; declare `fn main(host: Host)`.

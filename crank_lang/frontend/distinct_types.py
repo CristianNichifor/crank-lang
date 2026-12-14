@@ -122,6 +122,36 @@ def conversion_hint(checker, want, got):
     return None
 
 
+def check_generic_numbers(checker):
+    """Refuse a generic function that calculates with a type parameter for a distinct type (E404).
+
+    The concrete copies are checked after erase, where the type is its base, so this follows the
+    calls of the program with the distinct types still in place, as lowering will make the copies.
+    """
+    from crank_lang.frontend.traits import impl_for
+    calls = checker.generic_calls
+    pending = [call for name in calls if name not in checker.functions or not any(
+        p.attrs["comptime"] for p in checker.functions[name].attrs["params"]) for call in calls[name]]
+    seen = set()
+    while pending:
+        name, mapping, site = pending.pop()
+        if not any(isinstance(ty, Ty) and mentions(checker, ty) for ty in mapping.values()): continue
+        callee = checker.functions.get(name)
+        dispatch = callee.attrs.get("trait_dispatch") if callee is not None else None
+        if dispatch: name, mapping = impl_for(checker, dispatch, mapping["Self"], site)
+        key = (name, tuple(sorted((parameter, str(value)) for parameter, value in mapping.items())))
+        if key in seen: continue
+        seen.add(key)
+        for parameter, (node, operator) in checker.generic_numbers.get(name, {}).items():
+            ty = mapping.get(parameter)
+            if ty is not None and is_distinct(checker, ty):
+                checker.fail("E404", f"{checker.function_display(name)} applies {operator} to distinct type "
+                                     f"{checker.type_name(ty)} (line {node.token.line})", site,
+                             "Unwrap the value in its declaring module, or give the type a function for it.")
+        pending.extend((inner, {p: checker.substitute(value, mapping) if isinstance(value, Ty) else value
+                                for p, value in given.items()}, site) for inner, given, _ in calls.get(name, ()))
+
+
 def operation(checker, n):
     """The (declaration, name) of a Name.op(...) call on a distinct type, else None."""
     callee = n.children[0]

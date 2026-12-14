@@ -1,0 +1,12 @@
+// expect: E249
+// A copy of a generic function for an Id may not make an Id either.
+import "base:mem"
+type Row { n: i64 }
+error Error { include mem.Error, include mem.SlabError }
+fn ones(comptime T: Type, x: T) -> T { return int.count_ones(x) }
+fn main() -> Error!void {
+    mut heap = system_allocator()
+    mut rows = try slab_reserve(Row, mut heap, 4)
+    let first = try slab_push(mut rows, Row { n: 1 })
+    print(rows[ones(first)].n)
+}

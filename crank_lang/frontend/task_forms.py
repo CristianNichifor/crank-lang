@@ -31,7 +31,7 @@ _NODE_COST = {"call": 5, "index": 2, "slice": 2, "deref": 2, "record": 2, "array
 _OPERATOR_COST = {"/": 25, "%": 25, "*": 3}  # integer division: 20-40 cycles of latency on current x86-64 and AArch64
 _ALLOCATING_CALL_COST = 80  # one malloc fast path plus the counter update
 _SQRT_COST = 20
-# Built-in calls a pool task may make: arithmetic intrinsics and the system heap through owned
+# Built-in calls a pool task may make (drop_calls.py decides with it on the lowered program): arithmetic intrinsics and the system heap through owned
 # values the task holds alone. Output, identity tokens, live-allocation reads, native providers
 # and the arena slot table are process-wide state, so they are absent.
 TASK_SAFE_INTRINSICS = frozenset({

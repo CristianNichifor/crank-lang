@@ -1,0 +1,10 @@
+// expect: E103
+fn one() -> i64 { return 1 }
+
+fn main() -> task.Error!void {
+    let executor = task.sequential()
+    try task_scope tasks = task.scope(executor - executor, task.Policy.join_all) {
+        let a = try spawn tasks, one()
+        print(try task.join(move a))
+    }
+}
