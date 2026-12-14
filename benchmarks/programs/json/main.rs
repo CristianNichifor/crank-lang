@@ -33,20 +33,38 @@ impl Stats<'_> {
         self.data.get(self.pos).copied()
     }
 
-    fn skip(&mut self) {
-        while self.peek().is_some_and(space) {
-            self.pos += 1;
+    /// The first byte at or after `pos` that is not whitespace.
+    fn blank_end(&self, mut pos: usize) -> usize {
+        while self.data.get(pos).copied().is_some_and(space) {
+            pos += 1;
         }
+        pos
+    }
+
+    fn skip(&mut self) {
+        self.pos = self.blank_end(self.pos);
     }
 
     fn expect(&mut self, byte: u8) -> Option<()> {
         (self.peek()? == byte).then(|| self.pos += 1)
     }
 
-    /// Starts at the opening quote.
+    /// The member colon with the whitespace around it, in one local scan.
+    fn colon(&mut self) -> Option<()> {
+        let pos = self.blank_end(self.pos);
+        if *self.data.get(pos)? != b':' {
+            return None;
+        }
+        self.pos = self.blank_end(pos + 1);
+        Some(())
+    }
+
+    /// Starts at the opening quote. Characters are the scanned bytes less one
+    /// per escape, so the plain-byte loop advances only the position.
     fn string(&mut self) -> Option<()> {
-        let mut pos = self.pos + 1;
-        let mut count = 0u64;
+        let start = self.pos + 1;
+        let mut pos = start;
+        let mut escapes = 0u64;
         loop {
             let byte = *self.data.get(pos)?;
             if byte == b'"' {
@@ -57,15 +75,15 @@ impl Stats<'_> {
                 if !matches!(self.data.get(pos)?, b'"' | b'\\' | b'/' | b'b' | b'f' | b'n' | b'r' | b't') {
                     return None;
                 }
+                escapes += 1;
             } else if !(32..=126).contains(&byte) {
                 return None;
             }
             pos += 1;
-            count += 1;
         }
         self.pos = pos + 1;
         self.strings += 1;
-        self.chars += count;
+        self.chars += (pos - start) as u64 - escapes;
         Some(())
     }
 
@@ -112,14 +130,17 @@ impl Stats<'_> {
 
     /// After a member or element: true for a comma, false for the closing byte.
     fn separator(&mut self, close: u8) -> Option<bool> {
-        self.skip();
-        let byte = self.peek()?;
-        self.pos += 1;
+        let pos = self.blank_end(self.pos);
+        let byte = *self.data.get(pos)?;
         if byte == b',' {
-            self.skip();
+            self.pos = self.blank_end(pos + 1);
             return Some(true);
         }
-        (byte == close).then_some(false)
+        if byte != close {
+            return None;
+        }
+        self.pos = pos + 1;
+        Some(false)
     }
 
     fn object(&mut self, depth: u64) -> Option<()> {
@@ -134,9 +155,7 @@ impl Stats<'_> {
                 return None;
             }
             self.string()?;
-            self.skip();
-            self.expect(b':')?;
-            self.skip();
+            self.colon()?;
             self.value(depth)?;
             if !self.separator(b'}')? {
                 return Some(());
@@ -159,12 +178,12 @@ impl Stats<'_> {
         }
     }
 
-    fn literal(&mut self, rest: &[u8]) -> Option<()> {
-        self.pos += 1;
-        for &byte in rest {
-            self.expect(byte)?;
+    /// One bounds check for the three bytes after the literal's first.
+    fn literal(&mut self, rest: [u8; 3]) -> Option<()> {
+        if self.data.get(self.pos + 1..self.pos + 4)? != rest {
+            return None;
         }
-        self.literals += 1;
+        self.pos += 4;
         Some(())
     }
 
@@ -174,9 +193,22 @@ impl Stats<'_> {
             b'[' => self.array(depth + 1),
             b'"' => self.string(),
             b'-' | b'0'..=b'9' => self.number(),
-            b't' => self.literal(b"rue"),
-            b'n' => self.literal(b"ull"),
-            b'f' => self.literal(b"alse"),
+            b't' => {
+                self.literal(*b"rue")?;
+                self.literals += 1;
+                Some(())
+            }
+            b'n' => {
+                self.literal(*b"ull")?;
+                self.literals += 1;
+                Some(())
+            }
+            b'f' => {
+                self.literal(*b"als")?;
+                self.expect(b'e')?;
+                self.literals += 1;
+                Some(())
+            }
             _ => None,
         }
     }

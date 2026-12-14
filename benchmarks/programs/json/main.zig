@@ -36,8 +36,15 @@ const Stats = struct {
     literals: u64 = 0,
     depth: u64 = 0,
 
+    /// The first position at or after start that is not whitespace.
+    fn blankEnd(s: *const Stats, start: usize) usize {
+        var pos = start;
+        while (pos < s.data.len and space(s.data[pos])) pos += 1;
+        return pos;
+    }
+
     fn skip(s: *Stats) void {
-        while (s.pos < s.data.len and space(s.data[s.pos])) s.pos += 1;
+        s.pos = s.blankEnd(s.pos);
     }
 
     fn expect(s: *Stats, byte: u8) !void {
@@ -45,27 +52,34 @@ const Stats = struct {
         s.pos += 1;
     }
 
-    /// Starts at the opening quote.
+    /// The member colon with the whitespace around it, in one local scan.
+    fn colon(s: *Stats) !void {
+        const pos = s.blankEnd(s.pos);
+        if (pos >= s.data.len or s.data[pos] != ':') return error.Invalid;
+        s.pos = s.blankEnd(pos + 1);
+    }
+
+    /// Starts at the opening quote. Characters are the scanned bytes less one
+    /// per escape, so the plain-byte loop advances only the position.
     fn string(s: *Stats) !void {
-        var pos = s.pos + 1;
-        var count: u64 = 0;
-        while (true) : ({
-            pos += 1;
-            count += 1;
-        }) {
+        const start = s.pos + 1;
+        var pos = start;
+        var escapes: u64 = 0;
+        while (true) : (pos += 1) {
             if (pos >= s.data.len) return error.Invalid;
             const byte = s.data[pos];
             if (byte == '"') break;
             if (byte == '\\') {
                 pos += 1;
                 if (pos >= s.data.len or !escape(s.data[pos])) return error.Invalid;
+                escapes += 1;
             } else if (byte < 32 or byte > 126) {
                 return error.Invalid;
             }
         }
         s.pos = pos + 1;
         s.strings += 1;
-        s.chars += count;
+        s.chars += pos - start - escapes;
     }
 
     fn number(s: *Stats) !void {
@@ -98,15 +112,15 @@ const Stats = struct {
 
     /// After a member or element: true for a comma, false for the closing byte.
     fn separator(s: *Stats, close: u8) !bool {
-        s.skip();
-        if (s.pos >= s.data.len) return error.Invalid;
-        const byte = s.data[s.pos];
-        s.pos += 1;
+        const pos = s.blankEnd(s.pos);
+        if (pos >= s.data.len) return error.Invalid;
+        const byte = s.data[pos];
         if (byte == ',') {
-            s.skip();
+            s.pos = s.blankEnd(pos + 1);
             return true;
         }
         if (byte != close) return error.Invalid;
+        s.pos = pos + 1;
         return false;
     }
 
@@ -121,9 +135,7 @@ const Stats = struct {
         while (more) {
             if (s.pos >= s.data.len or s.data[s.pos] != '"') return error.Invalid;
             try s.string();
-            s.skip();
-            try s.expect(':');
-            s.skip();
+            try s.colon();
             try s.value(depth);
             more = try s.separator('}');
         }
@@ -143,24 +155,30 @@ const Stats = struct {
         }
     }
 
-    fn literal(s: *Stats, rest: []const u8) !void {
-        s.pos += 1;
-        for (rest) |byte| try s.expect(byte);
-        s.literals += 1;
+    /// One bounds check for the three bytes after the literal's first.
+    fn literal(s: *Stats, rest: *const [3]u8) !void {
+        if (s.data.len - s.pos < 4) return error.Invalid;
+        const found = s.data[s.pos + 1 ..][0..3];
+        if (found[0] != rest[0] or found[1] != rest[1] or found[2] != rest[2]) return error.Invalid;
+        s.pos += 4;
     }
 
     fn value(s: *Stats, depth: u64) error{Invalid}!void {
         if (s.pos >= s.data.len) return error.Invalid;
-        return switch (s.data[s.pos]) {
-            '{' => s.object(depth + 1),
-            '[' => s.array(depth + 1),
-            '"' => s.string(),
-            '-', '0'...'9' => s.number(),
-            't' => s.literal("rue"),
-            'n' => s.literal("ull"),
-            'f' => s.literal("alse"),
-            else => error.Invalid,
-        };
+        switch (s.data[s.pos]) {
+            '{' => return s.object(depth + 1),
+            '[' => return s.array(depth + 1),
+            '"' => return s.string(),
+            '-', '0'...'9' => return s.number(),
+            't' => try s.literal("rue"),
+            'n' => try s.literal("ull"),
+            'f' => {
+                try s.literal("als");
+                try s.expect('e');
+            },
+            else => return error.Invalid,
+        }
+        s.literals += 1;
     }
 };
 

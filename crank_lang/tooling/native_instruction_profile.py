@@ -316,8 +316,11 @@ def function_shares(program, data=b'', instructions=0):
 
 def crank_symbols(ir_json):
     """Emitted C symbol -> Crank function name, from a native build's module.ir.json."""
-    functions = json.loads(Path(ir_json).read_text())['functions']
-    names = {}
+    program = json.loads(Path(ir_json).read_text())
+    if 'c_symbols' in program:
+        return {symbol: name for name, symbol in program['c_symbols'].items()}
+    # A tree from before c_symbols, which a gate measures as its base.
+    functions, names = program['functions'], {}
     if str(ROOT) not in sys.path:
         sys.path.append(str(ROOT))  # run by path, or loaded by a gate that measures another tree
     from crank_lang.backends.c.native_build import internal_function_symbol

@@ -175,6 +175,10 @@ def _lift(checker, literal, want, number):
         if n.value not in declared and _in_scope(checker, n.value):
             checker.fail("E229", f"Closure uses {n.value} without capturing it", n, capture_hint(literal, n.value))
     name = f"closure{number}__{''.join(c if c.isalnum() else '_' for c in str(checker.current.value))}"
+    # Its stable name counts the literals of one function, not of the program.
+    literals = checker.__dict__.setdefault("closure_literals", {})
+    literals[checker.current.value] = literals.get(checker.current.value, 0) + 1
+    checker.made_names[name] = f"closure {literals[checker.current.value]} in {checker.current.value}"
     lifted = Node("fn", literal.token, name, body,
                   {"params": [_param(c.token, c.value, ty, _by_address(c.attrs["mode"], ty), c.attrs["mode"] == "mut") for c, ty in captures]
                              + [_param(p.token, p.value, p.attrs["type"], False) for p in params],
@@ -442,6 +446,8 @@ def specialise_call(checker, n):
     spec = clone_ast(template)
     spec.value = f"{callee.value}__closure{number}"
     if key is not None: specs[key] = spec.value
+    passed = ", ".join(f"{parameter} = {target} {names}" for parameter, (target, names, _) in targets.items())
+    checker.made_names[spec.value] = f"{callee.value} of {key or mapping}: {passed}"
     spec.attrs.pop("export", None)
     checker.__dict__.setdefault("display_names", {})[spec.value] = _display_name(checker, callee.value)
     spec.attrs["params"] = [q for q in spec.attrs["params"]

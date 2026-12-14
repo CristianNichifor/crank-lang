@@ -63,6 +63,8 @@ class ProgramIR:
     task_functions: set = field(default_factory=set)  # functions with a pooled spawn, found by origins.py
     source_native_only_token: object | None = None
     c_library: str = "module"  # the prefix of the C names that module.h generates
+    module_names: tuple = ()  # by module number, for names in emitted C (stable_names.py)
+    made_names: dict = field(default_factory=dict)  # generated name -> what it was made from
 
     @property
     def exports(self):
@@ -589,6 +591,9 @@ class Lowerer:
             from crank_lang.semantics.native_callback_effects import analyze_native_callback_effects
             analyze_native_callback_effects(self.ir)
         self.ir.program = program
+        self.ir.module_names = self.checker.module_names
+        self.ir.made_names = self.checker.made_names | {
+            instance.name: repr(Ty(name, args=arguments)) for (name, arguments), instance in self.data.instances.items()}
         from crank_lang.frontend.key_policies import validate_effects
         validate_effects(self.ir)
         from crank_lang.ir.ir_verify import verify_ir
