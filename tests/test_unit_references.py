@@ -71,10 +71,13 @@ class UnitReferences(unittest.TestCase):
             _, checker, diagnostics, _ = compile_path(app / 'main.crk')
             self.assertEqual(diagnostics, [])
             emitter = c_backend.CBackend(lower(checker))
-            with mock.patch.object(c_backend, 'referenced_functions', wraps=c_backend.referenced_functions) as scan:
+            with mock.patch.object(c_backend, 'referenced_names', wraps=c_backend.referenced_names) as scan:
                 emitter.generate()
-        # One scan per body, and one each for the prelude, the inline text and the entry.
-        self.assertEqual(scan.call_count, 2 * count + 1 + 3)
+        texts = [call.args[0] for call in scan.call_args_list]
+        self.assertEqual(len(set(texts)), len(texts))
+        # One scan per body, per shared function's declaration and per type or
+        # helper, and one each for the runtime and the entry.
+        self.assertLess(len(texts), 2 * count + 1 + count + 2 + 8)
 
     def test_an_edit_that_moves_a_call_changes_the_linkage(self):
         with tempfile.TemporaryDirectory() as folder:

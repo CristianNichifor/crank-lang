@@ -21,11 +21,12 @@ fn parseCount(input: []const u8, max_digits: usize, limit: i64) ?i64 {
 }
 
 /// Index arena: one allocation per tree, preorder nodes, child 0 means none.
-const Node = struct { left: usize, right: usize };
+/// The links are 32-bit, as the ids of a slab in main.crk.
+const Node = struct { left: u32, right: u32 };
 const Tree = struct { nodes: []Node, len: usize = 0 };
 
-fn build(t: *Tree, depth: i32) usize {
-    const index = t.len;
+fn build(t: *Tree, depth: i32) u32 {
+    const index: u32 = @intCast(t.len);
     t.len += 1;
     t.nodes[index] = .{ .left = 0, .right = 0 };
     if (depth > 0) {
@@ -36,7 +37,7 @@ fn build(t: *Tree, depth: i32) usize {
     return index;
 }
 
-fn check(nodes: []const Node, index: usize) i64 {
+fn check(nodes: []const Node, index: u32) i64 {
     const node = nodes[index];
     if (node.left == 0) return 1;
     return 1 + check(nodes, node.left) + check(nodes, node.right);

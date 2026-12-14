@@ -1434,8 +1434,9 @@ the host gives it under the name `.` or `/` (`wasmtime run --dir . module.wasm`,
 or `--dir data::.`). `dir.open_working` opens that directory and the paths of
 `core:fs` start from it. Without it every open fails with `Unavailable`; a
 directory given under another name is never used in its place. `core:dir` behaves
-as on every other backend, but for the last three rows below. `core:fs` differs from
-a native build, where a path is any path of the system:
+as on every other backend, but for a directory that may not be searched, opened as a
+file: there too the cause is `IsDirectory`. `core:fs` differs from a native build,
+where a path is any path of the system:
 
 | Path given to `core:fs` | Native | `--wasi` |
 | --- | --- | --- |
@@ -1450,8 +1451,9 @@ a native build, where a path is any path of the system:
 | a name that is not UTF-8 | opens | under Wasmtime `InvalidPath` |
 
 Every other cause gives the same `fs.Error` as natively, `AlreadyExists` of a
-`create_new` over a link included. A file that another program replaces while it is
-being opened can fail with `OpenFailed`.
+`create_new` over a link included. A name that another program replaces while it is
+being opened is looked at again; after 16 such times the open fails with `OpenFailed`.
+Under `node:wasi` this is not a sandbox if another program can change the directory.
 
 A listing under Wasmtime has two limits of that host. One name that is not UTF-8
 fails the whole listing with `ReadFailed`; no entry is left out in silence. And the

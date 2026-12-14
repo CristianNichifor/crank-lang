@@ -175,26 +175,28 @@ def _define_open_name(imports, base, define):
     code += rights((below[0] | READ_RIGHTS, below[1] | WRITE_RIGHTS | SEEK_RIGHT), (0, 0))
     code += i32(4) + i32(0) + equal(kind, REGULAR) + OP["select"]
     code += i32(base + _FD) + call(imports["path_open"]) + local_set(cause)
+    # Directly in a when of the loop.
+    look_again = (when(local_get(tries) + i32(1) + OP["i32.add"] + local_tee(tries) + i32(TRIES) + OP["i32.lt_u"], OP["br"] + b"\x02")
+                  + answer(FAILED))
     # The name was made or removed since the look.
     moved = local_get(cause) + i32(EXIST) + i32(NOENT) + make + OP["select"] + OP["i32.eq"]
-    code += when(equal(kind, WRITE) + moved + OP["i32.and"],
-                 when(local_get(tries) + i32(1) + OP["i32.add"] + local_tee(tries) + i32(TRIES) + OP["i32.lt_u"], OP["br"] + b"\x02")
-                 + answer(FAILED))
+    code += when(equal(kind, WRITE) + moved + OP["i32.and"], look_again)
     code += when(local_get(cause), b"".join(when(equal(cause, errno), answer(status)) for errno, status in CAUSES.items())
                  + answer(FAILED))
     code += i32(base + _FD) + memory_op("i32.load") + local_set(file)
     code += when(make, local_get(file) + OP["return"])
-    changed = either(local_get(type_) + i32(0) + OP["i32.lt_s"], i32(1),
-                     either(local_get(file) + i32(base + _OPENED) + call(imports["fd_filestat_get"]), i32(1),
-                            differs(0) + differs(8) + OP["i32.or"]))
     failed = i32(FAILED) + local_set(status)
+    close = local_get(file) + call(imports["fd_close"]) + OP["drop"]
     code += local_get(kind) + look + local_tee(type_) + call(refusal) + local_set(status)
-    code += when(local_get(status) + OP["i32.eqz"], when(changed, failed))
+    code += when(local_get(status) + OP["i32.eqz"],
+                 when(local_get(file) + i32(base + _OPENED) + call(imports["fd_filestat_get"]), failed))
+    replaced = local_get(type_) + i32(0) + OP["i32.lt_s"] + differs(0) + OP["i32.or"] + differs(8) + OP["i32.or"]
+    code += when(local_get(status) + OP["i32.eqz"] + replaced + OP["i32.and"], close + look_again)
     if "fd_filestat_set_size" in imports:
         code += when(local_get(status) + OP["i32.eqz"] + equal(kind, WRITE) + OP["i32.and"] + equal(type_, 4) + OP["i32.and"],
                      when(i32(base + _OPENED) + memory_op("i64.load", offset=32) + OP["i64.eqz"] + OP["i32.eqz"],
                           when(local_get(file) + const(0, "i64") + call(imports["fd_filestat_set_size"]), failed)))
-    code += when(local_get(status), local_get(file) + call(imports["fd_close"]) + OP["drop"] + local_get(status) + OP["return"])
+    code += when(local_get(status), close + local_get(status) + OP["return"])
     return define(5, 4, code + local_get(file) + OP["return"] + OP["end"] + OP["unreachable"])
 
 

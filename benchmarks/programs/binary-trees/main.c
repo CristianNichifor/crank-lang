@@ -32,24 +32,25 @@ static int64_t parse_count(const uint8_t *data, size_t size, size_t max_digits, 
     return n > limit ? -1 : n;
 }
 
-/* Index arena: one allocation per tree, preorder nodes, child 0 means none. */
-struct node { size_t left, right; };
+/* Index arena: one allocation per tree, preorder nodes, child 0 means none. The
+   links are 32-bit, as the ids of a slab in main.crk. */
+struct node { uint32_t left, right; };
 struct tree { struct node *nodes; size_t len; };
 
-static size_t build(struct tree *t, int depth) {
-    size_t index = t->len++;
+static uint32_t build(struct tree *t, int depth) {
+    uint32_t index = (uint32_t)t->len++;
     t->nodes[index].left = 0;
     t->nodes[index].right = 0;
     if (depth > 0) {
-        size_t left = build(t, depth - 1);
-        size_t right = build(t, depth - 1);
+        uint32_t left = build(t, depth - 1);
+        uint32_t right = build(t, depth - 1);
         t->nodes[index].left = left;
         t->nodes[index].right = right;
     }
     return index;
 }
 
-static int64_t check(const struct node *nodes, size_t index) {
+static int64_t check(const struct node *nodes, uint32_t index) {
     const struct node n = nodes[index];
     if (n.left == 0) return 1;
     return 1 + check(nodes, n.left) + check(nodes, n.right);
@@ -86,7 +87,7 @@ int main(void) {
     printf("stretch tree of depth %d check %lld\n", n + 1, (long long)stretch);
     struct tree long_lived;
     if (make(&long_lived, n)) return fail();
-    size_t long_root = build(&long_lived, n);
+    uint32_t long_root = build(&long_lived, n);
     for (int depth = 4; depth <= n; depth += 2) {
         int32_t iterations = (int32_t)1 << (n - depth + 4);
         int64_t total = 0;

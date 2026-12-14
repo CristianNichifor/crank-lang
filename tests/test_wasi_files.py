@@ -154,27 +154,28 @@ class WasiFileTests(unittest.TestCase):
 
     def test_a_link_swapped_in_never_gives_what_is_outside(self):
         # node:wasi follows a link it is told not to follow, so only the check after the open stops it.
-        cases = [("rplain.txt", "plain.txt", "../outside/secret"), ("fplain.txt", "plain.txt", "../outside/secret"),
-                 ("cplain.txt", "plain.txt", "../outside/secret"), ("dsub", "sub", "../outside"),
-                 ("lsub", "sub", "../outside"), ("rsub/secret", "sub", "../outside")]
+        # A file that is back by then is another one than was opened, so the module looks again.
+        cases = [("rplain.txt", "plain.txt", "../outside/secret", "plain"), ("fplain.txt", "plain.txt", "../outside/secret", "plain"),
+                 ("cplain.txt", "plain.txt", "../outside/secret", "new"), ("dsub/inner", "sub", "../outside", "deep"),
+                 ("lsub", "sub", "../outside", "dinner\nlup"), ("rsub/inner/deep.txt", "sub", "../outside", "deep")]
         for backend in BACKENDS:
-            for case, name, target in cases:
-                for back, status in (("", "SymbolicLink"), ("!", "OpenFailed")):
+            for case, name, target, answer in cases:
+                for back, text, times in (("", "Failure.SymbolicLink\n", 1), ("!15", answer + "\n\n", 15),
+                                          ("!16", "Failure.OpenFailed\n", 16)):
                     with self.subTest(backend=backend, case=case, back=back):
                         root = self.tree()
                         output, seen = self.probe(backend, root, f"{name}={target}{back}", case)
-                        self.assertTrue(seen["swapped"])
-                        self.assertEqual((output, seen["left"]), (f"Failure.{status}\n", 0))
+                        self.assertEqual((output, seen["left"], seen["swapped"]), (text, 0, times))
                         self.assertEqual(outside(root), {"secret": b"secret\n"})
 
     def test_only_a_name_that_is_no_link_is_made(self):
         for backend in BACKENDS:
             for name in ("plain.txt", "none"):
-                for back, text in (("", "Failure.SymbolicLink\n"), ("!", "new\n\n")):
+                for back, text in (("", "Failure.SymbolicLink\n"), ("!1", "new\n\n")):
                     with self.subTest(backend=backend, name=name, back=back):
                         root = self.tree()
                         output, seen = self.probe(backend, root, f"{name}=../outside/made{back}", "c" + name)
-                        self.assertTrue(seen["swapped"])
+                        self.assertEqual(seen["swapped"], 1)
                         self.assertEqual((output, seen["left"]), (text, 0))
                         self.assertEqual(outside(root), {"secret": b"secret\n"})
 

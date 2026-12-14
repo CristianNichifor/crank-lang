@@ -270,7 +270,8 @@ and no `symlink_follow`, and what it opened must have the device and inode of th
 name itself, because `node:wasi` follows a last link all the same. A missing file is
 made with `creat` and `excl`, which follow no link, and a file that exists is opened
 without `creat` and truncated (`fd_filestat_set_size`) only after that check. When
-the name is made or removed in between, the module looks again, at most 16 times.
+the name is made, removed or replaced in between, the module looks again, at most 16
+times.
 A descriptor asks for the rights it uses: a `DirCap` can open, list and look, never
 write or create. The directory of a file opened for writing also has `fd_seek` among its
 inheriting rights, because `node:wasi` refuses the file without it.

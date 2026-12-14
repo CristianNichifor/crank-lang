@@ -674,6 +674,7 @@ def instance_call(checker, n, fn, args):
         name = f"{fn.value}__for_mut_{len(instances)}"
         while name in checker.functions: name += "_"
         instance.value = name
+        checker.made_names[name] = f"{fn.value} of {key[1]}"
         for attr in ("instance_checked", "bounds"): instance.attrs.pop(attr, None)
         instance.attrs["params"] = [p for p in instance.attrs["params"] if not p.attrs["comptime"]]
         _substitute_types(checker, instance, mapping, parameters)

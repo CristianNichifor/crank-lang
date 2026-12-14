@@ -155,7 +155,9 @@ export extern "C" fn probe() -> i32 { return leaf() }
                 self.assertNotIn(out / 'module.profile.json', hosted_files)
                 self.assertFalse((out / 'module.profile.json').exists())
                 self.assertTrue(self.inspect(out)['imports'])
-                self.assertEqual(json.loads((out / 'module.ir.json').read_text()), before)
+                written = json.loads((out / 'module.ir.json').read_text())
+                written.pop('c_symbols', None)  # only where the C backend ran
+                self.assertEqual(written, before)
                 explicit_files, explicit = self.build(engine, ir, out, profile='hosted')
                 self.assertEqual((explicit_files, explicit), (hosted_files, hosted_manifest))
 

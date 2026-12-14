@@ -35,11 +35,12 @@ func fail() {
 	os.Exit(1)
 }
 
-// node is one entry of a per-tree index arena; child 0 means none.
-type node struct{ left, right int }
+// node is one entry of a per-tree index arena; child 0 means none. The links are
+// 32-bit, as the ids of a slab in main.crk.
+type node struct{ left, right uint32 }
 
-func build(nodes *[]node, depth int) int {
-	index := len(*nodes)
+func build(nodes *[]node, depth int) uint32 {
+	index := uint32(len(*nodes))
 	*nodes = append(*nodes, node{})
 	if depth > 0 {
 		left := build(nodes, depth-1)
@@ -49,7 +50,7 @@ func build(nodes *[]node, depth int) int {
 	return index
 }
 
-func check(nodes []node, index int) int64 {
+func check(nodes []node, index uint32) int64 {
 	n := nodes[index]
 	if n.left == 0 {
 		return 1

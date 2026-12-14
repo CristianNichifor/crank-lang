@@ -2164,6 +2164,9 @@ class Checker(ViewTypes):
         self.program = program
         self.failure_enums = None  # error_handlers.failure_enum
         self.c_library = program.attrs.get("c_library", "module")  # the root file, for the C names of its exports
+        # For names that do not depend on the order of modules (ir/stable_names.py).
+        self.module_names = program.attrs.get("module_names", ())
+        self.made_names = dict(program.attrs.get("made_names", ()))
         self.source_folder, self.source_collections = None, ()  # the loader's: trap reports of a release library start there
         # Only the strict owned loader and lowerer may supply reuse hooks.
         self._analysis_reuse = _analysis_reuse
