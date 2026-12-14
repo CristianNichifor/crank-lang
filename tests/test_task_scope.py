@@ -25,8 +25,10 @@ QUALIFIED = ROOT / "tests" / "pass" / "task-parallel-qualified.crk"
 EXECUTOR = ROOT / "tests" / "pass" / "task-executor.crk"
 LENT = ROOT / "tests" / "pass" / "task-lent-places.crk"
 SHARING = ROOT / "tests" / "pass" / "task-sharing.crk"
-ELEMENTS = ROOT / "tests" / "pass" / "task-elements.crk"
+ARENA_OWNERS = ROOT / "tests" / "pass" / "task-arena-owners.crk"
 CONSTANTS = ROOT / "tests" / "pass" / "task-constant-views.crk"
+ELEMENTS = ROOT / "tests" / "pass" / "task-elements.crk"
+ARENA_RACE = ROOT / "tests" / "reject" / "spawn-release-block.crk"
 OWNER_RESULTS = ROOT / "tests" / "pass" / "task-owner-results.crk"
 DROP_OUTPUT = ROOT / "tests" / "pass" / "task-drop-output.crk"
 SPAWN_ERRORS = {"spawn-argument-type.crk": ("E103", ":13:40:"), "spawn-argument-count.crk": ("E108", ":13:39:")}
@@ -92,6 +94,39 @@ class TaskScopeTest(unittest.TestCase):
 
     def test_elements_of_one_array_agree(self):
         self.agree(ELEMENTS, ["1500 3000 4500 6000", "7500 9000 10505 1500 12000 13500"])
+
+    def test_the_code_beside_a_task_stays_out_of_its_arena(self):
+        self.agree(ARENA_OWNERS, ["0 3", "live 0"])
+        with tempfile.TemporaryDirectory() as folder:
+            uni("build", "-o", Path(folder) / "kept", "--target", "native", "--threads", "4", ARENA_OWNERS)
+            tasks, report = self.beside(Path(folder) / "kept")
+            self.assertEqual((tasks, report), (4, ""))
+            # The same run without the check, on a refused program: it has to see the race.
+            unchecked = ("import sys; sys.path.insert(0, '.')\n"
+                         "from crank_lang.semantics.arena_provenance import TaskAllocators\n"
+                         "TaskAllocators.held = lambda *_: None\nimport crank; crank.run()")
+            run(sys.executable, "-c", unchecked, "build", "-o", Path(folder) / "race", "--target", "native", "--threads", "4", ARENA_RACE)
+            tasks, report = self.beside(Path(folder) / "race")
+            self.assertEqual(tasks, 1)
+            self.assertIn("data race", report)
+
+    def beside(self, native):
+        """Runs each lone task of a build on a thread of its own until its result is read, under ThreadSanitizer.
+
+        The rules allow that. The pool does not do it: the caller waits for a batch before it goes on, so
+        the ordinary build hides a race between a task and the code after its spawn. Returns the number of
+        such tasks and the report of the race."""
+        tasks = 0
+        for path in sorted((native / ".native-cache").glob("*.c")):
+            text = path.read_text()
+            while group := re.search(r"uni_task_group\((u_task_group_\d+), 1, u_\w+\);\n\s*(u_\w+) = (u_task_frame_\d+)\.result;\n\s*#endif", text):
+                read = re.compile(rf"\n[^\n]*\b{group[2]}\b").search(text, group.end())
+                text = (f"{text[:group.start()]}pthread_t beside_{tasks}; pthread_create(&beside_{tasks}, 0, (void *(*)(void *)){group[1]}[0]->run, {group[1]}[0]);"
+                        f"\n#endif{text[group.end():read.start()]}\npthread_join(beside_{tasks}, 0); {group[2]} = {group[3]}.result;{text[read.start():]}")
+                tasks += 1
+            path.write_text(text)
+        done = self.sanitized(native)
+        return tasks, done.stderr
 
     def test_threaded_native_matches_the_sequential_executor(self):
         self.agree(PARALLEL, ["fan 4359862068", "failing -1", "many 80630561998"])
@@ -308,18 +343,18 @@ fn main(host: Host) {
         """ThreadSanitizer over the threaded build. Skipped where Clang has no TSan runtime."""
         expected = [line for line in uni("run", fixture).stdout.splitlines() if "interpreter steps" not in line]
         with tempfile.TemporaryDirectory() as folder:
-            native = build(fixture, Path(folder) / "threaded", "--target", "native", "--threads", "4")
-            cache = native / ".native-cache"
-            program = Path(folder) / "tsan"
-            compiled = subprocess.run(["clang", "-O1", "-g", "-fsanitize=thread", "-pthread", "-DUNI_THREADS=4", "-I", str(cache),
-                                       *map(str, sorted(cache.glob("*.c"))), "-o", str(program), "-lm"],
-                                      capture_output=True, text=True, timeout=120)
-            if compiled.returncode:
-                self.skipTest(f"no ThreadSanitizer: {compiled.stderr[:200]}")
-            done = subprocess.run([str(program)], capture_output=True, text=True, timeout=120,
-                                  env={"TSAN_OPTIONS": "halt_on_error=1"})
+            done = self.sanitized(build(fixture, Path(folder) / "threaded", "--target", "native", "--threads", "4"))
             self.assertNotIn("ThreadSanitizer", done.stderr)
             self.assertEqual(done.stdout.splitlines(), expected)
+
+    def sanitized(self, native):
+        cache, program = native / ".native-cache", native / "tsan"
+        compiled = subprocess.run(["clang", "-O1", "-g", "-fsanitize=thread", "-pthread", "-DUNI_THREADS=4", "-I", str(cache),
+                                   *map(str, sorted(cache.glob("*.c"))), "-o", str(program), "-lm"],
+                                  capture_output=True, text=True, timeout=120)
+        if compiled.returncode:
+            self.skipTest(f"no ThreadSanitizer: {compiled.stderr[:200]}")
+        return subprocess.run([str(program)], capture_output=True, text=True, timeout=120, env={"TSAN_OPTIONS": "halt_on_error=1"})
 
     def test_qualified_calls_in_spawned_tasks(self):
         """x.name(...) checks like name(x, ...): safe builtins and task-safe user functions pool,

@@ -240,7 +240,18 @@ As built (C3), with these choices:
 - A conflict is an error. An earlier build let the second task wait without a
   word, which hid that nothing ran in parallel.
 - Arenas are held by what is behind the arguments, not only by `mut Arena`: two
-  owners from one arena cannot go to two tasks, since both may grow there.
+  owners from one arena cannot go to two tasks, since both may grow there. The
+  releases that the compiler inserts count like any use (`TaskAllocators.held`):
+  the caller may not end such an owner beside the task. An owner that ends by its
+  last use lives on until the join; one that ends with a block, an assignment or a
+  statement is E172. The pool hides such a race, because the caller waits for a
+  batch before it goes on, so `beside` in `tests/test_task_scope.py` runs a task
+  on a thread of its own until its join, which is all that the rules allow.
+- A loan covers fields and constant indices (`mut sums[1]`). The views of one
+  record count as one: splitting them needs origins per field, and passing the
+  slice itself does the same.
+- The arena check takes all calls of a function together, and the message names
+  them. Checking each call on its own would give a function one result per caller.
 - C pointers, `CFn` and slices from `c.slice_from` are refused (E304), and so is
   every `extern "C"` function (E305), until declarations can say more
   (question 6).

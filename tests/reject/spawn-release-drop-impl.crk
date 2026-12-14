@@ -1,0 +1,29 @@
+// expect: E172
+// Both paths end the guard, and what it owns lies in the arena of the task.
+import "base:mem"
+import "base:drop"
+error Error { include task.Error, include mem.Error, include mem.ArenaError }
+type Guard { held: Buffer(u8) }
+impl drop.Drop for Guard {
+    fn drop(self: mut Self) { print(self.held.len) }
+}
+
+fn grown(items: Buffer(u8), size: usize) -> Error!usize {
+    mut more = move items
+    for i in 0..size { try buffer_grow(mut more, more.len + 1) try buffer_push(mut more, 2) }
+    return more.len
+}
+
+fn go() -> Error!void {
+    mut space = try arena(65536)
+    let x = try arena_reserve(mut space, u8, 4)
+    let y = try arena_reserve(mut space, u8, 1000)
+    let guard = Guard { held: move y }
+    try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
+        let a = try spawn tasks, grown(move x, 9000)
+        if true { let h = move guard print(h.held.len) } else { let h = move guard }
+        print(try task.join(move a))
+    }
+}
+
+fn main() { go() catch |e| print(error_message(e)) }

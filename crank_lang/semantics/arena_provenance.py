@@ -198,6 +198,8 @@ class ArenaProvenance:
         self.call_allocators = defaultdict(set)
         self.call_reads = defaultdict(set)  # of a spawned call: the arenas behind its views and refs
         self.received = defaultdict(set)
+        self.sources = {}  # binding -> the (function, atom) pairs its value may come from
+        self.passed_at = {}  # (function, index, atom) -> the first call that passes it, for a message
         for function in ir.functions.values():
             for param in function.attrs['params']:
                 self.scope_of[param.attrs['binding']] = (function.value,)
@@ -282,6 +284,7 @@ class ArenaProvenance:
     def annotate(self, identity, node):
         if not self.enforce: return
         value = self.values.get(identity, Value())
+        if self.ir.task_functions: self.sources[identity] = {(self.function_node.value, atom) for atom in value.atoms()}
         roots = self.concrete_roots(value.atoms())
         if roots:
             previous = set(self.info[identity].get('arena_roots', ()))
@@ -629,6 +632,7 @@ class ArenaProvenance:
                 for index, (param, value) in enumerate(zip(fn.attrs['params'], actuals)):
                     atoms = {(self.function_node.value, atom) for atom in value.atoms()}
                     self.received[name, index] |= atoms
+                    for atom in atoms: self.passed_at.setdefault((name, index, atom), node)
                     if param.attrs['mutable'] or not (param.attrs.get('readonly') or param.attrs['type'].name == 'slice'):
                         self.call_allocators[id(node)] |= atoms
                     elif 'task_spawn' in node.attrs: self.call_reads[id(node)] |= atoms
@@ -1046,19 +1050,28 @@ class TaskAllocators:
         self.calls = provenance.call_allocators if provenance else {}
         self.reads = provenance.call_reads if provenance else {}
         self.received = provenance.received if provenance else {}
+        self.passed_at = provenance.passed_at if provenance else {}
+        self.sources = provenance.sources if provenance else {}
         self.resolved = {}
         self.function = None
 
     def run(self):
         for name in sorted(self.ir.task_functions):
             self.function = name
-            self.held(self.ir.functions[name].children, {})
+            self.held(self.ir.functions[name].children, {}, set())
             self.block(self.ir.functions[name].children)
 
-    def held(self, body, tasks):
-        """tasks: spawn number -> (name of the handle, the arenas it allocates from, the others it reads)."""
-        tasks = dict(tasks)
+    def held(self, body, tasks, moved):
+        """tasks: spawn number -> (name of the handle, the arenas it allocates from, the others it reads).
+        moved: the locals that are moved out on every path to here; none gets a value again.
+
+        Returns moved after the body, or None when its end is not reached. The end of a block releases
+        its owners, beside the tasks of a scope around it. The brace of a task_scope and an exit from the
+        function wait for the tasks first. An owner bound beside a task of its arena stays until the join
+        instead of its last use (task_keeps)."""
+        tasks, around, bound, handles = dict(tasks), set(tasks), {}, set()
         for node in body:
+            stray, kept = None, self.stored(node) if tasks else ()
             for item in self.evaluated(node):
                 if 'task_join' in item.attrs: tasks.pop(item.attrs['task_join'], None)
                 used = self.allocates(item)
@@ -1068,15 +1081,81 @@ class TaskAllocators:
                 for root in item.attrs.get('task_holds', ()): read |= self.behind(root)
                 for task, takes, reads in tasks.values():
                     shared = used & (takes | reads) | read & takes
-                    if shared - {'provider'}: self.refuse(item, task, name, min(shared - {'provider'}))
-                if name is not None: tasks[number] = name, used, read - used
-            for key in ('body', 'else'): self.held(node.attrs.get(key, ()), tasks)
+                    if shared - {'provider'}: self.refuse(item, task, f"{f'task {name}' if name is not None else 'this'} uses it too", min(shared - {'provider'}))
+                if name is not None: tasks[number] = name, used, read - used; handles.add(node.attrs.get('binding'))
+                if item.kind == 'prefix' and item.value == 'move' and (binding := self.root(item)) is not None:
+                    if tasks and id(item) not in kept and binding not in handles: stray = stray or self.releases(binding, tasks) and item
+                    moved.add(binding)
+            if stray is not None: self.refuse_release(stray, self.root(stray), tasks, 'this releases')
+            if node.kind == 'assign' and node.attrs.get('replaces_owner') and (binding := self.root(node.children[0])) is not None:
+                self.refuse_release(node, binding, tasks, 'this assignment releases the old value of')
+            for owner in [node, *node.attrs.get('bindings', ())] if node.kind in {'bind', 'destructure'} else ():
+                if 'binding' in owner.attrs and not owner.attrs.get('borrow_alias') and owns(owner.attrs['resolved'], self.ir.records):
+                    bound[owner.attrs['binding']] = owner
+                    moved.discard(owner.attrs['binding'])
+            # A loop takes no owner from outside (E160), so what break and continue release never lies in the arena of a task.
+            if node.kind in {'return', 'break', 'continue'}: return None
+            if tasks:
+                node.attrs['task_keeps'] = sorted(b for b in bound if b not in handles and self.releases(b, tasks))
+            if node.kind == 'if':
+                ends = [self.held(node.attrs[key], tasks, set(moved)) for key in ('body', 'else')]
+                ends = [end for end in ends if end is not None]
+                if not ends: return None
+                moved = set.intersection(*ends)
+            elif node.kind in {'for', 'while'}:
+                self.held(node.attrs['body'], tasks, set(moved))
+            elif node.kind in {'with', 'unsafe'}:
+                moved = self.held(node.attrs['body'], tasks, moved)
+                if moved is None: return None
+        tasks = {number: task for number, task in tasks.items() if number in around}
+        for binding, node in bound.items():
+            if binding not in moved: self.refuse_release(node, binding, tasks, 'the end of this block releases')
+        return moved
 
-    def refuse(self, node, task, other, arena):
-        name = self.info[arena]['name']
-        what = f"task {other} uses" if other is not None else "this uses"
-        raise Fault('E172', f"Arena {name} belongs to task {task} until it is joined, and {what} it too", node.token,
+    def releases(self, binding, tasks):
+        """The (task, arena) that ending this owner would touch, or None. An arena lies in itself."""
+        arenas = self.behind(binding) | {binding}
+        return next(((task, min(shared)) for task, takes, reads in tasks.values()
+                     if (shared := (arenas & (takes | reads)) - {'provider'})), None)
+
+    def refuse_release(self, node, binding, tasks, what):
+        found = self.releases(binding, tasks)
+        if found: self.refuse(node, found[0], f"{what} {self.info[binding]['name']}" + (', which lies in it' if binding != found[1] else ''), found[1])
+
+    @staticmethod
+    def root(node):
+        """The local a place starts at."""
+        while node.kind in {'member', 'index', 'slice', 'enum_borrow', 'prefix', 'deref'}: node = node.children[0]
+        return node.attrs.get('binding') if node.kind == 'name' else None
+
+    @staticmethod
+    def stored(node):
+        """The moves of a binding or an assignment whose value stays alive in the new place."""
+        pending, found = [node.children[-1]] if node.kind in {'bind', 'assign'} and node.children else [], set()
+        while pending:
+            item = pending.pop()
+            if item.kind == 'prefix' and item.value == 'move': found.add(id(item))
+            elif item.kind in {'record', 'array', 'variant'}: pending.extend(expression_children(item))
+        return found
+
+    def refuse(self, node, task, what, arena):
+        info = self.info[arena]
+        own = any(item.attrs.get('binding') == arena for item in walk(self.ir.functions[self.function]))
+        raise Fault('E172', f"Arena {info['name']} belongs to task {task} until it is joined, and {what}"
+                    + ('' if own else f". {self.passed(arena)}"), node.token,
                     f"Give each task an arena of its own, or join the task first with task.join(move {task}).")
+
+    def passed(self, arena):
+        """Where the calls of this function bring in an arena of another one. The check takes all calls together."""
+        function, parts = self.ir.functions[self.function], []
+        for index, parameter in enumerate(function.attrs['params']):
+            calls = [self.passed_at[self.function, index, source].token
+                     for source in self.received.get((self.function, index), ()) if arena in self.resolve(source)]
+            lines = sorted({(token.file, token.line) for token in calls})
+            if lines: parts.append(f"as {parameter.value} on line " + ", ".join(
+                str(line) if file == function.token.file else f"{line} of {file.rsplit('/', 1)[-1]}" for file, line in lines))
+        return (f"The calls of {self.function.rsplit('__', 1)[-1]}() pass it {' and '.join(parts)}, "
+                "and a function is checked once for all its calls")
 
     @staticmethod
     def evaluated(node):
@@ -1095,8 +1174,7 @@ class TaskAllocators:
             # A builtin changes its first operand, as buffer_push(mut items, x) does.
             for index, operand in enumerate(self.ir.call_parts(item)[1]):
                 if index and not (operand.kind == 'prefix' and operand.value == 'mut'): continue
-                while operand.kind in {'member', 'index', 'slice', 'enum_borrow', 'prefix', 'deref'}: operand = operand.children[0]
-                if operand.kind == 'name' and operand.attrs.get('binding') is not None and self.changes(item): found |= self.behind(operand.attrs['binding'])
+                if self.changes(item) and self.root(operand) is not None: found |= self.behind(self.root(operand))
         return found
 
     @staticmethod
@@ -1105,12 +1183,8 @@ class TaskAllocators:
                                           | {'bytebuf_with_capacity_in', 'slab_push', 'slab_reserve', 'slab_clear'})
 
     def behind(self, binding):
-        """The arenas that hold a local value, or whatever the program passes for a parameter."""
-        info = self.info[binding]
-        found = {'provider' if self.info[root].get('arena_kind') == 'native' else root for root in info.get('arena_roots', ())}
-        if info['kind'] == 'parameter':
-            for source in self.received.get((self.function, info['parameter']), ()): found |= self.resolve(source)
-        return found
+        """The arenas that may hold the value of a local or a parameter."""
+        return set().union(*(self.resolve(source) for source in self.sources.get(binding, ())))
 
     def block(self, body):
         from crank_lang.frontend.task_forms import end_batch

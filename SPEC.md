@@ -2900,8 +2900,19 @@ not run, so it ends no loan.
   that they are apart.
 - An arena has no lock. A task has every arena that its arguments come from, so
   a second task or the caller that allocates, grows, releases or resets there
-  is E172. A parameter stands for every arena the program passes to it, over all
-  calls. Give each task an arena of its own; the system heap is thread-safe.
+  is E172. The end of an owner is a release too: an inner block that ends with
+  one, `row.left = ...` where the old value lies there, an unbound value that
+  ends with its statement. An owner bound at the top level of the scope's block
+  stays until the join instead of its last use, so it is no error. Give each task
+  an arena of its own; the system heap is thread-safe.
+- A parameter stands for every arena the program passes to it, over all calls: a
+  function that is spawned into with two buffers of one arena at one call, or
+  with the first at one call and the second at another, is refused. The message
+  names those calls.
+- A record with several views counts as one: while a task has `total(pair.a)`,
+  the storage behind `pair.b` is frozen as well. Pass the slice itself, not the
+  field, to keep them apart.
+- A constant is never written, so a view of one can be passed anywhere.
 - A `defer` of the block runs after its tasks, so it may use what they had. One
   in an inner block runs before that and may not.
 - A C pointer, a `CFn`, a value that holds one (also in a closure or a generic
@@ -2913,6 +2924,7 @@ not run, so it ends no loan.
   run on several threads. The code that spawns may call it.
 
 Fixtures: `tests/pass/task-sharing.crk`, `tests/pass/task-lent-places.crk`,
+`tests/pass/task-elements.crk`, `tests/pass/task-arena-owners.crk`, `tests/pass/task-constant-views.crk`,
 `tests/pass/task-executor.crk`, `tests/reject/spawn-*.crk`, `tests/reject/executor-*.crk`.
 
 ## Cancellation tokens (slice C2)
