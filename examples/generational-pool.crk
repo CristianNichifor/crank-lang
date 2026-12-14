@@ -5,8 +5,8 @@ error Error { include mem.Error, include pool.Error }
 
 fn exercise() -> Error!i32 {
     mut heap = system_allocator()
-    mut left = try pool.new(Buffer(u8))
-    mut right = try pool.new(Buffer(u8))
+    mut left = try pool.new(Buffer(u8), mut heap)
+    mut right = try pool.new(Buffer(u8), mut heap)
     let stale = try pool.insert(mut left, try buffer_fill(mut heap, 2, 17 as u8))
     let foreign = try pool.insert(mut right, try buffer_fill(mut heap, 1, 29 as u8))
     assert(!pool.contains(ref left, foreign))

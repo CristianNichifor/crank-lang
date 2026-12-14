@@ -127,7 +127,7 @@ the freestanding profile.**
 | `buffer`, `buffer_fill`, `buffer_reserve`, `clone`, `slab_reserve`, `allocator_bytebuf_with_capacity` | `base:` | Work with any provider, including a fixed region |
 | `Arena`, `arena_from_slice`, `arena_reserve`, `arena_remaining`, `arena_reset` | `base:` | Fixed backing needs no heap (`docs/reference/fixed-regions.md:5`) |
 | `Buffer`, `ByteBuf`, slices, `E!T`, `Slab`/`Id` when merged | `base:` | Storage shapes; their fresh storage comes from the authority passed in |
-| Pool | `base:pool` | After it takes an allocator; today it names the system heap itself (`core/pool.crk:24`), so today it is hosted |
+| Pool, FixedBuffer | `base:pool`, `base:fixed_buffers` | Their storage comes from the allocator passed in |
 | `system_allocator()`, `SystemAllocator` | `core:mem` | `malloc` on native, `memory.grow` on Wasm |
 | `arena(bytes)` | `core:mem` | Its backing is a system allocation (`runtime/c/c_arena_runtime.h:93`) |
 | `native_allocator`, `NativeAllocator` | `vendor:` wrappers only, when one ships | Needs `unsafe` and a C descriptor (`crank_lang/frontend/frontend.py:1657`) |
@@ -171,7 +171,7 @@ Mapping of today's files, for planning only:
 
 | File today | Target |
 | --- | --- |
-| `core/pool.crk` | `base:pool` once rule 1 holds |
+| `core/pool.crk` | `base:pool`; rule 1 holds |
 | `core/owned_list.crk`, `core/map.crk`, `core/key_map.crk`, `core/set.crk`, `core/key_set.crk` | `core:collections/<name>`, for example `core:collections/map`; their `_in` functions already satisfy rule 2 |
 | `core/text.crk`, `core/arena_text.crk`, `core/utf8.crk` | `core:text` |
 | `core/bytes.crk`, `core/bytebuf.crk`, `core/arena_bytebuf.crk` | `core:bytes` |
@@ -367,7 +367,7 @@ target, a total-memory proof that includes stack depth.
 | 1 | `bounded` profile name and `--memory-limit <bytes with units>` on Wasm, with `--wasm-memory-pages` as its alias | nothing |
 | 2 | Native and interpreter live-byte limit; exhaustion fixtures | 1 |
 | 3 | Evidence file fields; byte-identity test for the default profile | 1 |
-| 4 | `base:pool` over `allocator: mut Allocator`; freestanding build test | collections landing |
+| 4 | `base:pool` over `allocator: mut Allocator`; freestanding build test: done | collections landing |
 | 5 | `IO` capability | host ABI design |
 | 6 | Reserve-covers-push proof, only if a program shows a measured gain under `tools/bench/bench_changed.py --max-count-increase 1` | a measured candidate |
 

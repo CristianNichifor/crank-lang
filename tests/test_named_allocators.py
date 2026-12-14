@@ -1,10 +1,12 @@
 """buffer, buffer_fill, buffer_reserve, clone and slab_reserve take their storage from a named allocator."""
+import json
 import re
 import tempfile
 import unittest
 from pathlib import Path
 
 from crank_lang.backends.c.backend import CBackend, build
+from crank_lang.backends.direct_wasm.direct_wasm import build as build_direct
 from crank_lang.backends.shared.resource_profile import prepare_freestanding
 from crank_lang.frontend.frontend import ALLOCATOR_FORMS, ALLOCATOR_POSITIONS, Fault, compile_source
 from crank_lang.tooling import alloc_profile
@@ -56,6 +58,41 @@ class NamedAllocators(unittest.TestCase):
                 self.compare(probe(f'mut raw={backing(128)} mut a=try arena_from_slice(mut raw) assert_eq(try use(mut a),43) '
                                    f'assert_eq(arena_remaining(mut a),80) {canaries(128, 48)} '
                                    'mut heap=system_allocator() return try use(mut heap)', extra), 43)
+
+    POOL = '''import "base:pool"
+import "base:fixed_buffers"
+fn stored(allocator:mut Allocator)->pool.Error!i32 {
+    mut rows=try pool.new(i32,mut allocator)
+    let first=try pool.insert(mut rows,20) let second=try pool.insert(mut rows,22) let third=try pool.insert(mut rows,1)
+    assert_eq(try pool.remove(mut rows,third),1) assert(!pool.contains(rows,third)) assert_eq(pool.len(rows),2)
+    let sum=(try pool.get_ref(rows,first))+(try pool.get_ref(rows,second))
+    mut slots=try fixed_buffers.filled(i32,mut allocator,4,sum)
+    return fixed_buffers.get(mut slots,3) catch 0
+}
+'''
+
+    def test_pools_and_fixed_buffers_live_in_the_given_allocator(self):
+        # The base: modules hold no storage of their own, so a program with one fixed region may use them.
+        region = 'mut raw=' + backing(1024) + ' mut a=try arena_from_slice(mut raw) let n=try stored(mut a) assert(arena_remaining(mut a)<800) '
+        errors = ', include pool.Error'
+        self.compare(probe(region + 'mut heap=system_allocator() assert_eq(try stored(mut heap),n) return n', self.POOL, errors), 42)
+        source = self.POOL + '''import "base:mem"
+error Error { include mem.ArenaError, include pool.Error }
+fn work()->Error!i32 { ''' + region + 'return n }\nexport extern "C" fn probe()->i32 { return work() catch -1 }\n'
+        for engine in (build, build_direct):
+            with self.subTest(engine=engine.__module__), tempfile.TemporaryDirectory() as directory:
+                options = {'target': 'wasm', 'optimize': True} if engine is build else {}
+                engine(self.compile(source), directory, profile='freestanding', wasm_memory_pages=4, **options)
+                evidence = json.loads((Path(directory) / 'module.profile.json').read_text())
+                self.assertEqual((evidence['profile'], evidence['wasm']['imports']), ('freestanding', 0))
+                self.assertEqual(self.execute(Path(directory), [('probe', [])]), [{'value': '42'}])
+
+    def test_a_full_region_refuses_a_pool_entry(self):
+        self.compare(probe('mut raw=' + backing(256) + ''' mut a=try arena_from_slice(mut raw) mut rows=try pool.new(i64,mut a)
+            let first=try pool.insert(mut rows,5) mut held=1 as i64
+            while held<100 { let next=pool.insert(mut rows,held) catch { break } held+=1 }
+            assert(held<100) assert_eq(pool.len(rows) as i64,held) return (try pool.get_ref(rows,first)) as i32''',
+            'import "base:pool"\n', ', include pool.Error'), 5)
 
     def test_a_full_arena_refuses_and_keeps_what_it_holds(self):
         for make in ('buffer(u8,mut a,4096)', 'buffer_fill(mut a,4096,1 as u8)', 'buffer_reserve(u8,mut a,4096)', 'clone(mut a,large)', 'slab_reserve(u8,mut a,4096)'):

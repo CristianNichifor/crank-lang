@@ -133,19 +133,19 @@ def _call_chain(parents, name, callee=None):
 
 # base: files that must reach no OS, libc or system-heap intrinsic, by
 # collection name and path from the repository root (docs/reference/collections.md).
-# base:pool and base:fixed_buffers still allocate from the system heap; each
-# joins this table once it takes its storage from an allocator parameter.
 CHECKED_BASE_MODULES = {"base:views": "core/views.crk", "base:atomic": "base/atomic.crk",
                 "base:iter": "base/iter.crk",
-                "base:mem": "core/mem.crk"}
-PENDING_BASE_MODULES = {"base:pool": "core/pool.crk", "base:fixed_buffers": "core/fixed_buffers.crk"}
-_REGION_INTRINSICS = {"arena_reserve", "arena_remaining", "arena_reset"}
+                "base:mem": "core/mem.crk",
+                "base:pool": "core/pool.crk", "base:fixed_buffers": "core/fixed_buffers.crk"}
+_SYSTEM_STORAGE = {*ALLOCATOR_FORMS, "arena", "system_allocator", "native_allocator", "bytebuf_with_capacity", "live_allocations"}
 
 
 def hosted_intrinsics():
-    """Intrinsics backed by the OS, libc or the system heap: what base: may not reach."""
-    return ((_ALLOCATION_INTRINSICS - _REGION_INTRINSICS) | BUFFER_INDEXED_MUTATION_INTRINSICS
-            | BYTEBUF_INTRINSICS | _HOST_INTRINSICS | {"buffer_capacity"})
+    """Intrinsics backed by the OS, libc or the system heap: what base: may not reach.
+
+    Storage from an allocator the caller gave is not, nor is growing it: a block
+    grows where it was made."""
+    return _SYSTEM_STORAGE | _HOST_INTRINSICS
 
 
 def check_base_modules(ir, base_modules=None):
@@ -368,7 +368,7 @@ def _prepare_fixed_regions(ir):
             reject(node, "Arena authority is not proven to use fixed backing")
     allowed = _PURE_INTRINSICS | BUFFER_MUTATION_INTRINSICS | {
         "arena_from_slice", "arena_from_address", "arena_reserve", "arena_remaining", "arena_reset", "buffer_capacity", "live_allocations",
-        *ALLOCATOR_FORMS.values(), "allocator_bytebuf_with_capacity", "slab_push", "slab_clear", "id_index"}
+        *ALLOCATOR_FORMS.values(), "allocator_bytebuf_with_capacity", "slab_push", "slab_clear", "id_index", "identity_token"}
     allowed |= BYTEBUF_INTRINSICS - {"bytebuf_with_capacity"}
     for name in pending:
         current = ir.functions[name]

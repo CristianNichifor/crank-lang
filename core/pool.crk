@@ -28,12 +28,12 @@ pub type Pool(comptime T: Type) {
     private count: usize
 }
 
-export fn new(comptime T: Type) -> mem.Error!Pool(T) {
-    mut heap = system_allocator()
+// Both buffers of the pool come from the allocator and grow in it.
+export fn new(comptime T: Type, allocator: mut Allocator) -> mem.Error!Pool(T) {
     return Pool(T) {
         pool_id: identity_token(),
-        items: try buffer_reserve(Item(T), mut heap, 0),
-        slots: try buffer_reserve(Slot, mut heap, 0),
+        items: try buffer_reserve(Item(T), mut allocator, 0),
+        slots: try buffer_reserve(Slot, mut allocator, 0),
         free_head: 18446744073709551615,
         count: 0
     }

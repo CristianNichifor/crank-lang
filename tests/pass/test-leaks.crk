@@ -88,7 +88,7 @@ test "owners in containers" {
 
 test "a pool" {
     mut heap = system_allocator()
-    mut slots = try pool.new(Buffer(u8))
+    mut slots = try pool.new(Buffer(u8), mut heap)
     let first = try pool.insert(Buffer(u8), mut slots, try buffer(u8, mut heap, 2))
     let second = try pool.insert(Buffer(u8), mut slots, try buffer(u8, mut heap, 3))
     let removed = try pool.remove(mut slots, first)
