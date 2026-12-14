@@ -1,0 +1,44 @@
+// Two mut fields of one record never reach the same storage, so two tasks can have one field each.
+type Pair { left: mut []i64, right: mut []i64 }
+type Mix { seen: []i64, out: mut []i64 }
+
+fn fill(part: mut []i64, value: i64) { for i in 0..part.len { part[i] = part[i] + value } }
+
+fn sum(part: []i64) -> i64 {
+    mut total: i64 = 0
+    for value in part { total += value }
+    return total
+}
+
+fn both(executor: task.Executor, pair: mut Pair) -> task.Error!void {
+    try task_scope tasks = task.scope(executor, task.Policy.join_all) {
+        let left = try spawn tasks, fill(mut pair.left, 1)
+        let right = try spawn tasks, fill(mut pair.right, 2)
+    }
+}
+
+fn read_and_write(executor: task.Executor, mix: mut Mix) -> task.Error!void {
+    try task_scope tasks = task.scope(executor, task.Policy.join_all) {
+        let total = try spawn tasks, sum(mix.seen)
+        let filled = try spawn tasks, fill(mut mix.out, 5)
+        print(try task.join(move total))
+    }
+}
+
+// The parts of one slice: the bounds show that they are apart.
+fn halves(values: mut []i64, middle: usize) -> Pair { return Pair { left: values[0..middle], right: values[middle..] } }
+
+fn main(host: Host) -> task.Error!void {
+    mut values = [8]i64 { repeat 0 }
+    mut other = [4]i64 { repeat 10 }
+    mut parts = halves(mut values[0..], 3)
+    try both(task.parallel(host), mut parts)
+    print(values)
+    mut arrays = Pair { left: values[0..], right: other[0..] }
+    try both(task.parallel(host), mut arrays)
+    print(values, other)
+    let half: usize = 4
+    mut mix = Mix { seen: values[0..half], out: values[half..] }
+    try read_and_write(task.parallel(host), mut mix)
+    print(values)
+}

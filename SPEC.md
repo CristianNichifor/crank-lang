@@ -3107,7 +3107,9 @@ not run, so it ends no loan.
   element at an index that is computed is not, and neither are two slices of one
   buffer. A function with two `mut []T` parameters can spawn on
   each, and the call that passes `mut items[0..n]` and `mut items[n..m]` proves
-  that they are apart.
+  that they are apart. Two view fields are apart because no record can have a
+  `mut []T` field over storage that another of its fields reaches: that literal
+  is E172, unless the bounds show two ranges that are apart.
 - An arena has no lock. A task has every arena that its arguments come from, so
   a second task or the caller that allocates, grows, releases or resets there
   is E172. The end of an owner is a release too: an inner block that ends with

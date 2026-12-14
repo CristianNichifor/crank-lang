@@ -3971,6 +3971,11 @@ class Checker(ViewTypes):
                     self.fail("E714", f"Mutable view field {f.value} requires mutable storage", value)
                 sources.add(source)
             if sources: n.attrs["view_sources"] = tuple(sorted(sources))
+            # origins.py refuses two fields over one storage, but for the ranges that are proven apart here.
+            spans = [(f.value, self.subslice_bounds(fields[f.value])) for f in decl.children if f.attrs.get("type") and f.attrs["type"].name == "slice"]
+            apart = tuple((a, b) for a, left in spans for b, right in spans
+                          if a != b and left and right and left[0] == right[0] and disjoint_spans(left, right))
+            if apart: n.attrs["apart_fields"] = apart
             return ty
         if k == "member":
             source = n.children[0]
