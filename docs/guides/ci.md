@@ -209,7 +209,8 @@ runs automatically on pull requests.
 `benchmark-competitors.yml` produces fresh, discardable numbers for Unified
 against C, Rust, Go and Zig, and Direct Wasm against Clang Wasm, on a hosted x64
 runner: the programs suite (expressions, packets), the config arena with
-reduced rounds, and Zig build times. Ports build at their release defaults:
+reduced rounds, and Zig build times. The summary names the processor: compare
+ratios only between runs on the same one. Ports build at their release defaults:
 C with Clang `-O3`, Rust with `opt-level=3` and overflow checks, matching
 Unified native `--release` (`-O3`, no fast-math, no FP contraction); Clang
 Wasm and Unified Wasm stay at `-O2`. Push any commit to a `bench/<name>`

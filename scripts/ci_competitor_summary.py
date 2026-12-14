@@ -18,23 +18,37 @@ def table(header, rows):
             *('| ' + ' | '.join(row) + ' |' for row in rows), '']
 
 
+def paired(samples, reference):
+    """Median of the per-round ratios and the middle half of them."""
+    if not samples or not reference:
+        return '—'
+    ratios = [a / b for a, b in zip(samples, reference, strict=True)]
+    low, middle, high = statistics.quantiles(ratios, n=4, method='inclusive') if len(ratios) > 1 else ratios * 3
+    return f'{middle:.2f}x [{low:.2f}–{high:.2f}]'
+
+
 def programs(report):
+    rounds = ', '.join(f'{count} {size}' for size, count in report['native_rounds'].items())
     lines = ['## Programs (benchmark_programs.py)', '',
-             f'{report["samples"]} rounds. Native: process wall ms (startup included). '
-             'Wasm: guest ms in a fresh Node instance (startup, compile and instantiate excluded). '
-             'Medians; the two groups are not comparable.', '']
-    rows, wasm_rows, build_rows = [], [], []
+             f'Native: process wall ms (startup included), rounds: {rounds}. '
+             f'Wasm: guest ms in a fresh Node instance (startup, compile and instantiate excluded), {report["samples"]} rounds. '
+             'Medians; the two groups are not comparable. A ratio is the median of the per-round '
+             'ratios, with the middle half of them in brackets.', '']
+    rows, ratio_rows, wasm_rows, build_rows = [], [], [], []
     for workload, entry in report['workloads'].items():
         for size, runners in entry['runtime'].items():
             get = lambda key, metric: runners.get(key, {}).get(metric, {}).get('median_ms')
+            samples = lambda key, metric: runners.get(key, {}).get(metric, {}).get('samples_ms')
             rows.append([workload, size, *(ms(get(k, 'process_ms')) for k in NATIVE)])
-            direct, clang = get('direct-wasm', 'guest_ms'), get('clang-wasm', 'guest_ms')
-            ratio = f'{direct / clang:.2f}x' if direct and clang else '—'
-            wasm_rows.append([workload, size, ms(direct), ms(clang), ratio])
+            ratio_rows.append([workload, size, *(paired(samples(k, 'process_ms'), samples('c', 'process_ms'))
+                                                 for k in NATIVE if k != 'c')])
+            wasm_rows.append([workload, size, *(ms(get(k, 'guest_ms')) for k in WASM),
+                              paired(*(samples(k, 'guest_ms') for k in WASM))])
         build = entry['build']
         build_rows.append([workload, *(ms(build.get(k + '_full_command', {}).get('median_ms'))
                                        for k in ('unified-release', 'direct-wasm', 'clang-wasm', *NATIVE[1:]))])
     lines += table(['Workload', 'Size', *NATIVE], rows)
+    lines += table(['Workload', 'Size', *(f'{k} / c' for k in NATIVE if k != 'c')], ratio_rows)
     lines += table(['Workload', 'Size', 'Direct Wasm guest', 'Clang Wasm guest', 'Direct/Clang'], wasm_rows)
     lines += ['Full build command ms (warm caches):', '']
     lines += table(['Workload', 'unified-release', 'direct-wasm', 'clang-wasm', *NATIVE[1:]], build_rows)
@@ -81,6 +95,9 @@ def main():
     lines = ['# Competitor benchmarks (discardable CI run)', '',
              f'Commit {args.commit or "unknown"} on a shared GitHub-hosted runner: timings are noisy '
              'and only indicate direction. Raw reports are in the run artifact.', '']
+    if args.programs and args.programs.exists():
+        system = json.loads(args.programs.read_text()).get('measurement_system', {})
+        lines[2:2] = [f'Processor: **{system.get("cpu", "unknown")}**. Compare ratios only between runs on the same one.', '']
     for path, render in ((args.programs, lambda p: programs(json.loads(p.read_text()))),
                          (args.arena, lambda p: arena(json.loads(p.read_text()))),
                          (args.zig, lambda p: p.read_text().splitlines())):
@@ -90,7 +107,7 @@ def main():
         lines.append('')
     if args.programs and args.programs.exists():
         system = json.loads(args.programs.read_text()).get('measurement_system', {})
-        lines += [f'Runner CPU: {system.get("cpu", "unknown")}; versions: '
+        lines += ['Versions: '
                   + '; '.join(v.splitlines()[0] for v in system.get('versions', {}).values()), '']
     args.output.write_text('\n'.join(lines) + '\n')
 
