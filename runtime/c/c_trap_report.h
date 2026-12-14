@@ -59,6 +59,9 @@ __asm__(
     "end_function\n");
 #else
 static __attribute__((unused, noinline, cold, noreturn)) void uni_trap_at(const char *code, const char *message, const char *site) {
+#if UNI_THREADS
+    uni_trap_turn();
+#endif
 #ifdef UNI_TRAP_HOOK
     char report[1000];
     snprintf(report, sizeof report, "%s: error[%s]: %s", site, code, message);

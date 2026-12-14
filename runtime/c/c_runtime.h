@@ -82,7 +82,14 @@ static __attribute__((unused)) void uni_move(uni_u8 *to, const uni_u8 *from, uni
    state is read and written only under the lock, so a frame is never touched
    after its waiter returns. */
 #include <pthread.h>
-typedef struct uni_task { void (*run)(struct uni_task *); int state; } uni_task;
+#include <sched.h>
+typedef struct uni_task {
+    void (*run)(struct uni_task *); int state;
+    /* Its place, for uni_trap_turn: the batch, the task that started the batch, and the end of the run. */
+    struct uni_task **batch, *outer; unsigned index; int ended;
+} uni_task;
+/* The task this thread runs. */
+__attribute__((weak, visibility("hidden"))) _Thread_local uni_task *uni_running;
 #define UNI_TASK_QUEUE 256
 /* One pool per program: every C unit includes this header, so the state is a
    weak hidden definition the linker merges into one, and only the first submit
@@ -93,6 +100,13 @@ struct uni_pool_state {
     uni_task *queue[UNI_TASK_QUEUE]; unsigned head, count; int started;
 };
 __attribute__((weak, visibility("hidden"))) struct uni_pool_state uni_pool = {PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER, PTHREAD_COND_INITIALIZER};
+static void uni_run_task(uni_task *task) {
+    uni_task *outer = uni_running;
+    uni_running = task;
+    task->run(task);
+    uni_running = outer;
+    __atomic_store_n(&task->ended, 1, __ATOMIC_RELEASE);
+}
 static void *uni_pool_worker(void *unused) {
     (void)unused;
     pthread_mutex_lock(&uni_pool.lock);
@@ -103,7 +117,7 @@ static void *uni_pool_worker(void *unused) {
         if (!task) continue;
         task->state = 1;
         pthread_mutex_unlock(&uni_pool.lock);
-        task->run(task);
+        uni_run_task(task);
         pthread_mutex_lock(&uni_pool.lock);
         task->state = 2;
         pthread_cond_broadcast(&uni_pool.done);
@@ -120,6 +134,7 @@ static void uni_task_group(uni_task **tasks, unsigned n, uni_u8 executor) {
         return;
     }
     unsigned queued = 0;
+    for (unsigned i = 0; i < n; i++) { tasks[i]->batch = tasks; tasks[i]->index = i; tasks[i]->outer = uni_running; }
     pthread_mutex_lock(&uni_pool.lock);
     if (!uni_pool.started) {
         uni_pool.started = 1;
@@ -135,8 +150,8 @@ static void uni_task_group(uni_task **tasks, unsigned n, uni_u8 executor) {
     if (queued == 1) pthread_cond_signal(&uni_pool.work);
     else if (queued) pthread_cond_broadcast(&uni_pool.work);
     pthread_mutex_unlock(&uni_pool.lock);
-    tasks[0]->run(tasks[0]);
-    for (unsigned i = 1 + queued; i < n; i++) tasks[i]->run(tasks[i]);
+    uni_run_task(tasks[0]);
+    for (unsigned i = 1 + queued; i < n; i++) uni_run_task(tasks[i]);
     if (!queued) return;
     /* Take back one unstarted task at a time, last queued first (workers pop from the head): a
        short first task must not let the caller claim the whole batch before a worker wakes. */
@@ -160,9 +175,27 @@ static void uni_task_group(uni_task **tasks, unsigned n, uni_u8 executor) {
             return;
         }
         pthread_mutex_unlock(&uni_pool.lock);
-        mine->run(mine);
+        uni_run_task(mine);
         finished = mine;
     }
+}
+/* A debug build reports the first trap in source order, as the caller alone would: a task that
+   traps waits for the tasks before it, and runs the ones that nobody has started. A trap of one
+   of those ends the program first. */
+static __attribute__((unused, noinline, cold)) void uni_trap_turn(void) {
+    for (uni_task *task = uni_running; task; task = task->outer)
+        for (unsigned i = 0; i < task->index; i++) {
+            uni_task *earlier = task->batch[i];
+            int mine = 0;
+            pthread_mutex_lock(&uni_pool.lock);
+            for (unsigned j = 0; j < uni_pool.count && !mine; j++) {
+                unsigned slot = (uni_pool.head + j) % UNI_TASK_QUEUE;
+                if (uni_pool.queue[slot] == earlier) { uni_pool.queue[slot] = 0; earlier->state = 1; mine = 1; }
+            }
+            pthread_mutex_unlock(&uni_pool.lock);
+            if (mine) uni_run_task(earlier);
+            while (!__atomic_load_n(&earlier->ended, __ATOMIC_ACQUIRE)) sched_yield();
+        }
 }
 #endif
 /* Keeps the constant code of a failure in its own block. Clang would set it

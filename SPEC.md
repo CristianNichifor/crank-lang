@@ -2961,8 +2961,9 @@ try task_scope tasks = task.scope(task.sequential(), task.Policy.fail_fast) {
   `for` loop, a generic function, a closure or a `Drop` body. A call of a function that only
   the running program knows keeps the task on the caller too. So does `fail_fast` when it
   could skip the task or a later one. A very small task stays there because the pool
-  would cost more than it. When a task traps, a later one on the caller may already
-  have printed. With
+  would cost more than it. The caller runs its own tasks before the
+  pending ones, so such a task may print or trap before an earlier one traps. Of the
+  tasks that run together, the report names the trap that comes first in source order. With
   `--memory-limit` every task runs on the caller, since which allocation meets
   the bound depends on their order. The `module.so` of such a build stays loaded
   after `dlclose`, because its workers never end.

@@ -386,6 +386,41 @@ fn main(host: Host) {
             self.assertNotIn("ThreadSanitizer", done.stderr)
             self.assertEqual(done.returncode, 0)
 
+    def test_the_first_trap_in_source_order_is_reported(self):
+        """Tasks of one batch trap in any order of time; the report names the one that comes first."""
+        source = """
+fn spun(rounds: i64) -> i64 {
+    mut sum: i64 = 0
+    for i in 0..rounds { sum = (sum * 31 + i) % 1000003 }
+    return sum
+}
+fn slow(values: ref [1]i64, i: usize) -> i64 { return spun(3000000) + values[i] }
+fn quick(n: i64) -> i64 { return spun(1000) / (n - n) }
+fn fine(n: i64) -> i64 { return spun(n) }
+fn main(host: Host) -> task.Error!void {
+    let values = [1]i64 { 1 }
+    try task_scope tasks = task.scope(task.parallel(host), task.Policy.join_all) {
+        let a = try spawn tasks, fine(5000)
+        let b = try spawn tasks, slow(values, 5)
+        let c = try spawn tasks, quick(1)
+        let d = try spawn tasks, quick(2)
+        let e = try spawn tasks, quick(3)
+        let f = try spawn tasks, fine(6000)
+    }
+}
+"""
+        with tempfile.TemporaryDirectory() as folder:
+            fixture = Path(folder) / "trap-order.crk"
+            fixture.write_text(source)
+            for threads in ("2", "4"):
+                native = build(fixture, Path(folder) / threads, "--target", "native", "--threads", threads)
+                text = "".join(p.read_text() for p in (native / ".native-cache").glob("*.c"))
+                self.assertEqual(re.findall(r"uni_task_group\(u_task_group_\d+, (\d+)", text), ["6"])
+                for _ in range(10):
+                    done = run(native / "program", check=False)
+                    self.assertIn("error[R004]: Index 5 is outside 0..0", done.stderr, threads)
+                    self.assertEqual(done.stderr.count("error["), 1, threads)
+
     def test_qualified_calls_in_spawned_tasks(self):
         """x.name(...) checks like name(x, ...): safe builtins and task-safe user functions pool,
         a qualified call to an effect stays on the caller, a loop behind one counts in the cutoff."""
