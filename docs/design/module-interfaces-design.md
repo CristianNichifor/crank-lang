@@ -6,8 +6,8 @@ section 11 is open. Line numbers and measurements are for commit 624983f1.
 **Recommendation.** Write one interface per module: the checked declarations plus the
 facts the compiler infers from bodies. A module is checked and compiled from its own
 source and the interfaces of its imports, never from their source. Reuse is decided
-by content hashes only. Before that, fix one repeated scan in the C emitter: it
-costs half of the edit loop on the measured project, and it is a few lines.
+by content hashes only. One repeated scan in the C emitter, half of the edit loop on
+the measured project, is already fixed (slice A).
 
 ## 1. What an edit costs today
 
@@ -47,8 +47,8 @@ the bodies:
 
 | Finding | Evidence |
 | --- | --- |
-| `CBackend.generate` scans each body again for every other module (crank_lang/backends/c/backend.py:2647, loop at 2660) | 1,771 scans for 41 modules; 2.7 s of 6.7 s under cProfile |
-| Remembering the result per body removes it | scratch patch, nothing edited: **29.3 G to 14.2 G instructions**; `module.c` and all 44 native units are byte-identical |
+| `CBackend.generate` scanned each body again for every other module (before slice A) | 1,771 scans for 41 modules; 2.7 s of 6.7 s under cProfile |
+| One scan per body removes it | shipped in slice A, nothing edited: **29.2 G to 14.2 G instructions**; `module.c` and every native unit are byte-identical |
 | Smaller gain on the 1,150-line edit-reuse workload, which uses more of core | 8.31 G to 6.05 G |
 
 The cost grows with modules times bodies, so 400 modules would be worse (inferred, not measured).
@@ -217,7 +217,7 @@ Sizes are estimates in lines of Python, without tests.
 
 | # | Slice | Acceptance | Size |
 | --- | --- | --- | ---: |
-| A | Scan each emitted body once | one scan per text (counted); C byte-identical on the corpus; the table of section 1 measured again | 5 to 20 |
+| A (shipped) | Scan each emitted body once | one scan per text (counted); C byte-identical on the corpus; the table of section 1 measured again | 5 to 20 |
 | B | Names from module paths | a new import in main changes only main's C unit; counts in the programs gate do not rise. All emitted C changes once | 150 to 250 |
 | C | Interface writer and `crank api`, no reuse | golden text for five core modules; the one-edit-per-fact tests on hashes; hash stable under reordering and comments. Report how often past commits to core/ changed inferred facts | 500 to 700 |
 | D | Check a module against interfaces, in one process | same diagnostics as today on tests/pass and tests/reject; the checker cannot reach a foreign tree | 900 to 1,300 |
@@ -230,7 +230,7 @@ Each slice lands alone. D is the risky one: if it cannot match today's diagnosti
 
 ## 10. The first visible gain
 
-**Slice A**, alone: half of the instructions of an edit build on the measured project, for a few lines. It needs no decision.
+**Slice A** has shipped alone: it removed half of the instructions of an unchanged build on the measured project. `tests/test_unit_references.py` counts the scans.
 
 The first gain from interfaces themselves is **slice E**, for `crank check`. For a build it is bounded by
 parse, resolution and first check: 0.7 s of the 8.8 s edit build. Builds gain in F and G.
@@ -242,7 +242,7 @@ A limit: unattributed work, native dependencies and link took about 0.9 s here. 
 
 | # | Question | Recommended answer |
 | --- | --- | --- |
-| Q1 | Land slice A now, apart from this plan? | Yes. Small, measured, output unchanged |
+| Q1 | Land slice A now, apart from this plan? | Done. Small, measured, output unchanged |
 | Q2 | May an inferred fact change break an importer without a warning at the function itself? | Yes inside a project, with the note of section 4. Libraries guard themselves with `crank api --check`. Written origins stay a later option |
 | Q3 | May slice B change every emitted C name once? | Yes, as one commit with instruction counts. Exported symbols do not change |
 | Q4 | Keep the in-memory sessions after slice G? | No. Two reuse systems double the risk; remove them when the store passes their tests |
