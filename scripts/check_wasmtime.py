@@ -254,7 +254,7 @@ WASI_CASES = [
     ('r../outside/secret', b'Failure.NotGranted\n'), ('r/etc/passwd', b'Failure.NotGranted\n'),
     ('c../outside/secret', b'Failure.PathEscapes\n'), ('rlink', b'Failure.SymbolicLink\n'), ('flink', b'Failure.SymbolicLink\n'),
     ('clink', b'Failure.SymbolicLink\n'), ('rsub/up/secret', b'Failure.SymbolicLink\n'), ('dsub/up', b'Failure.SymbolicLink\n'),
-    ('pplain.txt', b'next\n\n'), ('plink', b'next\n\n'), ('psub/up/secret', b'Failure.SymbolicLink\n'), ('knew', b'\n'),
+    ('pplain.txt', b'next\n\n'), ('plink', b'Failure.SymbolicLink\n'), ('psub/up/secret', b'Failure.SymbolicLink\n'), ('knew', b'\n'),
     ('xplain.txt', b'\n'), ('xsub/up', b'\n'), ('xsub/up/secret', b'Failure.SymbolicLink\n'), ('zsub', b'Failure.NotEmpty\n'),
     ('mplain.txt>sub/deep.txt', b'\n'), ('mplain.txt>sub/up/secret', b'Failure.SymbolicLink\n'), ('s', b'Failure.SyncUnsupported\n'),
 ]
