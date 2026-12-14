@@ -6,7 +6,7 @@ while statements are emitted.
 """
 
 from crank_lang.ir import bounds_facts as facts_rules
-from crank_lang.ir.bounds_facts import breaks_out, may_write_wide as native_may_write  # noqa: F401 (re-exported)
+from crank_lang.ir.bounds_facts import may_write_wide as native_may_write  # noqa: F401 (re-exported)
 
 
 def _analysis():

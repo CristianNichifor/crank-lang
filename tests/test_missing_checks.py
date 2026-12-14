@@ -47,6 +47,33 @@ class MissingCheckTests(unittest.TestCase):
                    f'fn f(r: mut R) -> usize {{ if r.i <= {largest} {{ r.i += 1 }} return r.i }}\n'
                    f'fn main() {{ mut r = R {{ i: {largest} }} print(f(mut r)) }}')
 
+    def test_every_way_out_of_a_loop_ends_what_its_last_statement_proved(self):
+        exits = {'continue-outer': 'while true { i = m if n == 3 { continue outer } break }',
+                 'break-outer': 'while true { i = m if n == 3 { break outer } break }',
+                 'break-own-label': 'i = m if n == 3 { break outer }',
+                 'range': 'for q in 0..2 { i = m if n == 3 { continue outer } }',
+                 'elements': 'for b in s { i = m if n == 3 { break outer } }',
+                 'catch': 'while true { i = m let v = odd(n) catch { continue outer } break }',
+                 'defer': 'defer set(mut i, m)'}
+        for name, leave in exits.items():
+            with self.subTest(exit=name):
+                self.stops('''error Bad { No }
+fn odd(n: i32) -> Bad!usize { if n == 3 { fail Bad.No } return 1 }
+fn set(i: mut usize, m: usize) { i = m }
+fn f(s: mut []u8, m: usize) {
+    mut n = 0
+    mut i: usize = 0
+    assert(i < s.len)
+    outer: while n < 3 { n += 1 ''' + leave + ''' i = 0 assert(i < s.len) }
+    s[i] = 9
+}
+fn main() {
+    mut a = [4]u8 { repeat 1 }
+    f(mut a[0..], 100)
+    print(a[0])
+}
+''')
+
 
 if __name__ == '__main__':
     unittest.main()
