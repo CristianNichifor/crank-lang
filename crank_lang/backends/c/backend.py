@@ -2785,9 +2785,12 @@ class CBackend(NativeBoundsFacts):
                 self.public_entry = fn.value in self.external_functions
                 if self.debug_lines: self.trap_site = fn
                 self.line(signature)
-                body_start = len(self.lines) + 1
+                header = self.lines[-1]
                 self.block(fn.children)
-                self.lines[body_start:body_start] = descriptors
+                if descriptors:
+                    if self.debug_lines: descriptors = map(self.mark_line, descriptors)
+                    body_start = self.lines.index(header) + 2  # a spawn puts its thunk before the header
+                    self.lines[body_start:body_start] = descriptors
                 if self.return_type != VOID and diverges(fn.children) and not diverges(fn.children, loops=False):
                     # Only a while true keeps control from the end, which C cannot see through the emitted test.
                     self.lines.insert(-1, "    __builtin_unreachable();")

@@ -68,6 +68,12 @@ class DebugLineTests(unittest.TestCase):
         self.assertEqual(lines(r'"end"'), [("main.crk", 11)])
         self.assertEqual({file for file, line in lines(r"^int (uni_run|main)\(")}, {"generated.c"})
 
+    def test_a_buffer_passed_as_two_words_stays_in_its_function(self):
+        self.main.write_text('import "base:mem"\nfn first(data: ref Buffer(i32)) -> i32 {\n    return data[0]\n}\n'
+                             'fn main() -> mem.Error!void {\n    mut data = try buffer(i32, 1)\n    print(first(ref data))\n}\n')
+        places = self.places((self.build() / "module.c").read_text())
+        self.assertEqual([(file, line) for file, line, c in places if c.startswith("const") and ".data=data_data" in c], [("main.crk", 2)])
+
     def test_only_debug_builds_have_line_directives(self):
         for name, options in (("release", {"optimize": True}), ("c", {"emit": "c"}), ("silent", {"trap_reports": False})):
             with self.subTest(name=name):

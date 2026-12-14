@@ -216,7 +216,7 @@ class SlabTests(unittest.TestCase):
         self.compare(READERS, 31 + 8 * 100 + 5 * 10**4 + 2 * 10**5 + 6 * 10**6 + 19 * 10**7)
         with tempfile.TemporaryDirectory() as directory:
             build(self.compile(READERS), directory, target='native', optimize=False)
-            c = (Path(directory) / 'module.c').read_text()
+            c = re.sub(r'(?m)^#line .*\n', '', (Path(directory) / 'module.c').read_text())
         for name, by_words in (('count', True), ('sum', True), ('element', True), ('viewed', True),
                                ('room', False), ('forwarded', False), ('many', False)):
             with self.subTest(name=name):
