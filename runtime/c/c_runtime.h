@@ -521,7 +521,7 @@ static inline uni_i64 uni_monotonic_ns(void) {
 #if defined(__wasm__) || defined(UNI_MEMORY_LIMIT) || defined(UNI_ALLOC_PROFILE)
 static __attribute__((unused)) uni_u8 *uni_grow_input(uni_u8 *data, uni_u64 used, uni_u64 next) {
     uni_u8 *fresh=uni_allocate(next);
-    if (!fresh) return 0;
+    if (!fresh || !data) return fresh;
     for (uni_u64 i=0;i<used;++i) fresh[i]=data[i];
     uni_release(data);
     return fresh;
