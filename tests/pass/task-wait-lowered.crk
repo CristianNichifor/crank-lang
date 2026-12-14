@@ -13,8 +13,8 @@ fn pick(count: usize) -> Pick {
     return Pick.some(count)
 }
 
-fn before_range(count: usize) -> mem.Error!void {
-    try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
+fn before_range(executor: task.Executor, count: usize) -> mem.Error!void {
+    try task_scope tasks = task.scope(executor, task.Policy.join_all) {
         let a = try spawn tasks, filled(1 as u8)
         let b = try spawn tasks, filled(2 as u8)
         mut sum: usize = 0
@@ -24,8 +24,8 @@ fn before_range(count: usize) -> mem.Error!void {
         print("range", sum, x[299], y[299])
     }
 }
-fn range_first(count: usize) -> mem.Error!void {
-    try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
+fn range_first(executor: task.Executor, count: usize) -> mem.Error!void {
+    try task_scope tasks = task.scope(executor, task.Policy.join_all) {
         let a = try spawn tasks, filled(1 as u8)
         let b = try spawn tasks, filled(2 as u8)
         for i in 0..count { if i == 1 { print("loop", i) } }
@@ -34,8 +34,8 @@ fn range_first(count: usize) -> mem.Error!void {
         print("range first", x[299], y[299])
     }
 }
-fn match_first(count: usize) -> mem.Error!void {
-    try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
+fn match_first(executor: task.Executor, count: usize) -> mem.Error!void {
+    try task_scope tasks = task.scope(executor, task.Policy.join_all) {
         let a = try spawn tasks, filled(3 as u8)
         let b = try spawn tasks, filled(4 as u8)
         match pick(count) { Pick.some(n) { print("some", n) } Pick.none { print("none") } }
@@ -44,11 +44,11 @@ fn match_first(count: usize) -> mem.Error!void {
         print("match first", x[299], y[299])
     }
 }
-fn scope_first() -> mem.Error!void {
-    try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
+fn scope_first(executor: task.Executor) -> mem.Error!void {
+    try task_scope tasks = task.scope(executor, task.Policy.join_all) {
         let a = try spawn tasks, filled(5 as u8)
         let b = try spawn tasks, filled(6 as u8)
-        try task_scope inner = task.scope(task.sequential(), task.Policy.join_all) {
+        try task_scope inner = task.scope(executor, task.Policy.join_all) {
             let c = try spawn inner, filled(7 as u8)
             let d = try spawn inner, filled(8 as u8)
             let z = try task.join(move c)
@@ -61,11 +61,12 @@ fn scope_first() -> mem.Error!void {
     }
 }
 
-fn main() {
-    before_range(3) catch |e| { print("error", e) }
-    range_first(3) catch |e| { print("error", e) }
-    match_first(3) catch |e| { print("error", e) }
-    match_first(0) catch |e| { print("error", e) }
-    scope_first() catch |e| { print("error", e) }
+fn main(host: Host) {
+    let executor = task.parallel(host)
+    before_range(executor, 3) catch |e| { print("error", e) }
+    range_first(executor, 3) catch |e| { print("error", e) }
+    match_first(executor, 3) catch |e| { print("error", e) }
+    match_first(executor, 0) catch |e| { print("error", e) }
+    scope_first(executor) catch |e| { print("error", e) }
     print(live_allocations())
 }

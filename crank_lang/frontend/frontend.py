@@ -241,6 +241,8 @@ BOOL = Ty("bool")
 TASK_CANCEL = Ty("i64", None, "task.Cancel")
 # time.Clock: a u8 at run time (0 test clock reading 0, 1 host monotonic), nominal.
 TIME_CLOCK = Ty("u8", None, "time.Clock")
+# task.Executor: a u8 at run time (0 runs tasks on the caller, 1 may use the thread pool), nominal.
+TASK_EXECUTOR = Ty("u8", None, "task.Executor")
 INT = Ty("i32")
 FLOAT = Ty("f64")
 STRING = Ty("str")
@@ -1319,10 +1321,11 @@ class Parser:
             if member.text == "Error":
                 name = "task.Error"
                 return Ty("error", self.typ(), Ty(name)) if self.accept("!") else Ty(name)
-            if member.text != "Cancel":
-                raise Fault("E309", f"task.{member.text} is not a type of this slice", member, "The task types are task.Cancel and task.Error.")
+            if member.text not in {"Cancel", "Executor"}:
+                raise Fault("E309", f"task.{member.text} is not a type of this slice", member,
+                            "The task types are task.Cancel, task.Error and task.Executor.")
             _TASK_FORMS_PARSED[0] = True
-            return TASK_CANCEL
+            return TASK_CANCEL if member.text == "Cancel" else TASK_EXECUTOR
         if name == "int" and self.t.text == ".":
             # A checker-owned base:int record, spelled qualified: int.Carry(u64), int.Wide(u32).
             self.take(); kind = self.ident().text
@@ -2851,13 +2854,15 @@ class Checker(ViewTypes):
             hint = ("Use try or catch to handle this error union." if got.name == "error"
                     else text if (text := text_hint(self, want, got)) is not None
                     else "Pass a token from task.cancel_token or task.never_cancelled." if want == TASK_CANCEL
+                    else "Pass task.sequential() or task.parallel(host)." if want == TASK_EXECUTOR
                     else f"Write view({node.value if node.kind == 'name' else '...'}) to read the bytes of a str." if got == STRING and want == _BYTE_VIEW
                     else "Use an explicit 'as' conversion if appropriate.")
             if node.kind == "name" and want.name in INTEGER_RANGES and want.elem is None:
                 start = next((scope[node.value].literal_start for scope in reversed(self.scopes) if node.value in scope), None)
                 if start is not None:
                     hint = f"Two literals count in usize. Write {start} as {want} in the range of {node.value} to count in {want}."
-            self.fail("E103", f"Expected {want}, found {got}", node, hint)
+            nominal = lambda ty: ty.size if ty in {TASK_CANCEL, TASK_EXECUTOR, TIME_CLOCK} else ty
+            self.fail("E103", f"Expected {nominal(want)}, found {nominal(got)}", node, hint)
     def check(self):
         found = self.check_program()
         for diagnostic in [*found, *self.warnings] if getattr(self, "data", None) is not None else ():
@@ -3971,6 +3976,8 @@ class Checker(ViewTypes):
                 self.fail("E103", "task.Cancel is not a number: a token comes only from task.cancel_token or task.never_cancelled", n)
             if TIME_CLOCK in (source, target) and source != target and not n.attrs.get("task_internal"):
                 self.fail("E103", "time.Clock is not a number: a clock comes only from time.monotonic(host) or time.test_clock", n)
+            if TASK_EXECUTOR in (source, target) and source != target and not n.attrs.get("task_internal"):
+                self.fail("E103", "task.Executor is not a number: an executor comes only from task.sequential() or task.parallel(host)", n)
             if source.name not in NUMBERS or target.name not in NUMBERS: self.fail("E103", "Only numeric casts are supported", n)
             return target
         if k == "prefix":

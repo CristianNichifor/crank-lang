@@ -360,7 +360,7 @@ def run_command(folders):
                    help="Link a trusted LLVM bitcode .bc built by the same Clang (repeatable; needs --native-lto)")
     s.add_argument("--release", action="store_true", help="Optimize: Clang -O3 native, -O2 Wasm, instead of -O0")
     s.add_argument("--threads", type=int, metavar="N", default=0,
-                   help="Native only: run spawns with no observable effect on N threads (caller included); default sequential")
+                   help="Native only: the threads of task.parallel(host), the caller's included; without it every task runs on the caller")
     s.add_argument("--target-cpu", metavar="NAME",
                    help="Native release only: tune for a CPU (Clang -march/-mcpu, e.g. native, x86-64-v3); default portable")
     s.add_argument("--native-lto", choices=["auto", "none", "thin", "full"], default="auto",

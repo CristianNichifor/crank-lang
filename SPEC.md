@@ -1983,6 +1983,7 @@ codec = []
 | `output` | standard output and error, `print` included |
 | `args`, `env` | `os.args`, `os.env` |
 | `clock` | reading the clock, also by `time.cancel_after` |
+| `threads` | making an executor that uses threads, `task.parallel(host)` |
 | `extern` | any call into C, any native allocator, and every object or library given to the build |
 | `unsafe` | any `unsafe` block |
 
@@ -2813,8 +2814,18 @@ See docs/reference/key-policies.md. Owning-key readonly borrowing is not provide
 ## Structured tasks (slice C1)
 
 Slice C1 of [docs/design/concurrency-design.md](docs/design/concurrency-design.md) runs
-tasks under the sequential executor (strategy A): a task runs to completion
-at its `spawn`, on the caller's stack.
+tasks under an executor that the program chooses.
+
+| Executor | Tasks |
+| --- | --- |
+| `task.sequential()` | each runs to completion at its `spawn`, on the caller's stack |
+| `task.parallel(host)` | in a native build with `--threads N`, up to `N` run at once, the caller's thread included; in every other build as `task.sequential()` |
+
+Threads are authority, so `task.parallel` borrows the `Host` (E309 without it). The
+executor is a copyable value of type `task.Executor`: a library takes one as a
+parameter and cannot start threads by itself. No number converts to it (E103), and
+code that calls `task.parallel` uses the permission `threads`. A program prints and
+returns the same with both, on all four backends.
 
 ```
 try task_scope tasks = task.scope(task.sequential(), task.Policy.fail_fast) {
@@ -2835,11 +2846,14 @@ try task_scope tasks = task.scope(task.sequential(), task.Policy.fail_fast) {
   scope's result; an error leaving the body propagates at its own `try`.
 - What a task may share is checked the same way for every executor, see
   [What tasks may share](#what-tasks-may-share).
-- A native build with `--threads N` may run consecutive spawns together, and
-  the result is the sequential one. A spawn that reads `live_allocations()`
-  first waits for the pending ones. A task that may
-  destroy a value whose `Drop` body prints, or has another effect a second task
-  can see, runs on the caller, so its output keeps the sequential order. With
+- `task.parallel(host)` runs consecutive spawns together. A spawn that reads
+  `live_allocations()`, or with an argument that can fail, first waits for the
+  pending ones. A task stays on the caller, at its spawn, when a second task can see
+  what it does: it prints, uses the host, or may destroy a value whose `Drop` body
+  does. So does one that opens a scope of its own, and one that `fail_fast` could skip
+  or whose failure could skip a later one. A very small one does too, because the pool
+  would cost more than it. When a task traps, a later one on the caller may already
+  have printed. With
   `--memory-limit` every task runs on the caller, since which allocation meets
   the bound depends on their order. The `module.so` of such a build stays loaded
   after `dlclose`, because its workers never end.
@@ -2855,8 +2869,7 @@ try task_scope tasks = task.scope(task.sequential(), task.Policy.fail_fast) {
 
 `crank_lang/frontend/task_forms.py` rewrites the forms into existing statements before
 checking, so no backend has a task node and a program without the forms
-never loads the module. Limits of this slice, each rejected with E309: the
-executor must be `task.sequential()`; a task is bound with `let` and
+never loads the module. Limits of this slice, each rejected with E309: a task is bound with `let` and
 joined at the top level of its block; a spawn names the innermost scope; the
 spawned function has no `comptime` parameter. `task` is a compiler-known
 name here until `base:task` exists as a module (collection roots).
@@ -2896,7 +2909,8 @@ not run, so it ends no loan.
   `Drop` body or a function value, is E305: nothing says that the function may
   run on several threads. The code that spawns may call it.
 
-Fixtures: `tests/pass/task-sharing.crk`, `tests/reject/spawn-*.crk`.
+Fixtures: `tests/pass/task-sharing.crk`, `tests/pass/task-lent-places.crk`,
+`tests/pass/task-executor.crk`, `tests/reject/spawn-*.crk`, `tests/reject/executor-*.crk`.
 
 ## Cancellation tokens (slice C2)
 

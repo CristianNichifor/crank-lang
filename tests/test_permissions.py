@@ -39,6 +39,8 @@ NAMES = {
     'env': (IDLE, 'import "base:mem"\nimport "core:host" as core_host\nerror Error { include core_host.Error, include mem.ArenaError }\nfn main(host: Host) -> Error!void {\nmut space = try arena(4096)\nlet t = try os.env(host, mut space, "A")\n}\n', 'project'),
     'clock': (IDLE, 'error Error { include task.Error }\nfn act(clock: time.Clock) -> Error!void {\ntry task_scope tasks = task.scope(task.sequential(), task.Policy.fail_fast) {\n'
                     'time.cancel_after(tasks, clock, 1000)\n}\n}\nfn main(host: Host) -> Error!void { try act(time.monotonic(host)) }\n', 'project'),
+    'threads': (IDLE, 'error Error { include task.Error }\nfn act(executor: task.Executor) -> Error!void {\ntry task_scope tasks = task.scope(executor, task.Policy.fail_fast) {}\n}\n'
+                      'fn main(host: Host) -> Error!void { try act(task.parallel(host)) }\n', 'project'),
     'extern': ('extern "C" fn c_work() -> i32;\npub fn act() {\nunsafe { c_work() }\n}\n', CALL, 'lib'),
     'unsafe': ('import "base:ptr"\npub fn act() {\nlet x: i32 = 1\nunsafe { assert(ptr.read(ptr.of(ref x)) == 1) }\n}\n', CALL, 'lib'),
 }

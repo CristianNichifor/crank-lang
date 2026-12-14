@@ -22,6 +22,8 @@ VIEWS = ROOT / "tests" / "pass" / "task-view-batch.crk"
 LOWERED = ROOT / "tests" / "pass" / "task-wait-lowered.crk"
 SHARED = ROOT / "tests" / "pass" / "task-shared-arena.crk"
 QUALIFIED = ROOT / "tests" / "pass" / "task-parallel-qualified.crk"
+EXECUTOR = ROOT / "tests" / "pass" / "task-executor.crk"
+LENT = ROOT / "tests" / "pass" / "task-lent-places.crk"
 SHARING = ROOT / "tests" / "pass" / "task-sharing.crk"
 OWNER_RESULTS = ROOT / "tests" / "pass" / "task-owner-results.crk"
 DROP_OUTPUT = ROOT / "tests" / "pass" / "task-drop-output.crk"
@@ -80,7 +82,7 @@ class TaskScopeTest(unittest.TestCase):
         self.agree(OWNER_RESULTS, ["26 0 0", "0"])
 
     def test_storage_shared_under_the_rules_is_free_of_data_races(self):
-        for fixture in (SHARING, SHARED, VIEWS):
+        for fixture in (SHARING, SHARED, VIEWS, EXECUTOR, LENT):
             with self.subTest(fixture.name): self.race_free(fixture)
 
     def test_threaded_native_matches_the_sequential_executor(self):
@@ -101,6 +103,18 @@ class TaskScopeTest(unittest.TestCase):
                 done = run(threaded / "program", check=False)
                 self.assertEqual((done.returncode, done.stdout, done.stderr), (expected.returncode, expected.stdout, expected.stderr), fixture.name)
 
+    def test_without_the_capability_no_task_reaches_the_pool(self):
+        for source in (PARALLEL.read_text().replace("task.parallel(host)", "task.sequential()"), ARGUMENTS.read_text()):
+            with tempfile.TemporaryDirectory() as folder:
+                fixture = Path(folder) / "sequential.crk"
+                fixture.write_text(source)
+                native = build(fixture, Path(folder) / "threaded", "--target", "native", "--threads", "4")
+                text = "".join(p.read_text() for p in (native / ".native-cache").glob("*.c"))
+                executors = re.findall(r"uni_task_group\(u_task_group\w*, \d+, (u_\w+)\)", text)
+                for executor in set(executors): self.assertRegex(text, rf"uni_u8 {executor} = u_\w+;")
+                self.assertEqual(run(native / "program").stdout.splitlines(),
+                                 [line for line in uni("run", fixture).stdout.splitlines() if "interpreter steps" not in line])
+
     def test_small_callee_runs_inline_and_a_loop_goes_to_the_pool(self):
         source = """error Error { include task.Error }
 fn sq(x: i64) -> i64 {
@@ -117,9 +131,9 @@ fn spin(x: i64) -> i64 {
     return acc
 }
 
-fn fan(base: i64) -> Error!i64 {
+fn fan(executor: task.Executor, base: i64) -> Error!i64 {
     mut total: i64 = 0
-    try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
+    try task_scope tasks = task.scope(executor, task.Policy.join_all) {
         let a = try spawn tasks, sq(base)
         let b = try spawn tasks, sq(base + 1)
         let c = try spawn tasks, spin(base)
@@ -129,8 +143,9 @@ fn fan(base: i64) -> Error!i64 {
     return total
 }
 
-fn main() {
-    print("fan", fan(40) catch -1)
+fn main(host: Host) {
+    let executor = task.parallel(host)
+    print("fan", fan(executor, 40) catch -1)
 }
 """
         with tempfile.TemporaryDirectory() as folder:
@@ -160,7 +175,7 @@ fn main() {
             native = build(fixture, Path(folder) / "threaded", "--target", "native", "--threads", "4", *flags)
             self.assertEqual(run(native / "program").stdout.splitlines(), expected)
             text = "".join(p.read_text() for p in (native / ".native-cache").glob("*.c"))
-            return sorted(int(size) for size in re.findall(r"uni_task_group\(u_task_group\w*, (\d+)\)", text))
+            return sorted(int(size) for size in re.findall(r"uni_task_group\(u_task_group\w*, (\d+), u_\w+\)", text))
 
     def test_tasks_that_only_read_the_same_storage_stay_together(self):
         self.assertEqual(self.batches(VIEWS), [1] * 8 + [2, 3, 4])
@@ -173,7 +188,13 @@ fn main() {
         self.assertEqual(self.batches(SHARED), [1] * 6 + [2, 5])
         self.batches(SHARED, "--memory-limit", "1MiB")
 
-    def test_observable_effects_and_mut_captures_stay_on_the_caller(self):
+    def test_the_executor_decides_who_runs_the_tasks(self):
+        self.assertEqual(self.batches(EXECUTOR), [1, 1, 1, 2, 4])
+
+    def test_lent_places_change_on_the_pool(self):
+        self.assertEqual(self.batches(LENT), [2, 8])
+
+    def test_observable_effects_stay_on_the_caller(self):
         source = """error Error { include task.Error }
 fn noisy(x: i64) -> i64 {
     mut i: i64 = 0
@@ -192,10 +213,10 @@ fn fold(count: i64, step: ref fn(i64) -> i64) -> Error!i64 {
     return acc
 }
 
-fn fan(base: i64) -> Error!i64 {
+fn fan(executor: task.Executor, base: i64) -> Error!i64 {
     mut total: i64 = 0
     mut seen: i64 = 0
-    try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
+    try task_scope tasks = task.scope(executor, task.Policy.join_all) {
         let a = try spawn tasks, noisy(base)
         let b = try spawn tasks, noisy(base + 1)
         let c = try spawn tasks, fold(base, fn [mut seen](x: i64) -> i64 {
@@ -207,8 +228,9 @@ fn fan(base: i64) -> Error!i64 {
     return total + seen
 }
 
-fn main() {
-    print("fan", fan(5) catch -1)
+fn main(host: Host) {
+    let executor = task.parallel(host)
+    print("fan", fan(executor, 5) catch -1)
 }
 """
         with tempfile.TemporaryDirectory() as folder:
@@ -218,7 +240,7 @@ fn main() {
             self.agree(fixture, expected)
             native = build(fixture, Path(folder) / "threaded", "--target", "native", "--threads", "4")
             text = "".join(p.read_text() for p in (native / ".native-cache").glob("*.c"))
-            self.assertNotIn("uni_task_group(u_task_group", text)
+            self.assertEqual(re.findall(r"uni_task_group\(u_task_group\w*, (\d+),", text), ["1"], "only the fold")
             self.assertEqual(run(native / "program").stdout.splitlines(), expected)
 
     def test_a_task_whose_drop_prints_stays_on_the_caller(self):
@@ -230,7 +252,7 @@ fn main() {
             for _ in range(5): self.assertEqual(run(native / "program").stdout.splitlines(), expected)
             text = "".join(p.read_text() for p in (native / ".native-cache").glob("*.c"))
             # The two quiet tasks of mixed() are the only batch left.
-            self.assertEqual(set(re.findall(r"uni_task_group\(u_task_group\w*, (\d+)\)", text)), {"2"})
+            self.assertEqual(set(re.findall(r"uni_task_group\(u_task_group\w*, (\d+), u_\w+\)", text)), {"2"})
 
     def test_a_loop_in_a_closure_argument_sends_the_spawn_to_the_pool(self):
         source = """error Error { include task.Error }
@@ -238,9 +260,9 @@ fn apply(x: i64, f: ref fn(i64) -> i64) -> Error!i64 {
     return f(x)
 }
 
-fn fan(base: i64) -> Error!i64 {
+fn fan(executor: task.Executor, base: i64) -> Error!i64 {
     mut total: i64 = 0
-    try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
+    try task_scope tasks = task.scope(executor, task.Policy.join_all) {
         let a = try spawn tasks, apply(base, fn [](x: i64) -> i64 {
             mut acc: i64 = 0
             mut i: i64 = 0
@@ -256,8 +278,9 @@ fn fan(base: i64) -> Error!i64 {
     return total
 }
 
-fn main() {
-    print("fan", fan(40) catch -1)
+fn main(host: Host) {
+    let executor = task.parallel(host)
+    print("fan", fan(executor, 40) catch -1)
 }
 """
         with tempfile.TemporaryDirectory() as folder:
@@ -317,16 +340,16 @@ fn main() {
         def fan(width):
             spawns = "\n".join(f"        let t{i} = try spawn tasks, mid(base + {i})" for i in range(width))
             joins = " + ".join(f"try task.join(move t{i})" for i in range(width))
-            return f"""fn fan{width}(base: i64) -> Error!i64 {{
+            return f"""fn fan{width}(executor: task.Executor, base: i64) -> Error!i64 {{
     mut total: i64 = 0
-    try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {{
+    try task_scope tasks = task.scope(executor, task.Policy.join_all) {{
 {spawns}
         total = {joins}
     }}
     return total
 }}
 """
-        source = f"error Error {{ include task.Error }}\n\nfn mid(x: i64) -> i64 {{\n    return {terms}\n}}\n\n{fan(2)}\n{fan(4)}\nfn main() {{\n    print(\"pair\", fan2(1000) catch -1)\n    print(\"wide\", fan4(1000) catch -1)\n}}\n"
+        source = f"error Error {{ include task.Error }}\n\nfn mid(x: i64) -> i64 {{\n    return {terms}\n}}\n\n{fan(2)}\n{fan(4)}\nfn main(host: Host) {{\n    let executor = task.parallel(host)\n    print(\"pair\", fan2(executor, 1000) catch -1)\n    print(\"wide\", fan4(executor, 1000) catch -1)\n}}\n"
         with tempfile.TemporaryDirectory() as folder:
             fixture = Path(folder) / "batch.crk"
             fixture.write_text(source)
@@ -352,9 +375,9 @@ fn sq(x: i64) -> i64 {
     return x * x
 }
 
-export fn fan(base: i64) -> Error!i64 {
+export fn fan(executor: task.Executor, base: i64) -> Error!i64 {
     mut total: i64 = 0
-    try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
+    try task_scope tasks = task.scope(executor, task.Policy.join_all) {
         let a = try spawn tasks, sq(base + 1)
         let b = try spawn tasks, sq(base + 2)
         total = try task.join(move a) + try task.join(move b)
@@ -365,7 +388,7 @@ export fn fan(base: i64) -> Error!i64 {
         with tempfile.TemporaryDirectory() as folder:
             (Path(folder) / "fanlib.crk").write_text(library)
             fixture = Path(folder) / "main.crk"
-            fixture.write_text('import fanlib.{fan}\n\nfn main() {\n    print("fan", fan(3) catch -1)\n}\n')
+            fixture.write_text('import fanlib.{fan}\n\nfn main(host: Host) {\n    print("fan", fan(task.parallel(host), 3) catch -1)\n}\n')
             self.agree(fixture, ["fan 41"])
             native = build(fixture, Path(folder) / "threaded", "--target", "native", "--threads", "4")
             self.assertEqual(run(native / "program").stdout, "fan 41\n")

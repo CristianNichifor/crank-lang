@@ -737,44 +737,6 @@ class Origins:
         return {key: (roots if roots <= active else (roots & active) | {EXPIRED}, writable)
                 for key, (roots, writable) in self.redirects.items()}
 
-    def task_uses(self, call):
-        # The storage a spawned call's arguments read and take over (mut, move), as (root, field path) pairs.
-        reads, takes, pending = set(), set(), [(call, False)]
-        while pending:
-            node, taken = pending.pop()
-            if node.kind == "prefix" and node.value in {"mut", "move"}:
-                pending.append((node.children[0], node.value))
-                continue
-            place = self.access_path(node) if node.kind != "prefix" else None
-            if place is None:
-                pending.extend((child, False) for child in expression_children(node))
-                continue
-            _, identity, path = place
-            own = {(identity, path)}
-            viewed = self.redirects[identity][0] if identity in self.redirects else self.views.get(identity, ())
-            behind = {(root, ()) for root in viewed if root >= 0 and root != identity}
-            reads |= own | behind
-            if taken:
-                takes |= own
-                ty = self.info[identity]["type"]
-                # A moved or lent read-only view leaves its storage as it is.
-                if not (self.view_value(ty) and not self.mut_view_record(ty)) and (taken == "mut" or self.mut_view_record(ty)): takes |= behind
-            while node.kind != "name":  # index and range operands
-                pending.extend((child, False) for child in node.children[1:])
-                node = node.children[0]
-        return reads, takes
-
-    @staticmethod
-    def task_conflict(first, second):
-        return any(a == b and all(x == y for x, y in zip(p, q))
-                   for takes, uses in ((first[1], second[0]), (second[1], first[0])) for a, p in takes for b, q in uses)
-
-    def end_task_batch(self, node, pending):
-        """task_forms ends a batch where two spawns share a name; here a spawn that shares storage
-        with a pending one through a view ends it too."""
-        from crank_lang.frontend.task_forms import end_batch
-        return end_batch(node, pending, self.task_uses, self.task_conflict)
-
     def check_defers(self, start, live=(), undropped=None):
         # live: what the code this exit reaches still uses, beside later defers.
         # undropped: the values whose Drop runs after the defers of their scope.
@@ -872,14 +834,13 @@ class Origins:
         outer_live, outer_guards, outer_pinned, outer_temporaries = self.live, self.guards, self.pinned, self.kept_temporaries
         self.guards, self.pinned = self.guards.copy(), (self.pinned | self.live & self.guards) - self.given
         outer_given, self.given, given = self.given, set(), set()
-        falls_through, tasks = True, None
+        falls_through = True
         for node in body:
             # A value moved on one path through a statement is moved on every path that goes on (E332).
             given |= self.given
             self.pinned = self.pinned - given
             self.given, self.kept_temporaries = set(), outer_temporaries.copy()
             self.live = self.live_at(node)
-            if self.enforce and (tasks is not None or "task_parallel" in node.attrs): tasks = self.end_task_batch(node, tasks or [])
             if node.kind == "bind" and node.attrs.get("alias_mutable"):
                 self.bind_mutable_alias(node)
                 self.active.add(node.attrs["binding"])

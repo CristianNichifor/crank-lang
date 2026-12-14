@@ -112,9 +112,10 @@ static void *uni_pool_worker(void *unused) {
 }
 /* Runs a batch of consecutive spawns and returns when every one has ended:
    one lock and one broadcast submit all but the first, the caller runs the
-   first, then takes back in one pass the tasks no worker has started. */
-static void uni_task_group(uni_task **tasks, unsigned n) {
-    if (UNI_THREADS < 2 || n < 2) {
+   first, then takes back in one pass the tasks no worker has started. Without
+   the executor of task.parallel(host) the caller runs them all in order. */
+static void uni_task_group(uni_task **tasks, unsigned n, uni_u8 executor) {
+    if (!executor || UNI_THREADS < 2 || n < 2) {
         for (unsigned i = 0; i < n; i++) tasks[i]->run(tasks[i]);
         return;
     }

@@ -43,10 +43,10 @@ fn may_read(files: ref host.Files) -> bool { return host.files_can_read(files) }
 fn may_write(out: ref host.Stream) -> bool { return host.can_write(out) }
 
 // Any number of tasks, and the caller, read the same storage.
-fn readers() -> Error!void {
+fn readers(executor: task.Executor) -> Error!void {
     let items = try buffer_fill(200, 3 as u8)
     let row = Row { left: try buffer_fill(10, 1 as u8), right: try buffer_fill(10, 2 as u8), rounds: 0 }
-    try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
+    try task_scope tasks = task.scope(executor, task.Policy.join_all) {
         let a = try spawn tasks, total(view(items))
         let b = try spawn tasks, total(items[0..100])
         let c = try spawn tasks, total_row(row)
@@ -57,24 +57,24 @@ fn readers() -> Error!void {
 }
 
 // A function with two mut parts spawns on each: its caller proves that they are apart.
-fn fill_halves(low: mut []u8, high: mut []u8) -> Error!void {
-    try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
+fn fill_halves(executor: task.Executor, low: mut []u8, high: mut []u8) -> Error!void {
+    try task_scope tasks = task.scope(executor, task.Policy.join_all) {
         let a = try spawn tasks, fill(mut low, 1)
         let b = try spawn tasks, fill(mut high, 2)
     }
 }
-fn halves() -> Error!void {
+fn halves(executor: task.Executor) -> Error!void {
     mut items = try buffer_fill(300, 0 as u8)
-    try fill_halves(mut items[0..150], mut items[150..300])
+    try fill_halves(executor, mut items[0..150], mut items[150..300])
     print("halves", items[0], items[149], items[150], items[299])
 }
 
 // Each field, and each element of a loop, is a place of its own.
-fn fields() -> Error!void {
+fn fields(executor: task.Executor) -> Error!void {
     mut rows = try buffer_reserve(Row, 2)
     for i in 0..2 { try buffer_push(mut rows, Row { left: try buffer_fill(100, 1 as u8), right: try buffer_fill(50, 2 as u8), rounds: 0 }) }
     for mut row in rows {
-        try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
+        try task_scope tasks = task.scope(executor, task.Policy.join_all) {
             let a = try spawn tasks, clear(mut row.left)
             let b = try spawn tasks, clear(mut row.right)
             let c = try spawn tasks, count(mut row.rounds, 1000)
@@ -84,9 +84,9 @@ fn fields() -> Error!void {
 }
 
 // A join gives back what the task had, inside the same scope.
-fn in_turn() -> Error!void {
+fn in_turn(executor: task.Executor) -> Error!void {
     mut items = try buffer_fill(100, 1 as u8)
-    try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
+    try task_scope tasks = task.scope(executor, task.Policy.join_all) {
         let a = try spawn tasks, total(view(items))
         let before = try task.join(move a)
         let b = try spawn tasks, clear(mut items)
@@ -98,11 +98,11 @@ fn in_turn() -> Error!void {
 }
 
 // One arena for each task. What a task gives back can go into the next one.
-fn arenas() -> Error!void {
+fn arenas(executor: task.Executor) -> Error!void {
     mut one = try arena(4096)
     mut two = try arena(4096)
     let first = try arena_reserve(mut two, u8, 1)
-    try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
+    try task_scope tasks = task.scope(executor, task.Policy.join_all) {
         let a = try spawn tasks, carved(mut one, 500)
         let b = try spawn tasks, grown(move first, 300)
         mut items = try task.join(move b)
@@ -114,12 +114,12 @@ fn arenas() -> Error!void {
 }
 
 // Tasks may share what a closure reads, and what an id names.
-fn closures_and_ids() -> Error!void {
+fn closures_and_ids(executor: task.Executor) -> Error!void {
     let scale: u64 = 3
     let table = [4]u64 { 1, 2, 3, 4 }
     mut cells = try slab_reserve(Cell, 2)
     let id = try slab_push(mut cells, Cell { value: 7 })
-    try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
+    try task_scope tasks = task.scope(executor, task.Policy.join_all) {
         let a = try spawn tasks, apply(fn [copy scale](x) { return x * scale }, 1000)
         let b = try spawn tasks, apply(fn [ref table](x) { return table[(x % 4) as usize] }, 1000)
         let c = try spawn tasks, cell(cells, id)
@@ -129,8 +129,8 @@ fn closures_and_ids() -> Error!void {
 }
 
 // Files only opens paths, so tasks share it. A stream belongs to one task.
-fn tokens(all: Host) -> Error!void {
-    try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
+fn tokens(executor: task.Executor, all: Host) -> Error!void {
+    try task_scope tasks = task.scope(executor, task.Policy.join_all) {
         let a = try spawn tasks, may_read(all.files)
         let b = try spawn tasks, may_read(all.files)
         let c = try spawn tasks, may_write(all.stdout)
@@ -140,10 +140,10 @@ fn tokens(all: Host) -> Error!void {
 }
 
 // Every defer of the scope runs after its tasks, and the last use of storage is its task's last use.
-fn endings() -> Error!void {
+fn endings(executor: task.Executor) -> Error!void {
     mut items = try buffer_fill(400, 1 as u8)
     defer print("endings", items[0])
-    try task_scope tasks = task.scope(task.sequential(), task.Policy.fail_fast) {
+    try task_scope tasks = task.scope(executor, task.Policy.fail_fast) {
         let inner = try buffer_fill(400, 2 as u8)
         let a = try spawn tasks, clear(mut items)
         let b = try spawn tasks, total(view(inner))
@@ -152,13 +152,14 @@ fn endings() -> Error!void {
 }
 
 fn main(all: Host) -> Error!void {
-    try readers()
-    try halves()
-    try fields()
-    try in_turn()
-    try arenas()
-    try closures_and_ids()
-    try tokens(move all)
-    try endings()
+    let executor = task.parallel(all)
+    try readers(executor)
+    try halves(executor)
+    try fields(executor)
+    try in_turn(executor)
+    try arenas(executor)
+    try closures_and_ids(executor)
+    try tokens(executor, move all)
+    try endings(executor)
     print(live_allocations())
 }

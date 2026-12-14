@@ -25,11 +25,11 @@ fn clear(xs: mut Buffer(u8)) -> u64 {
 fn clear_pair(pair: mut Pair) -> u64 { return clear(mut pair.left) }
 fn next(text: []u8) -> Next { if text.len == 0 { return Next.End } return Next.Line(text) }
 
-fn through_view() -> Error!void {
+fn through_view(executor: task.Executor) -> Error!void {
     mut xs = try buffer_fill(100, 1 as u8)
     let text = view(xs)
     let part = text[10..20]
-    try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
+    try task_scope tasks = task.scope(executor, task.Policy.join_all) {
         let a = try spawn tasks, total(text)
         let b = try spawn tasks, total(part)
         print("view", try task.join(move a))
@@ -41,7 +41,7 @@ fn through_view() -> Error!void {
     }
 }
 
-fn through_values(clearing: usize) -> Error!void {
+fn through_values(executor: task.Executor, clearing: usize) -> Error!void {
     mut xs = try buffer_fill(100, 1 as u8)
     mut ys = try buffer_fill(100, 2 as u8)
     mut zs = try buffer_fill(100, 3 as u8)
@@ -52,7 +52,7 @@ fn through_values(clearing: usize) -> Error!void {
     let line = next(ytext)
     let held = Entry { text: ztext[0..50], n: 7 }
     if clearing == 0 {
-        try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
+        try task_scope tasks = task.scope(executor, task.Policy.join_all) {
             let a = try spawn tasks, total_entry(move entry)
             let b = try spawn tasks, total_next(move line)
             let c = try spawn tasks, total_ref(held)
@@ -63,7 +63,7 @@ fn through_values(clearing: usize) -> Error!void {
         return
     }
     if clearing == 1 {
-        try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
+        try task_scope tasks = task.scope(executor, task.Policy.join_all) {
             let a = try spawn tasks, total_entry(move entry)
             print("record", try task.join(move a))
             let b = try spawn tasks, clear(mut xs)
@@ -72,7 +72,7 @@ fn through_values(clearing: usize) -> Error!void {
         return
     }
     if clearing == 2 {
-        try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
+        try task_scope tasks = task.scope(executor, task.Policy.join_all) {
             let a = try spawn tasks, total_next(move line)
             print("enum", try task.join(move a))
             let b = try spawn tasks, clear(mut ys)
@@ -80,7 +80,7 @@ fn through_values(clearing: usize) -> Error!void {
         }
         return
     }
-    try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
+    try task_scope tasks = task.scope(executor, task.Policy.join_all) {
         let a = try spawn tasks, total_ref(held)
         print("ref", try task.join(move a))
         let b = try spawn tasks, clear(mut zs)
@@ -88,10 +88,10 @@ fn through_values(clearing: usize) -> Error!void {
     }
 }
 
-fn through_place() -> Error!void {
+fn through_place(executor: task.Executor) -> Error!void {
     mut pair = Pair { left: try buffer_fill(100, 1 as u8), right: try buffer_fill(100, 2 as u8) }
     let text = view(pair.left)
-    try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
+    try task_scope tasks = task.scope(executor, task.Policy.join_all) {
         let a = try spawn tasks, total(text)
         print("place", try task.join(move a))
         let b = try spawn tasks, clear(mut pair.left)
@@ -103,10 +103,10 @@ fn through_place() -> Error!void {
     }
 }
 
-fn through_move() -> Error!void {
+fn through_move(executor: task.Executor) -> Error!void {
     let xs = try buffer_fill(100, 1 as u8)
     let text = view(xs)
-    try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
+    try task_scope tasks = task.scope(executor, task.Policy.join_all) {
         let a = try spawn tasks, total(text)
         print("move", try task.join(move a))
         let b = try spawn tasks, total_owned(move xs)
@@ -114,11 +114,11 @@ fn through_move() -> Error!void {
     }
 }
 
-fn together() -> Error!void {
+fn together(executor: task.Executor) -> Error!void {
     mut xs = try buffer_fill(100, 1 as u8)
     mut ys = try buffer_fill(100, 2 as u8)
     let text = view(xs)
-    try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
+    try task_scope tasks = task.scope(executor, task.Policy.join_all) {
         let a = try spawn tasks, total(text)
         let b = try spawn tasks, total(text[0..50])
         let c = try spawn tasks, total(view(xs))
@@ -132,11 +132,12 @@ fn together() -> Error!void {
     }
 }
 
-fn main() {
-    through_view() catch print("failed")
-    for i in 0..4 { through_values(i) catch print("failed") }
-    through_place() catch print("failed")
-    through_move() catch print("failed")
-    together() catch print("failed")
+fn main(host: Host) {
+    let executor = task.parallel(host)
+    through_view(executor) catch print("failed")
+    for i in 0..4 { through_values(executor, i) catch print("failed") }
+    through_place(executor) catch print("failed")
+    through_move(executor) catch print("failed")
+    together(executor) catch print("failed")
     print(live_allocations())
 }

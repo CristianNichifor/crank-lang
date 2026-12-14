@@ -24,9 +24,9 @@ fn fold(count: i64, step: ref fn(i64, i64) -> i64) -> mem.Error!i64 {
     return acc
 }
 
-fn owned_results(count: usize) -> mem.Error!i64 {
+fn owned_results(executor: task.Executor, count: usize) -> mem.Error!i64 {
     mut sum: i64 = 0
-    try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
+    try task_scope tasks = task.scope(executor, task.Policy.join_all) {
         let a = try spawn tasks, filled(count, 1 as u8)
         let b = try spawn tasks, filled(count, 2 as u8)
         let c = try spawn tasks, filled(count, 3 as u8)
@@ -38,11 +38,11 @@ fn owned_results(count: usize) -> mem.Error!i64 {
     return sum
 }
 
-fn moved_arguments(count: usize) -> mem.Error!i64 {
+fn moved_arguments(executor: task.Executor, count: usize) -> mem.Error!i64 {
     let first = try filled(count, 4 as u8)
     let second = try filled(count, 5 as u8)
     mut sum: i64 = 0
-    try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
+    try task_scope tasks = task.scope(executor, task.Policy.join_all) {
         let a = try spawn tasks, total(move first)
         let b = try spawn tasks, total(move second)
         sum = try task.join(move a) + try task.join(move b)
@@ -50,10 +50,10 @@ fn moved_arguments(count: usize) -> mem.Error!i64 {
     return sum
 }
 
-fn closures(count: i64) -> mem.Error!i64 {
+fn closures(executor: task.Executor, count: i64) -> mem.Error!i64 {
     let scale: i64 = 3
     mut sum: i64 = 0
-    try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
+    try task_scope tasks = task.scope(executor, task.Policy.join_all) {
         let a = try spawn tasks, fold(count, fn [copy scale](acc, x) { return (acc + x * scale) % 1000003 })
         let b = try spawn tasks, fold(count, fn [ref scale](acc, x) { return (acc * scale + x) % 1000003 })
         sum = try task.join(move a) + try task.join(move b)
@@ -61,8 +61,9 @@ fn closures(count: i64) -> mem.Error!i64 {
     return sum
 }
 
-fn main() {
-    print("owned", owned_results(300) catch -1)
-    print("moved", moved_arguments(300) catch -1)
-    print("closures", closures(400) catch -1)
+fn main(host: Host) {
+    let executor = task.parallel(host)
+    print("owned", owned_results(executor, 300) catch -1)
+    print("moved", moved_arguments(executor, 300) catch -1)
+    print("closures", closures(executor, 400) catch -1)
 }

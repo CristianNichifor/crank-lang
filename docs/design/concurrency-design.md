@@ -5,8 +5,9 @@ Status: **partly implemented.** Slices C1 (structured tasks) and C2
 "Structured tasks (slice C1)", "Cancellation tokens (slice C2)" and "Clocks
 and deadlines" (deadlines: #126); `crank build --threads N` runs spawns on native
 threads, and the argument rules of C3 are checked: SPEC.md "What tasks may
-share", which is the text to follow where section 2.4 differs. Open in C3:
-`Buffer(Task(T))`. Everything from C4 onward is
+share", which is the text to follow where section 2.4 differs. The thread
+capability of C4 is built in a smaller form (section 5.2, "As built"). Open in C3:
+`Buffer(Task(T))`. Everything else from C4 onward is
 still a proposal: syntax, names and diagnostic numbers below are frozen only
 when a slice lands with its SPEC.md text. This
 document covers the phase 4 row of [the roadmap](../../ROADMAP.md): "Structured
@@ -513,6 +514,31 @@ synthesised frame record and thunk `fn thunk(frame: mut Frame)`, generated
 the way `Lowerer.specialize` generates functions.
 
 ### 5.2 Strategy B
+
+**As built (C4).** The native pool is not a library over pthreads. The compiler
+submits a batch of consecutive spawns, whose records are locals of the caller:
+
+- The executor is a value, `task.sequential()` or `task.parallel(host)`, of type
+  `task.Executor`. It borrows the `Host` as `time.monotonic(host)` does, so there is
+  no new token and no change to the layout of `Host`. A library that takes an
+  executor cannot make one, and `[permissions]` names the right `threads`.
+- The build sets the number of threads, `--threads N`, not the program. There is
+  no `thread.pool(workers, max_queued, arena)`, because nothing is left for its
+  arguments: the records need no arena, and a full queue of 256 runs the task on
+  the caller, as question 8 decides.
+- A task with an effect that others can see runs on the caller, in order. So the
+  parallel result is the sequential one by construction, also what a task wrote to
+  a `mut` argument when another one failed. E308 (section 2.5) has no case left.
+- Under `fail_fast` a task that can fail, and those after it, stay on the caller.
+  `join_all` is the policy for tasks that can fail and should run together.
+- The caller never runs beside its tasks: any statement that is not a spawn first
+  waits for the batch.
+
+Not built, and open: tasks that print or do I/O on threads, nested parallel scopes,
+the million-task and `par-checksum` measurements of the C4 row, and everything
+for Wasm (C6), where tasks stay sequential.
+
+The text below is the original proposal.
 
 **Native.** `core:thread` wraps pthreads behind the Host thread capability:
 a fixed pool, a mutex-protected run queue, and one condition variable per

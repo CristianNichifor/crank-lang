@@ -119,6 +119,7 @@ sqlite = ["extern", "unsafe"]
 | `output` | standard output and error, `print` included |
 | `args`, `env` | `os.args`, `os.env` |
 | `clock` | `time.now`, `time.cancel_after` |
+| `threads` | `task.parallel(host)` |
 | `extern` | any call into C |
 | `unsafe` | any `unsafe` block |
 

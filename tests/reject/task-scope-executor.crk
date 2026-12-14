@@ -1,14 +1,11 @@
 // expect: E309
+// Only a holder of the Host token can make an executor that uses threads.
 
-error Error { Failed }
+error Error { include task.Error }
 
-fn work(n: i64) -> Error!i64 {
-    return n
-}
+fn work(n: i64) -> i64 { return n }
 fn main() -> Error!void {
-    let pool = 4
-    try task_scope tasks = task.scope(pool, task.Policy.join_all) {
+    try task_scope tasks = task.scope(task.parallel(), task.Policy.join_all) {
         let a = try spawn tasks, work(1)
     }
-    return
 }
