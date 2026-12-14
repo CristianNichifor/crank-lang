@@ -181,12 +181,26 @@ An impossible symbolic requirement can describe a function with no valid instanc
 Runtime index/range checks remain; a bound on N does not establish a slice's length.
 
 Limits: integer comptime values `0..2147483647`, 128 expression nodes, 32 nonzero
-symbol terms, 63-bit coefficient magnitudes, 32 declared constraints per function,
-and 256 distinct generic function specializations per compilation (including imports),
-separate from the 256 concrete generic-data instance limit.
+symbol terms, 63-bit coefficient magnitudes and 32 declared constraints per function.
 Forwarded symbolic arguments must be proven within the integer domain. Specialization
 reuses identical type/value argument tuples, including recursive calls. Exceeding
 a limit produces a diagnostic; these limits do not bound total source or build size.
+
+**Copies without end.** A program may have any number of specializations, of generic
+functions, of generic data and for closures. What is refused is a chain of copies that
+never ends:
+
+- A type argument nests at most 64 levels: `Buffer(i32)` has one, `Buffer([]i32)` two.
+  A function that calls itself, directly or through others, with a larger type each
+  time reaches the limit and is **E183**. The message names the function that starts
+  the chain and its first copies: `main starts a chain of copies of f whose types nest
+  more than 64 levels: main -> f(i32) -> f(Buffer(i32)) -> f(Buffer(Buffer(i32))) -> ...`.
+  A condition at run time does not end the chain, since every call in the body asks for
+  its copy. A chain whose type names pass 4096 characters first is E183 too.
+- A function with a `ref fn` parameter that passes a new closure to itself more than 64
+  times in one chain is E183. Passing on the closure it was given is not such a chain.
+- Compile-time integers cannot make one. A call that counts up or down has no proof that
+  its argument stays in the range, so it is E181 or E182 at the definition.
 
 A call passes every comptime argument or none. With none, the checker infers the
 whole comptime block from the types of that call's runtime arguments and rewrites
@@ -1359,7 +1373,7 @@ same cause gives the same variant on all four backends:
 | `SymbolicLink` | a link in a path beneath a `DirCap`, or a loop of links |
 | `InvalidPath` | a NUL byte, or a name longer than the system takes |
 | `NoReadRight`, `NoWriteRight` | the `Files` or `File` token lacks the right; the host is not asked |
-| `Unavailable` | the host supplies no file system, no directories or no `create_new` |
+| `Unavailable` | the host gives the program no file access: no file system, no directories, no `create_new`, or no working directory under `--wasi` |
 | `ReadTooLarge` | the contents or the listing do not fit `space`, or pass 64 MiB |
 | `OpenFailed`, `ReadFailed`, `WriteFailed`, `CloseFailed` | any other failure, by the step that failed |
 
@@ -1402,6 +1416,14 @@ E141 to construct). Nothing it offers reaches outside that directory:
   `space`. `count`, `name(list, i)` and `kind(list, i)` read it; a kind is
   `File`, `Directory`, `Link` or `Other`. A name is raw bytes and may be one
   `path.parse` refuses.
+- `walk(space: mut Allocator, hidden: Hidden) -> fs.Error!Walk` goes over all files
+  beneath a directory, and `next_file(ref DirCap, space: mut Allocator, mut Walk)
+  -> fs.Error!Found` gives them one at a time: `File { file }` with its path from that
+  directory, `Unread { folder, why }` for a directory that cannot be listed, after
+  which the walk goes on, and at last `End`. The files of a directory come before
+  those of the directories in it, both sorted by name bytes. Links and other kinds
+  are passed over, and with `Hidden.Skip` the names that start with `.` too. The call
+  itself fails only when `space` is full, with `ReadTooLarge`.
 - `close(DirCap) -> fs.Error!void` consumes the token; `discard(DirCap)` does too and
   ignores the host's status. An unclosed one is E331, as for a `File`.
 
@@ -1415,12 +1437,45 @@ stall a reader.
 Native builds use `openat` with `O_NOFOLLOW` and fail to compile for Windows.
 The interpreter makes the same calls. Both Wasm backends import `env.dir_open`
 and `env.dir_list` (HOST-ABI.md), which the Node host supplies on Linux; any
-other host fails with `Unavailable`. A `--wasi` build of a
-program that uses `core:fs` or `core:dir` is refused with E215. The
+other host fails with `Unavailable`. The
 `host_dir_open`, `host_dir_open_file` and `host_dir_list` intrinsics and
 `core.host.dir_from_handle` and `dir_handle` are reserved to `core.*` modules
-(E204). Fixtures: `tests/fixtures/host-dir.crk`, `tests/reject/host-dir-*.crk`,
+(E204). Fixtures: `tests/fixtures/host-dir.crk`, `tests/fixtures/dir-walk.crk`, `tests/reject/host-dir-*.crk`,
 `tests/test_dir_capabilities.py`.
+
+Files under `--wasi`. A `--wasi` module has the files of one directory, the one
+the host gives it under the name `.` or `/` (`wasmtime run --dir . module.wasm`,
+or `--dir data::.`). `dir.open_working` opens that directory and the paths of
+`core:fs` start from it. Without it every open fails with `Unavailable`; a
+directory given under another name is never used in its place. `core:dir` behaves
+as on every other backend, but for a directory that may not be searched, opened as a
+file: there too the cause is `IsDirectory`. `core:fs` differs from a native build,
+where a path is any path of the system:
+
+| Path given to `core:fs` | Native | `--wasi` |
+| --- | --- | --- |
+| an absolute path | opens | `PermissionDenied` |
+| a path with `..`, even one that stays inside | opens | `PermissionDenied` |
+| a symbolic link on the way, or at the end | followed | `SymbolicLink` |
+| a directory on the way that may be searched but not read | passed | `PermissionDenied` |
+| more than 4095 bytes | `InvalidPath` | opens, one name at a time |
+| a FIFO | waits for the other end | under Wasmtime also `ReadFailed` or `WriteFailed` |
+| a directory that may not be searched, opened as a file | `PermissionDenied` | `IsDirectory` |
+| a socket | `NotRegularFile` | under Wasmtime `OpenFailed` |
+| a name that is not UTF-8 | opens | under Wasmtime `InvalidPath` |
+
+Every other cause gives the same `fs.Error` as natively, `AlreadyExists` of a
+`create_new` over a link included. A name that another program replaces while it is
+being opened is looked at again; after 16 such times the open fails with `OpenFailed`.
+Under `node:wasi` this is not a sandbox if another program can change the directory.
+
+A listing under Wasmtime has two limits of that host. One name that is not UTF-8
+fails the whole listing with `ReadFailed`; no entry is left out in silence. And the
+host fails when an entry goes away while it lists; the module then starts again, and
+after 16 such starts the listing fails with `ReadFailed`. On every backend a directory
+that keeps growing between the two calls of a listing fails with `ReadFailed` after
+three attempts. Fixtures:
+`tests/fixtures/wasi-files.crk`, `tests/test_wasi_files.py`.
 
 Reading into an allocator. `read_stream` and `read_all` are
 `allocator_read_stdin(mut space, failed, too_large)` and
@@ -2426,7 +2481,8 @@ type: a borrowed callable that the callee may call or pass on to another
   `ref fn` parameter replaced by those captures, and `f(x)` in the clone is
   a direct call. The environment is the call's own arguments: no allocation
   and no indirect call. A `ref` capture of a number or `bool` is passed by
-  value, since the borrow already forbids writes during the call.
+  value, since the borrow already forbids writes during the call. The number of such
+  copies has no limit; a chain of them without end is E183 ("Copies without end").
 - Unlike thin `fn` values (E711), a `ref fn` type may take and return any
   value type, including records, slices and `E!T`, since every call is direct.
 - `try` in the body returns from the closure.
@@ -2552,7 +2608,7 @@ with the base program. Existing move rules apply after substitution: `move` on
 copyable T copies without consuming its source, and an owning T requires explicit transfer. See the
 [generic function contract](docs/reference/generic-functions.md).
 
-A compilation admits 256 distinct instances, at most 64 concrete storage levels for a layout involving generic data, and 4096 characters per generic display name. Exceeding these bounds produces E183. Declaration cycles, including expanding dependencies in unused templates, are rejected. The [generic data contract](docs/reference/generic-data-contract.md) specifies identity, admission and storage behavior.
+A compilation admits any number of distinct instances ("Copies without end"), at most 64 concrete storage levels for a layout involving generic data, and 4096 characters per generic display name. Exceeding these bounds produces E183. Declaration cycles, including expanding dependencies in unused templates, are rejected. The [generic data contract](docs/reference/generic-data-contract.md) specifies identity, admission and storage behavior.
 
 ## Slabs and ids
 

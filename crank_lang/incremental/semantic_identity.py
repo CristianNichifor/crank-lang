@@ -123,21 +123,19 @@ def canonical_substitution(value, data=None, *, _depth=0):
         return ('int', value)
     if type(value) is Ty:
         if value.name.startswith('@data_'):
-            if data is None:
+            if data is None or value.name not in data.applications:
                 return None
-            for (name, arguments), instance in data.instances.items():
-                if type(instance) is Ty and instance.name == value.name:
-                    declaration = data.declarations.get(name)
-                    source_id = (declaration.attrs.get('source_declaration_id')
-                                 if declaration is not None else None)
-                    if source_id is None:
-                        return None
-                    canonical_arguments = tuple(canonical_substitution(arg, data, _depth=_depth + 1)
-                                                for arg in arguments)
-                    if any(argument is None for argument in canonical_arguments):
-                        return None
-                    return ('data-instance', source_id, canonical_arguments)
-            return None
+            name, arguments = data.applications[value.name]
+            declaration = data.declarations.get(name)
+            source_id = (declaration.attrs.get('source_declaration_id')
+                         if declaration is not None else None)
+            if source_id is None:
+                return None
+            canonical_arguments = tuple(canonical_substitution(arg, data, _depth=_depth + 1)
+                                        for arg in arguments)
+            if any(argument is None for argument in canonical_arguments):
+                return None
+            return ('data-instance', source_id, canonical_arguments)
         size = value.size
         if size is not None:
             if type(size) is int:

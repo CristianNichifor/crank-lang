@@ -139,17 +139,16 @@ export extern "C" fn sample()->i32 { if yes() {return read()} return 0 }''',
             self.assertIn(diagnostics[0].code, ('E102','E130','E204'))
             self.assertEqual(Path(diagnostics[0].token.file).name, 'library.crk')
 
-    def test_function_and_data_budgets_are_separate_and_cache_hits_are_free(self):
+    def test_repeated_uses_share_one_copy_of_function_and_data(self):
         def unit(count):
             lines = [BOX, 'fn touch(comptime T:Type,x:Box(T)){}']
             for i in range(count):
                 lines.append(f'type Item{i} {{}}')
                 lines.append(f'fn use{i}(x:Box(Item{i})){{touch(Item{i},x) touch(Item{i},x)}}')
             return '\n'.join(lines)
-        ir = lower(self.checked(unit(256)))
-        self.assertEqual(len(ir.functions), 512)
-        self.assertEqual(sum('display_name' in r.attrs for r in ir.records.values()), 256)
-        self.assertEqual(self.diagnostic(unit(257)).code, 'E183')
+        ir = lower(self.checked(unit(300)))
+        self.assertEqual(len(ir.functions), 600)
+        self.assertEqual(sum('display_name' in r.attrs for r in ir.records.values()), 300)
 
     def test_unused_symbolic_data_consume_no_concrete_instances(self):
         definitions = '\n'.join(f'fn unused{i}(comptime T:Type, x:Box(T)){{}}' for i in range(257))
@@ -198,14 +197,15 @@ export extern "C" fn sample()->i32 { if yes() {return read()} return 0 }''',
                     lower(checker)
                 self.assertEqual(err.exception.diagnostic.code, 'E122')
 
-    def test_base_and_specialization_share_total_data_budget(self):
+    def test_base_and_specialization_share_data_instances(self):
         base = BOX + '\n'.join(f'type Item{i} {{}} fn use{i}(x:Box(Item{i})){{}}'
                                for i in range(255))
         body = 'fn make(comptime T:Type, x:T){let b=Box(T){value:x}}'
         src = base + '\n' + body + '\nfn main(){make(Item0,Item0{}) make(bool,true)}'
         ir = lower(self.checked(src))
         self.assertEqual(sum('display_name' in r.attrs for r in ir.records.values()), 256)
-        self.assertEqual(self.diagnostic(src + '\nfn extra(){make(i32,1)}').code, 'E183')
+        ir = lower(self.checked(src + '\nfn extra(){make(i32,1) make(bool,false)}'))
+        self.assertEqual(sum('display_name' in r.attrs for r in ir.records.values()), 257)
 
     def test_runtime_ir_contains_only_concrete_types_and_function_operands(self):
         ir = lower(self.checked(BOX + REPLY + """

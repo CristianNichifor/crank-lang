@@ -1,0 +1,26 @@
+// No limit on copies: 300 of functions and 288 of generic data.
+type Pair(comptime A: Type, comptime B: Type) { a: A, b: B }
+enum Maybe(comptime T: Type) { None, Some(T) }
+
+fn count(comptime T: Type, value: Maybe(T)) -> i32 {
+    match value {
+        Maybe.None { return 1 }
+        Maybe.Some(_) { return 0 }
+    }
+}
+
+fn pair(comptime A: Type, comptime B: Type) -> i32 { return count(Maybe(Pair(A, B)).None) }
+
+fn row(comptime A: Type) -> i32 {
+    return pair(A, i8) + pair(A, i16) + pair(A, i32) + pair(A, i64) + pair(A, u8) + pair(A, u16)
+    + pair(A, u32) + pair(A, u64) + pair(A, f32) + pair(A, f64) + pair(A, bool) + pair(A, str)
+}
+
+fn rows() -> i32 {
+    return row(i8) + row(i16) + row(i32) + row(i64) + row(u8) + row(u16)
+    + row(u32) + row(u64) + row(f32) + row(f64) + row(bool) + row(str)
+}
+
+test "each copy answers once" { assert_eq(rows(), 144) }
+
+fn main() { print(rows()) }

@@ -42,7 +42,7 @@ class NativeUnitMaterializationTests(unittest.TestCase):
 
         def fake_run(command, **kwargs):
             if "-c" in command:
-                source_path = Path(command[command.index("-c") + 1])
+                source_path = kwargs["cwd"] / command[command.index("-c") + 1]
                 source = source_path.read_text()
                 if "int main" in source:
                     events.append(("compile", "entry"))
@@ -88,12 +88,12 @@ class NativeUnitMaterializationTests(unittest.TestCase):
                     include + "int main(void) { return alpha() + zeta() - 3; }\n",
                 ]
                 for unit, source in zip(receipt["units"], expected_sources):
-                    self.assertEqual((output / ".native-cache" / (unit["key"] + ".c")).read_text(), source)
+                    name = native_build.content_key([unit["module"], source]) + ".c"
+                    self.assertEqual((output / ".native-cache" / name).read_text(), source)
                     expected_key = native_build.content_key({
                         "base": {
                             "format": native_build.FORMAT,
-                            "command": ["cc", "-o", "program", "-fPIC",
-                                        f"-fdebug-prefix-map={output / '.native-cache'}={output}"],
+                            "command": ["cc", "-o", "program", "-fPIC", native_build.DEBUG_FOLDER],
                             "tool": {"tool": "test"}, "link": {"options": []},
                             "dependencies": [],
                         },
@@ -140,7 +140,7 @@ class NativeUnitMaterializationTests(unittest.TestCase):
                 failure = RuntimeError("synthetic compiler failure")
 
                 def failing_run(command, **kwargs):
-                    if "-c" in command and "int alpha" in Path(command[command.index("-c") + 1]).read_text():
+                    if "-c" in command and "int alpha" in (kwargs["cwd"] / command[command.index("-c") + 1]).read_text():
                         self.assertNotIn(("materialize", "zeta"), events)
                         events.append(("compile-failed", "alpha"))
                         raise failure

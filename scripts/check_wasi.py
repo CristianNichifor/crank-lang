@@ -29,21 +29,23 @@ def wasmtime_package():
     return True
 
 
-def wasi_command(module, args=(), env=()):
+def wasi_command(module, args=(), env=(), folder=None, guest="."):
     """Wasmtime first (the Python package CI pins, then the CLI), Node's node:wasi last.
 
-    The guest sees args after the program name and only the env pairs given here."""
+    The guest sees args after the program name, only the env pairs given here and
+    no directory but folder, under the name guest."""
     pairs = [f"{key}={value}" for key, value in env]
+    given = [f"--dir={folder}::{guest}"] if folder is not None else []
     if wasmtime_package():
         return [sys.executable, str(Path(__file__).resolve()), "--run", str(module),
-                *[f"--env={pair}" for pair in pairs], "--", *args]
+                *[f"--env={pair}" for pair in pairs], *given, "--", *args]
     wasmtime = shutil.which("wasmtime")
     if wasmtime:
-        return [wasmtime, "run", *[f"--env={pair}" for pair in pairs], str(module), *args]
-    return ["node", str(ROOT / "tools" / "wasi-run.mjs"), *[f"--env={pair}" for pair in pairs], str(module), *args]
+        return [wasmtime, "run", *[f"--env={pair}" for pair in pairs], *given, str(module), *args]
+    return ["node", str(ROOT / "tools" / "wasi-run.mjs"), *[f"--env={pair}" for pair in pairs], *given, str(module), *args]
 
 
-def run_module(module, args=(), env=()):
+def run_module(module, args=(), env=(), folders=()):
     """Run one WASI command module under the wasmtime package with this process's stdio."""
     import wasmtime
     engine = wasmtime.Engine()
@@ -61,6 +63,8 @@ def run_module(module, args=(), env=()):
         config.stdin_file = str(stdin)
         config.stdout_file = str(stdout)
         config.stderr_file = str(stderr)
+        for folder in folders:
+            config.preopen_dir(*folder.split("::", 1))
         store.set_wasi(config)
         instance = linker.instantiate(store, wasmtime.Module.from_file(engine, str(module)))
         trapped = None
@@ -112,10 +116,11 @@ def main():
     parser.add_argument("--json", help="write the report here")
     parser.add_argument("--run", metavar="MODULE", help=argparse.SUPPRESS)
     parser.add_argument("--env", action="append", default=[], help=argparse.SUPPRESS)
+    parser.add_argument("--dir", action="append", default=[], help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.run:
         # With --run the positional words are the guest's program arguments.
-        return run_module(args.run, args.examples, args.env)
+        return run_module(args.run, args.examples, args.env, args.dir)
     examples = [Path(p) for p in args.examples] or sorted((ROOT / "examples").glob("*.crk"))
     with tempfile.TemporaryDirectory(prefix="uni-wasi-") as scratch:
         with ThreadPoolExecutor(args.jobs) as pool:

@@ -181,7 +181,7 @@ This makes a wrong reuse impossible only as far as the recording is complete, so
 | --- | --- | --- |
 | Names `m3__push`, numbered in traversal order (modules.py:655) | one new import renames later modules | **done** in slice B: the emitted C is named after the module path |
 | Generic instances | created by importers, grouped in the file that defines the generic | store each by generic hash and arguments; the program step emits each once |
-| Limit of 256 specialisations | counted per program | count in the program step; same error |
+| Chains of copies without end (E183) | a chain may cross modules | the step that creates the instances keeps which copy asked for which; same error |
 | Call counts for single-call inlining (backend.py:464) | depends on every caller | modules store call edges; the program step decides and only adds the `UNI_SINGLE_CALL` mark. Function text is stored without it |
 | Shared or static linkage, inline leaves (backend.py:2640 to 2710) | depends on references from other modules | modules store reference sets; the program step decides |
 | Spawn batches and costs | read callee bodies through all calls | the facts `task safe` and `cost`; the batch is local to its function |

@@ -1,0 +1,10 @@
+// expect: E183
+fn f(comptime T: Type, n: usize) -> usize {
+    if n == 0 { return 0 }
+    return g(Buffer(T), n - 1) + g([]T, n - 1)
+}
+fn g(comptime T: Type, n: usize) -> usize {
+    if n == 0 { return 1 }
+    return f(T, n - 1) + f([]T, n - 1)
+}
+fn main() { print(f(i32, 3)) }

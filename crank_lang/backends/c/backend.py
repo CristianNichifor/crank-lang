@@ -119,6 +119,7 @@ _C_INVALID_ORDERS = {"load": frozenset({"release", "acq_rel"}), "store": frozens
 UNUSED_LOCAL = re.compile(r"^(\s+)(?=[A-Za-z_][\w ]*\**\s*\b(u_\w+) = )", re.M)
 UNUSED_PARAMETER = re.compile(r"\b(arg_\w+)(?=[,)])")
 IDENTIFIER = re.compile(r"[A-Za-z_]\w*")
+LINE_MARK = "\0"  # in no C text: c_string escapes it
 
 
 def mark_unused_names(body):
@@ -260,7 +261,37 @@ class CBackend(NativeBoundsFacts):
             self.trap_site = outer
     def line(self, text):
         if self.no_trap: reject_trap_site(text, self.trap_site)
+        if self.debug_lines: text = self.mark_line(text)
         self.lines.append("    " * self.indent + text)
+    # A debug build maps its C to source lines for a debugger. Each C line ends in a mark
+    # until the text is complete, so whatever reads or moves it in between sees no #line.
+    debug_lines = False
+    def mark_line(self, text):
+        token = self.trap_site.token
+        if not token.file or token.line < 1: return text
+        if token.file not in self.line_files:
+            self.source_site()  # names the file as a trap report does
+            self.line_files[token.file] = len(self.line_files), c_string(self.report_files[token.file])
+        mark = f"{LINE_MARK}{token.line}:{self.line_files[token.file][0]}"
+        return text.replace("\n", mark + "\n") + mark
+    def with_debug_lines(self, text):
+        """text with a #line before each marked line, and one that ends the marked lines."""
+        if not self.debug_lines: return text
+        names = [name for _, name in self.line_files.values()]
+        lines, file, following = [], None, None
+        for line in text.split("\n"):
+            line, marked, mark = line.partition(LINE_MARK)
+            if marked:
+                number, _, index = mark.partition(":")
+                number = int(number)
+                if index != file: lines.append(f"#line {number} {names[int(index)]}")
+                elif number != following: lines.append(f"#line {number}")
+                file, following = index, number + 1
+            elif file is not None:
+                lines.append('#line 1 "generated.c"')
+                file = None
+            lines.append(line)
+        return "\n".join(lines)
     # Hosted debug builds name the code and source line of a failed
     # check (c_trap_report.h); build() turns this on before generate().
     trap_reports = False
@@ -268,7 +299,7 @@ class CBackend(NativeBoundsFacts):
     trap_hook = release_reports = False
     source_folder, source_collections = None, ()
     def report_traps(self):
-        self.trap_reports, self.report_files = True, {}
+        self.trap_reports, self.report_files, self.line_files = True, {}, {}
         self.expr, self.place = self.site_expr, self.site_place
     def site_place(self, n):
         outer, self.trap_site = self.trap_site, n
@@ -443,7 +474,9 @@ class CBackend(NativeBoundsFacts):
             # inlining and cost binary-trees 1.8% instructions.
             restrict = "restrict " if ty.name in PYCTYPES else ""
             pointer = f" *{restrict}" if p.attrs["mutable"] and ty.name != "slice" else " "
-            if p.attrs.get("readonly"):
+            if p.attrs["binding"] in self.passed_buffers(fn):
+                params.append(f"{self.ctype(ty.elem)} *data_{p.value}, uni_u64 len_{p.value}")
+            elif p.attrs.get("readonly"):
                 params.append(f"const {self.ctype(ty)} *arg_{p.value}")
             else:
                 params.append(f"{self.ctype(ty)}{pointer}arg_{p.value}")
@@ -462,6 +495,72 @@ class CBackend(NativeBoundsFacts):
         elif fn.value in self.typed_word_results:
             result = f"UNI_CRES({result})"
         return f"{linkage}{result} {self.function_symbols[fn.value]}({', '.join(params) or 'void'})"
+    # Integer argument registers of the x86-64 C calling convention.
+    ARGUMENT_REGISTERS = 6
+    def passed_buffers(self, fn):
+        """Bindings of the read-only buffer and slab parameters passed as data and length.
+
+        A pointer to the caller's descriptor makes every call of a recursive
+        reader load data again, and the caller keep the descriptor in memory.
+        Only a parameter whose uses need no descriptor qualifies: an element,
+        the length, a view, or an argument that is passed the same way. The
+        borrow is shared for the whole call, so no one changes either word.
+        """
+        if "_passed_buffers" not in self.__dict__:
+            from crank_lang.semantics.arena_provenance import walk
+            functions = self.ir.functions
+            kept = {fn.value for fn in self.ir.tests} | self.native_shared_functions
+            def found(reader):
+                return {p.attrs["binding"] for p in reader.attrs["params"]
+                        if p.attrs.get("readonly") and p.attrs["type"].name == "buffer"}
+            nodes = {name: list(walk(reader)) for name, reader in functions.items()
+                     if name not in kept and found(reader)}
+            if nodes:
+                for caller in functions.values():
+                    for n in walk(caller):
+                        if n.kind == "function_ref": nodes.pop(n.value, None)
+            passed = {}
+            for name in nodes:
+                reader = functions[name]
+                words = [2 if p.attrs["binding"] in found(reader) or (p.attrs["type"].name in {"slice", "str"}
+                                                                   and not p.attrs.get("readonly")) else 1
+                         for p in reader.attrs["params"]]
+                hidden = (reader.attrs["return"].name not in CTYPES) + (reader.attrs.get("using") is not None)
+                if sum(words) + hidden <= self.ARGUMENT_REGISTERS: passed[name] = found(reader)
+            changed = True
+            while changed:
+                changed = False
+                for name, bindings in passed.items():
+                    needed = self.descriptor_uses(nodes[name], bindings, passed)
+                    if needed:
+                        bindings -= needed
+                        changed = True
+            self._passed_buffers = passed
+        return self._passed_buffers.get(fn.value, ())
+    def passed_positions(self):
+        """What a caller's text depends on: each function and its parameters passed as two words."""
+        return tuple((name, i) for name, fn in self.ir.functions.items()
+                     for i, p in enumerate(fn.attrs["params"]) if p.attrs["binding"] in self.passed_buffers(fn))
+    def descriptor_uses(self, nodes, bindings, passed):
+        """The bindings with a use that needs the descriptor itself."""
+        uses = dict.fromkeys(bindings, 0)
+        def count(node, step):
+            if node.kind == "name" and node.attrs.get("binding") in uses: uses[node.attrs["binding"]] += step
+        for node in nodes:
+            count(node, 1)
+            if node.kind == "index" or (node.kind == "member" and node.value == "len"):
+                count(node.children[0], -1)
+            elif node.kind == "call":
+                name, args = self.ir.call_parts(node)
+                if name == "view": count(args[0], -1)
+                elif name in passed:
+                    for p, arg in zip(self.ir.functions[name].attrs["params"], args):
+                        if p.attrs["binding"] in passed[name]: count(arg, -1)
+        return {binding for binding, left in uses.items() if left}
+    def passed_argument(self, fn, parameter, value):
+        """The C arguments for one parameter; value is its address when it is read-only."""
+        if parameter.attrs["binding"] in self.passed_buffers(fn): return f"({value})->data, ({value})->len"
+        return value
     # IR nodes of the largest borrowed lookup that is always inlined.
     LOOKUP_NODES = 96
     def borrowed_lookup(self, fn):
@@ -1809,6 +1908,7 @@ class CBackend(NativeBoundsFacts):
                 result = self.temporary(ty, f"{import_name(fn)}({', '.join(arguments)})")
                 self.line("uni_foreign_depth--;")
                 return result
+            values = [self.passed_argument(fn, p, value) for p, value in zip(fn.attrs["params"], values)]
             cap = fn.attrs.get("using")
             if cap: values.append(next(v for c,v in reversed(self.caps) if c == cap))
             return self.temporary(ty, self.internal_call(name, f"{self.function_symbols[name]}({', '.join(values)})"))
@@ -2179,23 +2279,26 @@ class CBackend(NativeBoundsFacts):
                   for arg, param, by_address in zip(args, params, readonly)]
         local = self.fresh(n.value)
         frame = self.fresh("task_frame")
-        key = sha256(f"{self.lines[0]}|{frame}".encode()).hexdigest()[:12]
+        key = sha256(f"{self.lines[0].partition(LINE_MARK)[0]}|{frame}".encode()).hexdigest()[:12]
         symbol = self.function_symbols[name]
         fields = "".join(f" const {self.ctype(param)} *a{i};" if by_address else f" {self.ctype(param)} a{i};"
                          for i, (param, by_address) in enumerate(zip(params, readonly)))
-        forwarded = ", ".join(f"f->a{i}" for i in range(len(params)))
+        def call(arguments):
+            passed = (self.passed_argument(fn, p, argument) for p, argument in zip(fn.attrs["params"], arguments))
+            return self.internal_call(name, f"{symbol}({', '.join(passed)})")
+        forwarded = call([f"f->a{i}" for i in range(len(params))])
         self.lines.insert(0, "\n".join([
             "#if UNI_THREADS",
             f"typedef struct {{ uni_task task;{fields} {self.ctype(ty)} result; }} uni_task_frame_{key};",
             f"static void uni_task_run_{key}(uni_task *t) {{ uni_task_frame_{key} *f = (uni_task_frame_{key} *)t; "
-            f"f->result = {self.internal_call(name, f'{symbol}({forwarded})')}; }}",
+            f"f->result = {forwarded}; }}",
             TASK_THUNK_END]))
         self.line(f"{self.ctype(ty)} {local};")
         self.line("#if UNI_THREADS")
         initial = "".join(f", .a{i}={value}" for i, value in enumerate(values))
         self.line(f"uni_task_frame_{key} {frame} = {{.task={{uni_task_run_{key}, 0}}{initial}}};")
         self.line("#else")
-        self.line(f"{local} = {self.internal_call(name, f'{symbol}({chr(44).join(values)})')};")
+        self.line(f"{local} = {call(values)};")
         self.line("#endif")
         for value, param, by_address in zip(values, params, readonly):
             if not by_address: self.clear(value, param)  # the frame or the callee owns a moved argument now
@@ -2214,6 +2317,7 @@ class CBackend(NativeBoundsFacts):
         self.line("#endif")
 
     def stmt(self, n):
+        enclosing = self.trap_site
         if self.no_trap or self.trap_reports: self.trap_site = n
         stepped = self.stepped_facts(n)
         kept = self.drop_written_facts(n)
@@ -2226,6 +2330,8 @@ class CBackend(NativeBoundsFacts):
                 self.release_temporaries(scope, start)
         finally:
             learned = self.leave_statement(n, outer)
+            # What follows a nested statement, such as a cleanup, belongs to the enclosing one.
+            if self.debug_lines: self.trap_site = enclosing
         # Facts found inside a nested body never outlive it.
         self.learn_after_statement(n, kept | learned | stepped)
 
@@ -2614,7 +2720,7 @@ class CBackend(NativeBoundsFacts):
             emission_environment = (
                 self.profile, self.region_enabled, self.region_only,
                 self.arena_enabled, self.authority_enabled, self.provider_enabled,
-                tuple(self.function_symbols.items()), tuple(sorted(self.external_functions)),
+                tuple(self.function_symbols.items()), tuple(sorted(self.external_functions)), self.passed_positions(),
                 self.trap_reports, self.release_reports, self.source_folder, self.concurrent)
             self._function_emission_reuse.set_environment(emission_environment)
         for index, fn in enumerate(self.ir.functions.values()):
@@ -2669,10 +2775,22 @@ class CBackend(NativeBoundsFacts):
                 for p in fn.attrs["params"]:
                     self.env[p.value] = f"(*arg_{p.value})" if p.attrs.get("readonly") or (p.attrs["mutable"] and p.attrs["type"].name != "slice") else f"arg_{p.value}"
                 self.slice_length_facts = [self.env[p.value] for p in fn.attrs["params"] if p.attrs["type"].name == "slice"]
+                descriptors = []
+                for p in fn.attrs["params"]:
+                    if p.attrs["binding"] not in self.passed_buffers(fn): continue
+                    self.env[p.value] = f"arg_{p.value}"
+                    descriptors.append(f"    const {self.ctype(p.attrs['type'])} arg_{p.value} __attribute__((unused)) = "
+                                       f"{{.data=data_{p.value}, .len=len_{p.value}}};")
                 if fn.attrs.get("using"): self.caps=[(fn.attrs["using"],"u_context")]
                 self.public_entry = fn.value in self.external_functions
+                if self.debug_lines: self.trap_site = fn
                 self.line(signature)
+                header = self.lines[-1]
                 self.block(fn.children)
+                if descriptors:
+                    if self.debug_lines: descriptors = map(self.mark_line, descriptors)
+                    body_start = self.lines.index(header) + 2  # a spawn puts its thunk before the header
+                    self.lines[body_start:body_start] = descriptors
                 if self.return_type != VOID and diverges(fn.children) and not diverges(fn.children, loops=False):
                     # Only a while true keeps control from the end, which C cannot see through the emitted test.
                     self.lines.insert(-1, "    __builtin_unreachable();")
@@ -2923,19 +3041,22 @@ class CBackend(NativeBoundsFacts):
         scalars = [line for ty in self.layout_types() if ty not in self.types and ty.name not in self.small_integers
                    for line in self.layout_assertion(ty, "native64")]
         common, given = prologue(runtime_references)
-        self.native_header = runtime + "\n".join([pointers, *scalars, access_helpers]) + common
+        self.native_header = self.with_debug_lines(runtime + "\n".join([pointers, *scalars, access_helpers]) + common)
         self.native_modules = {}
+        # A name for each unit that holds no folder: its first C name, which is stable.
+        self.unit_names = {name: min(self.function_symbols[part[0].value] for part in parts)
+                           for name, parts in native_modules.items()}
         for name, parts in native_modules.items():
             parts = [part for part in parts if part[0].value not in header_inline]
             used = {fn.value for fn, _, _ in parts}.union(*(references[fn.value] for fn, _, _ in parts))
             local = [native_linkage(fn, signature) + ";" for fn, _, signature in parts if fn.value not in shared]
-            self.native_modules[name] = prologue(used, given)[0] + "\n".join(
-                local + [native_linkage(fn, body) for fn, body, _ in parts]) + "\n"
-        self.native_entry = prologue(entry_references, given)[0] + native_entry
+            self.native_modules[name] = self.with_debug_lines(prologue(used, given)[0] + "\n".join(
+                local + [native_linkage(fn, body) for fn, body, _ in parts]) + "\n")
+        self.native_entry = self.with_debug_lines(prologue(entry_references, given)[0] + native_entry)
         # A harness that replaces the entry needs what its own text uses.
-        self.declare_shared_for = lambda text: prologue(referenced(text), given)[0]
+        self.declare_shared_for = lambda text: self.with_debug_lines(prologue(referenced(text), given)[0])
         source="/* Generated from unified.typed-ir.v2. */\n"+prelude+"\n".join(signatures+bodies)+"\n"
-        return source,manifest
+        return self.with_debug_lines(source),manifest
 
 def referenced_names(text, named):
     """What `named` holds for each C name that occurs in `text`."""
@@ -3109,6 +3230,8 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
         trap_reports = (not optimize or emitter.release_reports) and profile == "hosted" and not no_trap
     if trap_reports:
         emitter.report_traps()
+        # C for another build system and release code name no place for a debugger.
+        emitter.debug_lines = not optimize and not emit
     with phase("emission"):
         source,manifest=emitter.generate()
     if wasi:
@@ -3301,8 +3424,11 @@ def _build_native(emitter, source, manifest, compiler, output, target, optimize,
         archive.unlink(missing_ok=True)
         archiver = shutil.which("llvm-ar") or shutil.which("ar")
         if not archiver: raise ValueError("ar or llvm-ar is required for --native-artifact static")
-        with phase("link"):
-            subprocess.run([archiver, "rcsD", str(archive), *map(str, objects)], check=True, capture_output=True, text=True, timeout=60)
+        with phase("link"), TemporaryDirectory(dir=output, prefix=".archive-") as members:
+            # The archive keeps the file name of its one object, and the cache names objects by machine.
+            [built] = objects
+            member = shutil.copyfile(built, Path(members) / "module.o")
+            subprocess.run([archiver, "rcsD", str(archive), str(member)], check=True, capture_output=True, text=True, timeout=60)
         return [archive]
     links = []
     objects = [*objects, *foreign_objects]
@@ -3424,14 +3550,14 @@ class _WasmBuild:
 
     FORMAT = "unified.wasm-module.v1"
 
-    def __init__(self, command, source, dest, cache, *, staging=None, published=None, published_cache=None):
+    def __init__(self, command, source, dest, cache, *, published_cache=None):
         self.published_cache = Path(published_cache) if published_cache is not None else None
         self.command, self.source, self.dest, self.cache = command, source, Path(dest), Path(cache)
-        # A staged build compiles in a temporary directory whose debug paths are
-        # remapped to the published output; key on the published paths so a
-        # staged build and a direct build of the same output share entries.
-        self.key_command = [arg.replace(staging, published) for arg in command] \
-            if staging is not None and published is not None and staging != published else command
+        # Clang runs in the folder of module.c and gets its bare name, so neither the
+        # module nor its key holds a folder. Only the output option does.
+        self.folder = self.dest.parent
+        output_index = command.index("-o")
+        self.key_command = command[:output_index] + command[output_index + 2:]
         self.error, self.reused = None, False
         self.stopped = threading.Event()
         self.thread = threading.Thread(target=self._run, name="uni-wasm", daemon=True)
@@ -3444,14 +3570,12 @@ class _WasmBuild:
         if self.stopped.is_set():
             raise RuntimeError("Wasm build cancelled")
         return subprocess.run(command, stdin=subprocess.DEVNULL, check=True, capture_output=True,
-                              text=True, timeout=60).stdout
+                              text=True, timeout=60, cwd=self.folder).stdout
 
     def _key(self):
         import os
         from crank_lang.backends.c.native_build import TOOL_ENV, content_key, digest_file, rule_prerequisites
-        output_index = self.command.index("-o")
-        compile_only = [arg for arg in self.command[:output_index] + self.command[output_index + 2:]
-                        if not arg.startswith("-Wl,")]
+        compile_only = [arg for arg in self.key_command if not arg.startswith("-Wl,")]
         scan = self._spawn([*compile_only, "-Wno-unused-command-line-argument",
                             "-M", "-MT", "wasm"])
         dependencies = rule_prerequisites(scan, compile_only)
@@ -3460,7 +3584,7 @@ class _WasmBuild:
         return content_key({
             "format": self.FORMAT, "command": self.key_command,
             "source": sha256(self.source.encode()).hexdigest(),
-            "dependencies": [(path, digest_file(path)) for path in dependencies],
+            "dependencies": [(path, digest_file(self.folder / path)) for path in dependencies],
             "compiler": [str(compiler), digest_file(compiler)],
             "linker": [str(Path(linker).resolve()), digest_file(Path(linker).resolve())] if linker else None,
             "environment": {name: os.environ.get(name) for name in TOOL_ENV},
@@ -3575,10 +3699,11 @@ def _build_artifacts(emitter, source, manifest, compiler, output, target, optimi
         declarations = [foreign_prototype(fn, fn.attrs["c_symbol"]) + ";" for fn in emitter.foreign_functions.values()]
         declarations += [c_export_prototype(emitter.ir.functions[name]) for name in emitter.c_exports]
         run_foreign_header_probe(compiler, declarations, emitter.c_records, foreign_headers, output)
-    common=[compiler,"-std=c11","-O2" if optimize else "-O0","-g","-ffp-contract=off","-fno-fast-math","-Wall","-Werror","-Wno-unused-variable","-Wno-unused-function",
+    # An optimized build records lines but no variables. Clang 22 keeps the value of
+    # every variable it removes as an expression, and in a long function those grow
+    # with each step: 80 checked additions in a row took InstCombine 60 s, not 0.3 s.
+    common=[compiler,"-std=c11",*(["-O2","-gline-tables-only"] if optimize else ["-O0","-g"]),"-ffp-contract=off","-fno-fast-math","-Wall","-Werror","-Wno-unused-variable","-Wno-unused-function",
             "-Wno-infinite-recursion",str(cfile)]  # E712 reports these at the source, on every backend
-    if debug_dir is not None:
-        common.append(f"-fdebug-prefix-map={output}={debug_dir}")
     artifacts=[cfile,output/"module.h",output/"module.json",output/"module.ir.json",output/"module.layouts.json"]
     if emitter.foreign_functions or emitter.provider_enabled:
         artifacts.append(output / "module.imports.h")
@@ -3592,7 +3717,8 @@ def _build_artifacts(emitter, source, manifest, compiler, output, target, optimi
     wasm_build = None
     if target in {"wasm","both"}:
         wasm_dest = output/"module.wasm"
-        wasm_command = [*common, "--target=wasm32", "-ffreestanding", "-fno-builtin", "-nostdlib",
+        from crank_lang.backends.c.native_build import DEBUG_FOLDER
+        wasm_command = [str(Path(compiler).absolute()), *common[1:-1], cfile.name, DEBUG_FOLDER, "--target=wasm32", "-ffreestanding", "-fno-builtin", "-nostdlib",
                         "-Wl,--no-entry", "-Wl,--export-memory",
                         *(f'-Wl,--export={v["symbol"]}' for v in manifest.values() if "c_export" not in v)]
         if emitter.trap_reports and not emitter.release_reports:
@@ -3605,7 +3731,7 @@ def _build_artifacts(emitter, source, manifest, compiler, output, target, optimi
             # static data rounded up to pages, which the heap reserve adds to.
             with phase("Clang Wasm compile/link"):
                 subprocess.run([*wasm_command, "-o", str(wasm_dest)], check=True,
-                               capture_output=True, text=True, timeout=60)
+                               capture_output=True, text=True, timeout=60, cwd=output)
             wasm_memory_pages = memory_limit_pages(memory_limit, wasm_initial_pages(wasm_dest.read_bytes()))
         if wasm_memory_pages is not None:
             size = wasm_memory_pages * WASM_PAGE_BYTES
@@ -3614,7 +3740,6 @@ def _build_artifacts(emitter, source, manifest, compiler, output, target, optimi
         # build publishes only after every requested artifact succeeded.
         wasm_build = _WasmBuild([*wasm_command, "-o", str(wasm_dest)], source, wasm_dest,
                                 output/".native-cache"/WASM_MODULE_CACHE,
-                                staging=str(output), published=str(debug_dir or output),
                                 published_cache=Path(debug_dir or output)/".native-cache"/WASM_MODULE_CACHE)
     try:
         if target in {"native","both"}:

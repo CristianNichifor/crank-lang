@@ -136,7 +136,7 @@ These come from the owner and are not reopened:
 | T5 | Fuzzing and benchmarks of user code | libFuzzer | `cargo fuzz`, `criterion` | `go test -fuzz`, `-bench` | `std.testing.fuzz` (0.14) | **none** (the benchmark gate is for the compiler) | **br** `feat/uni-profile` (`crank profile`, native instruction counts) | T4 |
 | T6 | Formatter | clang-format | rustfmt | gofmt | `zig fmt` | **none** | **br** `feat/formatter` (`crank fmt`) | none once merged |
 | T7 | Language server | clangd | rust-analyzer | gopls | zls | **none** | **br** `feat/crank-lsp` (`crank lsp`: diagnostics, navigation, hover, rename, completion, formatting), `feat/crank-lsp-2` | none once merged |
-| T8 | Debugger support | DWARF | DWARF + pretty printers | DWARF + Delve | DWARF | **none** | **br** `feat/debug-lines` (`#line` directives: gdb/lldb, `addr2line`, sanitizers name `.crk` lines; Clang Wasm DWARF lines) | T5 |
+| T8 | Debugger support | DWARF | DWARF + pretty printers | DWARF + Delve | DWARF | **dev**: `#line` in debug builds of native code and Clang Wasm, so gdb names `.crk` lines | **none** | T5 |
 | T9 | Documentation generator | Doxygen | rustdoc | go doc | `zig build-lib -femit-docs` (autodoc) | **none**; `//` comments only | **des** `docs/design-tooling` section 5 (per LANGUAGE-GAPS 3.11) | T6 |
 | T10 | Profiling | perf, gprof | perf, `cargo flamegraph` | pprof | perf, Tracy | **dev**: compiler profiling (docs/guides/profiling.md, docs/guides/compiler-profile.md) | **br** `feat/uni-profile` | T4 |
 | T11 | Sanitizers | ASan, UBSan, TSan | Miri, sanitizers | race detector | safety checks in Debug/ReleaseSafe | **dev**: checked semantics (traps) | **br** `feat/kernel-k0` (UBSan, reproducible C), `feat/parallel-alloc` (TSan) | none |
@@ -473,7 +473,7 @@ driven by tooling (libFuzzer on native), `bench_NAME` driven by
 instruction profiles. *Effort:* M (selection, traps, parameters) + M (fuzz,
 bench).
 
-**T5. Debugger.** *Design:* `feat/debug-lines` gives source lines. Missing:
+**T5. Debugger.** Debug builds give source lines, except on Direct Wasm. Missing:
 source names and types. Emit C locals under their `.crk` names (prefix only
 on collision) and ship a gdb/lldb Python pretty-printer file for `str`,
 views, buffers and enums, generated from the layout tables. Direct Wasm gets

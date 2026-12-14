@@ -8,7 +8,7 @@ Arguments can be numeric types, bool, str, ordinary nominal record or enum types
 
 The identity of a specialization consists of its resolved declaration and the ordered concrete arguments. Two modules can declare different types with identical display names. A diamond import of one declaration preserves its identity. Private declarations remain private, including when a source identifier resembles a compiler-generated name. A type parameter belongs to its declaring scope.
 
-The compiler shares repeated instances. A compilation admits at most 256 distinct data instances, including instances reached while substituting fields. Future uses of an existing instance consume no additional slots. A concrete storage type involving an instance admits at most 64 nested storage levels. Each displayed specialization name admits at most 4096 characters, including punctuation. Exceeding any of these bounds produces E183. The compiler rejects direct, mutual and expanding declaration cycles even in unused templates. It validates every concrete argument and substituted field, including the element rules of Buffer. Source diagnostics identify a location deterministically.
+The compiler shares repeated instances. The number of distinct data instances has no limit. A concrete storage type involving an instance admits at most 64 nested storage levels. Each displayed specialization name admits at most 4096 characters, including punctuation. Exceeding either bound produces E183. The compiler rejects direct, mutual and expanding declaration cycles even in unused templates. It validates every concrete argument and substituted field, including the element rules of Buffer. Source diagnostics identify a location deterministically.
 
 ## Values and storage
 

@@ -1,0 +1,35 @@
+module main
+
+import "core:dir"
+import "core:fs"
+import "core:host" as core_host
+import "core:io"
+
+error Failure { include fs.Error, include io.Error }
+
+// Walks the working directory twice: without and with the hidden names.
+fn main(host: core_host.Host) -> Failure!void {
+    let root = try dir.open_working(host.files)
+    defer dir.discard(move root)
+    try show(host.stdout, root, dir.Hidden.Skip)
+    try show(host.stdout, root, dir.Hidden.Visit)
+    return
+}
+
+fn show(output: ref core_host.Stream, root: ref core_host.DirCap, hidden: dir.Hidden) -> Failure!void {
+    mut space = system_allocator()
+    mut walk = try dir.walk(mut space, hidden)
+    while true {
+        match try dir.next_file(root, mut space, mut walk) {
+            dir.Found.File { file } { try io.write_stream(output, file) }
+            dir.Found.Unread { folder, why } {
+                try io.write_stream(output, folder)
+                try io.write_stream(output, ": ")
+                try io.write_stream(output, view(error_message(why)))
+            }
+            dir.Found.End { break }
+        }
+        try io.write_stream(output, "\n")
+    }
+    return try io.write_stream(output, "end\n")
+}

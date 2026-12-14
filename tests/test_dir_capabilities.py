@@ -14,6 +14,7 @@ from crank_lang.frontend.frontend import Fault
 ROOT = Path(__file__).resolve().parents[1]
 BACKENDS = ('interpreter', 'native', 'wasm', 'direct-wasm')
 FIXTURE = ROOT / 'tests/fixtures/host-dir.crk'
+WALK = ROOT / 'tests/fixtures/dir-walk.crk'
 REJECTED = {'host-dir-forged': 'E141', 'host-dir-open-direct': 'E204', 'host-dir-raw-path': 'E400',
             'host-dir-closed-twice': 'E160', 'host-dir-not-closed': 'E331',
             'host-dir-typed-try-leaks': 'E331', 'path-forged': 'E401'}
@@ -77,13 +78,22 @@ class DirCapabilityTests(unittest.TestCase):
                 self.assertEqual(run.returncode, 0, run.stderr.decode())
                 self.assertEqual(run.stdout, EXPECTED)
 
-    def test_wasi_build_is_refused(self):
-        for backend in ('clang', 'direct'):
+    @unittest.skipIf(os.geteuid() == 0, 'root can list every directory')
+    def test_a_walk_agrees_on_all_backends(self):
+        skipped = ('a', 'a:b', 'plain.txt', 'closed: permission denied', 'odd:name: invalid path', 'sub/z.txt',
+                   'sub/inner/deep.txt', 'end')
+        visited = ('.first', *skipped[:3], '.git/config', *skipped[3:-1], 'sub/inner/.rc/x', 'end')
+        for backend in BACKENDS:
             with self.subTest(backend=backend), tempfile.TemporaryDirectory() as folder:
-                run = crank('build', '--target', 'wasm', '--wasm-backend', backend, '--wasi', '-o', folder, FIXTURE)
-                self.assertNotEqual(run.returncode, 0)
-                self.assertIn(b'E215 --wasi module imports env.dir_', run.stderr)
-                self.assertNotIn(b'Traceback', run.stderr)
+                root = build_tree(folder)
+                for name in ('.git', 'odd:name', 'closed', 'sub/inner/.rc'): (root / name).mkdir()
+                for name in ('.git/config', '.first', 'odd:name/x', 'closed/x', 'sub/z.txt', 'sub/inner/.rc/x'): (root / name).touch()
+                (root / 'closed').chmod(0)
+                self.addCleanup(lambda at=root / 'closed': at.exists() and at.chmod(0o700))
+                run = crank('run', '--backend', backend, WALK, cwd=root)
+                (root / 'closed').chmod(0o700)
+                self.assertEqual((run.returncode, run.stdout.decode()), (0, ''.join(f'{line}\n' for line in skipped + visited)),
+                                 run.stderr.decode())
 
     def test_hosts_refuse_an_unparsed_path(self):
         # The guest only sends parsed paths; each host still checks the names.
@@ -143,7 +153,7 @@ fn main(host: core_host.Host) -> Error!void {
                 run = subprocess.run(['node', '--input-type=module', '-e', script, (ROOT / 'runtime/js/wasm-runtime.mjs').as_uri(),
                                       str(Path(folder) / 'module.wasm')], capture_output=True, timeout=300)
                 self.assertEqual(run.returncode, 1, run.stderr.decode())
-                self.assertEqual(run.stdout, b'files are not available\n')
+                self.assertEqual(run.stdout, b'the host gives the program no file access\n')
 
     def test_forging_and_raw_paths_are_rejected(self):
         for name, code in REJECTED.items():

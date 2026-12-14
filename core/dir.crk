@@ -2,6 +2,7 @@ module core.dir
 
 import "core:host"
 import "core:fs"
+import "core:owned_list"
 import "core:path"
 
 // Directories as capabilities: whoever holds a DirCap can read beneath it and
@@ -87,8 +88,95 @@ export fn kind(list: ref Entries, index: usize) -> Kind {
     return Kind.Other
 }
 
+// Whether a walk visits the names that start with ".".
+pub enum Hidden { Skip, Visit }
+
+// What a walk found. A path starts beneath the directory of the walk; it is
+// raw bytes, like a name, so path.parse may refuse it.
+pub enum Found {
+    File { file: Buffer(u8) },
+    // A directory that cannot be listed; the walk goes on after it.
+    Unread { folder: Buffer(u8), why: fs.Error },
+    End,
+}
+
+// Where a walk stands: an entry of the directory at folder, and the
+// directories still to list, the next one last.
+pub type Walk {
+    private hidden: Hidden,
+    private folder: Buffer(u8),
+    private listed: Entries,
+    private at: usize,
+    private pending: owned_list.List(Buffer(u8)),
+}
+
+// A walk over the files beneath a directory: each directory in the order of the
+// name bytes, its files before the directories in it. Links and other kinds
+// are passed over.
+export fn walk(space: mut Allocator, hidden: Hidden) -> fs.Error!Walk {
+    mut pending = owned_list.new_in(Buffer(u8), mut space) catch fail fs.Error.ReadTooLarge
+    let top = try beneath(mut space, "", "")
+    owned_list.push(mut pending, move top) catch fail fs.Error.ReadTooLarge
+    return Walk { hidden, folder: try beneath(mut space, "", ""), listed: try no_entries(mut space), at: 0, pending: move pending }
+}
+
+// The next file, or the next directory that fails. It fails itself only when
+// space is full.
+export fn next_file(dir: ref host.DirCap, space: mut Allocator, w: mut Walk) -> fs.Error!Found {
+    while true {
+        while w.at < count(w.listed) {
+            let at = w.at
+            w.at += 1
+            if visits(w, at, Kind.File) {
+                return Found.File { file: try beneath(mut space, w.folder, name(w.listed, at)) }
+            }
+        }
+        w.folder = owned_list.pop(mut w.pending) catch { return Found.End }
+        w.at = 0
+        w.listed = try no_entries(mut space)
+        w.listed = entries_at(dir, mut space, w.folder) catch |why| {
+            return Found.Unread { folder: try beneath(mut space, "", w.folder), why }
+        }
+        for back in 0..count(w.listed) {
+            let at = count(w.listed) - 1 - back
+            if !visits(w, at, Kind.Directory) { continue }
+            let inner = try beneath(mut space, w.folder, name(w.listed, at))
+            owned_list.push(mut w.pending, move inner) catch fail fs.Error.ReadTooLarge
+        }
+    }
+}
+
+fn visits(w: ref Walk, at: usize, wanted: Kind) -> bool {
+    return kind(w.listed, at) == wanted and (w.hidden == Hidden.Visit or name(w.listed, at)[0] != 46)
+}
+
+fn no_entries(space: mut Allocator) -> fs.Error!Entries {
+    let bytes = allocator_reserve(mut space, u8, 0) catch fail fs.Error.ReadTooLarge
+    let starts = allocator_reserve(mut space, usize, 0) catch fail fs.Error.ReadTooLarge
+    return Entries { bytes: move bytes, starts: move starts }
+}
+
+// The entries of the directory at folder beneath dir; empty is dir itself.
+fn entries_at(dir: ref host.DirCap, space: mut Allocator, folder: []u8) -> fs.Error!Entries {
+    if folder.len == 0 { return entries(dir, mut space) }
+    let at = path.parse(mut space, folder) catch fail fs.Error.InvalidPath
+    let opened = try open_dir(dir, at)
+    defer discard(move opened)
+    return entries(opened, mut space)
+}
+
+// The path of last in folder, where the empty folder is the top.
+fn beneath(space: mut Allocator, folder: []u8, last: []u8) -> fs.Error!Buffer(u8) {
+    mut out = allocator_reserve(mut space, u8, folder.len + 1 + last.len) catch fail fs.Error.ReadTooLarge
+    buffer_append(mut out, folder) catch fail fs.Error.ReadTooLarge
+    if folder.len > 0 { buffer_push(mut out, 47) catch fail fs.Error.ReadTooLarge }
+    buffer_append(mut out, last) catch fail fs.Error.ReadTooLarge
+    return move out
+}
+
 // The host's listing: a kind byte, the name and a NUL for each entry. The
-// first call sizes it; a directory that grows in between is asked again.
+// first call sizes it; a directory that grows in between is asked again, with
+// room to grow further.
 fn listing(dir: ref host.DirCap, space: mut Allocator) -> fs.Error!Buffer(u8) {
     mut none = [1]u8 { 0 }
     mut size = try list_into(dir, mut none)
@@ -103,7 +191,7 @@ fn listing(dir: ref host.DirCap, space: mut Allocator) -> fs.Error!Buffer(u8) {
             while bytes.len > total { buffer_pop(mut bytes) catch fail fs.Error.ReadFailed }
             return move bytes
         }
-        size = total
+        size = total + total / 4 + 1024
         attempt += 1
     }
     fail fs.Error.ReadFailed

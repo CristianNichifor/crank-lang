@@ -1,0 +1,4 @@
+README.md:3:5: The pump stands in hall 2. Read the manual before you open the pump.
+log/monday.txt:1:7: 08:10 pump started
+log/monday.txt:2:12: 09:45 über pump: valve stuck
+log/tuesday.csv:1:6: time,pump,bar
