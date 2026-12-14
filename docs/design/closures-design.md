@@ -87,7 +87,7 @@ analysis; they match the explicit-allocator rule.
   needs an address), the call `f(x)` is a direct call of the closure body
   with the environment as first parameter, and clang or the Direct Wasm
   inliner can inline it. Zero allocation, no indirect call. Specialisations
-  count against the 256-instance limit (E183).
+  have no limit on their number; a chain of them without end is E183.
 - **Thin value to `ref fn`:** a thin `fn(A) -> R` argument is passed as a
   two-word value with a null environment through a per-function adapter;
   the callee is not specialised (the target is only known at run time).

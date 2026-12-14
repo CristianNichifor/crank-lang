@@ -1,0 +1,9 @@
+// expect: E183
+fn walk(n: i32, f: ref fn(i32) -> i32) -> i32 {
+    if n == 0 { return f(0) }
+    return f(1)
+}
+fn outer(n: i32, f: ref fn(i32) -> i32) -> i32 {
+    return walk(n, fn [copy n] (x: i32) -> i32 { return outer(n, fn [] (y: i32) -> i32 { return y }) })
+}
+fn main() { print(outer(3, fn [] (x: i32) -> i32 { return x })) }

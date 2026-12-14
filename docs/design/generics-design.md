@@ -22,7 +22,7 @@ carry no hidden intent.
 | `where` holds integer comparisons only; unknown proofs are rejected (E181/E182) | SPEC.md:86-93; crank_lang/frontend/frontend.py:1859-1860, 1914 |
 | Integer values are 0..2147483647; one array dimension is 0..1048576 | SPEC.md:95; crank_lang/semantics/affine.py:4-5 |
 | Records and enums take `comptime T: Type` only; "inference, defaults and integer data parameters are deferred" | SPEC.md:760-762 |
-| 256 function specialisations and, separately, 256 data instances per compilation; both E183 | SPEC.md:97-98, 769; crank_lang/semantics/affine.py:8; crank_lang/ir/ir.py:166-167; crank_lang/frontend/generic_data.py:258-259 |
+| No limit on function specialisations or data instances; type arguments nest at most 64 levels (E183) | SPEC.md, "Copies without end"; crank_lang/frontend/instance_chains.py |
 | Other E183 bounds: 64 storage levels, 4096-character display names | crank_lang/frontend/generic_data.py:10-11, 174-175, 207-208 |
 | A specialisation is keyed by (name, comptime argument tuple) and reused, recursion included; it is created on demand at a call | crank_lang/ir/ir.py:157-165, 337; SPEC.md:99-100 |
 | No argument inference | docs/reference/generic-functions.md:14; a missing argument is an arity error, crank_lang/frontend/frontend.py:1852 (E108) |
@@ -93,7 +93,7 @@ becomes an instance of G1.1 instead of a separate departure.
 
 **Rule G1.7 (rewrite).** A successful inference rewrites the call to the
 explicit form before `Lowerer.specialize` (crank_lang/ir/ir.py:157). The specialisation
-key, the 256 budget, incremental identities and every backend see the same
+key, incremental identities and every backend see the same
 program as if the arguments had been typed. `crank check --explain-generics`
 prints each rewritten call with file:line.
 
@@ -262,19 +262,17 @@ is compiled for its concrete arguments. No dictionary passing, no shared
 "shape" bodies (D1-4). Sharing is something the programmer asks for with
 `[]T`, `fn` or `dyn`.
 
-**Rule G5.2 (budgets).** Two budgets per compilation, imports included:
-function specialisations and data instances. Defaults stay 256 each
-(crank_lang/semantics/affine.py:8). `--generic-function-limit <n>` and `--generic-data-limit <n>`
-raise or lower them, 1..65536. Trait impl methods and closure-specialised
-callees count as function specialisations (D1 4). E183 keeps its code and
-gains the three templates with the most instances in its message. The
-result does not depend on declaration or query order (as SPEC.md:172 already
-requires for storage bounds).
+**Rule G5.2 (no budgets).** The number of function specialisations, data
+instances and closure copies has no limit. A program pays for the code it asks
+for, and a compiler needs more than the 256 of each that the first version
+allowed (docs/status/completeness.md, section 6).
 
-**Rule G5.3 (expansion).** A chain of specialisations in which each
-instance requests a new instance of the same template with strictly larger
-arguments is rejected at depth 64 with the chain printed, instead of running
-to the budget. Same-key recursion keeps reusing one instance (SPEC.md:99).
+**Rule G5.3 (expansion).** Built, in crank_lang/frontend/instance_chains.py: a
+type argument nests at most 64 levels, so a chain of specialisations with ever
+larger types is E183 with the chain and the function that starts it. A chain of
+copies that pass a new closure on ends after 64. The copies of such a chain are
+made depth first, so a function that calls itself twice reaches the limit too.
+Same-key recursion keeps reusing one instance.
 
 **Rule G5.4 (report).** `crank build --generic-report <path>` writes JSON:
 per template the instance count and, per instance, the argument tuple, the
@@ -469,7 +467,7 @@ the block yet; this document does not edit the registry.
 | W361 | template instances exceed `--generic-size-warning` |
 
 Reused, unchanged: E108 (partial comptime block), E180-E182 (integer
-parameters), E183 (budgets, G5.2-G5.3), E215 (G6), E228-E231 (D1), E295
+parameters), E183 (endless chains, G5.3), E215 (G6), E228-E231 (D1), E295
 (G4.2), E301/E304 (concurrency).
 
 ## 13. Open questions for the owner
@@ -482,10 +480,8 @@ parameters), E183 (budgets, G5.2-G5.3), E215 (G6), E228-E231 (D1), E295
    `Fn`/`FnMut`/`FnOnce`. Recommendation: accept. It reuses the three
    modes the language already has and removes two names whose difference
    is not visible in the name.
-3. **Default budgets (G5.2).** Keep 256/256, or raise now. Recommendation:
-   keep 256 until S2's report shows real counts for `core:` plus the
-   self-hosted lexer and parser; then set the default to twice the measured
-   peak. D1-4 asked for counts before any change.
+3. **Default budgets (G5.2).** Answered: none. The counts are in
+   docs/status/completeness.md, section 6.
 4. **Upcasting `ref dyn Sub` to `ref dyn Super` (G3.5).** Recommendation:
    leave out until a library needs it; supertrait-first vtable layout
    (G3.3) keeps the single-supertrait case free to add later.

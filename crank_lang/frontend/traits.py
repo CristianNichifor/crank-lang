@@ -129,9 +129,8 @@ def impl_parameters(fn):
 
 def _application(checker, ty):
     """A concrete generic record is an instance name; spell it as its application."""
-    for (name, arguments), instance in checker.data.instances.items():
-        if instance == ty: return Ty(name, args=arguments)
-    return ty
+    applied = checker.data.applications.get(ty.name) if ty.elem is None else None
+    return ty if applied is None else Ty(applied[0], args=applied[1])
 
 
 def unify(pattern, ty, variables, found):
@@ -680,6 +679,7 @@ def instance_call(checker, n, fn, args):
         checker.functions[name] = instance
         checker.program.children.append(instance)
         instances[key] = name
+        checker.chains.record_checked(checker, name, fn.value, tuple(mapping[p.value] for p in params if p.attrs["comptime"]), n.token)
     name = instances[key]
     runtime = [arg for param, arg in zip(params, args) if not param.attrs["comptime"]]
     n.children = [Node("name", n.children[0].token, name), *runtime]

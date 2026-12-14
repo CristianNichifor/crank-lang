@@ -2866,7 +2866,9 @@ class Checker(ViewTypes):
             if closures_escaping.uses_escaping(self.program):
                 self.escaping_done = True
                 return closures_escaping.check_two_pass(self)
+        from crank_lang.frontend import closures
         from crank_lang.frontend.generic_data import GenericData
+        from crank_lang.frontend.instance_chains import InstanceChains
         try:
             if _TASK_FORMS_PARSED[0]:
                 from crank_lang.frontend.task_forms import rewrite
@@ -2879,6 +2881,7 @@ class Checker(ViewTypes):
                 add_text_functions(self.program)
             self.data = GenericData(self.program)
             self.program, data_arguments = self.data.run(RESERVED_DECLARATIONS, _owned=self._owned_generic_data)
+            self.chains = InstanceChains(self.data, lambda name: closures.display(self, name))
         except Fault as error:
             self.diagnostics.append(error.diagnostic)
             return self.diagnostics
@@ -5089,7 +5092,7 @@ class Checker(ViewTypes):
         if declared.args:
             if got.args and got.name == declared.name: arguments = got.args
             else:
-                template, arguments = next((key for key, instance in self.data.instances.items() if instance == got), (None, ()))
+                template, arguments = self.data.applications.get(got.name, (None, ())) if got.elem is None else (None, ())
                 if template != declared.name: return
             if len(arguments) == len(declared.args):
                 for inner, actual in zip(declared.args, arguments):
