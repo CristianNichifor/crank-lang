@@ -246,6 +246,73 @@ class NativeBoundsFactsTests(unittest.TestCase):
             self.assertEqual(run.stdout, b'2 2 0 99 32\n49 50\n6 0\n99 50 0 50\n82 84 32\n52 0\n14 9 3\n52 52\n1 1 0 0\n')
             self.assertNotEqual(run.returncode, 0)
 
+    STEPS = """
+fn guarded(source: []u8) -> usize {
+    mut pos: usize = 0
+    mut count: usize = 0
+    while pos < source.len {
+        if source[pos] == 32 { count += 1 }
+        pos += 1
+    }
+    return count
+}
+
+fn only_steps(source: []u8) -> usize {
+    mut pos: usize = 0
+    while pos < source.len and source[pos] == 32 { pos += 1 }
+    return pos
+}
+
+fn unguarded(source: []u8, from: usize) -> usize {
+    mut pos = from
+    mut count: usize = 0
+    while count < source.len {
+        count += 1
+        pos += 1
+    }
+    return pos
+}
+
+fn far_step(source: []u8, from: usize) -> usize {
+    mut pos = from
+    if pos < source.len { count_one() }
+    pos += 1
+    return pos
+}
+
+fn count_one() { assert(true) }
+
+fn main() {
+    print(guarded("a b c"))
+    print(only_steps("  x"))
+    print(far_step("ab", 1))
+    print(unguarded("ab", 18446744073709551614))
+}
+"""
+
+    def test_a_step_below_a_length_needs_no_overflow_check(self):
+        with TemporaryDirectory() as temporary:
+            source, out = Path(temporary) / 'steps.crk', Path(temporary) / 'out'
+            source.write_text(self.STEPS)
+            built = subprocess.run([sys.executable, str(ROOT / 'crank'), 'build', str(source), '--target', 'native',
+                                    '--release', '-o', str(out)], capture_output=True, text=True, timeout=180)
+            self.assertEqual(built.returncode, 0, built.stdout + built.stderr)
+            code = (out / 'module.c').read_text()
+            def checks(name):
+                body = re.search(rf'u_function_{name}_\w+\([^;{{]*\)\s*\{{.*?\n\}}', code, re.S)
+                self.assertIsNotNone(body, name)
+                return body.group(0).count('uni_checked_usize_add(')
+            # Only the count keeps its check: pos < len bounds pos + 1.
+            self.assertEqual(checks('guarded'), 1)
+            # Clang drops this one itself; see CBackend.only_step.
+            self.assertEqual(checks('only_steps'), 1)
+            # count < len says nothing about pos, nor does a test that is over.
+            self.assertEqual(checks('unguarded'), 1)
+            self.assertEqual(checks('far_step'), 1)
+            run = subprocess.run([str(out / 'program')], capture_output=True, timeout=60)
+            self.assertEqual(run.stdout, b'2\n2\n2\n')
+            self.assertNotEqual(run.returncode, 0)
+
 
 if __name__ == '__main__':
     unittest.main()

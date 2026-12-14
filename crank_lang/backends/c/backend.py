@@ -488,7 +488,8 @@ class CBackend(NativeBoundsFacts):
             # Inlined, the caller's try tests the callee's own failure
             # condition, and no status word or error slot is written.
             linkage = ALWAYS_INLINE + "__attribute__((unused)) "
-        elif linkage and self.borrowed_lookup(fn): linkage += "UNI_LOOKUP "
+        elif linkage and (self.borrowed_lookup(fn) or self.small_predicate(fn)): linkage += "UNI_LOOKUP "
+        elif linkage and self.loop_after_fast_path(fn): linkage += "__attribute__((noinline)) "
         result = self.ctype(fn.attrs['return'])
         if fn.value in self.typed_void_results:
             result = f"UNI_ERES({result})"
@@ -580,6 +581,49 @@ class CBackend(NativeBoundsFacts):
                                and len(nodes) <= self.LOOKUP_NODES
                                and not self.reaches_itself(fn))
         return cache[fn.value]
+    # IR nodes of the largest predicate that is always inlined.
+    PREDICATE_NODES = 48
+    def small_predicate(self, fn):
+        # A small test of a borrowed value (core.map holds) is always inlined:
+        # as a call it makes its caller save what it holds in registers.
+        from crank_lang.semantics.arena_provenance import walk
+        def leaf(callee):
+            return not any(n.kind in {"while", "for"} or n.kind == "call" and self.ir.call_parts(n)[0] in self.ir.functions
+                           for n in walk(callee))
+        if fn.attrs["return"].name != "bool" or not any(p.attrs.get("readonly") for p in fn.attrs["params"]): return False
+        nodes = list(walk(fn))
+        if len(nodes) > self.PREDICATE_NODES or any(n.kind in {"while", "for"} for n in nodes): return False
+        callees = [self.ir.call_parts(n)[0] for n in nodes if n.kind == "call"]
+        return all(leaf(self.ir.functions[name]) for name in callees if name in self.ir.functions)
+    def has_loop(self, statements):
+        pending = list(statements)
+        while pending:
+            n = pending.pop()
+            if n.kind == "while" or n.kind == "for": return True
+            for key in ("body", "else"): pending.extend(n.attrs.get(key) or ())
+        return False
+    def loop_after_fast_path(self, fn):
+        # A loop that goes on with the parameters of a loop-free function, after
+        # that function's own tests (core.map lookup_next after lookup), stays
+        # a call. Inlined, the rare loop takes the registers of the fast path.
+        # The compiler asks for every function, so only statements are read.
+        if "_after_fast_path" not in self.__dict__:
+            found = set()
+            for caller in self.ir.functions.values():
+                body = caller.children
+                if len(body) < 2 or body[-1].kind != "return" or not body[-1].children: continue
+                call = body[-1].children[0]
+                if call.kind != "call": continue
+                name, arguments = self.ir.call_parts(call)
+                callee = self.ir.functions.get(name)
+                own = {p.attrs["binding"] for p in caller.attrs["params"]}
+                if (callee is not None and any(p.attrs.get("readonly") for p in callee.attrs["params"])
+                        and all(a.kind == "name" and a.attrs.get("binding") in own for a in arguments)
+                        and self.has_loop(callee.children) and not self.has_loop(body)
+                        and any(s.kind == "if" and s.attrs["body"] and s.attrs["body"][-1].kind == "return" for s in body[:-1])):
+                    found.add(callee.value)
+            self._after_fast_path = found
+        return fn.value in self._after_fast_path
     def atomic_body(self, fn, signature):
         """Native C11 body of a base:atomic operation on the cell's storage, else None."""
         match = _ATOMIC_OPERATION.search(fn.value)
@@ -1390,6 +1434,8 @@ class CBackend(NativeBoundsFacts):
         if ty == BOOL and self.c_bools: return f"(!{a} == !{b})"
         return f"({a} == {b})"
     unchecked_sums = frozenset()
+    # The whole body of the loop being emitted, when it is one statement.
+    only_step = None
     repeated_indexes = frozenset()
     wrapping_add = 0
     SUM_BITS = {row.name: row.bits for row in INTEGER_TYPES.values() if not row.signed}
@@ -2385,6 +2431,9 @@ class CBackend(NativeBoundsFacts):
     def stmt(self, n):
         enclosing = self.trap_site
         if self.no_trap or self.trap_reports: self.trap_site = n
+        # A loop that only steps keeps its check, which Clang removes itself. Without one, Clang makes
+        # `while c { i += 1 }` add 0 or 1 and test c twice.
+        self.exact_step = n if self.steps_exactly(n) and n is not self.only_step else None
         stepped = self.stepped_facts(n)
         kept = self.drop_written_facts(n)
         outer = self.enter_statement(n)
@@ -2480,7 +2529,7 @@ class CBackend(NativeBoundsFacts):
                 snapshot = self.temporary(self.ty(lhs), self.adapt(value, self.ty(rhs), self.ty(lhs)), track=False)
                 self.line(f"memcpy({raw}, &{snapshot}, sizeof({self.ctype(self.ty(lhs))}));")
                 return
-            if id(n) in self.unchecked_sums or (self.no_trap and "step_proof" in n.attrs):
+            if id(n) in self.unchecked_sums or self.exact_step is n or (self.no_trap and "step_proof" in n.attrs):
                 self.wrapping_add += 1
                 try: self.sequence(plan_assignment(self.ty(rhs), self.ty(lhs), n.value), n.children)
                 finally: self.wrapping_add -= 1
@@ -2525,6 +2574,7 @@ class CBackend(NativeBoundsFacts):
             self.proven = outer
             self.scopes.restore(join_owners(after_body, self.scopes.snapshot()))
         elif k == "while":
+            if len(n.attrs["body"]) == 1: self.only_step = n.attrs["body"][0]
             condition = self.range_end(n)
             self.line("while (1) {"); self.indent += 1
             condition = condition or self.sequence(plan_condition(self.ty(n.children[0])), n.children)[0]
