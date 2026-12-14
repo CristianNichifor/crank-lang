@@ -167,7 +167,11 @@ static void uni_task_group(uni_task **tasks, unsigned n) {
 /* Keeps the constant code of a failure in its own block. Clang would set it
    before the test, which costs each success an instruction and, in a loop, a
    register. */
+#ifndef __wasm__
 #define UNI_FAILURE_PATH() __asm__ volatile("")
+#else
+#define UNI_FAILURE_PATH() ((void)0)
+#endif
 /* Makes the end of a range loop a plain value. Clang looks through it to the
    expression that computed it, and when that is long it compares the index in
    every round instead of counting down. A constant end stays one. */
