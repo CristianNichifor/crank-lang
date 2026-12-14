@@ -246,6 +246,40 @@ class CacheKeyTests(TargetFileCase):
         self.assertEqual(names, dict.fromkeys(TARGETS, ("", "os")))
 
 
+class InterfaceTests(TargetFileCase):
+    """crank api on a module with a file per target, and on a module that imports one."""
+    def documents(self, path, declared=False, targets=(None, None)):
+        from crank_lang.semantics.module_interface import Interface
+        return [Interface(FIXTURES / path.format(target), chosen).document(declared) for target, chosen in zip(TARGETS, targets)]
+
+    def test_the_files_have_one_name_and_one_declared_hash(self):
+        for name in ("clock", "absolute"):
+            native, wasm = self.documents(name + ".{}.crk", declared=True)
+            self.assertEqual(native["module"], name)
+            self.assertEqual(native, wasm)
+
+    def test_what_is_inferred_belongs_to_one_file(self):
+        native, wasm = self.documents("absolute.{}.crk")
+        self.assertEqual([found["items"]["absolute"]["effects"]["host"] for found in (native, wasm)], [["extern", "unsafe"], []])
+        hashes = [found["items"]["absolute"]["hash"] for found in (native, wasm)]
+        self.assertEqual({group for group in hashes[0] if hashes[0][group] != hashes[1][group]}, {"effects", "task"})
+
+    def test_an_importer_is_read_for_the_chosen_target(self):
+        main = self.root / "main.crk"
+        for file in FIXTURES.glob("absolute.*.crk"): shutil.copy(file, self.root)
+        main.write_text("import absolute.{absolute}\npub fn size(x: i32) -> i32 { return absolute(x) }\n")
+        shown = {target: crank("api", main, *target) for target in ((), ("--target", "native"), ("--target", "wasm"))}
+        self.assertEqual(shown[()].stdout, shown["--target", "native"].stdout)
+        self.assertIn("reaches: extern, unsafe", shown[()].stdout)
+        self.assertEqual(shown["--target", "wasm"].stdout, "pub fn size(x: i32) -> i32\n")
+
+    def test_files_that_differ_have_no_interface(self):
+        self.files(os_native=named("n"), os_wasm="export fn name() {}\n")
+        refused = crank("api", self.root / "os.native.crk")
+        self.assertEqual((refused.returncode, refused.stdout), (1, ""))
+        self.assertIn("E299", refused.stderr)
+
+
 class EditorTests(TargetFileCase):
     def test_the_server_reads_the_files_of_the_open_file_s_target(self):
         import io

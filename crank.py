@@ -438,6 +438,8 @@ def run_command(folders):
     s.add_argument("--json", action="store_true", help="Print the whole interface in its canonical form, with the hash of each item")
     s.add_argument("--declared", action="store_true", help="Leave out what the compiler infers from the bodies")
     s.add_argument("--check", metavar="FILE", help="Print nothing but the difference from this saved copy; exit 1 when there is one")
+    s.add_argument("--target", choices=["native", "wasm"],
+                   help="The target whose files are read of a module that has one per target (default: the one in the name of FILE, or native)")
     collection_arguments(s)
     # What follows "--" belongs to the program, options included.
     words, program_args = sys.argv[1:], []
@@ -502,7 +504,7 @@ def run_command(folders):
         source = Path(args.file).read_text()
         if args.command == "api":
             from crank_lang.tooling.module_api import api
-            return api(args.file, as_json=args.json, declared=args.declared, check=args.check)
+            return api(args.file, as_json=args.json, declared=args.declared, check=args.check, target=args.target)
         if args.command == "tokens":
             _, parser, _, diagnostics = compile_source(source)
             print(json.dumps([vars(t) for t in parser.lossless], indent=2)); return 1 if diagnostics else 0

@@ -161,9 +161,9 @@ def api_text(source, interface=None):
     return "".join(shown[at] + "\n" for at in sorted(shown))
 
 
-def api(path, *, as_json=False, declared=False, check=None):
+def api(path, *, as_json=False, declared=False, check=None, target=None):
     """Print the interface of one module, or compare it with the file check; return the exit status."""
-    interface = Interface(path)  # it also reports the faults of the module
+    interface = Interface(path, target)  # it also reports the faults of the module
     text = (json.dumps(interface.document(declared), indent=1, sort_keys=True) + "\n" if as_json
             else api_text(Path(path).read_text(), None if declared else interface))
     if check is None:

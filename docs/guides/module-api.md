@@ -51,6 +51,13 @@ A generic function has no such comments: the facts depend on its type arguments.
 - Bodies are not shown. An edit of a generic body, which importers compile
   themselves, is a difference only with `--json`.
 
+## A file per target
+
+A module with `os.native.crk` and `os.wasm.crk` has an interface per file, both with the
+module name `os`. The declarations are the same (E299 otherwise), so `--declared --json`
+prints the same for both. What is inferred may differ: compare a saved copy with the file it
+came from. For a module that imports `os`, `--target` chooses, by default `native`.
+
 ## JSON
 
 `--json` prints [the module interface](../design/module-interfaces-design.md). Names

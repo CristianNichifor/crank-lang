@@ -13,6 +13,7 @@ import re
 
 from crank_lang.frontend.frontend import Fault, Node, StaticTable, Token, Ty
 from crank_lang.frontend.modules import ModuleLoader, builtin_module_name
+from crank_lang.frontend.target_files import module_stem
 from crank_lang.ir.stable_names import StableNames
 from crank_lang.semantics.affine import Affine
 from crank_lang.semantics.interface_facts import BORROW, EFFECTS, EMIT, TASK, ModuleFacts, TaskFacts
@@ -31,13 +32,15 @@ _WORD = re.compile(r"[\w@]+")
 
 
 class Interface:
-    """The interface of the module in the file path; a fault of the module is raised."""
+    """The interface of the module in the file path; a fault of the module is raised.
 
-    def __init__(self, path):
-        loader = ModuleLoader()
+    target selects the files of the modules that it imports, as in compile_path."""
+
+    def __init__(self, path, target=None):
+        loader = ModuleLoader(target=target)
         program = loader.discover(path)
         entry = loader.real(loader._entry)
-        self.module = (builtin_module_name(entry) or Path(path).stem).replace(".", ":", 1).replace(".", "/")
+        self.module = (builtin_module_name(entry) or module_stem(path)).replace(".", ":", 1).replace(".", "/")
         self.names = StableNames(program.attrs["module_names"])
         self.files = [str(file) for file in loader.modules]
         self.package_only = loader.core_only[entry]
