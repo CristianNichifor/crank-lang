@@ -1,0 +1,14 @@
+// expect: E172
+// The same for a generic record.
+type Writer(comptime T: Type) { out: mut []T, n: i32 }
+
+fn fill(comptime T: Type, out: mut []T, text: []T, value: T) {
+    out = text
+    mut writer = Writer(T) { out, n: 1 }
+    writer.out[0] = value
+}
+
+fn main() {
+    mut bytes = [4]u8 { 0, 0, 0, 0 }
+    fill(u8, mut bytes[0..], "hello", 65)
+}

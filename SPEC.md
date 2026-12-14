@@ -2307,7 +2307,9 @@ holding the sign- or zero-extended value. This is not a public aggregate interop
 Slice descriptors copy their data pointer and 64-bit length while sharing backing
 storage. Rebinding a mutable slice parameter changes only its local descriptor;
 element writes affect the borrowed storage. Until its last use the rebound slice keeps that
-storage in place: changing it through another name is E172. Array-to-slice assignment and return
+storage in place: changing it through another name is E172. Setting the slice again does not end its
+use, so a loop that sets it in each step cannot also grow the storage. Lend the storage to one call
+at a time there, `fill(mut own[0..])`, and set the slice after the last change. Array-to-slice assignment and return
 borrow the original backing, subject to the existing origin/lifetime checks.
 
 Function frames are statically sized, aligned to 16 bytes, and descend through the

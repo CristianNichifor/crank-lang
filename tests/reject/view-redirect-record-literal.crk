@@ -1,0 +1,14 @@
+// expect: E172
+// The record would let the program write the bytes of a string literal.
+type Writer { out: mut []u8, n: i32 }
+
+fn fill(out: mut []u8, text: []u8) {
+    out = text[0..]
+    mut writer = Writer { out: out[0..], n: 1 }
+    writer.out[0] = 65
+}
+
+fn main() {
+    mut bytes = [4]u8 { 0, 0, 0, 0 }
+    fill(mut bytes[0..], "hello")
+}

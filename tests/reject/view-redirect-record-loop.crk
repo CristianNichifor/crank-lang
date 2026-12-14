@@ -1,0 +1,19 @@
+// expect: E172
+// In the second step the record still writes the old place of the slice.
+type Writer { out: mut []u8, n: i32 }
+
+fn fill(out: mut []u8) {
+    mut own = [4]u8 { 1, 2, 3, 4 }
+    out = own[0..]
+    mut writer = Writer { out: out[0..], n: 1 }
+    for i in 0..3 {
+        writer.out[0] = i as u8
+        print(out[0])
+        out = own[1..]
+    }
+}
+
+fn main() {
+    mut bytes = [4]u8 { 0, 0, 0, 0 }
+    fill(mut bytes[0..])
+}
