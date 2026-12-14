@@ -94,10 +94,13 @@ fn work(n: i32) -> Error!i32 {
     return apply(twice, job.id)
 }
 '''
-READS_STREAM = '''import "core:host" as core_host
+READS_STREAM = '''import "base:mem"
+import "core:host" as core_host
 import "core:io"
-fn size(input: ref core_host.Stream) -> io.Error!usize {
-    mut space = system_allocator()
+error Error { include io.Error, include mem.ArenaError }
+fn size(input: ref core_host.Stream) -> Error!usize {
+    mut heap = system_allocator()
+    mut space = try arena(mut heap, 256)
     let data = try io.read_stream(input, mut space)
     return data.len
 }
@@ -105,10 +108,12 @@ fn reserved(space: mut Allocator) -> usize {
     let data = buffer_reserve(u8, mut space, 4) catch return 0
     return data.len
 }
-fn made(n: i32) -> i32 {
-    mut space = system_allocator()
+fn tried(n: i32) -> Error!i32 {
+    mut heap = system_allocator()
+    mut space = try arena(mut heap, 256)
     return reserved(mut space) as i32 + n
 }
+fn made(n: i32) -> i32 { return tried(n) catch 0 }
 '''
 
 
@@ -136,6 +141,13 @@ class ReachedRuntimeTests(unittest.TestCase):
             for backend in self.backends(READS_STREAM + root):
                 with self.subTest(root=root, backend=type(backend).__name__):
                     self.assertTrue(backend.arena_enabled)
+
+    def test_the_system_heap_alone_keeps_the_plain_runtime(self):
+        source = READS_STREAM.replace('    mut heap = system_allocator()\n    mut space = try arena(mut heap, 256)\n', '    mut space = system_allocator()\n')
+        self.assertNotIn('arena(', source)
+        for backend in self.backends(source + 'fn main() { print(made(1)) }\n'):
+            with self.subTest(backend=type(backend).__name__):
+                self.assertFalse(backend.arena_enabled)
 
     LEFT_OUT = {
         "W001": "fn unused(value: [1048576][1048576]i32) {}\n",

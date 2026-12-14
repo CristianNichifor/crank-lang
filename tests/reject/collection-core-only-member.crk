@@ -1,9 +1,6 @@
 // expect: E204
-import "core:text"
-import "base:mem"
+import "core:host"
 
-fn main() -> mem.ArenaError!void {
-    mut heap = system_allocator()
-    mut a = try arena(mut heap, 64)
-    let t = try text.copy_valid_in(mut a, [1]u8 {65})
+fn main() {
+    let forged = host.file_from_handle(1, 3)
 }
