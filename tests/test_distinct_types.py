@@ -64,8 +64,10 @@ class DistinctTypeTests(unittest.TestCase):
                 self.assertEqual(first_code(HEADER + body + "\nfn main() {}\n"), [code])
 
     def test_unexported_operation_is_private(self):
-        checked = run(sys.executable, "crank", "check", ROOT / "tests/reject/distinct-private-wrap/main.crk")
-        self.assertIn("error[E401]", checked.stdout + checked.stderr)
+        for folder in ("distinct-private-wrap", "distinct-private-zeros"):
+            with self.subTest(folder):
+                checked = run(sys.executable, "crank", "check", ROOT / "tests/reject" / folder / "main.crk")
+                self.assertIn("error[E401]", checked.stdout + checked.stderr)
 
     def test_erased_before_lowering(self):
         program, _, checker, diagnostics = compile_source(

@@ -697,7 +697,9 @@ which calculates with a type parameter that stands for the distinct type.
 Printing it or comparing it with `assert_eq` is E405. Copying and
 ownership follow the base, so a distinct type over `Buffer(u8)` is an owner
 with the buffer's cleanup. A distinct type over a number is admitted where
-the number is, including `buffer(Name, mut allocator, n)`.
+the number is. `buffer(Name, mut allocator, n)` makes `n` values without a
+`wrap`, so it is E401 where `Name.wrap` is, and E404 through the type
+parameter of a generic function.
 
 The checker erases every distinct type to its base before IR lowering, and
 each operation lowers to its operand, so all four backends see the base
@@ -3136,8 +3138,12 @@ Capabilities are explicit: reading the host clock is authority, so it
 descends from the `Host` token like `stdio`.
 
 - `time.Clock` is a copyable nominal token. It is not a number, and neither is
-  `task.Cancel`: a cast, an operator other than `==` and `!=`, `print` or a builtin
-  for numbers is E103, so only the functions below make one.
+  `task.Cancel`, `task.Executor` or `Id(T)`: a value of these types comes only from
+  the functions of its own module. A literal, a cast, an operator other than `==`
+  and `!=`, an index (an `Id` indexes its `Slab`), a range bound, a literal `match`
+  arm, `print` or a builtin for numbers is E103 (E249 for an `Id`), and so are the
+  zeros of `buffer(T, ...)`. A constant is E708, an `atomic.Cell` E760, and
+  a C import or export that names one E210 or E325.
 - `time.monotonic(host)` borrows the `Host` and returns the host
   monotonic clock (`clock_time_get` under `--wasi`). `time.monotonic()` without it, or a program with no
   `Host`, is E309; declare `fn main(host: Host)`.

@@ -1,0 +1,9 @@
+// expect: E760
+// An atomic addition would make another clock.
+import "base:atomic"
+
+fn tick(clock: ref atomic.Cell(time.Clock)) {}
+
+fn main() {
+    print("no cell")
+}

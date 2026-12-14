@@ -1,0 +1,5 @@
+// expect: E103
+fn main(host: Host) {
+    let values = [2]i64 { 10, 20 }
+    print(values[0..time.monotonic(host)].len)
+}
