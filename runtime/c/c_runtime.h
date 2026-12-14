@@ -422,7 +422,13 @@ static __attribute__((unused)) void *uni_allocate(uni_u64 bytes) {
 static __attribute__((unused)) void uni_release(void *ptr) {
     if (ptr) { free(ptr); UNI_COUNT_DOWN(uni_live_allocations); }
 }
-static __attribute__((unused)) void *uni_resize(void *ptr, uni_u64 bytes) { return realloc(ptr,(size_t)bytes); }
+/* A null ptr allocates, as in realloc. */
+static __attribute__((unused)) void *uni_resize(void *ptr, uni_u64 bytes) {
+    void *p=realloc(ptr,(size_t)bytes);
+    if (!p) return 0;
+    UNI_COUNT_ADD(uni_live_allocations,!ptr);
+    return p;
+}
 #endif
 #endif
 
@@ -506,20 +512,23 @@ static inline uni_i64 uni_monotonic_ns(void) {
 /* A full slab moves to one of next bytes; on failure it stays as it was. The C
    library can remap a large slab, where a copy faults in every page of both.
    Only an allocation and a release keep the counts of a profiled build and the
-   peak of a --memory-limit build, which every backend charges alike.
-   Out of line and cold: inline, its calls would cost the reader's caller registers. */
-static __attribute__((unused, noinline, cold)) uni_u8 *uni_grow_input(uni_u8 *data, uni_u64 used, uni_u64 next) {
+   peak of a --memory-limit build, which every backend charges alike; they are
+   out of line, because inline they would cost the reader's caller registers. */
 #if defined(__wasm__) || defined(UNI_MEMORY_LIMIT) || defined(UNI_ALLOC_PROFILE)
+static __attribute__((unused, noinline, cold)) uni_u8 *uni_grow_input(uni_u8 *data, uni_u64 used, uni_u64 next) {
     uni_u8 *fresh=uni_allocate(next);
     if (!fresh) return 0;
     for (uni_u64 i=0;i<used;++i) fresh[i]=data[i];
     uni_release(data);
     return fresh;
-#else
-    (void)used;
-    return data ? uni_resize(data,next) : uni_allocate(next);
-#endif
 }
+#else
+/* One call serves the first slab too: a second one costs the caller registers. */
+static __attribute__((unused)) uni_u8 *uni_grow_input(uni_u8 *data, uni_u64 used, uni_u64 next) {
+    (void)used;
+    return uni_resize(data,next);
+}
+#endif
 /* One read-all loop for every input source. A macro rather than a function
    pointer so the stdin path compiles to the same code at every optimization
    level; READ(pointer, capacity) returns a count, 0 at EOF, negative on error. */

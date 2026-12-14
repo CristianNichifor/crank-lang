@@ -161,12 +161,15 @@ static __attribute__((unused)) void uni_release(void *pointer) {
 #endif
 }
 #if !defined(UNI_REGION_ONLY) && !defined(__wasm__)
-/* Of a block from uni_allocate, never one of an arena. */
+/* Of a block from uni_allocate, never one of an arena; a null pointer allocates. */
 static __attribute__((unused)) void *uni_resize(void *pointer, uni_u64 bytes) {
     bytes=(bytes+15)&~15ULL;
-    uni_domain_block *block=realloc(((uni_domain_block *)pointer)-1,(size_t)(16+bytes));
-    if (block) block->size=bytes;
-    return block ? block+1 : 0;
+    uni_domain_block *old=pointer ? ((uni_domain_block *)pointer)-1 : 0;
+    uni_domain_block *block=realloc(old,(size_t)(16+bytes));
+    if (!block) return 0;
+    if (!old) { block->next=0; block->state=0; }
+    block->size=bytes; UNI_COUNT_ADD(uni_live_allocations,!old);
+    return block+1;
 }
 #endif
 #ifndef UNI_REGION_ONLY
