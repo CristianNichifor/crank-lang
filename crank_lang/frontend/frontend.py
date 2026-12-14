@@ -4408,7 +4408,8 @@ class Checker(ViewTypes):
         place = base = target.children[0]
         while base.kind in {"member", "index"}: base = base.children[0]
         if base.kind != "name" or base.value == "context":
-            self.fail("E122", "allocator_of requires a stable local, parameter, or alias place", place)
+            self.fail("E122", "allocator_of requires a stable local, parameter, or alias place", place,
+                      "Bind the place first, as in let rows = mut rows_of(mut table, 0), then write allocator_of(mut rows).")
         ty = self.expr(place, projection_base=True)
         self.check_projection(place, ty, owning_ok=True)
         if ty.name not in {"buffer", "ByteBuf"}:

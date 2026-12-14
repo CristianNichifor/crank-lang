@@ -96,5 +96,6 @@ def expand(checker, bind, init):
         clone.children = [substitute(child) for child in node.children]
         return clone
     init.children[0] = substitute(place)
+    init.children[0].attrs["place_call"] = call.token  # where a refused borrow is reported: the place has f's tokens
     result = fn.attrs["return"]
     return checker.substitute(result, bindings) if bindings else result

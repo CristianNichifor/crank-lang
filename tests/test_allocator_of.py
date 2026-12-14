@@ -176,6 +176,23 @@ fn sum(a:usize, b:usize)->usize { return a+b }
                 self.compare(ERRORS + example + 'fn work()->Error!i32 { ' + make + ' mut names=try buffer_reserve(Buffer(u8),mut a,2) try add_name(mut names,"abc") '
                              'try add_name(mut names,"de") return (names.len*10+names[1].len) as i32 }\nexport extern "C" fn probe()->i32 { return work() catch -1 }\n', 22)
 
+    def test_a_place_from_a_call_is_reported_where_it_is_bound(self):
+        head = '''import "base:mem"
+error Error { include mem.ArenaError }
+type Table { rows:Buffer(u8) }
+type Set { items:Buffer(Table) }
+fn rows_of(set:mut Set, i:usize)->mut Buffer(u8) { return mut set.items[i].rows }
+fn work(set:mut Set)->Error!void {
+'''
+        with self.assertRaises(Fault) as caught:
+            self.compile(head + 'mut space=allocator_of(mut set.items[0].rows)\nlet rows=mut rows_of(mut set,0)\nlet c=try buffer(u8,mut space,1)\n}\nfn main() {}\n')
+        self.assertEqual((caught.exception.diagnostic.code, caught.exception.diagnostic.token.line), ('E172', 8))
+        with self.assertRaises(Fault) as caught:
+            self.compile(head + 'mut space=allocator_of(mut rows_of(mut set,0))\n}\nfn main() {}\n')
+        self.assertEqual((caught.exception.diagnostic.code, caught.exception.diagnostic.token.line), ('E122', 7))
+        self.assertIn('let rows = mut rows_of(mut table, 0)', str(vars(caught.exception.diagnostic)))
+        self.compile(head + 'let rows=mut rows_of(mut set,0)\nmut space=allocator_of(mut rows)\nlet c=try buffer(u8,mut space,1)\n}\nfn main() {}\n')
+
     def test_the_owner_must_be_lent_with_mut(self):
         for body, code, message in (
                 ('mut space=allocator_of(b)', 'E111', 'explicit mut owner'),
