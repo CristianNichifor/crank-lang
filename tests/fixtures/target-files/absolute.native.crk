@@ -1,0 +1,6 @@
+// The C library serves native.
+extern "C" fn abs(value: i32) -> i32;
+
+export fn absolute(value: i32) -> i32 {
+    unsafe { return abs(value) }
+}

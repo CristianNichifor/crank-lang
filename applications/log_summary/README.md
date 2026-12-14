@@ -28,8 +28,8 @@ listed. The mean is rounded half up to a tenth.
 Input is read in chunks of 64 KiB, so memory depends on the number of services
 and not on the length of the log. A line that does not fit a chunk with its
 newline is malformed. If the input cannot be read, the cause goes to standard
-error and the status is 1. `crank run` and the Wasm hosts here pass no
-arguments, so there the program reads standard input.
+error and the status is 1. `crank run` takes the file after `--`:
+`./crank run applications/log_summary/main.crk -- app.log`.
 
 `lines.crk` reads lines from any `Source`, `entry.crk` parses one, `main.crk`
 adds up and prints. `oracle.py` is the Python reference model, and

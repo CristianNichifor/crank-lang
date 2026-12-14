@@ -1,7 +1,7 @@
 # Language gaps: what Crank lacks to be a production systems language
 
-Status: inventory and design index, 2026-12-10; rows of section 3 refreshed 2026-12-13
-against batch 5 (#179). Checklist and lanes: [docs/status/completeness.md](completeness.md).
+Status: inventory and design index, 2026-12-10; rows of section 3 refreshed 2026-12-14
+against batch 8 (#182). Checklist and lanes: [docs/status/completeness.md](completeness.md).
 Design only; no code changes. Every statement about current behaviour cites
 `file:line` at the 2026-12-10 base 3db5a65 unless a PR number, a branch or
 "2026-12-11" is named; rows refreshed on 2026-12-11 cite the PR that changed
@@ -84,7 +84,7 @@ overloading; the last is decision D1-1 in docs/design/design-order.md section 5)
 | Type parameters have no bounds; type-dependent operations are checked only after substitution | Addressed by #85 (SPEC.md:1478 Static traits: `trait`, `impl`, `where T: Ord`); `core.sort` (#128) is the first library written on a bound (`core/sort.crk`, `where T: Ord`), which meets the generic-sort entry condition | `docs/design-traits` section 2; `feat/traits-1`, `feat/traits-2` | E3 (met for sort) |
 | Function values and closures: dynamic dispatch and trait-object calls remain | Function values, non-escaping closures and escaping `own fn` closures built with `closure_in` landed in #121 (SPEC.md:1111-1230, docs/design/closures-design.md) | `docs/design-traits` section 3; `feat/closures-s1b`, `feat/closures-env-ptr` (merged by #121) | X3 (met for function values) |
 | No dynamic dispatch | same | `docs/design-traits` (`dyn`, lock 3) | L |
-| Hard limit of 256 function specializations and 256 data instances per compilation | SPEC.md:97-98, SPEC.md:769 | D1-4: specialise always, revisit with counts | X6 (the self-hosted compiler is the first program that can hit it) |
+| No limit on the number of specializations | Only a chain of copies without end is refused, E183 (SPEC.md "Copies without end"; `tests/test_endless_copies.py`) | `docs/design/generics-design.md` G5.2-G5.3 | met |
 | No compile-time evaluation beyond affine integer forms and constants | Constants hold integers, `bool`, text, records, enum values and arrays as static tables (#178, #179; SPEC.md "Constants and type aliases", E705-E708). A build never runs project code (docs/design/tooling-design.md) | 4.2 (constants met) | constants met; L for general evaluation |
 | No generic constraints over values except `where` intervals | SPEC.md:88-94 | none needed; recorded limit | L |
 
@@ -104,9 +104,9 @@ overloading; the last is decision D1-1 in docs/design/design-order.md section 5)
 
 | Gap | Today | Design | Priority |
 | --- | --- | --- | --- |
-| Typed errors exist | `error Name { ... }`, `E!T`, `include`, `catch \|e\|` (#145, #158, #163; SPEC.md "Typed errors"); the library returns enums (#170, #174) | `docs/design/typed-errors-design.md` | met |
+| Typed errors exist | `error Name { ... }`, `E!T`, `include`, `catch \|e\|` (#145, #158, #163; SPEC.md "Typed errors"); the library and every builtin return enums (#170, #174, #182) | `docs/design/typed-errors-design.md` | met |
 | No error context or source location on propagation | `try` propagates the value unchanged (SPEC.md:505) | `docs/typed-errors-design` | X3 |
-| Traps abort and skip cleanup and defers; no hook | SPEC.md:403-405 | **NONE** (4.6) | R |
+| Traps abort and skip cleanup and defers; only a native library with C exports has a hook, which takes the report and cannot prevent the end | SPEC.md "Trap reports" and "C exports" (#181) | **NONE** (4.6) | R |
 | Sticky or deferred failure | withdrawn (E280-E289, docs/design/design-order.md section 3) | decided: one failure rule | not a gap |
 
 ### 3.5 Control flow
@@ -128,7 +128,7 @@ overloading; the last is decision D1-1 in docs/design/design-order.md section 5)
 | Named collection roots from the CLI or a config file exist | `--collection name=dir` and the `[collections]` table of `crank.toml`, found at or above the source (`crank_lang/frontend/modules.py` `CONFIG_FILE`; SPEC.md "Modules and target contract", E296; `tests/test_collection_imports.py`) | `feat/collections` (merged) | met |
 | Record fields are public by default while declarations are private by default | SPEC.md:542 | **NONE**; kept as is (Q3) | R |
 | No directory modules or re-exports | one file is one module (SPEC.md:528-532) | `feat/collections` (optional directory re-exports) | X3 |
-| No conditional compilation by target or profile | only CLI `--profile` (crank.py:213) | **NONE** (4.7) | X5 |
+| No conditional compilation by target or profile | a module may have a file per target (SPEC.md, "Files for one target"); none by profile | 4.7 | X5 (met by target) |
 
 ### 3.7 Text
 
@@ -137,7 +137,7 @@ overloading; the last is decision D1-1 in docs/design/design-order.md section 5)
 | No validated text type | `core.text.Text` exists (`core/text.crk`: `from_slice`, `from_bytes` validate); `bytes(s)` and `view(s)` give a read-only `[]u8` over a `str` (#130, SPEC.md:127-145) | `docs/design-stdlib` (`core.str`, D3.7); `docs/reference/text.md` | E3 (met in `core.text`) |
 | Slices and errors cannot be stored in buffers | "Slices, errors, contexts ... are excluded" (SPEC.md, Ownership). A `str` is stored like a number in buffers, lists and slabs, because its bytes are static | `docs/design-stdlib`; `docs/design-handles` | E3 (met for `str`) |
 | No format strings; `print` takes supported values only | `core:format` writes text, integers and floats into caller scratch (#151; SPEC.md "Format writer library"); `core:format_float` prints shortest round-trip floats (#121) | `docs/design/text-format-design.md` | L (writer met) |
-| No character or code-point type, no string escapes beyond JSON and `\xNN` | Code points are walked by a library iterator, `core.code_points.CodePoints` over a `Text` (`core/code_points.crk`, merged by #122; #126 made its step cheaper); there is still no scalar `char` type | `docs/design/text-format-design.md` should own the type | X3 (iteration met) |
+| No character or code-point type, no string escapes beyond JSON, `\0` and `\xNN` | Code points are walked by a library iterator, `core.code_points.CodePoints` over a `Text` (`core/code_points.crk`, merged by #122; #126 made its step cheaper); there is still no scalar `char` type | `docs/design/text-format-design.md` should own the type | X3 (iteration met) |
 | No interning | `core/text_intern.crk` merged by #116 | `docs/design-stdlib` (`core.intern`); `feat/text-intern` (merged by #116) | X3 (met) |
 
 ### 3.8 Numerics
@@ -164,9 +164,9 @@ overloading; the last is decision D1-1 in docs/design/design-order.md section 5)
 
 | Gap | Today | Design | Priority |
 | --- | --- | --- | --- |
-| C imports take six scalar types, `[]u8`, and `base:c` pointers, records behind them and callbacks | SPEC.md "Native scalar C imports" and "base:c types, pointers and callbacks". Batch 6 (branch) adds every scalar, `char *`, slices of numbers and `--link-library` | `docs/design/interop-design.md` sections 1-4 | X5 |
-| Exports have a C ABI (slices, records, error enums) and no WIT ABI | SPEC.md "C exports" | `docs/design/language-direction.md` section 8; `docs/design/interop-design.md` section 6 | X5 for WIT |
-| No WASI host beyond standard streams | `crank build --wasi` emits a WASI preview 1 command module (`_start`) whose stdout, stdin and exit status use `fd_write`, `fd_read` and `proc_exit`, on both Wasm backends (`crank_lang/backends/shared/wasi_target.py`; `tests/test_wasi.py`); `os.args` and `os.env` use `args_get`/`environ_get` (`crank_lang/backends/direct_wasm/wasi_os.py`). No `path_open` or preopens, so `core:fs` is unavailable under WASI; Direct Wasm cannot print floats with `--wasi` (E213; fix on `feat/direct-wasi-floats`); no Component Model | `docs/design/interop-design.md` (WASI 0.1 / 0.2 choice) | X5 (stdio met; files and components open) |
+| C imports take every C number type, `bool`, `char`, slices of numbers, `base:c` pointers, records behind them and callbacks; no variadic functions | SPEC.md "Native scalar C imports" and "base:c types, pointers and callbacks"; `--link-library` (#180) | `docs/design/interop-design.md` sections 1-4 | X5 |
+| Exports have a C ABI (slices, records, error enums, a trap hook) and no WIT ABI | SPEC.md "C exports" (#180, #181) | `docs/design/language-direction.md` section 8; `docs/design/interop-design.md` section 6 | X5 for WIT |
+| No WASI sockets or components; one directory | `crank build --wasi` emits a WASI preview 1 command module (`_start`) whose stdout, stdin and exit status use `fd_write`, `fd_read` and `proc_exit`, on both Wasm backends (`crank_lang/backends/shared/wasi_target.py`; `tests/test_wasi.py`); `os.args` and `os.env` use `args_get`/`environ_get` (`crank_lang/backends/direct_wasm/wasi_os.py`). `core:fs` and `core:dir` work beneath the directory the host gives as `.` or `/` (`path_open`; SPEC.md "Files under --wasi"); other given directories are not reachable; no Component Model | `docs/design/interop-design.md` (WASI 0.1 / 0.2 choice) | X5 (stdio and files met; components open) |
 | `main` takes `()` or `(host: Host)` | `Host` tokens landed in #109 and #116 (SPEC.md:741-790, E141-E144); #126 puts `Host` and `stdio` in the prelude and adapts every root export that takes a `Host`, including Direct Wasm | `docs/design-stdlib` section 3; `feat/host-capabilities`, `feat/host-io` (merged by #109, #116) | X2 (met) |
 | `IO` is bound from `Host`; its fields are still erased at run time | #126: `with IO = stdio(host)` is the only way to bind `IO`; the literal `IO {}` is E141 everywhere outside `core.host` (SPEC.md:780-785). `IO` is typed from the `Host` stream rights, but `read_stdin` and `write_stdout` still use the fixed host imports and no backend reads a handle (SPEC.md:778-782). SPEC.md:658 still calls `IO` an empty context | same; `docs/reference/resource-profiles.md` | X2 (typed capability met; runtime handle open) |
 | No random, network or process capability; clock, arguments and environment exist | Monotonic clock: `time.monotonic(host)` and `time.Clock` (#126, SPEC.md:1450-1475; Wasm imports `env.monotonic_ns`). Arguments and environment: `os.args(host, mut alloc)` and `os.env(host, mut alloc, name)` (#134; `crank_lang/frontend/frontend.py` `os.args`, `crank_lang/backends/c/os_host.py`, WASI `args_get`/`environ_get` in `crank_lang/backends/direct_wasm/wasi_os.py`; `tests/test_os_host.py`). Files: `Host.files` (SPEC.md:669). Random, network and `Exec` absent | files, process exit: `docs/design-stdlib`. Random, network, `Exec`: **NONE** (4.5) | X5 for random (WASI worlds), L for network |
@@ -177,10 +177,10 @@ overloading; the last is decision D1-1 in docs/design/design-order.md section 5)
 | --- | --- | --- | --- |
 | Formatter exists | `crank fmt FILES [--check]` rewrites files in the canonical layout (`crank_lang/tooling/source_formatter.py`; `.github/workflows/format.yml` checks the tree; `tests/test_formatter.py`) | `docs/design-tooling` section 2 (merged) | met |
 | Language server exists | `crank lsp` serves LSP on stdio: diagnostics, hover, references, rename, completion, signature help, inlay hints, semantic tokens and formatting (#136; `crank_lang/tooling/lsp_server.py`, `tests/test_lsp_server.py`) | `docs/design-tooling` section 1 (merged) | met |
-| No debug information for `.crk` lines | emitted C is built with `-g`; a debug build names the `.crk` line of a trap (#157, #164); line mapping is on `feat/debug-lines`, not merged | `docs/design/tooling-design.md` section 4 | R |
+| No debug information from Direct Wasm, and none in release C | emitted C is built with `-g`, in a release build with lines only; a debug build names the `.crk` line of a trap (#157, #164); debug builds of native code and Clang Wasm map to `.crk` lines (F12 in docs/status/completeness.md names what is open) | `docs/design/tooling-design.md` section 4 | R |
 | No documentation generator or doc comments | comments are `//` only (SPEC.md:51) | `docs/design-tooling` section 5 | R |
 | No optimisation pipeline of its own | "no SSA optimization pipeline" (SPEC.md:589) | none; clang and the Direct Wasm peepholes carry it | L |
-| No source-level trap location in release builds | not specified | **NONE** (4.6) | R |
+| No source-level trap location in release builds, except in native libraries with C exports (#181) | SPEC.md "Trap reports" | **NONE** (4.6) | R |
 | No performance hints (loop-invariant calls, arena allocation on every loop iteration, large value copies in loops) | diagnostics are E and W codes only; no lint command | **NONE**; warnings only, never a change in behaviour; would use the effects analysis and the JSON diagnostics of docs/design/tooling-design.md | L |
 | Compiler-throughput gate exists | instructions per source line for `check`, C and Direct Wasm emission, 2% limit (#175; docs/guides/ci.md) | none needed | met |
 
@@ -372,7 +372,7 @@ by `docs/design-stdlib`; this document takes none.
 R011 extends the trap range in use (R001-R006, R010, R099); it is not in a
 free E range and needs a registry line.
 
-### 4.7 Targets and conditional compilation (E715-E716)
+### 4.7 Targets and conditional compilation (E297-E299)
 
 1. Targets are named triples of (architecture, operating system, profile).
    Supported in tier 1: `x86_64-linux`, `aarch64-linux`, `wasm32` with
@@ -381,12 +381,15 @@ free E range and needs a registry line.
 2. `usize` stays 64 bits on all tier 1 targets (SPEC.md:599). A 32-bit
    native target is out of scope until an owner decision (Q5).
 3. Conditional compilation is by **file**, not by expression: a module may
-   have variants `name.linux.crk`, `name.wasm32.crk`; the resolver picks one
-   and all variants must export the same signatures (E715). No `#if`, no
+   have a file per target, `name.native.crk` and `name.wasm.crk` (the words of
+   `--target`; a finer word such as `linux` can follow when a second native system
+   comes). The resolver picks one, two for one target are E298, and all must declare
+   the same interface (E299). `crank check` checks every target. No `#if`, no
    `when` block: code that is not compiled is not checked, and unchecked
    code breaks the rule that unused definitions are still checked
    (SPEC.md:71-72).
-4. A variant with no file for the selected target is E716.
+4. A module with no file for the selected target is E297. **Met** (SPEC.md, "Files
+   for one target").
 
 ### 4.8 Testing (E717-E718)
 
@@ -481,7 +484,7 @@ per-module objects (docs/internals/native-incremental.md:21-25).
 | --- | --- |
 | docs/design/memory-design.md (`docs/memory-design`) | 4.6's `--stack-limit` reuses the `--memory-limit` unit parser and profile table (D4-D5). 4.8's test allocator is an ordinary bounded allocator from D3; the leak check needs its live-allocation count. 4.2 constants never allocate, so they add no failure site under the one failure rule (D6-D7). |
 | docs/design/concurrency-design.md (`docs/concurrency-design`) | 4.6: a trap in any task aborts the process, as that design's cancellation section assumes no trap recovery. 4.2 constants are immutable and need no row in its type table. 4.8: each test runs on one task; a test that needs `task_scope` takes `host.threads` as a parameter. 4.5 network waits for it. |
-| docs/reference/collections.md (`feat/collections`) | New modules land as `core:time`, `core:random`, `core:env`, `core:testing`; nothing new in `base:` except the trap-handler hook. 4.7 file variants extend its resolution order by one step (variant before plain file) and must enter its module identity hash. Calls stay qualified. |
+| docs/reference/collections.md (`feat/collections`) | New modules land as `core:time`, `core:random`, `core:env`, `core:testing`; nothing new in `base:` except the trap-handler hook. 4.7 file variants extend its resolution order by one step (a file for the target, never beside a plain file) and must enter its module identity hash. Calls stay qualified. |
 | Traits (`feat/traits-2`, `docs/design-traits`) | 4.1 arms never call `Eq` or `Ord` implementations (lock 3). 4.3 destructuring applies to trait-bounded `T` only as a whole-value move. Function values (in flight) decide whether 4.8's fuzz entry points can be passed rather than named. |
 | Typed errors (`docs/typed-errors-design`) | 4.1 and 4.3 are what make typed error enums pleasant to handle: wildcard arm for "any other error", named-field payloads for error detail. Typed errors should not ship before 4.1 rule 1. |
 | Handles (`docs/design-handles`) | 4.3 named-field variants are the natural AST node shape with `Id(T)` fields; H5 storage rules apply to each field. |
@@ -553,7 +556,7 @@ existing benchmark set.
 | G4 | `const` (4.2) | constants usable as array lengths; emitted C and Wasm contain no initialiser code (zero instructions executed before `main`); E705-E708 reject tests |
 | G5 | Trap locations and R011 (4.6 rules 2-4) | every trap test under `tests/trap` reports the same code and line on four backends; a recursion test traps R011 on all four; release binary's loaded segments unchanged in size |
 | G6 | Test filter, trap tests, test parameters, leak check (4.8 rules 1-5) | a deliberately leaking test fails on four backends; a `traps R004` test passes on four; `crank test` wall time on the existing corpus within 5% (estimate target, to be measured in the slice) |
-| G7 | File variants (4.7) | one `core` module with `.wasm32` and native variants; E715 and E716 reject tests; module identity hash changes when the variant changes |
+| G7 | File variants (4.7), **met** | `tests/test_target_files.py`: selection, E297-E299, every target checked, cache keys |
 | G8 | `deprecated` and W700; SPEC conformance index (4.9 rules 2-3) | index generated by a script; count of unpinned paragraphs recorded as the baseline |
 | G9 | Clock, random and environment tokens (4.5), after D3.1 | seeded map takes its seed from `host.random`; word-count count gate unchanged against the fixed-seed build |
 
@@ -596,7 +599,7 @@ destructuring E752-E754 instead, outside every assigned block:
 | E705-E709 | constants and aliases (4.2, 4.4) |
 | E750-E751 | trap handler (4.6) |
 | E752-E754 | destructuring (4.3) |
-| E715-E716 | target file variants (4.7) |
+| E297-E299 | files for one target (4.7), in the block of collection imports |
 | E717-E718 | tests (4.8) |
 | E719, W700 | deprecation (4.9) |
 | R011 | stack overflow trap (4.6); extends the trap list, not an E range |

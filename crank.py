@@ -6,6 +6,7 @@ import argparse
 import base64
 import io
 import json
+import os
 import re
 import subprocess
 import sys
@@ -43,7 +44,7 @@ PROGRAM_ACTIONS = {"check", "test", "run"}
 
 
 def evaluate(source, action="run", name="playground.crk", steps=200_000, compiled=None, input_reader=None,
-             memory_limit=None, test_filter=None):
+             memory_limit=None, test_filter=None, program_args=()):
     # The interpreter is only needed to run code; builds skip its import.
     from crank_lang.interpreter.runtime import Interpreter, Result
     start = time.perf_counter()
@@ -107,8 +108,9 @@ def evaluate(source, action="run", name="playground.crk", steps=200_000, compile
                             refused[library][use] = fault.diagnostic.hint
                 output.append(json.dumps(report, indent=2, sort_keys=True))
             else:
-                vm = Interpreter(typed, emit, steps, input_reader, emit_bytes, native_evidence, memory_limit=memory_limit)
+                vm = None if action == "check" and checker.native_only else Interpreter(typed, emit, steps, input_reader, emit_bytes, native_evidence, memory_limit=memory_limit)
             if action == "run":
+                vm.program_args = [os.fsencode(argument) for argument in program_args]
                 value = vm.run()
                 if isinstance(value, Result):
                     if value.error is not None:
@@ -160,7 +162,7 @@ def evaluate(source, action="run", name="playground.crk", steps=200_000, compile
             elif action == "ir": output.append(json.dumps(typed.dump(), indent=2))
             elif action == "effects": pass
             else: raise ValueError(f"Unknown action {action}")
-            if action != "effects": result["steps"] = vm.steps
+            if action != "effects" and vm is not None: result["steps"] = vm.steps
         except Fault as e:
             result["ok"] = False
             result["diagnostics"].append(e.diagnostic.render(source, name))
@@ -206,6 +208,22 @@ def evaluate_example(path, action):
     given = EXAMPLE_INPUT.get(path.stem)
     data = io.BytesIO((ROOT / "examples" / given).read_bytes() if given else b"")
     return evaluate(path.read_text(), action, str(path), input_reader=data.read)
+
+def check_other_targets(args, source, checker, result):
+    """Check a program again for each other target that its modules have files for.
+
+    No code goes unchecked because the target of the machine does not use it."""
+    from crank_lang.frontend.target_files import TARGETS, file_target
+    if file_target(args.file): return result
+    for target in TARGETS:
+        if target == checker.target_files[0]: continue
+        ast, other, diagnostics, _ = compile_path(args.file, target=target)
+        found = evaluate(source, "check", args.file, args.steps, (ast, other, diagnostics))
+        if not found["ok"]:
+            found["output"].append(f"The program fails for target {target}.")
+            return found
+    result["output"].append(f"Checked for targets {' and '.join(TARGETS)}: {', '.join(checker.target_files[1])} has a file for each.")
+    return result
 
 def demo():
     """One-command smoke demonstration, including native/Wasm when installed."""
@@ -316,18 +334,26 @@ def run_command(folders):
     sub = p.add_subparsers(dest="command", required=True, prog=p.prog)
     for command in ["run", "check", "test", "ast", "tokens", "ir", "effects"]:
         s = sub.add_parser(command, formatter_class=DeferredColorHelpFormatter)
-        s.add_argument("file")
+        s.add_argument("file", help="A source file; with run, -- and the arguments of the program may follow the options")
         s.add_argument("--json", action="store_true", help="Emit machine-readable diagnostics and results")
         s.add_argument("--steps", type=int, default=200_000)
         s.add_argument("--explain-generics", action="store_true",
                        help="Print each call whose comptime arguments were inferred, in its explicit form")
         collection_arguments(s)
+        if command in {"check", "ast", "ir", "effects"}:
+            s.add_argument("--target", choices=["native", "wasm"],
+                           help="The target whose files are read of a module that has one per target"
+                                + ("; without it, the program is checked for each" if command == "check" else " (default: native)"))
         if command in {"run","test"}:
             s.add_argument("--memory-limit", type=memory_limit_argument, metavar="BYTES",
                            help="Bound live heap bytes, e.g. 64MiB; an allocation past it fails with OutOfMemory")
             s.add_argument("--backend",choices=["interpreter","native","wasm","direct-wasm","all"] if command=="test" else ["interpreter","native","wasm","direct-wasm"],default="interpreter")
         if command=="test":
             s.add_argument("--filter", metavar="TEXT", help="Run only the tests whose name contains TEXT")
+            s.add_argument("--foreign-object", action="append", default=[], metavar="PATH",
+                           help="Link a trusted native ELF .o or regular .a archive (repeatable, ordered, --backend native only)")
+            s.add_argument("--link-library", action="append", default=[], metavar="NAME",
+                           help="Link a system library, as -lNAME does; c is libc (repeatable, ordered, --backend native only)")
     s = sub.add_parser("build", help="Compile a complete program and scalar exports through C/Clang", formatter_class=DeferredColorHelpFormatter)
     s.add_argument("file"); s.add_argument("-o", "--output", help="Folder for the result; without it, a folder for this source file in outputs/build")
     s.add_argument("--target", choices=["both", "native", "wasm"], default="both")
@@ -411,7 +437,20 @@ def run_command(folders):
     s.add_argument("files", nargs="+")
     s.add_argument("--check", action="store_true", help="Change nothing; exit 1 when a file is not formatted")
     s.add_argument("--skip-invalid", action="store_true", help="Leave files with lexical or parse errors alone")
-    args = p.parse_args()
+    s = sub.add_parser("api", help="Print the declarations that other modules can use", formatter_class=DeferredColorHelpFormatter)
+    s.add_argument("file")
+    s.add_argument("--json", action="store_true", help="Print the whole interface in its canonical form, with the hash of each item")
+    s.add_argument("--declared", action="store_true", help="Leave out what the compiler infers from the bodies")
+    s.add_argument("--check", metavar="FILE", help="Print nothing but the difference from this saved copy; exit 1 when there is one")
+    s.add_argument("--target", choices=["native", "wasm"],
+                   help="The target whose files are read of a module that has one per target (default: the one in the name of FILE, or native)")
+    collection_arguments(s)
+    # What follows "--" belongs to the program, options included.
+    words, program_args = sys.argv[1:], []
+    if words[:1] == ["run"] and "--" in words:
+        program_args = words[words.index("--") + 1:]
+        words = words[:words.index("--")]
+    args = p.parse_args(words)
     try:
         if args.command == "fmt":
             from crank_lang.tooling.source_formatter import format_file
@@ -467,6 +506,9 @@ def run_command(folders):
             from crank_lang.frontend.modules import set_cli_collections
             set_cli_collections(args.collection)
         source = Path(args.file).read_text()
+        if args.command == "api":
+            from crank_lang.tooling.module_api import api
+            return api(args.file, as_json=args.json, declared=args.declared, check=args.check, target=args.target)
         if args.command == "tokens":
             _, parser, _, diagnostics = compile_source(source)
             print(json.dumps([vars(t) for t in parser.lossless], indent=2)); return 1 if diagnostics else 0
@@ -476,7 +518,9 @@ def run_command(folders):
             if args.library_name is not None:
                 from crank_lang.frontend.c_interop import validate_library_name
                 validate_library_name(args.library_name)
-            checker, diagnostics, source_inputs = _compile_path_owned(args.file, library_name=args.library_name)
+            from crank_lang.frontend.target_files import require_target
+            target = None if args.target == "both" else args.target
+            checker, diagnostics, source_inputs = _compile_path_owned(args.file, library_name=args.library_name, target=target)
             checker.include_tests = False
             report_warnings(checker, source, args.file)
             if diagnostics:
@@ -486,6 +530,7 @@ def run_command(folders):
                 if args.target == "wasm" or args.threads: raise ValueError("--emit c writes C for a native build: drop --target wasm and --threads")
                 args.target = "native"
             if args.native_artifact == "static": args.target = "native"
+            require_target(checker, args.target)
             if args.output is None:
                 from crank_lang.tooling.run_folders import build_folder
                 args.output = folders.enter_context(build_folder(args.file))
@@ -509,7 +554,7 @@ def run_command(folders):
                 from crank_lang.backends.direct_wasm.direct_wasm import build
 
                 def recompile(implicit_modules):
-                    checker, diagnostics, _ = _compile_path_owned(args.file, implicit_modules, args.library_name)
+                    checker, diagnostics, _ = _compile_path_owned(args.file, implicit_modules, args.library_name, target)
                     if diagnostics:
                         raise ValueError("bundled module failed to check: " + diagnostics[0].render(source, args.file))
                     checker.include_tests = False
@@ -538,9 +583,16 @@ def run_command(folders):
                                      memory_limit=getattr(args, "memory_limit", None))
             for path in artifacts: print(path)
             return 0
-        ast, checker, diagnostics, _ = compile_path(args.file)
-        checker.testing = args.command == "test"  # crank test does not limit the project itself
         selected=getattr(args,"backend","interpreter")
+        linked = {"foreign_objects": getattr(args, "foreign_object", ()), "link_libraries": getattr(args, "link_library", ())}
+        if any(linked.values()) and selected != "native":
+            raise ValueError("--foreign-object and --link-library require --backend native")
+        # The interpreter runs the files for native, or for the target in the name of args.file.
+        target = {"interpreter": getattr(args, "target", None), "native": "native", "all": "native"}.get(selected, "wasm")
+        ast, checker, diagnostics, _ = compile_path(args.file, target=target)
+        checker.testing = args.command == "test"  # crank test does not limit the project itself
+        # Checked for native alone, a program may use C, which the interpreter refuses (E212).
+        checker.native_only = target == "native" or checker.target_files is not None and checker.target_files[0] == "native"
         if selected!="interpreter" and args.command in {"run","test"}:
             if not (selected == "all" and args.command == "test"): report_warnings(checker, source, args.file)
             if diagnostics:
@@ -556,16 +608,27 @@ def run_command(folders):
             checker.include_tests = args.command == "test"
             from crank_lang.tooling.run_folders import run_folder
             folder=folders.enter_context(run_folder(args.file))
+            # A module with a file per target makes crank test --backend all compile a program for each.
+            wasm_checker, wasm_folder = checker, folder
+            if selected == "all" and checker.target_files:
+                _, wasm_checker, wasm_diagnostics, _ = compile_path(args.file, target="wasm")
+                if wasm_diagnostics:
+                    for d in wasm_diagnostics: print(d.render(source, args.file), file=sys.stderr)
+                    return 1
+                wasm_checker.testing = wasm_checker.program_only = wasm_checker.include_tests = True
+                wasm_folder = folder / "wasm"
             if selected == "direct-wasm":
                 from crank_lang.backends.direct_wasm.direct_wasm import build as build_direct
                 folder = folder / "direct-wasm"
                 _,manifest=build_direct(checker,folder,memory_limit=args.memory_limit,trap_reports=True)
             else:
-                _,manifest=build(checker,folder,target="both" if selected=="all" else selected,
-                                 memory_limit=getattr(args, "memory_limit", None))
+                separate = wasm_checker is not checker
+                _,manifest=build(checker,folder,target="both" if selected=="all" and not separate else "native" if separate else selected,
+                                 memory_limit=getattr(args, "memory_limit", None),**linked)
+                wasm_manifest = build(wasm_checker,wasm_folder,target="wasm",memory_limit=args.memory_limit)[1] if separate else manifest
             if args.command=="run":
                 cmd=[str(folder/"program")] if selected=="native" else ["node",str(ROOT/"runtime/js/wasm-call.mjs"),str(folder),"__run"]
-                return subprocess.run(cmd,timeout=30,preexec_fn=no_core_dump).returncode
+                return subprocess.run([*cmd,*program_args],timeout=30,preexec_fn=no_core_dump).returncode
             def show(text, end="\n"): print(text, end=end, flush=True)
             def show_error(text, end="\n"): print(text, end=end, file=sys.stderr, flush=True)
             failed, status = [], 0
@@ -577,10 +640,11 @@ def run_command(folders):
             elif selection: show(selection)
             elif not chosen: show(f"no tests: {args.file} declares no test blocks")
             for backend in (["native","wasm"] if selected=="all" else [selected]):
-                failed+=run_compiled(backend,folder,manifest,chosen,show,show_error)
+                at = (wasm_folder, wasm_manifest) if selected == "all" and backend == "wasm" else (folder, manifest)
+                failed+=run_compiled(backend,*at,chosen,show,show_error)
             if selected=="all":
                 from crank_lang.backends.direct_wasm.direct_wasm import build as build_direct
-                try: _,manifest=build_direct(checker,folder/"direct-wasm",memory_limit=args.memory_limit,trap_reports=True)
+                try: _,manifest=build_direct(wasm_checker,folder/"direct-wasm",memory_limit=args.memory_limit,trap_reports=True)
                 except Fault as e:
                     if e.diagnostic.code != "W001": raise
                     show(f"SKIP [direct-wasm] {e.diagnostic.render(source,args.file).splitlines()[0]}")
@@ -588,7 +652,9 @@ def run_command(folders):
             show_failures(failed)
             return 1 if failed or status else 0
         result = evaluate(source, args.command, args.file, args.steps, (ast,checker,diagnostics), sys.stdin.buffer.read,
-                          memory_limit=getattr(args, "memory_limit", None), test_filter=getattr(args, "filter", None))
+                          memory_limit=getattr(args, "memory_limit", None), test_filter=getattr(args, "filter", None), program_args=program_args)
+        if args.command == "check" and result["ok"] and target is None and checker.target_files:
+            result = check_other_targets(args, source, checker, result)
         if getattr(args, "explain_generics", False):
             result["output"][:0] = [f"{token.file or args.file}:{token.line}: {call}" for token, call in getattr(checker, "inferred_calls", ())]
         if args.json: print(json.dumps(result)); return 0 if result["ok"] else 1

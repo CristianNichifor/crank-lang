@@ -1,0 +1,7 @@
+// expect: E183
+// Two to the power of 64 copies would be within the limit; the compiler follows one path.
+fn f(comptime T: Type, n: usize) -> usize {
+    if n == 0 { return 0 }
+    return f(Buffer(T), n - 1) + f([]T, n - 1)
+}
+fn main() { print(f(i32, 3)) }

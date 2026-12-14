@@ -493,7 +493,7 @@ extern "C" fn combine(a:i32,b:i32,c:i32)->i32;
                     self.assertIn(hashlib.sha256(copy_path.read_bytes()).hexdigest(), copy_path.name)
                 seen.append(command)
             return real_run(command, **kwargs)
-        with patch('crank_lang.backends.c.backend.subprocess.run', side_effect=inspect_link):
+        with patch('crank_lang.backends.c.compiler_process.run', side_effect=inspect_link):
             self.native(DECL + 'fn main()->i32 {unsafe {return foreign_value(1)}}', [obj, other])
         self.assertEqual(len(seen), 2)
         receipt = json.loads((self.output / 'module.native.json').read_text())
@@ -517,7 +517,7 @@ extern "C" fn combine(a:i32,b:i32,c:i32)->i32;
             if '-shared' in command:
                 obj.write_bytes(obj.read_bytes() + b'changed during link')
             return real_run(command, **kwargs)
-        with patch('crank_lang.backends.c.backend.subprocess.run', side_effect=mutate_original):
+        with patch('crank_lang.backends.c.compiler_process.run', side_effect=mutate_original):
             with self.assertRaisesRegex(ValueError, '[Cc]hanged'):
                 self.native(source, [obj])
         self.assertEqual(self.snapshot(), before)
@@ -540,7 +540,7 @@ extern "C" fn combine(a:i32,b:i32,c:i32)->i32;
             if '-shared' in command:
                 path.write_text(source + '\n// changed during linking\n')
             return real_run(command, **kwargs)
-        with patch('crank_lang.backends.c.backend.subprocess.run', side_effect=mutate_source):
+        with patch('crank_lang.backends.c.compiler_process.run', side_effect=mutate_source):
             with self.assertRaisesRegex(ValueError, 'Source changed'):
                 build(ir, self.output, target='native', foreign_objects=[obj])
         self.assertEqual(self.snapshot(), before)

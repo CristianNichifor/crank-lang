@@ -181,7 +181,7 @@ class HostCapabilityTests(unittest.TestCase):
                 run = subprocess.run(['node', '--input-type=module', '-e', script, (ROOT / 'runtime/js/wasm-runtime.mjs').as_uri(),
                                       str(Path(folder) / 'module.wasm')], capture_output=True, timeout=300)
                 self.assertEqual(run.returncode, 1, run.stderr.decode())
-                self.assertEqual(run.stdout, b'files are not available\n')
+                self.assertEqual(run.stdout, b'the host gives the program no file access\n')
 
     def test_files_missing_write_right_fails(self):
         for backend in FILE_BACKENDS:

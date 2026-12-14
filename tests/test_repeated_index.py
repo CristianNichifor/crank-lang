@@ -49,7 +49,7 @@ class RepeatedIndexTests(unittest.TestCase):
             subprocess.run([sys.executable, str(ROOT / 'crank'), 'build', '--target', 'native',
                             '--native-artifact', 'exe', '-o', str(out), str(source)],
                            check=True, capture_output=True, timeout=120)
-            emitted = (out / 'module.c').read_text()
+            emitted = re.sub(r'^#line .*\n', '', (out / 'module.c').read_text(), flags=re.M)
             body = re.search(r'u_function_\w+\([^;{]*\)\n\{(.*?)\n\}\n', emitted, re.S).group(1)
             self.assertEqual(body.count('uni_index('), 2)
             self.assertEqual(body.count('.data[(uni_u64)(uni_i64)'), 1)

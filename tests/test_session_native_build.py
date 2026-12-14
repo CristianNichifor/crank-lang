@@ -310,13 +310,13 @@ class SessionNativeBuildTests(unittest.TestCase):
             assert session._functions._entries is previous_functions
             assert files() == previous_files
 
-            real_run = backend.subprocess.run
+            real_run = backend.compiler_process.run
             def fail_program_link(command, *args, **kwargs):
                 if '-o' in command and any(
                         Path(arg).name == 'program' for arg in command):
                     raise RuntimeError('link failed')
                 return real_run(command, *args, **kwargs)
-            with patch.object(backend.subprocess, 'run', side_effect=fail_program_link):
+            with patch.object(backend.compiler_process, 'run', side_effect=fail_program_link):
                 try:
                     session.build(source, output, native_artifact='exe')
                 except RuntimeError as error:

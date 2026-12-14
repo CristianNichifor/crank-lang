@@ -8,10 +8,14 @@ from pathlib import Path
 import platform
 import subprocess
 import sys
+import tempfile
 
 import wasmtime
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'scripts'))
+
+from check_wasi import wasi_command  # noqa: E402
 
 
 def sha(path):
@@ -130,6 +134,7 @@ export extern "C" fn at(i: usize) -> i32 {
 export extern "C" fn ok() -> i32 { return 7 }
 """
 
+GROUPS = ('growable', 'bounded', 'bounded-oom', 'foundation', 'fixed-region', 'readonly', 'trap', 'wasi-files', 'showcase')
 SAMPLE = b'entries 5 section-bytes 20 key-bytes 27 value-bytes 34 digest 59794\n'
 MALFORMED = b'error duplicate-key bytes 41 45\n'
 CONFIG_FILES = [('sample.cfg', 0, SAMPLE), ('malformed.cfg', 1, MALFORMED)]
@@ -239,15 +244,54 @@ export extern "C" fn live()->usize {return live_allocations()}
 '''.replace('BACKING', '[1024]u8{' + ','.join(['85'] * 1024) + '}')
 
 
+# Arguments for the --wasi fixture, each run on a fresh tree (wasi_tree) with only its
+# inner directory given to the module, and the exact output.
+WASI_FILES = 'tests/fixtures/wasi-files.crk'
+WASI_CASES = [
+    ('rplain.txt', b'plain\n\n'), ('fsub/deep.txt', b'deep\n\n'), ('dsub', b'deep\n\n'), ('lsub', b'fdeep.txt\nlup\n\n'),
+    ('cplain.txt', b'new\n\n'), ('csub/made', b'new\n\n'), ('nmade', b'\n'), ('nplain.txt', b'Failure.AlreadyExists\n'),
+    ('rmissing', b'Failure.NotFound\n'), ('rsub', b'Failure.IsDirectory\n'), ('rplain.txt/x', b'Failure.NotDirectory\n'),
+    ('r../outside/secret', b'Failure.PermissionDenied\n'), ('r/etc/passwd', b'Failure.PermissionDenied\n'),
+    ('c../outside/secret', b'Failure.PermissionDenied\n'), ('rlink', b'Failure.SymbolicLink\n'), ('flink', b'Failure.SymbolicLink\n'),
+    ('clink', b'Failure.SymbolicLink\n'), ('rsub/up/secret', b'Failure.SymbolicLink\n'), ('dsub/up', b'Failure.SymbolicLink\n'),
+]
+
+
+# Programs that get their sample folder in the first round and no folder in the second.
+SHOWCASES = {'applications/link_check/main.crk': ([], 1), 'applications/search/main.crk': (['pump'], 0)}
+
+
+def showcase_rounds(root, source):
+    """Arguments, folder, and the expected status, output and errors of each round."""
+    application = (root / source).parent
+    words, status = SHOWCASES[source]
+    return [(words, application / 'sample', status, (application / 'sample.txt').read_bytes(), b''),
+            (words, None, 2, b'', f'{application.name}: the host gives the program no file access\n'.encode())]
+
+
+def wasi_tree(folder):
+    root = folder / 'given'
+    (root / 'sub').mkdir(parents=True)
+    (folder / 'outside').mkdir()
+    (folder / 'outside/secret').write_bytes(b'secret\n')
+    (root / 'plain.txt').write_bytes(b'plain\n')
+    (root / 'sub/deep.txt').write_bytes(b'deep\n')
+    (root / 'link').symlink_to('../outside/secret')
+    (root / 'sub/up').symlink_to('../../outside')
+    return root
+
+
 def big_config():
     return b''.join(b'k%06d = "v"\n' % i for i in range(40000))
 
 
-def build(root, source, backend, out, pages=None, profile=None):
+def build(root, source, backend, out, pages=None, profile=None, wasi=False):
     command = [sys.executable, str(root / 'crank'), 'build', str(source),
                '--target', 'wasm', '--wasm-backend', backend, '-o', str(out)]
     if profile != 'freestanding':
         command.append('--release')
+    if wasi:
+        command.append('--wasi')
     if pages:
         command += ['--wasm-memory-pages', str(pages)]
     if profile:
@@ -277,10 +321,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--compiler-root', type=Path, default=ROOT)
     parser.add_argument('--output-dir', type=Path, default=ROOT / 'outputs/wasmtime-check-v4')
-    parser.add_argument('--group', action='append', choices=('growable', 'bounded', 'bounded-oom', 'foundation', 'fixed-region', 'readonly', 'trap'),
+    parser.add_argument('--group', action='append', choices=GROUPS,
                         help='validate only selected groups; repeat to select several')
     args = parser.parse_args()
-    selected = set(args.group or ('growable', 'bounded', 'bounded-oom', 'foundation', 'fixed-region', 'readonly', 'trap'))
+    selected = set(args.group or GROUPS)
     root, dest = args.compiler_root.resolve(), args.output_dir.resolve()
     if (dest / 'report.json').exists():
         raise SystemExit(f'{dest} already holds evidence; choose a fresh --output-dir')
@@ -289,7 +333,8 @@ def main():
     sources += [root / name for name, _ in GROWABLE] + [root / name for name, _, _ in BOUNDED]
     sources += [root / name for name, _, _ in FOUNDATIONS]
     sources += [root / name for name, _ in READONLY]
-    sources += [root / 'tests/test_wasmtime_runner.py']
+    sources += [root / 'tests/test_wasmtime_runner.py', root / 'scripts/check_wasi.py', root / WASI_FILES]
+    sources += [path for name in SHOWCASES for path in (root / name).parent.rglob('*') if path.is_file()]
     sources += [root / 'examples/config' / name for name, _, _ in CONFIG_FILES]
     sources = sorted(set(sources))
     pins = {str(p.relative_to(root)): sha(p) for p in sources}
@@ -304,7 +349,7 @@ def main():
                 'wasmtime_module': wasmtime.__file__,
                 'oom_input': {'bytes': len(big), 'sha256': digest(big)},
                 'host': platform.platform(), 'machine': platform.machine(), 'python': sys.version,
-                'unsupported': ['floating-point host formatting', 'WASI', 'post-trap recovery',
+                'unsupported': ['floating-point host formatting', 'WASI beyond files and standard streams', 'post-trap recovery',
                                 'real ARM64 hardware (deferred to published GitHub Actions)'],
                 'sources': pins, 'selected_groups': sorted(selected), 'variants': []}
     config_inputs = [(name, status, out, (root / 'examples/config' / name).read_bytes())
@@ -394,6 +439,42 @@ def main():
             evidence['fixed_region_source_sha256'] = sha(fixture)
             run_group('fixed-region', backend, str(fixture), None,
                       [('probe', b'', (42, b'')), ('live', b'', (0, b''))], 'freestanding')
+
+    for backend in (('direct', 'clang') if 'wasi-files' in selected else ()):
+        out = dest / backend / 'wasi-files'
+        command = build(root, root / WASI_FILES, backend, out, wasi=True)
+        calls = []
+        for case, expected in WASI_CASES:
+            with tempfile.TemporaryDirectory(prefix='crank-wasi-files-') as folder:
+                given = wasi_tree(Path(folder))
+                run = subprocess.run(wasi_command(out / 'module.wasm', [case], folder=given), stdin=subprocess.DEVNULL,
+                                     capture_output=True, timeout=60)
+                check((backend, case), (run.returncode, run.stdout), (0, expected))
+                check((backend, case, 'outside'), {p.name: p.read_bytes() for p in (Path(folder) / 'outside').iterdir()},
+                      {'secret': b'secret\n'})
+            calls.append({'export': '_start', 'args': [case], 'status': run.returncode, 'output_sha256': digest(run.stdout),
+                          'input_bytes': 0, 'input_sha256': digest(b''), 'round': 0})
+        evidence['variants'].append({'group': 'wasi-files', 'backend': backend, 'source': WASI_FILES,
+                                     'command': command, 'sha256': sha(out / 'module.wasm'),
+                                     'checked_calls': len(calls), 'calls': calls})
+        print(f'wasi-files/{backend}: {len(calls)} checked calls')
+
+    for source, backend in ([(s, b) for s in SHOWCASES for b in ('direct', 'clang')] if 'showcase' in selected else ()):
+        name = Path(source).parent.name
+        out = dest / backend / name
+        command = build(root, root / source, backend, out, wasi=True)
+        calls = []
+        for number, (words, given, *expected) in enumerate(showcase_rounds(root, source)):
+            run = subprocess.run(wasi_command(out / 'module.wasm', words, folder=given), stdin=subprocess.DEVNULL,
+                                 capture_output=True, timeout=60)
+            check((backend, source, number), [run.returncode, run.stdout, run.stderr], expected)
+            calls.append({'export': '_start', 'args': words, 'status': run.returncode, 'output_sha256': digest(run.stdout),
+                          'folder': given and str(given.relative_to(root)),
+                          'input_bytes': 0, 'input_sha256': digest(b''), 'round': number})
+        evidence['variants'].append({'group': 'showcase', 'backend': backend, 'source': source,
+                                     'command': command, 'sha256': sha(out / 'module.wasm'),
+                                     'checked_calls': len(calls), 'calls': calls})
+        print(f'showcase/{name}/{backend}: {len(calls)} checked calls')
 
     # Fresh-instance trap parity: one trapping call per instance; nothing runs after a trap.
     trap_dir = dest / 'trap'

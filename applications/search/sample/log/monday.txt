@@ -1,0 +1,3 @@
+08:10 pump started
+09:45 über pump: valve stuck
+11:00 Pump stopped

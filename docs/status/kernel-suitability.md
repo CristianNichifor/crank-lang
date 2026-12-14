@@ -532,8 +532,8 @@ decision.
 
 - **Today.** A build takes about 0.6 s, mostly in clang (ROADMAP.md:25).
   One C file is emitted per program (crank_lang/backends/c/backend.py:1740 compiles a single
-  `cfile`). Generics always specialise, with budgets of 256
-  (docs/design/generics-design.md:260-267).
+  `cfile`). Generics always specialise, without a limit on the
+  number of instances (SPEC.md, "Copies without end").
 - **In flight.** Instance names become content hashes
   (docs/design/generics-design.md:297-300); `--generic-report` gives bytes per instance
   (docs/design/generics-design.md:279-284); merging identical bodies on native is left

@@ -64,7 +64,9 @@ A collection import resolves in exactly one place:
 
 1. Split `collection:path`. Unknown collection: E291.
 2. `base:` admits only the modules listed in the mapping below: E292 otherwise.
-3. The target is `<root>/<path>.crk`. Nothing beside the importer is searched,
+3. The target is `<root>/<path>.crk`, or `<root>/<path>.native.crk` and
+   `<root>/<path>.wasm.crk` for a module with a file per target (SPEC.md, "Files for one
+   target"). Nothing beside the importer is searched,
    so a local `core/text.crk` cannot shadow `core:text`.
 4. A missing file is E202, a cycle E201, as for any import.
 
@@ -119,10 +121,10 @@ shared = "../shared"
   Generated names and incremental keys derive from that pair, not from the
   absolute path, so a checkout can move without invalidating its artifacts.
 - **Search probes:** a legacy import records one `is_file` probe beside the
-  importer, because a file created there changes the choice. A collection
-  import has one candidate and records no probe
-  (`resolver_freshness.ImportObservation.probes == ()`), so revalidating a
-  session does less filesystem work per import, never more.
+  importer, because a file created there changes the choice. Every import also
+  records a probe for each file for a single target, so adding or removing one is a
+  miss. The sources of all files of such a module are in the key, because a change of
+  one can break the shared interface (E299).
 - **Sessions:** the import spelling is part of the importer's source, so it is
   already covered by the source digest. The collection table (name to resolved
   directory, in name order) joins the session key when named roots land;
@@ -254,9 +256,12 @@ build for freestanding Wasm. The compiler driver stays outside `core:`.
 | E294 | namespace used as a value, or `ns.Type` names an unbound namespace |
 | E295 | a function called on a value: `value.f(x)` is written `f(value, x)` |
 | E296 | invalid collection table: a built-in name rebound, a root that is not a directory, or two names for one directory |
+| E297 | a module has no file for the selected target, or the entry file is for another one |
+| E298 | two files of a module serve one target: a plain file beside one for a single target |
+| E299 | the files of a module declare different interfaces |
 | E414 | a `crank.toml` that does not parse, cannot be read or is spelled in another case, or a bad `[permissions]` table (SPEC.md) |
 
-E2xx blocks by feature: E201-E207 modules, E210-E219 C interop, E220-E239 traits, E240-E249 handles, E250-E269 concurrency, E270-E279 context sets, E280-E289 sticky allocation, E290-E296 collection imports; E300-E309 is the `task_scope` concurrency proposal.
+E2xx blocks by feature: E201-E207 modules, E210-E219 C interop, E220-E239 traits, E240-E249 handles, E250-E269 concurrency, E270-E279 context sets, E280-E289 sticky allocation, E290-E296 collection imports, E297-E299 files for one target; E300-E309 is the `task_scope` concurrency proposal.
 
 ## Slices
 

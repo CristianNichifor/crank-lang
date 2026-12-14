@@ -6,6 +6,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parent.parent
 CODE = re.compile(r"^(```+|~~~+).*?^\1|(`+)(?!`).*?(?<!`)\2(?!`)", re.M | re.S)
+SAMPLE = "applications/link_check/sample/"  # its links are broken on purpose
 LINK = re.compile(r"\]\(<?([^)\s>]+)>?(?:\s+\"[^\"]*\")?\)|^\[[^\]]+\]:\s+(\S+)", re.M)
 
 
@@ -22,7 +23,7 @@ def broken(path, text):
 class DocsLinksTests(unittest.TestCase):
     def test_every_relative_link_has_a_target(self):
         names = subprocess.run(["git", "ls-files", "-z", "*.md"], cwd=ROOT, check=True, capture_output=True, text=True).stdout
-        paths = [ROOT / name for name in names.split("\0") if name]
+        paths = [ROOT / name for name in names.split("\0") if name and not name.startswith(SAMPLE)]
         texts = {path: path.read_text() for path in paths}
         self.assertGreater(sum(len(relative_links(text)) for text in texts.values()), 100)
         absent = [f"{path.relative_to(ROOT)}: {target}" for path, text in texts.items() for target in broken(path, text)]

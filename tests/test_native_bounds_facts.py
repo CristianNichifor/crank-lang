@@ -197,6 +197,7 @@ LATER = ('is_space', 'bump', 'copied_index', 'lent_index', 'until_space', 'else_
 
 def function_bodies(emitted, names):
     """Map each named source function to its C body."""
+    emitted = re.sub(r'^#line .*\n', '', emitted, flags=re.M)
     bodies = dict(re.findall(r'u_function_(\w+?)_[0-9a-f]{12}\([^;{]*\)\n\{(.*?)\n\}\n', emitted, re.S))
     return {name: bodies[name] for name in names}
 

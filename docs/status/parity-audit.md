@@ -92,7 +92,7 @@ These come from the owner and are not reopened:
 | L24 | Inline assembly | compiler extension | `asm!` | Go assembler files | `asm volatile` | **none** | **des** `docs/kernel-suitability` 3.7 (analysis only) | G18 |
 | L25 | Freestanding / no runtime | yes | `#![no_std]` | no (runtime required) | yes | **dev**: `--profile freestanding` on Wasm (docs/reference/freestanding.md) | **br** `feat/kernel-k0` (native freestanding object), `feat/kernel-k2` (`arena_from_address`) | G19 |
 | L26 | Allocators | `malloc` | global allocator, `allocator_api` unstable | GC | explicit `Allocator` arguments | **dev**: arenas, pools, slabs and ids, allocation domains, borrowed allocator authority | **br** `feat/explicit-host-alloc`, `feat/memory-limit` (`--memory-limit`) | none (parity with Zig) |
-| L27 | Conditional compilation | `#if` | `cfg` | build tags, `_GOOS` files | `if (builtin.os...)` at comptime | **none** | **des** GAPS 4.7 (per-file target variants) | G20 |
+| L27 | Conditional compilation | `#if` | `cfg` | build tags, `_GOOS` files | `if (builtin.os...)` at comptime | a file per target, `name.native.crk` and `name.wasm.crk` (E297-E299) | by target only, not by system or profile | G20 |
 | L28 | Constants and statics | `const`, globals | `const`, `static` | `const`, package vars | `const`, `var` | **dev**: no mutable globals; constants partial | **br** `feat/static-tables`; **des** GAPS 4.2 | G8 |
 | L29 | Operator overloading | no | via traits | no | no | **no (decided)**: D1-1, operators never call user code | none | none |
 | L30 | Exceptions, GC, inheritance, implicit conversions | no | no | GC yes | no | **no (decided)**: LANGUAGE-GAPS section 1 non-goals | none | none |
@@ -136,7 +136,7 @@ These come from the owner and are not reopened:
 | T5 | Fuzzing and benchmarks of user code | libFuzzer | `cargo fuzz`, `criterion` | `go test -fuzz`, `-bench` | `std.testing.fuzz` (0.14) | **none** (the benchmark gate is for the compiler) | **br** `feat/uni-profile` (`crank profile`, native instruction counts) | T4 |
 | T6 | Formatter | clang-format | rustfmt | gofmt | `zig fmt` | **none** | **br** `feat/formatter` (`crank fmt`) | none once merged |
 | T7 | Language server | clangd | rust-analyzer | gopls | zls | **none** | **br** `feat/crank-lsp` (`crank lsp`: diagnostics, navigation, hover, rename, completion, formatting), `feat/crank-lsp-2` | none once merged |
-| T8 | Debugger support | DWARF | DWARF + pretty printers | DWARF + Delve | DWARF | **none** | **br** `feat/debug-lines` (`#line` directives: gdb/lldb, `addr2line`, sanitizers name `.crk` lines; Clang Wasm DWARF lines) | T5 |
+| T8 | Debugger support | DWARF | DWARF + pretty printers | DWARF + Delve | DWARF | **dev**: `#line` in debug builds of native code and Clang Wasm, so gdb names `.crk` lines | **none** | T5 |
 | T9 | Documentation generator | Doxygen | rustdoc | go doc | `zig build-lib -femit-docs` (autodoc) | **none**; `//` comments only | **des** `docs/design-tooling` section 5 (per LANGUAGE-GAPS 3.11) | T6 |
 | T10 | Profiling | perf, gprof | perf, `cargo flamegraph` | pprof | perf, Tracy | **dev**: compiler profiling (docs/guides/profiling.md, docs/guides/compiler-profile.md) | **br** `feat/uni-profile` | T4 |
 | T11 | Sanitizers | ASan, UBSan, TSan | Miri, sanitizers | race detector | safety checks in Debug/ReleaseSafe | **dev**: checked semantics (traps) | **br** `feat/kernel-k0` (UBSan, reproducible C), `feat/parallel-alloc` (TSan) | none |
@@ -331,8 +331,8 @@ handler and stack limit from GAPS 4.6 (`trap_handler`, R011,
 
 **G20. Conditional compilation.** C `#if`, Rust `cfg`, Go build tags,
 Zig comptime branches.
-*Design:* GAPS 4.7: per-file variants `name.linux.crk`, `name.wasm32.crk`
-with identical exported signatures (E715), no `#if`. This is Go's model and
+*Done:* GAPS 4.7: a file per target, `name.native.crk` and `name.wasm.crk`,
+with one interface (E299), no `#if`. This is Go's model and
 keeps every compiled line checked.
 *Effort:* M.
 
@@ -473,7 +473,7 @@ driven by tooling (libFuzzer on native), `bench_NAME` driven by
 instruction profiles. *Effort:* M (selection, traps, parameters) + M (fuzz,
 bench).
 
-**T5. Debugger.** *Design:* `feat/debug-lines` gives source lines. Missing:
+**T5. Debugger.** Debug builds give source lines, except on Direct Wasm. Missing:
 source names and types. Emit C locals under their `.crk` names (prefix only
 on collision) and ship a gdb/lldb Python pretty-printer file for `str`,
 views, buffers and enums, generated from the layout tables. Direct Wasm gets

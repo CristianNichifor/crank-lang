@@ -1,0 +1,6 @@
+README.md:6: LICENSE: no such file or directory
+changes.md:4: guide/old.md: no such file or directory
+changes.md:5: ../teapot/README.md: leaves the folder
+guide/install.md:11: img/flow.png: no such file or directory
+guide/pump settings.md:3: table%2.md: a % needs two hexadecimal digits
+4 pages, 12 local links, 5 problems

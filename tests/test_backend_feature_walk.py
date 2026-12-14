@@ -307,7 +307,7 @@ fn main(host: core_host.Host) -> i32 {
 ''')
         self.assertEqual(set(backend.io_imports), {"read"})
 
-    def test_wasi_refuses_only_host_functions_that_are_reached(self):
+    def test_wasi_asks_only_for_the_file_calls_that_are_reached(self):
         source = '''import "core:fs"
 import "core:host" as core_host
 fn size(files: ref core_host.Files) -> usize {
@@ -317,10 +317,12 @@ fn size(files: ref core_host.Files) -> usize {
 }
 '''
         with tempfile.TemporaryDirectory() as directory:
-            binary = (self.build(directory, source + "fn main() { print(7) }\n", "--wasi") / "module.wasm").read_bytes()
-            self.assertEqual({module for module, _ in wasm_imports(binary)}, {WASI_MODULE})
-            with self.assertRaisesRegex(AssertionError, "E215"):
-                self.build(directory, source + "fn main(host: core_host.Host) { print(size(host.files)) }\n", "--wasi")
+            def asked(main):
+                binary = (self.build(directory, source + main, "--wasi") / "module.wasm").read_bytes()
+                self.assertEqual({module for module, _ in wasm_imports(binary)}, {WASI_MODULE})
+                return {name for _, name in wasm_imports(binary)}
+            self.assertNotIn("path_open", asked("fn main() { print(7) }\n"))
+            self.assertIn("path_open", asked("fn main(host: core_host.Host) { print(size(host.files)) }\n"))
 
     def test_the_float_formatter_stays(self):
         with tempfile.TemporaryDirectory() as directory:

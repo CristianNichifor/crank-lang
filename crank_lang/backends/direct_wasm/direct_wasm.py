@@ -1457,6 +1457,8 @@ def build(checker, output, *, profile="hosted", wasm_memory_pages=None, memory_l
 
 def _build(checker, output, *, profile, wasm_memory_pages, fuse_try_push, _owned_lowering, wasi,
            memory_limit=None, can_recompile=False, no_trap=False, trap_reports=False):
+    from crank_lang.frontend.target_files import require_target
+    require_target(checker, "wasm")
     validate_profile(profile, "wasm")
     validate_memory_bound(profile, memory_limit, wasm_memory_pages)
     bounded = profile == "bounded"

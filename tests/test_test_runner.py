@@ -390,6 +390,24 @@ class LeakTests(unittest.TestCase):
             (_, outcome), = run_tests.run_native(folder / "out", manifest, found)
             self.assertEqual((outcome.ended, outcome.leaked), (None, 0), outcome)
 
+    def test_native_tests_link_c(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            folder = Path(temporary)
+            (folder / "triple.c").write_text("int triple(int value) { return value * 3; }\n")
+            made = command(["clang", "-fPIC", "-c", folder / "triple.c", "-o", folder / "triple.o"])
+            self.assertEqual(made.returncode, 0, made.stderr)
+            source = folder / "main.crk"
+            source.write_text('extern "C" fn triple(value: i32) -> i32;\nextern "C" fn abs(value: i32) -> i32;\n'
+                              'test "object" { unsafe { assert(triple(3) == 9) } }\n'
+                              'test "library" { unsafe { assert(abs(-3) == 3) } }\nfn main() {}\n')
+            links = ("--foreign-object", folder / "triple.o", "--link-library", "c")
+            status, out, errors = crank_test(source, "--backend", "native", *links)
+            self.assertEqual((status, out), (0, "PASS [native] object\nPASS [native] library\n[native] 2/2 tests passed\n"), errors)
+            for backend in ("interpreter", "wasm", "direct-wasm", "all"):
+                status, out, errors = crank_test(source, "--backend", backend, *links)
+                self.assertEqual((status, out), (1, ""), backend)
+                self.assertIn("require --backend native", errors)
+
 
 class NativeOutcomeTests(unittest.TestCase):
     def test_only_a_signal_after_a_report_is_a_trap(self):

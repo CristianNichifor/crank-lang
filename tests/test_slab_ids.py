@@ -1,4 +1,5 @@
 """Slab(T) and Id(T): append-only stores indexed by typed ids, on every backend."""
+import re
 import unittest
 
 import subprocess
@@ -14,6 +15,7 @@ from test_arena_domains import Interpreter, build, build_direct, native_call
 
 import test_arena_domains as helpers
 
+ROOT = Path(__file__).resolve().parents[1]
 SLAB = '''
 import "base:mem"
 pub error Error { include mem.Error, include mem.SlabError }
@@ -91,6 +93,60 @@ fn run()->Error!usize {
 }
 export extern "C" fn probe()->usize {return run() catch 0}
 '''
+READERS = '''
+import "base:mem"
+pub error Error { include mem.Error, include mem.SlabError }
+enum Child { None, Some(Id(Node)) }
+type Node { left: Child, right: Child }
+fn build(nodes: mut Slab(Node), depth: i32) -> Error!Id(Node) {
+    let id = try slab_push(mut nodes, Node {left: Child.None, right: Child.None})
+    if depth > 0 {
+        let left = try build(mut nodes, depth - 1)
+        let right = try build(mut nodes, depth - 1)
+        nodes[id].left = Child.Some(left)
+        nodes[id].right = Child.Some(right)
+    }
+    return id
+}
+fn count(nodes: ref Slab(Node), id: Id(Node)) -> usize {
+    let node = nodes[id]
+    match node.left {
+        Child.None { return 1 }
+        Child.Some(left) {
+            match node.right {
+                Child.None { return 1 }
+                Child.Some(right) { return 1 + count(nodes, left) + count(nodes, right) }
+            }
+        }
+    }
+}
+fn sum(items: ref Buffer(usize), at: usize) -> usize {
+    if at >= items.len { return 0 }
+    return items[at] + sum(items, at + 1)
+}
+fn element(items: ref Buffer(usize), at: usize) -> usize { return items[at] }
+fn size(part: []usize) -> usize { return part.len }
+fn viewed(items: ref Buffer(usize)) -> usize { return size(view(items)) }
+fn room(items: ref Buffer(usize)) -> usize { return buffer_capacity(items) }
+fn forwarded(items: ref Buffer(usize), at: usize) -> usize {
+    if at > 0 { return forwarded(items, at - 1) }
+    return room(items) + element(items, at)
+}
+fn many(items: ref Buffer(usize), a: usize, b: usize, c: usize, d: usize, e: usize) -> usize {
+    return items[a] + items[b] + items[c] + items[d] + items[e]
+}
+fn run() -> Error!usize {
+    mut heap = system_allocator()
+    mut nodes = try slab_reserve(Node, mut heap, 64)
+    let root = try build(mut nodes, 4)
+    mut items = try buffer_reserve(usize, mut heap, 3)
+    try buffer_push(mut items, 3)
+    try buffer_push(mut items, 5)
+    return count(nodes, root) + sum(items, 0) * 100 + element(items, 1) * 10000 + viewed(items) * 100000
+        + forwarded(items, 2) * 1000000 + many(items, 0, 1, 0, 1, 0) * 10000000
+}
+export extern "C" fn probe()->usize {return run() catch 0}
+'''
 GRAPH = '''
 import "base:mem"
 pub error Error { include mem.Error, include mem.SlabError }
@@ -160,6 +216,72 @@ class SlabTests(unittest.TestCase):
     def test_node_links_itself_through_ids(self):
         # Id(Node) is fixed-size, so Node is not a recursive value type (E121).
         self.compare(TREE, 31 + 31 * 1000)
+
+    def test_readers_take_data_and_length_unless_they_need_the_descriptor(self):
+        self.compare(READERS, 31 + 8 * 100 + 5 * 10**4 + 2 * 10**5 + 6 * 10**6 + 19 * 10**7)
+        with tempfile.TemporaryDirectory() as directory:
+            build(self.compile(READERS), directory, target='native', optimize=False)
+            c = re.sub(r'(?m)^#line .*\n', '', (Path(directory) / 'module.c').read_text())
+        for name, by_words in (('count', True), ('sum', True), ('element', True), ('viewed', True),
+                               ('room', False), ('forwarded', False), ('many', False)):
+            with self.subTest(name=name):
+                signature = re.search(rf'u_function_{name}_\w+\((.*?)\);', c).group(1)
+                self.assertEqual('uni_u64 len_' in signature, by_words, signature)
+        # The buffer readers keep their checks against the length they were given.
+        for name in ('sum', 'element'):
+            body = re.search(rf'u_function_{name}_\w+\([^;]*\)\n\{{.*?\n\}}', c, re.S).group(0)
+            self.assertRegex(body, r'uni_index\([^\n]*\(arg_items\)\.len')
+
+    def test_a_task_passes_data_and_length_to_its_reader(self):
+        source = '''
+import "base:mem"
+error Error { include mem.Error, include task.Error }
+fn sum(items: ref Buffer(usize), at: usize) -> usize {
+    if at >= items.len { return 0 }
+    return items[at] + sum(items, at + 1)
+}
+fn run() -> Error!usize {
+    mut heap = system_allocator()
+    mut items = try buffer_reserve(usize, mut heap, 2)
+    try buffer_push(mut items, 3)
+    try buffer_push(mut items, 5)
+    mut total: usize = 0
+    try task_scope tasks = task.scope(task.sequential(), task.Policy.fail_fast) {
+        let a = try spawn tasks, sum(items, 0)
+        let b = try spawn tasks, sum(items, 1)
+        total = try task.join(move a) + try task.join(move b)
+    }
+    return total
+}
+fn main() -> Error!void { print(try run()) }
+'''
+        with tempfile.TemporaryDirectory() as directory:
+            directory = Path(directory)
+            (directory / 'main.crk').write_text(source)
+            for threads in ((), ('--threads', '4')):
+                with self.subTest(threads=threads):
+                    out = directory / f'out{len(threads)}'
+                    subprocess.run([sys.executable, ROOT / 'crank', 'build', directory / 'main.crk', '--target', 'native',
+                                    *threads, '-o', out], check=True, capture_output=True, cwd=ROOT)
+                    run = subprocess.run([out / 'program'], check=True, capture_output=True)
+                    self.assertEqual(run.stdout, b'13\n')
+
+    def test_a_bare_id_enum_is_no_c_union(self):
+        # A union member may alias the slab's data pointer, which each store would then reload.
+        with tempfile.TemporaryDirectory() as directory:
+            build(self.compile(TREE), directory, target='native', optimize=False)
+            c = (Path(directory) / 'module.c').read_text()
+        self.assertRegex(c, r'typedef struct \{ struct \{ uni_u32 v_2; \} payload; \} uni_type_\w+;')
+        self.assertNotRegex(c, r'union \{ uni_u32 v_2; \}')
+
+    def test_element_past_the_length_still_traps(self):
+        source = READERS.replace('element(items, 1) * 10000', 'element(items, 2) * 10000')
+        self.assertNotEqual(source, READERS)
+        with tempfile.TemporaryDirectory() as directory:
+            build(self.compile(source), directory, target='native', optimize=True)
+            run = subprocess.run([sys.executable, '-c', 'import ctypes, sys; ctypes.CDLL(sys.argv[1]).probe()',
+                                  str(Path(directory) / 'module.so')], capture_output=True)
+        self.assertLess(run.returncode, 0, run.stderr)  # a trap signal
 
     reject = helpers.ArenaDomainTests.reject
 

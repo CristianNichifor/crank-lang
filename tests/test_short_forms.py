@@ -39,7 +39,9 @@ class ShortFormTests(unittest.TestCase):
             done = subprocess.run([sys.executable, "crank", "build", "--target", "wasm", "--wasm-backend", engine, "-o", out, path],
                                   capture_output=True, text=True, timeout=120, cwd=ROOT)
             self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-            files.append((out / artifact).read_bytes())
+            code = (out / artifact).read_bytes()
+            # A written return has a line of its own for a debugger.
+            files.append(re.sub(rb"(?m)^#line .*\n", b"", code) if artifact == "module.c" else code)
         return files
 
     def assert_same_code(self, short, long):

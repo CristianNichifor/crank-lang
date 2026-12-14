@@ -83,7 +83,8 @@ caller's allocator and compacts the payload into it. An unset
 variable is `environment variable not set`. Programs that do not call them import
 neither function and their artifacts are unchanged. JavaScript hosts supply
 `io.args` (strings) and `io.env` (an object); native builds read `argv` and
-`environ`; the interpreter sees no arguments and its process environment.
+`environ`; `crank run` hands on the words after `--` on every backend, and the
+interpreter sees its process environment.
 
 `write_bytes` does not return a partial-write count. Adapters backed by partial-write
 APIs must complete the write or report failure. Binary output must not pass through
@@ -152,7 +153,7 @@ is `Unavailable` without it, and `openBeneath(handle, pathBytes, directory)` and
 `list(handle)` for `core.dir`; `runtime/js/wasm-node-files.mjs` is the Node adapter, whose
 directory calls need Linux's `/proc/self/fd` because Node has no `openat`). Without `io.files`,
 as in the browser worker (`runtime/js/wasm-worker.mjs`), `file_open` returns -2 and every
-`core.fs` call fails with `fs.Error.Unavailable` (`files are not available`). It returns an instance facade
+`core.fs` call fails with `fs.Error.Unavailable` (`the host gives the program no file access`). It returns an instance facade
 whose exports guard against synchronous same-instance reentry. Every entry releases
 the guard in `finally`, including after traps and host exceptions. Custom hosts
 that instantiate modules themselves must enforce the same no-reentry rule: public
@@ -253,6 +254,38 @@ package, else the `wasmtime` CLI, else Node's `node:wasi` through
 `os.args` and `os.env` map onto `args_sizes_get`/`args_get` and
 `environ_sizes_get`/`environ_get`, imported only when a program calls them; the
 scratch copy of the host tables is released before the call returns.
+
+Files (`runtime/c/c_wasi_files_runtime.h`, `crank_lang/backends/direct_wasm/wasi_files.py`)
+are imported only by a module with file calls:
+
+| Host call | WASI calls |
+| --- | --- |
+| the working directory | `fd_prestat_get` and `fd_prestat_dir_name` from descriptor 3 up: the first directory named `.` or `/` |
+| `file_open`, `dir_open` | for each name of the path `path_filestat_get`, `path_open`, `path_filestat_get`, `fd_filestat_get`; `fd_close` for each directory on the way |
+| `file_read`, `file_write`, `file_close` | `fd_read`, `fd_write` until every byte is accepted, `fd_close` |
+| `dir_list` | `fd_readdir` from the start into 4096 bytes, then 16 times as many while they fill; again from the start on `noent`, at most 16 times |
+
+The guest refuses `..`, absolute paths and links itself. `path_open` gets one name
+and no `symlink_follow`, and what it opened must have the device and inode of the
+name itself, because `node:wasi` follows a last link all the same. A missing file is
+made with `creat` and `excl`, which follow no link, and a file that exists is opened
+without `creat` and truncated (`fd_filestat_set_size`) only after that check. When
+the name is made, removed or replaced in between, the module looks again, at most 16
+times.
+A descriptor asks for the rights it uses: a `DirCap` can open, list and look, never
+write or create. The directory of a file opened for writing also has `fd_seek` among its
+inheriting rights, because `node:wasi` refuses the file without it.
+
+`fd_readdir` of Wasmtime looks at every entry of the directory in each call, so one
+call for all of them keeps a long listing from taking quadratic time. The larger
+buffer comes from the allocator of the program and is released at the end; without
+memory for it the listing goes on in more calls.
+
+Wasmtime resolves each name from the open directory, so nothing outside can be
+reached even while another program changes the tree. `node:wasi` resolves a
+directory descriptor by its path, so a directory replaced by a link between two
+names can lead outside, also for a file that is made or written. Node documents that
+its WASI is no sandbox; use Wasmtime where another program can write to the directory.
 
 ## Scope and future adapters
 

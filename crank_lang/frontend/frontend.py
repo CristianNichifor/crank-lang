@@ -286,9 +286,10 @@ def _untyped_argument(parameter, arg):
     return _numeric_literal(arg) or "open_data" in arg.attrs or parameter.attrs["type"].name == "slice" and _string_literal(arg)
 
 
-def _literal_bytes(node):
-    """Whether node is view("..."), also when written as the literal alone: static bytes."""
-    return node.kind == "call" and node.children[0].value == "view" and len(node.children) == 2 and _string_literal(node.children[1])
+def _str_bytes(node):
+    """Whether node is the view of a str, also of a literal written alone: static bytes."""
+    if node.kind != "call" or node.children[0].value != "view" or len(node.children) != 2: return False
+    return _string_literal(node.children[1]) or node.children[1].attrs.get("resolved") == STRING
 
 
 OS_INTRINSIC_MEMBERS = {"args", "env"}
@@ -664,7 +665,7 @@ def expression_children(node):
     yield from node.attrs.get("fields", {}).values()
 
 
-_PATTERN = re.compile(r'''(?P<space>[ \t\r]+)|(?P<comment>//[^\n]*)|(?P<nl>\n)|(?P<number>\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|'(?:[ -&(-\[\]-~]|\\[nrt0\\']|\\x[0-9A-Fa-f]{2})')|(?P<string>"(?:\\.|[^"\\\n])*")|(?P<id>[A-Za-z_][A-Za-z_0-9]*)|(?P<op>->|==|!=|<=|>=|\+=|-=|\*=|/=|<<|>>|\.\.|[{}()\[\],:;.+=*/%<>!&|^\-])|(?P<bad>'(?:\\.|[^'\\\n])*'|.)''')
+_PATTERN = re.compile(r'''(?P<space>[ \t\r]+)|(?P<comment>//[^\n]*)|(?P<nl>\n)|(?P<number>0[xXbB]\w*|\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|'(?:[ -&(-\[\]-~]|\\[nrt0\\']|\\x[0-9A-Fa-f]{2})')|(?P<string>"(?:\\.|[^"\\\n])*")|(?P<id>[A-Za-z_][A-Za-z_0-9]*)|(?P<op>->|==|!=|<=|>=|\+=|-=|\*=|/=|<<|>>|\.\.|[{}()\[\],:;.+=*/%<>!&|^\-])|(?P<bad>'(?:\\.|[^'\\\n])*'|.)''')
 
 # Spellings the parser matches by SymbolId. Every symbol table starts with
 # them in this order, so their ids are the same in every parse. Each must lex
@@ -701,21 +702,35 @@ def byte_literal(text):
     return int(text[3:5], 16) if text[2] == "x" else _BYTE_ESCAPES[text[2]]
 
 
+_PREFIXED_INTEGER = re.compile(r"0x[0-9A-Fa-f]+|0b[01]+", re.ASCII)
+
+
+def integer_literal(t):
+    """The value of a number token that spells an integer, or None for a float."""
+    text = t.text
+    if text[0] == "'": return byte_literal(text)
+    if text[1:2] in {"x", "X", "b", "B"}:
+        if _PREFIXED_INTEGER.fullmatch(text): return int(text, 0)
+        raise Fault("E001", f"{text} is not a number", t,
+                    "Write hexadecimal digits after 0x, as in 0x1f, or 0 and 1 after 0b, as in 0b1010, without separators.")
+    return int(text) if text.isdigit() else None
+
+
 # "\\x" is a backslash and an x, so every escape is read whole.
-_STRING_PARTS = re.compile(r'\\x([0-9A-Fa-f]{2})|((?:\\[^x]|[^\\])+)')
+_STRING_PARTS = re.compile(r'\\x([0-9A-Fa-f]{2})|(\\0)|((?:\\[^x0]|[^\\])+)')
 
 
 def _string_value(t):
-    r"""The text of a string token: JSON escapes, and \xNN for one byte of its UTF-8."""
+    r"""The text of a string token: JSON escapes, \0, and \xNN for one byte of its UTF-8."""
     import json
-    if "\\x" not in t.text: return json.loads(t.text)
+    if "\\x" not in t.text and "\\0" not in t.text: return json.loads(t.text)
     parts, at, body = [], 0, t.text[1:-1]
     while at < len(body):
         part = _STRING_PARTS.match(body, at)
         if part is None:
             raise Fault("E001", "Invalid string escape", t, "Write two hexadecimal digits after \\x, as in \\x1b.")
-        byte, text = part.groups()
-        parts.append(bytes([int(byte, 16)]) if byte else json.loads(f'"{text}"').encode("utf-8", "surrogatepass"))
+        byte, nul, text = part.groups()
+        parts.append(bytes([int(byte, 16)]) if byte else b"\0" if nul else json.loads(f'"{text}"').encode("utf-8", "surrogatepass"))
         at = part.end()
     data = b"".join(parts)
     try: return data.decode("utf-8")
@@ -1004,6 +1019,9 @@ def variant_record_name(enum, variant): return f"{enum}@{variant}"
 # An array { repeat value } is written out element by element, as if the source did it. Clang takes
 # time quadratic in such an initialiser for Wasm (17 s at 8192 bytes), so the number of values is bounded.
 REPEAT_LIMIT = 8192
+# Above this many values a backend fills the array from one value (attrs["filled"]). Written out, each
+# value is a C variable, and Clang takes the array apart into that many registers.
+WRITTEN_OUT_LIMIT = 64
 
 
 def repeatable(node):
@@ -1250,8 +1268,8 @@ LEAVING = frozenset({"fail", "return", "break", "continue"})
 
 
 class Parser:
-    PRECEDENCE = {"catch": 1, "or": 2, "and": 3, "|": 4, "^": 5, "&": 6,
-                  "==": 7, "!=": 7, "<": 8, ">": 8, "<=": 8, ">=": 8,
+    PRECEDENCE = {"catch": 1, "or": 2, "and": 3, "==": 4, "!=": 4,
+                  "<": 5, ">": 5, "<=": 5, ">=": 5, "|": 6, "^": 7, "&": 8,
                   "<<": 9, ">>": 9, "+": 10, "-": 10, "*": 11, "/": 11, "%": 11}
     def __init__(self, source, *, symbols=None, file="", internal=False):
         # internal: source synthesised by the closure lowering, the only
@@ -1917,10 +1935,9 @@ class Parser:
         def bound():
             token = self.take(); negative = token.text == "-"
             number = self.take() if negative else token
-            byte = byte_literal(number.text) if number.kind == "number" else None
-            if byte is None and (number.kind != "number" or not number.text.isdigit()):
-                raise Fault("E701", "Match arms take integer or bool literals", number)
-            literal = Node("literal", number, int(number.text) if byte is None else byte)
+            integer = integer_literal(number) if number.kind == "number" else None
+            if integer is None: raise Fault("E701", "Match arms take integer or bool literals", number)
+            literal = Node("literal", number, integer)
             return (-literal.value, Node("prefix", token, "-", [literal])) if negative else (literal.value, literal)
         name = f"@match_literal_{t.start}"
         def scrutinee(token): return Node("name", token, name)
@@ -1964,7 +1981,8 @@ class Parser:
             # The number itself; "byte" only makes u8 its type where no other is expected.
             n = Node("literal", t, byte_literal(text), attrs={"byte": True})
         elif kind == "number":
-            n = Node("literal", t, float(text) if "." in text or "e" in text or "E" in text else int(text))
+            integer = integer_literal(t)
+            n = Node("literal", t, float(text) if integer is None else integer)
         elif kind == "string":
             try: value = _string_value(t)
             except ValueError: raise Fault("E001", "Invalid string escape", t)
@@ -2177,6 +2195,8 @@ class Checker(ViewTypes):
         # For names that do not depend on the order of modules (ir/stable_names.py).
         self.module_names = program.attrs.get("module_names", ())
         self.made_names = dict(program.attrs.get("made_names", ()))
+        self.target_files = None  # the loader's (target_files.py)
+        self.native_only = False  # crank check for the native target
         self.source_folder, self.source_collections = None, ()  # the loader's: trap reports of a release library start there
         # Only the strict owned loader and lowerer may supply reuse hooks.
         self._analysis_reuse = _analysis_reuse
@@ -2881,7 +2901,9 @@ class Checker(ViewTypes):
             if closures_escaping.uses_escaping(self.program):
                 self.escaping_done = True
                 return closures_escaping.check_two_pass(self)
+        from crank_lang.frontend import closures
         from crank_lang.frontend.generic_data import GenericData
+        from crank_lang.frontend.instance_chains import InstanceChains
         try:
             if _TASK_FORMS_PARSED[0]:
                 from crank_lang.frontend.task_forms import rewrite
@@ -2894,6 +2916,7 @@ class Checker(ViewTypes):
                 add_text_functions(self.program)
             self.data = GenericData(self.program)
             self.program, data_arguments = self.data.run(RESERVED_DECLARATIONS, _owned=self._owned_generic_data)
+            self.chains = InstanceChains(self.data, lambda name: closures.display(self, name))
         except Fault as error:
             self.diagnostics.append(error.diagnostic)
             return self.diagnostics
@@ -3835,6 +3858,7 @@ class Checker(ViewTypes):
             if repeated and n.children:
                 if self.owns_value(ty.elem): self.fail("E160", f"repeat copies its value, but {self.type_display(ty.elem)} owns storage", n.children[0])
                 self.check_repeated(n.children[0])
+                if written_values(n) > WRITTEN_OUT_LIMIT: n.attrs["filled"] = True
             return ty
         if k == "variant":
             ty = n.attrs["type"]; declaration = self.records[ty.name]
@@ -3870,10 +3894,10 @@ class Checker(ViewTypes):
                 if self.view_value(f.attrs["type"]): sources |= self.view_sources(value)
                 if f.attrs["type"].name != "slice": continue
                 source = self.view_source(value)
-                if source is None and _literal_bytes(value):
+                if source is None and _str_bytes(value):
                     if f.attrs["mutable"]:
                         self.fail("E714", f"Mutable view field {f.value} requires mutable storage", value,
-                                  "The bytes of a string literal are read-only; copy them into an array or a buffer first.")
+                                  "The bytes of a str are read-only; copy them into an array or a buffer first.")
                     continue  # static bytes: nothing to keep alive
                 if source is None:
                     self.fail("E714", f"View field {f.value} must borrow from a slice or array binding", value, "Name the storage: a []T parameter or a local slice or array.")
@@ -5102,7 +5126,7 @@ class Checker(ViewTypes):
         if declared.args:
             if got.args and got.name == declared.name: arguments = got.args
             else:
-                template, arguments = next((key for key, instance in self.data.instances.items() if instance == got), (None, ()))
+                template, arguments = self.data.applications.get(got.name, (None, ())) if got.elem is None else (None, ())
                 if template != declared.name: return
             if len(arguments) == len(declared.args):
                 for inner, actual in zip(declared.args, arguments):

@@ -114,7 +114,7 @@ fn main(host: core_host.Host) -> fs.Error!void {
                                 '-o', folder, program], check=True, capture_output=True, timeout=300)
                 run = subprocess.run(['node', '--input-type=module', '-e', script, (ROOT / 'runtime/js/wasm-runtime.mjs').as_uri(),
                                       str(Path(folder) / 'module.wasm')], capture_output=True, timeout=300)
-                self.assertEqual((run.returncode, run.stdout), (1, b'files are not available\n'), run.stderr.decode())
+                self.assertEqual((run.returncode, run.stdout), (1, b'the host gives the program no file access\n'), run.stderr.decode())
 
     def test_callers_in_the_tree_check(self):
         for path in CLEAN:

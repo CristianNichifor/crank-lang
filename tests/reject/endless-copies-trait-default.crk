@@ -1,0 +1,14 @@
+// expect: E183
+trait Deep { fn size(self: ref Self) -> usize fn deep(self: ref Self, n: usize) -> usize {
+        if n == 0 { return 0 }
+        return again(Self, n - 1)
+} }
+type Box(comptime T: Type) { value: T }
+impl Deep for i32 { fn size(self: ref i32) -> usize { return 4 } }
+impl(comptime T: Type) Deep for Box(T) where T: Deep { fn size(self: ref Box(T)) -> usize { return 4 } }
+fn again(comptime T: Type, n: usize) -> usize where T: Deep {
+    if n == 0 { return 0 }
+    return again(Box(T), n - 1)
+}
+fn main() { let b: i32 = 1
+    print(Deep.deep(b, 3)) }

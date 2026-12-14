@@ -1,0 +1,5 @@
+// Wasm has no C library.
+export fn absolute(value: i32) -> i32 {
+    if value < 0 { return -value }
+    return value
+}

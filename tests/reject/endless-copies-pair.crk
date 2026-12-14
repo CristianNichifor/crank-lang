@@ -1,0 +1,8 @@
+// expect: E183
+// The type doubles with every copy, so its name is too long before it nests 64 levels.
+type Pair(comptime A: Type, comptime B: Type) { a: A, b: B }
+fn f(comptime T: Type, n: usize) -> usize {
+    if n == 0 { return 0 }
+    return f(Pair(T, T), n - 1)
+}
+fn main() { print(f(i32, 3)) }

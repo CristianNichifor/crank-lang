@@ -1566,6 +1566,19 @@ class MemoryEmitter(FunctionEmitter):
             code += part
         return code
 
+    def fill_array(self, destination, n, ty):
+        """Code storing the one value of a large { repeat value } in every element at `destination`."""
+        value, size, done = n.children[0], self.layout(ty).size, self.layout(ty.elem).size
+        if value.kind == "literal" and not value.value and ty.elem != Ty("str"): return self.zero(destination, ty)
+        if done == 1 and not is_aggregate(ty.elem):
+            return destination + self.expr(value) + const(size, "i32") + memory_fill()
+        code = self.write(destination, self.expr(value), ty.elem)
+        while done < size:  # each copy doubles the part that is filled
+            part = min(done, size - done)
+            code += add_offset(destination, done) + destination + const(part, "i32") + memory_copy()
+            done += part
+        return code
+
     def build_into(self, destination, n, ty):
         """Code writing literal `n` at `destination` field by field, or None.
 
@@ -1577,6 +1590,8 @@ class MemoryEmitter(FunctionEmitter):
         k = n.kind
         if k not in {"array", "record", "variant"} or n.attrs["resolved"] != ty or self.owns(ty):
             return None
+        if n.attrs.get("filled") and n.children[0].attrs["resolved"] == ty.elem:
+            return self.fill_array(destination, n, ty)
         layout = self.layout(ty)
         written = []
         if k == "variant":
@@ -1816,6 +1831,9 @@ class MemoryEmitter(FunctionEmitter):
                 # already is a valid snapshot; consumers only read or copy it.
                 return storage
             return self.read(storage, ty)
+        if k == "array" and n.attrs.get("filled") and n.children[0].attrs["resolved"] == ty.elem:
+            destination = self.slot(ty)
+            return self.fill_array(destination, n, ty) + destination
         if k in {"array", "record", "variant"}:
             operands = list(n.attrs["fields"].values()) if k == "record" else n.children
             if k == "array":

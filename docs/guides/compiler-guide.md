@@ -33,6 +33,9 @@ From this directory:
 ./crank run examples/telemetry.crk --backend wasm
 ```
 
+Words after `--` are the arguments of the program (`os.args`), options included:
+`./crank run FILE --backend native -- -c text`.
+
 All three run the **whole program**, including records, arrays, generic mutable
 slices, contexts, and errors. The telemetry driver remains an in-memory simulation;
 it does not contact a server.
@@ -113,6 +116,20 @@ it cannot run under a ptrace-based sandbox.
 `demo` is a quicker smoke demonstration. `--steps` controls the interpreter's
 execution budget. Compiled CLI executions have a 30-second launcher timeout;
 directly executing a generated binary has no language-level instruction budget.
+
+### Debug a native program
+
+A build without `--release` maps its code to source lines, so gdb and lldb stop at them:
+
+```sh
+./crank build main.crk -o out --target native
+gdb -ex "break main.crk:12" -ex run out/program
+```
+
+Clang Wasm has the same line table; Direct Wasm has none. Variables and functions appear
+under their C names (`u_total_4` for `total`). After a failed check the first frames are
+runtime helpers: `up` leads to the source line, which the trap report names too. The C
+of `--emit c` and of `--release` has no `#line`.
 
 ## Real programs and comparisons
 

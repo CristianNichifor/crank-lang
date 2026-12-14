@@ -10,7 +10,7 @@ All compiled programs receive the same stdin bytes. Before timing, the harness c
 
 ## Runtime measurements
 
-Each workload runs in shuffled, sequential rounds across the implementations and three sizes, with a reproducible ordering. Dataset construction is outside the timers. Native process timings include launching a new executable, delivering input over a pipe, reading and processing data, formatting and collecting stdout, and process exit. The executables use their normal stdin readers and allocators. The expression C port uses a fixed buffer. The Unified runtime reads dynamically, so large-input differences include buffering and allocation as well as parser work.
+Each workload runs sequentially, one input size at a time, native and Wasm apart, so that only like runs share an order. One unmeasured run comes first, then each round runs every implementation once in a new, reproducible order. Compare implementations by the median of the per-round ratios. `NATIVE_ROUNDS` sets the native rounds per size, `--samples` those of Wasm. Dataset construction is outside the timers. Native process timings include launching a new executable, delivering input over a pipe, reading and processing data, formatting and collecting stdout, and process exit. The executables use their normal stdin readers and allocators. The expression C port uses a fixed buffer. The Unified runtime reads dynamically, so large-input differences include buffering and allocation as well as parser work.
 
 The Node runner launches a new process for each invocation of either Wasm build. It records process start to driver entry, adapter loading and binary/stdin reads, `new WebAssembly.Module`, production host instantiation of that compiled module, and the `uni_run` guest call. Guest time includes the synchronous read/write callbacks, data copies and numeric formatting. The parent records total process wall time, including the driver's JSON response and exit. `--no-wasm-lazy-compilation` is used for both backends; V8 may still tier during execution. Compare guest times to each other, and native process times to each other. Small native timings can be dominated by process launch.
 
@@ -46,8 +46,14 @@ here; select workloads with `--workloads` (validate and measure must match).
   analytically by the oracle.
 - **word-count** (`examples/word-count.crk`): counts whitespace-separated words
   (bytes 33 to 126; space, tab, CR, LF separate; any other byte is an error) with
-  each language's standard hash map (`core.map`, a C open-addressing table). Prints
-  the word total, distinct words, highest count and sum of squared counts.
+  a hash map. Prints the word total, distinct words, highest count and sum of
+  squared counts.
+
+In `word-count` and `group-by`, Rust, Go and Zig use the hash map of their
+standard library with its default hash function. C has none, so its port has an
+open-addressing table with the hash function of `core:map` and 32-bit key places.
+The gap to C is therefore one of generated code and table layout; the gap to the
+other three is also one of library design.
 
 Invalid input prints `error` and exits 1. The interpreter checks only the small
 and error cases. `tests/test_standard_programs.py` validates every engine and port

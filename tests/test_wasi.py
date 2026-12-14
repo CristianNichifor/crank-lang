@@ -12,6 +12,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 from check_wasi import STDIN, wasi_command  # noqa: E402
 from crank_lang.backends.direct_wasm.direct_wasm import DirectWasmBackend  # noqa: E402
 from crank_lang.backends.direct_wasm.direct_wasm_io import IMPORTS  # noqa: E402
+from crank_lang.backends.direct_wasm.wasi_files import import_wasi_files  # noqa: E402
 from crank_lang.backends.direct_wasm.wasi_os import import_wasi_os  # noqa: E402
 from crank_lang.backends.shared.wasi_target import (SERVED, WASI_MODULE, install_wasi_imports, install_wasi_io,  # noqa: E402
                                                     wasm_imports)
@@ -167,6 +168,7 @@ fn main(host: core_host.Host) -> i32 { return time.now(time.monotonic(host)) as 
                     backend = DirectWasmBackend(compile_path(source)[1], wasi=True)
                     install_wasi_imports(backend)
                     import_wasi_os(backend, {name} & {"args", "env"})
+                    import_wasi_files(backend, {name})
                     main = backend.ir.functions["main"]
                     if name in SERVED:
                         served = install_wasi_io(backend, {name}, main)

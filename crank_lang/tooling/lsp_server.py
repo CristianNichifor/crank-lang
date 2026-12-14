@@ -244,7 +244,10 @@ def _collection_module(importer, collection, module_path):
     else:
         roots = {"base": modules.BUNDLED_CORE, "core": modules.BUNDLED_CORE}
     root = modules.bundled_root(collection, module_path) or roots.get(collection)
-    return None if root is None else Path(root).joinpath(*module_path.split("/")).with_suffix(SOURCE_SUFFIX)
+    if root is None: return None
+    from crank_lang.frontend.target_files import file_target, select_file
+    try: return select_file(Path(root).joinpath(*module_path.split("/")).with_suffix(SOURCE_SUFFIX), file_target(importer) or "native")
+    except Fault: return None
 
 
 class SymbolIndex:
@@ -498,6 +501,8 @@ class Server:
         except RecursionError:
             found = []
         sources.update({str(Path(p).resolve()): text for p, text in loader.sources.items()})
+        for files in loader.target_files.values():  # E299 can stand in a file for another target
+            sources.update({str(Path(p).resolve()): text for p, text in files.items()})
         if program is not None:
             self._index_declarations(program, index)
             self._index_imports(program, index)
