@@ -1,4 +1,4 @@
 // expect: E141
 import "core:host"
-fn forge() -> host.DirCap { return host.DirCap { handle: 0 } }
+fn forge() -> host.DirCap { return host.DirCap { handle: 0, rights: 3 } }
 fn main() {}

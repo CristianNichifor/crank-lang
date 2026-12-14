@@ -1,4 +1,4 @@
 // expect: E204
 import "core:host"
-fn forge() -> host.File { return host.file_from_handle(0, 3) }
+fn forge() -> host.FileCap { return host.file_from_handle(0, 3) }
 fn main() {}

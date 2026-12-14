@@ -1,4 +1,4 @@
 // expect: E204
 fn main() {
-    let handle = host_file_open([1]u8 { 120 }, 0)
+    let handle = host_path_open([1]u8 { 120 }, 0)
 }

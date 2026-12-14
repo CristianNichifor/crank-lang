@@ -9,7 +9,7 @@ reaches this module.
 """
 from crank_lang.frontend.closures import is_ref_fn_param
 from crank_lang.frontend.error_handlers import _bundled_module
-from crank_lang.frontend.frontend import BOOL, NUMBERS, NUMERIC_INTRINSICS, TASK_CANCEL, TASK_EXECUTOR, TIME_CLOCK, Fault, Node, Ty
+from crank_lang.frontend.frontend import BOOL, NUMBERS, NUMERIC_INTRINSICS, TASK_CANCEL, TASK_EXECUTOR, TIME_CLOCK, Fault, Node, Ty, is_host
 
 CANCELLED = "task cancelled"
 DEADLINE = "deadline exceeded"
@@ -585,11 +585,9 @@ class _Rewriter:
         return Node("call", token, children=[Node("name", token, name), clock])
 
     def host_type(self, token, use):
-        """The Host record of core.host: the capability type whose fields are stdin, stdout, stderr and files."""
+        """The Host record of core.host."""
         for declaration in self.program.children:
-            if (declaration.kind == "type" and declaration.attrs.get("capability")
-                    and {f.value for f in declaration.children} == {"stdin", "stdout", "stderr", "files"}):
-                return Ty(declaration.value)
+            if is_host(declaration): return Ty(declaration.value)
         raise Fault("E309", f"{use}(host) needs the Host capability", token,
                     f"Declare fn main(host: Host) and pass host to {use}.")
 

@@ -1,20 +1,27 @@
 import "core:host" as core_host
+import "core:dir"
 import "core:fs"
 import "core:io"
+import "core:path"
 
 error Failure {
     include fs.Error,
     include io.Error,
+    include path.Error,
 }
 
-// stdin holds a path: write it, read it back, then fail on a missing file.
+// stdin holds a path, as a user writes it: write the file in its folder, read it
+// back, then fail on a missing file.
 fn main(host: core_host.Host) -> Failure!void {
     mut space = system_allocator()
-    let path = try io.read_stream(host.stdin, mut space)
-    try fs.write_file(host.files, path, [6]u8 { 104, 101, 108, 108, 111, 10 })
-    let back = try fs.read_file(host.files, mut space, path)
+    let named = try io.read_stream(host.stdin, mut space)
+    let folder = try dir.open_path(host.anywhere, path.folder(named))
+    defer dir.discard(move folder)
+    let at = try path.parse(mut space, path.last(named))
+    try dir.write_file(folder, at, "hello\n")
+    let back = try fs.read_path(host.anywhere, mut space, named)
     try io.write_stream(host.stdout, back)
-    let missing = try fs.read_file(host.files, mut space, [9]u8 { 47, 110, 111, 47, 115, 117, 99, 104, 47 })
+    let missing = try fs.read_path(host.anywhere, mut space, "/no/such/")
     try io.write_stream(host.stdout, missing)
     return
 }

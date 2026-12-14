@@ -1,0 +1,182 @@
+"""Check each module of a program against the interfaces of its imports.
+
+docs/design/module-interfaces-design.md, slice D. The check of a module sees its own
+source and declarations taken from interfaces (semantics/module_interface.py), where a
+function has facts in place of its body. The tree of another module is not there to read.
+
+A store lives in one process and belongs to one entry file. It keeps a module while its
+source, its import targets and everything it used of other interfaces stay the same.
+
+A store only ever answers "no fault", with the warnings. Any fault or construct that needs the whole
+program sends the program through the ordinary check, whose diagnostics are the answer.
+"""
+from dataclasses import dataclass
+from hashlib import sha256
+from pathlib import Path
+import re
+
+from crank_lang.frontend.frontend import Fault, in_source_order
+from crank_lang.frontend.modules import ModuleLoader, builtin_module_name, module_owners, parse_import, COMPILER_MODULES, _BUNDLED_FOLDERS, _parse_module
+from crank_lang.frontend.target_files import file_target
+from crank_lang.incremental.module_unit import CheckedModule, ModuleUnit
+from crank_lang.ir.ir import lower
+from crank_lang.ir.stable_names import module_names
+from crank_lang.semantics.host_uses import Libraries, join_library_uses
+
+_COMMENT = re.compile(r"//[^\n]*")
+# own fn: which closures a call reaches follows from the whole program. spawn: the batches read the
+# bodies of callees.
+_WHOLE = re.compile(r"\b(own\s+fn|closure_in|spawn)\b")
+# C: symbols must agree across modules, and a pointer has another form in the whole program.
+_FOREIGN = {"foreign", "c_export", "c_layout", "callback"}
+
+
+class WholeProgram(Exception):
+    """Why this program cannot be checked one module at a time."""
+
+
+@dataclass
+class Checked:
+    diagnostics: list
+    warnings: list
+    modules: list        # files checked in this call, dependencies first
+    whole: str | None    # why the whole program was checked, or None
+
+
+class ModuleStore:
+    def __init__(self, entry):
+        self.entry = Path(entry).resolve()
+        self.numbers, self.files = {self.entry: 0}, [self.entry]
+        self.modules, self.named, self.permissions = {}, None, None
+        self._names = None
+
+    def number(self, path):
+        """A module keeps its number, so the names in an interface stay the same when imports change."""
+        if path not in self.numbers:
+            self.numbers[path] = len(self.files)
+            self.files.append(path)
+            self._names = None
+        return self.numbers[path]
+
+    def names(self):
+        if self._names is None: self._names = module_names(tuple(self.files), self.entry, self.imports)
+        return self._names
+
+    def check(self):
+        """Check the program as its files are now."""
+        self.sources, self.done, self.active, self.rechecked = {}, set(), [], []
+        self.parsed, self.imports, self.texts, self.targets = {}, [], {}, {}
+        try:
+            self._start()
+            self.module(self.entry)
+            self._whole_program_rules()
+            warnings = [found for path in (*self.modules[self.entry].reach, self.entry) for found in self.modules[path].warnings]
+            return Checked([], in_source_order(warnings), self.rechecked, None)
+        except WholeProgram as reason: return self._check_whole(str(reason))
+        except Fault as fault: return self._check_whole(fault.diagnostic.code)
+        except RecursionError: return self._check_whole("nesting")
+
+    def _check_whole(self, reason):
+        loader = ModuleLoader()
+        try:
+            program = loader.discover(self.entry)
+            checker, diagnostics = loader.check(program)
+            if not diagnostics: lower(checker)
+        except Fault as fault: return Checked([fault.diagnostic], [], self.rechecked, reason)
+        return Checked(diagnostics, checker.warnings, self.rechecked, reason)
+
+    def _start(self):
+        """Find every import below the entry before the first check: the names of modules follow from all of them."""
+        loader = ModuleLoader()
+        loader._entry = self.entry
+        if not self.entry.is_file(): raise WholeProgram("no entry")
+        permissions = loader.load_permissions(None)
+        # Only a check under a table keeps who calls what.
+        if permissions is not None and self.permissions is None: self.modules.clear()
+        self.permissions = permissions
+        self.named = loader.named_collections()
+        before = self._names
+        pending, seen = [self.entry], set()
+        while pending:
+            path = pending.pop()
+            if path in seen: continue
+            seen.add(path)
+            pending += self._read(path, loader)
+            self.number(path)
+        self._names = None
+        # An interface holds the names of modules, so a new name makes it another one.
+        if before is not None and self.names()[:len(before)] != before: self.modules.clear()
+
+    def _read(self, path, loader):
+        if not path.is_file(): raise WholeProgram("missing module")
+        # The files of one module are compared with each other (E299), and a unit sees one of them.
+        if file_target(path): raise WholeProgram("file for one target")
+        source = self.sources[path] = path.read_text()
+        text = self.texts[path] = sha256(source.encode()).hexdigest()
+        known = self.modules.get(path)
+        if known is not None and known.source == text: spellings = known.spellings
+        else:
+            if _WHOLE.search(source) and (found := _WHOLE.search(_COMMENT.sub("", source))): raise WholeProgram(found[1])
+            program = self.parsed[path] = _parse_module(path, source)
+            if any(_FOREIGN & node.attrs.keys() for node in program.children): raise WholeProgram("C interface")
+            spellings = [(parse_import(node, loader.named_collections)[0], node.token) for node in program.children if node.kind == "import"]
+        targets = {name: loader.resolve_import(path, name).resolve() for name, _ in spellings if name not in COMPILER_MODULES}
+        self.targets[path] = spellings, targets
+        self.imports += [(path, name, targets[name], token) for name, token in spellings if name in targets]
+        return targets.values()
+
+    def module(self, path):
+        """The checked module of a file, from before if nothing it used has changed."""
+        if path in self.done: return self.modules[path]
+        if path in self.active: raise WholeProgram("import cycle")
+        if path not in self.texts: self._read_unnamed(path)
+        self.active.append(path)
+        try:
+            known = self.modules.get(path)
+            if known is None or not self._current(known): self._check(path)
+        finally: self.active.pop()
+        self.done.add(path)
+        return self.modules[path]
+
+    def _read_unnamed(self, path):
+        """A module that no import names: the prelude, or the one with the error enum of a builtin."""
+        if builtin_module_name(path) is None: raise WholeProgram("unnamed module")
+        loader = ModuleLoader()
+        loader._entry = self.entry
+        for target in self._read(path, loader):
+            if target not in self.texts: self._read_unnamed(target)
+
+    def _current(self, known):
+        if known.source != self.texts[known.path] or known.targets != self.targets[known.path][1]: return False
+        for path in known.reach:
+            if path not in self.modules and path not in self.texts and not path.is_file(): return False
+            self.module(path)
+        reach = tuple(dict.fromkeys(below for path in known.direct for below in (*self.modules[path].reach, path)))
+        # A warning in a copy of a generic function has its place in the file of that function.
+        if any(self.texts[path] != text for path, text in known.warned.items()): return False
+        return reach == known.reach and all(known.reads_the_same(path, self.modules[path]) for path in reach)
+
+    def _check(self, path):
+        program = self.parsed.pop(path, None) or _parse_module(path, self.sources[path])
+        self.modules.pop(path, None)
+        module = CheckedModule(path, self.texts[path], *self.targets[path])
+        module.check(ModuleUnit(self, path, program), self.permissions is not None)
+        module.warned = {held: self.texts[held] for held in (path, *module.reach) if any(found.token.file == str(held) for found in module.warnings)}
+        self.modules[path] = module
+        self.rechecked.append(str(path))
+
+    def _whole_program_rules(self):
+        """What no single module can see. Modules without a C symbol, a spawn or an own fn leave one such rule.
+
+        A chain of copies without end (E183) is not one: it starts in an ordinary function, and the unit
+        of that function compiles every generic body of the chain."""
+        modules = [self.modules[path] for path in (*self.modules[self.entry].reach, self.entry)]
+        if self.permissions is not None: self._enforce({module.path: module.calls for module in modules})
+
+    def _enforce(self, calls):
+        """The rules of [permissions]: what the reachable code of each library answers for must be on its line."""
+        owners, unclear = module_owners(self.entry, self.imports, self.named)
+        if unclear: raise WholeProgram("permissions")
+        limits = dict(self.permissions.limits)
+        for library, uses in join_library_uses(calls, self.entry, Libraries(owners, _BUNDLED_FOLDERS)).items():
+            if not uses <= set(limits.get(library, ())): raise WholeProgram("permissions")

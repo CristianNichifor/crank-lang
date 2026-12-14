@@ -40,8 +40,8 @@ code span may go over several lines.
 
 | Guard | What it stops |
 | --- | --- |
-| `[permissions]` in `crank.toml` | `markdown/`, which reads the untrusted text, uses nothing of the host; `main.crk` uses files and output. Anything more is E410 at compile time. |
-| `DirCap` and `Path` | No page can make the program open a name outside the folder, with `..`, an absolute path or a link. |
+| `[permissions]` in `crank.toml` | `markdown/`, which reads the untrusted text, uses nothing of the host; `main.crk` uses files and output. Anything more is E410 at compile time, `anywhere`, the right to open other folders, included. |
+| `host.files`, a `DirCap`, and `Path` | No page can make the program open a name outside the folder, with `..`, an absolute path or a link. |
 | The imports of the module | Ten WASI calls: write output, read, list, open, look, close and end. None makes, renames or removes a file, and none asks for arguments, environment or time. |
 | The host | The module reaches only the folder after `--dir`. |
 

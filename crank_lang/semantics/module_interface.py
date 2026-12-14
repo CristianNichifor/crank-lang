@@ -31,7 +31,48 @@ _PLACED = re.compile(r"(@\w*?_|\w+__(?:start|end|cursor)_)\d+(?:_\d+)?")
 _WORD = re.compile(r"[\w@]+")
 
 
-class Interface:
+class PlainData:
+    """Trees and types of one module as plain data, with stable names in place of numbered ones.
+
+    names are the StableNames of the program, files its source files by module number, and placed gives a
+    generated local of the item being read its number there."""
+
+    def stable(self, name):
+        return self.names.text(name).removeprefix("::")
+
+    def data(self, value):
+        """value as plain data, with stable names in place of numbered ones."""
+        if isinstance(value, Node):
+            attrs = {key: held if key == "message" else self.data(held) for key, held in sorted(value.attrs.items()) if key not in _LEFT_OUT and held is not None}
+            # The text of a literal is not a name.
+            result = {"kind": value.kind, "value": value.value if value.kind == "literal" and type(value.value) is str else self.data(value.value)}
+            if attrs: result["attrs"] = attrs
+            if value.children: result["children"] = [self.data(child) for child in value.children]
+            return result
+        if isinstance(value, Ty): return {"type": self.names.text(written(value))}
+        if isinstance(value, Affine): return {"size": self.names.text(str(value))}
+        if isinstance(value, str):
+            placed = _PLACED.fullmatch(value)
+            return f"{placed[1]}{self.placed.setdefault(value, len(self.placed))}" if placed else self.names.text(value)
+        if value is None or isinstance(value, (bool, int)): return value
+        if isinstance(value, float): return {"float": value.hex()}
+        if isinstance(value, bytes): return {"bytes": value.hex()}
+        if isinstance(value, (list, tuple)): return [self.data(held) for held in value]
+        if isinstance(value, (set, frozenset)): return sorted((self.data(held) for held in value), key=encoded)
+        if isinstance(value, dict) and any(isinstance(held, Node) for held in value.values()):
+            # The fields of a record are computed in the order of the source.
+            return [[self.data(key), self.data(held)] for key, held in value.items()]
+        if isinstance(value, dict): return {self.names.text(str(key)): self.data(held) for key, held in value.items()}
+        if isinstance(value, Token): return None  # a position
+        if isinstance(value, StaticTable):
+            if value.key is None: return {"table": self.data(value.ty), "values": self.data(value.values)}
+            # Its values are known only after the check; its hidden function has the initialiser.
+            file, name = value.key.rsplit(":", 1)
+            return {"constant": self.names.text(f"m{self.files.index(file)}__{name}@const")}
+        raise TypeError(f"No interface form for {type(value).__name__}")
+
+
+class Interface(PlainData):
     """The interface of the module in the file path; a fault of the module is raised.
 
     target selects the files of the modules that it imports, as in compile_path."""
@@ -65,9 +106,6 @@ class Interface:
         facts = ModuleFacts(checker, tasks, bodies)
         self._infer(facts, analysed)
 
-    def _stable(self, name):
-        return self.names.text(name).removeprefix("::")
-
     def _body(self, node):
         self.placed.clear()
         return [self.data(statement) for statement in node.children]
@@ -75,13 +113,13 @@ class Interface:
     def _infer(self, facts, analysed):
         """Add the inferred facts of every item."""
         types = {name for name, node in self.nodes.items() if node.kind in {"type", "enum"} and not node.attrs.get("type_params")}
-        done, pending = set(), [name for name in self.nodes if self._stable(name) in self.items]
+        done, pending = set(), [name for name in self.nodes if self.stable(name) in self.items]
         while pending:
             name = pending.pop()
             if name in done: continue
             done.add(name)
-            if self._stable(name) not in self.items: self._add(name, "private")
-            item = self.items[self._stable(name)]
+            if self.stable(name) not in self.items: self._add(name, "private")
+            item = self.items[self.stable(name)]
             if name in types:
                 item[DECLARED]["facts"], item[EFFECTS] = map(self.data, facts.of_type(self._stored(Ty(name))))
             elif name in analysed:
@@ -99,7 +137,7 @@ class Interface:
     def _add(self, name, access):
         node = self.nodes[name]
         self.placed.clear()
-        item = self.items[self._stable(name)] = {DECLARED: {"access": access, **self.data(node if compiled_by_importers(node) else without_body(node))}}
+        item = self.items[self.stable(name)] = {DECLARED: {"access": access, **self.data(node if compiled_by_importers(node) else without_body(node))}}
         return self._mentioned(item)
 
     def _declare(self):
@@ -118,7 +156,7 @@ class Interface:
         public_names = {symbol: name for name, symbol in self.public.items()}
         while pending:
             name = pending.pop()
-            if self._stable(name) in self.items: continue
+            if self.stable(name) in self.items: continue
             access = self._access(public_names[name]) if name in exported else "pub" if name in implementations | traits else "private"
             pending += self._add(name, access)
 
@@ -128,38 +166,7 @@ class Interface:
     def _mentioned(self, data):
         """The declarations of this module whose names occur in data."""
         words = set(_WORD.findall(json.dumps(data)))
-        return [name for name in self.nodes if self._stable(name) in words]
-
-    def data(self, value):
-        """value as plain data, with stable names in place of numbered ones."""
-        if isinstance(value, Node):
-            attrs = {key: held if key == "message" else self.data(held) for key, held in sorted(value.attrs.items()) if key not in _LEFT_OUT and held is not None}
-            # The text of a literal is not a name.
-            result = {"kind": value.kind, "value": value.value if value.kind == "literal" and type(value.value) is str else self.data(value.value)}
-            if attrs: result["attrs"] = attrs
-            if value.children: result["children"] = [self.data(child) for child in value.children]
-            return result
-        if isinstance(value, Ty): return {"type": self.names.text(written(value))}
-        if isinstance(value, Affine): return {"size": self.names.text(str(value))}
-        if isinstance(value, str):
-            placed = _PLACED.fullmatch(value)
-            return f"{placed[1]}{self.placed.setdefault(value, len(self.placed))}" if placed else self.names.text(value)
-        if value is None or isinstance(value, (bool, int)): return value
-        if isinstance(value, float): return {"float": value.hex()}
-        if isinstance(value, bytes): return {"bytes": value.hex()}
-        if isinstance(value, (list, tuple)): return [self.data(held) for held in value]
-        if isinstance(value, (set, frozenset)): return sorted((self.data(held) for held in value), key=encoded)
-        if isinstance(value, dict) and any(isinstance(held, Node) for held in value.values()):
-            # The fields of a record are computed in the order of the source.
-            return [[self.data(key), self.data(held)] for key, held in value.items()]
-        if isinstance(value, dict): return {self.names.text(str(key)): self.data(held) for key, held in value.items()}
-        if isinstance(value, Token): return None  # a position
-        if isinstance(value, StaticTable):
-            if value.key is None: return {"table": self.data(value.ty), "values": self.data(value.values)}
-            # Its values are known only after the check; its hidden function has the initialiser.
-            file, name = value.key.rsplit(":", 1)
-            return {"constant": self.names.text(f"m{self.files.index(file)}__{name}@const")}
-        raise TypeError(f"No interface form for {type(value).__name__}")
+        return [name for name in self.nodes if self.stable(name) in words]
 
     def document(self, declared=False):
         """The canonical form. Each group of facts of an item has its own hash, so an importer depends only on those it asks for.
@@ -179,7 +186,7 @@ def written(ty):
 
 def compiled_by_importers(node):
     """Whether a call from another module makes a copy of the function, so that its body is needed there."""
-    if node.kind != "fn" or "constant" in node.attrs: return True
+    if node.kind != "fn" or "constant" in node.attrs or node.attrs.get("mut_return"): return True
     return any(p.attrs["comptime"] or p.attrs["type"].name == "fn" and p.attrs["type"].size != "own"
                for p in node.attrs["params"]) or bool(node.attrs.get("trait_default") or node.attrs.get("trait_generic"))
 

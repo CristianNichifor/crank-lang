@@ -12,23 +12,36 @@
 #define UNI_FILE_NOT_DIRECTORY (-8)
 #define UNI_FILE_NOT_REGULAR (-9)
 #define UNI_FILE_INVALID_PATH (-10)
+#define UNI_FILE_NOT_EMPTY (-11)
+#define UNI_FILE_NOT_GRANTED (-12) /* --wasi alone */
+#define UNI_FILE_NO_SYNC (-13) /* --wasi alone: the host syncs no directory */
 #ifdef __wasm__
-__attribute__((import_module("env"), import_name("file_open")))
-extern int uni_host_file_open(const uni_u8 *, uni_u32, int);
+__attribute__((import_module("env"), import_name("path_open")))
+extern int uni_host_path_open(const uni_u8 *, uni_u32, int);
 __attribute__((import_module("env"), import_name("file_read")))
 extern int uni_host_file_read(int, uni_u8 *, uni_u32);
 __attribute__((import_module("env"), import_name("file_write")))
 extern int uni_host_file_write(int, const uni_u8 *, uni_u32);
 __attribute__((import_module("env"), import_name("file_close")))
 extern int uni_host_file_close(int);
-static int uni_file_open(const uni_u8 *path, uni_u64 length, int mode) {
-    return length>0xffffffffULL ? UNI_FILE_INVALID_PATH : uni_host_file_open(path,(uni_u32)length,mode);
+__attribute__((import_module("env"), import_name("file_sync")))
+extern int uni_host_file_sync(int);
+#ifdef UNI_FILE_AT
+__attribute__((import_module("env"), import_name("file_read_at")))
+extern int uni_host_file_read_at(int, uni_u8 *, uni_u32, uni_u64);
+#endif
+static int uni_path_open(const uni_u8 *path, uni_u64 length, int directory) {
+    return length>0xffffffffULL ? UNI_FILE_INVALID_PATH : uni_host_path_open(path,(uni_u32)length,directory);
 }
 static int uni_file_input(uni_i32 file, uni_u8 *data, uni_u32 capacity) { return uni_host_file_read(file,data,capacity); }
+#ifdef UNI_FILE_AT
+static int uni_file_input_at(uni_i32 file, uni_u8 *data, uni_u32 capacity, uni_u64 at) { return uni_host_file_read_at(file,data,capacity,at); }
+#endif
 static int uni_file_output(uni_i32 file, const uni_u8 *data, uni_u64 count) {
     return count>0xffffffffULL || uni_host_file_write(file,data,(uni_u32)count);
 }
 static int uni_file_close(uni_i32 file) { return uni_host_file_close(file); }
+static int uni_file_sync(uni_i32 file) { return uni_host_file_sync(file); }
 #else
 #include <errno.h>
 #include <fcntl.h>
@@ -36,9 +49,9 @@ static int uni_file_close(uni_i32 file) { return uni_host_file_close(file); }
 #include <io.h>
 #include <sys/stat.h>
 #define UNI_OPEN_READ (_O_RDONLY|_O_BINARY)
-#define UNI_OPEN_WRITE (_O_WRONLY|_O_CREAT|_O_TRUNC|_O_BINARY)
-#define UNI_OPEN_NEW (_O_WRONLY|_O_CREAT|_O_EXCL|_O_BINARY)
-#define uni_sys_open(name, flags) _open(name, flags, _S_IREAD|_S_IWRITE)
+#define UNI_OPEN_DIRECTORY UNI_OPEN_READ
+#define uni_sys_open _open
+#define uni_sys_sync _commit
 #define uni_sys_read _read
 #define uni_sys_write _write
 #define uni_sys_close _close
@@ -51,14 +64,30 @@ static int uni_file_close(uni_i32 file) { return uni_host_file_close(file); }
 #define UNI_OPEN_CLOEXEC 0
 #endif
 #define UNI_OPEN_READ (O_RDONLY|UNI_OPEN_CLOEXEC)
-#define UNI_OPEN_WRITE (O_WRONLY|O_CREAT|O_TRUNC|UNI_OPEN_CLOEXEC)
-#define UNI_OPEN_NEW (O_WRONLY|O_CREAT|O_EXCL|UNI_OPEN_CLOEXEC)
-#define uni_sys_open(name, flags) open(name, flags, 0666)
+#define UNI_OPEN_DIRECTORY (UNI_OPEN_READ|O_DIRECTORY)
+#define uni_sys_open open
+#ifdef F_FULLFSYNC /* Darwin: fsync leaves the bytes in the cache of the disk */
+#define uni_sys_sync(file) (fcntl(file,F_FULLFSYNC) ? fsync(file) : 0)
+#else
+#define uni_sys_sync fsync
+#endif
 #define uni_sys_read read
 #define uni_sys_write write
 #define uni_sys_close close
 #endif
-/* The status for a failed open; the same table as os_dirs.py and wasm-node-files.mjs. */
+/* In a process started with a standard stream closed, the first file opened would
+   get its descriptor, and print would write into that file. */
+static int uni_file_above(int handle) {
+#ifndef _WIN32
+    if (handle>=0 && handle<=2) {
+        int moved=fcntl(handle,F_DUPFD_CLOEXEC,3), cause=errno;
+        close(handle); errno=cause;
+        return moved;
+    }
+#endif
+    return handle;
+}
+/* The status for a failed call that opens or changes a name; the same table as os_dirs.py and wasm-node-files.mjs. */
 static int uni_file_failure(int cause) {
     switch (cause) {
     case ENOENT: return UNI_FILE_NOT_FOUND;
@@ -68,27 +97,29 @@ static int uni_file_failure(int cause) {
     case ENOTDIR: return UNI_FILE_NOT_DIRECTORY;
     case ENXIO: return UNI_FILE_NOT_REGULAR;
     case ENAMETOOLONG: return UNI_FILE_INVALID_PATH;
+    case ENOTEMPTY: return UNI_FILE_NOT_EMPTY;
 #ifdef ELOOP
     case ELOOP: return UNI_FILE_LINK;
 #endif
     default: return UNI_FILE_FAILED;
     }
 }
-/* mode: 0 read, 1 create or truncate, 2 create only. open(2) takes a directory
-   for reading, so that is refused here. */
-static int uni_file_open(const uni_u8 *path, uni_u64 length, int mode) {
+/* What the path of the host names, for reading. open(2) takes a directory as a
+   file, so that is refused here. */
+static int uni_path_open(const uni_u8 *path, uni_u64 length, int directory) {
     char *name=malloc(length+1);
     if (!name) return UNI_FILE_FAILED;
     for (uni_u64 i=0;i<length;++i) { if (!path[i]) { free(name); return UNI_FILE_INVALID_PATH; } name[i]=(char)path[i]; }
     name[length]=0;
     int handle;
-    do handle=uni_sys_open(name,mode==2 ? UNI_OPEN_NEW : mode ? UNI_OPEN_WRITE : UNI_OPEN_READ); while (handle<0 && errno==EINTR);
+    do handle=uni_sys_open(name,directory ? UNI_OPEN_DIRECTORY : UNI_OPEN_READ); while (handle<0 && errno==EINTR);
+    handle=uni_file_above(handle);
     int cause=errno;
     free(name);
     if (handle<0) return uni_file_failure(cause);
 #ifndef _WIN32
     struct stat info;
-    if (!mode && !fstat(handle,&info) && S_ISDIR(info.st_mode)) { close(handle); return UNI_FILE_DIRECTORY; }
+    if (!directory && !fstat(handle,&info) && S_ISDIR(info.st_mode)) { close(handle); return UNI_FILE_DIRECTORY; }
 #endif
     return handle;
 }
@@ -99,6 +130,21 @@ static int uni_file_input(uni_i32 file, uni_u8 *data, uni_u32 capacity) {
     do count=(long)uni_sys_read(file,data,capacity); while (count<0 && errno==EINTR);
     return count<0 ? -1 : (int)count;
 }
+#ifdef UNI_FILE_AT
+/* The same from a position, which leaves that of uni_file_input alone. */
+static int uni_file_input_at(uni_i32 file, uni_u8 *data, uni_u32 capacity, uni_u64 at) {
+#ifdef _WIN32
+    (void)file; (void)data; (void)capacity; (void)at;
+    return -1;
+#else
+    if (at>>63) return -1;
+    if (capacity>0x40000000u) capacity=0x40000000u;
+    long count;
+    do count=(long)pread(file,data,capacity,(off_t)at); while (count<0 && errno==EINTR);
+    return count<0 ? -1 : (int)count;
+#endif
+}
+#endif
 /* Every byte or failure: short writes continue. */
 static int uni_file_output(uni_i32 file, const uni_u8 *data, uni_u64 count) {
     while (count) {
@@ -111,12 +157,24 @@ static int uni_file_output(uni_i32 file, const uni_u8 *data, uni_u64 count) {
     return 0;
 }
 static int uni_file_close(uni_i32 file) { return uni_sys_close(file)!=0; }
+static int uni_file_sync(uni_i32 file) {
+    int failed;
+    do failed=uni_sys_sync(file); while (failed && errno==EINTR);
+    return failed!=0;
+}
 #endif
 static int uni_file_read_some(uni_i32 file, uni_u8 *data, uni_u64 capacity) {
     int got=uni_file_input(file,data,capacity>0xffffffffULL ? 0xffffffffu : (uni_u32)capacity);
     if (got>0 && (uni_u64)got>capacity) uni_trap();
     return got;
 }
+#ifdef UNI_FILE_AT
+static int uni_file_read_at(uni_i32 file, uni_u8 *data, uni_u64 capacity, uni_u64 at) {
+    int got=uni_file_input_at(file,data,capacity>0x40000000ULL ? 0x40000000u : (uni_u32)capacity,at);
+    if (got>0 && (uni_u64)got>capacity) uni_trap();
+    return got;
+}
+#endif
 static uni_str uni_read_open_file(uni_i32 file, uni_u8 **out, uni_u64 *length) {
 #define UNI_FILE_READ(data, capacity) uni_file_input(file, data, capacity)
     UNI_READ_ALL_BODY(UNI_FILE_READ)

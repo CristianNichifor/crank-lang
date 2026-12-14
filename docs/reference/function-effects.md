@@ -28,7 +28,7 @@ absence of a `mut` formal or `using` declaration.
 
 The report of the command also has `uses` for each function: the outside
 facilities it can reach, each with a shortest chain of calls that ends at the
-host function. The names are `files`, `input`, `output`, `args`, `env`,
+host function. The names are `files`, `anywhere`, `input`, `output`, `args`, `env`,
 `clock`, `threads`, `extern` (a call into C) and `unsafe` (an `unsafe` block), as in
 [Enforced permissions](../design/enforced-effects-design.md). For example:
 

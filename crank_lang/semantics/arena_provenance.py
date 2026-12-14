@@ -7,6 +7,7 @@ only actual arena dependencies become lifetime edges in binding metadata.
 from collections import defaultdict, deque
 from dataclasses import dataclass, field
 from crank_lang.frontend.frontend import ALLOCATOR_FORMS, TYPE_OPERAND_POSITIONS, borrowed_type, ENV_POINTER, Fault, Ty, VOID, expression_children, ARENA_INTRINSICS, BUFFER_MUTATION_INTRINSICS, BYTEBUF_MUTATION_INTRINSICS, NUMERIC_INTRINSICS
+from crank_lang.integer_types import INTEGER_RANGES
 from crank_lang.semantics.liveness import effective_live
 from crank_lang.semantics.ownership import owns
 
@@ -14,6 +15,7 @@ SLAB = ('slab',)
 ELEMENT = ('element',)
 SUCCESS = ('success',)
 ARENA = ('arena',)
+PLAIN_TYPES = frozenset(INTEGER_RANGES) | {'bool', 'f32', 'f64', 'void'}
 AUTHORITY_TYPES = {'Arena', 'NativeAllocator', 'Allocator', 'SystemAllocator'}
 _STORAGE_OPERATIONS = frozenset(ALLOCATOR_FORMS.values())
 ALLOCATOR_INTRINSICS = {'system_allocator', 'allocator_bytebuf_with_capacity',
@@ -221,7 +223,7 @@ class ArenaProvenance:
     def __init__(self, ir):
         self.passes = self.replays = self.function_runs = 0
         self.ir, self.info = ir, ir.binding_info
-        self.summaries = {name: Summary() for name in ir.functions}
+        self.summaries = {name: ir.imported[name].memory if name in ir.imported else Summary() for name in ir.functions}
         self.shapes = {}
         self.types = ClosureTypes(ir.records)
         self.enforce = False
@@ -721,7 +723,7 @@ class ArenaProvenance:
             return Value({SLAB: slab}, values[0].backing | self.address(args[0]) | slab)
         if name == 'closure_env_read': return Value(values[0].pv, values[0].backing | frozenset(values[0].pv.get(SLAB, ())))
         known = {'slab_reserve', 'slab_push', 'slab_clear', 'buffer', 'buffer_reserve', 'buffer_fill', 'buffer_capacity', 'clone', 'live_allocations', 'identity_token', '__time_monotonic_ns',
-                 'read_stdin', 'os.args', 'os.env', 'write_stdout', 'write_stderr', 'host_file_open', 'host_file_read', 'host_file_write', 'host_file_close', 'host_stdin_read', 'host_dir_open', 'host_dir_open_file', 'host_dir_list', 'print', 'assert', 'assert_eq', 'fail', 'sqrt', 'bytes_move', 'load_le', 'store_le', 'f64_to_bits', 'f32_to_bits',
+                 'read_stdin', 'os.args', 'os.env', 'write_stdout', 'write_stderr', 'host_path_open', 'host_file_sync', 'host_dir_create', 'host_dir_change', 'host_dir_rename', 'host_dir_mode', 'host_file_read', 'host_file_read_at', 'host_file_write', 'host_file_close', 'host_stdin_read', 'host_dir_open', 'host_dir_open_file', 'host_dir_list', 'print', 'assert', 'assert_eq', 'fail', 'sqrt', 'bytes_move', 'load_le', 'store_le', 'f64_to_bits', 'f32_to_bits',
                  'bytebuf_with_capacity', 'bytebuf_len', 'bytebuf_capacity'} | BYTEBUF_MUTATION_INTRINSICS | NUMERIC_INTRINSICS
         if name not in known and self.enforce: fail(node, f'Missing owner effect summary for {name}')
         return Value()
@@ -931,7 +933,7 @@ class ArenaProvenance:
             self.enforce = False
         return self.function(fn)
 
-    def converge(self, callers, graph):
+    def converge(self, callers, graph, functions):
         """Summaries to a fixed point, with each function's enforcement folded in.
 
         Components run callees first. A function outside a recursive component
@@ -941,8 +943,9 @@ class ArenaProvenance:
         summary converges, first in definition order, as before the fold.
         """
         faults, updates = {}, 0
-        for component in scc_order(self.ir.functions, graph):
+        for component in scc_order(functions, graph):
             name = component[0]
+            if name in self.ir.imported: continue
             if self.fold_enforcement and len(component) == 1 and name not in graph[name]:
                 updates += self.summaries[name].grow(self.enforced(name, faults))
                 continue
@@ -955,7 +958,7 @@ class ArenaProvenance:
                     for caller in component:
                         if caller in callers[name] and caller not in queued: pending.append(caller); queued.add(caller)
             for name in component: self.enforced(name, faults)
-        for name in self.ir.functions:
+        for name in functions:
             if name in faults: raise faults[name]
         self.enforce = True
         self.ir.analysis_stats['owner_summary_updates'] = updates
@@ -971,9 +974,10 @@ class ArenaProvenance:
                 if contains_arena(p.attrs['type'], self.ir.records) and (p.attrs['type'].name not in AUTHORITY_TYPES or not p.attrs['mutable']): fail(p, 'Arena parameters must be direct mutable borrows')
             graph[name] = self.callees(fn)
             for callee in graph[name]: callers[callee].add(name)
-        self.converge(callers, graph)
+        self.converge(callers, graph, self.ir.functions)
         for name, fn in self.ir.functions.items():
-            summary = self.summaries[name]; summary.checked = True
+            summary = self.summaries[name]
+            if name not in self.ir.imported: summary.checked = True
             fn.attrs['owner_effects'] = {'checked': True, 'return_pv': describe(summary.returned),
                 'return_backing': describe({(): summary.return_backing}),
                 'stores': [{'parameter': i, 'path': list(path), 'pv': describe(pv)} for (i, path), pv in sorted(summary.stores.items())],
@@ -1037,6 +1041,34 @@ def analyze_arena_provenance(ir):
     provenance = ArenaProvenance(ir) if needs_arena_provenance(ir) else None
     if provenance is not None: provenance.run()
     if ir.task_functions: TaskAllocators(ir, provenance).run()
+    return provenance
+
+
+def summaries_without_allocators(ir, names):
+    """name -> Summary of these functions of a program that needs_arena_provenance() leaves out.
+
+    No rule of the pass can be broken there, but a caller in another module may have an allocator. A function
+    that takes and returns plain values alone has nothing to say about memory, and is not walked."""
+    def plain(function):
+        return function.attrs['return'].name in PLAIN_TYPES and all(
+            p.attrs['type'].name in PLAIN_TYPES and not p.attrs['mutable'] for p in function.attrs['params'])
+    if all(plain(ir.functions[name]) for name in names): return dict.fromkeys(names, Summary())
+    analysis = ArenaProvenance(ir)
+
+    def carries(function):
+        types = [function.attrs['return'], *(p.attrs['type'] for p in function.attrs['params'])]
+        return not plain(function) and (any(p.attrs['mutable'] or p.attrs.get('readonly') for p in function.attrs['params']) or any(
+            ty.name == 'slice' or borrowed_type(ty) or analysis.shape(ty, function) for ty in types))
+    graph, callers = {}, defaultdict(set)
+    pending = [name for name in names if carries(ir.functions[name])]
+    while pending:
+        name = pending.pop()
+        if name in graph: continue
+        graph[name] = set() if name in ir.imported else {callee for callee in analysis.callees(ir.functions[name]) if carries(ir.functions[callee])}
+        for callee in graph[name]: callers[callee].add(name)
+        pending += graph[name]
+    analysis.converge(callers, graph, {name: function for name, function in ir.functions.items() if name in graph})
+    return analysis.summaries
 
 
 class TaskAllocators:

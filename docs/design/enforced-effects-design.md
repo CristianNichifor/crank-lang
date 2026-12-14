@@ -91,8 +91,8 @@ third option, a token argument on every `extern`, was rejected: C ignores it.
 **Rule 1. A function asks for what it touches.** This is today's rule.
 
 ```
-fn load(files: ref host.Files, space: mut Allocator) -> fs.Error!Buffer(u8) {
-    return fs.read_file(files, mut space, "settings.txt")
+fn load(files: ref host.DirCap, space: mut Allocator, at: ref path.Path) -> fs.Error!Buffer(u8) {
+    return dir.read_file(files, mut space, at)
 }
 ```
 
@@ -114,7 +114,8 @@ sqlite = ["extern", "unsafe"]
 
 | Name | Covers |
 | --- | --- |
-| `files` | `core:fs`, `core:dir` |
+| `files` | `core:dir` beneath a `DirCap`, `core:fs` on an open file |
+| `anywhere` | `fs.open_path`, `dir.open_path`: any path of the host |
 | `input` | standard input |
 | `output` | standard output and error, `print` included |
 | `args`, `env` | `os.args`, `os.env` |

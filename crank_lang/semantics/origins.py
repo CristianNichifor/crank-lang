@@ -37,6 +37,7 @@ class Origins:
         self.summaries = {name: {STATIC} if fn.attrs.get("unreachable") else set() for name, fn in ir.functions.items()
                           if fn.attrs["return"].name == "slice" or borrowed_type(fn.attrs["return"])
                           or self.view_result(fn.attrs["return"]) or self.view_value(fn.attrs["return"])}
+        for name in self.summaries.keys() & ir.imported.keys(): self.summaries[name] = set(ir.imported[name].origins)
         self.enforce = False
         # Lent roots the argument being checked may read (Checker.mark_settled_read).
         self.settled = frozenset()
@@ -586,7 +587,7 @@ class Origins:
                 # Slice arguments and builtin inspection keep storage borrowed for
                 # the entire call, including evaluation of later arguments.
                 is_view = parameter is not None and (parameter.attrs["type"].name == "slice" or borrowed_type(parameter.attrs["type"]) or self.view_value(parameter.attrs["type"]) or parameter.attrs.get("readonly"))
-                inspected = not function and name in {"view", "print", "assert_eq", "clone", "allocator_clone", "write_stdout", "write_stderr", "host_file_open", "host_file_write", "host_dir_open", "host_dir_open_file"}
+                inspected = not function and name in {"view", "print", "assert_eq", "clone", "allocator_clone", "write_stdout", "write_stderr", "host_path_open", "host_dir_create", "host_dir_change", "host_dir_rename", "host_dir_mode", "host_file_write", "host_dir_open", "host_dir_open_file"}
                 if is_view or inspected:
                     if span: span_held.update(roots - held)
                     place = self.node_path(actual) if self.field_argument(actual) else None
@@ -1033,6 +1034,7 @@ class Origins:
                 find_calls(node, name)
         iterations = 0
         for group in scc_order(self.summaries, callees):
+            if group[0] in self.ir.imported: continue
             recursive, grown = any(callees[name] & set(group) for name in group), True
             while grown:
                 found = {name: self.analyze_function(self.ir.functions[name]) for name in group}
@@ -1044,7 +1046,7 @@ class Origins:
             if (name not in self.summaries and self._analysis_reuse is not None
                     and self._analysis_reuse.skip_origins(function, self.ir)):
                 continue
-            self.analyze_function(function)
+            if name not in self.ir.imported: self.analyze_function(function)
             if name in self.summaries:
                 function.attrs["return_origins"] = sorted(self.summaries[name])
         self.ir.analysis_stats["origin_summary_iterations"] = iterations
@@ -1071,6 +1073,8 @@ class Brands:
         self.requirements = {name: {} for name in ir.functions}
         self.results = {name: set() for name in ir.functions}
         self.clears = {name: set() for name in ir.functions}
+        for name, known in ir.imported.items():
+            self.requirements[name], self.results[name], self.clears[name] = dict(known.slabs), set(known.ids), set(known.clears)
         self.enforce = False
         self._has_id = {}
         self._has_slab = {}
@@ -1387,7 +1391,7 @@ class Brands:
                 self.enforce = enforce
 
     def run(self):
-        functions = self.ir.functions
+        functions = {name: function for name, function in self.ir.functions.items() if name not in self.ir.imported}
         while True:
             self.changed = False
             for name, function in functions.items():
@@ -1401,8 +1405,9 @@ class Brands:
 
 
 def analyze_brands(ir):
-    """Check Id brands and mark every proven slab[id]; a no-op without slabs or ids."""
+    """Check Id brands and mark every proven slab[id]; a no-op without slabs or ids. Returns the Brands."""
     brands = Brands(ir)
     if any(brands.has_id(info["type"]) or brands.has_slab(info["type"]) or brands.stray_ids(info["type"])
            for info in ir.binding_info.values()):
         brands.run()
+    return brands
