@@ -3252,15 +3252,15 @@ def error_main_wrapper(backend, main, *, report_errors=True):
         return (), code + OP["end"]
     # Local 0: failed, 1: message pointer, 2: message byte length, 3: exit code.
     code += const(address, "i32") + load(Ty("i32"), layout.offset("failed")) + local_set(0)
+    if ty.elem != VOID:
+        code += const(address, "i32") + load(Ty("i32"), layout.offset("value")) + local_set(3)
+    code += const(STACK_TOP, "i32") + global_set(backend.stack_global)
+    code += local_get(0) + OP["if"] + VALTYPE["i32"]
     # The code selects one static message; nothing is stored in the result.
     for number, message in enumerate(error_messages(backend.ir.records, ty), 1):
         data, length = backend.intern_string(message, main)
         code += local_get(0) + const(number, "i32") + OP["i32.eq"] + OP["if"] + BLOCK_VOID
         code += const(data, "i32") + local_set(1) + const(length, "i32") + local_set(2) + OP["end"]
-    if ty.elem != VOID:
-        code += const(address, "i32") + load(Ty("i32"), layout.offset("value")) + local_set(3)
-    code += const(STACK_TOP, "i32") + global_set(backend.stack_global)
-    code += local_get(0) + OP["if"] + VALTYPE["i32"]
     code += local_get(1) + local_get(2) + call(backend.write_import)
     newline, length = backend.intern_string("\n", main)
     code += const(newline, "i32") + const(length, "i32") + call(backend.write_import)
