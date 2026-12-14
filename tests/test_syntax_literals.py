@@ -280,7 +280,7 @@ class StringBytesTests(SameCode):
                     path.write_text(source)
                     with self.assertRaises(Fault) as raised: checked(path)
                 self.assertEqual(raised.exception.diagnostic.code, "E171")
-                self.assertIn("its bytes are read-only", raised.exception.diagnostic.message)
+                self.assertIn("they are read-only", raised.exception.diagnostic.message)
 
     def test_only_a_literal_in_a_bytes_position(self):
         for body in ('let a = "x" let b: str = a', 'print("x" == "y")', 'let a: []u8 = "x" let b = a[0..1] print(b.len)',

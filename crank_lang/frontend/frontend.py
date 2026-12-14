@@ -286,9 +286,10 @@ def _untyped_argument(parameter, arg):
     return _numeric_literal(arg) or "open_data" in arg.attrs or parameter.attrs["type"].name == "slice" and _string_literal(arg)
 
 
-def _literal_bytes(node):
-    """Whether node is view("..."), also when written as the literal alone: static bytes."""
-    return node.kind == "call" and node.children[0].value == "view" and len(node.children) == 2 and _string_literal(node.children[1])
+def _str_bytes(node):
+    """Whether node is the view of a str, also of a literal written alone: static bytes."""
+    if node.kind != "call" or node.children[0].value != "view" or len(node.children) != 2: return False
+    return _string_literal(node.children[1]) or node.children[1].attrs.get("resolved") == STRING
 
 
 OS_INTRINSIC_MEMBERS = {"args", "env"}
@@ -3871,10 +3872,10 @@ class Checker(ViewTypes):
                 if self.view_value(f.attrs["type"]): sources |= self.view_sources(value)
                 if f.attrs["type"].name != "slice": continue
                 source = self.view_source(value)
-                if source is None and _literal_bytes(value):
+                if source is None and _str_bytes(value):
                     if f.attrs["mutable"]:
                         self.fail("E714", f"Mutable view field {f.value} requires mutable storage", value,
-                                  "The bytes of a string literal are read-only; copy them into an array or a buffer first.")
+                                  "The bytes of a str are read-only; copy them into an array or a buffer first.")
                     continue  # static bytes: nothing to keep alive
                 if source is None:
                     self.fail("E714", f"View field {f.value} must borrow from a slice or array binding", value, "Name the storage: a []T parameter or a local slice or array.")

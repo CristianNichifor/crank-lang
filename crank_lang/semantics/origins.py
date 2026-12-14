@@ -572,8 +572,8 @@ class Origins:
         self.partial, self.held_partial, self.waiting = outer_partial, outer_held_partial, outer_waiting
         if function and function.attrs.get("using"):
             self.check_write({CONTEXT}, held, writes, node)
-        if name == "view" and (arguments[0].kind == "literal" or self.calls_error_text(arguments[0])):
-            return {STATIC}
+        if name == "view" and arguments[0].attrs["resolved"].name == "str":
+            return {STATIC}  # every str is a literal (SPEC.md, "String bytes"; tests/test_str_views.py)
         if name in {"view", "arena_from_slice"}:
             return actual_origins[0]
         if name in self.summaries:
@@ -589,12 +589,6 @@ class Origins:
                     if self.lends_itself(function, index): result |= {self.place_identity(arguments[index])} - {None}
             return result
         return {TEMPORARY} if node.attrs["resolved"].name in {"array", "buffer"} else set()
-
-    def calls_error_text(self, node):
-        # The generated error_message and error_name return only string literals.
-        if node.kind != "call": return False
-        function = self.ir.functions.get(self.ir.call_parts(node)[0])
-        return function is not None and bool(function.attrs.get("error_text"))
 
     def stable_ref_result_argument(self, node, target):
         # A readonly call may materialize an expression or adaptation. That
@@ -893,7 +887,7 @@ class Origins:
                     roots = self.expression(right)
                     if STATIC in roots:
                         if self.enforce:
-                            self.fail("E171", "A mut []u8 cannot refer to a string literal: its bytes are read-only", right)
+                            self.fail("E171", "A mut []u8 cannot refer to the bytes of a str: they are read-only", right)
                         roots = roots - {STATIC} | {TEMPORARY}
                     self.validate_view(roots, right)
                     self.redirects[identity] = (roots, self.writable_backing(right))

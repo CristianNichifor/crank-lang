@@ -1,5 +1,0 @@
-// expect: E171
-error Error { Bad = "bad" }
-fn text(e: Error) -> str { return error_message(e) }
-fn why(e: Error) -> []u8 { return view(text(e)) }
-fn main() { print(why(Error.Bad).len) }

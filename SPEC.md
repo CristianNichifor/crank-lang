@@ -360,33 +360,33 @@ target loop's block. Programs without labels emit the same code as before.
 `view(s)` on a `str` returns a `[]u8` over its UTF-8 bytes. It copies only the
 pointer/length descriptor, never the bytes, so `view(s).len == s.len`. Like every
 view it is read-only: a `let` binding cannot be written, `mut` bindings and
-`mut` arguments reject views (E170, E110), a `str` is never a `mut []u8`
-argument (E103), and the source binding cannot be reassigned while the view is
-live (E172). Indexing traps out of bounds as for any slice. A view of a string
-temporary must be passed directly; binding one needs a named `str` (E171).
+`mut` arguments reject views (E170, E110), and a `str` is never a `mut []u8`
+argument (E103). Indexing traps out of bounds as for any slice. The bytes of every
+`str` live for the whole program, so its view borrows nothing: the view may be
+bound, kept in a record and returned, also when the `str` is a local, an element or
+the result of a call, and it keeps its text when the variable gets another one.
 
 A string literal where a `[]u8` is expected is `view("...")` and compiles to the
 same code: an argument, a returned value, a `let line: []u8 = "..."`, a `[]u8`
 record field as in `Line { text: "..." }` (E714 for a `mut []u8` field), and either
 side of `==` or `!=` against a `[]u8`, `[N]u8` or `Buffer(u8)`. This is a rule for
-the literal only: a `str` variable there is E103 and needs `view(name)`. The bytes
-of a literal live for the whole program, so a view of one may be bound, kept and
-returned freely. It is still read-only, and a `mut []u8` parameter cannot be
+the literal only: a `str` variable there is E103 and needs `view(name)`. Either view
+is still read-only: a `mut []u8` parameter cannot be
 pointed at it (E171), and no field, subslice or `for mut` reaches it for writing
 (E110, E245, E714). A literal given to a `[]T` parameter binds no comptime
 parameter, like a number (E360).
 
 `str` bytes are immutable on every backend. A `str` comes only from a literal
 or a runtime failure message that is itself a literal; no operation builds a
-`str` from runtime bytes, and none may be added: storing a `str` in an element
-relies on it. Native and Clang Wasm emit C string literals, Direct
+`str` from runtime bytes, no `str` comes from C (E210, E213, E215, E325) or through
+a raw pointer (E370), and no such way may be added: storing a `str` in an element
+and the views above rely on it. Native and Clang Wasm emit C string literals, Direct
 Wasm interns them in its static string pool, and the interpreter keeps an
 immutable string whose views are copies. Every write route through `view(s)` or
 `bytes(s)` is rejected: indexed assignment and `mut` arguments, foreign
 `mut []u8` included (E110), `mut` bindings (E170), `for mut` (E122), and a
 `str` as a `mut []u8` argument (E103). A read-only foreign `[]u8` parameter is
-declared `const uint8_t *`. A function may therefore return a view of a
-read-only `str` parameter.
+declared `const uint8_t *`.
 
 ### Byte search and moves
 
@@ -1770,8 +1770,7 @@ let file = open(path) catch |e| {
 
 `error_message(e)` returns the static message of an error enum value and
 `error_name(e)` its `Enum.Variant` name, both as `str` and without allocating.
-The text is static, so `view(error_message(e))` may be bound, kept and returned like
-the view of a literal; a `str` that a function of the program returns may not (E171).
+Like every view of a `str`, `view(error_message(e))` may be bound, kept and returned.
 The text is emitted only for the enums a program passes to them. Any other
 argument is E103. Both names are reserved.
 

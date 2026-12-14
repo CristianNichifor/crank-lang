@@ -10,9 +10,13 @@ fn name_of(e: Error) -> []u8 {
     return text[6..]
 }
 
-fn report(e: Error, line: usize) -> Report {
-    let text = view(error_message(e))
-    return Report { text, line }
+fn report(e: Error, line: usize) -> Report { return Report { text: view(error_message(e)), line } }
+
+fn message(e: Error) -> str { return error_message(e) }
+
+fn through_local(e: Error) -> []u8 {
+    let text = message(e)
+    return view(text)
 }
 
 test "the text of an error leaves its function" {
@@ -22,6 +26,7 @@ test "the text of an error leaves its function" {
     let kept = report(Error.Missing, 4)
     assert_eq(kept.text.len, 13)
     assert_eq(kept.line, 4)
+    assert_eq(through_local(Error.Bad), "it is bad")
 }
 
 fn main() { print(why(Error.Bad).len, why(Error.Bad)[0]) }
