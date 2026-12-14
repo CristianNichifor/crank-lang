@@ -288,8 +288,9 @@ def _untyped_argument(parameter, arg):
     return _numeric_literal(arg) or "open_data" in arg.attrs or parameter.attrs["type"].name == "slice" and _string_literal(arg)
 
 
-def _literal_bytes(node):
-    """Whether node is view("..."), also when written as the literal alone: static bytes."""
+def _static_view(node):
+    """Whether node is a view of static data: view("..."), also written as the literal alone, or TABLE[a..b] of a constant."""
+    if node.kind == "slice": return node.children[0].kind == "static_table" or _static_view(node.children[0])
     return node.kind == "call" and node.children[0].value == "view" and len(node.children) == 2 and _string_literal(node.children[1])
 
 
@@ -3368,7 +3369,7 @@ class Checker(ViewTypes):
             return
         if root is None:
             self.fail("E110", "Mutable access requires a variable, field, or element", n,
-                      "The bytes of a string literal are read-only; copy them into an array or a buffer first." if _string_literal(n) else "")
+                      "The bytes of a constant or a string literal are read-only; copy them into an array or a buffer first." if _string_literal(n) else "")
         b = self.lookup(root, n)
         if b.loop_index and "loop_step" not in n.attrs:
             self.fail("E110", f"The index {root} of a range loop cannot be changed", n, "Use a while loop when the body moves its index.")
@@ -3865,11 +3866,11 @@ class Checker(ViewTypes):
                 if self.view_value(f.attrs["type"]): sources |= self.view_sources(value)
                 if f.attrs["type"].name != "slice": continue
                 source = self.view_source(value)
-                if source is None and _literal_bytes(value):
+                if source is None and _static_view(value):
                     if f.attrs["mutable"]:
                         self.fail("E714", f"Mutable view field {f.value} requires mutable storage", value,
-                                  "The bytes of a string literal are read-only; copy them into an array or a buffer first.")
-                    continue  # static bytes: nothing to keep alive
+                                  "The bytes of a constant or a string literal are read-only; copy them into an array or a buffer first.")
+                    continue  # nothing to keep alive
                 if source is None:
                     self.fail("E714", f"View field {f.value} must borrow from a slice or array binding", value, "Name the storage: a []T parameter or a local slice or array.")
                 if value.kind == "name" and self.lookup(source, value).ty.name == "array":

@@ -628,7 +628,8 @@ Wasm, a data segment in Direct Wasm, one shared tuple in the interpreter), so
 a reference never rebuilds it. `POW5[i]` is a load with the usual bounds rule:
 it traps when `i` is out of range and needs no check when the index is proven
 in range. A table can be copied into a local, passed as a read-only `[]T` view
-and exported; writing through it is E110, and using it where an integer
+and exported. `POW5[1..3]` is a view of static data: it can be bound, stored in a
+view field, returned and passed to a task. Writing through a table is E110, and using it where an integer
 constant is required (an array length, another constant's initialiser) is E705.
 
 A constant may be a `str` or a `[]u8` written as a string literal, and reads as

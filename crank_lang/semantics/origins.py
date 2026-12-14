@@ -396,7 +396,7 @@ class Origins:
 
     def origins_of(self, node, borrowed, exclusive):
         kind = node.kind
-        if kind == "static_table" and node.attrs["static_table"].key is not None: return {STATIC}
+        if kind == "static_table": return {STATIC}
         if kind == "name":
             identity = node.attrs.get("binding")
             if identity is None:
