@@ -289,7 +289,7 @@ def prepare(dest: Path, tools: dict) -> dict:
     variants = derive_sources(emitter, source)
     dest.mkdir(parents=True, exist_ok=True)
     files = {
-        "module.ir.json": json.dumps(emitter.ir.dump(), indent=2) + "\n",
+        "module.ir.json": json.dumps(emitter.program.dump(), indent=2) + "\n",
         "module.json": json.dumps(manifest, indent=2) + "\n",
     }
     files.update({("module.c" if key == "baseline" else f"{key}.c"): text

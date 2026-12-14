@@ -159,7 +159,7 @@ class CBackend(NativeBoundsFacts):
     memory_limit = None
 
     def __init__(self, checker, *, profile="hosted", _function_emission_reuse=None,
-                 _owned_lowering=False):
+                 _owned_lowering=False, whole=False):
         if _function_emission_reuse is not None:
             from crank_lang.backends.c.emitted_c import _EmissionTransaction
             if type(_function_emission_reuse) is not _EmissionTransaction:
@@ -171,9 +171,9 @@ class CBackend(NativeBoundsFacts):
         else:
             # Owned lowering consumes the checker's function ASTs.
             ir = _lower_owned_fresh(checker) if _owned_lowering else lower(checker)
-        self._initialize(ir, profile=profile, _function_emission_reuse=_function_emission_reuse)
+        self._initialize(ir, profile=profile, _function_emission_reuse=_function_emission_reuse, whole=whole)
 
-    def _initialize(self, ir, *, profile, _function_emission_reuse, _producer_owned=False):
+    def _initialize(self, ir, *, profile, _function_emission_reuse, _producer_owned=False, whole=False):
         # Called after verification by the public constructor and by the
         # private session factory that still owns its freshly verified IR.
         self._function_emission_reuse = _function_emission_reuse
@@ -186,8 +186,9 @@ class CBackend(NativeBoundsFacts):
         check_base_modules(self.ir)
         if profile == "freestanding":
             self.ir, self.reachability = prepare_freestanding(self.ir)
+        self.program = self.ir  # whole keeps its functions that no entry reaches
         self.arena_enabled = uses_arena(self.ir) or self.provider_enabled
-        if self.arena_enabled and not self.provider_enabled:
+        if self.arena_enabled and not self.provider_enabled and not whole:
             used = without_unused_arena(self.ir)
             if used is not self.ir: self.ir, self.arena_enabled = used, False
         if _producer_owned and not self.arena_enabled:
@@ -2879,7 +2880,7 @@ def reject_trapping_operations(checker, profile):
     """Raise E720 for the first operation a no-trap build cannot prove safe.
 
     Other backends call this so one emitter decides what counts as proven."""
-    emitter = CBackend(checker, profile=profile)
+    emitter = CBackend(checker, profile=profile, whole=True)
     emitter.no_trap = True
     emitter.expr = emitter.site_expr
     with phase("no-trap check"):
@@ -3020,7 +3021,9 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
         bitcode_inputs, bitcode_pin = foreign_bitcode_inputs(foreign_bitcode, compiler, native_lto)
     emitter=CBackend(checker, profile=profile, _owned_lowering=_owned_lowering)
     emitter.no_trap = no_trap
-    if no_trap: emitter.expr = emitter.site_expr
+    if no_trap:
+        emitter.expr = emitter.site_expr
+        if emitter.ir is not emitter.program: reject_trapping_operations(emitter.program, profile)
     if profile == "freestanding" and target == "native" and no_trap:
         reject_kernel_atomics(emitter.ir)
     emitter.memory_limit = memory_limit
@@ -3494,7 +3497,7 @@ def _build_artifacts(emitter, source, manifest, compiler, output, target, optimi
                      foreign_bitcode=(), bitcode_pin=None, memory_limit=None, wasi=False, libraries=()):
     cfile=output/"module.c"; cfile.write_text(source)
     (output/"module.json").write_text(json.dumps(manifest,indent=2)+"\n")
-    (output/"module.ir.json").write_text(json.dumps(emitter.ir.dump(),indent=2)+"\n")
+    (output/"module.ir.json").write_text(json.dumps(emitter.program.dump(),indent=2)+"\n")
     (output/"module.layouts.json").write_text(json.dumps(emitter.layout_manifest(),indent=2)+"\n")
     imports_header = emitter.foreign_header() if emitter.foreign_functions or emitter.provider_enabled else ""
     (output/"module.h").write_text(module_header(emitter))

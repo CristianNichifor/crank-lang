@@ -259,6 +259,15 @@ fn twice(comptime T: Type, left: T) -> Pair(T) { return Pair(T) { left, right: l
         two = source_fixes.compile_text(path, path.read_text().replace("1", "2"))
         self.assertNotEqual(one.direct, two.direct)
 
+    def test_a_function_left_out_of_the_program_is_compared(self):
+        # io.Error loads functions that use an arena, and nothing else here does.
+        path = self.root / "program.crk"
+        path.write_text('import "core:io"\nerror Error { include io.Error }\nfn one() -> i32 { return 1 }\nfn main() {}\n')
+        one = source_fixes.compile_text(path, path.read_text())
+        two = source_fixes.compile_text(path, path.read_text().replace("1", "2"))
+        self.assertNotEqual(one.c, two.c)
+        self.assertNotEqual(one.direct, two.direct)
+
     def test_a_module_that_cannot_be_a_root_file(self):
         result = source_fixes.FileFix(ROOT / "core/io.crk", ["final-return"]).run()
         self.assertEqual(result.refused, [])
