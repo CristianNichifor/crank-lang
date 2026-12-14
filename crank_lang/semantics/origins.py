@@ -32,7 +32,8 @@ class Origins:
         self.ir = ir
         self.info = ir.binding_info
         self.views_held = {}  # holds_view's answer per type
-        self.summaries = {name: set() for name, fn in ir.functions.items()
+        # No call of an unreachable function (closures_escaping.py) runs: its result borrows nothing.
+        self.summaries = {name: {STATIC} if fn.attrs.get("unreachable") else set() for name, fn in ir.functions.items()
                           if fn.attrs["return"].name == "slice" or borrowed_type(fn.attrs["return"])
                           or self.view_result(fn.attrs["return"]) or self.view_value(fn.attrs["return"])}
         self.enforce = False

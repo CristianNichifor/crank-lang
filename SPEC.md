@@ -2501,9 +2501,10 @@ and calls the body directly. A whole-program flow pass finds the literals
 that can reach each call site (through bindings, moves, returns, `own fn`
 parameters and record fields); a site reached by at most four calls a dispatcher that
 handles only those directly, so one literal costs a tag compare and an
-inlinable call. The checker runs a probe pass and a check of the rewritten
-program only when the program uses `closure_in` or `own fn`; other programs
-are checked once and compile unchanged.
+inlinable call. A signature that is called but never created has no values: its
+calls check like any other and are unreachable. The checker runs a probe pass
+and a check of the rewritten program only when the program uses `closure_in`
+or `own fn`; other programs are checked once and compile unchanged.
 
 - `closure_in` may stand wherever a value may: a record field, also of a nested
   record, a variant's payload, an array element, a record pushed into a buffer,
