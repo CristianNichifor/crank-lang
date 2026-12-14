@@ -415,7 +415,9 @@ class CBackend(NativeBoundsFacts):
             # inlining and cost binary-trees 1.8% instructions.
             restrict = "restrict " if ty.name in PYCTYPES else ""
             pointer = f" *{restrict}" if p.attrs["mutable"] and ty.name != "slice" else " "
-            if p.attrs.get("readonly"):
+            if p.attrs["binding"] in self.passed_buffers(fn):
+                params.append(f"{self.ctype(ty.elem)} *data_{p.value}, uni_u64 len_{p.value}")
+            elif p.attrs.get("readonly"):
                 params.append(f"const {self.ctype(ty)} *arg_{p.value}")
             else:
                 params.append(f"{self.ctype(ty)}{pointer}arg_{p.value}")
@@ -434,6 +436,72 @@ class CBackend(NativeBoundsFacts):
         elif fn.value in self.typed_word_results:
             result = f"UNI_CRES({result})"
         return f"{linkage}{result} {self.function_symbols[fn.value]}({', '.join(params) or 'void'})"
+    # Integer argument registers of the x86-64 C calling convention.
+    ARGUMENT_REGISTERS = 6
+    def passed_buffers(self, fn):
+        """Bindings of the read-only buffer and slab parameters passed as data and length.
+
+        A pointer to the caller's descriptor makes every call of a recursive
+        reader load data again, and the caller keep the descriptor in memory.
+        Only a parameter whose uses need no descriptor qualifies: an element,
+        the length, a view, or an argument that is passed the same way. The
+        borrow is shared for the whole call, so no one changes either word.
+        """
+        if "_passed_buffers" not in self.__dict__:
+            from crank_lang.semantics.arena_provenance import walk
+            functions = self.ir.functions
+            kept = {fn.value for fn in self.ir.tests} | self.native_shared_functions
+            def found(reader):
+                return {p.attrs["binding"] for p in reader.attrs["params"]
+                        if p.attrs.get("readonly") and p.attrs["type"].name == "buffer"}
+            nodes = {name: list(walk(reader)) for name, reader in functions.items()
+                     if name not in kept and found(reader)}
+            if nodes:
+                for caller in functions.values():
+                    for n in walk(caller):
+                        if n.kind == "function_ref": nodes.pop(n.value, None)
+            passed = {}
+            for name in nodes:
+                reader = functions[name]
+                words = [2 if p.attrs["binding"] in found(reader) or (p.attrs["type"].name in {"slice", "str"}
+                                                                   and not p.attrs.get("readonly")) else 1
+                         for p in reader.attrs["params"]]
+                hidden = (reader.attrs["return"].name not in CTYPES) + (reader.attrs.get("using") is not None)
+                if sum(words) + hidden <= self.ARGUMENT_REGISTERS: passed[name] = found(reader)
+            changed = True
+            while changed:
+                changed = False
+                for name, bindings in passed.items():
+                    needed = self.descriptor_uses(nodes[name], bindings, passed)
+                    if needed:
+                        bindings -= needed
+                        changed = True
+            self._passed_buffers = passed
+        return self._passed_buffers.get(fn.value, ())
+    def passed_positions(self):
+        """What a caller's text depends on: each function and its parameters passed as two words."""
+        return tuple((name, i) for name, fn in self.ir.functions.items()
+                     for i, p in enumerate(fn.attrs["params"]) if p.attrs["binding"] in self.passed_buffers(fn))
+    def descriptor_uses(self, nodes, bindings, passed):
+        """The bindings with a use that needs the descriptor itself."""
+        uses = dict.fromkeys(bindings, 0)
+        def count(node, step):
+            if node.kind == "name" and node.attrs.get("binding") in uses: uses[node.attrs["binding"]] += step
+        for node in nodes:
+            count(node, 1)
+            if node.kind == "index" or (node.kind == "member" and node.value == "len"):
+                count(node.children[0], -1)
+            elif node.kind == "call":
+                name, args = self.ir.call_parts(node)
+                if name == "view": count(args[0], -1)
+                elif name in passed:
+                    for p, arg in zip(self.ir.functions[name].attrs["params"], args):
+                        if p.attrs["binding"] in passed[name]: count(arg, -1)
+        return {binding for binding, left in uses.items() if left}
+    def passed_argument(self, fn, parameter, value):
+        """The C arguments for one parameter; value is its address when it is read-only."""
+        if parameter.attrs["binding"] in self.passed_buffers(fn): return f"({value})->data, ({value})->len"
+        return value
     # IR nodes of the largest borrowed lookup that is always inlined.
     LOOKUP_NODES = 96
     def borrowed_lookup(self, fn):
@@ -1780,6 +1848,7 @@ class CBackend(NativeBoundsFacts):
                 result = self.temporary(ty, f"{import_name(fn)}({', '.join(arguments)})")
                 self.line("uni_foreign_depth--;")
                 return result
+            values = [self.passed_argument(fn, p, value) for p, value in zip(fn.attrs["params"], values)]
             cap = fn.attrs.get("using")
             if cap: values.append(next(v for c,v in reversed(self.caps) if c == cap))
             return self.temporary(ty, self.internal_call(name, f"{self.function_symbols[name]}({', '.join(values)})"))
@@ -2154,19 +2223,22 @@ class CBackend(NativeBoundsFacts):
         symbol = self.function_symbols[name]
         fields = "".join(f" const {self.ctype(param)} *a{i};" if by_address else f" {self.ctype(param)} a{i};"
                          for i, (param, by_address) in enumerate(zip(params, readonly)))
-        forwarded = ", ".join(f"f->a{i}" for i in range(len(params)))
+        def call(arguments):
+            passed = (self.passed_argument(fn, p, argument) for p, argument in zip(fn.attrs["params"], arguments))
+            return self.internal_call(name, f"{symbol}({', '.join(passed)})")
+        forwarded = call([f"f->a{i}" for i in range(len(params))])
         self.lines.insert(0, "\n".join([
             "#if UNI_THREADS",
             f"typedef struct {{ uni_task task;{fields} {self.ctype(ty)} result; }} uni_task_frame_{key};",
             f"static void uni_task_run_{key}(uni_task *t) {{ uni_task_frame_{key} *f = (uni_task_frame_{key} *)t; "
-            f"f->result = {self.internal_call(name, f'{symbol}({forwarded})')}; }}",
+            f"f->result = {forwarded}; }}",
             TASK_THUNK_END]))
         self.line(f"{self.ctype(ty)} {local};")
         self.line("#if UNI_THREADS")
         initial = "".join(f", .a{i}={value}" for i, value in enumerate(values))
         self.line(f"uni_task_frame_{key} {frame} = {{.task={{uni_task_run_{key}, 0}}{initial}}};")
         self.line("#else")
-        self.line(f"{local} = {self.internal_call(name, f'{symbol}({chr(44).join(values)})')};")
+        self.line(f"{local} = {call(values)};")
         self.line("#endif")
         for value, param, by_address in zip(values, params, readonly):
             if not by_address: self.clear(value, param)  # the frame or the callee owns a moved argument now
@@ -2584,7 +2656,7 @@ class CBackend(NativeBoundsFacts):
             emission_environment = (
                 self.profile, self.region_enabled, self.region_only,
                 self.arena_enabled, self.authority_enabled, self.provider_enabled,
-                tuple(self.function_symbols.items()), tuple(sorted(self.external_functions)),
+                tuple(self.function_symbols.items()), tuple(sorted(self.external_functions)), self.passed_positions(),
                 self.trap_reports, self.release_reports, self.source_folder, self.concurrent)
             self._function_emission_reuse.set_environment(emission_environment)
         for index, fn in enumerate(self.ir.functions.values()):
@@ -2639,10 +2711,18 @@ class CBackend(NativeBoundsFacts):
                 for p in fn.attrs["params"]:
                     self.env[p.value] = f"(*arg_{p.value})" if p.attrs.get("readonly") or (p.attrs["mutable"] and p.attrs["type"].name != "slice") else f"arg_{p.value}"
                 self.slice_length_facts = [self.env[p.value] for p in fn.attrs["params"] if p.attrs["type"].name == "slice"]
+                descriptors = []
+                for p in fn.attrs["params"]:
+                    if p.attrs["binding"] not in self.passed_buffers(fn): continue
+                    self.env[p.value] = f"arg_{p.value}"
+                    descriptors.append(f"    const {self.ctype(p.attrs['type'])} arg_{p.value} __attribute__((unused)) = "
+                                       f"{{.data=data_{p.value}, .len=len_{p.value}}};")
                 if fn.attrs.get("using"): self.caps=[(fn.attrs["using"],"u_context")]
                 self.public_entry = fn.value in self.external_functions
                 self.line(signature)
+                body_start = len(self.lines) + 1
                 self.block(fn.children)
+                self.lines[body_start:body_start] = descriptors
                 if self.return_type != VOID and diverges(fn.children) and not diverges(fn.children, loops=False):
                     # Only a while true keeps control from the end, which C cannot see through the emitted test.
                     self.lines.insert(-1, "    __builtin_unreachable();")
