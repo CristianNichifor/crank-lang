@@ -21,6 +21,18 @@ fn scratch(out: mut []u8) {
 
 fn writer_of(out: mut []u8) -> Writer { return Writer { out, n: 3 } }
 
+// The way around a slice that is set again in each step: lend the buffer to one call at a time.
+fn steps(out: mut []u8) {
+    mut own = filled(1)
+    for step in 0..3 {
+        put(mut own[0..], step as u8)
+        grow(mut own)
+    }
+    out = own[0..]
+    out[0] += 5
+    print(out.len, own[0])
+}
+
 // Walk over a slice from front to back.
 fn advance(out: mut []u8) {
     mut value: u8 = 10
@@ -79,6 +91,7 @@ fn main() {
     scratch(mut bytes[0..])
     through(mut bytes[0..])
     record(mut bytes[0..])
+    steps(mut bytes[0..])
     print(bytes)
     zip(mut bytes[0..2], mut bytes[2..4])
     print(bytes)

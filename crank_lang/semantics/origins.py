@@ -382,10 +382,13 @@ class Origins:
                                      | (exclusive - self.excused(roots & exclusive, node))):
             names = ', '.join(self.info[r]["name"] for r in sorted(roots) if r >= 0) or 'storage'
             holder = next((r for r in sorted(self.live & self.active & self.redirects.keys() - self.lenders(through))
-                           if self.redirects[r][1] and r not in roots and roots & self.redirects[r][0]), None)
+                           if self.redirects[r][1] and r not in roots and max(roots & self.redirects[r][0], default=-1) >= 0), None)
             if holder is not None:
-                self.fail("E172", f"Cannot mutate or move {names} while the slice {self.info[holder]['name']} refers to it", node,
-                          f"Write through {self.info[holder]['name']}, or use it for the last time before this change.")
+                out, owner = self.info[holder]["name"], self.info[min(r for r in roots & self.redirects[holder][0] if r >= 0)]
+                own, lent = owner["name"], "[0..]" if owner["type"].name in {"array", "buffer", "slice"} else ".field[0..]"
+                self.fail("E172", f"Cannot mutate or move {names} while the slice {out} refers to it", node,
+                          f"{out} is used again later, and setting it again does not end that use. Make every change of {own} first and set {out} "
+                          f"after the last one; until then lend {own} to one call at a time, as in fill(mut {own}{lent}).")
             self.fail("E172", f"Cannot mutate or move {names} while a read-only view or argument is live", node)
 
     def expression(self, node, borrowed=frozenset(), exclusive=frozenset()):
