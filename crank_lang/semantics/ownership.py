@@ -445,6 +445,7 @@ class Ownership:
     def check(self):
         self.warnings=[]
         for fn in self.ir.functions.values():
+            if fn.value in self.ir.imported: continue
             if (self.analysis_reuse is not None
                     and self.analysis_reuse.skip_ownership(fn, self.ir)):
                 continue

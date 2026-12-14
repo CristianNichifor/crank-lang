@@ -1,0 +1,316 @@
+"""Each module is checked against the interfaces of its imports, with the diagnostics of the whole program."""
+import random
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+from crank_lang.frontend.frontend import Fault  # noqa: E402
+from crank_lang.frontend.modules import compile_path  # noqa: E402
+from crank_lang.incremental.module_store import ModuleStore, WholeProgram  # noqa: E402
+from crank_lang.incremental.module_unit import CheckedModule, ModuleUnit  # noqa: E402
+from crank_lang.ir.ir import lower  # noqa: E402
+from crank_lang.semantics.module_interface import Interface, compiled_by_importers  # noqa: E402
+from tests import test_permissions  # noqa: E402
+
+# File -> its variants. Every pair of variants differs in one thing that an importer may depend on.
+PROJECT = {
+    "deep.crk": [
+        "", "// a comment\n", "fn unused() -> i32 { return 4 }\n",
+        ("return a }", "return b }"), ("return x }", "print(x) return x }"), ("SIZE: usize = 3", "SIZE: usize = 4"),
+        ("type Name = i32", "type Name = i64"), ("b: i32 }", "b: i32, c: i32 }"), ("u8, mut heap, 4)", "u8, mut space, 4)"),
+        ("impl Show for Pair { fn show(self: ref Pair) -> i32 { return self.a } }", ""), ("pub fn note", "fn note"),
+        ("return value }", "let held: T = value return held }"), ("impl Show", "impl drop.Drop for Pair { fn drop(self: mut Pair) { } }\nimpl Show"), ("{ return a == b }", "{ print(1) return a == b }"), ("x: i32) -> i32", "x: i64) -> i64"),
+    ],
+    "middle.crk": ["", "// b comment\n", ("return pick(a, b) }", "return pick(b, a) }"), ("import deep.{Name}", ""), ("sum(p: Pair)", "sum(p: ref Pair)")],
+    "main.crk": ["", "// c comment\n", ("total: i32 = 1", "total: i32 = 2"), ("choose(a, own[0..])", "choose(own[0..], a)"), ("{ return note(1) }", "{ return 1 }")],
+}
+DEEP = '''import "base:mem"
+import "base:drop"
+pub const SIZE: usize = 3
+pub type Name = i32
+pub type Pair { a: i32, b: i32 }
+pub type Key { x: i32 }
+pub trait Show { fn show(self: ref Self) -> i32 }
+impl Show for Pair { fn show(self: ref Pair) -> i32 { return self.a } }
+pub fn pick(a: []u8, b: []u8) -> []u8 { return a }
+pub fn note(x: i32) -> i32 { return x }
+pub fn same(comptime T: Type, value: T) -> T { return value }
+pub fn made(space: mut Arena) -> mem.Error!Buffer(u8) { mut heap = system_allocator() return buffer_reserve(u8, mut heap, 4) }
+pub fn hashed(x: i32) -> u64 { return 7 as u64 }
+pub fn agrees(a: i32, b: i32) -> bool { return a == b }
+'''
+MIDDLE = '''import deep.{pick, Pair}
+import deep.{Name}
+pub fn choose(a: []u8, b: []u8) -> []u8 { return pick(a, b) }
+pub fn sum(p: Pair) -> i32 { return p.a + p.b }
+'''
+MAIN = '''import "base:mem"
+import deep.{SIZE, Name, Pair, Show, note, same, made, hashed, agrees}
+import middle.{choose}
+keypolicy Number(i32) { hash: hashed, equal: agrees }
+fn first(a: []u8) -> []u8 { let own = [2]u8 { 1, 2 } return choose(a, own[0..]) }
+fn noted() -> i32 { return note(1) }
+fn room() -> mem.ArenaError!Buffer(u8) { mut space = try arena(64) return try made(mut space) }
+fn sized() -> [SIZE]u8 { return [3]u8 { 1, 2, 3 } }
+fn named(x: i32) -> Name { return x }
+fn shown(p: ref Pair) -> i32 { return Show.show(p) }
+fn main() {
+    let total: i32 = 1
+    let pair = Pair { a: total, b: same(i32, 2) }
+    print(shown(pair), agrees(1, 2))
+}
+'''
+
+
+def shown(diagnostics):
+    return [(d.code, d.message, d.token.file, d.token.line, d.token.col, d.hint) for d in diagnostics]
+
+
+def whole(path, warnings=None):
+    """The diagnostics of the ordinary check; its warnings are added to the list warnings."""
+    try:
+        _, checker, diagnostics, _ = compile_path(path)
+        if not diagnostics: lower(checker)
+    except Fault as fault: return shown([fault.diagnostic])
+    if warnings is not None and not diagnostics: warnings += shown(checker.warnings)
+    return shown(diagnostics)
+
+
+def alone(path):
+    """What the store finds by itself: the first fault of a module, "ok", or why it needs the whole program."""
+    store = ModuleStore(path)
+    with patch.object(store, "_check_whole", side_effect=WholeProgram) as needed:
+        try: store.check()
+        except WholeProgram as reason:
+            fault = reason.__context__
+            return shown([fault.diagnostic])[0] if isinstance(fault, Fault) else str(reason)
+    needed.assert_not_called()
+    return "ok"
+
+
+class ModuleStoreTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = Path(folder.name).resolve()
+        self.write("deep.crk", DEEP); self.write("middle.crk", MIDDLE); self.write("main.crk", MAIN)
+        self.store = ModuleStore(self.folder / "main.crk")
+
+    def write(self, name, text):
+        (self.folder / name).write_text(text)
+
+    def vary(self, name, variant):
+        text = {"deep.crk": DEEP, "middle.crk": MIDDLE, "main.crk": MAIN}[name]
+        if isinstance(variant, tuple):
+            self.assertEqual(text.count(variant[0]), 1, variant)
+            self.write(name, text.replace(*variant))
+        else: self.write(name, variant + text)
+
+    def check(self):
+        """One check of the store, compared with an ordinary one; the names of the modules it read again."""
+        warnings = []
+        found, expected = self.store.check(), whole(self.folder / "main.crk", warnings)
+        self.assertEqual(shown(found.diagnostics), expected)
+        if not expected: self.assertEqual(shown(found.warnings), warnings)
+        # The store must also come to the verdict by itself.
+        self.assertEqual(found.whole is not None, bool(expected), found.whole)
+        return [Path(path).stem for path in found.modules]
+
+    def test_only_what_an_edit_reaches_is_checked(self):
+        self.assertEqual(self.check()[-3:], ["deep", "middle", "main"])
+        self.assertEqual(self.check(), [])
+        for name, variant, expected in (
+                ("main.crk", ("total: i32 = 1", "total: i32 = 2"), ["main"]),
+                ("middle.crk", "// moved\n", ["middle"]),
+                ("deep.crk", "fn unused() -> i32 { return 4 }\n", ["deep"]),
+                ("deep.crk", ("return x }", "let y = x return y }"), ["deep"]),
+                ("deep.crk", ("return x }", "print(x) return x }"), ["deep", "main"]),
+                ("deep.crk", ("return value }", "let held: T = value return held }"), ["deep", "main"]),
+                ("deep.crk", ("SIZE: usize = 3", "SIZE: usize = 1 + 2"), ["deep"])):
+            with self.subTest(name, variant=variant):
+                self.vary(name, variant)
+                self.assertEqual(self.check(), expected)
+                self.vary(name, "")
+                self.check()
+
+    def test_each_fact_of_a_body_reaches_the_importers(self):
+        for old, new, code in (("return a }", "return b }", "E171"), ("u8, mut heap, 4)", "u8, mut space, 4)", "E172"),
+                               ("{ return a == b }", "{ print(1) return a == b }", "E185")):
+            with self.subTest(new):
+                self.check()
+                self.vary("deep.crk", (old, new))
+                self.assertEqual(whole(self.folder / "main.crk")[0][0], code)
+                self.check()
+                self.vary("deep.crk", "")
+                self.check()
+
+    def test_warnings_stay_with_their_place(self):
+        # The copy for Loud is made by main.crk, and its warning stands in deep.crk.
+        self.write("deep.crk", 'pub fn held(comptime T: Type, value: T) { let kept = move value }\npub fn plain() { unsafe { print(2) } }\n')
+        self.write("middle.crk", 'import "base:drop"\npub type Loud { n: i32 }\nimpl drop.Drop for Loud { fn drop(self: mut Self) { print(self.n) } }\n')
+        main = ('import deep.{held, plain}\nimport middle.{Loud}\nfn main() {\n    let first = Loud { n: 1 }\n    unsafe { print(1) }\n'
+                '    held(Loud, Loud { n: 2 })\n    plain()\n}\n')
+        self.write("main.crk", main)
+        self.assertEqual(self.check()[-3:], ["drop", "middle", "main"])
+        places = [(Path(d.token.file).name, d.token.line, d.code) for d in self.store.check().warnings]
+        self.assertEqual(places, [("deep.crk", 1, "W330"), ("deep.crk", 2, "W370"), ("main.crk", 4, "W330"), ("main.crk", 5, "W370")])
+        self.assertEqual(self.check(), [])
+        self.write("deep.crk", "// moved\n" + (self.folder / "deep.crk").read_text())
+        self.assertEqual(self.check(), ["deep", "main"])
+        self.write("main.crk", main.replace("held(Loud, Loud { n: 2 })", ""))
+        self.assertEqual(self.check(), ["main"])
+        self.assertEqual(len(self.store.check().warnings), 3)
+
+    def walk(self, steps):
+        choice = random.Random(20261214)
+        for step in range(steps):
+            name = choice.choice(sorted(PROJECT))
+            variant = choice.choice(PROJECT[name])
+            self.vary(name, variant)
+            with self.subTest(step=step, file=name, variant=variant): self.check()
+
+    def test_random_edits_agree_with_the_whole_program(self):
+        self.walk(80)
+
+    def test_every_edit_and_its_return_agree_with_the_whole_program(self):
+        self.check()
+        for name, variants in PROJECT.items():
+            for variant in variants:
+                with self.subTest(file=name, variant=variant):
+                    self.vary(name, variant)
+                    self.check()
+                    self.vary(name, "")
+                    self.check()
+
+    def test_the_edits_find_a_missing_fact(self):
+        real = CheckedModule.facts_of
+        for group in ("declared", "borrow", "key_policy"):
+            with self.subTest(group), patch.object(CheckedModule, "facts_of", lambda module, name: {**real(module, name), group: None}):
+                result = unittest.TestResult()
+                case = ModuleStoreTests("test_every_edit_and_its_return_agree_with_the_whole_program")
+                case.run(result)
+                self.assertTrue(result.failures)
+
+    def test_a_new_file_can_stand_in_front_of_an_import(self):
+        self.check()
+        (self.folder / "deep.crk").rename(self.folder / "other.crk")
+        self.check()
+        (self.folder / "other.crk").rename(self.folder / "deep.crk")
+        self.write("deep.crk", DEEP + "import middle.{choose}\n")
+        self.check()
+
+    def test_many_copies_need_no_whole_program(self):
+        for name, sizes in (("left", range(1, 140)), ("right", range(130, 270))):
+            calls = "\n".join(f"    total += size([{n}]u8 {{ {', '.join(['0'] * n)} }})" for n in sizes)
+            self.write(f"{name}.crk", f"import deep.{{size}}\npub fn {name}() -> usize {{\n    mut total: usize = 0\n{calls}\n    return total\n}}\n")
+        self.write("deep.crk", "pub fn size(comptime N: usize, value: [N]u8) -> usize { return N }\n")
+        self.write("main.crk", "import left.{left}\nimport right.{right}\nfn main() { print(left(), right()) }\n")
+        self.check()
+        self.assertIsNone(self.store.check().whole)
+        self.assertEqual(whole(self.folder / "main.crk"), [])
+
+    def test_a_chain_of_copies_through_two_modules(self):
+        self.write("deep.crk", "pub fn g(comptime T: Type, n: i32) -> i32 { if n == 0 { return 0 } return h(Box(T), n - 1) }\n"
+                   "pub type Box(comptime T: Type) { value: T }\npub fn h(comptime T: Type, n: i32) -> i32 { return g(T, n) }\n")
+        self.write("middle.crk", "import deep.{g}\npub fn f(comptime T: Type, n: i32) -> i32 { return g(T, n) }\n")
+        self.write("main.crk", "import middle.{f}\nfn main() { print(f(i32, 3)) }\n")
+        found = self.store.check()
+        self.assertEqual((found.whole, [d.code for d in found.diagnostics]), ("E183", ["E183"]))
+        self.assertEqual(shown(found.diagnostics), whole(self.folder / "main.crk"))
+
+    def test_files_for_one_target_need_the_whole_program(self):
+        named = 'pub fn name() -> str {{ return "{}" }}\n'
+        for target in ("native", "wasm"): self.write(f"system.{target}.crk", named.format(target))
+        self.write("main.crk", "import system.{name}\nfn main() { print(name()) }\n")
+        found = self.store.check()
+        self.assertIsNotNone(found.whole)
+        self.assertEqual(found.diagnostics, [])
+        self.write("system.wasm.crk", "pub fn name() {}\n")
+        for entry in ("main.crk", "system.native.crk"):
+            found = ModuleStore(self.folder / entry).check()
+            self.assertEqual([d.code for d in found.diagnostics], ["E299"], entry)
+
+    def test_a_unit_holds_no_body_of_another_module(self):
+        seen = []
+        real = ModuleUnit.check
+
+        def check(unit, program, **options):
+            for node in program.children:
+                if node.attrs.get("module_id") != unit.number and node.kind == "fn" and not compiled_by_importers(node):
+                    seen.append(node.value)
+                    self.assertEqual(node.children, [], node.value)
+            return real(unit, program, **options)
+        with patch.object(ModuleUnit, "check", check): self.check()
+        self.assertTrue(seen)
+
+    def test_interfaces_are_those_of_the_whole_program(self):
+        # The facts of a module from the facts of its imports, against the facts from all their bodies.
+        compared = set()
+        for path in sorted((ROOT / "core").glob("*.crk")):
+            self.write("main.crk", f'import "core:{path.stem}" as it\nfn main() {{ }}\n')
+            self.write("crank.toml", '[permissions]\nproject = []\n')  # the uses of the host are facts only under a table
+            store = ModuleStore(self.folder / "main.crk")
+            self.assertIsNone(store.check().whole, path.stem)
+            for file, module in store.modules.items():
+                if file in compared or file.parent == self.folder: continue
+                compared.add(file)
+                expected = Interface(file).items
+                for name in module.forms:
+                    found, item = module.facts_of(name), expected[module.stable(name)]
+                    whole_facts = {"declared": {key: held for key, held in item["declared"].items() if key not in {"access", "facts"}}}
+                    if "borrow" in found: whole_facts |= {"borrow": item["borrow"], "host": item["effects"]["host"], "key_policy": item["effects"]["key_policy"]}
+                    with self.subTest(file.stem, item=name): self.assertEqual({**found, "host": sorted(found["host"])} if "host" in found else found, whole_facts)
+        self.assertGreater(len(compared), 30)
+
+    def test_a_table_of_permissions_gives_the_verdict_of_the_whole_program(self):
+        stores, verdicts = {}, []
+
+        def compared(path):
+            # One store lives through all the programs and tables of a test, and must decide by itself.
+            store = stores.setdefault(path, ModuleStore(path))
+            found, expected = store.check(), whole(path)
+            self.assertEqual(shown(found.diagnostics), expected, found.whole)
+            if found.whole not in {"spawn", "closure_in", "own fn", "C interface"}:
+                self.assertEqual(found.whole is not None, bool(expected), found.whole)
+                verdicts.append(expected[0][0] if expected else "ok")
+            return compile_path(path)
+        names = ("every_name_is_refused_and_allowed", "every_row_of_the_rules", "a_missing_line_is_an_empty_list_and_unused_code_is_free",
+                 "the_import_decides_who_owns_a_module", "a_module_without_a_certain_owner_is_refused", "an_entry_file_of_a_library_is_the_library")
+        with patch.object(test_permissions, "compile_path", compared):
+            for name in names:
+                stores.clear()
+                result = unittest.TestResult()
+                test_permissions.PermissionsTests(f"test_{name}").run(result)
+                self.assertEqual([text for _, text in (*result.failures, *result.errors)], [], name)
+        self.assertEqual({code: verdicts.count(code) > 10 for code in ("ok", "E410", "E414")}, {"ok": True, "E410": True, "E414": True}, verdicts)
+
+    def test_the_table_counts_what_a_test_of_the_entry_reaches(self):
+        self.write("crank.toml", '[collections]\nlib = "lib"\n[permissions]\nproject = []\n')
+        (self.folder / "lib").mkdir()
+        self.write("lib/loud.crk", "pub fn act() { print(1) }\n")
+        for body, code in (("fn main() { }\ntest \"loud\" { loud.act() }\n", "E410"), ("fn main() { }\nfn idle() { loud.act() }\n", None),
+                           ("fn main() { }\ntest \"mine\" { print(1) }\n", None)):
+            with self.subTest(body):
+                self.write("main.crk", 'import "lib:loud"\n' + body)
+                self.check()
+                self.assertEqual([found[0] for found in whole(self.folder / "main.crk")], [code] if code else [])
+
+    def test_the_corpus_has_the_same_first_diagnostic(self):
+        accepted = refused = 0
+        for path in [path for folder in ("reject", "pass", "exit") for form in ("*.crk", "*/main.crk") for path in sorted((ROOT / "tests" / folder).glob(form))]:
+            found = alone(path)
+            if isinstance(found, str) and found != "ok": continue  # it needs the whole program, and says so
+            expected = whole(path)
+            with self.subTest(str(path.relative_to(ROOT))): self.assertEqual([] if found == "ok" else [found], expected[:1])
+            accepted += found == "ok"; refused += found != "ok"
+        self.assertGreater(accepted, 200)
+        self.assertGreater(refused, 900)
+
+
+if __name__ == "__main__":
+    unittest.main()

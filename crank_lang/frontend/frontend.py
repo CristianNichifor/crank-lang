@@ -182,6 +182,11 @@ class Diagnostic:
         return (f"{filename}:{self.token.line}:{self.token.col}: {severity}[{self.code}]: {self.message}\n"
                 f"  {line}\n  {caret}" + (f"\n  help: {self.hint}" if self.hint else ""))
 
+def in_source_order(diagnostics):
+    """Each diagnostic once, by its place. The copies of a generic function repeat what is at one place."""
+    placed = {(d.token.file or "", d.token.line, d.token.col, d.code, d.message, d.hint): d for d in diagnostics}
+    return [placed[place] for place in sorted(placed)]
+
 class Fault(Exception):
     def __init__(self, code, message, token, hint=""):
         message = message.replace("@c.", "c.")  # the symbol that the c namespace binds
@@ -2257,6 +2262,9 @@ class Checker(ViewTypes):
         # unless the program declares one, so the hooks below cost one test.
         self.distinct = {}
         self.inferred_calls = []
+        # Functions without a body here: their own module was checked, and its
+        # interface says what follows from the body (incremental/module_store.py).
+        self.imported = {}
     def fail(self, code, message, node, hint=""): raise Fault(code, message, node.token, hint)
     def in_fallible_test(self):
         """Whether the code being checked belongs to a test that uses try."""
@@ -3071,7 +3079,7 @@ class Checker(ViewTypes):
         self.constants = {n.attrs["constant"].key: n for n in self.functions.values() if "constant" in n.attrs}
         # A call to an instance-checked generic appends its copy, which this loop reaches.
         for n in self.program.children:
-            if n.kind in {"fn", "test"}:
+            if n.kind in {"fn", "test"} and n.value not in self.imported:
                 self.handler_names = set(); self.failed_catches = set()
                 self.scopes = [{}]; self.caps = []; self.loop = 0; self.loop_labels = []; self.unsafe_depth = 0
                 self.previous_statement = None

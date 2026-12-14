@@ -449,6 +449,9 @@ class ModuleLoader:
     def collection_table(self):
         """The (name, directory) pairs this build consulted: () when no import named a root."""
         return tuple((name, str(root)) for name, root in (self._named_collections or {}).items())
+    def module_number(self, path):
+        """The number in the names of a module's declarations; the entry is 0."""
+        return len(self.modules)
     def error(self, code, message, token, hint=""):
         raise Fault(code, message, token, hint)
 
@@ -580,7 +583,7 @@ class ModuleLoader:
                 if identity is None:
                     raise ValueError("Stable declaration IDs require parser-token identities")
                 self._stamp_declaration_identities(program, identity)
-        index = len(self.modules)
+        index = self.module_number(path)
         if not entry:
             # Only the root file's tests run (SPEC.md, Tests). Parsing has already
             # reported syntax errors in an imported test; its body is never checked.
@@ -1047,13 +1050,14 @@ class ModuleLoader:
         from crank_lang.ir.stable_names import module_names
         program.attrs["module_names"] = module_names(tuple(self.modules), self.real(self._entry), self.imports)
         return program
-    def check(self, program, *, _source_body_reuse=None, _owned_generic_data=False, index_sink=None):
+    def check(self, program, *, _source_body_reuse=None, _owned_generic_data=False, index_sink=None, imported=None):
         from crank_lang.tooling.compiler_profile import phase
         checker=Checker(program, _source_body_reuse=_source_body_reuse,
                         _owned_generic_data=_owned_generic_data)
         checker.source_folder = Path(self._entry).resolve().parent if self._entry else None
         checker.source_collections = self.collection_table()
         checker.index_sink = index_sink
+        if imported is not None: checker.imported = imported
         checker.source_inputs = dict(self.sources)
         checker.module_scopes = self.scopes
         # What the backends compare with the target they emit for (target_files.require_target).
