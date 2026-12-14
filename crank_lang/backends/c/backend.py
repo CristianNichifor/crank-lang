@@ -119,6 +119,7 @@ _C_INVALID_ORDERS = {"load": frozenset({"release", "acq_rel"}), "store": frozens
 UNUSED_LOCAL = re.compile(r"^(\s+)(?=[A-Za-z_][\w ]*\**\s*\b(u_\w+) = )", re.M)
 UNUSED_PARAMETER = re.compile(r"\b(arg_\w+)(?=[,)])")
 IDENTIFIER = re.compile(r"[A-Za-z_]\w*")
+LINE_MARK = "\0"  # in no C text: c_string escapes it
 
 
 def mark_unused_names(body):
@@ -260,7 +261,37 @@ class CBackend(NativeBoundsFacts):
             self.trap_site = outer
     def line(self, text):
         if self.no_trap: reject_trap_site(text, self.trap_site)
+        if self.debug_lines: text = self.mark_line(text)
         self.lines.append("    " * self.indent + text)
+    # A debug build maps its C to source lines for a debugger. Each C line ends in a mark
+    # until the text is complete, so whatever reads or moves it in between sees no #line.
+    debug_lines = False
+    def mark_line(self, text):
+        token = self.trap_site.token
+        if not token.file or token.line < 1: return text
+        if token.file not in self.line_files:
+            self.source_site()  # names the file as a trap report does
+            self.line_files[token.file] = len(self.line_files), c_string(self.report_files[token.file])
+        mark = f"{LINE_MARK}{token.line}:{self.line_files[token.file][0]}"
+        return text.replace("\n", mark + "\n") + mark
+    def with_debug_lines(self, text):
+        """text with a #line before each marked line, and one that ends the marked lines."""
+        if not self.debug_lines: return text
+        names = [name for _, name in self.line_files.values()]
+        lines, file, following = [], None, None
+        for line in text.split("\n"):
+            line, marked, mark = line.partition(LINE_MARK)
+            if marked:
+                number, _, index = mark.partition(":")
+                number = int(number)
+                if index != file: lines.append(f"#line {number} {names[int(index)]}")
+                elif number != following: lines.append(f"#line {number}")
+                file, following = index, number + 1
+            elif file is not None:
+                lines.append('#line 1 "generated.c"')
+                file = None
+            lines.append(line)
+        return "\n".join(lines)
     # Hosted debug builds name the code and source line of a failed
     # check (c_trap_report.h); build() turns this on before generate().
     trap_reports = False
@@ -268,7 +299,7 @@ class CBackend(NativeBoundsFacts):
     trap_hook = release_reports = False
     source_folder, source_collections = None, ()
     def report_traps(self):
-        self.trap_reports, self.report_files = True, {}
+        self.trap_reports, self.report_files, self.line_files = True, {}, {}
         self.expr, self.place = self.site_expr, self.site_place
     def site_place(self, n):
         outer, self.trap_site = self.trap_site, n
@@ -2179,7 +2210,7 @@ class CBackend(NativeBoundsFacts):
                   for arg, param, by_address in zip(args, params, readonly)]
         local = self.fresh(n.value)
         frame = self.fresh("task_frame")
-        key = sha256(f"{self.lines[0]}|{frame}".encode()).hexdigest()[:12]
+        key = sha256(f"{self.lines[0].partition(LINE_MARK)[0]}|{frame}".encode()).hexdigest()[:12]
         symbol = self.function_symbols[name]
         fields = "".join(f" const {self.ctype(param)} *a{i};" if by_address else f" {self.ctype(param)} a{i};"
                          for i, (param, by_address) in enumerate(zip(params, readonly)))
@@ -2214,6 +2245,7 @@ class CBackend(NativeBoundsFacts):
         self.line("#endif")
 
     def stmt(self, n):
+        enclosing = self.trap_site
         if self.no_trap or self.trap_reports: self.trap_site = n
         stepped = self.stepped_facts(n)
         kept = self.drop_written_facts(n)
@@ -2226,6 +2258,8 @@ class CBackend(NativeBoundsFacts):
                 self.release_temporaries(scope, start)
         finally:
             learned = self.leave_statement(n, outer)
+            # What follows a nested statement, such as a cleanup, belongs to the enclosing one.
+            if self.debug_lines: self.trap_site = enclosing
         # Facts found inside a nested body never outlive it.
         self.learn_after_statement(n, kept | learned | stepped)
 
@@ -2671,6 +2705,7 @@ class CBackend(NativeBoundsFacts):
                 self.slice_length_facts = [self.env[p.value] for p in fn.attrs["params"] if p.attrs["type"].name == "slice"]
                 if fn.attrs.get("using"): self.caps=[(fn.attrs["using"],"u_context")]
                 self.public_entry = fn.value in self.external_functions
+                if self.debug_lines: self.trap_site = fn
                 self.line(signature)
                 self.block(fn.children)
                 if self.return_type != VOID and diverges(fn.children) and not diverges(fn.children, loops=False):
@@ -2923,19 +2958,19 @@ class CBackend(NativeBoundsFacts):
         scalars = [line for ty in self.layout_types() if ty not in self.types and ty.name not in self.small_integers
                    for line in self.layout_assertion(ty, "native64")]
         common, given = prologue(runtime_references)
-        self.native_header = runtime + "\n".join([pointers, *scalars, access_helpers]) + common
+        self.native_header = self.with_debug_lines(runtime + "\n".join([pointers, *scalars, access_helpers]) + common)
         self.native_modules = {}
         for name, parts in native_modules.items():
             parts = [part for part in parts if part[0].value not in header_inline]
             used = {fn.value for fn, _, _ in parts}.union(*(references[fn.value] for fn, _, _ in parts))
             local = [native_linkage(fn, signature) + ";" for fn, _, signature in parts if fn.value not in shared]
-            self.native_modules[name] = prologue(used, given)[0] + "\n".join(
-                local + [native_linkage(fn, body) for fn, body, _ in parts]) + "\n"
-        self.native_entry = prologue(entry_references, given)[0] + native_entry
+            self.native_modules[name] = self.with_debug_lines(prologue(used, given)[0] + "\n".join(
+                local + [native_linkage(fn, body) for fn, body, _ in parts]) + "\n")
+        self.native_entry = self.with_debug_lines(prologue(entry_references, given)[0] + native_entry)
         # A harness that replaces the entry needs what its own text uses.
-        self.declare_shared_for = lambda text: prologue(referenced(text), given)[0]
+        self.declare_shared_for = lambda text: self.with_debug_lines(prologue(referenced(text), given)[0])
         source="/* Generated from unified.typed-ir.v2. */\n"+prelude+"\n".join(signatures+bodies)+"\n"
-        return source,manifest
+        return self.with_debug_lines(source),manifest
 
 def referenced_names(text, named):
     """What `named` holds for each C name that occurs in `text`."""
@@ -3109,6 +3144,8 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
         trap_reports = (not optimize or emitter.release_reports) and profile == "hosted" and not no_trap
     if trap_reports:
         emitter.report_traps()
+        # C for another build system and release code name no place for a debugger.
+        emitter.debug_lines = not optimize and not emit
     with phase("emission"):
         source,manifest=emitter.generate()
     if wasi:

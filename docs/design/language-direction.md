@@ -163,7 +163,7 @@ export extern "C" fn checksum(data: []u8) -> u32 {
 | Threads | an export has no global state, so calls on different data are safe. Probe: 8,000 calls from four Python threads agreed. Two threads passing the same `mut` slice is the host's bug, as in C |
 | Traps | the process ends by the trap signal, after a report with code, message and `.crk` line, in `--release` too. The host may take the report with `LIBRARY_on_trap(hook)`, which logs it; then the process ends (SPEC.md, "C exports"). For critical libraries, build with `--no-trap` |
 | Unwinding and `longjmp` | must not cross a Crank frame, as today |
-| Debugging | debug builds carry debug sections, but `module.c` has no `#line`, so a debugger shows generated C (probe). Emit `#line`; this is F12 |
+| Debugging | debug builds of native code and Clang Wasm carry `#line`, so a debugger stops at `.crk` lines; variables keep their C names. `--emit c` and release builds have none. What is open is in F12 |
 | ABI stability | the generated header is the ABI. `crank api` plus a committed header makes a change visible in review. From 1.0, a language version per package, as Rust editions do [13] |
 | Permissions | code called *from* Crank needs `extern` in `crank.toml` (docs/design/enforced-effects-design.md). The host itself is outside the table: it can do anything. An export cannot take `host: Host` (E325): C cannot hand over a capability |
 
