@@ -1,13 +1,13 @@
 # Module interfaces: check a module against its imports' interfaces (design)
 
-Status: proposal, 2026-12-13, not built. The direction is approved (language direction plan, item 8);
+Status: proposal, 2026-12-13; slices A and B are built. The direction is approved (language direction plan, item 8);
 section 11 is open. Line numbers and measurements are for commit 624983f1.
 
 **Recommendation.** Write one interface per module: the checked declarations plus the
 facts the compiler infers from bodies. A module is checked and compiled from its own
 source and the interfaces of its imports, never from their source. Reuse is decided
-by content hashes only. Before that, fix one repeated scan in the C emitter: it
-costs half of the edit loop on the measured project, and it is a few lines.
+by content hashes only. One repeated scan in the C emitter, half of the edit loop on
+the measured project, is already fixed (slice A).
 
 ## 1. What an edit costs today
 
@@ -47,8 +47,8 @@ the bodies:
 
 | Finding | Evidence |
 | --- | --- |
-| `CBackend.generate` scans each body again for every other module (crank_lang/backends/c/backend.py:2647, loop at 2660) | 1,771 scans for 41 modules; 2.7 s of 6.7 s under cProfile |
-| Remembering the result per body removes it | scratch patch, nothing edited: **29.3 G to 14.2 G instructions**; `module.c` and all 44 native units are byte-identical |
+| `CBackend.generate` scanned each body again for every other module (before slice A) | 1,771 scans for 41 modules; 2.7 s of 6.7 s under cProfile |
+| One scan per body removes it | shipped in slice A, nothing edited: **29.2 G to 14.2 G instructions**; `module.c` and every native unit are byte-identical |
 | Smaller gain on the 1,150-line edit-reuse workload, which uses more of core | 8.31 G to 6.05 G |
 
 The cost grows with modules times bodies, so 400 modules would be worse (inferred, not measured).
@@ -179,7 +179,7 @@ This makes a wrong reuse impossible only as far as the recording is complete, so
 
 | Pass | Why it is global | Decision |
 | --- | --- | --- |
-| Names `m3__push`, numbered in traversal order (modules.py:655) | one new import renames later modules | **change**: name from the module path, slice B |
+| Names `m3__push`, numbered in traversal order (modules.py:655) | one new import renames later modules | **done** in slice B: the emitted C is named after the module path |
 | Generic instances | created by importers, grouped in the file that defines the generic | store each by generic hash and arguments; the program step emits each once |
 | Limit of 256 specialisations | counted per program | count in the program step; same error |
 | Call counts for single-call inlining (backend.py:464) | depends on every caller | modules store call edges; the program step decides and only adds the `UNI_SINGLE_CALL` mark. Function text is stored without it |
@@ -189,7 +189,7 @@ This makes a wrong reuse impossible only as far as the recording is complete, so
 | Effects, host uses, permissions | through all calls; owners come from the entry | facts per module; the program step checks permissions |
 | Recursion without end (E712) | call cycle | stays in a module; instances that call back are checked in the program step |
 | C symbol conflicts (E210), exports, `main`, tests | program facts | program step |
-| C type names, helpers, constant tables | collected in global order | named by content; the program step takes the union in stable order |
+| C type names, helpers, constant tables | collected in global order | **done** in slice B: named by content, and each C unit holds the ones it uses |
 | Direct Wasm indexes and its inliner | global numbering | bodies stored with symbolic references; numbering and inlining stay in the program step |
 | One C unit for `--release` without `ld.lld` | Clang sees all | unchanged: same text, put together from stored parts |
 
@@ -217,8 +217,8 @@ Sizes are estimates in lines of Python, without tests.
 
 | # | Slice | Acceptance | Size |
 | --- | --- | --- | ---: |
-| A | Scan each emitted body once | one scan per text (counted); C byte-identical on the corpus; the table of section 1 measured again | 5 to 20 |
-| B | Names from module paths | a new import in main changes only main's C unit; counts in the programs gate do not rise. All emitted C changes once | 150 to 250 |
+| A (shipped) | Scan each emitted body once | one scan per text (counted); C byte-identical on the corpus; the table of section 1 measured again | 5 to 20 |
+| B (done) | Names from module paths, and the common C header split per unit (below) | a new import in main compiles only main's C unit and the new module; counts in the programs gate do not rise. All emitted C changes once | 150 to 250 |
 | C | Interface writer and `crank api`, no reuse | golden text for five core modules; the one-edit-per-fact tests on hashes; hash stable under reordering and comments. Report how often past commits to core/ changed inferred facts | 500 to 700 |
 | D | Check a module against interfaces, in one process | same diagnostics as today on tests/pass and tests/reject; the checker cannot reach a foreign tree | 900 to 1,300 |
 | E | Store on disk for `crank check` | body edit in the 42-module project: 1 module parsed and checked; signature edit: 2; random edit test; `--verify-cache` | 300 to 450 |
@@ -226,11 +226,37 @@ Sizes are estimates in lines of Python, without tests.
 | G | C per module, program step | same C as a clean build; body edit emits 1 module; remove the three sessions | 500 to 700 |
 | H | Direct Wasm bodies; language server on the store | same Wasm; an edit in the editor checks one module and stale users | 400 to 600 |
 
+**What slice B found.** Stable names alone saved nothing. The key of every object holds the
+text of the common C header, and that text held the types, constant tables, helpers and
+inline functions of the whole program, so one new record in main still compiled every unit.
+The header is now the C runtime only; a unit holds the definitions it uses, in an order that
+follows from their needs. Types are already named by content here, not in slice G. The
+checker's names are still numbers: only the C emitter translates them, so slice D must
+still give a module names that do not depend on the program.
+
+Still whole-program after slice B: a change of what the program asks of the runtime (arenas,
+files, folders, float printing, C imports, threads, a memory limit) changes the header and
+compiles every unit again. Such an edit is rare, so the runtime is not split.
+
+Cold debug build, user-space instructions, one job (`UNI_NATIVE_JOBS=1`), each figure from
+two or more runs. "Before" has the stable names and the old header.
+
+| Project | | Before | After |
+| --- | --- | ---: | ---: |
+| 42 modules of section 1 | whole build | 32.91 G | 32.92 G |
+| | Clang, all 44 units | 18.385 G | 18.387 G |
+| | text Clang parses after preprocessing | 13.990 MB | 13.989 MB |
+| applications/config_check | whole build | 11.37 G | 10.75 G |
+| | Clang, all 13 units | 5.82 G | 5.19 G |
+| | text Clang parses after preprocessing | 5.71 MB | 4.49 MB |
+
+No unit parses more text than before. The names alone cost Clang 0.03 % on the 42 modules.
+
 Each slice lands alone. D is the risky one: if it cannot match today's diagnostics, stop after C.
 
 ## 10. The first visible gain
 
-**Slice A**, alone: half of the instructions of an edit build on the measured project, for a few lines. It needs no decision.
+**Slice A** has shipped alone: it removed half of the instructions of an unchanged build on the measured project. `tests/test_unit_references.py` counts the scans.
 
 The first gain from interfaces themselves is **slice E**, for `crank check`. For a build it is bounded by
 parse, resolution and first check: 0.7 s of the 8.8 s edit build. Builds gain in F and G.
@@ -242,7 +268,7 @@ A limit: unattributed work, native dependencies and link took about 0.9 s here. 
 
 | # | Question | Recommended answer |
 | --- | --- | --- |
-| Q1 | Land slice A now, apart from this plan? | Yes. Small, measured, output unchanged |
+| Q1 | Land slice A now, apart from this plan? | Done. Small, measured, output unchanged |
 | Q2 | May an inferred fact change break an importer without a warning at the function itself? | Yes inside a project, with the note of section 4. Libraries guard themselves with `crank api --check`. Written origins stay a later option |
 | Q3 | May slice B change every emitted C name once? | Yes, as one commit with instruction counts. Exported symbols do not change |
 | Q4 | Keep the in-memory sessions after slice G? | No. Two reuse systems double the risk; remove them when the store passes their tests |

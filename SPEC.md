@@ -2092,7 +2092,9 @@ See HOST-ABI.md for signatures, failure conventions and adapter obligations.
 
 Every concrete function body and signature is checked, including unused functions
 and dead branches. Unsupported types, operations and public signatures produce
-`W001`. Templates
+`W001`. A function that `main`, the exports and the tests never reach is left out of
+the module, and so are the host imports that only it uses; a program without any of
+these keeps every function. Templates
 that are never instantiated are frontend-checked but have no concrete backend body.
 There is no silent fallback to Clang and no direct-backend release/optimization mode.
 
@@ -2871,7 +2873,7 @@ descends from the `Host` token like `stdio`.
 
 - `time.Clock` is a copyable nominal token (E103 on a cast to or from it).
 - `time.monotonic(host)` borrows the `Host` and returns the host
-  monotonic clock. `time.monotonic()` without it, or a program with no
+  monotonic clock (`clock_time_get` under `--wasi`). `time.monotonic()` without it, or a program with no
   `Host`, is E309; declare `fn main(host: Host)`.
 - `time.test_clock()` needs no capability; it always reads 0.
 - `time.now(clock)` is monotonic nanoseconds as `i64`.

@@ -56,11 +56,11 @@ class NativeIncrementalTests(unittest.TestCase):
             self.assertEqual(unit["key"] == original[name]["key"], unit["reused"])
         self.execute(33)
 
-    def test_abi_change_and_flags_invalidate_all_modules(self):
+    def test_abi_change_compiles_the_users_and_flags_compile_everything(self):
         self.compile()
         self.dep.write_text('export fn twice(n:i64)->i32 {return (n * 2) as i32}')
         self.main.write_text('import dep.{twice}\nfn main()->i32 {return twice(11 as i64)}')
-        self.assertEqual(len(self.compile()), 4)
+        self.assertEqual(len(self.compile()), 2)  # not the runtime and the entry
         # A release build without LTO compiles the whole program as one unit.
         self.assertEqual(len(self.compile(optimize=True)), 1)
         self.assertEqual(self.compile(optimize=True), [])

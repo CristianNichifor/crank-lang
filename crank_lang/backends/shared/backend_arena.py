@@ -2,8 +2,7 @@
 from dataclasses import replace
 
 from crank_lang.frontend.frontend import Node, Ty, TYPE_OPERAND_POSITIONS
-from crank_lang.semantics.arena_provenance import walk
-from crank_lang.semantics.drop_calls import DropCalls
+from crank_lang.semantics.host_uses import HostUses
 
 _ARENA_TYPES = frozenset({'Arena', 'Allocator', 'SystemAllocator', 'NativeAllocator'})
 _ARENA_CALLS = frozenset({
@@ -92,32 +91,30 @@ def uses_arena(ir):
     return False
 
 
-def without_unused_arena(ir, keep=()):
-    """The program without the functions nothing calls, when only those use an arena.
+def reached_program(ir, keep=(), graph=None):
+    """The program without the functions that main, the exports and the tests never reach.
 
     Naming one type of a module loads its functions too: io.Error brings
-    io.read_stream, whose Allocator must not choose the runtime of the program.
-    Returns ir itself when a called function uses an arena, or without a root.
-    keep names the functions that only the backend calls.
+    io.read_stream, whose Allocator must not choose the runtime of the program,
+    and io.write_stream, whose host functions the program must not ask for.
+    Returns ir itself without a root, or when all are reached. keep names the
+    functions that only the backend calls; graph is a HostUses of ir to read.
     """
     functions = ir.functions
     roots = [*({'main'} & functions.keys()), *ir.exports.values(), *(fn.value for fn in ir.tests)]
     if not roots:
         return ir
-    roots += [name for name, fn in ir.foreign_functions.items() if fn.attrs.get('callback')]
-    roots += [name for name in keep if name in functions]
-    reached, pending, drops = set(roots), list(roots), DropCalls(ir)
-    while pending:
-        function = functions[pending.pop()]
-        names = [*drops.of_function(function)]
-        for node in walk(function):  # a call, or a function used as a value
-            names.append(ir.call_parts(node)[0] if node.kind == 'call' else node.value)
-        for name in names:
-            if isinstance(name, str) and name in functions and name not in reached:
-                reached.add(name)
-                pending.append(name)
-    used = replace(ir, functions={name: fn for name, fn in functions.items() if name in reached})
-    return ir if uses_arena(used) else used
+    callbacks = [name for name, fn in ir.foreign_functions.items() if fn.attrs.get('callback')]
+    reached = (graph or HostUses(ir)).reachable([*roots, *callbacks, *keep])
+    if len(reached) == len(functions):
+        return ir
+    return replace(ir, functions={name: fn for name, fn in functions.items() if name in reached})
+
+
+def without_unused_arena(ir):
+    """reached_program when only functions outside it use an arena, else ir itself."""
+    reached = reached_program(ir)
+    return ir if uses_arena(reached) else reached
 
 
 def _region_and_authority(ir, region, authority):
