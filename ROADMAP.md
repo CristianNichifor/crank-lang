@@ -42,9 +42,17 @@ Next, in this order:
 2. json: a wall-time profile.
 3. sort and group-by: profile and fix.
 4. binary-trees: needs a language feature (checked handles or arena pointers).
-5. `mut` exclusivity: emit `restrict` or copy to locals where it is proven.
-   Scalar `mut` parameters are done (SPEC.md, "Mutable parameter exclusivity").
-6. Build time: smaller emitted C and fewer repeated scans.
+5. Build time: smaller emitted C and fewer repeated scans.
+
+Later, on one condition:
+
+- `restrict` on `mut` slices, when a benchmark loses to C and the cause is that
+  Clang cannot rule out overlap. Measured gain: at most 0.03% of the instructions
+  on eight programs, each built as one C unit
+  ([review, E3](docs/design/ideas-review-2026-12.md#experiments)). Risk: a silent
+  wrong result where C callers pass slices that overlap, or where a reference
+  leads to atomic cells. Scalar `mut` parameters have it already (SPEC.md,
+  "Mutable parameter exclusivity").
 
 ## Phases ahead
 
