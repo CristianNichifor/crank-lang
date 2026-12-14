@@ -102,9 +102,9 @@ ENDINGS = {
     let f = MAKE
     try task_scope tasks = task.scope(task.sequential(), task.Policy.fail_fast) {
         let a = try spawn tasks, peek(ref f)
+        print(try task.join(move a))
         arena_reset(mut space) //!
         let b = try spawn tasks, peek(ref f)
-        print(try task.join(move a))
         print(try task.join(move b))
     }
 }''',
