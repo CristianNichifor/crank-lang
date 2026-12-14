@@ -22,14 +22,25 @@ static int read_input(uint8_t **data, size_t *size) {
     }
 }
 
-/* Open addressing, FNV-1a, keys point into the input buffer. */
-struct slot { const uint8_t *key; size_t len; uint64_t count, sum; };
-struct table { struct slot *slots; size_t mask, used; };
+/* Open addressing. A slot holds its key's place in the input, which is at most
+   64 MiB; no key is empty, so len 0 marks a free slot. */
+struct slot { uint32_t start, len; uint64_t count, sum; };
+struct table { const uint8_t *data; struct slot *slots; size_t mask, used; };
 
+static uint64_t mix(uint64_t h, uint64_t word) {
+    uint64_t x = (h ^ word) * 11400714819323198485u;
+    return x ^ (x >> 32);
+}
+/* The hash of Unified's core:map, so both tables hash eight bytes at a time. */
 static uint64_t hash(const uint8_t *key, size_t len) {
-    uint64_t h = 1469598103934665603u;
-    for (size_t i = 0; i < len; ++i) h = (h ^ key[i]) * 1099511628211u;
-    return h;
+    uint64_t h = 2611923443488327891u ^ len, word = 0;
+    if (len >= 8) {
+        for (size_t i = 0; i < len - 8; i += 8) { uint64_t w; memcpy(&w, key + i, 8); h = mix(h, w); }
+        memcpy(&word, key + len - 8, 8);
+    } else if (len >= 4) {
+        uint32_t a, b; memcpy(&a, key, 4); memcpy(&b, key + len - 4, 4); word = (uint64_t)b << 32 | a;
+    } else if (len) word = (uint64_t)key[0] << 16 | (uint64_t)key[len / 2] << 8 | key[len - 1];
+    return mix(mix(h, word), 0);
 }
 
 static int grow(struct table *t) {
@@ -37,9 +48,9 @@ static int grow(struct table *t) {
     struct slot *slots = calloc(capacity, sizeof *slots);
     if (!slots) return -1;
     for (size_t i = 0; t->slots && i <= t->mask; ++i) {
-        if (!t->slots[i].key) continue;
-        size_t at = hash(t->slots[i].key, t->slots[i].len) & (capacity - 1);
-        while (slots[at].key) at = (at + 1) & (capacity - 1);
+        if (!t->slots[i].len) continue;
+        size_t at = hash(t->data + t->slots[i].start, t->slots[i].len) & (capacity - 1);
+        while (slots[at].len) at = (at + 1) & (capacity - 1);
         slots[at] = t->slots[i];
     }
     free(t->slots);
@@ -53,12 +64,12 @@ static int grow(struct table *t) {
 static struct slot *find(struct table *t, const uint8_t *key, size_t len) {
     if ((t->used + 1) * 2 > t->mask + 1 && grow(t)) return NULL;
     size_t at = hash(key, len) & t->mask;
-    while (t->slots[at].key) {
+    while (t->slots[at].len) {
         struct slot *s = &t->slots[at];
-        if (s->len == len && memcmp(s->key, key, len) == 0) return s;
+        if (s->len == len && memcmp(t->data + s->start, key, len) == 0) return s;
         at = (at + 1) & t->mask;
     }
-    t->slots[at] = (struct slot){key, len, 0, 0};
+    t->slots[at] = (struct slot){(uint32_t)(key - t->data), (uint32_t)len, 0, 0};
     ++t->used;
     return &t->slots[at];
 }
@@ -73,6 +84,7 @@ int main(void) {
     struct table t = {0};
     uint64_t rows = 0, total = 0, top = 0, squares = 0;
     int failed = read_input(&data, &size) || grow(&t);
+    t.data = data;
     for (size_t pos = 0; !failed && pos < size;) {
         size_t start = pos;
         while (pos < size && pos - start <= KEY_LIMIT && key_byte(data[pos])) ++pos;
