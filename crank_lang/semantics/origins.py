@@ -51,6 +51,7 @@ class Origins:
         self.held_partial = {}
         self.path_views = set()
         self.access_paths = {}
+        self.place_nodes = {}  # a name -> the whole place it starts, for task_loans.py
         self.iteration_paths = {}
 
     def fail(self, code, message, node, hint=""):
@@ -413,6 +414,7 @@ class Origins:
             place = self.access_path(node)
             if place is not None and id(place[0]) not in self.access_paths:
                 self.access_paths[id(place[0])] = place[1:]
+                self.place_nodes[id(place[0])] = node
             roots = self.expression(node.children[0], borrowed, exclusive)
             for child in node.children[1:]:
                 self.expression(child, borrowed | roots, exclusive)
@@ -977,6 +979,7 @@ class Origins:
         self.iteration_places = {}
         self.iteration_paths = {}
         self.access_paths = {}
+        self.place_nodes = {}
         self.loan_paths = {}
         self.partial = {}
         self.held_partial = {}

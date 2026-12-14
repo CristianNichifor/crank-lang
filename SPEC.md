@@ -2892,8 +2892,10 @@ not run, so it ends no loan.
 | `host.Files`, which only opens paths (`impl Shareable` in `core/host.crk`) | use it too |
 
 - A loan covers the place that is named: after `mut pair.left` the caller still
-  has `pair.right`. The element of a `for mut` loop is such a place. Two slices
-  of one buffer are not. A function with two `mut []T` parameters can spawn on
+  has `pair.right`, and after `mut sums[0]` it still has `sums[1]`, if both
+  indices are constants. The element of a `for mut` loop is such a place. An
+  element at an index that is computed is not, and neither are two slices of one
+  buffer. A function with two `mut []T` parameters can spawn on
   each, and the call that passes `mut items[0..n]` and `mut items[n..m]` proves
   that they are apart.
 - An arena has no lock. A task has every arena that its arguments come from, so

@@ -131,6 +131,21 @@ def refuse_extern(ir):
                         "Call it from the code that spawns the task.")
 
 
+def place_of(origins, node):
+    """The binding and path a read or write of node reaches, or None for all of it. Unlike node_path it
+    goes through constant indices, as in rows[1].left, so two tasks can have two elements of one array."""
+    if node.kind == "name":
+        alias = origins.iteration_paths.get(node.attrs.get("binding"))
+        if id(node) not in origins.place_nodes: return alias
+        node = origins.place_nodes[id(node)]
+    path = []
+    while node.kind in {"member", "index", "slice", "enum_borrow", "deref"}:
+        constant = node.kind == "index" and node.children[1].kind == "literal"
+        path = [node.value] + path if node.kind == "member" else [node.children[1].value] + path if constant else []
+        node = node.children[0]
+    return (node.attrs["binding"], tuple(path)) if node.kind == "name" and node.attrs.get("binding") is not None else None
+
+
 def lend(origins, node, function, arguments, roots):
     """Check the arguments of a spawned call and hold what they reach for the task."""
     from crank_lang.frontend.task_forms import FLAG
@@ -149,7 +164,7 @@ def lend(origins, node, function, arguments, roots):
         if UNSAFE_BLOCK in reached:
             raise Fault("E304", "A slice from c.slice_from cannot be passed to a task: nothing says what other code does with that memory",
                         argument.token, "Copy the data into a Buffer and pass that.")
-        place, owner = origins.node_path(actual), origins.place_identity(actual)
+        place, owner = place_of(origins, actual), origins.place_identity(actual)
         held = {root for root in reached if root >= 0}
         if by_address and owner is not None: held.add(owner)
         if not held and STATIC not in reached and (ty.name == "slice" or origins.view_value(ty) or by_address and origins.keeps_storage(actual)):
@@ -175,12 +190,12 @@ def check(origins, roots, node, write):
     """E172 where code touches what a task that is not joined holds."""
     identity = origins.place_identity(node)
     roots = roots | ({identity} - {None})
-    place = origins.node_path(node)
+    place = place_of(origins, node)
     for loan in sorted(origins.task_loans, key=lambda loan: loan.root != identity):  # names the place itself if it can
         if loan.root not in roots or not (write or loan.exclusive): continue
         if place is not None and loan.place is not None and origins.places_disjoint(place, loan.place): continue
         root, path = loan.place or (loan.root, ())
-        name = ".".join([origins.info[root]["name"], *path])
+        name = origins.info[root]["name"] + "".join(f".{part}" if isinstance(part, str) else f"[{part}]" for part in path)
         task = loan.task[0]
         raise Fault("E172", f"Cannot {'use' if loan.exclusive else 'change or move'} {name} while task {task} "
                     f"{'has it' if loan.exclusive else 'reads it'}", node.token,

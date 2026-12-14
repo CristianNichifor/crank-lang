@@ -25,6 +25,7 @@ QUALIFIED = ROOT / "tests" / "pass" / "task-parallel-qualified.crk"
 EXECUTOR = ROOT / "tests" / "pass" / "task-executor.crk"
 LENT = ROOT / "tests" / "pass" / "task-lent-places.crk"
 SHARING = ROOT / "tests" / "pass" / "task-sharing.crk"
+ELEMENTS = ROOT / "tests" / "pass" / "task-elements.crk"
 CONSTANTS = ROOT / "tests" / "pass" / "task-constant-views.crk"
 OWNER_RESULTS = ROOT / "tests" / "pass" / "task-owner-results.crk"
 DROP_OUTPUT = ROOT / "tests" / "pass" / "task-drop-output.crk"
@@ -83,11 +84,14 @@ class TaskScopeTest(unittest.TestCase):
         self.agree(OWNER_RESULTS, ["26 0 0", "0"])
 
     def test_storage_shared_under_the_rules_is_free_of_data_races(self):
-        for fixture in (SHARING, SHARED, VIEWS, EXECUTOR, LENT, CONSTANTS):
+        for fixture in (SHARING, SHARED, VIEWS, EXECUTOR, LENT, CONSTANTS, ELEMENTS):
             with self.subTest(fixture.name): self.race_free(fixture)
 
     def test_views_of_constants_agree(self):
         self.agree(CONSTANTS, ["8000 28800 20800", "3 5600 30400"])
+
+    def test_elements_of_one_array_agree(self):
+        self.agree(ELEMENTS, ["1500 3000 4500 6000", "7500 9000 10505 1500 12000 13500"])
 
     def test_threaded_native_matches_the_sequential_executor(self):
         self.agree(PARALLEL, ["fan 4359862068", "failing -1", "many 80630561998"])
