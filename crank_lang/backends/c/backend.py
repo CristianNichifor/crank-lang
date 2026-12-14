@@ -723,6 +723,29 @@ class CBackend(NativeBoundsFacts):
         if not self.internal_result: return value
         macro = "UNI_EPACK" if self.return_type.elem == VOID else "UNI_CPACK"
         return f"{macro}({self.ctype(self.return_type)}, {value})"
+    def leave_function(self, result):
+        """Return result, inside a joined arm through the arm's one exit."""
+        if self.joined_exit is None:
+            self.line(f"return {self.returned(result) if result else result};")
+        else:
+            self.line(f"UNI_LEAVE({self.joined_exit}, {self.returned(result)});")
+    def joined_arm(self, body):
+        """The `if` before a function's last return whose exits are joined, or None.
+
+        Clang saves registers only where they are needed when one block ends that
+        region. Error returns inside the arm go straight to the function's end, as
+        does the path around the arm, so that path would save registers as well.
+        """
+        if len(body) < 2 or not self.internal_result: return None
+        arm, last = body[-2:]
+        if arm.kind != "if" or arm.attrs.get("match_scope") or arm.attrs["else"] or last.kind != "return": return None
+        if last.children and last.children[0].kind not in {"name", "literal"}: return None
+        if arm.attrs["body"][-1:] and arm.attrs["body"][-1].kind in {"return", "break", "continue"}: return None
+        from crank_lang.semantics.arena_provenance import walk
+        calls = any(n.kind == "prefix" and n.value == "try" and n.children[0].kind == "call"
+                    and self.ir.call_parts(n.children[0])[0] in self.ir.functions
+                    for statement in arm.attrs["body"] for n in walk(statement))
+        return (arm, last) if calls else None
     def below(self, index, bound):
         """Loop condition; a zero-length array loop never runs, and i<0 on
         an unsigned index draws -Wtype-limits."""
@@ -1028,7 +1051,7 @@ class CBackend(NativeBoundsFacts):
                 elif k == StepKind.CLEANUP_ALL:
                     self.cleanup(0)
                 elif k == StepKind.RETURN:
-                    self.line(f"return {self.returned(result) if result else result};")
+                    self.leave_function(result)
                 elif k == StepKind.INITIALIZE_RESULT:
                     initial = f"{values[i]}.value" if step.operator == "catch" else values[i]
                     result = "0" if step.target_type == VOID else self.temporary(step.target_type, initial)
@@ -1216,12 +1239,16 @@ class CBackend(NativeBoundsFacts):
                     added = f"{runs[0][1] % 2 ** 32}u"
                     for first, offset in runs[1:]: added = f"({v}.failed >= {first}u ? {offset % 2 ** 32}u : {added})"
                     error = f".failed={v}.failed" + (f" + {added}" if added != "0u" else "")
+                    # The value of a failure is never read. Passing it on leaves both
+                    # registers as the callee set them, so success needs no jump around a reset.
+                    if self.joined_exit is not None and self.ty(n.children[0]).elem == self.return_type.elem != VOID:
+                        error += f", .value=UNI_FAILED_VALUE({v}.value)"
                 ret = self.temporary(self.return_type, f"({self.ctype(self.return_type)}){{{error}}}", track=False)
                 # Clang must see that a mapped code is still a failure: with a sum that could
                 # wrap to 0, an inlined caller keeps the success value merged with this path.
                 if " + " in error: self.line(f"UNI_ASSUME({ret}.failed != 0);")
                 self.cleanup(0)
-                self.line(f"return {self.returned(ret)};"); self.indent -= 1; self.line("}")
+                self.leave_function(ret); self.indent -= 1; self.line("}")
                 result = "0" if ty==VOID else self.temporary(ty, f"{v}.value")
                 self.clear(v,self.ty(n.children[0]))
                 return result
@@ -2437,8 +2464,23 @@ class CBackend(NativeBoundsFacts):
             outer = self.proven
             self.proven = outer | self.guard_facts(n.children[0])
             before = self.scopes.snapshot()
+            joined = self.joined is not None and self.joined[0] is n
+            if joined:
+                self.joined_exit = self.fresh("joined_exit")
+                macro = "UNI_ERES" if self.return_type.elem == VOID else "UNI_CRES"
+                self.line("{"); self.indent += 1
+                self.lines.append("#ifndef __wasm__")
+                self.line(f"{macro}({self.ctype(self.return_type)}) joined_result;"); self.lines.append("#endif")
             self.block(n.attrs["body"])
-            after_body = self.scopes.snapshot(); self.scopes.restore(before)
+            after_body = self.scopes.snapshot()
+            if joined:
+                self.lines.append("#ifndef __wasm__")  # Wasm has no registers to save: it goes on to the last return
+                self.stmt(self.joined[1])
+                macro = "UNI_EJOIN" if self.return_type.elem == VOID else "UNI_CJOIN"
+                self.line(f"{self.joined_exit}: {macro}(joined_result); return joined_result;")
+                self.lines.append("#endif")
+                self.indent -= 1; self.line("}"); self.joined_exit = None
+            self.scopes.restore(before)
             if n.attrs["else"]:
                 self.proven = (outer | self.guard_facts(n.children[0], holds=False)
                                | self.refuted_facts(n.children[0], n))
@@ -2788,6 +2830,7 @@ class CBackend(NativeBoundsFacts):
                 if self.debug_lines: self.trap_site = fn
                 self.line(signature)
                 header = self.lines[-1]
+                self.joined, self.joined_exit = self.joined_arm(fn.children), None
                 self.block(fn.children)
                 if descriptors:
                     if self.debug_lines: descriptors = map(self.mark_line, descriptors)
