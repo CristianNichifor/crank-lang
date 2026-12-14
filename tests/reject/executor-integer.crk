@@ -1,0 +1,12 @@
+// expect: E103
+// A number is not an executor.
+
+error Error { include task.Error }
+
+fn work(n: i64) -> i64 { return n }
+fn main() -> Error!void {
+    let pool: u8 = 1
+    try task_scope tasks = task.scope(pool, task.Policy.join_all) {
+        let a = try spawn tasks, work(1)
+    }
+}

@@ -80,6 +80,9 @@ def concurrent_runtime(text, memory_limit):
     start = "struct uni_pool_state uni_pool = {PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER, PTHREAD_COND_INITIALIZER};\n"
     text = replace_once(name, text, '__attribute__((weak, visibility("hidden"))) ' + start,
                         "UNI_RUNTIME_STORAGE " + start.replace("= {", "UNI_RUNTIME_INIT(= {").replace("};", "});"))
+    running = "_Thread_local uni_task *uni_running"
+    text = replace_once(name, text, '__attribute__((weak, visibility("hidden"))) ' + running + ";",
+                        "UNI_RUNTIME_STORAGE " + running + " UNI_RUNTIME_INIT(= 0);")
     text = replace_once(name, text, "   weak hidden definition the linker merges into one, and only the first submit\n"
                                     "   anywhere starts the workers.",
                         "   one definition of the runtime unit, and only the first submit anywhere\n"

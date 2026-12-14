@@ -1,0 +1,81 @@
+// The executor is a value: whoever holds the Host token chooses it, and a library that takes one cannot
+// start threads by itself. Results are the same for both.
+import "base:mem"
+
+error Error { include task.Error, include mem.Error, include mem.ArenaError }
+
+type Plan { executor: task.Executor, rounds: i64 }
+
+fn mixed(seed: i64, rounds: i64) -> i64 {
+    mut sum = seed
+    for i in 0..rounds { sum = (sum * 31 + i) % 1000003 }
+    return sum
+}
+fn add(total: mut i64, seed: i64, rounds: i64) { for i in 0..rounds { total += (seed + i) % 7 } }
+fn fill(part: mut []i64, seed: i64) { for i in 0..part.len { part[i] = seed + i as i64 } }
+fn each(rounds: i64, step: ref fn(i64)) { for i in 0..rounds { step(i) } }
+fn failing(n: i64) -> Error!i64 {
+    if n == 2 { fail Error.OutOfMemory }
+    return mixed(n, 10)
+}
+
+fn sums(executor: task.Executor, rounds: i64) -> Error!i64 {
+    mut first: i64 = 0
+    mut second: i64 = 0
+    mut seen: i64 = 0
+    try task_scope tasks = task.scope(executor, task.Policy.fail_fast) {
+        let a = try spawn tasks, add(mut first, 1, rounds)
+        let b = try spawn tasks, add(mut second, 2, rounds)
+        let c = try spawn tasks, mixed(3, rounds)
+        let d = try spawn tasks, each(rounds, fn [mut seen](i) { seen += i })
+        try task.join(move a)
+        first += try task.join(move c)
+    }
+    return first + second + seen
+}
+
+// The caller proves that the two parts are apart.
+fn numbers(executor: task.Executor, low: mut []i64, high: mut []i64) -> Error!void {
+    try task_scope tasks = task.scope(executor, task.Policy.join_all) {
+        let a = try spawn tasks, fill(mut low, 0)
+        let b = try spawn tasks, fill(mut high, 1000)
+    }
+}
+
+fn planned(plan: Plan) -> Error!i64 { return try sums(plan.executor, plan.rounds) }
+
+// A failed task does not hide what the others wrote.
+fn half_failed(executor: task.Executor, kept: mut i64) -> Error!void {
+    try task_scope tasks = task.scope(executor, task.Policy.join_all) {
+        let a = try spawn tasks, failing(2)
+        let b = try spawn tasks, add(mut kept, 5, 100)
+    }
+}
+
+// An argument that fails leaves the block after the tasks before it have run.
+fn stopped(executor: task.Executor, items: Buffer(i64)) -> Error!i64 {
+    mut kept: i64 = 0
+    try task_scope tasks = task.scope(executor, task.Policy.join_all) {
+        let a = try spawn tasks, summed(move items)
+        let b = try spawn tasks, add(mut kept, try failing(2), 10)
+    }
+    return kept
+}
+fn summed(items: Buffer(i64)) -> i64 {
+    mut sum: i64 = 0
+    for item in items { sum += item }
+    return sum
+}
+
+fn main(host: Host) -> Error!void {
+    mut heap = system_allocator()
+    for executor in [2]task.Executor { task.sequential(), task.parallel(host) } {
+        print("sums", try sums(executor, 100), try planned(Plan { executor, rounds: 50 }))
+        mut items = try buffer_fill(mut heap, 100, 0 as i64)
+        try numbers(executor, mut items[0..50], mut items[50..100])
+        print("numbers", items[0], items[49], items[50], items[99])
+        mut kept: i64 = 0
+        half_failed(executor, mut kept) catch |e| print("failure", error_message(e), kept)
+        print("stopped", stopped(executor, move items) catch -1, live_allocations())
+    }
+}

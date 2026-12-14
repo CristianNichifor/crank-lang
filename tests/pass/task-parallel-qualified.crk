@@ -33,9 +33,9 @@ fn root_sum(count: i64) -> Error!f64 {
     return sum
 }
 
-fn fan(count: u64) -> Error!u64 {
+fn fan(executor: task.Executor, count: u64) -> Error!u64 {
     mut total: u64 = 0
-    try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
+    try task_scope tasks = task.scope(executor, task.Policy.join_all) {
         let a = try spawn tasks, hash_run(count, 1)
         let b = try spawn tasks, mixed_run(count, 2)
         let c = try spawn tasks, root_sum(count as i64)
@@ -53,9 +53,9 @@ fn loud(x: u64) -> Error!u64 {
     return shout(x)
 }
 
-fn effects(base: u64) -> Error!u64 {
+fn effects(executor: task.Executor, base: u64) -> Error!u64 {
     mut total: u64 = 0
-    try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
+    try task_scope tasks = task.scope(executor, task.Policy.join_all) {
         let a = try spawn tasks, loud(base)
         let b = try spawn tasks, loud(base + 1)
         total = try task.join(move a) + try task.join(move b)
@@ -75,9 +75,9 @@ fn reach(x: u64) -> Error!u64 {
     return spin_to(x)
 }
 
-fn reached(count: u64) -> Error!u64 {
+fn reached(executor: task.Executor, count: u64) -> Error!u64 {
     mut total: u64 = 0
-    try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
+    try task_scope tasks = task.scope(executor, task.Policy.join_all) {
         let a = try spawn tasks, reach(count)
         let b = try spawn tasks, reach(count + 1)
         total = try task.join(move a) + try task.join(move b)
@@ -85,8 +85,9 @@ fn reached(count: u64) -> Error!u64 {
     return total
 }
 
-fn main() {
-    print("qualified", fan(1000) catch 0)
-    print("effects", effects(5) catch 0)
-    print("reached", reached(1000) catch 0)
+fn main(host: Host) {
+    let executor = task.parallel(host)
+    print("qualified", fan(executor, 1000) catch 0)
+    print("effects", effects(executor, 5) catch 0)
+    print("reached", reached(executor, 1000) catch 0)
 }

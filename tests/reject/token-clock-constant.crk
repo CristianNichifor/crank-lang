@@ -1,0 +1,7 @@
+// expect: E708
+// A constant names no Host, so it is no clock of the host.
+const CLOCK: time.Clock = 1
+
+fn main() {
+    print(time.now(CLOCK) > 0)
+}

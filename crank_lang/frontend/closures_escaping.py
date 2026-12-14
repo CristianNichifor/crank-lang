@@ -644,6 +644,9 @@ class _Rewriter:
             if node.value in lowered: node.attrs["closure_value"] = True  # arena_provenance.py reports these as E230
             self.program.children.append(node)
         self.program.attrs["made_names"] = self.made
+        # The environments behind a value of each signature, which its EnvPtr does not name (semantics/task_loans.py).
+        self.program.attrs["closure_environments"] = {
+            signature: tuple(variant[1] for variant in variants) for signature, variants in self.variants.items()}
         return self.program
 
     def two_word_signatures(self):

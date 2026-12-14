@@ -228,6 +228,7 @@ def insert_last_use_drops(ir):
                                   if owns(b.attrs["resolved"], ir.records))
             retained = effective_live(ir, node.attrs.get("live_after", ()))
             retained |= effective_live(ir, node.attrs.get("deferred_live", ()))
+            retained |= effective_live(ir, node.attrs.get("task_keeps", ()))  # arena_provenance.py
             if node.kind in {"return", "break", "continue"}:
                 # Existing structured cleanup handles these exits, including owners
                 # whose last use occurs in the return expression.

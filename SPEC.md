@@ -205,6 +205,10 @@ never ends:
   its copy. A chain whose type names pass 4096 characters first is E183 too.
 - A function with a `ref fn` parameter that passes a new closure to itself more than 64
   times in one chain is E183. Passing on the closure it was given is not such a chain.
+- A short program can still ask for very many copies that do end: when each of `n`
+  functions calls the next one with two different new types, the last one has `2^n`
+  copies. The compiler makes them all, which is slow and not wrong. This is a known
+  limit, and no count stops it.
 - Compile-time integers cannot make one. A call that counts up or down has no proof that
   its argument stays in the range, so it is E181 or E182 at the definition.
 
@@ -637,7 +641,8 @@ Wasm, a data segment in Direct Wasm, one shared tuple in the interpreter), so
 a reference never rebuilds it. `POW5[i]` is a load with the usual bounds rule:
 it traps when `i` is out of range and needs no check when the index is proven
 in range. A table can be copied into a local, passed as a read-only `[]T` view
-and exported; writing through it is E110, and using it where an integer
+and exported. `POW5[1..3]` is a view of static data: it can be bound, stored in a
+view field, returned and passed to a task. Writing through a table is E110, and using it where an integer
 constant is required (an array length, another constant's initialiser) is E705.
 
 A constant may be a `str` or a `[]u8` written as a string literal, and reads as
@@ -692,7 +697,9 @@ which calculates with a type parameter that stands for the distinct type.
 Printing it or comparing it with `assert_eq` is E405. Copying and
 ownership follow the base, so a distinct type over `Buffer(u8)` is an owner
 with the buffer's cleanup. A distinct type over a number is admitted where
-the number is, including `buffer(Name, mut allocator, n)`.
+the number is. `buffer(Name, mut allocator, n)` makes `n` values without a
+`wrap`, so it is E401 where `Name.wrap` is, and E404 through the type
+parameter of a generic function.
 
 The checker erases every distinct type to its base before IR lowering, and
 each operation lowers to its operand, so all four backends see the base
@@ -2140,6 +2147,7 @@ codec = []
 | `output` | standard output and error, `print` included |
 | `args`, `env` | `os.args`, `os.env` |
 | `clock` | reading the clock, also by `time.cancel_after` |
+| `threads` | making an executor that uses threads, `task.parallel(host)` |
 | `extern` | any call into C, any native allocator, and every object or library given to the build |
 | `unsafe` | any `unsafe` block |
 
@@ -3010,8 +3018,18 @@ See docs/reference/key-policies.md. Owning-key readonly borrowing is not provide
 ## Structured tasks (slice C1)
 
 Slice C1 of [docs/design/concurrency-design.md](docs/design/concurrency-design.md) runs
-tasks under the sequential executor (strategy A): a task runs to completion
-at its `spawn`, on the caller's stack.
+tasks under an executor that the program chooses.
+
+| Executor | Tasks |
+| --- | --- |
+| `task.sequential()` | each runs to completion at its `spawn`, on the caller's stack |
+| `task.parallel(host)` | in a native build with `--threads N`, up to `N` run at once, the caller's thread included; in every other build as `task.sequential()` |
+
+Threads are authority, so `task.parallel` borrows the `Host` (E309 without it). The
+executor is a copyable value of type `task.Executor`: a library takes one as a
+parameter and cannot start threads by itself. No number converts to it (E103), and
+code that calls `task.parallel` uses the permission `threads`. A program prints and
+returns the same with both, on all four backends.
 
 ```
 try task_scope tasks = task.scope(task.sequential(), task.Policy.fail_fast) {
@@ -3030,21 +3048,21 @@ try task_scope tasks = task.scope(task.sequential(), task.Policy.fail_fast) {
   only use of a scope name (E303). At the closing brace the tasks not
   joined explicitly are joined in spawn order and the first error is the
   scope's result; an error leaving the body propagates at its own `try`.
-- A native build with `--threads N` may run consecutive spawns together. A
-  spawn that writes, moves or is lent `mut` storage that a pending one uses,
-  by name or through a view, a view-carrying record or an enum, first waits
-  for the pending ones, so the result is the sequential one. So does a spawn
-  given an `Arena`, an `Allocator` or an owner allocated from the arena of a
-  pending one, or that reads `live_allocations()`; a parameter stands for
-  every arena the program passes it. The system heap is thread-safe: spawns
-  that use only it, or arenas of their own, stay together. A
-  task runs beside others only when the compiler knows everything that it reaches:
-  computation, and storage from the system heap or an allocator it was given. A
-  task that may print, open an arena or have another effect a second task can see
-  runs on the caller, so its output keeps the sequential order. It counts also
-  when the source does not show the call: a trait method, the methods of a `for`
-  loop, a generic function, a closure or a `Drop` body. A call of a function
-  that only the running program knows keeps the task on the caller too. With
+- What a task may share is checked the same way for every executor, see
+  [What tasks may share](#what-tasks-may-share).
+- `task.parallel(host)` runs consecutive spawns together. A spawn that reads
+  `live_allocations()`, or with an argument that can fail, first waits for the
+  pending ones. A task runs beside others only when the compiler knows everything that
+  it reaches: computation, and storage from the system heap or an allocator it was
+  given. A task stays on the caller, at its spawn, when it may print, use the host, open
+  an arena or a scope of its own, or have another effect a second task can see. That
+  counts also when the source does not show the call: a trait method, the methods of a
+  `for` loop, a generic function, a closure or a `Drop` body. A call of a function that only
+  the running program knows keeps the task on the caller too. So does `fail_fast` when it
+  could skip the task or a later one. A very small task stays there because the pool
+  would cost more than it. The caller runs its own tasks before the
+  pending ones, so such a task may print or trap before an earlier one traps. Of the
+  tasks that run together, the report names the trap that comes first in source order. With
   `--memory-limit` every task runs on the caller, since which allocation meets
   the bound depends on their order. The `module.so` of such a build stays loaded
   after `dlclose`, because its workers never end.
@@ -3060,11 +3078,62 @@ try task_scope tasks = task.scope(task.sequential(), task.Policy.fail_fast) {
 
 `crank_lang/frontend/task_forms.py` rewrites the forms into existing statements before
 checking, so no backend has a task node and a program without the forms
-never loads the module. Limits of this slice, each rejected with E309: the
-executor must be `task.sequential()`; a task is bound with `let` and
+never loads the module. Limits of this slice, each rejected with E309: a task is bound with `let` and
 joined at the top level of its block; a spawn names the innermost scope; the
 spawned function has no `comptime` parameter. `task` is a compiler-known
 name here until `base:task` exists as a module (collection roots).
+
+### What tasks may share
+
+A spawn lends its arguments to the task. The loan ends at the
+`task.join(move handle)` of that task, or at the end of the block. A join
+inside `if`, `match`, a loop or the right side of `and`, `or` and `catch` may
+not run, so it ends no loan.
+
+| Argument | What other tasks and the caller may do until the loan ends |
+| --- | --- |
+| a copied value | anything: the task has its own |
+| `move` of an owner | nothing: the caller no longer has it |
+| a view, `ref`, a `ref` capture, a record or enum that holds a view | read the same storage; changing or moving it is E172 |
+| `mut`, a `mut` capture, a `mut []T`, a record that can write through a view | nothing: any use is E172 |
+| a `core:host` token with a position, such as `Stream`, or a value that holds one | nothing: any use is E172, also when it is lent by `ref` |
+| `host.DirCap` or `host.AnywhereCap`, which only start a path (`impl Shareable` in `core/host.crk`) | use it too |
+
+- A loan covers the place that is named: after `mut pair.left` the caller still
+  has `pair.right`, and after `mut sums[0]` it still has `sums[1]`, if both
+  indices are constants. The element of a `for mut` loop is such a place. An
+  element at an index that is computed is not, and neither are two slices of one
+  buffer. A function with two `mut []T` parameters can spawn on
+  each, and the call that passes `mut items[0..n]` and `mut items[n..m]` proves
+  that they are apart.
+- An arena has no lock. A task has every arena that its arguments come from, so
+  a second task or the caller that allocates, grows, releases or resets there
+  is E172. The end of an owner is a release too: an inner block that ends with
+  one, `row.left = ...` where the old value lies there, an unbound value that
+  ends with its statement. An owner bound at the top level of the scope's block
+  stays until the join instead of its last use, so it is no error. Give each task
+  an arena of its own; the system heap is thread-safe.
+- A parameter stands for every arena the program passes to it, over all calls: a
+  function that is spawned into with two buffers of one arena at one call, or
+  with the first at one call and the second at another, is refused. The message
+  names those calls.
+- A record with several views counts as one: while a task has `total(pair.a)`,
+  the storage behind `pair.b` is frozen as well. Pass the slice itself, not the
+  field, to keep them apart.
+- A constant is never written, so a view of one can be passed anywhere.
+- A `defer` of the block runs after its tasks, so it may use what they had. One
+  in an inner block runs before that and may not.
+- A C pointer, a `CFn`, a value that holds one (also in a closure or a generic
+  type) and a slice from `c.slice_from` cannot be passed: nothing says what other
+  code does with that memory (E304). A value of a `with` context, and a view of a
+  temporary that ends with the statement, cannot either (E304).
+- A task that can reach an `extern "C"` function, also through a closure, a
+  `Drop` body or a function value, is E305: nothing says that the function may
+  run on several threads. The code that spawns may call it.
+
+Fixtures: `tests/pass/task-sharing.crk`, `tests/pass/task-lent-places.crk`,
+`tests/pass/task-elements.crk`, `tests/pass/task-arena-owners.crk`, `tests/pass/task-constant-views.crk`,
+`tests/pass/task-executor.crk`, `tests/reject/spawn-*.crk`, `tests/reject/executor-*.crk`.
 
 ## Cancellation tokens (slice C2)
 
@@ -3093,8 +3162,12 @@ Capabilities are explicit: reading the host clock is authority, so it
 descends from the `Host` token like `stdio`.
 
 - `time.Clock` is a copyable nominal token. It is not a number, and neither is
-  `task.Cancel`: a cast, an operator other than `==` and `!=`, `print` or a builtin
-  for numbers is E103, so only the functions below make one.
+  `task.Cancel`, `task.Executor` or `Id(T)`: a value of these types comes only from
+  the functions of its own module. A literal, a cast, an operator other than `==`
+  and `!=`, an index (an `Id` indexes its `Slab`), a range bound, a literal `match`
+  arm, `print` or a builtin for numbers is E103 (E249 for an `Id`), and so are the
+  zeros of `buffer(T, ...)`. A constant is E708, an `atomic.Cell` E760, and
+  a C import or export that names one E210 or E325.
 - `time.monotonic(host)` borrows the `Host` and returns the host
   monotonic clock (`clock_time_get` under `--wasi`). `time.monotonic()` without it, or a program with no
   `Host`, is E309; declare `fn main(host: Host)`.

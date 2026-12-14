@@ -1,0 +1,12 @@
+// expect: E103
+// Nothing else can stand for the Host token.
+
+error Error { include task.Error }
+
+fn work(n: i64) -> i64 { return n }
+fn run(host: i32) -> Error!void {
+    try task_scope tasks = task.scope(task.parallel(host), task.Policy.join_all) {
+        let a = try spawn tasks, work(1)
+    }
+}
+fn main() -> Error!void { try run(1) }

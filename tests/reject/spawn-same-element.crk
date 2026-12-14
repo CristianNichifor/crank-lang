@@ -1,0 +1,17 @@
+// expect: E172
+// Two tasks may have two elements of an array, but not one element.
+error Error { include task.Error }
+
+fn count(slot: mut i64, step: i64) {
+    for i in 0..9 { slot += step }
+}
+
+fn go() -> Error!void {
+    mut sums = [2]i64 { 0, 0 }
+    try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
+        let a = try spawn tasks, count(mut sums[1], 1)
+        let b = try spawn tasks, count(mut sums[1], 2)
+    }
+}
+
+fn main() { go() catch |e| print(error_message(e)) }

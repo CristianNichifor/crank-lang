@@ -228,7 +228,7 @@ class Ty:
         if self.name == "slice": return f"[]{self.elem}"
         if self.name == "buffer": return f"{'Slab' if self.size == 'slab' else 'Buffer'}({self.elem})"
         if self.size == "id": return f"Id({self.elem})"
-        if self.size in {"task.Cancel", "time.Clock"}: return self.size
+        if self.size in {"task.Cancel", "task.Executor", "time.Clock"}: return self.size
         if self.name == "error": return f"{self.size or ''}!{self.elem}"
         if self.name == "ref": return f"ref {self.elem}"
         if self.name == "fn" and self.size == "own": return f"own fn({', '.join(map(str, self.args))})" + ("" if self.elem == VOID else f" -> {self.elem}")
@@ -246,13 +246,29 @@ BOOL = Ty("bool")
 TASK_CANCEL = Ty("i64", None, "task.Cancel")
 # time.Clock: a u8 at run time (0 test clock reading 0, 1 host monotonic), nominal.
 TIME_CLOCK = Ty("u8", None, "time.Clock")
-# The types that are numbers at run time and names in the checker: no operator and no builtin
-# for numbers takes one or makes one (Checker.number_operand). size -> the error of an attempt.
+# task.Executor: a u8 at run time (0 runs tasks on the caller, 1 may use the thread pool), nominal.
+TASK_EXECUTOR = Ty("u8", None, "task.Executor")
+# The types that are numbers at run time and names in the checker: a value comes only from the
+# functions of its own module. No literal, constant, cast, zero value or C function makes one, and no
+# operator, index or builtin for numbers reads one (is_token). size -> the error of an attempt.
 TOKEN_NUMBERS = {
     "id": ("E249", "An Id is not a number: use id_index to read it; only slab_push creates one"),
     "task.Cancel": ("E103", "task.Cancel is not a number: a token comes only from task.cancel_token or task.never_cancelled"),
     "time.Clock": ("E103", "time.Clock is not a number: a clock comes only from time.monotonic(host) or time.test_clock"),
+    "task.Executor": ("E103", "task.Executor is not a number: an executor comes only from task.sequential() or task.parallel(host)"),
 }
+
+
+def is_token(ty):
+    """True for a number type whose values only its own module makes: Id, task.Cancel, time.Clock, task.Executor."""
+    return ty.size is not None and ty.size in TOKEN_NUMBERS
+
+
+def cell_element(ty):
+    """An element of atomic.Cell; not a token, because wrapping_add would make another one."""
+    return ty.name in ATOMIC_CELL_TYPES and not is_token(ty)
+
+
 INT = Ty("i32")
 FLOAT = Ty("f64")
 STRING = Ty("str")
@@ -298,8 +314,9 @@ def _untyped_argument(parameter, arg):
     return _numeric_literal(arg) or "open_data" in arg.attrs or parameter.attrs["type"].name == "slice" and _string_literal(arg)
 
 
-def _str_bytes(node):
-    """Whether node is the view of a str, also of a literal written alone: static bytes."""
+def _static_view(node):
+    """Whether node is a view of static data: view(s) of a str, also of a literal written alone, or TABLE[a..b] of a constant."""
+    if node.kind == "slice": return node.children[0].kind == "static_table" or _static_view(node.children[0])
     if node.kind != "call" or node.children[0].value != "view" or len(node.children) != 2: return False
     return _string_literal(node.children[1]) or node.children[1].attrs.get("resolved") == STRING
 
@@ -914,7 +931,7 @@ def _free_names(node, local):
 
 def _scalar_constant(ty):
     """A type whose constants are literals at each use: an integer, bool, str or []u8."""
-    return ty == BOOL or ty.name in LANGUAGE_INTEGERS and not is_id(ty) or ty == STRING or ty == Ty("slice", Ty("u8"))
+    return ty == BOOL or ty.name in LANGUAGE_INTEGERS and not is_token(ty) or ty == STRING or ty == Ty("slice", Ty("u8"))
 
 
 def _unsupported_constant(declaration):
@@ -948,6 +965,7 @@ def evaluate_pending_constants(pending, known):
             raise Fault("E707", f"Constants depend on each other: {' -> '.join([*evaluating[evaluating.index(name):], name])}", site.token)
         declaration = pending[name]
         ty = declaration.attrs["type"]
+        if is_token(ty): raise Fault("E708", f"A constant cannot hold a {ty}: {TOKEN_NUMBERS[ty.size][1]}", declaration.token)
         if not _scalar_constant(ty): raise _unsupported_constant(declaration)
         evaluating.append(name)
         try: results[name] = (_evaluate_constant(declaration.children[0], ty, names, evaluate), ty)
@@ -1011,7 +1029,7 @@ def static_tables(nodes):
 def _evaluate_table(declaration, ty, values, evaluate):
     """Fold the initialiser of a constant array of integers or bools."""
     init = declaration.children[0]
-    if ty.elem is None or (ty.elem != BOOL and ty.elem.name not in LANGUAGE_INTEGERS) or is_id(ty.elem):
+    if ty.elem is None or (ty.elem != BOOL and ty.elem.name not in LANGUAGE_INTEGERS) or is_token(ty.elem):
         raise Fault("E705", f"A constant array holds integers or bools, not {ty.elem}", declaration.token)
     if type(ty.size) is not int:
         raise Fault("E705", "A constant array needs a constant length", declaration.token)
@@ -1230,6 +1248,7 @@ def resolve_aliases_and_constants(nodes, diagnostics, exports=None):
             declaration.attrs["type"] = ty
             held = ty
             while held.name == "array": held = held.elem
+            if is_token(held): raise Fault("E708", f"A constant cannot hold a {held}: {TOKEN_NUMBERS[held.size][1]}", declaration.token)
             if held.name in _CONSTANT_OWNING_NAMES or held.name in {"slice", "ref"} and held != Ty("slice", Ty("u8")):
                 raise Fault("E708", f"A constant cannot hold the owning or capability type {held}", declaration.token)
             if _aggregate_constant(ty):
@@ -1367,10 +1386,11 @@ class Parser:
             if member.text == "Error":
                 name = "task.Error"
                 return Ty("error", self.typ(), Ty(name)) if self.accept("!") else Ty(name)
-            if member.text != "Cancel":
-                raise Fault("E309", f"task.{member.text} is not a type of this slice", member, "The task types are task.Cancel and task.Error.")
+            if member.text not in {"Cancel", "Executor"}:
+                raise Fault("E309", f"task.{member.text} is not a type of this slice", member,
+                            "The task types are task.Cancel, task.Error and task.Executor.")
             _TASK_FORMS_PARSED[0] = True
-            return TASK_CANCEL
+            return TASK_CANCEL if member.text == "Cancel" else TASK_EXECUTOR
         if name == "int" and self.t.text == ".":
             # A checker-owned base:int record, spelled qualified: int.Carry(u64), int.Wide(u32).
             self.take(); kind = self.ident().text
@@ -2453,7 +2473,7 @@ class Checker(ViewTypes):
             declaration = self.data.templates.get(template)
             if declaration is None or not declaration.attrs.get("base_atomic") or not _ATOMIC_CELL_TYPE.search(template):
                 continue
-            if len(arguments) != 1 or arguments[0].name in ATOMIC_CELL_TYPES: continue
+            if len(arguments) != 1 or cell_element(arguments[0]): continue
             site = self.data.sites[instance.name]
             self.reported_cell_elements.add(arguments[0])
             found.append(Diagnostic("E760", f"atomic.Cell({self.data.display_type(arguments[0], site)}) is not allowed",
@@ -2787,9 +2807,11 @@ class Checker(ViewTypes):
         if ty.name in self.distinct:
             self.fail("E404", f"{operation} does not apply to distinct type {self.type_name(ty)}", node,
                       "Unwrap the value in its declaring module, or give the type a function for it.")
+    def reject_token(self, ty, node):
+        if is_token(ty): self.fail(*TOKEN_NUMBERS[ty.size], node)
     def number_operand(self, ty, node, operation):
         """Refuse an operator or a builtin for numbers on a value that only its own operations may make."""
-        if ty.size is not None and ty.size in TOKEN_NUMBERS: self.fail(*TOKEN_NUMBERS[ty.size], node)
+        self.reject_token(ty, node)
         if self.distinct:
             self.reject_distinct_operand(ty, node, operation)
             if ty.name in self.generics: self.generic_numbers.setdefault(self.current.value, {}).setdefault(ty.name, (node, operation))
@@ -2832,7 +2854,7 @@ class Checker(ViewTypes):
 
         Without this the literals default to i32, so an i64 or u64 constant
         expression fails as an i32 literal range error instead of E382."""
-        if (want is None or want.name not in INTEGER_RANGES or is_id(want) or want.elem is not None
+        if (want is None or want.name not in INTEGER_RANGES or is_token(want) or want.elem is not None
                 or n.kind != "binary" or n.value not in {"+", "-", "*"}):
             return None
         exact = constant_integer(n)
@@ -2916,13 +2938,15 @@ class Checker(ViewTypes):
             hint = ("Use try or catch to handle this error union." if got.name == "error"
                     else text if (text := text_hint(self, want, got)) is not None
                     else "Pass a token from task.cancel_token or task.never_cancelled." if want == TASK_CANCEL
+                    else "Pass task.sequential() or task.parallel(host)." if want == TASK_EXECUTOR
                     else f"Write view({node.value if node.kind == 'name' else '...'}) to read the bytes of a str." if got == STRING and want == _BYTE_VIEW
                     else "Use an explicit 'as' conversion if appropriate.")
             if node.kind == "name" and want.name in INTEGER_RANGES and want.elem is None:
                 start = next((scope[node.value].literal_start for scope in reversed(self.scopes) if node.value in scope), None)
                 if start is not None:
                     hint = f"Two literals count in usize. Write {start} as {want} in the range of {node.value} to count in {want}."
-            self.fail("E103", f"Expected {want}, found {got}", node, hint)
+            nominal = lambda ty: ty.size if ty in {TASK_CANCEL, TASK_EXECUTOR, TIME_CLOCK} else ty
+            self.fail("E103", f"Expected {nominal(want)}, found {nominal(got)}", node, hint)
     def check(self):
         found = self.check_program()
         for diagnostic in [*found, *self.warnings] if getattr(self, "data", None) is not None else ():
@@ -3260,6 +3284,7 @@ class Checker(ViewTypes):
             if ty == STRING or (arms and ty != BOOL and ty.name not in LANGUAGE_INTEGERS):
                 self.fail("E704", f"match cannot take a scrutinee of type {ty}", n, "Literal arms match integers, bytes and bool.")
             if arms:
+                self.reject_token(ty, n)
                 want = "bool" if ty == BOOL else "int"
                 low_bound, high_bound = (0, 1) if ty == BOOL else INTEGER_RANGES[ty.name]
                 covered = []
@@ -3431,7 +3456,7 @@ class Checker(ViewTypes):
             return
         if root is None:
             self.fail("E110", "Mutable access requires a variable, field, or element", n,
-                      "The bytes of a string literal are read-only; copy them into an array or a buffer first." if _string_literal(n) else "")
+                      "The bytes of a constant or a string literal are read-only; copy them into an array or a buffer first." if _string_literal(n) else "")
         b = self.lookup(root, n)
         if b.loop_index and "loop_step" not in n.attrs:
             self.fail("E110", f"The index {root} of a range loop cannot be changed", n, "Use a while loop when the body moves its index.")
@@ -3931,11 +3956,11 @@ class Checker(ViewTypes):
                 if self.view_value(f.attrs["type"]): sources |= self.view_sources(value)
                 if f.attrs["type"].name != "slice": continue
                 source = self.view_source(value)
-                if source is None and _str_bytes(value):
+                if source is None and _static_view(value):
                     if f.attrs["mutable"]:
                         self.fail("E714", f"Mutable view field {f.value} requires mutable storage", value,
-                                  "The bytes of a str are read-only; copy them into an array or a buffer first.")
-                    continue  # static bytes: nothing to keep alive
+                                  "The bytes of a constant or a str are read-only; copy them into an array or a buffer first.")
+                    continue  # nothing to keep alive
                 if source is None:
                     self.fail("E714", f"View field {f.value} must borrow from a slice or array binding", value, "Name the storage: a []T parameter or a local slice or array.")
                 if value.kind == "name" and self.lookup(source, value).ty.name == "array":
@@ -3978,7 +4003,9 @@ class Checker(ViewTypes):
             if is_slab(base): self.fail("E243", "A Slab has no ranges: a view of its elements would let ids leave their slab unchecked", n)
             self.require_viewable(base, n)
             for bound in n.children[1:]:
-                if self.expr(bound).name not in LANGUAGE_INTEGERS: self.fail("E103", "Range bounds must be integers", bound)
+                held = self.expr(bound)
+                self.reject_token(held, bound)
+                if held.name not in LANGUAGE_INTEGERS: self.fail("E103", "Range bounds must be integers", bound)
             return Ty("slice", base.elem)
         if k == "index":
             source = n.children[0]
@@ -3994,6 +4021,7 @@ class Checker(ViewTypes):
                     n.children[1] = Node("cast", token, None, [n.children[1]],
                                          {"type": Ty("usize"), "resolved": Ty("usize"), "id_index": True})
             elif is_id(idx) or lowered: self.fail("E240", "An Id indexes only its Slab", n)
+            if not is_id(idx): self.reject_token(idx, n.children[1])
             if idx.name not in LANGUAGE_INTEGERS: self.fail("E103", "Index must be an integer", n)
             if source.attrs.get("owning_element_projection") or self.owning_element(base.elem):
                 n.attrs["owning_element_projection"] = True
@@ -4039,7 +4067,7 @@ class Checker(ViewTypes):
                 return target
             if source != target and not n.attrs.get("task_internal") and not n.attrs.get("id_index"):
                 for ty in (source, target):
-                    if ty.size is not None and ty.size in TOKEN_NUMBERS: self.fail(*TOKEN_NUMBERS[ty.size], n)
+                    self.reject_token(ty, n)
             if source.name not in NUMBERS or target.name not in NUMBERS: self.fail("E103", "Only numeric casts are supported", n)
             return target
         if k == "prefix":
@@ -4224,6 +4252,7 @@ class Checker(ViewTypes):
         if pointer.name not in RAW_POINTER_TYPES:
             self.fail("E103", f"ptr.offset expects a Ptr or MutPtr, found {pointer}", args[0])
         count = self.expr(args[1])
+        self.reject_token(count, args[1])
         if count.name not in NUMBERS or count.name.startswith("f"):
             self.fail("E103", f"ptr.offset counts elements with an integer, found {count}", args[1])
         token, trap = n.token, {"raw_access_trap": "R031"}
@@ -4459,6 +4488,18 @@ class Checker(ViewTypes):
         if operand.kind != "name": self.fail("E108", f"{name} expects an element type", operand, f"Write {_ALLOCATING_CALLS[name]}." if name in _ALLOCATING_CALLS else None)
         return operand.attrs.get("comptime_type", Ty(operand.value))
 
+    def zero_value(self, ty, node):
+        """buffer makes zeros: not of a token, and of a distinct type only where its wrap may be called."""
+        from crank_lang.frontend import distinct_types
+        if ty.name in self.generics: self.number_operand(Ty(ty.name), node, "buffer")
+        while ty.name in self.distinct:
+            declaration = self.distinct[ty.name]
+            if "wrap" not in declaration.attrs.get("distinct_exports", ()) and not self.same_module(declaration):
+                self.fail("E401", f"buffer makes zeros of {self.display(declaration)}, and {self.display(declaration)}.wrap is private to the module that declares it", node,
+                          "buffer_reserve(T, mut allocator, capacity) starts empty.")
+            ty = distinct_types.base_type(declaration)
+        self.reject_token(ty, node)
+
     def allocating_call(self, name, args, n):
         """The calls of ALLOCATOR_FORMS: fresh storage from a named allocator."""
         form, at = _ALLOCATING_CALLS[name], ALLOCATOR_POSITIONS[name]
@@ -4472,6 +4513,7 @@ class Checker(ViewTypes):
             self.fail("E108", "buffer expects a numeric type", args[0],
                       "For another element type, buffer_reserve(T, mut allocator, capacity) starts empty and buffer_fill(mut allocator, length, value) copies a value.")
         element = self.element_operand(name, args[0]) if at else None
+        if name == "buffer": self.zero_value(element, args[0])
         if name == "buffer_reserve" and self.buffer_element_kind(element, site=args[0]) not in {"owning", "copy", "dependent"}:
             self.fail("E122", "buffer_reserve requires a copyable or eligible owning element type", args[0])
         if name == "slab_reserve" and self.buffer_element_kind(element, site=args[0]) not in {"copy", "dependent"}:
@@ -4939,7 +4981,7 @@ class Checker(ViewTypes):
             if name == "print":
                 for arg, ty in zip(args, types):
                     if is_id(ty): self.fail("E249", "An Id is not a number: print id_index(id)", arg)
-                    if ty.size is not None and ty.size in TOKEN_NUMBERS: self.fail(*TOKEN_NUMBERS[ty.size], arg)
+                    self.reject_token(ty, arg)
                     if not self.printable(ty):
                         self.fail("E193", f"Cannot print {ty}; every field and variant payload must be printable", arg,
                                   "Handle error unions with try/catch, or match the enum and print its handled payload.")
@@ -5014,7 +5056,7 @@ class Checker(ViewTypes):
                 # The concrete copy is checked again, so a view is refused wherever its body would store it.
                 self.valid_type(argument_type, arg, allow_slice=True)
                 if fn.attrs.get("base_atomic") and not self.same_module(fn) \
-                        and argument_type.name not in ATOMIC_CELL_TYPES and argument_type.name not in self.generics \
+                        and not cell_element(argument_type) and argument_type.name not in self.generics \
                         and argument_type not in self.reported_cell_elements:
                     self.fail("E760", f"atomic.Cell({argument_type}) is not allowed", arg,
                               "A cell holds bool or an integer of at most 64 bits.")
@@ -5211,7 +5253,7 @@ class Checker(ViewTypes):
         p = next(p for p in fn.attrs["params"] if p.value == parameter)
         if p.attrs["type"] != _TYPE_TYPE: return
         if fn.attrs.get("base_atomic") and not self.same_module(fn) \
-                and value.name not in ATOMIC_CELL_TYPES and value.name not in self.generics \
+                and not cell_element(value) and value.name not in self.generics \
                 and value not in self.reported_cell_elements:
             self.fail("E760", f"atomic.Cell({value}) is not allowed", arg,
                       "A cell holds bool or an integer of at most 64 bits.")

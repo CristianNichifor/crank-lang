@@ -12,7 +12,7 @@ from crank_lang.frontend.frontend import Node, expression_children
 from crank_lang.semantics.drop_calls import DropCalls
 from crank_lang.semantics.function_effects import _KNOWN_INTRINSICS, _KNOWN_NODES as _EFFECT_NODES
 
-NAMES = ("files", "anywhere", "input", "output", "args", "env", "clock", "extern", "unsafe")
+NAMES = ("files", "anywhere", "input", "output", "args", "env", "clock", "threads", "extern", "unsafe")
 # A builtin or syntax this module has no entry for. No list can allow it.
 UNKNOWN = "unknown"
 # The library of a source file whose owner is not certain. No table can name it, so nothing is allowed to it.
@@ -72,6 +72,7 @@ class HostUses:
             elif node.kind == "function_ref": target = node.value
             elif node.kind == "c_function": target = node.attrs["callee"]
             elif node.kind == "call" and not node.attrs.get("indirect"): target = ir.call_parts(node)[0]
+            if target == "__task_parallel": uses.setdefault("threads", ("task.parallel", node))
             if target in ir.functions:
                 attrs = node.attrs
                 edges.append(_Edge(target, node, attrs.get("supplied"), attrs))

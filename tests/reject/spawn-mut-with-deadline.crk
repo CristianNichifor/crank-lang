@@ -1,0 +1,16 @@
+// expect: E172
+// The wrapper of a deadline does not hide the argument.
+
+error Error { include task.Error }
+
+fn bump(n: mut i64, by: i64) -> i64 { n += by return n }
+
+fn go(clock: time.Clock) -> Error!void {
+    mut n: i64 = 1
+    try task_scope tasks = task.scope(task.sequential(), task.Policy.fail_fast) {
+        time.cancel_after(tasks, clock, 1000000000)
+        let a = try spawn tasks, bump(mut n, 2)
+        let b = try spawn tasks, bump(mut n, 2)
+    }
+}
+fn main() { go(time.test_clock()) catch |e| print(error_message(e)) }

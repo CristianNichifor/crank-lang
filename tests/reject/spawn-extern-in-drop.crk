@@ -1,0 +1,18 @@
+// expect: E305
+// Destroying a local calls the C function.
+import "base:drop"
+
+error Error { include task.Error }
+
+extern "C" fn abs(x: i32) -> i32;
+
+type Res { id: i32 }
+impl drop.Drop for Res { fn drop(self: mut Self) { unsafe { self.id = abs(self.id) } } }
+fn hold(x: i32) -> i32 { let r = Res { id: x } return r.id }
+fn work() -> Error!void {
+
+    try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
+        let a = try spawn tasks, hold(2)
+    }
+}
+fn main() { work() catch |e| print(error_message(e)) }

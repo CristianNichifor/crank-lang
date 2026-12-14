@@ -18,9 +18,9 @@ fn checked(seed: i64, rounds: i64) -> Error!i64 {
     return mix(seed, rounds)
 }
 
-fn fan(rounds: i64) -> Error!i64 {
+fn fan(executor: task.Executor, rounds: i64) -> Error!i64 {
     mut total: i64 = 0
-    try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
+    try task_scope tasks = task.scope(executor, task.Policy.join_all) {
         let a = try spawn tasks, mix(1, rounds)
         let b = try spawn tasks, mix(2, rounds)
         let c = try spawn tasks, mix(3, rounds)
@@ -42,9 +42,9 @@ fn fan(rounds: i64) -> Error!i64 {
 }
 
 // The lowest failing spawn index is selected after the closing brace.
-fn failing(rounds: i64) -> Error!i64 {
+fn failing(executor: task.Executor, rounds: i64) -> Error!i64 {
     mut total: i64 = 0
-    try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
+    try task_scope tasks = task.scope(executor, task.Policy.join_all) {
         let a = try spawn tasks, checked(1, rounds)
         let b = try spawn tasks, checked(-2, rounds)
         let c = try spawn tasks, checked(-3, rounds)
@@ -53,13 +53,14 @@ fn failing(rounds: i64) -> Error!i64 {
     return total
 }
 
-fn main() {
-    print("fan", fan(300) catch -1)
-    print("failing", failing(300) catch -1)
+fn main(host: Host) {
+    let executor = task.parallel(host)
+    print("fan", fan(executor, 300) catch -1)
+    print("failing", failing(executor, 300) catch -1)
     mut index: i64 = 0
     mut sum: i64 = 0
     while index < 20 {
-        sum += fan(10 + index) catch -1
+        sum += fan(executor, 10 + index) catch -1
         index += 1
     }
     print("many", sum)

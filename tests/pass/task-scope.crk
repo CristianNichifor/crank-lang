@@ -127,7 +127,7 @@ fn void_joined(first: i64) -> Error!i64 {
     return total
 }
 
-// A mut lend is returned at the closing brace; scopes nest.
+// A mut lend ends at the join or at the closing brace; scopes nest.
 fn lends() -> Error!i64 {
     mut left: i64 = 0
     mut right: i64 = 0
@@ -135,6 +135,7 @@ fn lends() -> Error!i64 {
         let a = try spawn outer, add(mut left, 4)
         try task_scope inner = task.scope(task.sequential(), task.Policy.join_all) {
             let b = try spawn inner, add(mut right, 5)
+            try task.join(move b)
             let c = try spawn inner, add(mut right, 6)
         }
         mut index: i64 = 0

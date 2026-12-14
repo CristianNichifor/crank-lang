@@ -147,10 +147,10 @@ fn pooled(n: i64) -> Error!i64 {
     }
     return sum
 }
-fn all() -> Error!i64 {
+fn all(executor: task.Executor) -> Error!i64 {
     mut sum: i64 = 0
     for round in 0 as i64..50 {
-        try task_scope s = task.scope(task.sequential(), task.Policy.join_all) {
+        try task_scope s = task.scope(executor, task.Policy.join_all) {
             let a = try spawn s, part(round)
             let b = try spawn s, pooled(1)
             let c = try spawn s, pooled(2)
@@ -163,7 +163,7 @@ fn all() -> Error!i64 {
     }
     return sum
 }
-export extern "C" fn tasks() -> i64 { return all() catch -1 }
+export extern "C" fn tasks(host: Host) -> i64 { return all(task.parallel(host)) catch -1 }
 '''
 
 TASK_HOST = r'''
@@ -338,9 +338,9 @@ fn pooled(n: i64) -> Error!i64 {
     for k in 0 as i64..40 { mut b = try buffer(i64, mut heap, 4) b[1] = n + k sum += b[0] + b[1] }
     return sum
 }
-fn both(n: i64) -> Error!i64 {
+fn both(executor: task.Executor, n: i64) -> Error!i64 {
     mut sum: i64 = 0
-    try task_scope s = task.scope(task.sequential(), task.Policy.join_all) {
+    try task_scope s = task.scope(executor, task.Policy.join_all) {
         let a = try spawn s, pooled(n)
         let b = try spawn s, pooled(n)
         sum = try task.join(move a) + try task.join(move b)
@@ -353,7 +353,7 @@ export extern "C" fn NAME_job(n: i32) -> E!i64 {
     if length > 0 { fail E.Odd }
     return 0
 }
-export extern "C" fn NAME_tasks(n: i64) -> i64 { return both(n) catch -1 }
+export extern "C" fn NAME_tasks(host: Host, n: i64) -> i64 { return both(task.parallel(host), n) catch -1 }
 export extern "C" fn NAME_take(bytes: usize) -> E!u64 {
     mut heap = system_allocator()
     let b = buffer(u8, mut heap, bytes) catch |_e| { fail E.Full }
@@ -484,7 +484,7 @@ class ThreadedHosts(unittest.TestCase):
                 self.assertEqual(run(self.host(output, TASK_HOST, compiler, sanitizer, *flags)), "4285000 0\n")
 
     def test_a_threads_program_without_exports(self):
-        source = TASKS.replace('export extern "C" fn tasks()', "fn tasks()") + "fn main() { print(tasks()) }\n"
+        source = TASKS.replace('export extern "C" fn', "fn") + "fn main(host: Host) { print(tasks(move host)) }\n"
         output = self.build("program", source, "--release", "--threads", "4")
         self.assertIn("uni_task_group(u_", (output / "module.c").read_text())
         for sanitizer in SANITIZERS:

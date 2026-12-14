@@ -1,0 +1,70 @@
+// A task on another thread changes a lent place of every kind of type in place.
+import "base:mem"
+import "core:map"
+error Error { include task.Error, include mem.Error, include mem.SlabError, include map.Error }
+type Cell { value: u64, tags: [4]u8 }
+enum Shape { Dot(i64) Line([2]i64) None }
+type Deep { grid: [3][4]i32, inner: Cell, name: str }
+fn spin(n: i64) -> i64 { mut s: i64 = 0 for i in 0..n { s = (s * 7 + i) % 10007 } return s }
+fn arr(a: mut [5]i64) -> i64 { for r in 0..4 { for i in 0..5 { a[i] += r as i64 } } return a[0] }
+fn bytes(a: mut [16]u8) { for r in 0..4 { for i in 0..16 { a[i] = (a[i] as u32 * 3 + i as u32 & 255) as u8 } } }
+fn shape(s: mut Shape) { s = Shape.Line([2]i64 { spin(50), spin(60) }) }
+fn deep(d: mut Deep) { for r in 0..2 { for i in 0..3 { for j in 0..4 { d.grid[i][j] += (i * j) as i32 } } } d.inner.tags[2] = 9 d.name = "changed" }
+fn slab(s: mut Slab(Cell)) -> Error!u64 { mut t: u64 = 0 for i in 0..5 { let id = try slab_push(mut s, Cell { value: i as u64, tags: [4]u8 { 1, 2, 3, 4 } }) t += s[id].value } return t }
+fn push(b: mut Buffer(i64), n: i64) -> Error!void { for i in 0..n { if b.len == buffer_capacity(b) { try buffer_grow(mut b, b.len * 2 + 1) } try buffer_push(mut b, i) } }
+fn put(m: mut map.Map(i64), n: u8) -> Error!void { for i in 0..n { let k = [2]u8 { i, 1 } try map.add(mut m, k[0..2], i as i64) } }
+fn flag(b: mut bool, f: mut f64) { for i in 0..33 { b = !b f = f * 1.5 + 1.0 } }
+fn part(p: mut []i32) -> usize { for r in 0..9 { for i in 0..p.len { p[i] += i as i32 } } return p.len }
+fn bump(n: mut usize) { for i in 0..20 { n += 1 } }
+fn each(n: i64, f: ref fn(i64)) { for i in 0..n { f(i) } }
+fn run(executor: task.Executor) -> Error!void {
+    mut heap = system_allocator()
+    mut a = [5]i64 { 1, 2, 3, 4, 5 }
+    mut b = [16]u8 { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16 }
+    mut s = Shape.Dot(1)
+    mut d = Deep { grid: [3][4]i32 { [4]i32 { 1, 1, 1, 1 }, [4]i32 { 1, 1, 1, 1 }, [4]i32 { 1, 1, 1, 1 } }, inner: Cell { value: 1, tags: [4]u8 { 0, 0, 0, 0 } }, name: "old" }
+    mut sl = try slab_reserve(Cell, mut heap, 8)
+    mut bu = try buffer_reserve(i64, mut heap, 1)
+    mut f = false
+    mut fl: f64 = 0.0
+    mut rows = [2][6]i32 { [6]i32 { 0, 0, 0, 0, 0, 0 }, [6]i32 { 5, 5, 5, 5, 5, 5 } }
+    mut counts = try buffer_fill(mut heap, 3, 0 as usize)
+    mut tally = [4]i64 { 0, 0, 0, 0 }
+    mut index: usize = 1
+    mut m1 = try map.new(i64, mut heap, 4)
+    mut m2 = try map.new(i64, mut heap, 4)
+    for round in 0..3 {
+        try task_scope tasks = task.scope(executor, task.Policy.join_all) {
+            let t0 = try spawn tasks, arr(mut a)
+            let t1 = try spawn tasks, bytes(mut b)
+            let t2 = try spawn tasks, shape(mut s)
+            let t3 = try spawn tasks, deep(mut d)
+            let t4 = try spawn tasks, push(mut bu, 40)
+            let t6 = try spawn tasks, flag(mut f, mut fl)
+            let t7 = try spawn tasks, part(mut rows[1][1..5])
+            let t8 = try spawn tasks, bump(mut counts[index])
+            let t9 = try spawn tasks, each(30, fn [mut tally](i) { tally[(i % 4) as usize] += i })
+        }
+        index = (index + 1) % 3
+    }
+    try task_scope more = task.scope(executor, task.Policy.join_all) {
+        let t5 = try spawn more, slab(mut sl)
+        let m3 = try spawn more, put(mut m1, 12)
+        let m4 = try spawn more, put(mut m2, 9)
+        let u5 = try spawn more, arr(mut a)
+        print("slab", try task.join(move t5), try task.join(move u5))
+    }
+    print(a[0], a[4], b[0], b[15], d.grid[2][3], d.inner.tags[2], d.name, bu.len, bu[119], f, fl)
+    print(map.len(mut m1), map.len(mut m2))
+    print(rows[1][0], rows[1][1], rows[1][4], rows[1][5], counts[0], counts[1], counts[2], tally[3], sl.len)
+    match s {
+        Shape.Dot(x) { print("dot", x) }
+        Shape.Line(l) { print("line", l[0], l[1]) }
+        Shape.None { print("none") }
+    }
+}
+fn main(host: Host) -> Error!void {
+    try run(task.sequential())
+    try run(task.parallel(host))
+    print(live_allocations())
+}

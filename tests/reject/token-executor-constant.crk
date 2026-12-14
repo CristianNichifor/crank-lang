@@ -1,0 +1,12 @@
+// expect: E708
+// A constant names no Host, so it gives no threads.
+const EXECUTOR: task.Executor = 1
+
+fn one() -> i64 { return 1 }
+
+fn main() -> task.Error!void {
+    try task_scope tasks = task.scope(EXECUTOR, task.Policy.join_all) {
+        let a = try spawn tasks, one()
+        print(try task.join(move a))
+    }
+}

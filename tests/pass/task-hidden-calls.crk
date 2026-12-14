@@ -82,8 +82,8 @@ fn pure(n: usize) -> usize {
     return t
 }
 
-fn main() -> Error!void {
-    try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
+fn main(host: Host) -> Error!void {
+    try task_scope tasks = task.scope(task.parallel(host), task.Policy.join_all) {
         let a = try spawn tasks, by_function_name(1)
         let b = try spawn tasks, by_function_name(2)
         let c = try spawn tasks, by_builtin_name(1)
@@ -100,7 +100,7 @@ fn main() -> Error!void {
         print(try task.join(move e), try task.join(move f), try task.join(move g), try task.join(move h))
         print(try task.join(move i), try task.join(move j), try task.join(move k), try task.join(move l))
     }
-    try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
+    try task_scope tasks = task.scope(task.parallel(host), task.Policy.join_all) {
         let a = try spawn tasks, pure(1)
         let b = try spawn tasks, pure(2)
         print(try task.join(move a), try task.join(move b))

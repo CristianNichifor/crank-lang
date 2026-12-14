@@ -1,0 +1,15 @@
+// expect: E172
+// A stream has a position, so one task has it.
+import "core:host"
+
+error Error { include task.Error }
+
+fn can(s: ref host.Stream) -> bool { return host.can_write(s) }
+fn go(h: Host) -> Error!void {
+    let out = host.take_stdout(move h)
+    try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
+        let a = try spawn tasks, can(out)
+        let b = try spawn tasks, can(out)
+    }
+}
+fn main(h: Host) { go(move h) catch |e| print(error_message(e)) }

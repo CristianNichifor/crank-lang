@@ -10,7 +10,7 @@ import copy
 import math
 from crank_lang.semantics import affine
 from collections import deque
-from crank_lang.frontend.frontend import Node, Ty, VOID, Fault, Checker, clone_ast, TYPE_OPERAND_POSITIONS, native_only_feature_token, RAW_POINTER_TYPES
+from crank_lang.frontend.frontend import Node, Ty, VOID, Fault, Checker, clone_ast, _TASK_FORMS_PARSED, TYPE_OPERAND_POSITIONS, native_only_feature_token, RAW_POINTER_TYPES
 from crank_lang.frontend.instance_chains import InstanceChains
 from crank_lang.integer_types import INTEGER_RANGES
 ADDRESS_WORD = Ty("usize")
@@ -62,6 +62,7 @@ class ProgramIR:
     analysis_stats: dict = field(default_factory=dict)
     task_functions: set = field(default_factory=set)  # functions with a pooled spawn, found by origins.py
     source_native_only_token: object | None = None
+    closure_environments: dict = field(default_factory=dict)  # closure signature -> its environment records
     c_library: str = "module"  # the prefix of the C names that module.h generates
     module_names: tuple = ()  # by module number, for names in emitted C (stable_names.py)
     made_names: dict = field(default_factory=dict)  # generated name -> what it was made from
@@ -458,6 +459,9 @@ class Lowerer:
         if consumed != self._transfer_owned_functions:
             raise RuntimeError("Checker lowering mode does not match its ownership state")
         from crank_lang.tooling.compiler_profile import phase
+        from crank_lang.semantics.task_loans import mark_shareable, refuse_extern, refuse_pointers
+        if _TASK_FORMS_PARSED[0]: refuse_pointers(self.checker)
+        self.ir.closure_environments = self.checker.program.attrs.get("closure_environments", {})
         symbols = {node.attrs["c_symbol"]: ("provider", node) for node in self.ir.native_providers.values()}
         with phase("specialization"):
             include_tests = getattr(self.checker, "include_tests", True)
@@ -580,6 +584,7 @@ class Lowerer:
         from crank_lang.semantics.origins import analyze_origins
         with phase("liveness"):
             analyze_liveness(self.ir, stable=self.stable_bindings)
+        if _TASK_FORMS_PARSED[0]: mark_shareable(self.checker, self.ir.records)
         with phase("origins"):
             analyze_origins(self.ir, _analysis_reuse=self._function_reuse)
         with phase("brands"):
@@ -588,6 +593,7 @@ class Lowerer:
         from crank_lang.semantics.arena_provenance import analyze_arena_provenance, verify_arena_cleanup
         with phase("arena provenance"):
             provenance = analyze_arena_provenance(self.ir)
+        if self.ir.task_functions: refuse_extern(self.ir)
         if self._observe is not None: self._observe(self.ir, provenance, brands)
         with phase("drop insertion"):
             insert_last_use_drops(self.ir)

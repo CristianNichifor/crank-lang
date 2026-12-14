@@ -154,9 +154,9 @@ overloading; the last is decision D1-1 in docs/design/design-order.md section 5)
 
 | Gap | Today | Design | Priority |
 | --- | --- | --- | --- |
-| Structured tasks, cancellation and deadlines exist; threads and executors beyond them do not | SPEC.md:1394-1475: `task_scope` (C1), cancellation tokens (C2), `task.request_cancel`, `time.Clock` with `time.cancel_after` and live deadline reads in `task.check` (#126; E309). #121 scales the inline task cutoff with batch size and takes back unstarted pool tasks. Atomics: see 3.8 | `docs/design/concurrency-design.md` (slices C0-C8); `feat/tasks-c1`, `feat/parallel-tasks`, `feat/tasks-deadline-live-2` | X4 (slices beyond C2 open) |
-| Arenas and the Wasm allocators are single-threaded | The native system heap is thread-safe; spawns that share an arena run one after another (SPEC.md "Structured tasks") | `docs/concurrency-design` section 5 | E4 (native heap met) |
-| Arena lending to one task | lock 6 amendment not approved | `docs/concurrency-design` section 3 | E4 (owner answer) |
+| Structured tasks, cancellation, deadlines and a thread pool on native exist | SPEC.md "Structured tasks": `task_scope`, `task.Cancel`, `time.cancel_after`, what tasks may share (E172, E304, E305), and the executor `task.parallel(host)` for `crank build --threads N`. Open: `Buffer(Task(T))`, I/O on threads, nested parallel scopes, threads on Wasm | `docs/design/concurrency-design.md` (slices C0-C8) | X4 (C5-C8 open) |
+| Arenas and the Wasm allocators are single-threaded | The native system heap is thread-safe; two tasks in one arena are E172 (SPEC.md "What tasks may share") | `docs/concurrency-design` section 5 | E4 (native heap met) |
+| Arena lending to one task | Met: a task has the arenas behind its arguments until its join (SPEC.md "What tasks may share"); the wording of lock 6 is still the old one | `docs/concurrency-design` section 3 | E4 (owner answer) |
 | Async I/O and WASI 0.3 | not designed (docs/design/design-order.md section 1) | **NONE**, deliberately after phase 4 | L |
 | No concurrent append-only container (stable chunks, length published with a release store) | `core.pool` is dense with swap-remove (docs/reference/pool.md:3-5); slab growth reallocates (docs/design/handles-design.md:155) | **NONE**; with the `core:sync` slice (docs/design/atomics-design.md slice S6; docs/design/concurrency-design.md:752) | L |
 

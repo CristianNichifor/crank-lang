@@ -102,8 +102,9 @@ fn spawned() -> Error!void {
     let f = try scaled(mut space, 11)
     try task_scope tasks = task.scope(task.sequential(), task.Policy.fail_fast) {
         let a = try spawn tasks, peek(ref f)
+        let found = try task.join(move a)
         arena_reset(mut space)
-        print("spawned", try task.join(move a))
+        print("spawned", found)
     }
 }
 

@@ -1,0 +1,17 @@
+// expect: E172
+// The copy of the record still writes what the other task reads.
+
+error Error { include task.Error }
+
+fn total(text: []u8) -> u64 { mut s: u64 = 0 for b in text { s += b as u64 } return s }
+
+type Part { text: mut []u8 }
+fn wipe(p: Part) -> u64 { mut q = p q.text[0] = 1 return 1 }
+fn two(x: mut []u8) -> Error!void {
+    let p = Part { text: x }
+    try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
+        let a = try spawn tasks, wipe(p)
+        let b = try spawn tasks, total(x)
+    }
+}
+fn main() { print(1) }
