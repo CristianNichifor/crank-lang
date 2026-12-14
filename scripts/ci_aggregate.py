@@ -80,6 +80,9 @@ def expected_wasmtime_schedule():
         result[('wasi-files',backend,module.WASI_FILES)]=[
             {'export':'_start','args':[case],'input_bytes':0,'input_sha256':digest(b''),'round':0}
             for case, _expected in module.WASI_CASES]
+        result[('showcase',backend,module.SHOWCASE)]=[
+            {'export':'_start','args':[],'input_bytes':0,'input_sha256':digest(b''),'round':number}
+            for number in range(len(module.showcase_rounds(ROOT)))]
     return result
 
 

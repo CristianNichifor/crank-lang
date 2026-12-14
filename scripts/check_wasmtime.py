@@ -134,7 +134,7 @@ export extern "C" fn at(i: usize) -> i32 {
 export extern "C" fn ok() -> i32 { return 7 }
 """
 
-GROUPS = ('growable', 'bounded', 'bounded-oom', 'foundation', 'fixed-region', 'readonly', 'trap', 'wasi-files')
+GROUPS = ('growable', 'bounded', 'bounded-oom', 'foundation', 'fixed-region', 'readonly', 'trap', 'wasi-files', 'showcase')
 SAMPLE = b'entries 5 section-bytes 20 key-bytes 27 value-bytes 34 digest 59794\n'
 MALFORMED = b'error duplicate-key bytes 41 45\n'
 CONFIG_FILES = [('sample.cfg', 0, SAMPLE), ('malformed.cfg', 1, MALFORMED)]
@@ -257,6 +257,16 @@ WASI_CASES = [
 ]
 
 
+# One program that gets its sample folder in the first round and no folder in the second.
+SHOWCASE = 'applications/link_check/main.crk'
+
+
+def showcase_rounds(root):
+    application = (root / SHOWCASE).parent
+    return [(application / 'sample', 1, (application / 'sample.txt').read_bytes(), b''),
+            (None, 2, b'', b'link_check: the host gives the program no file access\n')]
+
+
 def wasi_tree(folder):
     root = folder / 'given'
     (root / 'sub').mkdir(parents=True)
@@ -322,6 +332,7 @@ def main():
     sources += [root / name for name, _, _ in FOUNDATIONS]
     sources += [root / name for name, _ in READONLY]
     sources += [root / 'tests/test_wasmtime_runner.py', root / 'scripts/check_wasi.py', root / WASI_FILES]
+    sources += [path for path in (root / SHOWCASE).parent.rglob('*') if path.is_file()]
     sources += [root / 'examples/config' / name for name, _, _ in CONFIG_FILES]
     sources = sorted(set(sources))
     pins = {str(p.relative_to(root)): sha(p) for p in sources}
@@ -445,6 +456,22 @@ def main():
                                      'command': command, 'sha256': sha(out / 'module.wasm'),
                                      'checked_calls': len(calls), 'calls': calls})
         print(f'wasi-files/{backend}: {len(calls)} checked calls')
+
+    for backend in (('direct', 'clang') if 'showcase' in selected else ()):
+        out = dest / backend / 'showcase'
+        command = build(root, root / SHOWCASE, backend, out, wasi=True)
+        calls = []
+        for number, (given, *expected) in enumerate(showcase_rounds(root)):
+            run = subprocess.run(wasi_command(out / 'module.wasm', folder=given), stdin=subprocess.DEVNULL,
+                                 capture_output=True, timeout=60)
+            check((backend, SHOWCASE, number), [run.returncode, run.stdout, run.stderr], expected)
+            calls.append({'export': '_start', 'args': [], 'status': run.returncode, 'output_sha256': digest(run.stdout),
+                          'folder': given and str(given.relative_to(root)),
+                          'input_bytes': 0, 'input_sha256': digest(b''), 'round': number})
+        evidence['variants'].append({'group': 'showcase', 'backend': backend, 'source': SHOWCASE,
+                                     'command': command, 'sha256': sha(out / 'module.wasm'),
+                                     'checked_calls': len(calls), 'calls': calls})
+        print(f'showcase/{backend}: {len(calls)} checked calls')
 
     # Fresh-instance trap parity: one trapping call per instance; nothing runs after a trap.
     trap_dir = dest / 'trap'
