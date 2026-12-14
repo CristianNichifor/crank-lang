@@ -15,11 +15,11 @@ It adds no implicit allocator selection or capability-bundle syntax.
 
 ## Operations
 
-- `arena(bytes: usize) -> mem.ArenaError!Arena` creates a positive-size hosted arena. Bind it
-  immediately through `try` to a local. Zero gives `InvalidArenaSize` (`invalid arena size`);
+- `arena(mut heap, bytes: usize) -> mem.ArenaError!Arena` creates a positive-size hosted arena
+  with one block of the system allocator `heap`. Bind it immediately through `try` to a local. Zero gives `InvalidArenaSize` (`invalid arena size`);
   allocation failure, requests above 64 MiB or exhausted arena slots give
   `OutOfMemory` (`allocation failed`).
-- `arena_reserve(mut arena, T, capacity: usize) -> mem.Error!Buffer(T)` reserves storage
+- `buffer_reserve(T, mut arena, capacity: usize) -> mem.Error!Buffer(T)` reserves storage
   for a supported finite storage element type, including nested owners. The
   initialized prefix starts empty. Existing
   buffer push/pop/replace/swap-remove operations apply. Growth allocates within

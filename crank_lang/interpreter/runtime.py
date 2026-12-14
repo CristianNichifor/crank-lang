@@ -1202,6 +1202,7 @@ class Interpreter:
             return self.invoke(fn, bindings)
         name, args = self.checker.call_parts(n)
         if name == "system_allocator": return SystemAllocator()
+        if name == "allocator_of": return self.ref(args[0].children[0]).get().arena or SystemAllocator()
         if name in {"allocator_reserve", "allocator_slab_reserve", "allocator_bytebuf_with_capacity"}:
             authority = self.ref(args[0].children[0]).get()
             if not isinstance(authority, (Arena, SystemAllocator)): raise ValueError("Invalid allocator authority")
@@ -1262,14 +1263,29 @@ class Interpreter:
         if name == "arena_from_address":
             # The interpreter has no memory at a raw address.
             return Result(error="allocation failed")
-        if name == "host_file_open":
+        if name == "host_path_open":
             from crank_lang.interpreter import os_dirs
-            return os_dirs.open_file(bytes(self.expr(args[0])), self.expr(args[1]))
-        if name == "host_file_read":
+            return os_dirs.open_path(bytes(self.expr(args[0])), self.expr(args[1]) != 0)
+        if name in {"host_dir_create", "host_dir_change"}:
+            from crank_lang.interpreter import os_dirs
+            act = os_dirs.create if name == "host_dir_create" else os_dirs.change
+            return act(self.expr(args[0]), bytes(self.expr(args[1])), self.expr(args[2]))
+        if name == "host_dir_mode":
+            from crank_lang.interpreter import os_dirs
+            return os_dirs.mode(self.expr(args[0]), bytes(self.expr(args[1])))
+        if name == "host_dir_rename":
+            from crank_lang.interpreter import os_dirs
+            return os_dirs.rename(self.expr(args[0]), bytes(self.expr(args[1])), bytes(self.expr(args[2])))
+        if name == "host_file_sync":
+            from crank_lang.interpreter import os_dirs
+            return os_dirs.sync(self.expr(args[0]))
+        if name in {"host_file_read", "host_file_read_at"}:
             import os
             handle = self.expr(args[0]); into = self.expr(args[1].children[0])
-            try: raw = os.read(handle, len(into)) if len(into) else b""
-            except OSError: return -1
+            try:
+                if name == "host_file_read": raw = os.read(handle, len(into)) if len(into) else b""
+                else: raw = os.pread(handle, len(into), self.expr(args[2]))
+            except (OSError, OverflowError): return -1
             for index, byte in enumerate(raw): into[index] = byte
             return len(raw)
         if name in {"host_dir_open", "host_dir_open_file"}:

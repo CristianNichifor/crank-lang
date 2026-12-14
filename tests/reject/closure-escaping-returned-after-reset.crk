@@ -6,7 +6,8 @@ fn make_adder(space: mut Arena, k: i32) -> mem.ArenaError!own fn(i32) -> i32 {
 }
 
 fn main() -> mem.ArenaError!void {
-    mut space = try arena(64)
+    mut heap = system_allocator()
+    mut space = try arena(mut heap, 64)
     let add = try make_adder(mut space, 2)
     arena_reset(mut space)
     print(add(1))

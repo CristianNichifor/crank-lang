@@ -69,7 +69,8 @@ error Error { include mem.Error, include mem.ArenaError }
             }
             fn use(f:own fn(i32)->i32)->i32 {return f(3)}
             fn main()->Error!void {
-                mut space=try arena(64)
+                mut heap = system_allocator()
+                mut space=try arena(mut heap, 64)
                 let made=use(try make(mut space))
                 assert(made==3)
             }

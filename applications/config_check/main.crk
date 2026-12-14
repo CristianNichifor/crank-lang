@@ -227,10 +227,11 @@ fn array(c: mut syntax.Cursor, found: mut Buffer(Report), spec: option.Option(Fi
 }
 
 fn object(c: mut syntax.Cursor, found: mut Buffer(Report), shape: Shape, depth: u64) -> syntax.Error!void {
+    mut heap = system_allocator()
     try enter(mut c, mut found, c.pos, depth)
     c.pos += 1
     syntax.skip_space(mut c)
-    mut seen = try set.create(16)
+    mut seen = try set.create(mut heap, 16)
     mut present: u32 = 0
     if c.pos >= c.data.len {
         c.fault = c.pos
@@ -472,13 +473,13 @@ impl Source for core_host.Stream {
     fn fill(self: mut core_host.Stream, into: mut []u8) -> Failure!usize { return try io.read(self, mut into) }
 }
 
-impl Source for core_host.File {
-    fn fill(self: mut core_host.File, into: mut []u8) -> Failure!usize { return try fs.read(mut self, mut into) }
+impl Source for core_host.FileCap {
+    fn fill(self: mut core_host.FileCap, into: mut []u8) -> Failure!usize { return try fs.read(mut self, mut into) }
 }
 
 fn read_all(comptime S: Type, source: mut S) -> Failure!ByteBuf where S: Source {
     mut heap = system_allocator()
-    mut all = try bytebuf.new()
+    mut all = try bytebuf.new(mut heap)
     mut chunk = try buffer_fill(mut heap, CHUNK_BYTES, 0 as u8)
     while true {
         let got = try Source.fill(mut source, mut chunk[0..chunk.len])
@@ -489,8 +490,8 @@ fn read_all(comptime S: Type, source: mut S) -> Failure!ByteBuf where S: Source 
     return move all
 }
 
-fn read_file(files: ref core_host.Files, path: []u8) -> Failure!ByteBuf {
-    mut file = try fs.open_read(files, path)
+fn read_file(anywhere: ref core_host.AnywhereCap, path: []u8) -> Failure!ByteBuf {
+    mut file = try fs.open_path(anywhere, path)
     defer fs.discard(move file)
     return read_all(mut file)
 }
@@ -521,7 +522,7 @@ fn run(host: mut core_host.Host) -> Failure!i32 {
         let all = try read_all(mut host.stdin)
         return finish(mut host, move all)
     }
-    let all = try read_file(host.files, arguments[0..length])
+    let all = try read_file(host.anywhere, arguments[0..length])
     return finish(mut host, move all)
 }
 

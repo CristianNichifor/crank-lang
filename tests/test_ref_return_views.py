@@ -57,8 +57,9 @@ class RefReturnViewTests(unittest.TestCase):
             error Error { include mem.ArenaError }
             import packets.{Packet,make,bytes}
             fn work()->Error!i32 {
-                mut space=try arena(96)
-                mut storage=try arena_reserve(mut space,u8,2)
+                mut heap = system_allocator()
+                mut space=try arena(mut heap, 96)
+                mut storage=try buffer_reserve(u8,mut space,2)
                 try buffer_push(mut storage,7 as u8) try buffer_push(mut storage,8 as u8)
                 let packet=make(move storage)
                 let view=bytes(packet)
@@ -103,7 +104,8 @@ error Error { include mem.ArenaError, include mem.Error }
 fn lend(bytes:ref Buffer(u8))->[]u8 {return view(bytes)}
             fn consume(bytes:Buffer(u8)){}
             fn work()->Error!void {
-                mut space=try arena(128) mut bytes=try arena_reserve(mut space,u8,2)
+                mut heap = system_allocator()
+                mut space=try arena(mut heap, 128) mut bytes=try buffer_reserve(u8,mut space,2)
                 try buffer_push(mut bytes,7 as u8) let borrowed=lend(bytes)
         '''
         for action in ('try buffer_grow(mut bytes,4)','bytes[0]=1 as u8','consume(move bytes)','arena_reset(mut space)'):
@@ -166,7 +168,7 @@ error Error { include mem.ArenaError, include mem.Error }
 fn lend(bytes:ref Buffer(u8))->[]u8{return view(bytes)}
             fn work()->Error!void {
                 mut raw=BACKING mut space=try arena_from_slice(mut raw)
-                mut bytes=try arena_reserve(mut space,u8,1)
+                mut bytes=try buffer_reserve(u8,mut space,1)
                 try buffer_push(mut bytes,7 as u8)
                 let view=lend(bytes)
         '''.replace('BACKING',raw)
@@ -200,10 +202,11 @@ fn lend(bytes:ref Buffer(u8))->[]u8{return view(bytes)}
             import "core:owned_list"
             fn relay(text:ref core_text.Text)->[]u8 {return core_text.as_bytes(text)}
             fn work()->Error!i32 {
-                let a=try core_text.from_slice([2]u8{104,105})
+                mut heap = system_allocator()
+                let a=try core_text.from_slice(mut heap, [2]u8{104,105})
                 let left=core_text.as_bytes(a) let right=relay(a)
                 assert_eq(left,right)
-                mut texts=try owned_list.new(core_text.Text)
+                mut texts=try owned_list.new(core_text.Text, mut heap)
                 try owned_list.push(core_text.Text,mut texts,move a)
                 assert_eq(owned_list.len_readonly(core_text.Text,texts),1)
                 for item in texts.storage {assert_eq(relay(item),[2]u8{104,105})}
@@ -218,8 +221,9 @@ error Error { include mem.ArenaError, include mem.Error }
 type Plain{data:[2]u8}
             fn data(record:ref Plain)->[]u8 {return view(record.data)}
             fn work()->Error!i32 {
-                mut space=try arena(96)
-                mut storage=try arena_reserve(mut space,Plain,1)
+                mut heap = system_allocator()
+                mut space=try arena(mut heap, 96)
+                mut storage=try buffer_reserve(Plain,mut space,1)
                 try buffer_push(mut storage,Plain{data:[2]u8{7,8}})
                 let view=data(storage[0])
                 assert_eq(live_allocations(),2) assert_eq(view[1],8 as u8)
@@ -234,7 +238,8 @@ error Error { include mem.ArenaError, include mem.Error }
 type Plain{data:[2]u8}
             fn data(record:ref Plain)->[]u8 {return view(record.data)}
             fn work()->Error!void {
-                mut space=try arena(96) mut storage=try arena_reserve(mut space,Plain,1)
+                mut heap = system_allocator()
+                mut space=try arena(mut heap, 96) mut storage=try buffer_reserve(Plain,mut space,1)
                 try buffer_push(mut storage,Plain{data:[2]u8{7,8}})
                 let view=data(storage[0])
                 arena_reset(mut space) assert_eq(view[1],8 as u8) return
@@ -249,7 +254,7 @@ type Plain{data:[2]u8}
             error Error { include mem.ArenaError }
             fn work()->Error!i32 {
                 mut raw=BACKING mut space=try arena_from_slice(mut raw)
-                mut storage=try arena_reserve(mut space,u8,1)
+                mut storage=try buffer_reserve(u8,mut space,1)
                 try buffer_push(mut storage,7 as u8)
                 let packet=make(move storage) let view=bytes(packet)
                 assert_eq(view[0],7 as u8)

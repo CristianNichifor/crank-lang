@@ -49,7 +49,8 @@ fn scan(data: []u8) -> Error!void {
 }
 
 fn run() -> Error!i32 using IO {
-    let input = try read_stdin()
+    mut heap = system_allocator()
+    let input = try read_stdin(mut heap)
     try scan(input)
     return 0
 }

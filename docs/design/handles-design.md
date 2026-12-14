@@ -216,7 +216,7 @@ type Pair { left: Box(Expr), right: Box(Expr) }
 ```
 
 - `box(value: T) -> mem.Error!Box(T)` allocates in the default domain and
-  `arena_box(mut arena, value)` in an arena, under the `arena_reserve`
+  `arena_box(mut arena, value)` in an arena, under the `buffer_reserve`
   provenance rules. `unbox(move b) -> T` moves out and frees.
 - A `Box(T)` is never null, has one owner, and is move-only. It converts to
   `ref T` or `mut T` where a parameter expects one, and field access goes

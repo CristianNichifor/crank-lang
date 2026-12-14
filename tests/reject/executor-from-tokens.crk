@@ -1,0 +1,10 @@
+// expect: E103
+// A part of the Host token is not enough.
+import "core:host"
+
+error Error { include task.Error }
+
+fn main(all: Host) {
+    let files = host.take_files(move all)
+    let executor = task.parallel(files)
+}

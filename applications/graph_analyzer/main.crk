@@ -9,7 +9,8 @@ import "core:io"
 error Error { include AnalysisError, include ParserError, include io.Error }
 
 fn run() -> Error!i32 using IO {
-    let input = try read_stdin()
+    mut heap = system_allocator()
+    let input = try read_stdin(mut heap)
     if input.len > 1048576 { print("error: input exceeds 1048576 bytes"); return 1 }
     let syntax = check(input)
     if !syntax.valid { print("error: invalid syntax at byte", syntax.offset); return 1 }

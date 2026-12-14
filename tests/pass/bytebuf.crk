@@ -24,7 +24,8 @@ fn tail(data: []u8, trace: mut i32, empty: bool) -> []u8 {
 }
 fn allocation_error() -> mem.Error!void { fail mem.Error.OutOfMemory }
 fn lengths() -> ProgramError!i32 {
-    mut pieces = [2]ByteBuf {try bytebuf.new(), try bytebuf.with_capacity(12)}
+    mut heap = system_allocator()
+    mut pieces = [2]ByteBuf {try bytebuf.new(mut heap), try bytebuf.with_capacity(mut heap, 12)}
     assert_eq(live_allocations(), 1)
     mut trace = 0
     let data = [3]u8 {17, 0, 255}
@@ -46,7 +47,8 @@ fn lengths() -> ProgramError!i32 {
     return trace
 }
 fn finish_dirty() -> ProgramError!Buffer(u8) {
-    mut bytes = try bytebuf.with_capacity(32)
+    mut heap = system_allocator()
+    mut bytes = try bytebuf.with_capacity(mut heap, 32)
     try bytebuf.append_slice(mut bytes, [5]u8 {4, 5, 6, 7, 8})
     bytebuf.clear(mut bytes)
     try bytebuf.append_slice(mut bytes, [2]u8 {0, 255})
@@ -67,7 +69,8 @@ fn finished() -> ProgramError!usize {
     return total + (duplicate[1] as usize)
 }
 fn empty_finish() -> ProgramError!usize {
-    mut value = try bytebuf.with_capacity(9)
+    mut heap = system_allocator()
+    mut value = try bytebuf.with_capacity(mut heap, 9)
     try bytebuf.append_byte(mut value, 99)
     bytebuf.clear(mut value)
     let result = bytebuf.into_bytes(move value)
@@ -80,10 +83,11 @@ fn size_of(result: mut i32, value: mut ByteBuf) {
 fn fail_arg() -> ProgramError!usize {fail ProgramError.MissingArgument}
 fn consume(x: Choice, n: usize) -> usize {return n}
 fn failed(trace: mut i32) -> ProgramError!usize {
-    mut pending = try bytebuf.with_capacity(5)
+    mut heap = system_allocator()
+    mut pending = try bytebuf.with_capacity(mut heap, 5)
     defer size_of(mut trace, mut pending)
     try bytebuf.append_byte(mut pending, 2)
-    let owned = Owned {header: try bytebuf.with_capacity(3), body: [2]ByteBuf {try bytebuf.with_capacity(4), try bytebuf.with_capacity(6)}}
+    let owned = Owned {header: try bytebuf.with_capacity(mut heap, 3), body: [2]ByteBuf {try bytebuf.with_capacity(mut heap, 4), try bytebuf.with_capacity(mut heap, 6)}}
     let wrapped = Choice.Some(move owned)
     return consume(move wrapped, try fail_arg())
 }
@@ -118,9 +122,10 @@ test "ByteBuf commits the initialized prefix and unwinds pending owners" {
 
 enum OwnedBytes { Empty, Value(ByteBuf) }
 fn observe() -> ProgramError!usize {
-    assert_eq(bytebuf_capacity(try bytebuf.with_capacity(17)), 17)
+    mut heap = system_allocator()
+    assert_eq(bytebuf_capacity(try bytebuf.with_capacity(mut heap, 17)), 17)
     assert_eq(live_allocations(), 0)
-    let choice = OwnedBytes.Value(try bytebuf.with_capacity(11))
+    let choice = OwnedBytes.Value(try bytebuf.with_capacity(mut heap, 11))
     match borrow choice {
         OwnedBytes.Empty {return 0}
         OwnedBytes.Value(b) {return bytebuf_len(b) + bytebuf_capacity(b)}

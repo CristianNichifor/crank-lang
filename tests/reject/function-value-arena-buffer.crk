@@ -3,8 +3,9 @@ import "base:mem"
 
 fn size(xs: Buffer(u8)) -> usize { return xs.len }
 fn main() -> mem.ArenaError!void {
-    mut space = try arena(64)
-    mut bytes = try arena_reserve(mut space, u8, 2)
+    mut heap = system_allocator()
+    mut space = try arena(mut heap, 64)
+    mut bytes = try buffer_reserve(u8, mut space, 2)
     try buffer_push(mut bytes, 7 as u8)
     let f = size
     print(f(move bytes))

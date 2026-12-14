@@ -2,6 +2,8 @@ import "core:host" as core_host
 import "core:dir"
 import "core:fs"
 import "core:io"
+import "core:option"
+import "core:bytes"
 import "core:path"
 import "base:mem"
 
@@ -13,34 +15,81 @@ error Failure {
     include core_host.Error,
 }
 
-// Each argument is a letter and a path (tests/test_wasi_files.py):
-// r, c, n read, create and create new a host path with core:fs;
-// f reads a file, d reads deep.txt in a directory and l lists a directory, all
-// beneath the working directory with core:dir.
-// The answer is the text read or listed, nothing after a write, or the error.
+// Each argument is a letter and a path (tests/test_wasi_files.py,
+// tests/test_dir_changes.py). A path of the host, wherever it is:
+// r reads a file and o lists a directory.
+// Beneath the working directory:
+// f reads a file, d reads deep.txt in a directory, l lists a directory, w the
+// working directory itself; c, n write "new" with create and create_new, p
+// replaces with "next", a appends "more", then each reads it back; t reads one byte,
+// three from position 2, the next byte, and none far after the end; k makes a directory, x deletes a
+// file, z a directory; m renames, as in mfrom>to; s syncs the working directory.
+// The answer is the text read or listed, nothing after a change, or the error.
 fn answer(host: ref core_host.Host, request: []u8) -> Failure!Buffer(u8) {
     mut space = system_allocator()
     let name = request[1..request.len]
     let kind = request[0]
-    if kind == 114 { return try fs.read_file(host.files, mut space, name) }
-    if kind == 99 {
-        try fs.write_file(host.files, name, view("new\n"))
-        return try fs.read_file(host.files, mut space, name)
+    let root = ref host.files
+    if kind == 'r' { return try fs.read_path(host.anywhere, mut space, name) }
+    if kind == 'o' {
+        let found = try dir.open_path(host.anywhere, name)
+        defer dir.discard(move found)
+        return try listed(found)
     }
-    if kind == 110 {
-        let made = try fs.create_new(host.files, name)
-        try fs.close(move made)
-        return try fs.read_file(host.files, mut space, name)
+    if kind == 'w' { return try listed(root) }
+    if kind == 's' {
+        try dir.sync(root)
+        return try buffer_reserve(u8, mut space, 0)
     }
-    let root = try dir.open_working(host.files)
-    defer dir.discard(move root)
+    if kind == 'm' {
+        let middle = option.unwrap_or(bytes.index_of(name, '>'), name.len)
+        let from = try path.parse(mut space, name[0..middle])
+        let to = try path.parse(mut space, name[middle + 1..name.len])
+        try dir.rename(root, from, to)
+        return try buffer_reserve(u8, mut space, 0)
+    }
     let at = try path.parse(mut space, name)
-    if kind == 102 { return try dir.read_file(root, mut space, at) }
-    let inner = try path.parse(mut space, view("deep.txt"))
-    let child = try dir.open_dir(root, at)
-    defer dir.discard(move child)
-    if kind == 108 { return try listed(child) }
-    return try dir.read_file(child, mut space, inner)
+    if kind == 'd' or kind == 'l' {
+        let child = try dir.open_dir(root, at)
+        defer dir.discard(move child)
+        if kind == 'l' { return try listed(child) }
+        let inner = try path.parse(mut space, "deep.txt")
+        return try dir.read_file(child, mut space, inner)
+    }
+    if kind == 'c' { try dir.write_file(root, at, "new\n") }
+    if kind == 'n' {
+        mut made = try dir.create_new(root, at)
+        let wrote = fs.write(mut made, "new\n")
+        try fs.close(move made)
+        try wrote
+    }
+    if kind == 't' {
+        mut file = try dir.open_read(root, at)
+        defer fs.discard(move file)
+        mut room = [6]u8 { repeat '.' }
+        let first = try fs.read(mut file, mut room[0..1])
+        let middle = try fs.read_at(mut file, mut room[1..4], 2)
+        let next = try fs.read(mut file, mut room[4..5])
+        let after = try fs.read_at(mut file, mut room[5..6], 1099511627776)
+        assert_eq(first + next + after, 2)
+        mut out = try buffer_reserve(u8, mut space, 8)
+        try buffer_append(mut out, room[0..1 + middle])
+        try buffer_append(mut out, room[4..6])
+        try buffer_push(mut out, 10)
+        return move out
+    }
+    if kind == 'a' {
+        mut end = try dir.append(root, at)
+        let wrote = fs.write(mut end, "more\n")
+        try fs.close(move end)
+        try wrote
+    }
+    if kind == 'p' { try dir.replace_file(root, at, "next\n") }
+    if kind == 'k' { try dir.create_dir(root, at) }
+    if kind == 'x' { try dir.delete_file(root, at) }
+    if kind == 'z' { try dir.delete_dir(root, at) }
+    if kind == 'k' or kind == 'x' or kind == 'z' { return try buffer_reserve(u8, mut space, 0) }
+    return try dir.read_file(root, mut space, at)
 }
 
 fn listed(folder: ref core_host.DirCap) -> Failure!Buffer(u8) {
@@ -70,11 +119,11 @@ fn main(host: core_host.Host) -> Failure!void {
         if words[i] != 0 { continue }
         let request = words[start..i]
         start = i + 1
-        let bytes = answer(host, request) catch |e| {
+        let text = answer(host, request) catch |e| {
             print(error_name(e))
             continue
         }
-        try io.write_stream(host.stdout, bytes)
+        try io.write_stream(host.stdout, text)
         print("")
     }
     return

@@ -9,18 +9,18 @@ error Error { include fs.Error, include io.Error, include mem.ArenaError }
 // block each; a file that does not fit leaves its arena untouched.
 fn main(host: core_host.Host) -> Error!void {
     mut heap = system_allocator()
-    mut space = try arena(4096)
-    mut small = try arena(64)
+    mut space = try arena(mut heap, 4096)
+    mut small = try arena(mut heap, 64)
     let before = arena_remaining(mut space)
     let path = try io.read_stream(host.stdin, mut space)
     print(before - arena_remaining(mut space), path.len, live_allocations())
     let room = arena_remaining(mut space)
-    let bytes = try fs.read_file(host.files, mut space, path)
+    let bytes = try fs.read_path(host.anywhere, mut space, path)
     print(room - arena_remaining(mut space), bytes.len)
     try io.write_stream(host.stdout, bytes)
     let small_room = arena_remaining(mut small)
-    let missed = fs.read_file(host.files, mut small, path) catch try buffer(u8, mut heap, 0)
+    let missed = fs.read_path(host.anywhere, mut small, path) catch try buffer(u8, mut heap, 0)
     print(missed.len, small_room - arena_remaining(mut small), live_allocations())
-    let exact = try fs.read_file(host.files, mut small, path)
+    let exact = try fs.read_path(host.anywhere, mut small, path)
     return
 }

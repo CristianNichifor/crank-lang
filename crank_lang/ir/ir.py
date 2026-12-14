@@ -10,7 +10,7 @@ import copy
 import math
 from crank_lang.semantics import affine
 from collections import deque
-from crank_lang.frontend.frontend import Node, Ty, VOID, Fault, Checker, clone_ast, TYPE_OPERAND_POSITIONS, native_only_feature_token, RAW_POINTER_TYPES
+from crank_lang.frontend.frontend import Node, Ty, VOID, Fault, Checker, clone_ast, _TASK_FORMS_PARSED, TYPE_OPERAND_POSITIONS, native_only_feature_token, RAW_POINTER_TYPES
 from crank_lang.frontend.instance_chains import InstanceChains
 from crank_lang.integer_types import INTEGER_RANGES
 ADDRESS_WORD = Ty("usize")
@@ -62,9 +62,11 @@ class ProgramIR:
     analysis_stats: dict = field(default_factory=dict)
     task_functions: set = field(default_factory=set)  # functions with a pooled spawn, found by origins.py
     source_native_only_token: object | None = None
+    closure_environments: dict = field(default_factory=dict)  # closure signature -> its environment records
     c_library: str = "module"  # the prefix of the C names that module.h generates
     module_names: tuple = ()  # by module number, for names in emitted C (stable_names.py)
     made_names: dict = field(default_factory=dict)  # generated name -> what it was made from
+    imported: dict = field(default_factory=dict)  # function checked in its own module -> ImportedFunction (interface_facts.py)
 
     @property
     def exports(self):
@@ -141,7 +143,7 @@ class Lowerer:
         }
         self._transfer_owned_functions = _owned_entry
         self.data = checker.data.fork()
-        self.ir = ProgramIR(native_providers=copy.deepcopy(checker.native_providers), records=copy.deepcopy(checker.records), contexts=copy.deepcopy(checker.contexts), c_library=checker.c_library)
+        self.ir = ProgramIR(native_providers=clone_ast(checker.native_providers), records=clone_ast(checker.records), contexts=clone_ast(checker.contexts), c_library=checker.c_library, imported=checker.imported)
         # Generic definitions may disappear during specialization. Preserve their
         # target restrictions before erasing source declarations and bodies.
         from crank_lang.tooling.compiler_profile import phase
@@ -457,6 +459,9 @@ class Lowerer:
         if consumed != self._transfer_owned_functions:
             raise RuntimeError("Checker lowering mode does not match its ownership state")
         from crank_lang.tooling.compiler_profile import phase
+        from crank_lang.semantics.task_loans import mark_shareable, refuse_extern, refuse_pointers
+        if _TASK_FORMS_PARSED[0]: refuse_pointers(self.checker)
+        self.ir.closure_environments = self.checker.program.attrs.get("closure_environments", {})
         symbols = {node.attrs["c_symbol"]: ("provider", node) for node in self.ir.native_providers.values()}
         with phase("specialization"):
             include_tests = getattr(self.checker, "include_tests", True)
@@ -535,6 +540,7 @@ class Lowerer:
         if self.data.concrete:
             self.data.check_storage_depth(program)
         checked = Checker(program, _analysis_reuse=self._function_reuse)
+        checked.imported = self.ir.imported
         with phase("specialization checking"):
             errors = checked.check()
         if errors:
@@ -554,6 +560,7 @@ class Lowerer:
         lower_allocators(self.ir, checked.allocating)
         from crank_lang.ir.enum_lowering import lower_matches
         lower_matches(self.ir, self.checker)
+        from crank_lang.frontend.frontend import in_source_order
         from crank_lang.semantics.ownership import check_ownership, owns
         for context in self.ir.contexts.values():
             if owns(Ty(context.value),self.ir.records):
@@ -561,14 +568,14 @@ class Lowerer:
         with phase("ownership"):
             from crank_lang.semantics.ownership import must_consume_predicate, drop_predicate
             has_drop = drop_predicate(self.checker, self.ir.records)
-            self.checker.warnings += check_ownership(
+            self.checker.warnings = in_source_order([*self.checker.warnings, *check_ownership(
                 self.ir, _analysis_reuse=self._function_reuse,
-                must_consume=must_consume_predicate(self.checker, self.ir.records), has_drop=has_drop)
+                must_consume=must_consume_predicate(self.checker, self.ir.records), has_drop=has_drop)])
             if has_drop is not None:
                 from crank_lang.semantics.ownership import bind_drop_functions
                 bind_drop_functions(self.checker, self.ir)
-                from crank_lang.semantics.drop_calls import keep_drop_effects_on_caller
-                keep_drop_effects_on_caller(self.ir)
+            from crank_lang.semantics.drop_calls import keep_effects_on_caller
+            keep_effects_on_caller(self.ir)
         with phase("literal validation"):
             for fn in self.ir.functions.values():
                 if self._function_reuse is None or not self._function_reuse.skip_literal_validation(fn):
@@ -577,15 +584,17 @@ class Lowerer:
         from crank_lang.semantics.origins import analyze_origins
         with phase("liveness"):
             analyze_liveness(self.ir, stable=self.stable_bindings)
+        if _TASK_FORMS_PARSED[0]: mark_shareable(self.checker, self.ir.records)
         with phase("origins"):
             analyze_origins(self.ir, _analysis_reuse=self._function_reuse)
         with phase("brands"):
             from crank_lang.semantics.origins import analyze_brands
-            analyze_brands(self.ir)
+            brands = analyze_brands(self.ir)
         from crank_lang.semantics.arena_provenance import analyze_arena_provenance, verify_arena_cleanup
         with phase("arena provenance"):
-            analyze_arena_provenance(self.ir)
-        if self._observe is not None: self._observe(self.ir)
+            provenance = analyze_arena_provenance(self.ir)
+        if self.ir.task_functions: refuse_extern(self.ir)
+        if self._observe is not None: self._observe(self.ir, provenance, brands)
         with phase("drop insertion"):
             insert_last_use_drops(self.ir)
         with phase("cleanup verification"):
@@ -640,7 +649,8 @@ def _readable_faults(checker):
 
 
 def lower(checker, *, stable_bindings=False, _function_reuse=None, _observe=None):
-    """_observe is called with the program once its bodies are analysed, before drops are inserted."""
+    """_observe is called once the bodies are analysed, before drops are inserted: with the program, its
+    ArenaProvenance, or None without allocators, and its Brands."""
     from crank_lang.tooling.compiler_profile import phase
     if getattr(checker, "__dict__", {}).get(_OWNED_LOWERING_CONSUMED):
         raise RuntimeError("Checker was already consumed by owned lowering")

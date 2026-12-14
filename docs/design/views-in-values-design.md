@@ -118,7 +118,7 @@ to its own bindings.**
 ```text
 fn lex(text: []u8, out: mut List(Token)) -> Error!void { .. }   // inferred: out borrows text
 let text = view(source)
-mut tokens = try owned_list.new(Token)     // borrows source from here on
+mut tokens = try owned_list.new(Token, mut heap)     // borrows source from here on
 try lex(text, mut tokens)
 ```
 

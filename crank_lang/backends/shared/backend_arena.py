@@ -1,17 +1,20 @@
 """Detect the optional hosted Arena runtime without altering domain-free output."""
 from dataclasses import replace
 
+from crank_lang.frontend.error_handlers import nodes_of
 from crank_lang.frontend.frontend import ALLOCATOR_FORMS, Node, Ty, TYPE_OPERAND_POSITIONS
+from crank_lang.ir.allocator_lowering import BORROWED, MAKING, system_heap_only
 from crank_lang.semantics.host_uses import HostUses
 
 _ARENA_TYPES = frozenset({'Arena', 'Allocator', 'SystemAllocator', 'NativeAllocator'})
 _ARENA_CALLS = frozenset({
     'arena', 'arena_from_slice', 'arena_from_address', 'arena_reserve', 'arena_remaining', 'arena_reset',
-    'system_allocator', *ALLOCATOR_FORMS.values(), 'allocator_bytebuf_with_capacity',
+    'system_allocator', 'allocator_of', *ALLOCATOR_FORMS.values(), 'allocator_bytebuf_with_capacity',
     'allocator_read_stdin', 'allocator_read_file', 'os.args', 'os.env'})
-_AUTHORITY_CALLS = frozenset({'system_allocator', *ALLOCATOR_FORMS.values(),
+_AUTHORITY_CALLS = frozenset({'system_allocator', 'allocator_of', *ALLOCATOR_FORMS.values(),
                               'allocator_bytebuf_with_capacity',
                               'allocator_read_stdin', 'allocator_read_file', 'os.args', 'os.env'})
+_OTHER_STORAGE = frozenset({'arena', 'arena_from_slice', 'arena_from_address', 'os.args', 'os.env', 'allocator_read_file'})
 _AUTHORITY_TYPES = frozenset({'Allocator', 'SystemAllocator', 'NativeAllocator'})
 # Walk categories by exact class, resolved once per class with isinstance.
 _SKIP, _TYPE, _NODE, _DICT, _SEQUENCE = range(5)
@@ -112,9 +115,66 @@ def reached_program(ir, keep=(), graph=None):
 
 
 def without_unused_arena(ir):
-    """reached_program when only functions outside it use an arena, else ir itself."""
-    reached = reached_program(ir)
-    return ir if uses_arena(reached) else reached
+    """The reached program when it needs no arena runtime, else ir itself."""
+    reached, arena = direct_heap_calls(reached_program(ir))
+    return ir if arena else reached
+
+
+def direct_heap_calls(ir):
+    """(program, whether it needs the arena runtime), by one walk of each function.
+
+    Where every Allocator can only be the system heap the program is that of
+    system_heap_only, else ir itself.
+    """
+    if uses_native_providers(ir): return ir, uses_arena(ir)
+    holders = set()   # the functions that make or are lent the system heap
+    types, categories = {}, {}
+    for name, function in ir.functions.items():
+        holds = any(parameter.attrs['type'].name in BORROWED for parameter in function.attrs['params'])
+        arena = False
+        pending, seen = [function], set()
+        while pending:
+            value = pending.pop()
+            cls = type(value)
+            category = categories.get(cls)
+            if category is None: category = categories[cls] = _category(cls)
+            if category is _SKIP: continue
+            if category is _TYPE:
+                if not arena:
+                    arena = types.get(id(value))
+                    if arena is None: arena = types[id(value)] = _arena_type(value)
+                continue
+            if id(value) in seen: continue
+            seen.add(id(value))
+            if category is _NODE:
+                if value.kind == 'call':
+                    callee = value.children[0].value
+                    if callee in _ARENA_CALLS:
+                        if _other_storage(callee, value): return ir, True
+                        arena = True
+                        if callee in MAKING: holds = True
+                pending.extend(value.children)
+                pending.extend(value.attrs.values())
+            elif category is _DICT: pending.extend(value.values())
+            else: pending.extend(value)
+        if holds: holders.add(name)
+        elif arena: return ir, True
+    if not holders: return ir, False
+    direct = system_heap_only(ir, holders)
+    if uses_arena(replace(direct, functions={name: direct.functions[name] for name in holders})): return ir, True
+    return direct, False
+
+
+def _arena_type(ty):
+    return ty.name in _ARENA_TYPES or (ty.elem is not None and _arena_type(ty.elem)) or any(map(_arena_type, ty.args))
+
+
+def _other_storage(callee, call):
+    """Whether the call takes storage elsewhere, or has no form without an allocator."""
+    if callee == 'allocator_read_stdin': return len(call.children) != 2
+    # The check of an index must stay.
+    if callee == 'allocator_of': return any(part.kind == 'index' for part in nodes_of(call.children[1]))
+    return callee in _OTHER_STORAGE
 
 
 def _region_and_authority(ir, region, authority):

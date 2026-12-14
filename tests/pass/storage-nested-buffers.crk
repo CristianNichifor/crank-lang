@@ -27,7 +27,7 @@ fn group(n: i32, fail_second: bool) -> Error!Buffer(Item) {
 
 fn work() -> Error!i32 {
     mut heap = system_allocator()
-    mut grid = Grid {cells: try owned_list.new(Buffer(u8)), groups: try owned_list.with_capacity(Buffer(Item), 0)}
+    mut grid = Grid {cells: try owned_list.new(Buffer(u8), mut heap), groups: try owned_list.with_capacity(Buffer(Item), mut heap, 0)}
     assert_eq(live_allocations(), 0)
     try owned_list.push(mut grid.cells, try cell(5, 3))
     try owned_list.push(mut grid.cells, try cell(6, 1))

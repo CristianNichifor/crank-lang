@@ -25,20 +25,22 @@ fn last_owner(items: mut Buffer(Owner)) -> StackError!Owner {
 
 // The result is a scalar, so it travels in registers.
 fn budget(bytes: usize) -> StackError!usize {
-    mut space = try arena(bytes)
-    let items = try arena_reserve(mut space, u8, 8)
+    mut heap = system_allocator()
+    mut space = try arena(mut heap, bytes)
+    let items = try buffer_reserve(u8, mut space, 8)
     return arena_remaining(mut space)
 }
 
 fn wide(bytes: usize) -> mem.ArenaError!Node {
-    mut space = try arena(bytes)
+    mut heap = system_allocator()
+    mut space = try arena(mut heap, bytes)
     return Node { left: arena_remaining(mut space) as u64, right: 1 }
 }
 
 fn region() -> StackError!usize {
     mut bytes = [64]u8 { repeat 0 }
     mut space = try arena_from_slice(mut bytes)
-    let items = try arena_reserve(mut space, u8, 64)
+    let items = try buffer_reserve(u8, mut space, 64)
     return items.len
 }
 
@@ -54,7 +56,8 @@ fn nodes(count: u64) -> StackError!usize {
 fn add(items: mut Slab(Node)) -> mem.SlabError!Id(Node) { return try slab_push(mut items, Node { left: 1, right: 2 }) }
 
 fn list() -> StackError!i32 {
-    mut items = try owned_list.new(i32)
+    mut heap = system_allocator()
+    mut items = try owned_list.new(i32, mut heap)
     try owned_list.push(mut items, 7)
     let first = try owned_list.pop(mut items)
     print(first)

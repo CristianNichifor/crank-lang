@@ -20,22 +20,25 @@ fn filled(count: usize, value: i32) -> Error!Buffer(i32) { mut heap = system_all
 
 // Drops print 1 and 3 when replaced, then 2 and 4 with the maps.
 fn drops() -> Error!void {
-    mut table = try map.new(Handle, 1)
+    mut heap = system_allocator()
+    mut table = try map.new(Handle, mut heap, 1)
     try map.set(mut table, key(97), try handle(1))
     try map.set(mut table, key(97), try handle(2))
-    mut keyed = try key_map.new(i32, Handle, IntKey, 1)
+    mut keyed = try key_map.new(i32, Handle, IntKey, mut heap, 1)
     try key_map.set(mut keyed, 5, try handle(3))
     try key_map.set(mut keyed, 5, try handle(4))
     print(100)
 }
 // An invalid key returns an error and drops the offered value.
 fn invalid() -> Error!void {
-    mut table = try map.new(Buffer(i32), 1)
+    mut heap = system_allocator()
+    mut table = try map.new(Buffer(i32), mut heap, 1)
     try map.set(mut table, key(255), try filled(1, 1))
 }
 fn buffers() -> Error!i32 {
-    mut table = try map.new(Buffer(i32), 1)
-    mut keyed = try key_map.new(i32, Buffer(i32), IntKey, 1)
+    mut heap = system_allocator()
+    mut table = try map.new(Buffer(i32), mut heap, 1)
+    mut keyed = try key_map.new(i32, Buffer(i32), IntKey, mut heap, 1)
     mut round: i32 = 0
     while round < 3 {
         mut i: i32 = 0
@@ -53,13 +56,14 @@ fn buffers() -> Error!i32 {
     return one[1] + two[0]
 }
 fn in_arena() -> Error!i32 {
-    mut space = try arena(16384)
-    mut table = try map.new_in(Buffer(i32), mut space, 1)
-    mut keyed = try key_map.new_in(i32, Buffer(i32), IntKey, mut space, 1)
+    mut heap = system_allocator()
+    mut space = try arena(mut heap, 16384)
+    mut table = try map.new(Buffer(i32), mut space, 1)
+    mut keyed = try key_map.new(i32, Buffer(i32), IntKey, mut space, 1)
     mut round: i32 = 1
     while round < 4 {
         try map.set(mut table, key(97), try filled(1, round))
-        try key_map.set_in(mut space, mut keyed, 6, try filled(1, round * 10))
+        try key_map.set(mut keyed, 6, try filled(1, round * 10))
         round += 1
     }
     let one = try map.get_ref(Buffer(i32), table, key(97))

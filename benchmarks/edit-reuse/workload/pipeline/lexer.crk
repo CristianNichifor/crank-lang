@@ -18,9 +18,10 @@ pub type Token { kind: u8, spelling: text.Text, value: u64 }
 fn letter(b: u8) -> bool { return b >= 97 and b <= 122 }
 fn digit(b: u8) -> bool { return b >= 48 and b <= 57 }
 export fn tokenize(data: []u8) -> LexerError!owned_list.List(Token) {
+    mut heap = system_allocator()
     if data.len > 65536 { fail LexerError.SourceTooLarge }
     try utf8.validate(data)
-    mut tokens = try owned_list.new(Token)
+    mut tokens = try owned_list.new(Token, mut heap)
     mut i: usize = 0
     while i < data.len {
         let b = data[i]
@@ -48,7 +49,7 @@ export fn tokenize(data: []u8) -> LexerError!owned_list.List(Token) {
             else { fail LexerError.InvalidCharacter }
             i += 1
         }
-        let spelling = try text.from_slice(data[start..i])
+        let spelling = try text.from_slice(mut heap, data[start..i])
         try owned_list.push(Token, mut tokens, Token { kind: kind, spelling: move spelling, value: value })
     }
     return move tokens

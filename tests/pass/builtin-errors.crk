@@ -47,7 +47,8 @@ fn adder(space: mut Arena, n: i32) -> Error!own fn(i32) -> i32 {
 }
 
 fn closures(room: usize) -> Error!i32 {
-    mut space = try arena(room)
+    mut heap = system_allocator()
+    mut space = try arena(mut heap, room)
     let add = try adder(mut space, 3)
     return add(4)
 }

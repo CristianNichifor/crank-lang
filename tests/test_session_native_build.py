@@ -95,17 +95,20 @@ class SessionNativeBuildTests(unittest.TestCase):
             fresh_out = root / 'fresh'
             scalar = ('fn leaf(x:i32)->i32 { return x+STEP }\\n'
                       'fn other(x:i32)->i32 { return x*2 }\\n')
-            space = ('fn kept(owner: mut Allocator, count:usize)->usize {\\n'
+            space = ('import "base:mem"\\n'
+                     'fn kept(owner: mut Allocator, count:usize)->usize {\\n'
                      '    let data = buffer_reserve(u8, mut owner, count) catch return 0\\n'
                      '    return buffer_capacity(data)\\n'
                      '}\\n'
-                     'fn reserved(count:usize)->usize {\\n'
-                     '    mut owner = system_allocator()\\n'
+                     'fn tried(count:usize)->mem.ArenaError!usize {\\n'
+                     '    mut heap = system_allocator()\\n'
+                     '    mut owner = try arena(mut heap, 64)\\n'
                      '    return kept(mut owner, count)\\n'
-                     '}\\n')
+                     '}\\n'
+                     'fn reserved(count:usize)->usize { return tried(count) catch 0 }\\n')
             plain = scalar + 'fn main() { print(leaf(40), other(4)) }\\n'
-            unreached = scalar + space + 'fn main() { print(leaf(40), other(4)) }\\n'
-            reached = scalar + space + 'fn main() { print(leaf(40), other(4), reserved(8)) }\\n'
+            unreached = space + scalar + 'fn main() { print(leaf(40), other(4)) }\\n'
+            reached = space + scalar + 'fn main() { print(leaf(40), other(4), reserved(8)) }\\n'
 
             def checked():
                 _, checker, diagnostics, _ = ModuleLoader(stable_identities=True).load(source)

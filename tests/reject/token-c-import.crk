@@ -1,0 +1,7 @@
+// expect: E210
+// C cannot make a clock.
+extern "C" fn forged() -> time.Clock;
+
+fn main() {
+    print("no clock")
+}

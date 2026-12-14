@@ -162,9 +162,10 @@ class BorrowedResultTests(unittest.TestCase):
         self.compare('''
             type Packet{bytes:Buffer(u8),number:i32}
             fn work()->Error!i32 {
-                mut outer=try arena(256) mut inner=try arena(64)
-                mut items=try arena_reserve(mut outer,Packet,1)
-                mut bytes=try arena_reserve(mut inner,u8,1)
+                mut heap = system_allocator()
+                mut outer=try arena(mut heap, 256) mut inner=try arena(mut heap, 64)
+                mut items=try buffer_reserve(Packet,mut outer,1)
+                mut bytes=try buffer_reserve(u8,mut inner,1)
                 try buffer_push(mut bytes,7 as u8)
                 try buffer_push(mut items,Packet{bytes:move bytes,number:9})
                 let found=try at(Packet,items,0)
@@ -180,9 +181,10 @@ class BorrowedResultTests(unittest.TestCase):
     def test_uninspected_wrapper_and_projected_view_block_each_arena_reset(self):
         prefix='''type Packet{bytes:Buffer(u8),number:i32}
             fn work()->Error!void {
-                mut outer=try arena(256) mut inner=try arena(64)
-                mut items=try arena_reserve(mut outer,Packet,1)
-                mut bytes=try arena_reserve(mut inner,u8,1)
+                mut heap = system_allocator()
+                mut outer=try arena(mut heap, 256) mut inner=try arena(mut heap, 64)
+                mut items=try buffer_reserve(Packet,mut outer,1)
+                mut bytes=try buffer_reserve(u8,mut inner,1)
                 try buffer_push(mut bytes,7 as u8)
                 try buffer_push(mut items,Packet{bytes:move bytes,number:9})
                 let pending=at(Packet,items,0)
@@ -228,7 +230,7 @@ class BorrowedResultTests(unittest.TestCase):
             keypolicy Bytes(Buffer(u8)){hash:hash,equal:equal}
             fn work()->Error!i32 {
                 mut heap = system_allocator()
-                mut map=try key_map.new(Buffer(u8),Buffer(u8),Bytes,8)
+                mut map=try key_map.new(Buffer(u8),Buffer(u8),Bytes,mut heap,8)
                 let a=try buffer_fill(mut heap,1,1 as u8) let empty=try buffer_reserve(u8,mut heap,0)
                 try key_map.add(Buffer(u8),Buffer(u8),Bytes,mut map,move a,move empty)
                 let b=try buffer_fill(mut heap,1,2 as u8) let value=try buffer_fill(mut heap,1,9 as u8)
@@ -253,7 +255,7 @@ class BorrowedResultTests(unittest.TestCase):
             import "core:text"
             fn work()->Error!i32 {
                 mut heap = system_allocator()
-                mut map=try core_map.new(Buffer(u8),8)
+                mut map=try core_map.new(Buffer(u8),mut heap,8)
                 let empty=try buffer_reserve(u8,mut heap,0)
                 try core_map.add(Buffer(u8),mut map,[1]u8{97},move empty)
                 let found=try core_map.get_ref(Buffer(u8),map,[1]u8{97})
@@ -271,7 +273,8 @@ class BorrowedResultTests(unittest.TestCase):
         prefix='''import "core:map" as core_map
             fn consume(map:core_map.Map(i32)){}
             fn work()->Error!void {
-                mut map=try core_map.new(i32,1) try core_map.add(i32,mut map,[1]u8{97},7)
+                mut heap = system_allocator()
+                mut map=try core_map.new(i32,mut heap,1) try core_map.add(i32,mut map,[1]u8{97},7)
                 let pending=core_map.get_ref(i32,map,[1]u8{97})
         '''
         for action in ('try core_map.add(i32,mut map,[1]u8{98},9)',
@@ -291,7 +294,7 @@ class BorrowedResultTests(unittest.TestCase):
             keypolicy Bytes(Buffer(u8)){hash:hash,equal:equal}
             fn work()->Error!i32 {
                 mut heap = system_allocator()
-                mut set=try key_set.create(Buffer(u8),Bytes,8)
+                mut set=try key_set.create(Buffer(u8),Bytes,mut heap,8)
                 let key=try buffer_fill(mut heap,1,7 as u8)
                 assert(try key_set.insert(Buffer(u8),Bytes,mut set,move key))
                 let query=try buffer_fill(mut heap,1,7 as u8)
@@ -325,7 +328,7 @@ class BorrowedResultTests(unittest.TestCase):
             fn number(value:ref i32)->i32{return value}
             fn work()->Error!i32 {
                 mut raw=BACKING mut space=try arena_from_slice(mut raw)
-                mut items=try arena_reserve(mut space,i32,1)
+                mut items=try buffer_reserve(i32,mut space,1)
                 try buffer_push(mut items,7)
                 let value=try at(i32,items,0)
                 let copied=number(value)
@@ -400,7 +403,7 @@ class BorrowedResultTests(unittest.TestCase):
                 mut bytes=BACKING
                 if true {
                     mut space=try arena_from_slice(mut bytes)
-                    let allocated=try arena_reserve(mut space,u8,1)
+                    let allocated=try buffer_reserve(u8,mut space,1)
                     assert_eq(allocated.len,0)
                 }
                 mut calls=0
@@ -444,7 +447,8 @@ class BorrowedResultTests(unittest.TestCase):
     def test_explicit_scalar_copy_detaches_while_inferred_ref_alias_retains_root(self):
         self.compare('''
             fn work()->Error!i32 {
-                mut space=try arena(64) mut items=try arena_reserve(mut space,u8,1)
+                mut heap = system_allocator()
+                mut space=try arena(mut heap, 64) mut items=try buffer_reserve(u8,mut space,1)
                 try buffer_push(mut items,7 as u8)
                 let reference=try at(u8,items,0)
                 let copied:u8=reference
@@ -454,7 +458,8 @@ class BorrowedResultTests(unittest.TestCase):
             export extern "C" fn probe()->i32{let n=work() catch -1 assert_eq(live_allocations(),0) return n}
         ''',101)
         self.reject('''fn work()->Error!void {
-            mut space=try arena(64) mut items=try arena_reserve(mut space,u8,1)
+            mut heap = system_allocator()
+            mut space=try arena(mut heap, 64) mut items=try buffer_reserve(u8,mut space,1)
             try buffer_push(mut items,7 as u8)
             let reference=try at(u8,items,0) let copied=reference
             arena_reset(mut space) assert_eq(copied,7 as u8) return

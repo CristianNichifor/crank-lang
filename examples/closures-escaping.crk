@@ -14,7 +14,8 @@ fn apply(f: ref own fn(i32) -> i32, x: i32) -> i32 {
 }
 
 fn exercise() -> Error!i32 {
-    mut space = try arena(256)
+    mut heap = system_allocator()
+    mut space = try arena(mut heap, 256)
     let add3 = try make_adder(mut space, 3)
     let scale: i32 = 10
     let times = try closure_in(mut space, fn [copy scale](x: i32) -> i32 {

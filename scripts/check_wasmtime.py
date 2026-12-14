@@ -191,7 +191,8 @@ fn forward(values:[]Buffer(u8))->Error!ref Buffer(u8){return head(values)}
 fn bytes(value:ref Buffer(u8))->[]u8{return view(value)}
 type Summary{length:usize,digest:u32}
 fn work()->Error!Summary using IO {
-    let input=try read_stdin()
+    mut heap = system_allocator()
+    let input=try read_stdin(mut heap)
     mut items=try reserve(Buffer(u8),1) try buffer_push(mut items,move input)
     let view=view(items) let first=try forward(view[0..1])
     let borrowed=bytes(first)
@@ -213,28 +214,28 @@ fn main(host:Host)->Error!void {
 FIXED_NESTED_SOURCE = '''import "core:map"
 import "core:owned_list"
 import "core:set"
-import "core:arena_text"
+import "core:text"
 import "core:text" as core_text
 import "base:mem"
 error Error { include mem.ArenaError, include mem.PopError, include map.Error, include core_text.Error }
 fn work()->Error!i32 {
     mut raw=BACKING mut a=try arena_from_slice(mut raw)
-    mut table=try map.new_in(i32,mut a,1)
+    mut table=try map.new(i32,mut a,1)
     mut key:u8=0 while key<3 {
         try map.add(i32,mut table,view([1]u8{97+key}),key as i32)
         key+=1
     }
     assert_eq(try map.get(i32,mut table,view([1]u8{99})),2)
-    mut list=try owned_list.with_capacity_in(Buffer(u8),mut a,0)
+    mut list=try owned_list.with_capacity(Buffer(u8),mut a,0)
     mut child=try buffer_reserve(u8,mut a,1) try buffer_push(mut child,11 as u8)
     try owned_list.push(Buffer(u8),mut list,move child)
     let item=try owned_list.pop(Buffer(u8),mut list) assert_eq(item[0],11 as u8)
-    mut words=try set.create_in(mut a,1)
+    mut words=try set.create(mut a,1)
     assert(try set.insert(mut words,view([1]u8{120})))
     assert(set.has(mut words,view([1]u8{120})))
-    let text=try arena_text.from_slice(mut a,view([2]u8{65,66}))
-    let bytes=core_text.into_bytes(move text) assert_eq(bytes[1],66 as u8)
-    mut bb=try allocator_bytebuf_with_capacity(mut a,0)
+    let word=try text.from_slice(mut a,view([2]u8{65,66}))
+    let bytes=core_text.into_bytes(move word) assert_eq(bytes[1],66 as u8)
+    mut bb=try bytebuf_with_capacity(mut a,0)
     try bytebuf_append_slice(mut bb,view([1]u8{42}))
     let out=bytebuf_into_bytes(move bb) let answer=out[0] as i32
     arena_reset(mut a) return answer
@@ -249,16 +250,21 @@ export extern "C" fn live()->usize {return live_allocations()}
 WASI_FILES = 'tests/fixtures/wasi-files.crk'
 WASI_CASES = [
     ('rplain.txt', b'plain\n\n'), ('fsub/deep.txt', b'deep\n\n'), ('dsub', b'deep\n\n'), ('lsub', b'fdeep.txt\nlup\n\n'),
-    ('cplain.txt', b'new\n\n'), ('csub/made', b'new\n\n'), ('nmade', b'\n'), ('nplain.txt', b'Failure.AlreadyExists\n'),
+    ('cplain.txt', b'new\n\n'), ('csub/made', b'new\n\n'), ('nmade', b'new\n\n'), ('nplain.txt', b'Failure.AlreadyExists\n'),
     ('rmissing', b'Failure.NotFound\n'), ('rsub', b'Failure.IsDirectory\n'), ('rplain.txt/x', b'Failure.NotDirectory\n'),
-    ('r../outside/secret', b'Failure.PermissionDenied\n'), ('r/etc/passwd', b'Failure.PermissionDenied\n'),
-    ('c../outside/secret', b'Failure.PermissionDenied\n'), ('rlink', b'Failure.SymbolicLink\n'), ('flink', b'Failure.SymbolicLink\n'),
+    ('r../outside/secret', b'Failure.NotGranted\n'), ('r/etc/passwd', b'Failure.NotGranted\n'),
+    ('c../outside/secret', b'Failure.PathEscapes\n'), ('rlink', b'Failure.SymbolicLink\n'), ('flink', b'Failure.SymbolicLink\n'),
     ('clink', b'Failure.SymbolicLink\n'), ('rsub/up/secret', b'Failure.SymbolicLink\n'), ('dsub/up', b'Failure.SymbolicLink\n'),
+    ('pplain.txt', b'next\n\n'), ('plink', b'Failure.SymbolicLink\n'), ('psub/up/secret', b'Failure.SymbolicLink\n'), ('knew', b'\n'),
+    ('xplain.txt', b'\n'), ('xsub/up', b'\n'), ('xsub/up/secret', b'Failure.SymbolicLink\n'), ('zsub', b'Failure.NotEmpty\n'),
+    ('mplain.txt>sub/deep.txt', b'\n'), ('mplain.txt>sub/up/secret', b'Failure.SymbolicLink\n'), ('s', b'Failure.SyncUnsupported\n'),
+    ('aplain.txt', b'plain\nmore\n\n'), ('amade', b'more\n\n'),
 ]
 
 
 # Programs that get their sample folder in the first round and no folder in the second.
-SHOWCASES = {'applications/link_check/main.crk': ([], 1), 'applications/search/main.crk': (['pump'], 0)}
+SHOWCASES = {'applications/link_check/main.crk': ([], 1), 'applications/search/main.crk': (['pump'], 0),
+             'applications/kv/main.crk': (['plants.kv', 'list'], 0)}
 
 
 def showcase_rounds(root, source):

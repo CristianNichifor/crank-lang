@@ -18,8 +18,9 @@ pub error ParserError {
 // Every node owns a Text (empty except references and bindings).
 pub type Node { kind: u8, name: text.Text, left: usize, right: usize, value: u64 }
 fn append(nodes: mut owned_list.List(Node), kind: u8, name: []u8, left: usize, right: usize, value: u64) -> ParserError!usize {
+    mut heap = system_allocator()
     let index = nodes.storage.len
-    let owned = try text.from_slice(name)
+    let owned = try text.from_slice(mut heap, name)
     try owned_list.push(Node, mut nodes, Node { kind: kind, name: move owned, left: left, right: right, value: value })
     return index
 }
@@ -50,7 +51,8 @@ fn expression(tokens: []Token, pos: mut usize, nodes: mut owned_list.List(Node))
     return left
 }
 export fn parse(tokens: []Token) -> ParserError!owned_list.List(Node) {
-    mut nodes = try owned_list.new(Node)
+    mut heap = system_allocator()
+    mut nodes = try owned_list.new(Node, mut heap)
     mut pos: usize = 0
     while pos < tokens.len {
         if tokens[pos].kind != 7 { fail ParserError.ExpectedLet }

@@ -3,8 +3,9 @@ import "core:text"
 import "core:code_points"
 
 fn run() -> text.Error!usize {
+    mut heap = system_allocator()
     let raw = [2]u8 {97, 98}
-    let t = try text.from_slice(raw)
+    let t = try text.from_slice(mut heap, raw)
     let cps = code_points.of(t)
     let moved = move t
     mut n: usize = 0

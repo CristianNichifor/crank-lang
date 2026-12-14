@@ -39,11 +39,11 @@ The caller must supply equality that is reflexive, symmetric and transitive, wit
 The libraries use separate chaining and geometric bucket growth with exact-size fallback. A fixed hash can produce O(n) chains; no collision-resistance or worst-case constant-time guarantee is made. Copyable key copies are ordinary typed copies, never raw padding-based hashing.
 Owning keys transfer through typed moves. Removal may change internal order; no iteration order is exposed.
 
-`new_in`, `add_in` and `set_in` select an explicit allocation provider for fresh storage. Existing slabs retain their own allocation domain when grown. Rehash failure preserves logical entries and may retain private spare capacity. OOM and duplicate/missing-key behavior follow core.map; keys do not undergo UTF-8 validation because K is not restricted to text.
+`new(K, V, P, mut a, buckets)` puts the map in `a`. `add` and `set` take no allocator: new buckets, entries and the scratch space of a rehash go where the map is. Rehash failure preserves logical entries and may retain private spare capacity. OOM and duplicate/missing-key behavior follow core.map; keys do not undergo UTF-8 validation because K is not restricted to text.
 
 ## Key ownership
 
-`add`, `set`, `add_in` and `set_in` consume an offered key. A successful insertion
+`add` and `set` consume an offered key. A successful insertion
 moves it into the entry. A duplicate/error path destroys the offered owner once;
 `set` also destroys the redundant offered key when updating an existing entry.
 Set insertion follows the same rule, including duplicate insertion returning

@@ -1,0 +1,16 @@
+// expect: E305
+// The function value leads to the C function.
+
+error Error { include task.Error }
+
+extern "C" fn abs(x: i32) -> i32;
+
+fn mag(x: i64) -> i64 { unsafe { return abs(x as i32) as i64 } }
+fn call_value(f: fn(i64) -> i64, x: i64) -> i64 { return f(x) }
+fn work() -> Error!void {
+
+    try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
+        let a = try spawn tasks, call_value(mag, 2)
+    }
+}
+fn main() { work() catch |e| print(error_message(e)) }

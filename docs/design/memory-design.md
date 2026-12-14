@@ -15,7 +15,7 @@ without a citation is a decision or a plan, not a description of what exists.
 | # | Decision |
 | --- | --- |
 | D1 | `base:` holds the allocator primitives that need no OS: the `Allocator` authority, fixed-region `Arena`, `Buffer`, `Slab`/`Id`, slices, `E!T`, and a pool over an explicit allocator. |
-| D2 | The system heap and the hosted `arena(bytes)` are `core:mem`: they need a host or a libc, so `base:` never names them. |
+| D2 | The system heap and the hosted `arena(mut heap, bytes)` are `core:mem`: they need a host or a libc, so `base:` never names them. |
 | D3 | Allocators are explicit arguments, spelled `allocator: mut Allocator`. There is no implicit allocator context and none will be added through `using`. |
 | D4 | A resource profile is chosen at build time. It fixes which providers a program may reach and the memory bound. It never changes which domain releases a live block. |
 | D5 | Three profiles: `hosted`, `bounded`, `freestanding`. One user-facing bound option, `--memory-limit <bytes with units>`, on every backend; `--wasm-memory-pages` stays as an alias. |
@@ -27,8 +27,9 @@ without a citation is a decision or a plan, not a description of what exists.
 
 ### Providers and the system heap
 
-- `buffer`, `buffer_fill`, `buffer_reserve`, `clone` and `slab_reserve` name their
-  allocator (D3); none falls back to the system heap. The system heap has process
+- `buffer`, `buffer_fill`, `buffer_reserve`, `clone`, `slab_reserve`,
+  `bytebuf_with_capacity`, `read_stdin` and `arena` name their allocator (D3), as do
+  all library constructors; none falls back to the system heap. The system heap has process
   or Wasm-instance lifetime.
 - Native C calls `malloc` (`runtime/c/c_runtime.h:171`). Clang Wasm keeps a free list
   of `{size, next, free}` blocks over linear memory (`runtime/c/c_runtime.h:123`).
@@ -41,7 +42,7 @@ without a citation is a decision or a plan, not a description of what exists.
 - `Arena`, `Allocator`, `SystemAllocator` and `NativeAllocator` are
   builtin types (`crank_lang/frontend/frontend.py:234`); the four form the closed provider set
   (`crank_lang/frontend/frontend.py:252`).
-- `arena(bytes)` takes its backing from the default allocator
+- `arena(mut heap, bytes)` takes its backing from the system allocator it is given
   (`runtime/c/c_arena_runtime.h:93`). `arena_from_slice(mut backing)` borrows a local
   `[N]u8` and allocates nothing (`crank_lang/frontend/frontend.py:1690`,
   `runtime/c/c_arena_runtime.h:102`, `docs/reference/fixed-regions.md:5`).
@@ -67,7 +68,7 @@ without a citation is a decision or a plan, not a description of what exists.
   (`crank_lang/frontend/frontend.py:1657`).
 - Core library entry points already take the authority as an argument:
   `core/owned_list.crk:61`, `core/map.crk:268`, `core/key_map.crk:211`,
-  `core/set.crk:47`, `core/arena_text.crk:7`, `core/arena_bytebuf.crk:5`.
+  `core/set.crk:47`.
 - There is no ambient routing: no `using` allocator, no vtable, no user
   deallocator ABI (`docs/reference/allocator-authority.md:25`).
 - The language does have one implicit mechanism: `using C` passes a context
@@ -124,12 +125,13 @@ the freestanding profile.**
 | Primitive | Collection | Reason |
 | --- | --- | --- |
 | `Allocator` (borrowed authority) | `base:` | A type and a calling rule; no storage of its own |
-| `buffer`, `buffer_fill`, `buffer_reserve`, `clone`, `slab_reserve`, `allocator_bytebuf_with_capacity` | `base:` | Work with any provider, including a fixed region |
-| `Arena`, `arena_from_slice`, `arena_reserve`, `arena_remaining`, `arena_reset` | `base:` | Fixed backing needs no heap (`docs/reference/fixed-regions.md:5`) |
+| `buffer`, `buffer_fill`, `buffer_reserve`, `clone`, `slab_reserve`, `bytebuf_with_capacity` | `base:` | Work with any provider, including a fixed region |
+| `Arena`, `arena_from_slice`, `arena_remaining`, `arena_reset` | `base:` | Fixed backing needs no heap (`docs/reference/fixed-regions.md:5`) |
 | `Buffer`, `ByteBuf`, slices, `E!T`, `Slab`/`Id` when merged | `base:` | Storage shapes; their fresh storage comes from the authority passed in |
 | Pool, FixedBuffer | `base:pool`, `base:fixed_buffers` | Their storage comes from the allocator passed in |
+| `allocator_of(mut owner)` | `base:` | The allocator of an existing block; it opens no new source of storage |
 | `system_allocator()`, `SystemAllocator` | `core:mem` | `malloc` on native, `memory.grow` on Wasm |
-| `arena(bytes)` | `core:mem` | Its backing is a system allocation (`runtime/c/c_arena_runtime.h:93`) |
+| `arena(mut heap, bytes)` | `core:mem` | Its backing is a system allocation (`runtime/c/c_arena_runtime.h:93`) |
 | `native_allocator`, `NativeAllocator` | `vendor:` wrappers only, when one ships | Needs `unsafe` and a C descriptor (`crank_lang/frontend/frontend.py:1657`) |
 
 Module rules that bear on this design (owner decisions, 2026-12-10; none is
@@ -173,8 +175,8 @@ Mapping of today's files, for planning only:
 | --- | --- |
 | `core/pool.crk` | `base:pool`; rule 1 holds |
 | `core/owned_list.crk`, `core/map.crk`, `core/key_map.crk`, `core/set.crk`, `core/key_set.crk` | `core:collections/<name>`, for example `core:collections/map`; their `_in` functions already satisfy rule 2 |
-| `core/text.crk`, `core/arena_text.crk`, `core/utf8.crk` | `core:text` |
-| `core/bytes.crk`, `core/bytebuf.crk`, `core/arena_bytebuf.crk` | `core:bytes` |
+| `core/text.crk`, `core/utf8.crk` | `core:text` |
+| `core/bytes.crk`, `core/bytebuf.crk` | `core:bytes` |
 | `core/io.crk` | `core:io` |
 
 ## D3: explicit allocator arguments
@@ -262,7 +264,7 @@ fail.
 
 | Operation | Form |
 | --- | --- |
-| Create storage: `arena`, `arena_from_slice`, `buffer`, `buffer_reserve`, `buffer_fill`, `clone`, `arena_reserve`, `slab_reserve`, every library constructor | `E!T`, `try` at the call |
+| Create storage: `arena`, `arena_from_slice`, `buffer`, `buffer_reserve`, `buffer_fill`, `clone`, `slab_reserve`, every library constructor | `E!T`, `try` at the call |
 | Append to an existing container: `buffer_push`, ByteBuf appends, `slab_push`, map and set insert | `E!T`, `try` at the call |
 | Trap (bounds, overflow, stale arena token) | no unwinding; the instance is not reused, unchanged (`docs/reference/arenas.md:77`) |
 

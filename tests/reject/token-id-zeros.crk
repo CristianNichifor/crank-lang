@@ -1,0 +1,15 @@
+// expect: E249
+// The zeros of a buffer are no ids: only slab_push makes one.
+import "base:mem"
+
+type Row { value: i64 }
+
+fn zero(comptime T: Type) -> mem.Error!T {
+    mut heap = system_allocator()
+    let zeros = try buffer(T, mut heap, 1)
+    return zeros[0]
+}
+
+fn main() -> mem.Error!void {
+    print(id_index(try zero(Id(Row))))
+}

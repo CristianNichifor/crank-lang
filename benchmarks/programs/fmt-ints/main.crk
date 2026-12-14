@@ -54,7 +54,8 @@ fn rounds(data: []u8) -> Error!usize {
 }
 
 fn report() -> Error!i32 using IO {
-    let input = try read_stdin()
+    mut heap = system_allocator()
+    let input = try read_stdin(mut heap)
     let n = try rounds(input)
     print(try run(n))
     return 0

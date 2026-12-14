@@ -1,0 +1,6 @@
+// expect: E708
+const CANCEL: task.Cancel = 1
+
+fn main() -> task.Error!void {
+    try task.check(CANCEL)
+}

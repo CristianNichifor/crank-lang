@@ -64,9 +64,10 @@ fn report(name: str, total: Total) {
 }
 
 fn main(host: Host) -> io.Error!i32 {
+    mut heap = system_allocator()
     mut totals = [3]Total { repeat Total { count: 0, millis: 0 } }
     with IO = stdio(host) {
-        let text = try io.read_all()
+        let text = try io.read_all(mut heap)
         summarise(mut totals, text)
     }
     report("INFO", totals[0])

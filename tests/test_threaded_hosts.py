@@ -20,21 +20,22 @@ error Error { include mem.ArenaError, TwoOwners = "an arena of two owners", Even
 error E { Arena, Odd, Full = "no memory left" }
 
 fn fill(space: mut Arena, n: i32) -> Error!i64 {
-    mut b = try arena_reserve(mut space, i32, 4)
+    mut b = try buffer_reserve(i32, mut space, 4)
     for i in 0 as i32..4 { try buffer_push(mut b, n + i) }
     mut s: i64 = 0
     for x in b { s += x as i64 }
     return s
 }
-fn heap_arena(n: i32) -> Error!i64 { mut space = try arena(1024) return try fill(mut space, n) }
+fn heap_arena(n: i32) -> Error!i64 { mut heap = system_allocator() mut space = try arena(mut heap, 1024) return try fill(mut space, n) }
 fn local_arena(n: i32) -> Error!i64 {
     mut backing = [256]u8 { repeat 0 }
     mut space = try arena_from_slice(mut backing)
     return try fill(mut space, n)
 }
 fn nested(n: i32) -> Error!void {
+    mut heap = system_allocator()
     if n == 0 { return }
-    mut space = try arena(64)
+    mut space = try arena(mut heap, 64)
     try nested(n - 1)
     if arena_remaining(mut space) != 64 { fail Error.TwoOwners }
 }
@@ -125,10 +126,11 @@ int main(int count, char **arguments) {
 TASKS = '''import "base:mem"
 pub error Error { include mem.ArenaError, include mem.Error }
 fn part(n: i64) -> Error!i64 {
+    mut heap = system_allocator()
     mut sum: i64 = 0
     for k in 0 as i64..200 {
-        mut space = try arena(512)
-        mut b = try arena_reserve(mut space, i64, 4)
+        mut space = try arena(mut heap, 512)
+        mut b = try buffer_reserve(i64, mut space, 4)
         try buffer_push(mut b, n + k)
         sum += b[0]
     }
@@ -145,10 +147,10 @@ fn pooled(n: i64) -> Error!i64 {
     }
     return sum
 }
-fn all() -> Error!i64 {
+fn all(executor: task.Executor) -> Error!i64 {
     mut sum: i64 = 0
     for round in 0 as i64..50 {
-        try task_scope s = task.scope(task.sequential(), task.Policy.join_all) {
+        try task_scope s = task.scope(executor, task.Policy.join_all) {
             let a = try spawn s, part(round)
             let b = try spawn s, pooled(1)
             let c = try spawn s, pooled(2)
@@ -161,7 +163,7 @@ fn all() -> Error!i64 {
     }
     return sum
 }
-export extern "C" fn tasks() -> i64 { return all() catch -1 }
+export extern "C" fn tasks(host: Host) -> i64 { return all(task.parallel(host)) catch -1 }
 '''
 
 TASK_HOST = r'''
@@ -224,8 +226,9 @@ PROVIDED = '''import "base:mem"
 pub error Error { include mem.ArenaError, include mem.Error }
 extern "C" allocator storage;
 fn fill(n: i32) -> Error!i64 {
-    mut space = try arena(256)
-    mut own = try arena_reserve(mut space, i32, 2)
+    mut heap = system_allocator()
+    mut space = try arena(mut heap, 256)
+    mut own = try buffer_reserve(i32, mut space, 2)
     try buffer_push(mut own, n)
     unsafe {
         mut p = try native_allocator(storage)
@@ -279,7 +282,7 @@ fn carve(base: usize, bytes: usize, n: i32) -> Error!usize {
     let half = try check(n)
     unsafe {
         mut space = try arena_from_address(base, bytes)
-        mut b = try arena_reserve(mut space, i32, 4)
+        mut b = try buffer_reserve(i32, mut space, 4)
         try buffer_push(mut b, half)
         return arena_remaining(mut space) + b[0] as usize
     }
@@ -319,8 +322,9 @@ MIXED = '''import "base:mem"
 error Error { include mem.ArenaError, include task.Error, From = "from NAME" }
 error E { Full = "no memory left", Odd }
 fn filled(n: i32) -> Error!i64 {
-    mut space = try arena(256)
-    mut b = try arena_reserve(mut space, i32, 4)
+    mut heap = system_allocator()
+    mut space = try arena(mut heap, 256)
+    mut b = try buffer_reserve(i32, mut space, 4)
     try buffer_push(mut b, n)
     return b[0] as i64
 }
@@ -334,9 +338,9 @@ fn pooled(n: i64) -> Error!i64 {
     for k in 0 as i64..40 { mut b = try buffer(i64, mut heap, 4) b[1] = n + k sum += b[0] + b[1] }
     return sum
 }
-fn both(n: i64) -> Error!i64 {
+fn both(executor: task.Executor, n: i64) -> Error!i64 {
     mut sum: i64 = 0
-    try task_scope s = task.scope(task.sequential(), task.Policy.join_all) {
+    try task_scope s = task.scope(executor, task.Policy.join_all) {
         let a = try spawn s, pooled(n)
         let b = try spawn s, pooled(n)
         sum = try task.join(move a) + try task.join(move b)
@@ -349,7 +353,7 @@ export extern "C" fn NAME_job(n: i32) -> E!i64 {
     if length > 0 { fail E.Odd }
     return 0
 }
-export extern "C" fn NAME_tasks(n: i64) -> i64 { return both(n) catch -1 }
+export extern "C" fn NAME_tasks(host: Host, n: i64) -> i64 { return both(task.parallel(host), n) catch -1 }
 export extern "C" fn NAME_take(bytes: usize) -> E!u64 {
     mut heap = system_allocator()
     let b = buffer(u8, mut heap, bytes) catch |_e| { fail E.Full }
@@ -480,7 +484,7 @@ class ThreadedHosts(unittest.TestCase):
                 self.assertEqual(run(self.host(output, TASK_HOST, compiler, sanitizer, *flags)), "4285000 0\n")
 
     def test_a_threads_program_without_exports(self):
-        source = TASKS.replace('export extern "C" fn tasks()', "fn tasks()") + "fn main() { print(tasks()) }\n"
+        source = TASKS.replace('export extern "C" fn', "fn") + "fn main(host: Host) { print(tasks(move host)) }\n"
         output = self.build("program", source, "--release", "--threads", "4")
         self.assertIn("uni_task_group(u_", (output / "module.c").read_text())
         for sanitizer in SANITIZERS:

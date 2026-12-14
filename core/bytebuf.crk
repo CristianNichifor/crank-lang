@@ -2,12 +2,13 @@ module core.bytebuf
 
 import "base:mem"
 
-export fn new() -> mem.Error!ByteBuf {
-    return with_capacity(0)
+// The builder stays in allocator when it grows, and into_bytes keeps it there.
+export fn new(allocator: mut Allocator) -> mem.Error!ByteBuf {
+    return with_capacity(mut allocator, 0)
 }
 
-export fn with_capacity(requested: usize) -> mem.Error!ByteBuf {
-    return try bytebuf_with_capacity(requested)
+export fn with_capacity(allocator: mut Allocator, requested: usize) -> mem.Error!ByteBuf {
+    return bytebuf_with_capacity(mut allocator, requested)
 }
 
 // Reserve room for additional bytes beyond the current initialized prefix.

@@ -1,0 +1,13 @@
+// expect: E304
+// Nothing says what else writes behind a C pointer.
+import "base:c"
+
+error Error { include task.Error }
+
+fn len(p: Ptr(u8)) -> usize { return 1 }
+fn go(p: Ptr(u8)) -> Error!void {
+    try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
+        let a = try spawn tasks, len(p)
+    }
+}
+fn main() { print(1) }

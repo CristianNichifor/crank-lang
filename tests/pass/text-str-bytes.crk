@@ -6,7 +6,8 @@ fn pick(flag: bool) -> str {
 }
 
 fn round_trip(s: str) -> core_text.Error!usize {
-    mut text = try core_text.from_slice(core_text.bytes(s))
+    mut heap = system_allocator()
+    mut text = try core_text.from_slice(mut heap, core_text.bytes(s))
     assert(core_text.eq_slice(mut text, core_text.bytes(pick(true))))
     assert_eq(core_text.hash_unstable(mut text), core_text.hash_bytes_unstable(core_text.bytes(s)))
     let owned = core_text.into_bytes(move text)

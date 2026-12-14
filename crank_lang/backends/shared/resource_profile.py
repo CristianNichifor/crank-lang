@@ -5,7 +5,7 @@ import json
 
 from crank_lang.frontend.frontend import (
     BUFFER_INDEXED_MUTATION_INTRINSICS, BUFFER_MUTATION_INTRINSICS,
-    ALLOCATOR_FORMS, ALLOCATOR_NAMES, BYTEBUF_INTRINSICS, Fault, Ty, expression_children, NUMERIC_INTRINSICS,
+    ALLOCATOR_FORMS, ALLOCATOR_NAMES, ARENA_FORMS, BYTEBUF_INTRINSICS, Fault, Ty, expression_children, NUMERIC_INTRINSICS,
 )
 from crank_lang.semantics.drop_calls import DropCalls
 
@@ -16,9 +16,9 @@ _PURE_INTRINSICS = {"assert", "assert_eq", "fail", "sqrt", "bytes_move", "load_l
 _ALLOCATION_INTRINSICS = {
     "buffer", "buffer_fill", "buffer_reserve", "clone", "live_allocations",
     "slab_reserve", "slab_push", "slab_clear",
-    "arena", "arena_reserve", "arena_remaining", "arena_reset",
+    "arena", *ARENA_FORMS.values(), "arena_remaining", "arena_reset",
 } | (BUFFER_MUTATION_INTRINSICS - BUFFER_INDEXED_MUTATION_INTRINSICS)
-_HOST_INTRINSICS = {"print", "read_stdin", "write_stdout", "write_stderr", "host_file_open", "host_file_read", "host_file_write", "host_file_close", "host_stdin_read", "host_dir_open", "host_dir_open_file", "host_dir_list", "__time_monotonic_ns",
+_HOST_INTRINSICS = {"print", "read_stdin", "write_stdout", "write_stderr", "host_path_open", "host_file_sync", "host_dir_create", "host_dir_change", "host_dir_rename", "host_dir_mode", "host_file_read", "host_file_read_at", "host_file_write", "host_file_close", "host_stdin_read", "host_dir_open", "host_dir_open_file", "host_dir_list", "__time_monotonic_ns",
                     "allocator_read_stdin", "allocator_read_file", "os.args", "os.env"}
 PROFILE_ARTIFACT = "module.profile.json"
 MEMORY_ARTIFACT = "module.memory.json"
@@ -363,13 +363,14 @@ def _prepare_fixed_regions(ir):
         if info.get('type') not in {Ty('Arena'), Ty('Allocator')}: reject(node, "unknown or System allocation authority")
         if info.get('kind') == 'parameter':
             if not info.get('mutable'): reject(node, "Arena authority parameter is not mutable")
+        elif info.get('type') == Ty('Allocator'): pass  # allocator_of: its owner's allocator was checked where the owner was made
         elif info.get('kind') != 'local' or ('arena_backing_binding' not in info
                                              and not info.get('arena_device_region')):
             reject(node, "Arena authority is not proven to use fixed backing")
     allowed = _PURE_INTRINSICS | BUFFER_MUTATION_INTRINSICS | {
         "arena_from_slice", "arena_from_address", "arena_reserve", "arena_remaining", "arena_reset", "buffer_capacity", "live_allocations",
-        *ALLOCATOR_FORMS.values(), "allocator_bytebuf_with_capacity", "slab_push", "slab_clear", "id_index", "identity_token"}
-    allowed |= BYTEBUF_INTRINSICS - {"bytebuf_with_capacity"}
+        "allocator_of", *ALLOCATOR_FORMS.values(), "allocator_bytebuf_with_capacity", "slab_push", "slab_clear", "id_index", "identity_token"}
+    allowed |= (BYTEBUF_INTRINSICS - {"bytebuf_with_capacity"}) | set(ARENA_FORMS.values())
     for name in pending:
         current = ir.functions[name]
         if name in roots:

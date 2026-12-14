@@ -1,0 +1,247 @@
+"""applications/kv: a key-value store in one file that survives a cut at every byte."""
+from pathlib import Path
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+import unittest
+import zlib
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "scripts"))
+
+from check_wasi import wasi_command  # noqa: E402
+from crank_lang.backends.shared.wasi_target import WASI_MODULE, wasm_imports  # noqa: E402
+from crank_lang.frontend.frontend import Fault  # noqa: E402
+from crank_lang.frontend.modules import compile_path  # noqa: E402
+from crank_lang.ir.ir import lower  # noqa: E402
+
+APPLICATION = ROOT / "applications/kv"
+BACKENDS = ("clang", "direct")
+MAGIC = b"crank-kv 1\n"
+DROPPED = "kv: dropped an unfinished write at the end of the store\n"
+DAMAGED = "kv: the store is damaged; nothing was changed\n"
+LOCKED = "kv: another kv is writing to this store, or one was stopped; delete the .lock file if none is running\n"
+CALLS = {"fd_write", "fd_read", "fd_pread", "path_open", "path_filestat_get", "fd_filestat_get", "fd_filestat_set_size", "fd_prestat_get",
+         "fd_prestat_dir_name", "fd_close", "fd_sync", "path_rename", "path_unlink_file", "args_get", "args_sizes_get", "proc_exit"}
+
+
+def record(key, value=b"", deleted=False):
+    """One record of the format, made without the program."""
+    body = key + value
+    head = struct.pack("<III", len(key) | (deleted << 31), len(value), zlib.crc32(body))
+    return struct.pack("<I", zlib.crc32(head)) + head + body
+
+
+def crank(*arguments, cwd=ROOT):
+    return subprocess.run([sys.executable, str(ROOT / "crank"), *map(str, arguments)], cwd=cwd, stdin=subprocess.DEVNULL,
+                          capture_output=True, text=True, timeout=300)
+
+
+@unittest.skipUnless(shutil.which("clang") and shutil.which("node"), "needs clang and node")
+class StoreTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        scratch = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(scratch.cleanup)
+        cls.folder = Path(scratch.name)
+        wasm = {backend: ("--target", "wasm", "--wasm-backend", backend) for backend in BACKENDS}
+        for name, options in (("native", ("--target", "native")), *((b, wasm[b]) for b in BACKENDS),
+                              *((f"{b}-wasi", (*wasm[b], "--wasi")) for b in BACKENDS)):
+            built = crank("build", APPLICATION / "main.crk", "--release", *options, "-o", cls.folder / name)
+            assert built.returncode == 0, built.stderr
+
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.root = Path(scratch.name)
+        self.store = self.root / "s.kv"
+
+    ALL = ("interpreter", "native", *BACKENDS, *(f"{b}-wasi" for b in BACKENDS))
+
+    def command(self, way, words):
+        if way == "native": return [self.folder / "native/program", *words]
+        if way == "interpreter":
+            return [sys.executable, ROOT / "crank", "run", "--steps", "20000000", APPLICATION / "main.crk", "--", *words]
+        if way.endswith("-wasi"): return wasi_command(self.folder / way / "module.wasm", list(words), folder=self.root)
+        return ["node", ROOT / "runtime/js/wasm-call.mjs", self.folder / way, "__run", *words]
+
+    def kv(self, way, *words, given=b""):
+        """Status, output and what the program says about it."""
+        run = subprocess.run([str(word) for word in self.command(way, ("s.kv", *words))], cwd=self.root, input=given,
+                             capture_output=True, timeout=120)
+        # Node warns about node:wasi.
+        said = [line for line in run.stderr.decode().splitlines(True) if line.startswith("kv: ")]
+        return run.returncode, run.stdout.decode(), "".join(said)
+
+    def test_every_command_and_the_same_bytes_on_every_backend(self):
+        for way in self.ALL:
+            with self.subTest(way):
+                self.store.unlink(missing_ok=True)
+                self.assertEqual(self.kv(way, "list"), (2, "", "kv: no such file or directory\n"))
+                for words, *expected in (
+                        (("set", "tulip", "red"), 0, "", ""), (("set", "rose", "white, or not"), 0, "", ""),
+                        (("set", "tulip", "yellow"), 0, "", ""), (("get", "tulip"), 0, "yellow\n", ""),
+                        (("list",), 0, "rose\ntulip\n", ""), (("delete", "rose"), 0, "", ""),
+                        (("get", "rose"), 1, "", "kv: no such key\n"), (("delete", "rose"), 1, "", "kv: no such key\n")):
+                    self.assertEqual(self.kv(way, *words), tuple(expected), words)
+                self.assertEqual(self.store.read_bytes(), MAGIC + record(b"tulip", b"red") + record(b"rose", b"white, or not")
+                                 + record(b"tulip", b"yellow") + record(b"rose", deleted=True))
+                lines = b"set a 1\nget a\nget tulip\ndelete tulip\nget none\nset e \nset b two words"
+                self.assertEqual(self.kv(way, "batch", given=lines), (1, "1\nyellow\n", "kv: line 5: no such key\n"))
+                self.assertEqual(self.kv(way, "compact"), (0, "", ""))
+                self.assertEqual(self.store.read_bytes(), MAGIC + record(b"a", b"1") + record(b"b", b"two words") + record(b"e"))
+                self.assertEqual([path.name for path in self.root.iterdir()], ["s.kv"])
+
+    def test_a_cut_at_every_byte_of_the_last_record_loses_that_record_alone(self):
+        kept = MAGIC + record(b"tulip", b"red") + record(b"rose", b"white")
+        last = record(b"tulip", b"yellow")
+        for way in self.ALL:
+            # The others get a cut in each part of the record.
+            cuts = range(len(last)) if way in ("native", "direct-wasi") else (0, 1, 15, 16, 20, 21, len(last) - 1)
+            for cut in cuts:
+                with self.subTest(way, cut=cut):
+                    self.store.write_bytes(kept + last[:cut])
+                    self.assertEqual(self.kv(way, "get", "tulip"), (0, "red\n", ""))
+                    self.assertEqual(self.store.stat().st_size, len(kept) + cut)
+                    self.assertEqual(self.kv(way, "set", "new", "1"), (0, "", DROPPED if cut else ""))
+                    self.assertEqual(self.store.read_bytes(), kept + record(b"new", b"1"))
+
+    def test_zeros_at_the_end_are_an_unfinished_write(self):
+        kept = MAGIC + record(b"tulip", b"red")
+        for way in self.ALL:
+            for zeros in (1, 16, 5000) if way != "native" else (1, 15, 16, 17, 4096, 3_000_000):
+                with self.subTest(way, zeros=zeros):
+                    self.store.write_bytes(kept + bytes(zeros))
+                    self.assertEqual(self.kv(way, "list"), (0, "tulip\n", ""))
+                    self.assertEqual(self.kv(way, "delete", "tulip"), (0, "", DROPPED))
+                    self.assertEqual(self.store.read_bytes(), kept + record(b"tulip", deleted=True))
+
+    def test_every_changed_byte_is_damage_and_nothing_is_written(self):
+        first, rest = record(b"tulip", b"red"), record(b"rose", b"white")
+        whole = MAGIC + first + rest
+        for way in self.ALL:
+            places = range(len(MAGIC), len(whole)) if way == "native" else (len(MAGIC) + 5, len(whole) - 1)
+            for at in places:
+                for changed in (whole[at] ^ 1, whole[at] ^ 0x80) if way == "native" else (whole[at] ^ 1,):
+                    bytes_ = whole[:at] + bytes([changed]) + whole[at + 1:]
+                    with self.subTest(way, at=at, changed=changed):
+                        self.store.write_bytes(bytes_)
+                        for words in (("get", "rose"), ("set", "new", "1"), ("compact",)):
+                            self.assertEqual(self.kv(way, *words), (2, "", DAMAGED))
+                        self.assertEqual(self.store.read_bytes(), bytes_)
+        self.store.write_bytes(b"hello")
+        self.assertEqual(self.kv("native", "set", "a", "1"), (2, "", "kv: this file is not a store\n"))
+        self.assertEqual(self.store.read_bytes(), b"hello")
+
+    def test_one_writer_at_a_time_and_readers_at_any(self):
+        self.assertEqual(self.kv("native", "set", "a", "1"), (0, "", ""))
+        (self.root / "s.kv.lock").touch()
+        for way in self.ALL:
+            with self.subTest(way):
+                for words in (("set", "a", "2"), ("delete", "a"), ("compact",), ("batch",)):
+                    self.assertEqual(self.kv(way, *words), (2, "", LOCKED))
+                self.assertEqual(self.kv(way, "get", "a"), (0, "1\n", ""))
+        (self.root / "s.kv.lock").unlink()
+
+    def test_writers_at_the_same_time_lose_nothing_that_was_answered(self):
+        runs = [(number, subprocess.Popen([str(word) for word in self.command("native", ("s.kv", "set", f"k{number:03d}", "v" * number))],
+                                          cwd=self.root, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE))
+                for number in range(1, 60)]
+        done = []
+        for number, run in runs:
+            said = run.communicate(timeout=60)[1].decode()
+            self.assertIn((run.returncode, said), ((0, ""), (2, LOCKED)))
+            if run.returncode == 0: done.append(f"k{number:03d}\n")
+        self.assertTrue(done)
+        self.assertEqual(self.kv("native", "list"), (0, "".join(done), ""))
+
+    def test_a_killed_writer_leaves_a_store_that_opens(self):
+        """Killed in the middle of a batch, what is there is the start of what it would have written."""
+        lines = "".join(f"set k{number % 900} {'x' * (number % 97)}\n" for number in range(60_000)).encode()
+        self.assertEqual(self.kv("native", "batch", given=lines)[0], 0)
+        whole = self.store.read_bytes()
+        sizes = set()
+        for _ in range(8):
+            self.store.write_bytes(MAGIC)
+            command = [str(word) for word in self.command("native", ("s.kv", "batch"))]
+            with tempfile.TemporaryFile() as given:
+                given.write(lines)
+                given.seek(0)
+                run = subprocess.Popen(command, cwd=self.root, stdin=given, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                while run.poll() is None and self.store.stat().st_size < len(MAGIC) + 65536 * (len(sizes) + 1): pass
+                run.kill()
+                run.wait()
+            left = self.store.read_bytes()
+            self.assertTrue(whole.startswith(left))
+            sizes.add(len(left))
+            (self.root / "s.kv.lock").unlink(missing_ok=True)
+            self.assertEqual(self.kv("native", "set", "after", "1")[0], 0)
+            self.assertEqual(self.kv("native", "get", "after"), (0, "1\n", ""))
+
+    def test_a_compaction_that_stops_changes_nothing(self):
+        self.assertEqual(self.kv("native", "batch", given=b"set b 1\nset a 2\nset b 3\n")[0], 0)
+        before = self.store.read_bytes()
+        (self.root / ".crank-00000000.tmp").write_bytes(b"left by a crash")
+        self.root.chmod(0o500)
+        try:
+            status, _, said = self.kv("native", "compact")
+        finally: self.root.chmod(0o700)
+        if status == 0: self.skipTest("root may write everywhere")
+        self.assertEqual((status, said, self.store.read_bytes()), (2, "kv: permission denied\n", before))
+        self.store.chmod(0o600)
+        self.assertEqual(self.kv("native", "compact"), (0, "", ""))
+        self.assertEqual(self.store.read_bytes(), MAGIC + record(b"a", b"2") + record(b"b", b"3"))
+        self.assertEqual(self.store.stat().st_mode & 0o777, 0o600)
+
+    def test_limits(self):
+        self.assertEqual(self.kv("native", "set", "k" * 255, "x" * 100_000), (0, "", ""))
+        self.assertEqual(self.kv("native", "get", "k" * 255), (0, "x" * 100_000 + "\n", ""))
+        bad = "kv: a key is 1 to 255 bytes of UTF-8 without spaces and control characters\n"
+        for key in ("k" * 256, "", "a b", "a\nb"): self.assertEqual(self.kv("native", "set", key, "1"), (2, "", bad))
+        longest = b"set v " + b"x" * 1048576
+        self.assertEqual(self.kv("native", "batch", given=longest), (0, "", ""))
+        self.assertEqual(self.kv("native", "batch", given=longest + b"x"), (
+            2, "", "kv: line 1: a value is at most 1048576 bytes\nkv: the batch stopped there; what came before that line is kept\n"))
+        self.assertEqual(self.kv("native", "batch", given=b"\n".join([longest] * 35)), (0, "", ""))
+        self.assertEqual(self.kv("native", "batch", given=b"\n".join([longest] * 35)), (
+            2, "", "kv: line 28: a store has at most 64 MiB; compact it or delete some keys\n"
+                   "kv: the batch stopped there; what came before that line is kept\n"))
+        self.assertEqual(self.kv("native", "compact"), (0, "", ""))
+        self.assertEqual(self.store.read_bytes(), MAGIC + record(b"k" * 255, b"x" * 100_000) + record(b"v", b"x" * 1048576))
+
+    def test_the_module_asks_only_for_what_it_uses(self):
+        for backend in BACKENDS:
+            with self.subTest(backend):
+                imports = wasm_imports((self.folder / f"{backend}-wasi/module.wasm").read_bytes())
+                # Clang drops what a constant argument rules out.
+                unused = {"path_create_directory", "path_remove_directory"} if backend == "direct" else set()
+                self.assertEqual(sorted(imports), sorted((WASI_MODULE, name) for name in CALLS | unused))
+
+    def test_unit_tests_pass_on_every_backend(self):
+        run = crank("test", "--backend", "all", APPLICATION / "checks.crk")
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+
+
+class PermissionTests(unittest.TestCase):
+    def test_the_table_allows_the_program_and_no_more(self):
+        rights = ("files", "input", "output", "args")
+        line = 'project = ["files", "input", "output", "args"]'
+        for left_out in (None, *rights):
+            with tempfile.TemporaryDirectory() as folder:
+                copy = shutil.copytree(APPLICATION, Path(folder) / "kv")
+                text = (copy / "crank.toml").read_text()
+                self.assertEqual(text.count(line), 1)
+                fewer = ", ".join(f'"{right}"' for right in rights if right != left_out)
+                (copy / "crank.toml").write_text(text.replace(line, f"project = [{fewer}]"))
+                _, checker, diagnostics, _ = compile_path(copy / "main.crk")
+                self.assertEqual([found.message for found in diagnostics], [])
+                try: lower(checker)
+                except Fault as fault: self.assertEqual((left_out is not None, fault.diagnostic.code), (True, "E410"))
+                else: self.assertIsNone(left_out)
+
+
+if __name__ == "__main__":
+    unittest.main()

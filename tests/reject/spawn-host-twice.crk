@@ -1,0 +1,13 @@
+// expect: E172
+// The Host holds the streams.
+import "core:host"
+
+error Error { include task.Error }
+
+fn can(h: ref Host) -> bool { return host.can_write(h.stdout) }
+fn main(h: Host) -> Error!void {
+    try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
+        let a = try spawn tasks, can(h)
+        let b = try spawn tasks, can(h)
+    }
+}

@@ -1,7 +1,8 @@
 // expect: E311
 import "base:mem"
 fn space(bytes: usize) -> mem.Error!usize {
-    mut region = try arena(bytes)
+    mut heap = system_allocator()
+    mut region = try arena(mut heap, bytes)
     return arena_remaining(mut region)
 }
 fn main() {}

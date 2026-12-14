@@ -4,8 +4,9 @@ import "core:map" as core_map
 
 // Importing IterMut alone keeps read-only for over an Iter type working.
 fn main() -> core_map.Error!void {
+    mut heap = system_allocator()
     let word = [3]u8 {97, 98, 99}
-    mut map = try core_map.new(i32, 2)
+    mut map = try core_map.new(i32, mut heap, 2)
     for k in 0..3 {
         try core_map.add(mut map, word[0..k + 1], (k as i32) + 1)
     }

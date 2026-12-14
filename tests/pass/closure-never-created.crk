@@ -19,7 +19,8 @@ fn job(j: Job) -> i32 { return lent(j.run) + j.name }
 fn twice(x: ref own fn(u8) -> u8) -> u8 { return x(1) + x(3) }
 
 fn created() -> Error!void {
-    mut space = try arena(256)
+    mut heap = system_allocator()
+    mut space = try arena(mut heap, 256)
     let two: u8 = 2
     let double = try closure_in(mut space, fn [copy two](n: u8) -> u8 { return n * two })
     print("doubled", twice(double))

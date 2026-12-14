@@ -1,0 +1,29 @@
+// expect: E172
+// The brace of the inner scope waits for its own tasks, not for a.
+import "base:mem"
+error Error { include task.Error, include mem.Error, include mem.ArenaError }
+
+fn size_of_it(text: []u8) -> usize { return text.len }
+
+fn grown(items: Buffer(u8), size: usize) -> Error!usize {
+    mut more = move items
+    for i in 0..size { try buffer_grow(mut more, more.len + 1) try buffer_push(mut more, 2) }
+    return more.len
+}
+
+fn go() -> Error!void {
+    mut heap = system_allocator()
+    mut space = try arena(mut heap, 65536)
+    let x = try buffer_reserve(u8, mut space, 4)
+    let y = try buffer_reserve(u8, mut space, 1000)
+    try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
+        let a = try spawn tasks, grown(move x, 9000)
+        try task_scope more = task.scope(task.sequential(), task.Policy.join_all) {
+            let z = move y
+            let b = try spawn more, size_of_it("abc")
+        }
+        print(try task.join(move a))
+    }
+}
+
+fn main() { go() catch |e| print(error_message(e)) }

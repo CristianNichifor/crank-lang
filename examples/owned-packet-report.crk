@@ -40,7 +40,8 @@ fn copy_payload(data: []u8) -> Error!Buffer(u8) {
 }
 
 fn parse(data: []u8) -> Error!owned_list.List(Frame) {
-    mut frames = try owned_list.new(Frame)
+    mut heap = system_allocator()
+    mut frames = try owned_list.new(Frame, mut heap)
     mut offset: usize = 0
     while offset < data.len {
         let remaining = data.len - offset
@@ -100,7 +101,8 @@ fn summarize(batch: owned_list.List(Frame)) -> Error!PacketReport {
 }
 
 fn read_report() -> Error!PacketReport using IO {
-    let input = try read_stdin()
+    mut heap = system_allocator()
+    let input = try read_stdin(mut heap)
     let frames = try parse(input)
     return summarize(move frames)
 }

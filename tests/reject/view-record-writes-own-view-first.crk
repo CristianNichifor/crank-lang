@@ -1,0 +1,10 @@
+// expect: E172
+// The view may also come first.
+type Copy { text: []u8, out: mut []u8 }
+
+fn main() {
+    mut own = [4]u8 { 1, 2, 3, 4 }
+    mut copy = Copy { text: own[0..], out: own[0..] }
+    copy.out[0] = 9
+    print(copy.text[0])
+}

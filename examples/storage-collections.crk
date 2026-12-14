@@ -9,7 +9,8 @@ type Reading { id: i32, bins: [2]u8 }
 enum Level { Idle, Active(u32) }
 
 fn scalars() -> Error!i32 {
-    mut list = try owned_list.new(i32)
+    mut heap = system_allocator()
+    mut list = try owned_list.new(i32, mut heap)
     mut i: i32 = 1
     while i <= 5 {
         try owned_list.push(mut list, i * i)
@@ -22,7 +23,8 @@ fn scalars() -> Error!i32 {
 }
 
 fn records() -> Error!i32 {
-    mut list = try owned_list.with_capacity(Reading, 1)
+    mut heap = system_allocator()
+    mut list = try owned_list.with_capacity(Reading, mut heap, 1)
     mut r = Reading {id: 3, bins: [2]u8 {1, 2}}
     try owned_list.push(mut list, r)
     r.id = 40
@@ -36,7 +38,8 @@ fn records() -> Error!i32 {
 }
 
 fn levels() -> Error!i32 {
-    mut list = try owned_list.new(Level)
+    mut heap = system_allocator()
+    mut list = try owned_list.new(Level, mut heap)
     try owned_list.push(mut list, Level.Idle)
     try owned_list.push(mut list, Level.Active(7))
     assert(try owned_list.pop(mut list) == Level.Active(7))

@@ -18,7 +18,8 @@ fn rounds(data: []u8) -> Error!i64 {
     return n
 }
 fn mix() -> Error!i32 using IO {
-    let input = try read_stdin()
+    mut heap = system_allocator()
+    let input = try read_stdin(mut heap)
     let n = try rounds(input)
     mut fnv64: u64 = 14695981039346656037
     mut fnv32: u32 = 2166136261

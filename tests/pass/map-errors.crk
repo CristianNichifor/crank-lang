@@ -11,11 +11,13 @@ error Failure { include map.Error, include text.Error, Other }
 type Table { slots: map.Map(u64), names: set.Set }
 
 fn table(buckets: usize) -> map.Error!Table {
-    return Table { slots: try map.new(u64, buckets), names: try set.create(1) }
+    mut heap = system_allocator()
+    return Table { slots: try map.new(u64, mut heap, buckets), names: try set.create(mut heap, 1) }
 }
 
 fn fill(t: mut Table, name: []u8, n: u64) -> Failure!u64 {
-    let owned = try text.from_slice(name)
+    mut heap = system_allocator()
+    let owned = try text.from_slice(mut heap, name)
     if !try set.insert(mut t.names, text.as_bytes(owned)) and n == 0 { fail Failure.Other }
     try map.add(mut t.slots, name, n)
     try map.set(mut t.slots, name, n + 1)
@@ -32,8 +34,9 @@ fn status(t: mut Table, name: []u8, n: u64) -> str {
 fn plain(buckets: usize) -> ProgramError!void { let t = try table(buckets) }
 
 fn in_arena() -> ProgramError!void {
-    mut space = try arena(512)
-    mut m = try map.new_in(u64, mut space, 1)
+    mut heap = system_allocator()
+    mut space = try arena(mut heap, 512)
+    mut m = try map.new(u64, mut space, 1)
     mut n: u64 = 0
     while n < 100 {
         map.add(mut m, [2]u8 { (65 + n / 10) as u8, (48 + n % 10) as u8 }, n) catch |e| {

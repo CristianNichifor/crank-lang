@@ -91,8 +91,8 @@ third option, a token argument on every `extern`, was rejected: C ignores it.
 **Rule 1. A function asks for what it touches.** This is today's rule.
 
 ```
-fn load(files: ref host.Files, space: mut Allocator) -> fs.Error!Buffer(u8) {
-    return fs.read_file(files, mut space, "settings.txt")
+fn load(files: ref host.DirCap, space: mut Allocator, at: ref path.Path) -> fs.Error!Buffer(u8) {
+    return dir.read_file(files, mut space, at)
 }
 ```
 
@@ -114,11 +114,13 @@ sqlite = ["extern", "unsafe"]
 
 | Name | Covers |
 | --- | --- |
-| `files` | `core:fs`, `core:dir` |
+| `files` | `core:dir` beneath a `DirCap`, `core:fs` on an open file |
+| `anywhere` | `fs.open_path`, `dir.open_path`: any path of the host |
 | `input` | standard input |
 | `output` | standard output and error, `print` included |
 | `args`, `env` | `os.args`, `os.env` |
 | `clock` | `time.now`, `time.cancel_after` |
+| `threads` | `task.parallel(host)` |
 | `extern` | any call into C |
 | `unsafe` | any `unsafe` block |
 
@@ -244,9 +246,9 @@ The owner accepted the recommended answer to each question.
    no token. An exception would be a hidden rule.
 3. **A library without a line is refused everything.** A new dependency then
    starts with nothing, and the error names the line to add.
-4. **Memory is not a permission yet.** `buffer`, `clone` and the other
-   storage builtins name their allocator (F6), so `memory` can mean "calls
-   `system_allocator()`" once the library constructors and `read_stdin` do too.
+4. **Memory is not a permission yet.** Every builtin and library function that
+   allocates names its allocator (F6), so `memory` can mean "calls
+   `system_allocator()`" when it is added.
 5. **There is no limit on one function**, such as "never prints", until a real
    program needs it; moving the code into its own library works.
 6. **The planned `allow-unsafe` key is dropped**

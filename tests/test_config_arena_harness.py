@@ -58,7 +58,7 @@ class ArenaHarnessTests(unittest.TestCase):
     def test_source_pins_include_domains_rss_and_arena_tests(self):
         pins = arena.sources()
         for source in ('runtime/c/c_arena_runtime.h', 'crank_lang/semantics/arena_provenance.py', 'core/config_arena.crk',
-                       'core/map.crk', 'core/arena_text.crk', 'crank_lang/tooling/benchmark_rss.py', 'crank_lang/tooling/benchmark_rss.c',
+                       'core/map.crk', 'core/text.crk', 'crank_lang/tooling/benchmark_rss.py', 'crank_lang/tooling/benchmark_rss.c',
                        'tests/test_config_rss.py', 'tests/test_benchmark_rss.py',
                        'tests/test_config_arena_harness.py', 'tests/test_nested_arena_domains.py',
                        'tests/test_config_arena_index.py', 'tests/test_config_arena_ab.py',

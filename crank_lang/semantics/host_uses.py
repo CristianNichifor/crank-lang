@@ -12,7 +12,7 @@ from crank_lang.frontend.frontend import Node, expression_children
 from crank_lang.semantics.drop_calls import DropCalls
 from crank_lang.semantics.function_effects import _KNOWN_INTRINSICS, _KNOWN_NODES as _EFFECT_NODES
 
-NAMES = ("files", "input", "output", "args", "env", "clock", "extern", "unsafe")
+NAMES = ("files", "anywhere", "input", "output", "args", "env", "clock", "threads", "extern", "unsafe")
 # A builtin or syntax this module has no entry for. No list can allow it.
 UNKNOWN = "unknown"
 # The library of a source file whose owner is not certain. No table can name it, so nothing is allowed to it.
@@ -20,8 +20,9 @@ UNOWNED = "(no library)"
 _KNOWN_NODES = _EFFECT_NODES | {"static_table", "c_function", "c_null"}
 # Every intrinsic that reaches the host has exactly one name here.
 HOST_FUNCTIONS = {
-    "host_file_open": "files", "host_file_read": "files", "host_file_write": "files", "host_file_close": "files",
-    "host_dir_open": "files", "host_dir_open_file": "files", "host_dir_list": "files", "allocator_read_file": "files",
+    "host_path_open": "anywhere",
+    "host_file_read": "files", "host_file_read_at": "files", "host_file_write": "files", "host_file_sync": "files", "host_file_close": "files",
+    "host_dir_create": "files", "host_dir_change": "files", "host_dir_rename": "files", "host_dir_mode": "files", "host_dir_open": "files", "host_dir_open_file": "files", "host_dir_list": "files", "allocator_read_file": "files",
     "read_stdin": "input", "host_stdin_read": "input", "allocator_read_stdin": "input",
     "print": "output", "write_stdout": "output", "write_stderr": "output",
     "os.args": "args", "os.env": "env", "__time_monotonic_ns": "clock",
@@ -58,6 +59,9 @@ class HostUses:
 
     def _scan(self, function):
         ir, uses, edges = self.ir, {}, []
+        if function.value in ir.imported:
+            # What its module found already holds the uses of everything it calls.
+            return {use: (function.value, function) for use in ir.imported[function.value].host}, []
         pending = list(reversed(function.children))
         while pending:
             node = pending.pop()
@@ -68,6 +72,7 @@ class HostUses:
             elif node.kind == "function_ref": target = node.value
             elif node.kind == "c_function": target = node.attrs["callee"]
             elif node.kind == "call" and not node.attrs.get("indirect"): target = ir.call_parts(node)[0]
+            if target == "__task_parallel": uses.setdefault("threads", ("task.parallel", node))
             if target in ir.functions:
                 attrs = node.attrs
                 edges.append(_Edge(target, node, attrs.get("supplied"), attrs))
@@ -189,17 +194,57 @@ def display_chain(ir, libraries, chain):
     return [*shown, chain[-1]]
 
 
+def answering_file(graph, name, libraries):
+    """The source file whose library answers for what a function does, or None."""
+    function = graph.ir.functions[name]
+    file = getattr(function.token, "file", "") or ""
+    # A helper the compiler wrote answers only for what it does itself: its callers are charged for the rest.
+    if function.attrs.get("compiler_helper") or not file and not graph.direct(name)[0]: return None
+    return None if libraries.owner(file) is None else file
+
+
 def compute_library_uses(ir, libraries):
     """library -> use -> (chain, node): what the reachable code of each library answers for."""
     graph = HostUses(ir)
     entries, tested = library_roots(ir)
     project, every = graph.reachable(entries), graph.reachable(tested)
     starts = {}
-    for name, function in ir.functions.items():
-        file = getattr(function.token, "file", "") or ""
+    for name in ir.functions:
+        file = answering_file(graph, name, libraries)
+        if file is None: continue
         library = libraries.owner(file)
-        # A helper the compiler wrote answers only for what it does itself: its callers are charged for the rest.
-        if function.attrs.get("compiler_helper") or not file and not graph.direct(name)[0]: continue
-        if library is not None and name in (project if library == "project" else every):
+        if name in (project if library == "project" else every):
             starts.setdefault(library, []).append(name)
     return {library: graph.charged(starts[library]) for library in sorted(starts)}
+
+
+def module_calls(graph, bundled):
+    """What join_library_uses needs of one module: function -> (the file that answers for it or None, its uses, the functions it names).
+
+    graph is of a program that has the facts of other modules in place of their bodies."""
+    libraries, calls = Libraries({}, bundled), {}
+    for name in graph.ir.functions:
+        if name in graph.ir.imported: continue
+        file = answering_file(graph, name, libraries)
+        calls[name] = file, () if file is None else tuple(graph.charged([name])), tuple(dict.fromkeys(edge.target for edge in graph.direct(name)[1]))
+    return calls
+
+
+def join_library_uses(modules, entry, libraries):
+    """library -> uses, as compute_library_uses finds them, from the module_calls of each module.
+
+    A copy of a generic function has a name in the module that made it only, so a name is looked up there first."""
+    home = {name: module for module, calls in modules.items() for name in calls}
+    result = {}
+    for tests in (False, True):
+        pending = [(entry, name) for name in modules[entry] if name == "main" or tests and name.startswith("__test_")]
+        seen = set(pending)
+        while pending:
+            module, name = pending.pop()
+            file, uses, targets = modules[module][name]
+            library = None if file is None else libraries.owner(file)
+            if library is not None and (library != "project" or not tests): result.setdefault(library, set()).update(uses)
+            for target in targets:
+                following = (module if target in modules[module] else home[target]), target
+                if following not in seen: seen.add(following); pending.append(following)
+    return result

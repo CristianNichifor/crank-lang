@@ -10,7 +10,8 @@ fn describe(value: option.Option(i32)) -> i32 {
     }
 }
 fn lookups() -> map.Error!i32 {
-    mut table = try map.new(i32, 1)
+    mut heap = system_allocator()
+    mut table = try map.new(i32, mut heap, 1)
     try map.set(mut table, key(97), 7)
     try map.set(mut table, key(98), 8)
     try map.set(mut table, key(97), 70)

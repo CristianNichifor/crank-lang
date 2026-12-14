@@ -69,7 +69,8 @@ class SetTests(unittest.TestCase):
         # Every probe step returns a distinct negative code on failure.
         ir = self.source(SET + ERRORS + ascii_key() + """
 fn run() -> maps.Error!i64 {
-    mut s = try set.create(2)
+    mut heap = system_allocator()
+    mut s = try set.create(mut heap, 2)
     mut i: u32 = 0
     while i < 40 {
         if !(try set.insert(mut s, view(key(i)))) { return -1 }
@@ -108,7 +109,8 @@ fn main() -> maps.Error!void {
     def test_invalid_utf8_is_an_error_and_changes_nothing(self):
         ir = self.source(SET + ERRORS + """
 fn run() -> maps.Error!i64 {
-    mut s = try set.create(0)
+    mut heap = system_allocator()
+    mut s = try set.create(mut heap, 0)
     if !(try set.insert(mut s, view([2]u8 {104, 105}))) { return -1 }
     let live = live_allocations()
     let bad = [6]u8 {195, 40, 192, 128, 104, 255}
@@ -150,7 +152,7 @@ fn main() -> maps.Error!void {
         ir = self.source(SET + ERRORS + """
 fn run() -> maps.Error!i64 {
     mut heap = system_allocator()
-    mut s = try set.create(4)
+    mut s = try set.create(mut heap, 4)
     mut word = try buffer(u8, mut heap, 3)
     word[0] = 97
     word[1] = 98
@@ -191,7 +193,8 @@ fn words() -> [{len(flat)}]u8 {{
     return {array(flat)}
 }}
 fn run() -> maps.Error!i64 {{
-    mut s = try set.create(1)
+    mut heap = system_allocator()
+    mut s = try set.create(mut heap, 1)
     let all = words()
     mut i: usize = 0
     while i < {count} {{
@@ -228,7 +231,8 @@ error Error { include maps.Error, Bad = "bad" }
 fn too_large() -> Error!void { fail Error.MapTooLarge }
 fn ok() -> Error!void { return }
 fn made(n: usize) -> Error!void {
-    mut s = try set.create(n)
+    mut heap = system_allocator()
+    mut s = try set.create(mut heap, n)
     if set.size(mut s) != 0 { fail Error.Bad }
     if !(try set.insert(mut s, view([1]u8 {120}))) { fail Error.Bad }
     return
@@ -296,7 +300,8 @@ fn check(s: mut set.Set, count: u32) -> Error!void {
     return
 }
 fn run() -> Error!i64 {
-    mut s = try set.create(1)
+    mut heap = system_allocator()
+    mut s = try set.create(mut heap, 1)
     let first = try fill(mut s, 0)
     try check(mut s, first)
     // Retrying at the failure point fails the same way and changes nothing.
@@ -317,14 +322,14 @@ export extern "C" fn probe() -> i64 {
             self.assertTrue(all(v >= 50 for v in values), (engine, values))
 
     def test_internals_stay_private(self):
-        base = SET + 'import "core:map"\nfn main() -> map.Error!void {\n    mut s = try set.create(1)\n'
+        base = SET + 'import "core:map"\nfn main() -> map.Error!void {\n    mut heap = system_allocator()\n    mut s = try set.create(mut heap, 1)\n'
         for body in ['    let m = s.members\n', '    s.members = s.members\n',
                      '    print(s.members)\n',
                      '    let set.Set {members: m} = move s\n']:
             self.rejected(base + body + '    return\n}\n', {'E206'})
         self.rejected(SET + 'import "core:map"\n'
-                            'fn main() -> map.Error!void {\n'
-                            '    let s = set.Set {members: try map.new(bool, 1)}\n'
+                            'fn main() -> map.Error!void {\n    mut heap = system_allocator()\n'
+                            '    let s = set.Set {members: try map.new(bool, mut heap, 1)}\n'
                             '    return\n'
                             '}\n', {'E206'})
         self.rejected('import "core:set"\nfn main() { let private = set.duplicate() }\n', {'E204'})

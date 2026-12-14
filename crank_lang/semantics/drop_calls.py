@@ -6,7 +6,7 @@ calls asks this module for the missing edges. They are may-edges: ownership ends
 on some path, so a function counts as destroying every owner it holds, also one
 that it moves out on every path.
 """
-from crank_lang.frontend.frontend import Node, Ty, expression_children
+from crank_lang.frontend.frontend import ALLOCATOR_FORMS, Node, Ty, expression_children
 from crank_lang.semantics.ownership import owns
 
 # These create or take over an owner, which a failing path may destroy.
@@ -80,15 +80,26 @@ class DropCalls:
                         yield node, argument.children[0].attrs.get("resolved"), argument.children[0]
 
 
-def keep_drop_effects_on_caller(ir):
-    """Take a spawn off the thread pool when its task may run a Drop body with an observable effect.
+# What a lowered body may hold in a pool task. A node or a part that is not listed here, such as
+# one of a new language feature, keeps its spawn on the caller until somebody adds it.
+_POOL_NODES = frozenset({
+    "bind", "destructure", "assign", "return", "expr", "if", "while", "for", "break", "continue", "defer",
+    "name", "literal", "static_table", "function_ref", "prefix", "binary", "cast", "call", "array", "record", "variant",
+    "member", "index", "slice", "deref", "enum_is", "enum_take", "enum_borrow",
+})
+_POOL_PARTS = frozenset({"body", "else", "fields", "bindings", "pattern"})
+_ALLOCATOR_OPERATIONS = frozenset(ALLOCATOR_FORMS.values())  # an arena of two tasks keeps them apart (arena_provenance.py)
 
-    task_forms chooses the pooled spawns before types are known, so it cannot see
-    destruction. This runs before the batches are closed (task_forms.end_batch);
-    a spawn without the mark is an ordinary call at its place in the source."""
-    drops = DropCalls(ir)
-    if drops.plans is None: return
-    verdicts = {}
+
+def keep_effects_on_caller(ir):
+    """Take a spawn off the thread pool unless its task only does what a pool task may do.
+
+    task_forms chooses the spawns that may gain from the pool before types are known, by the
+    names in the source. This decides on the lowered program, where every call names the
+    function it runs, also the calls of a trait method, an iteration, a closure and a Drop.
+    It runs before the batches are closed (task_forms.end_batch); a spawn without the mark is
+    an ordinary call at its place in the source."""
+    drops, verdicts = DropCalls(ir), {}
     for function in ir.functions.values(): _unmark(function.children, drops, verdicts)
 
 
@@ -102,41 +113,47 @@ def _unmark(body, drops, verdicts):
             else: del node.attrs["task_wait"]
         if node.attrs.get("task_parallel"):
             inline.discard(node.value)
-            if not _pool_safe(node.children[0], drops, verdicts):
+            if not _spawn_pool_safe(node.children[0], drops, verdicts):
                 del node.attrs["task_parallel"]
                 inline.add(node.value)
         for key in ("body", "else"): _unmark(node.attrs.get(key, ()), drops, verdicts)
 
 
-def _target(node, ir):
-    if node.kind == "call": return ir.call_parts(node)[0]
-    return node.value if node.kind == "function_ref" else None
-
-
-def _pool_safe(call, drops, verdicts):
-    roots = {_target(node, drops.ir) for node in _nodes(Node("expr", call.token, children=[call]))}
-    return pool_safe(tuple(sorted(name for name in roots if name in drops.ir.functions)), drops, verdicts)
+def _spawn_pool_safe(call, drops, verdicts):
+    # The caller evaluates the arguments; a function among them may be called by the task.
+    if call.kind != "call" or call.attrs.get("indirect"): return False
+    roots = {drops.ir.call_parts(call)[0]}
+    roots.update(node.value for node in _nodes(call) if node.kind == "function_ref")
+    return pool_safe(tuple(sorted(roots)), drops, verdicts)
 
 
 def pool_safe(roots, drops, verdicts):
-    """Whether no Drop body reached from these functions leaves what a pool task may do."""
+    """Whether these functions, and all that they reach, only do what a pool task may do."""
+    if roots not in verdicts:
+        pending, seen, safe = list(roots), set(roots), True
+        while pending and safe:
+            function = drops.ir.functions.get(pending.pop())
+            if function is None or function.attrs.get("using"): safe = False; break
+            reached = list(drops.of_function(function))
+            for node in _nodes(function):
+                if not _pool_node(node, drops.ir, reached): safe = False; break
+            for name in reached:
+                if name not in seen: seen.add(name); pending.append(name)
+        verdicts[roots] = safe
+    return verdicts[roots]
+
+
+def _pool_node(node, ir, reached):
+    """Whether a pool task may run this node; adds the function it names to reached."""
     from crank_lang.frontend.task_forms import TASK_SAFE_INTRINSICS
-    functions = drops.ir.functions
-    if roots in verdicts: return verdicts[roots]
-    # A visit is (function, whether a Drop body led there): task_forms checked the others.
-    pending = [(name, False) for name in roots]
-    seen, safe = set(pending), True
-    while pending and safe:
-        name, dropping = pending.pop()
-        following = [(drop, True) for drop in drops.of_function(functions[name])]
-        for node in _nodes(functions[name]):
-            target = _target(node, drops.ir)
-            if target in functions: following.append((target, dropping))
-            elif dropping and (node.kind in {"unsafe", "with"} or node.kind == "call"
-                               and (node.attrs.get("indirect") or target not in TASK_SAFE_INTRINSICS)):
-                safe = False
-                break
-        for visit in following:
-            if visit not in seen: seen.add(visit); pending.append(visit)
-    verdicts[roots] = safe
-    return safe
+    if node.kind not in _POOL_NODES: return False
+    for key, part in node.attrs.items():
+        if key not in _POOL_PARTS and (isinstance(part, Node) or isinstance(part, (list, tuple)) and part and isinstance(part[0], Node)):
+            return False
+    if node.kind == "function_ref": reached.append(node.value)
+    elif node.kind == "call":
+        if node.attrs.get("indirect"): return False  # the function is a value of run time
+        target = ir.call_parts(node)[0]
+        if target in ir.functions: reached.append(target)
+        else: return target in TASK_SAFE_INTRINSICS or target in _ALLOCATOR_OPERATIONS
+    return True

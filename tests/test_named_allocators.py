@@ -38,7 +38,7 @@ class NamedAllocators(unittest.TestCase):
         self.compare(probe('mut heap=system_allocator()\n' + FORMS.replace('P', 'heap') + 'return zeros[2]', TYPES, SLAB), 40)
         self.compare(probe('mut heap=system_allocator() return try forms(mut heap)', shared, SLAB), 40)
         used = self.charged()
-        for provider in ('mut raw=' + backing(1024) + ' mut a=try arena_from_slice(mut raw)', 'mut a=try arena(1024)'):
+        for provider in ('mut raw=' + backing(1024) + ' mut a=try arena_from_slice(mut raw)', 'mut heap=system_allocator() mut a=try arena(mut heap,1024)'):
             with self.subTest(provider=provider[:20]):
                 self.compare(probe(provider + FORMS.replace('P', 'a') + f'assert_eq(arena_remaining(mut a),{1024 - used}) return zeros[2]', TYPES, SLAB), 40)
                 self.compare(probe(provider + f' let n=try forms(mut a) assert_eq(arena_remaining(mut a),{1024 - used}) return n', shared, SLAB), 40)
@@ -126,7 +126,7 @@ fn work()->Error!i32 { ''' + region + 'return n }\nexport extern "C" fn probe()-
         calls = {'buffer', 'buffer_fill', 'buffer_reserve', 'clone', 'slab_reserve'}
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / 'main.crk'
-            path.write_text(probe('mut a=try arena(1024)' + FORMS.replace('P', 'a') + 'return zeros[2]', TYPES, SLAB) + 'fn main() { print(probe()) }\n')
+            path.write_text(probe('mut heap=system_allocator() mut a=try arena(mut heap,1024)' + FORMS.replace('P', 'a') + 'return zeros[2]', TYPES, SLAB) + 'fn main() { print(probe()) }\n')
             report, _ = alloc_profile.profile_interpreter(path)
             self.assertEqual({row['callee'] for row in report['sites']}, calls | {'arena'})
             with self.assertRaises(Fault) as caught:
@@ -138,7 +138,7 @@ fn work()->Error!i32 { ''' + region + 'return n }\nexport extern "C" fn probe()-
             with self.subTest(make=make):
                 make = make.replace('[1]u8 {1}[0..1]', 'bytes')
                 self.reject('import "base:mem"\nerror Error { include mem.ArenaError, include mem.Error }\n'
-                            f'fn leak(bytes:[]u8)->Error!Buffer(u8) {{ mut a=try arena(64) return try {make} }}\nfn main() {{}}')
+                            f'fn leak(bytes:[]u8)->Error!Buffer(u8) {{ mut heap = system_allocator() mut a=try arena(mut heap, 64) return try {make} }}\nfn main() {{}}')
 
     def test_a_call_names_its_allocator(self):
         def first(body):
@@ -169,7 +169,7 @@ fn work()->Error!i32 { ''' + region + 'return n }\nexport extern "C" fn probe()-
     def test_an_element_type_may_be_applied(self):
         self.compare(probe('''mut heap=system_allocator() mut rows=try buffer_reserve(Buffer(Buffer(u8)),mut heap,1)
             mut inner=try buffer_reserve(Buffer(u8),mut heap,1) try buffer_push(mut inner,try buffer_fill(mut heap,2,21 as u8)) try buffer_push(mut rows,move inner)
-            mut a=try arena(64) let kept=try arena_reserve(mut a,Buffer(u8),1)
+            mut a=try arena(mut heap,64) let kept=try buffer_reserve(Buffer(u8),mut a,1)
             return (rows[0][0][0]+rows[0][0][1]) as i32+(buffer_capacity(kept) as i32)'''), 43)
         with self.assertRaises(Fault) as caught:
             self.compile('import "base:mem"\nfn f() -> mem.Error!void { mut heap = system_allocator() let b = try buffer_reserve(Missing(u8), mut heap, 1) }\nfn main() {}')

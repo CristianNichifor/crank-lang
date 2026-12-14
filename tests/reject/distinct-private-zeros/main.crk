@@ -1,0 +1,9 @@
+// expect: E401
+import "base:mem"
+import ids.{Ticket, ticket}
+
+fn main() -> mem.Error!void {
+    mut heap = system_allocator()
+    let zeros = try buffer(Ticket, mut heap, 1)
+    print(Ticket.unwrap(zeros[0]) + Ticket.unwrap(ticket(1)))
+}

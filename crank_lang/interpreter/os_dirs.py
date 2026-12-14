@@ -4,73 +4,181 @@ import errno
 import os
 import stat
 
-FAILED, UNAVAILABLE, LINK, NOT_FOUND, DENIED, EXISTS, DIRECTORY, NOT_DIRECTORY, NOT_REGULAR, INVALID_PATH = range(-1, -11, -1)
+try:
+    import fcntl
+except ImportError:  # Windows
+    fcntl = None
+
+(FAILED, UNAVAILABLE, LINK, NOT_FOUND, DENIED, EXISTS, DIRECTORY, NOT_DIRECTORY, NOT_REGULAR, INVALID_PATH,
+ NOT_EMPTY, NOT_GRANTED) = range(-1, -13, -1)
 CAUSES = {errno.ENOENT: NOT_FOUND, errno.EACCES: DENIED, errno.EPERM: DENIED, errno.EROFS: DENIED, errno.EEXIST: EXISTS,
           errno.EISDIR: DIRECTORY, errno.ENOTDIR: NOT_DIRECTORY, errno.ENXIO: NOT_REGULAR, errno.ENAMETOOLONG: INVALID_PATH,
-          errno.ELOOP: LINK}
+          errno.ELOOP: LINK, errno.ENOTEMPTY: NOT_EMPTY}
 SUPPORTED = os.open in os.supports_dir_fd and os.scandir in os.supports_fd and hasattr(os, "O_NOFOLLOW")
 
 
 def status(error):
-    """The status for a failed open."""
+    """The status for a failed call."""
     return CAUSES.get(error.errno, FAILED)
 
 
-def open_file(path, mode):
-    """Open a file: mode 0 reads, 1 creates or truncates, 2 only creates."""
+def open_path(path, directory):
+    """Open what a path of the host names for reading, links followed."""
     if 0 in path:
         return INVALID_PATH
-    flags = (os.O_RDONLY, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, os.O_WRONLY | os.O_CREAT | os.O_EXCL)[mode]
     try:
-        handle = os.open(path, flags | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_BINARY", 0), 0o666)
+        handle = os.open(path, os.O_RDONLY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_BINARY", 0)
+                         | (getattr(os, "O_DIRECTORY", 0) if directory else 0))
     except OSError as error:
         return status(error)
-    refused = FAILED if handle > 0x7fffffff else 0
     # open(2) takes a directory for reading.
-    if mode == 0 and stat.S_ISDIR(os.fstat(handle).st_mode):
-        refused = DIRECTORY
+    if not directory and stat.S_ISDIR(os.fstat(handle).st_mode):
+        os.close(handle)
+        return DIRECTORY
+    return handle
+
+
+def open_name(folder, name, flags, mode=0o666):
+    """One name in an open folder, which is None for the working directory; a link is not followed."""
+    try:
+        return os.open(name, flags | os.O_NOFOLLOW | os.O_CLOEXEC, mode, dir_fd=folder)
+    except OSError as error:
+        return LINK if error.errno != errno.EEXIST and has_type(name, folder, stat.S_IFLNK) else status(error)
+
+
+def beneath(root, path, act):
+    """Open each directory on the way, then act(folder, name) on the last name in the
+    open folder that holds it. Root -1 is the working directory."""
+    if not SUPPORTED:
+        return UNAVAILABLE
+    current = start = None if root < 0 else root
+    *folders, last = path.split(b"/")
+    try:
+        for name in (*folders, last):
+            if name in (b"", b".", b"..") or 0 in name:
+                return INVALID_PATH
+        for name in folders:
+            following = open_name(current, name, os.O_RDONLY | os.O_DIRECTORY)
+            if following < 0:
+                return following
+            if current != start:
+                os.close(current)
+            current = following
+        return act(current, last)
+    except OSError as error:
+        return status(error)
+    finally:
+        if current != start:
+            os.close(current)
+
+
+EMPTY, ONLY_NEW, APPEND = range(3)
+
+
+def checked(handle, empty=False):
+    """The handle, or why it is no regular file. O_NONBLOCK kept a FIFO from blocking before this check."""
+    if handle < 0:
+        return handle
+    info = os.fstat(handle)
+    refused = 0 if stat.S_ISREG(info.st_mode) else DIRECTORY if stat.S_ISDIR(info.st_mode) else NOT_REGULAR
+    if not refused and empty and info.st_size:
+        try:
+            os.ftruncate(handle, 0)
+        except OSError:
+            refused = FAILED
     if refused:
         os.close(handle)
     return refused or handle
 
 
 def open_beneath(root, path, directory):
-    """Open path beneath the root descriptor, one name at a time, following no
-    symbolic link. Root -1 with an empty path is the working directory."""
-    if not SUPPORTED:
-        return UNAVAILABLE
-    base = os.O_RDONLY | os.O_CLOEXEC
-    if root < 0:
+    """Open path beneath root for reading. An empty path is root itself, opened afresh."""
+    if not path and directory and SUPPORTED:
+        return open_name(None if root < 0 else root, b".", os.O_RDONLY | os.O_DIRECTORY)
+    if directory:
+        return beneath(root, path, lambda folder, name: open_name(folder, name, os.O_RDONLY | os.O_DIRECTORY))
+    return beneath(root, path, lambda folder, name: checked(open_name(folder, name, os.O_RDONLY | os.O_NONBLOCK)))
+
+
+EMPTY, ONLY_NEW, APPEND, MODE = 0, 1, 2, 512
+
+
+def create(root, path, how):
+    """A file for writing. EMPTY empties what is there, once it is open and known to be a regular file; APPEND writes
+    at its end, ONLY_NEW refuses it, and MODE plus permission bits does too and gives the new file exactly those."""
+    flags = os.O_WRONLY | os.O_CREAT
+
+    def with_mode(folder, name):
+        handle = open_name(folder, name, flags | os.O_EXCL, 0o600)
+        if handle >= 0:
+            try:
+                os.fchmod(handle, how - MODE)
+            except OSError as error:
+                os.unlink(name, dir_fd=folder)
+                os.close(handle)
+                return status(error)
+        return handle
+    if how >= MODE:
+        return beneath(root, path, with_mode)
+    if how == ONLY_NEW:
+        return beneath(root, path, lambda folder, name: open_name(folder, name, flags | os.O_EXCL))
+    flags |= os.O_NONBLOCK | (os.O_APPEND if how == APPEND else 0)
+    return beneath(root, path, lambda folder, name: checked(open_name(folder, name, flags), empty=how == EMPTY))
+
+
+def mode(root, path):
+    """The permission bits of the regular file at path, or why there is none."""
+    def look(folder, name):
         try:
-            return INVALID_PATH if path else os.open(".", base | os.O_DIRECTORY)
+            found = os.stat(name, dir_fd=folder, follow_symlinks=False).st_mode
         except OSError as error:
             return status(error)
-    names = path.split(b"/")
-    current = root
-    for index, name in enumerate(names):
-        wants_directory = directory or index + 1 < len(names)
-        following = INVALID_PATH
-        if name not in (b"", b".", b"..") and 0 not in name:
-            try:
-                following = os.open(name, base | os.O_NOFOLLOW | (os.O_DIRECTORY if wants_directory else os.O_NONBLOCK), dir_fd=current)
-            except OSError as error:
-                following = LINK if is_link(name, current) else status(error)
-        if current != root:
-            os.close(current)
-        if following < 0:
-            return following
-        current = following
-    # O_NONBLOCK above kept a FIFO from blocking before this check.
-    mode = os.fstat(current).st_mode
-    if not directory and not stat.S_ISREG(mode):
-        os.close(current)
-        return DIRECTORY if stat.S_ISDIR(mode) else NOT_REGULAR
-    return current
+        return (LINK if stat.S_ISLNK(found) else DIRECTORY if stat.S_ISDIR(found) else stat.S_IMODE(found) & 0o777
+                if stat.S_ISREG(found) else NOT_REGULAR)
+    return beneath(root, path, look)
 
 
-def is_link(name, directory):
+def change(root, path, kind):
+    """0 makes a directory, 1 deletes a file, 2 an empty directory. A link in the last place is never followed."""
+    def act(folder, name):
+        try:
+            (os.mkdir, os.unlink, os.rmdir)[kind](name, dir_fd=folder)
+        except OSError as error:
+            # POSIX lets unlink answer EPERM for a directory and rmdir EEXIST for a full one.
+            if kind == 1 and error.errno == errno.EPERM and has_type(name, folder, stat.S_IFDIR):
+                return DIRECTORY
+            return NOT_EMPTY if kind == 2 and error.errno == errno.EEXIST else status(error)
+        return 0
+    return beneath(root, path, act)
+
+
+def rename(root, old, new):
+    def act(source, name, target, new_name):
+        try:
+            os.rename(name, new_name, src_dir_fd=source, dst_dir_fd=target)
+        except OSError as error:
+            return NOT_EMPTY if error.errno == errno.EEXIST else status(error)
+        return 0
+    return beneath(root, old, lambda source, name: beneath(root, new, lambda *target: act(source, name, *target)))
+
+
+def sync(handle):
     try:
-        return stat.S_ISLNK(os.stat(name, dir_fd=directory, follow_symlinks=False).st_mode)
+        if hasattr(fcntl, "F_FULLFSYNC"):
+            try:
+                fcntl.fcntl(handle, fcntl.F_FULLFSYNC)
+                return 0
+            except OSError:
+                pass
+        os.fsync(handle)
+    except OSError:
+        return FAILED
+    return 0
+
+
+def has_type(name, folder, kind):
+    try:
+        return stat.S_IFMT(os.stat(name, dir_fd=folder, follow_symlinks=False).st_mode) == kind
     except OSError:
         return False
 

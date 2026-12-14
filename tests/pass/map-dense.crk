@@ -41,7 +41,7 @@ fn check(m: mut map.Map(usize), live: []bool) -> map.Error!bool {
 // Pseudorandom inserts and removals: growth, moved entries and reused key bytes.
 fn churn(keys: usize, steps: usize) -> map.Error!bool {
     mut heap = system_allocator()
-    mut m = try map.new(usize, 0)
+    mut m = try map.new(usize, mut heap, 0)
     mut live = try buffer_fill(mut heap, keys, false)
     mut state: u64 = 7
     for step in 0..steps {
@@ -66,7 +66,8 @@ test "a churned map keeps every key and value" {
 }
 
 fn order() -> map.Error!usize {
-    mut m = try map.new(usize, 2)
+    mut heap = system_allocator()
+    mut m = try map.new(usize, mut heap, 2)
     let names = [5]u8 {97, 98, 99, 100, 101}
     for n in 0..5 { try map.add(mut m, names[n..n + 1], n) }
     mut digits: usize = 0
@@ -84,8 +85,9 @@ test "iteration is insertion order until a removal" {
 
 // The key buffer of a fixed set of keys stops growing: compaction reuses it.
 fn bounded() -> Error!bool {
-    mut space = try arena(512)
-    mut m = try map.new_in(u8, mut space, 8)
+    mut heap = system_allocator()
+    mut space = try arena(mut heap, 512)
+    mut m = try map.new(u8, mut space, 8)
     for round in 0..12 {
         try map.set(mut m, "first key", 1)
         try map.set(mut m, "the second key", 2)
@@ -103,7 +105,8 @@ test "removed keys give their bytes back" {
 
 // An empty key has no bytes to move, so compaction must not leave it behind.
 fn empty_key() -> Error!bool {
-    mut m = try map.new(u8, 4)
+    mut heap = system_allocator()
+    mut m = try map.new(u8, mut heap, 4)
     try map.add(mut m, "a key that leaves", 1)
     try map.add(mut m, "", 2)
     if !map.remove(mut m, "a key that leaves") { return false }
@@ -117,7 +120,8 @@ fn empty_key() -> Error!bool {
 test "an empty key survives a compaction" { assert(empty_key() catch false) }
 
 fn stored() -> map.Error!usize {
-    mut names = try set.create(1)
+    mut heap = system_allocator()
+    mut names = try set.create(mut heap, 1)
     assert(try set.insert(mut names, "alpha"))
     assert(!try set.insert(mut names, "alpha"))
     return (try set.get_ref(names, "alpha")).len

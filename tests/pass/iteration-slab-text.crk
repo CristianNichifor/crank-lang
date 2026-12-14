@@ -23,9 +23,10 @@ fn slab_total() -> Error!usize {
     return total + id_index(b) + nodes[a].right as usize
 }
 fn points() -> Error!usize {
+    mut heap = system_allocator()
     // a, e-acute, euro sign, grinning face, z: one to four bytes each.
     let raw = [11]u8 {97, 195, 169, 226, 130, 172, 240, 159, 152, 128, 122}
-    let t = try text.from_slice(raw)
+    let t = try text.from_slice(mut heap, raw)
     let cps = code_points.of(t)
     mut total: usize = 0
     mut count: usize = 0
@@ -38,8 +39,9 @@ fn points() -> Error!usize {
     return total * 1000 + count * 10000000000 + final as usize
 }
 fn invalid() -> Error!usize {
+    mut heap = system_allocator()
     let bad = [2]u8 {195, 40}
-    let t = try text.from_slice(bad)
+    let t = try text.from_slice(mut heap, bad)
     mut n: usize = 0
     let cps = code_points.of(t)
     for c in cps { n += 1 }

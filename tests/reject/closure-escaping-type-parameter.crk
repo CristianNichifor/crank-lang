@@ -8,7 +8,8 @@ fn keep(comptime T: Type, space: mut Arena, held: Box(T)) -> mem.ArenaError!own 
 }
 
 fn main() -> mem.ArenaError!void {
-    mut space = try arena(64)
+    mut heap = system_allocator()
+    mut space = try arena(mut heap, 64)
     let f = try keep(i32, mut space, Box(i32) { value: 4 })
     print(f())
 }

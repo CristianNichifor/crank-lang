@@ -54,7 +54,7 @@ class NativeProviderFrontendTests(unittest.TestCase):
             fn probe()->Error!usize { unsafe {
                 mut a=try native_allocator(pool)
                 let bytes=try allocate(mut a,2)
-                mut rows=try owned_list.new_in(Buffer(u8),mut a)
+                mut rows=try owned_list.new(Buffer(u8),mut a)
                 try owned_list.push(Buffer(u8),mut rows,move bytes)
                 return 0
             } }''')

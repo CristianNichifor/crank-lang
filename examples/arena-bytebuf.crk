@@ -1,12 +1,12 @@
-import "core:arena_bytebuf"
 import "core:bytebuf"
 import "base:mem"
 
 error Error { include mem.Error, include mem.ArenaError }
 
 fn exercise() -> Error!i32 {
-    mut space = try arena(128)
-    mut bytes = try arena_bytebuf.with_capacity(mut space, 0)
+    mut heap = system_allocator()
+    mut space = try arena(mut heap, 128)
+    mut bytes = try bytebuf.with_capacity(mut space, 0)
     try bytebuf.append_slice(mut bytes, [2]u8 {7, 11})
     let answer = bytebuf_len(bytes) as i32
     bytebuf.clear(mut bytes)

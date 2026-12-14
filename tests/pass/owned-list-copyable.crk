@@ -9,7 +9,8 @@ enum Mark { Blank, Count(u32) }
 fn empty_u8() -> mem.PopError!u8 { fail mem.PopError.BufferEmpty }
 
 fn bytes() -> Error!i32 {
-    mut list = try owned_list.new(u8)
+    mut heap = system_allocator()
+    mut list = try owned_list.new(u8, mut heap)
     mut i: u8 = 0
     while i < 9 {
         try owned_list.push(mut list, i)
@@ -24,7 +25,8 @@ fn bytes() -> Error!i32 {
 }
 
 fn pairs() -> Error!i32 {
-    mut list = try owned_list.with_capacity(Pair, 1)
+    mut heap = system_allocator()
+    mut list = try owned_list.with_capacity(Pair, mut heap, 1)
     mut p = Pair {left: 4, right: [2]u8 {1, 2}}
     try owned_list.push(mut list, p)
     try owned_list.push(mut list, move p)
@@ -39,7 +41,8 @@ fn pairs() -> Error!i32 {
 }
 
 fn marks() -> Error!i32 {
-    mut list = try owned_list.new(Mark)
+    mut heap = system_allocator()
+    mut list = try owned_list.new(Mark, mut heap)
     try owned_list.push(mut list, Mark.Blank)
     try owned_list.push(mut list, Mark.Count(12))
     assert(try owned_list.pop(mut list) == Mark.Count(12))

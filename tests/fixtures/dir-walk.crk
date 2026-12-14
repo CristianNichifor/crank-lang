@@ -9,7 +9,7 @@ error Failure { include fs.Error, include io.Error }
 
 // Walks the working directory twice: without and with the hidden names.
 fn main(host: core_host.Host) -> Failure!void {
-    let root = try dir.open_working(host.files)
+    let root = try dir.open_path(host.anywhere, ".")
     defer dir.discard(move root)
     try show(host.stdout, root, dir.Hidden.Skip)
     try show(host.stdout, root, dir.Hidden.Visit)

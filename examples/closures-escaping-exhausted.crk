@@ -4,7 +4,8 @@ import "base:mem"
 error Error { include mem.Error, include mem.ArenaError }
 
 fn attempt(capacity: usize) -> Error!i32 {
-    mut space = try arena(capacity)
+    mut heap = system_allocator()
+    mut space = try arena(mut heap, capacity)
     let a: i32 = 1
     let b: i32 = 2
     let f = try closure_in(mut space, fn [copy a, copy b](x: i32) -> i32 { return x + a + b })

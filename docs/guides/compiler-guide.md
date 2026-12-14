@@ -503,7 +503,8 @@ import "core:host"
 import "core:io"
 
 fn echo() -> io.Error!void using IO {
-    let bytes = try read_stdin()
+    mut heap = system_allocator()
+    let bytes = try read_stdin(mut heap)
     try write_stdout(bytes)
 }
 

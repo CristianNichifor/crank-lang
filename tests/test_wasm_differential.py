@@ -56,7 +56,7 @@ class WasmDifferentialTests(unittest.TestCase):
 
     def test_input_consumption_is_observable_even_with_identical_output(self):
         reader = self.fixture('reader', 'export extern "C" fn value(host: Host) { with IO = stdio(host) { '
-                              'let result = read_stdin() } }')
+                              'mut heap = system_allocator() let result = read_stdin(mut heap) } }')
         idle = self.fixture('idle', 'export extern "C" fn value() {}')
         result = self.compare(reader, idle, stdin='hello')
         self.assert_mismatch(result)

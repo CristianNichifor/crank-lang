@@ -12,7 +12,7 @@ fn work() -> Error!i32 {
 
     mut heap = system_allocator() assert_eq(live_allocations(), 0)
     assert_eq(try use(mut heap), 43) assert_eq(live_allocations(), 0)
-    mut arena = try arena(256) assert_eq(try use(mut arena), 43)
+    mut arena = try arena(mut heap, 256) assert_eq(try use(mut arena), 43)
     assert_eq(arena_remaining(mut arena), 208)
     mut raw = [128]u8 { repeat 85 } mut fixed = try arena_from_slice(mut raw)
     assert_eq(try use(mut fixed), 43) assert_eq(arena_remaining(mut fixed), 80)

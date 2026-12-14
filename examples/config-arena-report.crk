@@ -45,8 +45,9 @@ fn summarize(entries: owned_list.List(config_arena.Entry)) -> Summary {
 }
 
 fn read_report() -> Error!ReportResult using IO {
-    let input = try read_stdin()
-    mut space = try arena(67108864)
+    mut heap = system_allocator()
+    let input = try read_stdin(mut heap)
+    mut space = try arena(mut heap, 67108864)
     let parsed = try config_arena.parse(mut space, input)
     match move parsed {
         config_arena.ParseResult.Parsed(entries) { return ReportResult.Ready(summarize(move entries)) }

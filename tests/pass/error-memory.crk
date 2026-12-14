@@ -57,12 +57,13 @@ fn generic(comptime T: Type, value: T, times: i32) -> Late!usize {
 }
 
 fn reserve_in(space: mut Arena, bytes: usize) -> AppError!usize {
-    let held = try arena_reserve(mut space, u8, bytes)
+    let held = try buffer_reserve(u8, mut space, bytes)
     return buffer_capacity(held)
 }
 
 fn in_arena() -> mem.ArenaError!void {
-    mut space = try arena(64)
+    mut heap = system_allocator()
+    mut space = try arena(mut heap, 64)
     print(reserve_in(mut space, 16) catch 0)
     let failed = reserve_in(mut space, 4096) catch |e| {
         print(error_name(e))

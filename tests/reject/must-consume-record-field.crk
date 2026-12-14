@@ -6,7 +6,7 @@ error Error { include mem.Error, BadFd = "bad fd", TooBig = "too big" }
 
 type File { data: ByteBuf, fd: i32 }
 impl drop.MustConsume for File {}
-fn open(fd: i32) -> Error!File { return File { data: try bytebuf_with_capacity(8), fd: fd } }
+fn open(fd: i32) -> Error!File { mut heap = system_allocator() return File { data: try bytebuf_with_capacity(mut heap, 8), fd: fd } }
 fn close(file: File) -> Error!void {
     let File {data: data, fd: fd} = move file
     if fd < 0 { fail Error.BadFd }

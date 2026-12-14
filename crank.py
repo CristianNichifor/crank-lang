@@ -386,7 +386,7 @@ def run_command(folders):
                    help="Link a trusted LLVM bitcode .bc built by the same Clang (repeatable; needs --native-lto)")
     s.add_argument("--release", action="store_true", help="Optimize: Clang -O3 native, -O2 Wasm, instead of -O0")
     s.add_argument("--threads", type=int, metavar="N", default=0,
-                   help="Native only: run spawns with no observable effect on N threads (caller included); default sequential")
+                   help="Native only: the threads of task.parallel(host), the caller's included; without it every task runs on the caller")
     s.add_argument("--target-cpu", metavar="NAME",
                    help="Native release only: tune for a CPU (Clang -march/-mcpu, e.g. native, x86-64-v3); default portable")
     s.add_argument("--native-lto", choices=["auto", "none", "thin", "full"], default="auto",
@@ -668,8 +668,22 @@ def run_command(folders):
     except KeyboardInterrupt:
         print("\nStopped.", file=sys.stderr); return 130
 
+def open_closed_streams():
+    """Put the null device where the caller closed a standard stream: the next file opened would get its
+    descriptor, and print would write into that file."""
+    for number, name in enumerate(("stdin", "stdout", "stderr")):
+        if getattr(sys, name) is None:
+            null = os.open(os.devnull, os.O_RDWR)
+            if null != number:
+                os.dup2(null, number)
+                os.close(null)
+            os.set_inheritable(number, True)
+            setattr(sys, name, open(number, "w" if number else "r"))
+
+
 def run():
     """Run the command line and exit with its status (the crank entry script calls this)."""
+    open_closed_streams()
     from crank_lang.tooling.compiler_profile import install_from_environment, phase
     # The outer CLI consumes the opt-in setting; subprocesses cannot overwrite it.
     try:

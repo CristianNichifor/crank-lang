@@ -9,7 +9,7 @@ type Handler {
 
 fn exercise() -> Error!i32 {
     mut heap = system_allocator()
-    mut space = try arena(256)
+    mut space = try arena(mut heap, 256)
     mut handlers = try buffer_reserve(Handler, mut heap, 2)
     mut table = try buffer_reserve(i32, mut heap, 1)
     try buffer_push(mut table, 40)

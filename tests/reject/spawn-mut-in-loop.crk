@@ -1,0 +1,19 @@
+// expect: E172
+// A use in an inner block counts.
+import "base:mem"
+
+error Error { include task.Error, include mem.Error }
+
+fn bump(n: mut i64, by: i64) -> i64 { n += by return n }
+
+fn work() -> Error!void {
+    mut heap = system_allocator()
+    mut xs = try buffer_fill(mut heap, 8, 1 as u8)
+    mut n: i64 = 1
+
+    try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
+        let b = try spawn tasks, bump(mut n, 2)
+        for i in 0..3 { print(n + i as i64) }
+    }
+}
+fn main() { work() catch |e| print(error_message(e)) }

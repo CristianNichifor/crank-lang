@@ -1,5 +1,5 @@
-// Pooled spawns that allocate, grow or release in one arena end the batch: an arena has no lock, and
-// which request finds it full depends on the order. Spawns on their own arenas or the heap stay together.
+// An arena has no lock, so one task at a time allocates, grows or releases in it, and the next one is
+// spawned after its join. Spawns on their own arenas or the heap run together.
 import "base:mem"
 
 error Error { include task.Error, include mem.ArenaError }
@@ -35,11 +35,11 @@ fn churn(rounds: usize) -> Error!usize {
     return sum
 }
 fn passed(items: Buffer(u8)) -> Buffer(u8) { return move items }
-fn taken(space: mut Arena, size: usize) -> mem.Error!Buffer(u8) { return arena_reserve(mut space, u8, size) }
+fn taken(space: mut Arena, size: usize) -> mem.Error!Buffer(u8) { return buffer_reserve(u8, mut space, size) }
 fn counted(base: usize) -> usize { return live_allocations() - base }
 
-fn both(left: Buffer(u8), right: Buffer(u8)) -> Error!void {
-    try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
+fn both(executor: task.Executor, left: Buffer(u8), right: Buffer(u8)) -> Error!void {
+    try task_scope tasks = task.scope(executor, task.Policy.join_all) {
         let a = try spawn tasks, extend(move left, 20)
         let b = try spawn tasks, extend(move right, 20)
         let x = try task.join(move a)
@@ -48,56 +48,60 @@ fn both(left: Buffer(u8), right: Buffer(u8)) -> Error!void {
     }
 }
 
-fn shared_arena() -> Error!void {
-    mut space = try arena(1000000)
-    let first = try arena_reserve(mut space, u8, 4)
-    let second = passed(try arena_reserve(mut space, u8, 4))
-    let third = Batch { items: try arena_reserve(mut space, u8, 4), n: 1 }
-    try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
+fn shared_arena(executor: task.Executor) -> Error!void {
+    mut heap = system_allocator()
+    mut space = try arena(mut heap, 1000000)
+    let first = try buffer_reserve(u8, mut space, 4)
+    let second = passed(try buffer_reserve(u8, mut space, 4))
+    let third = Batch { items: try buffer_reserve(u8, mut space, 4), n: 1 }
+    try task_scope tasks = task.scope(executor, task.Policy.join_all) {
         let a = try spawn tasks, extend(move first, 50)
-        let b = try spawn tasks, extend(move second, 50)
-        let c = try spawn tasks, extend_batch(move third, 50)
-        let d = try spawn tasks, taken(mut space, 100)
         let x = try task.join(move a)
+        let b = try spawn tasks, extend(move second, 50)
         let y = try task.join(move b)
+        let c = try spawn tasks, extend_batch(move third, 50)
         let z = try task.join(move c)
+        let d = try spawn tasks, taken(mut space, 100)
         let w = try task.join(move d)
         print("shared", x.len, y.len, z.items.len, z.n, buffer_capacity(w))
     }
 }
 
 // The arena holds the growth of one task only: the first spawn gets it.
-fn full_arena() -> Error!void {
-    mut space = try arena(700)
-    let first = try arena_reserve(mut space, u8, 4)
-    let second = try arena_reserve(mut space, u8, 4)
-    try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
+fn full_arena(executor: task.Executor) -> Error!void {
+    mut heap = system_allocator()
+    mut space = try arena(mut heap, 700)
+    let first = try buffer_reserve(u8, mut space, 4)
+    let second = try buffer_reserve(u8, mut space, 4)
+    try task_scope tasks = task.scope(executor, task.Policy.join_all) {
         let a = try spawn tasks, extended(move first, 6)
-        let b = try spawn tasks, extended(move second, 6)
         let x = task.join(move a) catch 0
+        let b = try spawn tasks, extended(move second, 6)
         let y = task.join(move b) catch 0
         print("full", x, y)
     }
 }
 
-// The parameters of both() stand for the two arenas, or for one, as the program passes them.
-fn through_parameters() -> Error!void {
-    mut one = try arena(100000)
-    mut two = try arena(100000)
-    let a = try arena_reserve(mut one, u8, 4)
-    let b = try arena_reserve(mut two, u8, 4)
-    try both(move a, move b)
-    let c = try arena_reserve(mut one, u8, 4)
-    let d = try arena_reserve(mut one, u8, 4)
-    try both(move c, move d)
+// The parameters of both() stand for every arena that the program passes: left is always in one, right in two.
+fn through_parameters(executor: task.Executor) -> Error!void {
+    mut heap = system_allocator()
+    mut one = try arena(mut heap, 100000)
+    mut two = try arena(mut heap, 100000)
+    let a = try buffer_reserve(u8, mut one, 4)
+    let b = try buffer_reserve(u8, mut two, 4)
+    try both(executor, move a, move b)
+    let c = try buffer_reserve(u8, mut one, 4)
+    let d = try buffer_reserve(u8, mut two, 4)
+    try both(executor, move c, move d)
 }
 
-fn own_arenas() -> Error!void {
-    mut one = try arena(100000)
-    mut two = try arena(100000)
-    let left = try arena_reserve(mut one, u8, 4)
-    let right = try arena_reserve(mut two, u8, 4)
-    try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
+fn own_arenas(executor: task.Executor) -> Error!void {
+    mut heap = system_allocator()
+    mut one = try arena(mut heap, 100000)
+    mut two = try arena(mut heap, 100000)
+    let left = try buffer_reserve(u8, mut one, 4)
+    let right = try buffer_reserve(u8, mut two, 4)
+    try task_scope tasks = task.scope(executor, task.Policy.join_all) {
         let a = try spawn tasks, extend(move left, 40)
         let b = try spawn tasks, extend(move right, 40)
         let c = try spawn tasks, filled(500, 3 as u8)
@@ -112,8 +116,8 @@ fn own_arenas() -> Error!void {
     }
 }
 
-fn count_follows(base: usize) -> Error!void {
-    try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
+fn count_follows(executor: task.Executor, base: usize) -> Error!void {
+    try task_scope tasks = task.scope(executor, task.Policy.join_all) {
         let a = try spawn tasks, filled(100, 3 as u8)
         let b = try spawn tasks, counted(base)
         let x = try task.join(move a)
@@ -121,11 +125,12 @@ fn count_follows(base: usize) -> Error!void {
     }
 }
 
-fn main() {
-    shared_arena() catch |e| { print("error", e) }
-    full_arena() catch |e| { print("error", e) }
-    through_parameters() catch |e| { print("error", e) }
-    own_arenas() catch |e| { print("error", e) }
-    count_follows(live_allocations()) catch |e| { print("error", e) }
+fn main(host: Host) {
+    let executor = task.parallel(host)
+    shared_arena(executor) catch |e| { print("error", e) }
+    full_arena(executor) catch |e| { print("error", e) }
+    through_parameters(executor) catch |e| { print("error", e) }
+    own_arenas(executor) catch |e| { print("error", e) }
+    count_follows(executor, live_allocations()) catch |e| { print("error", e) }
     print(live_allocations())
 }

@@ -79,7 +79,7 @@ fn report(sorted: []u32) {
 
 fn run() -> Error!i32 using IO {
     mut heap = system_allocator()
-    let input = try read_stdin()
+    let input = try read_stdin(mut heap)
     let count = piece_count(input)
     mut values = try buffer(u32, mut heap, count)
     try parse(input, mut values)

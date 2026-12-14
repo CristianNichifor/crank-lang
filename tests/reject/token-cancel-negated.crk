@@ -1,0 +1,8 @@
+// expect: E103
+fn work(cancel: task.Cancel) -> task.Error!i64 {
+    try task.check(cancel)
+    return 1
+}
+fn main() -> task.Error!void {
+    print(try work(-task.never_cancelled()))
+}

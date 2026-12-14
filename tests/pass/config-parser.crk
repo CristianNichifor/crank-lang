@@ -2,9 +2,10 @@ import "core:config"
 import "base:mem"
 
 fn inspect() -> mem.Error!i32 {
+    mut heap = system_allocator()
     // [s] LF k="A\n" with no final LF.
     mut input = [11]u8 {91, 115, 93, 10, 107, 61, 34, 65, 92, 110, 34}
-    let parsed = try config.parse(input)
+    let parsed = try config.parse(mut heap, input)
     // The parsed result must own all three fields independently of the input.
     input[1] = 88
     input[4] = 89
@@ -28,9 +29,10 @@ fn inspect() -> mem.Error!i32 {
 }
 
 fn first_error() -> mem.Error!usize {
+    mut heap = system_allocator()
     // Bad syntax in the first physical line; invalid UTF-8 later wins.
     let bytes = [6]u8 {33, 10, 35, 32, 192, 128}
-    let parsed = try config.parse(bytes)
+    let parsed = try config.parse(mut heap, bytes)
     match move parsed {
         config.ParseResult.Parsed(_) { return 0 }
         config.ParseResult.Invalid(d) {
@@ -54,9 +56,10 @@ test "parsed fields own their bytes and malformed UTF-8 takes precedence" {
 }
 
 fn late_duplicate() -> mem.Error!usize {
+    mut heap = system_allocator()
     // a="x" CRLF a="y"; the first entry has live key/value storage.
     let bytes = [12]u8 {97, 61, 34, 120, 34, 13, 10, 97, 61, 34, 121, 34}
-    let parsed = try config.parse(bytes)
+    let parsed = try config.parse(mut heap, bytes)
     match move parsed {
         config.ParseResult.Parsed(_) { return 0 }
         config.ParseResult.Invalid(d) {

@@ -333,7 +333,8 @@ test "wrap keeps short lines" {
 }
 
 test "reads its input" using IO {
-    let bytes = try read_stdin()
+    mut heap = system_allocator()
+    let bytes = try read_stdin(mut heap)
     assert_eq(bytes.length, 0)
 }
 ```

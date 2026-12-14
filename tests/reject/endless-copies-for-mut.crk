@@ -3,10 +3,11 @@
 import "base:iter"
 import "core:map"
 fn f(comptime T: Type, c: mut T, n: usize) -> usize where T: iter.IterMut {
+    mut heap = system_allocator()
     for mut x in c { }
     if n == 0 { return 0 }
-    mut next = map.new(T, 1) catch return 0
+    mut next = map.new(T, mut heap, 1) catch return 0
     return f(map.Map(T), mut next, n - 1)
 }
-fn main() { mut m = map.new(i32, 1) catch return
+fn main() { mut heap = system_allocator() mut m = map.new(i32, mut heap, 1) catch return
     print(f(map.Map(i32), mut m, 3)) }

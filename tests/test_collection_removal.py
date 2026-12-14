@@ -59,7 +59,8 @@ class CollectionRemovalTests(unittest.TestCase):
         body += 'assert_eq(map.len(i32, mut table), 0)\nreturn 31\n'
         source = 'import "core:map"\n' + declarations + '''
 fn work() -> Error!i32 {
-    mut table = try map.new(i32, 1)
+    mut heap = system_allocator()
+    mut table = try map.new(i32, mut heap, 1)
 ''' + body + '''}
 export extern "C" fn probe() -> i32 {
     let answer = work() catch -1
@@ -99,11 +100,11 @@ fn exhaust(hogs: mut Buffer(Hog)) -> Error!void {
 fn run() -> Error!i32 {
     mut heap = system_allocator()
     mut hogs = try buffer_reserve(Hog, mut heap, 1024)
-    mut table = try map.new(Buffer(u8), 1)
+    mut table = try map.new(Buffer(u8), mut heap, 1)
     try map.add(Buffer(u8), mut table, view([1]u8 {97}), try buffer_fill(mut heap, 2, 7 as u8))
     try map.add(Buffer(u8), mut table, view([1]u8 {98}), try buffer_fill(mut heap, 2, 8 as u8))
     try map.add(Buffer(u8), mut table, view([1]u8 {99}), try buffer_fill(mut heap, 2, 9 as u8))
-    mut words = try set.create(1)
+    mut words = try set.create(mut heap, 1)
     assert(try set.insert(mut words, view([1]u8 {97})))
     assert(try set.insert(mut words, view([1]u8 {98})))
     let offered = try buffer_fill(mut heap, 2, 42 as u8)
@@ -181,7 +182,7 @@ import "base:mem"
 error Error { include map.Error, include mem.Error }
 fn make() -> Error!map.Map(Buffer(u8)) {
     mut heap = system_allocator()
-    mut table = try map.new(Buffer(u8), 1)
+    mut table = try map.new(Buffer(u8), mut heap, 1)
     try map.add(Buffer(u8), mut table, view([1]u8 {97}), try buffer_fill(mut heap, 2, 7 as u8))
     try map.add(Buffer(u8), mut table, view([1]u8 {98}), try buffer_fill(mut heap, 2, 8 as u8))
     return move table

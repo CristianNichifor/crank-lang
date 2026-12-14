@@ -70,7 +70,7 @@ fn main() { print(probe()) }
         ir=self.source(POLICY+'''
 export extern "C" fn probe()->i32 {
  mut heap = system_allocator()
- mut table=try key_map.new(i32,Buffer(u8),IntKey,1)
+ mut table=try key_map.new(i32,Buffer(u8),IntKey,mut heap,1)
  mut i:i32=0
  while i<24 { let b=try buffer(u8,mut heap,1) try key_map.add(i32,Buffer(u8),IntKey,mut table,i,move b) i+=1 }
  let old=try key_map.update(i32,Buffer(u8),IntKey,mut table,7,try buffer(u8,mut heap,2))
@@ -113,7 +113,7 @@ fn main() { print(probe()) }
     def test_policy_identity_is_part_of_map_type(self):
         self.reject(POLICY+'''
 keypolicy Another(i32) { hash:hash_key,equal:equal_key }
-fn main()->Error!void { mut m=try key_map.new(i32,i32,IntKey,1) key_map.contains(i32,i32,Another,mut m,1) }
+fn main()->Error!void { mut heap = system_allocator() mut m=try key_map.new(i32,i32,IntKey,mut heap,1) key_map.contains(i32,i32,Another,mut m,1) }
 ''','E103')
 
     def test_composite_specialized_key_and_distinct_nominal_types(self):
@@ -124,7 +124,8 @@ fn bh(k:Box(u8))->u64 { return k.value as u64 }
 fn be(a:Box(u8),b:Box(u8))->bool { return a.value==b.value }
 keypolicy Bytes(Box(u8)){ hash:bh,equal:be }
 fn main()->Error!void {
- mut table=try key_map.new(Box(u8),i32,Bytes,1)
+ mut heap = system_allocator()
+ mut table=try key_map.new(Box(u8),i32,Bytes,mut heap,1)
  try key_map.add(Box(u8),i32,Bytes,mut table,Box(u8){value:7},42)
  print(try key_map.get(Box(u8),i32,Bytes,mut table,Box(u8){value:7}))
  return
@@ -139,17 +140,18 @@ fn main(){key_policy_check(AP,B)}""",'E184')
     def test_set_arena_and_failed_growth_preserve_contents(self):
         ir=self.source('import "core:key_set"\n'+POLICY+"""
 fn work()->Error!i32 {
- mut arena_owner=try arena(512)
- mut values=try key_set.create_in(i32,IntKey,mut arena_owner,1)
+ mut heap = system_allocator()
+ mut arena_owner=try arena(mut heap, 512)
+ mut values=try key_set.create(i32,IntKey,mut arena_owner,1)
  mut inserted:i32=0
  while inserted<100 {
-  let good=key_set.insert_in(i32,IntKey,mut arena_owner,mut values,inserted) catch false
+  let good=key_set.insert(i32,IntKey,mut values,inserted) catch false
   if !good { break }
   inserted+=1
  }
  assert(inserted>0 and inserted<100)
  mut j:i32=0 while j<inserted {assert(key_set.has(i32,IntKey,mut values,j)) j+=1}
- assert(!(try key_set.insert_in(i32,IntKey,mut arena_owner,mut values,0)))
+ assert(!(try key_set.insert(i32,IntKey,mut values,0)))
  assert(key_set.size(i32,IntKey,mut values)==inserted as usize)
  assert(key_set.remove(i32,IntKey,mut values,0))
  return 42
@@ -167,7 +169,7 @@ fn main(){print(probe())}
     def test_missing_and_owning_key_policy_diagnostics_have_source_spans(self):
         cases=[
             ('type Missing {} fn main(){key_hash(Missing,1)}','E184'),
-            ('import "core:key_map"\nerror Error { include key_map.Error }\ntype Missing {}\nfn main()->Error!void {let m=try key_map.new(i32,i32,Missing,0) return}','E184'),
+            ('import "core:key_map"\nerror Error { include key_map.Error }\ntype Missing {}\nfn main()->Error!void { mut heap = system_allocator() let m=try key_map.new(i32,i32,Missing,mut heap,0) return}','E184'),
             ("""type Owned {bytes:Buffer(u8)}
 fn h(k:Owned)->u64{return 1}
 fn same(a:Owned,b:Owned)->bool{return true}

@@ -24,7 +24,8 @@ fn late(list: mut owned_list.List(Item)) -> Error!void {
     try owned_list.push(mut list, try missing())
 }
 fn work() -> Error!i32 {
-    mut original = try owned_list.new(Item)
+    mut heap = system_allocator()
+    mut original = try owned_list.new(Item, mut heap)
     assert_eq(live_allocations(), 0)
     try owned_list.push(mut original, try item(2))
     let three = try item(3)
@@ -78,7 +79,7 @@ fn inspect() -> Error!usize {
 }
 fn capacities() -> Error!i32 {
     mut heap = system_allocator()
-    mut list = try owned_list.new(Item)
+    mut list = try owned_list.new(Item, mut heap)
     assert_eq(buffer_capacity(list.storage), 0)
     try owned_list.push(mut list, try item(1))
     assert_eq(buffer_capacity(list.storage), 1)

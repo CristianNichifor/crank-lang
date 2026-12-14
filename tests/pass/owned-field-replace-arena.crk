@@ -2,14 +2,14 @@ import "base:mem"
 
 type Holder { id: i32, bytes: Buffer(u8) }
 fn fill(a: mut Arena, n: usize) -> mem.ArenaError!Buffer(u8) {
-    mut b = try arena_reserve(mut a, u8, n)
+    mut b = try buffer_reserve(u8, mut a, n)
     for i in 0..n { try buffer_push(mut b, 7 as u8) }
     return move b
 }
 fn regrow(h: mut Holder, a: mut Arena, n: usize) -> mem.ArenaError!void { h.bytes = try fill(mut a, n) }
 fn run() -> mem.ArenaError!usize {
     mut heap = system_allocator()
-    mut a = try arena(4096)
+    mut a = try arena(mut heap, 4096)
     mut h = Holder {id: 1, bytes: try fill(mut a, 2)}
     let start = live_allocations()
     mut total: usize = 0

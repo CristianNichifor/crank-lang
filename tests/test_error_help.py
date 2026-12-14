@@ -16,11 +16,11 @@ MAIN = 'fn main(host: Host) { }\n'
 # what the function around it needs.
 FAILING = {
     'buffer': ('try buffer(u8, mut s, 3)', 'mem.Error', ''),
-    'arena': ('try arena(64)', 'mem.ArenaError', ''),
+    'arena': ('try arena(mut s, 64)', 'mem.ArenaError', ''),
     'checked': ('try int.checked_add(1, 2)', 'number.Error', ''),
-    'input': ('try read_stdin()', 'io.Error', 'using IO'),
+    'input': ('try read_stdin(mut s)', 'io.Error', 'using IO'),
     'arguments': ('try os.args(host, mut s)', 'host.Error', ''),
-    'library': ('try map.new(i32, 2)', 'map.Error', ''),
+    'library': ('try map.new(i32, mut s, 2)', 'map.Error', ''),
     'task': ('try task.check(task.never_cancelled())', 'task.Error', ''),
 }
 
@@ -66,8 +66,8 @@ class ErrorHelp(unittest.TestCase):
         for name, (call, enum, using) in FAILING.items():
             head = 'import "core:map"\n' if name == 'library' else ''
             body = lambda call: (f'fn f(host: ref Host) -> Error!void {using} {{\n    mut s = system_allocator()\n'
-                                 f'    let x = {call}\n}}\n' if name in {'arguments', 'buffer'} else
-                                 f'fn f() -> Error!void {using} {{\n    {"" if name == "task" else "mut x = "}{call}\n}}\n')
+                                 f'    {"mut" if name == "arena" else "let"} x = {call}\n}}\n' if 'mut s' in call else
+                                 f'fn f() -> Error!void {using} {{\n    {"" if name == "task" else "let x = "}{call}\n}}\n')
             with self.subTest(name=name):
                 hint = self.rejected(head + OWN + body(call) + MAIN, 'E311', f'try would change the error type from {enum} to Error')
                 line = re.search(r'import "[^"]+"( as \w+)?', hint)
@@ -75,7 +75,7 @@ class ErrorHelp(unittest.TestCase):
                 self.accepted((line[0] + '\n' if line else '') + head + OWN.replace('Own', f'{include}, Own') + body(call) + MAIN)
                 if name == 'arena':  # catch takes no arena
                     self.assertIn('open it in a function of its own that fails with mem.ArenaError', hint)
-                    self.accepted('import "base:mem"\n' + OWN + 'fn inner() -> mem.ArenaError!void { mut x = try arena(64) }\n'
+                    self.accepted('import "base:mem"\n' + OWN + 'fn inner() -> mem.ArenaError!void { mut heap = system_allocator() mut x = try arena(mut heap, 64) }\n'
                                   'fn f() -> Error!void { inner() catch |_e| { fail Error.Own } }\n' + MAIN)
                     continue
                 catch = re.search(r'catch \|(\w+)\|', hint)[0]
@@ -93,7 +93,7 @@ class ErrorHelp(unittest.TestCase):
         self.assertNotIn('add include', hint)
 
     def test_an_imported_enum_has_the_name_the_reader_gave_it(self):
-        call = 'fn f() -> Error!i32 { mut m = try table.new(i32, 2) return 1 }\n' + MAIN
+        call = 'fn f() -> Error!i32 { mut heap = system_allocator() mut m = try table.new(i32, mut heap, 2) return 1 }\n' + MAIN
         hint = self.rejected('import "core:map" as table\n' + OWN + call, 'E311', 'try would change the error type from table.Error to Error')
         self.assertIn('include table.Error', hint)
 

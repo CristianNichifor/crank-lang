@@ -14,9 +14,9 @@ fn mix(seed: i64, rounds: i64) -> i64 {
     return acc
 }
 
-fn fan(base: i64, rounds: i64) -> Error!i64 {
+fn fan(executor: task.Executor, base: i64, rounds: i64) -> Error!i64 {
     mut total: i64 = 0
-    try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
+    try task_scope tasks = task.scope(executor, task.Policy.join_all) {
         let a = try spawn tasks, mix(base + 1, rounds)
         let b = try spawn tasks, mix(base + 2, rounds)
         let c = try spawn tasks, mix(base + 3, rounds)
@@ -31,12 +31,13 @@ fn fan(base: i64, rounds: i64) -> Error!i64 {
     return total
 }
 
-fn main() {
+fn main(host: Host) {
+    let executor = task.parallel(host)
     // Coarse: 16 scopes of 8 tasks of 4M rounds. Fine: 200000 scopes of 8 tasks of 1 round (spawn cost).
     mut index: i64 = 0
     mut coarse: i64 = 0
     while index < 16 {
-        coarse += fan(index * 8, 4000000) catch -1
+        coarse += fan(executor, index * 8, 4000000) catch -1
         index += 1
     }
     print("coarse", coarse)

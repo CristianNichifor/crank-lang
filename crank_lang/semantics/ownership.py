@@ -5,7 +5,7 @@ borrow owners but may not transfer an owner declared outside the loop. Branches
 join with 'possibly moved'; later use requires a definitely live binding.
 """
 from crank_lang.frontend.error_handlers import diverges
-from crank_lang.frontend.frontend import Diagnostic, Node, Ty, Fault, BUFFER_MUTATION_INTRINSICS, BYTEBUF_MUTATION_INTRINSICS, expression_children
+from crank_lang.frontend.frontend import Diagnostic, Node, Ty, Fault, BUFFER_MUTATION_INTRINSICS, BYTEBUF_MUTATION_INTRINSICS, expression_children, is_host
 
 def owns(ty, records):
     if ty.name in {"ref", "slice"} or ty.size == "id": return False  # An Id names its element type without holding one.
@@ -104,7 +104,8 @@ def must_consume_predicate(checker, records):
     """The MustConsume test for one checked program, or None when no type opts in.
 
     A type must be consumed when it implements the marker trait MustConsume
-    (base/drop.crk) or contains such a value. None keeps the ownership pass
+    (base/drop.crk) or contains such a value, except Host: its directory is the
+    working directory, which has no handle to close. None keeps the ownership pass
     free of any extra work for programs that never name the marker.
     """
     from crank_lang.frontend.traits import implements, impl_self_type, show
@@ -118,7 +119,7 @@ def must_consume_predicate(checker, records):
         if not fn.attrs.get("trait_generic") and head.name in records and not affine(head, records):
             raise Fault("E334", f"MustConsume type {show(checker, head)} holds no owner, so its values are copied, not moved; "
                         "give it an owning field or drop the marker", fn.token)
-    known = {}
+    known = {Ty(name): False for name, record in records.items() if is_host(record)}
     def must_consume(ty):
         if ty not in known:
             known[ty] = False  # a recursive type is decided by its other fields
@@ -445,6 +446,7 @@ class Ownership:
     def check(self):
         self.warnings=[]
         for fn in self.ir.functions.values():
+            if fn.value in self.ir.imported: continue
             if (self.analysis_reuse is not None
                     and self.analysis_reuse.skip_ownership(fn, self.ir)):
                 continue

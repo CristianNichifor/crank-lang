@@ -1,0 +1,11 @@
+// expect: E172
+// The view lies in an inner record.
+type Text { bytes: []u8, n: i32 }
+type Copy { text: Text, out: mut []u8 }
+
+fn main() {
+    mut own = [4]u8 { 1, 2, 3, 4 }
+    mut copy = Copy { text: Text { bytes: own[0..], n: 1 }, out: own[0..] }
+    copy.out[0] = 9
+    print(copy.text.bytes[0])
+}

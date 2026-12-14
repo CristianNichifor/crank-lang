@@ -8,7 +8,7 @@ error Failure {
 }
 fn main(host: core_host.Host) -> Failure!void {
     mut space = system_allocator()
-    let root = try dir.open_working(host.files)
+    let root = try dir.open_path(host.anywhere, ".")
     let list = try dir.entries(root, mut space)
     try dir.close(move root)
     if dir.count(list) == 0 { fail Failure.Empty }

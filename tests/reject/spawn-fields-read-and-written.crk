@@ -1,0 +1,19 @@
+// expect: E172
+// A task reads through one field what another may change through the other.
+type Pair { left: []i64, right: mut []i64 }
+fn sum(part: []i64) -> i64 { mut s: i64 = 0 for v in part { s += v } return s }
+fn fill(part: mut []i64, v: i64) { for i in 0..part.len { part[i] = part[i] + v } }
+fn run(executor: task.Executor, pair: mut Pair) -> task.Error!i64 {
+    mut got: i64 = 0
+    try task_scope tasks = task.scope(executor, task.Policy.join_all) {
+        let a = try spawn tasks, sum(pair.left)
+        let b = try spawn tasks, fill(mut pair.right, 2)
+        got = try task.join(move a)
+    }
+    return got
+}
+fn main(host: Host) -> task.Error!void {
+    mut values = [400]i64 { repeat 0 }
+    mut pair = Pair { left: values[0..400], right: values[0..400] }
+    print(try run(task.parallel(host), mut pair))
+}

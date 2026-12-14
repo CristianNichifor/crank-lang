@@ -1,0 +1,204 @@
+"""What a spawned task holds until it is joined (section 2.4 of docs/design/concurrency-design.md).
+
+A task may run beside the code after its spawn, so storage it can reach is frozen
+(a view or a ref) or locked (a mut lend) until the task is joined: at
+task.join(move handle), or at the end of its scope. Origins calls these functions
+at each read and write, with the roots and the field path it has found.
+"""
+from collections import namedtuple
+
+from crank_lang.frontend.c_interop import is_c_function, is_c_pointer
+from crank_lang.frontend.frontend import Fault, Ty, borrowed_type, expression_children
+
+CONTEXT, UNSAFE_BLOCK, STATIC = -2, -4, -5  # origins.py
+
+# place: the binding and field path lent, or None for all of root. task: (name of the handle, spawn number).
+Loan = namedtuple("Loan", "root place exclusive task")
+
+
+def spelled(ty):
+    """The type as a message names it, without the number of its module."""
+    return str(ty).rsplit("__", 1)[-1]
+
+
+class TaskTypes:
+    """Which types hold something that two tasks cannot share."""
+    def __init__(self, records, environments):
+        self.records = records
+        self.environments = environments  # a closure signature -> the types its closures capture
+        self.known = {}
+
+    def holds(self, ty, wanted):
+        """The first type in ty, at any depth, that is wanted; also behind buffers, views and refs."""
+        key = (ty, wanted)
+        if key in self.known: return self.known[key]
+        seen, pending, found = set(), [ty], None
+        while pending and found is None:
+            held = pending.pop()
+            if held is None or held in seen: continue
+            seen.add(held)
+            if wanted(self, held): found = held
+            pending += [held.elem, *(part for part in held.args if isinstance(part, Ty))]
+            if held.name in self.records: pending += [field.attrs.get("type") for field in self.records[held.name].children]
+            pending += [Ty(name) for name in self.environments.get(held.name, ())]
+        self.known[key] = found
+        return found
+
+    def pointer(self, ty):
+        return is_c_pointer(ty) or is_c_function(ty)
+
+    def host_token(self, ty):
+        """A token of core.host with a position or a stream behind it. Files only opens paths, so tasks share it."""
+        record = self.records.get(ty.name)
+        return (record is not None and bool(record.attrs.get("capability")) and not record.attrs.get("shareable")
+                and any(field.attrs.get("private") for field in record.children))
+
+
+def mark_shareable(checker, records):
+    """Mark the host tokens whose module says that tasks may share them: impl Shareable in core/host.crk."""
+    from crank_lang.frontend.traits import impl_self_type, source_name
+    for fn in getattr(checker, "trait_methods", {}).get("", []):
+        trait, head = fn.attrs["trait_impl"][0], impl_self_type(fn)
+        if source_name(trait) == "Shareable" and head.name in records and records[head.name].attrs.get("capability"):
+            records[head.name].attrs["shareable"] = True
+
+
+def spawned_calls(roots):
+    return (node for node in every(roots) if "task_spawn" in node.attrs)
+
+
+def every(roots):
+    """The statements and expressions under roots, in source order."""
+    pending = list(reversed(roots))
+    while pending:
+        node = pending.pop()
+        yield node
+        pending.extend(reversed(list(expression_children(node))))
+        for key in ("body", "else", "arms"): pending.extend(reversed(node.attrs.get(key) or ()))
+        if node.kind == "arm": pending.extend(reversed(node.children))
+
+
+def refuse_pointers(checker):
+    """E304 for an argument that holds a C pointer. Lowering turns pointers into plain words, so this comes before it."""
+    from crank_lang.frontend.task_forms import FLAG
+    records = {node.value: node for node in checker.program.children if node.kind in {"type", "enum"}}
+    types = TaskTypes(records, checker.program.attrs.get("closure_environments", {}))
+    for function in checker.program.children:
+        if function.kind not in {"fn", "test"}: continue
+        for call in spawned_calls(function.children):
+            callee = checker.functions.get(call.children[0].value)
+            if callee is None: continue
+            for parameter, argument in zip(callee.attrs["params"], call.children[1:]):
+                ty = parameter.attrs["type"]
+                pointer = types.holds(ty, TaskTypes.pointer)
+                if pointer is None: continue
+                raise Fault("E304", f"{spelled(pointer)} cannot reach a task" + ("" if pointer == ty else f", and {parameter.value} holds one")
+                            + ": nothing says what other code does with the memory behind it", argument.token,
+                            "Copy the data into a Buffer and pass that.")
+
+
+def refuse_extern(ir):
+    """E305 where a task reaches a C function: nothing says that the function may run on two threads at once."""
+    from crank_lang.semantics.host_uses import HostUses
+    uses, checked, values = HostUses(ir), {}, None
+
+    def reach(callee):
+        """The first C function a task can reach. Any function of the program whose value has the
+        type of an indirect call may be its target."""
+        nonlocal values
+        seen, pending = set(), [callee]
+        while pending:
+            for name in sorted(uses.reachable(pending) - seen):
+                seen.add(name)
+                found = uses.direct(name)[0].get("extern")
+                if found: return found
+            types = {node.children[0].attrs["resolved"] for name in seen for node in every(ir.functions[name].children)
+                     if node.kind == "call" and "indirect" in node.attrs}
+            if not types: return None
+            if values is None:
+                values = {(node.value, node.attrs["resolved"]) for function in ir.functions.values()
+                          for node in every(function.children) if node.kind == "function_ref"}
+            pending = sorted(name for name, ty in values if ty in types and name not in seen)
+        return None
+    for name in sorted(ir.task_functions):
+        for node in spawned_calls(ir.functions[name].children):
+            callee = ir.call_parts(node)[0]
+            if callee not in checked: checked[callee] = reach(callee)
+            if checked[callee] is None: continue
+            extern, site = checked[callee]
+            raise Fault("E305", f"Task {node.attrs['task_spawn'][0]} reaches the C function {spelled(extern)} (line {site.token.line}), "
+                        "and nothing says that it may run on several threads at once", node.token,
+                        "Call it from the code that spawns the task.")
+
+
+def place_of(origins, node):
+    """The binding and path a read or write of node reaches, or None for all of it. Unlike node_path it
+    goes through constant indices, as in rows[1].left, so two tasks can have two elements of one array."""
+    if node.kind == "name":
+        alias = origins.iteration_paths.get(node.attrs.get("binding"))
+        if id(node) not in origins.place_nodes: return alias
+        node = origins.place_nodes[id(node)]
+    path = []
+    while node.kind in {"member", "index", "slice", "enum_borrow", "deref"}:
+        constant = node.kind == "index" and node.children[1].kind == "literal"
+        path = [node.value] + path if node.kind == "member" else [node.children[1].value] + path if constant else []
+        node = node.children[0]
+    return (node.attrs["binding"], tuple(path)) if node.kind == "name" and node.attrs.get("binding") is not None else None
+
+
+def lend(origins, node, function, arguments, roots):
+    """Check the arguments of a spawned call and hold what they reach for the task."""
+    from crank_lang.frontend.task_forms import FLAG
+    task = node.attrs["task_spawn"]
+    loans = []
+    for parameter, argument, reached in zip(function.attrs["params"], arguments, roots):
+        if parameter.value.startswith(FLAG): continue  # of the scope itself
+        ty = parameter.attrs["type"]
+        lent = parameter.attrs["mutable"]
+        by_address = lent or bool(parameter.attrs.get("readonly")) or borrowed_type(ty)
+        if not (by_address or ty.name in {"slice", "str"} or origins.view_value(ty)): continue
+        actual = argument
+        while actual.kind == "prefix" and actual.value in {"mut", "ref", "move"}: actual = actual.children[0]
+        if CONTEXT in reached:
+            raise Fault("E304", "A context value cannot be lent to a task", argument.token, "Copy it to a local with let and pass that.")
+        if UNSAFE_BLOCK in reached:
+            raise Fault("E304", "A slice from c.slice_from cannot be passed to a task: nothing says what other code does with that memory",
+                        argument.token, "Copy the data into a Buffer and pass that.")
+        place, owner = place_of(origins, actual), origins.place_identity(actual)
+        held = {root for root in reached if root >= 0}
+        if by_address and owner is not None: held.add(owner)
+        if not held and STATIC not in reached and (ty.name == "slice" or origins.view_value(ty) or by_address and origins.keeps_storage(actual)):
+            raise Fault("E304", "This value ends with the statement, before the task does", argument.token,
+                        "Bind it with let first and pass the local.")
+        exclusive = (lent or origins.writes_through(ty)
+                     or origins.task_types.holds(ty, TaskTypes.host_token) is not None)
+        for root in held:
+            known = place is not None and place[1] and (  # an element alias of a loop names one element for the whole scope
+                place[0] in origins.iterations and root in {place[0], *origins.views.get(place[0], ())}
+                or place[0] == root and root not in origins.views or root in origins.reached_roots(place))
+            loans.append(Loan(root, place if known else None, exclusive, task))
+        # An allocator_of local: its owner stays as it is, but others may read it.
+        loans += [Loan(root, None, False, task) for root in origins.allocator_owners.get(owner, ()) if root >= 0]
+    origins.task_loans = (*origins.task_loans, *loans)
+    origins.ir.task_functions.add(origins.function.value)
+    node.attrs["task_holds"] = sorted({loan.root for loan in loans})  # arena_provenance.py and the life of the handle
+
+
+def join(origins, number):
+    origins.task_loans = tuple(loan for loan in origins.task_loans if loan.task[1] != number)
+
+
+def check(origins, roots, node, write):
+    """E172 where code touches what a task that is not joined holds."""
+    identity = origins.place_identity(node)
+    roots = roots | ({identity} - {None})
+    place = place_of(origins, node)
+    for loan in sorted(origins.task_loans, key=lambda loan: loan.root != identity):  # names the place itself if it can
+        if loan.root not in roots or not (write or loan.exclusive): continue
+        if place is not None and loan.place is not None and origins.places_disjoint(place, loan.place): continue
+        root, path = loan.place or (loan.root, ())
+        name = origins.info[root]["name"] + "".join(f".{part}" if isinstance(part, str) else f"[{part}]" for part in path)
+        task = loan.task[0]
+        raise Fault("E172", f"Cannot {'use' if loan.exclusive else 'change or move'} {name} while task {task} "
+                    f"{'has it' if loan.exclusive else 'reads it'}", node.token,
+                    f"Join the task first with task.join(move {task}), or use {name} after the task_scope block.")

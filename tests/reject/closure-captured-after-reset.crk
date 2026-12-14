@@ -2,9 +2,10 @@
 import "base:mem"
 
 fn main() -> mem.ArenaError!void {
+    mut heap = system_allocator()
     let k: i32 = 3
-    mut space = try arena(64)
-    mut other = try arena(256)
+    mut space = try arena(mut heap, 64)
+    mut other = try arena(mut heap, 256)
     let inner = try closure_in(mut space, fn [copy k](x: i32) -> i32 { return x * k })
     let f = try closure_in(mut other, fn [move inner](x: i64) -> i64 { return x + inner(2) as i64 })
     arena_reset(mut space)

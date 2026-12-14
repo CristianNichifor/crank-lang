@@ -4,7 +4,8 @@ import "base:mem"
 error Error { include mem.Error, include mem.ArenaError }
 
 fn main() -> Error!void {
-    mut space = try arena(256)
+    mut heap = system_allocator()
+    mut space = try arena(mut heap, 256)
     let base: u8 = 1
     let total = try closure_in(mut space, fn [copy base](bytes: []u8) -> u64 {
             mut sum: u64 = 0

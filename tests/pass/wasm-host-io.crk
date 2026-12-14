@@ -8,7 +8,8 @@ type Entry { flag: bool, nums: [2]i32 }
 enum Item { Empty, Value(Entry) }
 
 fn read_len() -> Error!usize using IO {
-    let bytes = try read_stdin()
+    mut heap = system_allocator()
+    let bytes = try read_stdin(mut heap)
     return bytes.len
 }
 fn expected_input_error() -> Error!usize { fail Error.InputFailed }
@@ -30,7 +31,8 @@ export extern "C" fn write_failed(host: core_host.Host) -> bool {
     with IO = core_host.stdio(host) { return write_result() == expected_write_error() }
 }
 fn echo() -> Error!void using IO {
-    let bytes = try read_stdin()
+    mut heap = system_allocator()
+    let bytes = try read_stdin(mut heap)
     print("before", bytes.len)
     try write_stdout(bytes)
     print("after")

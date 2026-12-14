@@ -1,0 +1,6 @@
+// expect: E103
+// No operator takes a clock, so none makes the host clock without Host.
+fn main() {
+    let clock = time.test_clock()
+    print(time.now(clock / clock))
+}

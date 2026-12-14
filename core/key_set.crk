@@ -10,23 +10,12 @@ pub type Set(comptime K: Type, comptime P: Type) {
 
 fn duplicate() -> key_map.Error!void { fail key_map.Error.DuplicateKey }
 
-export fn create(comptime K: Type, comptime P: Type, buckets: usize) -> key_map.Error!Set(K, P) {
-    return Set(K, P) { members: try key_map.new(K, bool, P, buckets) }
-}
-
-export fn create_in(comptime K: Type, comptime P: Type, a: mut Allocator, buckets: usize) -> key_map.Error!Set(K, P) {
-    return Set(K, P) { members: try key_map.new_in(K, bool, P, mut a, buckets) }
+export fn create(comptime K: Type, comptime P: Type, allocator: mut Allocator, buckets: usize) -> key_map.Error!Set(K, P) {
+    return Set(K, P) { members: try key_map.new(K, bool, P, mut allocator, buckets) }
 }
 
 export fn insert(comptime K: Type, comptime P: Type, set: mut Set(K, P), key: K) -> key_map.Error!bool {
     let added = key_map.add(mut set.members, move key, true)
-    if added == duplicate() { return false }
-    try added
-    return true
-}
-
-export fn insert_in(comptime K: Type, comptime P: Type, a: mut Allocator, set: mut Set(K, P), key: K) -> key_map.Error!bool {
-    let added = key_map.add_in(mut a, mut set.members, move key, true)
     if added == duplicate() { return false }
     try added
     return true

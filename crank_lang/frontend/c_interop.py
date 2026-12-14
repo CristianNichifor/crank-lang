@@ -76,11 +76,16 @@ def c_layout_records(records):
     return {name: n for name, n in records.items() if n.attrs.get("c_layout")}
 
 
+def c_scalar(ty):
+    """A number or bool of the C boundary; not a token such as time.Clock, which only its module makes."""
+    return ty.name in C_SCALAR_TYPES and ty.size is None and not ty.args and ty.elem is None
+
+
 def foreign_value_type(ty, c_records, *, allow_void=False):
     """Whether ty may cross the C boundary by value (parameter, result, field)."""
     if ty == VOID: return allow_void
     if not isinstance(ty, Ty): return False
-    if ty.name in C_SCALAR_TYPES and not ty.args and ty.elem is None: return True
+    if c_scalar(ty): return True
     if is_c_pointer(ty): return c_pointee(ty.args[0], c_records)
     if is_c_function(ty): return valid_c_function_type(ty, c_records)
     if ty.name == "array" and isinstance(ty.size, int) and ty.size > 0:
@@ -100,7 +105,7 @@ def foreign_slice(ty, c_records):
     and C-layout records. Not bool: C may store only 0 and 1 in one."""
     if not isinstance(ty, Ty) or ty.name != "slice" or ty.elem is None: return False
     elem = ty.elem
-    if elem.name in C_SCALAR_TYPES and elem.name != "bool" and not elem.args and elem.elem is None: return True
+    if c_scalar(elem) and elem.name != "bool": return True
     record = c_records.get(elem.name)
     return record is not None and not elem.args and not record.attrs.get("c_opaque")
 
@@ -336,7 +341,7 @@ def validate_c_export(fn, c_records):
         reject("A C export has no using, where clause or mut result")
     def by_value(ty):
         record = c_records.get(ty.name)
-        return ty.name in C_SCALAR_TYPES or record is not None and not record.attrs.get("c_opaque")
+        return c_scalar(ty) or record is not None and not record.attrs.get("c_opaque")
     for param in fn.attrs["params"]:
         ty = param.attrs["type"]
         if param.attrs.get("comptime"): reject("A C export has no comptime parameters", param)

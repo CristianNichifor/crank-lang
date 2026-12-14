@@ -66,7 +66,7 @@ def counting_interpreter(interpreter, root):
                 self.validations[len(bindings['bytes'].get())] += 1
             elif name == HASH:
                 self.hashes['growth' if any(map(growth, self.stack)) else 'lookup'] += 1
-            elif name.rpartition('.')[0] in INDEX_MODULES and name.rpartition('.')[2] in ('new', 'new_in'):
+            elif name.rpartition('.')[0] in INDEX_MODULES and name.rpartition('.')[2] == 'new':
                 self.index_sizes.append(bindings['keys'].get())
             self.stack.append(name)
             try:

@@ -1,0 +1,14 @@
+// expect: E304
+// The generic type hides the pointer.
+import "base:c"
+
+error Error { include task.Error }
+
+type Cell(comptime T: Type) { value: T, n: i32 }
+fn len(b: ref Cell(Cell(Ptr(u8)))) -> i32 { return b.n }
+fn go(b: ref Cell(Cell(Ptr(u8)))) -> Error!void {
+    try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
+        let a = try spawn tasks, len(b)
+    }
+}
+fn main() { print(1) }

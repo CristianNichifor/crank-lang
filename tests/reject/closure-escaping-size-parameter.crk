@@ -6,7 +6,8 @@ fn keep(comptime N: usize, space: mut Arena, held: [N]i32) -> mem.ArenaError!own
 }
 
 fn main() -> mem.ArenaError!void {
-    mut space = try arena(64)
+    mut heap = system_allocator()
+    mut space = try arena(mut heap, 64)
     let f = try keep(2, mut space, [2]i32 { 4, 5 })
     print(f())
 }

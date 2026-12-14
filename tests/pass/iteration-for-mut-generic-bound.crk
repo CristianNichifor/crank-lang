@@ -24,7 +24,7 @@ fn main() -> core_map.Error!void {
     fill(Stack(i64), mut stack, 4)
     print(stack.items[0] + stack.items[1])
     let word = [2]u8 {97, 98}
-    mut map = try core_map.new(i32, 2)
+    mut map = try core_map.new(i32, mut heap, 2)
     try core_map.add(mut map, word[0..1], 1)
     try core_map.add(mut map, word[0..2], 2)
     fill(core_map.Map(i32), mut map, 9)

@@ -123,7 +123,7 @@ direct calls and none has closure-specific code:
   `closure_in`, so the value is the tag plus one buffer handle whatever the
   environment's size, and the captures live in the arena that is charged.
 - `closure_in` becomes `closure_make_n(mut space, captures...)`:
-  `try arena_reserve(mut space, ClosureEnv_n, 1)`, push the captures, build the
+  `try buffer_reserve(ClosureEnv_n, mut space, 1)`, push the captures, build the
   variant. Exhaustion fails at the creating `try` line; the charge is the
   arena's own (16-byte header plus the 16-byte-rounded record).
 - Drop is the buffer's element drop: `move` captures drop exactly once, in
@@ -161,7 +161,7 @@ is lowered to the record
   code may name it or its intrinsics (E236).
 - `closure_env_address(buffer)` is the address of element 0 of the
   environment buffer; `closure_env_read(env, ClosureEnv_n)` views it as the
-  record (a type operand like `arena_reserve`'s).
+  record (a type operand like `buffer_reserve`'s).
 - The code word is the function value of `closure_entry_n(env, args...)`, an
   adapter that reads the captures through the pointer and calls the lifted
   body: a Wasm table slot and `call_indirect` on Direct and Clang Wasm, a C

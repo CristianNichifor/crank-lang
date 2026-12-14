@@ -6,7 +6,7 @@ while statements are emitted.
 """
 
 from crank_lang.ir import bounds_facts as facts_rules
-from crank_lang.ir.bounds_facts import breaks_out, may_write_wide as native_may_write  # noqa: F401 (re-exported)
+from crank_lang.ir.bounds_facts import may_write_wide as native_may_write  # noqa: F401 (re-exported)
 
 
 def _analysis():
@@ -47,6 +47,10 @@ class NativeBoundsFacts:
     def result_below_parameters(self, call):
         """Parameter positions whose length bounds the result of `call` (see bounds_facts)."""
         return facts_rules.callee_result_bounds(call, self.ir, self.__dict__.setdefault("result_bounds", {}))
+
+    def steps_exactly(self, n):
+        """Whether `n` is `i += k` and a proven `i + j < len` keeps it below the limit of its type."""
+        return facts_rules.exact_step(n, self.proven)
 
     def stepped_facts(self, n):
         """Facts that still hold after `n` when it is `i += k` or `i -= k`."""

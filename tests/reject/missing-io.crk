@@ -2,6 +2,7 @@
 import "core:io"
 
 fn main() -> io.Error!void {
-    let input = try read_stdin()
+    mut heap = system_allocator()
+    let input = try read_stdin(mut heap)
     return
 }

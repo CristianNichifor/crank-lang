@@ -2,7 +2,8 @@ import "core:set"
 import "core:map"
 
 fn work() -> map.Error!i32 {
-    mut words = try set.create(1)
+    mut heap = system_allocator()
+    mut words = try set.create(mut heap, 1)
     let a = [1]u8 {97}
     let b = [1]u8 {98}
     let invalid = [1]u8 {255}

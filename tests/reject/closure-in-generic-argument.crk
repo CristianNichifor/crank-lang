@@ -4,6 +4,7 @@ import "base:mem"
 fn keep(comptime T: Type, value: T) -> T { return move value }
 
 fn main() -> mem.ArenaError!void {
-    mut space = try arena(256)
+    mut heap = system_allocator()
+    mut space = try arena(mut heap, 256)
     let f = keep(try closure_in(mut space, fn (x: i32) -> i32 { return x + 1 }))
 }

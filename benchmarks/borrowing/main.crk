@@ -3,7 +3,6 @@ module benchmarks.borrowing
 import "core:map" as core_map
 import "core:owned_list"
 import "core:text"
-import "core:arena_text"
 import "base:mem"
 
 pub error Error {
@@ -104,14 +103,15 @@ fn read_phase_clone(map: ref core_map.Map(Parcel), list: ref owned_list.List(Par
 }
 
 fn workload(rounds: usize, markers: bool, mode: usize) -> Error!u64 {
-    mut space = try arena(1048576)
-    mut map = try core_map.new_in(Parcel, mut space, 128)
-    mut list = try owned_list.with_capacity_in(Parcel, mut space, 64)
+    mut heap = system_allocator()
+    mut space = try arena(mut heap, 1048576)
+    mut map = try core_map.new(Parcel, mut space, 128)
+    mut list = try owned_list.with_capacity(Parcel, mut space, 64)
     for index in 0..64 {
         let query = key(index)
         let data = label(index)
-        let map_label = try arena_text.from_slice(mut space, data)
-        let list_label = try arena_text.from_slice(mut space, data)
+        let map_label = try text.from_slice(mut space, data)
+        let list_label = try text.from_slice(mut space, data)
         try core_map.add(mut map, query, Parcel {serial: index as u32, label: move map_label})
         try owned_list.push(mut list, Parcel {serial: index as u32, label: move list_label})
     }

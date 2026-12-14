@@ -10,7 +10,8 @@ error Error { include mem.Error, include io.Error, TruncatedChunk = "truncated c
 // Each input chunk starts with a one-byte length. Preserve all payload bytes
 // and append a line feed after each chunk, including empty chunks.
 fn join_chunks(data: []u8) -> Error!Buffer(u8) {
-    mut output = try bytebuf.new()
+    mut heap = system_allocator()
+    mut output = try bytebuf.new(mut heap)
     mut offset: usize = 0
     while offset < data.len {
         let length = data[offset] as usize
@@ -25,7 +26,8 @@ fn join_chunks(data: []u8) -> Error!Buffer(u8) {
 }
 
 fn write_joined() -> Error!void using IO {
-    let input = try read_stdin()
+    mut heap = system_allocator()
+    let input = try read_stdin(mut heap)
     let output = try join_chunks(input)
     try write_stdout(output)
 }

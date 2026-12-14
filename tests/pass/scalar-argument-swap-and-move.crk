@@ -10,9 +10,9 @@ fn last(data: []u8) -> usize { return data.len - 1 }
 fn swap_owned() -> texts.Error!usize {
     mut heap = system_allocator()
     mut items = try buffer_reserve(Named, mut heap, 3)
-    try buffer_push(mut items, Named { name: try texts.from_slice("a"), next: 2 })
-    try buffer_push(mut items, Named { name: try texts.from_slice("bcd"), next: 0 })
-    try buffer_push(mut items, Named { name: try texts.from_slice("ef"), next: 1 })
+    try buffer_push(mut items, Named { name: try texts.from_slice(mut heap, "a"), next: 2 })
+    try buffer_push(mut items, Named { name: try texts.from_slice(mut heap, "bcd"), next: 0 })
+    try buffer_push(mut items, Named { name: try texts.from_slice(mut heap, "ef"), next: 1 })
     buffer_swap(mut items, 0, items.len - 1)
     buffer_swap(mut items, items[1].next, items[2].next - 1)
     return texts.as_bytes(items[0].name).len * 10 + texts.as_bytes(items[1].name).len

@@ -14,7 +14,7 @@ pub error EvaluatorError {
 
 export fn evaluate(nodes: []Node) -> EvaluatorError!u64 {
     mut heap = system_allocator()
-    mut symbols = try map.new(u32, 8)
+    mut symbols = try map.new(u32, mut heap, 8)
     mut values = try buffer_reserve(u32, mut heap, nodes.len)
     mut digest: u64 = 17
     for node in nodes {

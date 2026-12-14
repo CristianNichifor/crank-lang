@@ -1,7 +1,6 @@
 import "core:owned_list"
 import "core:map"
 import "core:set"
-import "core:arena_text"
 import "core:text" as core_text
 import "base:mem"
 
@@ -17,11 +16,11 @@ fn invalid_utf8() -> map.Error!void { fail map.Error.InvalidUtf8 }
 
 fn work() -> ProgramError!i32 {
     mut heap = system_allocator()
-    mut slabs = try arena(8192)
-    mut children = try arena(512)
-    mut keys = try arena(2048)
-    mut list = try owned_list.with_capacity_in(Buffer(u8), mut slabs, 0)
-    mut child = try arena_reserve(mut children, u8, 1)
+    mut slabs = try arena(mut heap, 8192)
+    mut children = try arena(mut heap, 512)
+    mut keys = try arena(mut heap, 2048)
+    mut list = try owned_list.with_capacity(Buffer(u8), mut slabs, 0)
+    mut child = try buffer_reserve(u8, mut children, 1)
     try buffer_push(mut child, 7 as u8)
     try owned_list.push(mut list, move child)
     try owned_list.push(mut list, try buffer_fill(mut heap, 1, 8 as u8))
@@ -30,7 +29,7 @@ fn work() -> ProgramError!i32 {
     assert_eq(last[0], 8 as u8)
     assert_eq(list.storage.len, 1)
 
-    mut table = try map.new_in(Buffer(u8), mut slabs, 1)
+    mut table = try map.new(Buffer(u8), mut slabs, 1)
     try map.add(mut table, view([1]u8 {97}), move previous)
     let old = try map.update(mut table, view([1]u8 {97}), try buffer_fill(mut heap, 1, 14 as u8))
     let extracted = try map.take(mut table, view([1]u8 {97}))
@@ -53,14 +52,14 @@ fn work() -> ProgramError!i32 {
     assert_eq(stored[0], 3 as u8)
     assert_eq(map.len(mut table), 0)
 
-    mut words = try set.create_in(mut slabs, 1)
+    mut words = try set.create(mut slabs, 1)
     assert(try set.insert(mut words, view([1]u8 {98})))
     assert(!(try set.insert(mut words, view([1]u8 {98}))))
     assert(set.has(mut words, view([1]u8 {98})))
     assert(set.remove(mut words, view([1]u8 {98})))
     assert_eq(set.size(mut words), 0)
 
-    let text = try arena_text.from_slice(mut children, view([2]u8 {65, 66}))
+    let text = try core_text.from_slice(mut children, view([2]u8 {65, 66}))
     let bytes = core_text.into_bytes(move text)
     assert_eq(bytes[0], 65 as u8)
     assert_eq(bytes[1], 66 as u8)

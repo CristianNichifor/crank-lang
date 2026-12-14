@@ -258,10 +258,11 @@ class NativeIncrementalTests(unittest.TestCase):
             import "base:mem"
             error Error { include StorageError, include mem.ArenaError }
             fn work()->Error!i32 {
+                mut heap = system_allocator()
                 let bytes=try allocate()
                 assert_eq(live_allocations(),1)
-                mut arena=try arena(128)
-                mut local=try arena_reserve(mut arena,u8,1)
+                mut arena=try arena(mut heap, 128)
+                mut local=try buffer_reserve(u8,mut arena,1)
                 try buffer_push(mut local,7 as u8)
                 try grow(mut local)
                 assert_eq(arena_remaining(mut arena),64)

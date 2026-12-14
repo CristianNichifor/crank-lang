@@ -19,8 +19,9 @@ fn word(line: []u8) -> Error![]u8 {
 }
 
 fn work() -> Error!void {
-    mut space = try arena(128)
-    mut data = try arena_reserve(mut space, u8, 2)
+    mut heap = system_allocator()
+    mut space = try arena(mut heap, 128)
+    mut data = try buffer_reserve(u8, mut space, 2)
     try buffer_push(mut data, 7 as u8)
     let found = try entry(view(data))
     arena_reset(mut space)

@@ -14,7 +14,8 @@ fn make_lookup(space: mut Arena) -> Error!own fn(i32) -> i32 {
 }
 
 fn exercise() -> Error!i32 {
-    mut space = try arena(256)
+    mut heap = system_allocator()
+    mut space = try arena(mut heap, 256)
     let lookup = try make_lookup(mut space)
     print("live", live_allocations())
     return lookup(0) + lookup(1)

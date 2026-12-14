@@ -38,6 +38,7 @@ static __attribute__((unused)) void uni_arena_unclaim(uni_arena_slot *slot) {
     uni_u32 index=(uni_u32)(slot-uni_arenas);
     __atomic_fetch_and(&uni_arena_claims[index/64],~(1ULL<<index%64),__ATOMIC_RELEASE);
 }
+#define UNI_ARENA_GIVE(slot) uni_arena_unclaim(slot)
 static __attribute__((unused)) uni_u64 uni_arena_open(uni_arena_slot *slot, unsigned char *backing, uni_u64 bytes, uni_u32 owned) {
     uni_u32 generation=UNI_ARENA_NEXT_GENERATION(slot);
     slot->backing=backing; slot->budget=bytes; slot->used=0; slot->live=0;

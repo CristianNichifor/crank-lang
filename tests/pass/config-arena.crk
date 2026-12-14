@@ -22,7 +22,8 @@ fn inspect(space: mut Arena, input: []u8) -> Error!usize {
     }
 }
 fn work() -> Error!i32 {
-    mut space = try arena(8192)
+    mut heap = system_allocator()
+    mut space = try arena(mut heap, 8192)
     assert_eq(try inspect(mut space, view([20]u8 {91, 115, 93, 10, 97, 61, 34, 111, 110, 101, 34, 10, 98, 61, 34, 116, 92, 110, 34, 10})), 2)
     assert_eq(live_allocations(), 1)
     arena_reset(mut space)

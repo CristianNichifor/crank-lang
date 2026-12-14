@@ -189,7 +189,7 @@ export fn peek(comptime T: Type, s: Secret, extra: T) -> i32 { let Secret {key: 
 
     def test_qualified_pattern_keeps_privacy(self):
         self.rejected('import "core:text"\n'
-                      'error Error { include text.Error }\nfn main() -> Error!void { let s = [1]u8 {65} let t = try text.from_slice(s) '
+                      'error Error { include text.Error }\nfn main() -> Error!void { mut heap = system_allocator() let s = [1]u8 {65} let t = try text.from_slice(mut heap, s) '
                       'let text.Text {bytes: raw} = move t print(raw.len) return }\n', ('E206',))
         self.rejected('import "core:bytes"\nfn main() { let data = [0]u8 {} '
                       'let bytes.Missing {bytes: n} = bytes.inspect(data) print(n) }\n', ('E204',))

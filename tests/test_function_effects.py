@@ -71,8 +71,9 @@ class FunctionEffectsTests(unittest.TestCase):
             fn loud() {generic(Noisy,Box(Noisy) {value:Noisy {id:1}})}
             fn soft() {generic(Quiet,Box(Quiet) {value:Quiet {id:1}})}
             fn carved()->Error!void {
-                mut space=try arena(256)
-                mut list=try arena_reserve(mut space,Noisy,1)
+                mut heap = system_allocator()
+                mut space=try arena(mut heap, 256)
+                mut list=try buffer_reserve(Noisy,mut space,1)
                 try buffer_push(mut list,Noisy {id:1})
             }
             fn replaces(b:mut Box(Noisy)) {b.value=Noisy {id:2}}

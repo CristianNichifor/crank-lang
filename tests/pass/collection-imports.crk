@@ -9,7 +9,8 @@ import "core:utf8"
 type Named { label: text.Text, id: i32 }
 
 fn label(a: u8, b: u8) -> text.Error!text.Text {
-    mut out = try bytes.with_capacity(2)
+    mut heap = system_allocator()
+    mut out = try bytes.with_capacity(mut heap, 2)
     try bytes.append_byte(mut out, a)
     try bytes.append_byte(mut out, b)
     return try text.from_bytes(bytes.into_bytes(move out))
@@ -20,6 +21,7 @@ fn total(values: []i32) -> i32 {
     return sum
 }
 fn main() -> text.Error!void {
+    mut heap = system_allocator()
     mut named = Named { label: try label(104, 105), id: 7 }
     print(text.len(mut named.label))
     print(try text.byte_at(mut named.label, 1))
@@ -30,7 +32,7 @@ fn main() -> text.Error!void {
     try utf8.validate([1]u8 {65})
     print(total([3]i32 {40, 2, 100}))
     print(views.trim_ascii([3]u8 {32, 65, 32}).len)
-    mut list: lists.List(i32) = try lists.new(i32)
+    mut list: lists.List(i32) = try lists.new(i32, mut heap)
     try lists.push(mut list, named.id)
     print(lists.len(mut list))
     print(live_allocations())

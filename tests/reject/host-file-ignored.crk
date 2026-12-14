@@ -2,6 +2,6 @@
 import "core:host" as core_host
 import "core:fs"
 fn main(host: core_host.Host) -> fs.Error!void {
-    try fs.open_read(host.files, view("x"))
+    try fs.open_path(host.anywhere, view("x"))
     return
 }

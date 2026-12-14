@@ -7,6 +7,7 @@ only actual arena dependencies become lifetime edges in binding metadata.
 from collections import defaultdict, deque
 from dataclasses import dataclass, field
 from crank_lang.frontend.frontend import ALLOCATOR_FORMS, TYPE_OPERAND_POSITIONS, borrowed_type, ENV_POINTER, Fault, Ty, VOID, expression_children, ARENA_INTRINSICS, BUFFER_MUTATION_INTRINSICS, BYTEBUF_MUTATION_INTRINSICS, NUMERIC_INTRINSICS
+from crank_lang.integer_types import INTEGER_RANGES
 from crank_lang.semantics.liveness import effective_live
 from crank_lang.semantics.ownership import owns
 
@@ -14,9 +15,10 @@ SLAB = ('slab',)
 ELEMENT = ('element',)
 SUCCESS = ('success',)
 ARENA = ('arena',)
+PLAIN_TYPES = frozenset(INTEGER_RANGES) | {'bool', 'f32', 'f64', 'void'}
 AUTHORITY_TYPES = {'Arena', 'NativeAllocator', 'Allocator', 'SystemAllocator'}
 _STORAGE_OPERATIONS = frozenset(ALLOCATOR_FORMS.values())
-ALLOCATOR_INTRINSICS = {'system_allocator', 'allocator_bytebuf_with_capacity',
+ALLOCATOR_INTRINSICS = {'system_allocator', 'allocator_of', 'allocator_bytebuf_with_capacity',
                         'allocator_read_stdin', 'allocator_read_file', 'os.args', 'os.env'} | _STORAGE_OPERATIONS
 MAX_PATHS = 8192
 MAX_UPDATES = 100000
@@ -221,7 +223,7 @@ class ArenaProvenance:
     def __init__(self, ir):
         self.passes = self.replays = self.function_runs = 0
         self.ir, self.info = ir, ir.binding_info
-        self.summaries = {name: Summary() for name in ir.functions}
+        self.summaries = {name: ir.imported[name].memory if name in ir.imported else Summary() for name in ir.functions}
         self.shapes = {}
         self.types = ClosureTypes(ir.records)
         self.enforce = False
@@ -230,7 +232,10 @@ class ArenaProvenance:
         # For the batches of pooled spawns: the allocators a call may use or release into, by the
         # node of the call or of the authority named, and every atom a parameter receives, by (function, index); both name (function, atom).
         self.call_allocators = defaultdict(set)
+        self.call_reads = defaultdict(set)  # of a spawned call: the arenas behind its views and refs
         self.received = defaultdict(set)
+        self.sources = {}  # binding -> the (function, atom) pairs its value may come from
+        self.passed_at = {}  # (function, index, atom) -> the first call that passes it, for a message
         for function in ir.functions.values():
             for param in function.attrs['params']:
                 self.scope_of[param.attrs['binding']] = (function.value,)
@@ -315,6 +320,7 @@ class ArenaProvenance:
     def annotate(self, identity, node):
         if not self.enforce: return
         value = self.values.get(identity, Value())
+        if self.ir.task_functions: self.sources[identity] = {(self.function_node.value, atom) for atom in value.atoms()}
         roots = self.concrete_roots(value.atoms())
         if roots:
             previous = set(self.info[identity].get('arena_roots', ()))
@@ -413,7 +419,8 @@ class ArenaProvenance:
 
     def provider_atoms(self, ty, value):
         if ty == Ty('SystemAllocator'): return frozenset({Atom('system', 0)})
-        return frozenset(value.pv.get(ARENA, ()))
+        # Only allocator_of an owner that no arena holds names no source: its storage is on the system heap.
+        return frozenset(value.pv.get(ARENA, ())) or frozenset({Atom('system', 0)})
 
     @staticmethod
     def substitute_effects(atoms, providers, actuals):
@@ -592,6 +599,12 @@ class ArenaProvenance:
             if self.enforce and not constructor: fail(node, 'system_allocator must be immediately bound to a local authority')
             self.found.constructs |= frozenset({'system'})
             return Value()
+        if name == 'allocator_of':
+            if self.enforce and not constructor: fail(node, 'allocator_of must be immediately bound to a local authority')
+            owner = self.expr(args[0].children[0])
+            value = Value({ARENA: frozenset(owner.pv.get(SLAB, ()))})
+            self.found.allocates_from |= self.provider_atoms(node.attrs['resolved'], value)
+            return value
         if name in _STORAGE_OPERATIONS | {'allocator_bytebuf_with_capacity', 'allocator_read_stdin', 'allocator_read_file', 'os.args', 'os.env'}:
             source = args[0].children[0]
             if self.enforce and source.kind != 'name': fail(node, 'Allocator source must be a direct mutable authority name')
@@ -664,8 +677,10 @@ class ArenaProvenance:
                 for index, (param, value) in enumerate(zip(fn.attrs['params'], actuals)):
                     atoms = {(self.function_node.value, atom) for atom in value.atoms()}
                     self.received[name, index] |= atoms
+                    for atom in atoms: self.passed_at.setdefault((name, index, atom), node)
                     if param.attrs['mutable'] or not (param.attrs.get('readonly') or param.attrs['type'].name == 'slice'):
                         self.call_allocators[id(node)] |= atoms
+                    elif 'task_spawn' in node.attrs: self.call_reads[id(node)] |= atoms
             self.found.unknown_foreign |= summary.unknown_foreign
             self.found.allocates_from |= self.substitute_effects(summary.allocates_from, providers, actuals)
             self.found.constructs |= summary.constructs
@@ -715,7 +730,7 @@ class ArenaProvenance:
             return Value({SLAB: slab}, values[0].backing | self.address(args[0]) | slab)
         if name == 'closure_env_read': return Value(values[0].pv, values[0].backing | frozenset(values[0].pv.get(SLAB, ())))
         known = {'slab_reserve', 'slab_push', 'slab_clear', 'buffer', 'buffer_reserve', 'buffer_fill', 'buffer_capacity', 'clone', 'live_allocations', 'identity_token', '__time_monotonic_ns',
-                 'read_stdin', 'os.args', 'os.env', 'write_stdout', 'write_stderr', 'host_file_open', 'host_file_read', 'host_file_write', 'host_file_close', 'host_stdin_read', 'host_dir_open', 'host_dir_open_file', 'host_dir_list', 'print', 'assert', 'assert_eq', 'fail', 'sqrt', 'bytes_move', 'load_le', 'store_le', 'f64_to_bits', 'f32_to_bits',
+                 'read_stdin', 'os.args', 'os.env', 'write_stdout', 'write_stderr', 'host_path_open', 'host_file_sync', 'host_dir_create', 'host_dir_change', 'host_dir_rename', 'host_dir_mode', 'host_file_read', 'host_file_read_at', 'host_file_write', 'host_file_close', 'host_stdin_read', 'host_dir_open', 'host_dir_open_file', 'host_dir_list', 'print', 'assert', 'assert_eq', 'fail', 'sqrt', 'bytes_move', 'load_le', 'store_le', 'f64_to_bits', 'f32_to_bits',
                  'bytebuf_with_capacity', 'bytebuf_len', 'bytebuf_capacity'} | BYTEBUF_MUTATION_INTRINSICS | NUMERIC_INTRINSICS
         if name not in known and self.enforce: fail(node, f'Missing owner effect summary for {name}')
         return Value()
@@ -765,7 +780,9 @@ class ArenaProvenance:
                     self.expr(init, constructor=direct)
                     value = Value()
                 elif ty == Ty('Allocator'):
-                    fail(node, 'Allocator is a borrowed-formal-only type')
+                    direct = init.kind == 'call' and init.children[0].value == 'allocator_of' and not node.attrs.get('borrow_alias')
+                    if not direct: fail(node, 'An Allocator is a mut parameter or the result of allocator_of; aliases and copies are forbidden')
+                    value = self.expr(init, constructor=True)
                 else:
                     value = self.adapt(self.expr(init), init.attrs.get('resolved', VOID), ty)
                     if ty.name == 'slice': value = Value(prefix(project(value.pv, ELEMENT), ELEMENT), value.backing | self.address(init))
@@ -925,7 +942,7 @@ class ArenaProvenance:
             self.enforce = False
         return self.function(fn)
 
-    def converge(self, callers, graph):
+    def converge(self, callers, graph, functions):
         """Summaries to a fixed point, with each function's enforcement folded in.
 
         Components run callees first. A function outside a recursive component
@@ -935,8 +952,9 @@ class ArenaProvenance:
         summary converges, first in definition order, as before the fold.
         """
         faults, updates = {}, 0
-        for component in scc_order(self.ir.functions, graph):
+        for component in scc_order(functions, graph):
             name = component[0]
+            if name in self.ir.imported: continue
             if self.fold_enforcement and len(component) == 1 and name not in graph[name]:
                 updates += self.summaries[name].grow(self.enforced(name, faults))
                 continue
@@ -949,7 +967,7 @@ class ArenaProvenance:
                     for caller in component:
                         if caller in callers[name] and caller not in queued: pending.append(caller); queued.add(caller)
             for name in component: self.enforced(name, faults)
-        for name in self.ir.functions:
+        for name in functions:
             if name in faults: raise faults[name]
         self.enforce = True
         self.ir.analysis_stats['owner_summary_updates'] = updates
@@ -965,9 +983,10 @@ class ArenaProvenance:
                 if contains_arena(p.attrs['type'], self.ir.records) and (p.attrs['type'].name not in AUTHORITY_TYPES or not p.attrs['mutable']): fail(p, 'Arena parameters must be direct mutable borrows')
             graph[name] = self.callees(fn)
             for callee in graph[name]: callers[callee].add(name)
-        self.converge(callers, graph)
+        self.converge(callers, graph, self.ir.functions)
         for name, fn in self.ir.functions.items():
-            summary = self.summaries[name]; summary.checked = True
+            summary = self.summaries[name]
+            if name not in self.ir.imported: summary.checked = True
             fn.attrs['owner_effects'] = {'checked': True, 'return_pv': describe(summary.returned),
                 'return_backing': describe({(): summary.return_backing}),
                 'stores': [{'parameter': i, 'path': list(path), 'pv': describe(pv)} for (i, path), pv in sorted(summary.stores.items())],
@@ -1030,25 +1049,187 @@ def needs_arena_provenance(ir):
 def analyze_arena_provenance(ir):
     provenance = ArenaProvenance(ir) if needs_arena_provenance(ir) else None
     if provenance is not None: provenance.run()
-    if ir.task_functions: SharedAllocatorBatches(ir, provenance).run()
+    if ir.task_functions: TaskAllocators(ir, provenance).run()
+    return provenance
 
 
-class SharedAllocatorBatches:
-    """Ends a batch of pooled spawns before a spawn that uses an allocator a pending one uses.
+def summaries_without_allocators(ir, names):
+    """name -> Summary of these functions of a program that needs_arena_provenance() leaves out.
 
-    An Arena or a provider has no lock, and a full Arena fails by allocation order, so two spawns
-    given owners or authorities of one allocator must run in spawn order. A parameter stands for
-    every allocator the program passes it, and a provider for all of them. The system
-    heap is thread-safe, but live_allocations() in a spawn the caller runs must see what the
-    pending spawns allocate and release."""
+    No rule of the pass can be broken there, but a caller in another module may have an allocator. A function
+    that takes and returns plain values alone has nothing to say about memory, and is not walked."""
+    def plain(function):
+        return function.attrs['return'].name in PLAIN_TYPES and all(
+            p.attrs['type'].name in PLAIN_TYPES and not p.attrs['mutable'] for p in function.attrs['params'])
+    if all(plain(ir.functions[name]) for name in names): return dict.fromkeys(names, Summary())
+    analysis = ArenaProvenance(ir)
+
+    def carries(function):
+        types = [function.attrs['return'], *(p.attrs['type'] for p in function.attrs['params'])]
+        return not plain(function) and (any(p.attrs['mutable'] or p.attrs.get('readonly') for p in function.attrs['params']) or any(
+            ty.name == 'slice' or borrowed_type(ty) or analysis.shape(ty, function) for ty in types))
+    graph, callers = {}, defaultdict(set)
+    pending = [name for name in names if carries(ir.functions[name])]
+    while pending:
+        name = pending.pop()
+        if name in graph: continue
+        graph[name] = set() if name in ir.imported else {callee for callee in analysis.callees(ir.functions[name]) if carries(ir.functions[callee])}
+        for callee in graph[name]: callers[callee].add(name)
+        pending += graph[name]
+    analysis.converge(callers, graph, {name: function for name, function in ir.functions.items() if name in graph})
+    return analysis.summaries
+
+
+class TaskAllocators:
+    """Refuses code that uses the arena of a task before the task is joined (E172).
+
+    An Arena has no lock, and a value in it can allocate from it when it grows. So a task holds the
+    arenas behind all its arguments, those it can allocate from alone. A parameter stands for every
+    arena the program passes it.
+
+    The system heap is thread-safe, but live_allocations() in a spawn the caller runs must see what
+    the pending spawns allocate and release, and a native provider locks out every other allocation:
+    such a spawn ends a batch of pooled spawns."""
     def __init__(self, ir, provenance):
         self.ir, self.info = ir, ir.binding_info
         self.calls = provenance.call_allocators if provenance else {}
+        self.reads = provenance.call_reads if provenance else {}
         self.received = provenance.received if provenance else {}
+        self.passed_at = provenance.passed_at if provenance else {}
+        self.sources = provenance.sources if provenance else {}
         self.resolved = {}
+        self.function = None
 
     def run(self):
-        for name in sorted(self.ir.task_functions): self.block(self.ir.functions[name].children)
+        for name in sorted(self.ir.task_functions):
+            self.function = name
+            self.held(self.ir.functions[name].children, {}, set())
+            self.block(self.ir.functions[name].children)
+
+    def held(self, body, tasks, moved):
+        """tasks: spawn number -> (name of the handle, the arenas it allocates from, the others it reads).
+        moved: the locals that are moved out on every path to here; none gets a value again.
+
+        Returns moved after the body, or None when its end is not reached. The end of a block releases
+        its owners, beside the tasks of a scope around it. The brace of a task_scope and an exit from the
+        function wait for the tasks first. An owner bound beside a task of its arena stays until the join
+        instead of its last use (task_keeps)."""
+        tasks, around, bound, handles = dict(tasks), set(tasks), {}, set()
+        for node in body:
+            stray, kept = None, self.stored(node) if tasks else ()
+            for item in self.evaluated(node):
+                if 'task_join' in item.attrs: tasks.pop(item.attrs['task_join'], None)
+                used = self.allocates(item)
+                name, number = item.attrs.get('task_spawn', (None, None))
+                read = set()
+                for source in self.reads.get(id(item), ()): read |= self.resolve(source)
+                for root in item.attrs.get('task_holds', ()): read |= self.behind(root)
+                for task, takes, reads in tasks.values():
+                    shared = used & (takes | reads) | read & takes
+                    if shared - {'provider'}: self.refuse(item, task, f"{f'task {name}' if name is not None else 'this'} uses it too", min(shared - {'provider'}))
+                if name is not None: tasks[number] = name, used, read - used; handles.add(node.attrs.get('binding'))
+                if item.kind == 'prefix' and item.value == 'move' and (binding := self.root(item)) is not None:
+                    if tasks and id(item) not in kept and binding not in handles: stray = stray or self.releases(binding, tasks) and item
+                    moved.add(binding)
+            if stray is not None: self.refuse_release(stray, self.root(stray), tasks, 'this releases')
+            if node.kind == 'assign' and node.attrs.get('replaces_owner') and (binding := self.root(node.children[0])) is not None:
+                self.refuse_release(node, binding, tasks, 'this assignment releases the old value of')
+            for owner in [node, *node.attrs.get('bindings', ())] if node.kind in {'bind', 'destructure'} else ():
+                if 'binding' in owner.attrs and not owner.attrs.get('borrow_alias') and owns(owner.attrs['resolved'], self.ir.records):
+                    bound[owner.attrs['binding']] = owner
+                    moved.discard(owner.attrs['binding'])
+            # A loop takes no owner from outside (E160), so what break and continue release never lies in the arena of a task.
+            if node.kind in {'return', 'break', 'continue'}: return None
+            if tasks:
+                node.attrs['task_keeps'] = sorted(b for b in bound if b not in handles and self.releases(b, tasks))
+            if node.kind == 'if':
+                ends = [self.held(node.attrs[key], tasks, set(moved)) for key in ('body', 'else')]
+                ends = [end for end in ends if end is not None]
+                if not ends: return None
+                moved = set.intersection(*ends)
+            elif node.kind in {'for', 'while'}:
+                self.held(node.attrs['body'], tasks, set(moved))
+            elif node.kind in {'with', 'unsafe'}:
+                moved = self.held(node.attrs['body'], tasks, moved)
+                if moved is None: return None
+        tasks = {number: task for number, task in tasks.items() if number in around}
+        for binding, node in bound.items():
+            if binding not in moved: self.refuse_release(node, binding, tasks, 'the end of this block releases')
+        return moved
+
+    def releases(self, binding, tasks):
+        """The (task, arena) that ending this owner would touch, or None. An arena lies in itself."""
+        arenas = self.behind(binding) | {binding}
+        return next(((task, min(shared)) for task, takes, reads in tasks.values()
+                     if (shared := (arenas & (takes | reads)) - {'provider'})), None)
+
+    def refuse_release(self, node, binding, tasks, what):
+        found = self.releases(binding, tasks)
+        if found: self.refuse(node, found[0], f"{what} {self.info[binding]['name']}" + (', which lies in it' if binding != found[1] else ''), found[1])
+
+    @staticmethod
+    def root(node):
+        """The local a place starts at."""
+        while node.kind in {'member', 'index', 'slice', 'enum_borrow', 'prefix', 'deref'}: node = node.children[0]
+        return node.attrs.get('binding') if node.kind == 'name' else None
+
+    @staticmethod
+    def stored(node):
+        """The moves of a binding or an assignment whose value stays alive in the new place."""
+        pending, found = [node.children[-1]] if node.kind in {'bind', 'assign'} and node.children else [], set()
+        while pending:
+            item = pending.pop()
+            if item.kind == 'prefix' and item.value == 'move': found.add(id(item))
+            elif item.kind in {'record', 'array', 'variant'}: pending.extend(expression_children(item))
+        return found
+
+    def refuse(self, node, task, what, arena):
+        info = self.info[arena]
+        own = any(item.attrs.get('binding') == arena for item in walk(self.ir.functions[self.function]))
+        raise Fault('E172', f"Arena {info['name']} belongs to task {task} until it is joined, and {what}"
+                    + ('' if own else f". {self.passed(arena)}"), node.token,
+                    f"Give each task an arena of its own, or join the task first with task.join(move {task}).")
+
+    def passed(self, arena):
+        """Where the calls of this function bring in an arena of another one. The check takes all calls together."""
+        function, parts = self.ir.functions[self.function], []
+        for index, parameter in enumerate(function.attrs['params']):
+            calls = [self.passed_at[self.function, index, source].token
+                     for source in self.received.get((self.function, index), ()) if arena in self.resolve(source)]
+            lines = sorted({(token.file, token.line) for token in calls})
+            if lines: parts.append(f"as {parameter.value} on line " + ", ".join(
+                str(line) if file == function.token.file else f"{line} of {file.rsplit('/', 1)[-1]}" for file, line in lines))
+        return (f"The calls of {self.function.rsplit('__', 1)[-1]}() pass it {' and '.join(parts)}, "
+                "and a function is checked once for all its calls")
+
+    @staticmethod
+    def evaluated(node):
+        """The expressions of a statement, without its blocks, each after its operands."""
+        pending, found = list(expression_children(node)), []
+        while pending:
+            item = pending.pop()
+            found.append(item)
+            pending.extend(expression_children(item))
+        return reversed(found)
+
+    def allocates(self, item):
+        found = set()
+        for source in self.calls.get(id(item), ()): found |= self.resolve(source)
+        if item.kind == 'call' and 'indirect' not in item.attrs and item.children[0].value not in self.ir.functions:
+            # A builtin changes its first operand, as buffer_push(mut items, x) does.
+            for index, operand in enumerate(self.ir.call_parts(item)[1]):
+                if index and not (operand.kind == 'prefix' and operand.value == 'mut'): continue
+                if self.changes(item) and self.root(operand) is not None: found |= self.behind(self.root(operand))
+        return found
+
+    @staticmethod
+    def changes(call):
+        return call.children[0].value in (BUFFER_MUTATION_INTRINSICS | BYTEBUF_MUTATION_INTRINSICS | ARENA_INTRINSICS | ALLOCATOR_INTRINSICS
+                                          | {'bytebuf_with_capacity_in', 'slab_push', 'slab_reserve', 'slab_clear'})
+
+    def behind(self, binding):
+        """The arenas that may hold the value of a local or a parameter."""
+        return set().union(*(self.resolve(source) for source in self.sources.get(binding, ())))
 
     def block(self, body):
         from crank_lang.frontend.task_forms import end_batch
@@ -1061,7 +1242,7 @@ class SharedAllocatorBatches:
     @staticmethod
     def conflict(first, second):
         # A provider call locks out every other allocation in the process, the heap's included.
-        return (bool(first[0] & second[0]) or 'provider' in first[0] | second[0] or first[1] or second[1])
+        return 'provider' in first[0] | second[0] or first[1] or second[1]
 
     def uses(self, node):
         allocators, counts = set(), False

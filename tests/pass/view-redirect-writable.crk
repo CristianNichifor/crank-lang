@@ -1,0 +1,132 @@
+// A redirected mut slice keeps what it refers to in place only until its last use, and writes through it are free.
+type Row { cells: Buffer(u8), n: i32 }
+type Writer { out: mut []u8, n: i32 }
+type Pair { left: mut []u8, right: mut []u8 }
+type Copy { out: mut []u8, text: []u8 }
+
+fn filled(n: usize) -> Buffer(u8) { mut heap = system_allocator() return buffer_fill(mut heap, n, 1 as u8) catch { return filled(n) } }
+fn grow(own: mut Buffer(u8)) { buffer_grow(mut own, 5000) catch { return } }
+fn put(out: mut []u8, value: u8) { out[0] = value }
+
+// The buffer may grow after the last use, and be read at any time.
+fn scratch(out: mut []u8) {
+    mut own = filled(4)
+    out = own[0..]
+    out[0] = 6
+    out[1] = own[0] + 1
+    put(mut out[2..], 4)
+    print(own, out[2])
+    grow(mut own)
+    own[0] = 8
+    print(own[0], own[2])
+}
+
+fn writer_of(out: mut []u8) -> Writer { return Writer { out, n: 3 } }
+
+// A record with two slices writes through both of them, and each may be used again afterwards.
+fn pair(left: mut []u8, right: mut []u8) {
+    mut both = Pair { left, right }
+    both.left[0] = 1
+    put(mut both.right, 2)
+    left[0] += 1
+    right[0] += 1
+    print(left[0], right[0])
+}
+
+// A record that is made again in each step.
+fn again(out: mut []u8, text: []u8) {
+    mut writer = Writer { out, n: 0 }
+    for step in 0..3 {
+        writer = Writer { out, n: writer.n + 1 }
+        writer.out[0] = step as u8
+    }
+    let steps_done = writer.n as u8
+    out[1] = steps_done
+    mut copy = Copy { out: out[2..], text }
+    for i in 0..copy.out.len { copy.out[i] = copy.text[i] }
+    print(out)
+}
+
+// The way around a slice that is set again in each step: lend the buffer to one call at a time.
+fn steps(out: mut []u8) {
+    mut own = filled(1)
+    for step in 0..3 {
+        put(mut own[0..], step as u8)
+        grow(mut own)
+    }
+    out = own[0..]
+    out[0] += 5
+    print(out.len, own[0])
+}
+
+// Walk over a slice from front to back.
+fn advance(out: mut []u8) {
+    mut value: u8 = 10
+    while out.len > 0 {
+        put(mut out, value)
+        out = out[1..]
+        value += 1
+    }
+}
+
+// What is taken from the slice writes through it.
+fn through(out: mut []u8) {
+    mut own = filled(4)
+    out = own[0..]
+    for mut item in out { item += 1 }
+    mut writer = Writer { out: out[1..], n: 1 }
+    writer.out[0] = 7
+    writer.n = 2
+    put(mut writer.out, 9)
+    out[0] = 5
+    mut other = writer_of(mut out[2..])
+    other.out[0] = 4
+    out[0] += 1
+    print(own)
+}
+
+// Two slices walk over parts of one array.
+fn zip(left: mut []u8, right: mut []u8) {
+    while left.len > 0 {
+        left[0] = right[0]
+        right[0] = 0
+        left = left[1..]
+        right = right[1..]
+    }
+}
+
+// A spare row in place of a missing one.
+fn spare(out: mut []u8) {
+    mut other = [2]u8 { 3, 4 }
+    if out.len == 0 { out = other[0..] }
+    out[0] += 1
+    print(out[0])
+}
+
+fn record(out: mut []u8) {
+    mut row = Row { cells: filled(3), n: 1 }
+    out = row.cells[0..]
+    out[2] = 4
+    print(row.cells)
+    row.cells = filled(2)
+    print(row.cells.len, row.n)
+}
+
+fn main() {
+    mut bytes = [4]u8 { 1, 2, 3, 4 }
+    scratch(mut bytes[0..])
+    through(mut bytes[0..])
+    record(mut bytes[0..])
+    steps(mut bytes[0..])
+    print(bytes)
+    zip(mut bytes[0..2], mut bytes[2..4])
+    print(bytes)
+    advance(mut bytes[0..])
+    print(bytes)
+    spare(mut bytes[0..0])
+    spare(mut bytes[1..])
+    print(bytes)
+    pair(mut bytes[0..2], mut bytes[2..4])
+    again(mut bytes[0..], "hi")
+    print(bytes, live_allocations())
+}

@@ -28,7 +28,8 @@ fn valid_tokens() -> LexerError!void {
 }
 
 fn marker() -> LexerError!owned_list.List(Token) {
-    mut tokens = try owned_list.with_capacity(Token, 1)
+    mut heap = system_allocator()
+    mut tokens = try owned_list.with_capacity(Token, mut heap, 1)
     try owned_list.push(mut tokens, Token { kind: 255, start: 0, end: 0, line: 1, col: 1 })
     return move tokens
 }

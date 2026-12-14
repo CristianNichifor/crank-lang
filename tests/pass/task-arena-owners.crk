@@ -1,0 +1,81 @@
+// Values in the arena of a task, where none of them ends beside the task. An owner that is bound
+// while the task runs stays until the join, also after its last use.
+import "base:mem"
+error Error { include task.Error, include mem.Error, include mem.ArenaError }
+type Row { left: Buffer(u8), rounds: i64 }
+
+fn grown(items: Buffer(u8), size: usize) -> Error!usize {
+    mut more = move items
+    for i in 0..size { try buffer_grow(mut more, more.len + 1) try buffer_push(mut more, 2) }
+    return more.len
+}
+
+fn length(text: []u8) -> usize { return text.len }
+
+fn used_and_kept(host: ref Host) -> Error!void {
+    mut heap = system_allocator()
+    mut space = try arena(mut heap, 16000000)
+    let x = try buffer_reserve(u8, mut space, 4)
+    let y = try buffer_fill(mut heap, 9, 1 as u8)
+    let first = try buffer_reserve(u8, mut space, 1000)
+    let second = try buffer_reserve(u8, mut space, 500)
+    try task_scope tasks = task.scope(task.parallel(host), task.Policy.join_all) {
+        let a = try spawn tasks, grown(move x, 600)
+        let kept = move first
+        let row = Row { left: move second, rounds: 3 }
+        print(kept.len, row.rounds)
+        if true { let z = move y print(z.len) }
+        print(try task.join(move a))
+    }
+}
+
+fn arena_of_the_scope(host: ref Host) -> Error!void {
+    mut heap = system_allocator()
+    try task_scope tasks = task.scope(task.parallel(host), task.Policy.join_all) {
+        mut space = try arena(mut heap, 16000000)
+        let x = try buffer_reserve(u8, mut space, 4)
+        let a = try spawn tasks, grown(move x, 600)
+        print("spawned")
+        print(try task.join(move a))
+    }
+}
+
+fn after_the_join(host: ref Host) -> Error!void {
+    mut heap = system_allocator()
+    mut space = try arena(mut heap, 16000000)
+    let x = try buffer_reserve(u8, mut space, 4)
+    let y = try buffer_reserve(u8, mut space, 4)
+    mut row = Row { left: try buffer_reserve(u8, mut space, 4), rounds: 0 }
+    try task_scope tasks = task.scope(task.parallel(host), task.Policy.join_all) {
+        let a = try spawn tasks, grown(move x, 600)
+        print(try task.join(move a))
+        if true { let z = move y print(z.len) }
+        row.left = try buffer_fill(mut heap, 3, 1 as u8)
+        try task_scope more = task.scope(task.sequential(), task.Policy.join_all) {
+            let b = try spawn more, length(row.left[0..])
+            print(try task.join(move b))
+        }
+    }
+}
+
+// The environment of this closure owns nothing, so its block releases nothing.
+fn plain_closure(host: ref Host) -> Error!void {
+    mut heap = system_allocator()
+    mut space = try arena(mut heap, 16000000)
+    let x = try buffer_reserve(u8, mut space, 4)
+    let step: i64 = 3
+    let f = try closure_in(mut space, fn [copy step](i: i64) -> i64 { return step + i })
+    try task_scope tasks = task.scope(task.parallel(host), task.Policy.join_all) {
+        let a = try spawn tasks, grown(move x, 600)
+        if true { let g = move f print(g(1)) }
+        print(try task.join(move a))
+    }
+}
+
+fn main(host: Host) {
+    used_and_kept(ref host) catch |e| print(error_message(e))
+    arena_of_the_scope(ref host) catch |e| print(error_message(e))
+    after_the_join(ref host) catch |e| print(error_message(e))
+    plain_closure(ref host) catch |e| print(error_message(e))
+    print("live", live_allocations())
+}

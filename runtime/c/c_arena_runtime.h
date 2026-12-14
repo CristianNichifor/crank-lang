@@ -28,6 +28,17 @@ typedef struct { uni_u64 size; uni_u32 next; uni_u32 state; } uni_domain_block;
 _Static_assert(sizeof(uni_domain_block)==16, "domain header must occupy 16 bytes");
 typedef struct { unsigned char *backing; uni_u64 budget, used, live; uni_u32 generation; } uni_arena_slot;
 UNI_RUNTIME_STORAGE uni_arena_slot uni_arenas[8];
+/* A pool task opens no arena: the compiler keeps such a task on its caller. A
+   threaded build takes a slot atomically all the same, so a mistake there
+   cannot give one slot to two tasks. */
+#if UNI_THREADS
+UNI_RUNTIME_STORAGE unsigned char uni_arenas_taken[8];
+#define UNI_ARENA_TAKE(i) (!__atomic_exchange_n(&uni_arenas_taken[i],1,__ATOMIC_ACQUIRE))
+#define UNI_ARENA_GIVE(slot) __atomic_store_n(&uni_arenas_taken[(slot)-uni_arenas],0,__ATOMIC_RELEASE)
+#else
+#define UNI_ARENA_TAKE(i) (!uni_arenas[i].backing)
+#define UNI_ARENA_GIVE(slot) ((void)0)
+#endif
 /* Every arena token is live and every allocation is released before its arena
    is reset or destroyed: the checker proves both (arena provenance and owner
    analysis), and these runtime checks back that proof. A no-trap object (the
@@ -178,10 +189,10 @@ static __attribute__((unused)) uni_u64 uni_arena_create(uni_u64 bytes) {
     if (!bytes || bytes>UNI_ALLOCATION_LIMIT) return 0;
     for (uni_u32 i=0; i<8; ++i) {
         uni_arena_slot *slot=&uni_arenas[i];
-        if (slot->backing) continue;
+        if (!UNI_ARENA_TAKE(i)) continue;
         uni_u32 generation=UNI_ARENA_NEXT_GENERATION(slot);
         unsigned char *backing=uni_allocate(bytes);
-        if (!backing) return 0;
+        if (!backing) { UNI_ARENA_GIVE(slot); return 0; }
         slot->backing=backing; slot->budget=bytes; slot->used=0; slot->live=0;
         slot->generation=generation|UNI_ARENA_OWNED_BACKING;
         return ((uni_u64)generation<<4)|(i+1);
@@ -193,7 +204,7 @@ static __attribute__((unused)) uni_u64 uni_arena_from_slice(unsigned char *backi
     if (!bytes || bytes>UNI_ALLOCATION_LIMIT || !backing || ((unsigned long)backing & 15)) return 0;
     for (uni_u32 i=0; i<8; ++i) {
         uni_arena_slot *slot=&uni_arenas[i];
-        if (slot->backing) continue;
+        if (!UNI_ARENA_TAKE(i)) continue;
         uni_u32 generation=UNI_ARENA_NEXT_GENERATION(slot);
         slot->backing=backing; slot->budget=bytes; slot->used=0; slot->live=0;
         slot->generation=generation;
@@ -268,4 +279,5 @@ static __attribute__((unused)) void uni_arena_destroy(uni_u64 token) {
     if (slot->generation & UNI_ARENA_OWNED_BACKING) uni_release(slot->backing);
 #endif
     slot->backing=0; slot->budget=0; slot->used=0;
+    UNI_ARENA_GIVE(slot);
 }

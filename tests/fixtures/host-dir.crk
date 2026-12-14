@@ -42,7 +42,7 @@ fn kind_name(kind: dir.Kind) -> str {
 // tests/test_dir_capabilities.py builds the tree.
 fn main(host: core_host.Host) -> Failure!void {
     mut space = system_allocator()
-    let root = try dir.open_working(host.files)
+    let root = try dir.open_path(host.anywhere, ".")
     defer dir.discard(move root)
     let list = try dir.entries(root, mut space)
     mut i: usize = 0

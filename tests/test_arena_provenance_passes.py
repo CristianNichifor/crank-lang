@@ -15,8 +15,8 @@ from crank_lang.frontend.frontend import Fault
 ROOT = Path(__file__).resolve().parent.parent
 
 
-CHILDREN = 'mut children = try arena(512)'
-LIST = 'mut list = try owned_list.with_capacity_in(Buffer(u8), mut slabs, 0)'
+CHILDREN = 'mut children = try arena(mut heap, 512)'
+LIST = 'mut list = try owned_list.with_capacity(Buffer(u8), mut slabs, 0)'
 # The loop reads the list before the push that grows its provenance.
 CARRIED = '''import "core:owned_list"
 import "base:mem"
@@ -24,13 +24,14 @@ import "base:mem"
 error Error { include mem.ArenaError }
 
 fn main() -> Error!void {
-    mut slabs = try arena(1024)
+    mut heap = system_allocator()
+    mut slabs = try arena(mut heap, 1024)
     %s
     %s
     mut n = 0
     while n < 2 {
         assert_eq(list.storage.len, n as usize)
-        mut child = try arena_reserve(mut children, u8, 1)
+        mut child = try buffer_reserve(u8, mut children, 1)
         try owned_list.push(Buffer(u8), mut list, move child)
         n += 1
     }
@@ -40,10 +41,10 @@ LEAK = '''import "base:mem"
 
 error Error { include mem.ArenaError }
 
-fn make(a: mut Arena) -> Error!Buffer(u8) { return try arena_reserve(mut a, u8, 1) }
+fn make(a: mut Arena) -> Error!Buffer(u8) { return try buffer_reserve(u8, mut a, 1) }
 fn leak() -> Error!Buffer(u8) {
     mut heap = system_allocator()
-    mut a = try arena(64)
+    mut a = try arena(mut heap, 64)
     mut n = 0
     while n < 2 {
         let b = try make(mut a)

@@ -52,7 +52,8 @@ class StorageSliceTests(unittest.TestCase):
             error Error { include mem.Error, include mem.PopError }
             fn oom()->mem.Error!void {fail mem.Error.OutOfMemory}
             fn fill()->Error!i32 {
-                mut list=try owned_list.with_capacity(i64,4100)
+                mut heap = system_allocator()
+                mut list=try owned_list.with_capacity(i64,mut heap,4100)
                 mut i:i64=0
                 while i<4100 {try owned_list.push(i64,mut list,i) i+=1}
                 if owned_list.push(i64,mut list,7)!=oom() {return 1}
@@ -121,7 +122,8 @@ class StorageSliceTests(unittest.TestCase):
                 return move b
             }
             fn finished()->Error!Buffer(u8) {
-                mut builder=try bytebuf.with_capacity(8)
+                mut heap = system_allocator()
+                mut builder=try bytebuf.with_capacity(mut heap, 8)
                 try bytebuf.append_byte(mut builder,4)
                 try bytebuf.append_byte(mut builder,5)
                 return bytebuf.into_bytes(move builder)

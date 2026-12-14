@@ -1,0 +1,7 @@
+// expect: E103
+fn main(host: Host) {
+    match time.monotonic(host) {
+        1 { print("host") }
+        _ { print("test") }
+    }
+}

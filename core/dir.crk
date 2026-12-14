@@ -4,31 +4,53 @@ import "core:host"
 import "core:fs"
 import "core:owned_list"
 import "core:path"
+import "core:text" as core_text
 
-// Directories as capabilities: whoever holds a DirCap can read beneath it and
-// nowhere else. Names come as a parsed path.Path, which cannot spell a way
+// Directories as capabilities: whoever holds a DirCap can read and write beneath
+// it and nowhere else. Names come as a parsed path.Path, which cannot spell a way
 // out, and the host follows no symbolic link, so the tree cannot hide one.
-// Like a File, a DirCap must be consumed on every path: by close or discard.
-// Every call fails with fs.Error.
+// host.files is the working directory; read_only gives a DirCap without the right
+// to write. Like a FileCap, a DirCap must be consumed on every path: by close
+// or discard. Every call fails with fs.Error.
 
-// The process's working directory, the only root.
-export fn open_working(files: ref host.Files) -> fs.Error!host.DirCap {
-    if !host.files_can_read(files) { fail fs.Error.NoReadRight }
-    let handle = host_dir_open(-1, "")
-    if handle < 0 { fail fs.open_error(handle) }
-    return host.dir_from_handle(handle)
+// Open the directory that a path of the host names, wherever it is: what the
+// user wrote, with "..", links and all.
+export fn open_path(anywhere: ref host.AnywhereCap, host_path: []u8) -> fs.Error!host.DirCap {
+    if !host.anywhere_can_read(anywhere) { fail fs.Error.NoReadRight }
+    let handle = host_path_open(host_path, 1)
+    if handle < 0 { fail fs.cause(handle, fs.Error.OpenFailed) }
+    return host.dir_from_handle(handle, host.anywhere_rights(anywhere))
 }
 
+// Open a directory beneath dir, with the rights of dir.
 export fn open_dir(dir: ref host.DirCap, at: ref path.Path) -> fs.Error!host.DirCap {
-    let handle = host_dir_open(host.dir_handle(dir), path.as_bytes(at))
-    if handle < 0 { fail fs.open_error(handle) }
-    return host.dir_from_handle(handle)
+    return open_beneath(dir, path.as_bytes(at))
 }
+
+// The empty name is dir itself, which only the working directory can open.
+fn open_beneath(dir: ref host.DirCap, text: []u8) -> fs.Error!host.DirCap {
+    let handle = host_dir_open(host.dir_handle(dir), text)
+    if handle < 0 { fail fs.cause(handle, fs.Error.OpenFailed) }
+    return host.dir_from_handle(handle, host.dir_rights(dir))
+}
+
+// The same directory as a token of its own that can only read, and so can all that
+// is opened from it. Both are to be closed, in any order.
+export fn read_only(dir: ref host.DirCap) -> fs.Error!host.DirCap {
+    if !host.dir_can_read(dir) { fail fs.Error.NoReadRight }
+    if is_working(dir) { return host.dir_from_handle(host.dir_handle(dir), READ) }
+    let handle = host_dir_open(host.dir_handle(dir), "")
+    if handle < 0 { fail fs.cause(handle, fs.Error.OpenFailed) }
+    return host.dir_from_handle(handle, READ)
+}
+
+const READ: u32 = 1
 
 // Open an existing file for reading; use it through core.fs.
-export fn open_read(dir: ref host.DirCap, at: ref path.Path) -> fs.Error!host.File {
+export fn open_read(dir: ref host.DirCap, at: ref path.Path) -> fs.Error!host.FileCap {
+    if !host.dir_can_read(dir) { fail fs.Error.NoReadRight }
     let handle = host_dir_open_file(host.dir_handle(dir), path.as_bytes(at))
-    if handle < 0 { fail fs.open_error(handle) }
+    if handle < 0 { fail fs.cause(handle, fs.Error.OpenFailed) }
     return host.file_from_handle(handle, 1)
 }
 
@@ -39,8 +61,182 @@ export fn read_file(dir: ref host.DirCap, space: mut Allocator, at: ref path.Pat
     return move bytes
 }
 
+// Create a file, or empty an existing one, for writing. To keep the old contents
+// until the new ones are there, use replace_file.
+export fn create(dir: ref host.DirCap, at: ref path.Path) -> fs.Error!host.FileCap {
+    return open_write(dir, path.as_bytes(at), EMPTY)
+}
+
+// Create a file for writing; AlreadyExists if the path names anything, a link
+// included, and what it names is untouched.
+export fn create_new(dir: ref host.DirCap, at: ref path.Path) -> fs.Error!host.FileCap {
+    return open_write(dir, path.as_bytes(at), ONLY_NEW)
+}
+
+// Open a file for writing after its last byte, or create it. Every write goes to
+// the end of that moment, also when another program writes there too.
+export fn append(dir: ref host.DirCap, at: ref path.Path) -> fs.Error!host.FileCap {
+    return open_write(dir, path.as_bytes(at), APPEND)
+}
+
+fn open_write(dir: ref host.DirCap, text: []u8, how: i32) -> fs.Error!host.FileCap {
+    if !host.dir_can_write(dir) { fail fs.Error.NoWriteRight }
+    let handle = host_dir_create(host.dir_handle(dir), text, how)
+    if handle < 0 { fail fs.cause(handle, fs.Error.OpenFailed) }
+    return host.file_from_handle(handle, 2)
+}
+
+// Create or empty the file and write bytes. A crash can leave a part of them.
+export fn write_file(dir: ref host.DirCap, at: ref path.Path, bytes: []u8) -> fs.Error!void {
+    return finish(try create(dir, at), bytes, false)
+}
+
+fn finish(file: host.FileCap, bytes: []u8, durable: bool) -> fs.Error!void {
+    mut held = move file
+    mut outcome = fs.write(mut held, bytes)
+    if durable and !failed(outcome) { outcome = fs.sync(mut held) }
+    let closed = fs.close(move held)
+    try outcome
+    try closed
+}
+
+fn failed(outcome: fs.Error!void) -> bool {
+    outcome catch return true
+    return false
+}
+
+// Give the file at this path new contents in one step that a crash cannot cut in
+// two: afterwards it has all of the old bytes or all of the new ones. The bytes go
+// to a new file beside it, .crank- and eight digits .tmp, which gets the
+// permission bits of the old one, is written, synced and renamed over it, and the
+// directory is synced. Only a regular file is replaced. A crash can leave the new
+// file behind; none is ever used again. A failure of the last sync (SyncFailed) comes
+// after the rename: the new contents are there, but may not last a power cut. The
+// same holds without a failure on a host that cannot sync a directory; dir.sync
+// tells (SyncUnsupported).
+export fn replace_file(dir: ref host.DirCap, at: ref path.Path, bytes: []u8) -> fs.Error!void {
+    if !host.dir_can_write(dir) { fail fs.Error.NoWriteRight }
+    let whole = path.as_bytes(at)
+    let last = path.last(whole)
+    mut end = whole.len - last.len
+    if end == 0 and !is_working(dir) { return replace_in(dir, last, bytes) }
+    if end > 0 { end -= 1 }
+    // One open folder for every step, so that all of them meet the same one.
+    let folder = try open_beneath(dir, whole[0..end])
+    defer discard(move folder)
+    return replace_in(folder, last, bytes)
+}
+
+fn replace_in(folder: ref host.DirCap, text: []u8, bytes: []u8) -> fs.Error!void {
+    // From the start on, the new file is as private as the old one.
+    mut how = ONLY_NEW
+    let mode = host_dir_mode(host.dir_handle(folder), text)
+    if mode >= 0 { how = WITH_MODE + mode } else if mode != NOT_FOUND { fail fs.cause(mode, fs.Error.OpenFailed) }
+    mut spare = [19]u8 { '.', 'c', 'r', 'a', 'n', 'k', '-', '0', '0', '0', '0', '0', '0', '0', '0', '.', 't', 'm', 'p' }
+    finish(try open_spare(folder, mut spare, how, first_number(text, bytes)), bytes, true) catch |why| {
+        let ignored = host_dir_change(host.dir_handle(folder), spare, DELETE_FILE)
+        fail why
+    }
+    let status = host_dir_rename(host.dir_handle(folder), spare, text)
+    if status < 0 {
+        let ignored = host_dir_change(host.dir_handle(folder), spare, DELETE_FILE)
+        fail fs.cause(status, fs.Error.RenameFailed)
+    }
+    sync_names(folder) catch |why| {
+        if why != fs.Error.SyncUnsupported { fail why }
+    }
+}
+
+fn sync_names(folder: ref host.DirCap) -> fs.Error!void {
+    let status = host_file_sync(host.dir_handle(folder))
+    if status != 0 { fail fs.cause(status, fs.Error.SyncFailed) }
+}
+
+// Where to start looking for a free number. The name and the last bytes decide, so
+// files that crashes left behind are seldom in the way.
+fn first_number(last: []u8, bytes: []u8) -> u32 {
+    mut from: usize = 0
+    if bytes.len > 4096 { from = bytes.len - 4096 }
+    return int.truncate(u32, core_text.hash_bytes_unstable(last) ^ core_text.hash_bytes_unstable(bytes[from..bytes.len]))
+}
+
+// A new file under the first free number from there on; another writer has its own.
+fn open_spare(folder: ref host.DirCap, spare: mut []u8, how: i32, first: u32) -> fs.Error!host.FileCap {
+    mut number = first
+    while true {
+        for place in 0..8 {
+            let digit = (number >> (28 - 4 * place) as u32 & 15) as u8
+            if digit < 10 { spare[7 + place] = '0' + digit } else { spare[7 + place] = 'a' + digit - 10 }
+        }
+        let file = open_write(folder, spare, how) catch |why| {
+            number = int.wrapping_add(number, 1)
+            if why == fs.Error.AlreadyExists and number != first { continue }
+            fail why
+        }
+        return move file
+    }
+}
+
+// The status of core.fs for a path that names nothing.
+const NOT_FOUND: i32 = -4
+const EMPTY: i32 = 0
+const ONLY_NEW: i32 = 1
+const APPEND: i32 = 2
+// Plus the permission bits that the new file gets, whatever the umask.
+const WITH_MODE: i32 = 512
+
+const CREATE_DIR: i32 = 0
+const DELETE_FILE: i32 = 1
+const DELETE_DIR: i32 = 2
+
+fn change(dir: ref host.DirCap, at: ref path.Path, what: i32, otherwise: fs.Error) -> fs.Error!void {
+    if !host.dir_can_write(dir) { fail fs.Error.NoWriteRight }
+    let status = host_dir_change(host.dir_handle(dir), path.as_bytes(at), what)
+    if status < 0 { fail fs.cause(status, otherwise) }
+}
+
+// Create one directory; the one above it must be there.
+export fn create_dir(dir: ref host.DirCap, at: ref path.Path) -> fs.Error!void {
+    return change(dir, at, CREATE_DIR, fs.Error.CreateFailed)
+}
+
+// Delete the name of a file. A link is deleted itself, never what it points to.
+export fn delete_file(dir: ref host.DirCap, at: ref path.Path) -> fs.Error!void {
+    return change(dir, at, DELETE_FILE, fs.Error.DeleteFailed)
+}
+
+// Delete an empty directory; NotEmpty for any other.
+export fn delete_dir(dir: ref host.DirCap, at: ref path.Path) -> fs.Error!void {
+    return change(dir, at, DELETE_DIR, fs.Error.DeleteFailed)
+}
+
+// Give from the name to, both beneath dir, in one step. A file at to is replaced, a
+// directory only when it is empty. A link is renamed itself.
+export fn rename(dir: ref host.DirCap, from: ref path.Path, to: ref path.Path) -> fs.Error!void {
+    if !host.dir_can_write(dir) { fail fs.Error.NoWriteRight }
+    let status = host_dir_rename(host.dir_handle(dir), path.as_bytes(from), path.as_bytes(to))
+    if status < 0 { fail fs.cause(status, fs.Error.RenameFailed) }
+}
+
+// Wait until the names in this directory are on the disk: those made, renamed
+// and deleted in it, not in the directories beneath.
+export fn sync(dir: ref host.DirCap) -> fs.Error!void {
+    if !host.dir_can_write(dir) { fail fs.Error.NoWriteRight }
+    if is_working(dir) {
+        let opened = try open_beneath(dir, "")
+        defer discard(move opened)
+        return sync(opened)
+    }
+    return sync_names(dir)
+}
+
+// The working directory has no handle of its own.
+fn is_working(dir: ref host.DirCap) -> bool { return host.dir_handle(dir) < 0 }
+
 export fn close(dir: host.DirCap) -> fs.Error!void {
-    if host_file_close(host.dir_handle(dir)) != 0 { fail fs.Error.CloseFailed }
+    // The working directory has no handle, and the host refuses to close none.
+    let working = is_working(dir)
+    if host_file_close(host.dir_handle(dir)) != 0 and !working { fail fs.Error.CloseFailed }
 }
 
 // Close the handle and ignore the host's status: defer dir.discard(move root).
@@ -59,6 +255,12 @@ pub type Entries {
 
 // Every entry except "." and "..". Both blocks live in space.
 export fn entries(dir: ref host.DirCap, space: mut Allocator) -> fs.Error!Entries {
+    if !host.dir_can_read(dir) { fail fs.Error.NoReadRight }
+    if is_working(dir) {
+        let opened = try open_beneath(dir, "")
+        defer discard(move opened)
+        return entries(opened, mut space)
+    }
     let bytes = try listing(dir, mut space)
     mut total: usize = 0
     for byte in bytes { if byte == 0 { total += 1 } }
@@ -114,14 +316,14 @@ pub type Walk {
 // name bytes, its files before the directories in it. Links and other kinds
 // are passed over.
 export fn walk(space: mut Allocator, hidden: Hidden) -> fs.Error!Walk {
-    mut pending = owned_list.new_in(Buffer(u8), mut space) catch fail fs.Error.ReadTooLarge
+    mut pending = owned_list.new(Buffer(u8), mut space) catch fail fs.Error.ReadTooLarge
     let top = try beneath(mut space, "", "")
     owned_list.push(mut pending, move top) catch fail fs.Error.ReadTooLarge
     return Walk { hidden, folder: try beneath(mut space, "", ""), listed: try no_entries(mut space), at: 0, pending: move pending }
 }
 
-// The next file, or the next directory that fails. It fails itself only when
-// space is full.
+// The next file, or the next directory beneath that fails. It fails itself when
+// space is full or dir cannot be listed.
 export fn next_file(dir: ref host.DirCap, space: mut Allocator, w: mut Walk) -> fs.Error!Found {
     while true {
         while w.at < count(w.listed) {
@@ -135,6 +337,7 @@ export fn next_file(dir: ref host.DirCap, space: mut Allocator, w: mut Walk) -> 
         w.at = 0
         w.listed = try no_entries(mut space)
         w.listed = entries_at(dir, mut space, w.folder) catch |why| {
+            if w.folder.len == 0 { fail why }
             return Found.Unread { folder: try beneath(mut space, "", w.folder), why }
         }
         for back in 0..count(w.listed) {

@@ -4,11 +4,19 @@ Source names an allocator in every call: buffer(T, mut heap, n). With a local of
 type SystemAllocator the provider is known here, so the call becomes the heap
 operation, buffer(T, n), and a handle that nothing else reads is left out: naming
 the system heap costs nothing. Any other allocator becomes the first argument of
-the allocator operation, allocator_buffer(mut a, T, n). The checker names the
+the allocator operation, allocator_buffer(mut a, T, n), and an Arena that of its
+direct one where the IR has it (ARENA_FORMS). The checker names the
 functions that have such a call, so the others are not read again.
 """
+from copy import deepcopy
+from dataclasses import replace
+
 from crank_lang.frontend.error_handlers import nodes_of
-from crank_lang.frontend.frontend import ALLOCATOR_FORMS, ALLOCATOR_POSITIONS
+from crank_lang.frontend.frontend import ALLOCATOR_FORMS, ALLOCATOR_NAMES, ALLOCATOR_POSITIONS, ARENA_FORMS, Node, Ty
+
+
+# The calls that name an allocator in the source and can lose it here.
+_NAMING = {*ALLOCATOR_FORMS, "arena", "allocator_read_stdin"}
 
 
 def _heap_handle(node):
@@ -22,17 +30,20 @@ def lower_allocators(ir, allocating):
         nodes = list(nodes_of(function))
         released = set()
         for node in nodes:
-            if node.kind != "call" or node.children[0].value not in ALLOCATOR_FORMS: continue
+            if node.kind != "call" or node.children[0].value not in _NAMING: continue
             callee = node.children[0]
-            at = ALLOCATOR_POSITIONS[callee.value] + 1
+            at = ALLOCATOR_POSITIONS.get(callee.value, 0) + 1
             provider = node.children[at].attrs.get("allocator_provider_type") if at < len(node.children) else None
             if provider is None: continue  # lowered before, when its function was first compiled
+            if callee.value == "allocator_read_stdin":
+                if provider.name != "SystemAllocator" or len(node.children) != 2: continue  # the IR's form already
+                callee.value = node.attrs["callee"] = "read_stdin"
             allocator = node.children.pop(at)
             if provider.name == "SystemAllocator":
                 released.add(allocator.children[0].value)
             else:
-                callee.value = ALLOCATOR_FORMS[callee.value]
-                node.attrs["callee"] = callee.value
+                direct = ARENA_FORMS.get(callee.value) if provider.name == "Arena" else None
+                callee.value = node.attrs["callee"] = direct or ALLOCATOR_FORMS[callee.value]
                 node.children.insert(1, allocator)
         if not released: continue
         handles = [node for node in nodes if _heap_handle(node) and node.value in released]
@@ -43,3 +54,42 @@ def lower_allocators(ir, allocating):
             for body in (node.children, *(part for part in node.attrs.values() if type(part) is list)):
                 if any(id(statement) in unused for statement in body):
                     body[:] = [statement for statement in body if id(statement) not in unused]
+
+
+BORROWED = {"Allocator", "SystemAllocator"}
+MAKING = {"system_allocator", "allocator_of"}
+
+
+def system_heap_only(ir, holders):
+    """ir with direct heap calls, for a program where every Allocator is the system heap.
+
+    A library constructor takes its allocator as an argument. In a program that makes
+    no arena and has no other provider that argument says nothing, so it becomes a
+    zero, and the program needs neither the arena runtime nor block headers.
+    holders names the functions that make or are lent the heap; only they change.
+    """
+    functions = dict(ir.functions)
+    for name in holders:
+        function = functions[name] = deepcopy(ir.functions[name])
+        for parameter in function.attrs["params"]:
+            if parameter.attrs["type"].name in BORROWED: parameter.attrs.update(type=Ty("usize"), mutable=False)
+        for node in list(nodes_of(function)):
+            for body in (node.children, *(part for part in node.attrs.values() if type(part) is list)):
+                if any(_makes_authority(statement) for statement in body):
+                    body[:] = [statement for statement in body if not _makes_authority(statement)]
+            if node.kind != "call": continue
+            callee = node.children[0]
+            node.attrs.pop("allocator_injections", None)
+            if callee.value in ir.functions:
+                for index, parameter in enumerate(ir.functions[callee.value].attrs["params"], 1):
+                    if parameter.attrs["type"].name in BORROWED:
+                        node.children[index] = Node("literal", node.children[index].token, 0, attrs={"resolved": Ty("usize")})
+            elif callee.value in ALLOCATOR_NAMES:
+                callee.value = node.attrs["callee"] = ALLOCATOR_NAMES[callee.value]
+                del node.children[1]
+    return replace(ir, functions=functions)
+
+
+def _makes_authority(node):
+    return (isinstance(node, Node) and node.kind == "bind" and bool(node.children) and node.children[0].kind == "call"
+            and node.children[0].children[0].value in MAKING)

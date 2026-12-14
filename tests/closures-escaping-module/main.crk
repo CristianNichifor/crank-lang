@@ -4,7 +4,8 @@ import "base:mem"
 error Error { include mem.Error, include mem.ArenaError }
 
 fn main() -> Error!void {
-    mut space = try arena(128)
+    mut heap = system_allocator()
+    mut space = try arena(mut heap, 128)
     let add = try make_adder(mut space, 2)
     print("add", add(4))
     return

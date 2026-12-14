@@ -33,6 +33,7 @@ in its own state and asks these functions what holds.
 from crank_lang.semantics.liveness import expression_children
 
 EXITS = frozenset({"return", "break", "continue"})
+USIZE_MAX = 2**64 - 1
 # Members that are not stored record fields.
 NOT_FIELDS = frozenset({"len", "cap", "capacity"})
 # Facts that relate lengths and name no index.
@@ -321,15 +322,29 @@ def descriptor_untouched(fn, binding):
     return True
 
 
-def continues(body):
-    """Whether a continue in `body` can reach the loop that owns it."""
+def jumps_to(body, kind, label):
+    """Whether a `kind` (break or continue) in `body` targets the loop that owns it, labelled `label`.
+
+    Without a name it targets the innermost loop, so inside a nested loop only
+    one that names `label` leaves this one."""
+    pending = [(item, False) for item in body]
+    while pending:
+        item, nested = pending.pop()
+        if item.kind == kind and (item.value == label if item.value is not None else not nested):
+            return True
+        nested = nested or item.kind in {"while", "for"}
+        pending.extend((child, nested) for child in item.attrs.get("body", ()))
+        pending.extend((child, nested) for child in item.attrs.get("else", ()))
+    return False
+
+
+def defers(body):
+    """Whether `body` defers a call, which runs after its last statement."""
     pending = list(body)
     while pending:
         item = pending.pop()
-        if item.kind == "continue":
+        if item.kind == "defer":
             return True
-        if item.kind in {"while", "for"}:
-            continue
         pending.extend(item.attrs.get("body", ()))
         pending.extend(item.attrs.get("else", ()))
     return False
@@ -339,12 +354,13 @@ def loop_invariant_facts(loop, entry, body_end, may_write_index):
     """Length facts on an index the while `loop` writes that hold after it.
 
     The condition is tested after entry and after each run of the body to
-    its end; without break or continue nothing else reaches it. When
+    its end; without break, continue or defer nothing else reaches it. When
     `(s, i, a)` holds at entry and `(s, i, b)` at the body's end, `(s, i,
     min(a, b))` holds at every test, so also past the loop. A condition
     that may write `i` proves nothing."""
     body = loop.attrs.get("body") or ()
-    if breaks_out(body) or continues(body):
+    label = loop.attrs.get("label")
+    if jumps_to(body, "break", label) or jumps_to(body, "continue", label) or defers(body):
         return frozenset()
     condition = loop.children[0]
 
@@ -362,23 +378,6 @@ def loop_invariant_facts(loop, entry, body_end, may_write_index):
         if (view, key) in at_end and may_write_index(loop, key) and not may_write_index(condition, key):
             result.add((view, key, min(slack, at_end[(view, key)])))
     return frozenset(result)
-
-
-def breaks_out(body, label=None):
-    """Whether a break in `body` can leave the loop that owns it, labelled `label`.
-
-    An unlabelled break inside a nested loop leaves only that loop."""
-    pending = [(item, False) for item in body]
-    while pending:
-        item, nested = pending.pop()
-        if item.kind == "break" and (item.value == label if item.value is not None else not nested):
-            return True
-        if item.kind in {"while", "for"}:
-            if label is None: continue
-            nested = True
-        pending.extend((child, nested) for child in item.attrs.get("body", ()))
-        pending.extend((child, nested) for child in item.attrs.get("else", ()))
-    return False
 
 
 def may_write_index(node, binding, address_taken):
@@ -564,17 +563,25 @@ def array_index_proven(proven, index, size, address_taken):
 def exact_step(n, proven):
     """True when `n` is `i += k` and a fact makes `i + k` fit a usize.
 
-    From `i + j < len` with k <= j + 1, `i + k <= len`, and a length fits
-    its type. Every length stays below 2**63 (backend_access), so for a
-    view fact k <= j + 2 also fits: `i + k <= len + 1 <= 2**63`."""
+    Every length stays below 2**63 (backend_access), so under `i + j < len`
+    a step k <= j + 2 fits: `i + k <= len + 1 <= 2**63`. Under `i < L` a step
+    of 1 fits when L itself does: `i <= 18446744073709551615` gives L = 2**64
+    and proves nothing."""
     if not (n.kind == "assign" and n.value == "+=" and proven):
         return False
     target, step = n.children
     binding = index_key(target) if target.kind in {"name", "member"} else None
     if binding is None or step.kind != "literal" or type(step.value) is not int:
         return False
-    return any(fact[1] == binding and not is_floor(fact)
-               and 0 <= step.value <= fact[2] + (1 if isinstance(fact[0], tuple) else 2) for fact in proven)
+    for fact in proven:
+        if fact[1] != binding:
+            continue
+        if not isinstance(fact[0], tuple):
+            if 0 <= step.value <= fact[2] + 2:
+                return True
+        elif fact[0][0] == "limit" and 0 <= step.value <= 1 and fact[0][1] <= USIZE_MAX:
+            return True
+    return False
 
 
 def stepped_facts(n, proven, address_taken):
@@ -630,7 +637,7 @@ def facts_after_statement(n, kept, views, remaining, may_write_index):
     `may_write_index(node, binding)` says whether `node` may write an index."""
     body = n.attrs.get("body") or ()
     otherwise = n.attrs.get("else") or ()
-    if n.kind == "while" and not breaks_out(body, n.attrs.get("label")):
+    if n.kind == "while" and not jumps_to(body, "break", n.attrs.get("label")):
         # Without a break the loop ends only when its condition fails, and
         # nothing runs between that test and the next statement.
         condition = n.children[0]

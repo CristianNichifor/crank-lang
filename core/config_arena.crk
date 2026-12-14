@@ -194,12 +194,12 @@ export fn parse(space: mut Allocator, input: []u8) -> map.Error!ParseResult {
     if utf8.validate(input) == invalid_utf8() {
         return ParseResult.Invalid(Diagnostic {kind: DiagnosticKind.InvalidUtf8, start: 0, end: input.len})
     }
-    mut entries = try owned_list.with_capacity_in(Entry, mut space, 0)
+    mut entries = try owned_list.with_capacity(Entry, mut space, 0)
     // Duplicate index: composite key -> entry position. Local to this call.
     // Pre-sized so parsing does not rehash; if that reservation fails, the
     // default eight-key index and its growth path are used instead.
     let expected = index_keys(pair_candidates(input))
-    mut index = map.new_in(usize, mut space, expected) catch try map.new_in(usize, mut space, 8)
+    mut index = map.new(usize, mut space, expected) catch try map.new(usize, mut space, 8)
     mut joined = try buffer_reserve(u8, mut space, 64)
     mut section = Span {start: 0, end: 0}
     mut offset: usize = 0

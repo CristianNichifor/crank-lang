@@ -46,7 +46,8 @@ type File { data: ByteBuf, fd: i32 }
 impl drop.MustConsume for File {}
 
 fn open(fd: i32) -> File {
-    let data = bytebuf_with_capacity(8) catch return open(fd)
+    mut heap = system_allocator()
+    let data = bytebuf_with_capacity(mut heap, 8) catch return open(fd)
     return File { data: move data, fd }
 }
 

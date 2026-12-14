@@ -1,0 +1,18 @@
+// expect: E172
+// The block made through a lent allocator is in the fixed region of its owner.
+import "base:mem"
+
+error Error { include mem.ArenaError }
+
+fn fill(allocator: mut Allocator) -> mem.Error!Buffer(u8) { return buffer(u8, mut allocator, 4) }
+fn beside(items: mut Buffer(u8)) -> mem.Error!Buffer(u8) {
+    mut space = allocator_of(mut items)
+    return fill(mut space)
+}
+fn leak() -> Error!Buffer(u8) {
+    mut region = [64]u8 { repeat 0 }
+    mut local = try arena_from_slice(mut region)
+    mut items = try buffer(u8, mut local, 4)
+    return try beside(mut items)
+}
+fn main() {}

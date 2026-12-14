@@ -49,8 +49,9 @@ fn summarize(data: []u8) -> Error!PacketReport {
 }
 
 fn main(host: core_host.Host) -> Error!void {
+    mut heap = system_allocator()
     with IO = core_host.stdio(host) {
-        let input = try read_stdin()
+        let input = try read_stdin(mut heap)
         let report = try summarize(input)
         print("frames", report.frames, "bytes", report.payload_bytes,
             "tags", report.by_tag[0], report.by_tag[1], report.by_tag[2], "digest", report.digest)

@@ -93,8 +93,8 @@ class ArenaConfigTests(unittest.TestCase):
         # The report still reads input and constructs an arena normally. Only its
         # arena budget is reduced, so an input under 4 KiB exhausts actual parser
         # carves rather than failing the arena constructor or input buffer.
-        source = REPORT.read_text().replace('arena(67108864)', 'arena(8192)')
-        self.assertIn('arena(8192)', source)
+        source = REPORT.read_text().replace('arena(mut heap, 67108864)', 'arena(mut heap, 8192)')
+        self.assertIn('arena(mut heap, 8192)', source)
         source += '\nexport extern "C" fn live()->usize {return live_allocations()}\n'
         path = self.folder / 'small-report.crk'
         path.write_text(source)
@@ -157,20 +157,21 @@ fn rejected(space:mut Arena,input:[]u8)->ProgramError!usize {
     }
 }
 fn owned(space:mut Arena,first:u8,second:u8,count:usize)->ProgramError!Buffer(u8) {
-    mut raw=try arena_reserve(mut space,u8,count)
+    mut raw=try buffer_reserve(u8,mut space,count)
     try buffer_push(mut raw,first)
     if count>1 { try buffer_push(mut raw,second) }
     return move raw
 }
 fn work()->ProgramError!i32 {
-    mut space=try arena(8192)
+    mut heap = system_allocator()
+    mut space=try arena(mut heap, 8192)
     mut total:usize=0
     total+=try rejected(mut space,view([1]u8 {255}))
     total+=try rejected(mut space,view([7]u8 {97,61,34,192,128,34,10}))
     total+=try rejected(mut space,view([12]u8 {91,115,93,10,237,160,128,61,34,120,34,10}))
     total+=try rejected(mut space,view([10]u8 {97,61,34,49,34,10,35,32,226,130}))
     total+=try rejected(mut space,view([16]u8 {97,61,34,49,34,10,97,61,34,50,34,10,244,144,128,128}))
-    mut index=try map.new_in(usize,mut space,1)
+    mut index=try map.new(usize,mut space,1)
     assert(map.add(usize,mut index,view([2]u8 {195,40}),1)==invalid_utf8())
     assert(map.set(usize,mut index,view([1]u8 {128}),2)==invalid_utf8())
     let bad=try owned(mut space,195,40,2)
@@ -200,9 +201,9 @@ import "base:mem"
 
 error Error { include mem.Error, include mem.PopError, include mem.ArenaError }
 
-            fn work()->Error!void {mut a=try arena(1024)
-                mut list=try owned_list.with_capacity_in(Buffer(u8),mut a,1)
-                try owned_list.push(Buffer(u8),mut list,try arena_reserve(mut a,u8,1))
+            fn work()->Error!void { mut heap = system_allocator() mut a=try arena(mut heap, 1024)
+                mut list=try owned_list.with_capacity(Buffer(u8),mut a,1)
+                try owned_list.push(Buffer(u8),mut list,try buffer_reserve(u8,mut a,1))
                 let extracted=try owned_list.pop(Buffer(u8),mut list)
                 arena_reset(mut a) print(extracted.len) return}''',
             '''import "core:map"
@@ -210,20 +211,19 @@ import "base:mem"
 
 error Error { include map.Error, include mem.ArenaError, include mem.Error }
 
-            fn work()->Error!void {mut a=try arena(2048)
-                mut table=try map.new_in(Buffer(u8),mut a,1)
-                let child=try arena_reserve(mut a,u8,1)
+            fn work()->Error!void { mut heap = system_allocator() mut a=try arena(mut heap, 2048)
+                mut table=try map.new(Buffer(u8),mut a,1)
+                let child=try buffer_reserve(u8,mut a,1)
                 try map.add(Buffer(u8),mut table,[1]u8{97},move child)
                 let extracted=try map.take(Buffer(u8),mut table,[1]u8{97})
                 arena_reset(mut a) print(extracted.len) return}''',
-            '''import "core:arena_text"
-import "base:mem"
+            '''import "base:mem"
 
 error Error { include core_text.Error, include mem.ArenaError }
 
             import "core:text" as core_text
-            fn work()->Error!void {mut a=try arena(128)
-                let text=try arena_text.from_slice(mut a,[1]u8{97}) let bytes=core_text.into_bytes(move text)
+            fn work()->Error!void { mut heap = system_allocator() mut a=try arena(mut heap, 128)
+                let text=try core_text.from_slice(mut a,[1]u8{97}) let bytes=core_text.into_bytes(move text)
                 arena_reset(mut a) print(bytes.len) return}''',
             '''import "core:set"
 import "core:map"
@@ -231,14 +231,14 @@ import "base:mem"
 
 error Error { include map.Error, include mem.ArenaError }
 
-            fn work()->Error!void {mut a=try arena(1024) mut words=try set.create_in(mut a,1)
+            fn work()->Error!void { mut heap = system_allocator() mut a=try arena(mut heap, 1024) mut words=try set.create(mut a,1)
                 assert(try set.insert(mut words,[1]u8{97}))
                 arena_reset(mut a) assert(set.has(mut words,[1]u8{97})) return}''',
             '''import "base:mem"
 
 error Error { include mem.ArenaError, include mem.Error }
 
-fn work()->Error!void {mut a=try arena(128) mut rows=try arena_reserve(mut a,i32,1)
+fn work()->Error!void { mut heap = system_allocator() mut a=try arena(mut heap, 128) mut rows=try buffer_reserve(i32,mut a,1)
                 try buffer_push(mut rows,1)
                 for mut row in rows {arena_reset(mut a)} return}''',
         ]

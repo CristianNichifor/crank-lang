@@ -1,0 +1,22 @@
+// expect: E172
+// The record itself is lent, not only the bytes its view names.
+import "base:mem"
+
+error Error { include task.Error, include mem.Error }
+
+type Entry { text: []u8, n: u64 }
+fn total(text: []u8) -> u64 { mut s: u64 = 0 for b in text { s += b as u64 } return s }
+fn entry_ref(e: ref Entry) -> u64 { return total(e.text) + e.n }
+
+fn work() -> Error!void {
+    mut heap = system_allocator()
+    mut xs = try buffer_fill(mut heap, 8, 1 as u8)
+    mut n: i64 = 1
+    let t = view(xs)
+    mut e = Entry { text: t, n: 1 }
+    try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
+        let a = try spawn tasks, entry_ref(e)
+        e.n = 5
+    }
+}
+fn main() { work() catch |e| print(error_message(e)) }

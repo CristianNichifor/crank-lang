@@ -1,0 +1,9 @@
+[collections]
+log = "log"
+
+# The bytes of a store are untrusted, so the code that takes them apart may use
+# nothing of the host. "anywhere" is missing: the store is in the working
+# directory or beneath it.
+[permissions]
+project = ["files", "input", "output", "args"]
+log = []

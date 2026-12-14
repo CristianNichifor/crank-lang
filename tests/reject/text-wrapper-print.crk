@@ -2,4 +2,4 @@
 import "core:text"
 
 type Named { label: text.Text, id: i32 }
-fn main() -> text.Error!void { let s = [1]u8 {65} let n = Named {label: try text.from_slice(s), id: 1} print(n) return }
+fn main() -> text.Error!void { mut heap = system_allocator() let s = [1]u8 {65} let n = Named {label: try text.from_slice(mut heap, s), id: 1} print(n) return }

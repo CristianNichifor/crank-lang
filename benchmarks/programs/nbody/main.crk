@@ -114,7 +114,8 @@ fn steps(data: []u8) -> Error!i64 {
 }
 
 fn simulate() -> Error!i32 using IO {
-    let input = try read_stdin()
+    mut heap = system_allocator()
+    let input = try read_stdin(mut heap)
     let n = try steps(input)
     mut bodies = system()
     let before = nano(energy(bodies))

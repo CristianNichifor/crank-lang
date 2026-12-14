@@ -205,6 +205,10 @@ never ends:
   its copy. A chain whose type names pass 4096 characters first is E183 too.
 - A function with a `ref fn` parameter that passes a new closure to itself more than 64
   times in one chain is E183. Passing on the closure it was given is not such a chain.
+- A short program can still ask for very many copies that do end: when each of `n`
+  functions calls the next one with two different new types, the last one has `2^n`
+  copies. The compiler makes them all, which is slow and not wrong. This is a known
+  limit, and no count stops it.
 - Compile-time integers cannot make one. A call that counts up or down has no proof that
   its argument stays in the range, so it is E181 or E182 at the definition.
 
@@ -637,7 +641,8 @@ Wasm, a data segment in Direct Wasm, one shared tuple in the interpreter), so
 a reference never rebuilds it. `POW5[i]` is a load with the usual bounds rule:
 it traps when `i` is out of range and needs no check when the index is proven
 in range. A table can be copied into a local, passed as a read-only `[]T` view
-and exported; writing through it is E110, and using it where an integer
+and exported. `POW5[1..3]` is a view of static data: it can be bound, stored in a
+view field, returned and passed to a task. Writing through a table is E110, and using it where an integer
 constant is required (an array length, another constant's initialiser) is E705.
 
 A constant may be a `str` or a `[]u8` written as a string literal, and reads as
@@ -686,11 +691,15 @@ token (E402); a cycle through bases is E709, as for aliases. Generic
 distinct types are not supported yet (E402).
 
 A distinct value inherits no operation of its base: arithmetic, bitwise,
-ordering, `==`, indexing, ranges, `for` iteration and `match` are E404.
+ordering, `==`, indexing, ranges, `for` iteration, `match` and the `int` and
+`float` builtins are E404. So is a call that makes a copy of a generic function
+which calculates with a type parameter that stands for the distinct type.
 Printing it or comparing it with `assert_eq` is E405. Copying and
 ownership follow the base, so a distinct type over `Buffer(u8)` is an owner
 with the buffer's cleanup. A distinct type over a number is admitted where
-the number is, including `buffer(Name, mut allocator, n)`.
+the number is. `buffer(Name, mut allocator, n)` makes `n` values without a
+`wrap`, so it is E401 where `Name.wrap` is, and E404 through the type
+parameter of a generic function.
 
 The checker erases every distinct type to its base before IR lowering, and
 each operation lowers to its operand, so all four backends see the base
@@ -1001,7 +1010,7 @@ produced. The check is static and emits no code. A marker on a type that is
 neither an owner nor a host token is E334, because such a value is copied and
 the move analysis does not track it.
 
-A marked host token (`core.host.File`, `core.host.DirCap`), and any value that
+A marked host token (`core.host.FileCap`, `core.host.DirCap`), and any value that
 holds one, has no destruction plan that would release its handle, so the rule
 covers the error path too: a `try` that may propagate, or a `fail ...`,
 while one is live and unconsumed is E331. So is a `try` in a later operand of a
@@ -1307,7 +1316,7 @@ with `with IO = stdio(host)`; the literal `IO {}` is E141 outside `core.host` (#
 fields are still erased at run time: `read_stdin` and `write_stdout` use the fixed host
 imports and no backend reads a handle.
 
-`read_stdin() -> io.Error!Buffer(u8)` and `write_stdout([]u8) -> io.Error!void` require `IO`.
+`read_stdin(mut allocator) -> io.Error!Buffer(u8)` and `write_stdout([]u8) -> io.Error!void` require `IO`.
 `core.io.read_stream(ref Stream, space: mut Allocator) -> io.Error!Buffer(u8)` and
 `core.io.write_stream(ref Stream, []u8) -> io.Error!void` need no context: the Stream
 token is the authority. `core.io.read(ref Stream, into: mut []u8) -> io.Error!usize`
@@ -1321,52 +1330,69 @@ descriptor 2 under `--wasi`. Results that allocate take the allocator explicitly
 `read_file` place the returned buffer in `space` (an Arena, a SystemAllocator
 or a forwarded Allocator); there is no implicit allocator. The `write_stderr` intrinsic behind the stderr handle and
 `core.host.stream_handle` are reserved to `core.*` modules (E204).
-`Host.files` is a `Files` token (private rights: 1 read, 2 write; rights only
-shrink through `core.host.files_read_only` / `files_write_only`).
-`core.fs.read_file(ref Files, space: mut Allocator, path: []u8) -> fs.Error!Buffer(u8)` and
-`core.fs.write_file(ref Files, path: []u8, bytes: []u8) -> fs.Error!void` check the
-right first, then open, read or write; "Why a file call failed" lists the causes.
-`write_file` creates or truncates. Reads share
-the stdin read-all loop and its 64 MiB ceiling.
+`Host.files` is a `DirCap`: the working directory of the process, with the rights to
+read (1) and write (2), which only shrink (`core.dir.read_only`). It opens
+nothing and needs no `close`; `core.host.take_files(move host)` takes it out of the
+`Host` as a token of its own, which must then be consumed. `core:dir` works with it
+("Directories"). No path given to it, and no link, leads out of that directory.
 
-File handles. `core.fs` opens a `core.host.File` token (private
-`handle: i32`, the host's descriptor, and `rights: u32`) from a `Files`
-token and streams through it:
+`Host.anywhere` is an `AnywhereCap`: the right to open what any path of the host
+names, such as an argument `/etc/hosts` or `../other/file`. It is the only way to
+a file outside the working directory, it needs the permission `anywhere`
+("Permissions"), and `crank effects` shows each function that reaches it. A project
+whose `[permissions]` name neither `anywhere` nor `extern` and `unsafe`, which could get
+around it, is proved to stay beneath its working directory. `core.host.take_anywhere(move host)` takes it out of the `Host`. It opens:
 
-- `open_read(ref Files, path: []u8) -> fs.Error!File` needs the read right and
-  yields a File with only the read right; a directory is refused.
-  `create(ref Files, path: []u8) -> fs.Error!File` needs the write right,
-  creates or truncates, and yields a File with only the write right.
-  `create_new` is `create` for a path that must not exist: it fails with
-  `AlreadyExists` if the path names anything, a symbolic link included, and
-  leaves that untouched. The host decides in one step (`O_EXCL`).
-- `read(mut File, into: mut []u8) -> fs.Error!usize` makes one host read of at most
+- `fs.open_path(ref AnywhereCap, name: []u8) -> fs.Error!FileCap`: an existing file,
+  for reading. Links are followed, and FIFOs and devices open; a directory is
+  refused. `fs.read_path(ref AnywhereCap, space: mut Allocator, name: []u8) ->
+  fs.Error!Buffer(u8)` reads it whole.
+- `dir.open_path(ref AnywhereCap, name: []u8) -> fs.Error!DirCap`: a directory, with
+  the rights of the token. From there on no link is followed and nothing leads out.
+
+To write the file a user names, open its folder and write beneath it:
+
+```
+let folder = try dir.open_path(host.anywhere, path.folder(named))
+defer dir.discard(move folder)
+let at = try path.parse(mut space, path.last(named))
+try dir.replace_file(folder, at, contents)
+```
+
+File handles. A `core.host.FileCap` is an open file (private `handle: i32`, the
+host's descriptor, and `rights: u32`). `fs.open_path`, `dir.open_read`,
+`dir.create` and `dir.create_new` return one, with either the read or the write
+right, and `core:fs` streams through it:
+
+- `read(mut FileCap, into: mut []u8) -> fs.Error!usize` makes one host read of at most
   `into.len` bytes (at most 2^30 per call) and returns the count; 0 means end
-  of file. `read_all(mut File, space: mut Allocator) -> fs.Error!Buffer(u8)`
+  of file. `read_all(mut FileCap, space: mut Allocator) -> fs.Error!Buffer(u8)`
   reads the rest of the file into `space`, as below. Both fail with
   `NoReadRight` without the read right, then `ReadFailed`.
-- `write(mut File, data: []u8) -> fs.Error!void` writes every byte, continuing
+- `read_at(mut FileCap, into: mut []u8, position: u64) -> fs.Error!usize` is `read` from that
+  byte of the file on; 0 means that the file ends there or before. It does not move the
+  place where `read` goes on. A pipe or a device that has no positions fails with `ReadFailed`.
+- `write(mut FileCap, data: []u8) -> fs.Error!void` writes every byte, continuing
   short writes, or fails with `NoWriteRight` or `WriteFailed`.
-- `close(File) -> fs.Error!void` consumes the token and fails with
-  `CloseFailed` when the host reports an error. A `File` is affine like every
+- `sync(mut FileCap) -> fs.Error!void` waits until the bytes are on the disk, or fails
+  with `NoWriteRight` or `SyncFailed`. The name of a new file lasts only after
+  `dir.sync` of its directory.
+- `close(FileCap) -> fs.Error!void` consumes the token and fails with
+  `CloseFailed` when the host reports an error. A `FileCap` is affine like every
   token: a use after `close(move f)` is E160.
-- `discard(File)` consumes the token and ignores the host's status, so a
+- `discard(FileCap)` consumes the token and ignores the host's status, so a
   `defer` can call it.
 
-A `File` is `MustConsume`: one that can reach an exit still open, an error path
+A `FileCap` is `MustConsume`: one that can reach an exit still open, an error path
 included, is E331 ("Values that must be consumed"). A reader registers
 `defer fs.discard(move file)` right after opening. A writer needs the status of
 `close`, so it keeps the result of its writes, closes, then reports both, or
 calls `discard` in a `catch` handler before it returns.
 
-`read_file` and `write_file` are written over these: open, `read_all` or
-`write`, close. `read_file` returns the read's result and discards the
-close status of a read-only handle; `write_file` closes on every path and
-reports the write failure first, then the close failure. Natively a handle is
-a POSIX file descriptor (`open` with `O_CLOEXEC`, `read`, `write`,
-`close`, retried on `EINTR`); on Wasm it is the `env.file_open` handle; the
-interpreter uses `os.open`. The `host_file_open`, `host_file_read`,
-`host_file_write`, `host_file_close` and `allocator_read_file` intrinsics and
+Natively a handle is a POSIX file descriptor (`O_CLOEXEC`; calls are retried on
+`EINTR`); on Wasm it is a handle of the host (HOST-ABI.md); the interpreter makes
+the native calls. The `host_path_open`, `host_file_read`, `host_file_write`,
+`host_file_sync`, `host_file_close` and `allocator_read_file` intrinsics and
 `core.host.file_from_handle` and `file_handle` are reserved to `core.*`
 modules (E204); `read_host_file` and `write_host_file` are removed (E204).
 Fixtures: `tests/fixtures/host-file-stream.crk`,
@@ -1379,23 +1405,27 @@ same cause gives the same variant on all four backends:
 | --- | --- |
 | `NotFound` | the path, or a directory on the way, does not exist |
 | `PermissionDenied` | the system refuses access, a read-only file system included |
-| `AlreadyExists` | `create_new` on a path that names something |
+| `AlreadyExists` | `create_new` or `create_dir` on a path that names something |
 | `IsDirectory` | a directory where a file is needed |
 | `NotDirectory` | something else where a directory is needed |
-| `NotRegularFile` | a FIFO, socket or device opened beneath a `DirCap`; `fs.open_read` takes FIFOs and devices, and refuses a socket |
+| `NotEmpty` | `delete_dir` of a directory with entries, or `rename` onto one |
+| `NotRegularFile` | a FIFO, socket or device opened beneath a `DirCap`; `fs.open_path` takes FIFOs and devices, and refuses a socket |
 | `SymbolicLink` | a link in a path beneath a `DirCap`, or a loop of links |
 | `InvalidPath` | a NUL byte, or a name longer than the system takes |
-| `NoReadRight`, `NoWriteRight` | the `Files` or `File` token lacks the right; the host is not asked |
-| `Unavailable` | the host gives the program no file access: no file system, no directories, no `create_new`, or no working directory under `--wasi` |
+| `NoReadRight`, `NoWriteRight` | the token lacks the right; the host is not asked |
+| `Unavailable` | the host gives the program no file access: no file system, no directories, or no working directory under `--wasi` |
+| `NotGranted` | only under `--wasi`: a path given to `open_path` is in no directory that the host gave |
+| `SyncUnsupported` | only under `--wasi`: the host syncs files, but no directory (Wasmtime) |
 | `ReadTooLarge` | the contents or the listing do not fit `space`, or pass 64 MiB |
-| `OpenFailed`, `ReadFailed`, `WriteFailed`, `CloseFailed` | any other failure, by the step that failed |
+| `OpenFailed`, `ReadFailed`, `WriteFailed`, `SyncFailed`, `CloseFailed`, `CreateFailed`, `RenameFailed`, `DeleteFailed` | any other failure, by the step that failed |
 
 `core:io` fails with `io.Error`: `NoInputRight`, `NoOutputRight`,
 `InputTooLarge`, `InputFailed` and `OutputFailed`. The variants of `fs.Error`,
 `io.Error` and `parse.Error` have different names, so one error enum may
 include all three. `core:dir` has no enum of its own.
 
-Fixtures: `tests/fixtures/host-file-causes.crk`, `tests/test_file_errors.py`.
+Fixtures: `tests/fixtures/host-file-causes.crk`, `tests/test_file_errors.py`,
+`tests/test_dir_changes.py`.
 
 Paths. `core:path` holds `path.Path`, a distinct type over `Buffer(u8)` that
 only `path.parse(space: mut Allocator, raw: []u8) -> path.Error!Path` and `path.join`
@@ -1410,20 +1440,60 @@ accepts one spelling and never rewrites it:
   `path.Error.InvalidSegment`, `invalid path segment`.
 
 `path.join(space, base, rest)` appends one Path to another, `path.as_bytes`
-borrows the joined bytes and `path.segments` iterates the names. The module is
+borrows the joined bytes and `path.segments` iterates the names. For a path of the
+host, as a user writes it, `path.folder(raw)` is the part before its last name (`.` when
+there is none, `/` for one at the root) and `path.last(raw)` is that name; both borrow
+`raw` and check nothing. The module is
 plain Crank and behaves the same on all four backends
 (`tests/pass/path.crk`, `tests/reject/path-forged.crk`).
 
-Directories. `core:dir` reads beneath a directory held as a
-`core.host.DirCap`, a token like `File` (private `handle: i32`, affine,
-E141 to construct). Nothing it offers reaches outside that directory:
+Directories. `core:dir` reads and changes what is beneath a directory held as a
+`core.host.DirCap`, a token like `FileCap` (private `handle: i32` and `rights: u32`,
+affine, E141 to construct). `Host.files` is one, `open_path` opens others. Nothing it
+offers reaches outside that directory. That is said of names: a hard link or a bind
+mount beneath it leads to what it stands for, and a folder that another process moves
+away while it is open stays open and takes the program along.
 
-- `open_working(ref Files) -> fs.Error!DirCap` opens the process's working directory,
-  the only root, and needs the read right of `Files`. `open_dir(ref DirCap,
-  ref path.Path) -> fs.Error!DirCap` opens a directory beneath another.
-- `open_read(ref DirCap, ref path.Path) -> fs.Error!File` opens an existing file with
+- `read_only(ref DirCap) -> fs.Error!DirCap` gives the same directory as a token of its own
+  that can only read, and so can all that is opened from it. A program that only reads
+  passes this one on; the stronger token stays with the caller.
+- `open_dir(ref DirCap, ref path.Path) -> fs.Error!DirCap` opens a directory beneath
+  another, with the same rights.
+- `open_read(ref DirCap, ref path.Path) -> fs.Error!FileCap` opens an existing file with
   only the read right, for use through `core:fs`. `read_file(ref DirCap,
   space: mut Allocator, ref path.Path) -> fs.Error!Buffer(u8)` reads it whole.
+- `create(ref DirCap, ref path.Path) -> fs.Error!FileCap` creates the file or empties the
+  one that is there. `create_new` is `create` for a path that must not exist: it fails
+  with `AlreadyExists` if the path names anything, a symbolic link included, and
+  leaves that untouched; the host decides in one step (`O_EXCL`).
+  `append(ref DirCap, ref path.Path) -> fs.Error!FileCap` creates the file or keeps what
+  is there: each write goes to the end that the file has at that moment (`O_APPEND`), also
+  when another program writes to it.
+  `write_file(ref DirCap, ref path.Path, bytes: []u8) -> fs.Error!void` creates, writes
+  and closes; a crash in between leaves part of the bytes.
+- `replace_file(ref DirCap, ref path.Path, bytes: []u8) -> fs.Error!void` gives a file new
+  contents in one step: at every moment, also after a crash, the path has all of the
+  old bytes or all of the new ones. It writes a new file `.crank-XXXXXXXX.tmp` (eight
+  hexadecimal digits, the first free number from one that the name and the contents decide)
+  in the same directory, syncs and closes it, renames it over the path and syncs the directory. A
+  failure before the rename removes the new file and leaves the old one as it was; a
+  crash or a kill can leave the new file behind, whole or in part, with the permission bits
+  of the old one. No later call uses, deletes or fails because of such a file: a program
+  may delete it when no other one is replacing a file there. `SyncFailed` can also come after the
+  rename: the new bytes are there, but may not last a power cut. The same holds, with no
+  failure, for a host that cannot sync a directory; `dir.sync` tells. Only a regular file
+  is replaced: a link fails with `SymbolicLink`, a directory with `IsDirectory` and anything else with
+  `NotRegularFile`. The new file has the nine permission bits of the old one from the moment it is
+  made, but not its owner, access lists or other hard links; where there was none it has the mode of a new file.
+  WASI can neither tell nor set permission bits, so there every result has the mode of a new file.
+- `create_dir`, `delete_file` and `delete_dir` (an empty one) take a path, and
+  `rename(ref DirCap, from: ref path.Path, to: ref path.Path)` moves a file or directory
+  beneath the same one, over an existing file or empty directory. They act on a link
+  itself, never on what it leads to.
+- `sync(ref DirCap) -> fs.Error!void` waits until the names in the directory, those made,
+  renamed and deleted, are on the disk, or fails with `SyncFailed` or `SyncUnsupported`.
+- Without the read right the reading calls fail with `NoReadRight`, and without the write
+  right the changing ones with `NoWriteRight`.
 - `entries(ref DirCap, space: mut Allocator) -> fs.Error!Entries` lists the directory
   without `.` and `..`, sorted by name bytes, with both of its blocks in
   `space`. `count`, `name(list, i)` and `kind(list, i)` read it; a kind is
@@ -1436,46 +1506,56 @@ E141 to construct). Nothing it offers reaches outside that directory:
   which the walk goes on, and at last `End`. The files of a directory come before
   those of the directories in it, both sorted by name bytes. Links and other kinds
   are passed over, and with `Hidden.Skip` the names that start with `.` too. The call
-  itself fails only when `space` is full, with `ReadTooLarge`.
+  itself fails when `space` is full, with `ReadTooLarge`, and when the directory of the
+  walk cannot be listed, with the cause.
 - `close(DirCap) -> fs.Error!void` consumes the token; `discard(DirCap)` does too and
-  ignores the host's status. An unclosed one is E331, as for a `File`.
+  ignores the host's status. An unclosed one is E331, as for a `FileCap`. Borrowed from
+  `host`, `Host.files` is closed by no one.
 
 The path is opened one name at a time, each relative to the directory before
 it, and no symbolic link is followed, not even one that stays inside: it fails
 with `SymbolicLink`. Every directory on the way must be
 readable. Other failures are those of `core:fs`. Only regular files open: a
 directory, FIFO, socket or device fails at once, so an entry in the tree cannot
-stall a reader.
+stall a reader. A change opens the directory that holds the last name in the same way
+and acts on that one name in it, so another program that puts a link in the place of a
+name while the call runs cannot lead it outside.
 
 Native builds use `openat` with `O_NOFOLLOW` and fail to compile for Windows.
-The interpreter makes the same calls. Both Wasm backends import `env.dir_open`
-and `env.dir_list` (HOST-ABI.md), which the Node host supplies on Linux; any
-other host fails with `Unavailable`. The
-`host_dir_open`, `host_dir_open_file` and `host_dir_list` intrinsics and
+The interpreter makes the same calls. Both Wasm backends import the `env.dir_*`
+calls (HOST-ABI.md), which the Node host supplies on Linux; any
+other host fails with `Unavailable`. The `host_dir_*` intrinsics and
 `core.host.dir_from_handle` and `dir_handle` are reserved to `core.*` modules
 (E204). Fixtures: `tests/fixtures/host-dir.crk`, `tests/fixtures/dir-walk.crk`, `tests/reject/host-dir-*.crk`,
-`tests/test_dir_capabilities.py`.
+`tests/test_dir_capabilities.py`, `tests/test_dir_changes.py`.
 
-Files under `--wasi`. A `--wasi` module has the files of one directory, the one
-the host gives it under the name `.` or `/` (`wasmtime run --dir . module.wasm`,
-or `--dir data::.`). `dir.open_working` opens that directory and the paths of
-`core:fs` start from it. Without it every open fails with `Unavailable`; a
-directory given under another name is never used in its place. `core:dir` behaves
-as on every other backend, but for a directory that may not be searched, opened as a
-file: there too the cause is `IsDirectory`. `core:fs` differs from a native build,
+Files under `--wasi`. A `--wasi` module has the directories the host gives it.
+`Host.files` is the one given under the name `.` or `/` (`wasmtime run --dir .
+module.wasm`, or `--dir data::.`); without it `core:dir` fails with `Unavailable`, and
+a directory given under another name is never used in its place. Beneath a `DirCap`
+everything behaves as on every other backend, but for a directory that may not be
+searched, opened as a file: there too the cause is `IsDirectory`.
+
+A path given to `fs.open_path` or `dir.open_path` is in the given directory with the
+longest name that starts it: with `--dir /srv/logs::/logs` the program opens
+`/logs/monday.txt`. `.` names in front do not count, and `/`, if it is the only one,
+also serves relative paths. A path in none of them fails with `NotGranted`, "the
+host gives the program no access to this path". Other differences from a native build,
 where a path is any path of the system:
 
-| Path given to `core:fs` | Native | `--wasi` |
+| Path given to `open_path` | Native | `--wasi` |
 | --- | --- | --- |
-| an absolute path | opens | `PermissionDenied` |
-| a path with `..`, even one that stays inside | opens | `PermissionDenied` |
+| an absolute path, or one that starts with `..` | opens | opens if the host gave a directory of that name, else `NotGranted` |
+| `..` after that name, even one that stays inside | opens | `NotGranted` |
 | a symbolic link on the way, or at the end | followed | `SymbolicLink` |
 | a directory on the way that may be searched but not read | passed | `PermissionDenied` |
 | more than 4095 bytes | `InvalidPath` | opens, one name at a time |
-| a FIFO | waits for the other end | under Wasmtime also `ReadFailed` or `WriteFailed` |
+| a FIFO | waits for the other end | under Wasmtime also `ReadFailed` |
 | a directory that may not be searched, opened as a file | `PermissionDenied` | `IsDirectory` |
 | a socket | `NotRegularFile` | under Wasmtime `OpenFailed` |
 | a name that is not UTF-8 | opens | under Wasmtime `InvalidPath` |
+
+Wasmtime syncs files but no directory: `dir.sync` fails with `SyncUnsupported` there.
 
 Every other cause gives the same `fs.Error` as natively, `AlreadyExists` of a
 `create_new` over a link included. A name that another program replaces while it is
@@ -1515,8 +1595,8 @@ has neither and fails with `io.Error`. Growth follows the allocator:
 - A native provider exposes no free tail: the input is read as for
   SystemAllocator, copied once into an exact provider block, and the
   temporary block is released.
-On Wasm, `core.fs` imports each of `env.file_open`, `file_read`, `file_write`
-and `file_close` (HOST-ABI.md) only when a program reaches the function that
+On Wasm, `core.fs` imports each of `env.path_open`, `file_read`, `file_write`,
+`file_sync` and `file_close` (HOST-ABI.md) only when a program reaches the function that
 uses it.
 `buffer`, `buffer_fill`, `buffer_reserve`, `clone` and `slab_reserve` allocate from
 the allocator they name. The system allocator has process/Wasm-instance
@@ -1684,7 +1764,7 @@ Running out of storage is one error, `mem.Error` of `base:mem`:
 
 | Variant | Message | Fails with it |
 | --- | --- | --- |
-| `OutOfMemory` | `allocation failed` | `buffer`, `buffer_fill`, `buffer_reserve`, `buffer_grow`, `buffer_append`, `clone`, `arena_reserve`, `slab_reserve` and the `bytebuf_*` builtins |
+| `OutOfMemory` | `allocation failed` | `buffer`, `buffer_fill`, `buffer_reserve`, `buffer_grow`, `buffer_append`, `clone`, `slab_reserve` and the `bytebuf_*` builtins |
 | `BufferFull` | `buffer full` | `buffer_push` |
 
 A builtin that fails in a way of its own has an enum of its own:
@@ -1708,10 +1788,10 @@ The bundled modules that allocate or write into given space fail with few enums:
 
 | Enum | Variants | Fails with it |
 | --- | --- | --- |
-| `mem.Error` | `OutOfMemory`, `BufferFull` | `core:owned_list`, `core:bytebuf`, `core:arena_bytebuf`, `core:text_builder`, `core:config`, `format.drain_to_bytebuf`, `path.join`, `pool.new` |
+| `mem.Error` | `OutOfMemory`, `BufferFull` | `core:owned_list`, `core:bytebuf`, `core:text_builder`, `core:config`, `format.drain_to_bytebuf`, `path.join`, `pool.new` |
 | `mem.PopError` | `BufferEmpty` | `owned_list.pop` |
 | `utf8.Error` | `InvalidUtf8` | `utf8.validate`, `text.from_bytes`, `text_builder.finish` |
-| `text.Error` | `mem.Error`, `utf8.Error`, `IndexOutOfRange` | the rest of `core:text`, `core:arena_text` |
+| `text.Error` | `mem.Error`, `utf8.Error`, `IndexOutOfRange` | the rest of `core:text` |
 | `key_map.Error` | `mem.Error`, `KeyNotFound`, `DuplicateKey`, `MapTooLarge` | `core:key_map`, `core:key_set` |
 | `map.Error` | those of `key_map.Error`, `utf8.Error` | `core:map`, `core:set`, the `parse` of `core:config_arena` and `core:config_hashed` |
 | `pool.Error` | `mem.Error`, `PoolFull`, `InvalidHandle` | the rest of `core:pool` |
@@ -2061,11 +2141,13 @@ codec = []
 
 | Name | Covers |
 | --- | --- |
-| `files` | `core:fs`, `core:dir` |
+| `files` | `core:dir` beneath a `DirCap`, `core:fs` on an open file |
+| `anywhere` | `fs.open_path`, `fs.read_path`, `dir.open_path`: what any path of the host names |
 | `input` | standard input |
 | `output` | standard output and error, `print` included |
 | `args`, `env` | `os.args`, `os.env` |
 | `clock` | reading the clock, also by `time.cancel_after` |
+| `threads` | making an executor that uses threads, `task.parallel(host)` |
 | `extern` | any call into C, any native allocator, and every object or library given to the build |
 | `unsafe` | any `unsafe` block |
 
@@ -2120,7 +2202,8 @@ that passes `T` on.
   promise holds only when no list contains `extern` or `unsafe`.
 - Hard links: two names of one file are two modules, each with the owner that its
   import gives it.
-- Which file: `files` is yes or no. The token a library receives limits where.
+- Which file: `files` is yes or no. The token a library receives limits where, and
+  without `anywhere` every token leads to the working directory or beneath it.
 - Resources and secrets: a library with `[]` can still loop forever, trap, use
   memory or return a secret. A bug in the compiler or in `core:` stays a bug.
 
@@ -2223,7 +2306,10 @@ two and usize eight. On the stack and in locals a type below 32 bits is an i32
 holding the sign- or zero-extended value. This is not a public aggregate interoperability contract.
 Slice descriptors copy their data pointer and 64-bit length while sharing backing
 storage. Rebinding a mutable slice parameter changes only its local descriptor;
-element writes affect the borrowed storage. Array-to-slice assignment and return
+element writes affect the borrowed storage. Until its last use the rebound slice keeps that
+storage in place: changing it through another name is E172. Setting the slice again does not end its
+use, so a loop that sets it in each step cannot also grow the storage. Lend the storage to one call
+at a time there, `fill(mut own[0..])`, and set the slice after the last change. Array-to-slice assignment and return
 borrow the original backing, subject to the existing origin/lifetime checks.
 
 Function frames are statically sized, aligned to 16 bytes, and descend through the
@@ -2827,7 +2913,7 @@ not stable.
 
 ## Configuration reference library
 
-`core.config.parse(input: []u8) -> mem.Error!ParseResult` demonstrates library composition
+`core.config.parse(allocator: mut Allocator, input: []u8) -> mem.Error!ParseResult` demonstrates library composition
 without additional language syntax. It validates UTF-8 first, parses a strict
 sectioned quoted-value format, and returns either owned source-order entries or
 a typed diagnostic with original-byte half-open spans. Allocation failures use
@@ -2838,13 +2924,13 @@ this is not a TOML implementation or a persistent validated Text abstraction.
 
 ## Allocation domains
 
-`Arena` is an opaque local owner. `mut a = try arena(bytes)` creates a positive
-hosted budget, `arena_reserve(mut a, T, capacity)` returns an empty-prefix
+`Arena` is an opaque local owner. `mut a = try arena(mut heap, bytes)` creates a positive
+hosted budget with a block of the system allocator `heap`; another allocator there is E172.
+`buffer_reserve(T, mut a, capacity)` returns an empty-prefix
 `mem.Error!Buffer(T)` for a supported finite storage element type, and `arena_remaining(mut a)` reports
 unused bytes. Each carve charges a 16-byte header plus 16-byte-rounded payload;
 zero-capacity reserves still own a header and retain their originating domain.
 Existing buffer growth stays in that domain and is transactional on failure.
-`arena_reserve(mut a, T, n)` and `buffer_reserve(T, mut a, n)` do the same.
 `clone(mut a, value)` copies into the arena; `clone(mut heap, value)` out of it.
 
 `arena_reset(mut a)` is a standalone operation on a directly constructed local.
@@ -2874,7 +2960,7 @@ See [Hosted arenas](docs/reference/arenas.md) for precise errors and validation 
 
 ## Borrowed allocator authority
 
-`Allocator` is a mutable-formal-only builtin authority. A direct mutable Arena,
+`Allocator` is a builtin authority: a `mut` parameter, or a local made by `allocator_of`. A direct mutable Arena,
 SystemAllocator or forwarded Allocator can supply it. `system_allocator()`
 constructs an opaque local System authority. The authority names where fresh
 storage comes from, and it is the first argument after the types:
@@ -2886,13 +2972,36 @@ storage comes from, and it is the first argument after the types:
 | `buffer_reserve(T, mut allocator, capacity)` | an empty buffer |
 | `clone(mut allocator, value)` | a copy of a buffer or a slice |
 | `slab_reserve(T, mut allocator, capacity)` | an empty slab |
-| `allocator_bytebuf_with_capacity(mut allocator, capacity)` | an empty builder |
+| `bytebuf_with_capacity(mut allocator, capacity)` | an empty builder |
+| `read_stdin(mut allocator)` | all of standard input, in an `IO` context |
+| `arena(mut heap, bytes)` | an arena; `heap` is a system allocator |
 
 No call falls back to the system heap: one that names no allocator is E108. The
+library has the same rule: a function of `base:` and `core:` that makes storage takes
+`allocator: mut Allocator` after its types, or adds to an owner of the caller and
+allocates where that owner is. None calls `system_allocator()`. The
 operand is `mut` and a name, so `mut system_allocator()` in place is E172. A
 provider known at compile time is called directly, so naming the system heap
 costs nothing at run time. Existing owners continue to grow and release through their original domain.
 Authorities cannot be copied, returned, cast, compared, stored or deferred.
+
+`mut space = allocator_of(mut owner)` names the allocator that holds the storage
+of a Buffer, a ByteBuf or a Slab, so a function that adds to a container can put
+the new blocks beside the old ones without another parameter:
+
+```
+fn add_name(names: mut Buffer(Buffer(u8)), name: []u8) -> Error!void {
+    mut space = allocator_of(mut names)
+    try buffer_push(mut names, try clone(mut space, name))
+}
+```
+
+The result is an `Allocator` local. It allocates and frees and does nothing else:
+it cannot reset or end an arena. The owner is lent with `mut`; until the last use
+of `space` it cannot be changed, moved or dropped (E172), but it can be read. In the
+example the copy is made before the push starts, so the push is after the last use. What
+`space` allocates depends on the arena of the owner, also through calls, and a task
+that uses it uses that arena. Effect reports count it as an allocation.
 Provider resource effects are tracked separately from owner lifetime provenance.
 Freestanding programs must prove all reachable allocations fixed-region-only,
 and emitted Wasm must have zero imports, no memory.grow and fixed memory limits.
@@ -2911,8 +3020,18 @@ See docs/reference/key-policies.md. Owning-key readonly borrowing is not provide
 ## Structured tasks (slice C1)
 
 Slice C1 of [docs/design/concurrency-design.md](docs/design/concurrency-design.md) runs
-tasks under the sequential executor (strategy A): a task runs to completion
-at its `spawn`, on the caller's stack.
+tasks under an executor that the program chooses.
+
+| Executor | Tasks |
+| --- | --- |
+| `task.sequential()` | each runs to completion at its `spawn`, on the caller's stack |
+| `task.parallel(host)` | in a native build with `--threads N`, up to `N` run at once, the caller's thread included; in every other build as `task.sequential()` |
+
+Threads are authority, so `task.parallel` borrows the `Host` (E309 without it). The
+executor is a copyable value of type `task.Executor`: a library takes one as a
+parameter and cannot start threads by itself. No number converts to it (E103), and
+code that calls `task.parallel` uses the permission `threads`. A program prints and
+returns the same with both, on all four backends.
 
 ```
 try task_scope tasks = task.scope(task.sequential(), task.Policy.fail_fast) {
@@ -2931,16 +3050,21 @@ try task_scope tasks = task.scope(task.sequential(), task.Policy.fail_fast) {
   only use of a scope name (E303). At the closing brace the tasks not
   joined explicitly are joined in spawn order and the first error is the
   scope's result; an error leaving the body propagates at its own `try`.
-- A native build with `--threads N` may run consecutive spawns together. A
-  spawn that writes, moves or is lent `mut` storage that a pending one uses,
-  by name or through a view, a view-carrying record or an enum, first waits
-  for the pending ones, so the result is the sequential one. So does a spawn
-  given an `Arena`, an `Allocator` or an owner allocated from the arena of a
-  pending one, or that reads `live_allocations()`; a parameter stands for
-  every arena the program passes it. The system heap is thread-safe: spawns
-  that use only it, or arenas of their own, stay together. A task that may
-  destroy a value whose `Drop` body prints, or has another effect a second task
-  can see, runs on the caller, so its output keeps the sequential order. With
+- What a task may share is checked the same way for every executor, see
+  [What tasks may share](#what-tasks-may-share).
+- `task.parallel(host)` runs consecutive spawns together. A spawn that reads
+  `live_allocations()`, or with an argument that can fail, first waits for the
+  pending ones. A task runs beside others only when the compiler knows everything that
+  it reaches: computation, and storage from the system heap or an allocator it was
+  given. A task stays on the caller, at its spawn, when it may print, use the host, open
+  an arena or a scope of its own, or have another effect a second task can see. That
+  counts also when the source does not show the call: a trait method, the methods of a
+  `for` loop, a generic function, a closure or a `Drop` body. A call of a function that only
+  the running program knows keeps the task on the caller too. So does `fail_fast` when it
+  could skip the task or a later one. A very small task stays there because the pool
+  would cost more than it. The caller runs its own tasks before the
+  pending ones, so such a task may print or trap before an earlier one traps. Of the
+  tasks that run together, the report names the trap that comes first in source order. With
   `--memory-limit` every task runs on the caller, since which allocation meets
   the bound depends on their order. The `module.so` of such a build stays loaded
   after `dlclose`, because its workers never end.
@@ -2956,11 +3080,64 @@ try task_scope tasks = task.scope(task.sequential(), task.Policy.fail_fast) {
 
 `crank_lang/frontend/task_forms.py` rewrites the forms into existing statements before
 checking, so no backend has a task node and a program without the forms
-never loads the module. Limits of this slice, each rejected with E309: the
-executor must be `task.sequential()`; a task is bound with `let` and
+never loads the module. Limits of this slice, each rejected with E309: a task is bound with `let` and
 joined at the top level of its block; a spawn names the innermost scope; the
 spawned function has no `comptime` parameter. `task` is a compiler-known
 name here until `base:task` exists as a module (collection roots).
+
+### What tasks may share
+
+A spawn lends its arguments to the task. The loan ends at the
+`task.join(move handle)` of that task, or at the end of the block. A join
+inside `if`, `match`, a loop or the right side of `and`, `or` and `catch` may
+not run, so it ends no loan.
+
+| Argument | What other tasks and the caller may do until the loan ends |
+| --- | --- |
+| a copied value | anything: the task has its own |
+| `move` of an owner | nothing: the caller no longer has it |
+| a view, `ref`, a `ref` capture, a record or enum that holds a view | read the same storage; changing or moving it is E172 |
+| `mut`, a `mut` capture, a `mut []T`, a record that can write through a view | nothing: any use is E172 |
+| a `core:host` token with a position, such as `Stream`, or a value that holds one | nothing: any use is E172, also when it is lent by `ref` |
+| `host.DirCap` or `host.AnywhereCap`, which only start a path (`impl Shareable` in `core/host.crk`) | use it too |
+
+- A loan covers the place that is named: after `mut pair.left` the caller still
+  has `pair.right`, and after `mut sums[0]` it still has `sums[1]`, if both
+  indices are constants. The element of a `for mut` loop is such a place. An
+  element at an index that is computed is not, and neither are two slices of one
+  buffer. A function with two `mut []T` parameters can spawn on
+  each, and the call that passes `mut items[0..n]` and `mut items[n..m]` proves
+  that they are apart. Two view fields are apart because no record can have a
+  `mut []T` field over storage that another of its fields reaches: that literal
+  is E172, unless the bounds show two ranges that are apart.
+- An arena has no lock. A task has every arena that its arguments come from, so
+  a second task or the caller that allocates, grows, releases or resets there
+  is E172. The end of an owner is a release too: an inner block that ends with
+  one, `row.left = ...` where the old value lies there, an unbound value that
+  ends with its statement. An owner bound at the top level of the scope's block
+  stays until the join instead of its last use, so it is no error. Give each task
+  an arena of its own; the system heap is thread-safe.
+- A parameter stands for every arena the program passes to it, over all calls: a
+  function that is spawned into with two buffers of one arena at one call, or
+  with the first at one call and the second at another, is refused. The message
+  names those calls.
+- A record with several views counts as one: while a task has `total(pair.a)`,
+  the storage behind `pair.b` is frozen as well. Pass the slice itself, not the
+  field, to keep them apart.
+- A constant is never written, so a view of one can be passed anywhere.
+- A `defer` of the block runs after its tasks, so it may use what they had. One
+  in an inner block runs before that and may not.
+- A C pointer, a `CFn`, a value that holds one (also in a closure or a generic
+  type) and a slice from `c.slice_from` cannot be passed: nothing says what other
+  code does with that memory (E304). A value of a `with` context, and a view of a
+  temporary that ends with the statement, cannot either (E304).
+- A task that can reach an `extern "C"` function, also through a closure, a
+  `Drop` body or a function value, is E305: nothing says that the function may
+  run on several threads. The code that spawns may call it.
+
+Fixtures: `tests/pass/task-sharing.crk`, `tests/pass/task-lent-places.crk`,
+`tests/pass/task-elements.crk`, `tests/pass/task-arena-owners.crk`, `tests/pass/task-constant-views.crk`,
+`tests/pass/task-executor.crk`, `tests/reject/spawn-*.crk`, `tests/reject/executor-*.crk`.
 
 ## Cancellation tokens (slice C2)
 
@@ -2988,7 +3165,13 @@ name here until `base:task` exists as a module (collection roots).
 Capabilities are explicit: reading the host clock is authority, so it
 descends from the `Host` token like `stdio`.
 
-- `time.Clock` is a copyable nominal token (E103 on a cast to or from it).
+- `time.Clock` is a copyable nominal token. It is not a number, and neither is
+  `task.Cancel`, `task.Executor` or `Id(T)`: a value of these types comes only from
+  the functions of its own module. A literal, a cast, an operator other than `==`
+  and `!=`, an index (an `Id` indexes its `Slab`), a range bound, a literal `match`
+  arm, `print` or a builtin for numbers is E103 (E249 for an `Id`), and so are the
+  zeros of `buffer(T, ...)`. A constant is E708, an `atomic.Cell` E760, and
+  a C import or export that names one E210 or E325.
 - `time.monotonic(host)` borrows the `Host` and returns the host
   monotonic clock (`clock_time_get` under `--wasi`). `time.monotonic()` without it, or a program with no
   `Host`, is E309; declare `fn main(host: Host)`.

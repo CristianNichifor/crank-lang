@@ -10,13 +10,13 @@ import json
 import math
 import struct
 from tempfile import TemporaryDirectory
-from crank_lang.frontend.frontend import ALLOCATOR_FORMS, expression_children, BYTEBUF_INTRINSICS, BUFFER_MUTATION_INTRINSICS, BUFFER_TYPE_OPERANDS, Fault, Ty, VOID, BOOL, NUMERIC_INTRINSICS, INT_CHECKED_INTRINSICS, INT_WIDE_INTRINSICS, entry_result, error_messages
+from crank_lang.frontend.frontend import ALLOCATOR_FORMS, ARENA_FORMS, expression_children, BYTEBUF_INTRINSICS, BUFFER_MUTATION_INTRINSICS, BUFFER_TYPE_OPERANDS, Fault, Ty, VOID, BOOL, NUMERIC_INTRINSICS, INT_CHECKED_INTRINSICS, INT_WIDE_INTRINSICS, entry_result, error_messages
 from crank_lang.ir.ir import lower, _lower_owned_fresh
 from crank_lang.backends.shared.backend_ops import report_path
 from crank_lang.backends.shared.backend_cleanup import join_owners
 from crank_lang.backends.shared.backend_sequence import plan_eager, plan_assignment, plan_return, StepKind
 from crank_lang.backends.direct_wasm.wasm_binary import memory_init, memory_op, Module, OP, BLOCK_VOID, VALTYPE, uleb, local_get, local_set, local_tee, global_get, global_set, const, call, call_indirect
-from crank_lang.backends.shared.backend_arena import uses_arena, uses_fixed_regions, reached_program
+from crank_lang.backends.shared.backend_arena import direct_heap_calls, uses_arena, uses_fixed_regions, reached_program
 from crank_lang.ir.float_facts import never_negative, record_binding
 from crank_lang.semantics.host_uses import HostUses
 from crank_lang.backends.shared.backend_layouts import BackendLayouts, niche_tag
@@ -37,7 +37,7 @@ from crank_lang.backends.c.native_freestanding import NO_TRAP_ARTIFACT, literal_
 from crank_lang.ir.call_count_sums import module_call_count_additions
 from crank_lang.ir.loop_accumulators import module_bounded_accumulator_operations
 
-IO_INTRINSICS = {"print", "read_stdin", "write_stdout", "write_stderr", "host_file_open", "host_file_read", "host_file_write", "host_file_close", "host_stdin_read", "host_dir_open", "host_dir_open_file", "host_dir_list", "__time_monotonic_ns",
+IO_INTRINSICS = {"print", "read_stdin", "write_stdout", "write_stderr", "host_path_open", "host_file_sync", "host_dir_create", "host_dir_change", "host_dir_rename", "host_dir_mode", "host_file_read", "host_file_read_at", "host_file_write", "host_file_close", "host_stdin_read", "host_dir_open", "host_dir_open_file", "host_dir_list", "__time_monotonic_ns",
                  "allocator_read_stdin", "allocator_read_file",
                  "os.args", "os.env"}
 FLOAT_FORMATTER_MODULE = "core.format_float"
@@ -142,8 +142,8 @@ class DirectWasmBackend:
     def _start(self, whole):
         """Begin an empty module of self.program; whole keeps the functions that no entry reaches."""
         keep = (self.float_formatter or {}).values()
-        self.ir = self.program if whole else reached_program(self.program, keep, self.graph)
-        self.arena_enabled = uses_arena(self.ir)
+        self.ir, self.arena_enabled = ((self.program, uses_arena(self.program)) if whole else
+                                       direct_heap_calls(reached_program(self.program, keep, self.graph)))
         self.region_enabled = uses_fixed_regions(self.ir)
         self.region_only = self.profile == "freestanding" and self.region_enabled
         self.module = Module()
@@ -378,10 +378,10 @@ class DirectWasmBackend:
                        "enum_is", "enum_take", "enum_borrow", "deref", "static_table"}
         allocation_calls = {"buffer", "buffer_fill", "buffer_reserve", "clone", "live_allocations",
                             "arena", "arena_from_slice", "arena_reserve", "arena_remaining", "arena_reset",
-                            "system_allocator", *ALLOCATOR_FORMS.values(), "allocator_bytebuf_with_capacity",
+                            "system_allocator", "allocator_of", *ALLOCATOR_FORMS.values(), "allocator_bytebuf_with_capacity",
                             "allocator_read_stdin", "allocator_read_file",
                             "slab_reserve", "slab_push", "slab_clear", "os.args", "os.env"}
-        allocation_calls |= BUFFER_MUTATION_INTRINSICS | BYTEBUF_INTRINSICS
+        allocation_calls |= BUFFER_MUTATION_INTRINSICS | BYTEBUF_INTRINSICS | set(ARENA_FORMS.values())
         supported = NUMERIC_INTRINSICS | {"identity_token", "assert", "assert_eq", "sqrt", "bytes_move", "load_le", "store_le", "f64_to_bits", "f32_to_bits", "view", "fail", "buffer_capacity",
                      "closure_env_address", "closure_env_read"} | allocation_calls
         def expression(n):

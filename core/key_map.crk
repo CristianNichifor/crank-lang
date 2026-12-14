@@ -18,21 +18,20 @@ pub type Map(comptime K: Type, comptime V: Type, comptime P: Type) {
     private count: usize
 }
 
-fn empty_bucket(comptime K: Type, comptime V: Type, comptime P: Type) -> mem.Error!Bucket(K, V, P) {
-    mut heap = system_allocator()
-    return Bucket(K, V, P) { items: try buffer_reserve(Entry(K, V, P), mut heap, 0) }
+fn empty_bucket(comptime K: Type, comptime V: Type, comptime P: Type, allocator: mut Allocator) -> mem.Error!Bucket(K, V, P) {
+    return Bucket(K, V, P) { items: try buffer_reserve(Entry(K, V, P), mut allocator, 0) }
 }
 
-export fn new(comptime K: Type, comptime V: Type, comptime P: Type, buckets: usize) -> Error!Map(K, V, P) {
-    mut heap = system_allocator()
+// The map stays in allocator for as long as it lives, also when it grows.
+export fn new(comptime K: Type, comptime V: Type, comptime P: Type, allocator: mut Allocator, buckets: usize) -> Error!Map(K, V, P) {
     key_policy_check(P, K)
     if buckets > 1048576 { fail Error.MapTooLarge }
     mut size: usize = 1
     while size < buckets { size *= 2 }
-    mut outer = try buffer_reserve(Bucket(K, V, P), mut heap, size)
+    mut outer = try buffer_reserve(Bucket(K, V, P), mut allocator, size)
     mut i: usize = 0
     while i < size {
-        try buffer_push(mut outer, try empty_bucket(K, V, P))
+        try buffer_push(mut outer, try empty_bucket(K, V, P, mut allocator))
         i += 1
     }
     return Map(K, V, P) { buckets: move outer, active: size, count: 0 }
@@ -85,14 +84,15 @@ export fn get_key_ref(comptime K: Type, comptime V: Type, comptime P: Type, map:
 }
 
 fn rehash(comptime K: Type, comptime V: Type, comptime P: Type, map: mut Map(K, V, P)) -> Error!void {
-    mut heap = system_allocator()
     let n = map.active
     if n >= 1048576 { fail Error.MapTooLarge }
     let doubled = n * 2
     if map.buckets.len < doubled {
         try buffer_grow(mut map.buckets, doubled)
         while map.buckets.len < doubled {
-            try buffer_push(mut map.buckets, try empty_bucket(K, V, P))
+            mut space = allocator_of(mut map.buckets)
+            let bucket = try empty_bucket(K, V, P, mut space)
+            try buffer_push(mut map.buckets, move bucket)
         }
     }
     mut longest: usize = 0
@@ -106,7 +106,8 @@ fn rehash(comptime K: Type, comptime V: Type, comptime P: Type, map: mut Map(K, 
         if map.buckets[i].items.len > longest { longest = map.buckets[i].items.len }
         i += 1
     }
-    mut scratch = try buffer_reserve(Entry(K, V, P), mut heap, longest)
+    mut space = allocator_of(mut map.buckets)
+    mut scratch = try buffer_reserve(Entry(K, V, P), mut space, longest)
     i = 0
     while i < n {
         while map.buckets[i].items.len > 0 {
@@ -213,107 +214,4 @@ export fn remove(comptime K: Type, comptime V: Type, comptime P: Type, map: mut 
     buffer_swap_remove(mut map.buckets[b].items, at)
     map.count -= 1
     return true
-}
-
-fn empty_bucket_in(comptime K: Type, comptime V: Type, comptime P: Type, a: mut Allocator) -> mem.Error!Bucket(K, V, P) {
-    return Bucket(K, V, P) { items: try buffer_reserve(Entry(K, V, P), mut a, 0) }
-}
-
-export fn new_in(comptime K: Type, comptime V: Type, comptime P: Type, a: mut Allocator, buckets: usize) -> Error!Map(K, V, P) {
-    key_policy_check(P, K)
-    if buckets > 1048576 { fail Error.MapTooLarge }
-    mut size: usize = 1
-    while size < buckets { size *= 2 }
-    mut outer = try buffer_reserve(Bucket(K, V, P), mut a, size)
-    mut i: usize = 0
-    while i < size {
-        try buffer_push(mut outer, try empty_bucket_in(K, V, P, mut a))
-        i += 1
-    }
-    return Map(K, V, P) { buckets: move outer, active: size, count: 0 }
-}
-
-fn rehash_in(comptime K: Type, comptime V: Type, comptime P: Type, a: mut Allocator, map: mut Map(K, V, P)) -> Error!void {
-    let n = map.active
-    if n >= 1048576 { fail Error.MapTooLarge }
-    let doubled = n * 2
-    if map.buckets.len < doubled {
-        try buffer_grow(mut map.buckets, doubled)
-        while map.buckets.len < doubled {
-            try buffer_push(mut map.buckets, try empty_bucket_in(K, V, P, mut a))
-        }
-    }
-    mut longest: usize = 0
-    mut i: usize = 0
-    while i < n {
-        mut moving: usize = 0
-        for mut entry in map.buckets[i].items {
-            if (entry.hash & (n as u64)) != 0 { moving += 1 }
-        }
-        try buffer_grow(mut map.buckets[i + n].items, moving)
-        if map.buckets[i].items.len > longest { longest = map.buckets[i].items.len }
-        i += 1
-    }
-    mut scratch = try buffer_reserve(Entry(K, V, P), mut a, longest)
-    i = 0
-    while i < n {
-        while map.buckets[i].items.len > 0 {
-            assert(map.buckets[i].items.len > 0)
-            let last = map.buckets[i].items.len - 1
-            let moved = buffer_swap_remove(mut map.buckets[i].items, last)
-            buffer_push(mut scratch, move moved) catch assert(false)
-        }
-        while scratch.len > 0 {
-            assert(scratch.len > 0)
-            let last = scratch.len - 1
-            mut entry = buffer_swap_remove(mut scratch, last)
-            let to = (entry.hash & ((doubled - 1) as u64)) as usize
-            assert(to == i or to == i + n)
-            buffer_push(mut map.buckets[to].items, move entry) catch assert(false)
-        }
-        i += 1
-    }
-    map.active = doubled
-}
-
-fn append_in(comptime K: Type, comptime V: Type, comptime P: Type, a: mut Allocator, map: mut Map(K, V, P), h: u64, key: K, value: V) -> Error!void {
-    if map.count == 18446744073709551615 { fail Error.MapTooLarge }
-    if map.count >= map.active * 2 and map.active < 1048576 {
-        rehash_in(mut a, mut map) catch assert(true)
-    }
-    let b = slot(map.active, h)
-    let length = map.buckets[b].items.len
-    let capacity = buffer_capacity(map.buckets[b].items)
-    if length == capacity {
-        mut target: usize = 4
-        if capacity >= 4 and capacity <= 9223372036854775807 { target = capacity * 2 }
-        if length == 18446744073709551615 { fail Error.MapTooLarge }
-        let exact = length + 1
-        if target > exact {
-            buffer_grow(mut map.buckets[b].items, target) catch try buffer_grow(mut map.buckets[b].items, exact)
-        } else {
-            try buffer_grow(mut map.buckets[b].items, exact)
-        }
-    }
-    buffer_push(mut map.buckets[b].items, Entry(K, V, P) { key: move key, hash: h, value: move value }) catch assert(false)
-    map.count += 1
-}
-
-export fn add_in(comptime K: Type, comptime V: Type, comptime P: Type, a: mut Allocator, map: mut Map(K, V, P), key: K, value: V) -> Error!void {
-    let h = key_hash(P, key)
-    let b = slot(map.active, h)
-    if find(mut map, b, h, key) < map.buckets[b].items.len { fail Error.DuplicateKey }
-    return append_in(mut a, mut map, h, move key, move value)
-}
-
-export fn set_in(comptime K: Type, comptime V: Type, comptime P: Type, a: mut Allocator, map: mut Map(K, V, P), key: K, value: V) -> Error!void {
-    let h = key_hash(P, key)
-    let b = slot(map.active, h)
-    let at = find(mut map, b, h, key)
-    if at < map.buckets[b].items.len {
-        replace_value(mut map.buckets[b].items[at], move value)
-        return
-    } else {
-        return append_in(mut a, mut map, h, move key, move value)
-    }
 }
