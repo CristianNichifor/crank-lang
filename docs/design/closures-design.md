@@ -219,7 +219,7 @@ hand-written context but checked.
 ## 5. Diagnostics
 
 The task brief suggested E716-E719; they are taken (DESIGN-ORDER registry:
-E715-E716 target file variants, E717-E718 tests, E719 deprecation). Closures
+E717-E718 tests, E719 deprecation). Closures
 belong to the D1 range E220-E239, where E229-E231 already name them.
 
 | Code | Meaning | Status |

@@ -102,9 +102,9 @@ class DependencyManifestTests(unittest.TestCase):
         other = self.write('nested/other.crk', 'export fn other()->i32{return 2}')
         entry = self.write('main.crk', 'import shared.{value}\nimport nested.lib.{second}\nfn main(){}')
         manifest = self.capture(entry)
-        expected = [str(self.root / 'shared.crk'), str(library), str(other)]
-        self.assertEqual([probe.path for probe in manifest.resolution_probes], expected)
-        self.assertTrue(all(probe.is_file for probe in manifest.resolution_probes))
+        expected = [(str(path.with_suffix(suffix)), suffix == '.crk') for path in (self.root / 'shared.crk', library, other)
+                    for suffix in ('.crk', '.native.crk', '.wasm.crk')]
+        self.assertEqual([(probe.path, probe.is_file) for probe in manifest.resolution_probes], expected)
         self.assertEqual(manifest.format, 'unified.semantic-dependencies.v2')
         self.assertEqual(manifest.revalidate(parse_cache=self.cache), manifest)
         with self.assertRaises(FrozenInstanceError):

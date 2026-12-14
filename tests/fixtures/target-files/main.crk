@@ -1,0 +1,22 @@
+import clock.{Error, name, read}
+
+test "one interface on every target" {
+    let found = read(-7) catch { assert(false) return }
+    assert_eq(found.value, 7)
+    if name() == "native" { assert_eq(found.source, "machine") } else { assert_eq(found.source, "Wasm") }
+}
+
+test "the other file has its own errors" {
+    let failed = read(99) catch |why| {
+        assert_eq(name(), "wasm")
+        assert(why == Error.Unavailable)
+        return
+    }
+    assert_eq(name(), "native")
+    assert_eq(failed.value, 99)
+}
+
+fn main() -> Error!void {
+    let found = try read(-7)
+    print(name(), found.value)
+}
