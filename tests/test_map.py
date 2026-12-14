@@ -641,6 +641,24 @@ fn main() {{ assert_eq(go() catch 9, 0) }}
         for engine, got in self.guests(ir, 'churn', [('probe', [])]).items():
             self.assertIn(got, ([{'value': '1'}], [{'value': 'true'}]), engine)
 
+    def test_lookup_compares_inline_and_probes_in_a_call(self):
+        source = MAP + """fn run() -> map.Error!u32 {
+    mut counts = try map.new(u32, 0)
+    let _ = try map.increment(mut counts, "a", 1)
+    return try map.increment(mut counts, "a", 1)
+}
+fn main() { print(run() catch 0) }
+"""
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'counts.crk'
+            path.write_text(source)
+            run = subprocess.run([sys.executable, ROOT / 'crank', 'build', path, '--target', 'native', '-o', Path(directory) / 'out'],
+                                 capture_output=True, text=True, timeout=120)
+            self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+            code = (Path(directory) / 'out/module.c').read_text()
+        self.assertRegex(code, r'UNI_LOOKUP uni_u8 u_function_core_map_holds_')
+        self.assertRegex(code, r'noinline\)\) uni_u64 u_function_core_map_lookup_next_')
+
     def test_pass_fixture_exact_output(self):
         run = subprocess.run([sys.executable, ROOT / 'crank', 'run', ROOT / 'tests/pass/map.crk'],
                              capture_output=True, timeout=120)

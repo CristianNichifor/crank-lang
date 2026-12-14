@@ -488,7 +488,8 @@ class CBackend(NativeBoundsFacts):
             # Inlined, the caller's try tests the callee's own failure
             # condition, and no status word or error slot is written.
             linkage = ALWAYS_INLINE + "__attribute__((unused)) "
-        elif linkage and self.borrowed_lookup(fn): linkage += "UNI_LOOKUP "
+        elif linkage and (self.borrowed_lookup(fn) or self.small_predicate(fn)): linkage += "UNI_LOOKUP "
+        elif linkage and self.loop_after_fast_path(fn): linkage += "__attribute__((noinline)) "
         result = self.ctype(fn.attrs['return'])
         if fn.value in self.typed_void_results:
             result = f"UNI_ERES({result})"
@@ -580,6 +581,37 @@ class CBackend(NativeBoundsFacts):
                                and len(nodes) <= self.LOOKUP_NODES
                                and not self.reaches_itself(fn))
         return cache[fn.value]
+    # IR nodes of the largest predicate that is always inlined.
+    PREDICATE_NODES = 48
+    def small_predicate(self, fn):
+        # A small test of a borrowed value (core.map holds) is always inlined:
+        # as a call it makes its caller save what it holds in registers.
+        from crank_lang.semantics.arena_provenance import walk
+        def leaf(callee):
+            return not any(n.kind in {"while", "for"} or n.kind == "call" and self.ir.call_parts(n)[0] in self.ir.functions
+                           for n in walk(callee))
+        if fn.attrs["return"].name != "bool" or not any(p.attrs.get("readonly") for p in fn.attrs["params"]): return False
+        nodes = list(walk(fn))
+        if len(nodes) > self.PREDICATE_NODES or any(n.kind in {"while", "for"} for n in nodes): return False
+        callees = [self.ir.call_parts(n)[0] for n in nodes if n.kind == "call"]
+        return all(leaf(self.ir.functions[name]) for name in callees if name in self.ir.functions)
+    def loop_after_fast_path(self, fn):
+        # A loop that a loop-free function returns after its own tests (core.map
+        # lookup_next after lookup) stays a call. Inlined, the rare loop takes
+        # the registers of every caller's fast path.
+        if "_after_fast_path" not in self.__dict__:
+            from crank_lang.semantics.arena_provenance import walk
+            functions, found = self.ir.functions, set()
+            loops = {name: any(n.kind in {"while", "for"} for n in walk(f)) for name, f in functions.items()}
+            for caller in functions.values():
+                body = caller.children
+                if loops[caller.value] or len(body) < 2 or body[-1].kind != "return" or not body[-1].children: continue
+                if not any(s.kind == "if" and s.attrs["body"] and s.attrs["body"][-1].kind == "return" for s in body[:-1]): continue
+                call = body[-1].children[0]
+                name = self.ir.call_parts(call)[0] if call.kind == "call" else None
+                if loops.get(name) and name in self.single_call_functions(): found.add(name)
+            self._after_fast_path = found
+        return fn.value in self._after_fast_path
     def atomic_body(self, fn, signature):
         """Native C11 body of a base:atomic operation on the cell's storage, else None."""
         match = _ATOMIC_OPERATION.search(fn.value)
