@@ -46,8 +46,14 @@ here; select workloads with `--workloads` (validate and measure must match).
   analytically by the oracle.
 - **word-count** (`examples/word-count.crk`): counts whitespace-separated words
   (bytes 33 to 126; space, tab, CR, LF separate; any other byte is an error) with
-  each language's standard hash map (`core.map`, a C open-addressing table). Prints
-  the word total, distinct words, highest count and sum of squared counts.
+  a hash map. Prints the word total, distinct words, highest count and sum of
+  squared counts.
+
+In `word-count` and `group-by`, Rust, Go and Zig use the hash map of their
+standard library with its default hash function. C has none, so its port has an
+open-addressing table with the hash function of `core:map` and 32-bit key places.
+The gap to C is therefore one of generated code and table layout; the gap to the
+other three is also one of library design.
 
 Invalid input prints `error` and exits 1. The interpreter checks only the small
 and error cases. `tests/test_standard_programs.py` validates every engine and port
