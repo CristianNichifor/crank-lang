@@ -141,11 +141,23 @@ fn fill_index(comptime V: Type, map: mut Map(V)) {
     }
 }
 
+// As a slice: a store into the buffer could change the buffer's own length, as
+// far as the C compiler knows, so it would load that again for every slot.
+fn clear_slots(slots: mut []u64) {
+    for mut slot in slots { slot = 0 }
+}
+
+const EMPTY_SLOTS: [64]u64 = [64]u64 { repeat 0 }
+
 // An index of that many slots, filled again. Growth and compaction end here.
 fn rebuild_index(comptime V: Type, map: mut Map(V), size: usize) -> Error!void {
     try buffer_grow(mut map.slots, size)
-    for mut slot in map.slots { slot = 0 }
-    while map.slots.len < size { buffer_push(mut map.slots, 0 as u64) catch assert(false) }
+    clear_slots(mut map.slots[0..])
+    while map.slots.len < size {
+        mut missing = size - map.slots.len
+        if missing > 64 { missing = 64 }
+        buffer_append(mut map.slots, EMPTY_SLOTS[0..missing]) catch assert(false)
+    }
     fill_index(mut map)
 }
 
