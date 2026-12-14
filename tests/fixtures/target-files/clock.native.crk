@@ -1,0 +1,13 @@
+// The file for native.
+pub error Error { Unavailable = "no such value on this target" }
+
+pub type Reading { value: i32, source: []u8 }
+
+export fn read(value: i32) -> Error!Reading { return Reading { value: absolute(value), source: "machine" } }
+
+export fn name() -> str { return "native" }
+
+fn absolute(value: i32) -> i32 {
+    if value < 0 { return -value }
+    return value
+}

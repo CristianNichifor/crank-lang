@@ -128,7 +128,7 @@ overloading; the last is decision D1-1 in docs/design/design-order.md section 5)
 | Named collection roots from the CLI or a config file exist | `--collection name=dir` and the `[collections]` table of `crank.toml`, found at or above the source (`crank_lang/frontend/modules.py` `CONFIG_FILE`; SPEC.md "Modules and target contract", E296; `tests/test_collection_imports.py`) | `feat/collections` (merged) | met |
 | Record fields are public by default while declarations are private by default | SPEC.md:542 | **NONE**; kept as is (Q3) | R |
 | No directory modules or re-exports | one file is one module (SPEC.md:528-532) | `feat/collections` (optional directory re-exports) | X3 |
-| No conditional compilation by target or profile | only CLI `--profile` (crank.py:213) | **NONE** (4.7) | X5 |
+| No conditional compilation by target or profile | a module may have a file per target (SPEC.md, "Files for one target"); none by profile | 4.7 | X5 (met by target) |
 
 ### 3.7 Text
 
@@ -372,7 +372,7 @@ by `docs/design-stdlib`; this document takes none.
 R011 extends the trap range in use (R001-R006, R010, R099); it is not in a
 free E range and needs a registry line.
 
-### 4.7 Targets and conditional compilation (E715-E716)
+### 4.7 Targets and conditional compilation (E297-E299)
 
 1. Targets are named triples of (architecture, operating system, profile).
    Supported in tier 1: `x86_64-linux`, `aarch64-linux`, `wasm32` with
@@ -381,12 +381,15 @@ free E range and needs a registry line.
 2. `usize` stays 64 bits on all tier 1 targets (SPEC.md:599). A 32-bit
    native target is out of scope until an owner decision (Q5).
 3. Conditional compilation is by **file**, not by expression: a module may
-   have variants `name.linux.crk`, `name.wasm32.crk`; the resolver picks one
-   and all variants must export the same signatures (E715). No `#if`, no
+   have a file per target, `name.native.crk` and `name.wasm.crk` (the words of
+   `--target`; a finer word such as `linux` can follow when a second native system
+   comes). The resolver picks one, two for one target are E298, and all must declare
+   the same interface (E299). `crank check` checks every target. No `#if`, no
    `when` block: code that is not compiled is not checked, and unchecked
    code breaks the rule that unused definitions are still checked
    (SPEC.md:71-72).
-4. A variant with no file for the selected target is E716.
+4. A module with no file for the selected target is E297. **Met** (SPEC.md, "Files
+   for one target").
 
 ### 4.8 Testing (E717-E718)
 
@@ -481,7 +484,7 @@ per-module objects (docs/internals/native-incremental.md:21-25).
 | --- | --- |
 | docs/design/memory-design.md (`docs/memory-design`) | 4.6's `--stack-limit` reuses the `--memory-limit` unit parser and profile table (D4-D5). 4.8's test allocator is an ordinary bounded allocator from D3; the leak check needs its live-allocation count. 4.2 constants never allocate, so they add no failure site under the one failure rule (D6-D7). |
 | docs/design/concurrency-design.md (`docs/concurrency-design`) | 4.6: a trap in any task aborts the process, as that design's cancellation section assumes no trap recovery. 4.2 constants are immutable and need no row in its type table. 4.8: each test runs on one task; a test that needs `task_scope` takes `host.threads` as a parameter. 4.5 network waits for it. |
-| docs/reference/collections.md (`feat/collections`) | New modules land as `core:time`, `core:random`, `core:env`, `core:testing`; nothing new in `base:` except the trap-handler hook. 4.7 file variants extend its resolution order by one step (variant before plain file) and must enter its module identity hash. Calls stay qualified. |
+| docs/reference/collections.md (`feat/collections`) | New modules land as `core:time`, `core:random`, `core:env`, `core:testing`; nothing new in `base:` except the trap-handler hook. 4.7 file variants extend its resolution order by one step (a file for the target, never beside a plain file) and must enter its module identity hash. Calls stay qualified. |
 | Traits (`feat/traits-2`, `docs/design-traits`) | 4.1 arms never call `Eq` or `Ord` implementations (lock 3). 4.3 destructuring applies to trait-bounded `T` only as a whole-value move. Function values (in flight) decide whether 4.8's fuzz entry points can be passed rather than named. |
 | Typed errors (`docs/typed-errors-design`) | 4.1 and 4.3 are what make typed error enums pleasant to handle: wildcard arm for "any other error", named-field payloads for error detail. Typed errors should not ship before 4.1 rule 1. |
 | Handles (`docs/design-handles`) | 4.3 named-field variants are the natural AST node shape with `Id(T)` fields; H5 storage rules apply to each field. |
@@ -553,7 +556,7 @@ existing benchmark set.
 | G4 | `const` (4.2) | constants usable as array lengths; emitted C and Wasm contain no initialiser code (zero instructions executed before `main`); E705-E708 reject tests |
 | G5 | Trap locations and R011 (4.6 rules 2-4) | every trap test under `tests/trap` reports the same code and line on four backends; a recursion test traps R011 on all four; release binary's loaded segments unchanged in size |
 | G6 | Test filter, trap tests, test parameters, leak check (4.8 rules 1-5) | a deliberately leaking test fails on four backends; a `traps R004` test passes on four; `crank test` wall time on the existing corpus within 5% (estimate target, to be measured in the slice) |
-| G7 | File variants (4.7) | one `core` module with `.wasm32` and native variants; E715 and E716 reject tests; module identity hash changes when the variant changes |
+| G7 | File variants (4.7), **met** | `tests/test_target_files.py`: selection, E297-E299, every target checked, cache keys |
 | G8 | `deprecated` and W700; SPEC conformance index (4.9 rules 2-3) | index generated by a script; count of unpinned paragraphs recorded as the baseline |
 | G9 | Clock, random and environment tokens (4.5), after D3.1 | seeded map takes its seed from `host.random`; word-count count gate unchanged against the fixed-seed build |
 
@@ -596,7 +599,7 @@ destructuring E752-E754 instead, outside every assigned block:
 | E705-E709 | constants and aliases (4.2, 4.4) |
 | E750-E751 | trap handler (4.6) |
 | E752-E754 | destructuring (4.3) |
-| E715-E716 | target file variants (4.7) |
+| E297-E299 | files for one target (4.7), in the block of collection imports |
 | E717-E718 | tests (4.8) |
 | E719, W700 | deprecation (4.9) |
 | R011 | stack overflow trap (4.6); extends the trap list, not an E range |

@@ -1840,7 +1840,34 @@ descriptors only (E002). `pub(package)` limits importers to the declaring file's
 constant, type alias or trait too (E204). See [collections](docs/reference/collections.md) for the design,
 the migration from selective imports and the slices not yet implemented.
 
-Source files end in `.crk`, and an import of `name` resolves `name.crk` only.
+Source files end in `.crk`, and an import of `name` resolves `name.crk`, or the file
+of the module for the target.
+
+### Files for one target
+
+A module may have a file per target instead of one plain file: `os.native.crk` and
+`os.wasm.crk` both serve `import os.{name}`. The targets are the words of
+`crank build --target`; a `--wasi` build is for `wasm`. There is no conditional
+compilation inside a file.
+
+- Exactly one file serves a target. A module without a file for the selected target is
+  **E297**, which names the files that exist. A plain `os.crk` serves every target, so
+  beside a file for one target it is **E298**, whichever target is selected.
+- All files of a module declare the same interface, and the compiler compares them
+  whenever it reads one (**E299**, with both declarations): each exported declaration,
+  each private one that an exported one names, with the values of constants, and the
+  `impl` blocks of these types. Parameter names count; layout, comments, order, import
+  names, bodies and other private declarations do not. What the compiler infers from
+  a body, such as the parameter that a returned view borrows from, is not compared: each
+  target is checked with its own file.
+- `crank check` checks such a program for every target, so no file goes unchecked, and
+  says so; `--target` selects one. Checked for native, it may use C. `crank run` and
+  `crank test` take the files of their `--backend`, and the interpreter those for native.
+  `ast`, `ir` and `effects` take `--target`, by default native.
+- One build has the files of one target: `crank build` needs `--target native` or
+  `--target wasm` for such a program, and a backend refuses a program that was checked
+  with the files of another target.
+- An entry file such as `os.wasm.crk` selects its own target; another one is E297.
 
 Source identifiers beginning with `m` followed by digits and `__` are
 reserved for compiler-generated names (E207); this closes forged private-symbol

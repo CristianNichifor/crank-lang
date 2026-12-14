@@ -42,8 +42,8 @@ class ResolverFreshnessTests(unittest.TestCase):
         with patch.object(Path, 'is_file', return_value=False) as predicate:
             self.assertEqual(modules.resolve_import(entry, 'missing',
                 observe=lambda path, value: observed.append((path, value))), candidate)
-        self.assertEqual(predicate.call_count, 1)
-        self.assertEqual(observed, [(candidate, False)])
+        self.assertEqual(predicate.call_count, 3)
+        self.assertEqual(observed, [(path, False) for path in (candidate, self.root / 'missing.native.crk', self.root / 'missing.wasm.crk')])
 
     def test_graph_ordinals_import_occurrences_and_decoded_spans_match_loader(self):
         self.write('leaf.crk', 'export fn one(){}\nexport fn two(){}')

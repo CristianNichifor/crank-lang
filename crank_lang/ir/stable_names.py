@@ -23,6 +23,7 @@ def module_names(files, entry, imports):
     imports holds (importer, module as written, file, token).
     """
     from crank_lang.frontend.modules import builtin_module_name
+    from crank_lang.frontend.target_files import module_stem
     names = {entry: ""}
     for file in files:
         shipped = builtin_module_name(file)
@@ -41,7 +42,7 @@ def module_names(files, entry, imports):
     # Two files can share a name only through a link to a module's file.
     taken, result = {}, []
     for file in files:
-        name = names.get(file, file.stem)
+        name = names[file] if file in names else module_stem(file)
         taken[name] = taken.get(name, 0) + 1
         result.append(name if taken[name] == 1 else f"{name}~{taken[name]}")
     return tuple(result)
