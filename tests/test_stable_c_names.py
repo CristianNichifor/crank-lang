@@ -1,5 +1,6 @@
 """The C names and units of a program follow its modules, not the order in which they are met."""
 from getpass import getuser
+import json
 from pathlib import Path
 import re
 import subprocess
@@ -86,7 +87,7 @@ def emitted(folder):
     source = backend.generate()[0]
     units = {str(Path(name).relative_to(folder)) if Path(name).is_relative_to(folder) else Path(name).name: text
              for name, text in backend.native_modules.items()}
-    return backend, source, units | {'entry': backend.native_entry}
+    return backend, source, units | {'entry': backend.native_entry, 'header': backend.native_header}
 
 
 def changed(before, after):
@@ -135,7 +136,7 @@ pub fn added(w: []u8) -> New { return New { q: tag(), w: w } }
             with tempfile.TemporaryDirectory(prefix=prefix) as folder:
                 write(folder, PROGRAM)
                 backend, source, units = emitted(folder)
-                results.append((source, backend.native_header, units))
+                results.append((source, units))
                 part = Path(folder).name
                 names = ' '.join([*backend.function_symbols.values(), *(name for name, _ in backend.types.values()),
                                   *backend.table_names.values()])
@@ -160,6 +161,85 @@ pub fn added(w: []u8) -> New { return New { q: tag(), w: w } }
             build(checked(Path(folder, 'app/main.crk')), out, target='native', native_artifact='exe')
             run = subprocess.run([out / 'program'], capture_output=True, text=True, timeout=60)
             self.assertEqual((run.stdout, run.returncode), (OUTPUT, 0))
+
+    def test_every_unit_holds_the_same_layout_of_a_shared_type(self):
+        files = {
+            'shapes.crk': '''pub type Inner { a: u8, b: u64, c: u16 }
+pub type Outer { first: Inner, rows: [2]Inner, last: bool }
+pub enum Link { End, Next { id: Id(Node) } }
+pub type Node { value: i32, next: Link }
+pub fn outer(n: u64) -> Outer {
+    let inner = Inner { a: 1, b: n, c: 3 }
+    return Outer { first: inner, rows: [2]Inner { inner, Inner { a: 4, b: n + 1, c: 6 } }, last: true }
+}
+''',
+            'left.crk': '''import "base:mem"
+import shapes.{Outer, Node, Link, outer}
+pub fn left(n: u64) -> Outer { mut o = outer(n) o.rows[1].b += 10 return o }
+pub fn add(nodes: mut Slab(Node), value: i32, next: Link) -> mem.SlabError!Id(Node) {
+    return try slab_push(mut nodes, Node { value: value, next: next })
+}
+''',
+            'right.crk': '''import shapes.{Outer, Inner, Node, Link}
+pub fn right(o: Outer) -> u64 { let row: Inner = o.rows[1] return row.b + o.first.b }
+pub fn sum(nodes: ref Slab(Node), id: Id(Node)) -> i32 {
+    let node = nodes[id]
+    match node.next {
+        Link.Next(next) { return node.value + sum(nodes, next.id) }
+        Link.End { return node.value }
+    }
+}
+''',
+            'app/main.crk': '''import "base:mem"
+import shapes.{Node, Link}
+import project.left.{left, add}
+import project.right.{right, sum}
+error Error { include mem.Error, include mem.SlabError }
+fn main() -> Error!void {
+    mut nodes = try slab_reserve(Node, 2)
+    let last = try add(mut nodes, 1, Link.End)
+    let first = try add(mut nodes, 20, Link.Next { id: last })
+    print(right(left(5)), sum(nodes, first))
+}
+''',
+        }
+        files = {('app/' + name if '/' not in name else name): text.replace('project.', '') for name, text in files.items()}
+        with tempfile.TemporaryDirectory() as folder:
+            write(folder, files)
+            backend, source, units = emitted(folder)
+            definitions = {}
+            for name, text in units.items():
+                placed = {}
+                for line, declared in re.findall(r'(?m)^(typedef .*?(uni_type_\w+);)$', text):
+                    self.assertNotIn(declared, placed, name)
+                    self.assertLessEqual(set(re.findall(r'uni_type_\w+', line)) - {declared}, placed.keys(), name)
+                    self.assertIn(f'_Static_assert(sizeof({declared}) == ', text)
+                    placed[declared] = line
+                    definitions.setdefault(declared, {})[name] = line
+            for copies in definitions.values(): self.assertEqual(len(set(copies.values())), 1, copies)
+            outer = next(name for ty, (name, _) in backend.types.items() if str(ty).endswith('Outer'))
+            self.assertEqual(definitions[outer].keys(), {'app/shapes.crk', 'app/left.crk', 'app/right.crk', 'app/main.crk'})
+            self.assertNotIn('uni_type_', units['header'])
+            for optimize in (False, True):
+                out = Path(folder, f'out-{optimize}')
+                build(checked(Path(folder, 'app/main.crk')), out, target='native', optimize=optimize, native_artifact='exe')
+                run = subprocess.run([out / 'program'], capture_output=True, text=True, timeout=60)
+                self.assertEqual((run.stdout, run.returncode), ('21 21\n', 0))
+
+    def test_a_new_import_compiles_two_objects(self):
+        main = PROGRAM['app/main.crk']
+        with tempfile.TemporaryDirectory() as folder:
+            write(folder, PROGRAM)
+            out = Path(folder, 'out')
+            def compiled():
+                build(checked(Path(folder, 'app/main.crk')), out, target='native', native_artifact='exe')
+                return sorted(Path(unit['module'].removeprefix('module:')).name
+                              for unit in json.loads((out / '.native-cache/build.json').read_text())['units'] if not unit['reused'])
+            self.assertGreater(len(compiled()), 6)
+            self.assertEqual(compiled(), [])
+            write(folder, {'app/added.crk': 'pub type New { q: u8, w: []u8 }\npub fn added(w: []u8) -> New { return New { q: 1, w: w } }\n',
+                           'app/main.crk': 'import added.{added}\n' + main.replace('    let k: i32 = 5', '    print(added("ab").w.len)\n    let k: i32 = 5')})
+            self.assertEqual(compiled(), ['added.crk', 'main.crk'])
 
 
 if __name__ == '__main__':

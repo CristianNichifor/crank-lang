@@ -83,8 +83,8 @@ CLANG_BUILTINS = {("rotate", f"{direction}{bits}"): _rotate(direction, bits) for
 # Largest single-call function (IR nodes, arena_provenance.walk) marked
 # UNI_SINGLE_CALL; see CBackend.single_call_functions.
 SINGLE_CALL_INLINE_NODES = 120
-# Largest leaf body, in emitted C lines, copied into the shared native header so
-# callers in other units can inline it.
+# Largest leaf body, in emitted C lines, copied into the native units that call
+# it so they can inline it.
 NATIVE_HEADER_INLINE_LINES = 200
 C_IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 # What C exports and records need of stddef.h and stdint.h: a freestanding unit includes no header (E721).
@@ -383,28 +383,42 @@ class CBackend(NativeBoundsFacts):
         for target, pointer_size in (("wasm32", 4), ("native64", 8)):
             lines.append("#ifdef __wasm__" if target == "wasm32" else "#else")
             lines.append(f'_Static_assert(sizeof(void *) == {pointer_size} && _Alignof(void *) == {pointer_size}, "unsupported pointer ABI");')
-            for ty in self.layout_types():
-                ctype = self.ctype(ty)
-                layout = self.layouts.layout(ty, target)
-                lines.append(f'_Static_assert(sizeof({ctype}) == {layout.size} && _Alignof({ctype}) == {layout.alignment}, "layout mismatch: {ctype}");')
-                def members(rep, current, prefix="", base=0):
-                    # Named field types have independent assertions. Recurse only
-                    # into anonymous aggregates and one physical array element.
-                    if isinstance(rep, (Struct, Union)):
-                        for shape, field in zip(rep.fields, current.fields):
-                            path = prefix + field.name
-                            offset = base + field.offset
-                            lines.append(f'_Static_assert(__builtin_offsetof({ctype}, {path}) == {offset}, "offset mismatch: {ctype}.{path}");')
-                            expression = f"(({ctype} *)0)->{path}"
-                            lines.append(f'_Static_assert(sizeof({expression}) == {field.layout.size} && _Alignof(__typeof__({expression})) == {field.layout.alignment}, "field layout mismatch: {ctype}.{path}");')
-                            members(shape.representation, field.layout, path + ".", offset)
-                    elif isinstance(rep, Array):
-                        path = prefix[:-1] + "[0]"
-                        lines.append(f'_Static_assert(sizeof((({ctype} *)0)->{path}) == {current.stride}, "array stride mismatch: {ctype}.{path}");')
-                        members(rep.element, current.element, path + ".", base)
-                members(self.layouts.representation(ty), layout)
+            for ty in self.layout_types(): lines += self.layout_assertion(ty, target)
         lines.append("#endif")
         return "\n".join(lines)
+    def layout_assertion(self, ty, target):
+        ctype = self.ctype(ty)
+        layout = self.layouts.layout(ty, target)
+        lines = [f'_Static_assert(sizeof({ctype}) == {layout.size} && _Alignof({ctype}) == {layout.alignment}, "layout mismatch: {ctype}");']
+        def members(rep, current, prefix="", base=0):
+            # Named field types have independent assertions. Recurse only
+            # into anonymous aggregates and one physical array element.
+            if isinstance(rep, (Struct, Union)):
+                for shape, field in zip(rep.fields, current.fields):
+                    path = prefix + field.name
+                    offset = base + field.offset
+                    lines.append(f'_Static_assert(__builtin_offsetof({ctype}, {path}) == {offset}, "offset mismatch: {ctype}.{path}");')
+                    expression = f"(({ctype} *)0)->{path}"
+                    lines.append(f'_Static_assert(sizeof({expression}) == {field.layout.size} && _Alignof(__typeof__({expression})) == {field.layout.alignment}, "field layout mismatch: {ctype}.{path}");')
+                    members(shape.representation, field.layout, path + ".", offset)
+            elif isinstance(rep, Array):
+                path = prefix[:-1] + "[0]"
+                lines.append(f'_Static_assert(sizeof((({ctype} *)0)->{path}) == {current.stride}, "array stride mismatch: {ctype}.{path}");')
+                members(rep.element, current.element, path + ".", base)
+        members(self.layouts.representation(ty), layout)
+        return lines
+    def unit_definitions(self, tables):
+        """Every definition that a native unit takes only when it names it, by C name.
+
+        Each one names only others that module.c defines before it, so they form no
+        cycle: a record refers to its own type only by an Id, which is a number.
+        A type carries the assertions of its layout, so units cannot disagree on it.
+        """
+        def checked(declaration, ty): return "\n".join([declaration, *self.layout_assertion(ty, "native64")])
+        return {
+            **{_SMALL_INTEGERS[name]: checked(small_integer_typedefs({name}), Ty(name)) for name in self.small_integers},
+            **{name: checked(declaration, ty) for ty, (name, declaration) in self.types.items()},
+            **tables, **{name: text for name, text in self.helper_texts.items() if text != WASM_MULTI3}}
     def temporary(self, ty, expression, track=True):
         if ty == VOID:
             self.line(expression + ";")
@@ -791,17 +805,18 @@ class CBackend(NativeBoundsFacts):
             return f"({self.ctype(target)}){{({value}).data, {self.length(value, source)}}}"
         return value
     def static_table_definitions(self):
-        """Module constant arrays as static const storage, one per table."""
+        """Module constant arrays as static const storage, one per table, by C name."""
         roots = [*self.ir.functions.values(), *self.ir.tests]
-        lines = []
+        tables = {}
         for table in static_tables(roots):
+            name = self.table_name(table)
             if table.key is not None:
-                lines.append(f"static const {self.ctype(table.ty)} {self.table_name(table)} = {self.static_value(table.values, table.ty)};")
+                tables[name] = f"static const {self.ctype(table.ty)} {name} = {self.static_value(table.values, table.ty)};"
                 continue
             elem = table.ty.elem
             items = ", ".join(str(int(v)) if elem == BOOL else self.numeric_literal(v, elem) for v in table.values)
-            lines.append(f"static const {self.ctype(table.ty)} {self.table_name(table)} = {{.data={{{items}}}}};")
-        return "\n".join(lines) + ("\n" if lines else "")
+            tables[name] = f"static const {self.ctype(table.ty)} {name} = {{.data={{{items}}}}};"
+        return tables
     def static_value(self, value, ty):
         """A folded constant (constant_values.py) as a C static initialiser."""
         if ty.name == "array": return "{.data={" + ", ".join(self.static_value(v, ty.elem) for v in value) + "}}"
@@ -2471,11 +2486,11 @@ class CBackend(NativeBoundsFacts):
             lines.append("}")
         return "\n".join(lines)
     def helper_source(self):
-        lines = []
+        texts = self.helper_texts = {}  # by C name
         arithmetic = sorted(helper for helper in self.helpers if helper != WIDE_MULTIPLY and helper not in CLANG_BUILTINS)
-        lines.extend(text for helper, text in CLANG_BUILTINS.items() if helper in self.helpers)
+        texts.update((f"uni_{kind}_{name}", text) for (kind, name), text in CLANG_BUILTINS.items() if (kind, name) in self.helpers)
         if WIDE_MULTIPLY in self.helpers or any(operator == "*" and plan_arithmetic(operator, ty).result.bits == 64 for ty, operator in arithmetic):
-            lines.append(WASM_MULTI3)
+            texts["__multi3"] = WASM_MULTI3
         for ty, operator in arithmetic:
             plan = plan_arithmetic(operator, ty)
             op, c = plan.kind.value, CTYPES[ty]
@@ -2533,8 +2548,9 @@ class CBackend(NativeBoundsFacts):
                 body += f"return a {operator} b;"
             else:
                 raise ValueError(f"Unsupported checked operation: {plan.kind}")
-            lines.append(f"static {c} uni_checked_{ty}_{op}({c} a, {c} b{site_parameter}) {{ {body} }}")
-        return "\n".join(lines)
+            name = f"uni_checked_{ty}_{op}"
+            texts[name] = f"static {c} {name}({c} a, {c} b{site_parameter}) {{ {body} }}"
+        return "\n".join(texts.values())
     def foreign_header(self):
         """Exact C prototypes for compiling trusted foreign definitions."""
         from crank_lang.frontend.c_interop import declared_c_type, foreign_prototype
@@ -2793,8 +2809,9 @@ class CBackend(NativeBoundsFacts):
         if self.provider_enabled:
             header += "\n" + "\n".join(f"extern const uni_allocator_provider_v1 {n.attrs['c_symbol']};" for n in self.native_providers.values()) + "\n"
         tables = self.static_table_definitions()
-        declared = "\n".join(v[1] for v in self.types.values())+"\n"+tables
-        helpers = self.access_helpers()+"\n"+self.helper_source()+"\n"
+        declared = "\n".join([*(v[1] for v in self.types.values()), *tables.values()]) + "\n"
+        access_helpers = self.access_helpers() + "\n"
+        helpers = access_helpers+self.helper_source()+"\n"
         emitted = [declared, helpers, *signatures, *bodies]
         self.small_integers = frozenset(name for name, c_name in _SMALL_INTEGERS.items()
                                         if any(c_name in text for text in emitted))
@@ -2803,7 +2820,8 @@ class CBackend(NativeBoundsFacts):
         # Clang can fold the formatter's 64-bit arithmetic into a 128-bit
         # multiply, which on wasm32 calls __multi3.
         if prints_floats and WASM_MULTI3 not in support: support = WASM_MULTI3+"\n"+support
-        prelude=include_float_formatter(header, prints_floats)+"\n"+support
+        runtime = include_float_formatter(header, prints_floats) + "\n"
+        prelude = runtime + support
         # The order of a unit comes from its source alone: specialisations are
         # created in the order in which the program meets them.
         for parts in native_modules.values():
@@ -2813,8 +2831,10 @@ class CBackend(NativeBoundsFacts):
         # it; one referenced from another unit, the shared prelude or the entry
         # stays hidden with external linkage.
         native_entry = "\n".join(bodies[function_body_count:]) + "\n"
-        symbol_names = {self.function_symbols[fn.value]: fn.value for fn in self.ir.functions.values()}
-        def referenced(text): return referenced_functions(text, symbol_names)
+        # A text refers to functions, by IR name, and to definitions, by C name.
+        definitions = self.unit_definitions(tables)
+        named = {self.function_symbols[fn.value]: fn.value for fn in self.ir.functions.values()} | {name: name for name in definitions}
+        def referenced(text): return referenced_names(text, named)
         # Host capability functions (core.host) are a few field copies and
         # masks called once per process from main; separate units would keep
         # Clang from inlining them, so every unit gets them as static inline.
@@ -2825,24 +2845,25 @@ class CBackend(NativeBoundsFacts):
         native_modules = {name: kept for name, parts in native_modules.items()
                           if (kept := [part for part in parts if part[0].value not in inlined])}
         # Each text is scanned once: the cost must not grow with units times bodies.
-        prelude_references, entry_references = referenced(prelude), referenced(native_entry)
+        needs = {name: referenced(text) for name, text in definitions.items()}
+        runtime_references = referenced(runtime) - definitions.keys()
+        entry_references = referenced(native_entry)
         references = {fn.value: referenced(body) for parts in native_modules.values() for fn, body, _ in parts}
         unit_of = {fn.value: name for name, parts in native_modules.items() for fn, _, _ in parts}
-        pinned = set(self.external_functions) | self.native_shared_functions | prelude_references | entry_references
+        pinned = set(self.external_functions) | self.native_shared_functions | runtime_references.union(entry_references, *needs.values())
         shared = pinned - inlined
         for caller, names in references.items():
             shared |= {callee for callee in names if unit_of.get(callee, unit_of[caller]) != unit_of[caller]}
         # Each unit is compiled alone (no LTO by default), so a call into another
         # unit cannot be inlined. A small leaf that other units call is instead
-        # defined static inline in the shared header: every caller can inline
-        # it and Clang drops the copies nobody uses. Only bundled core leaves
-        # qualify: every unit includes the header, so a user leaf there would
-        # make one body edit recompile every object and would drop the
-        # UNI_SINGLE_CALL mark that keeps its inlining under ThinLTO.
+        # defined static inline in each unit that calls it: every caller can
+        # inline it. Only bundled core leaves qualify: an edit of a user leaf
+        # would recompile every caller and would drop the UNI_SINGLE_CALL mark
+        # that keeps its inlining under ThinLTO.
         leaf_bodies = {fn.value: body for parts in native_modules.values() for fn, body, _ in parts
                        if fn.value in shared and fn.value not in pinned and fn.attrs.get("core_module")}
         header_inline = {name for name, body in leaf_bodies.items()
-                         if references[name] <= {name} and body.count("\n") <= NATIVE_HEADER_INLINE_LINES}
+                         if references[name] - definitions.keys() <= {name} and body.count("\n") <= NATIVE_HEADER_INLINE_LINES}
         def native_linkage(fn, text):
             thunks, end, text = text.rpartition(TASK_THUNK_END + "\n")
             return thunks + end + function_linkage(fn, text)
@@ -2859,39 +2880,61 @@ class CBackend(NativeBoundsFacts):
                 single = "UNI_SINGLE_CALL " if fn.value in self.single_call_functions() else ""
                 return single + '__attribute__((visibility("hidden"))) ' + text
             return (ALWAYS_INLINE if forced else "static ") + text
-        # The common header declares only the shared functions the prelude
-        # itself names. Every unit declares the shared functions it defines or
-        # calls, so adding or changing a shared function's signature changes
-        # only the units that use it, not every object key.
+        # The common header is the runtime, which only a change of what the
+        # program asks of it changes (arena, files, float printing, threads, C
+        # imports). Every unit brings the types, tables, helpers and inline
+        # functions it uses and declares the shared functions it defines or
+        # calls, so a new or changed one changes only the units that use it,
+        # not every object key.
         shared_signatures = {fn.value: native_linkage(fn, signature) + ";"
                              for fn, signature in zip(self.ir.functions.values(), signatures)
                              if fn.value in shared and fn.value not in header_inline}
-        def declarations(names):
-            return [shared_signatures[name] for name in sorted(names & shared_signatures.keys(), key=self.function_symbols.get)]
-        # Leaf bodies call nothing but themselves, so they go first and the
-        # capability bodies after them may call them.
-        inline_text = [native_linkage(fn, body) for parts in native_modules.values()
-                       for fn, body, _ in parts if fn.value in header_inline]
-        inline_text += [signature + ";" for _, _, signature in capability_inline] + [body for _, body, _ in capability_inline]
-        self.native_header = prelude + "\n".join(declarations(prelude_references | referenced("\n".join(inline_text))) + inline_text) + "\n"
+        needs |= {name: referenced(text) for name, text in shared_signatures.items()}
+        # The declaration and the body of each function that its callers inline.
+        inline_functions = {fn.value: ("", native_linkage(fn, body)) for parts in native_modules.values()
+                            for fn, body, _ in parts if fn.value in header_inline}
+        inline_functions |= {fn.value: (signature + ";", body) for fn, body, signature in capability_inline}
+        needs |= {name: references[name] if name in references else referenced(body) for name, (_, body) in inline_functions.items()}
+        def prologue(names, given=frozenset()):
+            """What a text that refers to names needs before it and given does not hold.
+
+            The order follows from the needs alone, never from the order in which
+            the program made the definitions."""
+            declared, bodies, seen = [], [], set(given)
+            def need(names):
+                for name in sorted(names - seen, key=lambda name: self.function_symbols.get(name, name)):
+                    if name in seen: continue
+                    seen.add(name)
+                    need(needs.get(name, frozenset()))
+                    if name in inline_functions:
+                        declaration, body = inline_functions[name]
+                        if declaration: declared.append(declaration)
+                        bodies.append(body)
+                    elif name in definitions or name in shared_signatures:
+                        declared.append(definitions.get(name) or shared_signatures[name])
+            need(names)
+            return "".join(text + "\n" for text in declared + bodies), seen
+        pointers = '_Static_assert(sizeof(void *) == 8 && _Alignof(void *) == 8, "unsupported pointer ABI");'
+        scalars = [line for ty in self.layout_types() if ty not in self.types and ty.name not in self.small_integers
+                   for line in self.layout_assertion(ty, "native64")]
+        common, given = prologue(runtime_references)
+        self.native_header = runtime + "\n".join([pointers, *scalars, access_helpers]) + common
         self.native_modules = {}
         for name, parts in native_modules.items():
-            used = {fn.value for fn, _, _ in parts}
-            for fn, _, _ in parts:
-                used |= references[fn.value]
+            parts = [part for part in parts if part[0].value not in header_inline]
+            used = {fn.value for fn, _, _ in parts}.union(*(references[fn.value] for fn, _, _ in parts))
             local = [native_linkage(fn, signature) + ";" for fn, _, signature in parts if fn.value not in shared]
-            self.native_modules[name] = "\n".join(declarations(used) + local
-                                                  + [native_linkage(fn, body) for fn, body, _ in parts
-                                                     if fn.value not in header_inline]) + "\n"
-        self.native_entry = "\n".join(declarations(entry_references)) + "\n" + native_entry
-        # A harness that replaces the entry declares the shared functions its own text calls.
-        self.declare_shared_for = lambda text: "\n".join(declarations(referenced(text))) + "\n"
+            self.native_modules[name] = prologue(used, given)[0] + "\n".join(
+                local + [native_linkage(fn, body) for fn, body, _ in parts]) + "\n"
+        self.native_entry = prologue(entry_references, given)[0] + native_entry
+        # A harness that replaces the entry needs what its own text uses.
+        self.declare_shared_for = lambda text: prologue(referenced(text), given)[0]
         source="/* Generated from unified.typed-ir.v2. */\n"+prelude+"\n".join(signatures+bodies)+"\n"
         return source,manifest
 
-def referenced_functions(text, symbol_names):
-    """The functions, by IR name, whose C symbol occurs in `text`."""
-    return {symbol_names[word] for word in C_IDENTIFIER.findall(text) if word in symbol_names}
+def referenced_names(text, named):
+    """What `named` holds for each C name that occurs in `text`."""
+    return {named[word] for word in C_IDENTIFIER.findall(text) if word in named}
 
 def reject_trapping_operations(checker, profile):
     """Raise E720 for the first operation a no-trap build cannot prove safe.

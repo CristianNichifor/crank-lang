@@ -156,9 +156,7 @@ for a specialization by its function and compile-time arguments
 10 backend jobs (the evaluator and `main`, which inlines its single-call
 `evaluate`). Shared function signatures were also all in the common header, so
 adding or changing a function another module calls recompiled every object;
-each unit now declares the shared functions it defines or calls, and the
-common header keeps the layouts, helpers and the declarations the prelude
-itself names. The checker's own names still hold a number per module, copy
+each unit now declares the shared functions it defines or calls. The checker's own names still hold a number per module, copy
 and closure (`m3__push`, `push__ct_2`, `closure4__main`), and those follow the
 order in which the program meets them, so one more import in `main` renamed
 functions in every other module. The C backend replaces each number by what it
@@ -168,9 +166,31 @@ place in its function, a copy by the function and what was substituted. Types
 and constant tables are named by a digest of their own description in the same
 way. A C name is the readable end of that text and 12 hexadecimal digits of its
 SHA-256; none holds a folder of the machine. `module.ir.json` maps the
-checker's names to the C names in `c_symbols`. When the common header does change, the backend cache does not
-help: every module's debug info records the header's name and MD5 checksum,
-so its bitcode, and with it the backend key, changes too.
+checker's names to the C names in `c_symbols`.
+
+Stable names were not enough: the text of the common header is in the key of
+every object, and it held the types, constant tables, helpers and inline
+functions of the whole program. A new record in `main` therefore still
+compiled everything. The common header is now the C runtime and the checks of
+its scalar types. Each unit starts with the definitions it needs itself
+(`CBackend.generate`, `prologue`), placed after what they name; that order
+follows from the needs alone, so it is the same whatever the rest of the
+program holds. A type brings the `_Static_assert` lines of its size and
+offsets into each unit that uses it, so two units cannot disagree about a
+value that they pass to each other.
+
+Some edits still compile more than the edited module:
+
+- the first or last use of something that changes the runtime text (arenas,
+  files, folders, float printing, C imports, threads, a memory limit) changes
+  the common header, and with it every object. Every module's debug info also
+  records the header's name and MD5 checksum, so the ThinLTO backend cache does
+  not help there;
+- a new instance of a generic function is in the unit of the module that
+  declares the function;
+- whether a function is `static`, or marked `UNI_SINGLE_CALL`, depends on its
+  callers in other modules;
+- the dispatchers of `own fn` values depend on every closure in the program.
 
 ### Single-call functions across units (implemented)
 
@@ -220,7 +240,7 @@ one unit. Costs:
   included; ThinLTO reruns only their backend jobs from cached bitcode;
 - copies must close over what the callee calls in turn (transitively, or the
   inliner stops at the first non-copied level), and over the types and
-  helpers it needs, which already live in the common header;
+  helpers it needs;
 - every importing module parses and optimizes the copied bodies again, so
   clean release builds get slower roughly in proportion to fan-in;
 - a hand-written import policy duplicates what the ThinLTO thin link already
@@ -299,11 +319,10 @@ resolved contents of included headers, including system headers. Include paths
 are resolved afresh each build so a newly shadowed header also invalidates reuse.
 The compiler identity probe and include scan still run in full on every build;
 they run concurrently because neither depends on the other.
-The emitted common header includes all layouts, access helpers,
-checked-operation helpers and the declarations of functions the runtime prelude
-names; each unit declares the other shared functions it defines or calls.
-Changing the common header conservatively invalidates every object. A body-only edit that leaves this common header unchanged rebuilds
-only its source module. Temporary names restart per function so earlier function
+The emitted common header is the runtime with its access helpers; each unit
+holds the types, constant tables, checked-operation helpers and declarations it
+uses. Changing the common header conservatively invalidates every object. A
+body-only edit that leaves it unchanged rebuilds only its source module. Temporary names restart per function so earlier function
 body edits do not renumber temporaries in otherwise unchanged modules, and
 internal function symbols are derived from function names (see above), so
 adding a function does not rename functions in other modules.
