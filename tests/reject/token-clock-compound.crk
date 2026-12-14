@@ -1,0 +1,6 @@
+// expect: E103
+fn main() {
+    mut clock = time.test_clock()
+    clock += clock
+    print(time.now(clock))
+}

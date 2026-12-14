@@ -1,0 +1,3 @@
+// expect: E404
+distinct type Key = u8
+fn main() { print(Key.unwrap(int.count_ones(Key.wrap(3)))) }

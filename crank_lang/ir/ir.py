@@ -570,8 +570,8 @@ class Lowerer:
             if has_drop is not None:
                 from crank_lang.semantics.ownership import bind_drop_functions
                 bind_drop_functions(self.checker, self.ir)
-                from crank_lang.semantics.drop_calls import keep_drop_effects_on_caller
-                keep_drop_effects_on_caller(self.ir)
+            from crank_lang.semantics.drop_calls import keep_effects_on_caller
+            keep_effects_on_caller(self.ir)
         with phase("literal validation"):
             for fn in self.ir.functions.values():
                 if self._function_reuse is None or not self._function_reuse.skip_literal_validation(fn):

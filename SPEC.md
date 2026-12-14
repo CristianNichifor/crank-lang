@@ -686,7 +686,9 @@ token (E402); a cycle through bases is E709, as for aliases. Generic
 distinct types are not supported yet (E402).
 
 A distinct value inherits no operation of its base: arithmetic, bitwise,
-ordering, `==`, indexing, ranges, `for` iteration and `match` are E404.
+ordering, `==`, indexing, ranges, `for` iteration, `match` and the `int` and
+`float` builtins are E404. So is a call that makes a copy of a generic function
+which calculates with a type parameter that stands for the distinct type.
 Printing it or comparing it with `assert_eq` is E405. Copying and
 ownership follow the base, so a distinct type over `Buffer(u8)` is an owner
 with the buffer's cleanup. A distinct type over a number is admitted where
@@ -3011,9 +3013,14 @@ try task_scope tasks = task.scope(task.sequential(), task.Policy.fail_fast) {
   given an `Arena`, an `Allocator` or an owner allocated from the arena of a
   pending one, or that reads `live_allocations()`; a parameter stands for
   every arena the program passes it. The system heap is thread-safe: spawns
-  that use only it, or arenas of their own, stay together. A task that may
-  destroy a value whose `Drop` body prints, or has another effect a second task
-  can see, runs on the caller, so its output keeps the sequential order. With
+  that use only it, or arenas of their own, stay together. A
+  task runs beside others only when the compiler knows everything that it reaches:
+  computation, and storage from the system heap or an allocator it was given. A
+  task that may print, open an arena or have another effect a second task can see
+  runs on the caller, so its output keeps the sequential order. It counts also
+  when the source does not show the call: a trait method, the methods of a `for`
+  loop, a generic function, a closure or a `Drop` body. A call of a function
+  that only the running program knows keeps the task on the caller too. With
   `--memory-limit` every task runs on the caller, since which allocation meets
   the bound depends on their order. The `module.so` of such a build stays loaded
   after `dlclose`, because its workers never end.
@@ -3061,7 +3068,9 @@ name here until `base:task` exists as a module (collection roots).
 Capabilities are explicit: reading the host clock is authority, so it
 descends from the `Host` token like `stdio`.
 
-- `time.Clock` is a copyable nominal token (E103 on a cast to or from it).
+- `time.Clock` is a copyable nominal token. It is not a number, and neither is
+  `task.Cancel`: a cast, an operator other than `==` and `!=`, `print` or a builtin
+  for numbers is E103, so only the functions below make one.
 - `time.monotonic(host)` borrows the `Host` and returns the host
   monotonic clock (`clock_time_get` under `--wasi`). `time.monotonic()` without it, or a program with no
   `Host`, is E309; declare `fn main(host: Host)`.

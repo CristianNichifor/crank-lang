@@ -22,6 +22,7 @@ VIEWS = ROOT / "tests" / "pass" / "task-view-batch.crk"
 LOWERED = ROOT / "tests" / "pass" / "task-wait-lowered.crk"
 SHARED = ROOT / "tests" / "pass" / "task-shared-arena.crk"
 QUALIFIED = ROOT / "tests" / "pass" / "task-parallel-qualified.crk"
+HIDDEN = ROOT / "tests" / "pass" / "task-hidden-calls.crk"
 DROP_OUTPUT = ROOT / "tests" / "pass" / "task-drop-output.crk"
 SPAWN_ERRORS = {"spawn-argument-type.crk": ("E103", ":13:40:"), "spawn-argument-count.crk": ("E108", ":13:39:")}
 REJECTS = sorted((ROOT / "tests" / "reject").glob("task-*.crk"))
@@ -309,18 +310,44 @@ fn main() {
         """ThreadSanitizer over the allocating fixture: the runtime counters a pool task updates
         are atomic. Skipped where Clang has no TSan runtime."""
         with tempfile.TemporaryDirectory() as folder:
-            native = build(ALLOCATING, Path(folder) / "threaded", "--target", "native", "--threads", "4")
-            cache = native / ".native-cache"
-            program = Path(folder) / "tsan"
-            compiled = subprocess.run(["clang", "-O1", "-g", "-fsanitize=thread", "-pthread", "-DUNI_THREADS=4", "-I", str(cache),
-                                       *map(str, sorted(cache.glob("*.c"))), "-o", str(program), "-lm"],
-                                      capture_output=True, text=True, timeout=120)
-            if compiled.returncode:
-                self.skipTest(f"no ThreadSanitizer: {compiled.stderr[:200]}")
-            done = subprocess.run([str(program)], capture_output=True, text=True, timeout=120,
-                                  env={"TSAN_OPTIONS": "halt_on_error=1"})
+            done = self.sanitized(build(ALLOCATING, Path(folder) / "threaded", "--target", "native", "--threads", "4"))
             self.assertNotIn("ThreadSanitizer", done.stderr)
             self.assertEqual(done.stdout.splitlines(), ["owned 308", "moved 4494", "closures 567590"])
+
+    def sanitized(self, native):
+        cache, program = native / ".native-cache", native / "tsan"
+        compiled = subprocess.run(["clang", "-O1", "-g", "-fsanitize=thread", "-pthread", "-DUNI_THREADS=4", "-I", str(cache),
+                                   *map(str, sorted(cache.glob("*.c"))), "-o", str(program), "-lm"],
+                                  capture_output=True, text=True, timeout=120)
+        if compiled.returncode:
+            self.skipTest(f"no ThreadSanitizer: {compiled.stderr[:200]}")
+        return subprocess.run([str(program)], capture_output=True, text=True, timeout=120, env={"TSAN_OPTIONS": "halt_on_error=1"})
+
+    def test_effects_behind_calls_that_the_source_hides_stay_on_the_caller(self):
+        """A trait method with the name of a function or a builtin, the methods of an iteration, a
+        bounded generic, a closure and a Drop open an arena: only the batch without one is pooled."""
+        expected = ["300 600 300 600", "1200 1500 300 600", "300 600 300 600", "300 600"]
+        self.agree(HIDDEN, expected)
+        with tempfile.TemporaryDirectory() as folder:
+            native = build(HIDDEN, Path(folder) / "threaded", "--target", "native", "--threads", "4")
+            text = "".join(p.read_text() for p in (native / ".native-cache").glob("*.c"))
+            self.assertEqual(re.findall(r"uni_task_group\(u_task_group_\d+, (\d+)", text), ["2"])
+            done = self.sanitized(native)
+            self.assertNotIn("ThreadSanitizer", done.stderr)
+            self.assertEqual(done.stdout.splitlines(), expected)
+
+    def test_two_tasks_never_share_an_arena_slot(self):
+        """The second line of defence: with the decision switched off, the same tasks open arenas
+        on the pool, and the table still gives each arena a slot of its own."""
+        with tempfile.TemporaryDirectory() as folder:
+            switched_off = ("import sys, crank; from crank_lang.semantics import drop_calls; "
+                            "drop_calls.pool_safe = lambda *_: True; crank.main()")
+            run(sys.executable, "-c", switched_off, "build", "-o", folder, "--target", "native", "--threads", "4", HIDDEN)
+            text = "".join(p.read_text() for p in (Path(folder) / ".native-cache").glob("*.c"))
+            self.assertIn("uni_task_group(u_task_group", text)
+            done = self.sanitized(Path(folder))
+            self.assertNotIn("ThreadSanitizer", done.stderr)
+            self.assertEqual(done.returncode, 0)
 
     def test_qualified_calls_in_spawned_tasks(self):
         """x.name(...) checks like name(x, ...): safe builtins and task-safe user functions pool,
