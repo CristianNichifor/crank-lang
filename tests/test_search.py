@@ -1,0 +1,157 @@
+"""applications/search: one program native and as a WASI module that gets one folder."""
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "scripts"))
+
+from check_wasi import wasi_command  # noqa: E402
+from crank_lang.backends.shared.wasi_target import WASI_MODULE, wasm_imports  # noqa: E402
+from crank_lang.frontend.frontend import Fault  # noqa: E402
+from crank_lang.frontend.modules import compile_path  # noqa: E402
+from crank_lang.ir.ir import lower  # noqa: E402
+
+APPLICATION = ROOT / "applications/search"
+SAMPLE = APPLICATION / "sample"
+EXPECTED = (APPLICATION / "sample.txt").read_text()
+BACKENDS = ("clang", "direct")
+CALLS = {"fd_write", "fd_read", "fd_readdir", "path_open", "path_filestat_get", "fd_filestat_get", "fd_prestat_get",
+         "fd_prestat_dir_name", "fd_close", "args_get", "args_sizes_get", "proc_exit"}
+USAGE = "search: usage: search [--count] [--name PATTERN] TEXT\n"
+
+
+def crank(*arguments, cwd=ROOT):
+    return subprocess.run([sys.executable, str(ROOT / "crank"), *map(str, arguments)], cwd=cwd, stdin=subprocess.DEVNULL,
+                          capture_output=True, text=True, timeout=300)
+
+
+@unittest.skipUnless(shutil.which("clang") and shutil.which("node"), "needs clang and node")
+class SearchTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        scratch = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(scratch.cleanup)
+        cls.folder = Path(scratch.name)
+        wasm = {backend: ("--target", "wasm", "--wasm-backend", backend) for backend in BACKENDS}
+        for name, options in (("native", ("--target", "native")), *((b, wasm[b]) for b in BACKENDS),
+                              *((f"{b}-wasi", (*wasm[b], "--wasi")) for b in BACKENDS)):
+            built = crank("build", APPLICATION / "main.crk", "--release", *options, "-o", cls.folder / name)
+            assert built.returncode == 0, built.stderr
+
+    def wasi(self, backend, words, root=None):
+        return wasi_command(self.folder / f"{backend}-wasi/module.wasm", words, folder=root)
+
+    def run_in(self, root, command):
+        run = subprocess.run([str(word) for word in command], cwd=root, stdin=subprocess.DEVNULL, capture_output=True,
+                             timeout=60)
+        # Node warns about node:wasi.
+        said = [line for line in run.stderr.decode().splitlines(True) if line.startswith("search: ")]
+        return run.returncode, run.stdout.decode(), "".join(said)
+
+    def assert_answer(self, root, words, *expected, interpreted=True):
+        call = ROOT / "runtime/js/wasm-call.mjs"
+        run = [sys.executable, ROOT / "crank", "run", "--steps", "2000000", APPLICATION / "main.crk", "--", *words]
+        for name, command in {
+                **({"interpreter": run} if interpreted else {}),
+                "native": [self.folder / "native/program", *words],
+                **{b: ["node", call, self.folder / b, "__run", *words] for b in BACKENDS},
+                **{f"{b}-wasi": self.wasi(b, words, root) for b in BACKENDS}}.items():
+            with self.subTest(name, words=words):
+                self.assertEqual(self.run_in(root, command), expected)
+
+    def test_the_sample(self):
+        self.assert_answer(SAMPLE, ["pump"], 0, EXPECTED, "")
+        self.assert_answer(SAMPLE, ["--count", "pump"], 0, "README.md:1\nlog/monday.txt:2\nlog/tuesday.csv:1\n", "")
+        self.assert_answer(SAMPLE, ["-n", "*.csv", "pump"], 0, EXPECTED.splitlines(True)[-1], "")
+        self.assert_answer(SAMPLE, ["no such text"], 1, "", "")
+        self.assert_answer(SAMPLE, ["--lines", "pump"], 2, "", USAGE)
+
+    @unittest.skipIf(os.geteuid() == 0, "root can read every file")
+    def test_a_tree_with_unreadable_and_odd_files(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder) / "given"
+            (root / "shut").mkdir(parents=True)
+            (root / "deep").mkdir()
+            (Path(folder) / "secret").write_text("text")
+            (root / "link").symlink_to("../secret")
+            (root / "up").symlink_to("..")
+            (root / "a.txt").write_bytes(b"no\r\ntext text\r\nlast text")
+            (root / "b.txt").write_bytes(b"text\n" * 3 + b"\0")
+            (root / "closed.txt").write_text("text")
+            (root / "empty").touch()
+            (root / "na:me").write_text("text")
+            (root / "deep/long").write_text("-" * 700 + "étext\n" + "-- text\n" * 200)
+            for name in ("closed.txt", "shut"): (root / name).chmod(0)
+            self.addCleanup(lambda: (root / "shut").exists() and (root / "shut").chmod(0o700))
+            closed, odd, shut = "search: closed.txt: permission denied\n", "search: na:me: invalid path\n", "search: shut: permission denied\n"
+            lines = ["a.txt:2:1: text text\r\n", "a.txt:3:6: last text\n", f"deep/long:1:701: {'-' * 700}étext\n"]
+            self.assert_answer(root, ["-n", "*.txt", "text"], 2, "".join(lines[:2]), closed + shut)
+            self.assert_answer(root, ["-c", "text"], 2, "a.txt:2\ndeep/long:201\n", closed + odd + shut)
+            self.assert_answer(root, ["--", "-- text"], 2, "".join(f"deep/long:{n}:1: -- text\n" for n in range(2, 202)),
+                               closed + odd + shut)
+            for name in ("closed.txt", "shut"): (root / name).chmod(0o700)
+            (root / "na:me").unlink()
+            self.assert_answer(root, ["étext"], 0, lines[2], "")
+
+    def test_output_larger_than_one_piece(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "a").write_text("-" * 200000 + "text\n")
+            (root / "b").write_text("text\n" * 20000)
+            (root / "c").write_text("last text")
+            lines = [f"a:1:200001: {'-' * 200000}text\n", *(f"b:{n}:1: text\n" for n in range(1, 20001)), "c:1:6: last text\n"]
+            self.assert_answer(root, ["text"], 0, "".join(lines), "", interpreted=False)
+
+    def test_without_the_folder_it_says_so(self):
+        for backend in BACKENDS:
+            with self.subTest(backend):
+                self.assertEqual(self.run_in(SAMPLE, self.wasi(backend, ["pump"])),
+                                 (2, "", "search: the host gives the program no file access\n"))
+
+    def test_the_module_asks_only_for_what_it_uses(self):
+        for backend in BACKENDS:
+            with self.subTest(backend):
+                imports = wasm_imports((self.folder / f"{backend}-wasi/module.wasm").read_bytes())
+                self.assertEqual(sorted(imports), sorted((WASI_MODULE, name) for name in CALLS))
+
+    def test_unit_tests_pass_on_every_backend(self):
+        run = crank("test", "--backend", "all", APPLICATION / "checks.crk")
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        self.assertEqual(run.stdout.count("6/6 tests passed"), 4)
+
+
+class PermissionTests(unittest.TestCase):
+    def refusal(self, file, old, new):
+        """The code that the program gets with old changed to new in file."""
+        with tempfile.TemporaryDirectory() as folder:
+            copy = shutil.copytree(APPLICATION, Path(folder) / "search")
+            text = (copy / file).read_text()
+            self.assertEqual(text.count(old), 1)
+            (copy / file).write_text(text.replace(old, new))
+            _, checker, diagnostics, _ = compile_path(copy / "main.crk")
+            self.assertEqual([d.message for d in diagnostics], [])
+            try: lower(checker)
+            except Fault as fault: return fault.diagnostic.code
+            return None
+
+    def test_the_table_allows_the_program_and_no_more(self):
+        rights = ("files", "output", "args")
+        allowed = 'project = ["files", "output", "args"]'
+        self.assertIsNone(self.refusal("crank.toml", allowed, allowed))
+        for left_out in rights:
+            fewer = ", ".join(f'"{right}"' for right in rights if right != left_out)
+            self.assertEqual(self.refusal("crank.toml", allowed, f"project = [{fewer}]"), "E410", left_out)
+
+    def test_the_library_that_reads_the_files_may_not_print(self):
+        start = "pub fn count_newlines(text: []u8) -> u64 {\n"
+        self.assertEqual(self.refusal("matching/find.crk", start, start + "    print(text.len)\n"), "E410")
+
+
+if __name__ == "__main__":
+    unittest.main()

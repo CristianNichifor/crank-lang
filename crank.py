@@ -6,6 +6,7 @@ import argparse
 import base64
 import io
 import json
+import os
 import re
 import subprocess
 import sys
@@ -43,7 +44,7 @@ PROGRAM_ACTIONS = {"check", "test", "run"}
 
 
 def evaluate(source, action="run", name="playground.crk", steps=200_000, compiled=None, input_reader=None,
-             memory_limit=None, test_filter=None):
+             memory_limit=None, test_filter=None, program_args=()):
     # The interpreter is only needed to run code; builds skip its import.
     from crank_lang.interpreter.runtime import Interpreter, Result
     start = time.perf_counter()
@@ -109,6 +110,7 @@ def evaluate(source, action="run", name="playground.crk", steps=200_000, compile
             else:
                 vm = Interpreter(typed, emit, steps, input_reader, emit_bytes, native_evidence, memory_limit=memory_limit)
             if action == "run":
+                vm.program_args = [os.fsencode(argument) for argument in program_args]
                 value = vm.run()
                 if isinstance(value, Result):
                     if value.error is not None:
@@ -316,7 +318,7 @@ def run_command(folders):
     sub = p.add_subparsers(dest="command", required=True, prog=p.prog)
     for command in ["run", "check", "test", "ast", "tokens", "ir", "effects"]:
         s = sub.add_parser(command, formatter_class=DeferredColorHelpFormatter)
-        s.add_argument("file")
+        s.add_argument("file", help="A source file; with run, -- and the arguments of the program may follow the options")
         s.add_argument("--json", action="store_true", help="Emit machine-readable diagnostics and results")
         s.add_argument("--steps", type=int, default=200_000)
         s.add_argument("--explain-generics", action="store_true",
@@ -411,7 +413,12 @@ def run_command(folders):
     s.add_argument("files", nargs="+")
     s.add_argument("--check", action="store_true", help="Change nothing; exit 1 when a file is not formatted")
     s.add_argument("--skip-invalid", action="store_true", help="Leave files with lexical or parse errors alone")
-    args = p.parse_args()
+    # What follows "--" belongs to the program, options included.
+    words, program_args = sys.argv[1:], []
+    if words[:1] == ["run"] and "--" in words:
+        program_args = words[words.index("--") + 1:]
+        words = words[:words.index("--")]
+    args = p.parse_args(words)
     try:
         if args.command == "fmt":
             from crank_lang.tooling.source_formatter import format_file
@@ -565,7 +572,7 @@ def run_command(folders):
                                  memory_limit=getattr(args, "memory_limit", None))
             if args.command=="run":
                 cmd=[str(folder/"program")] if selected=="native" else ["node",str(ROOT/"runtime/js/wasm-call.mjs"),str(folder),"__run"]
-                return subprocess.run(cmd,timeout=30,preexec_fn=no_core_dump).returncode
+                return subprocess.run([*cmd,*program_args],timeout=30,preexec_fn=no_core_dump).returncode
             def show(text, end="\n"): print(text, end=end, flush=True)
             def show_error(text, end="\n"): print(text, end=end, file=sys.stderr, flush=True)
             failed, status = [], 0
@@ -588,7 +595,7 @@ def run_command(folders):
             show_failures(failed)
             return 1 if failed or status else 0
         result = evaluate(source, args.command, args.file, args.steps, (ast,checker,diagnostics), sys.stdin.buffer.read,
-                          memory_limit=getattr(args, "memory_limit", None), test_filter=getattr(args, "filter", None))
+                          memory_limit=getattr(args, "memory_limit", None), test_filter=getattr(args, "filter", None), program_args=program_args)
         if getattr(args, "explain_generics", False):
             result["output"][:0] = [f"{token.file or args.file}:{token.line}: {call}" for token, call in getattr(checker, "inferred_calls", ())]
         if args.json: print(json.dumps(result)); return 0 if result["ok"] else 1

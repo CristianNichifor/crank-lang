@@ -109,10 +109,12 @@ def install_io_imports(backend):
         needed.discard("number")
 
     if getattr(backend, "wasi", False):
+        from crank_lang.backends.direct_wasm.wasi_files import import_wasi_files
         from crank_lang.backends.direct_wasm.wasi_os import import_wasi_os
         from crank_lang.backends.shared.wasi_target import install_wasi_io
         backend.wasi_os_needed = needed & {"args", "env"}
         import_wasi_os(backend, backend.wasi_os_needed)
+        import_wasi_files(backend, needed)
         backend.io_imports = install_wasi_io(backend, needed, main or backend.io_calls[0][1])
     else:
         backend.io_imports = {name: backend.module.import_function("env", name, *signature)
@@ -301,6 +303,9 @@ def install_os_helpers(backend):
 
 
 def install_io_helpers(backend):
+    if getattr(backend, "dir_list_scratch", None):
+        from crank_lang.backends.direct_wasm.wasi_files import define_dir_list
+        define_dir_list(backend)
     if "args" in backend.io_imports or "env" in backend.io_imports or getattr(backend, "wasi_os_needed", None):
         install_os_helpers(backend)
     # read_key to the helper for the system allocator, and to the one for an arena.

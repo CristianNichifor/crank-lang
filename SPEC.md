@@ -1359,7 +1359,7 @@ same cause gives the same variant on all four backends:
 | `SymbolicLink` | a link in a path beneath a `DirCap`, or a loop of links |
 | `InvalidPath` | a NUL byte, or a name longer than the system takes |
 | `NoReadRight`, `NoWriteRight` | the `Files` or `File` token lacks the right; the host is not asked |
-| `Unavailable` | the host supplies no file system, no directories or no `create_new` |
+| `Unavailable` | the host gives the program no file access: no file system, no directories, no `create_new`, or no working directory under `--wasi` |
 | `ReadTooLarge` | the contents or the listing do not fit `space`, or pass 64 MiB |
 | `OpenFailed`, `ReadFailed`, `WriteFailed`, `CloseFailed` | any other failure, by the step that failed |
 
@@ -1402,6 +1402,14 @@ E141 to construct). Nothing it offers reaches outside that directory:
   `space`. `count`, `name(list, i)` and `kind(list, i)` read it; a kind is
   `File`, `Directory`, `Link` or `Other`. A name is raw bytes and may be one
   `path.parse` refuses.
+- `walk(space: mut Allocator, hidden: Hidden) -> fs.Error!Walk` goes over all files
+  beneath a directory, and `next_file(ref DirCap, space: mut Allocator, mut Walk)
+  -> fs.Error!Found` gives them one at a time: `File { file }` with its path from that
+  directory, `Unread { folder, why }` for a directory that cannot be listed, after
+  which the walk goes on, and at last `End`. The files of a directory come before
+  those of the directories in it, both sorted by name bytes. Links and other kinds
+  are passed over, and with `Hidden.Skip` the names that start with `.` too. The call
+  itself fails only when `space` is full, with `ReadTooLarge`.
 - `close(DirCap) -> fs.Error!void` consumes the token; `discard(DirCap)` does too and
   ignores the host's status. An unclosed one is E331, as for a `File`.
 
@@ -1415,12 +1423,45 @@ stall a reader.
 Native builds use `openat` with `O_NOFOLLOW` and fail to compile for Windows.
 The interpreter makes the same calls. Both Wasm backends import `env.dir_open`
 and `env.dir_list` (HOST-ABI.md), which the Node host supplies on Linux; any
-other host fails with `Unavailable`. A `--wasi` build of a
-program that uses `core:fs` or `core:dir` is refused with E215. The
+other host fails with `Unavailable`. The
 `host_dir_open`, `host_dir_open_file` and `host_dir_list` intrinsics and
 `core.host.dir_from_handle` and `dir_handle` are reserved to `core.*` modules
-(E204). Fixtures: `tests/fixtures/host-dir.crk`, `tests/reject/host-dir-*.crk`,
+(E204). Fixtures: `tests/fixtures/host-dir.crk`, `tests/fixtures/dir-walk.crk`, `tests/reject/host-dir-*.crk`,
 `tests/test_dir_capabilities.py`.
+
+Files under `--wasi`. A `--wasi` module has the files of one directory, the one
+the host gives it under the name `.` or `/` (`wasmtime run --dir . module.wasm`,
+or `--dir data::.`). `dir.open_working` opens that directory and the paths of
+`core:fs` start from it. Without it every open fails with `Unavailable`; a
+directory given under another name is never used in its place. `core:dir` behaves
+as on every other backend, but for a directory that may not be searched, opened as a
+file: there too the cause is `IsDirectory`. `core:fs` differs from a native build,
+where a path is any path of the system:
+
+| Path given to `core:fs` | Native | `--wasi` |
+| --- | --- | --- |
+| an absolute path | opens | `PermissionDenied` |
+| a path with `..`, even one that stays inside | opens | `PermissionDenied` |
+| a symbolic link on the way, or at the end | followed | `SymbolicLink` |
+| a directory on the way that may be searched but not read | passed | `PermissionDenied` |
+| more than 4095 bytes | `InvalidPath` | opens, one name at a time |
+| a FIFO | waits for the other end | under Wasmtime also `ReadFailed` or `WriteFailed` |
+| a directory that may not be searched, opened as a file | `PermissionDenied` | `IsDirectory` |
+| a socket | `NotRegularFile` | under Wasmtime `OpenFailed` |
+| a name that is not UTF-8 | opens | under Wasmtime `InvalidPath` |
+
+Every other cause gives the same `fs.Error` as natively, `AlreadyExists` of a
+`create_new` over a link included. A name that another program replaces while it is
+being opened is looked at again; after 16 such times the open fails with `OpenFailed`.
+Under `node:wasi` this is not a sandbox if another program can change the directory.
+
+A listing under Wasmtime has two limits of that host. One name that is not UTF-8
+fails the whole listing with `ReadFailed`; no entry is left out in silence. And the
+host fails when an entry goes away while it lists; the module then starts again, and
+after 16 such starts the listing fails with `ReadFailed`. On every backend a directory
+that keeps growing between the two calls of a listing fails with `ReadFailed` after
+three attempts. Fixtures:
+`tests/fixtures/wasi-files.crk`, `tests/test_wasi_files.py`.
 
 Reading into an allocator. `read_stream` and `read_all` are
 `allocator_read_stdin(mut space, failed, too_large)` and

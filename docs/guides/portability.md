@@ -80,7 +80,20 @@ index traps with Wasmtime's `UNREACHABLE` trap code on both backends. No call is
 made on an instance after a trap, and no recovery, cleanup or unwinding is
 promised: a trap abandons the instance's state.
 
-The expected outputs are written into the script and were taken from the
+Files under WASI (`wasi-files` group): `tests/fixtures/wasi-files.crk` is built
+with `--wasi` and run once for each of 19 paths, each time on a fresh tree of
+which the module is given one directory. It reads, lists, creates and replaces
+files there, and reaches nothing outside through `..`, an absolute path or a
+symbolic link. Under `node:wasi`, which runs these modules without Wasmtime, this is
+not a sandbox if another program can change the directory.
+
+Showcase (`showcase` group): [`applications/link_check`](../../applications/link_check/README.md)
+and [`applications/search`](../../applications/search/README.md) are built with `--wasi`
+and run twice each, the search with the argument `pump`. Round 0 gives the program its
+sample folder and checks the output against `sample.txt`; round 1 gives it no folder
+and checks status 2 and the message.
+
+The other expected outputs are written into the script and were taken from the
 reference interpreter when the corpus was assembled.
 
 ## Pins recorded in `report.json`
@@ -115,7 +128,7 @@ is valid only for the commit and hashes it names.
 - Full floating-point host formatting: the check host implements only the
   `env.read`, `env.write`, `env.write_bytes`, `env.write_error` and `env.integer`
   imports. A module that imports anything else is rejected rather than approximated.
-- WASI: no WASI imports are provided or checked.
+- WASI calls other than files, program arguments and standard streams.
 - Recovery after a trap, and any unwinding behavior.
 - Exports with aggregate signatures and cross-instance owner transfer.
 - Real ARM64 hardware. Emulated ARM64 smoke runs are not hardware evidence;

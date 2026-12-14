@@ -3,6 +3,7 @@
    natively. Each call answers with the host's status; core.fs names the cause
    behind a negative one (HOST-ABI.md). */
 #define UNI_FILE_FAILED (-1)
+#define UNI_FILE_UNAVAILABLE (-2)
 #define UNI_FILE_LINK (-3)
 #define UNI_FILE_NOT_FOUND (-4)
 #define UNI_FILE_DENIED (-5)
