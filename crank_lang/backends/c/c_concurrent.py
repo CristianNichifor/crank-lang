@@ -112,8 +112,9 @@ def concurrent_arena_runtime(text, memory_limit):
                         "#ifndef __wasm__\n    uni_arena_unclaim(slot);\n#endif\n")
     if memory_limit:
         text = replace_once(name, text, LIMIT_PLAIN, LIMIT_ATOMIC)
-        text = replace_once(name, text, "    if (!block) return 0;\n",
-                            "    if (!block) { UNI_MEMORY_REFUND(bytes); return 0; }\n")
+        allocated = "    block=malloc((size_t)(16+bytes));\n"
+        text = replace_once(name, text, allocated + "    if (!block) return 0;\n",
+                            allocated + "    if (!block) { UNI_MEMORY_REFUND(bytes); return 0; }\n")
     return text
 
 

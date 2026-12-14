@@ -7,6 +7,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from crank_lang.backends.c import c_concurrent
+from crank_lang.backends.c.c_memory_limit import EDITS, apply_memory_limit
 from crank_lang.backends.shared.resource_profile import memory_limit_pages, parse_memory_limit, resolve_wasm_memory_pages, static_pages
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -95,6 +97,20 @@ class MemoryLimitDifferential(unittest.TestCase):
             for backend in BACKENDS:
                 with self.subTest(size=len(data), limit=limit, backend=backend):
                     self.assertEqual(run("memory-limit-stdin.crk", backend, limit, data), (0, expected))
+
+
+class MemoryLimitRuntimeText(unittest.TestCase):
+    def test_each_edit_finds_its_place(self):
+        plain = {name: (ROOT / "runtime/c" / name).read_text() for name in EDITS}
+        limited = {name: apply_memory_limit(name, text) for name, text in plain.items()}
+        for limit, headers in ((False, plain), (True, limited)):
+            with self.subTest(limit=limit):
+                c_concurrent.concurrent_runtime(headers["c_runtime.h"], limit)
+                arena = c_concurrent.concurrent_arena_runtime(headers["c_arena_runtime.h"], limit)
+                # A library reserves the bytes before malloc, so a refusal gives them back.
+                refund = ("    block=malloc((size_t)(16+bytes));\n"
+                          "    if (!block) { UNI_MEMORY_REFUND(bytes); return 0; }\n")
+                self.assertEqual(arena.count(refund), int(limit))
 
 
 class MemoryLimitWasmPages(unittest.TestCase):
