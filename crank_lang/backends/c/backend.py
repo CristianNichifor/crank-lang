@@ -1575,6 +1575,10 @@ class CBackend(NativeBoundsFacts):
             elif name in {"host_file_read", "host_dir_list"}:
                 handle=self.expr(args[0]); into=self.expr(args[1].children[0])
                 call=f"{'uni_dir_list' if name == 'host_dir_list' else 'uni_file_read_some'}({handle},{into}.data,{self.length(into,self.ty(args[1].children[0]))})"
+            elif name == "host_file_read_at":
+                self.reads_at = True
+                handle=self.expr(args[0]); into=self.expr(args[1].children[0]); at=self.expr(args[2])
+                call=f"uni_file_read_at({handle},{into}.data,{self.length(into,self.ty(args[1].children[0]))},{at})"
             elif name == "host_stdin_read":
                 into=self.expr(args[0].children[0]); length=self.length(into,self.ty(args[0].children[0]))
                 call=f"uni_input({into}.data,(uni_u32)({length}>(1ULL<<30) ? (1ULL<<30) : {length}))"
@@ -2805,6 +2809,7 @@ class CBackend(NativeBoundsFacts):
             # -std=c11 hides openat, fsync and O_NOFOLLOW unless this precedes the first include.
             header = "#define _DEFAULT_SOURCE 1\n" + header
             if getattr(self, "changes_dirs", False): header = "#define UNI_DIR_CHANGES 1\n" + header
+            if getattr(self, "reads_at", False): header = "#define UNI_FILE_AT 1\n" + header
             header += "\n" + (Path(__file__).parents[3] / "runtime/c/c_files_runtime.h").read_text()
         if getattr(self, "uses_dirs", False):
             header += "\n" + (Path(__file__).parents[3] / "runtime/c/c_dir_runtime.h").read_text()

@@ -21,7 +21,8 @@ error Failure {
 // Beneath the working directory:
 // f reads a file, d reads deep.txt in a directory, l lists a directory, w the
 // working directory itself; c, n write "new" with create and create_new, p
-// replaces with "next", then each reads it back; k makes a directory, x deletes a
+// replaces with "next", a appends "more", then each reads it back; t reads one byte,
+// three from position 2, the next byte, and none far after the end; k makes a directory, x deletes a
 // file, z a directory; m renames, as in mfrom>to; s syncs the working directory.
 // The answer is the text read or listed, nothing after a change, or the error.
 fn answer(host: ref core_host.Host, request: []u8) -> Failure!Buffer(u8) {
@@ -60,6 +61,27 @@ fn answer(host: ref core_host.Host, request: []u8) -> Failure!Buffer(u8) {
         mut made = try dir.create_new(root, at)
         let wrote = fs.write(mut made, "new\n")
         try fs.close(move made)
+        try wrote
+    }
+    if kind == 't' {
+        mut file = try dir.open_read(root, at)
+        defer fs.discard(move file)
+        mut room = [6]u8 { repeat '.' }
+        let first = try fs.read(mut file, mut room[0..1])
+        let middle = try fs.read_at(mut file, mut room[1..4], 2)
+        let next = try fs.read(mut file, mut room[4..5])
+        let after = try fs.read_at(mut file, mut room[5..6], 1099511627776)
+        assert_eq(first + next + after, 2)
+        mut out = try buffer_reserve(u8, 8)
+        try buffer_append(mut out, room[0..1 + middle])
+        try buffer_append(mut out, room[4..6])
+        try buffer_push(mut out, 10)
+        return move out
+    }
+    if kind == 'a' {
+        mut end = try dir.append(root, at)
+        let wrote = fs.write(mut end, "more\n")
+        try fs.close(move end)
         try wrote
     }
     if kind == 'p' { try dir.replace_file(root, at, "next\n") }

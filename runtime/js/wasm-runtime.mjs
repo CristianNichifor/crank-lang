@@ -245,7 +245,7 @@ export async function instantiate(bytes, write = text => console.log(text), io =
       return io.error ? status(io.error(view(ptr, length))) : -1;
     },
     // core.fs: io.files = {openPath(pathBytes, directory), read(handle, view), write(handle, view), sync(handle),
-    // close(handle)}. openPath returns a non-negative handle or a negative status; read a count, 0 at EOF, or negative.
+    // readAt(handle, view, position as a BigInt), close(handle)}. openPath returns a non-negative handle or a negative status; read a count, 0 at EOF, or negative.
     // -2 tells the module that this host supplies no such files at all.
     path_open(ptr, length, directory) {
       return io.files?.openPath ? status(io.files.openPath(view(ptr, length).slice(), directory !== 0)) : -2;
@@ -253,6 +253,12 @@ export async function instantiate(bytes, write = text => console.log(text), io =
     file_read(handle, ptr, capacity) {
       if (!io.files) return -1;
       const count = status(io.files.read(handle, view(ptr, capacity)));
+      if (count > (capacity >>> 0)) throw new WebAssembly.RuntimeError('Read count exceeds capacity');
+      return count;
+    },
+    file_read_at(handle, ptr, capacity, at) {
+      if (!io.files?.readAt) return -1;
+      const count = status(io.files.readAt(handle, view(ptr, capacity), BigInt.asUintN(64, at)));
       if (count > (capacity >>> 0)) throw new WebAssembly.RuntimeError('Read count exceeds capacity');
       return count;
     },
@@ -265,10 +271,10 @@ export async function instantiate(bytes, write = text => console.log(text), io =
     file_sync(handle) {
       return io.files?.sync ? status(io.files.sync(handle)) : -1;
     },
-    // core.dir: optional io.files.openBeneath(handle, pathBytes, directory), create(handle, pathBytes, onlyNew),
+    // core.dir: optional io.files.openBeneath(handle, pathBytes, directory), create(handle, pathBytes, how),
     // change(handle, pathBytes, change), rename(handle, fromBytes, toBytes) and list(handle).
-    dir_create(handle, ptr, length, onlyNew) {
-      return io.files?.create ? status(io.files.create(handle, view(ptr, length).slice(), onlyNew !== 0)) : -2;
+    dir_create(handle, ptr, length, how) {
+      return io.files?.create ? status(io.files.create(handle, view(ptr, length).slice(), how)) : -2;
     },
     dir_change(handle, ptr, length, change) {
       return io.files?.change ? status(io.files.change(handle, view(ptr, length).slice(), change)) : -2;

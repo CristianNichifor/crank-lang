@@ -18,6 +18,10 @@ UNI_WASI_CALL("fd_prestat_dir_name")
 extern int uni_wasi_fd_prestat_dir_name(int, uni_u8 *, uni_u32);
 UNI_WASI_CALL("fd_readdir")
 extern int uni_wasi_fd_readdir(int, uni_u8 *, uni_u32, uni_u64, uni_u32 *);
+#ifdef UNI_FILE_AT
+UNI_WASI_CALL("fd_pread")
+extern int uni_wasi_fd_pread(int, const uni_wasi_iovec *, int, uni_u64, uni_u32 *);
+#endif
 UNI_WASI_CALL("fd_close")
 extern int uni_wasi_fd_close(int);
 UNI_WASI_CALL("fd_sync")
@@ -32,7 +36,11 @@ UNI_WASI_CALL("path_rename")
 extern int uni_wasi_path_rename(int, const uni_u8 *, uni_u32, int, const uni_u8 *, uni_u32);
 /* A program asks for the rights it uses: without a call that creates, renames or
    deletes, no directory has the right to. */
+#ifdef UNI_FILE_AT
+#define UNI_WASI_READ_RIGHTS (1ULL<<1|1ULL<<2|1ULL<<21) /* fd_read, fd_seek (fd_pread), fd_filestat_get */
+#else
 #define UNI_WASI_READ_RIGHTS (1ULL<<1|1ULL<<21) /* fd_read, fd_filestat_get */
+#endif
 #define UNI_WASI_WRITE_RIGHTS (1ULL<<4|1ULL<<6|1ULL<<21|1ULL<<22) /* fd_sync, fd_write, fd_filestat_get, fd_filestat_set_size */
 #define UNI_WASI_LOOK_RIGHTS (1ULL<<13|1ULL<<14|1ULL<<18|1ULL<<21) /* path_open, fd_readdir, path_filestat_get, fd_filestat_get */
 #ifdef UNI_DIR_CHANGES
@@ -47,8 +55,8 @@ extern int uni_wasi_path_rename(int, const uni_u8 *, uni_u32, int, const uni_u8 
 /* How often to start again when another program changes the tree in between. */
 #define UNI_WASI_TRIES 16
 /* What the last name of a path opens as: FILE is a regular file or any other that
-   is no directory, PARENT leaves the name and answers the folder that holds it. */
-enum { UNI_WASI_DIRECTORY, UNI_WASI_REGULAR, UNI_WASI_FILE, UNI_WASI_WRITE, UNI_WASI_NEW, UNI_WASI_PARENT };
+   is no directory, WRITE empties what is there, APPEND keeps it, PARENT leaves the name and answers the folder that holds it. */
+enum { UNI_WASI_DIRECTORY, UNI_WASI_REGULAR, UNI_WASI_FILE, UNI_WASI_WRITE, UNI_WASI_APPEND, UNI_WASI_NEW, UNI_WASI_PARENT };
 static int uni_wasi_file_failure(int cause) {
     switch (cause) {
     case 44: return UNI_FILE_NOT_FOUND;                  /* noent */
@@ -82,15 +90,15 @@ static int uni_wasi_refusal(int kind, int type) {
    follows none, makes a file, what opened must also be what the name itself is,
    and only then is a file truncated. */
 static int uni_wasi_open_name(int dir, const uni_u8 *name, uni_u32 count, int kind) {
-    int directory=kind==UNI_WASI_DIRECTORY; uni_u64 named[8], opened[8];
+    int directory=kind==UNI_WASI_DIRECTORY, old=kind==UNI_WASI_WRITE || kind==UNI_WASI_APPEND; uni_u64 named[8], opened[8];
     uni_u64 rights=directory ? UNI_WASI_DIRECTORY_RIGHTS : kind>=UNI_WASI_WRITE ? UNI_WASI_WRITE_RIGHTS : UNI_WASI_READ_RIGHTS;
     for (int tries=0;tries<UNI_WASI_TRIES;++tries) {
         int file=-1, type=uni_wasi_look(dir,name,count,named), status=uni_wasi_refusal(kind,type);
         if (status) return status;
-        int make=kind==UNI_WASI_NEW || (kind==UNI_WASI_WRITE && type<0);
+        int make=kind==UNI_WASI_NEW || (old && type<0);
         int cause=uni_wasi_path_open(dir,0,name,count,directory ? 2 : make ? 1|4 : 0,rights,directory ? UNI_WASI_INHERITED_RIGHTS : 0, /* directory; creat and excl */
-            kind==UNI_WASI_REGULAR ? 4 : 0,&file);
-        if (kind==UNI_WASI_WRITE && cause==(make ? 20 : 44)) continue; /* the name was made (exist) or removed (noent) since the look */
+            kind==UNI_WASI_REGULAR ? 4 : kind==UNI_WASI_APPEND ? 1 : 0,&file); /* nonblock, append */
+        if (old && cause==(make ? 20 : 44)) continue; /* the name was made (exist) or removed (noent) since the look */
         if (cause) return uni_wasi_file_failure(cause);
         if (make) return file;
         type=uni_wasi_look(dir,name,count,named);
@@ -168,9 +176,9 @@ static int uni_host_dir_open(int dir, const uni_u8 *path, uni_u32 length, int di
     if (start<0) return UNI_FILE_UNAVAILABLE;
     return uni_wasi_open_path(start,path,length,directory ? UNI_WASI_DIRECTORY : UNI_WASI_REGULAR,dir<0 && !length);
 }
-static int uni_host_dir_create(int dir, const uni_u8 *path, uni_u32 length, int only_new) {
+static int uni_host_dir_create(int dir, const uni_u8 *path, uni_u32 length, int how) {
     int start=uni_wasi_root(dir);
-    return start<0 ? UNI_FILE_UNAVAILABLE : uni_wasi_open_path(start,path,length,only_new ? UNI_WASI_NEW : UNI_WASI_WRITE,0);
+    return start<0 ? UNI_FILE_UNAVAILABLE : uni_wasi_open_path(start,path,length,how==1 ? UNI_WASI_NEW : how==2 ? UNI_WASI_APPEND : UNI_WASI_WRITE,0);
 }
 /* Where the last name of a parsed path starts. */
 static uni_u32 uni_wasi_last(const uni_u8 *path, uni_u32 length) {
@@ -203,6 +211,12 @@ static int uni_host_file_read(int file, uni_u8 *data, uni_u32 capacity) {
     uni_wasi_iovec io={data,capacity}; uni_u32 done=0;
     return uni_wasi_fd_read(file,&io,1,&done) ? -1 : (int)done;
 }
+#ifdef UNI_FILE_AT
+static int uni_host_file_read_at(int file, uni_u8 *data, uni_u32 capacity, uni_u64 at) {
+    uni_wasi_iovec io={data,capacity}; uni_u32 done=0;
+    return at>>63 || uni_wasi_fd_pread(file,&io,1,at,&done) ? -1 : (int)done;
+}
+#endif
 static int uni_host_file_write(int file, const uni_u8 *data, uni_u32 count) {
     while (count) {
         uni_wasi_iovec io={data,count}; uni_u32 done=0;

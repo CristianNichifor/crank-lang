@@ -8,7 +8,7 @@ import {openSync, readSync, writeSync, closeSync, fsyncSync, fstatSync, lstatSyn
 // so one more name under it is the same race-free step; elsewhere core.dir is
 // unavailable rather than checked by path and raced.
 const openat = process.platform === 'linux' && existsSync('/proc/self/fd');
-const {O_RDONLY, O_WRONLY, O_CREAT, O_EXCL, O_DIRECTORY, O_NOFOLLOW, O_NONBLOCK} = constants;
+const {O_RDONLY, O_WRONLY, O_CREAT, O_EXCL, O_APPEND, O_DIRECTORY, O_NOFOLLOW, O_NONBLOCK} = constants;
 
 const FAILED = -1, UNAVAILABLE = -2, LINK = -3, EXISTS = -6, DIRECTORY = -7, NOT_REGULAR = -9, INVALID_PATH = -10, NOT_EMPTY = -11;
 const CAUSES = {ENOENT: -4, EACCES: -5, EPERM: -5, EROFS: -5, EEXIST: EXISTS, EISDIR: DIRECTORY, ENOTDIR: -8,
@@ -65,6 +65,7 @@ export const nodeFiles = {
     return checked(opened, found => !directory && found.isDirectory() ? DIRECTORY : 0);
   },
   read(handle, data) { try { return readSync(handle, data); } catch { return -1; } },
+  readAt(handle, data, at) { try { return readSync(handle, data, 0, data.length, at); } catch { return -1; } },
   write(handle, data) {
     try { let n = 0; while (n < data.length) n += writeSync(handle, data, n); return 0; } catch { return -1; }
   },
@@ -79,13 +80,13 @@ export const nodeFiles = {
     return beneath(handle, path, (folder, name) => directory ? openName(folder, name, O_RDONLY | O_DIRECTORY)
       : checked(openName(folder, name, O_RDONLY | O_NONBLOCK), regular));
   },
-  // What is there already is emptied only once it is open and known to be a regular file.
-  create(handle, path, onlyNew) {
+  // how: 0 empties what is there, once it is open and known to be a regular file, 1 refuses it, 2 writes at its end.
+  create(handle, path, how) {
     return beneath(handle, path, (folder, name) => {
-      const opened = openName(folder, name, O_WRONLY | O_CREAT | (onlyNew ? O_EXCL : O_NONBLOCK));
-      return onlyNew ? opened : checked(opened, found => {
+      const opened = openName(folder, name, O_WRONLY | O_CREAT | (how === 1 ? O_EXCL : how === 2 ? O_NONBLOCK | O_APPEND : O_NONBLOCK));
+      return how === 1 ? opened : checked(opened, found => {
         const refused = regular(found);
-        if (!refused && found.size) ftruncateSync(opened, 0);
+        if (!refused && how === 0 && found.size) ftruncateSync(opened, 0);
         return refused;
       });
     });

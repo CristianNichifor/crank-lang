@@ -51,18 +51,28 @@ export fn read_file(dir: ref host.DirCap, space: mut Allocator, at: ref path.Pat
 // Create a file, or empty an existing one, for writing. To keep the old contents
 // until the new ones are there, use replace_file.
 export fn create(dir: ref host.DirCap, at: ref path.Path) -> fs.Error!host.FileCap {
-    return open_write(dir, path.as_bytes(at), 0)
+    return open_write(dir, path.as_bytes(at), EMPTY)
 }
 
 // Create a file for writing; AlreadyExists if the path names anything, a link
 // included, and what it names is untouched.
 export fn create_new(dir: ref host.DirCap, at: ref path.Path) -> fs.Error!host.FileCap {
-    return open_write(dir, path.as_bytes(at), 1)
+    return open_write(dir, path.as_bytes(at), ONLY_NEW)
 }
 
-fn open_write(dir: ref host.DirCap, text: []u8, only_new: i32) -> fs.Error!host.FileCap {
+// Open a file for writing after its last byte, or create it. Every write goes to
+// the end of that moment, also when another program writes there too.
+export fn append(dir: ref host.DirCap, at: ref path.Path) -> fs.Error!host.FileCap {
+    return open_write(dir, path.as_bytes(at), APPEND)
+}
+
+const EMPTY: i32 = 0
+const ONLY_NEW: i32 = 1
+const APPEND: i32 = 2
+
+fn open_write(dir: ref host.DirCap, text: []u8, how: i32) -> fs.Error!host.FileCap {
     if !host.dir_can_write(dir) { fail fs.Error.NoWriteRight }
-    let handle = host_dir_create(host.dir_handle(dir), text, only_new)
+    let handle = host_dir_create(host.dir_handle(dir), text, how)
     if handle < 0 { fail fs.cause(handle, fs.Error.OpenFailed) }
     return host.file_from_handle(handle, 2)
 }
@@ -134,7 +144,7 @@ fn open_spare(folder: ref host.DirCap, spare: mut []u8) -> fs.Error!host.FileCap
         spare[7] = '0' + (number / 100) as u8
         spare[8] = '0' + (number / 10 % 10) as u8
         spare[9] = '0' + (number % 10) as u8
-        let file = open_write(folder, spare, 1) catch |why| {
+        let file = open_write(folder, spare, ONLY_NEW) catch |why| {
             if why == fs.Error.AlreadyExists { continue }
             fail why
         }

@@ -18,6 +18,7 @@ IMPORTS = {
     "write_error": (("i32", "i32"), "i32"),
     "path_open": (("i32", "i32", "i32"), "i32"),
     "file_read": (("i32", "i32", "i32"), "i32"),
+    "file_read_at": (("i32", "i32", "i32", "i64"), "i32"),
     "file_write": (("i32", "i32", "i32"), "i32"),
     "file_close": (("i32",), "i32"),
     "file_sync": (("i32",), "i32"),
@@ -34,6 +35,7 @@ OS_QUERIES = {"os.args": "args", "os.env": "env"}
 FILE_IMPORTS = {
     "host_path_open": "path_open",
     "host_file_read": "file_read",
+    "host_file_read_at": "file_read_at",
     "host_file_write": "file_write",
     "host_file_close": "file_close",
     "host_file_sync": "file_sync",
@@ -476,6 +478,10 @@ def emit_file(emitter, name, args):
     if name in {"host_file_read", "host_dir_list"}:
         part, into = emit_into(emitter, args[1].children[0])
         return code + part + local_get(handle) + into + request
+    if name == "host_file_read_at":
+        part, into = emit_into(emitter, args[1].children[0])
+        where, at = emitter.capture(emitter.expr(args[2]), Ty("u64"))
+        return code + part + where + local_get(handle) + into + local_get(at) + request
     part, data = emit_bytes(emitter, args[1])
     last = b""
     if name in {"host_dir_open", "host_dir_open_file"}:

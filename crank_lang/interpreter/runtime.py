@@ -1260,11 +1260,13 @@ class Interpreter:
         if name == "host_file_sync":
             from crank_lang.interpreter import os_dirs
             return os_dirs.sync(self.expr(args[0]))
-        if name == "host_file_read":
+        if name in {"host_file_read", "host_file_read_at"}:
             import os
             handle = self.expr(args[0]); into = self.expr(args[1].children[0])
-            try: raw = os.read(handle, len(into)) if len(into) else b""
-            except OSError: return -1
+            try:
+                if name == "host_file_read": raw = os.read(handle, len(into)) if len(into) else b""
+                else: raw = os.pread(handle, len(into), self.expr(args[2]))
+            except (OSError, OverflowError): return -1
             for index, byte in enumerate(raw): into[index] = byte
             return len(raw)
         if name in {"host_dir_open", "host_dir_open_file"}:

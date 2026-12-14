@@ -80,6 +80,15 @@ export fn read(file: mut host.FileCap, into: mut []u8) -> Error!usize {
     return count as usize
 }
 
+// Read at most into.len bytes from a position, counted from the start; 0 means it
+// is at the end or after it. Where read goes on stays as it was.
+export fn read_at(file: mut host.FileCap, into: mut []u8, position: u64) -> Error!usize {
+    if !host.file_can_read(file) { fail Error.NoReadRight }
+    let count = host_file_read_at(host.file_handle(file), mut into, position)
+    if count < 0 { fail Error.ReadFailed }
+    return count as usize
+}
+
 // Read the rest of the file into space, with no temporary copy
 // (SPEC.md, "Reading into an allocator").
 export fn read_all(file: mut host.FileCap, space: mut Allocator) -> Error!Buffer(u8) {

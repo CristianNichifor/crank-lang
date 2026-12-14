@@ -20,7 +20,7 @@ CLOCK_IMPORT = ("clock_time_get", ("i32", "i64", "i32"), "i32")
 MONOTONIC_CLOCK = 1
 # The private host functions that WASI calls can serve.
 SERVED = frozenset({"write", "integer", "read", "write_bytes", "write_error", "monotonic_ns", "args", "env",
-                    "path_open", "file_read", "file_write", "file_close", "file_sync",
+                    "path_open", "file_read", "file_read_at", "file_write", "file_close", "file_sync",
                     "dir_open", "dir_list", "dir_create", "dir_change", "dir_rename"})
 
 
@@ -175,6 +175,10 @@ __attribute__((import_module("env"), import_name("file_close")))
 extern int uni_host_file_close(int);
 __attribute__((import_module("env"), import_name("file_sync")))
 extern int uni_host_file_sync(int);
+#ifdef UNI_FILE_AT
+__attribute__((import_module("env"), import_name("file_read_at")))
+extern int uni_host_file_read_at(int, uni_u8 *, uni_u32, uni_u64);
+#endif
 """
 C_ENV_DIRS = """__attribute__((import_module("env"), import_name("dir_open")))
 extern int uni_host_dir_open(int, const uni_u8 *, uni_u32, int);

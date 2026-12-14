@@ -26,10 +26,17 @@ __attribute__((import_module("env"), import_name("file_close")))
 extern int uni_host_file_close(int);
 __attribute__((import_module("env"), import_name("file_sync")))
 extern int uni_host_file_sync(int);
+#ifdef UNI_FILE_AT
+__attribute__((import_module("env"), import_name("file_read_at")))
+extern int uni_host_file_read_at(int, uni_u8 *, uni_u32, uni_u64);
+#endif
 static int uni_path_open(const uni_u8 *path, uni_u64 length, int directory) {
     return length>0xffffffffULL ? UNI_FILE_INVALID_PATH : uni_host_path_open(path,(uni_u32)length,directory);
 }
 static int uni_file_input(uni_i32 file, uni_u8 *data, uni_u32 capacity) { return uni_host_file_read(file,data,capacity); }
+#ifdef UNI_FILE_AT
+static int uni_file_input_at(uni_i32 file, uni_u8 *data, uni_u32 capacity, uni_u64 at) { return uni_host_file_read_at(file,data,capacity,at); }
+#endif
 static int uni_file_output(uni_i32 file, const uni_u8 *data, uni_u64 count) {
     return count>0xffffffffULL || uni_host_file_write(file,data,(uni_u32)count);
 }
@@ -110,6 +117,21 @@ static int uni_file_input(uni_i32 file, uni_u8 *data, uni_u32 capacity) {
     do count=(long)uni_sys_read(file,data,capacity); while (count<0 && errno==EINTR);
     return count<0 ? -1 : (int)count;
 }
+#ifdef UNI_FILE_AT
+/* The same from a position, which leaves that of uni_file_input alone. */
+static int uni_file_input_at(uni_i32 file, uni_u8 *data, uni_u32 capacity, uni_u64 at) {
+#ifdef _WIN32
+    (void)file; (void)data; (void)capacity; (void)at;
+    return -1;
+#else
+    if (at>>63) return -1;
+    if (capacity>0x40000000u) capacity=0x40000000u;
+    long count;
+    do count=(long)pread(file,data,capacity,(off_t)at); while (count<0 && errno==EINTR);
+    return count<0 ? -1 : (int)count;
+#endif
+}
+#endif
 /* Every byte or failure: short writes continue. */
 static int uni_file_output(uni_i32 file, const uni_u8 *data, uni_u64 count) {
     while (count) {
@@ -133,6 +155,13 @@ static int uni_file_read_some(uni_i32 file, uni_u8 *data, uni_u64 capacity) {
     if (got>0 && (uni_u64)got>capacity) uni_trap();
     return got;
 }
+#ifdef UNI_FILE_AT
+static int uni_file_read_at(uni_i32 file, uni_u8 *data, uni_u64 capacity, uni_u64 at) {
+    int got=uni_file_input_at(file,data,capacity>0x40000000ULL ? 0x40000000u : (uni_u32)capacity,at);
+    if (got>0 && (uni_u64)got>capacity) uni_trap();
+    return got;
+}
+#endif
 static uni_str uni_read_open_file(uni_i32 file, uni_u8 **out, uni_u64 *length) {
 #define UNI_FILE_READ(data, capacity) uni_file_input(file, data, capacity)
     UNI_READ_ALL_BODY(UNI_FILE_READ)

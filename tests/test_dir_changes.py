@@ -31,6 +31,8 @@ CHANGES = (
     ('xout/secret', 'SymbolicLink'), ('zout', 'NotDirectory'), ('mout/secret>x', 'SymbolicLink'), ('mplain.txt>out/x', 'SymbolicLink'),
     ('psub/up/secret', 'SymbolicLink'), ('psecret', 'next'), ('xup', ''), ('fup', 'NotFound'), ('mout>away', ''), ('laway', 'SymbolicLink'),
     ('czpipe', 'NotRegularFile'), ('csub', 'IsDirectory'), ('cplain.txt/x', 'NotDirectory'), ('c' + LONG, 'InvalidPath'),
+    ('arow', 'more'), ('arow', 'more\nmore'), ('trow', 'mre\no.'), ('tsub', 'IsDirectory'), ('asub', 'IsDirectory'), ('aplain', 'more'),
+    ('aout/x', 'SymbolicLink'), ('amissing/x', 'NotFound'), ('azpipe', 'NotRegularFile'),
     ('c../x', 'PathEscapes'), ('x/etc/hosts', 'PathEscapes'), ('mplain.txt>../x', 'PathEscapes'), ('s', ''),
 )
 # What a path of the host reaches: anything, links and ".." included.
@@ -114,7 +116,7 @@ def race(case, command, rounds):
     (root / 'inner/x-link').symlink_to('../../outside/x')
     before = {path.name: path.is_dir() or (path.read_bytes(), path.stat().st_ino) for path in outside.iterdir()}
     requests = ['csub/x', 'nsub/y', 'psub/x', 'msub/x>sub/z', 'mplain.txt>sub/y', 'cplain.txt', 'xsub/y', 'ksub/d', 'zsub/d', 'fsub/x', 'lsub',
-                'cinner/x', 'pinner/x', 'ninner/x', 'finner/x', 'xsub/x'] * 10
+                'cinner/x', 'asub/x', 'ainner/x', 'pinner/x', 'ninner/x', 'finner/x', 'xsub/x'] * 10
     with subprocess.Popen([sys.executable, '-c', SWAP], cwd=root, stdout=subprocess.PIPE) as swap:
         try:
             swap.stdout.readline()

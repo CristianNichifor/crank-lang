@@ -25,6 +25,7 @@ WASI_FILE_IMPORTS = {
     "dir_change": {**_OPENS, "path_create_directory": _NAME_CALL, "path_unlink_file": _NAME_CALL, "path_remove_directory": _NAME_CALL},
     "dir_rename": {**_OPENS, "path_rename": (("i32",) * 6, "i32")},
     "dir_list": {"fd_readdir": (("i32", "i32", "i32", "i64", "i32"), "i32")},
+    "file_read_at": {"fd_pread": (("i32", "i32", "i32", "i64", "i32"), "i32")},
     "file_close": {"fd_close": _OPENS["fd_close"]},
     "file_sync": {"fd_sync": (("i32",), "i32")},
 }
@@ -43,12 +44,12 @@ WRITE_RIGHTS = 1 << 4 | 1 << 6 | 1 << 21 | 1 << 22  # fd_sync, fd_write, fd_file
 LOOK_RIGHTS = 1 << 13 | 1 << 14 | 1 << 18 | 1 << 21  # path_open, fd_readdir, path_filestat_get, fd_filestat_get
 # fd_sync, path_create_directory, path_create_file, path_rename_source and _target, path_remove_directory, path_unlink_file
 CHANGE_RIGHTS = 1 << 4 | 1 << 9 | 1 << 10 | 1 << 16 | 1 << 17 | 1 << 25 | 1 << 26
-SEEK_RIGHT = 1 << 2  # node:wasi wants it of the directory a file is opened for writing in
+SEEK_RIGHT = 1 << 2  # for fd_pread, and node:wasi wants it of the directory a file is opened for writing in
 TRIES = 16  # how often to start again when another program changes the tree in between
 EXIST, NOENT = 20, 44
 # What the last name of a path opens as: FILE is a regular file or any other that is no directory,
-# PARENT leaves the name and answers the folder that holds it.
-DIRECTORY, REGULAR, FILE, WRITE, NEW, PARENT = range(6)
+# WRITE empties what is there, APPEND keeps it, PARENT leaves the name and answers the folder that holds it.
+DIRECTORY, REGULAR, FILE, WRITE, APPEND, NEW, PARENT = range(7)
 _LISTING = 4096  # bytes of the first fd_readdir
 _GROWTH = 16
 # Scratch offsets: an opened descriptor, the filestats of a name and of what it opened as,
@@ -100,7 +101,7 @@ def install_wasi_files(backend, needed):
 
     changes = bool(needed & CHANGES)
     if needed & ({"path_open", "dir_open"} | CHANGES):
-        open_name = _define_open_name(imports, base, changes, define)
+        open_name = _define_open_name(imports, base, changes, READ_RIGHTS | (SEEK_RIGHT if "file_read_at" in needed else 0), define)
         open_path = _define_open_path(imports, base, open_name, define)
         start = _define_start(imports, base, define)
     if "path_open" in needed:
@@ -120,9 +121,9 @@ def install_wasi_files(backend, needed):
             handle, at, local_get(path), local_get(length), i32(DIRECTORY) + i32(REGULAR) + local_get(directory) + OP["select"],
             raw=local_get(handle) + i32(0) + OP["i32.lt_s"] + local_get(length) + OP["i32.eqz"] + OP["i32.and"]))
     if "dir_create" in needed:
-        handle, path, length, only_new, at = range(5)
-        functions["dir_create"] = define(4, 1, beneath(
-            handle, at, local_get(path), local_get(length), i32(NEW) + i32(WRITE) + local_get(only_new) + OP["select"]))
+        handle, path, length, how, at = range(5)
+        kind = i32(NEW) + i32(APPEND) + i32(WRITE) + equal(how, 2) + OP["select"] + equal(how, 1) + OP["select"]
+        functions["dir_create"] = define(4, 1, beneath(handle, at, local_get(path), local_get(length), kind))
     if needed & {"dir_change", "dir_rename"}:
         status_of = define(1, 0, when(local_get(0) + OP["i32.eqz"], answer(0)) + _causes(0) + i32(FAILED))
         # Where the last name of a parsed path starts.
@@ -168,6 +169,15 @@ def install_wasi_files(backend, needed):
             + i32(base + _IOV) + local_get(capacity) + memory_op("i32.store", offset=4)
             + when(local_get(file) + i32(base + _IOV) + i32(1) + i32(base + _DONE) + call(imports["fd_read"]), answer(-1))
             + i32(base + _DONE) + memory_op("i32.load")))
+    if "file_read_at" in needed:
+        file, data, capacity, at = range(4)
+        index = functions["file_read_at"] = backend.module.declare_function(("i32", "i32", "i32", "i64"), "i32")
+        backend.module.define_function(index, (), (
+            i32(base + _IOV) + local_get(data) + memory_op("i32.store")
+            + i32(base + _IOV) + local_get(capacity) + memory_op("i32.store", offset=4)
+            + when(local_get(at) + const(0, "i64") + OP["i64.lt_s"], answer(-1))
+            + when(local_get(file) + i32(base + _IOV) + i32(1) + local_get(at) + i32(base + _DONE) + call(imports["fd_pread"]), answer(-1))
+            + i32(base + _DONE) + memory_op("i32.load")))
     if "file_write" in needed:
         file, data, count, done = range(4)
         functions["file_write"] = define(3, 1, (
@@ -200,7 +210,7 @@ def _causes(index):
     return b"".join(when(equal(index, errno), answer(status)) for errno, status in CAUSES.items())
 
 
-def _define_open_name(imports, base, changes, define):
+def _define_open_name(imports, base, changes, read_rights, define):
     """open_name(dir, name, count, kind): one name beneath dir. The look before names the cause,
     and keeps Wasmtime from waiting for the writer of a FIFO. The name can change after it, and
     node:wasi follows a link even without symlink_follow. So only excl, which follows none,
@@ -228,22 +238,23 @@ def _define_open_name(imports, base, changes, define):
 
     def i64(value): return const(value, "i64")
 
-    make = equal(kind, NEW) + equal(kind, WRITE) + local_get(type_) + i32(0) + OP["i32.lt_s"] + OP["i32.and"] + OP["i32.or"]
+    old = equal(kind, WRITE) + equal(kind, APPEND) + OP["i32.or"]
+    make = equal(kind, NEW) + old + local_get(type_) + i32(0) + OP["i32.lt_s"] + OP["i32.and"] + OP["i32.or"]
     below = LOOK_RIGHTS | (CHANGE_RIGHTS if changes else 0)
     code = OP["loop"] + BLOCK_VOID
     code += when(local_get(kind) + look + local_tee(type_) + call(refusal) + local_tee(status), local_get(status) + OP["return"])
     code += local_get(dir_) + i32(0) + local_get(name) + local_get(count)
     code += either(directory, i32(2), either(make, i32(1 | 4), i32(0)))  # directory; creat and excl
-    code += either(directory, i64(below), either(local_get(kind) + i32(WRITE) + OP["i32.ge_s"], i64(WRITE_RIGHTS), i64(READ_RIGHTS), "i64"), "i64")
-    code += i64(below | READ_RIGHTS | (WRITE_RIGHTS | SEEK_RIGHT if changes else 0)) + i64(0) + directory + OP["select"]
-    code += i32(4) + i32(0) + equal(kind, REGULAR) + OP["select"]
+    code += either(directory, i64(below), either(local_get(kind) + i32(WRITE) + OP["i32.ge_s"], i64(WRITE_RIGHTS), i64(read_rights), "i64"), "i64")
+    code += i64(below | read_rights | (WRITE_RIGHTS | SEEK_RIGHT if changes else 0)) + i64(0) + directory + OP["select"]
+    code += i32(4) + i32(1) + i32(0) + equal(kind, APPEND) + OP["select"] + equal(kind, REGULAR) + OP["select"]  # nonblock, append
     code += i32(base + _FD) + call(imports["path_open"]) + local_set(cause)
     # Directly in a when of the loop.
     look_again = (when(local_get(tries) + i32(1) + OP["i32.add"] + local_tee(tries) + i32(TRIES) + OP["i32.lt_u"], OP["br"] + b"\x02")
                   + answer(FAILED))
     # The name was made or removed since the look.
     moved = local_get(cause) + i32(EXIST) + i32(NOENT) + make + OP["select"] + OP["i32.eq"]
-    code += when(equal(kind, WRITE) + moved + OP["i32.and"], look_again)
+    code += when(old + moved + OP["i32.and"], look_again)
     code += when(local_get(cause), _causes(cause) + answer(FAILED))
     code += i32(base + _FD) + memory_op("i32.load") + local_set(file)
     code += when(make, local_get(file) + OP["return"])

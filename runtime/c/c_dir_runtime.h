@@ -76,16 +76,16 @@ static int uni_host_dir_open(int dir, const uni_u8 *path, uni_u32 length, int di
     uni_dir_leave(dir,folder);
     return status ? status : handle;
 }
-/* Only O_EXCL or a file that is open and regular: what is there is emptied
-   after that check, not by O_TRUNC. */
-static int uni_host_dir_create(int dir, const uni_u8 *path, uni_u32 length, int only_new) {
+/* how: 0 empties what is there, 1 refuses it, 2 writes at its end. Only O_EXCL or a
+   file that is open and regular: it is emptied after that check, not by O_TRUNC. */
+static int uni_host_dir_create(int dir, const uni_u8 *path, uni_u32 length, int how) {
     char name[UNI_DIR_NAME]; struct stat info; int folder, status=uni_dir_walk(dir,path,length,&folder,name);
     if (status) return status;
-    int handle=uni_dir_at(folder,name,O_WRONLY|O_CREAT|O_NOFOLLOW|(only_new ? O_EXCL : O_NONBLOCK));
+    int handle=uni_dir_at(folder,name,O_WRONLY|O_CREAT|O_NOFOLLOW|(how==1 ? O_EXCL : how==2 ? O_NONBLOCK|O_APPEND : O_NONBLOCK));
     if (handle<0) status=uni_dir_failure(folder,name,errno);
-    else if (!only_new) {
+    else if (how!=1) {
         status=fstat(handle,&info) ? UNI_FILE_FAILED : !S_ISREG(info.st_mode) ? UNI_FILE_NOT_REGULAR
-            : info.st_size && ftruncate(handle,0) ? UNI_FILE_FAILED : 0;
+            : !how && info.st_size && ftruncate(handle,0) ? UNI_FILE_FAILED : 0;
         if (status) close(handle);
     }
     uni_dir_leave(dir,folder);
@@ -150,8 +150,8 @@ static int uni_host_dir_list(int dir, uni_u8 *out, uni_u32 capacity) {
 static int uni_dir_open(uni_i32 dir, const uni_u8 *path, uni_u64 length, int directory) {
     return length>0xffffffffULL ? UNI_FILE_INVALID_PATH : uni_host_dir_open(dir,path,(uni_u32)length,directory);
 }
-static int uni_dir_create(uni_i32 dir, const uni_u8 *path, uni_u64 length, int only_new) {
-    return length>0xffffffffULL ? UNI_FILE_INVALID_PATH : uni_host_dir_create(dir,path,(uni_u32)length,only_new);
+static int uni_dir_create(uni_i32 dir, const uni_u8 *path, uni_u64 length, int how) {
+    return length>0xffffffffULL ? UNI_FILE_INVALID_PATH : uni_host_dir_create(dir,path,(uni_u32)length,how);
 }
 static int uni_dir_change(uni_i32 dir, const uni_u8 *path, uni_u64 length, int change) {
     return length>0xffffffffULL ? UNI_FILE_INVALID_PATH : uni_host_dir_change(dir,path,(uni_u32)length,change);

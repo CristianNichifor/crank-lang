@@ -72,6 +72,9 @@ def beneath(root, path, act):
             os.close(current)
 
 
+EMPTY, ONLY_NEW, APPEND = range(3)
+
+
 def checked(handle, empty=False):
     """The handle, or why it is no regular file. O_NONBLOCK kept a FIFO from blocking before this check."""
     if handle < 0:
@@ -97,12 +100,14 @@ def open_beneath(root, path, directory):
     return beneath(root, path, lambda folder, name: checked(open_name(folder, name, os.O_RDONLY | os.O_NONBLOCK)))
 
 
-def create(root, path, only_new):
-    """A file for writing: a new one, or what is there, emptied once it is open and known to be a regular file."""
+def create(root, path, how):
+    """A file for writing: a new one, or what is there once it is open and known to be a regular file.
+    EMPTY empties that, ONLY_NEW refuses it and APPEND writes at its end."""
     flags = os.O_WRONLY | os.O_CREAT
-    if only_new:
+    if how == ONLY_NEW:
         return beneath(root, path, lambda folder, name: open_name(folder, name, flags | os.O_EXCL))
-    return beneath(root, path, lambda folder, name: checked(open_name(folder, name, flags | os.O_NONBLOCK), empty=True))
+    flags |= os.O_NONBLOCK | (os.O_APPEND if how == APPEND else 0)
+    return beneath(root, path, lambda folder, name: checked(open_name(folder, name, flags), empty=how == EMPTY))
 
 
 def change(root, path, kind):
