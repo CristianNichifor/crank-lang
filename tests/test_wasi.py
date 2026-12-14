@@ -10,7 +10,12 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "scripts"))
 
 from check_wasi import STDIN, wasi_command  # noqa: E402
-from crank_lang.backends.shared.wasi_target import WASI_MODULE, wasm_imports  # noqa: E402
+from crank_lang.backends.direct_wasm.direct_wasm import DirectWasmBackend  # noqa: E402
+from crank_lang.backends.direct_wasm.direct_wasm_io import IMPORTS  # noqa: E402
+from crank_lang.backends.direct_wasm.wasi_os import import_wasi_os  # noqa: E402
+from crank_lang.backends.shared.wasi_target import (SERVED, WASI_MODULE, install_wasi_imports, install_wasi_io,  # noqa: E402
+                                                    wasm_imports)
+from crank_lang.frontend.modules import compile_path  # noqa: E402
 
 
 def build(source, out, *extra):
@@ -87,6 +92,87 @@ class WasiTarget(unittest.TestCase):
                     result = build(source, out, "--target", "wasm", "--wasm-backend", backend)
                     self.assertEqual(result.returncode, 0, result.stderr)
                     self.assertEqual(wasm_imports((out / "module.wasm").read_bytes()), [("env", "write")])
+
+    def test_the_clock_and_tasks_run_on_both_wasm_backends(self):
+        clock = """import "core:host" as core_host
+fn main(host: core_host.Host) -> i32 {
+    let clock = time.monotonic(host)
+    let first = time.now(clock)
+    mut last = first
+    mut reads = 0
+    while last == first and reads < 1000000 { last = time.now(clock) reads += 1 }
+    print(first > 0, last > first)
+    return 0
+}
+"""
+        with tempfile.TemporaryDirectory() as scratch:
+            scratch = Path(scratch)
+            (scratch / "clock.crk").write_text(clock)
+            programs = {scratch / "clock.crk": b"true true\n"}
+            for name in ("task-deadline", "task-deadline-live", "task-errors"):
+                source = ROOT / "tests" / "pass" / f"{name}.crk"
+                self.assertEqual(build(source, scratch / name, "--target", "native").returncode, 0)
+                programs[source] = subprocess.run([str(scratch / name / "program")], capture_output=True).stdout
+            for source, expected in programs.items():
+                for backend in ("clang", "direct"):
+                    with self.subTest(source=source.stem, backend=backend):
+                        out = scratch / backend / source.stem
+                        result = build(source, out, "--target", "wasm", "--wasi", "--wasm-backend", backend)
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                        imports = wasm_imports((out / "module.wasm").read_bytes())
+                        self.assertEqual({module for module, _ in imports}, {WASI_MODULE})
+                        self.assertIn((WASI_MODULE, "clock_time_get"), imports)
+                        run = subprocess.run(wasi_command(out / "module.wasm"), capture_output=True)
+                        self.assertEqual((run.returncode, run.stdout), (0, expected), run.stderr)
+
+    def test_a_host_without_a_clock_traps(self):
+        # Every WASI call fails with ENOSYS, so only the clock can end this program.
+        host = """import { readFile } from "node:fs/promises";
+const module = await WebAssembly.compile(await readFile(process.argv[1]));
+const missing = new Proxy({}, { get: () => () => 52 });
+const instance = await WebAssembly.instantiate(module, { wasi_snapshot_preview1: missing });
+try { instance.exports.uni_run(); console.log("returned"); }
+catch (error) { console.log(error instanceof WebAssembly.RuntimeError ? error.message : error); }
+"""
+        with tempfile.TemporaryDirectory() as scratch:
+            source = Path(scratch) / "clock.crk"
+            source.write_text("""import "core:host" as core_host
+fn main(host: core_host.Host) -> i32 { return time.now(time.monotonic(host)) as i32 }
+""")
+            for backend in ("clang", "direct"):
+                with self.subTest(backend=backend):
+                    out = Path(scratch) / backend
+                    result = build(source, out, "--target", "wasm", "--release", "--wasi", "--wasm-backend", backend)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    run = subprocess.run(["node", "--input-type=module", "-e", host, str(out / "module.wasm")],
+                                         capture_output=True, text=True, timeout=60)
+                    self.assertEqual(run.stdout, "unreachable\n", run.stderr)
+
+    def test_a_program_without_the_clock_does_not_import_it(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            source = Path(scratch) / "i.crk"
+            source.write_text("fn main() {\n    print(15)\n}\n")
+            for backend in ("clang", "direct"):
+                with self.subTest(backend=backend):
+                    out = Path(scratch) / backend
+                    self.assertEqual(build(source, out, "--target", "wasm", "--wasi", "--wasm-backend", backend).returncode, 0)
+                    self.assertNotIn((WASI_MODULE, "clock_time_get"), wasm_imports((out / "module.wasm").read_bytes()))
+
+    def test_every_host_function_is_served_or_refused(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            source = Path(scratch) / "main.crk"
+            source.write_text("fn main() {}\n")
+            for name in sorted(IMPORTS.keys() - {"number"}):  # floats print through core/format_float
+                with self.subTest(name=name):
+                    backend = DirectWasmBackend(compile_path(source)[1], wasi=True)
+                    install_wasi_imports(backend)
+                    import_wasi_os(backend, {name} & {"args", "env"})
+                    main = backend.ir.functions["main"]
+                    if name in SERVED:
+                        served = install_wasi_io(backend, {name}, main)
+                        self.assertTrue(name in served or name in {"args", "env"})
+                    else:
+                        with self.assertRaisesRegex(ValueError, f"E215 .*env.{name}"): install_wasi_io(backend, {name}, main)
 
     def test_wasi_requires_wasm_target(self):
         with tempfile.TemporaryDirectory() as scratch:

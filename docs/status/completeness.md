@@ -1,8 +1,8 @@
 # Completeness: what Crank needs before self-hosting
 
 Status: decided gate, 2026-12-11, approved by the owner. Statuses checked
-2026-12-13 against batch 5 (#179, merged into `dev` as 35035ca7). What is
-only in batch 6 (`feat/batch-6`) counts as **branch**. This page turns the gap inventory
+2026-12-14 against batch 8 (#182, merged into `dev` as c2b6b394; its tests passed
+in CI run 49266294049). This page turns the gap inventory
 ([docs/status/language-gaps.md](language-gaps.md)) and the [roadmap](../../ROADMAP.md)
 phases 2-5 into one checkable list.
 
@@ -27,7 +27,7 @@ merged), **designed** (a design, no code), **open** (no design or no work).
 
 | # | Criterion | Reason | Status |
 | --- | --- | --- | --- |
-| F1 | Typed errors (slice T1) merged; `core:fs` and `core:io` return error enums | Fixes the error table before more library signatures (DESIGN-ORDER row 11) | **met**: #145, #158, #163, #170, #174. `core:fs`, `core:io` and `core:path` return enums; `try` on an allocating builtin gives `mem.Error` (SPEC.md, "Typed errors") |
+| F1 | Typed errors (slice T1) merged; `core:fs` and `core:io` return error enums | Fixes the error table before more library signatures (DESIGN-ORDER row 11) | **met**: #145, #158, #163, #170, #174, and #182 for the rest: `!T` and `fail "text"` are gone (E316, `tests/reject/error-without-enum.crk`), and every builtin that can fail names its enum (`tests/pass/builtin-errors.crk`; SPEC.md, "Typed errors") |
 | F2 | `core:option` `Option(T)`, used by map lookups | One optional shape instead of one per library (STDLIB-DESIGN X-2) | **met**: #162, `core/option.crk`, `map.find`. `Option(ref T)` is still E130 |
 | F3 | Enum variants with named fields, and destructuring in match arms | AST and diagnostic payloads for a compiler | **met**: #165, `tests/pass/variant-fields.crk` |
 | F4 | Labelled `break`/`continue`; call-site inference of comptime arguments | Parser and checker loops; generic calls without repeated type arguments | **met**: labels #146, inference #148 |
@@ -38,16 +38,16 @@ merged), **designed** (a design, no code), **open** (no design or no work).
 | F9 | Capability effects enforced, not only reported | LANGUAGE-GAPS 3.15 (E3) | **met**: `[permissions]` in `crank.toml`, E410 and E414, #178 (SPEC.md, "Permissions per library") |
 | F10 | `core:fmt` format writer | Every tool prints diagnostics | **met**: `core:format` #151 |
 | F11 | Narrow integers (`i8`, `i16`, `u16`); SPEC text for the numeric intrinsics | C layouts; phase 5 entry | **met**: `i8`, `i16`, `u16` and `int.*` for every width, #178 (SPEC.md, "Integer types" and "Integer functions"). Passing them to C is F15 |
-| F12 | Stack-overflow trap R011, trap source locations, debug line mapping to `.crk` | A compiler written in Crank must be debuggable | partial: debug builds print code and `.crk` line on native and Wasm, with R011, #157 and #164. Open: debugger line mapping (`feat/debug-lines`, not merged); programs with C imports, release builds and worker threads end a stack overflow with a plain fault |
+| F12 | Stack-overflow trap R011, trap source locations, debug line mapping to `.crk` | A compiler written in Crank must be debuggable | partial: debug builds print code and `.crk` line on native and Wasm, with R011, #157 and #164; a native library with C exports does so in release builds too, #181 (SPEC.md, "Trap reports"). Open: debugger line mapping (`feat/debug-lines`, not merged); programs with C imports, release builds and worker threads end a stack overflow with a plain fault |
 | F13 | Test filter, `traps Rxxx` tests, leak-checked test allocator | Library quality before self-host scale | **met**: `--filter` and `traps` #166; leak check per test #175 |
 | F14 | Phase 4 exit: structured tasks with cancellation run in parallel natively and are defined on Wasm; thread-safe allocator variant | ROADMAP phase 4 | partial: tasks, cancellation and deadlines; parallel with `--threads N` on native, sequential on Wasm, thread-safe system heap (SPEC.md, "Structured tasks"). Open: spawn argument rules (C3) and a thread capability (C4) of docs/design/concurrency-design.md |
-| F15 | Phase 5 exit: WASI with files (path_open, preopens) under Wasmtime in CI on both Wasm backends; C records in `extern`; one component world, after F21 | ROADMAP phase 5 | partial: WASI preview 1 standard streams, arguments and environment; `core:fs` under `--wasi` is E215; no component world. C records behind pointers are in (SPEC.md, "base:c types"). **branch**, batch 6: every scalar, `char *`, system libraries |
+| F15 | Phase 5 exit: WASI with files (path_open, preopens) under Wasmtime in CI on both Wasm backends; C records in `extern`; one component world, after F21 | ROADMAP phase 5 | partial: WASI preview 1 standard streams, arguments and environment; `core:fs` under `--wasi` is E215; no component world. C imports take every C number type, `bool`, `char` and records behind pointers, and link system libraries, #180 (SPEC.md, "base:c types"; tests/test_c_types.py) |
 | F16 | Per-target file variants for `core` modules | A WASI and a native `core:fs` | designed: language-gaps 4.7 (G7) |
 | F17 | Diagnostic registry on `dev`, with a test that fails on a missing code | Stable codes before a second compiler emits them | **met**: registry in docs/design/design-order.md section 3, `tests/test_diagnostic_registry.py` #155 |
 | F18 | The five showcase programs (section 4) build and agree on four backends | End-to-end proof that the pieces fit | partial: b `applications/log_summary` #171 and c `applications/config_check` #177 run on four backends; a, d and e are open |
-| F19 | Performance bar met (section 5) | Speed is a stated goal, not a later phase | partial: word-count (1.33x) and json (1.26x) are above 1.25x C on large input, run 49104860090 (section 5) |
-| F20 | Specialisation limits (256 functions, 256 data instances) measured on a compiler-sized program | LANGUAGE-GAPS 3.2, X6 | open: both limits are still 256 (SPEC.md, "Static rules"); no measurement |
-| F21 | Another language can call a Crank library with slices, records and errors: `export extern "C" fn`, then error enums across the border | Replacing a program step by step starts at a C symbol; decided ahead of components (docs/design/language-direction.md section 8, Q1) | **branch**, batch 6: C exports with slices, records and typed errors (SPEC.md, "C exports"; tests/test_c_exports.py, tests/test_c_export_errors.py); emitted C, static library and recipes (docs/guides/calling-crank.md); C types in imports (tests/test_c_types.py). Owned handles and a trap hook are left |
+| F19 | Performance bar met (section 5) | Speed is a stated goal, not a later phase | partial: json is above 1.25x C (1.29x on medium and large input), sort (1.25x) and word-count (1.24x) on large input are at the limit, run 49266380539 (section 5) |
+| F20 | Specialisation limits (256 functions, 256 data instances) measured on a compiler-sized program | LANGUAGE-GAPS 3.2, X6 | partial: measured 2026-12-14, and both limits are too low: a compiler needs about 1,000 function and 250 data instances, at most about 4,300 and 650 (estimates, section 6). The limits are still 256 (SPEC.md, "Static rules"). Proposal: no limit on the count, a limit of 64 on the nesting of type arguments |
+| F21 | Another language can call a Crank library with slices, records and errors: `export extern "C" fn`, then error enums across the border | Replacing a program step by step starts at a C symbol; decided ahead of components (docs/design/language-direction.md section 8, Q1) | **met**: C exports with slices, records and typed errors, on native and both Wasm backends, #180 (SPEC.md, "C exports"; tests/test_c_exports.py, tests/test_c_exports_wasm.py, tests/test_c_export_errors.py); emitted C, static library and recipes, #180 (docs/guides/calling-crank.md, tests/test_recipes.py); trap reports with the hook `LIBRARY_on_trap`, #181 (tests/test_library_trap_reports.py). Not part of this item: owned handles for C, and a trap still ends the process |
 | F22 | An independent safety review: someone who did not write the checks attacks ownership, origins, cleanup and the `unsafe` border on four backends; no known hole is open, and each found one is a reject fixture | "Memory safe" is the main claim, and reviews of batch 5 still found holes | open: only reviews within the project so far (reject fixtures `view-drop-*`, `nested-view-*`, `const-table-for-*`, #179) |
 
 ## 2. Lanes
@@ -56,8 +56,8 @@ Four lanes, each working mostly on its own files. `crank_lang/frontend/frontend.
 SPEC.md are shared by lanes A to C, so only one lane's frontend PR is in
 review at a time. Showcase tags: **a** to **e**, see section 4.
 
-Done: A1-A5, A7, A8, B1, B2, B6, C2, C5, C6, D2 (range proof), D5, D7. Started: B4, C1,
-C8, D1, D4, D6. The other steps are open. Section 1 has the evidence.
+Done: A1-A5, A7, A8, B1, B2, B6, C2, C5, C6, D1 (dense map, #181), D2 (range proof), D5, D7.
+Started: B4, C1, C8, D4, D6. The other steps are open. Section 1 has the evidence.
 
 ### Lane A: language core (`crank_lang/frontend/frontend.py`, SPEC.md grammar, `tests/reject`)
 
@@ -116,22 +116,22 @@ in the C, Rust, Go, Zig, Odin and Swift columns is **(general knowledge)**.
 | Axis | Crank | Evidence | C | Rust | Go | Zig | Odin | Swift |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | Memory safety | have in safe code; partial for `unsafe` | ownership and origins, also for views inside values (SPEC.md; docs/reference/stored-views.md); no independent review (F22); no aliasing or provenance text for `unsafe` | none | borrow checker | GC | checks in safe build modes | bounds checks | ARC, exclusivity |
-| Error handling | have | error enums, `include`, `catch \|e\|` (SPEC.md, "Typed errors"); no source location on propagation | errno | `Result` | values | error sets | multiple returns | typed `throws` |
+| Error handling | have | error enums only, no text errors (#182); `include`, `catch \|e\|` (SPEC.md, "Typed errors"); no source location on propagation | errno | `Result` | values | error sets | multiple returns | typed `throws` |
 | Generics and traits | partial | static traits, bounds, associated types, defaults (SPEC.md, "Static traits"); inference #148; no `derive` or `dyn` | macros | full | type parameters | `comptime` | parametric polymorphism | protocols |
 | Pattern matching | partial, by decision | wildcard, literal, range, named fields, one nesting level; no guards or match expressions (SPEC.md, "Enums and exhaustive matching") | `switch` | full | `switch` | `switch` with ranges | `switch` | full |
 | Concurrency | partial | `task_scope`, cancellation, deadlines (SPEC.md); parallel with `--threads` on native only; `base:atomic` | threads | threads, async | goroutines | threads | threads | structured async, actors |
 | I/O and filesystem | partial | streaming files, `core:path`, `DirCap`, directory listing (`core/fs.crk`, `core/dir.crk`); no append, seek, rename or file metadata | libc | `std::fs` | `os`, `io` | `std.fs.Dir` | `core:os` | Foundation |
 | Networking | missing | LANGUAGE-GAPS 4.5 rule 5 | sockets | `std::net` | `net` | `std.net` | `core:net` | Network |
-| FFI and C interop | partial | scalar and `[]u8` imports, `base:c` pointers, records behind them, callbacks, `.o`/`.a`/bitcode linking; in batch 6 more C types, and C exports with slices, records and typed errors (F21) | native | `extern`, bindgen | cgo | C import | `foreign` | Clang importer |
+| FFI and C interop | partial | imports of every C number type and `[]u8`, `base:c` pointers, records behind them, callbacks, `.o`/`.a`/bitcode and system library linking; C exports with slices, records, typed errors and a trap hook (F21); no variadic functions, no owned handles, no header import | native | `extern`, bindgen | cgo | C import | `foreign` | Clang importer |
 | WASI and components | partial | WASI preview 1 streams, arguments, environment and exit; no files (E215), no Component Model | wasi-libc | WASI targets | `wasip1` | WASI target | WASI target | partial |
 | Packaging and build | partial | `crank.toml` collections (`crank_lang/frontend/modules.py`); no lockfile (TOOLING-DESIGN T2-T4) | none | cargo | modules | build.zig | collections | SwiftPM |
 | Language server | have | `crank lsp` (#136): diagnostics, hover, rename, completion, formatting | clangd | rust-analyzer | gopls | zls | ols | sourcekit-lsp |
 | Formatter | have | `crank fmt`, `crank_lang/tooling/source_formatter.py`, format workflow | clang-format | rustfmt | gofmt | `zig fmt` | odinfmt | swift-format |
 | Test runner | have | `test` blocks on four backends, `--filter`, `traps`, leak check (SPEC.md, "Tests"); no fuzzing or coverage | none | `cargo test` | `go test`, fuzzing | `zig test`, leak check | `core:testing` | XCTest |
-| Debugger | partial | debug builds name the `.crk` line of a trap; emitted C built with `-g` (a release build records lines only, no variables), no mapping to `.crk` lines (`feat/debug-lines`); no DWARF from Direct Wasm | gdb | gdb, lldb | delve | lldb | debuggers via PDB/DWARF | lldb |
+| Debugger | partial | debug builds, and C libraries in every build, name the `.crk` line of a trap; emitted C built with `-g` (a release build records lines only, no variables), no mapping to `.crk` lines (`feat/debug-lines`); no DWARF from Direct Wasm | gdb | gdb, lldb | delve | lldb | debuggers via PDB/DWARF | lldb |
 | Profiler | have | `crank profile --alloc / --functions / --compiler` | perf | perf | pprof | perf | external | Instruments |
 | Standard library breadth | partial | map, set, list, pool, option, sort, text, parse, format, path, dir, fs, io, host; no process, net, random, JSON or regex module | libc | large | very large | large | large | large |
-| Compile speed | missing | 0.75-0.94 s per native build against 0.06-0.29 s for C (run 49104860090, 2026-12-13) | fast | slow | very fast | slow | fast | slow |
+| Compile speed | missing | 0.96-1.15 s per native build against 0.08-0.34 s for C (run 49266380539, 2026-12-14) | fast | slow | very fast | slow | fast | slow |
 | Portability and targets | partial | x86_64 and arm64 Linux in CI (`correctness.yml`), wasm32; no macOS, Windows or cross-target list | everywhere | tiered | many | cross by default | several | Apple, Linux |
 
 ## 4. Showcase programs
@@ -155,33 +155,39 @@ backends (F18).
 - **Target:** **1.0x C or better on every workload.** The starter gate does
   not change this target. It only decides when self-hosting may start.
 
-**Wall time.** Competitor run 49104860090 (2026-12-13, `dev` at 35035ca7, after
-batch 5): medians of 5 rounds (config-arena 3) on one noisy shared runner, so
+**Wall time.** Competitor run 49266380539 (2026-12-14, `dev` at c2b6b394, after
+batch 8): medians of 5 rounds (config-arena 3) on one noisy shared runner, so
 direction only. Native is process time, Wasm is guest time. A new run starts
 with `gh workflow run "benchmark competitors" --ref dev`.
 
 | Workload | Native vs C, medium | Native vs C, large | Direct vs Clang Wasm, medium | Direct vs Clang Wasm, large | Next lever |
 | --- | ---: | ---: | ---: | ---: | --- |
-| nbody | 1.06x | 0.97x | 1.04x | 0.74x | none |
-| config-arena | 1.06x | 0.97x | 1.09x | 0.78x | none |
-| expressions | 1.26x | 1.00x | 1.16x | 0.97x | none |
-| packets | 1.21x | 1.09x | 0.92x | 0.80x | none |
-| group-by | 1.15x | 1.13x | 1.28x | 1.29x | D1, D3 |
-| sort | 1.00x | 1.14x | 1.13x | 1.36x | D3 |
-| binary-trees | 1.20x | 1.20x | 1.12x | 1.08x | handles or arena pointers (B5) |
-| json | 1.24x | **1.26x** | 1.00x | 1.01x | D2 |
-| word-count | 1.29x | **1.33x** | 0.99x | 1.25x | wall-time profile, D1 |
+| packets | 1.15x | 0.91x | 0.95x | 0.86x | none |
+| nbody | 0.87x | 0.93x | 0.80x | 0.75x | none |
+| config-arena | 1.06x | 0.94x | 1.11x | 1.23x | none |
+| group-by | 0.90x | 1.00x | 1.28x | 1.40x | D3 |
+| expressions | 1.22x | 1.06x | 1.15x | 1.03x | none |
+| binary-trees | 1.23x | 1.20x | 1.11x | 1.03x | handles or arena pointers (B5) |
+| word-count | 1.02x | 1.24x | 1.04x | 1.38x | wall-time profile |
+| sort | 1.13x | 1.25x | 1.09x | 1.36x | D3 |
+| json | **1.29x** | **1.29x** | 0.98x | 0.84x | wall-time profile (D2) |
 
-The config-arena Wasm columns are the first call; the fourth call is 1.16x on
-medium and 0.95x on large. On medium, expressions, packets, nbody, json and
+The ratios move between runs and processors. This run had a Xeon Platinum 8573C;
+run 49164189400 (#181, 162d93bf) and run 49104860090 (#179, 35035ca7) had a Xeon
+6975P-C. Native, large input, oldest run first: word-count 1.33x, 1.10x, 1.24x;
+json 1.26x, 1.28x, 1.29x; sort 1.14x, 1.14x, 1.25x; group-by 1.13x, 1.01x, 1.00x.
+
+The config-arena Wasm columns are the first call; the fourth call is 1.08x on
+medium and 1.14x on large. On medium, expressions, packets, nbody, json and
 config-arena run for about 1 ms, so process start weighs on the ratio.
 
 **Instructions.** They do not show page faults and cache misses, so they do not
-settle the starter gate: word-count on large input needs 0.78x the instructions
-of C (201.9 against 259.0 million, local count at 4fcb7c77) but 1.33x its time.
-Cachegrind run 49101125713 (#179 at 541c3391, medium input) has packets at
-0.891x, nbody at 0.924x, expressions at 0.976x, word-count at 1.081x and
-binary-trees at 1.150x. The other workloads are not in that job.
+settle the starter gate: before the dense map, word-count on large input needed
+0.78x the instructions of C (201.9 against 259.0 million, local count at
+4fcb7c77) but 1.33x its time. Cachegrind run 49263095802 (#182 at 90d1d855, same
+tree as c2b6b394, medium input) has packets at 0.891x, nbody at 0.924x,
+word-count at 0.927x (1.081x at #179), expressions at 0.979x and binary-trees at
+1.127x. The other workloads are not in that job.
 
 **Build time**, full command with warm caches, same competitor run. It is not
 part of the starter gate (D4); the compiler has its own instruction gate,
@@ -189,10 +195,69 @@ part of the starter gate (D4); the compiler has its own instruction gate,
 
 | Build | Eight programs | config-arena |
 | --- | ---: | ---: |
-| Crank native, release | 0.75-0.87 s | 0.94 s |
-| Crank Direct Wasm | 0.62-0.78 s | 0.91 s |
-| Crank Clang Wasm | 0.74-0.86 s | 0.93 s |
-| C | 0.06-0.11 s | 0.29 s |
-| Rust | 0.12-0.21 s | 0.40 s |
-| Go | 0.03 s | 0.03 s |
-| Zig | 9.9-11.6 s | 11.7 s |
+| Crank native, release | 0.96-1.13 s | 1.15 s |
+| Crank Direct Wasm | 0.80-1.02 s | 1.10 s |
+| Crank Clang Wasm | 0.94-1.12 s | 1.14 s |
+| C | 0.08-0.13 s | 0.34 s |
+| Rust | 0.15-0.25 s | 0.47 s |
+| Go | 0.03-0.04 s | 0.04 s |
+| Zig | 12.1-14.3 s | 14.0 s |
+
+Every compiler took longer than in run 49104860090 except Go: the processor is
+another one.
+
+## 6. Specialisation limits (F20)
+
+Measured 2026-12-14 at c2b6b394, with the limits raised in a scratch copy.
+
+**How many instances a compiler needs.** A self-hosted compiler was begun and
+parked (`refs/archive/feat/selfhost-s2`, b5b66e4c). Counted with the compiler of
+that commit:
+
+| Program | Lines | Function instances | Data instances |
+| --- | ---: | ---: | ---: |
+| `selfhost/parser-driver.crk` with parser and lexer, today | 656 | 11 | 3 |
+| archived lexer, parser, checker and Wasm emitter | 5,149 | 90 | 23 |
+| `applications/log_summary`, today | 552 | 50 | 7 |
+| `tests/pass/bytes-words.crk`, the most of 402 programs in the tests and examples | 47 | 75 | 3 |
+
+Lines are without `core:`.
+
+- **Estimate, lists only:** about 1,000 function and 250 data instances. The
+  Python compiler has 45,837 lines, three ported passes grew by 1.24x, and the
+  archived compiler has 17.5 function and 4.5 data instances per 1,000 lines.
+- **Estimate, upper end:** about 4,300 and 650, if each of the 217 classes of the
+  Python compiler becomes an element of one list (5 functions, 1 data type) and
+  one map (15 functions, 2 data types).
+
+**What an instance costs.** A generated program of 50,372 lines, with 256 uses of
+`core:owned_list`, over 256 element types or over 45. The difference is 1,055
+function and 211 data instances. CPU seconds of the whole command, laptop with
+16 threads under load, least of 3 runs, one run for the two marked *:
+
+| Command | 1,280 instances | 225 instances | Per function instance |
+| --- | ---: | ---: | ---: |
+| `crank check` | 27.4 | 23.2 | 4 ms |
+| `build --emit c` * | 42.4 | 36.6 | 5 ms |
+| `build`, Direct Wasm * | 73.1 | 64.9 | 8 ms |
+| `build --target native` | 179 | 85 | 89 ms |
+| `build --target native --release` | 237 | 122 | 109 ms |
+
+In a program without the other 47,000 lines a native instance costs 29 ms in debug
+and 42 ms in release. An instance of a `core:map` function costs more, 12 ms in
+`--emit c` and 58 ms in release, because it has more code. So Clang pays for the
+code, and a limit on the count saves nothing for a program that needs it.
+
+**What the limit protects from.** Only templates that ask for ever larger types.
+Chains over integers are refused before any instance is made (E181, E182), and
+chains over generic data end at the 4,096 characters of a type name (E183).
+Chains such as `f(Buffer(T))` and `f([]T)` end only at the limit of 256;
+without it the compiler fails with a Python RecursionError.
+
+**Proposal.** Remove both limits on the count, and refuse a type argument nested
+deeper than 64 levels with E183 and the chain of calls (a simpler form of rule
+G5.3 in [docs/design/generics-design.md](../design/generics-design.md)). 64 is
+already the limit for storage levels. Remove the count in `Lowerer.specialize`
+with it: it walks all instances for each new one. At 5,120 instances `crank check`
+takes 22.9 s with that walk and 17.7 s without (least of 2 runs). The limit of 256 closure specialisations per function
+(`crank_lang/frontend/closures.py`) was not measured.
