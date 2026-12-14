@@ -2092,7 +2092,9 @@ See HOST-ABI.md for signatures, failure conventions and adapter obligations.
 
 Every concrete function body and signature is checked, including unused functions
 and dead branches. Unsupported types, operations and public signatures produce
-`W001`. Templates
+`W001`. A function that `main`, the exports and the tests never reach is left out of
+the module, and so are the host imports that only it uses; a program without any of
+these keeps every function. Templates
 that are never instantiated are frontend-checked but have no concrete backend body.
 There is no silent fallback to Clang and no direct-backend release/optimization mode.
 

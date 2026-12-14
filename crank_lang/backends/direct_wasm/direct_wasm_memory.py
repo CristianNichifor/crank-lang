@@ -245,33 +245,18 @@ def stable_view_bindings(fn, address_taken):
     return stable
 
 
-def call_cycle_functions(ir):
+def call_cycle_functions(ir, graph=None):
     """Functions that can re-enter themselves, and their callers (a superset).
 
-    Every node field is visited, so deferred and nested calls are included.
+    graph is a HostUses that knows the functions of ir; only its calls count.
     Kahn elimination removes functions whose callees all terminate the graph;
     what remains reaches a call cycle.
     """
-    from crank_lang.frontend.frontend import Node
-    calls = {}
-    for name, fn in ir.functions.items():
-        targets, pending, seen = set(), [fn], set()
-        while pending:
-            item = pending.pop()
-            if isinstance(item, Node):
-                if id(item) in seen:
-                    continue
-                seen.add(id(item))
-                if (item.kind == "call" and "indirect" not in item.attrs and item.children
-                        and item.children[0].value in ir.functions):
-                    targets.add(item.children[0].value)
-                pending.extend(item.children)
-                pending.extend(item.attrs.values())
-            elif isinstance(item, dict):
-                pending.extend(item.values())
-            elif isinstance(item, (list, tuple)):
-                pending.extend(item)
-        calls[name] = targets
+    from crank_lang.semantics.host_uses import HostUses
+    graph = graph or HostUses(ir)
+    calls = {name: {edge.target for edge in graph.direct(name)[1]
+                    if edge.node.kind == "call" and edge.node.children[0].value == edge.target and edge.target in ir.functions}
+             for name in ir.functions}
     callers = {name: set() for name in calls}
     for caller, targets in calls.items():
         for target in targets:
