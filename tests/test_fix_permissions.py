@@ -31,8 +31,8 @@ class FixPermissionsTests(unittest.TestCase):
         lower(checker)
 
     def test_the_applications(self):
-        for name, expected in (('log_summary', ['files', 'input', 'output', 'args']), ('graph_analyzer', ['input', 'output']),
-                               ('config_check', ['files', 'input', 'output', 'args'])):
+        for name, expected in (('log_summary', ['files', 'anywhere', 'input', 'output', 'args']), ('graph_analyzer', ['input', 'output']),
+                               ('config_check', ['files', 'anywhere', 'input', 'output', 'args'])):
             with self.subTest(name=name):
                 shutil.copytree(ROOT / 'applications' / name, self.root / name)
                 entry, config = self.root / name / 'main.crk', self.root / name / 'crank.toml'
