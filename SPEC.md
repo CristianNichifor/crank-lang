@@ -199,6 +199,10 @@ never ends:
   its copy. A chain whose type names pass 4096 characters first is E183 too.
 - A function with a `ref fn` parameter that passes a new closure to itself more than 64
   times in one chain is E183. Passing on the closure it was given is not such a chain.
+- A short program can still ask for very many copies that do end: when each of `n`
+  functions calls the next one with two different new types, the last one has `2^n`
+  copies. The compiler makes them all, which is slow and not wrong. This is a known
+  limit, and no count stops it.
 - Compile-time integers cannot make one. A call that counts up or down has no proof that
   its argument stays in the range, so it is E181 or E182 at the definition.
 

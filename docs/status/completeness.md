@@ -260,7 +260,9 @@ times as long as 1,024), and this limit is gone too.
 larger types. Now a type argument nests at most 64 levels, and the compiler
 follows one path of such a chain first, so a function that calls itself twice ends
 there too and not after 2^64 copies (SPEC.md, "Copies without end"). Chains over
-integers are refused at the definition (E181, E182).
+integers are refused at the definition (E181, E182). Known limit: `n` functions that
+each call the next with two new types ask for 2^n copies, all of which end. The
+compiler makes them, so such a program is slow to compile, not wrong.
 
 **What the count cost.** The check of the limit walked all instances for each new one,
 and so did the inference of type arguments. At 5,120 instances the compiler makes
