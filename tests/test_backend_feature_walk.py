@@ -186,7 +186,7 @@ class ReachedRuntimeTests(unittest.TestCase):
 }
 '''
         with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "reached_runtime.crk"  # crank test builds in a folder of this name
+            path = Path(directory) / "main.crk"
             path.write_text(source)
             ran = subprocess.run([sys.executable, str(ROOT / "crank"), "test", "--backend", "all", str(path)],
                                  capture_output=True, text=True, timeout=300)

@@ -125,6 +125,29 @@ fn main(host: core_host.Host) -> i32 {
                         run = subprocess.run(wasi_command(out / "module.wasm"), capture_output=True)
                         self.assertEqual((run.returncode, run.stdout), (0, expected), run.stderr)
 
+    def test_a_host_without_a_clock_traps(self):
+        # Every WASI call fails with ENOSYS, so only the clock can end this program.
+        host = """import { readFile } from "node:fs/promises";
+const module = await WebAssembly.compile(await readFile(process.argv[1]));
+const missing = new Proxy({}, { get: () => () => 52 });
+const instance = await WebAssembly.instantiate(module, { wasi_snapshot_preview1: missing });
+try { instance.exports.uni_run(); console.log("returned"); }
+catch (error) { console.log(error instanceof WebAssembly.RuntimeError ? error.message : error); }
+"""
+        with tempfile.TemporaryDirectory() as scratch:
+            source = Path(scratch) / "clock.crk"
+            source.write_text("""import "core:host" as core_host
+fn main(host: core_host.Host) -> i32 { return time.now(time.monotonic(host)) as i32 }
+""")
+            for backend in ("clang", "direct"):
+                with self.subTest(backend=backend):
+                    out = Path(scratch) / backend
+                    result = build(source, out, "--target", "wasm", "--release", "--wasi", "--wasm-backend", backend)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    run = subprocess.run(["node", "--input-type=module", "-e", host, str(out / "module.wasm")],
+                                         capture_output=True, text=True, timeout=60)
+                    self.assertEqual(run.stdout, "unreachable\n", run.stderr)
+
     def test_a_program_without_the_clock_does_not_import_it(self):
         with tempfile.TemporaryDirectory() as scratch:
             source = Path(scratch) / "i.crk"
