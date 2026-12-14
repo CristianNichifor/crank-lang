@@ -142,8 +142,8 @@ class DirectWasmBackend:
     def _start(self, whole):
         """Begin an empty module of self.program; whole keeps the functions that no entry reaches."""
         keep = (self.float_formatter or {}).values()
-        self.ir = self.program if whole else direct_heap_calls(reached_program(self.program, keep, self.graph))
-        self.arena_enabled = uses_arena(self.ir)
+        self.ir, self.arena_enabled = ((self.program, uses_arena(self.program)) if whole else
+                                       direct_heap_calls(reached_program(self.program, keep, self.graph)))
         self.region_enabled = uses_fixed_regions(self.ir)
         self.region_only = self.profile == "freestanding" and self.region_enabled
         self.module = Module()
