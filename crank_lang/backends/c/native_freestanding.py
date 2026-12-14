@@ -92,6 +92,7 @@ def no_trap_wasm_evidence(output, binary):
 
 def build_freestanding_native(emitter, source, manifest, compiler, output, optimize, *, no_trap=False):
     """Compile the freestanding C to one object and verify it by artifact."""
+    from crank_lang.backends.c.native_build import rule_prerequisites
     if source.count(HOSTED_MAIN) > 1:
         raise ValueError("unexpected native entry shape")
     source = source.replace(HOSTED_MAIN, "")
@@ -101,8 +102,7 @@ def build_freestanding_native(emitter, source, manifest, compiler, output, optim
     # The preprocessor's dependency list names every header the build includes.
     depends = subprocess.run([compiler, "-std=gnu11", "-ffreestanding", "-M", str(cfile)], check=True,
                              capture_output=True, text=True, timeout=60).stdout
-    headers = sorted(Path(word).name for word in depends.replace("\\\n", " ").split()[1:]
-                     if word != str(cfile))
+    headers = sorted(Path(path).name for path in rule_prerequisites(depends, [str(cfile)]) if path != str(cfile))
     if headers:
         raise ValueError("E721: hosted header reachable in a native freestanding build: " + ", ".join(headers))
     (output / "module.json").write_text(json.dumps(manifest, indent=2) + "\n")

@@ -2925,6 +2925,9 @@ class CBackend(NativeBoundsFacts):
         common, given = prologue(runtime_references)
         self.native_header = runtime + "\n".join([pointers, *scalars, access_helpers]) + common
         self.native_modules = {}
+        # A name for each unit that holds no folder: its first C name, which is stable.
+        self.unit_names = {name: min(self.function_symbols[part[0].value] for part in parts)
+                           for name, parts in native_modules.items()}
         for name, parts in native_modules.items():
             parts = [part for part in parts if part[0].value not in header_inline]
             used = {fn.value for fn, _, _ in parts}.union(*(references[fn.value] for fn, _, _ in parts))
@@ -3301,8 +3304,11 @@ def _build_native(emitter, source, manifest, compiler, output, target, optimize,
         archive.unlink(missing_ok=True)
         archiver = shutil.which("llvm-ar") or shutil.which("ar")
         if not archiver: raise ValueError("ar or llvm-ar is required for --native-artifact static")
-        with phase("link"):
-            subprocess.run([archiver, "rcsD", str(archive), *map(str, objects)], check=True, capture_output=True, text=True, timeout=60)
+        with phase("link"), TemporaryDirectory(dir=output, prefix=".archive-") as members:
+            # The archive keeps the file name of its one object, and the cache names objects by machine.
+            [built] = objects
+            member = shutil.copyfile(built, Path(members) / "module.o")
+            subprocess.run([archiver, "rcsD", str(archive), str(member)], check=True, capture_output=True, text=True, timeout=60)
         return [archive]
     links = []
     objects = [*objects, *foreign_objects]
@@ -3424,14 +3430,14 @@ class _WasmBuild:
 
     FORMAT = "unified.wasm-module.v1"
 
-    def __init__(self, command, source, dest, cache, *, staging=None, published=None, published_cache=None):
+    def __init__(self, command, source, dest, cache, *, published_cache=None):
         self.published_cache = Path(published_cache) if published_cache is not None else None
         self.command, self.source, self.dest, self.cache = command, source, Path(dest), Path(cache)
-        # A staged build compiles in a temporary directory whose debug paths are
-        # remapped to the published output; key on the published paths so a
-        # staged build and a direct build of the same output share entries.
-        self.key_command = [arg.replace(staging, published) for arg in command] \
-            if staging is not None and published is not None and staging != published else command
+        # Clang runs in the folder of module.c and gets its bare name, so neither the
+        # module nor its key holds a folder. Only the output option does.
+        self.folder = self.dest.parent
+        output_index = command.index("-o")
+        self.key_command = command[:output_index] + command[output_index + 2:]
         self.error, self.reused = None, False
         self.stopped = threading.Event()
         self.thread = threading.Thread(target=self._run, name="uni-wasm", daemon=True)
@@ -3444,14 +3450,12 @@ class _WasmBuild:
         if self.stopped.is_set():
             raise RuntimeError("Wasm build cancelled")
         return subprocess.run(command, stdin=subprocess.DEVNULL, check=True, capture_output=True,
-                              text=True, timeout=60).stdout
+                              text=True, timeout=60, cwd=self.folder).stdout
 
     def _key(self):
         import os
         from crank_lang.backends.c.native_build import TOOL_ENV, content_key, digest_file, rule_prerequisites
-        output_index = self.command.index("-o")
-        compile_only = [arg for arg in self.command[:output_index] + self.command[output_index + 2:]
-                        if not arg.startswith("-Wl,")]
+        compile_only = [arg for arg in self.key_command if not arg.startswith("-Wl,")]
         scan = self._spawn([*compile_only, "-Wno-unused-command-line-argument",
                             "-M", "-MT", "wasm"])
         dependencies = rule_prerequisites(scan, compile_only)
@@ -3460,7 +3464,7 @@ class _WasmBuild:
         return content_key({
             "format": self.FORMAT, "command": self.key_command,
             "source": sha256(self.source.encode()).hexdigest(),
-            "dependencies": [(path, digest_file(path)) for path in dependencies],
+            "dependencies": [(path, digest_file(self.folder / path)) for path in dependencies],
             "compiler": [str(compiler), digest_file(compiler)],
             "linker": [str(Path(linker).resolve()), digest_file(Path(linker).resolve())] if linker else None,
             "environment": {name: os.environ.get(name) for name in TOOL_ENV},
@@ -3577,8 +3581,6 @@ def _build_artifacts(emitter, source, manifest, compiler, output, target, optimi
         run_foreign_header_probe(compiler, declarations, emitter.c_records, foreign_headers, output)
     common=[compiler,"-std=c11","-O2" if optimize else "-O0","-g","-ffp-contract=off","-fno-fast-math","-Wall","-Werror","-Wno-unused-variable","-Wno-unused-function",
             "-Wno-infinite-recursion",str(cfile)]  # E712 reports these at the source, on every backend
-    if debug_dir is not None:
-        common.append(f"-fdebug-prefix-map={output}={debug_dir}")
     artifacts=[cfile,output/"module.h",output/"module.json",output/"module.ir.json",output/"module.layouts.json"]
     if emitter.foreign_functions or emitter.provider_enabled:
         artifacts.append(output / "module.imports.h")
@@ -3592,7 +3594,8 @@ def _build_artifacts(emitter, source, manifest, compiler, output, target, optimi
     wasm_build = None
     if target in {"wasm","both"}:
         wasm_dest = output/"module.wasm"
-        wasm_command = [*common, "--target=wasm32", "-ffreestanding", "-fno-builtin", "-nostdlib",
+        from crank_lang.backends.c.native_build import DEBUG_FOLDER
+        wasm_command = [str(Path(compiler).absolute()), *common[1:-1], cfile.name, DEBUG_FOLDER, "--target=wasm32", "-ffreestanding", "-fno-builtin", "-nostdlib",
                         "-Wl,--no-entry", "-Wl,--export-memory",
                         *(f'-Wl,--export={v["symbol"]}' for v in manifest.values() if "c_export" not in v)]
         if emitter.trap_reports and not emitter.release_reports:
@@ -3605,7 +3608,7 @@ def _build_artifacts(emitter, source, manifest, compiler, output, target, optimi
             # static data rounded up to pages, which the heap reserve adds to.
             with phase("Clang Wasm compile/link"):
                 subprocess.run([*wasm_command, "-o", str(wasm_dest)], check=True,
-                               capture_output=True, text=True, timeout=60)
+                               capture_output=True, text=True, timeout=60, cwd=output)
             wasm_memory_pages = memory_limit_pages(memory_limit, wasm_initial_pages(wasm_dest.read_bytes()))
         if wasm_memory_pages is not None:
             size = wasm_memory_pages * WASM_PAGE_BYTES
@@ -3614,7 +3617,6 @@ def _build_artifacts(emitter, source, manifest, compiler, output, target, optimi
         # build publishes only after every requested artifact succeeded.
         wasm_build = _WasmBuild([*wasm_command, "-o", str(wasm_dest)], source, wasm_dest,
                                 output/".native-cache"/WASM_MODULE_CACHE,
-                                staging=str(output), published=str(debug_dir or output),
                                 published_cache=Path(debug_dir or output)/".native-cache"/WASM_MODULE_CACHE)
     try:
         if target in {"native","both"}:
