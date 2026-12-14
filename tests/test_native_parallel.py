@@ -23,8 +23,8 @@ def emitter(modules, entry="int main(void) { return 0; }\n"):
     return Emitter()
 
 
-def source_of(command):
-    return Path(command[command.index("-c") + 1]).read_text()
+def source_of(command, cwd):
+    return (Path(cwd) / command[command.index("-c") + 1]).read_text()
 
 
 def compilation_events(profile):
@@ -131,7 +131,7 @@ class FakeCompilerTests(unittest.TestCase):
     @staticmethod
     def compile_ok(command, **kwargs):
         if "-c" in command:
-            output_of(command).write_bytes(b"object:" + source_of(command).encode())
+            output_of(command).write_bytes(b"object:" + source_of(command, kwargs["cwd"]).encode())
 
     def snapshot(self):
         return {path.name: path.read_bytes() for path in self.cache.iterdir()}
@@ -143,7 +143,7 @@ class FakeCompilerTests(unittest.TestCase):
                 active[0] += 1
                 peak[0] = max(peak[0], active[0])
             time.sleep(0.05)
-            self.compile_ok(command)
+            self.compile_ok(command, **kwargs)
             with lock:
                 active[0] -= 1
         self.build(3, run)
@@ -161,7 +161,7 @@ class FakeCompilerTests(unittest.TestCase):
         def run(command, **kwargs):
             if "-c" not in command:
                 return
-            source = source_of(command)
+            source = source_of(command, kwargs["cwd"])
             # A later unit fails first; the earlier failure is still reported.
             if "gamma" in source:
                 output_of(command).write_bytes(b"partial")
@@ -172,7 +172,7 @@ class FakeCompilerTests(unittest.TestCase):
                 raise subprocess.CalledProcessError(2, command, stderr="beta failed")
             if "alpha" in source:
                 time.sleep(0.1)
-            self.compile_ok(command)
+            self.compile_ok(command, **kwargs)
 
         for jobs in (8, 1):
             shutil.rmtree(self.cache, ignore_errors=True)
@@ -204,12 +204,12 @@ class FakeCompilerTests(unittest.TestCase):
                 shutil.rmtree(self.cache, ignore_errors=True)
                 started = []
                 def run(command, **kwargs):
-                    name = next((name for name in self.modules if name in source_of(command)), None)
+                    name = next((name for name in self.modules if name in source_of(command, kwargs["cwd"])), None)
                     if name:
                         started.append(name)
                     if name in failing:
                         raise subprocess.CalledProcessError(1, command, stderr=name + " failed")
-                    self.compile_ok(command)
+                    self.compile_ok(command, **kwargs)
                 def is_held(args):
                     return len(args) == 3 and any(name in args[1].read_text() for name in held)
                 pool = HeldPool(is_held)
@@ -230,9 +230,9 @@ class FakeCompilerTests(unittest.TestCase):
         previous = self.snapshot()
         changed = {name: body + "/* edit */\n" for name, body in self.modules.items()}
         def run(command, **kwargs):
-            if "-c" in command and "alpha" in source_of(command):
+            if "-c" in command and "alpha" in source_of(command, kwargs["cwd"]):
                 raise subprocess.CalledProcessError(1, command)
-            self.compile_ok(command)
+            self.compile_ok(command, **kwargs)
         with self.assertRaises(subprocess.CalledProcessError):
             self.build(4, run, changed)
         current = self.snapshot()
@@ -244,9 +244,9 @@ class FakeCompilerTests(unittest.TestCase):
 
     def test_empty_object_is_rejected_without_receipt(self):
         def run(command, **kwargs):
-            if "-c" in command and "delta" in source_of(command):
+            if "-c" in command and "delta" in source_of(command, kwargs["cwd"]):
                 return  # leaves the temporary empty
-            self.compile_ok(command)
+            self.compile_ok(command, **kwargs)
         with self.assertRaisesRegex(ValueError, "empty object"):
             self.build(4, run)
         published = {json.loads(path.read_text())["key"] for path in self.cache.glob("*.json")}
@@ -269,9 +269,9 @@ class FakeCompilerTests(unittest.TestCase):
 
     def test_failed_compile_marks_the_compilation_scope(self):
         def run(command, **kwargs):
-            if "-c" in command and "beta" in source_of(command):
+            if "-c" in command and "beta" in source_of(command, kwargs["cwd"]):
                 raise subprocess.CalledProcessError(1, command)
-            self.compile_ok(command)
+            self.compile_ok(command, **kwargs)
         with self.assertRaises(subprocess.CalledProcessError):
             with CompilerProfiler() as profile:
                 self.build(4, run)
