@@ -1,0 +1,7 @@
+// expect: E171
+error Error { Bad = "bad" }
+fn why(e: Error) -> []u8 {
+    let text = error_message(e)
+    return view(text)
+}
+fn main() { print(why(Error.Bad).len) }

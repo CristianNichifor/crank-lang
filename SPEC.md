@@ -1770,7 +1770,9 @@ let file = open(path) catch |e| {
 
 `error_message(e)` returns the static message of an error enum value and
 `error_name(e)` its `Enum.Variant` name, both as `str` and without allocating.
-Their text is emitted only for the enums a program passes to them. Any other
+The text is static, so `view(error_message(e))` may be bound, kept and returned like
+the view of a literal; a `str` that a function of the program returns may not (E171).
+The text is emitted only for the enums a program passes to them. Any other
 argument is E103. Both names are reserved.
 
 An error enum value is a `u32` code: variants are numbered from 1 in

@@ -147,6 +147,12 @@ class BitOperatorPrecedenceTests(unittest.TestCase):
             self.assertEqual(codes(f"fn main() {{ let a = 1 let b = 2 print(a, b, {body}) }}"), ["E103"], body)
 
 
+class ErrorTextViewTests(SameCode):
+    @unittest.skipUnless(TOOLS, "needs clang and node")
+    def test_fixture_on_four_backends(self):
+        self.assert_four_backends(ROOT / "tests/pass/error-text-view.crk", 1)
+
+
 class ByteEscapeTests(SameCode):
     def text(self, literal):
         try: return Parser(literal).expr().value
