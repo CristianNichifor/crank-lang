@@ -3575,7 +3575,10 @@ def _build_artifacts(emitter, source, manifest, compiler, output, target, optimi
         declarations = [foreign_prototype(fn, fn.attrs["c_symbol"]) + ";" for fn in emitter.foreign_functions.values()]
         declarations += [c_export_prototype(emitter.ir.functions[name]) for name in emitter.c_exports]
         run_foreign_header_probe(compiler, declarations, emitter.c_records, foreign_headers, output)
-    common=[compiler,"-std=c11","-O2" if optimize else "-O0","-g","-ffp-contract=off","-fno-fast-math","-Wall","-Werror","-Wno-unused-variable","-Wno-unused-function",
+    # An optimized build records lines but no variables. Clang 22 keeps the value of
+    # every variable it removes as an expression, and in a long function those grow
+    # with each step: 80 checked additions in a row took InstCombine 60 s, not 0.3 s.
+    common=[compiler,"-std=c11",*(["-O2","-gline-tables-only"] if optimize else ["-O0","-g"]),"-ffp-contract=off","-fno-fast-math","-Wall","-Werror","-Wno-unused-variable","-Wno-unused-function",
             "-Wno-infinite-recursion",str(cfile)]  # E712 reports these at the source, on every backend
     if debug_dir is not None:
         common.append(f"-fdebug-prefix-map={output}={debug_dir}")
