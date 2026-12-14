@@ -2271,8 +2271,9 @@ class Checker(ViewTypes):
         # Operations that need lexical unsafe, counted for W370 (unused unsafe).
         self.unsafe_operations = 0
         self.warnings = []
-        # Bindings that hold a c.slice_from view, by Binding identity (E371).
-        self.raw_slice_bindings = set()
+        # Bindings that hold a c.slice_from view, by Binding identity (E371). It keeps them
+        # alive: the id of a freed one can become that of a variable in a later function.
+        self.raw_slice_bindings = {}
         self.pointer_operand = 0
         # True while a callback's C signature is checked (c_interop).
         self.c_boundary = False
@@ -3586,7 +3587,7 @@ class Checker(ViewTypes):
             if "caught" in n.attrs: self.handler_names.add(n.attrs["caught"])
             if self.index_sink is not None and not n.attrs.get("catch_held") and "hidden" not in n.attrs:
                 self.index_declaration(n.attrs.get("caught", n.value), bound, n)
-            if self.raw_derived_slice(n.children[0]): self.raw_slice_bindings.add(id(self.scopes[-1][n.value]))
+            if self.raw_derived_slice(n.children[0]): self.raw_slice_bindings[id(self.scopes[-1][n.value])] = self.scopes[-1][n.value]
             n.attrs["resolved"] = want
         elif n.kind == "destructure":
             self.check_destructure(n)
