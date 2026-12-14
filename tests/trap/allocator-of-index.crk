@@ -1,0 +1,11 @@
+// expect: R004
+// The program has only the system heap, so allocator_of says nothing new. Its index is checked all the same.
+import "base:mem"
+
+fn main() -> mem.Error!void {
+    mut heap = system_allocator()
+    mut rows = try buffer_reserve(Buffer(u8), mut heap, 1)
+    mut space = allocator_of(mut rows[live_allocations() as usize])
+    let more = try buffer(u8, mut space, 1)
+    print(more.len)
+}

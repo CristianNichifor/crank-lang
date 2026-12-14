@@ -46,11 +46,3 @@ fn main() -> Error!void {
     mut small = try arena(mut heap, 64)
     print("full", fill(mut small) catch 0)
 }
-
-test "the owner's index is checked" traps R004 {
-    mut heap = system_allocator()
-    mut rows = buffer_reserve(Buffer(u8), mut heap, 1) catch { return }
-    mut space = allocator_of(mut rows[live_allocations() as usize])
-    let more = buffer(u8, mut space, 1) catch { return }
-    print(more.len)
-}
