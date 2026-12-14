@@ -1946,10 +1946,14 @@ class MemoryEmitter(FunctionEmitter):
         ty = n.attrs["resolved"]
         buffer_ty = ty.elem
         width = self.layout(buffer_ty.elem).size
-        code = b""
+        code, token = b"", None
+        if name.startswith("allocator_"):
+            code, token = self.capture(self.place(args[0].children[0]) + load(Ty("u64")), Ty("u64"))
+            args, name = args[1:], name.removeprefix("allocator_")
         if name == "clone":
             source_ty = args[0].attrs["resolved"]
-            code, source = self.capture(self.expr(args[0]), source_ty)
+            part, source = self.capture(self.expr(args[0]), source_ty)
+            code += part
             count = self.length(local_get(source), source_ty)
         else:
             count = self.expr(args[0] if name == "buffer_fill" else args[1])
@@ -1963,10 +1967,12 @@ class MemoryEmitter(FunctionEmitter):
         code += self.zero(result, ty)
         # A zero length is a successful null descriptor. Check the full unsigned
         # count before multiplication, including counts that would wrap to zero.
-        code += local_get(length) + const(0, "i64") + OP["i64.ne"] + OP["if"] + BLOCK_VOID
+        # An arena charges a header even for an empty block, so that growth stays in it.
+        wanted = local_get(length) if token is None else local_get(length) + local_get(token) + OP["i64.or"]
+        code += wanted + const(0, "i64") + OP["i64.ne"] + OP["if"] + BLOCK_VOID
         pointer = self.local(Ty("u32"))
         size = local_get(length) + const(width, "i64") + OP["i64.mul"]
-        code += self.checked_buffer_allocation(local_get(length), width) + local_set(pointer)
+        code += self.checked_buffer_allocation(local_get(length), width, provider=token) + local_set(pointer)
         code += local_get(pointer) + OP["if"] + BLOCK_VOID
         code += payload + local_get(pointer) + memory_op("i32.store", offset=self.layout(buffer_ty).offset("data"))
         code += payload + local_get(length) + store(Ty("usize"), self.layout(buffer_ty).offset("capacity"))
@@ -1975,24 +1981,28 @@ class MemoryEmitter(FunctionEmitter):
         if name == "clone":
             code += local_get(pointer) + self.data(local_get(source), source_ty) + size + OP["i32.wrap_i64"] + memory_copy()
         elif name == "buffer_fill":
-            # Allocation succeeded and length > 0. Both addresses fit wasm32.
+            # Allocation succeeded. Both addresses fit wasm32.
             cursor = self.local(Ty("u32"))
             end = self.local(Ty("u32"))
             code += local_get(pointer) + local_set(cursor)
             code += local_get(pointer) + size + OP["i32.wrap_i64"] + OP["i32.add"] + local_set(end)
-            code += OP["loop"] + BLOCK_VOID
-            code += self.write(local_get(cursor), local_get(seed), buffer_ty.elem)
-            code += local_get(cursor) + const(width, "i32") + OP["i32.add"] + local_set(cursor)
-            code += local_get(cursor) + local_get(end) + OP["i32.ne"] + OP["br_if"] + uleb(0) + OP["end"]
+            fill = OP["loop"] + BLOCK_VOID
+            fill += self.write(local_get(cursor), local_get(seed), buffer_ty.elem)
+            fill += local_get(cursor) + const(width, "i32") + OP["i32.add"] + local_set(cursor)
+            fill += local_get(cursor) + local_get(end) + OP["i32.ne"] + OP["br_if"] + uleb(0) + OP["end"]
+            # Only an arena gets here with an empty block; the loop runs at least once.
+            code += fill if token is None else local_get(length) + OP["i64.eqz"] + OP["i32.eqz"] + OP["if"] + BLOCK_VOID + fill + OP["end"]
         elif name == "buffer":
             code += local_get(pointer) + const(0, "i32") + size + OP["i32.wrap_i64"] + memory_fill()
         code += OP["else"] + self.write_static_failure(result, ty, "allocation failed", n)
         return code + OP["end"] + OP["end"] + result
 
-    def checked_buffer_allocation(self, capacity, width, original=None):
+    def checked_buffer_allocation(self, capacity, width, original=None, provider=None):
         code = capacity + const(CAP // width, "i64") + OP["i64.le_u"] + OP["if"] + VALTYPE["i32"]
         if original is not None:
             code += original + capacity + const(width, "i64") + OP["i64.mul"] + call(self.backend.allocator.allocate_like)
+        elif provider is not None:
+            code += local_get(provider) + capacity + const(width, "i64") + OP["i64.mul"] + call(self.backend.allocator.allocate_from)
         else:
             code += capacity + const(width, "i64") + OP["i64.mul"] + call(self.backend.allocator.allocate)
         return code + OP["else"] + const(0, "i32") + OP["end"]
@@ -2473,7 +2483,7 @@ class MemoryEmitter(FunctionEmitter):
         if name == "system_allocator":
             result = self.slot(ty)
             return self.zero(result, ty) + result
-        if name in {"arena_reserve", "allocator_reserve"}:
+        if name in {"arena_reserve", "allocator_reserve", "allocator_slab_reserve"}:
             buffer_ty = ty.elem
             width = self.layout(buffer_ty.elem).size
             code, token = self.capture(self.place(args[0].children[0]) + load(Ty("u64")), Ty("u64"))
@@ -2545,7 +2555,8 @@ class MemoryEmitter(FunctionEmitter):
         if name == "closure_env_read":
             # A ref is an address, so the environment word already is one.
             return self.expr(args[0])
-        if name in {"buffer", "buffer_fill", "buffer_reserve", "slab_reserve", "clone"}:
+        if name in {"buffer", "buffer_fill", "buffer_reserve", "slab_reserve", "clone",
+                    "allocator_buffer", "allocator_buffer_fill", "allocator_clone"}:
             return self.allocate_buffer(n, args, name)
         if name == "slab_push":
             return self.push_buffer(n, args[0].children[0], args[1], full="slab full")

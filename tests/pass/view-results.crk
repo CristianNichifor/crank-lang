@@ -95,7 +95,8 @@ fn total(text: []u8) -> u64 {
 }
 
 fn owned() -> Error!u64 {
-    mut data = try buffer_fill(6, 'x')
+    mut heap = system_allocator()
+    mut data = try buffer_fill(mut heap, 6, 'x')
     data[2] = ' '
     let found = entry(view(data), 3) catch return 0
     let score = sum(found)

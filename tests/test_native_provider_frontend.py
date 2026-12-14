@@ -32,7 +32,7 @@ class NativeProviderFrontendTests(unittest.TestCase):
 
     def test_descriptor_constructor_and_root_are_preserved(self):
         ir = self.compile(DECL+'fn probe()->Error!usize { unsafe { '+OPEN+
-                          'let b=try allocator_reserve(mut a,u8,8) return buffer_capacity(b) } }')
+                          'let b=try buffer_reserve(u8,mut a,8) return buffer_capacity(b) } }')
         self.assertEqual(ir.native_providers['pool'].kind, 'foreign_allocator')
         constructor = next(n for n in self.walk(ir.functions['probe']) if n.kind == 'call' and n.children[0].value == 'native_allocator')
         self.assertEqual(constructor.attrs['native_provider_symbol'], 'pool')
@@ -49,7 +49,7 @@ class NativeProviderFrontendTests(unittest.TestCase):
             extern "C" allocator pool;
             fn allocate(a:mut Allocator,n:usize)->Error!Buffer(u8) {
                 if n>0 { return allocate(mut a,n-1) }
-                return try allocator_reserve(mut a,u8,2)
+                return try buffer_reserve(u8,mut a,2)
             }
             fn probe()->Error!usize { unsafe {
                 mut a=try native_allocator(pool)
@@ -67,8 +67,8 @@ class NativeProviderFrontendTests(unittest.TestCase):
         fn probe()->Error!usize { unsafe {
             mut a=try native_allocator(pool)
             mut b=try native_allocator(pool)
-            mut rows=try allocator_reserve(mut a,Row,1)
-            let child=try allocator_reserve(mut b,u8,1)
+            mut rows=try buffer_reserve(Row,mut a,1)
+            let child=try buffer_reserve(u8,mut b,1)
             try buffer_push(mut rows,Row {bytes:move child})
             let extracted=try buffer_pop(mut rows)
             return extracted.bytes.len
@@ -82,7 +82,7 @@ class NativeProviderFrontendTests(unittest.TestCase):
     def test_actual_cleanup_rejects_early_provider_close(self):
         from crank_lang.semantics.arena_provenance import verify_arena_cleanup
         ir = self.compile(DECL+'fn probe()->Error!usize { unsafe { '+OPEN+
-                          'let bytes=try allocator_reserve(mut a,u8,1) return bytes.len } }')
+                          'let bytes=try buffer_reserve(u8,mut a,1) return bytes.len } }')
         body = ir.functions['probe'].children[0].attrs['body']
         binding = next(k for k, v in ir.binding_info.items() if v['name']=='a')
         provider_drop = Node('drop',body[0].token,'a',attrs={'binding':binding,'type':Ty('NativeAllocator')})
@@ -92,14 +92,14 @@ class NativeProviderFrontendTests(unittest.TestCase):
 
     def test_direct_mutable_native_parameter(self):
         self.compile(DECL+'''fn allocate(a:mut NativeAllocator)->Error!Buffer(u8) {
-            return try allocator_reserve(mut a,u8,1)
+            return try buffer_reserve(u8,mut a,1)
         } fn probe()->Error!void { unsafe { '''+OPEN+'''let b=try allocate(mut a) return } }''')
 
     def test_authority_escape_forms_are_rejected(self):
         bodies = [
             'let copy=a return', 'let copy=move a return', 'let alias=mut a return',
             'let n=a as u64 return', 'assert_eq(a,a) return', 'arena_reset(mut a) return',
-            'defer borrow(mut a) return', 'let b=try allocator_reserve(mut a,u8,1) defer print(b.len) return',
+            'defer borrow(mut a) return', 'let b=try buffer_reserve(u8,mut a,1) defer print(b.len) return',
         ]
         for body in bodies:
             with self.subTest(body=body):
@@ -119,14 +119,14 @@ class NativeProviderFrontendTests(unittest.TestCase):
                    'export extern "C" fn take(a:mut NativeAllocator) {}',
                    'type Box(T) { value:T } fn take(a:Box(NativeAllocator)) {}',
                    'fn generic(comptime T:Type) {} fn probe() { generic(NativeAllocator) }',
-                   'fn leak()->Error!Buffer(u8) { unsafe { '+OPEN+'return try allocator_reserve(mut a,u8,1) } }']
+                   'fn leak()->Error!Buffer(u8) { unsafe { '+OPEN+'return try buffer_reserve(u8,mut a,1) } }']
         for source in sources:
             with self.subTest(source=source): self.reject(DECL+source)
 
     def test_hidden_store_cannot_outlive_provider(self):
-        self.reject(DECL+'''fn probe()->Error!void { unsafe {
-            mut dst=try buffer_reserve(Buffer(u8),1)
-            '''+OPEN+'''let b=try allocator_reserve(mut a,u8,1)
+        self.reject(DECL+'''fn probe()->Error!void { mut heap = system_allocator() unsafe {
+            mut dst=try buffer_reserve(Buffer(u8),mut heap,1)
+            '''+OPEN+'''let b=try buffer_reserve(u8,mut a,1)
             try buffer_push(mut dst,move b) print(dst.len) return
         } }''')
 

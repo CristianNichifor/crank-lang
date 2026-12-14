@@ -2,7 +2,8 @@
 import "base:mem"
 
 fn main() -> mem.Error!void {
-    mut items = try buffer_reserve(i32, 3)
+    mut heap = system_allocator()
+    mut items = try buffer_reserve(i32, mut heap, 3)
     buffer_swap_remove(mut items, 0)
     return
 }

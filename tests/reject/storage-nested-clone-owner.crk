@@ -4,7 +4,8 @@ import "base:mem"
 type Item { n: i32, bytes: Buffer(u8) }
 type Row { items: Buffer(Item) }
 fn main() -> mem.Error!void {
-    let rows = try buffer_reserve(Row, 1)
-    let copy = try clone(rows)
+    mut heap = system_allocator()
+    let rows = try buffer_reserve(Row, mut heap, 1)
+    let copy = try clone(mut heap, rows)
     return
 }

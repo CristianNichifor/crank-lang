@@ -67,14 +67,15 @@ fn collisions() -> ProgramError!i32 {
 }
 
 fn owning() -> ProgramError!i32 {
+    mut heap = system_allocator()
     mut m = try map.new(Buffer(u8), 4)
     for id in 0..6 {
-        try map.add(mut m, key(id), try buffer_fill(3, id as u8))
+        try map.add(mut m, key(id), try buffer_fill(mut heap, 3, id as u8))
     }
     let before = live_allocations()
-    map.add(mut m, key(3), try buffer_fill(3, 9 as u8)) catch print("duplicate, live same", live_allocations() == before)
+    map.add(mut m, key(3), try buffer_fill(mut heap, 3, 9 as u8)) catch print("duplicate, live same", live_allocations() == before)
     let bad = [2]u8 { 255, 0 }
-    map.add(mut m, bad, try buffer_fill(3, 9 as u8)) catch print("invalid key, live same", live_allocations() == before)
+    map.add(mut m, bad, try buffer_fill(mut heap, 3, 9 as u8)) catch print("invalid key, live same", live_allocations() == before)
     assert_eq(map.len(mut m), 6)
     assert(map.contains(mut m, key(5)))
     assert(!map.contains(mut m, bad))

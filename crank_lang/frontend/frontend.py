@@ -294,13 +294,23 @@ def _literal_bytes(node):
 OS_INTRINSIC_MEMBERS = {"args", "env"}
 OS_INTRINSICS = {"os." + member for member in OS_INTRINSIC_MEMBERS}
 TYPE_OPERAND_POSITIONS = {"buffer": 0, "buffer_reserve": 0, "slab_reserve": 0, "arena_reserve": 1, "allocator_reserve": 1,
-                          "closure_env_read": 1, "int.truncate": 0, "load_le": 1, "store_le": 1}
+                          "allocator_buffer": 1, "allocator_slab_reserve": 1, "closure_env_read": 1, "int.truncate": 0, "load_le": 1, "store_le": 1}
+# The builtins that make fresh storage, with the allocator's place among the arguments: after the
+# type, before the values. The operation beside each name is the IR's, for any provider but the
+# system heap (ir/allocator_lowering.py).
+ALLOCATOR_FORMS = {"buffer": "allocator_buffer", "buffer_fill": "allocator_buffer_fill", "buffer_reserve": "allocator_reserve",
+                   "clone": "allocator_clone", "slab_reserve": "allocator_slab_reserve"}
+ALLOCATOR_NAMES = {operation: name for name, operation in ALLOCATOR_FORMS.items()}
+ALLOCATOR_POSITIONS = {"buffer": 1, "buffer_fill": 0, "buffer_reserve": 1, "clone": 0, "slab_reserve": 1}
+_ALLOCATING_CALLS = {"buffer": "buffer(T, mut allocator, length)", "buffer_fill": "buffer_fill(mut allocator, length, value)",
+                     "buffer_reserve": "buffer_reserve(T, mut allocator, capacity)", "clone": "clone(mut allocator, value)",
+                     "slab_reserve": "slab_reserve(T, mut allocator, capacity)"}
 ALLOCATOR_TYPES = {"Arena", "NativeAllocator", "Allocator", "SystemAllocator"}
 # Traps that all four backends report, so a test may expect them. The others
 # are interpreter limits (R001, R003, R099) and interpreter-only raw pointer checks.
 PORTABLE_TRAPS = ("R002", "R004", "R005", "R006", "R010", "R011", "R030", "R031")
-ALLOCATOR_INTRINSICS = {"native_allocator", "system_allocator", "allocator_reserve", "allocator_bytebuf_with_capacity",
-                        "allocator_read_stdin", "allocator_read_file"}
+ALLOCATOR_INTRINSICS = {"native_allocator", "system_allocator", "allocator_bytebuf_with_capacity",
+                        "allocator_read_stdin", "allocator_read_file"} | set(ALLOCATOR_FORMS.values())
 # Host handle primitives behind core.fs and core.io (HOST-ABI.md file_* and read imports).
 HOST_FILE_INTRINSICS = frozenset({"host_file_open", "host_file_read", "host_file_write", "host_file_close", "host_stdin_read",
                                   "host_dir_open", "host_dir_open_file", "host_dir_list"})
@@ -4342,6 +4352,65 @@ class Checker(ViewTypes):
         result = Ty(ty.name, self.substitute(ty.elem, mapping) if ty.elem else None, size,
                     tuple(self.substitute(arg, mapping) for arg in ty.args))
         return self.resolve_data_type(result, self.current) if result.args else result
+    def allocation_authority(self, target):
+        """Check the allocator of a call, written `mut name`, and note its provider for the IR."""
+        if target.kind != "prefix" or target.value != "mut" or target.children[0].kind != "name":
+            self.fail("E172", "Allocation authority must be an explicit mutable direct name", target,
+                      "Declare mut heap = system_allocator(), or take a parameter allocator: mut Allocator.")
+        source = target.children[0]
+        provider = self.expr(source)
+        if provider.name not in ALLOCATOR_TYPES:
+            self.fail("E172", "Expected SystemAllocator, Arena or borrowed Allocator", source)
+        self.mutable(source, owning_ok=True)
+        target.attrs["allocator_provider_type"] = provider
+
+    def element_operand(self, name, operand):
+        """The element type a storage builtin is given: T, Item or an applied type such as Buffer(u8)."""
+        if operand.kind == "call":
+            element = self.resolve_data_type(type_operand(operand), operand)
+            self.valid_type(element, operand, allow_slice=True)
+            operand.kind, operand.value, operand.children = "name", element.name, []
+            operand.attrs["comptime_type"] = element
+        if operand.kind != "name": self.fail("E108", f"{name} expects an element type", operand, f"Write {_ALLOCATING_CALLS[name]}." if name in _ALLOCATING_CALLS else None)
+        return operand.attrs.get("comptime_type", Ty(operand.value))
+
+    def allocating_call(self, name, args, n):
+        """buffer, buffer_fill, buffer_reserve, clone and slab_reserve: fresh storage from a named allocator."""
+        form, at = _ALLOCATING_CALLS[name], ALLOCATOR_POSITIONS[name]
+        arity = 2 if name == "clone" else 3
+        if len(args) != arity:
+            named = any(arg.kind == "prefix" and arg.value == "mut" for arg in args)
+            self.fail("E108", f"{name} expects {arity} arguments" if named else f"{name} names no allocator", n,
+                      f"Write {form}, with mut heap = system_allocator() or the caller's allocator: mut Allocator.")
+        if name == "buffer" and (args[0].kind != "name" or (args[0].value not in NUMBERS and args[0].value not in self.generics
+                                                           and not (self.distinct and self.numeric_distinct(args[0].value)))):
+            self.fail("E108", "buffer expects a numeric type", args[0],
+                      "For another element type, buffer_reserve(T, mut allocator, capacity) starts empty and buffer_fill(mut allocator, length, value) copies a value.")
+        element = self.element_operand(name, args[0]) if at else None
+        if name == "buffer_reserve" and self.buffer_element_kind(element, site=args[0]) not in {"owning", "copy", "dependent"}:
+            self.fail("E122", "buffer_reserve requires a copyable or eligible owning element type", args[0])
+        if name == "slab_reserve" and self.buffer_element_kind(element, site=args[0]) not in {"copy", "dependent"}:
+            self.fail("E246", "slab_reserve requires a copyable element type", args[0])
+        self.allocation_authority(args[at])
+        if name == "clone":
+            ty = self.expr(args[1])
+            if ty.name not in {"buffer", "slice"}: self.fail("E103", "clone requires a Buffer or a slice", n)
+            if is_slab(ty): self.fail("E243", "A Slab cannot be cloned: its ids would index the copy unchecked", n)
+            if ty.name == "slice":
+                if self.buffer_element_kind(ty.elem, site=args[1]) not in {"copy", "dependent"}:
+                    self.fail("E122", "clone requires a slice of copyable elements", args[1])
+                ty = Ty("buffer", ty.elem)
+            if self.contains_owning_buffer(ty):
+                self.fail("E122", "clone requires a buffer of copyable elements", args[1])
+            return Ty("error", ty)
+        count = args[at + 1]
+        self.expect_type(Ty("usize"), self.expr(count), count)
+        if name == "buffer_fill":
+            element = self.expr(args[2])
+            if self.buffer_element_kind(element, site=args[2]) not in {"copy", "dependent"}:
+                self.fail("E122", f"buffer_fill requires a concrete copyable element, found {element}", args[2])
+        return Ty("error", slab_type(element) if name == "slab_reserve" else Ty("buffer", element))
+
     def os_call(self, name, args, n):
         """os.args(host, mut alloc) / os.env(host, mut alloc, name): the Host proves the
         authority and the allocator owns the result. The Host is checked, then erased
@@ -4361,15 +4430,7 @@ class Checker(ViewTypes):
             args = args[1:]
         elif len(args) != arity - 1:
             self.fail("E108", f"{name} expects an allocator" + ("" if name == "os.args" else " and a name"), n)
-        target = args[0]
-        if target.kind != "prefix" or target.value != "mut" or target.children[0].kind != "name":
-            self.fail("E172", "Allocation authority must be an explicit mutable direct name", target)
-        source = target.children[0]
-        provider = self.expr(source)
-        if provider.name not in ALLOCATOR_TYPES:
-            self.fail("E172", "Expected SystemAllocator, Arena or borrowed Allocator", source)
-        self.mutable(source, owning_ok=True)
-        target.attrs["allocator_provider_type"] = provider
+        self.allocation_authority(args[0])
         if name == "os.env":
             key = self.expr(args[1], readonly_slice=True)
             if key != Ty("str"): self.expect_type(Ty("slice", Ty("u8")), key, args[1])
@@ -4467,6 +4528,8 @@ class Checker(ViewTypes):
             from crank_lang.frontend.c_interop import check_c_operation
             return check_c_operation(self, n, name[len("@c."):], args)
         if name in ALLOCATOR_INTRINSICS:
+            for form, operation in ALLOCATOR_FORMS.items():
+                if name == operation: self.fail("E204", f"{name} is not a function", n, f"Write {_ALLOCATING_CALLS[form]}.")
             if name == "native_allocator":
                 if not self.unsafe_depth: self.fail("E210", "native_allocator requires lexical unsafe", n)
                 self.unsafe_operations += 1
@@ -4480,21 +4543,13 @@ class Checker(ViewTypes):
             in_core = self.current is not None and bool(self.current.attrs.get("core_module"))
             # core.io and core.fs name the errors for a failed read and for input that does not fit.
             causes = args[-2:] if name == "allocator_read_file" or (name == "allocator_read_stdin" and in_core and len(args) > 1) else []
-            arity = {"allocator_reserve": 3, "allocator_read_stdin": 1, "allocator_read_file": 2}.get(name, 2) + len(causes)
+            arity = {"allocator_read_stdin": 1, "allocator_read_file": 2}.get(name, 2) + len(causes)
             if name == "allocator_read_file" and not in_core:
                 self.fail("E204", f"{name} is reserved to core.* modules", n, "Use core.fs with the host.files capability.")
             if name == "allocator_read_stdin" and "IO" not in self.caps and not in_core:
                 self.fail("E140", f"{name} requires using IO or a with IO block", n)
             if len(args) != arity: self.fail("E108", f"{name} expects {arity} arguments", n)
-            target = args[0]
-            if target.kind != "prefix" or target.value != "mut" or target.children[0].kind != "name":
-                self.fail("E172", "Allocation authority must be an explicit mutable direct name", target)
-            source = target.children[0]
-            provider = self.expr(source)
-            if provider.name not in ALLOCATOR_TYPES:
-                self.fail("E172", "Expected SystemAllocator, Arena or borrowed Allocator", source)
-            self.mutable(source, owning_ok=True)
-            target.attrs["allocator_provider_type"] = provider
+            self.allocation_authority(args[0])
             if name in {"allocator_read_stdin", "allocator_read_file"}:
                 if name == "allocator_read_file": self.expect_type(Ty("i32"), self.expr(args[1]), args[1])
                 if not causes: return Ty("error", Ty("buffer", Ty("u8")))
@@ -4503,13 +4558,6 @@ class Checker(ViewTypes):
                 if not all(cause.kind == "variant" or "enum_constructor" in cause.attrs for cause in causes) or not self.records[error.name].attrs.get("error_enum"):
                     self.fail("E103", f"{name} expects two error enum constructors", causes[0])
                 return Ty("error", Ty("buffer", Ty("u8")), error)
-            if name == "allocator_reserve":
-                if args[1].kind != "name": self.fail("E108", "allocator_reserve expects an element type", args[1])
-                element = args[1].attrs.get("comptime_type", Ty(args[1].value))
-                if self.buffer_element_kind(element, site=args[1]) not in {"owning", "copy", "dependent"}:
-                    self.fail("E122", "allocator_reserve requires storable elements", args[1])
-                self.expect_type(Ty("usize"), self.expr(args[2]), args[2])
-                return Ty("error", Ty("buffer", element))
             self.expect_type(Ty("usize"), self.expr(args[1]), args[1])
             return Ty("error", Ty("ByteBuf"))
         if name in ARENA_INTRINSICS:
@@ -4547,8 +4595,7 @@ class Checker(ViewTypes):
             self.expect_type(Ty("Arena"), self.expr(place), place)
             self.mutable(place, owning_ok=True)
             if name == "arena_reserve":
-                if args[1].kind != "name": self.fail("E108", "arena_reserve expects an element type", args[1])
-                element = args[1].attrs.get("comptime_type", Ty(args[1].value))
+                element = self.element_operand(name, args[1])
                 if self.buffer_element_kind(element, site=args[1]) not in {"owning", "copy", "dependent"}:
                     self.fail("E122", "arena_reserve requires storable elements", args[1])
                 self.expect_type(Ty("usize"), self.expr(args[2]), args[2])
@@ -4585,29 +4632,8 @@ class Checker(ViewTypes):
             if ty.name not in {"array", "buffer", "slice"}: self.fail("E103", "view requires array-like storage", n)
             self.require_viewable(ty, n)
             return Ty("slice", ty.elem)
-        if name == "buffer":
-            if len(args) != 2 or args[0].kind != "name" or (args[0].value not in NUMBERS and args[0].value not in self.generics
-                                                            and not (self.distinct and self.numeric_distinct(args[0].value))):
-                self.fail("E108", "buffer expects a numeric type and a length", n,
-                          "For another element type, buffer_reserve(T, capacity) starts empty and buffer_fill(length, value) copies a value.")
-            self.expect_type(Ty("usize"), self.expr(args[1]), args[1])
-            return Ty("error", Ty("buffer", Ty(args[0].value)))
-        if name == "buffer_fill":
-            if len(args) != 2:
-                self.fail("E108", "buffer_fill expects a length and an initial value", n)
-            self.expect_type(Ty("usize"), self.expr(args[0]), args[0])
-            element = self.expr(args[1])
-            if self.buffer_element_kind(element, site=args[1]) not in {"copy", "dependent"}:
-                self.fail("E122", f"buffer_fill requires a concrete copyable element, found {element}", args[1])
-            return Ty("error", Ty("buffer", element))
-        if name == "slab_reserve":
-            if len(args) != 2 or args[0].kind != "name":
-                self.fail("E108", "slab_reserve expects an element type and a capacity", n)
-            element = args[0].attrs.get("comptime_type", Ty(args[0].value))
-            if self.buffer_element_kind(element, site=args[0]) not in {"copy", "dependent"}:
-                self.fail("E246", "slab_reserve requires a copyable element type", args[0])
-            self.expect_type(Ty("usize"), self.expr(args[1]), args[1])
-            return Ty("error", slab_type(element))
+        if name in ALLOCATOR_FORMS:
+            return self.allocating_call(name, args, n)
         if name in {"slab_push", "slab_clear"}:
             if len(args) != (2 if name == "slab_push" else 1):
                 self.fail("E108", f"{name} expects a mutable slab" + (" and an item" if name == "slab_push" else ""), n)
@@ -4634,14 +4660,6 @@ class Checker(ViewTypes):
             n.kind, n.value, n.children = "cast", None, [args[0]]
             n.attrs["type"] = Ty("usize"); n.attrs["id_index"] = True
             return Ty("usize")
-        if name == "buffer_reserve":
-            if len(args) != 2 or args[0].kind != "name":
-                self.fail("E108", "buffer_reserve expects an element type and a capacity", n)
-            element = args[0].attrs.get("comptime_type", Ty(args[0].value))
-            if self.buffer_element_kind(element, site=args[0]) not in {"owning", "copy", "dependent"}:
-                self.fail("E122", "buffer_reserve requires a copyable or eligible owning element type", args[0])
-            self.expect_type(Ty("usize"), self.expr(args[1]), args[1])
-            return Ty("error", Ty("buffer", element))
         if name == "buffer_capacity":
             if len(args) != 1:
                 self.fail("E108", "buffer_capacity expects one buffer", n)
@@ -4697,18 +4715,6 @@ class Checker(ViewTypes):
                     self.mark_settled_read(args[2], ty.elem, self.shared_roots(place))
                 return ty.elem
             return Ty("error", VOID)
-        if name == "clone":
-            if len(args) != 1: self.fail("E108", "clone expects one buffer or slice", n)
-            ty = self.expr(args[0])
-            if ty.name not in {"buffer", "slice"}: self.fail("E103", "clone requires a Buffer or a slice", n)
-            if is_slab(ty): self.fail("E243", "A Slab cannot be cloned: its ids would index the copy unchecked", n)
-            if ty.name == "slice":
-                if self.buffer_element_kind(ty.elem, site=args[0]) not in {"copy", "dependent"}:
-                    self.fail("E122", "clone requires a slice of copyable elements", args[0])
-                ty = Ty("buffer", ty.elem)
-            if self.contains_owning_buffer(ty):
-                self.fail("E122", "clone requires a buffer of copyable elements", args[0])
-            return Ty("error", ty)
         if name == "bytes_move":
             if len(args) != 4: self.fail("E108", "bytes_move expects a mutable []u8, a start, an end and a destination", n)
             self.read_into_view(name, args[0])

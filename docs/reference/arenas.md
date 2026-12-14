@@ -62,7 +62,8 @@ releases the backing allocation after its children have been released.
 Failed allocations and growth preserve the old initialized prefix, descriptor
 and bump position. Growing a buffer stages the new slab in its original domain,
 then releases the old slab only after success. Both slabs therefore consume
-bump space until reset. `clone` produces independent default-domain storage.
+bump space until reset. `clone(mut heap, value)` copies out of the arena, and
+`clone(mut a, value)` into it.
 
 There are eight live arena slots per instance. Tokens use four slot bits and
 27 generation bits.

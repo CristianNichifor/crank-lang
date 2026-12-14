@@ -1,7 +1,7 @@
 import "base:mem"
 
 type Pair { first: i32, second: i32 }
-fn allocate() -> mem.Error!Buffer(u8) { return buffer(u8, 2) }
+fn allocate() -> mem.Error!Buffer(u8) { mut heap = system_allocator() return buffer(u8, mut heap, 2) }
 fn release(data: Buffer(u8)) -> usize { return data.len }
 fn checked_i32_add(value: i32) -> i32 { return value + 1 }
 fn type_0() -> Pair { return Pair {first: 7, second: 9} }

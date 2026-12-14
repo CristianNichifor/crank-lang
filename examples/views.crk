@@ -34,7 +34,8 @@ test "returned views preserve origins through calls and ranges" {
 }
 
 fn last_use() -> Error!void {
-    let data = try buffer(i32, 4)
+    mut heap = system_allocator()
+    let data = try buffer(i32, mut heap, 4)
     let borrowed = view(data)
     assert(live_allocations() == 1)
     assert(borrowed.len == 4)

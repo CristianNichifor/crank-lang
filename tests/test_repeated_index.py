@@ -27,7 +27,8 @@ fn store(nodes: mut Buffer(Node), a: usize, b: usize) -> usize {
 }
 
 fn main() -> Error!i32 {
-    mut nodes = try buffer_reserve(Node, 2)
+    mut heap = system_allocator()
+    mut nodes = try buffer_reserve(Node, mut heap, 2)
     try buffer_push(mut nodes, Node {left: 0, right: 0})
     let first = store(mut nodes, 0, 0)
     print(nodes[first].left, nodes[first].right)

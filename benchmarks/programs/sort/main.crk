@@ -78,11 +78,12 @@ fn report(sorted: []u32) {
 }
 
 fn run() -> Error!i32 using IO {
+    mut heap = system_allocator()
     let input = try read_stdin()
     let count = piece_count(input)
-    mut values = try buffer(u32, count)
+    mut values = try buffer(u32, mut heap, count)
     try parse(input, mut values)
-    mut scratch = try buffer(u32, count)
+    mut scratch = try buffer(u32, mut heap, count)
     radix_pass(values, mut scratch, 0)
     radix_pass(scratch, mut values, 8)
     radix_pass(values, mut scratch, 16)

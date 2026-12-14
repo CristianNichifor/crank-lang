@@ -14,7 +14,8 @@ fn fill(comptime T: Type, job: mut Job(T)) { job.cursor = over(T, view(job.scrat
 fn wrap(text: []u8) -> Out { return Out { entry: Entry { name: text, count: 1 }, tag: 1 } }
 
 fn main() -> mem.Error!void {
-    mut job = Job(u8) { cursor: Cursor(u8) { items: "ab" }, scratch: try clone(view("xyz")) }
+    mut heap = system_allocator()
+    mut job = Job(u8) { cursor: Cursor(u8) { items: "ab" }, scratch: try clone(mut heap, view("xyz")) }
     fill(u8, mut job)
     print(job.cursor.items[0])
 }

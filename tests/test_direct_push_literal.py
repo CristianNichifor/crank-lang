@@ -23,12 +23,13 @@ fn padded(items:mut Buffer(Padded))->Error!u32 {
     return items[0].value+items[0].tag as u32
 }
 fn run()->Error!usize {
-    mut nodes=try buffer_reserve(Node,2)
+    mut heap = system_allocator()
+    mut nodes=try buffer_reserve(Node,mut heap,2)
     mut counter:usize=0
     let first=fill(mut nodes,mut counter) catch 100
     let second=fill(mut nodes,mut counter) catch 100
     let full=fill(mut nodes,mut counter) catch 100
-    mut items=try buffer_reserve(Padded,1)
+    mut items=try buffer_reserve(Padded,mut heap,1)
     let p=padded(mut items) catch 0
     return nodes[0].left+nodes[0].right*10+nodes[1].left*1000+nodes[1].right*10000
         +(first+second*10+full)*1000000+counter*1000000000+(p as usize)*100000000000

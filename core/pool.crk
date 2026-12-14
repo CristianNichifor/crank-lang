@@ -29,10 +29,11 @@ pub type Pool(comptime T: Type) {
 }
 
 export fn new(comptime T: Type) -> mem.Error!Pool(T) {
+    mut heap = system_allocator()
     return Pool(T) {
         pool_id: identity_token(),
-        items: try buffer_reserve(Item(T), 0),
-        slots: try buffer_reserve(Slot, 0),
+        items: try buffer_reserve(Item(T), mut heap, 0),
+        slots: try buffer_reserve(Slot, mut heap, 0),
         free_head: 18446744073709551615,
         count: 0
     }

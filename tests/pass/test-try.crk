@@ -31,7 +31,8 @@ test "values of different error types" {
 }
 
 test "owners and early returns" {
-    mut data = try buffer_reserve(u8, 4)
+    mut heap = system_allocator()
+    mut data = try buffer_reserve(u8, mut heap, 4)
     defer print("cleaned", live_allocations() > 0)
     try buffer_push(mut data, 'a')
     let sum = try int.checked_add(data[0] as u32, 1)

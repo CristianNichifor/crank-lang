@@ -42,7 +42,8 @@ fn branches(value: i32, seen: mut i32) -> Error!void {
 }
 
 fn owner(size: usize, seen: mut i32) -> Error!void {
-    let bytes = try buffer(u8, size)
+    mut heap = system_allocator()
+    let bytes = try buffer(u8, mut heap, size)
     defer note(mut seen)
     seen += bytes.len as i32
 }
@@ -72,7 +73,8 @@ export extern "C" fn total(value: i32) -> i32 {
 }
 
 fn collect() -> Error!i32 {
-    mut items = try buffer_reserve(i32, 2)
+    mut heap = system_allocator()
+    mut items = try buffer_reserve(i32, mut heap, 2)
     try store(mut items, 7)
     try store(mut items, 8)
     mut counter = Counter { hits: 0 }

@@ -4,17 +4,18 @@ import "base:mem"
 error Error { include mem.Error, include pool.Error }
 
 fn exercise() -> Error!i32 {
+    mut heap = system_allocator()
     mut left = try pool.new(Buffer(u8))
     mut right = try pool.new(Buffer(u8))
-    let stale = try pool.insert(mut left, try buffer_fill(2, 17 as u8))
-    let foreign = try pool.insert(mut right, try buffer_fill(1, 29 as u8))
+    let stale = try pool.insert(mut left, try buffer_fill(mut heap, 2, 17 as u8))
+    let foreign = try pool.insert(mut right, try buffer_fill(mut heap, 1, 29 as u8))
     assert(!pool.contains(ref left, foreign))
     assert(!pool.contains(ref right, stale))
 
     let removed = try pool.remove(mut left, stale)
     assert(removed[0] == 17)
     assert(!pool.contains(ref left, stale))
-    let current = try pool.insert(mut left, try buffer_fill(3, 5 as u8))
+    let current = try pool.insert(mut left, try buffer_fill(mut heap, 3, 5 as u8))
     assert(!pool.contains(ref left, stale))
     assert(pool.contains(ref left, current))
     assert((try pool.get_ref(ref left, current))[2] == 5)

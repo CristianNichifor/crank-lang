@@ -32,7 +32,7 @@ merged), **designed** (a design, no code), **open** (no design or no work).
 | F3 | Enum variants with named fields, and destructuring in match arms | AST and diagnostic payloads for a compiler | **met**: #165, `tests/pass/variant-fields.crk` |
 | F4 | Labelled `break`/`continue`; call-site inference of comptime arguments | Parser and checker loops; generic calls without repeated type arguments | **met**: labels #146, inference #148 |
 | F5 | `Drop` and `MustConsume`; a token whose close can fail can be closed | Phase 2 exit rule (LANGUAGE-GAPS section 8) | **met**: `Drop` and `MustConsume` #150; an unclosed `File` is E331 #167 |
-| F6 | Explicit allocator arguments for every allocating intrinsic; `bounded` profile | MEMORY-DESIGN D3 and D5, phase 2 exit | partial: `bounded` profile and E740 #152; maps, sets and lists have `_in` forms that take an allocator. `buffer`, `buffer_fill`, `buffer_reserve`, `clone` and `slab_reserve` still take the system heap |
+| F6 | Explicit allocator arguments for every allocating intrinsic; `bounded` profile | MEMORY-DESIGN D3 and D5, phase 2 exit | partial: `bounded` profile and E740 #152; maps, sets and lists have `_in` forms that take an allocator. `buffer`, `buffer_fill`, `buffer_reserve`, `clone` and `slab_reserve` name their allocator. `bytebuf_with_capacity`, `read_stdin`, `base:pool` and `base:fixed_buffers` still take the system heap |
 | F7 | `IO` and `Stream` read real handles at run time | ROADMAP phase 2 exit; fields are still erased (SPEC.md, "Errors, capabilities, and allocation") | partial: `File` and `Stream` carry real handles #149; the fields of `IO` are still erased (SPEC.md, "Host capability tokens") |
 | F8 | Distinct types; `core:path` and `DirCap`/`FileCap` with directory listing; `Files` deprecated | Phase 3 file I/O; logic-flaw rows of LANGUAGE-GAPS 3.15 | partial: distinct types #144; `core:path`, `DirCap` and directory listing #156. Open: `FileCap`, writing below a `DirCap`, deprecating `Files` |
 | F9 | Capability effects enforced, not only reported | LANGUAGE-GAPS 3.15 (E3) | **met**: `[permissions]` in `crank.toml`, E410 and E414, #178 (SPEC.md, "Permissions per library") |
@@ -78,7 +78,7 @@ Started: B4, C1, C8, D4, D6. The other steps are open. Section 1 has the evidenc
 | --- | --- | --- | --- | --- |
 | B1 | `Drop`, `MustConsume`, one destruction order | none | `feat/cleanup-s1` | e |
 | B2 | `bounded` profile, E740 | none | `feat/profiles` | |
-| B3 | Explicit allocator arguments for `buffer`, `buffer_fill`, `clone` | B1 | none | e |
+| B3 | Explicit allocator arguments for `buffer`, `buffer_fill`, `clone`: done | B1 | none | e |
 | B4 | Debug line mapping; then R011 and trap locations (G5) | none | `feat/debug-lines` | d |
 | B5 | Returnable and containable arenas; `Box` | B1, B3 | `feat/slab-niche` (layout evidence) | e |
 | B6 | Thread-safe allocator variant | B3 | none | |

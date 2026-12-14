@@ -6,7 +6,7 @@ only actual arena dependencies become lifetime edges in binding metadata.
 """
 from collections import defaultdict, deque
 from dataclasses import dataclass, field
-from crank_lang.frontend.frontend import borrowed_type, ENV_POINTER, Fault, Ty, VOID, expression_children, ARENA_INTRINSICS, BUFFER_MUTATION_INTRINSICS, BYTEBUF_MUTATION_INTRINSICS, NUMERIC_INTRINSICS
+from crank_lang.frontend.frontend import ALLOCATOR_FORMS, TYPE_OPERAND_POSITIONS, borrowed_type, ENV_POINTER, Fault, Ty, VOID, expression_children, ARENA_INTRINSICS, BUFFER_MUTATION_INTRINSICS, BYTEBUF_MUTATION_INTRINSICS, NUMERIC_INTRINSICS
 from crank_lang.semantics.liveness import effective_live
 from crank_lang.semantics.ownership import owns
 
@@ -15,8 +15,9 @@ ELEMENT = ('element',)
 SUCCESS = ('success',)
 ARENA = ('arena',)
 AUTHORITY_TYPES = {'Arena', 'NativeAllocator', 'Allocator', 'SystemAllocator'}
-ALLOCATOR_INTRINSICS = {'system_allocator', 'allocator_reserve', 'allocator_bytebuf_with_capacity',
-                        'allocator_read_stdin', 'allocator_read_file', 'os.args', 'os.env'}
+_STORAGE_OPERATIONS = frozenset(ALLOCATOR_FORMS.values())
+ALLOCATOR_INTRINSICS = {'system_allocator', 'allocator_bytebuf_with_capacity',
+                        'allocator_read_stdin', 'allocator_read_file', 'os.args', 'os.env'} | _STORAGE_OPERATIONS
 MAX_PATHS = 8192
 MAX_UPDATES = 100000
 
@@ -558,12 +559,14 @@ class ArenaProvenance:
             if self.enforce and not constructor: fail(node, 'system_allocator must be immediately bound to a local authority')
             self.found.constructs |= frozenset({'system'})
             return Value()
-        if name in {'allocator_reserve', 'allocator_bytebuf_with_capacity', 'allocator_read_stdin', 'allocator_read_file', 'os.args', 'os.env'}:
+        if name in _STORAGE_OPERATIONS | {'allocator_bytebuf_with_capacity', 'allocator_read_stdin', 'allocator_read_file', 'os.args', 'os.env'}:
             source = args[0].children[0]
             if self.enforce and source.kind != 'name': fail(node, 'Allocator source must be a direct mutable authority name')
             value = self.expr(source, arena_operand=True)
             self.found.allocates_from |= self.provider_atoms(source.attrs['resolved'], value)
-            if name not in {'allocator_read_stdin', 'os.args'}: self.expr(args[2] if name == 'allocator_reserve' else args[1])
+            if name not in {'allocator_read_stdin', 'os.args'}:
+                for index, arg in enumerate(args[1:], 1):
+                    if index != TYPE_OPERAND_POSITIONS.get(name): self.expr(arg)
             return Value(prefix({SLAB: value.pv.get(ARENA, frozenset())}, SUCCESS))
         if name in {'arena', 'arena_from_slice', 'arena_from_address', 'native_allocator'}:
             self.found.constructs |= frozenset({'fixed' if name in {'arena_from_slice', 'arena_from_address'} else 'native' if name == 'native_allocator' else 'hosted'})

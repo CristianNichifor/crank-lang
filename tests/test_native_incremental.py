@@ -191,7 +191,7 @@ class NativeIncrementalTests(unittest.TestCase):
             import "base:mem"
             pub error StorageError { include mem.Error }
             export fn keep(comptime T:Type, value:T)->T {return value}
-            export fn allocate()->StorageError!Buffer(u8) {return try buffer(u8,1)}
+            export fn allocate()->StorageError!Buffer(u8) { mut heap = system_allocator() return try buffer(u8,mut heap,1)}
             export fn grow(value:mut Buffer(u8))->StorageError!void {
                 assert_eq(live_allocations(),3)
                 try buffer_grow(mut value,8)

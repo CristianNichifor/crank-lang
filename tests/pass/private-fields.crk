@@ -14,6 +14,7 @@ type Holder { account: Account, note: i32 }
 fn handoff(a: Account) -> Account { return move a }
 
 fn work() -> WorkError!i32 {
+    mut heap = system_allocator()
     mut a = try open(1, 10)
     try deposit(mut a, 5)
     assert(deposit(mut a, -1) == negative())
@@ -29,7 +30,7 @@ fn work() -> WorkError!i32 {
     assert(same(mut b, mut c))
     // Two buffers plus the stored account's buffer and the list slab.
     mut held = Holder {account: move c, note: 3}
-    mut rows = try buffer_reserve(Account, 1)
+    mut rows = try buffer_reserve(Account, mut heap, 1)
     try buffer_push(mut rows, try open(3, 1))
     mut list = try owned_list.new(Account)
     try owned_list.push(mut list, move b)

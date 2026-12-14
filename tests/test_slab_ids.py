@@ -25,7 +25,8 @@ fn fill(nodes: mut Slab(Node), n: u32)->Error!Id(Node) {
     return last
 }
 fn run()->Error!usize {
-    mut nodes=try slab_reserve(Node,4)
+    mut heap = system_allocator()
+    mut nodes=try slab_reserve(Node,mut heap,4)
     let last=try fill(mut nodes,3)
     nodes[last].left=7
     let first=try slab_push(mut nodes,Node{left:5,right:6})
@@ -46,7 +47,8 @@ STALE = '''
 import "base:mem"
 pub error Error { include mem.Error, include mem.SlabError }
 fn run()->Error!usize {
-    mut items=try slab_reserve(u32,2)
+    mut heap = system_allocator()
+    mut items=try slab_reserve(u32,mut heap,2)
     let a=try slab_push(mut items,3 as u32)
     let b=try slab_push(mut items,4 as u32)
     slab_clear(mut items)
@@ -82,7 +84,8 @@ fn check(nodes: mut Slab(Node), id: Id(Node)) -> usize {
     }
 }
 fn run()->Error!usize {
-    mut nodes=try slab_reserve(Node,64)
+    mut heap = system_allocator()
+    mut nodes=try slab_reserve(Node,mut heap,64)
     let root=try build(mut nodes,4)
     return check(mut nodes,root)+nodes.len*1000
 }
@@ -111,8 +114,9 @@ fn total(items: mut Slab(Item), head: Link)->usize {
 }
 fn bump(items: mut Slab(Item), id: Id(Item)) { items[id].value=items[id].value+1 }
 fn run()->Error!usize {
-    mut evens=try slab_reserve(Item,8)
-    mut odds=try slab_reserve(Item,3)
+    mut heap = system_allocator()
+    mut evens=try slab_reserve(Item,mut heap,8)
+    mut odds=try slab_reserve(Item,mut heap,3)
     mut even=Link.None
     mut odd=Link.None
     mut i:u32=0
@@ -141,7 +145,7 @@ export extern "C" fn probe()->usize {return run() catch 0}
 '''
 GRAPH_EXPECTED = (((((8 * 3 + 6) * 3 + 4) * 3 + 2) * 3 + 0) + ((5 * 3 + 3) * 3 + 1) * 1000
                   + 41 * 100000 + 2 * 10000000 + 6 * 100000000)
-PREFIX = 'import "base:mem"\nerror Error { include mem.Error, include mem.SlabError }\nfn run()->Error!usize { mut s=try slab_reserve(u32,2) let a=try slab_push(mut s,1 as u32) '
+PREFIX = 'import "base:mem"\nerror Error { include mem.Error, include mem.SlabError }\nfn run()->Error!usize { mut heap = system_allocator() mut s=try slab_reserve(u32,mut heap,2) let a=try slab_push(mut s,1 as u32) '
 
 
 class SlabTests(unittest.TestCase):
@@ -164,10 +168,10 @@ class SlabTests(unittest.TestCase):
         self.reject(STALE, ('E242',))
 
     def test_brand_rules_reject(self):
-        two = ('import "base:mem"\npub error Error { include mem.Error, include mem.SlabError }\nfn run()->Error!usize { mut s=try slab_reserve(u32,2) mut t=try slab_reserve(u32,2) '
+        two = ('import "base:mem"\npub error Error { include mem.Error, include mem.SlabError }\nfn run()->Error!usize { mut heap = system_allocator() mut s=try slab_reserve(u32,mut heap,2) mut t=try slab_reserve(u32,mut heap,2) '
                'let a=try slab_push(mut s,1 as u32) let b=try slab_push(mut t,2 as u32) ')
         link = ('import "base:mem"\npub error Error { include mem.Error, include mem.SlabError }\nenum Child { None, Some(Id(Node)) }\ntype Node { next: Child }\n'
-                'fn run()->Error!usize { mut s=try slab_reserve(Node,2) mut t=try slab_reserve(Node,2) '
+                'fn run()->Error!usize { mut heap = system_allocator() mut s=try slab_reserve(Node,mut heap,2) mut t=try slab_reserve(Node,mut heap,2) '
                 'let a=try slab_push(mut s,Node{next:Child.None}) let b=try slab_push(mut t,Node{next:Child.None}) ')
         tail = '\nexport extern "C" fn probe()->usize {return run() catch 0}\n'
         cases = (
@@ -180,9 +184,9 @@ class SlabTests(unittest.TestCase):
             (link + 'let c=try slab_push(mut s,Node{next:Child.Some(b)}) return 0 }', 'E241'),
             ('fn wipe(s: mut Slab(u32)) { slab_clear(mut s) }\n' + two + 'wipe(mut s) return s[a] as usize }', 'E242'),
             (two + 'mut n:usize=0 while n<2 { n=n+(s[a] as usize) slab_clear(mut s) } return n }', 'E242'),
-            ('fn make()->Error!Id(u32) { mut s=try slab_reserve(u32,1) return try slab_push(mut s,1 as u32) }\n'
+            ('fn make()->Error!Id(u32) { mut heap = system_allocator() mut s=try slab_reserve(u32,mut heap,1) return try slab_push(mut s,1 as u32) }\n'
              + two + 'let c=try make() return 0 }', 'E242'),
-            (two + 'mut c=a mut n:usize=0 while n<2 { mut u=try slab_reserve(u32,1) if n==1 {n=n+(u[c] as usize)} '
+            (two + 'mut c=a mut n:usize=0 while n<2 { mut u=try slab_reserve(u32,mut heap,1) if n==1 {n=n+(u[c] as usize)} '
              'c=try slab_push(mut u,1 as u32) n=n+1 } return n }', ('E240', 'E242')),
         )
         for source, code in cases:
@@ -191,7 +195,7 @@ class SlabTests(unittest.TestCase):
 
     def test_proven_indexes_lose_their_check_and_no_other(self):
         source = TREE.replace('return check(mut nodes,root)+nodes.len*1000',
-                              'mut plain=try buffer_reserve(usize,1) try buffer_push(mut plain,nodes.len)\n'
+                              'mut plain=try buffer_reserve(usize,mut heap,1) try buffer_push(mut plain,nodes.len)\n'
                               '    return check(mut nodes,root)+plain[0]*1000')
         ir = self.compile(source)
         seen = []
@@ -233,7 +237,7 @@ class SlabTests(unittest.TestCase):
         from crank_lang.ir.ir_verify import verify_ir
         for proof, slab in (('trust-me', True), ('slab-brand', False)):
             ir = self.compile(TREE.replace('return check(mut nodes,root)+nodes.len*1000',
-                                           'mut plain=try buffer_reserve(usize,1) try buffer_push(mut plain,nodes.len)\n'
+                                           'mut plain=try buffer_reserve(usize,mut heap,1) try buffer_push(mut plain,nodes.len)\n'
                                            '    return check(mut nodes,root)+plain[0]*1000'))
             marked = []
 
@@ -256,16 +260,16 @@ class SlabTests(unittest.TestCase):
     def test_ids_are_not_numbers(self):
         for body, code in (
                 ('return s[0]', 'E240'),
-                ('let b=try buffer_reserve(u32,1) return b[a] as usize', 'E240'),
+                ('let b=try buffer_reserve(u32, mut heap,1) return b[a] as usize', 'E240'),
                 ('return (a as usize)', 'E249'),
                 ('let b:Id(u32)=1 return 0', 'E103'),
                 ('return id_index(a+a)', 'E249'),
                 ('try buffer_push(mut s,1 as u32) return 0', 'E247'),
-                ('let o=try slab_reserve(ByteBuf,1) return 0', 'E246'),
-                ('mut b=try buffer_reserve(u32,1) slab_clear(mut b) return 0', 'E247'),
+                ('let o=try slab_reserve(ByteBuf, mut heap,1) return 0', 'E246'),
+                ('mut b=try buffer_reserve(u32, mut heap,1) slab_clear(mut b) return 0', 'E247'),
                 ('return id_index(1 as u32)', 'E248'),
                 ('print(a) return 0', 'E249'),
-                ('let c=try clone(s) return c.len', 'E243'),
+                ('let c=try clone(mut heap, s) return c.len', 'E243'),
                 ('return buffer_capacity(s)', 'E247'),
                 ('let v=s[0..1] return v.len', 'E243')):
             with self.subTest(body=body):
@@ -295,7 +299,8 @@ fn back(b: Back)->usize {
     match b { Back.At(id) { return id_index(id)+20 } Back.Absent { return 3 } }
 }
 fn run()->Error!usize {
-    mut items=try slab_reserve(Item,3)
+    mut heap = system_allocator()
+    mut items=try slab_reserve(Item,mut heap,3)
     let zero=try slab_push(mut items,Item{value:1,next:Link.None,prev:Back.Absent})
     let one=try slab_push(mut items,Item{value:2,next:Link.Some(zero),prev:Back.At(zero)})
     let top=try slab_push(mut items,Item{value:3,next:Link.Some(one),prev:Back.Absent})
@@ -304,7 +309,7 @@ fn run()->Error!usize {
     if extra==zero {full=1}
     items[zero].next=Link.Some(top)
     items[top].prev=Back.At(top)
-    mut rings=try slab_reserve(Ring,2)
+    mut rings=try slab_reserve(Ring,mut heap,2)
     let r0=try slab_push(mut rings,Ring.End)
     let r1=try slab_push(mut rings,Ring.To(r0))
     let pair=Pair{a:items[zero].next,b:items[top].prev}
@@ -326,7 +331,8 @@ import "base:mem"
 pub error Error { include mem.Error, include mem.SlabError }
 enum Link { None, Some(Id(u32)) }
 fn run()->Error!usize {
-    mut s=try slab_reserve(u32,2)
+    mut heap = system_allocator()
+    mut s=try slab_reserve(u32,mut heap,2)
     let a=try slab_push(mut s,1 as u32)
     let b=try slab_push(mut s,2 as u32)
     mut n:usize=0
@@ -341,7 +347,7 @@ export extern "C" fn probe()->usize {return run() catch 0}
 CAP = '''
 import "base:mem"
 pub error Error { include mem.Error }
-fn fits(n: usize)->Error!usize { mut s=try slab_reserve(u8,n) return s.len+1 }
+fn fits(n: usize)->Error!usize { mut heap = system_allocator() mut s=try slab_reserve(u8,mut heap,n) return s.len+1 }
 export extern "C" fn probe()->usize {
     return (fits(8) catch 0)+(fits(67108865) catch 0)*10+(fits(4294967295) catch 0)*100
         +(fits(4294967296) catch 0)*1000

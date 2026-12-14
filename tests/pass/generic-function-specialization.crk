@@ -43,7 +43,8 @@ fn status(bad: bool) -> Error!i32 {
     return 17
 }
 fn owned(bad: bool) -> Error!i32 {
-    let data = try buffer(u8, 3)
+    mut heap = system_allocator()
+    let data = try buffer(u8, mut heap, 3)
     return inspect_owned(Buffer(u8), hold(Buffer(u8), move data), try status(bad))
 }
 export extern "C" fn probe(bad: bool) -> i32 {

@@ -5,6 +5,7 @@ import "base:mem"
 type Item { n: i32, bytes: Buffer(u8) }
 type Row { items: Buffer(Item) }
 fn main() -> mem.Error!void {
-    let rows = try buffer_fill(2, Row {items: try buffer_reserve(Item, 0)})
+    mut heap = system_allocator()
+    let rows = try buffer_fill(mut heap, 2, Row {items: try buffer_reserve(Item, mut heap, 0)})
     return
 }

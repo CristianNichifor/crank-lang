@@ -2,7 +2,8 @@ import "core:pool" as core_pool
 
 fn missing() -> core_pool.Error!void { fail core_pool.Error.InvalidHandle }
 fn bytes(value: u8) -> core_pool.Error!Buffer(u8) {
-    mut result = try buffer(u8, 1)
+    mut heap = system_allocator()
+    mut result = try buffer(u8, mut heap, 1)
     result[0] = value
     return move result
 }

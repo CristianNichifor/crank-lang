@@ -27,7 +27,8 @@ impl drop.Drop for Guard {
 fn eat(bytes: Buffer(u8)) {}
 
 fn work(early: bool) -> Error!void {
-    let bytes = try clone(view("abc"))
+    mut heap = system_allocator()
+    let bytes = try clone(mut heap, view("abc"))
     let all = view(bytes)
     let guard = Guard { entry: Entry { name: all, count: 1 } }
     if early {
@@ -55,7 +56,8 @@ impl drop.Drop for Guard {
 fn eat(bytes: Buffer(u8)) {}
 
 fn work(early: bool) -> Error!void {
-    let bytes = try clone(view("abc"))
+    mut heap = system_allocator()
+    let bytes = try clone(mut heap, view("abc"))
     let all = view(bytes)
     let guard = Guard { name: all }
     if early {
@@ -81,7 +83,8 @@ type Job { part: Part, scratch: [4]u8 }
 fn entry_of(text: []u8) -> Entry { return Entry { name: text, count: 1 } }
 
 fn make() -> Error!Job {
-    mut job = Job { part: Part { entry: entry_of("s"), data: try clone(view("d")) }, scratch: [4]u8 { 1, 2, 3, 4 } }
+    mut heap = system_allocator()
+    mut job = Job { part: Part { entry: entry_of("s"), data: try clone(mut heap, view("d")) }, scratch: [4]u8 { 1, 2, 3, 4 } }
     job.part.entry = entry_of(job.scratch[0..])
     return move job
 }
@@ -111,7 +114,8 @@ type Job { guard: Guard, bytes: Buffer(u8) }
 fn entry_of(text: []u8) -> Entry { return Entry { name: text, count: 1 } }
 
 fn main() -> Error!void {
-    mut job = Job { guard: Guard { entry: entry_of("s") }, bytes: try clone(view("abc")) }
+    mut heap = system_allocator()
+    mut job = Job { guard: Guard { entry: entry_of("s") }, bytes: try clone(mut heap, view("abc")) }
     job.guard.entry = entry_of(view(job.bytes))
 }
 '''
@@ -125,7 +129,8 @@ type Entry { name: []u8, count: u64 }
 type Job { entry: Entry, bytes: Buffer(u8) }
 
 fn main() -> Error!void {
-    mut job = Job { entry: Entry { name: "s", count: 1 }, bytes: try clone(view("abc")) }
+    mut heap = system_allocator()
+    mut job = Job { entry: Entry { name: "s", count: 1 }, bytes: try clone(mut heap, view("abc")) }
     let alias = mut job
     print(alias.bytes[0])
 }
@@ -137,7 +142,8 @@ error Error { include mem.Error }
 type Entry { name: []u8, bytes: Buffer(u8) }
 
 fn main() -> Error!void {
-    mut entry = Entry { name: "s", bytes: try clone(view("abc")) }
+    mut heap = system_allocator()
+    mut entry = Entry { name: "s", bytes: try clone(mut heap, view("abc")) }
     let alias = mut entry
     print(alias.bytes[0])
 }

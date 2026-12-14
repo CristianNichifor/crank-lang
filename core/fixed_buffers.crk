@@ -10,7 +10,8 @@ pub type FixedBuffer(comptime T: Type) {
 
 // Each slot receives an independent copy of the seed value.
 export fn filled(comptime T: Type, count: usize, seed: T) -> mem.Error!FixedBuffer(T) {
-    let storage = try buffer_fill(count, seed)
+    mut heap = system_allocator()
+    let storage = try buffer_fill(mut heap, count, seed)
     return FixedBuffer(T) { storage: move storage }
 }
 

@@ -109,14 +109,16 @@ class ScalarCContractTests(ScalarCTestCase):
         self.reject('''import "base:mem"
 error Error { include mem.Error }
 fn consume(b:Buffer(u8)) {} fn main()->Error!void {
-            let b=try buffer(u8,1)
+            mut heap = system_allocator()
+            let b=try buffer(u8,mut heap,1)
             unsafe {consume(move b)}
             print(b.len)
         }''')
         self.reject('''import "base:mem"
 error Error { include mem.Error }
 fn visit(s:mut []u8)->Error!void {
-            unsafe {let local=try buffer_fill(2,3 as u8) s=local}
+            mut heap = system_allocator()
+            unsafe {let local=try buffer_fill(mut heap,2,3 as u8) s=local}
             assert_eq(s[0],3) return
         }''', '[Ll]ifetime|[Oo]utlive|[Ee]xpir|[Bb]orrow|[Ss]torage')
         self.reject('''fn main() {
@@ -321,22 +323,24 @@ class NativeScalarCTests(ScalarCTestCase):
 error Error { include mem.Error, Expected = "expected" }
 fn fail_now()->Error!void {fail Error.Expected}
             fn returns()->Error!i32 {
-                let outer=try buffer(u8,2)
+                mut heap = system_allocator()
+                let outer=try buffer(u8,mut heap,2)
                 defer assert_eq(outer.len,2)
                 defer print("outer")
                 unsafe {
-                    let inner=try buffer(u8,3)
+                    let inner=try buffer(u8,mut heap,3)
                     defer assert_eq(inner.len,3)
                     defer print("inner")
                     return 7
                 }
             }
             fn errors()->Error!void {
-                let b=try buffer(u8,1)
+                mut heap = system_allocator()
+                let b=try buffer(u8,mut heap,1)
                 defer assert_eq(b.len,1)
                 defer print("error outer")
                 unsafe {
-                    let inner=try buffer(u8,2)
+                    let inner=try buffer(u8,mut heap,2)
                     defer assert_eq(inner.len,2)
                     defer print("error inner")
                     try fail_now()
@@ -344,13 +348,14 @@ fn fail_now()->Error!void {fail Error.Expected}
                 return
             }
             fn main()->Error!i32 {
+                mut heap = system_allocator()
                 assert_eq(try returns(),7)
                 assert_eq(live_allocations(),0)
                 errors() catch print("caught")
                 assert_eq(live_allocations(),0)
                 mut i=0
                 while i<3 {i+=1 unsafe {
-                    let b=try buffer(u8,1)
+                    let b=try buffer(u8,mut heap,1)
                     defer assert_eq(b.len,1)
                     defer print(i)
                     if i==1 {continue}
@@ -365,7 +370,8 @@ fn fail_now()->Error!void {fail Error.Expected}
     def test_unsafe_retains_outer_views_and_releases_fixed_backing_at_scope_exit(self):
         raw = '[96]u8{' + ','.join(['0'] * 96) + '}'
         self.native('import "base:mem"\nerror Error { include mem.ArenaError, include mem.Error }\nfn main()->Error!i32 {mut raw=' + raw + '''
-            let outer=try buffer_fill(3,7 as u8)
+            mut heap=system_allocator()
+            let outer=try buffer_fill(mut heap,3,7 as u8)
             let view=view(outer)
             unsafe {
                 let shadow=2
@@ -596,7 +602,8 @@ extern "C" fn combine(a:i32,b:i32,c:i32)->i32;
     def test_sanitized_guest_accepts_uninstrumented_foreign_object(self):
         obj = self.object('int32_t foreign_value(int32_t x) {return x+1;}')
         self.native(DECL + '''fn work()->Error!i32 {
-            let b=try buffer(u8,3) defer assert_eq(b.len,3)
+            mut heap = system_allocator()
+            let b=try buffer(u8,mut heap,3) defer assert_eq(b.len,3)
             unsafe {return foreign_value(b.len as i32)}
         }
         fn main()->i32 {let result=work() catch -1

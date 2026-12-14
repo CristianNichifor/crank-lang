@@ -32,7 +32,8 @@ fn try_insert(pool: mut core_pool.Pool(Buffer(u8)), offered: Buffer(u8)) -> Erro
     return
 }
 fn value(byte: u8) -> Error!Buffer(u8) {
-    mut result = try buffer(u8, 1)
+    mut heap = system_allocator()
+    mut result = try buffer(u8, mut heap, 1)
     result[0] = byte
     return move result
 }
@@ -78,7 +79,8 @@ import "base:mem"
 error Error { include mem.Error, include core_pool.Error }
 
 fn value(byte: u8) -> Error!Buffer(u8) {
-    mut result = try buffer(u8, 1)
+    mut heap = system_allocator()
+    mut result = try buffer(u8, mut heap, 1)
     result[0] = byte
     return move result
 }
@@ -133,14 +135,15 @@ import "base:mem"
 error Error { include mem.Error, include core_pool.Error }
 
 fn probe() -> Error!i32 {
+    mut heap = system_allocator()
     mut pool = try core_pool.new(Buffer(u8))
-    let first = try core_pool.insert(Buffer(u8), mut pool, try buffer(u8, 0))
+    let first = try core_pool.insert(Buffer(u8), mut pool, try buffer(u8, mut heap, 0))
     assert_eq(core_pool.len(Buffer(u8), pool), 1)
     assert_eq((try core_pool.get_ref(Buffer(u8), pool, first)).len, 0)
     let removed = try core_pool.remove(Buffer(u8), mut pool, first)
     assert_eq(removed.len, 0)
     assert(!core_pool.contains(Buffer(u8), pool, first))
-    let second = try core_pool.insert(Buffer(u8), mut pool, try buffer(u8, 0))
+    let second = try core_pool.insert(Buffer(u8), mut pool, try buffer(u8, mut heap, 0))
     assert(core_pool.contains(Buffer(u8), pool, second))
     assert(!core_pool.contains(Buffer(u8), pool, first))
     assert_eq((try core_pool.get_ref(Buffer(u8), pool, second)).len, 0)
@@ -178,7 +181,8 @@ pub error Error { include mem.Error, include core_pool.Error }
 
 fn missing() -> Error!void { fail Error.InvalidHandle }
 fn bytes(value: u8) -> Error!Buffer(u8) {
-    mut result = try buffer(u8, 1)
+    mut heap = system_allocator()
+    mut result = try buffer(u8, mut heap, 1)
     result[0] = value
     return move result
 }

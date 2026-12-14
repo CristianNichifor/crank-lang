@@ -9,6 +9,7 @@ type Out { entry: Entry, tag: u64 }
 fn wrap(text: []u8) -> Out { return Out { entry: Entry { name: text, count: 1 }, tag: 1 } }
 
 fn main() -> mem.Error!void {
-    mut outs = try buffer_reserve(Out, 2)
+    mut heap = system_allocator()
+    mut outs = try buffer_reserve(Out, mut heap, 2)
     print(outs.len)
 }

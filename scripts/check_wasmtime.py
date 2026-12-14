@@ -177,7 +177,7 @@ READONLY_INPUT_OUTPUT = b'readonly input 768 32399\n'
 READONLY_INPUT_SOURCE = '''import "base:mem"
 import "core:io"
 error Error { include mem.Error, include io.Error, Empty = "empty" }
-fn reserve(comptime T:Type,n:usize)->mem.Error!Buffer(T){return buffer_reserve(T,n)}
+fn reserve(comptime T:Type,n:usize)->mem.Error!Buffer(T){ mut heap = system_allocator() return buffer_reserve(T,mut heap,n)}
 fn head(values:[]Buffer(u8))->Error!ref Buffer(u8){
     if values.len==0 {fail Error.Empty}
     return ref values[0]
@@ -221,7 +221,7 @@ fn work()->Error!i32 {
     }
     assert_eq(try map.get(i32,mut table,view([1]u8{99})),2)
     mut list=try owned_list.with_capacity_in(Buffer(u8),mut a,0)
-    mut child=try allocator_reserve(mut a,u8,1) try buffer_push(mut child,11 as u8)
+    mut child=try buffer_reserve(u8,mut a,1) try buffer_push(mut child,11 as u8)
     try owned_list.push(Buffer(u8),mut list,move child)
     let item=try owned_list.pop(Buffer(u8),mut list) assert_eq(item[0],11 as u8)
     mut words=try set.create_in(mut a,1)

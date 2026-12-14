@@ -28,12 +28,14 @@ fn at(i: usize) -> usize {
 }
 // One initialized byte with spare capacity, so pushes through aliases succeed.
 fn row(n: i32) -> Error!Row {
-    mut cells = try buffer_reserve(u8, 4)
+    mut heap = system_allocator()
+    mut cells = try buffer_reserve(u8, mut heap, 4)
     try buffer_push(mut cells, 0)
     return Row {cells: move cells, n: n}
 }
 fn rows() -> Error!Buffer(Row) {
-    mut out = try buffer_reserve(Row, 4)
+    mut heap = system_allocator()
+    mut out = try buffer_reserve(Row, mut heap, 4)
     try buffer_push(mut out, try row(1))
     try buffer_push(mut out, try row(2))
     return move out
@@ -224,8 +226,9 @@ fn ok() -> Error!void { return }
     print(r.cells[0])
 }
 fn main() -> Error!void {
+    mut heap = system_allocator()
     mut r = try row(0)
-    mut other = try buffer(u8, 2)
+    mut other = try buffer(u8, mut heap, 2)
     fill(mut other, mut r)
     print(other[0])
     return

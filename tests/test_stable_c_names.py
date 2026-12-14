@@ -196,7 +196,8 @@ import project.left.{left, add}
 import project.right.{right, sum}
 error Error { include mem.Error, include mem.SlabError }
 fn main() -> Error!void {
-    mut nodes = try slab_reserve(Node, 2)
+    mut heap = system_allocator()
+    mut nodes = try slab_reserve(Node, mut heap, 2)
     let last = try add(mut nodes, 1, Link.End)
     let first = try add(mut nodes, 20, Link.Next { id: last })
     print(right(left(5)), sum(nodes, first))

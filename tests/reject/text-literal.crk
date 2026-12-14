@@ -2,4 +2,4 @@
 import "core:text"
 import "base:mem"
 
-fn main() -> mem.Error!void { let t = text.Text {bytes: try buffer(u8, 1)} return }
+fn main() -> mem.Error!void { mut heap = system_allocator() let t = text.Text {bytes: try buffer(u8, mut heap, 1)} return }

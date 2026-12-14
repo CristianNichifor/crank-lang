@@ -255,13 +255,14 @@ def verify_kernel(root):
     source.write_text('''import "base:mem"
 type Token { kind: u8, text: Buffer(u8) }
 fn scan(input: []u8) -> mem.Error!Buffer(Token) {
-    mut tokens = try buffer_reserve(Token, 8)
+    mut heap = system_allocator()
+    mut tokens = try buffer_reserve(Token, mut heap, 8)
     mut index: usize = 0
     while index < input.len {
         if input[index] == 32 { index += 1 continue }
         let start = index
         while index < input.len and input[index] != 32 { index += 1 }
-        mut text = try buffer(u8, index - start)
+        mut text = try buffer(u8, mut heap, index - start)
         mut offset: usize = 0
         while offset < text.len { text[offset] = input[start + offset] offset += 1 }
         mut kind: u8 = 1

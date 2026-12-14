@@ -27,7 +27,8 @@ fn whole(ps: ref Buffer(P), i: usize)->usize {
     return (p.a as usize)+(p.inner.y as usize)*1000+(inner.y as usize)*10000+(arr[1] as usize)*100000+t*1000000
 }
 fn run()->Error!usize {
-    mut ps=try buffer_reserve(P,2)
+    mut heap = system_allocator()
+    mut ps=try buffer_reserve(P,mut heap,2)
     try buffer_push(mut ps,P{a:1,inner:Inner{x:2,y:3},arr:[2]u8{4,5},tag:Tag.None})
     try buffer_push(mut ps,P{a:6,inner:Inner{x:7,y:8},arr:[2]u8{9,2},tag:Tag.Some(3)})
     let copied=whole(ps,1)
@@ -66,7 +67,8 @@ fn check(nodes: ref Slab(Node), id: Id(Node)) -> usize {
     }
 }
 fn run()->Error!usize {
-    mut nodes=try slab_reserve(Node,31)
+    mut heap = system_allocator()
+    mut nodes=try slab_reserve(Node,mut heap,31)
     let root=try build(mut nodes,4)
     return check(nodes,root)+nodes.len*1000
 }
@@ -108,7 +110,8 @@ fn sum(ps: ref Buffer(P))->usize {
     return s
 }
 fn run()->Error!usize {
-    mut ps=try buffer_reserve(P,2)
+    mut heap = system_allocator()
+    mut ps=try buffer_reserve(P,mut heap,2)
     try buffer_push(mut ps,P{a:1,inner:Inner{x:2,y:3},arr:[2]u8{4,5},tag:Tag.None})
     try buffer_push(mut ps,P{a:6,inner:Inner{x:7,y:8},arr:[2]u8{9,2},tag:Tag.Some(3)})
     let b=Box.Full(ps[1])
@@ -121,9 +124,10 @@ OWNING_FIELD = '''
 fn idx(rows: ref Buffer(Row))->i32 { let i=rows[1].inner let w=rows[0].inner.y return i.x*100+w }
 fn alias(rows: ref Buffer(Row))->i32 { mut s:i32=0 for r in rows { let i=r.inner s=s+i.x } return s }
 fn run()->Error!i32 {
-    mut rows=try buffer_reserve(Row,2)
-    try buffer_push(mut rows,Row{id:1,inner:Inner{x:2,y:3},bytes:try buffer_reserve(u8,1)})
-    try buffer_push(mut rows,Row{id:4,inner:Inner{x:5,y:6},bytes:try buffer_reserve(u8,1)})
+    mut heap = system_allocator()
+    mut rows=try buffer_reserve(Row,mut heap,2)
+    try buffer_push(mut rows,Row{id:1,inner:Inner{x:2,y:3},bytes:try buffer_reserve(u8,mut heap,1)})
+    try buffer_push(mut rows,Row{id:4,inner:Inner{x:5,y:6},bytes:try buffer_reserve(u8,mut heap,1)})
     let local=rows[0].inner
     return idx(rows)*10+alias(rows)+local.x*100000
 }

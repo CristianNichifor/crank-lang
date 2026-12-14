@@ -11,7 +11,7 @@ pub type TextBuilder {
 }
 
 export fn new(space: mut Allocator, capacity: usize) -> mem.Error!TextBuilder {
-    return TextBuilder { bytes: try allocator_reserve(mut space, u8, capacity) }
+    return TextBuilder { bytes: try buffer_reserve(u8, mut space, capacity) }
 }
 
 export fn len(builder: ref TextBuilder) -> usize {

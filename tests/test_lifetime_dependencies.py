@@ -114,8 +114,9 @@ class ScheduleTests(unittest.TestCase):
 error Error { include mem.Error }
 
 fn main() -> Error!void {
-    let b = try buffer(u8, 4)
-    let c = try buffer(u8, 2)
+    mut heap = system_allocator()
+    let b = try buffer(u8, mut heap, 4)
+    let c = try buffer(u8, mut heap, 2)
     let v = view(b)
     let w = v[1..3]
     print(c.len)
@@ -138,7 +139,8 @@ fn main() -> Error!void {
 error Error { include mem.Error }
 
 fn main() -> Error!void {
-    let b = try buffer(u8, 4)
+    mut heap = system_allocator()
+    let b = try buffer(u8, mut heap, 4)
     let v = view(b)
     if v.len > 1 {
         print(v[0])
@@ -161,8 +163,9 @@ fn show(s: []u8) -> void {
     return
 }
 fn main() -> Error!void {
-    let b = try buffer(u8, 4)
-    let c = try buffer(u8, 1)
+    mut heap = system_allocator()
+    let b = try buffer(u8, mut heap, 4)
+    let c = try buffer(u8, mut heap, 1)
     let v = view(b)
     defer show(v)
     print(c.len)
@@ -183,7 +186,8 @@ fn middle(s: []u8) -> []u8 {
     return s[1..3]
 }
 fn main() -> Error!void {
-    let b = try buffer(u8, 4)
+    mut heap = system_allocator()
+    let b = try buffer(u8, mut heap, 4)
     let m = middle(view(b))
     let n = middle(m)
     print(1)
@@ -203,9 +207,10 @@ error Error { include mem.Error }
 
 type Row { cells: Buffer(u8), n: i32 }
 fn main() -> Error!void {
-    mut rows = try buffer_reserve(Row, 2)
-    try buffer_push(mut rows, Row {cells: try buffer(u8, 2), n: 1})
-    let c = try buffer(u8, 1)
+    mut heap = system_allocator()
+    mut rows = try buffer_reserve(Row, mut heap, 2)
+    try buffer_push(mut rows, Row {cells: try buffer(u8, mut heap, 2), n: 1})
+    let c = try buffer(u8, mut heap, 1)
     let a = mut rows[0]
     let v = view(a.cells)
     print(c.len)
@@ -227,9 +232,10 @@ fn main() -> Error!void {
 error Error { include mem.Error }
 
 fn main() -> Error!void {
-    let a = try buffer(u8, 1)
-    let b = try buffer(u8, 2)
-    let c = try buffer(u8, 3)
+    mut heap = system_allocator()
+    let a = try buffer(u8, mut heap, 1)
+    let b = try buffer(u8, mut heap, 2)
+    let c = try buffer(u8, mut heap, 3)
     print(a.len + b.len + c.len)
     print(0)
     return

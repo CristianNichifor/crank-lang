@@ -57,7 +57,7 @@ class GenericFunctionTests(unittest.TestCase):
             (IDENTITY, 'fn f(x:Buffer(u8)) { let y=keep(Buffer(u8),move x) }', ('E160',)),
             ('fn rem(comptime T:Type,x:T,y:T)->T{return x%y}',
              'fn f(){let x=rem(f64,3.0,2.0)}', ('E103',)),
-            ('import "base:mem"\nerror Error { include mem.Error }\nfn fill(comptime T:Type,x:T)->Error!void{let b=try buffer_fill(1,x) return}',
+            ('import "base:mem"\nerror Error { include mem.Error }\nfn fill(comptime T:Type,x:T)->Error!void{ mut heap = system_allocator() let b=try buffer_fill(mut heap,1,x) return}',
              'fn f()->Error!void{try fill([]u8,view("invalid")) return}', ('E122',)),
             ('type Bin(comptime A:Type){items:[2]A}\n'
              'fn bad_view(comptime T:Type,b:Bin(T))->[]T{return b.items}',

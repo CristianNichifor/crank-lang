@@ -26,7 +26,8 @@ fn clear_pair(pair: mut Pair) -> u64 { return clear(mut pair.left) }
 fn next(text: []u8) -> Next { if text.len == 0 { return Next.End } return Next.Line(text) }
 
 fn through_view() -> Error!void {
-    mut xs = try buffer_fill(100, 1 as u8)
+    mut heap = system_allocator()
+    mut xs = try buffer_fill(mut heap, 100, 1 as u8)
     let text = view(xs)
     let part = text[10..20]
     try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
@@ -42,9 +43,10 @@ fn through_view() -> Error!void {
 }
 
 fn through_values(clearing: usize) -> Error!void {
-    mut xs = try buffer_fill(100, 1 as u8)
-    mut ys = try buffer_fill(100, 2 as u8)
-    mut zs = try buffer_fill(100, 3 as u8)
+    mut heap = system_allocator()
+    mut xs = try buffer_fill(mut heap, 100, 1 as u8)
+    mut ys = try buffer_fill(mut heap, 100, 2 as u8)
+    mut zs = try buffer_fill(mut heap, 100, 3 as u8)
     let xtext = view(xs)
     let ytext = view(ys)
     let ztext = view(zs)
@@ -89,7 +91,8 @@ fn through_values(clearing: usize) -> Error!void {
 }
 
 fn through_place() -> Error!void {
-    mut pair = Pair { left: try buffer_fill(100, 1 as u8), right: try buffer_fill(100, 2 as u8) }
+    mut heap = system_allocator()
+    mut pair = Pair { left: try buffer_fill(mut heap, 100, 1 as u8), right: try buffer_fill(mut heap, 100, 2 as u8) }
     let text = view(pair.left)
     try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
         let a = try spawn tasks, total(text)
@@ -104,7 +107,8 @@ fn through_place() -> Error!void {
 }
 
 fn through_move() -> Error!void {
-    let xs = try buffer_fill(100, 1 as u8)
+    mut heap = system_allocator()
+    let xs = try buffer_fill(mut heap, 100, 1 as u8)
     let text = view(xs)
     try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
         let a = try spawn tasks, total(text)
@@ -115,8 +119,9 @@ fn through_move() -> Error!void {
 }
 
 fn together() -> Error!void {
-    mut xs = try buffer_fill(100, 1 as u8)
-    mut ys = try buffer_fill(100, 2 as u8)
+    mut heap = system_allocator()
+    mut xs = try buffer_fill(mut heap, 100, 1 as u8)
+    mut ys = try buffer_fill(mut heap, 100, 2 as u8)
     let text = view(xs)
     try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
         let a = try spawn tasks, total(text)

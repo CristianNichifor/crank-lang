@@ -17,11 +17,12 @@ fn make() -> Pair {
     return Pair {a: note(1), b: note(2)}
 }
 fn load(ok: bool) -> Error!Row {
+    mut heap = system_allocator()
     let Pair {b: hi, a: lo} = make()
     print(hi - lo)
     print("body")
     if !ok { fail Error.NoRow }
-    return Row {cells: try buffer(u8, 1), id: 6}
+    return Row {cells: try buffer(u8, mut heap, 1), id: 6}
 }
 fn use(ok: bool) -> Error!i32 {
     defer print("exit")

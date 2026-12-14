@@ -4,7 +4,8 @@ import "base:mem"
 enum E { Data(Buffer(u8)) }
 fn inspect(value: mut E) {}
 fn bad() -> mem.Error!void {
-    mut value = E.Data(try buffer(u8, 2))
+    mut heap = system_allocator()
+    mut value = E.Data(try buffer(u8, mut heap, 2))
     defer inspect(mut value)
     match move value { E.Data(_) {} }
     return

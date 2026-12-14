@@ -116,9 +116,10 @@ impl drop.Drop for Guard {
 type Job { guard: Guard, bytes: Buffer(u8), n: u64 }
 
 fn main() -> mem.Error!void {
-    let text = try clone(view("abc"))
+    mut heap = system_allocator()
+    let text = try clone(mut heap, view("abc"))
     let all = view(text)
-    mut job = Job { guard: Guard { entry: Entry { name: all, count: 1 } }, bytes: try clone(all[1..]), n: 3 }
+    mut job = Job { guard: Guard { entry: Entry { name: all, count: 1 } }, bytes: try clone(mut heap, all[1..]), n: 3 }
     job.guard = Guard { entry: Entry { name: all[0..1], count: 2 } }
     print(job.guard.entry.name[0], job.bytes.len, job.n)
     mut lines = 0 as u64

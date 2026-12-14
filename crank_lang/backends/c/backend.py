@@ -1618,13 +1618,13 @@ class CBackend(NativeBoundsFacts):
             self.line(f"if (!{result}.value) {{ {self.failure(result, ty, error)} }}")
             return result
         if name == "system_allocator": return self.temporary(ty, "0")
-        if name in {"arena_reserve", "allocator_reserve"}:
+        if name in {"arena_reserve", "allocator_reserve", "allocator_slab_reserve"}:
             arena = self.place(args[0].children[0])
             capacity = self.expr(args[2])
             element = self.ctype(ty.elem.elem)
             result = self.temporary(ty, f"({self.ctype(ty)}){{0}}")
             self.line(f"if ({capacity} <= UNI_ALLOCATION_LIMIT / sizeof({element}))")
-            allocate = "uni_allocate_from" if name == "allocator_reserve" else "uni_arena_allocate"
+            allocate = "uni_arena_allocate" if name == "arena_reserve" else "uni_allocate_from"
             self.line(f"    {result}.value.data={allocate}({arena}, {capacity} * sizeof({element}));")
             empty = f" || (!{arena} && !{capacity})" if name.startswith("allocator_") else ""
             self.line(f"if (!({result}.value.data{empty})) {{ {self.failure(result, ty, 'allocation failed')} }}")
@@ -1708,9 +1708,12 @@ class CBackend(NativeBoundsFacts):
             return self.grow_buffer(ty, args[0].children[0], args[1])
         if name == "buffer_append":
             return self.append_buffer(ty, args[0].children[0], args[1])
-        if name in {"buffer", "buffer_fill", "clone"}:
+        if name in {"buffer", "buffer_fill", "clone", "allocator_buffer", "allocator_buffer_fill", "allocator_clone"}:
             element = ty.elem.elem
             i = self.fresh("alloc")
+            provider = None
+            if name.startswith("allocator_"):
+                provider, args, name = self.place(args[0].children[0]), args[1:], name.removeprefix("allocator_")
             if name == "clone":
                 source = self.expr(args[0])
                 length = self.temporary(Ty("usize"), f"{source}.len")
@@ -1724,8 +1727,11 @@ class CBackend(NativeBoundsFacts):
             self.indent+=1; self.line(f"{self.failure(result, ty, 'allocation failed')}")
             self.indent-=1; self.line("} else {"); self.indent+=1
             self.line(f"{result}.value.len={length}; {result}.value.capacity={length};")
-            self.line(f"{result}.value.data=uni_allocate({length} * sizeof({self.ctype(element)}));")
-            self.line(f"if ({length} && !{result}.value.data) {{ {self.failure(result, ty, 'allocation failed')} }}")
+            allocate = f"uni_allocate_from({provider}, " if provider else "uni_allocate("
+            self.line(f"{result}.value.data={allocate}{length} * sizeof({self.ctype(element)}));")
+            # An arena charges a header even for an empty block, so that growth stays in it.
+            needed = f"({provider} || {length})" if provider else length
+            self.line(f"if ({needed} && !{result}.value.data) {{ {self.failure(result, ty, 'allocation failed')} }}")
             self.line("else {"); self.indent+=1
             self.line(f"for (uni_u64 {i}=0; {i}<{length}; ++{i}) {result}.value.data[{i}]={initial};")
             self.indent-=1; self.line("}"); self.indent-=1; self.line("}")

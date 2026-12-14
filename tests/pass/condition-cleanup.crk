@@ -20,14 +20,16 @@ fn inspect_pending_deferred(data: []u8) {
 }
 
 fn false_condition() -> Error!i32 {
-    while consume_false(try buffer(u8, 1)) { assert(false) }
+    mut heap = system_allocator()
+    while consume_false(try buffer(u8, mut heap, 1)) { assert(false) }
     assert(live_allocations() == 0)
     return 1
 }
 
 fn repeated_conditions() -> Error!i32 {
+    mut heap = system_allocator()
     mut count = 0
-    while (try buffer(u8, 3)).len > count as usize {
+    while (try buffer(u8, mut heap, 3)).len > count as usize {
         assert(live_allocations() == 0)
         count += 1
     }
@@ -35,7 +37,7 @@ fn repeated_conditions() -> Error!i32 {
     assert(live_allocations() == 0)
 
     count = 0
-    while (try buffer(u8, 1)).len > 0 {
+    while (try buffer(u8, mut heap, 1)).len > 0 {
         assert(live_allocations() == 0)
         count += 1
         if count < 3 { continue }
@@ -47,11 +49,12 @@ fn repeated_conditions() -> Error!i32 {
 }
 
 fn deferred_outer_condition() -> Error!i32 {
-    mut outer = try buffer(u8, 2)
+    mut heap = system_allocator()
+    mut outer = try buffer(u8, mut heap, 2)
     outer[0] = 7
     defer inspect_deferred(outer)
     mut count = 0
-    while (try buffer(u8, 1)).len > 0 {
+    while (try buffer(u8, mut heap, 1)).len > 0 {
         assert(live_allocations() == 1)
         assert(outer[0] == 7)
         count += 1
@@ -63,20 +66,22 @@ fn deferred_outer_condition() -> Error!i32 {
 }
 
 fn failing_condition() -> Error!i32 {
-    mut outer = try buffer(u8, 2)
+    mut heap = system_allocator()
+    mut outer = try buffer(u8, mut heap, 2)
     outer[0] = 7
     defer inspect_pending_deferred(outer)
-    while pending_condition(try buffer(u8, 1), try condition_error()) {
+    while pending_condition(try buffer(u8, mut heap, 1), try condition_error()) {
         assert(false)
     }
     return 1
 }
 
 fn failing_call() -> Error!i32 {
-    mut outer = try buffer(u8, 2)
+    mut heap = system_allocator()
+    mut outer = try buffer(u8, mut heap, 2)
     outer[0] = 7
     defer inspect_pending_deferred(outer)
-    pending_condition(try buffer(u8, 1), try condition_error())
+    pending_condition(try buffer(u8, mut heap, 1), try condition_error())
     return 1
 }
 

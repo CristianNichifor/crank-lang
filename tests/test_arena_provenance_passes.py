@@ -42,6 +42,7 @@ error Error { include mem.ArenaError }
 
 fn make(a: mut Arena) -> Error!Buffer(u8) { return try arena_reserve(mut a, u8, 1) }
 fn leak() -> Error!Buffer(u8) {
+    mut heap = system_allocator()
     mut a = try arena(64)
     mut n = 0
     while n < 2 {
@@ -49,7 +50,7 @@ fn leak() -> Error!Buffer(u8) {
         if n == 1 { return move b }
         n += 1
     }
-    return try buffer(u8, 1)
+    return try buffer(u8, mut heap, 1)
 }
 fn main() { let unused = leak() }'''
 

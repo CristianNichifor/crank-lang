@@ -12,11 +12,12 @@ fn pair_at(rows: []Row, i: usize) -> []i32 { return rows[i].pair }
 fn update(rows: mut []Row) { rows[0].pair[1] = 44 }
 
 fn snapshots() -> mem.Error!i32 {
+    mut heap = system_allocator()
     mut seed = row(10)
-    mut rows = try buffer_fill(3, seed)
+    mut rows = try buffer_fill(mut heap, 3, seed)
     seed.pair[0] = 99
     rows[1].pair[0] = 21
-    mut copy = try clone(rows)
+    mut copy = try clone(mut heap, rows)
     copy[1].pair[0] = 32
     let before = rows[1]
     update(mut rows)
@@ -35,15 +36,16 @@ fn snapshots() -> mem.Error!i32 {
 }
 
 fn small_shapes() -> mem.Error!i32 {
-    mut flags = try buffer_fill(3, true)
+    mut heap = system_allocator()
+    mut flags = try buffer_fill(mut heap, 3, true)
     flags[0] = false
-    mut arrays = try buffer_fill(2, [2]Row {row(3), row(5)})
+    mut arrays = try buffer_fill(mut heap, 2, [2]Row {row(3), row(5)})
     arrays[1][1].pair[0] = 33
     assert_eq(arrays[0][1].pair[0], 5)
-    let empty = try buffer_fill(2, Empty {})
+    let empty = try buffer_fill(mut heap, 2, Empty {})
     assert_eq(empty[0], Empty {})
     assert_eq(empty[1], empty[0])
-    let zeros = try buffer_fill(2, [0]i64 {})
+    let zeros = try buffer_fill(mut heap, 2, [0]i64 {})
     assert_eq(zeros[0].len, 0)
     assert_eq(zeros[1].len, 0)
     assert(flags[2] and !flags[0])
@@ -51,8 +53,9 @@ fn small_shapes() -> mem.Error!i32 {
 }
 
 fn make_bundle(count: usize) -> mem.Error!Bundle {
-    let first = try buffer_fill(1, row(5))
-    let entries = [2]Buffer(Row) {move first, try buffer_fill(count, row(7))}
+    mut heap = system_allocator()
+    let first = try buffer_fill(mut heap, 1, row(5))
+    let entries = [2]Buffer(Row) {move first, try buffer_fill(mut heap, count, row(7))}
     return Bundle {rows: move entries}
 }
 fn receive(delivery: Delivery) -> mem.Error!i32 {

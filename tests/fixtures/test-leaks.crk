@@ -8,12 +8,13 @@ type Row { data: Buffer(u8) }
 fn refused() -> Error!void { fail Error.Refused }
 
 fn lose(size: usize) -> Error!void {
+    mut heap = system_allocator()
     mut backing = [64]u8 {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}
     unsafe {
         let start = ptr.of_mut(mut backing)
         mut space = try arena_from_slice(mut backing)
         mut rows = try arena_reserve(mut space, Row, 1)
-        try buffer_push(mut rows, Row { data: try buffer(u8, size) })
+        try buffer_push(mut rows, Row { data: try buffer(u8, mut heap, size) })
         mut i = 16
         while i < 64 {
             ptr.write(ptr.offset(start, i), 0 as u8)
@@ -24,7 +25,8 @@ fn lose(size: usize) -> Error!void {
 }
 
 test "before" {
-    let data = try buffer(u8, 4)
+    mut heap = system_allocator()
+    let data = try buffer(u8, mut heap, 4)
     assert_eq(data.len, 4)
 }
 
@@ -42,14 +44,16 @@ test "error first" {
 }
 
 test "trap while holding" traps R010 {
-    let data = try buffer(u8, 4)
+    mut heap = system_allocator()
+    let data = try buffer(u8, mut heap, 4)
     assert_eq(data.len, 5)
 }
 
 test "trap missing" traps R010 { try lose(40) }
 
 test "after" {
-    let data = try buffer(u8, 4)
+    mut heap = system_allocator()
+    let data = try buffer(u8, mut heap, 4)
     assert_eq(data.len, 4)
 }
 

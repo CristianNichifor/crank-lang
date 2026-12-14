@@ -55,8 +55,9 @@ fn stored() -> Word {
 fn mark() -> u8 { return '!' }
 
 fn main() -> Error!i32 {
+    mut heap = system_allocator()
     let line: []u8 = "let x = 1"
-    mut data = try buffer_reserve(u8, 32)
+    mut data = try buffer_reserve(u8, mut heap, 32)
     try append(mut data, "# ")
     try append(mut data, line)
     print(data.len, count(line, ' '), count("a,b,c", ','), name(try level_of("WARN")))

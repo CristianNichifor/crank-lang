@@ -1,0 +1,8 @@
+// expect: E204
+import "base:mem"
+
+fn main() -> mem.Error!void {
+    mut heap = system_allocator()
+    let bytes = try allocator_reserve(mut heap, u8, 2)
+    print(bytes.len)
+}

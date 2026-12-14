@@ -32,7 +32,8 @@ fn sum(table: ref Table) -> u32 {
 }
 
 fn main() -> Error!i32 {
-    mut rows = try buffer_reserve(Pair, 4)
+    mut heap = system_allocator()
+    mut rows = try buffer_reserve(Pair, mut heap, 4)
     try buffer_push(mut rows, Pair { key: 1, value: 10 })
     try buffer_push(mut rows, Pair { key: 2, value: 20 })
     try buffer_push(mut rows, Pair { key: 3, value: 30 })
@@ -42,7 +43,7 @@ fn main() -> Error!i32 {
     let fallback = value_ref(table, 9) catch try value_ref(table, 1)
     print(fallback)
     table.rows[0].value = 11
-    mut items = try buffer_reserve(Slot(u64), 2)
+    mut items = try buffer_reserve(Slot(u64), mut heap, 2)
     try buffer_push(mut items, Slot(u64) { tag: 1, item: 100 })
     try buffer_push(mut items, Slot(u64) { tag: 2, item: 200 })
     let slots = Slots(u64) { items: move items, bias: 1 }

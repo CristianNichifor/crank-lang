@@ -101,10 +101,13 @@ fn size(input: ref core_host.Stream) -> io.Error!usize {
     let data = try io.read_stream(input, mut space)
     return data.len
 }
+fn reserved(space: mut Allocator) -> usize {
+    let data = buffer_reserve(u8, mut space, 4) catch return 0
+    return data.len
+}
 fn made(n: i32) -> i32 {
     mut space = system_allocator()
-    let data = allocator_reserve(mut space, u8, 4) catch return n
-    return data.len as i32
+    return reserved(mut space) as i32 + n
 }
 '''
 

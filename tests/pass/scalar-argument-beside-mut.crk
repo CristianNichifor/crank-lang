@@ -68,7 +68,8 @@ fn reserve_more(comptime T: Type, xs: mut Buffer(T)) -> Error!void { try buffer_
 fn grow_by_size(comptime T: Type, x: mut T) where T: Grow { Grow.grow(mut x, Grow.size(x)) }
 
 fn buffers() -> Error!void {
-    mut xs = try buffer_reserve(i32, 1)
+    mut heap = system_allocator()
+    mut xs = try buffer_reserve(i32, mut heap, 1)
     try buffer_push(mut xs, xs.len as i32 + 5)
     for _ in 0..4 {
         try buffer_grow(mut xs, xs.len + 1)
@@ -114,7 +115,8 @@ fn buffers() -> Error!void {
 }
 
 fn fields() -> Error!void {
-    mut p = Pair { left: try buffer_fill(2, 1), right: try buffer_fill(2, 2), count: 0 }
+    mut heap = system_allocator()
+    mut p = Pair { left: try buffer_fill(mut heap, 2, 1), right: try buffer_fill(mut heap, 2, 2), count: 0 }
     cell(mut p.count, p.left[p.count as usize])
     cell(mut p.count, p.count)
     both(mut p.left[0], p.left[1], mut p.right[0])
@@ -191,7 +193,8 @@ fn tasks() -> Error!i64 {
 }
 
 fn failing() -> Error!void {
-    mut xs = try buffer_fill(2, -1)
+    mut heap = system_allocator()
+    mut xs = try buffer_fill(mut heap, 2, -1)
     cell(mut xs[0], try checked(xs[1]))
 }
 

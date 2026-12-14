@@ -132,7 +132,8 @@ fn scan_line(input: []u8, start: usize, end: usize) -> Line {
 }
 
 fn copy_name(input: []u8) -> mem.Error!Buffer(u8) {
-    mut name = try buffer(u8, input.len)
+    mut heap = system_allocator()
+    mut name = try buffer(u8, mut heap, input.len)
     for cursor in 0..input.len {
         name[cursor] = input[cursor]
     }
@@ -164,7 +165,8 @@ fn duplicate_key() -> map.Error!void { fail map.Error.DuplicateKey }
 // section + NUL + key. Names never contain NUL, so the pair is injective, and the
 // bytes are valid UTF-8 because names are ASCII.
 fn composite(section: []u8, key: []u8) -> mem.Error!Buffer(u8) {
-    mut bytes = try buffer(u8, section.len + 1 + key.len)
+    mut heap = system_allocator()
+    mut bytes = try buffer(u8, mut heap, section.len + 1 + key.len)
     mut cursor: usize = 0
     while cursor < section.len {
         bytes[cursor] = section[cursor]
@@ -179,10 +181,11 @@ fn composite(section: []u8, key: []u8) -> mem.Error!Buffer(u8) {
 }
 
 export fn parse(input: []u8) -> map.Error!ParseResult {
+    mut heap = system_allocator()
     if utf8.validate(input) == invalid_utf8() {
         return ParseResult.Invalid(Diagnostic {kind: DiagnosticKind.InvalidUtf8, start: 0, end: input.len})
     }
-    mut entries = owned_list.List(Entry) { storage: try buffer_reserve(Entry, 0) }
+    mut entries = owned_list.List(Entry) { storage: try buffer_reserve(Entry, mut heap, 0) }
     // Duplicate index: composite key -> entry position. Local to this call.
     mut index = try map.new(usize, 8)
     mut section = Span {start: 0, end: 0}

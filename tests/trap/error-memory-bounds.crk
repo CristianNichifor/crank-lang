@@ -4,7 +4,8 @@ import "base:mem"
 fn add(items: mut Buffer(u8)) -> mem.Error!void { try buffer_push(mut items, 1) }
 
 fn main() {
-    mut items = buffer_reserve(u8, 1) catch |_e| { return }
+    mut heap = system_allocator()
+    mut items = buffer_reserve(u8, mut heap, 1) catch |_e| { return }
     add(mut items) catch assert(false)
     add(mut items) catch |e| {
         // The message is "buffer full", so this reads past the end.

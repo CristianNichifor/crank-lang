@@ -13,7 +13,8 @@ fn finish(t: Token) -> usize {
 }
 // The token never reaches the end of its scope, so it needs no consumer.
 fn forever() -> Error!void {
-    let t = Token { bytes: try buffer(u8, 1) }
+    mut heap = system_allocator()
+    let t = Token { bytes: try buffer(u8, mut heap, 1) }
     while true { if t.bytes.len > 5 { say(1) } }
 }
 fn say(n: i32) { print(n) }
@@ -36,20 +37,22 @@ fn nested(limit: u32) -> u32 {
     }
 }
 fn cleaned(limit: i32) -> Error!i32 {
+    mut heap = system_allocator()
     defer say(100)
-    let held = Noisy { bytes: try buffer(u8, 4), id: 7 }
+    let held = Noisy { bytes: try buffer(u8, mut heap, 4), id: 7 }
     mut i: i32 = 0
     while true {
         defer say(i)
-        let inner = Noisy { bytes: try buffer(u8, 1), id: 50 + i }
+        let inner = Noisy { bytes: try buffer(u8, mut heap, 1), id: 50 + i }
         i += 1
         if i == limit { return inner.id + held.id }
     }
 }
 fn consumed(limit: i32) -> Error!usize {
+    mut heap = system_allocator()
     mut i: i32 = 0
     while true {
-        let t = Token { bytes: try buffer(u8, 4) }
+        let t = Token { bytes: try buffer(u8, mut heap, 4) }
         i += 1
         let size = finish(move t)
         if i == limit { return size }

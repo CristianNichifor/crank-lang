@@ -12,7 +12,8 @@ fn oom() -> mem.Error!void { fail mem.Error.OutOfMemory }
 fn point(n: i32) -> Point { return Point {x: n, pair: [2]u32 {n as u32, (n + 1) as u32}, on: n > 0} }
 
 fn bytes() -> Error!i32 {
-    mut data = try buffer_reserve(u8, 2)
+    mut heap = system_allocator()
+    mut data = try buffer_reserve(u8, mut heap, 2)
     assert_eq(data.len, 0)
     assert_eq(buffer_capacity(data), 2)
     assert_eq(live_allocations(), 1)
@@ -40,11 +41,12 @@ fn bytes() -> Error!i32 {
 }
 
 fn wide_and_flags() -> Error!i32 {
-    mut wide = try buffer_reserve(i64, 0)
+    mut heap = system_allocator()
+    mut wide = try buffer_reserve(i64, mut heap, 0)
     assert_eq(live_allocations(), 0)
     try buffer_grow(mut wide, 2)
     try buffer_push(mut wide, 4294967297)
-    mut flags = try buffer_reserve(bool, 1)
+    mut flags = try buffer_reserve(bool, mut heap, 1)
     try buffer_push(mut flags, true)
     assert(try buffer_pop(mut flags))
     try buffer_push(mut wide, -5)
@@ -56,7 +58,8 @@ fn wide_and_flags() -> Error!i32 {
 }
 
 fn records() -> Error!i32 {
-    mut points = try buffer_reserve(Point, 1)
+    mut heap = system_allocator()
+    mut points = try buffer_reserve(Point, mut heap, 1)
     mut p = point(3)
     try buffer_push(mut points, p)
     p.pair[0] = 99
@@ -76,7 +79,8 @@ fn records() -> Error!i32 {
 }
 
 fn tones() -> Error!i32 {
-    mut list = try buffer_reserve(Tone, 3)
+    mut heap = system_allocator()
+    mut list = try buffer_reserve(Tone, mut heap, 3)
     try buffer_push(mut list, Tone.Off)
     try buffer_push(mut list, Tone.Level(5))
     let shaped = Tone.Shape(point(6))

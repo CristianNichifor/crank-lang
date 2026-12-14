@@ -13,15 +13,17 @@ impl drop.Drop for Guard { fn drop(self: mut Self) { print("drop", self.id) } }
 type Pair { left: Buffer(i32), right: Buffer(i32) }
 
 fn filled(n: i32) -> Refused!Buffer(i32) {
+    mut heap = system_allocator()
     if n == 0 { fail Refused.Zero }
-    mut items = buffer_reserve(i32, 4) catch fail Refused.Full
+    mut items = buffer_reserve(i32, mut heap, 4) catch fail Refused.Full
     buffer_push(mut items, n) catch fail Refused.Full
     return move items
 }
 
 fn texted(n: i32) -> Error!Buffer(i32) {
+    mut heap = system_allocator()
     if n == 0 { fail Error.Zero }
-    mut items = try buffer_reserve(i32, 4)
+    mut items = try buffer_reserve(i32, mut heap, 4)
     try buffer_push(mut items, n)
     return move items
 }

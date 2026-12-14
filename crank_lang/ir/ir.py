@@ -533,6 +533,8 @@ class Lowerer:
         if endless is None and len(self.ir.functions) > 1:
             from crank_lang.semantics.self_recursion import mutual_recursion
             endless = mutual_recursion(self.ir.functions)
+        from crank_lang.ir.allocator_lowering import lower_allocators
+        lower_allocators(self.ir)
         from crank_lang.ir.enum_lowering import lower_matches
         lower_matches(self.ir, self.checker)
         from crank_lang.semantics.ownership import check_ownership, owns

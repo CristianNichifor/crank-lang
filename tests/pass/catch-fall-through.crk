@@ -29,7 +29,8 @@ fn plain(log: mut i32, n: i32) {
 }
 
 fn bytes(n: usize) -> Buffer(u8) {
-    return buffer(u8, n) catch return bytes(0)
+    mut heap = system_allocator()
+    return buffer(u8, mut heap, n) catch return bytes(0)
 }
 
 fn drain(b: Buffer(u8)) -> i32 { return b.len as i32 }
