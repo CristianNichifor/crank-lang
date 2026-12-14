@@ -4,7 +4,8 @@ Source names an allocator in every call: buffer(T, mut heap, n). With a local of
 type SystemAllocator the provider is known here, so the call becomes the heap
 operation, buffer(T, n), and a handle that nothing else reads is left out: naming
 the system heap costs nothing. Any other allocator becomes the first argument of
-the allocator operation, allocator_buffer(mut a, T, n).
+the allocator operation, allocator_buffer(mut a, T, n). The checker names the
+functions that have such a call, so the others are not read again.
 """
 from crank_lang.frontend.error_handlers import nodes_of
 from crank_lang.frontend.frontend import ALLOCATOR_FORMS, ALLOCATOR_POSITIONS
@@ -15,8 +16,9 @@ def _heap_handle(node):
             and node.children[0].children[0].value == "system_allocator")
 
 
-def lower_allocators(ir):
-    for function in ir.functions.values():
+def lower_allocators(ir, allocating):
+    for name, function in ir.functions.items():
+        if name not in allocating: continue
         nodes = list(nodes_of(function))
         released = set()
         for node in nodes:

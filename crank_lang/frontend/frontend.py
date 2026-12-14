@@ -2218,6 +2218,8 @@ class Checker(ViewTypes):
         self.c_boundary = False
         self.previous_statement = None
         self.current = None
+        # Functions with a call that names an allocator, for ir/allocator_lowering.py.
+        self.allocating = set()
         self.instances = set()
         # Names catch |e| bound in the current function, for E314 after the
         # handler; held catch results whose operand did not check.
@@ -3141,6 +3143,7 @@ class Checker(ViewTypes):
                                and self._source_body_reuse.skip_source_body_check(n, self))
                               or (self._analysis_reuse is not None
                                   and self._analysis_reuse.skip_body_check(n, self)))
+                    if reused: self.allocating.add(n.value)  # its body was not looked at
                     # A generic with a for mut is checked as each concrete copy instead.
                     if not reused and not n.attrs.get("instance_checked"):
                         if self._analysis_reuse is not None:
@@ -4363,6 +4366,7 @@ class Checker(ViewTypes):
             self.fail("E172", "Expected SystemAllocator, Arena or borrowed Allocator", source)
         self.mutable(source, owning_ok=True)
         target.attrs["allocator_provider_type"] = provider
+        if self.current is not None: self.allocating.add(self.current.value)
 
     def element_operand(self, name, operand):
         """The element type a storage builtin is given: T, Item or an applied type such as Buffer(u8)."""
