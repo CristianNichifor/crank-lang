@@ -32,7 +32,7 @@ CHANGES = (
     ('psub/up/secret', 'SymbolicLink'), ('psecret', 'SymbolicLink'), ('pzpipe', 'NotRegularFile'), ('xup', ''), ('fup', 'NotFound'), ('mout>away', ''), ('laway', 'SymbolicLink'),
     ('czpipe', 'NotRegularFile'), ('csub', 'IsDirectory'), ('cplain.txt/x', 'NotDirectory'), ('c' + LONG, 'InvalidPath'),
     ('arow', 'more'), ('arow', 'more\nmore'), ('trow', 'mre\no.'), ('tsub', 'IsDirectory'), ('asub', 'IsDirectory'), ('aplain', 'more'),
-    ('aout/x', 'SymbolicLink'), ('amissing/x', 'NotFound'), ('azpipe', 'NotRegularFile'),
+    ('aaway/x', 'SymbolicLink'), ('asecret', 'SymbolicLink'), ('amissing/x', 'NotFound'), ('azpipe', 'NotRegularFile'),
     ('c../x', 'PathEscapes'), ('x/etc/hosts', 'PathEscapes'), ('mplain.txt>../x', 'PathEscapes'), ('s', ''),
 )
 # What a path of the host reaches: anything, links and ".." included.
