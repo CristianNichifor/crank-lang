@@ -2,6 +2,7 @@
 from dataclasses import replace
 
 from crank_lang.frontend.frontend import ALLOCATOR_FORMS, Node, Ty, TYPE_OPERAND_POSITIONS
+from crank_lang.ir.allocator_lowering import system_heap_only
 from crank_lang.semantics.host_uses import HostUses
 
 _ARENA_TYPES = frozenset({'Arena', 'Allocator', 'SystemAllocator', 'NativeAllocator'})
@@ -112,9 +113,16 @@ def reached_program(ir, keep=(), graph=None):
 
 
 def without_unused_arena(ir):
-    """reached_program when only functions outside it use an arena, else ir itself."""
-    reached = reached_program(ir)
+    """The reached program when it needs no arena runtime, else ir itself."""
+    reached = direct_heap_calls(reached_program(ir))
     return ir if uses_arena(reached) else reached
+
+
+def direct_heap_calls(ir):
+    """system_heap_only when that frees the program of the arena runtime, else ir itself."""
+    if not uses_arena(ir) or uses_native_providers(ir): return ir
+    direct = system_heap_only(ir)
+    return ir if direct is ir or uses_arena(direct) else direct
 
 
 def _region_and_authority(ir, region, authority):

@@ -3,7 +3,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from crank_lang.backends.c.backend import build
+from crank_lang.backends.c.backend import CBackend, build
 from crank_lang.backends.direct_wasm.direct_wasm import build as build_direct
 from crank_lang.backends.shared.resource_profile import prepare_freestanding
 from crank_lang.frontend.error_handlers import nodes_of
@@ -96,6 +96,7 @@ def named_calls(path):
 
 class NoHiddenHeap(unittest.TestCase):
     compile = helpers.ArenaDomainTests.compile
+    compare = helpers.ArenaDomainTests.compare
     execute = helpers.ArenaDomainTests.execute
 
     def test_every_allocating_builtin_is_accounted_for(self):
@@ -153,6 +154,41 @@ class NoHiddenHeap(unittest.TestCase):
                 options = {'target': 'wasm', 'optimize': True} if engine is build else {}
                 engine(ir, directory, profile='freestanding', wasm_memory_pages=6, **options)
                 self.assertEqual(self.execute(Path(directory), [('probe', [])]), [{'value': '172'}])
+
+    GROWN = '''import "core:key_map"
+import "core:map"
+import "core:text"
+error Error { include key_map.Error, include map.Error, include text.Error, include mem.ArenaError }
+fn hash_key(k:i32)->u64 {return (k as u64)%4}
+fn equal_key(a:i32,b:i32)->bool {return a==b}
+keypolicy IntKey(i32) {hash:hash_key,equal:equal_key}
+import "base:mem"
+fn copied(a:mut Allocator,names:mut Buffer(text.Text))->Error!usize {
+    mut beside=allocator_of(mut names) let first=try text.from_slice(mut beside,"ab") try buffer_push(mut names,move first) try buffer_push(mut names,try text.from_slice(mut a,"cde"))
+    return text.as_bytes(names[0]).len+text.as_bytes(names[1]).len
+}
+fn work()->Error!i32 {
+    mut heap=system_allocator() mut table=try key_map.new(i32,i32,IntKey,mut heap,1) mut words=try map.new(i32,mut heap,1)
+    for i in 0 as i32..40 { try key_map.add(mut table,i,i) let key=[1]u8 {65+(i as u8)} try map.set(mut words,key,i) }
+    mut names=try buffer_reserve(text.Text,mut heap,2) let n=try copied(mut heap,mut names)
+    EXTRA
+    return (key_map.len(mut table)+map.len(mut words)+n) as i32
+}
+export extern "C" fn probe()->i32 { let n=work() catch -1 assert_eq(live_allocations(),0) return n }
+'''
+
+    def test_a_program_on_the_system_heap_needs_no_arena_runtime(self):
+        plain = self.GROWN.replace('EXTRA', '')
+        with_arena = self.GROWN.replace('EXTRA', 'mut space=try arena(mut heap,64) assert_eq(arena_remaining(mut space),64)')
+        for source, used in ((plain, False), (with_arena, True)):
+            with self.subTest(arena=used):
+                ir = self.compile(source)
+                before = {name: function.dump() for name, function in ir.functions.items()}
+                text, _ = CBackend(ir).generate()
+                for call in ('uni_allocate_from', 'uni_allocate_like', 'uni_arenas'):
+                    self.assertEqual(call in text, used, call)
+                self.assertEqual({name: function.dump() for name, function in ir.functions.items()}, before)  # other backends read the same IR
+                self.compare(source, 85)
 
 
 if __name__ == '__main__':

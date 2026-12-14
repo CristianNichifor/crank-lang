@@ -57,3 +57,7 @@ uses its original domain.
 Header tags route live blocks during release and growth. They do not prove that
 stale pointers are detected after address reuse. Native sanitizer checks do not
 provide redzones between individual bump allocations.
+
+A program that makes no arena and no other provider pays nothing for the argument:
+every `Allocator` in it can only be the system heap, so release builds call the heap
+directly and leave out the arena runtime and its block headers.

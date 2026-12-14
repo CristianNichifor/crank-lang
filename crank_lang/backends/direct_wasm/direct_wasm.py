@@ -16,7 +16,7 @@ from crank_lang.backends.shared.backend_ops import report_path
 from crank_lang.backends.shared.backend_cleanup import join_owners
 from crank_lang.backends.shared.backend_sequence import plan_eager, plan_assignment, plan_return, StepKind
 from crank_lang.backends.direct_wasm.wasm_binary import memory_init, memory_op, Module, OP, BLOCK_VOID, VALTYPE, uleb, local_get, local_set, local_tee, global_get, global_set, const, call, call_indirect
-from crank_lang.backends.shared.backend_arena import uses_arena, uses_fixed_regions, reached_program
+from crank_lang.backends.shared.backend_arena import direct_heap_calls, uses_arena, uses_fixed_regions, reached_program
 from crank_lang.ir.float_facts import never_negative, record_binding
 from crank_lang.semantics.host_uses import HostUses
 from crank_lang.backends.shared.backend_layouts import BackendLayouts, niche_tag
@@ -142,7 +142,7 @@ class DirectWasmBackend:
     def _start(self, whole):
         """Begin an empty module of self.program; whole keeps the functions that no entry reaches."""
         keep = (self.float_formatter or {}).values()
-        self.ir = self.program if whole else reached_program(self.program, keep, self.graph)
+        self.ir = self.program if whole else direct_heap_calls(reached_program(self.program, keep, self.graph))
         self.arena_enabled = uses_arena(self.ir)
         self.region_enabled = uses_fixed_regions(self.ir)
         self.region_only = self.profile == "freestanding" and self.region_enabled
