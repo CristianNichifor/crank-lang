@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """The Crank command line (run it as ./crank). No third-party Python dependencies."""
+from contextlib import ExitStack
 from pathlib import Path
 import argparse
 import base64
@@ -210,16 +211,18 @@ def demo():
         if not found: failures += 1; display(result)
     print("\n--- Native and WebAssembly numeric exports ---", flush=True)
     from crank_lang.backends.c.backend import build
+    from crank_lang.tooling.run_folders import build_folder
     try:
         _, _, _, checker, ds = load(ROOT / "examples" / "numeric.crk")
-        artifacts, manifest = build(checker, ROOT / "outputs")
-        for p in artifacts: print(p.relative_to(ROOT))
-        for name, args, expected in [("sum_to", ["100"], "5050"), ("square", ["12"], "144"), ("clamp", ["20", "0", "10"], "10")]:
-            native = subprocess.run([sys.executable, str(ROOT / "crank"), "call", str(ROOT / "outputs"), name, *args], capture_output=True, text=True, timeout=5)
-            wasm = subprocess.run(["node", str(ROOT / "runtime/js/wasm-call.mjs"), str(ROOT / "outputs"), name, *args], capture_output=True, text=True, timeout=5)
-            valid = native.returncode == wasm.returncode == 0 and float(native.stdout) == float(wasm.stdout) == float(expected)
-            print(f"{'PASS' if valid else 'FAIL'} {name}: native={native.stdout.strip()}, wasm={wasm.stdout.strip()}")
-            if not valid: failures += 1
+        with build_folder(ROOT / "examples" / "numeric.crk") as folder:
+            artifacts, manifest = build(checker, folder)
+            for p in artifacts: print(p.relative_to(ROOT))
+            for name, args, expected in [("sum_to", ["100"], "5050"), ("square", ["12"], "144"), ("clamp", ["20", "0", "10"], "10")]:
+                native = subprocess.run([sys.executable, str(ROOT / "crank"), "call", str(folder), name, *args], capture_output=True, text=True, timeout=5)
+                wasm = subprocess.run(["node", str(ROOT / "runtime/js/wasm-call.mjs"), str(folder), name, *args], capture_output=True, text=True, timeout=5)
+                valid = native.returncode == wasm.returncode == 0 and float(native.stdout) == float(wasm.stdout) == float(expected)
+                print(f"{'PASS' if valid else 'FAIL'} {name}: native={native.stdout.strip()}, wasm={wasm.stdout.strip()}")
+                if not valid: failures += 1
     except (OSError, ValueError, subprocess.SubprocessError) as e:
         failures += 1; print(f"Backend demo failed: {e}", file=sys.stderr)
     print(f"\n{'All demonstrations passed.' if not failures else f'{failures} demonstration(s) failed.'}")
@@ -245,12 +248,13 @@ def play():
 def profile(args):
     if args.alloc + args.compiler + args.functions != 1:
         raise ValueError("profile needs exactly one of --alloc, --functions or --compiler")
+    from crank_lang.tooling.run_folders import run_folder
     reports = []
     if args.functions:
         from crank_lang.tooling import function_profile
         data = sys.stdin.buffer.read() if not sys.stdin.isatty() else b""
-        folder = ROOT / "outputs" / "profile" / (Path(args.file).stem + "-functions")
-        reports.append(function_profile.profile_native(args.file, folder, data))
+        with run_folder(args.file, "functions") as folder:
+            reports.append(function_profile.profile_native(args.file, folder, data))
         render = function_profile.render
     elif args.alloc:
         from crank_lang.tooling import alloc_profile
@@ -258,8 +262,8 @@ def profile(args):
         if args.backend in {"interpreter", "both"}:
             reports.append(alloc_profile.profile_interpreter(args.file, args.steps, lambda *size: data)[0])
         if args.backend in {"native", "both"}:
-            folder = ROOT / "outputs" / "profile" / Path(args.file).stem
-            reports.append(alloc_profile.profile_native(args.file, folder, data))
+            with run_folder(args.file, "alloc") as folder:
+                reports.append(alloc_profile.profile_native(args.file, folder, data))
         render = alloc_profile.render
     else:
         from crank_lang.tooling import compiler_phase_report
@@ -290,6 +294,10 @@ def collection_arguments(parser):
                         help="Name a collection root for import \"NAME:path\"; overrides crank.toml")
 
 def main():
+    with ExitStack() as folders: return run_command(folders)
+
+def run_command(folders):
+    """Parse and run one command; folders holds the output folder it uses until the end."""
     p = argparse.ArgumentParser(prog="crank", description=__doc__, formatter_class=DeferredColorHelpFormatter)
     # An explicit prog skips formatting the parent usage (it has no positionals).
     sub = p.add_subparsers(dest="command", required=True, prog=p.prog)
@@ -308,7 +316,7 @@ def main():
         if command=="test":
             s.add_argument("--filter", metavar="TEXT", help="Run only the tests whose name contains TEXT")
     s = sub.add_parser("build", help="Compile a complete program and scalar exports through C/Clang", formatter_class=DeferredColorHelpFormatter)
-    s.add_argument("file"); s.add_argument("-o", "--output", default=str(ROOT / "outputs"))
+    s.add_argument("file"); s.add_argument("-o", "--output", help="Folder for the result; without it, a folder for this source file in outputs/build")
     s.add_argument("--target", choices=["both", "native", "wasm"], default="both")
     collection_arguments(s)
     s.add_argument("--profile", choices=["hosted", "bounded", "freestanding"], default="hosted",
@@ -465,6 +473,9 @@ def main():
                 if args.target == "wasm" or args.threads: raise ValueError("--emit c writes C for a native build: drop --target wasm and --threads")
                 args.target = "native"
             if args.native_artifact == "static": args.target = "native"
+            if args.output is None:
+                from crank_lang.tooling.run_folders import build_folder
+                args.output = folders.enter_context(build_folder(args.file))
             if args.foreign_header and args.target != "native":
                 raise ValueError("--foreign-header requires --target native")
             if args.foreign_object and (args.target != "native" or args.wasm_backend == "direct"):
@@ -530,7 +541,8 @@ def main():
             from tools.checks.conformance import no_core_dump
             checker.program_only = True
             checker.include_tests = args.command == "test"
-            folder=ROOT/"outputs"/"local"/Path(args.file).stem
+            from crank_lang.tooling.run_folders import run_folder
+            folder=folders.enter_context(run_folder(args.file))
             if selected == "direct-wasm":
                 from crank_lang.backends.direct_wasm.direct_wasm import build as build_direct
                 folder = folder / "direct-wasm"

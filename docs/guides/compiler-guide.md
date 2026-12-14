@@ -37,6 +37,10 @@ All three run the **whole program**, including records, arrays, generic mutable
 slices, contexts, and errors. The telemetry driver remains an in-memory simulation;
 it does not contact a server.
 
+Two runs at the same time never share files, also not of one file or of two files
+with the same name. `outputs/local` keeps the compiled objects of the 32 programs run
+last, so the next run of one of them is faster.
+
 Build persistent artifacts and run the executable independently of Python:
 
 ```sh
@@ -44,6 +48,9 @@ Build persistent artifacts and run the executable independently of Python:
 ./outputs/telemetry/program
 node runtime/js/wasm-call.mjs outputs/telemetry __run
 ```
+
+Without `-o`, each source file gets a folder of its own in `outputs/build`; the
+command prints the files. A later build removes it once the source file is gone.
 
 Python 3.10+ runs the compiler/interpreter. Native compilation needs Clang; Wasm
 also needs wasm-ld. Node runs the supplied Wasm host. The compiler/interpreter have no third-party
