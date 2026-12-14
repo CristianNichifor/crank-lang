@@ -12,6 +12,12 @@ WASI_IMPORTS = {
     "fd_read": (("i32", "i32", "i32", "i32"), "i32"),
     "proc_exit": (("i32",), None),
 }
+# Imported only by a program that reads the clock: id, precision, address of the u64 result.
+CLOCK_IMPORT = ("clock_time_get", ("i32", "i64", "i32"), "i32")
+MONOTONIC_CLOCK = 1
+# The private host functions that WASI calls can serve; core.fs and core.dir need
+# a directory handle that WASI programs do not have yet.
+SERVED = frozenset({"write", "integer", "read", "write_bytes", "write_error", "monotonic_ns", "args", "env"})
 
 
 def float_output_error():
@@ -137,6 +143,18 @@ C_WASI_WRITE_ERROR = """static int uni_host_write_error(const uni_u8 *data, uni_
     return 0;
 }
 """
+# Only for a program that reads the clock. A host without one traps: no time is better than a wrong one.
+C_ENV_CLOCK = """__attribute__((import_module("env"), import_name("monotonic_ns")))
+extern uni_i64 uni_host_monotonic_ns(void);
+"""
+C_WASI_CLOCK = """__attribute__((import_module("wasi_snapshot_preview1"), import_name("clock_time_get")))
+extern int uni_wasi_clock_time_get(int, uni_i64, uni_u64 *);
+static uni_i64 uni_host_monotonic_ns(void) {
+    uni_u64 now = 0;
+    if (uni_wasi_clock_time_get(1, 1, &now)) __builtin_trap();
+    return (uni_i64)now;
+}
+"""
 C_WASI_START = """#ifdef __wasm__
 __attribute__((export_name("_start"))) void uni_wasi_start(void) { uni_wasi_proc_exit(uni_run()); }
 #endif
@@ -160,6 +178,8 @@ def wasi_c_source(source, manifest):
     replacements = _C_REPLACEMENTS
     # The runtime defines uni_error_output twice, for Wasm and for native builds; the rest are calls.
     if source.count("uni_error_output(") > 2: replacements += ((C_ENV_WRITE_ERROR, C_WASI_WRITE_ERROR),)
+    # One definition per kind of host; the rest are calls.
+    if source.count("uni_monotonic_ns(") > 3: replacements += ((C_ENV_CLOCK, C_WASI_CLOCK),)
     for old, new in replacements:
         if source.count(old) != 1:
             raise AssertionError(f"WASI adapter anchor not found once: {old.splitlines()[0]}")
@@ -189,13 +209,14 @@ def install_wasi_io(backend, needed, node):
     """Define the private host functions over WASI; returns {name: function index}."""
     # Float output never reaches here: direct_wasm_io compiles core/format_float in.
     assert "number" not in needed
-    # core.fs and core.dir need a directory handle WASI programs do not have yet.
-    for name in sorted(needed):
-        if name.startswith(("file_", "dir_")): raise unsupported_import("env", name)
+    for name in sorted(needed - SERVED): raise unsupported_import("env", name)
     # WASI hosts reject an unaligned iovec or result pointer, and interned text has no alignment.
     base, _ = backend.intern_string("\0" * (_SCRATCH + 8) + "uni-wasi-scratch", node)
     base = (base + 7) & ~7
     imports = backend.wasi_imports
+    if "monotonic_ns" in needed:  # before the first declared function
+        name, *signature = CLOCK_IMPORT
+        imports[name] = backend.module.import_function(WASI_MODULE, name, *signature)
 
     def define_write_all(descriptor):
         """write_all(data, count) -> 0 or -1: fd_write until every byte is accepted."""
@@ -236,6 +257,13 @@ def install_wasi_io(backend, needed, node):
                 + const(base + _DONE, "i32") + memory_op("i32.load"))
         backend.module.define_function(read, (), code)
         functions["read"] = read
+    if "monotonic_ns" in needed:
+        clock = backend.module.declare_function((), "i64")
+        code = (const(MONOTONIC_CLOCK, "i32") + const(1, "i64") + const(base + _DONE, "i32") + call(imports["clock_time_get"])
+                + OP["if"] + BLOCK_VOID + OP["unreachable"] + OP["end"]
+                + const(base + _DONE, "i32") + memory_op("i64.load"))
+        backend.module.define_function(clock, (), code)
+        functions["monotonic_ns"] = clock
     if "integer" in needed:
         integer = backend.module.declare_function(("i64", "i32"), None)
         # params: value(0) is_unsigned(1); locals: at(2) magnitude(3) negative(4)

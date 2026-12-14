@@ -2873,7 +2873,7 @@ descends from the `Host` token like `stdio`.
 
 - `time.Clock` is a copyable nominal token (E103 on a cast to or from it).
 - `time.monotonic(host)` borrows the `Host` and returns the host
-  monotonic clock. `time.monotonic()` without it, or a program with no
+  monotonic clock (`clock_time_get` under `--wasi`). `time.monotonic()` without it, or a program with no
   `Host`, is E309; declare `fn main(host: Host)`.
 - `time.test_clock()` needs no capability; it always reads 0.
 - `time.now(clock)` is monotonic nanoseconds as `i64`.
