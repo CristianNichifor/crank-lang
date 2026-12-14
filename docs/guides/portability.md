@@ -80,6 +80,12 @@ index traps with Wasmtime's `UNREACHABLE` trap code on both backends. No call is
 made on an instance after a trap, and no recovery, cleanup or unwinding is
 promised: a trap abandons the instance's state.
 
+Files under WASI (`wasi-files` group): `tests/fixtures/wasi-files.crk` is built
+with `--wasi` and run once for each of 18 paths, each time on a fresh tree of
+which the module is given one directory. It reads, lists, creates and replaces
+files there, and reaches nothing outside through `..`, an absolute path or a
+symbolic link.
+
 The expected outputs are written into the script and were taken from the
 reference interpreter when the corpus was assembled.
 
@@ -115,7 +121,7 @@ is valid only for the commit and hashes it names.
 - Full floating-point host formatting: the check host implements only the
   `env.read`, `env.write`, `env.write_bytes`, `env.write_error` and `env.integer`
   imports. A module that imports anything else is rejected rather than approximated.
-- WASI: no WASI imports are provided or checked.
+- WASI calls other than files, program arguments and standard streams.
 - Recovery after a trap, and any unwinding behavior.
 - Exports with aggregate signatures and cross-instance owner transfer.
 - Real ARM64 hardware. Emulated ARM64 smoke runs are not hardware evidence;

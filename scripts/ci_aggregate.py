@@ -77,6 +77,9 @@ def expected_wasmtime_schedule():
             {'export':'ok','args':[],'input_bytes':0,'input_sha256':digest(b''),'round':0},
             {'export':'at','args':[2],'input_bytes':0,'input_sha256':digest(b''),'round':0},
             {'export':'at','args':[3],'input_bytes':0,'input_sha256':digest(b''),'round':0}]
+        result[('wasi-files',backend,module.WASI_FILES)]=[
+            {'export':'_start','args':[case],'input_bytes':0,'input_sha256':digest(b''),'round':0}
+            for case, _expected in module.WASI_CASES]
     return result
 
 
