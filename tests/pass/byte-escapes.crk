@@ -30,6 +30,15 @@ test "a string holds the bytes it names" {
     assert_eq(bytes[4], '\\')
 }
 
+test "a zero byte has a short form" {
+    let bytes: []u8 = "a\0b\01\\0"
+    assert_eq(bytes.len, 7)
+    assert_eq(bytes[1], '\0')
+    assert_eq(bytes[4], '1')
+    assert_eq(bytes[5], '\\')
+    assert("\0" == "\x00")
+}
+
 test "bytes that are no text are an array" {
     let broken = [3]u8 { 'a', '\xff', '\xc3' }
     assert_eq(broken, [3]u8 { 97, 255, 195 })

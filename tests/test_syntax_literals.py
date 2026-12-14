@@ -93,6 +93,66 @@ class ByteLiteralTests(SameCode):
         self.assert_four_backends(ROOT / "tests/pass/byte-literals.crk", 2)
 
 
+class NumberPrefixTests(SameCode):
+    def test_value_is_that_of_the_decimal_number(self):
+        for text, value in (("0x0", 0), ("0xff", 255), ("0xFf", 255), ("0x1e5", 485), ("0x00ff", 255), ("0b0", 0), ("0b1010", 10)):
+            tokens, diagnostics = lex(text)
+            self.assertEqual((diagnostics, [t.text for t in tokens]), ([], [text, "<eof>"]))
+            node = Parser(text).expr()
+            self.assertEqual((type(node.value), node.value, node.attrs), (int, value, {}), text)
+
+    def test_one_diagnostic_for_a_malformed_number(self):
+        for text in ("0x", "0b", "0xg", "0x1g", "0b2", "0b12", "0X1f", "0B1", "0x1_f", "0b1_0", "0xé"):
+            for body in (f"let x = {text}", f"match 1 {{ {text} {{}} _ {{}} }}"):
+                diagnostics = compile_source(f"fn main() {{\n    {body}\n}}")[3]
+                self.assertEqual(diagnostics[0].code, "E001", text)
+                self.assertIn("without separators", diagnostics[0].hint)
+
+    def test_formatter_keeps_the_spelling(self):
+        self.assertEqual(format_source("fn main() { print(0xFf&0b01,-0x1) }"), "fn main() { print(0xFf & 0b01, -0x1) }\n")
+
+    @unittest.skipUnless(TOOLS, "needs clang and node")
+    def test_same_code_as_the_decimal_number(self):
+        # Leading zeros keep the columns.
+        source = ("fn low(byte: u8) -> i32 {\n    match byte { 0x10..=0x1f { return 0b11 } _ {} }\n"
+                  "    return (byte & 0x7f) as i32\n}\nfn main() { print(low(0xff)) }\n")
+        long = source
+        for short, number in (("0x10", "0016"), ("0x1f", "0031"), ("0b11", "0003"), ("0x7f", "0127"), ("0xff", "0255")):
+            long = long.replace(short, number)
+        self.assert_same_code(source, long)
+
+    @unittest.skipUnless(TOOLS, "needs clang and node")
+    def test_fixture_on_four_backends(self):
+        self.assert_four_backends(ROOT / "tests/pass/number-prefixes.crk", 3)
+
+
+class BitOperatorPrecedenceTests(unittest.TestCase):
+    def shape(self, text):
+        def walk(n): return f"({walk(n.children[0])}{n.value}{walk(n.children[1])})" if n.kind == "binary" else str(n.value)
+        return walk(Parser(text).expr())
+
+    def test_bit_operators_bind_tighter_than_comparisons(self):
+        for compare in ("==", "!=", "<", "<=", ">", ">="):
+            for bit in ("&", "^", "|"):
+                self.assertEqual(self.shape(f"a {bit} b {compare} c"), f"((a{bit}b){compare}c)")
+                self.assertEqual(self.shape(f"a {compare} b {bit} c"), f"(a{compare}(b{bit}c))")
+
+    def test_the_other_levels_keep_their_order(self):
+        self.assertEqual(self.shape("a | b ^ c & d << e + f * g"), "(a|(b^(c&(d<<(e+(f*g))))))")
+        self.assertEqual(self.shape("a or b and c == d < e | f"), "(aor(band(c==(d<(e|f)))))")
+
+    def test_a_comparison_is_no_operand_of_a_bit_operator(self):
+        # So no program that compiled before the levels changed means something else now.
+        for body in ("(a == 1) & (b == 2)", "a & (b != 0)", "(a < b) | a", "true ^ false"):
+            self.assertEqual(codes(f"fn main() {{ let a = 1 let b = 2 print(a, b, {body}) }}"), ["E103"], body)
+
+
+class ErrorTextViewTests(SameCode):
+    @unittest.skipUnless(TOOLS, "needs clang and node")
+    def test_fixture_on_four_backends(self):
+        self.assert_four_backends(ROOT / "tests/pass/error-text-view.crk", 1)
+
+
 class ByteEscapeTests(SameCode):
     def text(self, literal):
         try: return Parser(literal).expr().value
@@ -100,7 +160,7 @@ class ByteEscapeTests(SameCode):
 
     def test_bytes_of_a_string(self):
         for literal, text in ((r'"\x41"', "A"), (r'"\x00\x7f"', "\0\x7f"), (r'"a\xc3\xA9b"', "aéb"), (r'"\xf0\x9f\x99\x82"', "🙂"),
-                              (r'"\\x41"', r"\x41"), (r'"\\\x41\n\""', '\\A\n"'), (r'"\u00e9\x21"', "é!"),
+                              (r'"\\x41"', r"\x41"), (r'"\0é"', "\0é"), (r'"a\01\\0\x00"', "a\x001\\0\0"), (r'"\\\x41\n\""', '\\A\n"'), (r'"\u00e9\x21"', "é!"),
                               (r'"\ud83d\ude42\x21"', "🙂!")):
             self.assertEqual(self.text(literal), text, literal)
 
@@ -118,7 +178,7 @@ class ByteEscapeTests(SameCode):
 
     @unittest.skipUnless(TOOLS, "needs clang and node")
     def test_fixture_on_four_backends(self):
-        self.assert_four_backends(ROOT / "tests/pass/byte-escapes.crk", 3)
+        self.assert_four_backends(ROOT / "tests/pass/byte-escapes.crk", 4)
 
 
 class OpenConstructorTests(SameCode):
@@ -220,7 +280,7 @@ class StringBytesTests(SameCode):
                     path.write_text(source)
                     with self.assertRaises(Fault) as raised: checked(path)
                 self.assertEqual(raised.exception.diagnostic.code, "E171")
-                self.assertIn("its bytes are read-only", raised.exception.diagnostic.message)
+                self.assertIn("they are read-only", raised.exception.diagnostic.message)
 
     def test_only_a_literal_in_a_bytes_position(self):
         for body in ('let a = "x" let b: str = a', 'print("x" == "y")', 'let a: []u8 = "x" let b = a[0..1] print(b.len)',

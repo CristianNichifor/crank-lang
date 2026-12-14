@@ -286,9 +286,10 @@ def _untyped_argument(parameter, arg):
     return _numeric_literal(arg) or "open_data" in arg.attrs or parameter.attrs["type"].name == "slice" and _string_literal(arg)
 
 
-def _literal_bytes(node):
-    """Whether node is view("..."), also when written as the literal alone: static bytes."""
-    return node.kind == "call" and node.children[0].value == "view" and len(node.children) == 2 and _string_literal(node.children[1])
+def _str_bytes(node):
+    """Whether node is the view of a str, also of a literal written alone: static bytes."""
+    if node.kind != "call" or node.children[0].value != "view" or len(node.children) != 2: return False
+    return _string_literal(node.children[1]) or node.children[1].attrs.get("resolved") == STRING
 
 
 OS_INTRINSIC_MEMBERS = {"args", "env"}
@@ -654,7 +655,7 @@ def expression_children(node):
     yield from node.attrs.get("fields", {}).values()
 
 
-_PATTERN = re.compile(r'''(?P<space>[ \t\r]+)|(?P<comment>//[^\n]*)|(?P<nl>\n)|(?P<number>\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|'(?:[ -&(-\[\]-~]|\\[nrt0\\']|\\x[0-9A-Fa-f]{2})')|(?P<string>"(?:\\.|[^"\\\n])*")|(?P<id>[A-Za-z_][A-Za-z_0-9]*)|(?P<op>->|==|!=|<=|>=|\+=|-=|\*=|/=|<<|>>|\.\.|[{}()\[\],:;.+=*/%<>!&|^\-])|(?P<bad>'(?:\\.|[^'\\\n])*'|.)''')
+_PATTERN = re.compile(r'''(?P<space>[ \t\r]+)|(?P<comment>//[^\n]*)|(?P<nl>\n)|(?P<number>0[xXbB]\w*|\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|'(?:[ -&(-\[\]-~]|\\[nrt0\\']|\\x[0-9A-Fa-f]{2})')|(?P<string>"(?:\\.|[^"\\\n])*")|(?P<id>[A-Za-z_][A-Za-z_0-9]*)|(?P<op>->|==|!=|<=|>=|\+=|-=|\*=|/=|<<|>>|\.\.|[{}()\[\],:;.+=*/%<>!&|^\-])|(?P<bad>'(?:\\.|[^'\\\n])*'|.)''')
 
 # Spellings the parser matches by SymbolId. Every symbol table starts with
 # them in this order, so their ids are the same in every parse. Each must lex
@@ -691,21 +692,35 @@ def byte_literal(text):
     return int(text[3:5], 16) if text[2] == "x" else _BYTE_ESCAPES[text[2]]
 
 
+_PREFIXED_INTEGER = re.compile(r"0x[0-9A-Fa-f]+|0b[01]+", re.ASCII)
+
+
+def integer_literal(t):
+    """The value of a number token that spells an integer, or None for a float."""
+    text = t.text
+    if text[0] == "'": return byte_literal(text)
+    if text[1:2] in {"x", "X", "b", "B"}:
+        if _PREFIXED_INTEGER.fullmatch(text): return int(text, 0)
+        raise Fault("E001", f"{text} is not a number", t,
+                    "Write hexadecimal digits after 0x, as in 0x1f, or 0 and 1 after 0b, as in 0b1010, without separators.")
+    return int(text) if text.isdigit() else None
+
+
 # "\\x" is a backslash and an x, so every escape is read whole.
-_STRING_PARTS = re.compile(r'\\x([0-9A-Fa-f]{2})|((?:\\[^x]|[^\\])+)')
+_STRING_PARTS = re.compile(r'\\x([0-9A-Fa-f]{2})|(\\0)|((?:\\[^x0]|[^\\])+)')
 
 
 def _string_value(t):
-    r"""The text of a string token: JSON escapes, and \xNN for one byte of its UTF-8."""
+    r"""The text of a string token: JSON escapes, \0, and \xNN for one byte of its UTF-8."""
     import json
-    if "\\x" not in t.text: return json.loads(t.text)
+    if "\\x" not in t.text and "\\0" not in t.text: return json.loads(t.text)
     parts, at, body = [], 0, t.text[1:-1]
     while at < len(body):
         part = _STRING_PARTS.match(body, at)
         if part is None:
             raise Fault("E001", "Invalid string escape", t, "Write two hexadecimal digits after \\x, as in \\x1b.")
-        byte, text = part.groups()
-        parts.append(bytes([int(byte, 16)]) if byte else json.loads(f'"{text}"').encode("utf-8", "surrogatepass"))
+        byte, nul, text = part.groups()
+        parts.append(bytes([int(byte, 16)]) if byte else b"\0" if nul else json.loads(f'"{text}"').encode("utf-8", "surrogatepass"))
         at = part.end()
     data = b"".join(parts)
     try: return data.decode("utf-8")
@@ -1240,8 +1255,8 @@ LEAVING = frozenset({"fail", "return", "break", "continue"})
 
 
 class Parser:
-    PRECEDENCE = {"catch": 1, "or": 2, "and": 3, "|": 4, "^": 5, "&": 6,
-                  "==": 7, "!=": 7, "<": 8, ">": 8, "<=": 8, ">=": 8,
+    PRECEDENCE = {"catch": 1, "or": 2, "and": 3, "==": 4, "!=": 4,
+                  "<": 5, ">": 5, "<=": 5, ">=": 5, "|": 6, "^": 7, "&": 8,
                   "<<": 9, ">>": 9, "+": 10, "-": 10, "*": 11, "/": 11, "%": 11}
     def __init__(self, source, *, symbols=None, file="", internal=False):
         # internal: source synthesised by the closure lowering, the only
@@ -1907,10 +1922,9 @@ class Parser:
         def bound():
             token = self.take(); negative = token.text == "-"
             number = self.take() if negative else token
-            byte = byte_literal(number.text) if number.kind == "number" else None
-            if byte is None and (number.kind != "number" or not number.text.isdigit()):
-                raise Fault("E701", "Match arms take integer or bool literals", number)
-            literal = Node("literal", number, int(number.text) if byte is None else byte)
+            integer = integer_literal(number) if number.kind == "number" else None
+            if integer is None: raise Fault("E701", "Match arms take integer or bool literals", number)
+            literal = Node("literal", number, integer)
             return (-literal.value, Node("prefix", token, "-", [literal])) if negative else (literal.value, literal)
         name = f"@match_literal_{t.start}"
         def scrutinee(token): return Node("name", token, name)
@@ -1954,7 +1968,8 @@ class Parser:
             # The number itself; "byte" only makes u8 its type where no other is expected.
             n = Node("literal", t, byte_literal(text), attrs={"byte": True})
         elif kind == "number":
-            n = Node("literal", t, float(text) if "." in text or "e" in text or "E" in text else int(text))
+            integer = integer_literal(t)
+            n = Node("literal", t, float(text) if integer is None else integer)
         elif kind == "string":
             try: value = _string_value(t)
             except ValueError: raise Fault("E001", "Invalid string escape", t)
@@ -3860,10 +3875,10 @@ class Checker(ViewTypes):
                 if self.view_value(f.attrs["type"]): sources |= self.view_sources(value)
                 if f.attrs["type"].name != "slice": continue
                 source = self.view_source(value)
-                if source is None and _literal_bytes(value):
+                if source is None and _str_bytes(value):
                     if f.attrs["mutable"]:
                         self.fail("E714", f"Mutable view field {f.value} requires mutable storage", value,
-                                  "The bytes of a string literal are read-only; copy them into an array or a buffer first.")
+                                  "The bytes of a str are read-only; copy them into an array or a buffer first.")
                     continue  # static bytes: nothing to keep alive
                 if source is None:
                     self.fail("E714", f"View field {f.value} must borrow from a slice or array binding", value, "Name the storage: a []T parameter or a local slice or array.")

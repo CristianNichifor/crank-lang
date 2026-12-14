@@ -192,7 +192,7 @@ Python source has no row here and falls in no "Assigned" cell above.
 
 | Code | Meaning |
 | --- | --- |
-| E001 | unexpected character or invalid string escape |
+| E001 | unexpected character, invalid string escape or malformed `0x` or `0b` number |
 | E002 | parser expected a specific token or an identifier |
 | E003 | source, type or expression nesting exceeds the prototype limit |
 | E101 | unknown name, or unknown `base:c` operation |

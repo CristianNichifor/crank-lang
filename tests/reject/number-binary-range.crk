@@ -1,0 +1,2 @@
+// expect: E103
+fn main() { let value: i8 = 0b10000000 }
