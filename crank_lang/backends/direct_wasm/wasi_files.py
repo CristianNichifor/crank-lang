@@ -12,13 +12,13 @@ _OPENS = {
     "path_open": (("i32", "i32", "i32", "i32", "i32", "i64", "i64", "i32", "i32"), "i32"),
     "path_filestat_get": (("i32", "i32", "i32", "i32", "i32"), "i32"),
     "fd_filestat_get": (("i32", "i32"), "i32"),
-    "fd_filestat_set_size": (("i32", "i64"), "i32"),
     "fd_prestat_get": (("i32", "i32"), "i32"),
     "fd_prestat_dir_name": (("i32", "i32", "i32"), "i32"),
     "fd_close": (("i32",), "i32"),
 }
-# The WASI calls behind each env import; fd_read and fd_write are always imported.
-WASI_FILE_IMPORTS = {"file_open": _OPENS, "dir_open": _OPENS, "file_close": {"fd_close": _OPENS["fd_close"]},
+# The WASI calls behind each env import; fd_read and fd_write are always imported. A
+# directory opens files only for reading, so it never truncates one.
+WASI_FILE_IMPORTS = {"file_open": {**_OPENS, "fd_filestat_set_size": (("i32", "i64"), "i32")}, "dir_open": _OPENS, "file_close": {"fd_close": _OPENS["fd_close"]},
                      "dir_list": {"fd_readdir": (("i32", "i32", "i32", "i64", "i32"), "i32")}}
 
 FAILED, UNAVAILABLE, LINK, NOT_FOUND, DENIED, EXISTS, IS_DIRECTORY, NOT_DIRECTORY, NOT_REGULAR, INVALID_PATH = range(-1, -11, -1)
@@ -178,9 +178,10 @@ def _define_open_name(imports, base, define):
     failed = i32(FAILED) + local_set(status)
     code += local_get(kind) + look + local_tee(type_) + call(refusal) + local_set(status)
     code += when(local_get(status) + OP["i32.eqz"], when(changed, failed))
-    code += when(local_get(status) + OP["i32.eqz"] + equal(kind, WRITE) + OP["i32.and"] + equal(type_, 4) + OP["i32.and"],
-                 when(i32(base + _OPENED) + memory_op("i64.load", offset=32) + OP["i64.eqz"] + OP["i32.eqz"],
-                      when(local_get(file) + const(0, "i64") + call(imports["fd_filestat_set_size"]), failed)))
+    if "fd_filestat_set_size" in imports:
+        code += when(local_get(status) + OP["i32.eqz"] + equal(kind, WRITE) + OP["i32.and"] + equal(type_, 4) + OP["i32.and"],
+                     when(i32(base + _OPENED) + memory_op("i64.load", offset=32) + OP["i64.eqz"] + OP["i32.eqz"],
+                          when(local_get(file) + const(0, "i64") + call(imports["fd_filestat_set_size"]), failed)))
     code += when(local_get(status), local_get(file) + call(imports["fd_close"]) + OP["drop"] + local_get(status) + OP["return"])
     return define(5, 3, code + local_get(file))
 
