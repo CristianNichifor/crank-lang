@@ -1,0 +1,21 @@
+pub error Error {
+    include mem.Error,
+    include utf8.Error,
+    IndexOutOfRange = "index out of range",
+}
+pub type Text {
+    private bytes: Buffer(u8)
+}
+pub fn from_bytes(source: Buffer(u8)) -> utf8.Error!Text
+pub fn from_slice(source: []u8) -> Error!Text
+pub(package) fn copy_valid_in(a: mut Allocator, source: []u8) -> mem.Error!Text
+pub fn len(text: mut Text) -> usize
+pub fn as_bytes(text: ref Text) -> []u8
+pub fn bytes(s: str) -> []u8
+pub fn byte_at(text: mut Text, index: usize) -> Error!u8
+pub fn eq_slice(text: mut Text, other: []u8) -> bool
+pub fn hash_bytes_unstable(data: []u8) -> u64
+pub fn hash_unstable(text: mut Text) -> u64
+pub fn into_bytes(text: Text) -> Buffer(u8)
+pub fn hash_readonly(text: ref Text) -> u64
+pub fn eq_readonly(a: ref Text, b: ref Text) -> bool

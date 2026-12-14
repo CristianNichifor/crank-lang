@@ -1,6 +1,6 @@
 # Module interfaces: check a module against its imports' interfaces (design)
 
-Status: proposal, 2026-12-13; slices A and B are built. The direction is approved (language direction plan, item 8);
+Status: proposal, 2026-12-13; slices A and B and the declared part of slice C are built. The direction is approved (language direction plan, item 8);
 section 11 is open. Line numbers and measurements are for commit 624983f1.
 
 **Recommendation.** Write one interface per module: the checked declarations plus the

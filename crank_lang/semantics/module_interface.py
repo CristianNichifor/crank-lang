@@ -1,0 +1,146 @@
+"""What other modules can see of one module, without the rest of its source.
+
+docs/design/module-interfaces-design.md, section 3. This is the declared part: the
+exported declarations with every name resolved, the bodies that importers compile
+themselves, and the private declarations that those refer to. It is plain data,
+the same wherever the module lies, and no comment, position or order of
+declarations is in it.
+"""
+from hashlib import sha256
+import json
+from pathlib import Path
+import re
+
+from crank_lang.frontend.frontend import Fault, Node, StaticTable, Token, Ty
+from crank_lang.frontend.modules import ModuleLoader, builtin_module_name
+from crank_lang.ir.stable_names import StableNames
+from crank_lang.semantics.affine import Affine
+
+FORMAT = "crank.interface.v1"
+DECLARATIONS = {"fn", "foreign_allocator", "type", "context", "enum"}
+# Where a declaration stands, and how its module spells it. Anything else that
+# the parser or the loader notes on a node is part of the interface, so a new
+# attribute changes hashes until it is listed here, and is never left out.
+_LEFT_OUT = {"token", "body_end", "module_id", "declaration_id", "export", "export_core", "named_fields"}
+# Locals that the parser and the loader make are named by their place in the source.
+_PLACED = re.compile(r"(@\w*?_|\w+__(?:start|end|cursor)_)\d+(?:_\d+)?")
+_WORD = re.compile(r"[\w@]+")
+
+
+class Interface:
+    """The interface of the module in the file path; a fault of the module is raised."""
+
+    def __init__(self, path):
+        loader = ModuleLoader()
+        program = loader.discover(path)
+        entry = loader.real(loader._entry)
+        self.module = (builtin_module_name(entry) or Path(path).stem).replace(".", ":", 1).replace(".", "/")
+        self.names = StableNames(program.attrs["module_names"])
+        self.files = [str(file) for file in loader.modules]
+        self.package_only = loader.core_only[entry]
+        self.nodes = {node.value: node for node in program.children
+                      if node.kind in DECLARATIONS and node.attrs.get("module_id") == 0}
+        self.public = loader.modules[entry]  # the name that importers write -> the name in this program
+        self.constants, self.aliases = loader.exported_constants[entry], loader.exported_aliases[entry]
+        self.placed = {}  # a generated local of the item being read -> its number there
+        # The checker writes into the nodes, so the data is read before it runs.
+        self.items = self._items()
+        _, diagnostics = loader.check(program)
+        if diagnostics:
+            first = diagnostics[0]
+            raise Fault(first.code, first.message, first.token, first.hint)
+
+    def _items(self):
+        exported = {symbol for symbol in self.public.values() if symbol in self.nodes}
+        # An implementation is usable wherever its trait and type are, with no name of its own.
+        implementations = {name for name, node in self.nodes.items() if "trait_impl" in node.attrs}
+        traits = {name for name, node in self.nodes.items()
+                  if "trait_dispatch" in node.attrs and node.attrs["trait_dispatch"][0] in self.public.values()}
+        items, pending = {}, sorted(exported | implementations | traits)
+        values = {name: {"constant": value} for name, value in self.constants.items() if name in self.public}
+        values |= {name: {"alias": target} for name, target in self.aliases.items() if name in self.public}
+        for name, value in values.items():
+            self.placed.clear()
+            items[name] = {"access": self._access(name), **self.data(value)}
+            pending += self._mentioned(items[name])
+        public_names = {symbol: name for name, symbol in self.public.items()}
+        while pending:
+            name = pending.pop()
+            stable = self.names.text(name).removeprefix("::")
+            if stable in items: continue
+            node = self.nodes[name]
+            self.placed.clear()
+            access = self._access(public_names[name]) if name in exported else "pub" if name in implementations | traits else "private"
+            items[stable] = {"access": access, **self.data(node if compiled_by_importers(node) else without_body(node))}
+            pending += self._mentioned(items[stable])
+        return dict(sorted(items.items()))
+
+    def _access(self, name):
+        return "package" if name in self.package_only else "pub"
+
+    def _mentioned(self, data):
+        """The declarations of this module whose names occur in data."""
+        words = set(_WORD.findall(json.dumps(data)))
+        return [name for name in self.nodes if self.names.text(name).removeprefix("::") in words]
+
+    def data(self, value):
+        """value as plain data, with stable names in place of numbered ones."""
+        if isinstance(value, Node):
+            attrs = {key: held if key == "message" else self.data(held) for key, held in sorted(value.attrs.items()) if key not in _LEFT_OUT and held is not None}
+            # The text of a literal is not a name.
+            result = {"kind": value.kind, "value": value.value if value.kind == "literal" and type(value.value) is str else self.data(value.value)}
+            if attrs: result["attrs"] = attrs
+            if value.children: result["children"] = [self.data(child) for child in value.children]
+            return result
+        if isinstance(value, Ty): return {"type": self.names.text(written(value))}
+        if isinstance(value, Affine): return {"size": self.names.text(str(value))}
+        if isinstance(value, str):
+            placed = _PLACED.fullmatch(value)
+            return f"{placed[1]}{self.placed.setdefault(value, len(self.placed))}" if placed else self.names.text(value)
+        if value is None or isinstance(value, (bool, int)): return value
+        if isinstance(value, float): return {"float": value.hex()}
+        if isinstance(value, bytes): return {"bytes": value.hex()}
+        if isinstance(value, (list, tuple)): return [self.data(held) for held in value]
+        if isinstance(value, (set, frozenset)): return sorted((self.data(held) for held in value), key=encoded)
+        if isinstance(value, dict) and any(isinstance(held, Node) for held in value.values()):
+            # The fields of a record are computed in the order of the source.
+            return [[self.data(key), self.data(held)] for key, held in value.items()]
+        if isinstance(value, dict): return {self.names.text(str(key)): self.data(held) for key, held in value.items()}
+        if isinstance(value, Token): return None  # a position
+        if isinstance(value, StaticTable):
+            if value.key is None: return {"table": self.data(value.ty), "values": self.data(value.values)}
+            # Its values are known only after the check; its hidden function has the initialiser.
+            file, name = value.key.rsplit(":", 1)
+            return {"constant": self.names.text(f"m{self.files.index(file)}__{name}@const")}
+        raise TypeError(f"No interface form for {type(value).__name__}")
+
+    def document(self):
+        """The canonical form. Each item has the hash of its declared part; an importer compares those."""
+        items = {name: {"declared": digest(item), **item} for name, item in self.items.items()}
+        return {"format": FORMAT, "module": self.module, "hash": digest(items), "items": items}
+
+
+def written(ty):
+    """A type as text. str() leaves out a size that no type of the language has today."""
+    sized = {"array", "buffer", "error", "fn"}
+    plain = ty.name in sized or ty.size in (None, "id", "task.Cancel", "time.Clock")
+    return str(ty) if plain else repr(ty)
+
+
+def compiled_by_importers(node):
+    """Whether a call from another module makes a copy of the function, so that its body is needed there."""
+    if node.kind != "fn" or "constant" in node.attrs: return True
+    return any(p.attrs["comptime"] or p.attrs["type"].name == "fn" and p.attrs["type"].size != "own"
+               for p in node.attrs["params"]) or bool(node.attrs.get("trait_default") or node.attrs.get("trait_generic"))
+
+
+def without_body(node):
+    return Node(node.kind, node.token, node.value, [], node.attrs)
+
+
+def encoded(data):
+    return json.dumps(data, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+
+
+def digest(data):
+    return sha256(encoded(data).encode()).hexdigest()
