@@ -26,11 +26,12 @@ themselves; the low-level instance facade does not have manifest type informatio
 | `write_error` | `(i32 pointer, i32 length) -> i32` | As `write_bytes`, for standard error. Imported only by `core.io.write_stream` on the `stderr` Stream. |
 | `path_open` | `(i32 path, i32 length, i32 directory) -> i32` | Open what the raw-byte path of the host names, links followed, as a directory (directory 1) or as a file for reading (directory 0). Return a non-negative handle or a status (below). A directory must not open as a file: -7. |
 | `file_read` | `(i32 handle, i32 pointer, i32 capacity) -> i32` | As `read`, from an open file. |
+| `file_read_at` | `(i32 handle, i32 pointer, i32 capacity, i64 position) -> i32` | As `file_read`, from that byte of the file on, as POSIX `pread` does: the place where `file_read` goes on does not move. |
 | `file_write` | `(i32 handle, i32 pointer, i32 length) -> i32` | As `write_bytes`, to an open file. |
 | `file_close` | `(i32 handle) -> i32` | Close the handle; zero for success, nonzero for failure. |
 | `file_sync` | `(i32 handle) -> i32` | Wait until the contents of an open file, or the names in an open directory, are on the disk; zero for success, -13 when the host cannot do that for a directory, another value for failure. |
 | `dir_open` | `(i32 handle, i32 path, i32 length, i32 directory) -> i32` | Open the path beneath an open directory, as a directory (directory 1) or as a file for reading (directory 0). Handle -1 is the working directory here and in the four calls below. An empty path opens the directory itself, as a handle of its own. Return a non-negative handle or a status (below); -2 when the host has no directory support. |
-| `dir_create` | `(i32 handle, i32 path, i32 length, i32 how) -> i32` | Open a file beneath an open directory for writing. How 0 creates it or empties the one that is there. How 1 only creates and fails with -6 if the path names anything. How 512 plus nine permission bits does the same and gives the file exactly those bits, whatever the umask, and never more on the way there; a host without permission bits ignores them. Return a non-negative handle or a status. |
+| `dir_create` | `(i32 handle, i32 path, i32 length, i32 how) -> i32` | Open a file beneath an open directory for writing. How 0 creates it or empties the one that is there. How 1 only creates and fails with -6 if the path names anything. How 2 creates it or keeps what is there, and every write goes to its end. How 512 plus nine permission bits only creates too and gives the file exactly those bits, whatever the umask, and never more on the way there; a host without permission bits ignores them. Return a non-negative handle or a status. |
 | `dir_mode` | `(i32 handle, i32 path, i32 length) -> i32` | The nine permission bits of the regular file at the path beneath an open directory, 0 from a host that has none, or a status: -3 for a link, -7 for a directory, -9 for anything else that is not a regular file. |
 | `dir_change` | `(i32 handle, i32 path, i32 length, i32 change) -> i32` | Make a directory (change 0), delete a file or link (1) or delete an empty directory (2) beneath an open directory. Return zero or a status. |
 | `dir_rename` | `(i32 handle, i32 from, i32 from_length, i32 to, i32 to_length) -> i32` | Rename beneath an open directory, over an existing file or empty directory, as POSIX `rename` does. Return zero or a status. |
@@ -65,7 +66,7 @@ and refuses an empty name, `.`, `..` and NUL. `dir_change` and `dir_rename` open
 directories that hold the last names in that way and act on the last name itself, also
 when it is a link. As a file it opens only a regular
 file and never blocks on a FIFO: POSIX hosts open with `O_NONBLOCK`, then check
-the type. `file_read`, `file_write`, `file_sync` and `file_close` take
+the type. `file_read`, `file_read_at`, `file_write`, `file_sync` and `file_close` take
 the handles `dir_open` and `dir_create` return. `file_close` of -1 fails and changes nothing.
 Native programs never get a file on descriptors 0 to 2: one that starts with a standard
 stream closed would print into it.
@@ -157,7 +158,7 @@ at the same time.
 
 `instantiate(bytes, write, io)` in `runtime/js/wasm-runtime.mjs` accepts a text callback and
 optional `io.read(view)` / `io.write(view)` / `io.error(view)` callbacks and an
-`io.files` object (`openPath(pathBytes, directory)`, `read(handle, view)`, `write(handle, view)`,
+`io.files` object (`openPath(pathBytes, directory)`, `read(handle, view)`, `readAt(handle, view, position)` with a BigInt, `write(handle, view)`,
 `sync(handle)`, `close(handle)`, and for `core.dir` `openBeneath(handle, pathBytes, directory)`,
 `list(handle)`, `create(handle, pathBytes, how)`, `mode(handle, pathBytes)`, `change(handle, pathBytes, change)` and
 `rename(handle, fromBytes, toBytes)`; a missing one of these is `Unavailable`; `runtime/js/wasm-node-files.mjs` is the Node adapter, whose
@@ -276,6 +277,7 @@ are imported only by a module with file calls:
 | `dir_change` | the same for the directory that holds the last name, then `path_create_directory`, `path_unlink_file` or `path_remove_directory` with that name |
 | `dir_rename` | the same for both directories, then `path_rename` |
 | `dir_mode` | the same for the directory that holds the last name, then `path_filestat_get` with that name |
+| `file_read_at` | `fd_pread` |
 | `file_read`, `file_write`, `file_close` | `fd_read`, `fd_write` until every byte is accepted, `fd_close` |
 | `file_sync` | `fd_sync`; its `badf`, Wasmtime's answer for any directory, is -13 |
 | `dir_list` | `fd_readdir` from the start into 4096 bytes, then 16 times as many while they fill; again from the start on `noent`, at most 16 times |
@@ -289,7 +291,8 @@ the name is made, removed or replaced in between, the module looks again, at mos
 times.
 A descriptor asks for the rights it uses: in a program that reaches no `dir_create`,
 `dir_change` or `dir_rename`, a directory can be opened, listed and looked at, never
-changed, and a host may give it for reading only. The directory of a file opened for writing also has `fd_seek` among its
+changed, and a host may give it for reading only. A program that reaches
+`file_read_at` also asks for `fd_seek` on what it reads. The directory of a file opened for writing also has `fd_seek` among its
 inheriting rights, because `node:wasi` refuses the file without it.
 
 `fd_readdir` of Wasmtime looks at every entry of the directory in each call, so one

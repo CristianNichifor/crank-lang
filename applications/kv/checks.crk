@@ -1,7 +1,12 @@
 module applications.kv.checks
 
+import "core:bytes"
+import "core:option"
 import "log:checksum"
 import "log:record"
+import "project:commands"
+
+// Tests of the format of the records and of the commands.
 
 const DIGITS: u32 = 0xCBF43926
 
@@ -56,4 +61,58 @@ test "a delete has a key and no value" {
         record.Found.Record(found) { assert(found.deleted and found.key == 5 and found.value == 0) }
         _ { assert(false) }
     }
+}
+
+// The command as a letter and its key and value.
+fn is(command: commands.Command, letter: []u8, wanted_key: []u8, wanted_value: []u8) -> bool {
+    match command {
+        commands.Command.Get { key } { return letter == "g" and key == wanted_key }
+        commands.Command.Set { key, value } { return letter == "s" and key == wanted_key and value == wanted_value }
+        commands.Command.Delete { key } { return letter == "d" and key == wanted_key }
+        commands.Command.List { return letter == "l" }
+        commands.Command.Compact { return letter == "c" }
+        commands.Command.Batch { return letter == "b" }
+    }
+}
+
+test "commands come from arguments and from lines" {
+    assert(is(try commands.from_arguments("f\x00get\x00k\x00"), "g", "k", ""))
+    assert(is(try commands.from_arguments("f\x00set\x00k\x00a b\x00"), "s", "k", "a b"))
+    assert(is(try commands.from_arguments("f\x00set\x00k\x00\x00"), "s", "k", ""))
+    assert(is(try commands.from_arguments("f\x00delete\x00k\x00"), "d", "k", ""))
+    assert(is(try commands.from_arguments("f\x00list\x00"), "l", "", ""))
+    assert(is(try commands.from_arguments("f\x00compact\x00"), "c", "", ""))
+    assert(is(try commands.from_arguments("f\x00batch\x00"), "b", "", ""))
+    assert(is(try commands.from_line("get k"), "g", "k", ""))
+    assert(is(try commands.from_line("set k a  b "), "s", "k", "a  b "))
+    assert(is(try commands.from_line("set k "), "s", "k", ""))
+    assert(is(try commands.from_line("delete k"), "d", "k", ""))
+}
+
+// The message of the error that the arguments or the line give, or "".
+fn refusal(words: []u8, line: bool) -> str {
+    if line {
+        let found = commands.from_line(words) catch |why| { return error_message(why) }
+        return ""
+    }
+    let found = commands.from_arguments(words) catch |why| { return error_message(why) }
+    return ""
+}
+
+// Each part between two | is refused with this message.
+fn all_refused(parts: []u8, line: bool, why: str) {
+    mut start: usize = 0
+    while start <= parts.len {
+        let end = option.unwrap_or(bytes.index_of_from(parts, '|', start), parts.len)
+        assert_eq(refusal(parts[start..end], line), why)
+        start = end + 1
+    }
+}
+
+test "wrong commands are refused" {
+    let usage = error_message(commands.Error.Usage)
+    all_refused("|f|f\x00|f\x00get\x00|f\x00list\x00k\x00|f\x00set\x00k\x00|f\x00set\x00k\x00v\x00w\x00|f\x00Get\x00k\x00", false, usage)
+    all_refused("|get|set k|list| get k", true, error_message(commands.Error.BadLine))
+    all_refused("get |get a b|set  v|delete a\tb", true, error_message(commands.Error.BadKey))
+    assert_eq(refusal([5]u8 { 'g', 'e', 't', ' ', 255 }, true), error_message(commands.Error.BadKey))
 }

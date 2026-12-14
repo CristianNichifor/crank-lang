@@ -1360,6 +1360,9 @@ right, and `core:fs` streams through it:
   of file. `read_all(mut FileCap, space: mut Allocator) -> fs.Error!Buffer(u8)`
   reads the rest of the file into `space`, as below. Both fail with
   `NoReadRight` without the read right, then `ReadFailed`.
+- `read_at(mut FileCap, into: mut []u8, position: u64) -> fs.Error!usize` is `read` from that
+  byte of the file on; 0 means that the file ends there or before. It does not move the
+  place where `read` goes on. A pipe or a device that has no positions fails with `ReadFailed`.
 - `write(mut FileCap, data: []u8) -> fs.Error!void` writes every byte, continuing
   short writes, or fails with `NoWriteRight` or `WriteFailed`.
 - `sync(mut FileCap) -> fs.Error!void` waits until the bytes are on the disk, or fails
@@ -1454,6 +1457,9 @@ away while it is open stays open and takes the program along.
   one that is there. `create_new` is `create` for a path that must not exist: it fails
   with `AlreadyExists` if the path names anything, a symbolic link included, and
   leaves that untouched; the host decides in one step (`O_EXCL`).
+  `append(ref DirCap, ref path.Path) -> fs.Error!FileCap` creates the file or keeps what
+  is there: each write goes to the end that the file has at that moment (`O_APPEND`), also
+  when another program writes to it.
   `write_file(ref DirCap, ref path.Path, bytes: []u8) -> fs.Error!void` creates, writes
   and closes; a crash in between leaves part of the bytes.
 - `replace_file(ref DirCap, ref path.Path, bytes: []u8) -> fs.Error!void` gives a file new

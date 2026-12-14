@@ -81,15 +81,15 @@ made on an instance after a trap, and no recovery, cleanup or unwinding is
 promised: a trap abandons the instance's state.
 
 Files under WASI (`wasi-files` group): `tests/fixtures/wasi-files.crk` is built
-with `--wasi` and run once for each of 30 requests, each time on a fresh tree of
-which the module is given one directory. It reads, lists, creates and replaces
+with `--wasi` and run once for each of 32 requests, each time on a fresh tree of
+which the module is given one directory. It reads, lists, creates, extends and replaces
 files there, renames and deletes them, and reaches nothing outside through `..`, an absolute path or a
 symbolic link. Under `node:wasi`, which runs these modules without Wasmtime, this is
 not a sandbox if another program can change the directory.
 
-Showcase (`showcase` group): [`applications/link_check`](../../applications/link_check/README.md)
-and [`applications/search`](../../applications/search/README.md) are built with `--wasi`
-and run twice each, the search with the argument `pump`. Round 0 gives the program its
+Showcase (`showcase` group): [`applications/link_check`](../../applications/link_check/README.md),
+[`applications/search`](../../applications/search/README.md) and [`applications/kv`](../../applications/kv/README.md)
+are built with `--wasi` and run twice each, the search with the argument `pump` and the store with `plants.kv list`. Round 0 gives the program its
 sample folder and checks the output against `sample.txt`; round 1 gives it no folder
 and checks status 2 and the message.
 

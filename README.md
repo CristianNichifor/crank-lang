@@ -111,6 +111,7 @@ See the [quickstart](docs/guides/mvp-quickstart.md) and
 - [Log summary application](applications/log_summary/README.md)
 - [Link check application](applications/link_check/README.md), native and as a WASI module with one folder
 - [File search application](applications/search/README.md), native and as a WASI module with one folder
+- [Key-value store application](applications/kv/README.md), a store in one file that survives a crash
 - [Self-hosted lexer slice](docs/internals/selfhost-lexer.md)
 - [Bounded self-hosted parser](docs/internals/selfhost-parser.md)
 - [Contributing](CONTRIBUTING.md)

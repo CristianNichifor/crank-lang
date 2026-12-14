@@ -257,11 +257,13 @@ WASI_CASES = [
     ('pplain.txt', b'next\n\n'), ('plink', b'Failure.SymbolicLink\n'), ('psub/up/secret', b'Failure.SymbolicLink\n'), ('knew', b'\n'),
     ('xplain.txt', b'\n'), ('xsub/up', b'\n'), ('xsub/up/secret', b'Failure.SymbolicLink\n'), ('zsub', b'Failure.NotEmpty\n'),
     ('mplain.txt>sub/deep.txt', b'\n'), ('mplain.txt>sub/up/secret', b'Failure.SymbolicLink\n'), ('s', b'Failure.SyncUnsupported\n'),
+    ('aplain.txt', b'plain\nmore\n\n'), ('amade', b'more\n\n'),
 ]
 
 
 # Programs that get their sample folder in the first round and no folder in the second.
-SHOWCASES = {'applications/link_check/main.crk': ([], 1), 'applications/search/main.crk': (['pump'], 0)}
+SHOWCASES = {'applications/link_check/main.crk': ([], 1), 'applications/search/main.crk': (['pump'], 0),
+             'applications/kv/main.crk': (['plants.kv', 'list'], 0)}
 
 
 def showcase_rounds(root, source):
