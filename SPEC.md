@@ -686,7 +686,9 @@ token (E402); a cycle through bases is E709, as for aliases. Generic
 distinct types are not supported yet (E402).
 
 A distinct value inherits no operation of its base: arithmetic, bitwise,
-ordering, `==`, indexing, ranges, `for` iteration and `match` are E404.
+ordering, `==`, indexing, ranges, `for` iteration, `match` and the `int` and
+`float` builtins are E404. So is a call that makes a copy of a generic function
+which calculates with a type parameter that stands for the distinct type.
 Printing it or comparing it with `assert_eq` is E405. Copying and
 ownership follow the base, so a distinct type over `Buffer(u8)` is an owner
 with the buffer's cleanup. A distinct type over a number is admitted where
@@ -2993,7 +2995,9 @@ name here until `base:task` exists as a module (collection roots).
 Capabilities are explicit: reading the host clock is authority, so it
 descends from the `Host` token like `stdio`.
 
-- `time.Clock` is a copyable nominal token (E103 on a cast to or from it).
+- `time.Clock` is a copyable nominal token. It is not a number, and neither is
+  `task.Cancel`: a cast, an operator other than `==` and `!=`, `print` or a builtin
+  for numbers is E103, so only the functions below make one.
 - `time.monotonic(host)` borrows the `Host` and returns the host
   monotonic clock (`clock_time_get` under `--wasi`). `time.monotonic()` without it, or a program with no
   `Host`, is E309; declare `fn main(host: Host)`.

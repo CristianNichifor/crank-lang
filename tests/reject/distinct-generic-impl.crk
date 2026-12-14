@@ -1,0 +1,12 @@
+// expect: E404
+// The same through the bound of a generic function and a generic impl.
+distinct type Key = u8
+type Box(comptime T: Type) { v: T }
+trait Twice { fn twice(self: mut Self) }
+impl(comptime T: Type) Twice for Box(T) { fn twice(self: mut Box(T)) { self.v += self.v } }
+fn run(comptime S: Type, s: mut S) where S: Twice { Twice.twice(mut s) }
+fn main() {
+    mut b = Box(Key) { v: Key.wrap(3) }
+    run(mut b)
+    print(Key.unwrap(b.v))
+}
