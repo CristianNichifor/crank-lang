@@ -350,6 +350,10 @@ def run_command(folders):
             s.add_argument("--backend",choices=["interpreter","native","wasm","direct-wasm","all"] if command=="test" else ["interpreter","native","wasm","direct-wasm"],default="interpreter")
         if command=="test":
             s.add_argument("--filter", metavar="TEXT", help="Run only the tests whose name contains TEXT")
+            s.add_argument("--foreign-object", action="append", default=[], metavar="PATH",
+                           help="Link a trusted native ELF .o or regular .a archive (repeatable, ordered, --backend native only)")
+            s.add_argument("--link-library", action="append", default=[], metavar="NAME",
+                           help="Link a system library, as -lNAME does; c is libc (repeatable, ordered, --backend native only)")
     s = sub.add_parser("build", help="Compile a complete program and scalar exports through C/Clang", formatter_class=DeferredColorHelpFormatter)
     s.add_argument("file"); s.add_argument("-o", "--output", help="Folder for the result; without it, a folder for this source file in outputs/build")
     s.add_argument("--target", choices=["both", "native", "wasm"], default="both")
@@ -569,6 +573,9 @@ def run_command(folders):
             for path in artifacts: print(path)
             return 0
         selected=getattr(args,"backend","interpreter")
+        linked = {"foreign_objects": getattr(args, "foreign_object", ()), "link_libraries": getattr(args, "link_library", ())}
+        if any(linked.values()) and selected != "native":
+            raise ValueError("--foreign-object and --link-library require --backend native")
         # The interpreter runs the files for native, or for the target in the name of args.file.
         target = {"interpreter": getattr(args, "target", None), "native": "native", "all": "native"}.get(selected, "wasm")
         ast, checker, diagnostics, _ = compile_path(args.file, target=target)
@@ -606,7 +613,7 @@ def run_command(folders):
             else:
                 separate = wasm_checker is not checker
                 _,manifest=build(checker,folder,target="both" if selected=="all" and not separate else "native" if separate else selected,
-                                 memory_limit=getattr(args, "memory_limit", None))
+                                 memory_limit=getattr(args, "memory_limit", None),**linked)
                 wasm_manifest = build(wasm_checker,wasm_folder,target="wasm",memory_limit=args.memory_limit)[1] if separate else manifest
             if args.command=="run":
                 cmd=[str(folder/"program")] if selected=="native" else ["node",str(ROOT/"runtime/js/wasm-call.mjs"),str(folder),"__run"]
