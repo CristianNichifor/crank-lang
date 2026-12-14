@@ -89,8 +89,8 @@ class TryStatusAbiTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             c = (self.build(directory, source=TYPED) / 'module.c').read_text()
             # E!void is its code; a value of at most 32 bits travels beside the code.
-            self.assertRegex(c, r'UNI_ERES\(uni_type_\d+\) u_function_low_')
-            self.assertRegex(c, r'UNI_CRES\(uni_type_\d+\) u_function_high_')
+            self.assertRegex(c, r'UNI_ERES\(uni_type_\w+\) u_function_low_')
+            self.assertRegex(c, r'UNI_CRES\(uni_type_\w+\) u_function_high_')
             self.assertRegex(c, r'\.failed=u_v_\d+\.failed \+ 1u\};\n(?:#line.*\n)?\s*UNI_ASSUME\(u_v_\d+\.failed != 0\);')
 
 

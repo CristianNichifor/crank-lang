@@ -197,7 +197,7 @@ Code points of a 70-byte mixed-width `Text` (`points_for.crk` against
 
 Native, `verify(1000000)`, same native command: hand 1,200,242,550, for-in
 1,254,242,553 (it was 2.3x before small leaves called from another module
-were defined inline in the shared native header: each module compiles to its
+were defined inline in the calling module's C unit: each module compiles to its
 own object, so the impl methods were real calls). Clang folds the second read
 of the lead byte in `advance`. Direct Wasm now does too
 (`wasm_code.reuse_checked_byte_loads`): the checked load that opens the

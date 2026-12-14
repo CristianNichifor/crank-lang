@@ -1,6 +1,7 @@
 """Enum variants with named fields (docs/status/language-gaps.md 4.3): lowering, modules and editor support."""
 from pathlib import Path
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -89,6 +90,10 @@ class VariantFieldTests(unittest.TestCase):
                     done = run(sys.executable, "crank", "build", "--target", "wasm", "--wasm-backend", engine, "-o", out, path)
                     self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
                 files[name] = (out / name).read_bytes()
+            # The C name of a type comes from its declaration, which differs; its number in the text does not.
+            names = re.findall(rb"\buni_type_\w+", files["module.c"])
+            numbers = {name: b"uni_type_%d" % i for i, name in enumerate(dict.fromkeys(names))}
+            files["module.c"] = re.sub(rb"\buni_type_\w+", lambda match: numbers[match[0]], files["module.c"])
             files["module.layouts.json"] = json.loads(files["module.layouts.json"].replace(b"Shape@", b""))
             built[named] = files
         self.assertEqual(built[True], built[False])

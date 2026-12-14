@@ -25,17 +25,31 @@ type stats struct {
 func space(b byte) bool { return b == ' ' || b == '\n' || b == '\t' || b == '\r' }
 func digit(b byte) bool { return b >= '0' && b <= '9' }
 
-func (s *stats) skip() {
-	for s.pos < len(s.data) && space(s.data[s.pos]) {
-		s.pos++
+// blankEnd is the first position at or after pos that is not whitespace.
+func (s *stats) blankEnd(pos int) int {
+	for pos < len(s.data) && space(s.data[pos]) {
+		pos++
 	}
+	return pos
 }
+
+func (s *stats) skip() { s.pos = s.blankEnd(s.pos) }
 
 func (s *stats) expect(b byte) bool {
 	if s.pos >= len(s.data) || s.data[s.pos] != b {
 		return false
 	}
 	s.pos++
+	return true
+}
+
+// colon is the member colon with the whitespace around it, in one local scan.
+func (s *stats) colon() bool {
+	pos := s.blankEnd(s.pos)
+	if pos >= len(s.data) || s.data[pos] != ':' {
+		return false
+	}
+	s.pos = s.blankEnd(pos + 1)
 	return true
 }
 
@@ -118,20 +132,20 @@ func (s *stats) enter(depth uint64) bool {
 
 // separator follows a member or element: 1 for a comma, 0 for the closing byte, -1 otherwise.
 func (s *stats) separator(close byte) int {
-	s.skip()
-	if s.pos >= len(s.data) {
+	pos := s.blankEnd(s.pos)
+	if pos >= len(s.data) {
 		return -1
 	}
-	b := s.data[s.pos]
-	s.pos++
+	b := s.data[pos]
 	if b == ',' {
-		s.skip()
+		s.pos = s.blankEnd(pos + 1)
 		return 1
 	}
-	if b == close {
-		return 0
+	if b != close {
+		return -1
 	}
-	return -1
+	s.pos = pos + 1
+	return 0
 }
 
 func (s *stats) object(depth uint64) bool {
@@ -148,11 +162,9 @@ func (s *stats) object(depth uint64) bool {
 		if s.pos >= len(s.data) || s.data[s.pos] != '"' || !s.string() {
 			return false
 		}
-		s.skip()
-		if !s.expect(':') {
+		if !s.colon() {
 			return false
 		}
-		s.skip()
 		if !s.value(depth) {
 			return false
 		}
@@ -180,14 +192,15 @@ func (s *stats) array(depth uint64) bool {
 	return more == 0
 }
 
-func (s *stats) literal(rest string) bool {
-	s.pos++
-	for i := 0; i < len(rest); i++ {
-		if !s.expect(rest[i]) {
-			return false
-		}
+// literal makes one bounds check for the three bytes after the literal's first.
+func (s *stats) literal(x, y, z byte) bool {
+	if len(s.data)-s.pos < 4 {
+		return false
 	}
-	s.literals++
+	if b := s.data[s.pos+1 : s.pos+4]; b[0] != x || b[1] != y || b[2] != z {
+		return false
+	}
+	s.pos += 4
 	return true
 }
 
@@ -205,13 +218,22 @@ func (s *stats) value(depth uint64) bool {
 	case b == '-' || digit(b):
 		return s.number()
 	case b == 't':
-		return s.literal("rue")
+		if !s.literal('r', 'u', 'e') {
+			return false
+		}
 	case b == 'n':
-		return s.literal("ull")
+		if !s.literal('u', 'l', 'l') {
+			return false
+		}
 	case b == 'f':
-		return s.literal("alse")
+		if !s.literal('a', 'l', 's') || !s.expect('e') {
+			return false
+		}
+	default:
+		return false
 	}
-	return false
+	s.literals++
+	return true
 }
 
 func main() {

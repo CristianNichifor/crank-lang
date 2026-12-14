@@ -26,25 +26,26 @@ fn parse_count(data: &[u8], max_digits: usize, limit: i64) -> Option<i64> {
 }
 
 /// Index arena: one Vec per tree, preorder nodes, child 0 means none.
+/// The links are 32-bit, as the ids of a slab in main.crk.
 #[derive(Clone, Copy)]
 struct Node {
-    left: usize,
-    right: usize,
+    left: u32,
+    right: u32,
 }
 
-fn build(nodes: &mut Vec<Node>, depth: i32) -> usize {
-    let index = nodes.len();
+fn build(nodes: &mut Vec<Node>, depth: i32) -> u32 {
+    let index = nodes.len() as u32;
     nodes.push(Node { left: 0, right: 0 });
     if depth > 0 {
         let left = build(nodes, depth - 1);
         let right = build(nodes, depth - 1);
-        nodes[index] = Node { left, right };
+        nodes[index as usize] = Node { left, right };
     }
     index
 }
 
-fn check(nodes: &[Node], index: usize) -> i64 {
-    let node = nodes[index];
+fn check(nodes: &[Node], index: u32) -> i64 {
+    let node = nodes[index as usize];
     if node.left == 0 {
         return 1;
     }
