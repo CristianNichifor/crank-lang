@@ -1,7 +1,7 @@
 # Language gaps: what Crank lacks to be a production systems language
 
-Status: inventory and design index, 2026-12-10; rows of section 3 refreshed 2026-12-13
-against batch 5 (#179). Checklist and lanes: [docs/status/completeness.md](completeness.md).
+Status: inventory and design index, 2026-12-10; rows of section 3 refreshed 2026-12-14
+against batch 8 (#182). Checklist and lanes: [docs/status/completeness.md](completeness.md).
 Design only; no code changes. Every statement about current behaviour cites
 `file:line` at the 2026-12-10 base 3db5a65 unless a PR number, a branch or
 "2026-12-11" is named; rows refreshed on 2026-12-11 cite the PR that changed
@@ -84,7 +84,7 @@ overloading; the last is decision D1-1 in docs/design/design-order.md section 5)
 | Type parameters have no bounds; type-dependent operations are checked only after substitution | Addressed by #85 (SPEC.md:1478 Static traits: `trait`, `impl`, `where T: Ord`); `core.sort` (#128) is the first library written on a bound (`core/sort.crk`, `where T: Ord`), which meets the generic-sort entry condition | `docs/design-traits` section 2; `feat/traits-1`, `feat/traits-2` | E3 (met for sort) |
 | Function values and closures: dynamic dispatch and trait-object calls remain | Function values, non-escaping closures and escaping `own fn` closures built with `closure_in` landed in #121 (SPEC.md:1111-1230, docs/design/closures-design.md) | `docs/design-traits` section 3; `feat/closures-s1b`, `feat/closures-env-ptr` (merged by #121) | X3 (met for function values) |
 | No dynamic dispatch | same | `docs/design-traits` (`dyn`, lock 3) | L |
-| Hard limit of 256 function specializations and 256 data instances per compilation | SPEC.md:97-98, SPEC.md:769 | D1-4: specialise always, revisit with counts | X6 (the self-hosted compiler is the first program that can hit it) |
+| No limit on the number of specializations | Only a chain of copies without end is refused, E183 (SPEC.md "Copies without end"; `tests/test_endless_copies.py`) | `docs/design/generics-design.md` G5.2-G5.3 | met |
 | No compile-time evaluation beyond affine integer forms and constants | Constants hold integers, `bool`, text, records, enum values and arrays as static tables (#178, #179; SPEC.md "Constants and type aliases", E705-E708). A build never runs project code (docs/design/tooling-design.md) | 4.2 (constants met) | constants met; L for general evaluation |
 | No generic constraints over values except `where` intervals | SPEC.md:88-94 | none needed; recorded limit | L |
 
@@ -104,9 +104,9 @@ overloading; the last is decision D1-1 in docs/design/design-order.md section 5)
 
 | Gap | Today | Design | Priority |
 | --- | --- | --- | --- |
-| Typed errors exist | `error Name { ... }`, `E!T`, `include`, `catch \|e\|` (#145, #158, #163; SPEC.md "Typed errors"); the library returns enums (#170, #174) | `docs/design/typed-errors-design.md` | met |
+| Typed errors exist | `error Name { ... }`, `E!T`, `include`, `catch \|e\|` (#145, #158, #163; SPEC.md "Typed errors"); the library and every builtin return enums (#170, #174, #182) | `docs/design/typed-errors-design.md` | met |
 | No error context or source location on propagation | `try` propagates the value unchanged (SPEC.md:505) | `docs/typed-errors-design` | X3 |
-| Traps abort and skip cleanup and defers; no hook | SPEC.md:403-405 | **NONE** (4.6) | R |
+| Traps abort and skip cleanup and defers; only a native library with C exports has a hook, which takes the report and cannot prevent the end | SPEC.md "Trap reports" and "C exports" (#181) | **NONE** (4.6) | R |
 | Sticky or deferred failure | withdrawn (E280-E289, docs/design/design-order.md section 3) | decided: one failure rule | not a gap |
 
 ### 3.5 Control flow
@@ -164,8 +164,8 @@ overloading; the last is decision D1-1 in docs/design/design-order.md section 5)
 
 | Gap | Today | Design | Priority |
 | --- | --- | --- | --- |
-| C imports take six scalar types, `[]u8`, and `base:c` pointers, records behind them and callbacks | SPEC.md "Native scalar C imports" and "base:c types, pointers and callbacks". Batch 6 (branch) adds every scalar, `char *`, slices of numbers and `--link-library` | `docs/design/interop-design.md` sections 1-4 | X5 |
-| Exports have a C ABI (slices, records, error enums) and no WIT ABI | SPEC.md "C exports" | `docs/design/language-direction.md` section 8; `docs/design/interop-design.md` section 6 | X5 for WIT |
+| C imports take every C number type, `bool`, `char`, slices of numbers, `base:c` pointers, records behind them and callbacks; no variadic functions | SPEC.md "Native scalar C imports" and "base:c types, pointers and callbacks"; `--link-library` (#180) | `docs/design/interop-design.md` sections 1-4 | X5 |
+| Exports have a C ABI (slices, records, error enums, a trap hook) and no WIT ABI | SPEC.md "C exports" (#180, #181) | `docs/design/language-direction.md` section 8; `docs/design/interop-design.md` section 6 | X5 for WIT |
 | No WASI host beyond standard streams | `crank build --wasi` emits a WASI preview 1 command module (`_start`) whose stdout, stdin and exit status use `fd_write`, `fd_read` and `proc_exit`, on both Wasm backends (`crank_lang/backends/shared/wasi_target.py`; `tests/test_wasi.py`); `os.args` and `os.env` use `args_get`/`environ_get` (`crank_lang/backends/direct_wasm/wasi_os.py`). No `path_open` or preopens, so `core:fs` is unavailable under WASI; Direct Wasm cannot print floats with `--wasi` (E213; fix on `feat/direct-wasi-floats`); no Component Model | `docs/design/interop-design.md` (WASI 0.1 / 0.2 choice) | X5 (stdio met; files and components open) |
 | `main` takes `()` or `(host: Host)` | `Host` tokens landed in #109 and #116 (SPEC.md:741-790, E141-E144); #126 puts `Host` and `stdio` in the prelude and adapts every root export that takes a `Host`, including Direct Wasm | `docs/design-stdlib` section 3; `feat/host-capabilities`, `feat/host-io` (merged by #109, #116) | X2 (met) |
 | `IO` is bound from `Host`; its fields are still erased at run time | #126: `with IO = stdio(host)` is the only way to bind `IO`; the literal `IO {}` is E141 everywhere outside `core.host` (SPEC.md:780-785). `IO` is typed from the `Host` stream rights, but `read_stdin` and `write_stdout` still use the fixed host imports and no backend reads a handle (SPEC.md:778-782). SPEC.md:658 still calls `IO` an empty context | same; `docs/reference/resource-profiles.md` | X2 (typed capability met; runtime handle open) |
@@ -180,7 +180,7 @@ overloading; the last is decision D1-1 in docs/design/design-order.md section 5)
 | No debug information for `.crk` lines | emitted C is built with `-g`; a debug build names the `.crk` line of a trap (#157, #164); line mapping is on `feat/debug-lines`, not merged | `docs/design/tooling-design.md` section 4 | R |
 | No documentation generator or doc comments | comments are `//` only (SPEC.md:51) | `docs/design-tooling` section 5 | R |
 | No optimisation pipeline of its own | "no SSA optimization pipeline" (SPEC.md:589) | none; clang and the Direct Wasm peepholes carry it | L |
-| No source-level trap location in release builds | not specified | **NONE** (4.6) | R |
+| No source-level trap location in release builds, except in native libraries with C exports (#181) | SPEC.md "Trap reports" | **NONE** (4.6) | R |
 | No performance hints (loop-invariant calls, arena allocation on every loop iteration, large value copies in loops) | diagnostics are E and W codes only; no lint command | **NONE**; warnings only, never a change in behaviour; would use the effects analysis and the JSON diagnostics of docs/design/tooling-design.md | L |
 | Compiler-throughput gate exists | instructions per source line for `check`, C and Direct Wasm emission, 2% limit (#175; docs/guides/ci.md) | none needed | met |
 
