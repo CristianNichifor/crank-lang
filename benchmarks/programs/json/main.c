@@ -31,8 +31,11 @@ struct stats {
 static int space(uint8_t byte) { return byte == ' ' || byte == '\n' || byte == '\t' || byte == '\r'; }
 static int digit(uint8_t byte) { return byte >= '0' && byte <= '9'; }
 
+/* Scans a local copy of the position, as main.crk does. */
 static void skip(struct stats *s) {
-    while (s->pos < s->size && space(s->data[s->pos])) ++s->pos;
+    size_t pos = s->pos;
+    while (pos < s->size && space(s->data[pos])) ++pos;
+    s->pos = pos;
 }
 
 static int expect(struct stats *s, uint8_t byte) {
@@ -41,12 +44,24 @@ static int expect(struct stats *s, uint8_t byte) {
     return 0;
 }
 
+/* The member colon with the whitespace around it, in one local scan. */
+static int colon(struct stats *s) {
+    size_t pos = s->pos;
+    while (pos < s->size && space(s->data[pos])) ++pos;
+    if (pos >= s->size || s->data[pos] != ':') return -1;
+    ++pos;
+    while (pos < s->size && space(s->data[pos])) ++pos;
+    s->pos = pos;
+    return 0;
+}
+
 static int escape(uint8_t byte) {
     return byte == '"' || byte == '\\' || byte == '/' || byte == 'b' || byte == 'f' || byte == 'n' ||
            byte == 'r' || byte == 't';
 }
 
-/* Starts at the opening quote. */
+/* Starts at the opening quote. Counts each character: subtracting the escapes at
+   the end, as main.crk does, is slower here. */
 static int string(struct stats *s) {
     size_t pos = s->pos + 1;
     uint64_t count = 0;
@@ -104,14 +119,18 @@ static int enter(struct stats *s, uint64_t depth) {
 
 /* After a member or element: 1 for a comma, 0 for the closing byte, -1 otherwise. */
 static int separator(struct stats *s, uint8_t close) {
-    skip(s);
-    if (s->pos >= s->size) return -1;
-    uint8_t byte = s->data[s->pos++];
+    size_t pos = s->pos;
+    while (pos < s->size && space(s->data[pos])) ++pos;
+    if (pos >= s->size) return -1;
+    uint8_t byte = s->data[pos++];
     if (byte == ',') {
-        skip(s);
+        while (pos < s->size && space(s->data[pos])) ++pos;
+        s->pos = pos;
         return 1;
     }
-    return byte == close ? 0 : -1;
+    if (byte != close) return -1;
+    s->pos = pos;
+    return 0;
 }
 
 static int value(struct stats *s, uint64_t depth);
@@ -126,9 +145,7 @@ static int object(struct stats *s, uint64_t depth) {
     int more = 1;
     while (more == 1) {
         if (s->pos >= s->size || s->data[s->pos] != '"' || string(s)) return -1;
-        skip(s);
-        if (expect(s, ':')) return -1;
-        skip(s);
+        if (colon(s)) return -1;
         if (value(s, depth)) return -1;
         more = separator(s, '}');
     }
@@ -150,11 +167,11 @@ static int array(struct stats *s, uint64_t depth) {
     return more;
 }
 
-static int literal(struct stats *s, const char *rest) {
-    ++s->pos;
-    for (; *rest; ++rest)
-        if (expect(s, (uint8_t)*rest)) return -1;
-    ++s->literals;
+/* One bounds check for the three bytes after the literal's first. */
+static int literal(struct stats *s, uint8_t a, uint8_t b, uint8_t c) {
+    size_t pos = s->pos;
+    if (s->size - pos < 4 || s->data[pos + 1] != a || s->data[pos + 2] != b || s->data[pos + 3] != c) return -1;
+    s->pos = pos + 4;
     return 0;
 }
 
@@ -165,10 +182,17 @@ static int value(struct stats *s, uint64_t depth) {
     if (byte == '[') return array(s, depth + 1);
     if (byte == '"') return string(s);
     if (byte == '-' || digit(byte)) return number(s);
-    if (byte == 't') return literal(s, "rue");
-    if (byte == 'n') return literal(s, "ull");
-    if (byte == 'f') return literal(s, "alse");
-    return -1;
+    if (byte == 't') {
+        if (literal(s, 'r', 'u', 'e')) return -1;
+    } else if (byte == 'n') {
+        if (literal(s, 'u', 'l', 'l')) return -1;
+    } else if (byte == 'f') {
+        if (literal(s, 'a', 'l', 's') || expect(s, 'e')) return -1;
+    } else {
+        return -1;
+    }
+    ++s->literals;
+    return 0;
 }
 
 int main(void) {

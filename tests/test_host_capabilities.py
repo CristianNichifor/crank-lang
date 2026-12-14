@@ -242,7 +242,7 @@ class HostCapabilityTests(unittest.TestCase):
         self.assertEqual([n.attrs['fields'] for n in literals], [{}])
 
     def test_native_units_inline_host_functions(self):
-        # core.host functions live in the shared header as static inline, so
+        # Each unit that calls a core.host function holds it as static inline, so
         # Clang folds mint and stdio into main instead of calling another unit.
         from crank_lang.backends.c.backend import CBackend
         from crank_lang.ir.ir import lower
@@ -252,7 +252,7 @@ class HostCapabilityTests(unittest.TestCase):
         backend.generate()
         self.assertFalse([name for name in backend.native_modules if name.endswith('core/host.crk')])
         mint = backend.function_symbols['m1__mint']
-        self.assertIn('static inline', backend.native_header.split(mint + '(void)\n')[0].rsplit('\n', 1)[-1])
+        self.assertIn('static inline', next(text for name, text in backend.native_modules.items() if mint in text).split(mint + '(void)\n')[0].rsplit('\n', 1)[-1])
 
     def test_stdio_binding_has_no_warning(self):
         _, checker, diagnostics, _ = compile_path(FIXTURE)
