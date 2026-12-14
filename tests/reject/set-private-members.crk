@@ -3,7 +3,8 @@ import "core:set"
 import "core:map"
 
 fn main() -> map.Error!void {
-    mut s = try set.create(1)
+    mut heap = system_allocator()
+    mut s = try set.create(mut heap, 1)
     let inner = s.members
     return
 }

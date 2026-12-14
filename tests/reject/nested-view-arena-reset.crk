@@ -9,8 +9,9 @@ type Out { entry: Entry, tag: u64 }
 fn wrap(text: []u8) -> Out { return Out { entry: Entry { name: text, count: 1 }, tag: 1 } }
 
 fn main() -> mem.ArenaError!void {
-    mut space = try arena(256)
-    mut bytes = try arena_reserve(mut space, u8, 4)
+    mut heap = system_allocator()
+    mut space = try arena(mut heap, 256)
+    mut bytes = try buffer_reserve(u8, mut space, 4)
     try buffer_push(mut bytes, 7)
     let all = view(bytes)
     let out = wrap(all)

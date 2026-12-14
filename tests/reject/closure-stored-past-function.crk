@@ -4,7 +4,8 @@ import "base:mem"
 type Holder { f: own fn(i32) -> i32 }
 
 fn fill(h: mut Holder, k: i32) -> mem.ArenaError!void {
-    mut space = try arena(64)
+    mut heap = system_allocator()
+    mut space = try arena(mut heap, 64)
     h.f = try closure_in(mut space, fn [copy k](x: i32) -> i32 { return x * k })
 }
 fn main() { print(1) }

@@ -25,7 +25,8 @@ fn run_through(step: ref own fn(i32) -> i32, rounds: i64) -> i32 {
 }
 
 fn closure_rounds(rounds: i64, k: i32) -> Error!i32 {
-    mut space = try arena(64)
+    mut heap = system_allocator()
+    mut space = try arena(mut heap, 64)
     let step = try closure_in(mut space, fn [copy k](x: i32) -> i32 { return mix(x, k) })
     return run_through(step, rounds)
 }

@@ -199,7 +199,7 @@ fn visit(s:mut []u8)->Error!void {
             unsafe {
                 defer print(raw[0])
                 mut a=try arena_from_slice(mut raw)
-                let b=try arena_reserve(mut a,u8,1)
+                let b=try buffer_reserve(u8,mut a,1)
                 print(b.len)
             }
             return
@@ -378,7 +378,7 @@ fn fail_now()->Error!void {fail Error.Expected}
                 unsafe {let shadow=3 assert_eq(shadow,3)}
                 assert_eq(shadow,2)
                 mut a=try arena_from_slice(mut raw)
-                mut b=try arena_reserve(mut a,u8,1)
+                mut b=try buffer_reserve(u8,mut a,1)
                 try buffer_push(mut b,9 as u8)
                 assert_eq(b[0],9 as u8)
                 defer print("first")

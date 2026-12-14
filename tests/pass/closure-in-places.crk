@@ -36,7 +36,7 @@ fn apply(n: i32, f: ref fn(i32) -> i32) -> Result { return Result { n: f(n) } }
 
 fn exercise() -> mem.ArenaError!void {
     mut heap = system_allocator()
-    mut space = try arena(4096)
+    mut space = try arena(mut heap, 4096)
     let k: i32 = 3
     let handler = Handler { run: try closure_in(mut space, fn [copy k](x) { return x * k }) }
     let run = ref handler.run

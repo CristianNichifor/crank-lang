@@ -4,7 +4,8 @@ import "core:io"
 import "core:host" as core_host
 
 fn report() -> io.Error!void using IO {
-    let data = try io.read_all()
+    mut heap = system_allocator()
+    let data = try io.read_all(mut heap)
     let stats = bytes.inspect(data)
     print("bytes:", stats.bytes)
     print("lines:", stats.lines)

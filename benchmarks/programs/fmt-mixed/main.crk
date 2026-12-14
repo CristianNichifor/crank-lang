@@ -56,7 +56,7 @@ fn fill(scratch: mut []u8, count: usize, name: ref text.Text) -> Error!u64 {
 fn run(count: usize) -> Error!u64 {
     mut heap = system_allocator()
     mut scratch = try buffer(u8, mut heap, 4096)
-    let name = try text.from_slice([5]u8 {105, 116, 101, 109, 115})
+    let name = try text.from_slice(mut heap, [5]u8 {105, 116, 101, 109, 115})
     return fill(mut scratch, count, name)
 }
 
@@ -75,7 +75,8 @@ fn rounds(data: []u8) -> Error!usize {
 }
 
 fn report() -> Error!i32 using IO {
-    let input = try read_stdin()
+    mut heap = system_allocator()
+    let input = try read_stdin(mut heap)
     let n = try rounds(input)
     print(try run(n))
     return 0

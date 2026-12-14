@@ -180,7 +180,7 @@ const Index = struct {
     count: usize,
     initialized: usize,
 
-    // Map.new_in: on failure every carve made so far is released.
+    // map.new: on failure every carve made so far is released.
     fn init(allocator: *Bump, size: usize) Allocator.Error!Index {
         const buckets = try allocator.alloc(Bucket, size);
         var index: Index = .{ .buckets=buckets, .active=size, .count=0, .initialized=0 };
@@ -390,7 +390,7 @@ fn pairCandidates(data: []const u8) usize {
 }
 
 // Unified's pre-sized request (half the candidates, 8..2^20), rounded up to a
-// power of two as Map.new_in does.
+// power of two as map.new does.
 fn indexBuckets(pairs: usize) usize {
     const needed = std.math.clamp(pairs / 2 + pairs % 2, initial_buckets, max_buckets);
     return std.math.ceilPowerOfTwoAssert(usize, needed);

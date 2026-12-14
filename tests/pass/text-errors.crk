@@ -1,5 +1,4 @@
 import "base:mem"
-import "core:arena_text"
 import "core:text"
 import "core:utf8"
 
@@ -12,7 +11,7 @@ fn first(source: []u8) -> Failure!u8 {
     mut heap = system_allocator()
     if source.len == 0 { fail Failure.Empty }
     try utf8.validate(source)
-    mut name = try text.from_slice(source)
+    mut name = try text.from_slice(mut heap, source)
     if source.len == 1 { return try text.byte_at(mut name, 1) }
     mut copy = try buffer_reserve(u8, mut heap, source.len)
     try buffer_append(mut copy, text.as_bytes(name))
@@ -21,7 +20,7 @@ fn first(source: []u8) -> Failure!u8 {
 }
 
 fn kept(space: mut Arena, source: []u8) -> text.Error!usize {
-    let name = try arena_text.from_slice(mut space, source)
+    let name = try text.from_slice(mut space, source)
     return text.as_bytes(name).len
 }
 
@@ -49,7 +48,8 @@ fn code_of(e: text.Error) -> usize {
 }
 
 fn run() -> ProgramError!void {
-    mut space = try arena(64)
+    mut heap = system_allocator()
+    mut space = try arena(mut heap, 64)
     print(try kept(mut space, "ab"))
     print(kept(mut space, "0123456789012345678901234567890123456789") catch |e| code_of(e))
 }

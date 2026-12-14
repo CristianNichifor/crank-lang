@@ -44,8 +44,9 @@ fn summarize(entries: owned_list.List(config_hashed.Entry)) -> Summary {
 }
 
 fn read_report() -> Error!ReportResult using IO {
-    let input = try read_stdin()
-    let parsed = try config_hashed.parse(input)
+    mut heap = system_allocator()
+    let input = try read_stdin(mut heap)
+    let parsed = try config_hashed.parse(mut heap, input)
     match move parsed {
         config_hashed.ParseResult.Parsed(entries) { return ReportResult.Ready(summarize(move entries)) }
         config_hashed.ParseResult.Invalid(problem) { return ReportResult.Invalid(problem) }

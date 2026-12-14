@@ -14,8 +14,9 @@ import "core:io"
 import "base:mem"
 error Error { include io.Error, include mem.ArenaError }
 fn digest() -> Error!u64 using IO {
+    mut heap = system_allocator()
     ARENA
-    let input = try read_stdin()
+    let input = try read_stdin(mut heap)
     mut sum: u64 = input.len as u64
     for byte in input { sum = int.wrapping_add(int.wrapping_mul(sum, 1099511628211), byte as u64) }
     return sum
@@ -27,7 +28,7 @@ fn main(host: core_host.Host) {
 """
 # With an arena in the program, every allocation has a domain header. With an export,
 # several threads may allocate at once, so the counts and the limit are atomic.
-ARENA = 'mut scratch = try arena(64)\n    assert(arena_remaining(mut scratch) == 64)'
+ARENA = 'mut scratch = try arena(mut heap, 64)\n    assert(arena_remaining(mut scratch) == 64)'
 EXPORT = 'export extern "C" fn one() -> i32 { return 1 }\n'
 FORMS = {'plain': ('', ''), 'arena': (ARENA, ''), 'export': ('', EXPORT), 'arena-export': (ARENA, EXPORT)}
 MIB = 1 << 20

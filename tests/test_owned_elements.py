@@ -63,7 +63,7 @@ fn find(groups: ref owned_list.List(Group), key: u8)->usize {
 }
 fn run()->Error!i32 {
     mut heap = system_allocator()
-    mut groups=try owned_list.with_capacity(Group,2)
+    mut groups=try owned_list.with_capacity(Group,mut heap,2)
     mut row:u8=0
     while row<20 {
         let key=row%3
@@ -131,7 +131,7 @@ ARENA_FIELD_REPLACE = '''import "base:mem"
 pub error Error { include mem.Error, include mem.ArenaError }
 type Holder { id: i32, bytes: Buffer(u8) }
 fn fill(a: mut Arena, n: usize)->Error!Buffer(u8) {
-    mut b=try arena_reserve(mut a,u8,n)
+    mut b=try buffer_reserve(u8,mut a,n)
     mut i:usize=0
     while i<n { try buffer_push(mut b, 7 as u8) i+=1 }
     return move b
@@ -139,7 +139,7 @@ fn fill(a: mut Arena, n: usize)->Error!Buffer(u8) {
 fn regrow(h: mut Holder, a: mut Arena, n: usize)->Error!void { h.bytes=try fill(mut a,n) return }
 fn run()->Error!usize {
     mut heap = system_allocator()
-    mut a=try arena(4096)
+    mut a=try arena(mut heap, 4096)
     mut h=Holder{id:1,bytes:try fill(mut a,2)}
     let start=live_allocations()
     mut total:usize=0
@@ -204,7 +204,7 @@ export extern "C" fn probe()->usize {return keep() catch 0}
         from crank_lang.backends.c.backend import build, native_call
         source = ARENA_FIELD_REPLACE[:ARENA_FIELD_REPLACE.index('export extern "C" fn probe')] + '''fn steps()->Error!usize {
     mut heap = system_allocator()
-    mut a=try arena(4096)
+    mut a=try arena(mut heap, 4096)
     mut h=Holder{id:1,bytes:try fill(mut a,2)}
     let start=live_allocations()
     mut same:usize=0
@@ -255,7 +255,8 @@ export extern "C" fn probe()->usize {let n=run() catch 1 return n*10+(live_alloc
         # record keeps its storage and the live count does not move.
         source = ARENA_FIELD_REPLACE[:ARENA_FIELD_REPLACE.index('fn run()')] + '''fn attempt(h: mut Holder, a: mut Arena)->Error!usize { h.bytes=try fill(mut a,100000) return 0 }
 fn keep()->Error!usize {
-    mut a=try arena(256)
+    mut heap = system_allocator()
+    mut a=try arena(mut heap, 256)
     mut h=Holder{id:1,bytes:try fill(mut a,3)}
     let start=live_allocations()
     let failed=attempt(mut h, mut a) catch 7

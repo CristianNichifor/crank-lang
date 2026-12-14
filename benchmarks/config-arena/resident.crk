@@ -48,7 +48,8 @@ fn diagnostic_code(kind: config_arena.DiagnosticKind) -> i32 {
 }
 
 fn work(input: []u8, budget: usize) -> Error!ResidentReport {
-    mut space = try arena(budget)
+    mut heap = system_allocator()
+    mut space = try arena(mut heap, budget)
     let parsed = try config_arena.parse(mut space, input)
     match move parsed {
         config_arena.ParseResult.Parsed(entries) {return summarize(move entries)}

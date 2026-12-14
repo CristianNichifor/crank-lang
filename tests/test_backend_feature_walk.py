@@ -223,7 +223,8 @@ fn main() { let more = 3 as i32 apply(fn [copy more](n: i32) -> i32 { return sai
 ''',
     "escaping closure": ARENA + SAID + '''type Held { run: own fn(i32) -> i32 }
 fn main() -> Failure!void {
-    mut space = try arena(256)
+    mut heap = system_allocator()
+    mut space = try arena(mut heap, 256)
     let more = 3 as i32
     let held = Held { run: try closure_in(mut space, fn [copy more](n: i32) -> i32 { return said(n + more) }) }
     let run = ref held.run

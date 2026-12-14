@@ -87,9 +87,9 @@ class NestedStorageHeightTests(unittest.TestCase):
             path = Path(temp) / 'main.crk'
             prefix = 'import "core:owned_list"\n' + chain(32)
             # List(T) adds its own generic-data storage levels; stay well inside them.
-            path.write_text(prefix + 'fn main() -> Error!void { let l = try owned_list.new(L20) return }\n')
+            path.write_text(prefix + 'fn main() -> Error!void { mut heap = system_allocator() let l = try owned_list.new(L20, mut heap) return }\n')
             checked(path)
-            path.write_text(prefix + 'fn main() -> Error!void { let l = try owned_list.new(L32) return }\n')
+            path.write_text(prefix + 'fn main() -> Error!void { mut heap = system_allocator() let l = try owned_list.new(L32, mut heap) return }\n')
             with self.assertRaises(Exception) as caught:
                 checked(path)
             self.assertEqual(getattr(getattr(caught.exception, 'diagnostic', None), 'code', None), 'E183')
@@ -103,7 +103,7 @@ class NestedStorageHeightTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp) / 'main.crk'
             path.write_text('import "core:owned_list"\n' + chain(31)
-                            + 'fn main() -> Error!void { let l = try owned_list.new(L31) return }\n')
+                            + 'fn main() -> Error!void { mut heap = system_allocator() let l = try owned_list.new(L31, mut heap) return }\n')
             with self.assertRaises(Exception) as caught:
                 checked(path)
             self.assertEqual(getattr(getattr(caught.exception, 'diagnostic', None), 'code', None), 'E183')

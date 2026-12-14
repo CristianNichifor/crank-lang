@@ -5,8 +5,9 @@ import "base:mem"
 error Error { include text.Error, include utf8.Error, include mem.Error }
 
 fn bad_slice() -> Error!void {
+    mut heap = system_allocator()
     let raw = [2]u8 { 195, 40 }
-    let t = try text.from_slice(raw)
+    let t = try text.from_slice(mut heap, raw)
 }
 
 fn bad_bytes() -> Error!void {
@@ -25,14 +26,14 @@ fn main() -> Error!void {
     mut heap = system_allocator()
     // ASCII, a 2-byte, a 3-byte and a 4-byte sequence, NUL and a BOM.
     let good = [14]u8 { 239, 187, 191, 72, 0, 194, 162, 226, 130, 172, 240, 159, 152, 128 }
-    mut t = try text.from_slice(good)
+    mut t = try text.from_slice(mut heap, good)
     print("len", text.len(mut t), "first", try text.byte_at(mut t, 3), "live", live_allocations())
     print("eq", text.eq_slice(mut t, good), text.eq_slice(mut t, good[0..13]), text.eq_slice(mut t, [1]u8 { 255 }))
     out_of_range(mut t) catch print("range error, live", live_allocations())
     bad_slice() catch print("slice rejected, live", live_allocations())
     bad_bytes() catch print("bytes rejected, live", live_allocations())
 
-    let empty = try text.from_slice(good[0..0])
+    let empty = try text.from_slice(mut heap, good[0..0])
     mut e = move empty
     print("empty", text.len(mut e), text.eq_slice(mut e, good[0..0]))
 

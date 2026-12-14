@@ -1,7 +1,8 @@
 import "base:mem"
 
 fn make() -> mem.ArenaError!i32 {
-    let space = try arena(5000)
+    mut heap = system_allocator()
+    let space = try arena(mut heap, 5000)
     return 1
 }
 fn main() { print("arena", make() catch -1) }

@@ -118,7 +118,8 @@ fn fold(seed: u32, bytes: []u8) -> u32 {{
     return (digest * 257) % 65521
 }}
 fn attempt(budget: usize, outcome: mut Outcome) -> Error!void {{
-    mut space = try arena(budget)
+    mut heap = system_allocator()
+    mut space = try arena(mut heap, budget)
     let wire = input()
     let parsed = try config_arena.parse(mut space, view(wire))
     match move parsed {{
@@ -235,8 +236,8 @@ class IndexBehaviorTests(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which('node'), 'Node required for Wasm guests')
     def test_wasm_guests_report_matches_oracle(self):
-        source = REPORT.read_text().replace('arena(67108864)', 'arena(4194304)')
-        self.assertIn('arena(4194304)', source)
+        source = REPORT.read_text().replace('arena(mut heap, 67108864)', 'arena(mut heap, 4194304)')
+        self.assertIn('arena(mut heap, 4194304)', source)
         source += '\nexport extern "C" fn live()->usize {return live_allocations()}\n'
         path = self.folder / 'guest-report.crk'
         path.write_text(source)

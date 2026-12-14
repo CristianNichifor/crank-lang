@@ -8,7 +8,8 @@ import "core:io"
 error Error { include LexerError, include io.Error }
 
 fn drive() -> Error!void using IO {
-    let source = try read_stdin()
+    mut heap = system_allocator()
+    let source = try read_stdin(mut heap)
     let tokens = try lex(view(source))
     for token in owned_list.as_slice(Token, tokens) {
         // Stable space-separated protocol consumed by tests/test_selfhost_lexer.py.

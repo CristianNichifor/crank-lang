@@ -1,7 +1,8 @@
 // expect: E171
 import "core:map"
 fn first() -> map.Error![]u8 {
-    mut m = try map.new(u32, 4)
+    mut heap = system_allocator()
+    mut m = try map.new(u32, mut heap, 4)
     try map.add(mut m, "a", 1)
     for entry in m { return map.key_of(m, entry) }
     fail map.Error.KeyNotFound

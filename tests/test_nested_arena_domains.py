@@ -27,8 +27,8 @@ class NestedArenaDomainTests(unittest.TestCase):
             type Box { bytes:Buffer(u8) }
             fn detached()->Error!Buffer(u8) {
                 mut heap = system_allocator()
-                mut space=try arena(256)
-                mut rows=try arena_reserve(mut space,Box,1)
+                mut space=try arena(mut heap, 256)
+                mut rows=try buffer_reserve(Box,mut space,1)
                 let child=try buffer_fill(mut heap,1,9 as u8)
                 try buffer_push(mut rows,Box{bytes:move child})
                 let Box{bytes:result}=try buffer_pop(mut rows)
@@ -44,15 +44,16 @@ class NestedArenaDomainTests(unittest.TestCase):
             error Error { include mem.ArenaError, include mem.Error, include mem.PopError }
             type Box { bytes:Buffer(u8) }
             fn detached(source:mut Arena)->Error!Buffer(u8) {
-                mut temporary=try arena(256)
-                mut rows=try arena_reserve(mut temporary,Box,1)
-                mut child=try arena_reserve(mut source,u8,1)
+                mut heap = system_allocator()
+                mut temporary=try arena(mut heap, 256)
+                mut rows=try buffer_reserve(Box,mut temporary,1)
+                mut child=try buffer_reserve(u8,mut source,1)
                 try buffer_push(mut child,31 as u8)
                 try buffer_push(mut rows,Box{bytes:move child})
                 let Box{bytes:result}=try buffer_pop(mut rows)
                 return move result
             }
-            fn work()->Error!i32 { mut source=try arena(64) let child=try detached(mut source) return child[0] as i32 }
+            fn work()->Error!i32 { mut heap = system_allocator() mut source=try arena(mut heap, 64) let child=try detached(mut source) return child[0] as i32 }
             export extern "C" fn probe()->i32 { let n=work() catch -1 assert_eq(live_allocations(),0) return n }
         ''',31)
 
@@ -62,8 +63,9 @@ class NestedArenaDomainTests(unittest.TestCase):
             error Error { include mem.ArenaError, include mem.Error }
             fn identity(comptime T:Type, b:Buffer(T))->Buffer(T) { return move b }
             fn work()->Error!i32 {
-                mut space=try arena(64)
-                mut child=try arena_reserve(mut space,u8,1)
+                mut heap = system_allocator()
+                mut space=try arena(mut heap, 64)
+                mut child=try buffer_reserve(u8,mut space,1)
                 try buffer_push(mut child,27 as u8)
                 let result=identity(u8,move child)
                 return result[0] as i32
@@ -75,8 +77,9 @@ class NestedArenaDomainTests(unittest.TestCase):
             error Error { include mem.ArenaError, include mem.Error }
             fn identity(comptime T:Type,b:Buffer(T))->Buffer(T) { return move b }
             fn leak()->Error!Buffer(u8) {
-                mut space=try arena(64)
-                return identity(u8,try arena_reserve(mut space,u8,1))
+                mut heap = system_allocator()
+                mut space=try arena(mut heap, 64)
+                return identity(u8,try buffer_reserve(u8,mut space,1))
             }
         ''')
 
@@ -86,8 +89,9 @@ class NestedArenaDomainTests(unittest.TestCase):
             error Error { include mem.ArenaError, include mem.Error }
             type Box { bytes:Buffer(u8) }
             fn stash(dst:mut Buffer(Box))->Error!void {
-                mut space=try arena(64)
-                let bytes=try arena_reserve(mut space,u8,1)
+                mut heap = system_allocator()
+                mut space=try arena(mut heap, 64)
+                let bytes=try buffer_reserve(u8,mut space,1)
                 try buffer_push(mut dst,Box{bytes:move bytes})
                 return
             }
@@ -106,8 +110,8 @@ type Box { bytes:Buffer(u8) }
             fn main()->Error!void {
                 mut heap = system_allocator()
                 mut dst=try buffer_reserve(Box,mut heap,1)
-                mut space=try arena(64)
-                let bytes=try arena_reserve(mut space,u8,1)
+                mut space=try arena(mut heap, 64)
+                let bytes=try buffer_reserve(u8,mut space,1)
                 stash(mut dst,move bytes) catch assert(true)
                 print(dst.len)
                 return
@@ -116,9 +120,9 @@ type Box { bytes:Buffer(u8) }
         self.reject(helper+'''
             fn main()->Error!void {
                 mut heap = system_allocator()
-                mut space=try arena(64)
+                mut space=try arena(mut heap, 64)
                 mut dst=try buffer_reserve(Box,mut heap,1)
-                let bytes=try arena_reserve(mut space,u8,1)
+                let bytes=try buffer_reserve(u8,mut space,1)
                 stash(mut dst,move bytes) catch assert(true)
                 arena_reset(mut space)
                 print(dst.len)
@@ -132,8 +136,9 @@ type Box { bytes:Buffer(u8) }
             error Error { include mem.ArenaError, include mem.Error }
             fn later(bytes:Buffer(u8)) { defer print(bytes.len) }
             fn main()->Error!void {
-                mut space=try arena(64)
-                later(try arena_reserve(mut space,u8,1))
+                mut heap = system_allocator()
+                mut space=try arena(mut heap, 64)
+                later(try buffer_reserve(u8,mut space,1))
                 return
             }
         ''')
@@ -144,8 +149,9 @@ type Box { bytes:Buffer(u8) }
             error Error { include mem.ArenaError }
             type Box{item:Error!Error!Buffer(u8)}
             fn leak()->Error!Buffer(u8) {
-                mut a=try arena(64)
-                let b=try arena_reserve(mut a,u8,1)
+                mut heap = system_allocator()
+                mut a=try arena(mut heap, 64)
+                let b=try buffer_reserve(u8,mut a,1)
                 let box=Box{item:move b}
                 let Box{item:x}=move box
                 return try try move x
@@ -154,8 +160,9 @@ type Box { bytes:Buffer(u8) }
             error Error { include mem.ArenaError }
             enum Choice{Value(Error!Buffer(u8))}
             fn leak()->Error!Buffer(u8) {
-                mut a=try arena(64)
-                let b=try arena_reserve(mut a,u8,0)
+                mut heap = system_allocator()
+                mut a=try arena(mut heap, 64)
+                let b=try buffer_reserve(u8,mut a,0)
                 let e=Choice.Value(move b)
                 match move e {Choice.Value(x){return try move x}}
             }""",
@@ -174,10 +181,10 @@ type Box { bytes:Buffer(u8) }
             }
             fn leak(dst:mut Buffer(Box))->Error!void {
                 mut heap = system_allocator()
-                mut a=try arena(64)
+                mut a=try arena(mut heap, 64)
                 mut src=try buffer_reserve(Box,mut heap,1)
                 defer publish(mut dst,mut src)
-                let b=try arena_reserve(mut a,u8,1)
+                let b=try buffer_reserve(u8,mut a,1)
                 try buffer_push(mut src,Box{bytes:move b})
                 return
             }
@@ -197,11 +204,11 @@ type Box { bytes:Buffer(u8) }
             }
             fn leak(dst:mut Buffer(Box))->Error!void {
                 mut heap = system_allocator()
-                mut a=try arena(64)
+                mut a=try arena(mut heap, 64)
                 mut src=try buffer_reserve(Box,mut heap,1)
                 mut n=0
                 while n<2 and shift(mut dst,mut src) {
-                    let b=try arena_reserve(mut a,u8,1)
+                    let b=try buffer_reserve(u8,mut a,1)
                     try buffer_push(mut src,Box{bytes:move b})
                     n+=1
                 }
@@ -217,7 +224,7 @@ type Box { bytes:Buffer(u8) }
             type Row{slots:Buffer(Box)}
             fn stash(rows:mut Buffer(Row),a:mut Arena)->Error!void {
                 for mut row in rows {
-                    let bytes=try arena_reserve(mut a,u8,1)
+                    let bytes=try buffer_reserve(u8,mut a,1)
                     try buffer_push(mut row.slots,Box{bytes:move bytes})
                 }
                 return
@@ -226,7 +233,7 @@ type Box { bytes:Buffer(u8) }
                 mut heap = system_allocator()
                 mut rows=try buffer_reserve(Row,mut heap,1)
                 try buffer_push(mut rows,Row{slots:try buffer_reserve(Box,mut heap,1)})
-                mut a=try arena(64)
+                mut a=try arena(mut heap, 64)
                 try stash(mut rows,mut a)
                 print(rows.len)
                 return
@@ -239,8 +246,9 @@ type Box { bytes:Buffer(u8) }
             error Error { include mem.ArenaError, include mem.Error }
             fn copy(x:mut u8)->u8 { let n=x defer assert(n==7) return n }
             fn work()->Error!i32 {
-                mut a=try arena(64)
-                mut b=try arena_reserve(mut a,u8,1)
+                mut heap = system_allocator()
+                mut a=try arena(mut heap, 64)
+                mut b=try buffer_reserve(u8,mut a,1)
                 try buffer_push(mut b,7 as u8)
                 return copy(mut b[0]) as i32
             }
@@ -252,19 +260,18 @@ type Box { bytes:Buffer(u8) }
             import "base:mem"
             error Error { include mem.Error, include mem.PopError, include core_text.Error, include mem.ArenaError }
             import "core:owned_list"
-            import "core:arena_text"
             import "core:text" as core_text
             fn work()->Error!i32 {
                 mut heap = system_allocator()
-                mut space=try arena(4096)
-                mut rows=try owned_list.new_in(Buffer(u8),mut space)
-                mut child=try arena_reserve(mut space,u8,1)
+                mut space=try arena(mut heap, 4096)
+                mut rows=try owned_list.new(Buffer(u8),mut space)
+                mut child=try buffer_reserve(u8,mut space,1)
                 try buffer_push(mut child,7 as u8)
                 try owned_list.push(Buffer(u8),mut rows,move child)
                 let previous=owned_list.replace(Buffer(u8),mut rows,0,try buffer_fill(mut heap,1,13 as u8))
                 let n=previous[0] as i32
                 let last=try owned_list.pop(Buffer(u8),mut rows)
-                let text=try arena_text.from_slice(mut space,[2]u8{65,66})
+                let text=try core_text.from_slice(mut space,[2]u8{65,66})
                 let bytes=core_text.into_bytes(move text)
                 return n+last[0] as i32+bytes[1] as i32
             }

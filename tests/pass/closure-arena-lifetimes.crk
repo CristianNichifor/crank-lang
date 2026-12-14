@@ -24,7 +24,8 @@ fn overwrite() -> Error!void {
 }
 
 fn last_use() -> Error!void {
-    mut space = try arena(128)
+    mut heap = system_allocator()
+    mut space = try arena(mut heap, 128)
     let f = keep(try scaled(mut space, 3))
     let g = keep_reader(try closure_in(mut space, fn (text) { return text.len + 1 }))
     try overwrite()
@@ -32,8 +33,9 @@ fn last_use() -> Error!void {
 }
 
 fn captured() -> Error!void {
-    mut inner = try arena(64)
-    mut outer = try arena(128)
+    mut heap = system_allocator()
+    mut inner = try arena(mut heap, 64)
+    mut outer = try arena(mut heap, 128)
     let f = try scaled(mut inner, 4)
     let g = try closure_in(mut outer, fn [move f](x: i64) -> i64 { return x + f(2) as i64 })
     try overwrite()
@@ -42,7 +44,7 @@ fn captured() -> Error!void {
 
 fn stored() -> Error!void {
     mut heap = system_allocator()
-    mut space = try arena(64)
+    mut space = try arena(mut heap, 64)
     mut all = try buffer_reserve(Holder, mut heap, 1)
     try add(mut all, try scaled(mut space, 5))
     try overwrite()
@@ -50,7 +52,8 @@ fn stored() -> Error!void {
 }
 
 fn refilled() -> Error!void {
-    mut space = try arena(64)
+    mut heap = system_allocator()
+    mut space = try arena(mut heap, 64)
     let first = try scaled(mut space, 6)
     print("first", first(2))
     arena_reset(mut space)
@@ -64,7 +67,8 @@ fn refilled() -> Error!void {
 }
 
 fn reset_on_the_way_out(early: bool) -> Error!void {
-    mut space = try arena(64)
+    mut heap = system_allocator()
+    mut space = try arena(mut heap, 64)
     let f = try scaled(mut space, 8)
     if early {
         arena_reset(mut space)
@@ -75,8 +79,9 @@ fn reset_on_the_way_out(early: bool) -> Error!void {
 }
 
 fn other_arena() -> Error!void {
-    mut space = try arena(64)
-    mut scratch = try arena(64)
+    mut heap = system_allocator()
+    mut space = try arena(mut heap, 64)
+    mut scratch = try arena(mut heap, 64)
     let f = try scaled(mut space, 9)
     let g = try scaled(mut scratch, 1)
     print("scratch", g(2))
@@ -92,7 +97,8 @@ fn over_an_array() -> Error!void {
 }
 
 fn spawned() -> Error!void {
-    mut space = try arena(64)
+    mut heap = system_allocator()
+    mut space = try arena(mut heap, 64)
     let f = try scaled(mut space, 11)
     try task_scope tasks = task.scope(task.sequential(), task.Policy.fail_fast) {
         let a = try spawn tasks, peek(ref f)

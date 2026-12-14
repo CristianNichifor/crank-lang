@@ -39,7 +39,8 @@ fn ask(f: ref own fn(Box(i32)) -> i32, value: i32) -> i32 { return f(Box(i32) { 
 fn through(f: ref own fn(Box(i32)) -> Box(i32), value: i32) -> Box(i32) { return f(Box(i32) { value }) }
 
 fn copied() -> mem.ArenaError!void {
-    mut space = try arena(4096)
+    mut heap = system_allocator()
+    mut space = try arena(mut heap, 4096)
     let box = Box(i32) { value: 4 }
     let nested = Pair(i32, Box(i64)) { a: 3, b: Box(i64) { value: 9 } }
     let picked = Pick(i32).Span { low: 5, high: 8 }
@@ -64,7 +65,8 @@ fn copied() -> mem.ArenaError!void {
 }
 
 fn signatures() -> mem.ArenaError!void {
-    mut space = try arena(4096)
+    mut heap = system_allocator()
+    mut space = try arena(mut heap, 4096)
     let f = try next_scaled(mut space, Box(i32) { value: 3 })
     print("nested", ask(ref f, 10))
     let held = Run { run: try scaled(mut space, Box(i32) { value: 7 }) }
@@ -76,7 +78,8 @@ fn signatures() -> mem.ArenaError!void {
 }
 
 fn moved(system: mut SystemAllocator) -> mem.ArenaError!void {
-    mut space = try arena(4096)
+    mut heap = system_allocator()
+    mut space = try arena(mut heap, 4096)
     mut boxes = try buffer_reserve(Box(i32), mut system, 2)
     try buffer_push(mut boxes, Box(i32) { value: 11 })
     try buffer_push(mut boxes, Box(i32) { value: 12 })

@@ -177,15 +177,15 @@ class NativeProviderIntegrationTests(unittest.TestCase):
         import "base:mem"
         error Error { include mem.ArenaError }
         fn empty(p:mut Allocator)->Error!Buffer(u8) {
-            let b=try allocator_bytebuf_with_capacity(mut p,0) return bytebuf_into_bytes(move b)
+            let b=try bytebuf_with_capacity(mut p,0) return bytebuf_into_bytes(move b)
         }
         fn change(other:mut Allocator,b:mut Buffer(u8))->Error!void {
             let temporary=try buffer_reserve(u8,mut other,0)
             assert_eq(buffer_capacity(temporary),0) try buffer_grow(mut b,1) return
         }
-        fn work()->Error!i32 {unsafe {
+        fn work()->Error!i32 { mut heap = system_allocator() unsafe {
             mut first=try native_allocator(custom_storage)
-            mut second=try arena(256)
+            mut second=try arena(mut heap, 256)
             mut b=try empty(mut first)
             assert_eq(live_allocations(),2)
             let requests=fixture_requests()
@@ -214,9 +214,9 @@ class NativeProviderIntegrationTests(unittest.TestCase):
 
     def test_nested_mixed_domains_list_map_set_and_text(self):
         source = (ROOT / 'tests/pass/arena-collections.crk').read_text()
-        source = source.replace('mut slabs = try arena(8192)', 'mut slabs = try native_allocator(custom_storage)')
-        source = source.replace('mut children = try arena(512)', 'mut children = try arena(512)')
-        source = source.replace('mut keys = try arena(2048)', 'mut keys = try native_allocator(other_storage)')
+        source = source.replace('mut slabs = try arena(mut heap, 8192)', 'mut slabs = try native_allocator(custom_storage)')
+        source = source.replace('mut children = try arena(mut heap, 512)', 'mut children = try arena(mut heap, 512)')
+        source = source.replace('mut keys = try arena(mut heap, 2048)', 'mut keys = try native_allocator(other_storage)')
         source = source.replace('arena_reset(mut keys)', '').replace('arena_reset(mut slabs)', '')
         source = source.replace('assert_eq(arena_remaining(mut slabs), 8192)', '')
         source = source.replace('!i32 {', '!i32 {unsafe {')
@@ -270,7 +270,7 @@ class NativeProviderIntegrationTests(unittest.TestCase):
         fn oom()->mem.Error!void {fail mem.Error.OutOfMemory}
         fn work()->Error!i32 {unsafe {
             mut p=try native_allocator(custom_storage)
-            mut list=try owned_list.with_capacity_in(u8,mut p,17)
+            mut list=try owned_list.with_capacity(u8,mut p,17)
             mut i:usize=0 while i<17 {try owned_list.push(u8,mut list,i as u8) i+=1}
             fixture_set_limit(48)
             // Preferred 34-byte growth charges 64 and fails, minimum18 charges48.
@@ -306,7 +306,7 @@ class NativeProviderIntegrationTests(unittest.TestCase):
         }
         fn work()->Error!i32 { mut heap = system_allocator() unsafe {
             mut p=try native_allocator(custom_storage)
-            mut m=try map.new_in(Buffer(u8),mut p,4)
+            mut m=try map.new(Buffer(u8),mut p,4)
             // Four keys fill the entries and half the index.
             try map.add(Buffer(u8),mut m,[1]u8{97},try buffer_fill(mut heap,1,7 as u8))
             try map.add(Buffer(u8),mut m,[1]u8{99},try buffer_fill(mut heap,1,8 as u8))

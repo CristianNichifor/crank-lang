@@ -57,7 +57,7 @@ effect polymorphism beyond what section 6 needs, async effects.
   `crank effects` prints it under a scope line saying so (crank.py:69-75).
 - It has one I/O flag, `may_io`, set by the intrinsics in `_IO`: `print`,
   `write_stdout`, `write_stderr`, `read_host_file`, `write_host_file`,
-  `allocator_read_stdin`, `allocator_read_host_file`, `IO`
+  `read_stdin`, `allocator_read_file`, `IO`
   (crank_lang/semantics/function_effects.py:19-20, :136). The clock read `__time_monotonic_ns`
   counts as state observation, not I/O (crank_lang/semantics/function_effects.py:21). There is no
   split by fs, process, net or clock.

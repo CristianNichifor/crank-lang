@@ -116,7 +116,7 @@ class ByteBufTests(unittest.TestCase):
             fn oom()->mem.Error!void {fail mem.Error.OutOfMemory}
             fn work()->ProgramError!i32 {
                 mut heap = system_allocator()
-                mut b=try bytebuf.with_capacity(24000)
+                mut b=try bytebuf.with_capacity(mut heap, 24000)
                 let chunk=try buffer_fill(mut heap,1000,7 as u8)
                 mut n=0
                 while n<24 { try bytebuf.append_slice(mut b,chunk) n+=1 }
@@ -141,7 +141,7 @@ class ByteBufTests(unittest.TestCase):
             }
             fn finish_full()->ProgramError!i32 {
                 mut heap = system_allocator()
-                mut b=try bytebuf.with_capacity(40000)
+                mut b=try bytebuf.with_capacity(mut heap, 40000)
                 let chunk=try buffer_fill(mut heap,1000,19 as u8)
                 mut n=0
                 while n<30 {try bytebuf.append_slice(mut b,chunk) n+=1}
@@ -161,7 +161,8 @@ class ByteBufTests(unittest.TestCase):
                 return v
             }
             fn finish_small()->ProgramError!i32 {
-                mut b=try bytebuf.new()
+                mut heap = system_allocator()
+                mut b=try bytebuf.new(mut heap)
                 try bytebuf.append_byte(mut b,13)
                 bytebuf.clear(mut b)
                 try bytebuf.append_byte(mut b,8)
@@ -181,7 +182,7 @@ class ByteBufTests(unittest.TestCase):
         ir = self.program("""import "base:mem"
 error Error { include mem.Error }
 
-            fn make(n:usize)->Error!ByteBuf {return try bytebuf.with_capacity(n)}
+            fn make(n:usize)->Error!ByteBuf { mut heap = system_allocator() return try bytebuf.with_capacity(mut heap, n)}
             fn extend(b:mut ByteBuf,s:[]u8)->Error!void {try bytebuf.append_slice(mut b,s) return}
             fn room(b:mut ByteBuf,n:usize)->Error!void {try bytebuf.reserve(mut b,n) return}
             fn drop(b:ByteBuf) {}
@@ -231,7 +232,7 @@ error Error { include mem.Error }
         ir = self.program("""import "base:mem"
 error Error { include mem.Error }
 
-            fn exact(n:usize)->Error!ByteBuf {return try bytebuf.with_capacity(n)}
+            fn exact(n:usize)->Error!ByteBuf { mut heap = system_allocator() return try bytebuf.with_capacity(mut heap, n)}
             fn more(b:mut ByteBuf,n:usize)->Error!void {try bytebuf.reserve(mut b,n) return}
             fn discard(b:ByteBuf) {}
         """)
@@ -303,7 +304,7 @@ error Error { include mem.Error }
                               layout.offset('capacity')), (24,0,8,16))
             self.assertEqual(layouts.layout(plain, target).size, 24)
         self.assertEqual(DestructionPlans({}).plan(bytebuf).actions, (ReleaseBuffer(),))
-        ir = self.program('import "base:mem"\nerror Error { include mem.Error }\nfn main()->Error!void {let b=try bytebuf.new() return}')
+        ir = self.program('import "base:mem"\nerror Error { include mem.Error }\nfn main()->Error!void { mut heap = system_allocator() let b=try bytebuf.new(mut heap) return}')
         for engine in ('clang','direct'):
             with self.subTest(engine=engine), self.assertRaises(Fault) as err:
                 self.wasm(ir, engine, profile='freestanding')

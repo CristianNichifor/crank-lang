@@ -47,30 +47,32 @@ CARRIERS = {
     'generic function': ('let h = keep_any(Holder { f: MAKE })\n    let f = ref h.f', 'f'),
     'pattern': ('let f = unpack(Holder { f: MAKE })', 'f'),
     'array': ('let all = row(MAKE)\n    let f = ref all[0]', 'f'),
-    'buffer': ('mut heap = system_allocator()\n    mut all = try buffer_reserve(Holder, mut heap, 1)\n    try add(mut all, MAKE)\n    let f = ref all[0].f', 'f'),
+    'buffer': ('mut all = try buffer_reserve(Holder, mut heap, 1)\n    try add(mut all, MAKE)\n    let f = ref all[0].f', 'f'),
     'try': ('let f = try tried(MAKE, k)', 'f'),
     'catch': ('let f = MAKE_FALLIBLE catch return', 'f'),
-    'fallback': ('mut other = try arena(64)\n    let g = MAKE\n    let f = closure_in(mut other, LITERAL) catch move g', 'f'),
-    'out parameter': ('mut other = try arena(64)\n    mut h = Holder { f: try closure_in(mut other, LITERAL) }\n'
+    'fallback': ('mut other = try arena(mut heap, 64)\n    let g = MAKE\n    let f = closure_in(mut other, LITERAL) catch move g', 'f'),
+    'out parameter': ('mut other = try arena(mut heap, 64)\n    mut h = Holder { f: try closure_in(mut other, LITERAL) }\n'
                       '    put(mut h, MAKE)\n    let f = ref h.f', 'f'),
     'returned view': ('let h = Holder { f: MAKE }\n    let f = held(ref h)', 'f'),
     'closure parameter': ('let f = through(MAKE, fn (g) { return move g })', 'f'),
-    'capture': ('mut other = try arena(256)\n    let inner = MAKE\n'
+    'capture': ('mut other = try arena(mut heap, 256)\n    let inner = MAKE\n'
                 '    let f = try closure_in(mut other, fn [move inner](x: i64) -> i64 { return x + inner(ARG) as i64 })', 'f', '1'),
 }
 
 # Other ways the arena ends first; `//!` marks the line E230 points at.
 ENDINGS = {
     'reset in a branch': '''fn main() -> Error!void {
+    mut heap = system_allocator()
     let k: RET = 3
-    mut space = try arena(64)
+    mut space = try arena(mut heap, 64)
     let f = MAKE
     if k > 1 { arena_reset(mut space) } //!
     print(f(ARG))
 }''',
     'reset in a loop': '''fn main() -> Error!void {
+    mut heap = system_allocator()
     let k: RET = 3
-    mut space = try arena(64)
+    mut space = try arena(mut heap, 64)
     let f = MAKE
     for i in 0..3 {
         print(f(ARG))
@@ -78,8 +80,9 @@ ENDINGS = {
     }
 }''',
     'payload': '''fn main() -> Error!void {
+    mut heap = system_allocator()
     let k: RET = 3
-    mut space = try arena(64)
+    mut space = try arena(mut heap, 64)
     let work = wrap(MAKE)
     arena_reset(mut space) //!
     match borrow work {
@@ -88,8 +91,9 @@ ENDINGS = {
     }
 }''',
     'element of a loop': '''fn main() -> Error!void {
+    mut heap = system_allocator()
     let k: RET = 3
-    mut space = try arena(64)
+    mut space = try arena(mut heap, 64)
     let all = [1]Holder { Holder { f: MAKE } }
     for h in all {
         arena_reset(mut space) //!
@@ -97,8 +101,9 @@ ENDINGS = {
     }
 }''',
     'reset between spawns': '''fn main() -> Error!void {
+    mut heap = system_allocator()
     let k: RET = 3
-    mut space = try arena(64)
+    mut space = try arena(mut heap, 64)
     let f = MAKE
     try task_scope tasks = task.scope(task.sequential(), task.Policy.fail_fast) {
         let a = try spawn tasks, peek(ref f)
@@ -109,21 +114,23 @@ ENDINGS = {
     }
 }''',
     'end of a block': '''fn main() -> Error!void {
+    mut heap = system_allocator()
     let k: RET = 3
-    mut other = try arena(64)
+    mut other = try arena(mut heap, 64)
     mut h = Holder { f: try closure_in(mut other, LITERAL) }
     if k > 1 {
-        mut space = try arena(64)
+        mut space = try arena(mut heap, 64)
         h.f = MAKE //!
     }
     print(peek(ref h.f))
 }''',
     'end of a block, through a call': '''fn main() -> Error!void {
+    mut heap = system_allocator()
     let k: RET = 3
-    mut other = try arena(64)
+    mut other = try arena(mut heap, 64)
     mut h = Holder { f: try closure_in(mut other, LITERAL) }
     if k > 1 {
-        mut space = try arena(64)
+        mut space = try arena(mut heap, 64)
         put(mut h, MAKE) //!
     }
     print(peek(ref h.f))
@@ -133,34 +140,39 @@ ENDINGS = {
     let k: RET = 3
     mut all = try buffer_reserve(Holder, mut heap, 2)
     if k > 1 {
-        mut space = try arena(64)
+        mut space = try arena(mut heap, 64)
         try buffer_push(mut all, Holder { f: MAKE }) //!
     }
     print(peek(ref all[0].f))
 }''',
     'store through a parameter': '''fn fill(h: mut Holder, k: RET) -> Error!void {
-    mut space = try arena(64)
+    mut heap = system_allocator()
+    mut space = try arena(mut heap, 64)
     h.f = MAKE //!
 }
 fn main() { print(1) }''',
     'return': '''fn made(k: RET) -> Error!OWN {
-    mut space = try arena(64)
+    mut heap = system_allocator()
+    mut space = try arena(mut heap, 64)
     return MAKE //!
 }
 fn main() { print(1) }''',
     'return in a record': '''fn made(k: RET) -> Error!Holder {
-    mut space = try arena(64)
+    mut heap = system_allocator()
+    mut space = try arena(mut heap, 64)
     let h = Holder { f: MAKE }
     return move h //!
 }
 fn main() { print(1) }''',
     'return through a call': '''fn made(k: RET) -> Error!OWN {
-    mut space = try arena(64)
+    mut heap = system_allocator()
+    mut space = try arena(mut heap, 64)
     return keep(MAKE) //!
 }
 fn main() { print(1) }''',
     'return in a closure of another arena': '''fn made(other: mut Arena, k: RET) -> Error!own fn(i64) -> i64 {
-    mut space = try arena(64)
+    mut heap = system_allocator()
+    mut space = try arena(mut heap, 64)
     let f = MAKE
     return try closure_in(mut other, fn [move f](x: i64) -> i64 { return x + f(ARG) as i64 }) //!
 }
@@ -188,13 +200,15 @@ IMPOSSIBLE = {
 error Error { include mem.ArenaError }
 fn run(g: ref fn(i32)) { g(1) }
 fn main() -> Error!void {
-    mut space = try arena(64)
+    mut heap = system_allocator()
+    mut space = try arena(mut heap, 64)
     run(fn [mut space](i) { arena_reset(mut space) })
 }'''),
     'reset in a defer': ('E172', '''import "base:mem"
 error Error { include mem.ArenaError }
 fn main() -> Error!void {
-    mut space = try arena(64)
+    mut heap = system_allocator()
+    mut space = try arena(mut heap, 64)
     defer arena_reset(mut space)
 }'''),
     'move into a function': ('E172', 'fn end(space: Arena) { }\nfn main() { print(1) }'),
@@ -202,8 +216,9 @@ fn main() -> Error!void {
     'a new arena in its place': ('E160', '''import "base:mem"
 error Error { include mem.ArenaError }
 fn main() -> Error!void {
-    mut space = try arena(64)
-    space = try arena(64)
+    mut heap = system_allocator()
+    mut space = try arena(mut heap, 64)
+    space = try arena(mut heap, 64)
 }'''),
 }
 
@@ -242,8 +257,9 @@ class ClosureArenaTests(unittest.TestCase):
             with self.subTest(name, form=label):
                 argument = argument[0] if argument else 'ARG'
                 before = spell(PRELUDE + f'''fn main() -> Error!void {{
+    mut heap = system_allocator()
     let k: RET = 3
-    mut space = try arena(64)
+    mut space = try arena(mut heap, 64)
     {carry}
 ''', form)
                 after = spell(f'    print({place}({argument}))\n}}\n', form)
@@ -267,14 +283,15 @@ class ClosureArenaTests(unittest.TestCase):
 error Error { include mem.ArenaError }
 type Holder { f: OWN }
 fn main() -> Error!void {
+    mut heap = system_allocator()
     let k: RET = 3
-    mut other = try arena(64)
+    mut other = try arena(mut heap, 64)
     mut h = Holder { f: try closure_in(mut other, LITERAL) }
-    mut space = try arena(64)
+    mut space = try arena(mut heap, 64)
     h.f = MAKE
 }
 ''', form)
-                self.assertEqual(fault(source), ('E230', 9, 'Make space before h.'))
+                self.assertEqual(fault(source), ('E230', 10, 'Make space before h.'))
 
     def test_what_an_arena_cannot_do(self):
         for name, (code, source) in IMPOSSIBLE.items():
@@ -283,8 +300,9 @@ fn main() -> Error!void {
 
     def test_an_owner_destroyed_after_the_reset_says_so(self):
         source = spell(PRELUDE + '''fn main() -> Error!void {
+    mut heap = system_allocator()
     let k: RET = 3
-    mut space = try arena(64)
+    mut space = try arena(mut heap, 64)
     let f = MAKE
     print(f(ARG))
     arena_reset(mut space)

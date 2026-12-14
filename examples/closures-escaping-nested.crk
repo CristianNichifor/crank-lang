@@ -17,7 +17,8 @@ fn checked_double(x: i32, limit: i32) -> Error!i32 {
 }
 
 fn exercise() -> Error!void {
-    mut space = try arena(512)
+    mut heap = system_allocator()
+    mut space = try arena(mut heap, 512)
     let tag: i32 = 9
     let say = try closure_in(mut space, fn [copy tag](x: i32) {
             print("say", tag, x)

@@ -11,8 +11,9 @@ pub type Set {
 fn duplicate() -> map.Error!void { fail map.Error.DuplicateKey }
 
 // Room in the index for that many keys; more than 1048576 is "map too large".
-export fn create(keys: usize) -> map.Error!Set {
-    return Set { members: try map.new(bool, keys) }
+// The set stays in allocator for as long as it lives, also when it grows.
+export fn create(allocator: mut Allocator, keys: usize) -> map.Error!Set {
+    return Set { members: try map.new(bool, mut allocator, keys) }
 }
 
 // true: newly inserted. false: already present, nothing allocated or changed.
@@ -37,11 +38,6 @@ export fn remove(set: mut Set, key: []u8) -> bool {
 
 export fn size(set: mut Set) -> usize {
     return map.len(mut set.members)
-}
-
-// Every slab stays in a.
-export fn create_in(a: mut Allocator, keys: usize) -> map.Error!Set {
-    return Set { members: try map.new_in(bool, mut a, keys) }
 }
 
 // The stored bytes. Missing/invalid query bytes give "key not found".

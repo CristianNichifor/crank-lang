@@ -16,9 +16,9 @@ fn main() -> Error!void {
     mut heap = system_allocator()
     let word = [5]u8 {104, 101, 108, 108, 111}
     mut items = try buffer_reserve(core_text.Text, mut heap, 3)
-    try buffer_push(mut items, try core_text.from_slice(view(word)))
-    try buffer_push(mut items, try core_text.from_slice(word[0..2]))
-    try buffer_push(mut items, try core_text.from_slice(word[0..0]))
+    try buffer_push(mut items, try core_text.from_slice(mut heap, view(word)))
+    try buffer_push(mut items, try core_text.from_slice(mut heap, word[0..2]))
+    try buffer_push(mut items, try core_text.from_slice(mut heap, word[0..0]))
     let stack = Stack(core_text.Text) { items: move items }
     mut bytes: usize = 0
     for text in stack {
@@ -26,8 +26,8 @@ fn main() -> Error!void {
         bytes += core_text.as_bytes(text).len + stack.items.len
     }
     print(bytes)
-    mut map = try core_map.new(i32, 2)
-    let none = try core_map.new(i32, 0)
+    mut map = try core_map.new(i32, mut heap, 2)
+    let none = try core_map.new(i32, mut heap, 0)
     for entry in none { print(entry.value) }
     for k in 0..5 {
         try core_map.add(mut map, word[0..k + 1], (k as i32) + 1)

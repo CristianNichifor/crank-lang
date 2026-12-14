@@ -12,7 +12,8 @@ fn row(id: u64) -> Failure!Row {
 }
 
 fn rows(count: u64) -> Failure!owned_list.List(Row) {
-    mut list = try owned_list.new(Row)
+    mut heap = system_allocator()
+    mut list = try owned_list.new(Row, mut heap)
     for id in 0..count {
         try owned_list.push(mut list, try row(id))
     }
@@ -25,8 +26,9 @@ fn rows_status(count: u64) -> str {
 }
 
 fn in_arena(bytes: usize) -> mem.ArenaError!void {
-    mut space = try arena(bytes)
-    mut list = owned_list.with_capacity_in(u64, mut space, 4) catch |e| {
+    mut heap = system_allocator()
+    mut space = try arena(mut heap, bytes)
+    mut list = owned_list.with_capacity(u64, mut space, 4) catch |e| {
         print(error_name(e))
         return
     }
@@ -41,7 +43,8 @@ fn in_arena(bytes: usize) -> mem.ArenaError!void {
 }
 
 fn plain(capacity: usize) -> mem.Error!usize {
-    let list = try owned_list.with_capacity(Row, capacity)
+    mut heap = system_allocator()
+    let list = try owned_list.with_capacity(Row, mut heap, capacity)
     return owned_list.len_readonly(list)
 }
 

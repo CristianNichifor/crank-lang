@@ -3,7 +3,8 @@ import "base:mem"
 
 fn reset(space: mut Arena) { arena_reset(mut space) }
 fn main() -> mem.ArenaError!void {
-    mut space = try arena(64)
+    mut heap = system_allocator()
+    mut space = try arena(mut heap, 64)
     reset(mut space)
     return
 }

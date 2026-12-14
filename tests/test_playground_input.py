@@ -13,10 +13,11 @@ ECHO = '''import "core:io"
 error Error { include io.Error }
 
 fn main(host: Host) -> Error!void {
+    mut heap = system_allocator()
     with IO = stdio(host) {
-        let data = try read_stdin()
+        let data = try read_stdin(mut heap)
         try write_stdout(data)
-        let rest = try read_stdin()
+        let rest = try read_stdin(mut heap)
         assert_eq(rest.len, 0)
     }
     return

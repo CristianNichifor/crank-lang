@@ -9,14 +9,15 @@ fn storage(source: mut Allocator, n: usize) -> mem.Error!Buffer(u8) {
     return buffer_reserve(u8, mut source, n)
 }
 mut heap = system_allocator()
-mut local = try arena(4096)
+mut heap = system_allocator()
+mut local = try arena(mut heap, 4096)
 let a = try storage(mut heap, 8)
 let b = try storage(mut local, 8)
 ```
 
 A direct mutable SystemAllocator local/parameter, Arena local/parameter, or Allocator parameter can supply authority. A fixed-region Arena uses the same interface. Authority cannot be copied, returned, embedded in a record/container, cast, compared or captured by defer. `Allocator` is admitted as a mutable formal and as the local that `allocator_of` makes. It cannot reset or destroy the provider. `system_allocator()` creates an opaque zero handle without allocating storage.
 
-`buffer(T, mut source, n)`, `buffer_fill(mut source, n, value)`, `buffer_reserve(T, mut source, n)`, `clone(mut source, value)`, `slab_reserve(T, mut source, n)` and `allocator_bytebuf_with_capacity(mut source, n)` select fresh allocation storage. A call that names no allocator is E108; none falls back to the system heap. Existing growth and destruction follow each block's original provider, not the current argument. A System block of zero bytes is null and takes nothing; an arena block of zero bytes charges a header and can fail. The Buffer and ByteBuf descriptor ABI does not gain an allocator field.
+`buffer(T, mut source, n)`, `buffer_fill(mut source, n, value)`, `buffer_reserve(T, mut source, n)`, `clone(mut source, value)`, `slab_reserve(T, mut source, n)`, `bytebuf_with_capacity(mut source, n)` and `read_stdin(mut source)` select fresh allocation storage. A call that names no allocator is E108; none falls back to the system heap. `arena(mut heap, bytes)` takes the block of an arena from a system allocator; an arena in another provider is E172. Existing growth and destruction follow each block's original provider, not the current argument. A System block of zero bytes is null and takes nothing; an arena block of zero bytes charges a header and can fail. The Buffer and ByteBuf descriptor ABI does not gain an allocator field.
 
 ## The allocator of an existing owner
 
@@ -30,7 +31,7 @@ A direct mutable SystemAllocator local/parameter, Arena local/parameter, or Allo
 
 ## Library and lifetime
 
-Core `_in` functions accept `mut Allocator`: List, UTF-8 Map/Set, copyable-key Map/Set, the arena Text/ByteBuf modules and the arena parser can receive the same three providers. Existing callers passing `mut Arena` continue to work. A mixed-domain container retains every child's lifetime requirement while each child's own header routes cleanup.
+Every constructor in `core:` and `base:` takes `allocator: mut Allocator` after its types: List, Map, Set, the key-policy Map/Set, Text, ByteBuf and the config parsers receive the same three providers. A function that adds to a container takes none and allocates where the container is. No library function calls `system_allocator()`; `tests/test_no_hidden_heap.py` checks this for all of base and core. A mixed-domain container retains every child's lifetime requirement while each child's own header routes cleanup.
 
 Lifetime provenance and resource effects are separate. Returned or stored arena owners retain their provider roots through checked call summaries, and actual cleanup is verified before reset or provider destruction. System-owned values have no scoped lifetime dependency, but their allocating calls still count as System effects. Freestanding validation accepts only reachable fixed-region allocation paths and rejects system, hosted or unknown sources. Resulting Wasm is checked for zero imports, zero memory.grow and fixed memory limits.
 

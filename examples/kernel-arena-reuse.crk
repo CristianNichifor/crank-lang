@@ -12,10 +12,10 @@ fn reserve_twice(base: usize, bytes: usize) -> Error!usize {
     unsafe {
         mut region = try arena_from_address(base, bytes)
         if bytes > 0 {
-            let first = try arena_reserve(mut region, u8, 16)
+            let first = try buffer_reserve(u8, mut region, 16)
         }
         arena_reset(mut region)
-        let second = try arena_reserve(mut region, u64, 4)
+        let second = try buffer_reserve(u64, mut region, 4)
         return arena_remaining(mut region)
     }
 }

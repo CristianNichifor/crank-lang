@@ -13,11 +13,12 @@ fn items(list: ref owned_list.List(Parcel)) -> []Parcel {
 }
 
 fn work() -> Error!usize {
-    mut list = try owned_list.new(Parcel)
-    let label = try core_text.from_slice([3]u8 {111, 110, 101})
+    mut heap = system_allocator()
+    mut list = try owned_list.new(Parcel, mut heap)
+    let label = try core_text.from_slice(mut heap, [3]u8 {111, 110, 101})
     try owned_list.push(mut list, Parcel.Label(move label))
     try owned_list.push(mut list, Parcel.Empty)
-    let other = try core_text.from_slice([3]u8 {116, 119, 111})
+    let other = try core_text.from_slice(mut heap, [3]u8 {116, 119, 111})
     try owned_list.push(mut list, Parcel.Label(move other))
     let before = live_allocations()
     let view = items(list)

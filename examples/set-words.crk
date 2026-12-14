@@ -9,7 +9,8 @@ fn word(id: usize) -> [4]u8 {
 }
 
 fn too_large() -> Error!void {
-    let s = try set.create(2000000)
+    mut heap = system_allocator()
+    let s = try set.create(mut heap, 2000000)
 }
 
 fn bad_key(s: mut set.Set) -> Error!void {
@@ -18,7 +19,8 @@ fn bad_key(s: mut set.Set) -> Error!void {
 }
 
 fn run() -> Error!i32 {
-    mut s = try set.create(0)
+    mut heap = system_allocator()
+    mut s = try set.create(mut heap, 0)
     mut id: usize = 0
     mut fresh: i32 = 0
     while id < 12 {

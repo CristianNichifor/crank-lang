@@ -447,7 +447,7 @@ func pairCandidates(data []byte) int {
 }
 
 // Unified's pre-sized request (half the candidates, 8..2^20), rounded up to a
-// power of two as Map.new_in does.
+// power of two as map.new does.
 func indexBuckets(pairs int) int {
 	needed := min(max(pairs/2+pairs%2, initialBuckets), maxBuckets)
 	size := 1
@@ -457,7 +457,7 @@ func indexBuckets(pairs int) int {
 	return size
 }
 
-// Map.new_in: on failure every carve made so far is released.
+// map.new: on failure every carve made so far is released.
 func newIndex(a *arena, size int) (hindex, error) {
 	var index hindex
 	var err error

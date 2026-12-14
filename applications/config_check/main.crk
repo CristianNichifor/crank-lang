@@ -227,10 +227,11 @@ fn array(c: mut syntax.Cursor, found: mut Buffer(Report), spec: option.Option(Fi
 }
 
 fn object(c: mut syntax.Cursor, found: mut Buffer(Report), shape: Shape, depth: u64) -> syntax.Error!void {
+    mut heap = system_allocator()
     try enter(mut c, mut found, c.pos, depth)
     c.pos += 1
     syntax.skip_space(mut c)
-    mut seen = try set.create(16)
+    mut seen = try set.create(mut heap, 16)
     mut present: u32 = 0
     if c.pos >= c.data.len {
         c.fault = c.pos
@@ -478,7 +479,7 @@ impl Source for core_host.File {
 
 fn read_all(comptime S: Type, source: mut S) -> Failure!ByteBuf where S: Source {
     mut heap = system_allocator()
-    mut all = try bytebuf.new()
+    mut all = try bytebuf.new(mut heap)
     mut chunk = try buffer_fill(mut heap, CHUNK_BYTES, 0 as u8)
     while true {
         let got = try Source.fill(mut source, mut chunk[0..chunk.len])

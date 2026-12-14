@@ -8,7 +8,8 @@ fn odd(n: i32) -> Error!i32 {
 }
 
 fn main() -> Error!void {
-    mut space = try arena(256)
+    mut heap = system_allocator()
+    mut space = try arena(mut heap, 256)
     let held = odd(2)
     let f = try closure_in(mut space, fn [copy held](x: i32) -> i32 { return x + (held catch 0) })
     print(f(1))

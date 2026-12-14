@@ -82,10 +82,10 @@ class LibraryUsesTests(unittest.TestCase):
         self.assertEqual((set(uses['codec']), set(uses['project'])), ({'output'}, {'output'}))
 
     def test_an_own_closure_counts_for_its_writer_and_who_names_the_maker(self):
-        uses = self.uses('import "base:mem"\nerror Error { include mem.ArenaError, include codec.Error }\nfn main() -> Error!void {\nmut space = try arena(64)\nlet f = try codec.maker(mut space)\nassert(f(1) == 1)\n}')
+        uses = self.uses('import "base:mem"\nerror Error { include mem.ArenaError, include codec.Error }\nfn main() -> Error!void {\nmut heap = system_allocator()\nmut space = try arena(mut heap, 64)\nlet f = try codec.maker(mut space)\nassert(f(1) == 1)\n}')
         self.assertEqual(uses['codec']['output'][-1], 'print')
         self.assertEqual(uses['project']['output'][:2], ['main', 'codec.maker'])
-        uses = self.uses('import "base:mem"\nerror Error { include mem.ArenaError }\nfn main() -> Error!void {\nmut space = try arena(64)\n'
+        uses = self.uses('import "base:mem"\nerror Error { include mem.ArenaError }\nfn main() -> Error!void {\nmut heap = system_allocator()\nmut space = try arena(mut heap, 64)\n'
                          'assert(codec.hold(try closure_in(mut space, fn (x: i32) -> i32 {\nprint(x)\nreturn x\n})) == 3)\n}')
         self.assertEqual((uses['codec'], set(uses['project'])), ({}, {'output'}))
 
@@ -100,7 +100,7 @@ fn wrap(space: mut Arena, b: Buffer(u8)) -> Error!own fn([]u8) -> usize {
 }
 fn main() -> Error!void {
     mut heap = system_allocator()
-    mut space = try arena(256)
+    mut space = try arena(mut heap, 256)
     let f = try wrap(mut space, try buffer(u8, mut heap, 1))
     assert(f("a") == 1)
 }''')

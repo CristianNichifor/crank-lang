@@ -29,9 +29,10 @@ fn entry(text: []u8, stack: mut Buffer(u64)) -> Failure!Entry {
 
 // Several messages: allocation failed, invalid arena size.
 fn next(text: []u8, size: usize) -> Failure!Next {
+    mut heap = system_allocator()
     if text.len == 0 { return Next.End }
-    mut space = try arena(size)
-    let copy = try arena_reserve(mut space, u8, 32)
+    mut space = try arena(mut heap, size)
+    let copy = try buffer_reserve(u8, mut space, 32)
     return Next.Full(Entry { text: text[1..], number: buffer_capacity(copy) as u64 })
 }
 

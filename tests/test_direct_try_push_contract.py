@@ -107,7 +107,7 @@ class DirectTryPushContractTests(unittest.TestCase):
         self.compare('''
             fn produce()->Error!i32 {
                 mut heap = system_allocator()
-                mut space=try arena(64)
+                mut space=try arena(mut heap, 64)
                 mut sink=try reserve_in(Buffer(u8),mut space,0)
                 defer assert_eq(live_allocations(),2)
                 let offered=try buffer_fill(mut heap,1,8 as u8)

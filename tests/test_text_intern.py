@@ -48,7 +48,8 @@ class TextInternTests(unittest.TestCase):
             error Error {{ include text_intern.Error, include mem.ArenaError }}
             import "core:text_intern"
             fn work()->Error!i32 {{
-                mut space=try arena(65536)
+                mut heap = system_allocator()
+                mut space=try arena(mut heap, 65536)
                 mut t=try text_intern.new(mut space,2,4)
                 mut total: u64 = 0
                 mut round: u8 = 0
@@ -80,7 +81,8 @@ class TextInternTests(unittest.TestCase):
             import "core:text_intern"
             fn missing()->text_intern.Error!u32 {{fail text_intern.Error.UnknownSymbol}}
             fn work()->ProgramError!i32 {{
-                mut space=try arena(4096)
+                mut heap = system_allocator()
+                mut space=try arena(mut heap, 4096)
                 mut t=try text_intern.new(mut space,4,16)
                 let empty=try text_intern.intern(mut t,[0]u8{{}})
                 let a=try text_intern.intern(mut t,{lit('a')})
@@ -102,7 +104,8 @@ class TextInternTests(unittest.TestCase):
             import "core:text_builder"
             import "core:text" as core_text
             fn work()->Error!i32 {{
-                mut space=try arena(256)
+                mut heap = system_allocator()
+                mut space=try arena(mut heap, 256)
                 mut b=try text_builder.new(mut space,4)
                 try text_builder.push_slice(mut b,{lit('id=')})
                 try text_builder.push_u64(mut b,9070)

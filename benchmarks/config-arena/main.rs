@@ -418,12 +418,12 @@ fn pair_candidates(input: &[u8]) -> usize {
 }
 
 // Unified's pre-sized request (half the candidates, 8..2^20), rounded up to a
-// power of two as Map.new_in does.
+// power of two as map.new does.
 fn index_buckets(pairs: usize) -> usize {
     (pairs / 2 + pairs % 2).clamp(INITIAL_BUCKETS, MAX_BUCKETS).next_power_of_two()
 }
 
-// Map.new_in: on failure the partial index drops, releasing its carves.
+// map.new: on failure the partial index drops, releasing its carves.
 fn new_index(size: usize) -> Result<Index, Error> {
     let mut index=Index{buckets:ArenaVec::with_capacity(size)?,active:size,count:0};
     for _ in 0..size {index.buckets.push(ArenaVec::with_capacity(0)?);}

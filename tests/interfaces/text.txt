@@ -8,11 +8,9 @@ pub type Text {
 }
     // owns memory
 pub fn from_bytes(source: Buffer(u8)) -> utf8.Error!Text
-pub fn from_slice(source: []u8) -> Error!Text
-    // uses: system memory
-pub(package) fn copy_valid_in(a: mut Allocator, source: []u8) -> mem.Error!Text
-    // result: memory of a
-    // uses: memory of a
+pub fn from_slice(allocator: mut Allocator, source: []u8) -> Error!Text
+    // result: memory of allocator
+    // uses: memory of allocator
 pub fn len(text: mut Text) -> usize
 pub fn as_bytes(text: ref Text) -> []u8
     // result: view of text

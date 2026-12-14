@@ -54,7 +54,8 @@ fn shadow(FIELDS: u64) -> u64 { return FIELDS + 1 }
 fn reset(holder: mut Holder) { holder.word = WORDS[1] }
 
 fn second() -> mem.ArenaError!u8 {
-    mut space = try arena(256)
+    mut heap = system_allocator()
+    mut space = try arena(mut heap, 256)
     let i = 1 as usize
     let read = try closure_in(mut space, fn [copy i]() -> u8 { return WORDS[i].text[2] })
     return read()

@@ -3,7 +3,8 @@ import "core:host" as core_host
 import "core:io"
 
 fn read_length() -> io.Error!i32 using IO {
-    let input = try read_stdin()
+    mut heap = system_allocator()
+    let input = try read_stdin(mut heap)
     return input.len as i32
 }
 

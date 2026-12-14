@@ -225,8 +225,9 @@ test "lost in a container" {
     try buffer_push(mut rows, try lost())
 }
 test "lost in an arena" {
-    mut space = try arena(256)
-    let carve = try arena_reserve(mut space, u8, 8)
+    mut system_heap = system_allocator()
+    mut space = try arena(mut system_heap, 256)
+    let carve = try buffer_reserve(u8, mut space, 8)
     let a = try lost()
     assert_eq(carve.len, 0)
 }

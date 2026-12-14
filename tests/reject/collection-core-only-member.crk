@@ -3,6 +3,7 @@ import "core:text"
 import "base:mem"
 
 fn main() -> mem.ArenaError!void {
-    mut a = try arena(64)
+    mut heap = system_allocator()
+    mut a = try arena(mut heap, 64)
     let t = try text.copy_valid_in(mut a, [1]u8 {65})
 }

@@ -7,8 +7,7 @@ union or clear.
 
 | Call | Contract |
 | --- | --- |
-| `create(keys: usize) -> map.Error!Set` | As `map.new`: room in the index for that many keys; more than 1048576 is `map too large`. |
-| `create_in(mut a, keys) -> map.Error!Set` | As `create`, with all storage in `a`. |
+| `create(mut a, keys: usize) -> map.Error!Set` | As `map.new`: room in the index for that many keys; more than 1048576 is `map too large`. All storage is in `a`. |
 | `insert(mut s, key: []u8) -> map.Error!bool` | Validates UTF-8 first (`invalid UTF-8`, no change). `true`: newly inserted. `false`: already present; nothing is allocated and the size is unchanged. |
 | `has(mut s, key: []u8) -> bool` | Bytewise lookup, no validation: an invalid slice is absent. |
 | `remove(mut s, key: []u8) -> bool` | Bytewise lookup with no UTF-8 validation. Returns `true` and releases the stored key if present. Returns `false` if absent, including an invalid slice. Does not allocate or shrink capacity. |
@@ -38,7 +37,7 @@ too large
 
 ## Arena storage
 
-`create_in` keeps all of the set's storage in the arena; `insert` is the same for
+`create(mut a, keys)` keeps all of the set's storage in the arena; `insert` is the same for
 every set. Reset must wait for the set and every view of it. See
 [Arena collections](arena-collections.md).
 

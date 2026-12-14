@@ -1,7 +1,8 @@
 // expect: E172
 import "core:map"
 fn work() -> map.Error!u32 {
-    mut m = try map.new(u32, 4)
+    mut heap = system_allocator()
+    mut m = try map.new(u32, mut heap, 4)
     try map.add(mut m, "a", 1)
     let value = try map.get_ref(m, "a")
     try map.set(mut m, "b", 2)

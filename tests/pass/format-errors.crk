@@ -30,20 +30,22 @@ fn row(out: mut []u8, name: []u8, n: u64, fill: u8, last: u32) -> format.Error!u
 }
 
 fn report(line: []u8, fill: u8, last: u32) -> Failure!usize {
+    mut heap = system_allocator()
     let n = try parse.value(u64, line)
-    mut seen = try map.new(u64, 1)
+    mut seen = try map.new(u64, mut heap, 1)
     try map.add(mut seen, line, n)
-    mut names = try owned_list.new(text.Text)
-    try owned_list.push(mut names, try text.from_slice(line))
+    mut names = try owned_list.new(text.Text, mut heap)
+    try owned_list.push(mut names, try text.from_slice(mut heap, line))
     mut scratch = [12]u8 { repeat 0 }
     let used = try row(mut scratch, text.as_bytes(names.storage[0]), n, fill, last)
-    mut out = try bytebuf.new()
+    mut out = try bytebuf.new(mut heap)
     try bytebuf.append_slice(mut out, scratch[0..used])
     return bytebuf_len(out)
 }
 
 fn drain(scratch: mut []u8) -> mem.Error!usize {
-    mut out = try bytebuf.new()
+    mut heap = system_allocator()
+    mut out = try bytebuf.new(mut heap)
     mut w = format.Writer { out: scratch, used: 0 }
     format.boolean(mut w, true) catch return 0
     try format.drain_to_bytebuf(mut w, mut out)

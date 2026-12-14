@@ -28,12 +28,13 @@ class OwningKeyPolicies(unittest.TestCase):
 
     def test_failed_insert_consumes_offered_key_once_without_changing_map(self):
         self.compare(probe('''
-            mut a=try arena(64)
-            mut table=try keyed.new_in(text.Text,i32,TextKey,mut a,1)
+            mut heap=system_allocator()
+            mut a=try arena(mut heap,64)
+            mut table=try keyed.new(text.Text,i32,TextKey,mut a,1)
             assert_eq(arena_remaining(mut a),0)
             let before=live_allocations()
-            assert(keyed.add_in(text.Text,i32,TextKey,mut a,mut table,
-                          try text.from_slice(view([1]u8{65})),9)==allocation_error())
+            assert(keyed.add(text.Text,i32,TextKey,mut table,
+                          try text.from_slice(mut heap,view([1]u8{65})),9)==allocation_error())
             assert_eq(live_allocations(),before)
             assert_eq(keyed.len(text.Text,i32,TextKey,mut table),0)
             assert_eq(arena_remaining(mut a),0)
@@ -49,10 +50,10 @@ fn allocation_error()->keyed.Error!void {fail keyed.Error.OutOfMemory}
         raw='[512]u8{'+','.join(['85']*512)+'}'
         self.compare(probe('''
             mut raw=BACKING mut a=try arena_from_slice(mut raw)
-            mut table=try key_map.new_in(text.Text,i32,TextKey,mut a,1)
-            let key=try arena_text.from_slice(mut a,view([1]u8{65}))
-            try key_map.add_in(text.Text,i32,TextKey,mut a,mut table,move key,23)
-            let query=try arena_text.from_slice(mut a,view([1]u8{65}))
+            mut table=try key_map.new(text.Text,i32,TextKey,mut a,1)
+            let key=try text.from_slice(mut a,view([1]u8{65}))
+            try key_map.add(text.Text,i32,TextKey,mut table,move key,23)
+            let query=try text.from_slice(mut a,view([1]u8{65}))
             assert(key_map.contains(text.Text,i32,TextKey,mut table,query))
             assert_eq(try key_map.take(text.Text,i32,TextKey,mut table,query),23)
             assert(!key_map.contains(text.Text,i32,TextKey,mut table,query))
@@ -60,20 +61,19 @@ fn allocation_error()->keyed.Error!void {fail keyed.Error.OutOfMemory}
             assert_eq(arena_remaining(mut a),512)
             return 23
         '''.replace('BACKING',raw),'''import "core:key_map"
-import "core:arena_text"
 import "base:mem"
 error ProgramError { include key_map.Error, include text.Error, include mem.ArenaError }
 '''),23)
 
     def test_local_key_arena_cannot_escape_through_returned_map(self):
         self.reject(POLICY+'''import "core:key_map"
-import "core:arena_text"
 import "base:mem"
 error Error { include key_map.Error, include text.Error, include mem.ArenaError }
 fn bad()->Error!key_map.Map(text.Text,i32,TextKey) {
-    mut a=try arena(128)
-    mut table=try key_map.new(text.Text,i32,TextKey,1)
-    let key=try arena_text.from_slice(mut a,view([1]u8{65}))
+    mut heap = system_allocator()
+    mut a=try arena(mut heap, 128)
+    mut table=try key_map.new(text.Text,i32,TextKey,mut heap,1)
+    let key=try text.from_slice(mut a,view([1]u8{65}))
     try key_map.add(text.Text,i32,TextKey,mut table,move key,1)
     return move table
 }

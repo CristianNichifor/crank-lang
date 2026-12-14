@@ -329,7 +329,7 @@ static size_t pair_candidates(struct bytes input) {
 }
 
 /* Unified's pre-sized request (half the candidates, 8..2^20), rounded up to a
- * power of two as Map.new_in does. */
+ * power of two as map.new does. */
 static size_t index_buckets(size_t pairs) {
     size_t needed = pairs / 2 + pairs % 2, size = 1;
     if (needed < INITIAL_BUCKETS) needed = INITIAL_BUCKETS;
@@ -338,7 +338,7 @@ static size_t index_buckets(size_t pairs) {
     return size;
 }
 
-/* Map.new_in: on failure every carve made so far is released. */
+/* map.new: on failure every carve made so far is released. */
 static bool init_index(struct hindex *index, size_t size) {
     *index = (struct hindex){0};
     index->buckets = arena_calloc(size, sizeof(*index->buckets));

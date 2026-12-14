@@ -44,7 +44,8 @@ fn strings() -> Error!void {
 }
 
 fn records() -> Error!void {
-    mut rows = try owned_list.new(Field)
+    mut heap = system_allocator()
+    mut rows = try owned_list.new(Field, mut heap)
     for i in 0..5 {
         try owned_list.push(Field, mut rows, row("port", Kind.Whole { low: i as u64, high: 9 }))
         try owned_list.push(Field, mut rows, row("host", Kind.Choice { first: "v4", second: "v6" }))
@@ -61,8 +62,8 @@ fn records() -> Error!void {
 
 fn nested() -> Error!void {
     mut heap = system_allocator()
-    mut space = try arena(4096)
-    mut fields = try arena_reserve(mut space, Field, 2)
+    mut space = try arena(mut heap, 4096)
+    mut fields = try buffer_reserve(Field, mut space, 2)
     try buffer_push(mut fields, row("deep", Kind.Any))
     mut groups = try buffer_reserve(Group, mut heap, 2)
     try buffer_push(mut groups, Group { title: "main", fields: move fields })

@@ -53,11 +53,12 @@ error Error { include mem.ArenaError }
 export extern "C" fn exported(n: i32) -> i32 { return twice(n) }
 
 fn main() -> Error!void {
+    mut heap = system_allocator()
     print(size(0), left.shape(0), right.shape(0))
     print(first(i32, Pair(i32) { a: 1, b: 2 }), first(u8, Pair(u8) { a: 3, b: 4 }), SIZES[1].width, Area.area(SIZES[0]))
     let k: i32 = 5
     print(each(1, fn [copy k](x) { return x * k }), each(1, fn [copy k](x) { return x - k }), twice(1))
-    mut space = try arena(512)
+    mut space = try arena(mut heap, 512)
     let add: own fn(i32) -> i32 = try closure_in(mut space, fn [copy k](x) { return x + k })
     mut three = Three(i32) { items: [3]i32 { 1, 2, 3 } }
     for mut x in three { x = x * 10 }

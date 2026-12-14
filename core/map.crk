@@ -39,19 +39,11 @@ fn index_size(keys: usize) -> Error!usize {
 }
 
 // Room in the index for that many keys; more than 1048576 is "map too large".
-export fn new(comptime V: Type, keys: usize) -> Error!Map(V) {
-    mut heap = system_allocator()
-    let slots = try buffer(u64, mut heap, try index_size(keys))
-    return Map(V) { entries: try buffer_reserve(Entry(V), mut heap, 0), keys: try buffer_reserve(u8, mut heap, 0), dead: 0, slots: move slots }
-}
-
-// As new, with every slab in a for as long as the map lives.
-export fn new_in(comptime V: Type, a: mut Allocator, keys: usize) -> Error!Map(V) {
-    let size = try index_size(keys)
-    mut slots = try buffer_reserve(u64, mut a, size)
-    for i in 0..size { try buffer_push(mut slots, 0 as u64) }
+// The map stays in allocator for as long as it lives, also when it grows.
+export fn new(comptime V: Type, allocator: mut Allocator, keys: usize) -> Error!Map(V) {
+    let slots = try buffer(u64, mut allocator, try index_size(keys))
     return Map(V) {
-        entries: try buffer_reserve(Entry(V), mut a, 0), keys: try buffer_reserve(u8, mut a, 0), dead: 0, slots: move slots
+        entries: try buffer_reserve(Entry(V), mut allocator, 0), keys: try buffer_reserve(u8, mut allocator, 0), dead: 0, slots: move slots
     }
 }
 

@@ -61,7 +61,7 @@ class OwnedListTests(unittest.TestCase):
             fn transfer(list:owned_list.List(Item))->owned_list.List(Item) {return move list}
             fn work()->ProgramError!i32 {
                 mut heap = system_allocator()
-                mut original=try owned_list.with_capacity(Item,1000)
+                mut original=try owned_list.with_capacity(Item,mut heap,1000)
                 mut head=try buffer(u8,mut heap,1)
                 head[0]=29
                 try owned_list.push(Item,mut original,Item{bytes:move head})
@@ -88,7 +88,8 @@ class OwnedListTests(unittest.TestCase):
                 return v
             }
             fn small()->ProgramError!i32 {
-                mut list=try owned_list.with_capacity(Item,1)
+                mut heap = system_allocator()
+                mut list=try owned_list.with_capacity(Item,mut heap,1)
                 try owned_list.push(Item,mut list,try blank())
                 try owned_list.pop(Item,mut list)
                 try owned_list.push(Item,mut list,try blank())
@@ -120,7 +121,7 @@ error Error { include mem.Error }
             type Item {bytes:Buffer(u8)}
             fn probe(length:usize, cap:usize)->Error!void {
                 mut heap = system_allocator()
-                mut list=try owned_list.with_capacity(Item, cap)
+                mut list=try owned_list.with_capacity(Item, mut heap, cap)
                 mut n:usize=0
                 while n < length {
                     try buffer_push(mut list.storage,Item{bytes:try buffer(u8,mut heap,0)})
@@ -181,7 +182,8 @@ error Error { include mem.Error }
             import "base:mem"
             fn oom()->mem.Error!void {fail mem.Error.OutOfMemory}
             fn probe()->ProgramError!usize {
-                mut list=try owned_list.with_capacity(Large,3)
+                mut heap = system_allocator()
+                mut list=try owned_list.with_capacity(Large,mut heap,3)
                 mut mark:u8=0
                 while mark<4 {try owned_list.push(Large,mut list,try offered(mark)) mark+=1}
                 assert_eq(buffer_capacity(list.storage),4)
@@ -227,10 +229,10 @@ error Error { include mem.Error }
                 self.check_module(item + f'fn use(list:mut owned_list.List(Item), incoming:Item)->Error!void {{mut heap=system_allocator() {body} return}}')
             self.assertEqual(err.exception.diagnostic.code, code)
         # Copyable elements are admitted since the uniform capacity descriptor.
-        for statement in ['let fresh=try owned_list.new(i32)', 'let fresh=try owned_list.with_capacity(i32,1)',
+        for statement in ['let fresh=try owned_list.new(i32,mut heap)', 'let fresh=try owned_list.with_capacity(i32,mut heap,1)',
                           'try owned_list.push(i32,mut list,4)', 'try owned_list.pop(i32,mut list)']:
             with self.subTest(statement=statement):
-                self.check_module(f'import "base:mem"\nerror Error {{ include mem.PopError, include mem.Error }}\nfn use(list:mut owned_list.List(i32))->Error!void {{{statement} return}}')
+                self.check_module(f'import "base:mem"\nerror Error {{ include mem.PopError, include mem.Error }}\nfn use(list:mut owned_list.List(i32))->Error!void {{mut heap=system_allocator() {statement} return}}')
 
     def test_structural_len_works_for_a_copyable_element(self):
         ir = self.check_module("""import "base:mem"

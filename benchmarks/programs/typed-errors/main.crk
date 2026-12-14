@@ -43,7 +43,8 @@ fn rounds(data: []u8) -> ParseError!u32 {
 }
 
 fn run() -> Error!i32 using IO {
-    let input = try read_stdin()
+    mut heap = system_allocator()
+    let input = try read_stdin(mut heap)
     let count = rounds(input) catch 0
     if count == 0 { fail Error.Failed }
     mut seed: u32 = 1

@@ -16,11 +16,6 @@ BOM and noncharacters are valid and failures are exactly `invalid UTF-8`.
 | `eq_slice(text: mut Text, other: []u8) -> bool` | Byte equality with any slice; `other` need not be UTF-8. |
 | `into_bytes(text: Text) -> Buffer(u8)` | Consumes the text and returns its buffer by atomic record destructuring. |
 
-`copy_valid_in` copies a slice into a Text without validating it. It is
-`pub(package) fn`: only bundled `core.*` modules can import it, and
-`core.arena_text` calls it only after validating the same slice. User modules
-get E204.
-
 The existing scalar readers take `mut Text`, so call them as `len(mut t)`. A
 `mut` borrow is exclusive and does not move the text. `as_bytes(t)` takes a shared
 `ref` parameter; several views may coexist. No writable escape is provided, so
@@ -28,8 +23,7 @@ the UTF-8 invariant remains intact. Text is an ordinary owner and drops after
 its last use and the final use of every view that depends on it. Mutation,
 append and normalization are not provided.
 
-The view works for Text created through `core.arena_text` as well: that module
-returns the same Text type. Its view keeps the Text's backing allocation and
+The view of a Text in an arena keeps the Text's backing allocation and the
 Arena alive; resetting/destroying the Arena or transferring its dependent owner
 while the view remains live is rejected. After the final view use, `into_bytes`
 may consume the Text normally. A view of an empty Text is a successful empty

@@ -70,7 +70,8 @@ error Error { include mem.ArenaError, include mem.Error }
 fn length(p:ref Buffer(u8))->usize {return p.len}
             fn forward(p:ref Buffer(u8))->usize {return length(p)}
             fn work()->Error!i32 {
-                mut a=try arena(128) let b=try arena_reserve(mut a,u8,1)
+                mut heap = system_allocator()
+                mut a=try arena(mut heap, 128) let b=try buffer_reserve(u8,mut a,1)
                 assert_eq(forward(b),0)
                 assert_eq(live_allocations(),2)
                 assert_eq(forward(b),0)
@@ -134,7 +135,7 @@ fn read(p:ref Buffer(u8))->usize{return p.len}
             }
             fn work()->Error!i32 {
                 mut raw=BACKING mut a=try arena_from_slice(mut raw)
-                let b=try arena_reserve(mut a,u8,1) assert_eq(b.len,0)
+                let b=try buffer_reserve(u8,mut a,1) assert_eq(b.len,0)
                 assert_eq(arena_remaining(mut a),32)
                 return inspect(raw)
             }

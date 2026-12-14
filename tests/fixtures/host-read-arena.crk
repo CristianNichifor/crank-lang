@@ -9,8 +9,8 @@ error Error { include fs.Error, include io.Error, include mem.ArenaError }
 // block each; a file that does not fit leaves its arena untouched.
 fn main(host: core_host.Host) -> Error!void {
     mut heap = system_allocator()
-    mut space = try arena(4096)
-    mut small = try arena(64)
+    mut space = try arena(mut heap, 4096)
+    mut small = try arena(mut heap, 64)
     let before = arena_remaining(mut space)
     let path = try io.read_stream(host.stdin, mut space)
     print(before - arena_remaining(mut space), path.len, live_allocations())

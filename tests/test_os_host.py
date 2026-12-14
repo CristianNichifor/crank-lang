@@ -23,7 +23,7 @@ fn show(host: ref core_host.Host) -> Error!void using IO {
     let args = try os.args(host, mut system)
     print("args", args.len)
     try write_stdout(args)
-    mut space = try arena(256)
+    mut space = try arena(mut system, 256)
     let value = try os.env(host, mut space, "UNI_OS_TEST")
     print("env", value.len)
     try write_stdout(value)
@@ -86,7 +86,8 @@ import "base:mem"
 error Failure { include core_host.Error, include mem.ArenaError }
 fn failed() -> Failure!void { fail Failure.HostQueryFailed }
 fn show(host: ref core_host.Host) -> Failure!void using IO {
-    mut space = try arena(256)
+    mut heap = system_allocator()
+    mut space = try arena(mut heap, 256)
     let value = try os.env(host, mut space, "RACE")
     write_stdout(value) catch assert(false)
     print("")

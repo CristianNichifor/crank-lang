@@ -19,7 +19,8 @@ fn counted(p: mut Allocator) -> Failure!usize using IO {
 }
 
 fn run(h: host.Host) -> mem.ArenaError!void {
-    mut a = try arena(64)
+    mut heap = system_allocator()
+    mut a = try arena(mut heap, 64)
     with IO = stdio(h) {
         let n = counted(mut a) catch |e| {
             print(e, error_message(e))

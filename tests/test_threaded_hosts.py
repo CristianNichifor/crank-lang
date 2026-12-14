@@ -20,21 +20,22 @@ error Error { include mem.ArenaError, TwoOwners = "an arena of two owners", Even
 error E { Arena, Odd, Full = "no memory left" }
 
 fn fill(space: mut Arena, n: i32) -> Error!i64 {
-    mut b = try arena_reserve(mut space, i32, 4)
+    mut b = try buffer_reserve(i32, mut space, 4)
     for i in 0 as i32..4 { try buffer_push(mut b, n + i) }
     mut s: i64 = 0
     for x in b { s += x as i64 }
     return s
 }
-fn heap_arena(n: i32) -> Error!i64 { mut space = try arena(1024) return try fill(mut space, n) }
+fn heap_arena(n: i32) -> Error!i64 { mut heap = system_allocator() mut space = try arena(mut heap, 1024) return try fill(mut space, n) }
 fn local_arena(n: i32) -> Error!i64 {
     mut backing = [256]u8 { repeat 0 }
     mut space = try arena_from_slice(mut backing)
     return try fill(mut space, n)
 }
 fn nested(n: i32) -> Error!void {
+    mut heap = system_allocator()
     if n == 0 { return }
-    mut space = try arena(64)
+    mut space = try arena(mut heap, 64)
     try nested(n - 1)
     if arena_remaining(mut space) != 64 { fail Error.TwoOwners }
 }
@@ -125,10 +126,11 @@ int main(int count, char **arguments) {
 TASKS = '''import "base:mem"
 pub error Error { include mem.ArenaError, include mem.Error }
 fn part(n: i64) -> Error!i64 {
+    mut heap = system_allocator()
     mut sum: i64 = 0
     for k in 0 as i64..200 {
-        mut space = try arena(512)
-        mut b = try arena_reserve(mut space, i64, 4)
+        mut space = try arena(mut heap, 512)
+        mut b = try buffer_reserve(i64, mut space, 4)
         try buffer_push(mut b, n + k)
         sum += b[0]
     }
@@ -224,8 +226,9 @@ PROVIDED = '''import "base:mem"
 pub error Error { include mem.ArenaError, include mem.Error }
 extern "C" allocator storage;
 fn fill(n: i32) -> Error!i64 {
-    mut space = try arena(256)
-    mut own = try arena_reserve(mut space, i32, 2)
+    mut heap = system_allocator()
+    mut space = try arena(mut heap, 256)
+    mut own = try buffer_reserve(i32, mut space, 2)
     try buffer_push(mut own, n)
     unsafe {
         mut p = try native_allocator(storage)
@@ -279,7 +282,7 @@ fn carve(base: usize, bytes: usize, n: i32) -> Error!usize {
     let half = try check(n)
     unsafe {
         mut space = try arena_from_address(base, bytes)
-        mut b = try arena_reserve(mut space, i32, 4)
+        mut b = try buffer_reserve(i32, mut space, 4)
         try buffer_push(mut b, half)
         return arena_remaining(mut space) + b[0] as usize
     }
@@ -319,8 +322,9 @@ MIXED = '''import "base:mem"
 error Error { include mem.ArenaError, include task.Error, From = "from NAME" }
 error E { Full = "no memory left", Odd }
 fn filled(n: i32) -> Error!i64 {
-    mut space = try arena(256)
-    mut b = try arena_reserve(mut space, i32, 4)
+    mut heap = system_allocator()
+    mut space = try arena(mut heap, 256)
+    mut b = try buffer_reserve(i32, mut space, 4)
     try buffer_push(mut b, n)
     return b[0] as i64
 }

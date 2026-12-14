@@ -122,7 +122,8 @@ fn show_count(what: str, outcome: Failure!usize) {
 
 // A string main, because try arena(...) fails with a string.
 fn main(host: core_host.Host) -> ProgramError!void {
-    mut small = try arena(64)
+    mut heap = system_allocator()
+    mut small = try arena(mut heap, 64)
     let files = ref host.files
     show("open plain", opened(files, view("plain.txt")))
     show("open missing", opened(files, view("missing")))

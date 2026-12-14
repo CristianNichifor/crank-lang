@@ -16,8 +16,9 @@ fn sum(values: []u8) -> i32 {
 }
 
 fn finished() -> Error!i32 {
+    mut heap = system_allocator()
     // The builder reserves spare capacity; the finished buffer exposes only len.
-    mut builder = try bytebuf.with_capacity(8)
+    mut builder = try bytebuf.with_capacity(mut heap, 8)
     try bytebuf.append_byte(mut builder, 1)
     try bytebuf.append_byte(mut builder, 2)
     try bytebuf.append_byte(mut builder, 3)

@@ -692,7 +692,7 @@ class _Rewriter:
             self.two_word_creation(ty, enum, env, captures, number, error)
         else: self.decls.extend(self.parse(
             f"fn closure_make_{number}(space: mut Arena{capture_params}) -> {error}!{enum} {{\n"
-            f"    mut environment = try arena_reserve(mut space, {env}, 1)\n"
+            f"    mut environment = try buffer_reserve({env}, mut space, 1)\n"
             f"    try buffer_push(mut environment, {env}{{{values}}})\n"
             f"    return {enum}.{variant}(move environment)\n"
             f"}}\n"))
@@ -728,7 +728,7 @@ class _Rewriter:
             f"}}\n"))
         self.decls.extend(self.parse(
             f"fn closure_make_{number}(space: mut Arena{capture_params}) -> {error}!{enum} {{\n"
-            f"    mut environment = try arena_reserve(mut space, {env}, 1)\n"
+            f"    mut environment = try buffer_reserve({env}, mut space, 1)\n"
             f"    try buffer_push(mut environment, {env}{{{values}}})\n"
             f"    return {enum}{{code: closure_entry_{number}, env: closure_env_address(environment)}}\n"
             f"}}\n"))

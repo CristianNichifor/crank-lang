@@ -6,11 +6,12 @@ fn peek(f: ref own fn(i32) -> i32) -> i32 { return f(2) }
 fn put(h: mut Holder, f: own fn(i32) -> i32) { h.f = move f }
 
 fn main() -> mem.ArenaError!void {
+    mut heap = system_allocator()
     let k: i32 = 3
-    mut other = try arena(64)
+    mut other = try arena(mut heap, 64)
     mut h = Holder { f: try closure_in(mut other, fn [copy k](x: i32) -> i32 { return x * k }) }
     if k > 1 {
-        mut space = try arena(64)
+        mut space = try arena(mut heap, 64)
         put(mut h, try closure_in(mut space, fn [copy k](x: i32) -> i32 { return x * k }))
     }
     print(peek(ref h.f))

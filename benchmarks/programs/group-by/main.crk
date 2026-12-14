@@ -17,8 +17,9 @@ fn key_byte(byte: u8) -> bool {
 }
 
 fn group(data: []u8) -> Error!void {
-    mut slots = try map.new(usize, 1024)
-    mut groups = try owned_list.with_capacity(Group, 1024)
+    mut heap = system_allocator()
+    mut slots = try map.new(usize, mut heap, 1024)
+    mut groups = try owned_list.with_capacity(Group, mut heap, 1024)
     mut rows: u64 = 0
     mut total: u64 = 0
     mut top: u64 = 0
@@ -56,7 +57,8 @@ fn group(data: []u8) -> Error!void {
 }
 
 fn run() -> Error!i32 using IO {
-    let input = try read_stdin()
+    mut heap = system_allocator()
+    let input = try read_stdin(mut heap)
     try group(input)
     return 0
 }

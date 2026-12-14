@@ -7,7 +7,7 @@ error Error { include map.Error, include mem.Error, include mem.PopError }
 
 fn list_changes() -> Error!void {
     mut heap = system_allocator()
-    mut items = try owned_list.with_capacity(Buffer(u8), 2)
+    mut items = try owned_list.with_capacity(Buffer(u8), mut heap, 2)
     try owned_list.push(mut items, try buffer_fill(mut heap, 1, 4 as u8))
     try owned_list.push(mut items, try buffer_fill(mut heap, 1, 5 as u8))
     let old = owned_list.replace(mut items, 0, try buffer_fill(mut heap, 1, 9 as u8))
@@ -18,7 +18,7 @@ fn list_changes() -> Error!void {
 
 fn map_changes() -> Error!void {
     mut heap = system_allocator()
-    mut values = try map.new(Buffer(u8), 1)
+    mut values = try map.new(Buffer(u8), mut heap, 1)
     let key = [1]u8 {107} // "k"
     try map.add(mut values, key, try buffer_fill(mut heap, 1, 7 as u8))
     let old = try map.update(mut values, key, try buffer_fill(mut heap, 1, 8 as u8))
@@ -27,7 +27,8 @@ fn map_changes() -> Error!void {
 }
 
 fn set_changes() -> Error!void {
-    mut members = try set.create(1)
+    mut heap = system_allocator()
+    mut members = try set.create(mut heap, 1)
     let key = [1]u8 {107}
     assert(try set.insert(mut members, key))
     let removed = set.remove(mut members, key)

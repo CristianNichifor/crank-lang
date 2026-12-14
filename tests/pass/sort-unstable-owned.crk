@@ -10,7 +10,7 @@ fn services(count: usize, kinds: u64) -> texts.Error!Buffer(Service) {
     while items.len < count {
         state = (state * 1103515245 + 12345) % 2147483648
         let letter = [1]u8 { ('a' as u64 + (state >> 8) % 26) as u8 }
-        let name = try texts.from_slice(letter)
+        let name = try texts.from_slice(mut heap, letter)
         try buffer_push(mut items, Service { name: move name, count: (state >> 14) % kinds })
     }
     return move items

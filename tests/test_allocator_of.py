@@ -18,7 +18,7 @@ ERRORS = 'import "base:mem"\nerror Error { include mem.ArenaError, include mem.P
 # Every kind of allocator an owner can come from, bound as a.
 PROVIDERS = (
     ('system', 'mut a=system_allocator()'),
-    ('arena', 'mut a=try arena(1024)'),
+    ('arena', 'mut heap=system_allocator() mut a=try arena(mut heap,1024)'),
     ('region', 'mut raw=' + backing(1024) + ' mut a=try arena_from_slice(mut raw)'),
 )
 ARENAS = PROVIDERS[1:]
@@ -27,7 +27,7 @@ ROWS = '''type Table {rows:Buffer(i32), names:Buffer(Buffer(u8)), text:ByteBuf}
 fn table(p:mut Allocator)->mem.Error!Table {
     mut names=try buffer_reserve(Buffer(u8),mut p,1) let one=try buffer(u8,mut p,0)
     buffer_push(mut names,move one) catch { fail(mem.Error.OutOfMemory) }
-    return Table{rows:try buffer_fill(mut p,2,20), names:move names, text:try allocator_bytebuf_with_capacity(mut p,4)}
+    return Table{rows:try buffer_fill(mut p,2,20), names:move names, text:try bytebuf_with_capacity(mut p,4)}
 }
 '''
 
@@ -67,13 +67,13 @@ class AllocatorOf(unittest.TestCase):
                 self.compare(probe(body + 'assert_eq(total,96) return t.rows[1]+22', ROWS), 42)
 
     def test_an_empty_block_still_names_its_arena(self):
-        for make in ('buffer(u8,mut a,0)', 'buffer_reserve(u8,mut a,0)', 'allocator_bytebuf_with_capacity(mut a,0)'):
+        for make in ('buffer(u8,mut a,0)', 'buffer_reserve(u8,mut a,0)', 'bytebuf_with_capacity(mut a,0)'):
             with self.subTest(make=make):
                 self.compare(probe(REGION + f' mut none=try {make} mut space=allocator_of(mut none) '
                                    'let b=try buffer(u8,mut space,32) assert_eq(arena_remaining(mut a),960) return b.len as i32'), 32)
 
     def test_a_full_arena_refuses_and_the_heap_is_not_asked(self):
-        for make in ('mut a=try arena(64)', 'mut raw=' + backing(64) + ' mut a=try arena_from_slice(mut raw)'):
+        for make in ('mut heap=system_allocator() mut a=try arena(mut heap,64)', 'mut raw=' + backing(64) + ' mut a=try arena_from_slice(mut raw)'):
             with self.subTest(make=make[:20]):
                 self.compare(probe(make + ''' mut first=try buffer(u8,mut a,16) let before=live_allocations()
                     mut space=allocator_of(mut first) let b=buffer(u8,mut space,64) catch return 7+(live_allocations()-before+first.len-16) as i32
@@ -148,7 +148,7 @@ fn rebuild(comptime T:Type, set:mut Set(T), extra:usize)->mem.Error!void {
             'arena_reset(mut space)': 'E103', 'let n=arena_remaining(mut space)': 'E103', 'let copy=space': 'E172', 'let held=move space': 'E172',
             'let again=mut space': 'E172', 'space=allocator_of(mut b)': 'E172', 'let c=try buffer(u8,mut allocator_of(mut b),1)': 'E172',
             'defer use(mut space)': 'E172', 'let pair=[1]Allocator{space}': None, 'take(space)': None, 'reset(mut space)': None,
-            'let k=try arena_reserve(mut space,u8,1)': 'E103', 'allocator_of(mut b)': 'E172'}
+            'allocator_of(mut b)': 'E172'}
         extra = 'fn use(p:mut Allocator) {}\nfn take(p:Allocator) {}\nfn reset(p:mut Arena) {arena_reset(mut p)}\n'
         for kind, make in PROVIDERS:
             for body, code in cases.items():
@@ -219,7 +219,8 @@ fn fill(items:Buffer(u8), rounds:usize)->mem.Error!usize {
     return total
 }
 fn main()->Error!void {
-    mut one=try arena(100000) mut two=try arena(100000) mut heap=system_allocator()
+    mut heap = system_allocator()
+    mut one=try arena(mut heap, 100000) mut two=try arena(mut heap, 100000) 
     let x=try buffer(u8,mut one,1) let y=try buffer(u8,mut two,1) let z=try buffer(u8,mut heap,1)
     try task_scope tasks=task.scope(task.sequential(),task.Policy.join_all) {
         let a=try spawn tasks, fill(move x,700)

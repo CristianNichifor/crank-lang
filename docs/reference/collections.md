@@ -152,11 +152,9 @@ live in `base/` and have no `core:` spelling: `base:atomic`, `base:drop`,
 | `mem.crk` | base | `base:mem` | `mem.Error`, the failure of every allocation |
 | `views.crk` | base | `base:slice` | slice helpers |
 | `fixed_buffers.crk` | base | `base:fixed_buffers` | fixed-capacity storage in the allocator it is given |
-| `bytebuf.crk` | core | `core:bytes/buffer` | growable byte buffer |
-| `arena_bytebuf.crk` | core | `core:bytes/buffer` (merged: the allocator is an argument) | arena constructors |
+| `bytebuf.crk` | core | `core:bytes/buffer` | growable byte buffer in the allocator it is given |
 | `bytes.crk` | core | `core:bytes` | byte parsing helpers |
 | `text.crk` | core | `core:text` | validated UTF-8 text |
-| `arena_text.crk` | core | `core:text` (merged) | arena constructors |
 | `utf8.crk` | core | `core:text/utf8` | validation |
 | `owned_list.crk` | core | `core:collections/list` | |
 | `map.crk` | core | `core:collections/map` | |

@@ -4,7 +4,8 @@ import "core:set"
 fn invalid() -> map.Error!bool { fail map.Error.InvalidUtf8 }
 
 fn run() -> map.Error!usize {
-    mut s = try set.create(0)
+    mut heap = system_allocator()
+    mut s = try set.create(mut heap, 0)
     // ant bee ant cow
     let words = [12]u8 {97, 110, 116, 98, 101, 101, 97, 110, 116, 99, 111, 119}
     mut fresh: usize = 0

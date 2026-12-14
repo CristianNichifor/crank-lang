@@ -1307,7 +1307,7 @@ with `with IO = stdio(host)`; the literal `IO {}` is E141 outside `core.host` (#
 fields are still erased at run time: `read_stdin` and `write_stdout` use the fixed host
 imports and no backend reads a handle.
 
-`read_stdin() -> io.Error!Buffer(u8)` and `write_stdout([]u8) -> io.Error!void` require `IO`.
+`read_stdin(mut allocator) -> io.Error!Buffer(u8)` and `write_stdout([]u8) -> io.Error!void` require `IO`.
 `core.io.read_stream(ref Stream, space: mut Allocator) -> io.Error!Buffer(u8)` and
 `core.io.write_stream(ref Stream, []u8) -> io.Error!void` need no context: the Stream
 token is the authority. `core.io.read(ref Stream, into: mut []u8) -> io.Error!usize`
@@ -1684,7 +1684,7 @@ Running out of storage is one error, `mem.Error` of `base:mem`:
 
 | Variant | Message | Fails with it |
 | --- | --- | --- |
-| `OutOfMemory` | `allocation failed` | `buffer`, `buffer_fill`, `buffer_reserve`, `buffer_grow`, `buffer_append`, `clone`, `arena_reserve`, `slab_reserve` and the `bytebuf_*` builtins |
+| `OutOfMemory` | `allocation failed` | `buffer`, `buffer_fill`, `buffer_reserve`, `buffer_grow`, `buffer_append`, `clone`, `slab_reserve` and the `bytebuf_*` builtins |
 | `BufferFull` | `buffer full` | `buffer_push` |
 
 A builtin that fails in a way of its own has an enum of its own:
@@ -1708,10 +1708,10 @@ The bundled modules that allocate or write into given space fail with few enums:
 
 | Enum | Variants | Fails with it |
 | --- | --- | --- |
-| `mem.Error` | `OutOfMemory`, `BufferFull` | `core:owned_list`, `core:bytebuf`, `core:arena_bytebuf`, `core:text_builder`, `core:config`, `format.drain_to_bytebuf`, `path.join`, `pool.new` |
+| `mem.Error` | `OutOfMemory`, `BufferFull` | `core:owned_list`, `core:bytebuf`, `core:text_builder`, `core:config`, `format.drain_to_bytebuf`, `path.join`, `pool.new` |
 | `mem.PopError` | `BufferEmpty` | `owned_list.pop` |
 | `utf8.Error` | `InvalidUtf8` | `utf8.validate`, `text.from_bytes`, `text_builder.finish` |
-| `text.Error` | `mem.Error`, `utf8.Error`, `IndexOutOfRange` | the rest of `core:text`, `core:arena_text` |
+| `text.Error` | `mem.Error`, `utf8.Error`, `IndexOutOfRange` | the rest of `core:text` |
 | `key_map.Error` | `mem.Error`, `KeyNotFound`, `DuplicateKey`, `MapTooLarge` | `core:key_map`, `core:key_set` |
 | `map.Error` | those of `key_map.Error`, `utf8.Error` | `core:map`, `core:set`, the `parse` of `core:config_arena` and `core:config_hashed` |
 | `pool.Error` | `mem.Error`, `PoolFull`, `InvalidHandle` | the rest of `core:pool` |
@@ -2827,7 +2827,7 @@ not stable.
 
 ## Configuration reference library
 
-`core.config.parse(input: []u8) -> mem.Error!ParseResult` demonstrates library composition
+`core.config.parse(allocator: mut Allocator, input: []u8) -> mem.Error!ParseResult` demonstrates library composition
 without additional language syntax. It validates UTF-8 first, parses a strict
 sectioned quoted-value format, and returns either owned source-order entries or
 a typed diagnostic with original-byte half-open spans. Allocation failures use
@@ -2838,13 +2838,13 @@ this is not a TOML implementation or a persistent validated Text abstraction.
 
 ## Allocation domains
 
-`Arena` is an opaque local owner. `mut a = try arena(bytes)` creates a positive
-hosted budget, `arena_reserve(mut a, T, capacity)` returns an empty-prefix
+`Arena` is an opaque local owner. `mut a = try arena(mut heap, bytes)` creates a positive
+hosted budget with a block of the system allocator `heap`; another allocator there is E172.
+`buffer_reserve(T, mut a, capacity)` returns an empty-prefix
 `mem.Error!Buffer(T)` for a supported finite storage element type, and `arena_remaining(mut a)` reports
 unused bytes. Each carve charges a 16-byte header plus 16-byte-rounded payload;
 zero-capacity reserves still own a header and retain their originating domain.
 Existing buffer growth stays in that domain and is transactional on failure.
-`arena_reserve(mut a, T, n)` and `buffer_reserve(T, mut a, n)` do the same.
 `clone(mut a, value)` copies into the arena; `clone(mut heap, value)` out of it.
 
 `arena_reset(mut a)` is a standalone operation on a directly constructed local.
@@ -2886,9 +2886,14 @@ storage comes from, and it is the first argument after the types:
 | `buffer_reserve(T, mut allocator, capacity)` | an empty buffer |
 | `clone(mut allocator, value)` | a copy of a buffer or a slice |
 | `slab_reserve(T, mut allocator, capacity)` | an empty slab |
-| `allocator_bytebuf_with_capacity(mut allocator, capacity)` | an empty builder |
+| `bytebuf_with_capacity(mut allocator, capacity)` | an empty builder |
+| `read_stdin(mut allocator)` | all of standard input, in an `IO` context |
+| `arena(mut heap, bytes)` | an arena; `heap` is a system allocator |
 
 No call falls back to the system heap: one that names no allocator is E108. The
+library has the same rule: a function of `base:` and `core:` that makes storage takes
+`allocator: mut Allocator` after its types, or adds to an owner of the caller and
+allocates where that owner is. None calls `system_allocator()`. The
 operand is `mut` and a name, so `mut system_allocator()` in place is E172. A
 provider known at compile time is called directly, so naming the system heap
 costs nothing at run time. Existing owners continue to grow and release through their original domain.

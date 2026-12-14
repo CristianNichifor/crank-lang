@@ -119,7 +119,8 @@ error Error { include mem.ArenaError, include mem.Error, Expected = "expected" }
 
 fn read(p:ref Buffer(u8))->usize{return p.len}
             fn run()->Error!usize {
-                mut a=try arena(64) let p=try arena_reserve(mut a,u8,1)
+                mut heap = system_allocator()
+                mut a=try arena(mut heap, 64) let p=try buffer_reserve(u8,mut a,1)
                 return read(p)
             }
             fn empty()->Error!void {fail Error.Expected}

@@ -2,7 +2,8 @@
 import "base:mem"
 
 fn main() -> mem.ArenaError!void {
-    mut space = try arena(256)
+    mut heap = system_allocator()
+    mut space = try arena(mut heap, 256)
     let k: i32 = 1
     let f = try closure_in(mut space, fn [copy k](x: i32) -> i32 { return x + k })
     mut i: i32 = 0

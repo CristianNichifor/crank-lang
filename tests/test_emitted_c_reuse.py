@@ -282,7 +282,7 @@ class EmittedCReuseTests(unittest.TestCase):
             session = CEmissionSession(reuse_unchanged_bundle=False)
             pure = 'fn main()->i32 { return 1 }'
             head = 'import "base:mem"\\nerror Error { include mem.ArenaError }\\n'
-            arena = head + 'fn main()->Error!void { mut a=try arena(64) return }'
+            arena = head + 'fn main()->Error!void { mut heap = system_allocator() mut a=try arena(mut heap, 64) return }'
             parameter = 'fn accepts(a:mut Allocator) {} ' + pure  # nothing calls it
             authority = 'fn main()->i32 { mut a=system_allocator() return 1 }'
             fixed = (head + 'fn main()->Error!void { mut raw=[8]u8{0,0,0,0,0,0,0,0} '

@@ -19,7 +19,8 @@ fn hop(f: own fn(i64) -> i64, n: i64, acc: i64) -> i64 {
 }
 
 fn move_rounds(rounds: i64) -> Error!i64 {
-    mut space = try arena(1024)
+    mut heap = system_allocator()
+    mut space = try arena(mut heap, 1024)
     let weights = [32]i64 {1, 8, 15, 22, 29, 36, 43, 50, 57, 64, 71, 78, 85, 92, 99, 106, 113, 120, 127, 134, 141, 148, 155, 162, 169, 176, 183, 190, 197, 204, 211, 218}
     let small: i64 = 3
     let f = try closure_in(mut space, fn [copy weights](x: i64) -> i64 { return x + weights[(x % 32) as usize] })

@@ -35,7 +35,8 @@ fn check(t: mut text.Text, wire: []u8) -> Error!i32 {
     return 1
 }
 fn sliced(wire: []u8) -> Error!i32 {
-    mut t = try text.from_slice(wire)
+    mut heap = system_allocator()
+    mut t = try text.from_slice(mut heap, wire)
     return check(mut t, wire) catch -12
 }
 fn consumed(wire: []u8) -> Error!i32 {
@@ -85,7 +86,7 @@ fn run(bad: bool) -> ProgramError!i32 {
     mut heap = system_allocator()
     mut big = try buffer_fill(mut heap, 90000, 65 as u8)
     if bad { big[89999] = 255 }
-    let result = status(text.from_slice(view(big)))
+    let result = status(text.from_slice(mut heap, view(big)))
     if live_allocations() != 1 { return -1 }
     if bad and result != invalid() { return -2 }
     if !bad and result != oom() { return -3 }
@@ -165,13 +166,13 @@ class TextTests(unittest.TestCase):
                 self.assertEqual(scalar.DirectWasmTests.execute(self, out, cases), [{'value': '1'}] * 4)
 
     def test_external_code_cannot_reach_private_bytes(self):
-        setup = 'error Error { include text.Error }\nfn main() -> Error!void {\n    let s = [1]u8 {65}\n    mut t = try text.from_slice(s)\n    '
+        setup = 'error Error { include text.Error }\nfn main() -> Error!void {\n    mut heap = system_allocator()\n    let s = [1]u8 {65}\n    mut t = try text.from_slice(mut heap, s)\n    '
         for statement in ['print(t.bytes.len)', 't.bytes[0] = 66', 'let v = view(t.bytes)',
                           'try buffer_push(mut t.bytes, 255)', 'for b in t.bytes { print(b) }',
                           'let text.Text {bytes: raw} = move t',
-                          'mut heap = system_allocator() let u = text.Text {bytes: try buffer(u8, mut heap, 1)}',
-                          'print(t)', 'mut u = try text.from_slice(s) assert(t == u)',
-                          'assert(text.from_slice(s) == text.from_slice(s))']:
+                          'let u = text.Text {bytes: try buffer(u8, mut heap, 1)}',
+                          'print(t)', 'mut u = try text.from_slice(mut heap, s) assert(t == u)',
+                          'assert(text.from_slice(mut heap, s) == text.from_slice(mut heap, s))']:
             with self.subTest(statement=statement):
                 self.rejected(setup + statement + '\n    return\n}\n')
 
@@ -179,14 +180,14 @@ class TextTests(unittest.TestCase):
         # A generic body cannot name the field of an unconstrained T at all.
         self.rejected('error Error { include text.Error }\ntype Wrap(comptime T: Type) { item: T }\n'
                       'fn peek(comptime T: Type, w: Wrap(T)) -> usize { return w.item.bytes.len }\n'
-                      'fn main() -> Error!void { let s = [0]u8 {} let n = peek(text.Text, Wrap(text.Text) {item: try text.from_slice(s)}) return }\n',
+                      'fn main() -> Error!void { mut heap = system_allocator() let s = [0]u8 {} let n = peek(text.Text, Wrap(text.Text) {item: try text.from_slice(mut heap, s)}) return }\n',
                       ('E107', 'E206'))
         self.rejected('error Error { include text.Error }\ntype Wrap(comptime T: Type) { item: T }\n'
-                      'fn main() -> Error!void { let s = [0]u8 {} let a = Wrap(text.Text) {item: try text.from_slice(s)} let b = Wrap(text.Text) {item: try text.from_slice(s)} assert(a == b) return }\n')
+                      'fn main() -> Error!void { mut heap = system_allocator() let s = [0]u8 {} let a = Wrap(text.Text) {item: try text.from_slice(mut heap, s)} let b = Wrap(text.Text) {item: try text.from_slice(mut heap, s)} assert(a == b) return }\n')
         # Moving a whole Text through a generic wrapper stays legal.
         ir = self.source(IMPORT + 'error Error { include text.Error }\ntype Wrap(comptime T: Type) { item: T }\n'
                                   'fn open(comptime T: Type, w: Wrap(T)) -> T { let Wrap(T) {item: v} = move w return move v }\n'
-                                  'fn main() -> Error!void { let s = [1]u8 {90} mut t = open(text.Text, Wrap(text.Text) {item: try text.from_slice(s)}) print(text.len(mut t)) return }\n', 'wrap.crk')
+                                  'fn main() -> Error!void { mut heap = system_allocator() let s = [1]u8 {90} mut t = open(text.Text, Wrap(text.Text) {item: try text.from_slice(mut heap, s)}) print(text.len(mut t)) return }\n', 'wrap.crk')
         lines = []
         vm = Interpreter(ir, lines.append)
         vm.run('main')

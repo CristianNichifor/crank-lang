@@ -63,8 +63,9 @@ fn narrow(depth: i32) -> i32 {
 }
 
 fn main(host: Host) -> Error!void {
+    mut heap = system_allocator()
     with IO = stdio(host) {
-        let input = try read_stdin()
+        let input = try read_stdin(mut heap)
         print(count(10), unsigned(3), zero(3), weighted(3), twice(3), scaled(3), other(3), narrow(3))
         mut seed: i64 = 9223372036854775806
         if input.len > 0 { seed += 1 }

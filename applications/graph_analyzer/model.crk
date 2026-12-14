@@ -25,14 +25,15 @@ fn grow_usizes(items: mut Buffer(usize)) -> ModelError!void {
     else { try buffer_grow(mut items, needed) }
 }
 
-export fn empty() -> ModelError!Graph { mut heap = system_allocator() return Graph { names: try buffer_reserve(core_text.Text, mut heap, 0), heads: try buffer_reserve(usize, mut heap, 0), targets: try buffer_reserve(usize, mut heap, 0), next_edge: try buffer_reserve(usize, mut heap, 0), index: try map.new(usize, 0) } }
+export fn empty() -> ModelError!Graph { mut heap = system_allocator() return Graph { names: try buffer_reserve(core_text.Text, mut heap, 0), heads: try buffer_reserve(usize, mut heap, 0), targets: try buffer_reserve(usize, mut heap, 0), next_edge: try buffer_reserve(usize, mut heap, 0), index: try map.new(usize, mut heap, 0) } }
 export fn node_count(graph: ref Graph) -> usize { return graph.names.len }
 export fn edge_count(graph: ref Graph) -> usize { return graph.targets.len }
 export fn intern(graph: mut Graph, name: []u8) -> ModelError!usize {
+    mut heap = system_allocator()
     if map.contains(mut graph.index, name) { return try map.get(mut graph.index, name) }
     if graph.names.len == 18446744073709551615 { fail ModelError.OutOfMemory }
     let id = graph.names.len
-    let text = try core_text.from_slice(name)
+    let text = try core_text.from_slice(mut heap, name)
     try grow_names(mut graph.names)
     try grow_usizes(mut graph.heads)
     try map.add(mut graph.index, name, id)

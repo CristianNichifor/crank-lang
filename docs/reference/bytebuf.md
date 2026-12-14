@@ -6,8 +6,8 @@ Import operations from [core.bytebuf](../../core/bytebuf.crk):
 
 | Operation | Contract |
 | --- | --- |
-| `new() -> mem.Error!ByteBuf` | Canonical empty state, no allocation. |
-| `with_capacity(n) -> mem.Error!ByteBuf` | Exact logical reservation, initially empty. Zero does not allocate. |
+| `new(mut a) -> mem.Error!ByteBuf` | Empty. On the system heap it allocates nothing; in an arena it takes a 16-byte header. |
+| `with_capacity(mut a, n) -> mem.Error!ByteBuf` | Exact logical reservation in `a`, initially empty. Zero is as `new`. |
 | `reserve(mut buf, additional) -> mem.Error!void` | Ensure room beyond current length without changing length. |
 | `append_byte(mut buf, value) -> mem.Error!void` | Append one byte. |
 | `append_slice(mut buf, source) -> mem.Error!void` | Append an independent read-only byte slice. |

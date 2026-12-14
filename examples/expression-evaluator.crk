@@ -88,7 +88,8 @@ fn evaluate(data: []u8) -> Error!void {
 }
 
 fn evaluate_stdin() -> Error!i32 using IO {
-    let data = try read_stdin()
+    mut heap = system_allocator()
+    let data = try read_stdin(mut heap)
     try evaluate(data)
     return 0
 }

@@ -5,8 +5,7 @@ A string-keyed table. Keys are valid UTF-8; the map stores their bytes, not a
 
 | Call | Contract |
 | --- | --- |
-| `new(V, n) -> map.Error!Map(V)` | Room in the index for `n` keys, at least four. More than 1048576 is `map too large`; the map can still grow past it. |
-| `new_in(V, mut a, n) -> map.Error!Map(V)` | As `new`, with every slab in `a` for as long as the map lives. |
+| `new(V, mut a, n) -> map.Error!Map(V)` | Room in the index for `n` keys, at least four. More than 1048576 is `map too large`; the map can still grow past it. Every slab is in `a` for as long as the map lives. |
 | `len(V, mut m) -> usize` | Entry count. |
 | `contains(V, mut m, key: []u8) -> bool` | Bytewise lookup, no validation: an invalid slice matches no stored key. |
 | `get(V, mut m, key) -> map.Error!V` | Copyable `V` only. `key not found` when absent. |
@@ -102,7 +101,7 @@ too large
 
 ## Arena storage
 
-`new_in` puts all three slabs in `a`, and each keeps that domain when it grows.
+`new` puts all three slabs in `a`, and each keeps that domain when it grows.
 There is no separate insert for arenas: `add`, `set` and the others are the same
 for every map. Values keep their own domains.
 

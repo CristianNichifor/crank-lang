@@ -10,7 +10,7 @@ fn key(i: u32) -> [3]u8 {
 
 fn main() -> map.Error!void {
     mut heap = system_allocator()
-    mut counts = try map.new(i32, 0)
+    mut counts = try map.new(i32, mut heap, 0)
     mut i: u32 = 0
     while i < 20 {
         let k = key(i)
@@ -20,7 +20,7 @@ fn main() -> map.Error!void {
     let k3 = key(3)
     try map.set(mut counts, k3, 4)
     assert(map.get(mut counts, [2]u8 {120, 121}) == missing())
-    mut owned = try map.new(Buffer(u8), 2)
+    mut owned = try map.new(Buffer(u8), mut heap, 2)
     let name = [4]u8 {110, 97, 109, 101}
     try map.add(mut owned, name, try buffer(u8, mut heap, 2))
     assert(map.add(mut owned, name, try buffer(u8, mut heap, 9)) == dup())

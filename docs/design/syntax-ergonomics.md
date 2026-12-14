@@ -466,7 +466,8 @@ fn main(host: Host) -> io.Error!i32 {
         Total { count: 0, millis: 0 },
     }
     with IO = stdio(host) {
-        let text = try io.read_all()
+        mut heap = system_allocator()
+        let text = try io.read_all(mut heap)
         summarise(mut totals, text)
     }
     report("INFO", totals[0])
@@ -557,7 +558,8 @@ fn report(name: str, total: Total) {
 fn main(host: Host) -> io.Error!i32 {
     mut totals = [3]Total { repeat Total { count: 0, millis: 0 } }
     with IO = stdio(host) {
-        let text = try io.read_all()
+        mut heap = system_allocator()
+        let text = try io.read_all(mut heap)
         summarise(mut totals, text)
     }
     report("INFO", totals[0])

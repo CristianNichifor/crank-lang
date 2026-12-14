@@ -14,9 +14,9 @@ pub error Error {
     OutputFailed = "output write failed",
 }
 
-export fn read_all() -> Error!Buffer(u8) using IO {
-    mut space = system_allocator()
-    return allocator_read_stdin(mut space, Error.InputFailed, Error.InputTooLarge)
+// All of standard input, in the allocator given.
+export fn read_all(allocator: mut Allocator) -> Error!Buffer(u8) using IO {
+    return allocator_read_stdin(mut allocator, Error.InputFailed, Error.InputTooLarge)
 }
 
 export fn write_all(data: []u8) -> Error!void using IO {

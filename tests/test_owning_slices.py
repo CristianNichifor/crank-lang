@@ -99,9 +99,10 @@ class OwningSliceTests(unittest.TestCase):
             type Packet{bytes:Buffer(u8),number:i32}
             fn relay(values:[]Packet)->[]Packet{return values[0..values.len]}
             fn work()->Error!i32 {
-                mut outer=try arena(256) mut inner=try arena(64)
-                mut items=try arena_reserve(mut outer,Packet,1)
-                mut bytes=try arena_reserve(mut inner,u8,1) try buffer_push(mut bytes,7 as u8)
+                mut heap = system_allocator()
+                mut outer=try arena(mut heap, 256) mut inner=try arena(mut heap, 64)
+                mut items=try buffer_reserve(Packet,mut outer,1)
+                mut bytes=try buffer_reserve(u8,mut inner,1) try buffer_push(mut bytes,7 as u8)
                 try buffer_push(mut items,Packet{bytes:move bytes,number:9})
                 let view=relay(view(items)) let element=try first(Packet,view)
                 let data=view(element.bytes)
@@ -120,7 +121,7 @@ class OwningSliceTests(unittest.TestCase):
             fn work()->Error!i32 {
                 mut heap = system_allocator()
                 mut raw=BACKING mut region=try arena_from_slice(mut raw)
-                mut items=try arena_reserve(mut region,Packet,1)
+                mut items=try buffer_reserve(Packet,mut region,1)
                 let bytes=try buffer_fill(mut heap,1,7 as u8)
                 try buffer_push(mut items,Packet{bytes:move bytes})
                 let view=view(items) let found=try first(Packet,view)
@@ -218,8 +219,9 @@ class OwningSliceTests(unittest.TestCase):
             import "core:owned_list"
             fn relay(values:[]text.Text)->[]text.Text{return values}
             fn work()->Error!i32 {
-                mut texts=try owned_list.new(text.Text)
-                let a=try text.from_slice([1]u8{97}) let b=try text.from_slice([1]u8{98})
+                mut heap = system_allocator()
+                mut texts=try owned_list.new(text.Text, mut heap)
+                let a=try text.from_slice(mut heap, [1]u8{97}) let b=try text.from_slice(mut heap, [1]u8{98})
                 try owned_list.push(text.Text,mut texts,move a) try owned_list.push(text.Text,mut texts,move b)
                 let view=relay(owned_list.as_slice(text.Text,texts))
                 let found=try first(text.Text,view)
@@ -264,9 +266,10 @@ class OwningSliceTests(unittest.TestCase):
         prefix='''type Packet{bytes:Buffer(u8),number:i32}
             fn relay(values:[]Packet)->[]Packet{return values[0..values.len]}
             fn work()->Error!void {
-                mut outer=try arena(256) mut inner=try arena(64)
-                mut items=try arena_reserve(mut outer,Packet,1)
-                mut bytes=try arena_reserve(mut inner,u8,1) try buffer_push(mut bytes,7 as u8)
+                mut heap = system_allocator()
+                mut outer=try arena(mut heap, 256) mut inner=try arena(mut heap, 64)
+                mut items=try buffer_reserve(Packet,mut outer,1)
+                mut bytes=try buffer_reserve(u8,mut inner,1) try buffer_push(mut bytes,7 as u8)
                 try buffer_push(mut items,Packet{bytes:move bytes,number:9})
                 let view=relay(view(items))
         '''

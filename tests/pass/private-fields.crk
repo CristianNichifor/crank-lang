@@ -32,7 +32,7 @@ fn work() -> WorkError!i32 {
     mut held = Holder {account: move c, note: 3}
     mut rows = try buffer_reserve(Account, mut heap, 1)
     try buffer_push(mut rows, try open(3, 1))
-    mut list = try owned_list.new(Account)
+    mut list = try owned_list.new(Account, mut heap)
     try owned_list.push(mut list, move b)
     assert_eq(live_allocations(), 5)
     let back = try owned_list.pop(mut list)

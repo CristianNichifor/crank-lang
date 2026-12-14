@@ -51,14 +51,15 @@ pub error Error { include mem.ArenaError, include mem.Error }
 
 error E { Arena }
 fn fill(space: mut Arena, n: i32) -> Error!i64 {
-    mut b = try arena_reserve(mut space, i32, 64)
+    mut b = try buffer_reserve(i32, mut space, 64)
     for i in 0 as i32..64 { try buffer_push(mut b, n + i) }
     mut s: i64 = 0
     for x in b { s += x as i64 }
     return s
 }
 fn inner(n: i32) -> Error!i64 {
-    mut space = try arena(1024)
+    mut heap = system_allocator()
+    mut space = try arena(mut heap, 1024)
     return try fill(mut space, n)
 }
 export extern "C" fn job(n: i32) -> E!i64 { return inner(n) catch |_e| { fail E.Arena } }

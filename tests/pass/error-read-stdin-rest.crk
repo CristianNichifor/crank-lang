@@ -4,8 +4,9 @@ import "core:host"
 import "core:io"
 
 fn run(h: host.Host) -> mem.ArenaError!void {
-    mut small = try arena(64)
-    mut space = try arena(256)
+    mut heap = system_allocator()
+    mut small = try arena(mut heap, 64)
+    mut space = try arena(mut heap, 256)
     with IO = stdio(h) {
         let first = read_stdin(mut small) catch |e| {
             let rest = allocator_read_stdin(mut space) catch |_e| { return }

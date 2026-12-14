@@ -172,7 +172,8 @@ fn count() using Counter {
 }
 
 fn bytes() -> Error!void {
-    mut b = try bytebuf_with_capacity(2)
+    mut heap = system_allocator()
+    mut b = try bytebuf_with_capacity(mut heap, 2)
     try bytebuf_append_slice(mut b, "ab")
     try bytebuf_reserve(mut b, bytebuf_len(b) + 4)
     assert(bytebuf_capacity(b) >= 6)

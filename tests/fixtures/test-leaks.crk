@@ -13,7 +13,7 @@ fn lose(size: usize) -> Error!void {
     unsafe {
         let start = ptr.of_mut(mut backing)
         mut space = try arena_from_slice(mut backing)
-        mut rows = try arena_reserve(mut space, Row, 1)
+        mut rows = try buffer_reserve(Row, mut space, 1)
         try buffer_push(mut rows, Row { data: try buffer(u8, mut heap, size) })
         mut i = 16
         while i < 64 {

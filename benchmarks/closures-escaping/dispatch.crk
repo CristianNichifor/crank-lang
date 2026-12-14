@@ -54,7 +54,8 @@ fn run_through(step: ref own fn(i32) -> i32, rounds: i64) -> i32 {
 }
 
 fn many_rounds(rounds: i64, k: i32) -> Error!i32 {
-    mut space = try arena(4096)
+    mut heap = system_allocator()
+    mut space = try arena(mut heap, 4096)
     mut total = 0
     mut which: i32 = 0
     while which < 8 {

@@ -71,7 +71,7 @@ class EscapingClosureTests(unittest.TestCase):
     def test_only_programs_that_name_escaping_closures_are_searched(self):
         from crank_lang.frontend import frontend
         plain = 'fn main() { print(1) }'
-        created = ('import "base:mem"\n\nerror Error { include mem.Error, include mem.ArenaError }\n\nfn run() -> Error!i32 { mut space = try arena(256)\n'
+        created = ('import "base:mem"\n\nerror Error { include mem.Error, include mem.ArenaError }\n\nfn run() -> Error!i32 { mut heap = system_allocator() mut space = try arena(mut heap, 256)\n'
                    'let f = try closure_in(mut space, fn [](x: i32) -> i32 { return x })\nreturn f(1) }')
         named = 'type Handler { run: own fn(i32) -> i32 }\nfn main() { print(1) }'
         for source, searched in ((plain, False), (created, True), (named, True)):
@@ -170,9 +170,9 @@ class EscapingClosureTests(unittest.TestCase):
         self.assertEqual(diagnostics, [])
         maker = next(n for n in checker.program.children if n.value == 'closure_make_0')
         reserves = [m for m in _nodes([maker]) if m.kind == 'call' and m.children[0].kind == 'name'
-                    and m.children[0].value == 'arena_reserve']
+                    and m.children[0].value == 'buffer_reserve']
         self.assertEqual(len(reserves), 1)
-        self.assertTrue(reserves[0].children[2].value.startswith('ClosureEnv_'))
+        self.assertTrue(reserves[0].children[1].value.startswith('ClosureEnv_'))
 
     def test_scalar_signature_is_code_and_environment_words(self):
         _, _, checker, diagnostics = compile_source(

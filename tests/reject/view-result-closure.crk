@@ -19,7 +19,8 @@ fn word(line: []u8) -> Error![]u8 {
 }
 
 fn work() -> Error!void {
-    mut space = try arena(256)
+    mut heap = system_allocator()
+    mut space = try arena(mut heap, 256)
     let a = [2]u8 { 1, 2 }
     let found = try entry(a[0..])
     let first = try closure_in(mut space, fn [copy found]() -> u8 { return found.service[0] })

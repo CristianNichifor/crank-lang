@@ -8,9 +8,9 @@ type Named { name: texts.Text, order: u32 }
 fn named() -> Error!Buffer(Named) {
     mut heap = system_allocator()
     mut items = try buffer_reserve(Named, mut heap, 3)
-    try buffer_push(mut items, Named { name: try texts.from_slice("one"), order: 1 })
-    try buffer_push(mut items, Named { name: try texts.from_slice("second"), order: 2 })
-    try buffer_push(mut items, Named { name: try texts.from_slice("three"), order: 3 })
+    try buffer_push(mut items, Named { name: try texts.from_slice(mut heap, "one"), order: 1 })
+    try buffer_push(mut items, Named { name: try texts.from_slice(mut heap, "second"), order: 2 })
+    try buffer_push(mut items, Named { name: try texts.from_slice(mut heap, "three"), order: 3 })
     return move items
 }
 

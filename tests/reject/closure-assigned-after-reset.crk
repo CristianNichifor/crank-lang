@@ -4,8 +4,9 @@ import "base:mem"
 type Handler { run: own fn(i32) -> i32 }
 
 fn main() -> mem.ArenaError!void {
-    mut space = try arena(256)
-    mut other = try arena(256)
+    mut heap = system_allocator()
+    mut space = try arena(mut heap, 256)
+    mut other = try arena(mut heap, 256)
     mut handler = Handler { run: try closure_in(mut other, fn (x) { return x }) }
     handler.run = try closure_in(mut space, fn (x: i32) -> i32 { return x + 1 })
     arena_reset(mut space)

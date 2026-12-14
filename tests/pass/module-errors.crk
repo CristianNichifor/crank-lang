@@ -25,7 +25,8 @@ fn same_key(a: ref u64, b: ref u64) -> bool { return a == b }
 keypolicy Number(u64) { hash: hash_key, equal: same_key }
 
 fn keys(step: i32) -> Failure!u64 {
-    mut table = try key_map.new(u64, u64, Number, if_huge(step == 1))
+    mut heap = system_allocator()
+    mut table = try key_map.new(u64, u64, Number, mut heap, if_huge(step == 1))
     mut n: u64 = 0
     while n < 40 {
         try key_map.add(mut table, n, n * 2)
@@ -44,7 +45,8 @@ fn if_huge(yes: bool) -> usize {
 }
 
 fn members() -> key_map.Error!bool {
-    mut set = try key_set.create(u64, Number, 1)
+    mut heap = system_allocator()
+    mut set = try key_set.create(u64, Number, mut heap, 1)
     let first = try key_set.insert(mut set, 5)
     let again = try key_set.insert(mut set, 5)
     return first and !again

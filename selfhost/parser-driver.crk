@@ -9,7 +9,8 @@ import "core:io"
 error Error { include LexerError, include ParserError, include io.Error }
 
 fn drive() -> Error!void using IO {
-    let source = try read_stdin()
+    mut heap = system_allocator()
+    let source = try read_stdin(mut heap)
     mut result = try parse(view(source))
     if result.ok {
         let root = result.root

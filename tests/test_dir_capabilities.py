@@ -119,13 +119,14 @@ import "base:mem"
 error Error { include fs.Error, include mem.ArenaError }
 
 fn main(host: core_host.Host) -> Error!void {
-    mut space = try arena(4096)
+    mut heap = system_allocator()
+    mut space = try arena(mut heap, 4096)
     let root = try dir.open_working(host.files)
     defer dir.discard(move root)
     let before = arena_remaining(mut space)
     let list = try dir.entries(root, mut space)
     print(dir.count(list), before > arena_remaining(mut space))
-    mut small = try arena(32)
+    mut small = try arena(mut heap, 32)
     let missed = dir.entries(root, mut small)
     let none = try move missed
     return

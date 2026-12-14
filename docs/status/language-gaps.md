@@ -92,8 +92,8 @@ overloading; the last is decision D1-1 in docs/design/design-order.md section 5)
 
 | Gap | Today | Design | Priority |
 | --- | --- | --- | --- |
-| No total memory bound for the user | `--memory-limit <bytes>` on `run`, `test` and `build` (SPEC.md:712-739), merged by #116 on 2026-12-11; `--wasm-memory-pages` stays as an alias that prints a note. SPEC.md:710 still says there is no user allocator interface | `docs/memory-design` (D4-D5); `feat/memory-limit` (merged by #116) | X2 (met for the bound; allocator interface open) |
-| Allocator is implicit for `bytebuf_with_capacity` and `read_stdin` | `buffer`, `buffer_fill`, `buffer_reserve`, `clone`, `slab_reserve` and the `_in` forms of `core:map`, `core:set` and `core:owned_list` take one; the `bounded` profile caps the total (#152) | `docs/memory-design` D3 (explicit allocator arguments) | X2 |
+| No total memory bound for the user | `--memory-limit <bytes>` on `run`, `test` and `build` (SPEC.md:712-739), merged by #116 on 2026-12-11; `--wasm-memory-pages` stays as an alias that prints a note. SPEC.md:710 still says there is no user allocator interface | `docs/memory-design` (D4-D5); `feat/memory-limit` (merged by #116) | X2 (met) |
+| Allocator is implicit for some builtins | Closed: every builtin and library function that makes storage takes the caller's allocator (completeness F6); the `bounded` profile caps the total (#152) | `docs/memory-design` D3 (explicit allocator arguments) | X2 (met) |
 | Fixed 64 MiB per-allocation ceiling | SPEC.md:522 | `docs/memory-design` (bound comes from the profile) | X2 |
 | Arena cannot be returned, transferred or contained | SPEC.md:817-818 | `docs/memory-design`; `docs/design-handles` section 4 | X3 |
 | No stack-depth bound | Stack overflow is reported as R011 in debug builds (#157, #164; SPEC.md "Call depth"); release builds, programs with C imports and worker threads end with a plain fault | 4.6 | R |

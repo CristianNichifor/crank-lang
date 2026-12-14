@@ -300,28 +300,31 @@ TYPE_OPERAND_POSITIONS = {"buffer": 0, "buffer_reserve": 0, "slab_reserve": 0, "
 # type, before the values. The operation beside each name is the IR's, for any provider but the
 # system heap (ir/allocator_lowering.py).
 ALLOCATOR_FORMS = {"buffer": "allocator_buffer", "buffer_fill": "allocator_buffer_fill", "buffer_reserve": "allocator_reserve",
-                   "clone": "allocator_clone", "slab_reserve": "allocator_slab_reserve"}
-ALLOCATOR_NAMES = {operation: name for name, operation in ALLOCATOR_FORMS.items()}
-ALLOCATOR_POSITIONS = {"buffer": 1, "buffer_fill": 0, "buffer_reserve": 1, "clone": 0, "slab_reserve": 1}
+                   "clone": "allocator_clone", "slab_reserve": "allocator_slab_reserve", "bytebuf_with_capacity": "allocator_bytebuf_with_capacity"}
+ALLOCATOR_NAMES = {**{operation: name for name, operation in ALLOCATOR_FORMS.items()}, "arena_reserve": "buffer_reserve",
+                   "bytebuf_with_capacity_in": "bytebuf_with_capacity", "allocator_read_stdin": "read_stdin"}
+ALLOCATOR_POSITIONS = {"buffer": 1, "buffer_fill": 0, "buffer_reserve": 1, "clone": 0, "slab_reserve": 1, "bytebuf_with_capacity": 0}
 _ALLOCATING_CALLS = {"buffer": "buffer(T, mut allocator, length)", "buffer_fill": "buffer_fill(mut allocator, length, value)",
                      "buffer_reserve": "buffer_reserve(T, mut allocator, capacity)", "clone": "clone(mut allocator, value)",
-                     "slab_reserve": "slab_reserve(T, mut allocator, capacity)"}
+                     "slab_reserve": "slab_reserve(T, mut allocator, capacity)",
+                     "bytebuf_with_capacity": "bytebuf_with_capacity(mut allocator, capacity)"}
 ALLOCATOR_TYPES = {"Arena", "NativeAllocator", "Allocator", "SystemAllocator"}
 # Traps that all four backends report, so a test may expect them. The others
 # are interpreter limits (R001, R003, R099) and interpreter-only raw pointer checks.
 PORTABLE_TRAPS = ("R002", "R004", "R005", "R006", "R010", "R011", "R030", "R031")
-ALLOCATOR_INTRINSICS = {"native_allocator", "system_allocator", "allocator_of", "allocator_bytebuf_with_capacity",
-                        "allocator_read_stdin", "allocator_read_file"} | set(ALLOCATOR_FORMS.values())
+ALLOCATOR_INTRINSICS = {"native_allocator", "system_allocator", "allocator_of", "allocator_read_stdin", "allocator_read_file"} | set(ALLOCATOR_FORMS.values())
 # Host handle primitives behind core.fs and core.io (HOST-ABI.md file_* and read imports).
 HOST_FILE_INTRINSICS = frozenset({"host_file_open", "host_file_read", "host_file_write", "host_file_close", "host_stdin_read",
                                   "host_dir_open", "host_dir_open_file", "host_dir_list"})
-ARENA_INTRINSICS = {"arena", "arena_from_slice", "arena_from_address", "arena_reserve", "arena_remaining", "arena_reset"}
+# For a local of type Arena the IR has direct operations: buffer_reserve is arena_reserve there.
+ARENA_FORMS = {"buffer_reserve": "arena_reserve", "bytebuf_with_capacity": "bytebuf_with_capacity_in"}
+ARENA_INTRINSICS = {"arena", "arena_from_slice", "arena_from_address", "arena_remaining", "arena_reset"} | set(ARENA_FORMS.values())
 BUFFER_INDEXED_MUTATION_INTRINSICS = {"buffer_replace", "buffer_swap_remove", "buffer_swap"}
 BUFFER_MUTATION_INTRINSICS = {"buffer_push", "buffer_pop", "buffer_grow", "buffer_append"} | BUFFER_INDEXED_MUTATION_INTRINSICS
 BYTEBUF_MUTATION_INTRINSICS = {"bytebuf_reserve", "bytebuf_append_slice", "bytebuf_clear"}
 BYTEBUF_INSPECTION_INTRINSICS = {"bytebuf_len", "bytebuf_capacity"}
 BYTEBUF_INTRINSICS = BYTEBUF_MUTATION_INTRINSICS | BYTEBUF_INSPECTION_INTRINSICS | {
-    "bytebuf_with_capacity", "bytebuf_with_capacity_in", "bytebuf_into_bytes",
+    "bytebuf_with_capacity", "bytebuf_into_bytes",
 }
 # base:int and base:float operations, spelled qualified at the call site.
 INT_BINARY_INTRINSICS = frozenset({"int.wrapping_add", "int.wrapping_sub", "int.wrapping_mul", "int.rotate_left", "int.rotate_right",
@@ -4425,9 +4428,9 @@ class Checker(ViewTypes):
         return operand.attrs.get("comptime_type", Ty(operand.value))
 
     def allocating_call(self, name, args, n):
-        """buffer, buffer_fill, buffer_reserve, clone and slab_reserve: fresh storage from a named allocator."""
+        """The calls of ALLOCATOR_FORMS: fresh storage from a named allocator."""
         form, at = _ALLOCATING_CALLS[name], ALLOCATOR_POSITIONS[name]
-        arity = 2 if name == "clone" else 3
+        arity = 2 if name in {"clone", "bytebuf_with_capacity"} else 3
         if len(args) != arity:
             named = any(arg.kind == "prefix" and arg.value == "mut" for arg in args)
             self.fail("E108", f"{name} expects {arity} arguments" if named else f"{name} names no allocator", n,
@@ -4455,6 +4458,7 @@ class Checker(ViewTypes):
             return Ty("error", ty)
         count = args[at + 1]
         self.expect_type(Ty("usize"), self.expr(count), count)
+        if name == "bytebuf_with_capacity": return Ty("error", BYTEBUF)
         if name == "buffer_fill":
             element = self.expr(args[2])
             if self.buffer_element_kind(element, site=args[2]) not in {"copy", "dependent"}:
@@ -4496,8 +4500,10 @@ class Checker(ViewTypes):
             owner = callee.children[0]
             declaration = self.nominal_declaration(owner.attrs.get("applied_type", Ty(owner.value)), n) if owner.kind == "name" else None
             if declaration is None or declaration.kind != "enum": self.fail("E190", f"{owner.token.text} is not an enum", owner)
-        if callee.kind == "name" and callee.value == "read_stdin" and len(n.children) == 2:
-            # read_stdin(mut alloc): the caller's allocator owns the input.
+        if callee.kind == "name" and callee.value == "read_stdin":
+            # The IR's read_stdin is the one on the system heap (ir/allocator_lowering.py).
+            if len(n.children) != 2:
+                self.fail("E108", "read_stdin expects an allocator", n, "Write read_stdin(mut allocator), with mut heap = system_allocator() or the caller's allocator: mut Allocator.")
             callee.value = "allocator_read_stdin"
         if (callee.kind == "member" and callee.value in OS_INTRINSIC_MEMBERS and callee.children[0].kind == "name"
                 and callee.children[0].value == "os" and not any("os" in scope for scope in self.scopes)):
@@ -4594,28 +4600,31 @@ class Checker(ViewTypes):
             in_core = self.current is not None and bool(self.current.attrs.get("core_module"))
             # core.io and core.fs name the errors for a failed read and for input that does not fit.
             causes = args[-2:] if name == "allocator_read_file" or (name == "allocator_read_stdin" and in_core and len(args) > 1) else []
-            arity = {"allocator_read_stdin": 1, "allocator_read_file": 2}.get(name, 2) + len(causes)
+            arity = (1 if name == "allocator_read_stdin" else 2) + len(causes)
             if name == "allocator_read_file" and not in_core:
                 self.fail("E204", f"{name} is reserved to core.* modules", n, "Use core.fs with the host.files capability.")
             if name == "allocator_read_stdin" and "IO" not in self.caps and not in_core:
-                self.fail("E140", f"{name} requires using IO or a with IO block", n)
+                self.fail("E140", "read_stdin requires using IO or a with IO block", n)
             if len(args) != arity: self.fail("E108", f"{name} expects {arity} arguments", n)
             self.allocation_authority(args[0])
-            if name in {"allocator_read_stdin", "allocator_read_file"}:
-                if name == "allocator_read_file": self.expect_type(Ty("i32"), self.expr(args[1]), args[1])
-                if not causes: return Ty("error", Ty("buffer", Ty("u8")))
-                error = self.expr(causes[0])
-                self.expect_type(error, self.expr(causes[1]), causes[1])
-                if not all(cause.kind == "variant" or "enum_constructor" in cause.attrs for cause in causes) or not self.records[error.name].attrs.get("error_enum"):
-                    self.fail("E103", f"{name} expects two error enum constructors", causes[0])
-                return Ty("error", Ty("buffer", Ty("u8")), error)
-            self.expect_type(Ty("usize"), self.expr(args[1]), args[1])
-            return Ty("error", Ty("ByteBuf"))
+            if name == "allocator_read_file": self.expect_type(Ty("i32"), self.expr(args[1]), args[1])
+            if not causes: return Ty("error", Ty("buffer", Ty("u8")))
+            error = self.expr(causes[0])
+            self.expect_type(error, self.expr(causes[1]), causes[1])
+            if not all(cause.kind == "variant" or "enum_constructor" in cause.attrs for cause in causes) or not self.records[error.name].attrs.get("error_enum"):
+                self.fail("E103", f"{name} expects two error enum constructors", causes[0])
+            return Ty("error", Ty("buffer", Ty("u8")), error)
         if name in ARENA_INTRINSICS:
             if name == "arena":
-                if len(args) != 1: self.fail("E108", "arena expects a byte budget", n)
-                self.expect_type(Ty("usize"), self.expr(args[0]), args[0])
+                form = "Write arena(mut heap, bytes), with mut heap = system_allocator()."
+                if len(args) != 2: self.fail("E108", "arena expects an allocator and a byte budget", n, form)
+                self.allocation_authority(args[0])
+                if args[0].attrs["allocator_provider_type"].name != "SystemAllocator":
+                    self.fail("E172", "An arena takes its block from the system allocator", args[0], form)
+                self.expect_type(Ty("usize"), self.expr(args[1]), args[1])
                 return Ty("error", Ty("Arena"))
+            if name in ARENA_FORMS.values():
+                self.fail("E204", f"{name} is not a function", n, f"Write {_ALLOCATING_CALLS[ALLOCATOR_NAMES[name]]}.")
             if name == "arena_from_address":
                 # The kernel's allocator hook: memory the embedder already owns
                 # (docs/status/kernel-suitability.md 3.1, 3.2). Only a native freestanding
@@ -4637,21 +4646,16 @@ class Checker(ViewTypes):
                     self.fail("E172", "arena_from_slice requires a fixed byte array", place)
                 self.mutable(place)
                 return Ty("error", Ty("Arena"))
-            arity = 3 if name == "arena_reserve" else 1
-            if len(args) != arity: self.fail("E108", f"{name} expects {arity} arguments", n)
+            if len(args) != 1: self.fail("E108", f"{name} expects one arena", n)
             target = args[0]
             if target.kind != "prefix" or target.value != "mut":
                 self.fail("E111", f"{name} requires an explicit mut Arena argument", target)
             place = target.children[0]
             self.expect_type(Ty("Arena"), self.expr(place), place)
             self.mutable(place, owning_ok=True)
-            if name == "arena_reserve":
-                element = self.element_operand(name, args[1])
-                if self.buffer_element_kind(element, site=args[1]) not in {"owning", "copy", "dependent"}:
-                    self.fail("E122", "arena_reserve requires storable elements", args[1])
-                self.expect_type(Ty("usize"), self.expr(args[2]), args[2])
-                return Ty("error", Ty("buffer", element))
             return Ty("usize") if name == "arena_remaining" else VOID
+        if name in ALLOCATOR_FORMS:
+            return self.allocating_call(name, args, n)
         if name in BYTEBUF_INTRINSICS:
             return self.bytebuf_call(name, args, n)
         if name in OS_INTRINSICS:
@@ -4662,14 +4666,11 @@ class Checker(ViewTypes):
             self.fail("E204", "write_host_file is removed", n, "Use fs.write_file(files, path, bytes) or fs.create from core.fs.")
         if name in HOST_FILE_INTRINSICS:
             return self.host_file_call(name, args, n)
-        if name in {"read_stdin","write_stdout","write_stderr"}:
+        if name in {"write_stdout","write_stderr"}:
             in_core = self.current is not None and bool(self.current.attrs.get("core_module"))
             if name == "write_stderr" and not in_core:
                 self.fail("E204", "write_stderr is reserved to core.* modules", n, "Use io.write_stream with the host.stderr Stream.")
             if "IO" not in self.caps and not in_core: self.fail("E140",f"{name} requires using IO or a with IO block",n)
-            if name=="read_stdin":
-                if args: self.fail("E108","read_stdin takes no arguments",n)
-                return Ty("error",Ty("buffer",Ty("u8")))
             if len(args)!=1: self.fail("E108",f"{name} expects one byte array, slice, or buffer",n)
             self.expect_type(Ty("slice",Ty("u8")),self.expr(args[0], readonly_slice=True),args[0])
             return Ty("error",VOID)
@@ -4683,8 +4684,6 @@ class Checker(ViewTypes):
             if ty.name not in {"array", "buffer", "slice"}: self.fail("E103", "view requires array-like storage", n)
             self.require_viewable(ty, n)
             return Ty("slice", ty.elem)
-        if name in ALLOCATOR_FORMS:
-            return self.allocating_call(name, args, n)
         if name in {"slab_push", "slab_clear"}:
             if len(args) != (2 if name == "slab_push" else 1):
                 self.fail("E108", f"{name} expects a mutable slab" + (" and an item" if name == "slab_push" else ""), n)
@@ -5223,22 +5222,10 @@ class Checker(ViewTypes):
         shown = ", ".join(self.type_display(v) if isinstance(v, Ty) else str(v) for v in (mapping[p.value] for p in params if p.attrs["comptime"]))
         self.inferred_calls.append((n.token, f"{self.function_display(name)}({shown}, ...)"))
     def bytebuf_call(self, name, args, node):
-        arity = 2 if name in {"bytebuf_reserve", "bytebuf_append_slice", "bytebuf_with_capacity_in"} else 1
+        arity = 2 if name in {"bytebuf_reserve", "bytebuf_append_slice"} else 1
         if len(args) != arity:
             self.fail("E108", f"{name} expects {arity} argument{'s' if arity != 1 else ''}", node)
         usize = Ty("usize")
-        if name == "bytebuf_with_capacity_in":
-            target = args[0]
-            if target.kind != "prefix" or target.value != "mut":
-                self.fail("E111", "bytebuf_with_capacity_in requires an explicit mut Arena argument", target)
-            place = target.children[0]
-            self.expect_type(Ty("Arena"), self.expr(place), place)
-            self.mutable(place, owning_ok=True)
-            self.expect_type(usize, self.expr(args[1]), args[1])
-            return Ty("error", BYTEBUF)
-        if name == "bytebuf_with_capacity":
-            self.expect_type(usize, self.expr(args[0]), args[0])
-            return Ty("error", BYTEBUF)
         target = args[0]
         if name in BYTEBUF_MUTATION_INTRINSICS:
             if target.kind != "prefix" or target.value != "mut":

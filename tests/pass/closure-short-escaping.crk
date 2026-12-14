@@ -9,7 +9,8 @@ fn use(f: own fn(i32, i32) -> i32) -> i32 { return f(3, 4) }
 fn each(items: []i32, f: ref fn(i32)) { for x in items { f(x) } }
 
 fn main() -> mem.ArenaError!void {
-    mut space = try arena(512)
+    mut heap = system_allocator()
+    mut space = try arena(mut heap, 512)
     let k: i32 = 5
     let add = try make_adder(mut space, 10)
     let scale: own fn(i32) -> i32 = try closure_in(mut space, fn [copy k](x) { return x * k })
