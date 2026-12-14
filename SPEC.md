@@ -1359,7 +1359,7 @@ same cause gives the same variant on all four backends:
 | `SymbolicLink` | a link in a path beneath a `DirCap`, or a loop of links |
 | `InvalidPath` | a NUL byte, or a name longer than the system takes |
 | `NoReadRight`, `NoWriteRight` | the `Files` or `File` token lacks the right; the host is not asked |
-| `Unavailable` | the host supplies no file system, no directories or no `create_new` |
+| `Unavailable` | the host gives the program no file access: no file system, no directories, no `create_new`, or no working directory under `--wasi` |
 | `ReadTooLarge` | the contents or the listing do not fit `space`, or pass 64 MiB |
 | `OpenFailed`, `ReadFailed`, `WriteFailed`, `CloseFailed` | any other failure, by the step that failed |
 
@@ -1415,12 +1415,30 @@ stall a reader.
 Native builds use `openat` with `O_NOFOLLOW` and fail to compile for Windows.
 The interpreter makes the same calls. Both Wasm backends import `env.dir_open`
 and `env.dir_list` (HOST-ABI.md), which the Node host supplies on Linux; any
-other host fails with `Unavailable`. A `--wasi` build of a
-program that uses `core:fs` or `core:dir` is refused with E215. The
+other host fails with `Unavailable`. The
 `host_dir_open`, `host_dir_open_file` and `host_dir_list` intrinsics and
 `core.host.dir_from_handle` and `dir_handle` are reserved to `core.*` modules
 (E204). Fixtures: `tests/fixtures/host-dir.crk`, `tests/reject/host-dir-*.crk`,
 `tests/test_dir_capabilities.py`.
+
+Files under `--wasi`. A `--wasi` module has the files of one directory, the one
+the host gives it under the name `.` or `/` (`wasmtime run --dir . module.wasm`,
+or `--dir data::.`). `dir.open_working` opens that directory and the paths of
+`core:fs` start from it. Without it every open fails with `Unavailable`; a
+directory given under another name is never used in its place. `core:dir` behaves
+as on every other backend. `core:fs` differs from a native build, where a path is
+any path of the system:
+
+| Path given to `core:fs` | Native | `--wasi` |
+| --- | --- | --- |
+| an absolute path | opens | `PermissionDenied` |
+| a path with `..`, even one that stays inside | opens | `PermissionDenied` |
+| a symbolic link on the way, or at the end | followed | `SymbolicLink` |
+| `create_new` over a link | `AlreadyExists` | `AlreadyExists` |
+
+Every other cause gives the same `fs.Error` as natively. A file that another
+program replaces while it is being opened can fail with `OpenFailed`. Fixtures:
+`tests/fixtures/wasi-files.crk`, `tests/test_wasi_files.py`.
 
 Reading into an allocator. `read_stream` and `read_all` are
 `allocator_read_stdin(mut space, failed, too_large)` and

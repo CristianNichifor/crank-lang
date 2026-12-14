@@ -109,10 +109,12 @@ def install_io_imports(backend):
         needed.discard("number")
 
     if getattr(backend, "wasi", False):
+        from crank_lang.backends.direct_wasm.wasi_files import import_wasi_files
         from crank_lang.backends.direct_wasm.wasi_os import import_wasi_os
         from crank_lang.backends.shared.wasi_target import install_wasi_io
         backend.wasi_os_needed = needed & {"args", "env"}
         import_wasi_os(backend, backend.wasi_os_needed)
+        import_wasi_files(backend, needed)
         backend.io_imports = install_wasi_io(backend, needed, main or backend.io_calls[0][1])
     else:
         backend.io_imports = {name: backend.module.import_function("env", name, *signature)

@@ -77,14 +77,6 @@ class DirCapabilityTests(unittest.TestCase):
                 self.assertEqual(run.returncode, 0, run.stderr.decode())
                 self.assertEqual(run.stdout, EXPECTED)
 
-    def test_wasi_build_is_refused(self):
-        for backend in ('clang', 'direct'):
-            with self.subTest(backend=backend), tempfile.TemporaryDirectory() as folder:
-                run = crank('build', '--target', 'wasm', '--wasm-backend', backend, '--wasi', '-o', folder, FIXTURE)
-                self.assertNotEqual(run.returncode, 0)
-                self.assertIn(b'E215 --wasi module imports env.dir_', run.stderr)
-                self.assertNotIn(b'Traceback', run.stderr)
-
     def test_hosts_refuse_an_unparsed_path(self):
         # The guest only sends parsed paths; each host still checks the names.
         with tempfile.TemporaryDirectory() as folder:
@@ -143,7 +135,7 @@ fn main(host: core_host.Host) -> Error!void {
                 run = subprocess.run(['node', '--input-type=module', '-e', script, (ROOT / 'runtime/js/wasm-runtime.mjs').as_uri(),
                                       str(Path(folder) / 'module.wasm')], capture_output=True, timeout=300)
                 self.assertEqual(run.returncode, 1, run.stderr.decode())
-                self.assertEqual(run.stdout, b'files are not available\n')
+                self.assertEqual(run.stdout, b'the host gives the program no file access\n')
 
     def test_forging_and_raw_paths_are_rejected(self):
         for name, code in REJECTED.items():

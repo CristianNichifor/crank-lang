@@ -23,8 +23,9 @@ pub error Error {
     // The token lacks the right; PermissionDenied is the system's answer.
     NoReadRight = "file is not readable",
     NoWriteRight = "file is not writable",
-    // The host supplies no file system.
-    Unavailable = "files are not available",
+    // The host has no file system, no directories or no create_new; under
+    // --wasi, it gave the program no working directory.
+    Unavailable = "the host gives the program no file access",
     // What was read does not fit the caller's allocator.
     ReadTooLarge = "allocation failed",
     // Any other failure, by the operation it stopped.
