@@ -31,7 +31,8 @@ def module_names(files, entry, imports):
     found = {}
     for _, module, file, _ in imports:
         if ":" in module and file not in names: found.setdefault(file, set()).add(module)
-    while found:
+    searching = True
+    while searching:
         names |= {file: min(spellings) for file, spellings in found.items()}
         found = {}
         for importer, module, file, _ in imports:
@@ -39,6 +40,7 @@ def module_names(files, entry, imports):
             collection, colon, path = names[importer].rpartition(":")
             folder = PurePosixPath(path).parent
             found.setdefault(file, set()).add(collection + colon + str(folder.joinpath(*module.split("."))))
+        searching = bool(found)
     # Two files can share a name only through a link to a module's file.
     taken, result = {}, []
     for file in files:

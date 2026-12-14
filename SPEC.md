@@ -1988,6 +1988,11 @@ the rest are interpreter limits and interpreter-only checks. `traps` follows the
 overflow has no code in a native program with C imports (Call depth), so
 `traps R011` fails there.
 
+Tests of a program that calls C run with `--backend native` and the options
+`--foreign-object PATH` and `--link-library NAME` of `crank build`. The tests are
+a shared library, so the code of an object or archive must be position-independent
+(`-fPIC`). The interpreter and Wasm cannot call C, so `--backend all` refuses them.
+
 A test may use `try` on any error union, whatever its error type. The first error ends the test: owners are released and `defer` calls run as
 on any error return, then the test fails with the position of the `try` and the
 `Enum.Variant` name of the error
