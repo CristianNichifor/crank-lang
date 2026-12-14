@@ -44,7 +44,7 @@ merged), **designed** (a design, no code), **open** (no design or no work).
 | F15 | Phase 5 exit: WASI with files (path_open, preopens) under Wasmtime in CI on both Wasm backends; C records in `extern`; one component world, after F21 | ROADMAP phase 5 | partial: WASI preview 1 standard streams, arguments, environment and files (`core:fs` and `core:dir` beneath the directory given as `.` or `/`, SPEC.md "Files under --wasi"), under Wasmtime in CI on both Wasm backends; no component world. C records behind pointers are in (SPEC.md, "base:c types"). **branch**, batch 6: every scalar, `char *`, system libraries |
 | F16 | Per-target file variants for `core` modules | A WASI and a native `core:fs` | designed: language-gaps 4.7 (G7). `core:fs` needs none: one text, whose host calls each target serves |
 | F17 | Diagnostic registry on `dev`, with a test that fails on a missing code | Stable codes before a second compiler emits them | **met**: registry in docs/design/design-order.md section 3, `tests/test_diagnostic_registry.py` #155 |
-| F18 | The five showcase programs (section 4) build and agree on four backends | End-to-end proof that the pieces fit | partial: b `applications/log_summary` #171 and c `applications/config_check` #177 run on four backends. **branch**: d `applications/link_check`, which also runs under Wasmtime in CI with one folder. a and e are open |
+| F18 | The five showcase programs (section 4) build and agree on four backends | End-to-end proof that the pieces fit | partial: b `applications/log_summary` #171 and c `applications/config_check` #177 run on four backends. **branch**: a `applications/search` and d `applications/link_check`, which also run under Wasmtime in CI with one folder. e is open |
 | F19 | Performance bar met (section 5) | Speed is a stated goal, not a later phase | partial: word-count (1.33x) and json (1.26x) are above 1.25x C on large input, run 49104860090 (section 5) |
 | F20 | Specialisation limits (256 functions, 256 data instances) measured on a compiler-sized program | LANGUAGE-GAPS 3.2, X6 | open: both limits are still 256 (SPEC.md, "Static rules"); no measurement |
 | F21 | Another language can call a Crank library with slices, records and errors: `export extern "C" fn`, then error enums across the border | Replacing a program step by step starts at a C symbol; decided ahead of components (docs/design/language-direction.md section 8, Q1) | **branch**, batch 6: C exports with slices, records and typed errors (SPEC.md, "C exports"; tests/test_c_exports.py, tests/test_c_export_errors.py); emitted C, static library and recipes (docs/guides/calling-crank.md); C types in imports (tests/test_c_types.py). Owned handles and a trap hook are left |
@@ -141,7 +141,7 @@ backends (F18).
 
 | Program | What it proves | Critical path |
 | --- | --- | --- |
-| a. `crank-grep`: a sandboxed file search | `DirCap` and `Path`, directory walking, enforced effects | A1, A4, A7, C1, C2, C6 |
+| a. `applications/search`: a sandboxed file search | `DirCap` and `Path`, directory walking, enforced effects | A1, A4, A7, C1, C2, C6 |
 | b. Log summariser | maps, formatting, typed errors | A1, A2, C5, D1 |
 | c. Config/JSON validator with line and column diagnostics | `match`, `Option`, typed errors with payloads | A1, A2, A5, A6, C5 |
 | d. One program native and as a capability-gated Direct Wasm module under Wasmtime | WASI files through preopens, effects | B4, C1, C2, C4, C6 |
