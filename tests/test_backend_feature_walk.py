@@ -1,3 +1,5 @@
+import json
+import re
 import shutil
 import subprocess
 import sys
@@ -130,6 +132,43 @@ class ReachedRuntimeTests(unittest.TestCase):
             for backend in self.backends(READS_STREAM + root):
                 with self.subTest(root=root, backend=type(backend).__name__):
                     self.assertTrue(backend.arena_enabled)
+
+    LEFT_OUT = {
+        "W001": "fn unused(value: [1048576][1048576]i32) {}\n",
+        "W001 of a frame": "type Row { data: [60000][60000]u8 }\n"
+                           "fn unused(row: Row) -> u8 { let a = row let b = a return a.data[0][0] ^ b.data[0][0] }\n",
+        "E720": "fn unused(n: i32) -> i32 { return n + 1 }\n",
+    }
+
+    def build(self, source, *options):
+        """(error code or None, functions of module.ir.json) of a build."""
+        with tempfile.TemporaryDirectory() as directory:
+            path, output = Path(directory) / "main.crk", Path(directory) / "out"
+            path.write_text(source)
+            ran = subprocess.run([sys.executable, str(ROOT / "crank"), "build", str(path), "-o", str(output), *options],
+                                 capture_output=True, text=True, timeout=300)
+            if ran.returncode:
+                return re.search(r"\[(\w+)\]", ran.stderr)[1], ran.stderr
+            return None, {fn["value"] for fn in json.loads((output / "module.ir.json").read_text())["functions"]}
+
+    def test_functions_left_out_are_still_checked(self):
+        native = ("--target", "native", "--native-artifact", "shared", "--no-trap")
+        direct = ("--target", "wasm", "--wasm-backend", "direct")
+        head = NAMES_ERROR.split("type Job")[0] + 'export extern "C" fn one() -> i32 { return 1 }\n'
+        for name, options in (("W001", direct), ("W001 of a frame", direct),
+                              ("E720", (*direct, "--no-trap")), ("E720", native)):
+            with self.subTest(name=name, options=options):
+                code, text = self.build(head + self.LEFT_OUT[name], *options)
+                self.assertEqual(code, name[:4], text)
+
+    def test_the_typed_program_lists_functions_left_out(self):
+        for options in (("--target", "native", "--native-artifact", "exe"), ("--target", "wasm"),
+                        ("--target", "wasm", "--wasm-backend", "direct")):
+            with self.subTest(options=options):
+                code, names = self.build(NAMES_ERROR + "fn unused() {}\nfn main() { print(work(1) catch 0) }\n", *options)
+                self.assertIsNone(code, names)
+                self.assertLessEqual({"main", "work", "unused"}, names)
+                self.assertTrue([name for name in names if name.endswith("read_stream")])
 
     def test_a_program_without_a_root_keeps_every_function(self):
         for backend in self.backends(NAMES_ERROR):
