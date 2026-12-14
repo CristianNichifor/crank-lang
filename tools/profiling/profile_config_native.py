@@ -150,7 +150,7 @@ def count_edits(source, runtime, loop, key):
                          "input growth byte copy", runtime)
     growth = literal(source, "#if defined(__wasm__) || defined(UNI_MEMORY_LIMIT) || defined(UNI_ALLOC_PROFILE)\n"
                      "static __attribute__((unused, noinline, cold)) uni_u8 *uni_grow_input(", "input growth by a copy", runtime)
-    copies = matches(source, r"\bmemcpy(?=\()", 8, "explicit generated memcpy calls",
+    copies = matches(source, r"\bmemcpy(?=\()", 7, "explicit generated memcpy calls",
                      (runtime[1], len(source)))
     visit_at = line_after(source, source.index("{", loop.start(), loop.end()))
     guard, malloc_source = allocate[0].split("\n", 1)
