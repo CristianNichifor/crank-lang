@@ -145,7 +145,11 @@ def validate_effects(ir):
     for policy in ir.records.values():
         if 'key_policy_type' in policy.attrs:
             pending.extend((policy.attrs['key_policy_hash'], policy.attrs['key_policy_equal']))
-    if not pending: return
+    if pending: check_calls(ir, pending)
+
+
+def check_calls(ir, pending):
+    """Refuse an operation that a key policy may not do in the functions pending, or in what they call."""
     from crank_lang.semantics.drop_calls import DropCalls
     drops = DropCalls(ir)
     seen = set()
@@ -154,6 +158,9 @@ def validate_effects(ir):
         if name in seen:
             continue
         seen.add(name)
+        if name in ir.imported:
+            if not ir.imported[name].key_policy: raise Fault('E185', f'Key-policy call graph cannot use {name}', ir.program.token)
+            continue
         function = ir.functions.get(name)
         if function is None:
             raise Fault('E185', f'Key-policy function {name} has no checked body', ir.program.token)

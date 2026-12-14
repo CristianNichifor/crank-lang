@@ -5,7 +5,9 @@ function or one type, and names a parameter by its position. UNKNOWN stands in
 place of the facts of a function whose body is in C, and of one that meets an
 own fn value: which closures that can be follows from the whole program.
 """
-from crank_lang.frontend.frontend import TYPES, Ty
+from dataclasses import dataclass
+
+from crank_lang.frontend.frontend import TYPES, Fault, Ty
 from crank_lang.semantics.arena_provenance import ArenaProvenance, describe, walk
 from crank_lang.semantics.drop_calls import DropCalls, pool_safe
 from crank_lang.semantics.function_effects import _FLAGS, compute_function_effects
@@ -17,6 +19,19 @@ UNKNOWN = "unknown"
 BORROW, EFFECTS, TASK, EMIT = "borrow", "effects", "task", "emit"
 _CLOSURE = "ClosureFn_"  # an own fn type after the check (closures_escaping.py)
 _LAYOUTS = ("native64", "wasm32")
+
+
+@dataclass(frozen=True)
+class ImportedFunction:
+    """The facts of one function in the form that the passes read. The interface holds the same as plain data."""
+    origins: tuple      # origins.py: where a returned view may come from
+    memory: object      # arena_provenance.py: its Summary
+    slabs: dict         # Brands: requirements
+    ids: frozenset      # Brands: results
+    clears: frozenset   # Brands
+    effects: tuple      # function_effects.py: the flags that are set
+    host: tuple         # host_uses.py: the uses it answers for
+    key_policy: bool    # key_policies.py: whether a key policy may call it
 
 
 class TaskFacts:
@@ -33,12 +48,14 @@ class TaskFacts:
 
 
 class ModuleFacts:
-    """The facts of one checked module. bodies: the parsed body of each function, as plain data."""
+    """The facts of one checked module. bodies: the parsed body of each function, as plain data.
 
-    def __init__(self, checker, tasks, bodies):
+    tasks and bodies are None in the check of one module: the cost of a callee and C code are not known there."""
+
+    def __init__(self, checker, tasks, bodies, tests=False):
         from crank_lang.ir.ir import lower
         self.tasks, self.bodies = tasks, bodies
-        checker.include_tests = False
+        checker.include_tests = tests
         self.ir = lower(checker, _observe=self._analyse)
         self.must_consume = must_consume_predicate(checker, self.ir.records)
         self.effects = compute_function_effects(self.ir)
@@ -57,6 +74,19 @@ class ModuleFacts:
         if name not in self.ir.functions or any(map(self._meets_closure, self.hosts.reachable([name]))):
             return dict.fromkeys((BORROW, EFFECTS, TASK, EMIT), UNKNOWN)
         return {BORROW: self._borrow(name), EFFECTS: self._function_effects(name), TASK: self._task(name), EMIT: self._emit(name)}
+
+    def imported(self, name):
+        """The facts of a function for the check of an importer."""
+        function, flags = self.ir.functions[name], self.effects[name]
+        return ImportedFunction(tuple(function.attrs.get("return_origins", ())), self.provenance.summaries[name],
+                                self.brands.requirements[name], frozenset(self.brands.results[name]), frozenset(self.brands.clears[name]),
+                                tuple(flag for flag in _FLAGS if flags[flag]), tuple(self.hosts.charged([name])), self._key_policy(name))
+
+    def _key_policy(self, name):
+        from crank_lang.frontend.key_policies import check_calls
+        try: check_calls(self.ir, [name])
+        except Fault: return False
+        return True
 
     def _meets_closure(self, name):
         if name not in self._closures:
@@ -101,7 +131,7 @@ class ModuleFacts:
 
     def _function_effects(self, name):
         summary = self.provenance.summaries[name]
-        return {**self._observable([name]),
+        return {**self._observable([name]), "key_policy": self._key_policy(name),
                 "allocates_from": describe({(): summary.allocates_from})[0]["roots"],
                 "constructs": sorted(summary.constructs), "unknown_foreign": summary.unknown_foreign}
 
@@ -113,10 +143,12 @@ class ModuleFacts:
                 "host": sorted(uses), "host_through_arguments": sorted(every - uses)}
 
     def _task(self, name):
+        if self.tasks is None: return UNKNOWN
         facts = self.tasks[name]
         return {**facts, "safe": facts["safe"] and pool_safe((name,), self.drops, {})}
 
     def _emit(self, name):
+        if self.bodies is None: return UNKNOWN
         from crank_lang.backends.c.backend import CBackend
         from crank_lang.ir.loop_accumulators import is_comparison
         function = self.ir.functions[name]

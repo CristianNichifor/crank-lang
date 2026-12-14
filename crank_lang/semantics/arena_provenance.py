@@ -220,7 +220,7 @@ class ArenaProvenance:
     def __init__(self, ir):
         self.passes = self.replays = self.function_runs = 0
         self.ir, self.info = ir, ir.binding_info
-        self.summaries = {name: Summary() for name in ir.functions}
+        self.summaries = {name: ir.imported[name].memory if name in ir.imported else Summary() for name in ir.functions}
         self.shapes = {}
         self.types = ClosureTypes(ir.records)
         self.enforce = False
@@ -934,6 +934,7 @@ class ArenaProvenance:
         faults, updates = {}, 0
         for component in scc_order(self.ir.functions, graph):
             name = component[0]
+            if name in self.ir.imported: continue
             if self.fold_enforcement and len(component) == 1 and name not in graph[name]:
                 updates += self.summaries[name].grow(self.enforced(name, faults))
                 continue
@@ -964,7 +965,8 @@ class ArenaProvenance:
             for callee in graph[name]: callers[callee].add(name)
         self.converge(callers, graph)
         for name, fn in self.ir.functions.items():
-            summary = self.summaries[name]; summary.checked = True
+            summary = self.summaries[name]
+            if name not in self.ir.imported: summary.checked = True
             fn.attrs['owner_effects'] = {'checked': True, 'return_pv': describe(summary.returned),
                 'return_backing': describe({(): summary.return_backing}),
                 'stores': [{'parameter': i, 'path': list(path), 'pv': describe(pv)} for (i, path), pv in sorted(summary.stores.items())],

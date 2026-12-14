@@ -11,7 +11,7 @@ import json
 from pathlib import Path
 import re
 
-from crank_lang.frontend.frontend import Fault, Node, StaticTable, Token, Ty
+from crank_lang.frontend.frontend import Fault, Node, StaticTable, Token, Ty, clone_ast
 from crank_lang.frontend.modules import ModuleLoader, builtin_module_name
 from crank_lang.ir.stable_names import StableNames
 from crank_lang.semantics.affine import Affine
@@ -31,18 +31,27 @@ _WORD = re.compile(r"[\w@]+")
 
 
 class Interface:
-    """The interface of the module in the file path; a fault of the module is raised."""
+    """The interface of the module in the file path; a fault of the module is raised.
 
-    def __init__(self, path):
-        loader = ModuleLoader()
+    unit is for the check of one module of a program (incremental/module_store.py): its loader gave a program
+    with the declarations of other modules from their interfaces. Then the declarations and facts are also
+    kept as the checker of an importer reads them, and nothing is stored for the emitters."""
+
+    def __init__(self, path, unit=None):
+        loader = ModuleLoader() if unit is None else unit
         program = loader.discover(path)
-        entry = loader.real(loader._entry)
+        entry = loader.real(path)
         self.module = (builtin_module_name(entry) or Path(path).stem).replace(".", ":", 1).replace(".", "/")
-        self.names = StableNames(program.attrs["module_names"])
-        self.files = [str(file) for file in loader.modules]
+        number = 0 if unit is None else unit.number
+        # The names of its own declarations have no module in front, wherever the module stands.
+        names = program.attrs["module_names"]
+        self.names = StableNames((*names[:number], "", *names[number + 1:]))
+        self.files = [str(file) for file in (loader.modules if unit is None else unit.files)]
         self.package_only = loader.core_only[entry]
         self.nodes = {node.value: node for node in program.children
-                      if node.kind in DECLARATIONS and node.attrs.get("module_id") == 0}
+                      if node.kind in DECLARATIONS and node.attrs.get("module_id") == number}
+        self.forms = None if unit is None else {}  # name -> the declaration without what the hashes leave out
+        self.imported = {}  # name -> ImportedFunction
         self.bases = {node.value: node.children[0].attrs["type"] for node in program.children if node.kind == "type" and node.attrs.get("distinct")}
         self.public = loader.modules[entry]  # the name that importers write -> the name in this program
         self.constants, self.aliases = loader.exported_constants[entry], loader.exported_aliases[entry]
@@ -52,15 +61,23 @@ class Interface:
         self._declare()
         analysed = {name: node for name, node in self.nodes.items() if node.kind == "fn" and not compiled_by_importers(node)
                     and not node.attrs.get("trait_dispatch")}
-        tasks = TaskFacts(program)
-        tasks = {name: tasks.of(node) for name, node in analysed.items()}
-        bodies = {name: self._body(node) for name, node in analysed.items()}
+        tasks = bodies = None
+        if unit is None:
+            tasks = TaskFacts(program)
+            tasks = {name: tasks.of(node) for name, node in analysed.items()}
+            bodies = {name: self._body(node) for name, node in analysed.items()}
         checker, diagnostics = loader.check(program)
         if diagnostics:
             first = diagnostics[0]
             raise Fault(first.code, first.message, first.token, first.hint)
-        facts = ModuleFacts(checker, tasks, bodies)
+        facts = ModuleFacts(checker, tasks, bodies, tests=unit is not None and number == 0)
         self._infer(facts, analysed)
+        self.warnings = checker.warnings
+        # What this module made from generics, by what it is made of: a program has a limit on them.
+        made = StableNames(self.names.modules, facts.ir.made_names)
+        self.copies = {"functions": {made.text(copy) for copy in facts.ir.copies},
+                       "data": {made.text(name) for name in facts.ir.made_names if name.startswith("@data_")},
+                       "closures": dict(getattr(checker, "closure_spec_counts", {}))}
 
     def _stable(self, name):
         return self.names.text(name).removeprefix("::")
@@ -85,7 +102,8 @@ class Interface:
                 found = facts.of_function(name)
                 # Bodies are plain data already.
                 item.update({group: self.data(held) if group != EMIT else held for group, held in found.items()})
-                pending += self._mentioned(item[EMIT])
+                if self.forms is None: pending += self._mentioned(item[EMIT])
+                elif name in facts.ir.functions: self.imported[name] = facts.imported(name)
         self.items = dict(sorted(self.items.items()))
 
     def _stored(self, ty):
@@ -95,9 +113,18 @@ class Interface:
 
     def _add(self, name, access):
         node = self.nodes[name]
+        if self.forms is not None: self.forms[name] = self._form(node)
         self.placed.clear()
         item = self.items[self._stable(name)] = {DECLARED: {"access": access, **self.data(node if compiled_by_importers(node) else without_body(node))}}
         return self._mentioned(item)
+
+    def _form(self, node):
+        """The declaration as importers get it: what data() leaves out is gone, but for positions and the
+        spelling of fields, which only messages show."""
+        form = clone_ast(node if compiled_by_importers(node) else without_body(node))
+        # without_body shares the attributes, but a clone has its own.
+        for key in ("declaration_id", "export", "export_core"): form.attrs.pop(key, None)
+        return form
 
     def _declare(self):
         exported = {symbol for symbol in self.public.values() if symbol in self.nodes}
@@ -176,7 +203,7 @@ def written(ty):
 
 def compiled_by_importers(node):
     """Whether a call from another module makes a copy of the function, so that its body is needed there."""
-    if node.kind != "fn" or "constant" in node.attrs: return True
+    if node.kind != "fn" or "constant" in node.attrs or node.attrs.get("mut_return"): return True
     return any(p.attrs["comptime"] or p.attrs["type"].name == "fn" and p.attrs["type"].size != "own"
                for p in node.attrs["params"]) or bool(node.attrs.get("trait_default") or node.attrs.get("trait_generic"))
 

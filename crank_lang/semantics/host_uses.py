@@ -58,6 +58,9 @@ class HostUses:
 
     def _scan(self, function):
         ir, uses, edges = self.ir, {}, []
+        if function.value in ir.imported:
+            # What its module found already holds the uses of everything it calls.
+            return {use: (function.value, function) for use in ir.imported[function.value].host}, []
         pending = list(reversed(function.children))
         while pending:
             node = pending.pop()

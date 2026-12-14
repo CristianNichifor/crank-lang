@@ -64,6 +64,8 @@ class ProgramIR:
     c_library: str = "module"  # the prefix of the C names that module.h generates
     module_names: tuple = ()  # by module number, for names in emitted C (stable_names.py)
     made_names: dict = field(default_factory=dict)  # generated name -> what it was made from
+    imported: dict = field(default_factory=dict)  # function checked in its own module -> ImportedFunction (interface_facts.py)
+    copies: tuple = ()  # what each specialisation was made from, for the limit on a whole program
 
     @property
     def exports(self):
@@ -140,7 +142,7 @@ class Lowerer:
         }
         self._transfer_owned_functions = _owned_entry
         self.data = checker.data.fork()
-        self.ir = ProgramIR(native_providers=copy.deepcopy(checker.native_providers), records=copy.deepcopy(checker.records), contexts=copy.deepcopy(checker.contexts), c_library=checker.c_library)
+        self.ir = ProgramIR(native_providers=copy.deepcopy(checker.native_providers), records=copy.deepcopy(checker.records), contexts=copy.deepcopy(checker.contexts), c_library=checker.c_library, imported=checker.imported)
         # Generic definitions may disappear during specialization. Preserve their
         # target restrictions before erasing source declarations and bodies.
         from crank_lang.tooling.compiler_profile import phase
@@ -519,6 +521,7 @@ class Lowerer:
         if self.data.concrete:
             self.data.check_storage_depth(program)
         checked = Checker(program, _analysis_reuse=self._function_reuse)
+        checked.imported = self.ir.imported
         with phase("specialization checking"):
             errors = checked.check()
         if errors:
@@ -580,6 +583,7 @@ class Lowerer:
         self.ir.module_names = self.checker.module_names
         self.ir.made_names = self.checker.made_names | {
             instance.name: repr(Ty(name, args=arguments)) for (name, arguments), instance in self.data.instances.items()}
+        self.ir.copies = tuple(repr(key) for key in self.specializations if key[1])
         from crank_lang.frontend.key_policies import validate_effects
         validate_effects(self.ir)
         from crank_lang.ir.ir_verify import verify_ir

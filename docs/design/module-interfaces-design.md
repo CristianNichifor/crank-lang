@@ -1,6 +1,6 @@
 # Module interfaces: check a module against its imports' interfaces (design)
 
-Status: proposal, 2026-12-13; slices A, B and C are built. The direction is approved (language direction plan, item 8);
+Status: proposal, 2026-12-13; slices A, B, C and the first part of D are built. The direction is approved (language direction plan, item 8);
 section 11 is open. Line numbers and measurements are for commit 624983f1.
 
 **Recommendation.** Write one interface per module: the checked declarations plus the
@@ -220,7 +220,7 @@ Sizes are estimates in lines of Python, without tests.
 | A (shipped) | Scan each emitted body once | one scan per text (counted); C byte-identical on the corpus; the table of section 1 measured again | 5 to 20 |
 | B (done) | Names from module paths, and the common C header split per unit (below) | a new import in main compiles only main's C unit and the new module; counts in the programs gate do not rise. All emitted C changes once | 150 to 250 |
 | C | Interface writer and `crank api`, no reuse | golden text for five core modules; the one-edit-per-fact tests on hashes; hash stable under reordering and comments. Report how often past commits to core/ changed inferred facts | 500 to 700 |
-| D | Check a module against interfaces, in one process | same diagnostics as today on tests/pass and tests/reject; the checker cannot reach a foreign tree | 900 to 1,300 |
+| D (first part done) | Check a module against interfaces, in one process | same diagnostics as today on tests/pass and tests/reject; the checker cannot reach a foreign tree | 900 to 1,300 |
 | E | Store on disk for `crank check` | body edit in the 42-module project: 1 module parsed and checked; signature edit: 2; random edit test; `--verify-cache` | 300 to 450 |
 | F | Lowering and analyses per module, instances stored | same IR as a clean build; body edit lowers 1 module | 800 to 1,200 |
 | G | C per module, program step | same C as a clean build; body edit emits 1 module; remove the three sessions | 500 to 700 |
@@ -286,6 +286,20 @@ spellings. Squash commits are left out, because their parts are counted.
 
 The sample is small and recent: the language changed too much to read more. Most of
 `core:` is generic, so its edits count as changed bodies.
+
+**What slice D has so far.** `crank_lang/incremental/module_store.py` checks one module at a time
+in one process. No command uses it yet; slice E puts it on disk and behind `crank check`.
+
+- A unit is the module's own tree and the declarations it can reach in the interfaces of its
+  imports. A function of another module has no body there, only facts: `ProgramIR.imported`.
+- The store answers only "no fault". After any fault or warning it runs the ordinary check,
+  so a message never comes from the new path. The tests compare the first fault all the same.
+- A module keeps its number for the life of the store. That is enough for one process; on
+  disk, slice E must write the stable names.
+- Two facts were missing in slice C: whether a key policy may call a function (E185), and the
+  body of a function that returns `mut`, which every caller expands in place.
+- These programs are still checked whole: C declarations, `own fn`, `spawn`, a `[permissions]`
+  table, and any warning. They are the rest of slice D.
 
 Each slice lands alone. D is the risky one: if it cannot match today's diagnostics, stop after C.
 
