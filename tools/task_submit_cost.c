@@ -14,7 +14,7 @@ int main(int argc, char **argv) {
         for (int r = 0; r < rounds; r++) {
             frame frames[8]; uni_task *tasks[8];
             for (int i = 0; i < batch; i++) { frames[i] = (frame){{work, 0}, (uni_u64)(r + i), 0}; tasks[i] = &frames[i].task; }
-            uni_task_group(tasks, batch);
+            uni_task_group(tasks, batch, 1);
             for (int i = 0; i < batch; i++) sink += frames[i].result;
         }
         double pooled = (now() - start) / rounds;

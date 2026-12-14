@@ -1,0 +1,6 @@
+// expect: E103
+// A cast does not make an executor: it would be a right to use threads.
+
+error Error { include task.Error }
+
+fn main() { let executor = 1 as task.Executor }

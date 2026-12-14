@@ -1,0 +1,19 @@
+// expect: E172
+// A mut capture is a mut argument.
+import "base:mem"
+
+error Error { include task.Error, include mem.Error }
+
+fn apply(f: ref fn(i64) -> i64, x: i64) -> i64 { return f(x) }
+
+fn work() -> Error!void {
+    mut heap = system_allocator()
+    mut xs = try buffer_fill(mut heap, 8, 1 as u8)
+    mut n: i64 = 1
+
+    try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
+        let a = try spawn tasks, apply(fn [mut n](x) { n += x return x }, 2)
+        print(n)
+    }
+}
+fn main() { work() catch |e| print(error_message(e)) }

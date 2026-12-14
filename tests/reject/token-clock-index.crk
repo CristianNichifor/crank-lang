@@ -1,0 +1,6 @@
+// expect: E103
+// An index reads the number of the clock.
+fn main(host: Host) {
+    let values = [2]i64 { 10, 20 }
+    print(values[time.monotonic(host)])
+}

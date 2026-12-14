@@ -84,7 +84,7 @@ def check_base(checker, declaration, base):
     elif base.name == "fn": reason = "a function"
     elif base.name in {"void", "Type"}: reason = "not a runtime value type"
     elif base.name in checker.contexts: reason = "a context"
-    elif checker.capability_type(base) or base.size in {"task.Cancel", "time.Clock"}: reason = "a capability token"
+    elif checker.capability_type(base) or base.size in {"task.Cancel", "task.Executor", "time.Clock"}: reason = "a capability token"
     if reason is not None:
         checker.fail("E402", f"The base of distinct type {checker.display(declaration)} is {reason}", declaration,
                      "Views carry origins and tokens carry authority; neither gets a second name.")

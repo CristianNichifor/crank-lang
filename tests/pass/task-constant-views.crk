@@ -1,0 +1,47 @@
+// A constant lives as long as the program, so a task may have a view of it, and so may a local,
+// a record and the caller of a function.
+error Error { include task.Error }
+const BYTES: [8]u8 = [8]u8 { 1, 2, 3, 4, 5, 6, 7, 8 }
+const STEPS: [3]i64 = [3]i64 { 10, 20, 30 }
+type Both { bytes: []u8, steps: []i64 }
+
+fn total(bytes: []u8) -> u64 {
+    mut sum: u64 = 0
+    for round in 0..800 { for byte in bytes { sum += byte as u64 } }
+    return sum
+}
+
+fn walked(steps: []i64) -> i64 {
+    mut sum: i64 = 0
+    for round in 0..800 { for step in steps { sum += step } }
+    return sum
+}
+
+fn upper() -> []u8 { return BYTES[4..8] }
+
+fn some(first: bool) -> []i64 {
+    if first { return STEPS[0..1] }
+    return STEPS[1..3]
+}
+
+fn both() -> Both { return Both { bytes: BYTES[0..2], steps: STEPS[0..2] } }
+
+fn weight(pair: Both) -> i64 { return walked(pair.steps) + total(pair.bytes) as i64 }
+
+fn work(host: ref Host) -> Error!void {
+    try task_scope tasks = task.scope(task.parallel(host), task.Policy.join_all) {
+        let a = try spawn tasks, total(BYTES[0..4])
+        let b = try spawn tasks, total(BYTES)
+        let c = try spawn tasks, total(upper())
+        let d = try spawn tasks, walked(some(false))
+        let e = try spawn tasks, weight(both())
+        print(try task.join(move a), try task.join(move b), try task.join(move c))
+        print(try task.join(move d), try task.join(move e))
+    }
+    let middle = BYTES[2..4]
+    mut pair = both()
+    pair = Both { bytes: BYTES[7..8], steps: STEPS[2..3] }
+    print(middle[0], total(middle), weight(pair))
+}
+
+fn main(host: Host) { work(ref host) catch |e| print(error_message(e)) }

@@ -1,0 +1,17 @@
+// expect: E172
+// The element of a loop is lent like any place.
+
+error Error { include task.Error }
+
+type Pair { left: Buffer(u8), right: Buffer(u8), n: i64 }
+fn clear(xs: mut Buffer(u8)) -> u64 { for i in 0..xs.len { xs[i] = 0 } return 1 }
+
+fn go(rows: mut Buffer(Pair)) -> Error!void {
+    for mut row in rows {
+        try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
+            let a = try spawn tasks, clear(mut row.left)
+            row.left[0] = 4
+        }
+    }
+}
+fn main() { print(1) }

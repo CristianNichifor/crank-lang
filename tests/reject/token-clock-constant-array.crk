@@ -1,0 +1,6 @@
+// expect: E708
+const CLOCKS: [2]time.Clock = [2]time.Clock { repeat 1 }
+
+fn main() {
+    print(time.now(CLOCKS[0]) > 0)
+}

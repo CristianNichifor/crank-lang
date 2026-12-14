@@ -8,7 +8,7 @@ A folded value follows its type: int or bool, str for a str or a []u8, a tuple
 of elements for an array, a tuple of field values in declaration order for a
 record, and (tag, payload) for an enum.
 """
-from crank_lang.frontend.frontend import BOOL, STRING, VOID, Fault, Node, _evaluate_constant, _string_literal, is_id
+from crank_lang.frontend.frontend import BOOL, STRING, VOID, Fault, Node, _evaluate_constant, _string_literal, is_id, is_token
 from crank_lang.integer_types import LANGUAGE_INTEGERS
 
 BYTES = "slice"
@@ -84,7 +84,7 @@ def fold_all(checker):
         if is_text(ty):
             if node.kind == "call" and node.children[0].value == "view" and len(node.children) == 2: node = node.children[1]
             if _string_literal(node): return node.value
-        elif ty == BOOL or ty.name in LANGUAGE_INTEGERS and not is_id(ty):
+        elif ty == BOOL or ty.name in LANGUAGE_INTEGERS and not is_token(ty):
             return _evaluate_constant(node, ty, {}, None)
         elif ty.name == "array" and node.kind == "array":
             return tuple(value(item, ty.elem) for item in node.children)

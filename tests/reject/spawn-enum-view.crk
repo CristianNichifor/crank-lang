@@ -1,0 +1,22 @@
+// expect: E172
+// The view is inside an enum that moved to the task.
+import "base:mem"
+
+error Error { include task.Error, include mem.Error }
+
+fn total(text: []u8) -> u64 { mut s: u64 = 0 for b in text { s += b as u64 } return s }
+
+enum Next { Line([]u8) End }
+fn of_next(x: Next) -> u64 { match x { Next.Line(t) { return total(t) } Next.End { return 0 } } }
+fn work() -> Error!void {
+    mut heap = system_allocator()
+    mut xs = try buffer_fill(mut heap, 8, 1 as u8)
+    mut n: i64 = 1
+    let t = view(xs)
+    let l = Next.Line(t)
+    try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
+        let a = try spawn tasks, of_next(move l)
+        xs[0] = 1
+    }
+}
+fn main() { work() catch |e| print(error_message(e)) }

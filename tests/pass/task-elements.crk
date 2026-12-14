@@ -1,0 +1,38 @@
+// Two tasks may each change an element of one array, when both indices are constants that differ.
+import "base:mem"
+error Error { include task.Error, include mem.Error }
+const LAST: usize = 3
+type Cell { sum: i64, rounds: i64 }
+
+fn count(slot: mut i64, step: i64) {
+    for i in 0..1500 { slot += step }
+}
+
+fn mark(cell: mut Cell, step: i64) {
+    for i in 0..1500 { cell.sum += step cell.rounds += 1 }
+}
+
+fn work(host: ref Host) -> Error!void {
+    mut heap = system_allocator()
+    mut sums = [2]i64 { 0, 0 }
+    mut more = try buffer_fill(mut heap, 4, 0 as i64)
+    mut cells = [2]Cell { Cell { sum: 0, rounds: 0 }, Cell { sum: 5, rounds: 0 } }
+    mut grid = [2][2]i64 { [2]i64 { 0, 0 }, [2]i64 { 0, 0 } }
+    try task_scope tasks = task.scope(task.parallel(host), task.Policy.join_all) {
+        let a = try spawn tasks, count(mut sums[0], 1)
+        let b = try spawn tasks, count(mut sums[1], 2)
+        let c = try spawn tasks, count(mut more[2], 3)
+        let d = try spawn tasks, count(mut more[LAST], 4)
+        let e = try spawn tasks, count(mut cells[0].sum, 5)
+        let f = try spawn tasks, count(mut cells[0].rounds, 6)
+        let g = try spawn tasks, mark(mut cells[1], 7)
+        let h = try spawn tasks, count(mut grid[1][0], 8)
+        let i = try spawn tasks, count(mut grid[1][1], 9)
+        grid[0][1] = 1
+        print(more.len, more[0], grid[0][1])
+    }
+    print(sums[0], sums[1], more[2], more[3])
+    print(cells[0].sum, cells[0].rounds, cells[1].sum, cells[1].rounds, grid[1][0], grid[1][1])
+}
+
+fn main(host: Host) { work(ref host) catch |e| print(error_message(e)) }

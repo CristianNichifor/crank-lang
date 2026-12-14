@@ -39,6 +39,14 @@ pub type AnywhereCap {
     private rights: u32
 }
 
+// A token that several tasks may borrow at once, because using it changes
+// nothing that another user of it sees: a directory is only a place to start a
+// path from, and each listing has a position of its own. A stream and an open
+// file have a position, so a task that borrows one has it alone.
+pub(package) trait Shareable {}
+impl Shareable for DirCap {}
+impl Shareable for AnywhereCap {}
+
 pub type Host {
     stdin: Stream,
     stdout: Stream,

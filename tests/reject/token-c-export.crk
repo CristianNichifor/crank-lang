@@ -1,0 +1,7 @@
+// expect: E325
+// C cannot give an executor.
+export extern "C" fn start(executor: task.Executor) -> i64 { return 1 }
+
+fn main() {
+    print("no executor")
+}

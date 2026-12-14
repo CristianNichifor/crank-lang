@@ -74,9 +74,9 @@ fn quiet(id: i64, work: i64) -> i64 {
     return spin(work) + value.id - id
 }
 
-fn locals() -> Error!i64 {
+fn locals(executor: task.Executor) -> Error!i64 {
     mut total: i64 = 0
-    try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
+    try task_scope tasks = task.scope(executor, task.Policy.join_all) {
         let a = try spawn tasks, local(1, 4000)
         let b = try spawn tasks, local(2, 900)
         let c = try spawn tasks, local(3, 20)
@@ -85,9 +85,9 @@ fn locals() -> Error!i64 {
     return total
 }
 
-fn nested() -> Error!i64 {
+fn nested(executor: task.Executor) -> Error!i64 {
     mut total: i64 = 0
-    try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
+    try task_scope tasks = task.scope(executor, task.Policy.join_all) {
         let a = try spawn tasks, boxed(4, 4000)
         let b = try spawn tasks, slotted(5, 900)
         let c = try spawn tasks, listed(6, 200)
@@ -98,9 +98,9 @@ fn nested() -> Error!i64 {
 }
 
 // Only the loud task leaves the pool: the batch around it stays together.
-fn mixed() -> Error!i64 {
+fn mixed(executor: task.Executor) -> Error!i64 {
     mut total: i64 = 0
-    try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
+    try task_scope tasks = task.scope(executor, task.Policy.join_all) {
         let a = try spawn tasks, quiet(1, 3000)
         let b = try spawn tasks, local(9, 20)
         let c = try spawn tasks, quiet(2, 900)
@@ -109,13 +109,15 @@ fn mixed() -> Error!i64 {
     return total
 }
 
-fn main() {
-    print("locals", locals() catch -1)
-    print("nested", nested() catch -1)
-    print("mixed", mixed() catch -1)
+fn main(host: Host) {
+    let executor = task.parallel(host)
+    print("locals", locals(executor) catch -1)
+    print("nested", nested(executor) catch -1)
+    print("mixed", mixed(executor) catch -1)
 }
 
-test "the results do not depend on the pool" {
-    assert_eq(locals() catch -1, 14745)
-    assert_eq(mixed() catch -1, 11745)
+test "the results do not depend on the pool" (host: Host) {
+    let executor = task.parallel(host)
+    assert_eq(locals(executor) catch -1, 14745)
+    assert_eq(mixed(executor) catch -1, 11745)
 }

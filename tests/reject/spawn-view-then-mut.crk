@@ -1,0 +1,20 @@
+// expect: E172
+// One task reads what the other would change.
+import "base:mem"
+
+error Error { include task.Error, include mem.Error }
+
+fn total(text: []u8) -> u64 { mut s: u64 = 0 for b in text { s += b as u64 } return s }
+fn clear(xs: mut Buffer(u8)) -> u64 { for i in 0..xs.len { xs[i] = 0 } return 1 }
+
+fn work() -> Error!void {
+    mut heap = system_allocator()
+    mut xs = try buffer_fill(mut heap, 8, 1 as u8)
+    mut n: i64 = 1
+
+    try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
+        let a = try spawn tasks, total(view(xs))
+        let b = try spawn tasks, clear(mut xs)
+    }
+}
+fn main() { work() catch |e| print(error_message(e)) }

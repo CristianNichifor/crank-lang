@@ -2378,7 +2378,7 @@ class CBackend(NativeBoundsFacts):
 
         Its callee makes no observable effect (task_forms.parallel_safe): it may allocate from the
         system heap and return an owned value, so the result is the same on any thread. A read-only
-        parameter, such as a ref capture of a closure specialisation, travels as a const pointer into
+        or mut parameter, such as a capture of a closure specialisation, travels as a pointer into
         the caller's frame, which outlives the task. The frame lives in the caller's block, which waits for
         the task before any statement that can leave it (the task_wait attribute)."""
         call = n.children[0]
@@ -2387,14 +2387,17 @@ class CBackend(NativeBoundsFacts):
         ty = n.attrs["resolved"]
         params = [p.attrs["type"] for p in fn.attrs["params"]]
         readonly = [bool(p.attrs.get("readonly")) for p in fn.attrs["params"]]
-        values = [self.readonly_address(arg, param) if by_address else self.adapt(self.expr(arg), self.ty(arg), param)
-                  for arg, param, by_address in zip(args, params, readonly)]
+        lent = [p.attrs["mutable"] for p in fn.attrs["params"]]
+        values = [self.lent_address(arg.children[0], param) if mutable else self.readonly_address(arg, param) if by_address
+                  else self.adapt(self.expr(arg), self.ty(arg), param)
+                  for arg, param, by_address, mutable in zip(args, params, readonly, lent)]
         local = self.fresh(n.value)
         frame = self.fresh("task_frame")
         key = sha256(f"{self.lines[0].partition(LINE_MARK)[0]}|{frame}".encode()).hexdigest()[:12]
         symbol = self.function_symbols[name]
-        fields = "".join(f" const {self.ctype(param)} *a{i};" if by_address else f" {self.ctype(param)} a{i};"
-                         for i, (param, by_address) in enumerate(zip(params, readonly)))
+        fields = "".join(f" const {self.ctype(param)} *a{i};" if by_address else
+                         f" {self.ctype(param)} *a{i};" if mutable and param.name != "slice" else f" {self.ctype(param)} a{i};"
+                         for i, (param, by_address, mutable) in enumerate(zip(params, readonly, lent)))
         def call(arguments):
             passed = (self.passed_argument(fn, p, argument) for p, argument in zip(fn.attrs["params"], arguments))
             return self.internal_call(name, f"{symbol}({', '.join(passed)})")
@@ -2412,19 +2415,26 @@ class CBackend(NativeBoundsFacts):
         self.line("#else")
         self.line(f"{local} = {call(values)};")
         self.line("#endif")
-        for value, param, by_address in zip(values, params, readonly):
-            if not by_address: self.clear(value, param)  # the frame or the callee owns a moved argument now
+        for value, param, by_address, mutable in zip(values, params, readonly, lent):
+            if not by_address and not mutable: self.clear(value, param)  # the frame or the callee owns a moved argument now
         self.env[n.value] = local
-        self.__dict__.setdefault("task_frames", {})[n.value] = (frame, local)
+        self.__dict__.setdefault("task_frames", {})[n.value] = (frame, local, self.env[n.attrs["task_parallel"]])
+
+    def lent_address(self, node, target):
+        """What a mut parameter takes: the address of the place, or a descriptor of a slice."""
+        if target.name == "slice": return self.temporary(target, self.expr(node) if node.kind == "slice" else self.place(node))
+        pointer = self.fresh("lent")
+        self.line(f"{self.ctype(target)} *{pointer} = &({self.place(node)});")
+        return pointer
 
     def task_wait(self, handles):
         """Runs the consecutive spawns of one batch: a single submission, then their results."""
         frames = [self.task_frames.pop(handle) for handle in handles]
         group = self.fresh("task_group")
         self.line("#if UNI_THREADS")
-        self.line(f"uni_task *{group}[] = {{{', '.join(f'&{frame}.task' for frame, _ in frames)}}};")
-        self.line(f"uni_task_group({group}, {len(frames)});")
-        for frame, local in frames:
+        self.line(f"uni_task *{group}[] = {{{', '.join(f'&{frame}.task' for frame, _, _ in frames)}}};")
+        self.line(f"uni_task_group({group}, {len(frames)}, {frames[0][2]});")
+        for frame, local, _ in frames:
             self.line(f"{local} = {frame}.result;")
         self.line("#endif")
 

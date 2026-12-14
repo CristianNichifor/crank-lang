@@ -1,0 +1,20 @@
+// expect: E172
+// The reference came through a function.
+import "base:mem"
+
+error Error { include task.Error, include mem.Error }
+
+type Pair { left: Buffer(u8), right: Buffer(u8), n: i64 }
+fn total(text: []u8) -> u64 { mut s: u64 = 0 for b in text { s += b as u64 } return s }
+fn of_ref(b: ref Buffer(u8)) -> u64 { return total(view(b)) }
+fn make(v: u8) -> Error!Buffer(u8) { mut heap = system_allocator() return try buffer_fill(mut heap, 8, v) }
+
+fn left(p: ref Pair) -> ref Buffer(u8) { return ref p.left }
+fn work() -> Error!void {
+    mut p = Pair { left: try make(1), right: try make(2), n: 3 }
+    try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
+        let a = try spawn tasks, of_ref(left(p))
+        p.left[0] = 1
+    }
+}
+fn main() { work() catch |e| print(error_message(e)) }

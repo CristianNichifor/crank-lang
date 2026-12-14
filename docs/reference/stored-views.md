@@ -36,7 +36,7 @@ pinned by `crank_lang/semantics/origins.py` (slice 2, below).
 - A view field is initialised from a slice binding `s`, `s[a..b]` or
   `s[a..]`, or from an array local through a slice, `a[0..]` (a bare array
   name is a value copy, so it is E714). A `[]u8` field also takes a string
-  literal or `view(s)` of any `str`, whose bytes are static and pin nothing. A `mut []T` field needs mutable
+  literal or `view(s)` of any `str`, or a slice of a constant, `TABLE[a..b]`, whose bytes are static and pin nothing. A `mut []T` field needs mutable
   storage: a `mut []T` parameter or a `mut` local (E714). Temporaries
   such as call results are E714.
 - A view-carrying record is not stored in an array or buffer (E713), in an
