@@ -128,6 +128,54 @@ fn rebuild(comptime T:Type, set:mut Set(T), extra:usize)->mem.Error!void {
                     self.refuse(self.program(make + f''' mut t=Table{{rows:try buffer(u8,mut a,4),count:0}} mut space=allocator_of(mut t.rows)
                         {change} let b=try buffer(u8,mut space,1)'''), 'E172', 'Cannot change or move t while space, the allocator of its storage, is live')
 
+    # The operands of a call or an assignment are complete before it changes anything.
+    ROW = '''import "base:mem"
+error Error { include mem.ArenaError }
+type Held {rows:Buffer(Buffer(u8))}
+fn made(rows:mut Buffer(Buffer(u8)), row:Buffer(u8), n:usize)->Error!Buffer(Buffer(u8)) {
+    mut space=allocator_of(mut rows) mut next=try buffer_reserve(Buffer(u8),mut space,n) buffer_push(mut next,move row) catch { fail(Error.OutOfMemory) } return move next
+}
+fn size(p:mut Allocator)->Error!usize { let b=try buffer(u8,mut p,3) return b.len }
+fn both(rows:mut Buffer(Buffer(u8)), p:mut Allocator)->Error!void { let old=buffer_replace(mut rows,0,try buffer(u8,mut p,1)) }
+fn pushed(rows:mut Buffer(Buffer(u8)), row:Buffer(u8))->Error!usize { try buffer_push(mut rows,move row) return rows.len }
+fn copied(p:mut Allocator, s:[]u8)->Error!Buffer(u8) { return try clone(mut p,s) }
+fn sum(a:usize, b:usize)->usize { return a+b }
+'''
+
+    def test_the_last_use_may_be_inside_the_change(self):
+        for kind, make in PROVIDERS:
+            for change, result in (
+                    ('try buffer_push(mut rows,try copied(mut space,"abc"))', 23), ('let old=buffer_replace(mut rows,0,try copied(mut space,"abcd"))', 14),
+                    ('mut h=Held{rows:move rows} mut own=allocator_of(mut h.rows) h.rows=try made(mut rows2,try buffer(u8,mut own,6),2) return (h.rows.len*10+h.rows[0].len) as i32', 16),
+                    ('let old=buffer_replace(mut rows,try size(mut space)-3,try copied(mut space,"abcd"))', 14),
+                    ('mut i:usize=0 while i<3 { mut near=allocator_of(mut rows) try buffer_push(mut rows,try copied(mut near,"abc")) i+=1 } let c=1', 43)):
+                held = '' if 'near' in change else 'mut space=allocator_of(mut rows) '
+                body = (make + ' mut rows=try buffer_reserve(Buffer(u8),mut a,4) try buffer_push(mut rows,try buffer(u8,mut a,1)) mut rows2=try buffer_reserve(Buffer(u8),mut a,1) '
+                        + held + change + ('' if 'return' in change else ' return (rows.len*10+rows[rows.len-1].len) as i32'))
+                with self.subTest(provider=kind, change=change): self.compare(self.ROW + 'fn work()->Error!i32 { ' + body + ' }\nexport extern "C" fn probe()->i32 { return work() catch -1 }\n', result)
+
+    def test_a_use_beside_or_after_the_change_holds_the_owner(self):
+        for kind, make in PROVIDERS:
+            for change in (
+                    'try buffer_push(mut rows,try copied(mut space,"abc")) let c=try buffer(u8,mut space,1)',
+                    'for i in 0..2 { try buffer_push(mut rows,try copied(mut space,"abc")) }',
+                    'try both(mut rows,mut space)',
+                    'let n=sum(try pushed(mut rows,try copied(mut space,"abc")),try size(mut space))',
+                    'let n=sum(try size(mut space),try pushed(mut rows,try buffer(u8,mut heap2,1)))',
+                    'let n=try size(mut space)+try pushed(mut rows,try buffer(u8,mut heap2,1))',
+                    'for i in 0..2 { defer drop(mut rows) if i==1 { break } } let c=try buffer(u8,mut space,1)',
+                    'if try size(mut space)==3 { try buffer_push(mut rows,try copied(mut space,"abc")) let c=try buffer(u8,mut space,1) }'):
+                with self.subTest(provider=kind, change=change):
+                    self.refuse(self.ROW + 'fn drop(rows:mut Buffer(Buffer(u8))) { let row=buffer_pop(mut rows) catch { return } }\nfn work()->Error!void { mut heap2=system_allocator() ' + make.replace('let ', '')
+                                + ' mut rows=try buffer_reserve(Buffer(u8),mut a,1) mut space=allocator_of(mut rows) ' + change + ' }\nfn main() {}\n', 'E172', 'Cannot change or move rows while space')
+
+    def test_the_example_of_the_specification(self):
+        example = next(part for part in (ROOT / 'SPEC.md').read_text().split('```') if 'fn add_name' in part)
+        for kind, make in PROVIDERS:
+            with self.subTest(provider=kind):
+                self.compare(ERRORS + example + 'fn work()->Error!i32 { ' + make + ' mut names=try buffer_reserve(Buffer(u8),mut a,2) try add_name(mut names,"abc") '
+                             'try add_name(mut names,"de") return (names.len*10+names[1].len) as i32 }\nexport extern "C" fn probe()->i32 { return work() catch -1 }\n', 22)
+
     def test_the_owner_must_be_lent_with_mut(self):
         for body, code, message in (
                 ('mut space=allocator_of(b)', 'E111', 'explicit mut owner'),

@@ -2912,7 +2912,8 @@ fn add_name(names: mut Buffer(Buffer(u8)), name: []u8) -> Error!void {
 
 The result is an `Allocator` local. It allocates and frees and does nothing else:
 it cannot reset or end an arena. The owner is lent with `mut`; until the last use
-of `space` it cannot be changed, moved or dropped (E172), but it can be read. What
+of `space` it cannot be changed, moved or dropped (E172), but it can be read. In the
+example the copy is made before the push starts, so the push is after the last use. What
 `space` allocates depends on the arena of the owner, also through calls, and a task
 that uses it uses that arena. Effect reports count it as an allocation.
 Provider resource effects are tracked separately from owner lifetime provenance.

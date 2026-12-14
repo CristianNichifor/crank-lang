@@ -45,6 +45,8 @@ class Origins:
         self.live = set()
         self.guards, self.pinned, self.given, self.kept_temporaries = set(), set(), set(), set()
         self.waiting = set()
+        self.statement = None  # the one being checked
+        self.calling = None  # the call or assignment in it that changes a place
         self.rebinding = False  # in the value of an assigned field that holds views
         self.forced_loans = set()
         self.returned = set()
@@ -259,7 +261,7 @@ class Origins:
         result = set(self.forced_loans)
         for identity in self.live & self.active:
             if identity == through: continue
-            if identity in self.allocator_owners: result |= self.allocator_owners[identity]
+            if identity in self.allocator_owners and not self.allocated_before(identity): result |= self.allocator_owners[identity]
             # A view-carrying record pins its sources whether or not its
             # scalar fields are mutable; writes through the record itself pass.
             if identity in self.views and (identity in self.view_records or not self.info[identity]["mutable"]) and identity not in self.parents and identity not in self.path_views:
@@ -269,6 +271,27 @@ class Origins:
                 if not writable:
                     result.update(roots)
         return result
+
+    def allocated_before(self, identity):
+        """Whether the calls through this allocator_of local all end before the call or assignment being
+        checked changes anything: its operands make them, as in buffer_push(mut rows, try clone(mut space,
+        row)), in any order of evaluation, and nothing after it uses the local."""
+        call, statement = self.calling, self.statement
+        if call is None or "body" in statement.attrs: return False
+        if identity in effective_live(self.ir, {*statement.attrs["live_after"], *statement.attrs["deferred_live"]}): return False
+        inside = {id(name) for name, nested in self.named(identity, call) if nested}
+        # A deferred call is checked at an exit, which is not the statement that holds it.
+        return bool(inside) and inside == {id(name) for name, _ in self.named(identity, statement)}
+
+    @staticmethod
+    def named(identity, root):
+        """The names of a binding in an expression or a statement, each with whether a call below root takes it."""
+        pending = [(child, False) for child in expression_children(root)]
+        while pending:
+            node, nested = pending.pop()
+            if node.kind == "name" and node.attrs.get("binding") == identity: yield node, nested
+            nested = nested or node.kind == "call"
+            pending += ((child, nested) for child in expression_children(node))
 
     def node_path(self, node):
         # The binding and field path a read or write of node reaches, or None
@@ -357,7 +380,7 @@ class Origins:
         if self.enforce:
             for identity in sorted(self.live & self.active & self.allocator_owners.keys() - {through}):
                 held = sorted(root for root in roots & self.allocator_owners[identity] if root >= 0)
-                if held:
+                if held and not self.allocated_before(identity):
                     self.fail("E172", f"Cannot change or move {self.info[held[0]]['name']} while {self.info[identity]['name']}, the allocator of its storage, is live", node,
                               "Finish the calls that allocate through it first, or make it again after this change.")
         if self.enforce and roots & (self.loans(self.place_identity(node)) | self.kept_temporaries | self.waiting | (borrowed - self.excused(roots & borrowed, node, self.held_partial))
@@ -556,7 +579,9 @@ class Origins:
             actual_origins.append(roots)
             if mutable:
                 self.require_writable_redirect(actual)
+                outer_calling, self.calling = self.calling, node
                 self.check_write(roots, seen_held, seen_writes, actual)
+                self.calling = outer_calling
                 if span: span_writes.update(roots - writes)
                 place = self.node_path(actual) if self.field_argument(actual) else None
                 for root in roots:
@@ -865,7 +890,7 @@ class Origins:
             given |= self.given
             self.pinned = self.pinned - given
             self.given, self.kept_temporaries = set(), outer_temporaries.copy()
-            self.live = self.live_at(node)
+            self.live, self.statement = self.live_at(node), node
             if self.enforce and (tasks is not None or "task_parallel" in node.attrs): tasks = self.end_task_batch(node, tasks or [])
             if node.kind == "bind" and node.attrs.get("alias_mutable"):
                 self.bind_mutable_alias(node)
@@ -916,7 +941,9 @@ class Origins:
                     # A field that holds views is written where the record is, not where its views point.
                     viewed = left.kind == "member" and self.view_value(left.attrs["resolved"])
                     owner = self.place_identity(left) if viewed else identity
+                    self.calling = node
                     self.check_write({owner} if (viewed or left.kind == "name") and owner in self.view_records else roots, set(), set(), left)
+                    self.calling = None
                     if self.through_element(left): self.assigned = roots, self.node_path(left)
                     self.rebinding = viewed
                     found = self.expression(right)
