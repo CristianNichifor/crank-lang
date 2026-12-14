@@ -33,6 +33,7 @@ in its own state and asks these functions what holds.
 from crank_lang.semantics.liveness import expression_children
 
 EXITS = frozenset({"return", "break", "continue"})
+USIZE_MAX = 2**64 - 1
 # Members that are not stored record fields.
 NOT_FIELDS = frozenset({"len", "cap", "capacity"})
 # Facts that relate lengths and name no index.
@@ -564,17 +565,25 @@ def array_index_proven(proven, index, size, address_taken):
 def exact_step(n, proven):
     """True when `n` is `i += k` and a fact makes `i + k` fit a usize.
 
-    From `i + j < len` with k <= j + 1, `i + k <= len`, and a length fits
-    its type. Every length stays below 2**63 (backend_access), so for a
-    view fact k <= j + 2 also fits: `i + k <= len + 1 <= 2**63`."""
+    Every length stays below 2**63 (backend_access), so under `i + j < len`
+    a step k <= j + 2 fits: `i + k <= len + 1 <= 2**63`. Under `i < L` a step
+    of 1 fits when L itself does: `i <= 18446744073709551615` gives L = 2**64
+    and proves nothing."""
     if not (n.kind == "assign" and n.value == "+=" and proven):
         return False
     target, step = n.children
     binding = index_key(target) if target.kind in {"name", "member"} else None
     if binding is None or step.kind != "literal" or type(step.value) is not int:
         return False
-    return any(fact[1] == binding and not is_floor(fact)
-               and 0 <= step.value <= fact[2] + (1 if isinstance(fact[0], tuple) else 2) for fact in proven)
+    for fact in proven:
+        if fact[1] != binding:
+            continue
+        if not isinstance(fact[0], tuple):
+            if 0 <= step.value <= fact[2] + 2:
+                return True
+        elif fact[0][0] == "limit" and 0 <= step.value <= 1 and fact[0][1] <= USIZE_MAX:
+            return True
+    return False
 
 
 def stepped_facts(n, proven, address_taken):
