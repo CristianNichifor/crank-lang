@@ -168,6 +168,13 @@ static void uni_task_group(uni_task **tasks, unsigned n) {
    before the test, which costs each success an instruction and, in a loop, a
    register. */
 #define UNI_FAILURE_PATH() __asm__ volatile("")
+/* The same where no value is returned beside the code. Wasm then keeps nothing
+   free, and the block would cost every check in a loop two instructions. */
+#ifndef __wasm__
+#define UNI_NATIVE_FAILURE_PATH() UNI_FAILURE_PATH()
+#else
+#define UNI_NATIVE_FAILURE_PATH() ((void)0)
+#endif
 /* Makes the end of a range loop a plain value. Clang looks through it to the
    expression that computed it, and when that is long it compares the index in
    every round instead of counting down. A constant end stays one. */
@@ -512,12 +519,12 @@ static inline uni_i64 uni_monotonic_ns(void) {
 /* A full slab moves to one of next bytes; on failure it stays as it was. The C
    library can remap a large slab, where a copy faults in every page of both.
    Only an allocation and a release keep the counts of a profiled build and the
-   peak of a --memory-limit build, which every backend charges alike; they are
-   out of line, because inline they would cost the reader's caller registers. */
+   peak of a --memory-limit build, which every backend charges alike. Not cold:
+   Clang would compile the copy for size, a byte in each round. */
 #if defined(__wasm__) || defined(UNI_MEMORY_LIMIT) || defined(UNI_ALLOC_PROFILE)
-static __attribute__((unused, noinline, cold)) uni_u8 *uni_grow_input(uni_u8 *data, uni_u64 used, uni_u64 next) {
+static __attribute__((unused)) uni_u8 *uni_grow_input(uni_u8 *data, uni_u64 used, uni_u64 next) {
     uni_u8 *fresh=uni_allocate(next);
-    if (!fresh) return 0;
+    if (!fresh || !data) return fresh;
     for (uni_u64 i=0;i<used;++i) fresh[i]=data[i];
     uni_release(data);
     return fresh;

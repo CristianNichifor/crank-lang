@@ -1,0 +1,6 @@
+# Rises of the Cachegrind gate that the owner accepts, one line each:
+# "PERCENT% [PROGRAM/BUILD BASE] reason". PERCENT is the highest accepted rise
+# over BASE, the full hash of the commit the pull request is compared with. A
+# line counts only against that commit, so it has no effect once dev moves on.
+# Blank lines and lines starting with # are ignored. See docs/guides/ci.md.
+0.30% [expressions/unified-release 162d93bff1bbabf0050c5087a72d0f569a93d19c] one alignment nop before the first whitespace loop, run once per call

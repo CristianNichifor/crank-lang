@@ -149,7 +149,7 @@ def count_edits(source, runtime, loop, key):
     input_copy = literal(source, "    for (uni_u64 i=0;i<used;++i) fresh[i]=data[i];",
                          "input growth byte copy", runtime)
     growth = literal(source, "#if defined(__wasm__) || defined(UNI_MEMORY_LIMIT) || defined(UNI_ALLOC_PROFILE)\n"
-                     "static __attribute__((unused, noinline, cold)) uni_u8 *uni_grow_input(", "input growth by a copy", runtime)
+                     "static __attribute__((unused)) uni_u8 *uni_grow_input(", "input growth by a copy", runtime)
     copies = matches(source, r"\bmemcpy(?=\()", 7, "explicit generated memcpy calls",
                      (runtime[1], len(source)))
     visit_at = line_after(source, source.index("{", loop.start(), loop.end()))
@@ -165,7 +165,7 @@ def count_edits(source, runtime, loop, key):
          "    if (ptr) { ++config_profile_frees; free(ptr); UNI_COUNT_DOWN(uni_live_allocations); }"),
         # Like a -DUNI_ALLOC_PROFILE build: a growth is one allocation and one release, not a realloc.
         (growth.start(), growth.end(), "#if 1\n"
-         "static __attribute__((unused, noinline, cold)) uni_u8 *uni_grow_input("),
+         "static __attribute__((unused)) uni_u8 *uni_grow_input("),
         add_before(source, input_copy, "config_profile_input_growth_copied_bytes += used;"),
         (visit_at, visit_at, loop["indent"] + "    ++config_profile_prior_entry_visits;\n"),
         add_before(source, key, "++config_profile_key_comparisons;"),
@@ -289,7 +289,7 @@ def prepare(dest: Path, tools: dict) -> dict:
     variants = derive_sources(emitter, source)
     dest.mkdir(parents=True, exist_ok=True)
     files = {
-        "module.ir.json": json.dumps(emitter.ir.dump(), indent=2) + "\n",
+        "module.ir.json": json.dumps(emitter.program.dump(), indent=2) + "\n",
         "module.json": json.dumps(manifest, indent=2) + "\n",
     }
     files.update({("module.c" if key == "baseline" else f"{key}.c"): text
