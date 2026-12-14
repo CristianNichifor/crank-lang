@@ -307,9 +307,9 @@ fn main(host: core_host.Host) -> i32 {
     def test_wasi_asks_only_for_the_file_calls_that_are_reached(self):
         source = '''import "core:fs"
 import "core:host" as core_host
-fn size(files: ref core_host.Files) -> usize {
+fn size(anywhere: ref core_host.AnywhereCap) -> usize {
     mut space = system_allocator()
-    let data = fs.read_file(files, mut space, "x") catch return 0
+    let data = fs.read_path(anywhere, mut space, "x") catch return 0
     return data.len
 }
 '''
@@ -319,7 +319,7 @@ fn size(files: ref core_host.Files) -> usize {
                 self.assertEqual({module for module, _ in wasm_imports(binary)}, {WASI_MODULE})
                 return {name for _, name in wasm_imports(binary)}
             self.assertNotIn("path_open", asked("fn main() { print(7) }\n"))
-            self.assertIn("path_open", asked("fn main(host: core_host.Host) { print(size(host.files)) }\n"))
+            self.assertIn("path_open", asked("fn main(host: core_host.Host) { print(size(host.anywhere)) }\n"))
 
     def test_the_float_formatter_stays(self):
         with tempfile.TemporaryDirectory() as directory:

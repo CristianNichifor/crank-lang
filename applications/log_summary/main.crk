@@ -217,8 +217,8 @@ fn print_summary(output: ref core_host.Stream, summary: ref Summary) -> Failure!
     return
 }
 
-fn summarise_file(files: ref core_host.Files, path: []u8) -> Failure!Summary {
-    mut file = try fs.open_read(files, path)
+fn summarise_file(anywhere: ref core_host.AnywhereCap, path: []u8) -> Failure!Summary {
+    mut file = try fs.open_path(anywhere, path)
     defer fs.discard(move file)
     return summarise(mut file)
 }
@@ -240,7 +240,7 @@ fn run(host: mut core_host.Host) -> Failure!void {
         let summary = try summarise(mut host.stdin)
         return print_summary(host.stdout, summary)
     }
-    let summary = try summarise_file(host.files, arguments[0..length])
+    let summary = try summarise_file(host.anywhere, arguments[0..length])
     return print_summary(host.stdout, summary)
 }
 

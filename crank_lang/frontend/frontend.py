@@ -303,8 +303,13 @@ PORTABLE_TRAPS = ("R002", "R004", "R005", "R006", "R010", "R011", "R030", "R031"
 ALLOCATOR_INTRINSICS = {"native_allocator", "system_allocator", "allocator_reserve", "allocator_bytebuf_with_capacity",
                         "allocator_read_stdin", "allocator_read_file"}
 # Host handle primitives behind core.fs and core.io (HOST-ABI.md file_* and read imports).
-HOST_FILE_INTRINSICS = frozenset({"host_file_open", "host_file_read", "host_file_write", "host_file_close", "host_stdin_read",
+HOST_FILE_INTRINSICS = frozenset({"host_path_open", "host_file_sync", "host_dir_create", "host_dir_change", "host_dir_rename", "host_file_read", "host_file_write", "host_file_close", "host_stdin_read",
                                   "host_dir_open", "host_dir_open_file", "host_dir_list"})
+HOST_LEAVES = {"stdin", "stdout", "stderr", "files", "anywhere"}
+def is_host(declaration):
+    """Whether this is the Host record of core.host: the capability type with these fields."""
+    return (declaration.kind == "type" and bool(declaration.attrs.get("capability"))
+            and {f.value for f in declaration.children} == HOST_LEAVES)
 ARENA_INTRINSICS = {"arena", "arena_from_slice", "arena_from_address", "arena_reserve", "arena_remaining", "arena_reset"}
 BUFFER_INDEXED_MUTATION_INTRINSICS = {"buffer_replace", "buffer_swap_remove", "buffer_swap"}
 BUFFER_MUTATION_INTRINSICS = {"buffer_push", "buffer_pop", "buffer_grow", "buffer_append"} | BUFFER_INDEXED_MUTATION_INTRINSICS
@@ -4576,9 +4581,9 @@ class Checker(ViewTypes):
         if name in OS_INTRINSICS:
             return self.os_call(name, args, n)
         if name == "read_host_file":
-            self.fail("E204", "read_host_file is removed", n, "Use fs.read_file(files, mut alloc, path) from core.fs.")
+            self.fail("E204", "read_host_file is removed", n, "Use dir.read_file beneath host.files, or fs.read_path with host.anywhere.")
         if name == "write_host_file":
-            self.fail("E204", "write_host_file is removed", n, "Use fs.write_file(files, path, bytes) or fs.create from core.fs.")
+            self.fail("E204", "write_host_file is removed", n, "Use dir.write_file or dir.replace_file beneath host.files.")
         if name in HOST_FILE_INTRINSICS:
             return self.host_file_call(name, args, n)
         if name in {"read_stdin","write_stdout","write_stderr"}:
@@ -5044,17 +5049,18 @@ class Checker(ViewTypes):
         core.io turn it into their error enums."""
         if not (self.current is not None and self.current.attrs.get("core_module")):
             self.fail("E204", f"{name} is reserved to core.* modules", n, "Use core.fs or core.io with a host capability.")
-        arity = 1 if name in {"host_file_close", "host_stdin_read"} else 2
+        arity = {"host_file_close": 1, "host_file_sync": 1, "host_stdin_read": 1, "host_dir_create": 3, "host_dir_change": 3,
+                 "host_dir_rename": 3}.get(name, 2)
         if len(args) != arity: self.fail("E108", f"{name} expects {arity} argument{'s' if arity != 1 else ''}", n)
         if name == "host_stdin_read": return self.read_into_view(name, args[0])
-        if name == "host_file_open":
-            self.expect_type(Ty("slice", Ty("u8")), self.expr(args[0], readonly_slice=True), args[0])
-            self.expect_type(Ty("i32"), self.expr(args[1]), args[1])
-            return Ty("i32")
-        self.expect_type(Ty("i32"), self.expr(args[0]), args[0])
-        if name in {"host_dir_open", "host_dir_open_file", "host_file_write"}:
-            self.expect_type(Ty("slice", Ty("u8")), self.expr(args[1], readonly_slice=True), args[1])
-        elif name != "host_file_close": return self.read_into_view(name, args[1])
+        if name in {"host_file_read", "host_dir_list"}:
+            self.expect_type(Ty("i32"), self.expr(args[0]), args[0])
+            return self.read_into_view(name, args[1])
+        # The places of the []u8 arguments; the others are i32.
+        texts = {"host_path_open": {0}, "host_dir_rename": {1, 2}}.get(name, {1})
+        for index, arg in enumerate(args):
+            if index in texts: self.expect_type(Ty("slice", Ty("u8")), self.expr(arg, readonly_slice=True), arg)
+            else: self.expect_type(Ty("i32"), self.expr(arg), arg)
         return Ty("i32")
     def read_into_view(self, name, target):
         if target.kind != "prefix" or target.value != "mut":

@@ -13,8 +13,9 @@ import "matching:find"
 import "matching:wildcard"
 import "project:options"
 
-// Searches the files beneath the working directory for a text. It is the only
-// folder the program can open, and it opens it only for reading.
+// Searches a text in the files beneath the working directory, or in the folder
+// or file that the user names. Only that name is opened through host.anywhere:
+// beneath the folder nothing leads out again, and nothing is written.
 
 const HELD_BYTES: usize = 65536
 
@@ -31,6 +32,15 @@ error Failure {
 
 // Standard output in pieces of about HELD_BYTES.
 type Output { held: Buffer(u8) }
+
+// The file with the folder that the user named before it, if any.
+fn say_file(output: mut Output, folder: []u8, file: []u8) -> Failure!void {
+    if folder.len > 0 {
+        try add(mut output, folder)
+        if folder[folder.len - 1] != '/' { try add(mut output, "/") }
+    }
+    return try add(mut output, file)
+}
 
 fn flush(host: ref core_host.Host, output: mut Output) -> Failure!void {
     if output.held.len == 0 { return }
@@ -58,8 +68,8 @@ fn digits_of(digits: mut []u8, value: u64) -> format.Error!usize {
 }
 
 // "file:line:column: " and the line.
-fn say_line(output: mut Output, file: []u8, number: u64, column: u64, line: []u8) -> Failure!void {
-    try add(mut output, file)
+fn say_line(output: mut Output, folder: []u8, file: []u8, number: u64, column: u64, line: []u8) -> Failure!void {
+    try say_file(mut output, folder, file)
     try add(mut output, ":")
     try say_number(mut output, number)
     try add(mut output, ":")
@@ -69,10 +79,12 @@ fn say_line(output: mut Output, file: []u8, number: u64, column: u64, line: []u8
     return try add(mut output, "\n")
 }
 
-fn say_unread(host: ref core_host.Host, output: mut Output, name: []u8, why: fs.Error) -> Failure!void {
+fn say_unread(host: ref core_host.Host, output: mut Output, place: []u8, name: []u8, why: fs.Error) -> Failure!void {
     try flush(host, mut output)
     try io.write_stream(host.stderr, "search: ")
-    try io.write_stream(host.stderr, name)
+    mut line = Output { held: try buffer_reserve(u8, 256) }
+    try say_file(mut line, place, name)
+    try io.write_stream(host.stderr, line.held)
     try io.write_stream(host.stderr, ": ")
     try io.write_stream(host.stderr, view(error_message(why)))
     return try io.write_stream(host.stderr, "\n")
@@ -86,7 +98,7 @@ fn line_start(text: []u8, from: usize, at: usize) -> usize {
 
 // Writes the lines of text that hold the wanted text and returns how many. A file
 // with a NUL is binary and has none.
-fn search_text(host: ref core_host.Host, output: mut Output, wanted: options.Options, file: []u8, text: []u8) -> Failure!u64 {
+fn search_text(host: ref core_host.Host, output: mut Output, wanted: options.Options, folder: []u8, file: []u8, text: []u8) -> Failure!u64 {
     mut lines: u64 = 0
     mut number: u64 = 1
     mut from: usize = 0
@@ -100,7 +112,7 @@ fn search_text(host: ref core_host.Host, output: mut Output, wanted: options.Opt
                 if !wanted.count {
                     let start = line_start(text, from, at)
                     number += find.count_newlines(text[from..start])
-                    try say_line(mut output, file, number, find.count_characters(text[start..at]) + 1, text[start..end])
+                    try say_line(mut output, folder, file, number, find.count_characters(text[start..at]) + 1, text[start..end])
                     if output.held.len >= HELD_BYTES { try flush(host, mut output) }
                     number += 1
                 }
@@ -110,7 +122,7 @@ fn search_text(host: ref core_host.Host, output: mut Output, wanted: options.Opt
         }
     }
     if wanted.count and lines > 0 {
-        try add(mut output, file)
+        try say_file(mut output, folder, file)
         try add(mut output, ":")
         try say_number(mut output, lines)
         try add(mut output, "\n")
@@ -124,15 +136,9 @@ fn read(root: ref core_host.DirCap, file: []u8) -> fs.Error!Buffer(u8) {
     return dir.read_file(root, mut space, at)
 }
 
-fn last_name(file: []u8) -> []u8 {
-    mut start = file.len
-    while start > 0 and file[start - 1] != '/' { start -= 1 }
-    return file[start..file.len]
-}
-
 type Totals { lines: u64, unread: u64 }
 
-fn search_folder(host: ref core_host.Host, root: ref core_host.DirCap, wanted: options.Options) -> Failure!Totals {
+fn search_folder(host: ref core_host.Host, root: ref core_host.DirCap, place: []u8, wanted: options.Options) -> Failure!Totals {
     mut space = system_allocator()
     mut output = Output { held: try buffer_reserve(u8, HELD_BYTES) }
     mut totals = Totals { lines: 0, unread: 0 }
@@ -140,17 +146,17 @@ fn search_folder(host: ref core_host.Host, root: ref core_host.DirCap, wanted: o
     while true {
         match try dir.next_file(root, mut space, mut walk) {
             dir.Found.File { file } {
-                if wanted.name.len > 0 and !wildcard.matches(last_name(file), wanted.name) { continue }
+                if wanted.name.len > 0 and !wildcard.matches(path.last(file), wanted.name) { continue }
                 let text = read(root, file) catch |why| {
                     totals.unread += 1
-                    try say_unread(host, mut output, file, why)
+                    try say_unread(host, mut output, place, file, why)
                     continue
                 }
-                totals.lines += try search_text(host, mut output, wanted, file, text)
+                totals.lines += try search_text(host, mut output, wanted, place, file, text)
             }
             dir.Found.Unread { folder, why } {
                 totals.unread += 1
-                try say_unread(host, mut output, folder, why)
+                try say_unread(host, mut output, place, folder, why)
             }
             dir.Found.End { break }
         }
@@ -159,13 +165,31 @@ fn search_folder(host: ref core_host.Host, root: ref core_host.DirCap, wanted: o
     return totals
 }
 
+// The one file that the user names.
+fn search_file(host: ref core_host.Host, wanted: options.Options) -> Failure!Totals {
+    mut space = system_allocator()
+    let text = try fs.read_path(host.anywhere, mut space, wanted.place)
+    mut output = Output { held: try buffer_reserve(u8, HELD_BYTES) }
+    let lines = try search_text(host, mut output, wanted, "", wanted.place, text)
+    try flush(host, mut output)
+    return Totals { lines, unread: 0 }
+}
+
+fn open_place(host: ref core_host.Host, wanted: options.Options) -> Failure!core_host.DirCap {
+    return try dir.open_path(host.anywhere, wanted.place)
+}
+
 fn run(host: ref core_host.Host) -> Failure!Totals {
     mut space = system_allocator()
     let arguments = try os.args(host, mut space)
     let wanted = try options.parse(arguments)
-    let root = try dir.open_working(host.files)
-    defer dir.discard(move root)
-    return search_folder(host, root, wanted)
+    if wanted.place.len == 0 { return search_folder(host, host.files, "", wanted) }
+    let folder = open_place(host, wanted) catch |why| {
+        if why == Failure.NotDirectory { return search_file(host, wanted) }
+        fail why
+    }
+    defer dir.discard(move folder)
+    return search_folder(host, folder, wanted.place, wanted)
 }
 
 // 0 when the text was found, 1 when it was not, 2 when a file could not be read

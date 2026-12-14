@@ -24,45 +24,52 @@ themselves; the low-level instance facade does not have manifest type informatio
 | `read` | `(i32 pointer, i32 capacity) -> i32` | Fill at most capacity bytes; return a count, zero for EOF, or a negative status for failure. |
 | `write_bytes` | `(i32 pointer, i32 length) -> i32` | Write all supplied bytes; return zero for success or nonzero for failure. |
 | `write_error` | `(i32 pointer, i32 length) -> i32` | As `write_bytes`, for standard error. Imported only by `core.io.write_stream` on the `stderr` Stream. |
-| `file_open` | `(i32 path, i32 length, i32 mode) -> i32` | Open the raw-byte path for reading (mode 0), create or truncate it for writing (mode 1), or create it for writing and fail if it exists (mode 2, only from `fs.create_new`). Return a non-negative handle or an open status (below). A directory must not open for reading: -7. |
+| `path_open` | `(i32 path, i32 length, i32 directory) -> i32` | Open what the raw-byte path of the host names, links followed, as a directory (directory 1) or as a file for reading (directory 0). Return a non-negative handle or a status (below). A directory must not open as a file: -7. |
 | `file_read` | `(i32 handle, i32 pointer, i32 capacity) -> i32` | As `read`, from an open file. |
 | `file_write` | `(i32 handle, i32 pointer, i32 length) -> i32` | As `write_bytes`, to an open file. |
 | `file_close` | `(i32 handle) -> i32` | Close the handle; zero for success, nonzero for failure. |
-| `dir_open` | `(i32 handle, i32 path, i32 length, i32 directory) -> i32` | Open the path beneath an open directory, as a directory (directory 1) or as a file for reading (directory 0). Handle -1 with an empty path is the working directory. Return a non-negative handle or an open status (below); -2 when the host has no directory support. |
+| `file_sync` | `(i32 handle) -> i32` | Wait until the contents of an open file, or the names in an open directory, are on the disk; zero for success, -13 when the host cannot do that for a directory, another value for failure. |
+| `dir_open` | `(i32 handle, i32 path, i32 length, i32 directory) -> i32` | Open the path beneath an open directory, as a directory (directory 1) or as a file for reading (directory 0). Handle -1 is the working directory here and in the three calls below, and with an empty path it opens that directory itself. Return a non-negative handle or a status (below); -2 when the host has no directory support. |
+| `dir_create` | `(i32 handle, i32 path, i32 length, i32 only_new) -> i32` | Open a file beneath an open directory for writing: create it, or empty the one that is there; with only_new 1 fail with -6 if the path names anything. Return a non-negative handle or a status. |
+| `dir_change` | `(i32 handle, i32 path, i32 length, i32 change) -> i32` | Make a directory (change 0), delete a file or link (1) or delete an empty directory (2) beneath an open directory. Return zero or a status. |
+| `dir_rename` | `(i32 handle, i32 from, i32 from_length, i32 to, i32 to_length) -> i32` | Rename beneath an open directory, over an existing file or empty directory, as POSIX `rename` does. Return zero or a status. |
 | `dir_list` | `(i32 handle, i32 pointer, i32 capacity) -> i32` | List an open directory without `.` and `..`: for each entry a kind byte (`f` file, `d` directory, `l` symbolic link, `o` other), the raw name and a NUL, in any order. Return the full length (negative for failure) and copy at most capacity bytes. |
 
-Open statuses, shared by `file_open` and `dir_open`. `core.fs` turns each into
+Statuses, shared by `path_open` and the `dir_*` calls. `core.fs` turns each into
 the `fs.Error` variant, so hosts must agree on them:
 
 | Status | POSIX cause | `fs.Error` |
 |---|---|---|
-| -1, and any status not listed | any other | `OpenFailed` |
-| -2 | no file system, directory support or mode 2 | `Unavailable` |
-| -3 | `ELOOP`, or a symbolic link in a `dir_open` path | `SymbolicLink` |
+| -1, and any status not listed | any other | `OpenFailed`, `CreateFailed`, `RenameFailed` or `DeleteFailed`, by the call |
+| -2 | no file system or directory support | `Unavailable` |
+| -3 | `ELOOP`, or a symbolic link in the path of a `dir_*` call | `SymbolicLink` |
 | -4 | `ENOENT` | `NotFound` |
 | -5 | `EACCES`, `EPERM`, `EROFS` | `PermissionDenied` |
 | -6 | `EEXIST` | `AlreadyExists` |
 | -7 | `EISDIR`, or a directory opened as a file | `IsDirectory` |
 | -8 | `ENOTDIR` | `NotDirectory` |
-| -9 | `ENXIO`, or not a regular file in `dir_open` | `NotRegularFile` |
-| -10 | `ENAMETOOLONG`, a NUL byte, a name `dir_open` refuses | `InvalidPath` |
+| -9 | `ENXIO`, or not a regular file in `dir_open` and `dir_create` | `NotRegularFile` |
+| -10 | `ENAMETOOLONG`, a NUL byte, a name a `dir_*` call refuses | `InvalidPath` |
+| -11 | `ENOTEMPTY` | `NotEmpty` |
+| -12 | none; a `--wasi` module alone: the path is in no directory that the host gave | `NotGranted` |
+| -13 | none; `file_sync` of a directory alone: the host cannot | `SyncUnsupported` |
 
-Statuses -4 to -10 and mode 2 were added later, with no change to a signature.
-A host that answers -1 for every failure stays valid and its programs see
-`OpenFailed`. A host that supplies `file_open` itself must tell mode 2 from mode
-1, or `fs.create_new` would truncate; one that cannot must answer -2.
+A host may answer -1 for every failure; its programs then see the last variant of
+the first row.
 
 The `dir_*` imports exist only in modules that call `core.dir`. The guest sends
 paths `core.path` has parsed, but a host must not rely on that: it opens the
 names one at a time, each relative to the one before, follows no symbolic link
-and refuses an empty name, `.`, `..` and NUL. As a file it opens only a regular
+and refuses an empty name, `.`, `..` and NUL. `dir_change` and `dir_rename` open the
+directories that hold the last names in that way and act on the last name itself, also
+when it is a link. As a file it opens only a regular
 file and never blocks on a FIFO: POSIX hosts open with `O_NONBLOCK`, then check
-the type. `file_read` and `file_close` take
-the handles `dir_open` returns.
+the type. `file_read`, `file_write`, `file_sync` and `file_close` take
+the handles `dir_open` and `dir_create` return. `file_close` of -1 fails and changes nothing.
 
 The `file_*` imports exist only in modules that call `core.fs`, each only when
 the program reaches the function that uses it. The handle is the one a
-`core.host.File` token carries (SPEC.md, "File handles"): `core.fs.read` is one
+`core.host.FileCap` token carries (SPEC.md, "File handles"): `core.fs.read` is one
 `file_read` of at most 2^30 bytes, `write` one `file_write` of all its bytes and
 `close` one `file_close`. Native builds use POSIX file descriptors for the same
 handles.
@@ -74,7 +81,7 @@ capability of `main` and an explicit allocator (`SystemAllocator`, `Arena` or a
 borrowed `Allocator`), and return `host.Error!Buffer(u8)` owned by that allocator. The
 `Host` argument is checked and erased; it has no run-time representation.
 `read_stdin(mut alloc)` likewise reads into the caller's allocator, and the
-`read_host_file` intrinsic is gone: use `fs.read_file(files, mut alloc, path)`. The guest asks for the
+`read_host_file` intrinsic is gone: use `dir.read_file` or `fs.read_path`. The guest asks for the
 length with capacity zero, allocates exactly that many bytes and fills them with a
 second call; when the length changes between the calls the block is released and
 the guest asks again, and a length still changing after three attempts is `host query failed`. Under `--wasi` the guest
@@ -147,12 +154,12 @@ at the same time.
 
 `instantiate(bytes, write, io)` in `runtime/js/wasm-runtime.mjs` accepts a text callback and
 optional `io.read(view)` / `io.write(view)` / `io.error(view)` callbacks and an
-`io.files` object (`open(pathBytes, write)`, `read(handle, view)`, `write(handle, view)`,
-`close(handle)`, and optionally `createNew(pathBytes)` for `fs.create_new`, which
-is `Unavailable` without it, and `openBeneath(handle, pathBytes, directory)` and
-`list(handle)` for `core.dir`; `runtime/js/wasm-node-files.mjs` is the Node adapter, whose
+`io.files` object (`openPath(pathBytes, directory)`, `read(handle, view)`, `write(handle, view)`,
+`sync(handle)`, `close(handle)`, and for `core.dir` `openBeneath(handle, pathBytes, directory)`,
+`list(handle)`, `create(handle, pathBytes, onlyNew)`, `change(handle, pathBytes, change)` and
+`rename(handle, fromBytes, toBytes)`; a missing one of these is `Unavailable`; `runtime/js/wasm-node-files.mjs` is the Node adapter, whose
 directory calls need Linux's `/proc/self/fd` because Node has no `openat`). Without `io.files`,
-as in the browser worker (`runtime/js/wasm-worker.mjs`), `file_open` returns -2 and every
+as in the browser worker (`runtime/js/wasm-worker.mjs`), `path_open` returns -2 and every
 `core.fs` call fails with `fs.Error.Unavailable` (`the host gives the program no file access`). It returns an instance facade
 whose exports guard against synchronous same-instance reentry. Every entry releases
 the guard in `finally`, including after traps and host exceptions. Custom hosts
@@ -261,19 +268,24 @@ are imported only by a module with file calls:
 | Host call | WASI calls |
 | --- | --- |
 | the working directory | `fd_prestat_get` and `fd_prestat_dir_name` from descriptor 3 up: the first directory named `.` or `/` |
-| `file_open`, `dir_open` | for each name of the path `path_filestat_get`, `path_open`, `path_filestat_get`, `fd_filestat_get`; `fd_close` for each directory on the way |
+| the start of a `path_open` path | the same calls: the given directory with the longest name that starts the path |
+| `path_open`, `dir_open`, `dir_create` | for each name of the path `path_filestat_get`, `path_open`, `path_filestat_get`, `fd_filestat_get`; `fd_close` for each directory on the way |
+| `dir_change` | the same for the directory that holds the last name, then `path_create_directory`, `path_unlink_file` or `path_remove_directory` with that name |
+| `dir_rename` | the same for both directories, then `path_rename` |
 | `file_read`, `file_write`, `file_close` | `fd_read`, `fd_write` until every byte is accepted, `fd_close` |
+| `file_sync` | `fd_sync`; its `badf`, Wasmtime's answer for any directory, is -13 |
 | `dir_list` | `fd_readdir` from the start into 4096 bytes, then 16 times as many while they fill; again from the start on `noent`, at most 16 times |
 
-The guest refuses `..`, absolute paths and links itself. `path_open` gets one name
+The guest refuses `..` and links itself, and a path that no given directory holds. `path_open` gets one name
 and no `symlink_follow`, and what it opened must have the device and inode of the
 name itself, because `node:wasi` follows a last link all the same. A missing file is
 made with `creat` and `excl`, which follow no link, and a file that exists is opened
 without `creat` and truncated (`fd_filestat_set_size`) only after that check. When
 the name is made, removed or replaced in between, the module looks again, at most 16
 times.
-A descriptor asks for the rights it uses: a `DirCap` can open, list and look, never
-write or create. The directory of a file opened for writing also has `fd_seek` among its
+A descriptor asks for the rights it uses: in a program that reaches no `dir_create`,
+`dir_change` or `dir_rename`, a directory can be opened, listed and looked at, never
+changed, and a host may give it for reading only. The directory of a file opened for writing also has `fd_seek` among its
 inheriting rights, because `node:wasi` refuses the file without it.
 
 `fd_readdir` of Wasmtime looks at every entry of the directory in each call, so one
@@ -284,7 +296,7 @@ memory for it the listing goes on in more calls.
 Wasmtime resolves each name from the open directory, so nothing outside can be
 reached even while another program changes the tree. `node:wasi` resolves a
 directory descriptor by its path, so a directory replaced by a link between two
-names can lead outside, also for a file that is made or written. Node documents that
+names can lead outside, also for a file that is made, written, renamed or deleted. Node documents that
 its WASI is no sandbox; use Wasmtime where another program can write to the directory.
 
 ## Scope and future adapters

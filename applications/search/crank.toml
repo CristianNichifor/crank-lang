@@ -2,7 +2,8 @@
 matching = "matching"
 
 # The text of the files is untrusted, so the code that looks through it may use
-# nothing of the host. Only main.crk opens files, and it cannot call C.
+# nothing of the host. Only main.crk opens files, and it cannot call C. "anywhere" is for the
+# folder or file that the user names.
 [permissions]
-project = ["files", "output", "args"]
+project = ["files", "anywhere", "output", "args"]
 matching = []

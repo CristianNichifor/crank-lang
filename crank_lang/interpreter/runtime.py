@@ -1247,9 +1247,19 @@ class Interpreter:
         if name == "arena_from_address":
             # The interpreter has no memory at a raw address.
             return Result(error="allocation failed")
-        if name == "host_file_open":
+        if name == "host_path_open":
             from crank_lang.interpreter import os_dirs
-            return os_dirs.open_file(bytes(self.expr(args[0])), self.expr(args[1]))
+            return os_dirs.open_path(bytes(self.expr(args[0])), self.expr(args[1]) != 0)
+        if name in {"host_dir_create", "host_dir_change"}:
+            from crank_lang.interpreter import os_dirs
+            act = os_dirs.create if name == "host_dir_create" else os_dirs.change
+            return act(self.expr(args[0]), bytes(self.expr(args[1])), self.expr(args[2]))
+        if name == "host_dir_rename":
+            from crank_lang.interpreter import os_dirs
+            return os_dirs.rename(self.expr(args[0]), bytes(self.expr(args[1])), bytes(self.expr(args[2])))
+        if name == "host_file_sync":
+            from crank_lang.interpreter import os_dirs
+            return os_dirs.sync(self.expr(args[0]))
         if name == "host_file_read":
             import os
             handle = self.expr(args[0]); into = self.expr(args[1].children[0])

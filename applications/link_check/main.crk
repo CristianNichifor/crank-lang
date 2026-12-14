@@ -13,7 +13,8 @@ import "markdown:links"
 import "markdown:target"
 
 // Checks the links between the Markdown pages of the working directory. It is
-// the only folder the program can open, and it opens it only for reading.
+// the only folder the program can open: crank.toml allows no use of
+// host.anywhere. It opens it only for reading.
 
 // Why the program stops. A page or folder that cannot be read is a problem to
 // print, and the check goes on.
@@ -115,9 +116,7 @@ fn check_page(output: ref core_host.Stream, root: ref core_host.DirCap, page: []
     }
 }
 
-fn run(files: ref core_host.Files, output: ref core_host.Stream) -> Failure!Totals {
-    let root = try dir.open_working(files)
-    defer dir.discard(move root)
+fn run(root: ref core_host.DirCap, output: ref core_host.Stream) -> Failure!Totals {
     mut totals = Totals { pages: 0, links: 0, problems: 0 }
     mut space = system_allocator()
     mut walk = try dir.walk(mut space, dir.Hidden.Skip)

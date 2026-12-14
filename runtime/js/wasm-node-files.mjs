@@ -1,70 +1,105 @@
 // Node adapter for the core.fs and core.dir host imports (HOST-ABI.md): paths
 // are raw bytes, handles are file descriptors, every failure is a negative status
 // that names its cause.
-import {openSync, readSync, writeSync, closeSync, fstatSync, lstatSync, readdirSync, existsSync, constants} from 'node:fs';
+import {openSync, readSync, writeSync, closeSync, fsyncSync, fstatSync, lstatSync, ftruncateSync, readdirSync, existsSync,
+  mkdirSync, rmdirSync, unlinkSync, renameSync, constants} from 'node:fs';
 
 // Node has no openat. On Linux /proc/self/fd/N names an open directory itself,
 // so one more name under it is the same race-free step; elsewhere core.dir is
 // unavailable rather than checked by path and raced.
 const openat = process.platform === 'linux' && existsSync('/proc/self/fd');
-const {O_RDONLY, O_DIRECTORY, O_NOFOLLOW, O_NONBLOCK} = constants;
+const {O_RDONLY, O_WRONLY, O_CREAT, O_EXCL, O_DIRECTORY, O_NOFOLLOW, O_NONBLOCK} = constants;
 
-const FAILED = -1, LINK = -3, DIRECTORY = -7, NOT_REGULAR = -9, INVALID_PATH = -10;
-const CAUSES = {ENOENT: -4, EACCES: -5, EPERM: -5, EROFS: -5, EEXIST: -6, EISDIR: DIRECTORY, ENOTDIR: -8,
-  ENXIO: NOT_REGULAR, ENAMETOOLONG: INVALID_PATH, ELOOP: LINK};
+const FAILED = -1, UNAVAILABLE = -2, LINK = -3, EXISTS = -6, DIRECTORY = -7, NOT_REGULAR = -9, INVALID_PATH = -10, NOT_EMPTY = -11;
+const CAUSES = {ENOENT: -4, EACCES: -5, EPERM: -5, EROFS: -5, EEXIST: EXISTS, EISDIR: DIRECTORY, ENOTDIR: -8,
+  ENXIO: NOT_REGULAR, ENAMETOOLONG: INVALID_PATH, ELOOP: LINK, ENOTEMPTY: NOT_EMPTY};
 const failure = error => CAUSES[error.code] ?? FAILED;
 
-function openPath(path, flags) {
-  if (path.includes(0)) return INVALID_PATH;
-  try {
-    const opened = openSync(Buffer.from(path), flags);
-    // open(2) takes a directory for reading.
-    if (flags !== 'r' || !fstatSync(opened).isDirectory()) return opened;
-    closeSync(opened);
-    return DIRECTORY;
-  } catch (error) { return failure(error); }
-}
+// The last name of a path in the open folder that holds it.
+const inside = (folder, name) => Buffer.concat([Buffer.from(`/proc/self/fd/${folder}/`), name]);
 
-function openName(handle, name, directory) {
-  const text = name.toString('latin1');
-  if (text === '' || text === '.' || text === '..' || name.includes(0)) return INVALID_PATH;
-  const path = Buffer.concat([Buffer.from(`/proc/self/fd/${handle}/`), name]);
-  try {
-    // Only a regular file opens; O_NONBLOCK keeps a FIFO from blocking before the check.
-    const opened = openSync(path, O_RDONLY | O_NOFOLLOW | (directory ? O_DIRECTORY : O_NONBLOCK));
-    const found = fstatSync(opened);
-    if (directory || found.isFile()) return opened;
-    closeSync(opened);
-    return found.isDirectory() ? DIRECTORY : NOT_REGULAR;
-  } catch (error) {
-    try { if (lstatSync(path).isSymbolicLink()) return LINK; } catch { /* the first error is the cause */ }
-    return failure(error);
+function openName(folder, name, flags) {
+  const path = inside(folder, name);
+  try { return openSync(path, flags | O_NOFOLLOW, 0o666); } catch (error) {
+    const cause = failure(error);
+    try { if (cause !== EXISTS && lstatSync(path).isSymbolicLink()) return LINK; } catch { /* the first error is the cause */ }
+    return cause;
   }
 }
 
+// Open each directory on the way, then act(folder, name) on the last name in
+// the open folder that holds it. Handle -1 is the working directory.
+function beneath(handle, path, act) {
+  if (!openat) return UNAVAILABLE;
+  let current = handle;
+  if (handle < 0) try { current = openSync('.', O_RDONLY | O_DIRECTORY); } catch (error) { return failure(error); }
+  const bytes = Buffer.from(path);
+  for (let start = 0; ;) {
+    const slash = bytes.indexOf(47, start), last = slash < 0;
+    const name = bytes.subarray(start, last ? bytes.length : slash), text = name.toString('latin1');
+    const next = text === '' || text === '.' || text === '..' || name.includes(0) ? INVALID_PATH
+      : last ? act(current, name) : openName(current, name, O_RDONLY | O_DIRECTORY);
+    if (current !== handle) closeSync(current);
+    if (last || next < 0) return next;
+    current = next; start = slash + 1;
+  }
+}
+
+// check answers 0 or the status that refuses what opened.
+function checked(opened, check) {
+  if (opened < 0) return opened;
+  let status;
+  try { status = check(fstatSync(opened)); } catch { status = FAILED; }
+  if (status) closeSync(opened);
+  return status || opened;
+}
+const regular = found => found.isFile() ? 0 : found.isDirectory() ? DIRECTORY : NOT_REGULAR;
+
 export const nodeFiles = {
-  open: (path, write) => openPath(path, write ? 'w' : 'r'),
-  createNew: path => openPath(path, 'wx'),
+  // What a path of the host names, links followed.
+  openPath(path, directory) {
+    if (path.includes(0)) return INVALID_PATH;
+    let opened;
+    try { opened = openSync(Buffer.from(path), directory ? O_RDONLY | O_DIRECTORY : O_RDONLY); } catch (error) { return failure(error); }
+    // open(2) takes a directory for reading.
+    return checked(opened, found => !directory && found.isDirectory() ? DIRECTORY : 0);
+  },
   read(handle, data) { try { return readSync(handle, data); } catch { return -1; } },
   write(handle, data) {
     try { let n = 0; while (n < data.length) n += writeSync(handle, data, n); return 0; } catch { return -1; }
   },
+  sync(handle) { try { fsyncSync(handle); return 0; } catch { return -1; } },
   close(handle) { try { closeSync(handle); return 0; } catch { return -1; } },
-  // Handle -1 with an empty path is the working directory.
+  // Handle -1 with an empty path opens the working directory itself.
   openBeneath(handle, path, directory) {
-    if (!openat) return -2;
-    if (handle < 0) {
-      if (path.length) return INVALID_PATH;
+    if (openat && handle < 0 && !path.length && directory) {
       try { return openSync('.', O_RDONLY | O_DIRECTORY); } catch (error) { return failure(error); }
     }
-    const bytes = Buffer.from(path);
-    for (let current = handle, start = 0; ;) {
-      const slash = bytes.indexOf(47, start), last = slash < 0;
-      const next = openName(current, bytes.subarray(start, last ? bytes.length : slash), directory || !last);
-      if (current !== handle) closeSync(current);
-      if (last || next < 0) return next;
-      current = next; start = slash + 1;
-    }
+    // Only a regular file opens; O_NONBLOCK keeps a FIFO from blocking before the check.
+    return beneath(handle, path, (folder, name) => directory ? openName(folder, name, O_RDONLY | O_DIRECTORY)
+      : checked(openName(folder, name, O_RDONLY | O_NONBLOCK), regular));
+  },
+  // What is there already is emptied only once it is open and known to be a regular file.
+  create(handle, path, onlyNew) {
+    return beneath(handle, path, (folder, name) => {
+      const opened = openName(folder, name, O_WRONLY | O_CREAT | (onlyNew ? O_EXCL : O_NONBLOCK));
+      return onlyNew ? opened : checked(opened, found => {
+        const refused = regular(found);
+        if (!refused && found.size) ftruncateSync(opened, 0);
+        return refused;
+      });
+    });
+  },
+  // 0 makes a directory, 1 deletes a file, 2 an empty directory.
+  change(handle, path, change) {
+    return beneath(handle, path, (folder, name) => {
+      try { [mkdirSync, unlinkSync, rmdirSync][change](inside(folder, name)); return 0; } catch (error) { return failure(error); }
+    });
+  },
+  rename(handle, from, to) {
+    return beneath(handle, from, (source, old) => beneath(handle, to, (target, name) => {
+      try { renameSync(inside(source, old), inside(target, name)); return 0; } catch (error) { return failure(error); }
+    }));
   },
   // One kind byte, the name and a NUL per entry, in host order; null on failure.
   list(handle) {

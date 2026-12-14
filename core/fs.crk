@@ -2,9 +2,9 @@ module core.fs
 
 import "core:host"
 
-// The Files token is the authority: each call checks the right it uses
-// before the path reaches the host.
-// A File is an open host handle; it carries only the right it was opened
+// What an open file can do. core:dir opens files beneath a directory; open_path
+// opens the one file that a path of the host names.
+// A FileCap is an open host handle; it carries only the right it was opened
 // for. It must be consumed on every path (E331): by close, whose status a
 // writer needs, or by discard, which a defer can call.
 
@@ -18,25 +18,35 @@ pub error Error {
     IsDirectory = "path is a directory",
     NotDirectory = "path is not a directory",
     NotRegularFile = "path is not a regular file",
+    NotEmpty = "directory is not empty",
     SymbolicLink = "path crosses a symbolic link",
     InvalidPath = "invalid path",
     // The token lacks the right; PermissionDenied is the system's answer.
     NoReadRight = "file is not readable",
     NoWriteRight = "file is not writable",
-    // The host has no file system, no directories or no create_new; under
-    // --wasi, it gave the program no working directory.
+    // The host has no file system or no directories; under --wasi, it gave the
+    // program no working directory.
     Unavailable = "the host gives the program no file access",
+    // Under --wasi: the path is in no directory that the host gave.
+    NotGranted = "the host gives the program no access to this path",
     // What was read does not fit the caller's allocator.
     ReadTooLarge = "allocation failed",
     // Any other failure, by the operation it stopped.
     OpenFailed = "file open failed",
     ReadFailed = "input read failed",
     WriteFailed = "file write failed",
+    SyncFailed = "file sync failed",
+    // Under --wasi: Wasmtime syncs files, but no directory.
+    SyncUnsupported = "the host cannot sync a directory",
     CloseFailed = "file close failed",
+    CreateFailed = "directory create failed",
+    RenameFailed = "rename failed",
+    DeleteFailed = "delete failed",
 }
 
-// The cause behind a negative status of file_open or dir_open (HOST-ABI.md).
-pub(package) fn open_error(status: i32) -> Error {
+// The cause behind a negative host status (HOST-ABI.md); otherwise for one that
+// names none.
+pub(package) fn cause(status: i32, otherwise: Error) -> Error {
     if status == -2 { return Error.Unavailable }
     if status == -3 { return Error.SymbolicLink }
     if status == -4 { return Error.NotFound }
@@ -46,37 +56,24 @@ pub(package) fn open_error(status: i32) -> Error {
     if status == -8 { return Error.NotDirectory }
     if status == -9 { return Error.NotRegularFile }
     if status == -10 { return Error.InvalidPath }
-    return Error.OpenFailed
+    if status == -11 { return Error.NotEmpty }
+    if status == -12 { return Error.NotGranted }
+    if status == -13 { return Error.SyncUnsupported }
+    return otherwise
 }
 
-// Open an existing file for reading. A directory is refused here.
-export fn open_read(files: ref host.Files, path: []u8) -> Error!host.File {
-    if !host.files_can_read(files) { fail Error.NoReadRight }
-    let handle = host_file_open(path, 0)
-    if handle < 0 { fail open_error(handle) }
+// Open the existing file that a path of the host names, for reading: an absolute
+// path, one with "..", one through a link, a FIFO. A directory is refused. To
+// write what the user names, open its folder (dir.open_path, path.folder).
+export fn open_path(anywhere: ref host.AnywhereCap, name: []u8) -> Error!host.FileCap {
+    if !host.anywhere_can_read(anywhere) { fail Error.NoReadRight }
+    let handle = host_path_open(name, 0)
+    if handle < 0 { fail cause(handle, Error.OpenFailed) }
     return host.file_from_handle(handle, 1)
 }
 
-// Create a file, or truncate an existing one, for writing.
-export fn create(files: ref host.Files, path: []u8) -> Error!host.File {
-    return open_write(files, path, 1)
-}
-
-// Create a file for writing; AlreadyExists if the path names anything, and
-// what it names is untouched.
-export fn create_new(files: ref host.Files, path: []u8) -> Error!host.File {
-    return open_write(files, path, 2)
-}
-
-fn open_write(files: ref host.Files, path: []u8, mode: i32) -> Error!host.File {
-    if !host.files_can_write(files) { fail Error.NoWriteRight }
-    let handle = host_file_open(path, mode)
-    if handle < 0 { fail open_error(handle) }
-    return host.file_from_handle(handle, 2)
-}
-
 // Read at most into.len bytes; 0 means end of file.
-export fn read(file: mut host.File, into: mut []u8) -> Error!usize {
+export fn read(file: mut host.FileCap, into: mut []u8) -> Error!usize {
     if !host.file_can_read(file) { fail Error.NoReadRight }
     let count = host_file_read(host.file_handle(file), mut into)
     if count < 0 { fail Error.ReadFailed }
@@ -85,41 +82,39 @@ export fn read(file: mut host.File, into: mut []u8) -> Error!usize {
 
 // Read the rest of the file into space, with no temporary copy
 // (SPEC.md, "Reading into an allocator").
-export fn read_all(file: mut host.File, space: mut Allocator) -> Error!Buffer(u8) {
+export fn read_all(file: mut host.FileCap, space: mut Allocator) -> Error!Buffer(u8) {
     if !host.file_can_read(file) { fail Error.NoReadRight }
     return allocator_read_file(mut space, host.file_handle(file), Error.ReadFailed, Error.ReadTooLarge)
 }
 
-// Write every byte or fail.
-export fn write(file: mut host.File, data: []u8) -> Error!void {
-    if !host.file_can_write(file) { fail Error.NoWriteRight }
-    if host_file_write(host.file_handle(file), data) != 0 { fail Error.WriteFailed }
-}
-
-// Close the handle and report the host's status.
-export fn close(file: host.File) -> Error!void {
-    if host_file_close(host.file_handle(file)) != 0 { fail Error.CloseFailed }
-}
-
-// Close the handle and ignore the host's status, for a file that was only
-// read or whose work already failed: defer fs.discard(move file).
-export fn discard(file: host.File) {
-    let ignored = host_file_close(host.file_handle(file))
-}
-
-// Whole-file helpers over the handle API. The caller chooses where the
-// result lives: read_file reads straight into space.
-export fn read_file(files: ref host.Files, space: mut Allocator, path: []u8) -> Error!Buffer(u8) {
-    mut file = try open_read(files, path)
+// Open, read and close: the whole file that a path of the host names.
+export fn read_path(anywhere: ref host.AnywhereCap, space: mut Allocator, name: []u8) -> Error!Buffer(u8) {
+    mut file = try open_path(anywhere, name)
     let bytes = read_all(mut file, mut space)
     discard(move file)
     return move bytes
 }
 
-export fn write_file(files: ref host.Files, path: []u8, bytes: []u8) -> Error!void {
-    mut file = try create(files, path)
-    let wrote = write(mut file, bytes)
-    let closed = close(move file)
-    try wrote
-    try closed
+// Write every byte or fail.
+export fn write(file: mut host.FileCap, data: []u8) -> Error!void {
+    if !host.file_can_write(file) { fail Error.NoWriteRight }
+    if host_file_write(host.file_handle(file), data) != 0 { fail Error.WriteFailed }
+}
+
+// Wait until what was written is on the disk. The name of a new file is there
+// only after dir.sync of its directory.
+export fn sync(file: mut host.FileCap) -> Error!void {
+    if !host.file_can_write(file) { fail Error.NoWriteRight }
+    if host_file_sync(host.file_handle(file)) != 0 { fail Error.SyncFailed }
+}
+
+// Close the handle and report the host's status.
+export fn close(file: host.FileCap) -> Error!void {
+    if host_file_close(host.file_handle(file)) != 0 { fail Error.CloseFailed }
+}
+
+// Close the handle and ignore the host's status, for a file that was only
+// read or whose work already failed: defer fs.discard(move file).
+export fn discard(file: host.FileCap) {
+    let ignored = host_file_close(host.file_handle(file))
 }

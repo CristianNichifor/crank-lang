@@ -120,7 +120,7 @@ error Error { include fs.Error, include mem.ArenaError }
 
 fn main(host: core_host.Host) -> Error!void {
     mut space = try arena(4096)
-    let root = try dir.open_working(host.files)
+    let root = try dir.open_path(host.anywhere, ".")
     defer dir.discard(move root)
     let before = arena_remaining(mut space)
     let list = try dir.entries(root, mut space)

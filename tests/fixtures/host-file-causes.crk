@@ -18,27 +18,34 @@ error Failure {
     BadPath = "bad path",
 }
 
-fn opened(files: ref core_host.Files, at: []u8) -> Failure!void {
-    let file = try fs.open_read(files, at)
+fn path_of(name: []u8) -> Failure!path.Path {
+    mut space = system_allocator()
+    return path.parse(mut space, name) catch |_e| { fail Failure.BadPath }
+}
+
+fn opened(anywhere: ref core_host.AnywhereCap, at: []u8) -> Failure!void {
+    let file = try fs.open_path(anywhere, at)
     try fs.close(move file)
     return
 }
 
 // A name of 300 bytes, more than any host takes.
-fn opened_long(files: ref core_host.Files) -> Failure!void {
+fn opened_long(anywhere: ref core_host.AnywhereCap) -> Failure!void {
     mut name = buffer(u8, 300) catch |_e| { fail Failure.BadPath }
     while name.len < 300 { buffer_push(mut name, 97) catch |_e| { fail Failure.BadPath } }
-    return opened(files, name)
+    return opened(anywhere, name)
 }
 
-fn created(files: ref core_host.Files, at: []u8) -> Failure!void {
-    let file = try fs.create(files, at)
+fn created(root: ref core_host.DirCap, name: []u8) -> Failure!void {
+    let at = try path_of(name)
+    let file = try dir.create(root, at)
     try fs.close(move file)
     return
 }
 
-fn created_new(files: ref core_host.Files, at: []u8) -> Failure!void {
-    let file = try fs.create_new(files, at)
+fn created_new(root: ref core_host.DirCap, name: []u8) -> Failure!void {
+    let at = try path_of(name)
+    let file = try dir.create_new(root, at)
     try fs.close(move file)
     return
 }
@@ -59,36 +66,37 @@ fn opened_dir(root: ref core_host.DirCap, name: []u8) -> Failure!void {
     return
 }
 
-// Reading back through a File that was opened for writing only.
-fn read_written(files: ref core_host.Files, at: []u8) -> Failure!usize {
-    mut file = try fs.create(files, at)
+// Reading back through a FileCap that was opened for writing only.
+fn read_written(root: ref core_host.DirCap, name: []u8) -> Failure!usize {
+    let at = try path_of(name)
+    mut file = try dir.create(root, at)
     defer fs.discard(move file)
     mut chunk = [1]u8 { 0 }
     return try fs.read(mut file, mut chunk)
 }
 
-fn write_opened(files: ref core_host.Files, at: []u8) -> Failure!void {
-    mut file = try fs.open_read(files, at)
+fn write_opened(anywhere: ref core_host.AnywhereCap, at: []u8) -> Failure!void {
+    mut file = try fs.open_path(anywhere, at)
     defer fs.discard(move file)
     try fs.write(mut file, view("x"))
     return
 }
 
-fn read_some(files: ref core_host.Files, at: []u8) -> Failure!usize {
-    mut file = try fs.open_read(files, at)
+fn read_some(anywhere: ref core_host.AnywhereCap, at: []u8) -> Failure!usize {
+    mut file = try fs.open_path(anywhere, at)
     defer fs.discard(move file)
     mut chunk = [4]u8 { 0, 0, 0, 0 }
     return try fs.read(mut file, mut chunk)
 }
 
-fn loaded(files: ref core_host.Files, at: []u8) -> Failure!usize {
+fn loaded(anywhere: ref core_host.AnywhereCap, at: []u8) -> Failure!usize {
     mut space = system_allocator()
-    let bytes = try fs.read_file(files, mut space, at)
+    let bytes = try fs.read_path(anywhere, mut space, at)
     return bytes.len
 }
 
-fn loaded_small(files: ref core_host.Files, small: mut Allocator, at: []u8) -> Failure!usize {
-    let bytes = try fs.read_file(files, mut small, at)
+fn loaded_small(anywhere: ref core_host.AnywhereCap, small: mut Allocator, at: []u8) -> Failure!usize {
+    let bytes = try fs.read_path(anywhere, mut small, at)
     return bytes.len
 }
 
@@ -123,14 +131,15 @@ fn show_count(what: str, outcome: Failure!usize) {
 fn main(host: core_host.Host) -> ProgramError!void {
     mut small = try arena(64)
     let files = ref host.files
-    show("open plain", opened(files, view("plain.txt")))
-    show("open missing", opened(files, view("missing")))
-    show("open denied", opened(files, view("denied")))
-    show("open directory", opened(files, view("sub")))
-    show("open below file", opened(files, view("plain.txt/x")))
-    show("open link loop", opened(files, view("loop")))
-    show("open nul", opened(files, [3]u8 { 97, 0, 98 }))
-    show("open long", opened_long(files))
+    let anywhere = ref host.anywhere
+    show("open plain", opened(anywhere, view("plain.txt")))
+    show("open missing", opened(anywhere, view("missing")))
+    show("open denied", opened(anywhere, view("denied")))
+    show("open directory", opened(anywhere, view("sub")))
+    show("open below file", opened(anywhere, view("plain.txt/x")))
+    show("open link loop", opened(anywhere, view("loop")))
+    show("open nul", opened(anywhere, [3]u8 { 97, 0, 98 }))
+    show("open long", opened_long(anywhere))
     show("create directory", created(files, view("sub")))
     show("create in missing", created(files, view("missing/new")))
     show("create in denied", created(files, view("closed/new")))
@@ -138,14 +147,13 @@ fn main(host: core_host.Host) -> ProgramError!void {
     show("create new again", created_new(files, view("new")))
     show("create new over link", created_new(files, view("loop")))
     show_count("read written", read_written(files, view("new")))
-    show("write opened", write_opened(files, view("new")))
-    show_count("read failure", read_some(files, view("/proc/self/mem")))
-    show_count("load failure", loaded(files, view("/proc/self/mem")))
-    show("write failure", fill(files))
-    show_count("load too large", loaded_small(files, mut small, view("large")))
+    show("write opened", write_opened(anywhere, view("new")))
+    show_count("read failure", read_some(anywhere, view("/proc/self/mem")))
+    show_count("load failure", loaded(anywhere, view("/proc/self/mem")))
+    show("create over device", fill(anywhere))
+    show_count("load too large", loaded_small(anywhere, mut small, view("large")))
 
-    let root = try dir.open_working(files)
-    defer dir.discard(move root)
+    let root = ref host.files
     show("beneath missing", opened_beneath(root, view("missing")))
     show("beneath denied", opened_beneath(root, view("denied")))
     show("beneath directory", opened_beneath(root, view("sub")))
@@ -175,11 +183,11 @@ fn main(host: core_host.Host) -> ProgramError!void {
     return
 }
 
-fn fill(files: ref core_host.Files) -> Failure!void {
-    mut file = try fs.create(files, view("/dev/full"))
-    defer fs.discard(move file)
-    try fs.write(mut file, view("x"))
-    return
+// A device is no file beneath a directory.
+fn fill(anywhere: ref core_host.AnywhereCap) -> Failure!void {
+    let devices = try dir.open_path(anywhere, "/dev")
+    defer dir.discard(move devices)
+    return created(devices, "full")
 }
 
 fn wrong_stream(input: ref core_host.Stream, into: mut []u8) -> Failure!usize { return try io.read(input, mut into) }

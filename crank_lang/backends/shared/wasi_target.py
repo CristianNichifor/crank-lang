@@ -20,7 +20,8 @@ CLOCK_IMPORT = ("clock_time_get", ("i32", "i64", "i32"), "i32")
 MONOTONIC_CLOCK = 1
 # The private host functions that WASI calls can serve.
 SERVED = frozenset({"write", "integer", "read", "write_bytes", "write_error", "monotonic_ns", "args", "env",
-                    "file_open", "file_read", "file_write", "file_close", "dir_open", "dir_list"})
+                    "path_open", "file_read", "file_write", "file_close", "file_sync",
+                    "dir_open", "dir_list", "dir_create", "dir_change", "dir_rename"})
 
 
 def float_output_error():
@@ -164,19 +165,27 @@ __attribute__((export_name("_start"))) void uni_wasi_start(void) { uni_wasi_proc
 """
 
 # The env imports of c_files_runtime.h and c_dir_runtime.h that c_wasi_files_runtime.h defines.
-C_ENV_FILES = """__attribute__((import_module("env"), import_name("file_open")))
-extern int uni_host_file_open(const uni_u8 *, uni_u32, int);
+C_ENV_FILES = """__attribute__((import_module("env"), import_name("path_open")))
+extern int uni_host_path_open(const uni_u8 *, uni_u32, int);
 __attribute__((import_module("env"), import_name("file_read")))
 extern int uni_host_file_read(int, uni_u8 *, uni_u32);
 __attribute__((import_module("env"), import_name("file_write")))
 extern int uni_host_file_write(int, const uni_u8 *, uni_u32);
 __attribute__((import_module("env"), import_name("file_close")))
 extern int uni_host_file_close(int);
+__attribute__((import_module("env"), import_name("file_sync")))
+extern int uni_host_file_sync(int);
 """
 C_ENV_DIRS = """__attribute__((import_module("env"), import_name("dir_open")))
 extern int uni_host_dir_open(int, const uni_u8 *, uni_u32, int);
 __attribute__((import_module("env"), import_name("dir_list")))
 extern int uni_host_dir_list(int, uni_u8 *, uni_u32);
+__attribute__((import_module("env"), import_name("dir_create")))
+extern int uni_host_dir_create(int, const uni_u8 *, uni_u32, int);
+__attribute__((import_module("env"), import_name("dir_change")))
+extern int uni_host_dir_change(int, const uni_u8 *, uni_u32, int);
+__attribute__((import_module("env"), import_name("dir_rename")))
+extern int uni_host_dir_rename(int, const uni_u8 *, uni_u32, const uni_u8 *, uni_u32);
 """
 
 _C_REPLACEMENTS = (

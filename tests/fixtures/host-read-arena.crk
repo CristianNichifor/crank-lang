@@ -14,12 +14,12 @@ fn main(host: core_host.Host) -> Error!void {
     let path = try io.read_stream(host.stdin, mut space)
     print(before - arena_remaining(mut space), path.len, live_allocations())
     let room = arena_remaining(mut space)
-    let bytes = try fs.read_file(host.files, mut space, path)
+    let bytes = try fs.read_path(host.anywhere, mut space, path)
     print(room - arena_remaining(mut space), bytes.len)
     try io.write_stream(host.stdout, bytes)
     let small_room = arena_remaining(mut small)
-    let missed = fs.read_file(host.files, mut small, path) catch try buffer(u8, 0)
+    let missed = fs.read_path(host.anywhere, mut small, path) catch try buffer(u8, 0)
     print(missed.len, small_room - arena_remaining(mut small), live_allocations())
-    let exact = try fs.read_file(host.files, mut small, path)
+    let exact = try fs.read_path(host.anywhere, mut small, path)
     return
 }

@@ -16,31 +16,45 @@ _OPENS = {
     "fd_prestat_dir_name": (("i32", "i32", "i32"), "i32"),
     "fd_close": (("i32",), "i32"),
 }
-# The WASI calls behind each env import; fd_read and fd_write are always imported. A
-# directory opens files only for reading, so it never truncates one.
-WASI_FILE_IMPORTS = {"file_open": {**_OPENS, "fd_filestat_set_size": (("i32", "i64"), "i32")}, "dir_open": _OPENS, "file_close": {"fd_close": _OPENS["fd_close"]},
-                     "dir_list": {"fd_readdir": (("i32", "i32", "i32", "i64", "i32"), "i32")}}
+_NAME_CALL = (("i32", "i32", "i32"), "i32")
+# The WASI calls behind each env import; fd_read and fd_write are always imported.
+WASI_FILE_IMPORTS = {
+    "path_open": _OPENS,
+    "dir_open": _OPENS,
+    "dir_create": {**_OPENS, "fd_filestat_set_size": (("i32", "i64"), "i32")},
+    "dir_change": {**_OPENS, "path_create_directory": _NAME_CALL, "path_unlink_file": _NAME_CALL, "path_remove_directory": _NAME_CALL},
+    "dir_rename": {**_OPENS, "path_rename": (("i32",) * 6, "i32")},
+    "dir_list": {"fd_readdir": (("i32", "i32", "i32", "i64", "i32"), "i32")},
+    "file_close": {"fd_close": _OPENS["fd_close"]},
+    "file_sync": {"fd_sync": (("i32",), "i32")},
+}
+# A program with one of these can change a directory.
+CHANGES = {"dir_create", "dir_change", "dir_rename"}
 
-FAILED, UNAVAILABLE, LINK, NOT_FOUND, DENIED, EXISTS, IS_DIRECTORY, NOT_DIRECTORY, NOT_REGULAR, INVALID_PATH = range(-1, -11, -1)
+(FAILED, UNAVAILABLE, LINK, NOT_FOUND, DENIED, EXISTS, IS_DIRECTORY, NOT_DIRECTORY, NOT_REGULAR, INVALID_PATH,
+ NOT_EMPTY, NOT_GRANTED, NO_SYNC) = range(-1, -14, -1)
 # WASI errno to open status (HOST-ABI.md); any other is FAILED.
 CAUSES = {44: NOT_FOUND, 2: DENIED, 63: DENIED, 69: DENIED, 76: DENIED, 20: EXISTS, 31: IS_DIRECTORY,
-          54: NOT_DIRECTORY, 60: NOT_REGULAR, 25: INVALID_PATH, 37: INVALID_PATH, 32: LINK}
-# Each handle asks for the rights it uses. A directory gets the right to create below it only
-# on the way to a file that is written, never as a DirCap.
+          54: NOT_DIRECTORY, 60: NOT_REGULAR, 25: INVALID_PATH, 37: INVALID_PATH, 32: LINK, 55: NOT_EMPTY}
+# A program asks for the rights it uses: without one of CHANGES no directory has the right to
+# create, rename or delete.
 READ_RIGHTS = 1 << 1 | 1 << 21  # fd_read, fd_filestat_get
-WRITE_RIGHTS = 1 << 6 | 1 << 21 | 1 << 22  # fd_write, fd_filestat_get, fd_filestat_set_size
-CREATE_RIGHT = 1 << 10  # path_create_file
+WRITE_RIGHTS = 1 << 4 | 1 << 6 | 1 << 21 | 1 << 22  # fd_sync, fd_write, fd_filestat_get, fd_filestat_set_size
+LOOK_RIGHTS = 1 << 13 | 1 << 14 | 1 << 18 | 1 << 21  # path_open, fd_readdir, path_filestat_get, fd_filestat_get
+# fd_sync, path_create_directory, path_create_file, path_rename_source and _target, path_remove_directory, path_unlink_file
+CHANGE_RIGHTS = 1 << 4 | 1 << 9 | 1 << 10 | 1 << 16 | 1 << 17 | 1 << 25 | 1 << 26
 SEEK_RIGHT = 1 << 2  # node:wasi wants it of the directory a file is opened for writing in
 TRIES = 16  # how often to start again when another program changes the tree in between
 EXIST, NOENT = 20, 44
-DIRECTORY_RIGHTS = 1 << 13 | 1 << 14 | 1 << 18 | 1 << 21  # path_open, fd_readdir, path_filestat_get, fd_filestat_get
-# What the last name of a path opens as; the last three are the modes of file_open.
-DIRECTORY, REGULAR, READ, WRITE, NEW = range(5)
+# What the last name of a path opens as: FILE is a regular file or any other that is no directory,
+# PARENT leaves the name and answers the folder that holds it.
+DIRECTORY, REGULAR, FILE, WRITE, NEW, PARENT = range(6)
 _LISTING = 4096  # bytes of the first fd_readdir
 _GROWTH = 16
 # Scratch offsets: an opened descriptor, the filestats of a name and of what it opened as,
 # a prestat, one name byte, an iovec and its count.
 _FD, _NAMED, _OPENED, _GIVEN, _NAME, _IOV, _DONE, _SCRATCH = 0, 8, 72, 136, 144, 152, 160, 168
+_GIVEN_NAME = 1024  # bytes for the name of a directory that the host gives
 
 
 def import_wasi_files(backend, needed):
@@ -73,7 +87,7 @@ def answer(status):
 
 def install_wasi_files(backend, needed):
     """Define the file host functions in needed over WASI; returns {name: function index}."""
-    if not any(name.startswith(("file_", "dir_")) for name in needed):
+    if not any(name in WASI_FILE_IMPORTS or name.startswith("file_") for name in needed):
         return {}
     base = backend.pool_end = (backend.pool_end + 7) & ~7
     backend.pool_end += _SCRATCH
@@ -84,27 +98,69 @@ def install_wasi_files(backend, needed):
         backend.module.define_function(index, ("i32",) * locals_, code)
         return index
 
-    if needed & {"file_open", "dir_open"}:
-        open_name = _define_open_name(imports, base, define)
-        open_path = _define_open_path(imports, open_name, define)
-        root = _define_root(imports, base, define)
-    if "file_open" in needed:
-        path, length, mode, start = range(4)
-        functions["file_open"] = define(3, 1, (
-            call(root) + local_set(start)
-            + when(local_get(start) + i32(0) + OP["i32.lt_s"], answer(UNAVAILABLE))
-            + local_get(start) + local_get(path) + local_get(length) + local_get(mode) + i32(READ) + OP["i32.add"] + call(open_path)))
+    changes = bool(needed & CHANGES)
+    if needed & ({"path_open", "dir_open"} | CHANGES):
+        open_name = _define_open_name(imports, base, changes, define)
+        open_path = _define_open_path(imports, base, open_name, define)
+        start = _define_start(imports, base, define)
+    if "path_open" in needed:
+        names = backend.pool_end
+        backend.pool_end += _GIVEN_NAME
+        functions["path_open"] = _define_path_open(imports, base, names, open_path, start, define)
+
+    def beneath(handle, into, *path_and_kind, raw=i32(0)):
+        """open_path from the directory that handle is, whose descriptor stays in into."""
+        return (when(local_get(handle) + call(start) + local_tee(into) + i32(0) + OP["i32.lt_s"], answer(UNAVAILABLE))
+                + local_get(into) + b"".join(path_and_kind) + raw + call(open_path))
+
     if "dir_open" in needed:
-        handle, path, length, directory, start = range(5)
-        # A fresh handle for the root, so that closing it leaves the embedder's open.
-        functions["dir_open"] = define(4, 1, (
-            when(local_get(handle) + i32(0) + OP["i32.ge_s"],
-                 local_get(handle) + local_get(path) + local_get(length)
-                 + i32(DIRECTORY) + i32(REGULAR) + local_get(directory) + OP["select"] + call(open_path) + OP["return"])
-            + when(local_get(length), answer(INVALID_PATH))
-            + when(call(root) + local_tee(start) + i32(0) + OP["i32.lt_s"], answer(UNAVAILABLE))
-            + i32(base + _NAME) + i32(46) + memory_op("i32.store8")
-            + local_get(start) + i32(base + _NAME) + i32(1) + i32(DIRECTORY) + i32(DIRECTORY) + call(open_name)))
+        handle, path, length, directory, at = range(5)
+        # An empty path opens the working directory itself, afresh, so that closing it leaves the embedder's open.
+        functions["dir_open"] = define(4, 1, beneath(
+            handle, at, local_get(path), local_get(length), i32(DIRECTORY) + i32(REGULAR) + local_get(directory) + OP["select"],
+            raw=local_get(handle) + i32(0) + OP["i32.lt_s"] + local_get(length) + OP["i32.eqz"] + OP["i32.and"]))
+    if "dir_create" in needed:
+        handle, path, length, only_new, at = range(5)
+        functions["dir_create"] = define(4, 1, beneath(
+            handle, at, local_get(path), local_get(length), i32(NEW) + i32(WRITE) + local_get(only_new) + OP["select"]))
+    if needed & {"dir_change", "dir_rename"}:
+        status_of = define(1, 0, when(local_get(0) + OP["i32.eqz"], answer(0)) + _causes(0) + i32(FAILED))
+        # Where the last name of a parsed path starts.
+        last_of = define(2, 0, (
+            OP["block"] + BLOCK_VOID + OP["loop"] + BLOCK_VOID + local_get(1) + OP["i32.eqz"] + OP["br_if"] + b"\x01"
+            + local_get(0) + local_get(1) + OP["i32.add"] + i32(1) + OP["i32.sub"] + memory_op("i32.load8_u")
+            + i32(47) + OP["i32.eq"] + OP["br_if"] + b"\x01"
+            + local_get(1) + i32(1) + OP["i32.sub"] + local_set(1) + OP["br"] + b"\x00" + OP["end"] + OP["end"] + local_get(1)))
+
+        def parent(handle, at, path, length, folder):
+            return (beneath(handle, at, local_get(path), local_get(length), i32(PARENT)) + local_set(folder))
+
+        def name_of(path, length, last):
+            return (local_get(path) + local_get(path) + local_get(length) + call(last_of) + local_tee(last) + OP["i32.add"]
+                    + local_get(length) + local_get(last) + OP["i32.sub"])
+
+        def leave(folder, at):
+            return when(local_get(folder) + local_get(at) + OP["i32.ne"], local_get(folder) + call(imports["fd_close"]) + OP["drop"])
+    if "dir_change" in needed:
+        handle, path, length, change, at, folder, last, cause = range(8)
+
+        def act(name): return local_get(folder) + name_of(path, length, last) + call(imports[name])
+        functions["dir_change"] = define(4, 4, (
+            parent(handle, at, path, length, folder)
+            + when(local_get(folder) + i32(0) + OP["i32.lt_s"], local_get(folder) + OP["return"])
+            + either(equal(change, 0), act("path_create_directory"),
+                     either(equal(change, 1), act("path_unlink_file"), act("path_remove_directory"))) + local_set(cause)
+            + leave(folder, at) + local_get(cause) + call(status_of)))
+    if "dir_rename" in needed:
+        handle, path, length, new, new_length, at, source, target, last, cause = range(10)
+        functions["dir_rename"] = define(5, 5, (
+            parent(handle, at, path, length, source)
+            + when(local_get(source) + i32(0) + OP["i32.lt_s"], local_get(source) + OP["return"])
+            + parent(handle, at, new, new_length, target)
+            + when(local_get(target) + i32(0) + OP["i32.lt_s"], leave(source, at) + local_get(target) + OP["return"])
+            + local_get(source) + name_of(path, length, last) + local_get(target) + name_of(new, new_length, last)
+            + call(imports["path_rename"]) + local_set(cause)
+            + leave(source, at) + leave(target, at) + local_get(cause) + call(status_of)))
     if "file_read" in needed:
         file, data, capacity = range(3)
         functions["file_read"] = define(3, 0, (
@@ -130,15 +186,26 @@ def install_wasi_files(backend, needed):
         backend.pool_end += _LISTING
     if "file_close" in needed:
         functions["file_close"] = imports["fd_close"]
+    if "file_sync" in needed:
+        # Wasmtime syncs files but no directory: badf, for a handle that is open.
+        cause = 1
+        functions["file_sync"] = define(1, 1, (
+            local_get(0) + call(imports["fd_sync"]) + local_set(cause) + when(equal(cause, 8), answer(NO_SYNC))
+            + i32(FAILED) + i32(0) + local_get(cause) + OP["select"]))
     return functions
 
 
-def _define_open_name(imports, base, define):
-    """open_name(dir, name, count, kind, last): one name beneath dir, as a directory on the way
-    to last, or at the end as last itself. The look before names the cause, and keeps Wasmtime
-    from waiting for the writer of a FIFO. The name can change after it, and node:wasi follows
-    a link even without symlink_follow. So only excl, which follows none, makes a file, what
-    opened must also be what the name itself is, and only then is a file truncated."""
+def _causes(index):
+    """Return the status for the WASI errno in a local, if it has one of its own."""
+    return b"".join(when(equal(index, errno), answer(status)) for errno, status in CAUSES.items())
+
+
+def _define_open_name(imports, base, changes, define):
+    """open_name(dir, name, count, kind): one name beneath dir. The look before names the cause,
+    and keeps Wasmtime from waiting for the writer of a FIFO. The name can change after it, and
+    node:wasi follows a link even without symlink_follow. So only excl, which follows none,
+    makes a file, what opened must also be what the name itself is, and only then is a file
+    truncated."""
     # refusal(kind, type): why a name of this type cannot open as kind, or 0.
     directory = equal(0, DIRECTORY)
     refusal = define(2, 0, (
@@ -147,32 +214,28 @@ def _define_open_name(imports, base, define):
         + when(equal(1, 7), answer(LINK))
         + when(directory, i32(0) + i32(NOT_DIRECTORY) + equal(1, 3) + OP["select"] + OP["return"])
         + when(equal(1, 3), answer(IS_DIRECTORY))
-        + i32(NOT_REGULAR) + i32(0) + equal(0, REGULAR) + local_get(1) + i32(4) + OP["i32.ne"] + OP["i32.and"] + OP["select"]))
-    dir_, name, count, kind, last, cause, type_, status, tries = range(9)
+        + i32(NOT_REGULAR) + i32(0) + local_get(0) + i32(FILE) + OP["i32.ne"] + local_get(1) + i32(4) + OP["i32.ne"] + OP["i32.and"] + OP["select"]))
+    dir_, name, count, kind, cause, type_, status, tries = range(8)
     file = cause  # the descriptor, once the open worked
     directory = equal(kind, DIRECTORY)
-    writes = local_get(last) + i32(WRITE) + OP["i32.ge_s"]
     # The type of the name itself, links not followed, or -1.
     look = either(local_get(dir_) + i32(0) + local_get(name) + local_get(count) + i32(base + _NAMED)
                   + call(imports["path_filestat_get"]), i32(-1), i32(base + _NAMED) + memory_op("i32.load8_u", offset=16))
-
-    def rights(below, file):
-        """Those of a directory or a file, each given as (reading, writing)."""
-        reading, writing = (const(below[i], "i64") + const(file[i], "i64") + directory + OP["select"] for i in (0, 1))
-        return writing + reading + writes + OP["select"]
 
     def differs(offset):
         return (i32(base + _NAMED) + memory_op("i64.load", offset=offset)
                 + i32(base + _OPENED) + memory_op("i64.load", offset=offset) + OP["i64.ne"])
 
+    def i64(value): return const(value, "i64")
+
     make = equal(kind, NEW) + equal(kind, WRITE) + local_get(type_) + i32(0) + OP["i32.lt_s"] + OP["i32.and"] + OP["i32.or"]
+    below = LOOK_RIGHTS | (CHANGE_RIGHTS if changes else 0)
     code = OP["loop"] + BLOCK_VOID
     code += when(local_get(kind) + look + local_tee(type_) + call(refusal) + local_tee(status), local_get(status) + OP["return"])
     code += local_get(dir_) + i32(0) + local_get(name) + local_get(count)
     code += either(directory, i32(2), either(make, i32(1 | 4), i32(0)))  # directory; creat and excl
-    below = DIRECTORY_RIGHTS, DIRECTORY_RIGHTS | CREATE_RIGHT
-    code += rights(below, (READ_RIGHTS, WRITE_RIGHTS))
-    code += rights((below[0] | READ_RIGHTS, below[1] | WRITE_RIGHTS | SEEK_RIGHT), (0, 0))
+    code += either(directory, i64(below), either(local_get(kind) + i32(WRITE) + OP["i32.ge_s"], i64(WRITE_RIGHTS), i64(READ_RIGHTS), "i64"), "i64")
+    code += i64(below | READ_RIGHTS | (WRITE_RIGHTS | SEEK_RIGHT if changes else 0)) + i64(0) + directory + OP["select"]
     code += i32(4) + i32(0) + equal(kind, REGULAR) + OP["select"]
     code += i32(base + _FD) + call(imports["path_open"]) + local_set(cause)
     # Directly in a when of the loop.
@@ -181,8 +244,7 @@ def _define_open_name(imports, base, define):
     # The name was made or removed since the look.
     moved = local_get(cause) + i32(EXIST) + i32(NOENT) + make + OP["select"] + OP["i32.eq"]
     code += when(equal(kind, WRITE) + moved + OP["i32.and"], look_again)
-    code += when(local_get(cause), b"".join(when(equal(cause, errno), answer(status)) for errno, status in CAUSES.items())
-                 + answer(FAILED))
+    code += when(local_get(cause), _causes(cause) + answer(FAILED))
     code += i32(base + _FD) + memory_op("i32.load") + local_set(file)
     code += when(make, local_get(file) + OP["return"])
     failed = i32(FAILED) + local_set(status)
@@ -193,19 +255,18 @@ def _define_open_name(imports, base, define):
     replaced = local_get(type_) + i32(0) + OP["i32.lt_s"] + differs(0) + OP["i32.or"] + differs(8) + OP["i32.or"]
     code += when(local_get(status) + OP["i32.eqz"] + replaced + OP["i32.and"], close + look_again)
     if "fd_filestat_set_size" in imports:
-        code += when(local_get(status) + OP["i32.eqz"] + equal(kind, WRITE) + OP["i32.and"] + equal(type_, 4) + OP["i32.and"],
+        code += when(local_get(status) + OP["i32.eqz"] + equal(kind, WRITE) + OP["i32.and"],
                      when(i32(base + _OPENED) + memory_op("i64.load", offset=32) + OP["i64.eqz"] + OP["i32.eqz"],
-                          when(local_get(file) + const(0, "i64") + call(imports["fd_filestat_set_size"]), failed)))
+                          when(local_get(file) + i64(0) + call(imports["fd_filestat_set_size"]), failed)))
     code += when(local_get(status), close + local_get(status) + OP["return"])
-    return define(5, 4, code + local_get(file) + OP["return"] + OP["end"] + OP["unreachable"])
+    return define(4, 4, code + local_get(file) + OP["return"] + OP["end"] + OP["unreachable"])
 
 
-def _define_open_path(imports, open_name, define):
-    """open_path(dir, path, length, kind): core.dir hands over parsed names, checked here again;
-    a core.fs path (READ) is a host path, where "." and an empty name stay in place. As
-    natively, no file is made from a name with a slash after it."""
-    dir_, path, length, kind, current, start, count, next_, last, rest = range(10)
-    raw = local_get(kind) + i32(READ) + OP["i32.ge_s"]
+def _define_open_path(imports, base, open_name, define):
+    """open_path(dir, path, length, kind, raw): core.dir hands over parsed names, checked here again.
+    In a path of the host (raw) "." and an empty name stay in place; ".." is refused, because what
+    is above can be outside of what the host gave."""
+    dir_, path, length, kind, raw, current, start, count, next_, last = range(10)
 
     def byte(*indices):
         return local_get(path) + b"".join(local_get(index) + OP["i32.add"] for index in indices) + memory_op("i32.load8_u")
@@ -215,9 +276,7 @@ def _define_open_path(imports, open_name, define):
                 + i32(46) + OP["i32.eq"])
 
     end = local_get(start) + local_get(count) + OP["i32.add"]
-    code = when(raw, when(local_get(length) + OP["i32.eqz"], answer(NOT_FOUND))
-                + when(byte() + i32(47) + OP["i32.eq"], answer(DENIED)))
-    code += OP["block"] + BLOCK_VOID + OP["loop"] + BLOCK_VOID
+    code = OP["block"] + BLOCK_VOID + OP["loop"] + BLOCK_VOID
     code += local_get(start) + local_get(length) + OP["i32.ge_u"] + OP["br_if"] + b"\x01"
     code += when(byte(start) + OP["i32.eqz"], answer(INVALID_PATH))
     code += local_get(start) + i32(1) + OP["i32.add"] + local_set(start)
@@ -233,34 +292,30 @@ def _define_open_path(imports, open_name, define):
     code += end + local_get(length) + OP["i32.ge_u"] + local_set(last)
     here = either(local_get(count), either(equal(count, 1), dot(0), i32(0)), i32(1))
     parent = either(equal(count, 2), dot(0) + dot(1) + OP["i32.and"], i32(0))
-    at_end = i32(EXISTS) + i32(IS_DIRECTORY) + equal(kind, NEW) + OP["select"]
-    stay = either(raw, either(local_get(last), at_end, local_get(current)), i32(INVALID_PATH))
-    code += end + local_set(rest)
-    code += OP["block"] + BLOCK_VOID + OP["loop"] + BLOCK_VOID
-    code += local_get(rest) + local_get(length) + OP["i32.ge_u"] + OP["br_if"] + b"\x01"
-    code += byte(rest) + i32(47) + OP["i32.ne"] + OP["br_if"] + b"\x01"
-    code += local_get(rest) + i32(1) + OP["i32.add"] + local_set(rest)
-    code += OP["br"] + b"\x00" + OP["end"] + OP["end"]
-    slashed = (local_get(kind) + i32(WRITE) + OP["i32.ge_s"] + local_get(last) + OP["i32.eqz"] + OP["i32.and"]
-               + local_get(rest) + local_get(length) + OP["i32.eq"] + OP["i32.and"])
+    itself = (i32(base + _NAME) + i32(46) + memory_op("i32.store8")
+              + local_get(current) + i32(base + _NAME) + i32(1) + i32(DIRECTORY) + call(open_name))
+    stay = either(local_get(raw), either(local_get(last), either(equal(kind, DIRECTORY), itself, i32(IS_DIRECTORY)), local_get(current)),
+                  i32(INVALID_PATH))
     opened = (local_get(current) + local_get(path) + local_get(start) + OP["i32.add"] + local_get(count)
-              + local_get(kind) + i32(DIRECTORY) + local_get(last) + OP["select"] + local_get(kind) + call(open_name))
-    code += either(here, stay, either(parent, i32(DENIED) + i32(INVALID_PATH) + raw + OP["select"],
-                                      either(slashed, i32(IS_DIRECTORY), opened))) + local_set(next_)
+              + local_get(kind) + i32(DIRECTORY) + local_get(last) + OP["select"] + call(open_name))
+    code += either(here, stay, either(parent, i32(NOT_GRANTED) + i32(INVALID_PATH) + local_get(raw) + OP["select"],
+                                      either(local_get(last) + equal(kind, PARENT) + OP["i32.and"], local_get(current), opened))) + local_set(next_)
     code += when(local_get(current) + local_get(dir_) + OP["i32.ne"]
                  + local_get(current) + local_get(next_) + OP["i32.ne"] + OP["i32.and"],
                  local_get(current) + call(imports["fd_close"]) + OP["drop"])
     code += when(local_get(next_) + i32(0) + OP["i32.lt_s"] + local_get(last) + OP["i32.or"], local_get(next_) + OP["return"])
     code += local_get(next_) + local_set(current) + end + i32(1) + OP["i32.add"] + local_set(start)
     code += OP["br"] + b"\x00" + OP["end"] + OP["unreachable"]
-    return define(4, 6, code)
+    return define(5, 5, code)
 
 
-def _define_root(imports, base, define):
-    """The directory the embedder gave as "." or "/", or -1; no other one stands in for it."""
-    file, name = range(2)
+def _define_start(imports, base, define):
+    """start(dir): dir itself, or for -1 the directory the embedder gave as "." or "/"; no other one
+    stands in for it. -1 without one."""
+    dir_, file, name = range(3)
     given = i32(base + _GIVEN)
-    code = i32(3) + local_set(file) + OP["loop"] + BLOCK_VOID
+    code = when(local_get(dir_) + i32(0) + OP["i32.ge_s"], local_get(dir_) + OP["return"])
+    code += i32(3) + local_set(file) + OP["loop"] + BLOCK_VOID
     code += when(local_get(file) + given + call(imports["fd_prestat_get"]), answer(-1))
     code += when(given + memory_op("i32.load8_u") + OP["i32.eqz"]
                  + given + memory_op("i32.load", offset=4) + i32(1) + OP["i32.eq"] + OP["i32.and"],
@@ -268,7 +323,68 @@ def _define_root(imports, base, define):
                       i32(base + _NAME) + memory_op("i32.load8_u") + local_set(name)
                       + when(equal(name, 46) + equal(name, 47) + OP["i32.or"], local_get(file) + OP["return"])))
     code += local_get(file) + i32(1) + OP["i32.add"] + local_set(file)
-    return define(0, 2, code + OP["br"] + b"\x00" + OP["end"] + OP["unreachable"])
+    return define(1, 2, code + OP["br"] + b"\x00" + OP["end"] + OP["unreachable"])
+
+
+def _define_path_open(imports, base, names, open_path, start, define):
+    """path_open(path, length, directory): beneath the longest directory that the host gave and that holds the path."""
+    def at(address, index, offset=0): return address + local_get(index) + OP["i32.add"] + memory_op("i32.load8_u", offset=offset)
+    path, length, name, count, here, from_ = range(6)
+    text, given = local_get(path), local_get(name)
+
+    def add(index, value): return local_get(index) + value + OP["i32.add"] + local_set(index)
+
+    def skip(address, index, end):
+        """Pass over each "./" and a "." at the end."""
+        single = either(local_get(index) + i32(1) + OP["i32.add"] + local_get(end) + OP["i32.eq"], i32(1),
+                        at(address, index, 1) + i32(47) + OP["i32.eq"])
+        return (OP["block"] + BLOCK_VOID + OP["loop"] + BLOCK_VOID
+                + local_get(index) + local_get(end) + OP["i32.ge_u"] + OP["br_if"] + b"\x01"
+                + at(address, index) + i32(46) + OP["i32.ne"] + OP["br_if"] + b"\x01"
+                + single + OP["i32.eqz"] + OP["br_if"] + b"\x01"
+                + add(index, i32(1)) + add(index, local_get(index) + local_get(end) + OP["i32.lt_u"])
+                + OP["br"] + b"\x00" + OP["end"] + OP["end"])
+
+    def slash(address, index, offset=0): return at(address, index, offset) + i32(47) + OP["i32.eq"]
+    # within(path, length, name, count): how many bytes of path name this directory, or -1. "./" before either counts for nothing.
+    within = define(4, 2, (
+        when(text + memory_op("i32.load8_u") + i32(47) + OP["i32.eq"]
+             + either(local_get(count), given + memory_op("i32.load8_u") + i32(47) + OP["i32.eq"], i32(0)) + OP["i32.ne"], answer(-1))
+        + skip(text, here, length) + skip(given, from_, count)
+        + OP["block"] + BLOCK_VOID + OP["loop"] + BLOCK_VOID
+        + local_get(count) + local_get(from_) + OP["i32.le_u"] + OP["br_if"] + b"\x01"
+        + given + local_get(count) + OP["i32.add"] + i32(1) + OP["i32.sub"] + memory_op("i32.load8_u") + i32(47) + OP["i32.ne"]
+        + OP["br_if"] + b"\x01" + add(count, i32(-1)) + OP["br"] + b"\x00" + OP["end"] + OP["end"]
+        + OP["block"] + BLOCK_VOID + OP["loop"] + BLOCK_VOID
+        + local_get(from_) + local_get(count) + OP["i32.ge_u"] + OP["br_if"] + b"\x01"
+        + when(local_get(here) + local_get(length) + OP["i32.ge_u"], answer(-1))
+        + when(at(text, here) + at(given, from_) + OP["i32.ne"], answer(-1))
+        + add(here, i32(1)) + add(from_, i32(1)) + OP["br"] + b"\x00" + OP["end"] + OP["end"]
+        + when(either(local_get(here), local_get(here) + local_get(length) + OP["i32.lt_u"], i32(0)),
+               when(text + local_get(here) + OP["i32.add"] + i32(1) + OP["i32.sub"] + memory_op("i32.load8_u") + i32(47) + OP["i32.ne"]
+                    + slash(text, here) + OP["i32.eqz"] + OP["i32.and"], answer(-1)))
+        + local_get(here)))
+    path, length, directory, file, best, used, found = range(7)
+    given = i32(base + _GIVEN)
+    size = given + memory_op("i32.load", offset=4)
+    code = when(local_get(length) + OP["i32.eqz"], answer(NOT_FOUND))
+    code += i32(3) + local_set(file) + i32(-1) + local_set(best) + i32(-1) + local_set(used)
+    code += OP["block"] + BLOCK_VOID + OP["loop"] + BLOCK_VOID
+    code += local_get(file) + given + call(imports["fd_prestat_get"]) + OP["br_if"] + b"\x01"
+    code += when(given + memory_op("i32.load8_u") + OP["i32.eqz"] + size + i32(_GIVEN_NAME) + OP["i32.le_u"] + OP["i32.and"],
+                 when(local_get(file) + i32(names) + size + call(imports["fd_prestat_dir_name"]) + OP["i32.eqz"],
+                      when(local_get(path) + local_get(length) + i32(names) + size + call(within) + local_tee(found)
+                           + local_get(used) + OP["i32.gt_s"],
+                           local_get(file) + local_set(best) + local_get(found) + local_set(used))))
+    code += local_get(file) + i32(1) + OP["i32.add"] + local_set(file) + OP["br"] + b"\x00" + OP["end"] + OP["end"]
+    # A host that gives its directory as "/" alone gives the working directory too.
+    code += when(local_get(best) + i32(0) + OP["i32.lt_s"],
+                 when(local_get(path) + memory_op("i32.load8_u") + i32(47) + OP["i32.ne"],
+                      i32(-1) + call(start) + local_set(best) + i32(0) + local_set(used)))
+    code += when(local_get(best) + i32(0) + OP["i32.lt_s"], answer(NOT_GRANTED))
+    code += local_get(best) + local_get(path) + local_get(used) + OP["i32.add"] + local_get(length) + local_get(used) + OP["i32.sub"]
+    code += i32(DIRECTORY) + i32(FILE) + local_get(directory) + OP["select"] + i32(1) + call(open_path)
+    return define(3, 4, code)
 
 
 def define_dir_list(backend):

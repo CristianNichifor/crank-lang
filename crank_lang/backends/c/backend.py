@@ -1559,9 +1559,16 @@ class CBackend(NativeBoundsFacts):
         if name in HOST_FILE_INTRINSICS:
             if name != "host_stdin_read": self.uses_files = True
             if name.startswith("host_dir_"): self.uses_dirs = True
-            if name == "host_file_open":
-                path=self.expr(args[0]); mode=self.expr(args[1])
-                call=f"uni_file_open({path}.data,{self.length(path,self.ty(args[0]))},{mode})"
+            if name == "host_path_open":
+                path=self.expr(args[0]); directory=self.expr(args[1])
+                call=f"uni_path_open({path}.data,{self.length(path,self.ty(args[0]))},{directory})"
+            elif name in {"host_dir_create", "host_dir_change"}:
+                handle=self.expr(args[0]); path=self.expr(args[1]); how=self.expr(args[2])
+                call=f"uni_{name[5:]}({handle},{path}.data,{self.length(path,self.ty(args[1]))},{how})"
+            elif name == "host_dir_rename":
+                handle=self.expr(args[0]); old=self.expr(args[1]); new=self.expr(args[2])
+                call=(f"uni_dir_rename({handle},{old}.data,{self.length(old,self.ty(args[1]))},"
+                      f"{new}.data,{self.length(new,self.ty(args[2]))})")
             elif name in {"host_dir_open", "host_dir_open_file"}:
                 handle=self.expr(args[0]); path=self.expr(args[1])
                 call=f"uni_dir_open({handle},{path}.data,{self.length(path,self.ty(args[1]))},{int(name == 'host_dir_open')})"
@@ -1575,7 +1582,7 @@ class CBackend(NativeBoundsFacts):
                 handle=self.expr(args[0]); data=self.expr(args[1])
                 call=f"uni_file_output({handle},{data}.data,{self.length(data,self.ty(args[1]))})"
             else:
-                call=f"uni_file_close({self.expr(args[0])})"
+                call=f"uni_{name[5:]}({self.expr(args[0])})"
             return self.temporary(ty, call)
 
         if name in {"write_stdout", "write_stderr"}:
@@ -2691,6 +2698,12 @@ class CBackend(NativeBoundsFacts):
             bodies.append(body)
             module = str(fn.token.file or "<memory>")
             native_modules.setdefault(module, []).append((fn, body, signature))
+        changing = {fn.value for parts in native_modules.values() for fn, body, _ in parts
+                    if any(f"uni_dir_{call}(" in body for call in ("create", "change", "rename"))} if getattr(self, "uses_dirs", False) else ()
+        if changing:
+            # Under --wasi a directory asks for the right to change it only when the program can.
+            from crank_lang.semantics.host_uses import HostUses, library_roots
+            self.changes_dirs = not changing.isdisjoint(HostUses(self.ir).reachable(library_roots(self.ir)[1]))
         function_body_count = len(bodies)
         from crank_lang.frontend.c_interop import callback_wrapper
         for name, fn in self.foreign_functions.items():
@@ -2789,10 +2802,12 @@ class CBackend(NativeBoundsFacts):
             arena_read = (Path(__file__).parents[3] / "runtime/c/c_arena_read_runtime.h").read_text()
             header += "\n" + (c_concurrent.concurrent_arena_read_runtime(arena_read) if self.concurrent else arena_read)
         if getattr(self, "uses_files", False):
+            # -std=c11 hides openat, fsync and O_NOFOLLOW unless this precedes the first include.
+            header = "#define _DEFAULT_SOURCE 1\n" + header
+            if getattr(self, "changes_dirs", False): header = "#define UNI_DIR_CHANGES 1\n" + header
             header += "\n" + (Path(__file__).parents[3] / "runtime/c/c_files_runtime.h").read_text()
         if getattr(self, "uses_dirs", False):
-            # -std=c11 hides openat and O_NOFOLLOW unless this precedes the first include.
-            header = "#define _DEFAULT_SOURCE 1\n" + header + "\n" + (Path(__file__).parents[3] / "runtime/c/c_dir_runtime.h").read_text()
+            header += "\n" + (Path(__file__).parents[3] / "runtime/c/c_dir_runtime.h").read_text()
         if uses_os_host(bodies):
             header += OS_HOST_C
         structs = ""
