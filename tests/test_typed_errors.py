@@ -1,3 +1,4 @@
+import re
 import shutil
 import subprocess
 import sys
@@ -19,6 +20,7 @@ FIXTURES = {'typed-errors.crk': b'42\n-1\n-3\n0\n',
                                            b'[Error.OutOfMemory] Box(Error) {value: Error.BufferFull}\n',
             'builtin-errors.crk': b'4\nError.OutOfMemory allocation failed\n3\nError.Overflow\n-1\n7\n'
                                   b'Error.OutOfMemory\n-2\nok full PopError.BufferEmpty\n',
+            'joined-error-exits.crk': b'-100 4\n927 16\n-1 23\n-2 23\n139\nfalse true\nfailed Error.Deep\n',
             'typed-errors-stored.crk': b'1\n2\n3\n0\n1000000000006\n7\n4\n99\n98\n2\n3\n',
             'catch-binding.crk': b'4 -1 -2 -3\nParseError.TooLong too long\n',
             'catch-binding-owned.crk': b'6 6 125\n3\n50\n53\ndenied\n50\n50\n',
@@ -498,6 +500,20 @@ class TypedErrors(unittest.TestCase):
             done = subprocess.run([sys.executable, '-I', '-S', ROOT / 'crank_lang/incremental/semantic_session.py', client],
                                   capture_output=True, text=True, timeout=120)
             self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+
+    def test_error_exits_of_a_last_if_are_joined(self):
+        # Without the one exit, the path around the `if` saves registers as well.
+        with tempfile.TemporaryDirectory() as out:
+            subprocess.run([sys.executable, ROOT / 'crank', 'build', ROOT / 'tests/pass/joined-error-exits.crk', '--target',
+                            'native', '-o', out], cwd=ROOT, check=True, capture_output=True, timeout=120)
+            c = (Path(out) / 'module.c').read_text()
+        for name, join in (('step', 'UNI_CJOIN'), ('each', 'UNI_EJOIN'), ('sign', 'UNI_CJOIN')):
+            with self.subTest(name=name):
+                body = re.search(rf'^static [^;\n]*u_function_{name}_\w+\([^;]*?\)\n\{{.*?^\}}', c, re.M | re.S).group()
+                arm = body[body.index('joined_result;'):]
+                self.assertEqual(arm.count(join + '(joined_result); return joined_result;'), 1)
+                self.assertNotIn('return ', arm[:arm.index(join)])
+                self.assertIn('UNI_LEAVE(', arm)
 
     def test_a_result_is_stored_as_a_code_and_a_value(self):
         layouts = BackendLayouts({})

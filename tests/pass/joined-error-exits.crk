@@ -1,0 +1,61 @@
+// Error exits inside the last if of a function leave through one joined exit, after their cleanup.
+import "base:mem"
+error Error { include mem.Error, Odd, Deep }
+type Count { drops: i32 }
+fn bump(log: mut Count) -> void { log.drops += 1 }
+fn step(depth: i32, log: mut Count) -> Error!i32 {
+    if depth == 13 { fail Error.Odd }
+    if depth > 40 { fail Error.Deep }
+    mut total = depth
+    if depth > 0 {
+        mut bytes = try buffer(u8, 4)
+        defer bump(mut log)
+        bytes[0] = 7
+        let a = try step(depth - 1, mut log)
+        for i in 0..3 {
+            if i == 2 and depth == 5 { break }
+            let b = step(depth - 14, mut log) catch 1
+            total = total + b
+        }
+        total = total + a + (bytes[0] as i32)
+        if depth == 9 { return 900 }
+    }
+    return total
+}
+fn each(depth: i32, log: mut Count) -> Error!void {
+    if depth == 20 { fail Error.Deep }
+    if depth > 0 {
+        try each(depth - 1, mut log)
+        log.drops += depth
+        try each(depth - 3, mut log)
+    }
+    return
+}
+fn sign(depth: i32) -> Error!bool {
+    let even = depth % 2 == 0
+    if depth > 1 {
+        let below = try sign(depth - 1)
+        if below == even { fail Error.Odd }
+    }
+    return even
+}
+fn main() -> Error!void {
+    mut log = Count {drops: 0}
+    print(try step(4, mut log), log.drops)
+    print(try step(12, mut log), log.drops)
+    print(step(20, mut log) catch -1, log.drops)
+    print(step(50, mut log) catch -2, log.drops)
+    try each(9, mut log)
+    print(log.drops)
+    print(try sign(7), try sign(8))
+    each(22, mut log) catch |e| { print("failed", e); return }
+
+}
+
+test "an exit of the last if keeps its result and runs its cleanup" {
+    mut log = Count {drops: 0}
+    assert_eq(step(4, mut log) catch 0, -100)
+    assert_eq(log.drops, 4)
+    assert_eq(step(20, mut log) catch -1, -1)
+    assert_eq(log.drops, 11)
+}
