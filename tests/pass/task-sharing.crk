@@ -39,7 +39,7 @@ fn apply(step: ref fn(u64) -> u64, rounds: u64) -> u64 {
     return sum
 }
 fn cell(cells: ref Slab(Cell), id: Id(Cell)) -> u64 { return cells[id].value }
-fn may_read(files: ref host.Files) -> bool { return host.files_can_read(files) }
+fn may_read(files: ref host.DirCap) -> bool { return host.dir_can_read(files) }
 fn may_write(out: ref host.Stream) -> bool { return host.can_write(out) }
 
 // Any number of tasks, and the caller, read the same storage.
@@ -133,7 +133,7 @@ fn closures_and_ids(executor: task.Executor) -> Error!void {
     }
 }
 
-// Files only opens paths, so tasks share it. A stream belongs to one task.
+// A directory only starts a path, so tasks share it. A stream belongs to one task.
 fn tokens(executor: task.Executor, all: Host) -> Error!void {
     try task_scope tasks = task.scope(executor, task.Policy.join_all) {
         let a = try spawn tasks, may_read(all.files)

@@ -3073,7 +3073,7 @@ not run, so it ends no loan.
 | a view, `ref`, a `ref` capture, a record or enum that holds a view | read the same storage; changing or moving it is E172 |
 | `mut`, a `mut` capture, a `mut []T`, a record that can write through a view | nothing: any use is E172 |
 | a `core:host` token with a position, such as `Stream`, or a value that holds one | nothing: any use is E172, also when it is lent by `ref` |
-| `host.Files`, which only opens paths (`impl Shareable` in `core/host.crk`) | use it too |
+| `host.DirCap` or `host.AnywhereCap`, which only start a path (`impl Shareable` in `core/host.crk`) | use it too |
 
 - A loan covers the place that is named: after `mut pair.left` the caller still
   has `pair.right`, and after `mut sums[0]` it still has `sums[1]`, if both
