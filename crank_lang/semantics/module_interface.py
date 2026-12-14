@@ -1,10 +1,10 @@
 """What other modules can see of one module, without the rest of its source.
 
-docs/design/module-interfaces-design.md, section 3. This is the declared part: the
-exported declarations with every name resolved, the bodies that importers compile
-themselves, and the private declarations that those refer to. It is plain data,
-the same wherever the module lies, and no comment, position or order of
-declarations is in it.
+docs/design/module-interfaces-design.md, section 3. An item is a declaration with
+every name resolved: the exported ones, with the body where importers compile it
+themselves, and the private ones that those refer to. To an item belong the facts
+that the compiler infers (interface_facts.py). It is plain data, the same
+wherever the module lies, and no comment, position or order of declarations is in it.
 """
 from hashlib import sha256
 import json
@@ -15,8 +15,11 @@ from crank_lang.frontend.frontend import Fault, Node, StaticTable, Token, Ty
 from crank_lang.frontend.modules import ModuleLoader, builtin_module_name
 from crank_lang.ir.stable_names import StableNames
 from crank_lang.semantics.affine import Affine
+from crank_lang.semantics.interface_facts import BORROW, EFFECTS, EMIT, TASK, ModuleFacts, TaskFacts
 
 FORMAT = "crank.interface.v1"
+DECLARED = "declared"
+GROUPS = (DECLARED, BORROW, EFFECTS, TASK, EMIT)
 DECLARATIONS = {"fn", "foreign_allocator", "type", "context", "enum"}
 # Where a declaration stands, and how its module spells it. Anything else that
 # the parser or the loader notes on a node is part of the interface, so a new
@@ -40,40 +43,81 @@ class Interface:
         self.package_only = loader.core_only[entry]
         self.nodes = {node.value: node for node in program.children
                       if node.kind in DECLARATIONS and node.attrs.get("module_id") == 0}
+        self.bases = {node.value: node.children[0].attrs["type"] for node in program.children if node.kind == "type" and node.attrs.get("distinct")}
         self.public = loader.modules[entry]  # the name that importers write -> the name in this program
         self.constants, self.aliases = loader.exported_constants[entry], loader.exported_aliases[entry]
         self.placed = {}  # a generated local of the item being read -> its number there
         # The checker writes into the nodes, so the data is read before it runs.
-        self.items = self._items()
-        _, diagnostics = loader.check(program)
+        self.items = {}  # stable name -> group -> data
+        self._declare()
+        analysed = {name: node for name, node in self.nodes.items() if node.kind == "fn" and not compiled_by_importers(node)
+                    and not node.attrs.get("trait_dispatch")}
+        tasks = TaskFacts(program)
+        tasks = {name: tasks.of(node) for name, node in analysed.items()}
+        bodies = {name: self._body(node) for name, node in analysed.items()}
+        checker, diagnostics = loader.check(program)
         if diagnostics:
             first = diagnostics[0]
             raise Fault(first.code, first.message, first.token, first.hint)
+        facts = ModuleFacts(checker, tasks, bodies)
+        self._infer(facts, analysed)
 
-    def _items(self):
+    def _stable(self, name):
+        return self.names.text(name).removeprefix("::")
+
+    def _body(self, node):
+        self.placed.clear()
+        return [self.data(statement) for statement in node.children]
+
+    def _infer(self, facts, analysed):
+        """Add the inferred facts of every item."""
+        types = {name for name, node in self.nodes.items() if node.kind in {"type", "enum"} and not node.attrs.get("type_params")}
+        done, pending = set(), [name for name in self.nodes if self._stable(name) in self.items]
+        while pending:
+            name = pending.pop()
+            if name in done: continue
+            done.add(name)
+            if self._stable(name) not in self.items: self._add(name, "private")
+            item = self.items[self._stable(name)]
+            if name in types:
+                item[DECLARED]["facts"], item[EFFECTS] = map(self.data, facts.of_type(self._stored(Ty(name))))
+            elif name in analysed:
+                found = facts.of_function(name)
+                # Bodies are plain data already.
+                item.update({group: self.data(held) if group != EMIT else held for group, held in found.items()})
+                pending += self._mentioned(item[EMIT])
+        self.items = dict(sorted(self.items.items()))
+
+    def _stored(self, ty):
+        """The type that a value of ty has after the check: a distinct type is its base there."""
+        while ty.name in self.bases: ty = self.bases[ty.name]
+        return ty
+
+    def _add(self, name, access):
+        node = self.nodes[name]
+        self.placed.clear()
+        item = self.items[self._stable(name)] = {DECLARED: {"access": access, **self.data(node if compiled_by_importers(node) else without_body(node))}}
+        return self._mentioned(item)
+
+    def _declare(self):
         exported = {symbol for symbol in self.public.values() if symbol in self.nodes}
         # An implementation is usable wherever its trait and type are, with no name of its own.
         implementations = {name for name, node in self.nodes.items() if "trait_impl" in node.attrs}
         traits = {name for name, node in self.nodes.items()
                   if "trait_dispatch" in node.attrs and node.attrs["trait_dispatch"][0] in self.public.values()}
-        items, pending = {}, sorted(exported | implementations | traits)
+        pending = sorted(exported | implementations | traits)
         values = {name: {"constant": value} for name, value in self.constants.items() if name in self.public}
         values |= {name: {"alias": target} for name, target in self.aliases.items() if name in self.public}
         for name, value in values.items():
             self.placed.clear()
-            items[name] = {"access": self._access(name), **self.data(value)}
-            pending += self._mentioned(items[name])
+            self.items[name] = {DECLARED: {"access": self._access(name), **self.data(value)}}
+            pending += self._mentioned(self.items[name])
         public_names = {symbol: name for name, symbol in self.public.items()}
         while pending:
             name = pending.pop()
-            stable = self.names.text(name).removeprefix("::")
-            if stable in items: continue
-            node = self.nodes[name]
-            self.placed.clear()
+            if self._stable(name) in self.items: continue
             access = self._access(public_names[name]) if name in exported else "pub" if name in implementations | traits else "private"
-            items[stable] = {"access": access, **self.data(node if compiled_by_importers(node) else without_body(node))}
-            pending += self._mentioned(items[stable])
-        return dict(sorted(items.items()))
+            pending += self._add(name, access)
 
     def _access(self, name):
         return "package" if name in self.package_only else "pub"
@@ -81,7 +125,7 @@ class Interface:
     def _mentioned(self, data):
         """The declarations of this module whose names occur in data."""
         words = set(_WORD.findall(json.dumps(data)))
-        return [name for name in self.nodes if self.names.text(name).removeprefix("::") in words]
+        return [name for name in self.nodes if self._stable(name) in words]
 
     def data(self, value):
         """value as plain data, with stable names in place of numbered ones."""
@@ -114,9 +158,12 @@ class Interface:
             return {"constant": self.names.text(f"m{self.files.index(file)}__{name}@const")}
         raise TypeError(f"No interface form for {type(value).__name__}")
 
-    def document(self):
-        """The canonical form. Each item has the hash of its declared part; an importer compares those."""
-        items = {name: {"declared": digest(item), **item} for name, item in self.items.items()}
+    def document(self, declared=False):
+        """The canonical form. Each group of facts of an item has its own hash, so an importer depends only on those it asks for.
+        declared leaves out what the compiler infers."""
+        groups = (DECLARED,) if declared else GROUPS
+        items = {name: {group: item[group] for group in groups if group in item} for name, item in self.items.items()}
+        items = {name: {"hash": {group: digest(held) for group, held in item.items()}, **item} for name, item in items.items()}
         return {"format": FORMAT, "module": self.module, "hash": digest(items), "items": items}
 
 

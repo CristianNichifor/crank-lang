@@ -588,10 +588,12 @@ class CBackend(NativeBoundsFacts):
         # and out-of-line hash and compare calls. Growth is amortized, so the
         # extra call costs little.
         cache = self.__dict__.setdefault("_grows_storage", {})
-        if fn.value not in cache:
-            from crank_lang.semantics.arena_provenance import walk
-            cache[fn.value] = any(n.kind == "call" and self.ir.call_parts(n)[0] == "buffer_grow" for n in walk(fn))
+        if fn.value not in cache: cache[fn.value] = self.calls_growth(self.ir, fn)
         return cache[fn.value]
+    @staticmethod
+    def calls_growth(ir, fn):
+        from crank_lang.semantics.arena_provenance import walk
+        return any(n.kind == "call" and ir.call_parts(n)[0] == "buffer_grow" for n in walk(fn))
     SMALL_LEAF_NODES = 32
     def small_fallible_leaf(self, fn):
         """A fallible function calling no program function, with a small body."""

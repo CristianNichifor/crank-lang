@@ -65,6 +65,104 @@ pub fn lines(
 ) -> Error!void
 pub(package) fn near()
 '''
+FACTS = '''import "base:mem"
+import "base:drop"
+import near.{Inner, twice}
+pub type Row { left: i32 }
+pub type Loud { data: Buffer(u8) }
+impl drop.Drop for Loud { fn drop(self: mut Loud) { print("gone") } }
+pub type Window { text: []u8 }
+pub type Names { rows: Buffer(Buffer(u8)) }
+pub type Holder { inner: Inner }
+pub type Later { act: own fn(i32) -> i32 }
+pub distinct type Path = Buffer(u8)
+pub fn first(a: []u8, b: []u8) -> []u8 { return a }
+pub fn title() -> []u8 { return "x" }
+pub fn window(text: []u8) -> Window { return Window { text: text } }
+pub fn add(names: mut Names, item: Buffer(u8)) -> mem.Error!void { try buffer_push(mut names.rows, move item) }
+pub fn fill(space: mut Allocator, other: mut Allocator) -> mem.Error!Buffer(u8) { return allocator_reserve(mut space, u8, 8) }
+pub fn insert(rows: mut Slab(Row), more: mut Slab(Row)) -> mem.SlabError!Id(Row) { return try slab_push(mut rows, Row { left: 1 }) }
+pub fn left(rows: ref Slab(Row), more: ref Slab(Row), at: Id(Row)) -> i32 { return rows[at].left }
+pub fn reset(rows: mut Slab(Row), more: mut Slab(Row)) { slab_clear(mut rows) }
+pub fn say() { print("x") }
+pub fn end(loud: Loud) {}
+pub fn half(x: i32) -> i32 { return twice(helper(x)) / 2 }
+pub fn below_ten(x: i32) -> bool { return x > 0 and x < 10 }
+pub fn room(names: mut Names) -> mem.Error!void { try buffer_grow(mut names.rows, 8) }
+pub fn call(act: own fn(i32) -> i32) -> i32 { return act(1) }
+pub fn make(space: mut Arena, k: i32) -> mem.ArenaError!own fn(i32) -> i32 {
+    return try closure_in(mut space, fn[copy k](n: i32) -> i32 { return n + k })
+}
+fn helper(x: i32) -> i32 { return x * 3 }
+'''
+NEAR = "pub type Inner { x: i32 }\npub fn twice(x: i32) -> i32 { return x * 2 }\n"
+FACTS_TEXT = '''pub type Row { left: i32 }
+pub type Loud { data: Buffer(u8) }
+    // owns memory
+    // its Drop reaches: output
+impl drop.Drop for Loud { fn drop(self: mut Loud) }
+    // drop: reaches: output
+pub type Window { text: []u8 }
+    // holds: view
+pub type Names { rows: Buffer(Buffer(u8)) }
+    // owns memory
+pub type Holder { inner: Inner }
+pub type Later { act: own fn(i32) -> i32 }
+    // holds: function
+    // its Drop: unknown
+pub distinct type Path = Buffer(u8)
+    // owns memory
+pub fn first(a: []u8, b: []u8) -> []u8
+    // result: view of a
+pub fn title() -> []u8
+    // result: view of static data
+pub fn window(text: []u8) -> Window
+    // result: view of text
+pub fn add(names: mut Names, item: Buffer(u8)) -> mem.Error!void
+    // names keeps: item
+pub fn fill(space: mut Allocator, other: mut Allocator) -> mem.Error!Buffer(u8)
+    // result: memory of space
+    // uses: memory of space
+pub fn insert(rows: mut Slab(Row), more: mut Slab(Row)) -> mem.SlabError!Id(Row)
+    // result: id of rows
+pub fn left(rows: ref Slab(Row), more: ref Slab(Row), at: Id(Row)) -> i32
+    // at: id of rows
+pub fn reset(rows: mut Slab(Row), more: mut Slab(Row))
+    // ends the ids of: rows
+pub fn say()
+    // reaches: output
+pub fn end(loud: Loud)
+    // reaches: output
+pub fn half(x: i32) -> i32
+pub fn below_ten(x: i32) -> bool
+pub fn room(names: mut Names) -> mem.Error!void
+    // uses: memory of names
+pub fn call(act: own fn(i32) -> i32) -> i32
+    // unknown
+pub fn make(space: mut Arena, k: i32) -> mem.ArenaError!own fn(i32) -> i32
+    // unknown
+'''
+# An edit of FACTS without a change of a declaration, and the facts that it changes.
+INFERRED = [
+    ('{ return a }', '{ return b }', {'first borrow'}),
+    ('{ return "x" }', '{ return "y" }', set()),
+    ('{ text: text }', '{ text: "x" }', {'window borrow', 'window effects'}),
+    ('{ try buffer_push(mut names.rows, move item) }', '{ }', {'add borrow', 'add effects', 'add task'}),
+    ('mut space, u8, 8)', 'mut other, u8, 8)', {'fill borrow', 'fill effects'}),
+    ('mut space, u8, 8)', 'mut space, u8, 9)', set()),
+    ('slab_push(mut rows', 'slab_push(mut more', {'insert borrow'}),
+    ('{ return rows[at]', '{ return more[at]', {'left borrow'}),
+    ('slab_clear(mut rows)', 'slab_clear(mut more)', {'reset borrow'}),
+    ('{ print("x") }', '{ }', {'say effects', 'say task'}),
+    ('{ print("x") }', '{ print("y") }', set()),
+    ('{ print("gone") }', '{ }', {'Loud effects', 'drop__Drop__Loud__drop effects', 'drop__Drop__Loud__drop task', 'end effects', 'end task'}),
+    ('helper(x)) / 2', 'helper(x)) / 4', set()),
+    ('return x * 3', 'return x * 3 * 3', {'half task'}),
+    ('return x * 3', 'mut i = x\n    while i > 9 { i -= 1 }\n    return i', {'half effects', 'half task'}),
+    ('x < 10', 'x < 20', {'below_ten emit'}),
+    ('{ try buffer_grow(mut names.rows, 8) }', '{ try buffer_push(mut names.rows, try buffer(u8, 1)) }', {'room borrow', 'room effects', 'room emit', 'room task'}),
+    ('n + k', 'n - k', set()),
+]
 # An edit of MODULE, and the items whose declared hash it changes.
 EDITS = [
     ("{ return 1 }", "{ return 2 }", set()),
@@ -113,14 +211,14 @@ class ModuleInterfaceTest(unittest.TestCase):
         for saved in sorted(GOLDEN.glob("*.txt")):
             with self.subTest(saved.stem):
                 path = ROOT / "core" / f"{saved.stem}.crk"
-                self.assertEqual(api_text(path.read_text()), saved.read_text(), f"crank api {path} > {saved}")
+                self.assertEqual(api_text(path.read_text(), Interface(path)), saved.read_text(), f"crank api {path} > {saved}")
         self.assertEqual(len(list(GOLDEN.glob("*.txt"))), 5)
 
     def test_the_text_has_the_declarations_without_comments_and_bodies(self):
         self.assertEqual(api_text(MODULE), TEXT)
 
     def test_only_a_change_that_importers_see_changes_a_hash(self):
-        hashes = lambda document: {name: item["declared"] for name, item in document["items"].items()}
+        hashes = lambda document: {name: item["hash"]["declared"] for name, item in document["items"].items()}
         first = self.document(MODULE)
         for old, new, changed in EDITS:
             with self.subTest(f"{old} -> {new}"):
@@ -129,6 +227,46 @@ class ModuleInterfaceTest(unittest.TestCase):
                 before, now = hashes(first), hashes(after)
                 self.assertEqual({name for name in before.keys() | now.keys() if before.get(name) != now.get(name)}, changed)
                 self.assertEqual(first["hash"] != after["hash"], bool(changed))
+
+    def test_an_edit_of_a_body_changes_only_the_facts_that_differ(self):
+        (self.file.parent / "near.crk").write_text(NEAR)
+        hashes = lambda document: {f"{name} {group}": held for name, item in document["items"].items() for group, held in item["hash"].items()}
+        first = hashes(self.document(FACTS))
+        for old, new, changed in INFERRED:
+            with self.subTest(f"{old} -> {new}"):
+                self.assertEqual(FACTS.count(old), 1)
+                after = hashes(self.document(FACTS.replace(old, new)))
+                self.assertEqual({name for name in first.keys() | after.keys() if first.get(name) != after.get(name)}, changed)
+
+    def test_a_type_of_another_module_changes_the_facts_of_its_holder(self):
+        (self.file.parent / "near.crk").write_text(NEAR)
+        first = self.document(FACTS)["items"]
+        (self.file.parent / "near.crk").write_text(NEAR.replace("x: i32 }", "x: Buffer(u8) }"))
+        after = self.document(FACTS)["items"]
+        self.assertEqual({name for name in first if first[name] != after[name]}, {"Holder"})
+        self.assertEqual((first["Holder"]["declared"]["facts"]["owns"], after["Holder"]["declared"]["facts"]["owns"]), (False, True))
+
+    def test_the_text_has_the_facts_a_caller_needs(self):
+        (self.file.parent / "near.crk").write_text(NEAR)
+        self.file.write_text(FACTS)
+        self.assertEqual(api_text(FACTS, Interface(self.file)), FACTS_TEXT)
+        self.assertNotIn("//", self.crank(self.file, "--declared").stdout)
+        declared = json.loads(self.crank(self.file, "--declared", "--json").stdout)["items"]
+        self.assertEqual({key for item in declared.values() for key in item}, {"hash", "declared"})
+
+    def test_what_cannot_be_known_is_written_as_unknown(self):
+        # A module that calls an own fn cannot see the closures that other modules make.
+        items = self.document('pub extern "C" fn away(x: i32) -> i32;\n')["items"]
+        self.assertEqual({items["away"][group] for group in ("borrow", "effects", "task", "emit")}, {"unknown"})
+        (self.file.parent / "near.crk").write_text(NEAR)
+        items = self.document(FACTS)["items"]
+        for name in ("call", "make"): self.assertEqual({items[name][group] for group in ("borrow", "effects", "task", "emit")}, {"unknown"})
+        self.assertEqual(items["Later"]["effects"], "unknown")
+
+    def test_importers_get_the_body_of_a_leaf_of_the_library(self):
+        items = Interface(ROOT / "core/host.crk").items
+        self.assertEqual(items["can_read"]["emit"]["inline"][0]["kind"], "return")
+        self.assertIsNone(Interface(ROOT / "core/dir.crk").items["open_dir"]["emit"]["inline"])
 
     def test_order_and_comments_change_nothing(self):
         # core:map has locals that the compiler names by their place in the source.
@@ -156,9 +294,9 @@ class ModuleInterfaceTest(unittest.TestCase):
         self.file.write_text(MODULE)
         saved = self.file.with_suffix(".txt")
         shown = self.crank(self.file)
-        self.assertEqual((shown.returncode, shown.stdout), (0, TEXT), shown.stderr)
+        self.assertEqual((shown.returncode, shown.stdout), (0, api_text(MODULE, Interface(self.file))), shown.stderr)
         self.assertEqual(json.loads(self.crank(self.file, "--json").stdout), Interface(self.file).document())
-        saved.write_text(TEXT)
+        saved.write_text(shown.stdout)
         same = self.crank(self.file, "--check", saved)
         self.assertEqual((same.returncode, same.stdout), (0, ""), same.stderr)
         self.file.write_text(MODULE.replace("a: ref T", "a: T"))

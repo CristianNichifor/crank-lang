@@ -1,7 +1,8 @@
 """crank api: the declarations that other modules can use, in source order.
 
-The text has no comments and no bodies. It also has the private types that an
-exported declaration names, since importers depend on their layout. --json
+The text has no comments of the source and no bodies. It also has the private
+types that an exported declaration names, since importers depend on their layout.
+What the compiler infers from a body is a comment below the declaration. --json
 prints the whole interface (crank_lang/semantics/module_interface.py), which
 also has the bodies that importers compile themselves.
 """
@@ -11,8 +12,12 @@ from pathlib import Path
 import sys
 
 from crank_lang.frontend.frontend import Parser
-from crank_lang.semantics.module_interface import Interface
+from crank_lang.semantics.interface_facts import BORROW, EFFECTS, UNKNOWN
+from crank_lang.semantics.module_interface import DECLARED, Interface
 from crank_lang.tooling.source_formatter import format_source
+
+
+SYSTEM = "system memory"
 
 
 class _Declarations(Parser):
@@ -74,8 +79,63 @@ def _text(source, tokens):
     return text
 
 
-def api_text(source):
-    """The exported declarations of a module that has no faults."""
+def _function_notes(item):
+    """The facts of a function that its caller has to know. --json has all of them."""
+    borrow, effects = item.get(BORROW), item.get(EFFECTS)
+    if borrow is None: return []
+    if borrow == UNKNOWN: return [UNKNOWN]
+    parameters = item[DECLARED]["attrs"]["params"]
+    names = [parameter["value"] for parameter in parameters]
+    lent = {index for index, parameter in enumerate(parameters) if parameter["attrs"]["mutable"] or parameter["attrs"].get("readonly")}
+
+    def owners(roots, besides=None):
+        """The parameters and allocators that roots name, without an argument that only moves."""
+        found = {SYSTEM if root["kind"] == "system" else names[root["index"]] for root in roots
+                 if root["kind"] == "system" or root["index"] != besides and (besides is not None or root["kind"] != "input" or root["index"] in lent)}
+        return sorted(found)
+
+    notes = []
+    def note(label, values):
+        if values: notes.append(f"{label}{', '.join(values)}")
+    note("result: view of ", [{"static": "static data", UNKNOWN: "unknown"}.get(origin) or names[origin] for origin in borrow["view_of"] or ()])
+    note("result: memory of ", owners([root for held in borrow["result"] for root in held["roots"]]))
+    note("result: id of ", sorted({names[held["parameter"]] for held in borrow["ids"]["result"]}))
+    for index, name in enumerate(names):
+        note(f"{name} keeps: ", owners([root for store in borrow["stores"] if store["parameter"] == index
+                                        for held in store["from"] for root in held["roots"]], index))
+        note(f"{name} keeps a view of: ", owners([root for store in borrow["borrow_stores"] if store["parameter"] == index for root in store["from"]], index))
+    for held in borrow["ids"]["slab_of"]: notes.append(f"{names[held['parameter']]}: id of {names[held['slab']]}")
+    note("ends the ids of: ", sorted({names[held["parameter"]] for held in borrow["ids"]["clears"]}))
+    note("uses: ", [owner if owner == SYSTEM else f"memory of {owner}" for owner in owners(effects["allocates_from"])])
+    return notes + _host_notes(effects, "")
+
+
+def _host_notes(effects, prefix):
+    notes = []
+    if effects["host"]: notes.append(f"{prefix}reaches: {', '.join(effects['host'])}")
+    if effects["host_through_arguments"]: notes.append(f"{prefix}reaches through an argument: {', '.join(effects['host_through_arguments'])}")
+    return notes
+
+
+def _type_notes(item):
+    facts = item[DECLARED].get("facts")
+    if facts is None: return []
+    if facts == UNKNOWN: return [UNKNOWN]
+    notes = ["owns memory"] if facts["owns"] else []
+    if facts["must_consume"]: notes.append("must be consumed")
+    if facts["holds"]: notes.append(f"holds: {', '.join(facts['holds'])}")
+    return notes + ([f"its Drop: {UNKNOWN}"] if item[EFFECTS] == UNKNOWN else _host_notes(item[EFFECTS], "its Drop "))
+
+
+def _notes(node, interface):
+    if node.kind == "fn": return _function_notes(interface.items[node.value])
+    if node.kind in {"type", "enum"}: return _type_notes(interface.items[node.value])
+    if node.kind != "impl": return []
+    return [f"{method.value.rsplit('__', 1)[-1]}: {note}" for method in node.children for note in _function_notes(interface.items[method.value])]
+
+
+def api_text(source, interface=None):
+    """The exported declarations of a module that has no faults, with the facts of interface."""
     source = format_source(source) or source
     parser = _Declarations(source)
     parser.program()
@@ -87,6 +147,8 @@ def api_text(source):
         text = _text(source, tokens)
         # export and pub mean the same, except that only export gives a function to C.
         if exported and tokens[1].text == "fn": text = "pub" + text.removeprefix(tokens[0].text)
+        if interface is not None and (exported or node.kind == "impl" or node.kind in {"type", "enum"} and node.value in interface.items):
+            text = "\n    // ".join([text, *_notes(node, interface)])
         if exported or node.kind == "impl":
             shown[at] = text
             words.update(token.text for token in tokens if token.kind == "id")
@@ -99,10 +161,11 @@ def api_text(source):
     return "".join(shown[at] + "\n" for at in sorted(shown))
 
 
-def api(path, *, as_json=False, check=None):
+def api(path, *, as_json=False, declared=False, check=None):
     """Print the interface of one module, or compare it with the file check; return the exit status."""
-    document = Interface(path).document()  # it also reports the faults of the module
-    text = json.dumps(document, indent=1, sort_keys=True) + "\n" if as_json else api_text(Path(path).read_text())
+    interface = Interface(path)  # it also reports the faults of the module
+    text = (json.dumps(interface.document(declared), indent=1, sort_keys=True) + "\n" if as_json
+            else api_text(Path(path).read_text(), None if declared else interface))
     if check is None:
         sys.stdout.write(text)
         return 0
