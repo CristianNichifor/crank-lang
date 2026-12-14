@@ -10,6 +10,7 @@ from pathlib import Path
 from crank_lang.backends.c.backend import CBackend
 from crank_lang.backends.direct_wasm.direct_wasm import DirectWasmBackend
 from crank_lang.backends.shared.backend_arena import uses_arena
+from crank_lang.backends.shared.wasi_target import WASI_MODULE, wasm_imports
 from crank_lang.frontend.frontend import Node, Token, Ty
 from crank_lang.frontend.modules import compile_path
 from crank_lang.ir.ir import ProgramIR
@@ -191,6 +192,140 @@ class ReachedRuntimeTests(unittest.TestCase):
                                  capture_output=True, text=True, timeout=300)
         self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
         self.assertEqual(ran.stdout.count("closed 2\nclosed 3\n1.5 0.1\n"), 4, ran.stdout)
+
+
+# Each program reaches said() in one way only, and prints 7 there. The allocator
+# keeps the arena runtime, so only the rule for the module can leave functions out.
+SAID = "fn said(n: i32) -> i32 { let _heap = system_allocator() print(n) return n }\n"
+ARENA = 'import "base:mem"\nerror Failure { include mem.ArenaError, include task.Error }\n'
+WAYS = {
+    "direct call": SAID + "fn main() { said(7) }\n",
+    "function value in a local": SAID + "fn main() { let f = said f(7) }\n",
+    "function value in a record": SAID + '''type Step { run: fn(i32) -> i32 }
+fn step() -> Step { return Step { run: said } }
+fn main() { let s = step() let f = s.run f(7) }
+''',
+    "function value passed on": SAID + '''fn twice(f: fn(i32) -> i32, n: i32) -> i32 { return f(n) }
+fn main() { twice(said, 7) }
+''',
+    "task entry": ARENA + SAID + '''fn main() -> Failure!void {
+    try task_scope tasks = task.scope(task.sequential(), task.Policy.fail_fast) {
+        let a = try spawn tasks, said(7)
+        assert_eq(try task.join(move a), 7)
+    }
+}
+''',
+    "closure": SAID + '''fn apply(f: ref fn(i32) -> i32, n: i32) -> i32 { return f(n) }
+fn main() { let more = 3 as i32 apply(fn [copy more](n: i32) -> i32 { return said(n + more) }, 4) }
+''',
+    "escaping closure": ARENA + SAID + '''type Held { run: own fn(i32) -> i32 }
+fn main() -> Failure!void {
+    mut space = try arena(256)
+    let more = 3 as i32
+    let held = Held { run: try closure_in(mut space, fn [copy more](n: i32) -> i32 { return said(n + more) }) }
+    let run = ref held.run
+    run(4)
+}
+''',
+    "trait method": SAID + '''trait Speak { fn speak(self: ref Self) -> i32 }
+type Loud { n: i32 }
+impl Speak for Loud { fn speak(self: ref Self) -> i32 { return said(self.n) } }
+fn ask(comptime T: Type, one: ref T) -> i32 where T: Speak { return Speak.speak(one) }
+fn main() { let loud = Loud { n: 7 } ask(ref loud) }
+''',
+    "drop body": 'import "base:drop"\n' + SAID + '''type Job { id: i32 }
+impl drop.Drop for Job { fn drop(self: mut Self) { said(self.id) } }
+fn main() { let job = Job { id: 7 } }
+''',
+}
+# core:io comes in whole; unused() names its stream functions, and nothing calls unused().
+UNUSED = '''import "core:io"
+import "core:host" as unused_host
+fn unused(input: ref unused_host.Stream, output: ref unused_host.Stream) {
+    mut room = [4]u8 { repeat 0 }
+    let count = io.read(input, mut room) catch 0
+    io.write_stream(output, room[0..count]) catch {}
+}
+'''
+
+
+class DirectModuleTests(unittest.TestCase):
+    """A Direct Wasm module holds the functions its entries reach and asks for their host functions only."""
+
+    def module(self, source):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "main.crk"
+            path.write_text(source)
+            backend = DirectWasmBackend(compile_path(path)[1])
+            binary, _ = backend.generate()
+        return backend, binary
+
+    def build(self, directory, source, *options):
+        path, out = Path(directory) / "main.crk", Path(directory) / "out"
+        path.write_text(source)
+        built = subprocess.run([sys.executable, str(ROOT / "crank"), "build", "--target", "wasm", "--wasm-backend", "direct",
+                                str(path), "-o", str(out), *options], capture_output=True, text=True, timeout=120)
+        self.assertEqual(built.returncode, 0, built.stdout + built.stderr)
+        return out
+
+    def check(self, source):
+        alone, _ = self.module(source)
+        backend, binary = self.module(UNUSED + source)
+        self.assertIn("said", backend.ir.functions)
+        self.assertFalse([name for name in backend.ir.functions if name.endswith(("unused", "write_stream"))])
+        self.assertTrue(alone.io_imports)
+        self.assertEqual(set(backend.io_imports), set(alone.io_imports))
+        self.assertNotIn(b"write_error", binary)
+
+    def test_each_way_to_reach_a_function(self):
+        for way, source in WAYS.items():
+            with self.subTest(way): self.check(source)
+
+    def test_exports_and_tests_are_entries(self):
+        self.check(SAID + 'export extern "C" fn say_it(n: i32) -> i32 { return said(n) }\n')
+        self.check(SAID + 'test "says" { assert_eq(said(7), 7) }\n')
+
+    @unittest.skipUnless(shutil.which("node"), "needs node")
+    def test_each_way_runs(self):
+        for way, source in WAYS.items():
+            with self.subTest(way), tempfile.TemporaryDirectory() as directory:
+                out = self.build(directory, UNUSED + source)
+                ran = subprocess.run(["node", str(ROOT / "runtime/js/wasm-call.mjs"), str(out), "__run"],
+                                     capture_output=True, text=True, timeout=120)
+                self.assertEqual((ran.returncode, ran.stdout.splitlines()[0]), (0, "7"), ran.stderr)
+
+    def test_a_program_that_reads_stdin_asks_for_nothing_else(self):
+        backend, _ = self.module('''import "core:host" as core_host
+import "core:io"
+fn main(host: core_host.Host) -> i32 {
+    mut room = [4]u8 { repeat 0 }
+    return (io.read(host.stdin, mut room) catch 0) as i32
+}
+''')
+        self.assertEqual(set(backend.io_imports), {"read"})
+
+    def test_wasi_asks_only_for_the_file_calls_that_are_reached(self):
+        source = '''import "core:fs"
+import "core:host" as core_host
+fn size(files: ref core_host.Files) -> usize {
+    mut space = system_allocator()
+    let data = fs.read_file(files, mut space, "x") catch return 0
+    return data.len
+}
+'''
+        with tempfile.TemporaryDirectory() as directory:
+            def asked(main):
+                binary = (self.build(directory, source + main, "--wasi") / "module.wasm").read_bytes()
+                self.assertEqual({module for module, _ in wasm_imports(binary)}, {WASI_MODULE})
+                return {name for _, name in wasm_imports(binary)}
+            self.assertNotIn("path_open", asked("fn main() { print(7) }\n"))
+            self.assertIn("path_open", asked("fn main(host: core_host.Host) { print(size(host.files)) }\n"))
+
+    def test_the_float_formatter_stays(self):
+        with tempfile.TemporaryDirectory() as directory:
+            binary = (self.build(directory, UNUSED + "fn main() { print(1.5) }\n") / "module.wasm").read_bytes()
+        self.assertNotIn(b"number", binary)
+        self.assertNotIn(b"write_error", binary)
 
 
 if __name__ == "__main__":

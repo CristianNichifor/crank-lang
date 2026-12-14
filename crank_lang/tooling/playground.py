@@ -8,6 +8,7 @@ import tempfile
 import subprocess
 from crank_lang.frontend.frontend import compile_source, Fault
 from crank_lang.backends.c.backend import build
+from crank_lang.tooling.run_folders import build_path
 from urllib.parse import urlparse
 from crank import ROOT, evaluate
 
@@ -30,7 +31,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/examples":
             return self.respond(200, {str(p.relative_to(ROOT / "examples")): p.read_text() for p in sorted((ROOT / "examples").rglob("*.crk"))})
         if path in {"/module.wasm", "/module.json"}:
-            p = ROOT / "outputs" / path[1:]
+            p = build_path(ROOT / "examples" / "numeric.crk") / path[1:]
             if p.exists(): return self.respond(200, p.read_bytes(), "application/wasm" if p.suffix == ".wasm" else "application/json")
         return self.respond(404, {"error": "Not found"})
     def do_POST(self):
