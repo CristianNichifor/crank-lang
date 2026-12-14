@@ -4,7 +4,9 @@ from contextlib import ExitStack
 from pathlib import Path
 import argparse
 import base64
+import io
 import json
+import re
 import subprocess
 import sys
 import time
@@ -194,14 +196,25 @@ def display(result, failures=True):
     if failures: show_failures(result.get("failed", ()))
     return result.get("exit_code",0 if result["ok"] else 1)
 
+# What an example reads from standard input in crank demo and crank play; any other finds it empty.
+EXAMPLE_INPUT = {
+    **dict.fromkeys(("config-report", "config-arena-report", "config-hashed-report"), "config/sample.cfg"),
+    **dict.fromkeys(("direct-capabilities", "identifier-intern", "record-buffer", "utf8-echo", "word-count"), "cli/sample.txt"),
+}
+
+def evaluate_example(path, action):
+    given = EXAMPLE_INPUT.get(path.stem)
+    data = io.BytesIO((ROOT / "examples" / given).read_bytes() if given else b"")
+    return evaluate(path.read_text(), action, str(path), input_reader=data.read)
+
 def demo():
     """One-command smoke demonstration, including native/Wasm when installed."""
     failures = 0
     for p in sorted((ROOT / "examples").glob("*.crk")):
-        print(f"\n--- {p.name}: run ---", flush=True)
-        failures += display(evaluate(p.read_text(), "run", str(p)))
-        print(f"--- {p.name}: tests ---", flush=True)
-        failures += display(evaluate(p.read_text(), "test", str(p)))
+        for action in ("run", "test") if re.search(r'^test "', p.read_text(), re.M) else ("run",):
+            print(f"\n--- {p.name}: {action} ---", flush=True)
+            if display(evaluate_example(p, action)):
+                failures += 1; print(f"FAIL {p.name}: {action}")
     print("\n--- Expected compile-time rejections ---", flush=True)
     for p in sorted((ROOT / "examples" / "invalid").glob("*.crk")):
         result = evaluate(p.read_text(), "check", str(p))
@@ -243,7 +256,7 @@ def play():
         if command == "q": return 0
         if command == "n": selected = (selected + 1) % len(files); state = {"output": ["Example selected."], "diagnostics": [], "ok": True}
         elif command == "s": state = {"output": files[selected].read_text().splitlines(), "diagnostics": [], "ok": True}
-        elif command in {"r", "t", "c"}: state = evaluate(files[selected].read_text(), {"r": "run", "t": "test", "c": "check"}[command], str(files[selected]))
+        elif command in {"r", "t", "c"}: state = evaluate_example(files[selected], {"r": "run", "t": "test", "c": "check"}[command])
 
 def profile(args):
     if args.alloc + args.compiler + args.functions != 1:
