@@ -16,7 +16,8 @@ import "base:mem"
 error Error { include utf8.Error, include mem.Error }
 
 fn fill(count: usize) -> Error!Buffer(u8) {
-    mut bytes = try buffer_reserve(u8, count)
+    mut heap = system_allocator()
+    mut bytes = try buffer_reserve(u8, mut heap, count)
     mut i: usize = 0
     while i < count {
         try buffer_push(mut bytes, 97 as u8)

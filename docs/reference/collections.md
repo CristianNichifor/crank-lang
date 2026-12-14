@@ -148,10 +148,10 @@ live in `base/` and have no `core:` spelling: `base:atomic`, `base:drop`,
 
 | File | Collection | Target import | Reason |
 | --- | --- | --- | --- |
-| `pool.crk` | base | `base:pool` | generational pool over buffers, no OS |
+| `pool.crk` | base | `base:pool` | generational pool in the allocator it is given, no OS |
 | `mem.crk` | base | `base:mem` | `mem.Error`, the failure of every allocation |
 | `views.crk` | base | `base:slice` | slice helpers |
-| `fixed_buffers.crk` | base | `base:fixed_buffer` | fixed-capacity storage |
+| `fixed_buffers.crk` | base | `base:fixed_buffers` | fixed-capacity storage in the allocator it is given |
 | `bytebuf.crk` | core | `core:bytes/buffer` | growable byte buffer |
 | `arena_bytebuf.crk` | core | `core:bytes/buffer` (merged: the allocator is an argument) | arena constructors |
 | `bytes.crk` | core | `core:bytes` | byte parsing helpers |

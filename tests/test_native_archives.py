@@ -206,7 +206,7 @@ class NativeArchiveTests(unittest.TestCase):
                 archive.write_bytes(archive.read_bytes() + b'mutated during link')
             return result
 
-        with patch('crank_lang.backends.c.backend.subprocess.run', side_effect=mutate_during_link):
+        with patch('crank_lang.backends.c.compiler_process.run', side_effect=mutate_during_link):
             with self.assertRaisesRegex(ValueError, '[Cc]hanged during build'):
                 build(ir, self.output, target='native', native_artifact='exe', foreign_objects=[archive])
         self.assertEqual(self.snapshot(), before)

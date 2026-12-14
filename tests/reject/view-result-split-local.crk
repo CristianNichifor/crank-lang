@@ -4,7 +4,8 @@ import "core:option"
 import "base:mem"
 
 fn last(text: []u8) -> mem.Error!option.Option([]u8) {
-    let own = try clone(text)
+    mut heap = system_allocator()
+    let own = try clone(mut heap, text)
     let parts = bytes.split(view(own), 44)
     for part in parts { return option.Option([]u8).Some(part) }
     return option.Option([]u8).None

@@ -49,9 +49,10 @@ fn leaves(stop: i32, trace: mut [4]i32) -> i32 {
 }
 
 fn owners(rounds: usize) -> Error!i32 {
+    mut heap = system_allocator()
     mut total = 0
     for i in 0..rounds {
-        mut held = try buffer_reserve(i32, 2)
+        mut held = try buffer_reserve(i32, mut heap, 2)
         try buffer_push(mut held, i as i32)
         if i % 2 == 0 { continue }
         total += held[0]
@@ -152,7 +153,8 @@ test "both ends are read once, in order" {
 }
 
 test "a growing buffer keeps the length it had" {
-    mut items = buffer_reserve(i32, 8) catch return
+    mut heap = system_allocator()
+    mut items = buffer_reserve(i32, mut heap, 8) catch return
     buffer_push(mut items, 1) catch return
     buffer_push(mut items, 2) catch return
     for i in 0..items.len {

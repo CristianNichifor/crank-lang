@@ -3,19 +3,21 @@ import "base:mem"
 type Point { x: i64, y: u8 }
 
 fn upper_first(text: []u8) -> mem.Error!Buffer(u8) {
-    mut copy = try clone(text)
+    mut heap = system_allocator()
+    mut copy = try clone(mut heap, text)
     if copy.len > 0 { copy[0] -= 32 }
     return move copy
 }
 
-fn all_but_first(comptime T: Type, items: []T) -> mem.Error!Buffer(T) { return clone(items[1..items.len]) }
+fn all_but_first(comptime T: Type, items: []T) -> mem.Error!Buffer(T) { mut heap = system_allocator() return clone(mut heap, items[1..items.len]) }
 
 fn main() -> mem.Error!void {
+    mut heap = system_allocator()
     let text: []u8 = "hello"
     let copy = try upper_first(text[1..4])
     print(copy.len, copy[0], copy[1], copy[2], text[1])
     let points = [3]Point { Point { x: 1, y: 2 }, Point { x: 3, y: 4 }, Point { x: 5, y: 6 } }
-    mut kept = try clone(points[1..3])
+    mut kept = try clone(mut heap, points[1..3])
     kept[0].x = 9
     print(kept.len, kept[0].x, kept[1].y, points[1].x)
     let rest = try all_but_first(Point, points)
@@ -23,13 +25,15 @@ fn main() -> mem.Error!void {
 }
 
 test "an empty slice gives an empty buffer" {
-    let none = try clone(view(""))
+    mut heap = system_allocator()
+    let none = try clone(mut heap, view(""))
     assert_eq(none.len, 0)
 }
 
 fn round_trip() -> mem.Error!void {
-    let first = try clone(view("abc"))
-    let second = try clone(first[0..2])
+    mut heap = system_allocator()
+    let first = try clone(mut heap, view("abc"))
+    let second = try clone(mut heap, first[0..2])
     assert(view(second) == "ab")
 }
 

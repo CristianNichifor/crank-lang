@@ -16,7 +16,8 @@ fn guard_of(text: []u8) -> Guard { return Guard { entry: Entry { name: text, cou
 fn eat(bytes: Buffer(u8)) { print(bytes.len) }
 
 fn work(early: bool) -> mem.Error!void {
-    let bytes = try clone(view("abc"))
+    mut heap = system_allocator()
+    let bytes = try clone(mut heap, view("abc"))
     let guard = guard_of(view(bytes))
     if early {
         eat(move bytes)

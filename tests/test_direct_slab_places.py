@@ -48,14 +48,16 @@ fn detach(nodes: mut Slab(Node), id: Id(Node)) -> usize {
     return seen
 }
 fn run() -> Error!usize {
-    mut nodes = try slab_reserve(Node, 31)
+    mut heap = system_allocator()
+    mut nodes = try slab_reserve(Node, mut heap, 31)
     let root = try build(mut nodes, 4)
     let counted = check(nodes, root)
     let detached = detach(mut nodes, root)
     return counted + nodes.len * 1000 + detached * 100000 + check(nodes, root) * 10000000
 }
 fn overflow() -> Error!usize {
-    mut nodes = try slab_reserve(Node, 6)
+    mut heap = system_allocator()
+    mut nodes = try slab_reserve(Node, mut heap, 6)
     let root = try build(mut nodes, 2)
     return check(nodes, root)
 }

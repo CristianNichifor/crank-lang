@@ -51,6 +51,8 @@ def source_path(workload: str) -> Path:
 WASM = ('clang-wasm', 'direct-wasm')
 NATIVE = ('unified-release', 'c', 'rust', 'go')
 SIZES = ('small', 'medium', 'large')
+# Rounds of the native runs per size; Wasm, with a Node process each, takes --samples.
+NATIVE_ROUNDS = {'small': 41, 'medium': 41, 'large': 21}
 SEED = 173205
 NODE_FLAGS = ['--no-wasm-lazy-compilation']
 
@@ -794,17 +796,37 @@ def measure(action, samples):
     return summarize(values)
 
 
+def round_orders(runners, rounds, seed):
+    """One order of the runners per round, never the same twice in a row."""
+    rng, order = random.Random(seed), list(runners)
+    for _ in range(rounds):
+        previous = list(order)
+        while len(order) > 1 and order == previous:
+            rng.shuffle(order)
+        yield tuple(order)
+
+
 def runtimes(dest, cases, tools, samples):
-    runners = (*NATIVE, *(('zig',) if tools['zig'] else ()), *WASM)
-    jobs = [(key, case) for case in cases if case.name in SIZES for key in runners]
-    records = {case.name: {key: {} for key in runners} for case in cases if case.name in SIZES}
-    rng = random.Random(SEED)
-    for _ in range(samples):
-        rng.shuffle(jobs)
-        for key, case in jobs:
-            _, metrics = execute(dest, key, case, tools)
-            for name, value in metrics.items():
-                records[case.name][key].setdefault(name, []).append(value)
+    """Time one size and one kind of runner at a time.
+
+    All sizes and runners used to share one order from one fixed seed, so every
+    report had the same jobs before each program. On one Xeon that order put json
+    at 1.17x to 1.28x C in four tries; large runs alone gave 1.08x. Now only
+    runs of the same size and kind compete, in orders of each workload's own,
+    and the first run is not measured.
+    """
+    native = (*NATIVE, *(('zig',) if tools['zig'] else ()))
+    records = {case.name: {key: {} for key in (*native, *WASM)} for case in cases if case.name in SIZES}
+    for case in cases:
+        if case.name not in SIZES:
+            continue
+        for runners, rounds in ((native, NATIVE_ROUNDS[case.name]), (WASM, samples)):
+            execute(dest, runners[0], case, tools)
+            for order in round_orders(runners, rounds, f'{SEED}/{dest.name}/{case.name}/{runners[0]}'):
+                for key in order:
+                    _, metrics = execute(dest, key, case, tools)
+                    for name, value in metrics.items():
+                        records[case.name][key].setdefault(name, []).append(value)
     return {size: {key: {metric: summarize(v) for metric, v in metrics.items()}
                    for key, metrics in runners.items()} for size, runners in records.items()}
 
@@ -910,12 +932,13 @@ def run(phase, dest, samples, workloads=tuple(WORKLOADS)):
     report['measurement_system'] = system
     report['utc_start'] = datetime.now(timezone.utc).isoformat()
     report['samples'] = samples
+    report['native_rounds'] = NATIVE_ROUNDS
     report['methodology'] = {
         'cache_state': 'Validation precedes measurement. OS cache uncontrolled. Go and Zig use persistent per-output build caches. No cache eviction.',
         'native': 'Fresh process per invocation; same input pipe and captured stdout/status. Includes startup, reading, computation, formatting, exit.',
         'wasm': 'Fresh Node process, module and instance. Input preloaded before compilation. Guest time includes synchronous host byte copies and formatting. No deliberate guest warmup.',
         'build': 'First two in-process stages omit output writes. Direct artifact API starts at typed IR. Full commands include process startup and normal artifact writes; native Unified produces executable and shared library. Go/Zig cache hits may reuse compiled work.',
-        'order': 'Five to seven sequential, deterministically shuffled rounds per workload. Runtime samples finish before any timed build command.',
+        'order': 'One size at a time, native and Wasm apart, after one unmeasured run. A new seeded order each round; sample i of every runner is round i. Runtime samples finish before any timed build command.',
     }
     for workload, cases in inputs.items():
         report['workloads'][workload]['runtime'] = runtimes(dest / workload, cases, tools, samples)
@@ -933,7 +956,8 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('phase', choices=['validate', 'measure'])
     parser.add_argument('--output', type=Path, default=ROOT / 'outputs/program-benchmarks')
-    parser.add_argument('--samples', type=int, choices=range(5, 8), default=5)
+    parser.add_argument('--samples', type=int, choices=range(5, 8), default=5,
+                        help='rounds of the Wasm runs and of the builds; NATIVE_ROUNDS holds the native ones')
     parser.add_argument('--workloads', nargs='+', choices=list(WORKLOADS), default=list(WORKLOADS),
                         help='validate and measure must use the same selection')
     opts = parser.parse_args()

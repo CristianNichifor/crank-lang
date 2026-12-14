@@ -28,7 +28,7 @@ error Full { Full }
 
 fn buffer_of(name: str) -> Full!Buffer(str) {
     mut space = system_allocator()
-    mut names = allocator_reserve(mut space, str, 1) catch fail Full.Full
+    mut names = buffer_reserve(str, mut space, 1) catch fail Full.Full
     buffer_push(mut names, name) catch fail Full.Full
     return move names
 }

@@ -52,11 +52,12 @@ type Summary {
 }
 
 fn new_summary() -> Failure!Summary {
+    mut heap = system_allocator()
     return Summary {
         slots: try map.new(usize, 64),
         services: try owned_list.new(Service),
         malformed: 0,
-        first_malformed: try buffer_reserve(Malformed, REPORTED_LINES)
+        first_malformed: try buffer_reserve(Malformed, mut heap, REPORTED_LINES)
     }
 }
 
@@ -130,7 +131,8 @@ impl sort.Ord for Rank {
 }
 
 fn ranked(summary: ref Summary) -> mem.Error!Buffer(Rank) {
-    mut ranks = try buffer_reserve(Rank, owned_list.len_readonly(summary.services))
+    mut heap = system_allocator()
+    mut ranks = try buffer_reserve(Rank, mut heap, owned_list.len_readonly(summary.services))
     for service in summary.services.storage {
         let slot = ranks.len
         try buffer_push(mut ranks, Rank { count: service.count, slot })
@@ -195,13 +197,14 @@ fn malformed_row(row: mut []u8, bad: Malformed) -> format.Error!usize {
 }
 
 fn print_summary(output: ref core_host.Stream, summary: ref Summary) -> Failure!void {
+    mut heap = system_allocator()
     mut width: usize = 7
     for service in summary.services.storage {
         let name = texts.as_bytes(service.name)
         if name.len > width { width = name.len }
     }
     let ranks = try ranked(summary)
-    mut row = try buffer_fill(ROW_BYTES, 0 as u8)
+    mut row = try buffer_fill(mut heap, ROW_BYTES, 0 as u8)
     let title = try heading(mut row, width)
     try io.write_stream(output, row[0..title])
     for rank in ranks {

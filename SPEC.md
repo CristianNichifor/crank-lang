@@ -67,7 +67,7 @@ field-value  = identifier [":" expression] ;
 ```
 
 Arrays use `[N]T { elements }`; `[N]T { repeat value }` is the array whose N
-elements all equal `value`, and emits the code of the elements written out. N is a
+elements all equal `value`, which is computed once or once per element. N is a
 literal or a constant, not a `comptime` parameter (E180), and at most 8192 values
 are written out (E181). The value must be copyable (E160) and is computed without
 calls that run code, `try` or `catch`; bind such a result first. Right after the
@@ -187,12 +187,26 @@ An impossible symbolic requirement can describe a function with no valid instanc
 Runtime index/range checks remain; a bound on N does not establish a slice's length.
 
 Limits: integer comptime values `0..2147483647`, 128 expression nodes, 32 nonzero
-symbol terms, 63-bit coefficient magnitudes, 32 declared constraints per function,
-and 256 distinct generic function specializations per compilation (including imports),
-separate from the 256 concrete generic-data instance limit.
+symbol terms, 63-bit coefficient magnitudes and 32 declared constraints per function.
 Forwarded symbolic arguments must be proven within the integer domain. Specialization
 reuses identical type/value argument tuples, including recursive calls. Exceeding
 a limit produces a diagnostic; these limits do not bound total source or build size.
+
+**Copies without end.** A program may have any number of specializations, of generic
+functions, of generic data and for closures. What is refused is a chain of copies that
+never ends:
+
+- A type argument nests at most 64 levels: `Buffer(i32)` has one, `Buffer([]i32)` two.
+  A function that calls itself, directly or through others, with a larger type each
+  time reaches the limit and is **E183**. The message names the function that starts
+  the chain and its first copies: `main starts a chain of copies of f whose types nest
+  more than 64 levels: main -> f(i32) -> f(Buffer(i32)) -> f(Buffer(Buffer(i32))) -> ...`.
+  A condition at run time does not end the chain, since every call in the body asks for
+  its copy. A chain whose type names pass 4096 characters first is E183 too.
+- A function with a `ref fn` parameter that passes a new closure to itself more than 64
+  times in one chain is E183. Passing on the closure it was given is not such a chain.
+- Compile-time integers cannot make one. A call that counts up or down has no proof that
+  its argument stays in the range, so it is E181 or E182 at the definition.
 
 A call passes every comptime argument or none. With none, the checker infers the
 whole comptime block from the types of that call's runtime arguments and rewrites
@@ -465,13 +479,19 @@ adding its own. A fallback may not view a temporary it makes, which ends with
 the fallback (E171). A `let` may hold such a result, which pins its origins while it
 is live (E172, E715); a `mut` local is E170, and parameters, fields and elements
 of these types stay E120 or E713 (docs/reference/stored-views.md, slice 4).
-`clone(source)` explicitly allocates an independent owner of copyable elements
+Every constructor below takes its storage from the allocator it names:
+`mut heap` after `mut heap = system_allocator()`, a `mut` arena, or a parameter
+`allocator: mut Allocator` (see [Borrowed allocator authority](#borrowed-allocator-authority)).
+A call that names none is E108.
+
+`clone(mut allocator, source)` explicitly allocates an independent owner of copyable elements
 and returns `mem.Error!Buffer(T)`. The source is a `Buffer(T)` or a `[]T`, so
-`clone(line[2..9])` keeps a part of a longer one; its elements may not own
+`clone(mut allocator, line[2..9])` keeps a part of a longer one; its elements may not own
 storage (E122).
 
-`buffer(T, count)` remains a numeric-only zero constructor.
-`buffer_fill(count: usize, value: T) -> mem.Error!Buffer(T)` infers `T` from its initializer.
+`buffer(T, mut allocator, count)` is a numeric-only zero constructor.
+`buffer_fill(mut allocator, count: usize, value: T) -> mem.Error!Buffer(T)` infers `T`
+from its initializer.
 It evaluates and captures count before evaluating value exactly once, including
 for zero or oversized counts. Error propagation from count skips value; an error
 from value precedes allocation or size failure. Each stored element and cloned
@@ -479,7 +499,8 @@ buffer has independent value semantics. No default or all-zero aggregate value
 is assumed. Allocation checks use the target's padded physical element stride,
 including the sentinels for empty records and zero-length arrays, and compare
 count against the allocation limit divided by stride before multiplication.
-Zero count has no backing allocation. Oversize, overflow and unavailable storage
+Zero count has no backing allocation on the system heap; an arena charges its
+header, so that a later growth stays in that arena. Oversize, overflow and unavailable storage
 fail with `OutOfMemory`. See [construction contract](docs/reference/buffer-foundation.md).
 
 Storage element height is bounded at 64 child edges. Scalars, bool, empty records
@@ -491,9 +512,9 @@ bound reports E183 independently of declaration or query order. The existing
 accepted by `buffer_reserve` may not fit inside the additional `List(T)` wrapper.
 See [nested storage admission](docs/reference/operational-contract.md#8-nested-storage-admission).
 
-`buffer_reserve(Item, capacity: usize) -> mem.Error!Buffer(Item)` creates an empty,
-buffer of any admitted storage element with explicitly reserved capacity. Positive capacity owns backing storage even
-at length zero; zero capacity does not allocate. The same stride and allocation
+`buffer_reserve(Item, mut allocator, capacity: usize) -> mem.Error!Buffer(Item)`
+creates an empty buffer of any admitted storage element with explicitly reserved capacity. Positive capacity owns backing storage even
+at length zero; zero capacity does not allocate on the system heap. The same stride and allocation
 limit checks apply. `buffer_push(mut items, item) -> mem.Error!void` captures the destination
 place before evaluating the item once, retaining exclusive access across that
 evaluation. Named owning items require `move`; copyable items copy. Success transfers the complete item and
@@ -669,7 +690,7 @@ ordering, `==`, indexing, ranges, `for` iteration and `match` are E404.
 Printing it or comparing it with `assert_eq` is E405. Copying and
 ownership follow the base, so a distinct type over `Buffer(u8)` is an owner
 with the buffer's cleanup. A distinct type over a number is admitted where
-the number is, including `buffer(Name, n)`.
+the number is, including `buffer(Name, mut allocator, n)`.
 
 The checker erases every distinct type to its base before IR lowering, and
 each operation lowers to its operand, so all four backends see the base
@@ -1545,7 +1566,7 @@ has neither and fails with `io.Error`. Growth follows the allocator:
 - Arena: an arena is a fixed bump region and nothing else allocates during
   the read, so the input is read into the arena's free tail and only the
   bytes read are committed. A read of `n` bytes charges `16 + n` rounded up
-  to 16, the same as `allocator_reserve(mut space, u8, n)`; an empty input
+  to 16, the same as `buffer_reserve(u8, mut space, n)`; an empty input
   charges the 16-byte header. Nothing is copied and no block is abandoned:
   the waste is at most 15 padding bytes. If the tail fills before the input
   ends the read fails because the input is too large, the arena's remaining
@@ -1562,11 +1583,11 @@ has neither and fails with `io.Error`. Growth follows the allocator:
 On Wasm, `core.fs` imports each of `env.path_open`, `file_read`, `file_write`,
 `file_sync` and `file_close` (HOST-ABI.md) only when a program reaches the function that
 uses it.
-`buffer(T, usize)`, `buffer_fill(usize, value)`, `buffer_reserve(Item, usize)`
-and `clone` explicitly allocate; their allocator has
-process/Wasm-instance lifetime. A per-allocation 64 MiB ceiling provides predictable
-failure. Native uses malloc/free; Wasm reuses released blocks of linear memory by size.
-There is no user allocator interface yet.
+`buffer`, `buffer_fill`, `buffer_reserve`, `clone` and `slab_reserve` allocate from
+the allocator they name. The system allocator has process/Wasm-instance
+lifetime. A per-allocation 64 MiB ceiling provides predictable failure. Native
+uses malloc/free; Wasm reuses released blocks of linear memory by size.
+A program cannot supply an allocator of its own yet.
 
 ### Memory limit
 
@@ -1728,7 +1749,7 @@ Running out of storage is one error, `mem.Error` of `base:mem`:
 
 | Variant | Message | Fails with it |
 | --- | --- | --- |
-| `OutOfMemory` | `allocation failed` | `buffer`, `buffer_fill`, `buffer_reserve`, `buffer_grow`, `buffer_append`, `clone`, `arena_reserve`, `allocator_reserve`, `slab_reserve` and the `bytebuf_*` builtins |
+| `OutOfMemory` | `allocation failed` | `buffer`, `buffer_fill`, `buffer_reserve`, `buffer_grow`, `buffer_append`, `clone`, `arena_reserve`, `slab_reserve` and the `bytebuf_*` builtins |
 | `BufferFull` | `buffer full` | `buffer_push` |
 
 A builtin that fails in a way of its own has an enum of its own:
@@ -1873,12 +1894,12 @@ Collection imports are qualified: `import "core:text"` binds the namespace
 `text` (or the name after `as`), functions are called as `text.from_bytes(b)`
 and types written `text.Text`. `core:` and `base:` resolve only in the bundled
 library, never beside the importer; `base:` admits only the freestanding
-modules. Every build, under every profile, checks that no function of
-`base:views`, `base:atomic` or `base:iter` reaches an
+modules. Every build, under every profile, checks that no function of a
+`base:` module reaches an
 intrinsic backed by the OS, libc or the system heap; a violation is E740 with
 the call chain (`CHECKED_BASE_MODULES` in `crank_lang/backends/shared/resource_profile.py`). `base:pool` and
-`base:fixed_buffers` still allocate from the system heap and join the check
-once they take an allocator parameter.
+`base:fixed_buffers` take their storage from an `allocator: mut Allocator` parameter,
+so a freestanding program can keep them in a fixed region.
 Malformed imports are E290, unknown collections E291, non-base modules E292,
 namespace conflicts and shadowing E293, and a namespace used as a value or an
 unbound namespace E294. Further roots are named with `--collection name=dir` or
@@ -2573,7 +2594,8 @@ type: a borrowed callable that the callee may call or pass on to another
   `ref fn` parameter replaced by those captures, and `f(x)` in the clone is
   a direct call. The environment is the call's own arguments: no allocation
   and no indirect call. A `ref` capture of a number or `bool` is passed by
-  value, since the borrow already forbids writes during the call.
+  value, since the borrow already forbids writes during the call. The number of such
+  copies has no limit; a chain of them without end is E183 ("Copies without end").
 - Unlike thin `fn` values (E711), a `ref fn` type may take and return any
   value type, including records, slices and `E!T`, since every call is direct.
 - `try` in the body returns from the closure.
@@ -2648,9 +2670,10 @@ and calls the body directly. A whole-program flow pass finds the literals
 that can reach each call site (through bindings, moves, returns, `own fn`
 parameters and record fields); a site reached by at most four calls a dispatcher that
 handles only those directly, so one literal costs a tag compare and an
-inlinable call. The checker runs a probe pass and a check of the rewritten
-program only when the program uses `closure_in` or `own fn`; other programs
-are checked once and compile unchanged.
+inlinable call. A signature that is called but never created has no values: its
+calls check like any other and are unreachable. The checker runs a probe pass
+and a check of the rewritten program only when the program uses `closure_in`
+or `own fn`; other programs are checked once and compile unchanged.
 
 - `closure_in` may stand wherever a value may: a record field, also of a nested
   record, a variant's payload, an array element, a record pushed into a buffer,
@@ -2699,7 +2722,7 @@ with the base program. Existing move rules apply after substitution: `move` on
 copyable T copies without consuming its source, and an owning T requires explicit transfer. See the
 [generic function contract](docs/reference/generic-functions.md).
 
-A compilation admits 256 distinct instances, at most 64 concrete storage levels for a layout involving generic data, and 4096 characters per generic display name. Exceeding these bounds produces E183. Declaration cycles, including expanding dependencies in unused templates, are rejected. The [generic data contract](docs/reference/generic-data-contract.md) specifies identity, admission and storage behavior.
+A compilation admits any number of distinct instances ("Copies without end"), at most 64 concrete storage levels for a layout involving generic data, and 4096 characters per generic display name. Exceeding these bounds produces E183. Declaration cycles, including expanding dependencies in unused templates, are rejected. The [generic data contract](docs/reference/generic-data-contract.md) specifies identity, admission and storage behavior.
 
 ## Slabs and ids
 
@@ -2707,7 +2730,7 @@ A compilation admits 256 distinct instances, at most 64 concrete storage levels 
 copyable 32-bit index into a slab. Both are compiler-known types. A slab has
 the `Buffer(T)` layout and an id the `u32` layout on every backend.
 
-- `slab_reserve(T, capacity) -> mem.Error!Slab(T)` allocates;
+- `slab_reserve(T, mut allocator, capacity) -> mem.Error!Slab(T)` allocates;
   `slab_push(mut slab, value) -> mem.SlabError!Id(T)` appends and fails with `SlabFull` (`slab full`)
   at capacity, leaving the length and every existing id unchanged.
 - `slab[id]` is a place (read, write, field access); `slab.len` is a
@@ -2888,7 +2911,8 @@ hosted budget, `arena_reserve(mut a, T, capacity)` returns an empty-prefix
 unused bytes. Each carve charges a 16-byte header plus 16-byte-rounded payload;
 zero-capacity reserves still own a header and retain their originating domain.
 Existing buffer growth stays in that domain and is transactional on failure.
-`clone` allocates independent default-domain storage.
+`arena_reserve(mut a, T, n)` and `buffer_reserve(T, mut a, n)` do the same.
+`clone(mut a, value)` copies into the arena; `clone(mut heap, value)` out of it.
 
 `arena_reset(mut a)` is a standalone operation on a directly constructed local.
 Actual dependent-owner cleanup and live views are checked after drop insertion;
@@ -2919,9 +2943,22 @@ See [Hosted arenas](docs/reference/arenas.md) for precise errors and validation 
 
 `Allocator` is a mutable-formal-only builtin authority. A direct mutable Arena,
 SystemAllocator or forwarded Allocator can supply it. `system_allocator()`
-constructs an opaque local System authority. `allocator_reserve(mut source,T,n)`
-and `allocator_bytebuf_with_capacity(mut source,n)` select fresh storage;
-existing owners continue to grow and release through their original domain.
+constructs an opaque local System authority. The authority names where fresh
+storage comes from, and it is the first argument after the types:
+
+| Call | Result |
+| --- | --- |
+| `buffer(T, mut allocator, length)` | `length` zeros of a numeric `T` |
+| `buffer_fill(mut allocator, length, value)` | `length` copies of `value` |
+| `buffer_reserve(T, mut allocator, capacity)` | an empty buffer |
+| `clone(mut allocator, value)` | a copy of a buffer or a slice |
+| `slab_reserve(T, mut allocator, capacity)` | an empty slab |
+| `allocator_bytebuf_with_capacity(mut allocator, capacity)` | an empty builder |
+
+No call falls back to the system heap: one that names no allocator is E108. The
+operand is `mut` and a name, so `mut system_allocator()` in place is E172. A
+provider known at compile time is called directly, so naming the system heap
+costs nothing at run time. Existing owners continue to grow and release through their original domain.
 Authorities cannot be copied, returned, cast, compared, stored or deferred.
 Provider resource effects are tracked separately from owner lifetime provenance.
 Freestanding programs must prove all reachable allocations fixed-region-only,

@@ -266,7 +266,9 @@ class BackendLayouts:
                 niche = niche_tag(record)
                 if niche:
                     # SPEC "Niche enum layout": the id word carries the variant.
-                    payload = Union((Field(f'v_{niche}', Reference(record.children[niche - 1].attrs['type'])),))
+                    # A union member may alias anything in C, so a store of the
+                    # word would make Clang load the slab's data pointer again.
+                    payload = Struct((Field(f'v_{niche}', Reference(record.children[niche - 1].attrs['type'])),))
                     return Struct((Field('payload', payload),))
                 fields = tuple(Field(f'v_{i}', Reference(v.attrs['type']))
                                for i, v in enumerate(record.children, 1) if v.attrs['type'] != VOID)

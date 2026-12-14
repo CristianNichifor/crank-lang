@@ -104,9 +104,10 @@ class ArenaByteBufTests(unittest.TestCase):
             import "base:mem"
             fn oom()->mem.Error!void {fail mem.Error.OutOfMemory}
             fn work()->ProgramError!i32 {
+                mut heap = system_allocator()
                 mut space=try arena(96)
                 mut builder=try arena_bytebuf.with_capacity(mut space,24)
-                let source=try buffer_fill(24,7 as u8)
+                let source=try buffer_fill(mut heap,24,7 as u8)
                 try bytebuf.append_slice(mut builder,source)
                 assert_eq(arena_remaining(mut space),48)
                 mut other=try arena(128)

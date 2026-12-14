@@ -6,7 +6,7 @@ error Error { include mem.Error, Missing = "missing" }
 
 type Item { n: i32, bytes: Buffer(u8) }
 fn bump(value: mut i32) { value += 10 }
-fn item(n: i32) -> Error!Item { return Item {n, bytes: try buffer(u8, 4)} }
+fn item(n: i32) -> Error!Item { mut heap = system_allocator() return Item {n, bytes: try buffer(u8, mut heap, 4)} }
 
 fn work(items: mut Buffer(Item)) -> Error!void {
     mut i: usize = 0
@@ -25,7 +25,8 @@ fn failing(items: mut Buffer(Item)) -> Error!void {
 fn missing() -> Error!Item { fail Error.Missing }
 
 fn main() -> Error!void {
-    mut items = try buffer_reserve(Item, 1)
+    mut heap = system_allocator()
+    mut items = try buffer_reserve(Item, mut heap, 1)
     try buffer_push(mut items, try item(1))
     try work(mut items)
     assert_eq(items[0].n, 1)

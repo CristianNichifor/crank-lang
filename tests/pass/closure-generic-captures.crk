@@ -77,10 +77,10 @@ fn signatures() -> mem.ArenaError!void {
 
 fn moved(system: mut SystemAllocator) -> mem.ArenaError!void {
     mut space = try arena(4096)
-    mut boxes = try allocator_reserve(mut system, Box(i32), 2)
+    mut boxes = try buffer_reserve(Box(i32), mut system, 2)
     try buffer_push(mut boxes, Box(i32) { value: 11 })
     try buffer_push(mut boxes, Box(i32) { value: 12 })
-    mut raw = try allocator_reserve(mut system, i32, 1)
+    mut raw = try buffer_reserve(i32, mut system, 1)
     try buffer_push(mut raw, 7)
     let owner = Box(Buffer(i32)) { value: move raw }
     let sum = try closure_in(mut space, fn [move boxes, move owner]() -> i32 { return boxes[0].value + boxes[1].value + owner.value[0] })
@@ -94,7 +94,7 @@ fn plain(system: mut SystemAllocator) -> mem.ArenaError!void {
     let nested = Pair(i32, Box(i64)) { a: 3, b: Box(i64) { value: 9 } }
     let found = option.Option(i32).Some(6)
     mut count = Box(Box(i32)) { value: Box(i32) { value: 0 } }
-    mut boxes = try allocator_reserve(mut system, Box(i32), 1)
+    mut boxes = try buffer_reserve(Box(i32), mut system, 1)
     try buffer_push(mut boxes, Box(i32) { value: 11 })
     let total = call(fn [copy box, ref nested, ref boxes, mut count]() {
             count.value.value += 1

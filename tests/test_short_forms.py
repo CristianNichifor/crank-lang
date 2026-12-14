@@ -39,7 +39,9 @@ class ShortFormTests(unittest.TestCase):
             done = subprocess.run([sys.executable, "crank", "build", "--target", "wasm", "--wasm-backend", engine, "-o", out, path],
                                   capture_output=True, text=True, timeout=120, cwd=ROOT)
             self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-            files.append((out / artifact).read_bytes())
+            code = (out / artifact).read_bytes()
+            # A written return has a line of its own for a debugger.
+            files.append(re.sub(rb"(?m)^#line .*\n", b"", code) if artifact == "module.c" else code)
         return files
 
     def assert_same_code(self, short, long):
@@ -118,7 +120,7 @@ export fn total(x: i32) -> i32 {
         self.assert_formatted(short)
 
     def test_field_shorthand_keeps_the_move_visible(self):
-        source = ("import \"base:mem\"\ntype Packet { bytes: Buffer(u8) }\nfn pack() -> mem.Error!Packet {\n    let bytes = try buffer(u8, 3)\n"
+        source = ("import \"base:mem\"\ntype Packet { bytes: Buffer(u8) }\nfn pack() -> mem.Error!Packet {\n    mut heap = system_allocator()\n    let bytes = try buffer(u8, mut heap, 3)\n"
                   "    return Packet { FIELD }\n}\nfn main() {}\n")
         self.assertEqual(self.diagnostics(source.replace("FIELD", "move bytes"))[0][:2],
                          ("E002", "Write bytes: move bytes; a moved field names its source"))
@@ -138,7 +140,8 @@ fn check(value: i32, seen: mut i32) -> Refused!void {
     RETURN
 }
 fn pick(value: i32, seen: mut i32) -> Error!void {
-    let bytes = try buffer(u8, 3)
+    mut heap = system_allocator()
+    let bytes = try buffer(u8, mut heap, 3)
     match value {
         0 { return }
         _ { seen += bytes.len as i32 }
@@ -150,7 +153,8 @@ fn keep(comptime T: Type, space: mut Buffer(T), value: T) -> Error!void {
     RETURN
 }
 fn all(value: i32, seen: mut i32) -> Error!void {
-    mut items = try buffer_reserve(i32, 1)
+    mut heap = system_allocator()
+    mut items = try buffer_reserve(i32, mut heap, 1)
     try keep(i32, mut items, value)
     try nothing()
     check(value, mut seen) catch |_| { fail Error.Negative }

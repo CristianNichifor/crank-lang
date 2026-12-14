@@ -31,6 +31,8 @@ class GenericData(ViewTypes):
         self.declarations = {}
         self.templates = {}
         self.instances = {}
+        self.applications = {}  # the template and the arguments of each instance
+        self.levels = {}  # how deep the types of each instance nest, itself included
         self.concrete = {}
         self.sites = {}
         self.checked_arguments = []
@@ -282,7 +284,9 @@ class GenericData(ViewTypes):
     def display_application(self, name, arguments, site):
         length = len(name) + 2 + sum(map(len, arguments)) + 2 * max(0, len(arguments) - 1)
         if length > _MAX_DISPLAY_LENGTH:
-            self.fail("E183", f"Generic data display name exceeds {_MAX_DISPLAY_LENGTH} characters", site)
+            fault = Fault("E183", f"Generic data display name exceeds {_MAX_DISPLAY_LENGTH} characters", site.token)
+            fault.long_name = True  # in a chain of copies the lowerer names the chain instead
+            raise fault
         return f"{name}({', '.join(arguments)})"
 
     def readable(self, text):
@@ -295,11 +299,10 @@ class GenericData(ViewTypes):
         """
         if "@" not in text and "__" not in text: return text
         def instance(match):
-            for (name, arguments), ty in self.instances.items():
-                if ty.name != match[0] or ty.name not in self.concrete: continue
-                if not self.concrete[ty.name].attrs.get("variant_record"): return self.display_type(ty, None)
-                return f"{name}({', '.join(self.display_type(argument, None) for argument in arguments)})"
-            return match[0]
+            if match[0] not in self.concrete: return match[0]
+            if not self.concrete[match[0]].attrs.get("variant_record"): return self.concrete[match[0]].attrs["display_name"]
+            name, arguments = self.applications[match[0]]
+            return f"{name}({', '.join(self.display_type(argument, None) for argument in arguments)})"
         text = re.sub(r"@data_\d+", instance, text)
         text = re.sub(r"@template_\d+_|\bm\d+__", "", text)
         for record in [name for name, node in self.declarations.items() if node.attrs.get("variant_record")]:
@@ -368,10 +371,10 @@ class GenericData(ViewTypes):
         identity = (declaration.value, arguments)
         if identity in self.instances:
             return self.instances[identity]
-        if len(self.instances) >= affine.MAX_SPECIALIZATIONS:
-            self.fail("E183", "Module exceeds 256 generic data specializations", site)
         instance = Ty(f"@data_{len(self.instances)}")
         self.instances[identity] = instance
+        self.applications[instance.name] = identity
+        self.levels[instance.name] = 1 + max(map(self.nesting, arguments))
         self.sites[instance.name] = site
         display = self.display_application(self.source_name(declaration),
                                            [self.display_type(arg, site) for arg in arguments], site)
@@ -383,10 +386,15 @@ class GenericData(ViewTypes):
                                                      **_atomic_mark(declaration), **_variant_mark(declaration, display)})
         return instance
 
+    def nesting(self, ty):
+        """How many types are written around each other in ty; a scalar or a plain record has none."""
+        if ty.elem is None and not ty.args: return self.levels.get(ty.name, 0)
+        return 1 + max(self.nesting(part) for part in (ty.elem, *ty.args) if part is not None)
+
     def is_application_of(self, ty, template):
         """True if ty applies the generic declaration named template, concretely or symbolically."""
         return (bool(ty.args) and ty.name == template
-                or any(name == template and instance == ty for (name, _), instance in self.instances.items()))
+                or ty.elem is None and self.applications.get(ty.name, (None,))[0] == template)
 
     def rewrite(self, node, symbolic=frozenset()):
         if node.kind == "fn":
@@ -457,7 +465,7 @@ class GenericData(ViewTypes):
                     ty = self.resolve(type_operand(owner), owner, {}, symbolic)
                     callee.children[0] = Node("name", owner.token, ty.name,
                                               attrs={"applied_type": ty} if ty.args else {})
-        if callee.kind == "name" and callee.value in {"buffer_reserve", "slab_reserve", "arena_reserve", "allocator_reserve"} and len(node.children) > TYPE_OPERAND_POSITIONS[callee.value] + 1:
+        if callee.kind == "name" and callee.value in {"buffer_reserve", "slab_reserve", "arena_reserve"} and len(node.children) > TYPE_OPERAND_POSITIONS[callee.value] + 1:
             position = TYPE_OPERAND_POSITIONS[callee.value] + 1
             argument = node.children[position]
             if argument.kind == "call" and argument.children[0].value in self.templates:
@@ -468,6 +476,8 @@ class GenericData(ViewTypes):
     def fork(self):
         result = copy.copy(self)
         result.instances = self.instances.copy()
+        result.applications = self.applications.copy()
+        result.levels = self.levels.copy()
         result.concrete = clone_ast(self.concrete)
         result.sites = self.sites.copy()
         result.checked_arguments = self.checked_arguments.copy()

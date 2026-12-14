@@ -4,8 +4,9 @@ import "base:mem"
 type Pair { left: Buffer(i32), right: Buffer(i32), count: i32 }
 type Holder { items: Buffer(Pair), tag: i32 }
 fn grow(h: mut Holder) -> mem.Error!void {
+    mut heap = system_allocator()
     for pair in h.items {
-        try buffer_push(mut h.items, Pair { left: try buffer_fill(1, 1), right: try buffer_fill(1, 1), count: pair.count })
+        try buffer_push(mut h.items, Pair { left: try buffer_fill(mut heap, 1, 1), right: try buffer_fill(mut heap, 1, 1), count: pair.count })
     }
     return
 }

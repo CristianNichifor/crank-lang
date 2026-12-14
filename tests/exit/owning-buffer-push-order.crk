@@ -5,12 +5,14 @@ import "base:mem"
 type Item { bytes: Buffer(u8) }
 fn slot() -> usize { print("destination") return 1 }
 fn offer() -> mem.Error!Item {
+    mut heap = system_allocator()
     print("item")
-    let b = try buffer(u8, 2)
+    let b = try buffer(u8, mut heap, 2)
     return Item {bytes: move b}
 }
 fn work() -> mem.Error!void {
-    mut slots = [2]Buffer(Item) {try buffer_reserve(Item, 0), try buffer_reserve(Item, 1)}
+    mut heap = system_allocator()
+    mut slots = [2]Buffer(Item) {try buffer_reserve(Item, mut heap, 0), try buffer_reserve(Item, mut heap, 1)}
     try buffer_push(mut slots[slot()], try offer())
     buffer_push(mut slots[slot()], try offer()) catch assert_eq(live_allocations(), 2)
     assert_eq(slots[0].len, 0)

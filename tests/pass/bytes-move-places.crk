@@ -6,10 +6,11 @@ type Row { data: Buffer(u8), tail: [4]u8 }
 fn shift(data: mut []u8) { bytes_move(mut data, 0, data.len - 1, 1) }
 
 fn main() -> mem.Error!void {
-    mut owned = try clone(view("abcdef"))
+    mut heap = system_allocator()
+    mut owned = try clone(mut heap, view("abcdef"))
     bytes_move(mut owned, 2, 6, 0)
     print(owned[0], owned[3], owned[5], owned.len)
-    mut row = Row { data: try clone(view("wxyz")), tail: [4]u8 { 1, 2, 3, 4 } }
+    mut row = Row { data: try clone(mut heap, view("wxyz")), tail: [4]u8 { 1, 2, 3, 4 } }
     bytes_move(mut row.data, 0, 3, 1)
     print(row.data[0], row.data[1], row.data[3])
     bytes_move(mut row.tail, 1, 4, 0)

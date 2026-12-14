@@ -1,10 +1,14 @@
 """Real module-to-object compilation, invalidation and cache failure safety."""
 import json
+import os
 from pathlib import Path
 import shutil
+import signal
 import subprocess
+import sys
 import tempfile
 import threading
+import time
 import unittest
 from unittest.mock import patch
 
@@ -136,6 +140,55 @@ class NativeIncrementalTests(unittest.TestCase):
             self.assertEqual(len(self.compile()), 4)
             self.assertEqual(self.compile(), [])
 
+    def slow_compiler(self, slow):
+        """A clang in front of the real one, which waits for a child where the shell test slow holds."""
+        tools = self.root / "tools"
+        tools.mkdir(exist_ok=True)
+        (tools / "clang").write_text(f'#!/bin/sh\nif {slow}; then sleep 60 & echo $! > {tools}/new; mv {tools}/new {tools}/child; wait; fi\n'
+                                     f'exec {shutil.which("clang")} "$@"\n')
+        (tools / "clang").chmod(0o755)
+        return {"PATH": f"{tools}:{os.environ['PATH']}"}, tools / "child"
+
+    def assert_ended(self, child):
+        """The kill takes effect a moment later; a dead process may still wait for its parent."""
+        state = Path(f"/proc/{int(child.read_text())}/stat")
+        deadline = time.monotonic() + 10
+        while state.exists() and state.read_text().rsplit(")", 1)[1].split()[0] != "Z":
+            self.assertLess(time.monotonic(), deadline, "a child of the compiler still runs")
+            time.sleep(0.05)
+        child.unlink()
+
+    def test_a_compiler_that_does_not_end_is_stopped_and_its_work_named(self):
+        for work, slow, target in (
+                (f"the module {self.dep}", 'case "$*" in *" -c "*.c*) cat $(echo "$*" | tr " " "\\n" | grep "[.]c$") | grep -q i32_mul ;; *) false ;; esac', "native"),
+                ("linking program", 'case "$*" in *" -c "*) false ;; *"/program") true ;; *) false ;; esac', "native"),
+                ("the Wasm module", 'case "$*" in *--target=wasm32*) true ;; *) false ;; esac', "wasm")):
+            path, child = self.slow_compiler(slow)
+            shutil.rmtree(self.output, ignore_errors=True)
+            started = time.monotonic()
+            with self.subTest(work), patch.dict(os.environ, path), \
+                    patch.object(native_build, "COMPILER_SECONDS", 4):
+                with self.assertRaises(ValueError) as caught:
+                    build(self.checker(), self.output, target=target)
+                self.assertEqual(str(caught.exception), f"clang did not finish {work} in 4 s, so the build stopped it")
+                self.assertLess(time.monotonic() - started, 40)
+                self.assert_ended(child)
+
+    def test_an_interrupted_build_ends_its_compilers(self):
+        crank = Path(__file__).resolve().parents[1] / "crank"
+        for target, slow in (("native", '[ -n "$(echo "$*" | grep -- " -c .*[.]c ")" ]'),
+                             ("wasm", 'case "$*" in *--target=wasm32*) true ;; *) false ;; esac')):
+            path, child = self.slow_compiler(slow)
+            with self.subTest(target), subprocess.Popen(
+                    [sys.executable, crank, "build", self.main, "--target", target, "-o", self.output], text=True,
+                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, env={**os.environ, **path, "UNI_NATIVE_JOBS": "2"}) as building:
+                deadline = time.monotonic() + 40
+                while not child.exists() and building.poll() is None and time.monotonic() < deadline: time.sleep(0.05)
+                building.send_signal(signal.SIGINT)
+                _, errors = building.communicate(timeout=20)
+                self.assertEqual((building.returncode, errors.strip()), (130, "Stopped."))
+                self.assert_ended(child)
+
     def test_staged_mixed_target_builds_reuse_the_persistent_native_cache(self):
         build(self.checker(), self.output, target="wasm", wasm_memory_pages=3)
         self.assertEqual(len(self.compile(target="both")), 4)
@@ -159,7 +212,7 @@ class NativeIncrementalTests(unittest.TestCase):
             if "--target=wasm32" in command:
                 raise subprocess.CalledProcessError(1, command, stderr="injected Wasm failure")
             return real_run(command, **kwargs)
-        with patch("crank_lang.backends.c.backend.subprocess.run", side_effect=fail_wasm):
+        with patch("crank_lang.backends.c.compiler_process.run", side_effect=fail_wasm):
             with self.assertRaises(subprocess.CalledProcessError):
                 build(self.checker(), self.output, target="both")
         self.assertEqual(snapshot(), original)
@@ -191,7 +244,7 @@ class NativeIncrementalTests(unittest.TestCase):
             import "base:mem"
             pub error StorageError { include mem.Error }
             export fn keep(comptime T:Type, value:T)->T {return value}
-            export fn allocate()->StorageError!Buffer(u8) {return try buffer(u8,1)}
+            export fn allocate()->StorageError!Buffer(u8) { mut heap = system_allocator() return try buffer(u8,mut heap,1)}
             export fn grow(value:mut Buffer(u8))->StorageError!void {
                 assert_eq(live_allocations(),3)
                 try buffer_grow(mut value,8)

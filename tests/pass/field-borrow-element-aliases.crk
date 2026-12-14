@@ -25,14 +25,16 @@ fn walk(h: mut Holder) {
 }
 
 fn make_pair(seed: i32) -> mem.Error!Pair {
-    mut left = try buffer_reserve(i32, 4)
+    mut heap = system_allocator()
+    mut left = try buffer_reserve(i32, mut heap, 4)
     try buffer_push(mut left, seed)
     try buffer_push(mut left, seed + 1)
-    return Pair { left: move left, right: try buffer_fill(1, 0), count: seed }
+    return Pair { left: move left, right: try buffer_fill(mut heap, 1, 0), count: seed }
 }
 
 fn main() -> mem.Error!void {
-    mut items = try buffer_reserve(Pair, 2)
+    mut heap = system_allocator()
+    mut items = try buffer_reserve(Pair, mut heap, 2)
     try buffer_push(mut items, try make_pair(1))
     try buffer_push(mut items, try make_pair(10))
     mut h = Holder { items: move items, tag: 0 }

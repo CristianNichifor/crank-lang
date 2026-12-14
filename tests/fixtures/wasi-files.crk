@@ -38,14 +38,14 @@ fn answer(host: ref core_host.Host, request: []u8) -> Failure!Buffer(u8) {
     if kind == 'w' { return try listed(root) }
     if kind == 's' {
         try dir.sync(root)
-        return try buffer_reserve(u8, 0)
+        return try buffer_reserve(u8, mut space, 0)
     }
     if kind == 'm' {
         let middle = option.unwrap_or(bytes.index_of(name, '>'), name.len)
         let from = try path.parse(mut space, name[0..middle])
         let to = try path.parse(mut space, name[middle + 1..name.len])
         try dir.rename(root, from, to)
-        return try buffer_reserve(u8, 0)
+        return try buffer_reserve(u8, mut space, 0)
     }
     let at = try path.parse(mut space, name)
     if kind == 'd' or kind == 'l' {
@@ -66,7 +66,7 @@ fn answer(host: ref core_host.Host, request: []u8) -> Failure!Buffer(u8) {
     if kind == 'k' { try dir.create_dir(root, at) }
     if kind == 'x' { try dir.delete_file(root, at) }
     if kind == 'z' { try dir.delete_dir(root, at) }
-    if kind == 'k' or kind == 'x' or kind == 'z' { return try buffer_reserve(u8, 0) }
+    if kind == 'k' or kind == 'x' or kind == 'z' { return try buffer_reserve(u8, mut space, 0) }
     return try dir.read_file(root, mut space, at)
 }
 
@@ -75,7 +75,7 @@ fn listed(folder: ref core_host.DirCap) -> Failure!Buffer(u8) {
     let list = try dir.entries(folder, mut space)
     mut size: usize = 0
     for i in 0..dir.count(list) { size += dir.name(list, i).len + 2 }
-    mut text = try allocator_reserve(mut space, u8, size)
+    mut text = try buffer_reserve(u8, mut space, size)
     for i in 0..dir.count(list) {
         match dir.kind(list, i) {
             dir.Kind.File { try buffer_push(mut text, 102) }

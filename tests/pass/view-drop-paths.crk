@@ -20,14 +20,16 @@ fn poke(bytes: mut [2]u8) { bytes[0] = 9 }
 fn take(guard: Guard) { print("take", guard.entry.count) }
 
 fn both(early: bool) -> mem.Error!void {
-    let bytes = try clone(view("abc"))
+    mut heap = system_allocator()
+    let bytes = try clone(mut heap, view("abc"))
     let guard = guard_of(view(bytes))
     if early { take(move guard) } else { take(move guard) }
     eat(move bytes)
 }
 
 fn inner(early: bool) -> mem.Error!void {
-    let bytes = try clone(view("bcd"))
+    mut heap = system_allocator()
+    let bytes = try clone(mut heap, view("bcd"))
     if early {
         let guard = guard_of(view(bytes))
         print(guard.entry.count)
@@ -36,7 +38,8 @@ fn inner(early: bool) -> mem.Error!void {
 }
 
 fn static_source(early: bool) -> mem.Error!void {
-    let bytes = try clone(view("cde"))
+    mut heap = system_allocator()
+    let bytes = try clone(mut heap, view("cde"))
     let guard = guard_of("static")
     if early {
         eat(move bytes)

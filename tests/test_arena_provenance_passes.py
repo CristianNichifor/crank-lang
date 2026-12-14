@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import patch
 
 from crank_lang.semantics import arena_provenance
-from crank_lang.semantics.arena_provenance import ArenaProvenance, needs_arena_provenance
+from crank_lang.semantics.arena_provenance import ArenaProvenance, needs_arena_provenance, scc_order
 from tools.checks.conformance import checked
 from crank_lang.frontend.frontend import Fault
 
@@ -42,6 +42,7 @@ error Error { include mem.ArenaError }
 
 fn make(a: mut Arena) -> Error!Buffer(u8) { return try arena_reserve(mut a, u8, 1) }
 fn leak() -> Error!Buffer(u8) {
+    mut heap = system_allocator()
     mut a = try arena(64)
     mut n = 0
     while n < 2 {
@@ -49,7 +50,7 @@ fn leak() -> Error!Buffer(u8) {
         if n == 1 { return move b }
         n += 1
     }
-    return try buffer(u8, 1)
+    return try buffer(u8, mut heap, 1)
 }
 fn main() { let unused = leak() }'''
 
@@ -163,7 +164,7 @@ class ScheduleTests(unittest.TestCase):
         analysis = ArenaProvenance.__new__(ArenaProvenance)
         analysis.ir = SimpleNamespace(functions=dict.fromkeys(['main', 'left', 'right', 'leaf']))
         graph = {'main': {'right', 'left'}, 'left': {'right', 'leaf'}, 'right': {'left'}, 'leaf': set()}
-        self.assertEqual(analysis.scc_order(graph), [['leaf'], ['left', 'right'], ['main']])
+        self.assertEqual(scc_order(analysis.ir.functions, graph), [['leaf'], ['left', 'right'], ['main']])
 
 
 if __name__ == '__main__':

@@ -195,7 +195,14 @@ typedef struct { uni_u64 value; uni_u64 failed; } uni_ires;
    shift them together and each caller apart. */
 #define UNI_CRES(T) uni_ires
 #define UNI_CPACK(T, x) __extension__ ({ T uni_r = (x); (uni_ires){(uni_u64)uni_r.value, uni_r.failed}; })
+/* An error return inside a joined arm, see joined_arm in backend.py: it goes to
+   the arm's one exit, which the empty asm keeps a block of its own. */
+#define UNI_LEAVE(label, x) do { joined_result = (x); goto label; } while (0)
+#define UNI_FAILED_VALUE(x) (x)
+#define UNI_EJOIN(r) __asm__("" : "+r"((r).failed))
+#define UNI_CJOIN(r) __asm__("" : "+r"((r).value), "+r"((r).failed))
 #define UNI_CUNPACK(T, V, x) __extension__ ({ uni_ires uni_i = (x); \
+    UNI_ASSUME(uni_i.failed >> 32 == 0 && uni_i.value == (uni_u64)(V)uni_i.value); \
     (T){.failed = (uni_u32)uni_i.failed, .value = (V)uni_i.value}; })
 #else
 /* The wasm32 C ABI returns a struct through memory: an E!void result travels
@@ -205,6 +212,8 @@ typedef struct { uni_u64 value; uni_u64 failed; } uni_ires;
 #define UNI_EPACK(T, x) ((uni_u64)(x).failed << 32)
 #define UNI_EUNPACK(T, V, x) ((T){.failed = (uni_u32)((x) >> 32)})
 #define UNI_CRES(T) uni_u64
+#define UNI_LEAVE(label, x) return (x)
+#define UNI_FAILED_VALUE(x) 0
 #define UNI_CPACK(T, x) __extension__ ({ T uni_r = (x); (uni_u64)uni_r.failed << 32 | (uni_u32)uni_r.value; })
 #define UNI_CUNPACK(T, V, x) __extension__ ({ uni_u64 uni_i = (x); \
     (T){.failed = (uni_u32)(uni_i >> 32), .value = (V)uni_i}; })

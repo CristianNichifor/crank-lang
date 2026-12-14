@@ -55,13 +55,14 @@ class OwnedListTests(unittest.TestCase):
         ir = self.check_module("""error ProgramError { include mem.Error, include mem.PopError }
 
             type Item {bytes:Buffer(u8)}
-            fn blank()->ProgramError!Item {return Item {bytes:try buffer(u8,0)}}
+            fn blank()->ProgramError!Item { mut heap = system_allocator() return Item {bytes:try buffer(u8,mut heap,0)}}
             import "base:mem"
             fn oom()->mem.Error!void {fail mem.Error.OutOfMemory}
             fn transfer(list:owned_list.List(Item))->owned_list.List(Item) {return move list}
             fn work()->ProgramError!i32 {
+                mut heap = system_allocator()
                 mut original=try owned_list.with_capacity(Item,1000)
-                mut head=try buffer(u8,1)
+                mut head=try buffer(u8,mut heap,1)
                 head[0]=29
                 try owned_list.push(Item,mut original,Item{bytes:move head})
                 mut i:usize=1
@@ -71,7 +72,7 @@ class OwnedListTests(unittest.TestCase):
                 try owned_list.push(Item,mut list,try blank())
                 assert_eq(buffer_capacity(list.storage),1001)
                 // A 1002-slot slab cannot coexist with the committed 1001.
-                let offered=Item{bytes:try buffer(u8,1)}
+                let offered=Item{bytes:try buffer(u8,mut heap,1)}
                 assert(owned_list.push(Item,mut list,move offered)==oom())
                 assert_eq(live_allocations(),2)
                 assert_eq(owned_list.len(Item,mut list),1001)
@@ -118,13 +119,14 @@ error Error { include mem.Error }
 
             type Item {bytes:Buffer(u8)}
             fn probe(length:usize, cap:usize)->Error!void {
+                mut heap = system_allocator()
                 mut list=try owned_list.with_capacity(Item, cap)
                 mut n:usize=0
                 while n < length {
-                    try buffer_push(mut list.storage,Item{bytes:try buffer(u8,0)})
+                    try buffer_push(mut list.storage,Item{bytes:try buffer(u8,mut heap,0)})
                     n+=1
                 }
-                return try owned_list.push(Item,mut list,Item{bytes:try buffer(u8,1)})
+                return try owned_list.push(Item,mut list,Item{bytes:try buffer(u8,mut heap,1)})
             }
         """)
         maximum = 2**64 - 1
@@ -171,7 +173,8 @@ error Error { include mem.Error }
 
             type Large {pad:[0][16][1000000]u8, bytes:Buffer(u8)}
             fn offered(mark:u8)->ProgramError!Large {
-                mut bytes=try buffer(u8,1)
+                mut heap = system_allocator()
+                mut bytes=try buffer(u8,mut heap,1)
                 bytes[0]=mark
                 return Large{pad:[0][16][1000000]u8{}, bytes:move bytes}
             }
@@ -216,12 +219,12 @@ error Error { include mem.Error }
         item = 'import "base:mem"\nerror Error { include mem.Error, include mem.PopError }\ntype Item {b:Buffer(u8)}\n'
         for body, code in [
             ('for row in list.storage {try owned_list.pop(Item,mut list)}','E172'),
-            ('for row in list.storage {try owned_list.push(Item,mut list,Item{b:try buffer(u8,1)})}','E172'),
+            ('for row in list.storage {try owned_list.push(Item,mut list,Item{b:try buffer(u8, mut heap,1)})}','E172'),
             ('try owned_list.push(Item,mut list, incoming)','E160'),
             ('try owned_list.push(Item,mut list,move incoming) try owned_list.push(Item,mut list,move incoming)','E160'),
         ]:
             with self.subTest(body=body), self.assertRaises(Fault) as err:
-                self.check_module(item + f'fn use(list:mut owned_list.List(Item), incoming:Item)->Error!void {{{body} return}}')
+                self.check_module(item + f'fn use(list:mut owned_list.List(Item), incoming:Item)->Error!void {{mut heap=system_allocator() {body} return}}')
             self.assertEqual(err.exception.diagnostic.code, code)
         # Copyable elements are admitted since the uniform capacity descriptor.
         for statement in ['let fresh=try owned_list.new(i32)', 'let fresh=try owned_list.with_capacity(i32,1)',
@@ -234,7 +237,8 @@ error Error { include mem.Error }
 error Error { include mem.Error }
 
             fn work()->Error!usize {
-                let storage=try buffer(i32,2)
+                mut heap = system_allocator()
+                let storage=try buffer(i32,mut heap,2)
                 mut list=owned_list.List(i32){storage:move storage}
                 return owned_list.len(i32,mut list)
             }

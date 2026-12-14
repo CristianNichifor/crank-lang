@@ -127,12 +127,14 @@ class WasmOwnershipTests(unittest.TestCase):
 error Error { include mem.Error }
 
             fn copy_head(data: mut Buffer(u8)) -> Error!i32 {
-                let fresh = try clone(data)
+                mut heap = system_allocator()
+                let fresh = try clone(mut heap, data)
                 return fresh[0] as i32
             }
             fn expected_error() -> Error!i32 { fail Error.OutOfMemory }
             fn probe(length: usize) -> Error!i32 {
-                mut data = try buffer(u8, length)
+                mut heap = system_allocator()
+                mut data = try buffer(u8, mut heap, length)
                 data[0] = 23
                 let result = copy_head(mut data)
                 if length > 32000 { assert(result == expected_error()) }

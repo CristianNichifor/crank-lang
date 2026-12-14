@@ -10,7 +10,8 @@ type Row {
 }
 
 fn make_row(id: i32) -> Error!Row {
-    let bytes = try buffer_fill(2, id as u8)
+    mut heap = system_allocator()
+    let bytes = try buffer_fill(mut heap, 2, id as u8)
     return Row { id, bytes: move bytes }
 }
 
@@ -23,7 +24,8 @@ fn empty() -> Error!i32 { fail Error.BufferEmpty }
 fn allocation_failure() -> mem.Error!void { fail mem.Error.OutOfMemory }
 
 fn main() -> Error!void {
-    mut rows = try buffer_reserve(Row, 1)
+    mut heap = system_allocator()
+    mut rows = try buffer_reserve(Row, mut heap, 1)
     try buffer_push(mut rows, try make_row(4))
     try buffer_grow(mut rows, 2)
     try buffer_push(mut rows, try make_row(7))

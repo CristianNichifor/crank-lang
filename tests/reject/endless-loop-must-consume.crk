@@ -5,7 +5,8 @@ import "base:mem"
 type Token { bytes: Buffer(u8) }
 impl drop.MustConsume for Token {}
 fn hold(limit: u32) -> mem.Error!u32 {
-    let token = Token { bytes: try buffer(u8, 1) }
+    mut heap = system_allocator()
+    let token = Token { bytes: try buffer(u8, mut heap, 1) }
     mut i: u32 = 0
     while true {
         if i > limit { return i }

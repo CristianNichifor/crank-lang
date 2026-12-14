@@ -16,7 +16,8 @@ type Node { left: u64, right: u64 }
 fn last(items: mut Buffer(u8)) -> mem.PopError!u8 { return try buffer_pop(mut items) }
 
 fn last_owner(items: mut Buffer(Owner)) -> StackError!Owner {
-    mut held = try buffer(u8, 2)
+    mut heap = system_allocator()
+    mut held = try buffer(u8, mut heap, 2)
     let item = try buffer_pop(mut items)
     held[0] = 1
     return move item
@@ -42,7 +43,8 @@ fn region() -> StackError!usize {
 }
 
 fn nodes(count: u64) -> StackError!usize {
-    mut items = try slab_reserve(Node, 2)
+    mut heap = system_allocator()
+    mut items = try slab_reserve(Node, mut heap, 2)
     for n in 0..count {
         let id = try slab_push(mut items, Node { left: n, right: n })
     }
@@ -100,11 +102,12 @@ fn show_add(items: mut Slab(Node)) {
 }
 
 fn run() -> StackError!void {
-    mut items = try buffer_fill(1, 'a')
+    mut heap = system_allocator()
+    mut items = try buffer_fill(mut heap, 1, 'a')
     show_last(mut items)
     show_last(mut items)
-    mut owners = try buffer_reserve(Owner, 1)
-    try buffer_push(mut owners, Owner { bytes: try buffer(u8, 3) })
+    mut owners = try buffer_reserve(Owner, mut heap, 1)
+    try buffer_push(mut owners, Owner { bytes: try buffer(u8, mut heap, 3) })
     show_owner(mut owners)
     show_owner(mut owners)
     show_size(budget(0))
@@ -117,7 +120,7 @@ fn run() -> StackError!void {
     show_wide(0)
     show_wide(64)
     show_wide(1000000000000)
-    mut pair = try slab_reserve(Node, 1)
+    mut pair = try slab_reserve(Node, mut heap, 1)
     show_add(mut pair)
     show_add(mut pair)
     print(try list())

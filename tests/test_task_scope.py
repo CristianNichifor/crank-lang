@@ -143,6 +143,9 @@ fn main() {
             self.assertEqual(text.count("uni_task_group(u_task_group"), 3, "owned results, moved arguments and closures")
             self.assertEqual(run(native / "program").stdout.splitlines(), expected)
 
+    def test_a_reader_of_a_lent_buffer_can_spawn(self):
+        self.assertEqual(self.batches(ROOT / "tests" / "pass" / "task-readonly-buffer.crk"), [2])
+
     def batches(self, fixture, *flags):
         """The pooled batch sizes of the threaded build, after it and every backend agreed on the output."""
         expected = [line for line in uni("run", fixture).stdout.splitlines() if "interpreter steps" not in line]
@@ -240,7 +243,8 @@ fn total(data: Buffer(u8)) -> Error!i64 {
 }
 
 fn run() -> Error!i64 {
-    let bytes = try buffer_fill(64, 3 as u8)
+    mut heap = system_allocator()
+    let bytes = try buffer_fill(mut heap, 64, 3 as u8)
     mut sum: i64 = 0
     try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
         let a = try spawn tasks, first(bytes[0..bytes.len])

@@ -78,7 +78,7 @@ class IRVerifyTests(unittest.TestCase):
         call = ir.functions['main'].children[1].children[0]
         call.children[1].children[0] = Node('literal', call.token, 1, attrs={'resolved':Ty('i32')})
         self.malformed(ir)
-        ir = self.compile('import "base:mem"\n\nerror Error { include mem.Error }\n\nfn read(p:ref Buffer(u8))->usize{return p.len} fn run()->Error!usize {let p=try buffer_fill(1,1 as u8) return read(p)}')
+        ir = self.compile('import "base:mem"\n\nerror Error { include mem.Error }\n\nfn read(p:ref Buffer(u8))->usize{return p.len} fn run()->Error!usize { mut heap = system_allocator() let p=try buffer_fill(mut heap,1,1 as u8) return read(p)}')
         call = ir.functions['run'].children[-1].children[0]
         call.children[1] = Node('array', call.token, children=[], attrs={'resolved':Ty('buffer',Ty('u8'))})
         self.malformed(ir)
@@ -97,7 +97,8 @@ type Count{len:usize}
             fn read(n:ref usize)->usize{return n}
             fn generic(comptime T:Type,n:ref T)->T{return n}
             fn run()->Error!usize {
-                let a=[2]u8{1,2} let view=view(a) let p=try buffer_fill(1,1 as u8)
+                mut heap = system_allocator()
+                let a=[2]u8{1,2} let view=view(a) let p=try buffer_fill(mut heap,1,1 as u8)
                 let c=Count{len:7}
                 return read(a.len)+read(view.len)+read(p.len)+read(c.len)+generic(usize,3)
             }''')

@@ -46,7 +46,8 @@ fn finished() -> Error!i32 {
 }
 
 fn empty_legacy() -> Error!i32 {
-    mut none = try buffer(u8, 0)
+    mut heap = system_allocator()
+    mut none = try buffer(u8, mut heap, 0)
     assert(buffer_pop(mut none) == empty_u8())
     assert_eq(buffer_capacity(none), 0)
     assert_eq(live_allocations(), 0)
@@ -59,8 +60,9 @@ fn empty_legacy() -> Error!i32 {
 }
 
 fn filled_and_cloned() -> Error!i32 {
-    mut rows = try buffer_fill(2, Pair {a: 1, b: 20})
-    mut copy = try clone(rows)
+    mut heap = system_allocator()
+    mut rows = try buffer_fill(mut heap, 2, Pair {a: 1, b: 20})
+    mut copy = try clone(mut heap, rows)
     let last = try buffer_pop(mut rows)
     rows[0].b = 30
     assert_eq(buffer_capacity(rows), 2)

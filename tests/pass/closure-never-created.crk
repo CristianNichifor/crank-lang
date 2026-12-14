@@ -1,0 +1,31 @@
+// Own fn values that are called, where the program creates no closure of the signature.
+import "base:mem"
+
+error Error { include mem.Error, include mem.ArenaError }
+
+type Job { run: own fn(i32) -> i32, name: i32 }
+type Pair { left: i32, text: []u8 }
+
+fn call(x: own fn(i32) -> i32) -> i32 { return x(1) }
+fn lent(x: ref own fn(i32) -> i32) -> i32 { return x(1) + x(2) }
+fn quiet(x: own fn(i32)) { x(1) }
+fn failing(x: own fn(i32) -> mem.Error!i32) -> mem.Error!i32 { return try x(1) }
+fn viewed(x: own fn(Pair) -> Pair, text: []u8) -> usize { let part = x(Pair { left: 1, text }) return part.text.len }
+fn passed(x: own fn(Pair) -> Pair, text: []u8) -> Pair { return x(Pair { left: 1, text }) }
+fn owned(x: own fn(Buffer(i32)) -> Buffer(i32), items: Buffer(i32)) -> usize { let out = x(move items) return out.len }
+fn held(x: own fn(i32) -> Pair) -> i32 { let pair = x(1) return pair.left }
+fn job(j: Job) -> i32 { return lent(j.run) + j.name }
+
+fn twice(x: ref own fn(u8) -> u8) -> u8 { return x(1) + x(3) }
+
+fn created() -> Error!void {
+    mut space = try arena(256)
+    let two: u8 = 2
+    let double = try closure_in(mut space, fn [copy two](n: u8) -> u8 { return n * two })
+    print("doubled", twice(double))
+}
+
+fn main() {
+    created() catch |e| { print("error", e) }
+    print("live", live_allocations())
+}

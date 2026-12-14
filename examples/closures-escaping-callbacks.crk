@@ -8,8 +8,9 @@ type Handler {
 }
 
 fn exercise() -> Error!i32 {
+    mut heap = system_allocator()
     mut space = try arena(256)
-    mut handlers = try buffer_reserve(Handler, 2)
+    mut handlers = try buffer_reserve(Handler, mut heap, 2)
     let a: i32 = 10
     let b: i32 = 20
     let f = try closure_in(mut space, fn [copy a](x: i32) -> i32 { return x + a })

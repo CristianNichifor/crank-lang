@@ -262,6 +262,44 @@ most 32 bits. A wider scalar is still returned as a struct, natively and in
 Clang Wasm. The small struct was the slow case: natively code and value shared
 one register, a shift at every return and call.
 
+### 5.1 Why "error or id" cost more than C
+
+`build` in binary-trees returns `Error!Id(Node)` and calls itself twice. C
+returns a plain id. Measured on 2026-12-14 with Clang 22 on the laptop (Intel),
+large input, medians of 30 paired runs:
+
+| Native build | Instructions | Cycles against C |
+| --- | --- | --- |
+| C port | 1,126 M | 1.00 |
+| before | 1,342 M | 1.08 |
+| error exits joined | 1,176 M | 0.96 |
+
+Two other ways to return the pair do not help: the code in the high half of one
+register needs the same number of instructions (+0.00%), and a negative number
+for an error needs 5.6 to 6.8% more. A test of the code is one fused instruction
+pair and is not the main cost.
+
+The main cost was in the leaves. Clang saves registers only around the part of a
+function that needs them if a single block ends that part. Each `try` in the
+`if` returned straight to the function's end, which the leaf also reaches, so
+the leaf saved and restored four registers as well. Two steps in the C backend
+repair this; every check stays:
+
+1. If a function ends in an `if` without `else` and a `return` of a name or a
+   literal, and the `if` body has a `try` of a program function, all exits from
+   that body go through one label, after their own cleanup. An empty `asm` keeps
+   the block apart.
+2. Such an error exit passes the value on instead of clearing it, and
+   `UNI_CUNPACK` states the range of both registers. Without this step Clang
+   moves the success path out of line: 10% fewer instructions than before, but
+   8% more cycles.
+
+Wasm has no registers to save, and the joined exit cost binary-trees 2.1% there.
+The C for Wasm therefore keeps its plain returns.
+
+Not covered: an `if` with `else`, a `match` as the last statement, and a
+function that returns no error.
+
 Boundaries:
 
 - **Component Model (D5).** An error enum is a WIT `enum`; `E!T` is

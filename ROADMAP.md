@@ -5,9 +5,9 @@ cases, checked runtime failures, and ownership/lifetime sanitizer coverage.
 The implementation history up to 2026-12-10 is in
 [docs/history/roadmap-history.md](docs/history/roadmap-history.md).
 
-## Status (2026-12-13)
+## Status (2026-12-14)
 
-`dev` is at #179 (35035ca7, batch 5); batch 6 is a branch.
+`dev` is at #183 (1c715d88, batch 9).
 
 - #143-#153: typed errors, distinct types, labels, inference, real file handles,
   `Drop` and `MustConsume`, the format writer, the `bounded` profile.
@@ -17,7 +17,11 @@ The implementation history up to 2026-12-10 is in
 - #173-#178: short forms, typed library errors, leak checks, a compiler speed
   gate, the config checker, `i8`/`i16`/`u16`, permissions per library.
 - Batch 5 (#179): views inside values and constant tables.
-- Batch 6 (branch): more C types, `--emit c`, length facts.
+- #180: C exports with slices, records and errors, every C number type in
+  imports, `--emit c`, static libraries, one spelling per form.
+- #181: a dense `core:map`, trap reports and a trap hook for C hosts.
+- #182: no text errors; every builtin that can fail names its error enum.
+- #183: an edit recompiles only the C of the modules it changes.
 
 What is left before self-hosting: [docs/status/completeness.md](docs/status/completeness.md).
 
@@ -25,26 +29,31 @@ What is left before self-hosting: [docs/status/completeness.md](docs/status/comp
 
 The bar, all numbers and their runs are in section 5 of
 [docs/status/completeness.md](docs/status/completeness.md). Competitor run
-49104860090 (`dev` at 35035ca7, 2026-12-13, one noisy shared runner, 5 rounds,
+49266380539 (`dev` at c2b6b394, 2026-12-14, one noisy shared runner, 5 rounds,
 config-arena 3):
 
-- Native against C on large input: 0.97x to 1.20x on seven of nine workloads.
-  Above the 1.25x bar: word-count 1.33x and json 1.26x.
-- Direct Wasm against Clang Wasm on large input: 0.74x (nbody) to 1.36x (sort).
-- Build: 0.75-0.94 s for a native release build, 0.06-0.29 s for C.
-
-word-count on large input needs 0.78x the instructions of C but 1.33x its time,
-so instructions alone do not decide there.
+- Native against C on large input: 0.91x to 1.25x on eight of nine workloads.
+  Above the 1.25x bar: json 1.29x. At it: sort 1.25x and word-count 1.24x.
+- Direct Wasm against Clang Wasm on large input: 0.75x (nbody) to 1.40x (group-by).
+- Build: 0.96-1.15 s for a native release build, 0.08-0.34 s for C.
 
 Next, in this order:
 
-1. word-count: a wall-time profile on large input, then the map (D1).
-2. json: a wall-time profile.
+1. json: a wall-time profile.
+2. word-count: a wall-time profile on large input.
 3. sort and group-by: profile and fix.
 4. binary-trees: needs a language feature (checked handles or arena pointers).
-5. `mut` exclusivity: emit `restrict` or copy to locals where it is proven.
-   Scalar `mut` parameters are done (SPEC.md, "Mutable parameter exclusivity").
-6. Build time: smaller emitted C and fewer repeated scans.
+5. Build time: smaller emitted C and fewer repeated scans.
+
+Later, on one condition:
+
+- `restrict` on `mut` slices, when a benchmark loses to C and the cause is that
+  Clang cannot rule out overlap. Measured gain: at most 0.03% of the instructions
+  on eight programs, each built as one C unit
+  ([review, E3](docs/design/ideas-review-2026-12.md#experiments)). Risk: a silent
+  wrong result where C callers pass slices that overlap, or where a reference
+  leads to atomic cells. Scalar `mut` parameters have it already (SPEC.md,
+  "Mutable parameter exclusivity").
 
 ## Phases ahead
 

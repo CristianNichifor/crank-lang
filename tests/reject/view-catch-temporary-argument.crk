@@ -6,7 +6,7 @@ error Error { include mem.Error, None = "none" }
 
 type Own { data: Buffer(u8) }
 
-fn own(b: u8) -> Error!Own { return Own { data: try buffer_fill(40, b) } }
+fn own(b: u8) -> Error!Own { mut heap = system_allocator() return Own { data: try buffer_fill(mut heap, 40, b) } }
 
 fn find(t: []u8) -> Error![]u8 { if t[0] == 4 { return t } fail Error.None }
 
@@ -19,8 +19,9 @@ fn sum(t: []u8) -> u64 {
 }
 
 fn work() -> Error!void {
-    let k = try buffer_fill(40, 2 as u8)
-    print(sum(find(view(k)) catch view(try buffer_fill(40, 1 as u8))))
+    mut heap = system_allocator()
+    let k = try buffer_fill(mut heap, 40, 2 as u8)
+    print(sum(find(view(k)) catch view(try buffer_fill(mut heap, 40, 1 as u8))))
 }
 
 fn main() { work() catch |e| { print("error", e) } }

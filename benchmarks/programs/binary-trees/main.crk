@@ -38,7 +38,8 @@ fn check(nodes: ref Slab(Node), id: Id(Node)) -> i64 {
 }
 
 fn tree_check(depth: i32) -> Error!i64 {
-    mut nodes = try slab_reserve(Node, ((1 as usize) << ((depth + 1) as usize)) - 1)
+    mut heap = system_allocator()
+    mut nodes = try slab_reserve(Node, mut heap, ((1 as usize) << ((depth + 1) as usize)) - 1)
     let root = try build(mut nodes, depth)
     return check(nodes, root)
 }
@@ -58,10 +59,11 @@ fn max_depth(data: []u8) -> Error!i32 {
 }
 
 fn run() -> Error!i32 using IO {
+    mut heap = system_allocator()
     let input = try read_stdin()
     let n = try max_depth(input)
     print("stretch tree of depth", n + 1, "check", try tree_check(n + 1))
-    mut long_lived = try slab_reserve(Node, ((1 as usize) << ((n + 1) as usize)) - 1)
+    mut long_lived = try slab_reserve(Node, mut heap, ((1 as usize) << ((n + 1) as usize)) - 1)
     let long_root = try build(mut long_lived, n)
     mut depth: i32 = 4
     while depth <= n {

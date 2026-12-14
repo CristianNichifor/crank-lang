@@ -19,15 +19,17 @@ type File { data: ByteBuf, fd: i32 }
 impl drop.MustConsume for File {}
 
 fn bytes(n: usize) -> OpenError!Buffer(u8) {
+    mut heap = system_allocator()
     if n == 0 { fail OpenError.Missing }
     if n > 100 { fail OpenError.Denied }
-    let b = buffer(u8, n) catch fail OpenError.Denied
+    let b = buffer(u8, mut heap, n) catch fail OpenError.Denied
     return move b
 }
 
 fn plain(n: usize) -> Error!Buffer(u8) {
+    mut heap = system_allocator()
     if n == 0 { fail Error.NoBytes }
-    return try buffer(u8, n)
+    return try buffer(u8, mut heap, n)
 }
 
 fn size_for(e: OpenError) -> usize {

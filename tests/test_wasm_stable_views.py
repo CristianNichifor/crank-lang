@@ -179,7 +179,8 @@ error Error { include mem.Error }
                 fn grow(bytes:mut Buffer(u8))->Error!i32 {try buffer_push(mut bytes,9 as u8) return 0}
                 fn observe(bytes:[]u8,ignored:i32)->i32 {return bytes.len as i32}
                 export fn probe()->Error!i32 {
-                    mut owner=try buffer(u8,2)
+                    mut heap = system_allocator()
+                    mut owner=try buffer(u8,mut heap,2)
                     try buffer_push(mut owner,3 as u8)
                     let view=view(owner)
                     return observe(view,try grow(mut owner))

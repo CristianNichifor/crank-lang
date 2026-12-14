@@ -13,7 +13,8 @@ fn entry_of(text: []u8) -> Entry { return Entry { name: text, count: 1 } }
 type Pair { left: Job, right: Job }
 
 fn job_of() -> mem.Error!Job {
-    return Job { part: Part { entry: entry_of("s"), data: try clone(view("d")) }, scratch: [4]u8 { 1, 2, 3, 4 } }
+    mut heap = system_allocator()
+    return Job { part: Part { entry: entry_of("s"), data: try clone(mut heap, view("d")) }, scratch: [4]u8 { 1, 2, 3, 4 } }
 }
 
 fn main() -> mem.Error!void {

@@ -10,7 +10,8 @@ type Slot { tag: u8, parts: [2]Packet }
 fn full() -> mem.Error!void { fail mem.Error.BufferFull }
 fn oom() -> mem.Error!void { fail mem.Error.OutOfMemory }
 fn bytes(n: usize, mark: u8) -> Error!Buffer(u8) {
-    mut b = try buffer(u8, n)
+    mut heap = system_allocator()
+    mut b = try buffer(u8, mut heap, n)
     if n > 0 { b[0] = mark }
     return move b
 }
@@ -38,7 +39,8 @@ fn peek(rows: mut Buffer(Packet)) -> i32 {
 }
 
 fn packets() -> Error!i32 {
-    mut rows = try buffer_reserve(Packet, 0)
+    mut heap = system_allocator()
+    mut rows = try buffer_reserve(Packet, mut heap, 0)
     assert_eq(live_allocations(), 0)
     let none = buffer_pop(mut rows) catch Packet.Count(-1)
     assert_eq(weight(move none), -1)
@@ -72,7 +74,8 @@ fn packets() -> Error!i32 {
 }
 
 fn slots() -> Error!i32 {
-    mut table = try buffer_reserve(Slot, 2)
+    mut heap = system_allocator()
+    mut table = try buffer_reserve(Slot, mut heap, 2)
     try buffer_push(mut table, Slot {tag: 1, parts: [2]Packet {Packet.Bytes(try bytes(2, 5)), Packet.Count(3)}})
     try buffer_push(mut table, Slot {tag: 2, parts: [2]Packet {Packet.Empty, Packet.Owned(Item {n: 4, bytes: try bytes(1, 0)})}})
     assert_eq(live_allocations(), 3)

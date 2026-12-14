@@ -27,7 +27,8 @@ fn store(nodes: mut Buffer(Node), a: usize, b: usize) -> usize {
 }
 
 fn main() -> Error!i32 {
-    mut nodes = try buffer_reserve(Node, 2)
+    mut heap = system_allocator()
+    mut nodes = try buffer_reserve(Node, mut heap, 2)
     try buffer_push(mut nodes, Node {left: 0, right: 0})
     let first = store(mut nodes, 0, 0)
     print(nodes[first].left, nodes[first].right)
@@ -48,7 +49,7 @@ class RepeatedIndexTests(unittest.TestCase):
             subprocess.run([sys.executable, str(ROOT / 'crank'), 'build', '--target', 'native',
                             '--native-artifact', 'exe', '-o', str(out), str(source)],
                            check=True, capture_output=True, timeout=120)
-            emitted = (out / 'module.c').read_text()
+            emitted = re.sub(r'^#line .*\n', '', (out / 'module.c').read_text(), flags=re.M)
             body = re.search(r'u_function_\w+\([^;{]*\)\n\{(.*?)\n\}\n', emitted, re.S).group(1)
             self.assertEqual(body.count('uni_index('), 2)
             self.assertEqual(body.count('.data[(uni_u64)(uni_i64)'), 1)

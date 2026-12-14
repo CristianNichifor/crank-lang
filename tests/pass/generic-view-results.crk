@@ -80,7 +80,8 @@ fn shown(text: []u8, key: []u8) {
 
 // A number read from a view is free of it, so the buffer may then change.
 fn grown() -> Error!usize {
-    mut xs = try buffer_reserve(u8, 8)
+    mut heap = system_allocator()
+    mut xs = try buffer_reserve(u8, mut heap, 8)
     try buffer_push(mut xs, 'a')
     try buffer_push(mut xs, '=')
     let first = cursor(view(xs), 1) catch fail Error.Empty

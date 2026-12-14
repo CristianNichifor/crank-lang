@@ -125,8 +125,8 @@ decision.
   Native builds find `clang` on the path (crank_lang/backends/c/backend.py:1612, :1700), compile
   with `-std=c11` (crank_lang/backends/c/backend.py:1740), and the runtime header includes libc
   and calls `malloc` (runtime/c/c_runtime.h:59-62, :158, :171; runtime/c/c_arena_runtime.h:53).
-  `buffer`, `buffer_fill`, `buffer_reserve` and `clone` allocate from an
-  implicit process-lifetime allocator (SPEC.md:520-522).
+  `buffer`, `buffer_fill`, `buffer_reserve` and `clone` name their allocator; the
+  native one is `malloc`.
 - **In flight.** `base:` is the freestanding runtime with no OS
   (docs/design/memory-design.md:17); the system heap moves to `core:mem`
   (docs/design/memory-design.md:18); allocators become explicit arguments
@@ -164,7 +164,7 @@ decision.
   guard; the existing lend rule rejects it (E172,
   docs/design/concurrency-design.md:236). Lowering: the provider passes `GFP_KERNEL` or
   `GFP_ATOMIC`/`GFP_NOWAIT` as a constant; the token is zero-sized and
-  erased. R5 is met by construction: `buffer(T, count)` computes the size
+  erased. R5 is met by construction: `buffer(T, mut allocator, count)` computes the size
   with overflow as an error (SPEC.md:165).
 
 ### 3.3 Panics and traps: what replaces trap-on-overflow and trap-on-bounds
@@ -532,8 +532,8 @@ decision.
 
 - **Today.** A build takes about 0.6 s, mostly in clang (ROADMAP.md:25).
   One C file is emitted per program (crank_lang/backends/c/backend.py:1740 compiles a single
-  `cfile`). Generics always specialise, with budgets of 256
-  (docs/design/generics-design.md:260-267).
+  `cfile`). Generics always specialise, without a limit on the
+  number of instances (SPEC.md, "Copies without end").
 - **In flight.** Instance names become content hashes
   (docs/design/generics-design.md:297-300); `--generic-report` gives bytes per instance
   (docs/design/generics-design.md:279-284); merging identical bodies on native is left

@@ -16,7 +16,8 @@ fn text(ok: bool) -> Other!i32 {
 }
 
 fn held(ok: bool) -> Other!Buffer(u8) {
-    if ok { return buffer(u8, 2) catch fail Other.NoLuck }
+    mut heap = system_allocator()
+    if ok { return buffer(u8, mut heap, 2) catch fail Other.NoLuck }
     fail Other.TwoLines
 }
 
@@ -47,13 +48,15 @@ test "held result" {
 test "owner" { let data = try held(false) print(data.len) }
 
 test "builtin" {
-    mut data = try buffer_reserve(u8, 1)
+    mut heap = system_allocator()
+    mut data = try buffer_reserve(u8, mut heap, 1)
     try buffer_push(mut data, 1)
     try buffer_push(mut data, 2)
 }
 
 test "slab" {
-    mut slab = try slab_reserve(i32, 1)
+    mut heap = system_allocator()
+    mut slab = try slab_reserve(i32, mut heap, 1)
     let first = try slab_push(mut slab, 1)
     print(slab[first])
     let second = try slab_push(mut slab, 2)

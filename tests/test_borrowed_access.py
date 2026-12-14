@@ -160,14 +160,14 @@ class BorrowedAccessTests(unittest.TestCase):
         for statement, code in [
             ('let leaked = row', 'E122'), ('take(row)', 'E122'),
             ('take(move row)', 'E160'), ('let a = row.bytes', 'E122'),
-            ('let copy = try clone(row.bytes)', 'E122'), ('row.bytes[0] = 9', 'E110'),
+            ('let copy = try clone(mut heap, row.bytes)', 'E122'), ('row.bytes[0] = 9', 'E110'),
             ('set(mut row.id)', 'E110'), ('let v = view(rows) let copied = v[0]', 'E122'),
-            ('try buffer_push(mut rows, Row {id: 1, bytes: try buffer(u8, 1)})', 'E172'),
+            ('try buffer_push(mut rows, Row {id: 1, bytes: try buffer(u8, mut heap, 1)})', 'E172'),
             ('defer set(mut rows[0].id)', 'E172'),
         ]:
             with self.subTest(statement=statement):
                 self.rejected(ROWS + 'fn take(x:Row) {} fn set(n:mut i32) {} '
-                              'fn visit(rows:mut Buffer(Row))->Error!void { '
+                              'fn visit(rows:mut Buffer(Row))->Error!void { mut heap=system_allocator() '
                               'for row in rows { assert_eq(row.id,1) ' + statement + ' } return }', code)
         self.rejected('enum E { V([1]Buffer(u8)) } fn f(e:E) { match borrow e { '
                       'E.V(a) { let v = view(a) let copied = v[0] } } }', 'E122')
@@ -235,7 +235,7 @@ class BorrowedAccessTests(unittest.TestCase):
             with self.subTest(later=later):
                 self.rejected('import "base:mem"\nerror Error { include mem.Error }\nfn see(v:[]u8) { assert_eq(v[0],3) } '
                               'fn visit(s:mut []u8)->Error!void { if true { '
-                              'let local = try buffer_fill(2, 3 as u8) s=local } '
+                              'mut heap=system_allocator() let local = try buffer_fill(mut heap, 2, 3 as u8) s=local } '
                               + later + ' return }', 'E171', 'E172')
 
     def test_mutable_descriptors_before_loans_and_across_control_flow(self):

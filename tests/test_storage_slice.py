@@ -85,7 +85,8 @@ class StorageSliceTests(unittest.TestCase):
         ir = self.module("""import "base:mem"
             error Error { include mem.Error, include mem.PopError }
             fn pops()->Error!i64 {
-                mut b=try buffer_reserve(i64,2)
+                mut heap = system_allocator()
+                mut b=try buffer_reserve(i64,mut heap,2)
                 try buffer_push(mut b,4294967297)
                 try buffer_push(mut b,-9)
                 let top=try buffer_pop(mut b)
@@ -114,7 +115,8 @@ class StorageSliceTests(unittest.TestCase):
             error Error { include mem.Error, include mem.PopError }
             import "core:bytebuf"
             fn legacy()->Error!Buffer(u8) {
-                mut b=try buffer(u8,3)
+                mut heap = system_allocator()
+                mut b=try buffer(u8,mut heap,3)
                 b[0]=1 b[1]=2 b[2]=3
                 return move b
             }

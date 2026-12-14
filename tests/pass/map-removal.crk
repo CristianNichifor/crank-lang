@@ -1,7 +1,8 @@
 import "core:map" as core_map
 
 fn bytes(value: u8) -> core_map.Error!Buffer(u8) {
-    mut result = try buffer(u8, 1)
+    mut heap = system_allocator()
+    mut result = try buffer(u8, mut heap, 1)
     result[0] = value
     return move result
 }

@@ -1,8 +1,12 @@
 """Small independent checks on the benchmark generator and result gate."""
 import ast
 import operator
+from pathlib import Path
 import unittest
+from unittest import mock
 
+from scripts import ci_competitor_summary as competitor_summary
+from tools.bench import benchmark_programs
 from tools.bench.benchmark_programs import (Case, binary_trees_output, check_outcome, expressions, nbody_energies,
                                 packet_case, packets, summarize, word_count_case)
 
@@ -53,3 +57,42 @@ class ProgramBenchmarkTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 check_outcome(case, status, output, 'test')
         self.assertEqual(summarize([5, 1, 2]), {'median_ms': 2, 'samples_ms': [5, 1, 2]})
+
+    def timed_runs(self, workload, zig='zig'):
+        runs = []
+        def execute(dest, key, case, tools):
+            runs.append((case.name, key))
+            return {}, {'process_ms': float(len(runs))}
+        cases = [Case(name, b'', b'') for name in ('empty', 'small', 'medium', 'large')]
+        with mock.patch.object(benchmark_programs, 'execute', execute):
+            result = benchmark_programs.runtimes(Path(workload), cases, {'zig': zig}, 5)
+        return runs, result
+
+    def test_timed_runs_never_mix_sizes_or_kinds(self):
+        for zig in ('zig', None):
+            native = {*benchmark_programs.NATIVE, *(['zig'] if zig else [])}
+            runs, result = self.timed_runs('json', zig)
+            start = 0
+            for size in benchmark_programs.SIZES:
+                for runners, rounds in ((native, benchmark_programs.NATIVE_ROUNDS[size]), ({*benchmark_programs.WASM}, 5)):
+                    with self.subTest(size=size, runners=runners):
+                        # One unmeasured run of the same size and kind comes first.
+                        block = runs[start:start + 1 + rounds * len(runners)]
+                        start += len(block)
+                        self.assertEqual({name for name, _ in block}, {size})
+                        self.assertLessEqual({key for _, key in block}, runners)
+                        orders = [tuple(key for _, key in block[i:i + len(runners)])
+                                  for i in range(1, len(block), len(runners))]
+                        self.assertEqual(len(orders), rounds)
+                        for order in orders: self.assertEqual({*order}, runners)
+                        for before, after in zip(orders, orders[1:]): self.assertNotEqual(before, after)
+                        for key in runners: self.assertEqual(len(result[size][key]['process_ms']['samples_ms']), rounds)
+            self.assertEqual(start, len(runs))
+
+    def test_every_program_gets_orders_of_its_own_that_repeat(self):
+        self.assertEqual(self.timed_runs('json')[0], self.timed_runs('json')[0])
+        self.assertNotEqual(self.timed_runs('json')[0], self.timed_runs('sort')[0])
+
+    def test_summary_reports_paired_ratios_with_their_spread(self):
+        self.assertEqual(competitor_summary.paired([2, 3, 8, 5], [1, 2, 2, 5]), '1.75x [1.38–2.50]')
+        self.assertEqual(competitor_summary.paired(None, [1]), '—')

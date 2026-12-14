@@ -9,7 +9,8 @@ type Chunk {
 }
 
 fn copy_chunk(offset: usize, source: []u8) -> Error!Chunk {
-    mut bytes = try buffer(u8, source.len)
+    mut heap = system_allocator()
+    mut bytes = try buffer(u8, mut heap, source.len)
     mut i: usize = 0
     for byte in source {
         bytes[i] = byte
@@ -19,7 +20,8 @@ fn copy_chunk(offset: usize, source: []u8) -> Error!Chunk {
 }
 
 fn chunk_pair(source: []u8, split: usize) -> Error!Buffer(Chunk) {
-    mut chunks = try buffer_reserve(Chunk, 2)
+    mut heap = system_allocator()
+    mut chunks = try buffer_reserve(Chunk, mut heap, 2)
     let first = try copy_chunk(0, source[0..split])
     try buffer_push(mut chunks, move first)
     try buffer_push(mut chunks, try copy_chunk(split, source[split..source.len]))

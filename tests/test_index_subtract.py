@@ -20,7 +20,8 @@ fn put(out: mut []u8, end: usize) -> u8 {
 }
 
 fn main() -> Error!i32 {
-    mut scratch = try buffer(u8, 4)
+    mut heap = system_allocator()
+    mut scratch = try buffer(u8, mut heap, 4)
     print(put(mut scratch, 4))
     print(put(mut scratch, END))
     return 0

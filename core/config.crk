@@ -131,7 +131,8 @@ fn scan_line(input: []u8, start: usize, end: usize) -> Line {
 }
 
 fn copy_name(input: []u8) -> mem.Error!Buffer(u8) {
-    mut name = try buffer(u8, input.len)
+    mut heap = system_allocator()
+    mut name = try buffer(u8, mut heap, input.len)
     for cursor in 0..input.len {
         name[cursor] = input[cursor]
     }

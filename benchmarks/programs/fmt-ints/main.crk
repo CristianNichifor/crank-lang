@@ -19,7 +19,8 @@ fn fold(scratch: []u8, used: usize, checksum: u64) -> u64 {
 }
 
 fn run(count: usize) -> Error!u64 {
-    mut scratch = try buffer(u8, 4096)
+    mut heap = system_allocator()
+    mut scratch = try buffer(u8, mut heap, 4096)
     mut used: usize = 0
     mut checksum: u64 = 0
     mut state: u64 = 88172645463325252

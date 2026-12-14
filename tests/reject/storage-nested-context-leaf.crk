@@ -5,6 +5,7 @@ context C { x: i32 }
 type Item { n: i32, bytes: Buffer(u8) }
 enum Holder { None, Ctx(C), Items(Buffer(Item)) }
 fn main() -> mem.Error!void {
-    let rows = try buffer_reserve(Holder, 1)
+    mut heap = system_allocator()
+    let rows = try buffer_reserve(Holder, mut heap, 1)
     return
 }

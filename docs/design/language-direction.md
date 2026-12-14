@@ -23,7 +23,7 @@ with B001, "Public exports currently require scalar parameters/results". Every o
 | Explicit allocation and capabilities | **strong** | SPEC.md "Host capability tokens"; `--memory-limit` |
 | Syntax | **equal** | on one task: fewer tokens than Rust and Zig, more than Go and Python (docs/design/syntax-ergonomics.md, section 3) |
 | Run time against C | **equal on five of nine programs, behind on four** | 0.84x to 1.05x; sort 1.39x, group-by 1.43x, word-count 1.45x, json 1.90x (ROADMAP.md, one noisy CI run) |
-| Loops the CPU can do in parallel | **behind** | probe: three of five simple loops are not vectorised; C vectorises its versions of those three (section 2) |
+| Loops the CPU can do in parallel | **behind** | probe at a8dfd900: three of five simple loops are not vectorised; C vectorises its versions of those three. All five are since c2b6b394, native only (section 2) |
 | Crank calls C | **partly**: works for C written for it, not for most real headers | probe: section 5.2 |
 | C calls Crank | **behind every compared systems language** | probe: B001 for slices, records and errors |
 | Compile time | **behind** | probe: a 552-line application takes 1.9 s to check and 6.9 s for a cold release build (machine under load, one run; direction only) |
@@ -36,7 +36,7 @@ with B001, "Public exports currently require scalar parameters/results". Every o
 | 1 | **Export real functions to C**: slices, records and errors in, out and through a generated header | Makes "replace one function" possible in C, C++, Rust, Zig, Go and Python at once |
 | 2 | **Match real C headers**: `size_t`, `char *`, `void *`, small integers, system libraries, then header import | `strlen` and `qsort` cannot be declared today |
 | 3 | **Make the emitted C an official product**, with a static library and recipes for make, CMake, Cargo, Zig, Go and Python | The generated file already builds in each tool chain we tried (section 5.4). It needs a promise, recipes and a test |
-| 4 | **Give the optimizer what the checker already knows**: no overlap, equal lengths, bounded sums | Speed from facts C does not have, without new syntax |
+| 4 | **Give the optimizer what the checker already knows**: equal lengths, bounded sums; no overlap only later (section 7) | Speed from facts C does not have, without new syntax |
 | 5 | **Compile a module against the interfaces of its imports**, not their source | The one change that helps both large programs and the edit loop, and it does not wait for self-hosting |
 
 ### Where the current direction is weak or wrong
@@ -74,15 +74,17 @@ with B001, "Public exports currently require scalar parameters/results". Every o
 | Interop | Zig, Swift, C++ | Zig compiles C and reads its headers; Swift can implement a C header and gets safe slices from annotated pointers [6][7] | pinned objects, layout checks, callbacks, header check | exports carry numbers only; imports miss the commonest C types |
 
 **Vectorising probe.** Each module was built with `--release`, then `module.c` was compiled again with `clang -O3 -Rpass=loop-vectorize`.
-The C column is the same loop in C with the same flags, for the rows where it was run.
+The C column is the same loop in C with the same flags, for the rows where it was run. The last column is the repeat on
+2026-12-14 at c2b6b394, after length facts and bounded sums landed ([ideas-review-2026-12.md](ideas-review-2026-12.md),
+E1). Text elsewhere on this page that calls these loops scalar describes a8dfd900.
 
-| Loop | Crank | C | Cause |
-| --- | --- | --- | --- |
-| `for mut v in out { v = v * 3.0 }` | vectorised | not run | no checks left |
-| count newlines in `[]u8` | vectorised | not run | the counter is proved bounded |
-| `for i in 0..out.len { out[i] = left[i] * 3.0 + right[i] }` after two length asserts | **scalar** | vectorised | the index checks on `left` and `right` stay; the asserts are not used as facts |
-| sum of `[]i32` into `i32` | **scalar** | vectorised | overflow check on each step |
-| sum of `[]i32` into `i64` | **scalar** | vectorised | same, though it needs 2^32 elements to overflow |
+| Loop | Crank at a8dfd900 | C | Cause then | Crank at c2b6b394 |
+| --- | --- | --- | --- | --- |
+| `for mut v in out { v = v * 3.0 }` | vectorised | not run | no checks left | vectorised |
+| count newlines in `[]u8` | vectorised | not run | the counter is proved bounded | vectorised |
+| `for i in 0..out.len { out[i] = left[i] * 3.0 + right[i] }` after two length asserts | **scalar** | vectorised | the index checks on `left` and `right` stay; the asserts are not used as facts | **vectorised**: no index check is emitted |
+| sum of `[]i32` into `i32` | **scalar** | vectorised | overflow check on each step | **vectorised**; a checked copy runs when the sum might overflow |
+| sum of `[]i32` into `i64` | **scalar** | vectorised | same, though it needs 2^32 elements to overflow | **vectorised**; same checked copy |
 
 ## 3. What to take
 
@@ -163,7 +165,7 @@ export extern "C" fn checksum(data: []u8) -> u32 {
 | Threads | an export has no global state, so calls on different data are safe. Probe: 8,000 calls from four Python threads agreed. Two threads passing the same `mut` slice is the host's bug, as in C |
 | Traps | the process ends by the trap signal, after a report with code, message and `.crk` line, in `--release` too. The host may take the report with `LIBRARY_on_trap(hook)`, which logs it; then the process ends (SPEC.md, "C exports"). For critical libraries, build with `--no-trap` |
 | Unwinding and `longjmp` | must not cross a Crank frame, as today |
-| Debugging | debug builds carry debug sections, but `module.c` has no `#line`, so a debugger shows generated C (probe). Emit `#line`; this is F12 |
+| Debugging | debug builds of native code and Clang Wasm carry `#line`, so a debugger stops at `.crk` lines; variables keep their C names. `--emit c` and release builds have none. What is open is in F12 |
 | ABI stability | the generated header is the ABI. `crank api` plus a committed header makes a change visible in review. From 1.0, a language version per package, as Rust editions do [13] |
 | Permissions | code called *from* Crank needs `extern` in `crank.toml` (docs/design/enforced-effects-design.md). The host itself is outside the table: it can do anything. An export cannot take `host: Host` (E325): C cannot hand over a capability |
 
@@ -348,7 +350,7 @@ Order is build order. "Before" means before the rest of the completeness list, "
 | 1 | **Exports that carry data**: `export extern "C" fn` with slices, C records, `bool`, `u8`, `usize`; exact symbol; listed in `module.h`; checked by `--foreign-header`; an ordinary function on the other backends | section 5.3 without `shim.c`, in C, C++, Rust, Zig, Go and Python, in CI; `crank test` runs the border file | M | none | **new, before**; add as F21 |
 | 2 | **Real C types in imports**: `usize`, `bool`, small integers, `c.Char`, `c.Opaque`; no libc header in the unit that declares imports; `--link-library NAME`, recorded in the build report | `strlen`, `qsort` and zlib's `crc32` called with their real headers checked | M | F11 for `i8`, `i16`, `u16` only | part of F11 and F15 |
 | 3 | **Emitted C as a product**: `--emit c`, static library, dependency file, recipes | every row of 5.4 builds in CI with GCC and Clang | S-M | 1 | before; part of F21 |
-| 4 | **Facts for the optimizer**: `restrict` on exclusive slices, length asserts, bounded sums | the three scalar loops of section 2 are vectorised; no count rises; overlap reject fixtures | M | none | part of F19; it is ROADMAP next action 2, not a new lane |
+| 4 | **Facts for the optimizer**: length asserts, bounded sums. `restrict` on exclusive slices is **later**, see below | the three scalar loops of section 2 are vectorised; no count rises | M | none | part of F19; it is ROADMAP next action 2, not a new lane |
 | 5 | **Errors and traps at the border**: error enum plus out parameter, `crank_on_trap`, `#line` for debuggers | a C caller prints the error name; a debugger stops at a `.crk` line | M | 1 | part of F12 |
 | 6 | **Keyed hash seed** | the collision program in examples/map-words.crk no longer collides; counts within the gate | S-M | choice of seed source | before any network library |
 | 7 | **Enforced permissions** as designed | E410 on a library that reaches C without `extern` | M | the effect report still misses output printed by a `Drop` (probe) | part of F9 |
@@ -357,6 +359,12 @@ Order is build order. "Before" means before the rest of the completeness list, "
 | 10 | **`crank bindgen`**, with annotated pointers as slices | golden output for three headers; the zlib wrapper uses it | M | 2 | part of F15 |
 | 11 | **Python package**: generated `ctypes` file with types, and a wheel recipe | `pip install` of a wheel, call with `bytes` and `bytearray` without a copy | S-M | 1, 3 | after |
 | 12 | **Compile-time calls and `Columns(T)`** | a CRC table built by a function; a particle program beats its array-of-records version by instructions | M each | 4, 7 | after |
+
+**Later: `restrict` on exclusive slices** (decided 2026-12-14). Condition: a benchmark loses to C and the cause is that
+Clang cannot rule out overlap. The measured gain is at most 0.03% of the instructions on eight programs, each built as one C
+unit ([review, E3](ideas-review-2026-12.md#experiments)). The risk is a silent wrong result: C callers can pass slices that
+overlap, and atomic cells behind a reference change during a call. So it would never go on parameters that C supplies or on
+such references, and it needs the overlap reject fixtures first.
 
 **Plans to change**
 

@@ -27,7 +27,8 @@ enum Kind { A(u64), B }
 fn maybe(n: u64) -> Kind { return Kind.A(n) }
 
 fn work() -> Error!void {
-    mut bytes = try clone(view("abc"))
+    mut heap = system_allocator()
+    mut bytes = try clone(mut heap, view("abc"))
     defer grow(mut bytes)
     match maybe(take(guard_of(view(bytes)), try number(false))) {
         Kind.A(x) { print(x) }

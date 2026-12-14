@@ -85,6 +85,16 @@ def _conjuncts(node):
         yield node
 
 
+def is_comparison(fn):
+    """Whether a true call gives its arguments facts: the body is one `return` of comparisons."""
+    if len(fn.children) != 1 or fn.children[0].kind != "return" or len(fn.children[0].children) != 1: return False
+    params = fn.attrs.get("params", ())
+    if any(p.attrs.get("mutable") or p.attrs.get("readonly") for p in params): return False
+    own = {p.attrs["binding"] for p in params}
+    through = lambda key: key if not isinstance(key, tuple) and key in own else None
+    return all(_comparison(item, {}, through) for item in _conjuncts(fn.children[0].children[0]))
+
+
 def _predicate_facts(call, facts, functions, call_parts, rename):
     """Facts a true call of a one-return comparison predicate gives its arguments."""
     callee = call.children[0]

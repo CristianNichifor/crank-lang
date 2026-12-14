@@ -3,7 +3,8 @@ import "base:mem"
 
 type Malformed { line: u32 }
 fn f() -> mem.Error!void {
-    let x = try buffer(Malformed, 2)
+    mut heap = system_allocator()
+    let x = try buffer(Malformed, mut heap, 2)
     return
 }
 fn main() {}

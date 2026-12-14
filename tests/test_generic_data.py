@@ -180,7 +180,7 @@ class GenericDataTests(unittest.TestCase):
                 self.assertEqual(locations[0][0], 'E121')
                 self.assertIn(errors[0].token.line, (2, 3))
 
-    def test_256_unique_instances_and_repeated_cache_hits(self):
+    def test_unique_instances_and_repeated_cache_hits(self):
         def unit(count):
             lines = [BOX]
             for i in range(count):
@@ -188,12 +188,8 @@ class GenericDataTests(unittest.TestCase):
                 lines.append(f'fn first{i}(v:Box(Item{i})) {{}}')
                 lines.append(f'fn again{i}(v:Box(Item{i})) {{}}')
             return '\n'.join(lines)
-        checker = self.checked(unit(256))
-        self.assertEqual(sum('display_name' in r.attrs for r in checker.records.values()), 256)
-        bad = unit(257)
-        d = self.diagnostic(bad)
-        self.assertEqual(d.code, 'E183')
-        self.assertIn('first256', bad.splitlines()[d.token.line - 1])
+        checker = self.checked(unit(300))
+        self.assertEqual(sum('display_name' in r.attrs for r in checker.records.values()), 300)
 
     def load_modules(self, directory, sources):
         for name, contents in sources.items():
@@ -300,7 +296,7 @@ class GenericDataTests(unittest.TestCase):
             ('pub enum Wrapped(comptime A:Type){Empty}\n'
              'fn bad(e:Wrapped(Secret)){match e { Wrapped(Secret).Empty {} }}', 'type Secret{y:i32}'),
             ('import "base:mem"\npub error Error { include mem.Error }\npub type Wrapped(comptime A:Type){x:A}\n'
-             'fn bad()->Error!void {let rows=try buffer_reserve(Wrapped(Secret),1) return}',
+             'fn bad()->Error!void { mut heap = system_allocator() let rows=try buffer_reserve(Wrapped(Secret),mut heap,1) return}',
              'type Secret{bytes:Buffer(u8)}'),
         ]
         for lib, secret in cases:

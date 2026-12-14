@@ -4,9 +4,10 @@ The emitter supplies structured module bodies and a common ABI/runtime header.
 Only objects with a matching receipt and digest may be reused. Cache entries are
 published after successful compilation; linking remains the caller's job.
 """
+from crank_lang.backends.c.compiler_process import run, stop_all
 from crank_lang.tooling.compiler_profile import phase
 from concurrent.futures import Future, ThreadPoolExecutor, wait
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 import functools
 from hashlib import sha256
 import json
@@ -15,12 +16,14 @@ from pathlib import Path
 import re
 import shlex
 import shutil
-from subprocess import run
+from subprocess import TimeoutExpired
 from tempfile import NamedTemporaryFile
 import threading
 
 
 FORMAT = "unified.native-objects.v1"
+# The folder that debug info resolves file names against, in place of the working folder.
+DEBUG_FOLDER = "-fdebug-compilation-dir=."
 TOOL_ENV = ("PATH", "CPATH", "C_INCLUDE_PATH", "CPLUS_INCLUDE_PATH", "OBJC_INCLUDE_PATH",
             "COMPILER_PATH", "GCC_EXEC_PREFIX", "SDKROOT", "MACOSX_DEPLOYMENT_TARGET",
             "SOURCE_DATE_EPOCH")
@@ -52,10 +55,12 @@ def write_atomic(path, text):
 
 def tool_identity(compiler):
     executable = Path(compiler).resolve()
+    if os.sep in str(compiler): compiler = str(Path(compiler).absolute())
     # One driver trace contains version, target and configuration defaults;
     # avoid two redundant process launches for --version and -dumpmachine.
+    # The trace names its working folder, so it runs in one that is always the same.
     driver = run([compiler, "-###", "-x", "c", "-c", "-"], input="", check=True,
-                 capture_output=True, text=True, timeout=60).stderr
+                 capture_output=True, text=True, timeout=60, cwd=os.sep).stderr
     return {
         "path": str(executable), "binary": digest_file(executable),
         "version": driver.splitlines()[0] if driver else "",
@@ -87,9 +92,10 @@ def dependency_identity(command, header):
     # Resolve includes on every build, including newly shadowed system headers.
     # The generated bodies contain no includes; this is the complete dependency
     # closure for every unit. -M includes system headers, unlike -MM/-MMD.
-    result = run([*command, "-x", "c", "-M", "-MT", "native", str(header)],
-                 check=True, capture_output=True, text=True, timeout=60)
-    return [(path, digest_file(path)) for path in rule_prerequisites(result.stdout, [str(header)])]
+    # The scan runs where the units compile, so both resolve a relative folder alike.
+    result = run([*command, "-x", "c", "-M", "-MT", "native", header.name],
+                 check=True, capture_output=True, text=True, timeout=60, cwd=header.parent)
+    return [(path, digest_file(header.parent / path)) for path in rule_prerequisites(result.stdout, [header.name])]
 
 
 def cached_object_valid(object_path, receipt_path, key):
@@ -112,13 +118,38 @@ def native_jobs():
     return int(value)
 
 
-def _compile_object(compile_command, source_path, cache):
-    """Compile one unit to a private temporary; the caller decides publication."""
-    with NamedTemporaryFile(dir=cache, suffix=".o", delete=False) as stream:
-        temporary = Path(stream.name)
+# How long the C compiler may work on one unit, on a link or on a Wasm module.
+COMPILER_SECONDS = 600
+
+
+@contextmanager
+def compiler_limit(work):
+    """Say what the compiler was doing when its time ran out, not how it was started."""
     try:
-        run([*compile_command, "-c", str(source_path), "-o", str(temporary)],
-            check=True, capture_output=True, text=True, timeout=60)
+        yield
+    except TimeoutExpired as error:
+        tool = Path(error.cmd[0]).name
+        raise ValueError(f"{tool} did not finish {work} in {error.timeout:g} s, so the build stopped it") from None
+
+
+def unit_description(name):
+    kind, colon, path = name.partition(":")
+    return f"the module {path}" if colon else {"runtime": "the C runtime", "entry": "the entry point of the program",
+                                               "program": "the program, which is one C file here"}[kind]
+
+
+def _compile_object(name, compile_command, source_path, cache):
+    """Compile one unit to a private temporary; the caller decides publication.
+
+    Clang runs in the cache and gets the bare file name, so no object or bitcode
+    module holds the folder of the build.
+    """
+    with NamedTemporaryFile(dir=cache, suffix=".o", delete=False) as stream:
+        temporary = Path(stream.name).absolute()
+    try:
+        with compiler_limit(unit_description(name)):
+            run([*compile_command, "-c", source_path.name, "-o", str(temporary)],
+                check=True, capture_output=True, text=True, timeout=COMPILER_SECONDS, cwd=cache)
         # Never publish an empty result from a failed/misbehaving tool.
         if not temporary.stat().st_size:
             raise ValueError("Native compiler produced an empty object")
@@ -258,9 +289,10 @@ def build_objects(emitter, output, command, *, cache_output=None, link_options=(
     canonical_cache = output / ".native-cache"
     cache = Path(cache_output) / ".native-cache" if cache_output is not None else canonical_cache
     cache.mkdir(parents=True, exist_ok=True)
-    command = [arg for arg in command if not arg.startswith("-fdebug-prefix-map=")]
-    command += ["-fPIC", f"-fdebug-prefix-map={canonical_cache}={output}"]
-    compile_command = [*command[:-1], f"-fdebug-prefix-map={cache}={output}"]
+    if os.sep in command[0]: command = [str(Path(command[0]).absolute()), *command[1:]]
+    # The folder of the build stays out of objects, so equal sources give equal files anywhere.
+    # A prefix map would also rewrite the source paths that a debug build names for debuggers.
+    command = [*command, "-fPIC", DEBUG_FOLDER]
     header_text = ("#ifdef UNI_NATIVE_RUNTIME\n"
                    '#define UNI_RUNTIME_STORAGE __attribute__((visibility("hidden")))\n'
                    '#else\n#define UNI_RUNTIME_STORAGE extern __attribute__((visibility("hidden")))\n'
@@ -275,11 +307,7 @@ def build_objects(emitter, output, command, *, cache_output=None, link_options=(
     with ThreadPoolExecutor(max_workers=1) as executor:
         pending_identity = executor.submit(tool_identity, command[0])
         with phase("native dependencies"):
-            dependencies = dependency_identity(compile_command, header)
-        # A transactional build reads the persistent cache but writes exclusively to
-        # staging. Physical staging paths must not alter content keys or debug info.
-        dependencies = [(str(canonical_cache / header.name) if path == str(header) else path, digest)
-                        for path, digest in dependencies]
+            dependencies = dependency_identity(command, header)
         link_identity = {"options": list(link_options)}
         for option in link_options:
             if option.startswith("-fuse-ld="):
@@ -294,13 +322,16 @@ def build_objects(emitter, output, command, *, cache_output=None, link_options=(
     # Keep only references to module bodies here. Concatenating every source
     # up front retains a second full copy of the emitted C while objects are
     # compiled one at a time.
-    units = [("runtime", "#define UNI_NATIVE_RUNTIME\n" + include)]
-    units += [("module:" + name, body)
-              for name, body in sorted(emitter.native_modules.items())]
+    # A unit is reported by its source file, but its order and its key come from a
+    # name without folders (CBackend.unit_names).
+    stable = getattr(emitter, "unit_names", {})
+    units = [("runtime", "runtime", "#define UNI_NATIVE_RUNTIME\n" + include)]
+    units += sorted((("module:" + name, "module:" + stable.get(name, name), body)
+                     for name, body in emitter.native_modules.items()), key=lambda unit: unit[1])
     if emitter.native_entry.strip():
-        units.append(("entry", emitter.native_entry))
+        units.append(("entry", "entry", emitter.native_entry))
     if whole_program is not None:
-        units = [("program", whole_program)]
+        units = [("program", "program", whole_program)]
     # Units are scheduled in order. With one job each compile runs inline before
     # the next unit is materialized; otherwise compiles overlap on a bounded pool
     # (subprocesses release the GIL). Publication waits for every scheduled
@@ -328,11 +359,11 @@ def build_objects(emitter, output, command, *, cache_output=None, link_options=(
 
     try:
         with ExitStack() as compiling:
-            for name, body in units:
+            for name, stable_name, body in units:
                 if stop.is_set():
                     break  # a sequential build would not reach later units
                 source = body if name in {"runtime", "program"} else include + body
-                key = content_key({"base": base, "name": name, "source": source})
+                key = content_key({"base": base, "name": stable_name, "source": source})
                 canonical_object = canonical_cache / (key + ".o")
                 reused = cached_object_valid(canonical_object, canonical_cache / (key + ".json"), key)
                 entry = {"name": name, "key": key, "reused": reused,
@@ -340,7 +371,8 @@ def build_objects(emitter, output, command, *, cache_output=None, link_options=(
                 entries.append(entry)
                 if reused:
                     continue
-                source_path = cache / (key + ".c")
+                # Debug info and bitcode hold this name. The key depends on the machine; the text does not.
+                source_path = cache / (content_key([stable_name, source]) + ".c")
                 entry["source"], entry["source_existed"] = source_path, source_path.exists()
                 write_atomic(source_path, source)
                 del source
@@ -351,11 +383,11 @@ def build_objects(emitter, output, command, *, cache_output=None, link_options=(
                     # touch the thread-local recorder.
                     compiling.enter_context(phase("native compilation"))
                 if jobs == 1:
-                    future = _compile_now(compile_command, source_path, cache)
+                    future = _compile_now(name, command, source_path, cache)
                 else:
                     if pool is None:
                         pool = ThreadPoolExecutor(max_workers=jobs, thread_name_prefix="uni-native")
-                    future = pool.submit(_compile_object, compile_command, source_path, cache)
+                    future = pool.submit(_compile_object, name, command, source_path, cache)
                 future.add_done_callback(
                     lambda done: stop.set() if not done.cancelled() and done.exception() else None)
                 entry["future"] = future
@@ -383,6 +415,9 @@ def build_objects(emitter, output, command, *, cache_output=None, link_options=(
                 entries[failure]["future"].result()
         for entry in entries:
             publish(entry)
+    except KeyboardInterrupt:
+        stop_all()  # or the pool would wait for the compilers
+        raise
     finally:
         if pool is not None:
             pool.shutdown(wait=True, cancel_futures=True)

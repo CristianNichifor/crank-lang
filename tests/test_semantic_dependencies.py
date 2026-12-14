@@ -178,7 +178,7 @@ class DependencyManifestTests(unittest.TestCase):
         with self.assertRaises(Fault):
             self.capture(entry)
         entry.write_text('import "base:mem"\n\nerror Error { include mem.Error }\n\nfn consume(b:Buffer(u8)){} fn main()->Error!void {'
-                         'let b=try buffer(u8,1) consume(move b) consume(move b) return}')
+                         'mut heap=system_allocator() let b=try buffer(u8,mut heap,1) consume(move b) consume(move b) return}')
         with self.assertRaises(Fault):
             self.capture(entry)
         entry.write_text('fn main(){}')

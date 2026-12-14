@@ -10,6 +10,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+from crank_lang.frontend.frontend import ALLOCATOR_NAMES
 from crank_lang.interpreter import runtime
 from crank_lang.interpreter.runtime import Arena, Buffer, Interpreter
 
@@ -88,7 +89,7 @@ class ProfilingInterpreter(Interpreter):
         if node is None: return (self._program, 0, function, "")
         try: callee = self.checker.call_parts(node)[0]
         except Exception: callee = ""
-        return (node.token.file or self._program, node.token.line, function, callee)
+        return (node.token.file or self._program, node.token.line, function, ALLOCATOR_NAMES.get(callee, callee))
 
     def _measure(self, value):
         if isinstance(value, Arena):

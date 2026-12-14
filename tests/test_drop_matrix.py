@@ -35,10 +35,10 @@ type REH { a: EH, b: H, n: i32 }
 enum ERH { None, Some(RH) }
 type RA { xs: [2]H, n: i32 }
 type RB { xs: Buffer(H), n: i32 }
-fn reserve(comptime K: Type, n: usize) -> Error!Buffer(K) { return try buffer_reserve(K, n) }
+fn reserve(comptime K: Type, n: usize) -> Error!Buffer(K) { mut heap = system_allocator() return try buffer_reserve(K, mut heap, n) }
 fn bad(v: i32) -> Error!i32 { if v > 0 { fail Error.Bad } return v }
 fn mk_h(v: i32) -> Error!H { print("+", v) return H { id: v } }
-fn mk_o(v: i32) -> Error!O { let d = try buffer(i32, 1) print("+", v) return O { id: v, data: move d } }
+fn mk_o(v: i32) -> Error!O { mut heap = system_allocator() let d = try buffer(i32, mut heap, 1) print("+", v) return O { id: v, data: move d } }
 fn mk_v(v: i32) -> Error!V { print("+", v) return V.Full(v) }
 fn mk_l(v: i32) -> Error!L { print("+", v) return L { id: v, inner: try mk_h(v + 1), more: try mk_o(v + 2) } }
 fn mk_rh(v: i32) -> Error!RH { return RH { h: try mk_h(v), n: v } }
