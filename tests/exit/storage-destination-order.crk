@@ -20,7 +20,8 @@ fn late_push(slots: mut [2]Buffer(u8)) -> Error!void {
     return
 }
 fn work() -> Error!void {
-    mut slots = [2]Buffer(u8) {try buffer(u8, 1), try buffer(u8, 0)}
+    mut heap = system_allocator()
+    mut slots = [2]Buffer(u8) {try buffer(u8, mut heap, 1), try buffer(u8, mut heap, 0)}
     try buffer_grow(mut slots[at(0)], try cap(3))
     try buffer_push(mut slots[at(0)], val(7))
     try buffer_grow(mut slots[at(1)], try cap(2))

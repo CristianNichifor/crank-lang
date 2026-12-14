@@ -14,7 +14,8 @@ impl drop.Drop for Lock {
 }
 type Session { file: File, n: i32 }
 fn open(id: i32) -> Error!File {
-    let f = File { id, data: try buffer(i32, 1) }
+    mut heap = system_allocator()
+    let f = File { id, data: try buffer(i32, mut heap, 1) }
     if id < 0 { fail Error.Negative }
     return move f
 }

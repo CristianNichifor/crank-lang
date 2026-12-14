@@ -23,7 +23,7 @@ fn work() -> Error!i32 {
     assert_eq(map.len(i32, mut table), 3)
     assert_eq(try map.get(i32, mut table, view([1]u8 {99})), 2)
     mut list = try owned_list.with_capacity_in(Buffer(u8), mut a, 0)
-    try owned_list.push(Buffer(u8), mut list, try allocator_reserve(mut a, u8, 1))
+    try owned_list.push(Buffer(u8), mut list, try buffer_reserve(u8, mut a, 1))
     let item = try owned_list.pop(Buffer(u8), mut list) assert_eq(buffer_capacity(item), 1)
     mut words = try set.create_in(mut a, 1)
     assert(try set.insert(mut words, view([1]u8 {120})))

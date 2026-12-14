@@ -150,7 +150,7 @@ class ResourceProfiles(unittest.TestCase):
             self.assertEqual(caught.exception.diagnostic.code, "E740")
 
     def test_base_modules_build_freestanding(self):
-        for name, path in {**resource_profile.CHECKED_BASE_MODULES, **resource_profile.PENDING_BASE_MODULES}.items():
+        for name, path in resource_profile.CHECKED_BASE_MODULES.items():
             self.assertTrue((ROOT / path).is_file(), name)
         ir = checked(PROFILES / "base-views.crk")
         views = str(ROOT / resource_profile.CHECKED_BASE_MODULES["base:views"])

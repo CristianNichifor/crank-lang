@@ -1,0 +1,7 @@
+// expect: E714
+type Window { bytes: mut []u8 }
+fn main() {
+    let name = "abc"
+    let window = Window { bytes: view(name) }
+    print(window.bytes.len)
+}

@@ -9,7 +9,8 @@ fn first(text: []u8) -> option.Option([]u8) {
     return option.Option([]u8).None
 }
 fn main() -> mem.Error!void {
-    mut own = try clone(view("a,b"))
+    mut heap = system_allocator()
+    mut own = try clone(mut heap, view("a,b"))
     let found = first(view(own))
     own[0] = 98
     print(option.unwrap_or([]u8, found, "").len)

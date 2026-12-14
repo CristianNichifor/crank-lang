@@ -57,7 +57,7 @@ class ForeignBitcodeTests(unittest.TestCase):
         for mode in ('thin', 'full'):
             with self.subTest(mode=mode):
                 bitcode = self.compile_c(f'kernel-{mode}.bc', f'-flto={mode}')
-                with patch('subprocess.run', wraps=subprocess.run) as spawned:
+                with patch('crank_lang.backends.c.compiler_process.run', wraps=subprocess.run) as spawned:
                     build(self.ir, self.output, target='native', native_artifact='exe', optimize=True,
                           native_lto=mode, foreign_bitcode=[bitcode])
                 done = subprocess.run([self.output / 'program'], capture_output=True, timeout=10)

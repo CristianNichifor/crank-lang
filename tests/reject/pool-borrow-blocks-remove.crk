@@ -7,7 +7,8 @@ fn attempt(pool: mut core_pool.Pool(i32), handle: core_pool.Handle) -> core_pool
     return
 }
 fn main() -> core_pool.Error!void {
-    mut pool = try core_pool.new(i32)
+    mut heap = system_allocator()
+    mut pool = try core_pool.new(i32, mut heap)
     let handle = try core_pool.insert(i32, mut pool, 4)
     let borrowed = try core_pool.get_ref(i32, pool, handle)
     attempt(mut pool, handle) catch assert(true)

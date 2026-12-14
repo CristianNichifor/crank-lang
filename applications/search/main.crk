@@ -34,8 +34,9 @@ type Output { held: Buffer(u8) }
 
 fn flush(host: ref core_host.Host, output: mut Output) -> Failure!void {
     if output.held.len == 0 { return }
+    mut heap = system_allocator()
     try io.write_stream(host.stdout, output.held)
-    output.held = try buffer_reserve(u8, HELD_BYTES)
+    output.held = try buffer_reserve(u8, mut heap, HELD_BYTES)
     return
 }
 
@@ -134,7 +135,7 @@ type Totals { lines: u64, unread: u64 }
 
 fn search_folder(host: ref core_host.Host, root: ref core_host.DirCap, wanted: options.Options) -> Failure!Totals {
     mut space = system_allocator()
-    mut output = Output { held: try buffer_reserve(u8, HELD_BYTES) }
+    mut output = Output { held: try buffer_reserve(u8, mut space, HELD_BYTES) }
     mut totals = Totals { lines: 0, unread: 0 }
     mut walk = try dir.walk(mut space, dir.Hidden.Skip)
     while true {

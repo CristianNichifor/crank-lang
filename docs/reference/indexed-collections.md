@@ -44,9 +44,10 @@ do not need the extracted value, call `remove` directly.
 import "core:map"
 
 fn discard_payload() -> map.Error!bool {
+    mut heap = system_allocator()
     mut values = try map.new(Buffer(u8), 1)
     let key = [1]u8 {107}
-    try map.add(Buffer(u8), mut values, key, try buffer_fill(1, 7 as u8))
+    try map.add(Buffer(u8), mut values, key, try buffer_fill(mut heap, 1, 7 as u8))
     return map.remove(Buffer(u8), mut values, key)
 }
 ```

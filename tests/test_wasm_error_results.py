@@ -212,7 +212,8 @@ class ErrorResultTests(unittest.TestCase):
                 trace += a[0] as i32
             }
             fn inspect(mode: i32, trace: mut i32) -> Error!i32 {
-                mut a = try buffer(u8, 1)
+                mut heap = system_allocator()
+                mut a = try buffer(u8, mut heap, 1)
                 defer observe(a, mut trace)
                 a[0] = 4
                 mut n = 0

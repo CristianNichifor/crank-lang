@@ -40,7 +40,7 @@ fn digit(byte: u8) -> Error!u8 {
 
 // name with each %20 and its like as the byte it stands for.
 fn decoded(space: mut Allocator, name: []u8) -> Error!Buffer(u8) {
-    mut out = try allocator_reserve(mut space, u8, name.len)
+    mut out = try buffer_reserve(u8, mut space, name.len)
     mut at: usize = 0
     while at < name.len {
         if name[at] != '%' {
@@ -75,7 +75,7 @@ fn enter(path: mut Buffer(u8), name: []u8) -> Error!void {
 // that starts with "/" starts at the folder. Empty is the folder itself.
 pub fn resolve(space: mut Allocator, page: []u8, target: []u8) -> Error!Buffer(u8) {
     let name = try decoded(mut space, file_part(target))
-    mut path = try allocator_reserve(mut space, u8, page.len + name.len + 1)
+    mut path = try buffer_reserve(u8, mut space, page.len + name.len + 1)
     if name.len > 0 and name[0] != '/' {
         for byte in page { try buffer_push(mut path, byte) }
         leave(mut path)

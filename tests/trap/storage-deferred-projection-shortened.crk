@@ -5,9 +5,10 @@ error Error { include mem.Error, include mem.PopError }
 
 type Item { n: i32, bytes: Buffer(u8) }
 fn bump(value: mut i32) { value += 1 }
-fn item(n: i32) -> Error!Item { return Item {n: n, bytes: try buffer(u8, 1)} }
+fn item(n: i32) -> Error!Item { mut heap = system_allocator() return Item {n: n, bytes: try buffer(u8, mut heap, 1)} }
 fn main() -> Error!void {
-    mut items = try buffer_reserve(Item, 2)
+    mut heap = system_allocator()
+    mut items = try buffer_reserve(Item, mut heap, 2)
     try buffer_push(mut items, try item(1))
     try buffer_push(mut items, try item(2))
     defer bump(mut items[1].n)

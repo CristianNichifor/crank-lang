@@ -5,7 +5,7 @@ import test_arena_domains as helpers
 PRELUDE = '''
 import "base:mem"
 error Error { include mem.ArenaError, include mem.PopError, Missing = "key not found", Expected = "expected" }
-fn reserve(comptime T:Type,capacity:usize)->Error!Buffer(T){return try buffer_reserve(T,capacity)}
+fn reserve(comptime T:Type,capacity:usize)->Error!Buffer(T){ mut heap = system_allocator() return try buffer_reserve(T,mut heap,capacity)}
 fn at(comptime T:Type,items:ref Buffer(T),index:usize)->Error!ref T {
     if index>=items.len {fail Error.Missing}
     return ref items[index]
@@ -34,8 +34,9 @@ class BorrowedResultTests(unittest.TestCase):
         self.compare('''
             fn length(data:ref Buffer(u8))->usize{return data.len}
             fn work()->Error!i32 {
+                mut heap = system_allocator()
                 mut items=try reserve(Buffer(u8),1)
-                let empty=try buffer_reserve(u8,0) try buffer_push(mut items,move empty)
+                let empty=try buffer_reserve(u8,mut heap,0) try buffer_push(mut items,move empty)
                 assert_eq(live_allocations(),1)
                 let raw=at(Buffer(u8),items,0)
                 let first=try raw let second=try at(Buffer(u8),items,0)
@@ -53,8 +54,9 @@ class BorrowedResultTests(unittest.TestCase):
             fn relay(comptime T:Type,value:ref T)->ref T{return ref value}
             fn inspect(packet:ref Packet)->usize{return packet.bytes.len}
             fn work()->Error!i32 {
-                mut packets=try buffer_reserve(Packet,1)
-                let bytes=try buffer_fill(2,7 as u8)
+                mut heap = system_allocator()
+                mut packets=try buffer_reserve(Packet,mut heap,1)
+                let bytes=try buffer_fill(mut heap,2,7 as u8)
                 try buffer_push(mut packets,Packet{bytes:move bytes,number:9})
                 let found=try at(Packet,packets,0)
                 let forwarded=relay(Packet,found)
@@ -78,8 +80,9 @@ class BorrowedResultTests(unittest.TestCase):
                 return choose(T,a,b,missing)
             }
             fn work()->Error!i32 {
-                mut a=try buffer_reserve(i32,1) try buffer_push(mut a,7)
-                mut b=try buffer_reserve(i32,1) try buffer_push(mut b,9)
+                mut heap = system_allocator()
+                mut a=try buffer_reserve(i32,mut heap,1) try buffer_push(mut a,7)
+                mut b=try buffer_reserve(i32,mut heap,1) try buffer_push(mut b,9)
                 let found=try forward(i32,a,b,true)
                 assert_eq(live_allocations(),2)
                 return number(found)+44
@@ -90,7 +93,8 @@ class BorrowedResultTests(unittest.TestCase):
 
     def test_uninspected_error_wrapper_pins_owner_until_later_use(self):
         prefix='''fn work()->Error!void {
-            mut items=try buffer_reserve(i32,1) try buffer_push(mut items,7)
+            mut heap = system_allocator()
+            mut items=try buffer_reserve(i32,mut heap,1) try buffer_push(mut items,7)
             let pending=at(i32,items,0)
         '''
         for action in ('try buffer_grow(mut items,2)','items[0]=9','consume(move items)'):
@@ -101,8 +105,9 @@ class BorrowedResultTests(unittest.TestCase):
         prefix='''type Packet{bytes:Buffer(u8),number:i32}
             fn consume(bytes:Buffer(u8)){}
             fn work()->Error!void {
-                mut items=try buffer_reserve(Packet,1)
-                let bytes=try buffer_fill(1,7 as u8)
+                mut heap = system_allocator()
+                mut items=try buffer_reserve(Packet,mut heap,1)
+                let bytes=try buffer_fill(mut heap,1,7 as u8)
                 try buffer_push(mut items,Packet{bytes:move bytes,number:9})
                 let found=try at(Packet,items,0)
         '''
@@ -117,7 +122,7 @@ class BorrowedResultTests(unittest.TestCase):
             'fn bad()->ref i32 {let value=7 return ref value}',
             'fn bad(value:i32)->ref i32{return ref value}',
             'fn bad(value:mut i32)->ref i32{return ref value}',
-            'fn bad()->Error!ref Buffer(u8){let value=try buffer_reserve(u8,0) return ref value}',
+            'fn bad()->Error!ref Buffer(u8){ mut heap = system_allocator() let value=try buffer_reserve(u8,mut heap,0) return ref value}',
             'fn lend(value:ref i32)->ref i32{return ref value} fn main(){let value=lend(7)}',
         ):
             with self.subTest(source=source[:60]):self.reject(source)
@@ -141,7 +146,8 @@ class BorrowedResultTests(unittest.TestCase):
             }
             fn number(value:ref i32)->i32{return value}
             fn work()->Error!i32 {
-                mut items=try buffer_reserve(i32,1) try buffer_push(mut items,7)
+                mut heap = system_allocator()
+                mut items=try buffer_reserve(i32,mut heap,1) try buffer_push(mut items,7)
                 let a=try pass(i32,at(i32,items,0))
                 let alias=a
                 let moved=move alias
@@ -205,8 +211,9 @@ class BorrowedResultTests(unittest.TestCase):
                 trace+=1 try fail_now() return
             }
             fn work()->Error!i32 {
+                mut heap = system_allocator()
                 mut items=try reserve(Buffer(u8),1)
-                let bytes=try buffer_fill(1,7 as u8) try buffer_push(mut items,move bytes)
+                let bytes=try buffer_fill(mut heap,1,7 as u8) try buffer_push(mut items,move bytes)
                 mut trace=0 visit(items,mut trace) catch assert(true)
                 assert_eq(trace,1) return 67
             }
@@ -220,18 +227,19 @@ class BorrowedResultTests(unittest.TestCase):
             fn equal(a:ref Buffer(u8),b:ref Buffer(u8))->bool{return view(a)==view(b)}
             keypolicy Bytes(Buffer(u8)){hash:hash,equal:equal}
             fn work()->Error!i32 {
+                mut heap = system_allocator()
                 mut map=try key_map.new(Buffer(u8),Buffer(u8),Bytes,8)
-                let a=try buffer_fill(1,1 as u8) let empty=try buffer_reserve(u8,0)
+                let a=try buffer_fill(mut heap,1,1 as u8) let empty=try buffer_reserve(u8,mut heap,0)
                 try key_map.add(Buffer(u8),Buffer(u8),Bytes,mut map,move a,move empty)
-                let b=try buffer_fill(1,2 as u8) let value=try buffer_fill(1,9 as u8)
+                let b=try buffer_fill(mut heap,1,2 as u8) let value=try buffer_fill(mut heap,1,9 as u8)
                 try key_map.add(Buffer(u8),Buffer(u8),Bytes,mut map,move b,move value)
-                let query=try buffer_fill(1,1 as u8)
+                let query=try buffer_fill(mut heap,1,1 as u8)
                 let found=try key_map.get_ref(Buffer(u8),Buffer(u8),Bytes,map,query)
-                let other_query=try buffer_fill(1,1 as u8)
+                let other_query=try buffer_fill(mut heap,1,1 as u8)
                 let key=try key_map.get_key_ref(Buffer(u8),Buffer(u8),Bytes,map,other_query)
                 assert_eq(live_allocations(),5)
                 assert_eq(found.len,0) assert_eq(key[0],1 as u8)
-                let final_query=try buffer_fill(1,1 as u8)
+                let final_query=try buffer_fill(mut heap,1,1 as u8)
                 let owned=try key_map.take(Buffer(u8),Buffer(u8),Bytes,mut map,final_query)
                 assert_eq(owned.len,0)
                 return 71
@@ -244,8 +252,9 @@ class BorrowedResultTests(unittest.TestCase):
             import "core:map" as core_map
             import "core:text"
             fn work()->Error!i32 {
+                mut heap = system_allocator()
                 mut map=try core_map.new(Buffer(u8),8)
-                let empty=try buffer_reserve(u8,0)
+                let empty=try buffer_reserve(u8,mut heap,0)
                 try core_map.add(Buffer(u8),mut map,[1]u8{97},move empty)
                 let found=try core_map.get_ref(Buffer(u8),map,[1]u8{97})
                 let stored_key=try core_map.get_key_ref(Buffer(u8),map,[1]u8{97})
@@ -281,14 +290,15 @@ class BorrowedResultTests(unittest.TestCase):
             fn equal(a:ref Buffer(u8),b:ref Buffer(u8))->bool{return view(a)==view(b)}
             keypolicy Bytes(Buffer(u8)){hash:hash,equal:equal}
             fn work()->Error!i32 {
+                mut heap = system_allocator()
                 mut set=try key_set.create(Buffer(u8),Bytes,8)
-                let key=try buffer_fill(1,7 as u8)
+                let key=try buffer_fill(mut heap,1,7 as u8)
                 assert(try key_set.insert(Buffer(u8),Bytes,mut set,move key))
-                let query=try buffer_fill(1,7 as u8)
+                let query=try buffer_fill(mut heap,1,7 as u8)
                 let stored=try key_set.get_ref(Buffer(u8),Bytes,set,query)
                 assert_eq(live_allocations(),3)
                 assert_eq(stored[0],7 as u8)
-                let again=try buffer_fill(1,7 as u8)
+                let again=try buffer_fill(mut heap,1,7 as u8)
                 assert(key_set.remove(Buffer(u8),Bytes,mut set,again))
                 return 79
             }
@@ -300,8 +310,9 @@ class BorrowedResultTests(unittest.TestCase):
                 return at(i32,a,9) catch try at(i32,b,0)
             }
             fn work()->Error!void {
-                mut a=try buffer_reserve(i32,1) try buffer_push(mut a,7)
-                mut b=try buffer_reserve(i32,1) try buffer_push(mut b,9)
+                mut heap = system_allocator()
+                mut a=try buffer_reserve(i32,mut heap,1) try buffer_push(mut a,7)
+                mut b=try buffer_reserve(i32,mut heap,1) try buffer_push(mut b,9)
                 let pending=choose(a,b)
         '''
         for name in ('a','b'):
@@ -327,7 +338,8 @@ class BorrowedResultTests(unittest.TestCase):
 
     def test_whole_error_reference_has_no_pointer_comparison_or_format_contract(self):
         prefix='''fn work()->Error!void {
-            mut items=try buffer_reserve(i32,1) try buffer_push(mut items,7)
+            mut heap = system_allocator()
+            mut items=try buffer_reserve(i32,mut heap,1) try buffer_push(mut items,7)
             let pending=at(i32,items,0)
         '''
         for action in ('print(pending)','assert_eq(pending,pending)','assert(pending==pending)','assert(pending!=pending)'):
@@ -350,7 +362,8 @@ class BorrowedResultTests(unittest.TestCase):
             fn absent()->Error!ref i32{fail Error.Missing}
             fn number(value:ref i32)->i32{return value}
             fn work()->Error!i32 {
-                mut items=try buffer_reserve(i32,1) try buffer_push(mut items,7)
+                mut heap = system_allocator()
+                mut items=try buffer_reserve(i32,mut heap,1) try buffer_push(mut items,7)
                 let missing=absent()
                 let recovered=missing catch try at(i32,items,0)
                 return number(recovered)+84
@@ -361,7 +374,8 @@ class BorrowedResultTests(unittest.TestCase):
             fn work()->Error!void {let missing=absent() let value=try missing return}
         ''',('E171',))
         self.reject('''fn work()->Error!void {
-            mut items=try buffer_reserve(i32,1) try buffer_push(mut items,7)
+            mut heap = system_allocator()
+            mut items=try buffer_reserve(i32,mut heap,1) try buffer_push(mut items,7)
             let missing=at(i32,items,9)
             try buffer_grow(mut items,2)
             let recovered=missing catch try at(i32,items,0)
@@ -372,7 +386,8 @@ class BorrowedResultTests(unittest.TestCase):
         for binding in ('mut pending=at(i32,items,0)','mut found=try at(i32,items,0)'):
             with self.subTest(binding=binding):
                 self.reject('''fn work()->Error!void {
-                    mut items=try buffer_reserve(i32,1) try buffer_push(mut items,7)
+                    mut heap = system_allocator()
+                    mut items=try buffer_reserve(i32,mut heap,1) try buffer_push(mut items,7)
                 '''+binding+' return}',('E170',))
 
     def test_ref_producing_raw_array_call_is_evaluated_once_after_region_drop(self):

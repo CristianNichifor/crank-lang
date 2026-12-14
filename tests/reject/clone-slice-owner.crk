@@ -2,6 +2,7 @@
 import "base:mem"
 
 fn copy(rows: []Buffer(u8)) -> mem.Error!void {
-    let again = try clone(rows)
+    mut heap = system_allocator()
+    let again = try clone(mut heap, rows)
 }
 fn main() {}

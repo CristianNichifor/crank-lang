@@ -43,7 +43,8 @@ fn status(bad: bool) -> Error!i32 {
     return 17
 }
 fn owned(bad: bool) -> Error!i32 {
-    let data = try buffer(u8, 3)
+    mut heap = system_allocator()
+    let data = try buffer(u8, mut heap, 3)
     return inspect_owned(Buffer(u8), hold(Buffer(u8), move data), try status(bad))
 }
 export extern "C" fn probe(bad: bool) -> i32 {
@@ -74,7 +75,8 @@ test "owning specialization cleans pending arguments on failure and consumes onc
 
 fn independent_slots() -> Error!i32 {
     mut seed = Box(u8) {value: 9}
-    mut slots = try fixed_buffers.filled(Box(u8), 2, seed)
+    mut heap = system_allocator()
+    mut slots = try fixed_buffers.filled(Box(u8), mut heap, 2, seed)
     seed.value = 19
     mut copy = try fixed_buffers.get(Box(u8), mut slots, 0)
     copy.value = 27

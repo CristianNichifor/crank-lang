@@ -9,10 +9,11 @@ type Map { buckets: Buffer(Bucket), keys: Buffer(i32), total: i32 }
 fn bump(total: mut i32, by: i32) { total += by }
 
 fn make() -> mem.Error!Map {
-    mut buckets = try buffer_reserve(Bucket, 2)
+    mut heap = system_allocator()
+    mut buckets = try buffer_reserve(Bucket, mut heap, 2)
     mut b = 0
     while b < 2 {
-        mut items = try buffer_reserve(Entry, 8)
+        mut items = try buffer_reserve(Entry, mut heap, 8)
         mut i = 0
         while i < 3 {
             try buffer_push(mut items, Entry { key: b * 10 + i, hits: 0 })
@@ -21,7 +22,7 @@ fn make() -> mem.Error!Map {
         try buffer_push(mut buckets, Bucket { items: move items, seen: 0 })
         b += 1
     }
-    mut keys = try buffer_reserve(i32, 4)
+    mut keys = try buffer_reserve(i32, mut heap, 4)
     try buffer_push(mut keys, 1)
     try buffer_push(mut keys, 11)
     try buffer_push(mut keys, 12)

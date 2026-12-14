@@ -15,7 +15,7 @@ has to be the first thing its statement evaluates.
 from dataclasses import replace
 from pathlib import Path
 import re
-from crank_lang.frontend.frontend import ALLOCATOR_TYPES, BOOL, LEAVING, VOID, Diagnostic, Fault, Node, STRING, Ty, deepcopy, lex
+from crank_lang.frontend.frontend import ALLOCATOR_FORMS, ALLOCATOR_TYPES, BOOL, LEAVING, VOID, Diagnostic, Fault, Node, STRING, Ty, deepcopy, lex
 
 HELD = "@catch_"
 CAUGHT = "@caught_"
@@ -367,7 +367,7 @@ def mapped_code(runs, code):
 # (tests/test_builtin_failures.py holds each entry to the backends' sources).
 BUILTIN_FAILURES = {
     **dict.fromkeys(("buffer", "buffer_fill", "buffer_reserve", "buffer_grow", "buffer_append", "clone",
-                     "arena_reserve", "allocator_reserve", "slab_reserve",
+                     "arena_reserve", "slab_reserve", *ALLOCATOR_FORMS.values(),
                      "bytebuf_with_capacity", "bytebuf_with_capacity_in", "allocator_bytebuf_with_capacity",
                      "bytebuf_reserve", "bytebuf_append_slice"),
                     ("core.mem", "Error", {"allocation failed": "OutOfMemory"})),

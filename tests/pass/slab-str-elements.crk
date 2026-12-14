@@ -13,7 +13,7 @@ impl drop.Drop for Guard {
     fn drop(self: mut Self) { print("drop", self.name) }
 }
 
-fn fill(comptime T: Type, value: T, count: usize) -> mem.Error!Buffer(T) { return buffer_fill(count, value) }
+fn fill(comptime T: Type, value: T, count: usize) -> mem.Error!Buffer(T) { mut heap = system_allocator() return buffer_fill(mut heap, count, value) }
 
 fn named(which: bool) -> str {
     if which { return "left" }
@@ -21,7 +21,8 @@ fn named(which: bool) -> str {
 }
 
 fn first(which: bool) -> Error!str {
-    mut names = try slab_reserve(str, 2)
+    mut heap = system_allocator()
+    mut names = try slab_reserve(str, mut heap, 2)
     let id = try slab_push(mut names, named(which))
     let name = names[id]
     return name
@@ -34,7 +35,8 @@ fn full(names: mut Slab(str)) -> bool {
 }
 
 fn replaced() -> Error!str {
-    mut names = try slab_reserve(str, 2)
+    mut heap = system_allocator()
+    mut names = try slab_reserve(str, mut heap, 2)
     let a = try slab_push(mut names, "old")
     let b = try slab_push(mut names, "kept")
     let before = names[a]
@@ -48,7 +50,8 @@ fn replaced() -> Error!str {
 }
 
 fn rows() -> Error!str {
-    mut table = try slab_reserve(Row, 1)
+    mut heap = system_allocator()
+    mut table = try slab_reserve(Row, mut heap, 1)
     let id = try slab_push(mut table, Row { name: "row", size: 3 })
     let kept = table[id]
     table[id].name = "other"
@@ -57,14 +60,16 @@ fn rows() -> Error!str {
 }
 
 fn guarded() -> Error!Guard {
-    mut names = try slab_reserve(str, 1)
+    mut heap = system_allocator()
+    mut names = try slab_reserve(str, mut heap, 1)
     let id = try slab_push(mut names, "guard")
     let name = names[id]
     return Guard { name }
 }
 
 fn make() -> Error!Slab(str) {
-    mut names = try slab_reserve(str, 1)
+    mut heap = system_allocator()
+    mut names = try slab_reserve(str, mut heap, 1)
     let id = try slab_push(mut names, "made")
     print(names[id])
     return move names
@@ -76,7 +81,8 @@ fn failed(empty: bool) -> Error!u64 {
 }
 
 fn message() -> Error!str {
-    mut names = try slab_reserve(str, 1)
+    mut heap = system_allocator()
+    mut names = try slab_reserve(str, mut heap, 1)
     failed(true) catch |why| {
         let id = try slab_push(mut names, error_message(why))
         let kept = names[id]
@@ -87,7 +93,8 @@ fn message() -> Error!str {
 
 // Takes and writes the storage that the calls before it released.
 fn reuse() -> Error!void {
-    mut blocks = try buffer_fill(64, 255 as u8)
+    mut heap = system_allocator()
+    mut blocks = try buffer_fill(mut heap, 64, 255 as u8)
     blocks[0] = 0
     print(blocks.len)
 }

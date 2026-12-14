@@ -14,10 +14,11 @@ fn add(value: mut i32, extra: i32) { value += extra }
 fn late(items: mut Buffer(Item), calls: mut i32) -> Error!void {
     add(mut items[index(mut calls, 0)].n, try bad())
 }
-fn item(n: i32) -> Error!Item { return Item {n, bytes: try buffer(u8, 1)} }
+fn item(n: i32) -> Error!Item { mut heap = system_allocator() return Item {n, bytes: try buffer(u8, mut heap, 1)} }
 
 fn owning() -> Error!i32 {
-    mut items = try buffer_reserve(Item, 3)
+    mut heap = system_allocator()
+    mut items = try buffer_reserve(Item, mut heap, 3)
     try buffer_push(mut items, try item(1))
     try buffer_push(mut items, try item(2))
     mut calls = 0
@@ -39,7 +40,8 @@ fn owning() -> Error!i32 {
 fn bad_void() -> Error!void { fail Error.LateArgument }
 
 fn copyable() -> Error!i32 {
-    mut rows = try buffer_reserve(Plain, 2)
+    mut heap = system_allocator()
+    mut rows = try buffer_reserve(Plain, mut heap, 2)
     try buffer_push(mut rows, Plain {n: 4, pair: [2]u8 {0, 0}})
     mut i: usize = 0
     bump(mut rows[i].n)

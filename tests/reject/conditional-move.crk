@@ -3,7 +3,8 @@ import "base:mem"
 
 fn consume(data: Buffer(u8)) {}
 fn main() -> mem.Error!void {
-    let data = try buffer(u8, 3)
+    mut heap = system_allocator()
+    let data = try buffer(u8, mut heap, 3)
     if true { consume(move data) }
     print(data.len)
     return

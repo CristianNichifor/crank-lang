@@ -4,7 +4,8 @@ import "base:mem"
 type Row { marks: [2]i32 }
 fn read_mark(rows: []Row) -> []i32 { return rows[0].marks }
 fn main() -> mem.Error!void {
-    mut rows = try buffer_fill(2, Row {marks: [2]i32 {1, 2}})
+    mut heap = system_allocator()
+    mut rows = try buffer_fill(mut heap, 2, Row {marks: [2]i32 {1, 2}})
     let marks = read_mark(rows)
     rows[1].marks[0] = 4
     print(marks)

@@ -4,7 +4,7 @@ This pass validates representation contracts, not source ownership or lifetime
 soundness. Those remain the responsibility of ownership/origins/provenance.
 """
 from crank_lang.frontend.c_interop import pointer_converts
-from crank_lang.frontend.frontend import validate_native_provider_declaration, validate_foreign_declaration, Fault, Ty, TYPES, expression_children, mentions_ref, borrowed_type
+from crank_lang.frontend.frontend import ALLOCATOR_FORMS, validate_native_provider_declaration, validate_foreign_declaration, Fault, Ty, TYPES, expression_children, mentions_ref, borrowed_type
 from crank_lang.semantics.ownership import owns
 
 
@@ -131,7 +131,7 @@ def verify_ir(ir):
                 for index, arg in enumerate(args):
                     if arg.kind == 'prefix' and arg.value == 'mut' and arg.children[0].attrs.get('resolved') == Ty('NativeAllocator'):
                         if deferred: fail('deferred native authority', arg)
-                        valid = name in {'allocator_reserve', 'allocator_bytebuf_with_capacity', 'allocator_read_stdin', 'allocator_read_file', 'os.args', 'os.env'} and index == 0
+                        valid = name in {*ALLOCATOR_FORMS.values(), 'allocator_bytebuf_with_capacity', 'allocator_read_stdin', 'allocator_read_file', 'os.args', 'os.env'} and index == 0
                         if target and index < len(target.attrs['params']):
                             param = target.attrs['params'][index]
                             valid = param.attrs.get('mutable') and param.attrs['type'] in {Ty('NativeAllocator'), Ty('Allocator')}

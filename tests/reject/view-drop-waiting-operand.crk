@@ -21,7 +21,8 @@ fn number(good: bool) -> Error!u64 {
 fn grow(bytes: mut Buffer(u8)) { buffer_grow(mut bytes, 4096) catch |_e| {} }
 
 fn work() -> Error!void {
-    mut bytes = try clone(view("abc"))
+    mut heap = system_allocator()
+    mut bytes = try clone(mut heap, view("abc"))
     defer grow(mut bytes)
     print(guard_of(view(bytes)).n + try number(false))
 }

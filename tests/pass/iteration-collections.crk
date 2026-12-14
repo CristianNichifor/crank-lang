@@ -13,8 +13,9 @@ impl(comptime T: Type) iter.Iter for Stack(T) {
     fn advance(self: ref Stack(T), cursor: usize) -> usize { return cursor + 1 }
 }
 fn main() -> Error!void {
+    mut heap = system_allocator()
     let word = [5]u8 {104, 101, 108, 108, 111}
-    mut items = try buffer_reserve(core_text.Text, 3)
+    mut items = try buffer_reserve(core_text.Text, mut heap, 3)
     try buffer_push(mut items, try core_text.from_slice(view(word)))
     try buffer_push(mut items, try core_text.from_slice(word[0..2]))
     try buffer_push(mut items, try core_text.from_slice(word[0..0]))

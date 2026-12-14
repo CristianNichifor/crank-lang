@@ -1,6 +1,6 @@
 # Module interfaces: check a module against its imports' interfaces (design)
 
-Status: proposal, 2026-12-13; slices A and B are built. The direction is approved (language direction plan, item 8);
+Status: proposal, 2026-12-13; slices A, B and C are built. The direction is approved (language direction plan, item 8);
 section 11 is open. Line numbers and measurements are for commit 624983f1.
 
 **Recommendation.** Write one interface per module: the checked declarations plus the
@@ -251,6 +251,41 @@ two or more runs. "Before" has the stable names and the old header.
 | | text Clang parses after preprocessing | 5.71 MB | 4.49 MB |
 
 No unit parses more text than before. The names alone cost Clang 0.03 % on the 42 modules.
+
+**What slice C found.** `crank api` writes the interface. The plan changed in these points:
+
+- The compiler identity is only in the cache key (section 5). In the interface it would
+  change every saved copy with every compiler.
+- A function that meets an `own fn` value has no facts: which closures it can be follows from
+  the whole program. All its groups are *unknown*, like those of a C function.
+- The calls that lead to a host use are not in the interface. They name private functions, so
+  a rename would change a hash. Like positions, they belong in the side file for messages.
+- The body of an inline leaf is stored as the parsed tree, not as C text. The text follows from
+  it, and exists only after emission. Every `core:` function that calls no other has it,
+  without the limit on C lines, which is known only then.
+- A generic function, and a default method, has no facts. Importers have the body and
+  infer the facts for their own type arguments.
+- No fact depends on the order of declarations. The slice found one that did: when a function
+  stood before the one whose view it returns through a local, origins.py kept "temporary"
+  beside the right origin, and refused some programs (E171). Each group of functions that
+  call each other now grows its origins from "nothing known".
+
+How often an edit changes a fact but no declaration, over the past commits to `core/` and
+`base/`. Old sources were read by the compiler of this slice, after replacing four old
+spellings. Squash commits are left out, because their parts are counted.
+
+| | |
+| --- | ---: |
+| commits, newest first, back to the rename to `.crk` | 39 |
+| commits with a module that this compiler still accepts before and after | 14 |
+| edited modules compared / not accepted | 38 / 120 |
+| same interface after the edit | 19 |
+| a declaration or a generic body changed, no fact | 17 |
+| a fact changed under an unchanged declaration | 2 (`map`, `set`), in 2 commits |
+| modules not edited, whose facts changed through an import | 1 of 594 |
+
+The sample is small and recent: the language changed too much to read more. Most of
+`core:` is generic, so its edits count as changed bodies.
 
 Each slice lands alone. D is the risky one: if it cannot match today's diagnostics, stop after C.
 

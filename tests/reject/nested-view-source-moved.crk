@@ -11,7 +11,8 @@ fn eat(bytes: Buffer(u8)) -> usize { return bytes.len }
 fn wrap(text: []u8) -> Out { return Out { entry: Entry { name: text, count: 1 }, tag: 1 } }
 
 fn main() -> mem.Error!void {
-    let bytes = try clone(view("xyz"))
+    mut heap = system_allocator()
+    let bytes = try clone(mut heap, view("xyz"))
     let all = view(bytes)
     let out = wrap(all)
     print(eat(move bytes))

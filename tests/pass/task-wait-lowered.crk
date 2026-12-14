@@ -4,7 +4,8 @@ import "base:mem"
 enum Pick { some(usize), none }
 
 fn filled(value: u8) -> mem.Error!Buffer(u8) {
-    mut items = try buffer(u8, 300)
+    mut heap = system_allocator()
+    mut items = try buffer(u8, mut heap, 300)
     for i in 0..items.len { items[i] = value }
     return move items
 }

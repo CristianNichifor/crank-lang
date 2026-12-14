@@ -1,0 +1,16 @@
+// The file for wasm: the same declarations, other bodies.
+pub error Error { Unavailable = "no such value on this target" }
+
+pub type Reading { value: i32, source: []u8 }
+
+export fn read(value: i32) -> Error!Reading {
+    if value == 99 { fail Error.Unavailable }
+    return Reading { value: if_negative(value), source: "Wasm" }
+}
+
+export fn name() -> str { return "wasm" }
+
+fn if_negative(value: i32) -> i32 {
+    if value < 0 { return -value }
+    return value
+}

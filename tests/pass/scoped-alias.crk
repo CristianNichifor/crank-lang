@@ -15,7 +15,8 @@ fn at(i: usize) -> usize {
     return i
 }
 fn row(n: i32) -> Error!Row {
-    mut cells = try buffer_reserve(u8, 4)
+    mut heap = system_allocator()
+    mut cells = try buffer_reserve(u8, mut heap, 4)
     try buffer_push(mut cells, 0)
     return Row {cells: move cells, n}
 }
@@ -37,7 +38,8 @@ fn fill(s: mut []u8, r: mut Row) {
 }
 
 fn main() -> Error!void {
-    mut rs = try buffer_reserve(Row, 4)
+    mut heap = system_allocator()
+    mut rs = try buffer_reserve(Row, mut heap, 4)
     try buffer_push(mut rs, try row(1))
     try buffer_push(mut rs, try row(2))
     if true {
@@ -70,7 +72,7 @@ fn main() -> Error!void {
     assert(bump(mut p, true) == fail(Error.Stop))
     try bump(mut p, false)
     mut first = try row(0)
-    mut other = try buffer(u8, 1)
+    mut other = try buffer(u8, mut heap, 1)
     fill(mut other, mut first)
     print(rs[0].n + rs[1].n + o.mid.inner.v + o.z + p.x + (first.cells[0] as i32) + (other[0] as i32))
     print(rs[0].cells.len + rs[1].cells.len)

@@ -5,6 +5,7 @@ import "base:mem"
 
 enum Packet { Empty, Bytes(Buffer(u8)) }
 fn main() -> mem.Error!void {
-    let rows = try buffer_fill(1, Packet.Empty)
+    mut heap = system_allocator()
+    let rows = try buffer_fill(mut heap, 1, Packet.Empty)
     return
 }

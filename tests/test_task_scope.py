@@ -243,7 +243,8 @@ fn total(data: Buffer(u8)) -> Error!i64 {
 }
 
 fn run() -> Error!i64 {
-    let bytes = try buffer_fill(64, 3 as u8)
+    mut heap = system_allocator()
+    let bytes = try buffer_fill(mut heap, 64, 3 as u8)
     mut sum: i64 = 0
     try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
         let a = try spawn tasks, first(bytes[0..bytes.len])

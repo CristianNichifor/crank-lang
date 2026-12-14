@@ -36,7 +36,8 @@ fn echo() -> Error!void using IO {
     print("after")
 }
 fn formatted() -> Error!void {
-    mut b = try buffer(u8, 2)
+    mut heap = system_allocator()
+    mut b = try buffer(u8, mut heap, 2)
     b[1] = 255
     let row = Entry {flag: true, nums: [2]i32 {-7, 42}}
     let max32: u32 = 4294967295

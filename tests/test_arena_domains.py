@@ -121,7 +121,8 @@ fn main()->Error!void {
                 try buffer_push(mut dst,Box{bytes:move b}) return
             }
             fn main()->Error!void {
-                mut dst=try buffer_reserve(Box,1)
+                mut heap = system_allocator()
+                mut dst=try buffer_reserve(Box,mut heap,1)
                 mut a=try arena(128)
                 let b=try arena_reserve(mut a,u8,1)
                 try stash(mut dst,move b)
@@ -200,7 +201,7 @@ fn main()->Error!void {
     def test_lazy_move_does_not_discharge_outer_obligation(self):
         self.reject('''import "base:mem"
 error Error { include mem.ArenaError, include mem.Error }
-fn independent()->Error!Buffer(u8) { return try buffer(u8,1) }
+fn independent()->Error!Buffer(u8) { mut heap = system_allocator() return try buffer(u8,mut heap,1) }
             fn main()->Error!void {
                 mut a=try arena(128)
                 let x=try arena_reserve(mut a,u8,1)
@@ -238,6 +239,7 @@ fn independent()->Error!Buffer(u8) { return try buffer(u8,1) }
             import "base:mem"
             error Error { include mem.ArenaError, include mem.Error }
             fn work()->Error!i32 {
+                mut heap = system_allocator()
                 mut a=try arena(64)
                 mut other=try arena(96)
                 mut x=try arena_reserve(mut a,u8,8)
@@ -247,7 +249,7 @@ fn independent()->Error!Buffer(u8) { return try buffer(u8,1) }
                 try buffer_grow(mut x,16)
                 assert_eq(arena_remaining(mut a),0)
                 assert_eq(arena_remaining(mut other),64)
-                let copied=try clone(x)
+                let copied=try clone(mut heap, x)
                 let n=x[0] as i32
                 arena_reset(mut a)
                 assert_eq(copied[0],11 as u8)

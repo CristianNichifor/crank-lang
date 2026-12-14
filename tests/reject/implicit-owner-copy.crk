@@ -2,7 +2,8 @@
 import "base:mem"
 
 fn main() -> mem.Error!void {
-    let data = try buffer(u8, 3)
+    mut heap = system_allocator()
+    let data = try buffer(u8, mut heap, 3)
     let alias = data
     return
 }

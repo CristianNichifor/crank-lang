@@ -41,10 +41,11 @@ fn agree(count: usize) -> bool {
 }
 
 fn main() -> mem.Error!void {
-    mut left = try clone(view("abcdefgh"))
+    mut heap = system_allocator()
+    mut left = try clone(mut heap, view("abcdefgh"))
     bytes.copy_within(mut left, 2, 8, 0)
     print(left[0], left[5], left[6], left[7])
-    mut right = try clone(view("abcdefgh"))
+    mut right = try clone(mut heap, view("abcdefgh"))
     bytes.copy_within(mut right[1..8], 0, 5, 2)
     print(right[0], right[1], right[3], right[7])
 }

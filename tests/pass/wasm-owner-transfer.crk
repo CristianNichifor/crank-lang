@@ -4,10 +4,11 @@ type Parcel { items: [2]Buffer(u8), marker: i32 }
 enum Attempt { Empty, Value(mem.Error!Parcel) }
 
 fn make(size: usize) -> mem.Error!Parcel {
-    mut first = try buffer(u8, 2)
+    mut heap = system_allocator()
+    mut first = try buffer(u8, mut heap, 2)
     first[0] = 37
     // A failing second element must clean the first moved element.
-    let items = [2]Buffer(u8) {move first, try buffer(u8, size)}
+    let items = [2]Buffer(u8) {move first, try buffer(u8, mut heap, size)}
     return Parcel {items: move items, marker: 5}
 }
 fn read(parcel: Parcel) -> i32 {

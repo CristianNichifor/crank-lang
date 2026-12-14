@@ -51,10 +51,10 @@ export fn new(space: mut Allocator, expected_symbols: usize, expected_bytes: usi
     if expected_symbols > 1073741824 { fail Error.InternerTooLarge }
     mut size: usize = 8
     while size < expected_symbols * 2 { size *= 2 }
-    let bytes = try allocator_reserve(mut space, u8, expected_bytes)
-    let ends = try allocator_reserve(mut space, usize, expected_symbols)
-    let hashes = try allocator_reserve(mut space, u64, expected_symbols)
-    mut slots = try allocator_reserve(mut space, u32, size)
+    let bytes = try buffer_reserve(u8, mut space, expected_bytes)
+    let ends = try buffer_reserve(usize, mut space, expected_symbols)
+    let hashes = try buffer_reserve(u64, mut space, expected_symbols)
+    mut slots = try buffer_reserve(u32, mut space, size)
     try fill_empty(mut slots, size)
     return Interner { bytes: move bytes, ends: move ends, hashes: move hashes, slots: move slots }
 }

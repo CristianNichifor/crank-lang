@@ -43,6 +43,8 @@ DIRECT_REQUIRED = {
     "tests/pass/rotate-widths.crk", "tests/trap/return-void-call-overflow.crk",
     "tests/pass/byte-escapes.crk", "tests/trap/byte-escape-overflow.crk",
     "tests/pass/byte-literals.crk", "tests/trap/byte-literal-underflow.crk",
+    "tests/pass/number-prefixes.crk", "tests/pass/error-text-view.crk",
+    "tests/pass/str-bytes-view-reassign.crk", "tests/pass/text-str-bytes-temporary.crk", "tests/pass/view-of-call-bound.crk",
     "tests/pass/string-literal-bytes.crk", "tests/trap/string-literal-bytes-bounds.crk",
     "tests/pass/string-literal-field.crk", "tests/trap/string-literal-field-bounds.crk",
     "tests/pass/test-try.crk",

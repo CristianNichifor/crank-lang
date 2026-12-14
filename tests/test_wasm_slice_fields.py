@@ -65,9 +65,10 @@ class SliceFieldTests(unittest.TestCase):
                 return view(input[next(mut trace)])
             }
             fn run()->Error!i32 {
-                mut bytes=try buffer(u8,3)
+                mut heap = system_allocator()
+                mut bytes=try buffer(u8,mut heap,3)
                 bytes[0]=7 as u8 bytes[1]=8 as u8 bytes[2]=9 as u8
-                let empty=try buffer(u8,0)
+                let empty=try buffer(u8,mut heap,0)
                 mut trace=0
                 let first=forward(bytes,mut trace)
                 let second=borrow_bytes(bytes,mut trace)
@@ -93,7 +94,8 @@ class SliceFieldTests(unittest.TestCase):
             error Error { include mem.Error }
             fn borrow_bytes(input:ref Buffer(u8))->[]u8 {return view(input)}
             fn run()->Error!i32 {
-                let bytes=try buffer(u8,0)
+                mut heap = system_allocator()
+                let bytes=try buffer(u8,mut heap,0)
                 return borrow_bytes(bytes).len as i32
             }
             export extern "C" fn probe()->i32 {return run() catch 0}
@@ -261,7 +263,8 @@ class SliceFieldTests(unittest.TestCase):
                     return total
                 }
                 export fn probe()->Error!i32 {
-                    mut owner=try buffer(u8,2)
+                    mut heap = system_allocator()
+                    mut owner=try buffer(u8,mut heap,2)
                     try buffer_push(mut owner,3 as u8)
                     return observe(view(owner),try grow(mut owner))
                 }
@@ -280,7 +283,7 @@ class SliceFieldTests(unittest.TestCase):
             }
             fn work()->Error!i32 {
                 mut raw=BACKING mut a=try arena_from_slice(mut raw)
-                mut bytes=try allocator_reserve(mut a,u8,1)
+                mut bytes=try buffer_reserve(u8,mut a,1)
                 try buffer_push(mut bytes,9 as u8)
                 assert_eq(sum(view(bytes)),9)
                 arena_reset(mut a)

@@ -14,16 +14,18 @@ fn make_seed(reject: bool, trace: mut i32) -> Error!Row {
     return Row {prefix: 8, large: 991, last: 2}
 }
 fn measured(n: usize, mode: i32, trace: mut i32) -> Error!usize {
-    let rows = try buffer_fill(try tick_count(n, mode == 1, mut trace), try make_seed(mode == 2, mut trace))
+    mut heap = system_allocator()
+    let rows = try buffer_fill(mut heap, try tick_count(n, mode == 1, mut trace), try make_seed(mode == 2, mut trace))
     if n == 0 { assert_eq(live_allocations(), 0) }
     if n > 0 { assert_eq(rows[n - 1].large, 991) }
     return rows.len
 }
 fn overwrite(n: mut usize, trace: mut i32) -> i32 { n = 8 trace += 1 return 31 }
 fn captured_count() -> Error!usize {
+    mut heap = system_allocator()
     mut n: usize = 2
     mut trace = 0
-    let rows = try buffer_fill(n, overwrite(mut n, mut trace))
+    let rows = try buffer_fill(mut heap, n, overwrite(mut n, mut trace))
     assert_eq(rows[1], 31)
     assert_eq(n, 8)
     assert_eq(trace, 1)

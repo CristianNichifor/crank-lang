@@ -20,7 +20,8 @@ fn total(ids: []UserId) -> u64 {
 fn colder(t: Celsius) -> Celsius { return Celsius.wrap(Celsius.unwrap(t) - 5) }
 
 fn run() -> mem.Error!u64 {
-    mut ids = try buffer(UserId, 3)
+    mut heap = system_allocator()
+    mut ids = try buffer(UserId, mut heap, 3)
     ids[0] = UserId.wrap(40)
     ids[1] = next(ids[0])
     ids[2] = UserId.wrap(100)

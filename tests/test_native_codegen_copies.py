@@ -29,7 +29,8 @@ fn copied(items: mut []Pair, index: usize) -> u64 {
 }
 
 fn owned(n: usize) -> Error!usize {
-    let kept = try buffer_fill(n, 1 as u8)
+    mut heap = system_allocator()
+    let kept = try buffer_fill(mut heap, n, 1 as u8)
     if n > 2 { return kept.len }
     return n
 }

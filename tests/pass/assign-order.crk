@@ -12,13 +12,14 @@ context Cursor { p: mut Point, ends: mut [2]i32 }
 fn at(i: usize) -> usize { print("index", i) return i }
 fn value(n: i32) -> i32 { print("value", n) return n }
 fn parsed(n: i32) -> Error!i32 { print("value", n) if n < 0 { fail Error.Negative } return n }
-fn fresh(n: usize) -> mem.Error!Buffer(u8) { print("value", n) return buffer_fill(n, 5 as u8) }
+fn fresh(n: usize) -> mem.Error!Buffer(u8) { mut heap = system_allocator() print("value", n) return buffer_fill(mut heap, n, 5 as u8) }
 fn moved(p: mut Point) -> i32 { p = Point { x: 80, y: 90 } return 1 }
 fn redrawn(l: mut Line) -> i32 { l = Line { from: Point { x: 70, y: 70 }, ends: [2]i32 { 60, 60 } } return 2 }
-fn renewed(r: mut Row) -> mem.Error!Buffer(u8) { r.n += r.cells.len as i32 return buffer_fill(3, 2 as u8) }
+fn renewed(r: mut Row) -> mem.Error!Buffer(u8) { mut heap = system_allocator() r.n += r.cells.len as i32 return buffer_fill(mut heap, 3, 2 as u8) }
 
 fn elements() -> Error!void {
-    mut xs = try buffer_fill(2, 1)
+    mut heap = system_allocator()
+    mut xs = try buffer_fill(mut heap, 2, 1)
     xs[at(0)] = value(5)
     xs[at(1)] += value(6)
     mut points = [2]Point { Point { x: 1, y: 2 }, Point { x: 3, y: 4 } }
@@ -29,10 +30,11 @@ fn elements() -> Error!void {
 }
 
 fn owners() -> Error!void {
-    mut rows = try buffer_reserve(Row, 2)
-    try buffer_push(mut rows, Row { cells: try buffer_fill(2, 1 as u8), n: 1 })
+    mut heap = system_allocator()
+    mut rows = try buffer_reserve(Row, mut heap, 2)
+    try buffer_push(mut rows, Row { cells: try buffer_fill(mut heap, 2, 1 as u8), n: 1 })
     rows[at(0)].cells = try fresh(4)
-    mut row = Row { cells: try buffer_fill(2, 1 as u8), n: 1 }
+    mut row = Row { cells: try buffer_fill(mut heap, 2, 1 as u8), n: 1 }
     row.cells = try renewed(mut row)
     print(rows[0].cells.len, row.cells.len, row.n)
 }

@@ -4,7 +4,8 @@ import "base:mem"
 error Error { include mem.Error }
 
 fn make_values(count: usize) -> Error!Buffer(f64) {
-    mut values = try buffer(f64, count)
+    mut heap = system_allocator()
+    mut values = try buffer(f64, mut heap, count)
     for mut item in values { item = 2.5 }
     return move values
 }
@@ -20,8 +21,9 @@ fn consume(values: Buffer(f64)) -> f64 {
 }
 
 fn calculation() -> Error!f64 {
+    mut heap = system_allocator()
     let original = try make_values(4)
-    mut copied = try clone(original)
+    mut copied = try clone(mut heap, original)
     copied[0] = 9.0
     assert(original[0] == 2.5)
     let sum = consume(move copied)
@@ -43,8 +45,9 @@ test "buffers move, clone independently, and clean up" {
 }
 
 fn allocation_failure() -> Error!i32 {
-    let first = try buffer(u8, 8)
-    let impossible = try buffer(u8, 1000000000)
+    mut heap = system_allocator()
+    let first = try buffer(u8, mut heap, 8)
+    let impossible = try buffer(u8, mut heap, 1000000000)
     return impossible.len as i32
 }
 

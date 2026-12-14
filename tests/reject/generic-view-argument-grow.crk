@@ -9,6 +9,7 @@ fn grow(xs: mut Buffer(u8)) -> u8 {
 }
 fn hold(comptime T: Type, value: T, n: u8) -> u8 { return n }
 fn main() -> mem.Error!void {
-    mut xs = try buffer_fill(3, 97 as u8)
+    mut heap = system_allocator()
+    mut xs = try buffer_fill(mut heap, 3, 97 as u8)
     print(hold(Rec, rec(view(xs)), grow(mut xs)))
 }

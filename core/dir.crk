@@ -62,7 +62,7 @@ export fn entries(dir: ref host.DirCap, space: mut Allocator) -> fs.Error!Entrie
     let bytes = try listing(dir, mut space)
     mut total: usize = 0
     for byte in bytes { if byte == 0 { total += 1 } }
-    mut starts = allocator_reserve(mut space, usize, total) catch fail fs.Error.ReadTooLarge
+    mut starts = buffer_reserve(usize, mut space, total) catch fail fs.Error.ReadTooLarge
     mut start: usize = 0
     while start < bytes.len {
         buffer_push(mut starts, start) catch fail fs.Error.ReadTooLarge
@@ -151,8 +151,8 @@ fn visits(w: ref Walk, at: usize, wanted: Kind) -> bool {
 }
 
 fn no_entries(space: mut Allocator) -> fs.Error!Entries {
-    let bytes = allocator_reserve(mut space, u8, 0) catch fail fs.Error.ReadTooLarge
-    let starts = allocator_reserve(mut space, usize, 0) catch fail fs.Error.ReadTooLarge
+    let bytes = buffer_reserve(u8, mut space, 0) catch fail fs.Error.ReadTooLarge
+    let starts = buffer_reserve(usize, mut space, 0) catch fail fs.Error.ReadTooLarge
     return Entries { bytes: move bytes, starts: move starts }
 }
 
@@ -167,7 +167,7 @@ fn entries_at(dir: ref host.DirCap, space: mut Allocator, folder: []u8) -> fs.Er
 
 // The path of last in folder, where the empty folder is the top.
 fn beneath(space: mut Allocator, folder: []u8, last: []u8) -> fs.Error!Buffer(u8) {
-    mut out = allocator_reserve(mut space, u8, folder.len + 1 + last.len) catch fail fs.Error.ReadTooLarge
+    mut out = buffer_reserve(u8, mut space, folder.len + 1 + last.len) catch fail fs.Error.ReadTooLarge
     buffer_append(mut out, folder) catch fail fs.Error.ReadTooLarge
     if folder.len > 0 { buffer_push(mut out, 47) catch fail fs.Error.ReadTooLarge }
     buffer_append(mut out, last) catch fail fs.Error.ReadTooLarge
@@ -182,7 +182,7 @@ fn listing(dir: ref host.DirCap, space: mut Allocator) -> fs.Error!Buffer(u8) {
     mut size = try list_into(dir, mut none)
     mut attempt = 0
     while attempt < 3 {
-        mut bytes = allocator_reserve(mut space, u8, size) catch fail fs.Error.ReadTooLarge
+        mut bytes = buffer_reserve(u8, mut space, size) catch fail fs.Error.ReadTooLarge
         for i in 0..size {
             buffer_push(mut bytes, 0) catch fail fs.Error.ReadTooLarge
         }

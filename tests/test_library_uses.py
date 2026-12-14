@@ -99,8 +99,9 @@ fn wrap(space: mut Arena, b: Buffer(u8)) -> Error!own fn([]u8) -> usize {
     })
 }
 fn main() -> Error!void {
+    mut heap = system_allocator()
     mut space = try arena(256)
-    let f = try wrap(mut space, try buffer(u8, 1))
+    let f = try wrap(mut space, try buffer(u8, mut heap, 1))
     assert(f("a") == 1)
 }''')
         self.assertEqual((uses.get('codec', {}), set(uses['project'])), ({}, {'output'}))

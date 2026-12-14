@@ -4,8 +4,9 @@ import "base:mem"
 
 type Row { id: i32, data: Buffer(u8) }
 fn main() -> mem.Error!void {
-    mut rows = try buffer_reserve(Row, 2)
-    try buffer_push(mut rows, Row { id: 1, data: try buffer(u8, 2) })
+    mut heap = system_allocator()
+    mut rows = try buffer_reserve(Row, mut heap, 2)
+    try buffer_push(mut rows, Row { id: 1, data: try buffer(u8, mut heap, 2) })
     let pieces = views.chunks(rows[0..], 1)
     for part in pieces { print(part.len) }
 }

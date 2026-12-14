@@ -286,21 +286,32 @@ def _untyped_argument(parameter, arg):
     return _numeric_literal(arg) or "open_data" in arg.attrs or parameter.attrs["type"].name == "slice" and _string_literal(arg)
 
 
-def _literal_bytes(node):
-    """Whether node is view("..."), also when written as the literal alone: static bytes."""
-    return node.kind == "call" and node.children[0].value == "view" and len(node.children) == 2 and _string_literal(node.children[1])
+def _str_bytes(node):
+    """Whether node is the view of a str, also of a literal written alone: static bytes."""
+    if node.kind != "call" or node.children[0].value != "view" or len(node.children) != 2: return False
+    return _string_literal(node.children[1]) or node.children[1].attrs.get("resolved") == STRING
 
 
 OS_INTRINSIC_MEMBERS = {"args", "env"}
 OS_INTRINSICS = {"os." + member for member in OS_INTRINSIC_MEMBERS}
 TYPE_OPERAND_POSITIONS = {"buffer": 0, "buffer_reserve": 0, "slab_reserve": 0, "arena_reserve": 1, "allocator_reserve": 1,
-                          "closure_env_read": 1, "int.truncate": 0, "load_le": 1, "store_le": 1}
+                          "allocator_buffer": 1, "allocator_slab_reserve": 1, "closure_env_read": 1, "int.truncate": 0, "load_le": 1, "store_le": 1}
+# The builtins that make fresh storage, with the allocator's place among the arguments: after the
+# type, before the values. The operation beside each name is the IR's, for any provider but the
+# system heap (ir/allocator_lowering.py).
+ALLOCATOR_FORMS = {"buffer": "allocator_buffer", "buffer_fill": "allocator_buffer_fill", "buffer_reserve": "allocator_reserve",
+                   "clone": "allocator_clone", "slab_reserve": "allocator_slab_reserve"}
+ALLOCATOR_NAMES = {operation: name for name, operation in ALLOCATOR_FORMS.items()}
+ALLOCATOR_POSITIONS = {"buffer": 1, "buffer_fill": 0, "buffer_reserve": 1, "clone": 0, "slab_reserve": 1}
+_ALLOCATING_CALLS = {"buffer": "buffer(T, mut allocator, length)", "buffer_fill": "buffer_fill(mut allocator, length, value)",
+                     "buffer_reserve": "buffer_reserve(T, mut allocator, capacity)", "clone": "clone(mut allocator, value)",
+                     "slab_reserve": "slab_reserve(T, mut allocator, capacity)"}
 ALLOCATOR_TYPES = {"Arena", "NativeAllocator", "Allocator", "SystemAllocator"}
 # Traps that all four backends report, so a test may expect them. The others
 # are interpreter limits (R001, R003, R099) and interpreter-only raw pointer checks.
 PORTABLE_TRAPS = ("R002", "R004", "R005", "R006", "R010", "R011", "R030", "R031")
-ALLOCATOR_INTRINSICS = {"native_allocator", "system_allocator", "allocator_reserve", "allocator_bytebuf_with_capacity",
-                        "allocator_read_stdin", "allocator_read_file"}
+ALLOCATOR_INTRINSICS = {"native_allocator", "system_allocator", "allocator_bytebuf_with_capacity",
+                        "allocator_read_stdin", "allocator_read_file"} | set(ALLOCATOR_FORMS.values())
 # Host handle primitives behind core.fs and core.io (HOST-ABI.md file_* and read imports).
 HOST_FILE_INTRINSICS = frozenset({"host_file_open", "host_file_read", "host_file_write", "host_file_close", "host_stdin_read",
                                   "host_dir_open", "host_dir_open_file", "host_dir_list"})
@@ -654,7 +665,7 @@ def expression_children(node):
     yield from node.attrs.get("fields", {}).values()
 
 
-_PATTERN = re.compile(r'''(?P<space>[ \t\r]+)|(?P<comment>//[^\n]*)|(?P<nl>\n)|(?P<number>\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|'(?:[ -&(-\[\]-~]|\\[nrt0\\']|\\x[0-9A-Fa-f]{2})')|(?P<string>"(?:\\.|[^"\\\n])*")|(?P<id>[A-Za-z_][A-Za-z_0-9]*)|(?P<op>->|==|!=|<=|>=|\+=|-=|\*=|/=|<<|>>|\.\.|[{}()\[\],:;.+=*/%<>!&|^\-])|(?P<bad>'(?:\\.|[^'\\\n])*'|.)''')
+_PATTERN = re.compile(r'''(?P<space>[ \t\r]+)|(?P<comment>//[^\n]*)|(?P<nl>\n)|(?P<number>0[xXbB]\w*|\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|'(?:[ -&(-\[\]-~]|\\[nrt0\\']|\\x[0-9A-Fa-f]{2})')|(?P<string>"(?:\\.|[^"\\\n])*")|(?P<id>[A-Za-z_][A-Za-z_0-9]*)|(?P<op>->|==|!=|<=|>=|\+=|-=|\*=|/=|<<|>>|\.\.|[{}()\[\],:;.+=*/%<>!&|^\-])|(?P<bad>'(?:\\.|[^'\\\n])*'|.)''')
 
 # Spellings the parser matches by SymbolId. Every symbol table starts with
 # them in this order, so their ids are the same in every parse. Each must lex
@@ -691,21 +702,35 @@ def byte_literal(text):
     return int(text[3:5], 16) if text[2] == "x" else _BYTE_ESCAPES[text[2]]
 
 
+_PREFIXED_INTEGER = re.compile(r"0x[0-9A-Fa-f]+|0b[01]+", re.ASCII)
+
+
+def integer_literal(t):
+    """The value of a number token that spells an integer, or None for a float."""
+    text = t.text
+    if text[0] == "'": return byte_literal(text)
+    if text[1:2] in {"x", "X", "b", "B"}:
+        if _PREFIXED_INTEGER.fullmatch(text): return int(text, 0)
+        raise Fault("E001", f"{text} is not a number", t,
+                    "Write hexadecimal digits after 0x, as in 0x1f, or 0 and 1 after 0b, as in 0b1010, without separators.")
+    return int(text) if text.isdigit() else None
+
+
 # "\\x" is a backslash and an x, so every escape is read whole.
-_STRING_PARTS = re.compile(r'\\x([0-9A-Fa-f]{2})|((?:\\[^x]|[^\\])+)')
+_STRING_PARTS = re.compile(r'\\x([0-9A-Fa-f]{2})|(\\0)|((?:\\[^x0]|[^\\])+)')
 
 
 def _string_value(t):
-    r"""The text of a string token: JSON escapes, and \xNN for one byte of its UTF-8."""
+    r"""The text of a string token: JSON escapes, \0, and \xNN for one byte of its UTF-8."""
     import json
-    if "\\x" not in t.text: return json.loads(t.text)
+    if "\\x" not in t.text and "\\0" not in t.text: return json.loads(t.text)
     parts, at, body = [], 0, t.text[1:-1]
     while at < len(body):
         part = _STRING_PARTS.match(body, at)
         if part is None:
             raise Fault("E001", "Invalid string escape", t, "Write two hexadecimal digits after \\x, as in \\x1b.")
-        byte, text = part.groups()
-        parts.append(bytes([int(byte, 16)]) if byte else json.loads(f'"{text}"').encode("utf-8", "surrogatepass"))
+        byte, nul, text = part.groups()
+        parts.append(bytes([int(byte, 16)]) if byte else b"\0" if nul else json.loads(f'"{text}"').encode("utf-8", "surrogatepass"))
         at = part.end()
     data = b"".join(parts)
     try: return data.decode("utf-8")
@@ -994,6 +1019,9 @@ def variant_record_name(enum, variant): return f"{enum}@{variant}"
 # An array { repeat value } is written out element by element, as if the source did it. Clang takes
 # time quadratic in such an initialiser for Wasm (17 s at 8192 bytes), so the number of values is bounded.
 REPEAT_LIMIT = 8192
+# Above this many values a backend fills the array from one value (attrs["filled"]). Written out, each
+# value is a C variable, and Clang takes the array apart into that many registers.
+WRITTEN_OUT_LIMIT = 64
 
 
 def repeatable(node):
@@ -1240,8 +1268,8 @@ LEAVING = frozenset({"fail", "return", "break", "continue"})
 
 
 class Parser:
-    PRECEDENCE = {"catch": 1, "or": 2, "and": 3, "|": 4, "^": 5, "&": 6,
-                  "==": 7, "!=": 7, "<": 8, ">": 8, "<=": 8, ">=": 8,
+    PRECEDENCE = {"catch": 1, "or": 2, "and": 3, "==": 4, "!=": 4,
+                  "<": 5, ">": 5, "<=": 5, ">=": 5, "|": 6, "^": 7, "&": 8,
                   "<<": 9, ">>": 9, "+": 10, "-": 10, "*": 11, "/": 11, "%": 11}
     def __init__(self, source, *, symbols=None, file="", internal=False):
         # internal: source synthesised by the closure lowering, the only
@@ -1907,10 +1935,9 @@ class Parser:
         def bound():
             token = self.take(); negative = token.text == "-"
             number = self.take() if negative else token
-            byte = byte_literal(number.text) if number.kind == "number" else None
-            if byte is None and (number.kind != "number" or not number.text.isdigit()):
-                raise Fault("E701", "Match arms take integer or bool literals", number)
-            literal = Node("literal", number, int(number.text) if byte is None else byte)
+            integer = integer_literal(number) if number.kind == "number" else None
+            if integer is None: raise Fault("E701", "Match arms take integer or bool literals", number)
+            literal = Node("literal", number, integer)
             return (-literal.value, Node("prefix", token, "-", [literal])) if negative else (literal.value, literal)
         name = f"@match_literal_{t.start}"
         def scrutinee(token): return Node("name", token, name)
@@ -1954,7 +1981,8 @@ class Parser:
             # The number itself; "byte" only makes u8 its type where no other is expected.
             n = Node("literal", t, byte_literal(text), attrs={"byte": True})
         elif kind == "number":
-            n = Node("literal", t, float(text) if "." in text or "e" in text or "E" in text else int(text))
+            integer = integer_literal(t)
+            n = Node("literal", t, float(text) if integer is None else integer)
         elif kind == "string":
             try: value = _string_value(t)
             except ValueError: raise Fault("E001", "Invalid string escape", t)
@@ -2167,6 +2195,8 @@ class Checker(ViewTypes):
         # For names that do not depend on the order of modules (ir/stable_names.py).
         self.module_names = program.attrs.get("module_names", ())
         self.made_names = dict(program.attrs.get("made_names", ()))
+        self.target_files = None  # the loader's (target_files.py)
+        self.native_only = False  # crank check for the native target
         self.source_folder, self.source_collections = None, ()  # the loader's: trap reports of a release library start there
         # Only the strict owned loader and lowerer may supply reuse hooks.
         self._analysis_reuse = _analysis_reuse
@@ -2208,6 +2238,8 @@ class Checker(ViewTypes):
         self.c_boundary = False
         self.previous_statement = None
         self.current = None
+        # Functions with a call that names an allocator, for ir/allocator_lowering.py.
+        self.allocating = set()
         self.instances = set()
         # Names catch |e| bound in the current function, for E314 after the
         # handler; held catch results whose operand did not check.
@@ -3134,6 +3166,7 @@ class Checker(ViewTypes):
                                and self._source_body_reuse.skip_source_body_check(n, self))
                               or (self._analysis_reuse is not None
                                   and self._analysis_reuse.skip_body_check(n, self)))
+                    if reused: self.allocating.add(n.value)  # its body was not looked at
                     # A generic with a for mut is checked as each concrete copy instead.
                     if not reused and not n.attrs.get("instance_checked"):
                         if self._analysis_reuse is not None:
@@ -3825,6 +3858,7 @@ class Checker(ViewTypes):
             if repeated and n.children:
                 if self.owns_value(ty.elem): self.fail("E160", f"repeat copies its value, but {self.type_display(ty.elem)} owns storage", n.children[0])
                 self.check_repeated(n.children[0])
+                if written_values(n) > WRITTEN_OUT_LIMIT: n.attrs["filled"] = True
             return ty
         if k == "variant":
             ty = n.attrs["type"]; declaration = self.records[ty.name]
@@ -3860,10 +3894,10 @@ class Checker(ViewTypes):
                 if self.view_value(f.attrs["type"]): sources |= self.view_sources(value)
                 if f.attrs["type"].name != "slice": continue
                 source = self.view_source(value)
-                if source is None and _literal_bytes(value):
+                if source is None and _str_bytes(value):
                     if f.attrs["mutable"]:
                         self.fail("E714", f"Mutable view field {f.value} requires mutable storage", value,
-                                  "The bytes of a string literal are read-only; copy them into an array or a buffer first.")
+                                  "The bytes of a str are read-only; copy them into an array or a buffer first.")
                     continue  # static bytes: nothing to keep alive
                 if source is None:
                     self.fail("E714", f"View field {f.value} must borrow from a slice or array binding", value, "Name the storage: a []T parameter or a local slice or array.")
@@ -4345,6 +4379,66 @@ class Checker(ViewTypes):
         result = Ty(ty.name, self.substitute(ty.elem, mapping) if ty.elem else None, size,
                     tuple(self.substitute(arg, mapping) for arg in ty.args))
         return self.resolve_data_type(result, self.current) if result.args else result
+    def allocation_authority(self, target):
+        """Check the allocator of a call, written `mut name`, and note its provider for the IR."""
+        if target.kind != "prefix" or target.value != "mut" or target.children[0].kind != "name":
+            self.fail("E172", "Allocation authority must be an explicit mutable direct name", target,
+                      "Declare mut heap = system_allocator(), or take a parameter allocator: mut Allocator.")
+        source = target.children[0]
+        provider = self.expr(source)
+        if provider.name not in ALLOCATOR_TYPES:
+            self.fail("E172", "Expected SystemAllocator, Arena or borrowed Allocator", source)
+        self.mutable(source, owning_ok=True)
+        target.attrs["allocator_provider_type"] = provider
+        if self.current is not None: self.allocating.add(self.current.value)
+
+    def element_operand(self, name, operand):
+        """The element type a storage builtin is given: T, Item or an applied type such as Buffer(u8)."""
+        if operand.kind == "call":
+            element = self.resolve_data_type(type_operand(operand), operand)
+            self.valid_type(element, operand, allow_slice=True)
+            operand.kind, operand.value, operand.children = "name", element.name, []
+            operand.attrs["comptime_type"] = element
+        if operand.kind != "name": self.fail("E108", f"{name} expects an element type", operand, f"Write {_ALLOCATING_CALLS[name]}." if name in _ALLOCATING_CALLS else None)
+        return operand.attrs.get("comptime_type", Ty(operand.value))
+
+    def allocating_call(self, name, args, n):
+        """buffer, buffer_fill, buffer_reserve, clone and slab_reserve: fresh storage from a named allocator."""
+        form, at = _ALLOCATING_CALLS[name], ALLOCATOR_POSITIONS[name]
+        arity = 2 if name == "clone" else 3
+        if len(args) != arity:
+            named = any(arg.kind == "prefix" and arg.value == "mut" for arg in args)
+            self.fail("E108", f"{name} expects {arity} arguments" if named else f"{name} names no allocator", n,
+                      f"Write {form}, with mut heap = system_allocator() or the caller's allocator: mut Allocator.")
+        if name == "buffer" and (args[0].kind != "name" or (args[0].value not in NUMBERS and args[0].value not in self.generics
+                                                           and not (self.distinct and self.numeric_distinct(args[0].value)))):
+            self.fail("E108", "buffer expects a numeric type", args[0],
+                      "For another element type, buffer_reserve(T, mut allocator, capacity) starts empty and buffer_fill(mut allocator, length, value) copies a value.")
+        element = self.element_operand(name, args[0]) if at else None
+        if name == "buffer_reserve" and self.buffer_element_kind(element, site=args[0]) not in {"owning", "copy", "dependent"}:
+            self.fail("E122", "buffer_reserve requires a copyable or eligible owning element type", args[0])
+        if name == "slab_reserve" and self.buffer_element_kind(element, site=args[0]) not in {"copy", "dependent"}:
+            self.fail("E246", "slab_reserve requires a copyable element type", args[0])
+        self.allocation_authority(args[at])
+        if name == "clone":
+            ty = self.expr(args[1])
+            if ty.name not in {"buffer", "slice"}: self.fail("E103", "clone requires a Buffer or a slice", n)
+            if is_slab(ty): self.fail("E243", "A Slab cannot be cloned: its ids would index the copy unchecked", n)
+            if ty.name == "slice":
+                if self.buffer_element_kind(ty.elem, site=args[1]) not in {"copy", "dependent"}:
+                    self.fail("E122", "clone requires a slice of copyable elements", args[1])
+                ty = Ty("buffer", ty.elem)
+            if self.contains_owning_buffer(ty):
+                self.fail("E122", "clone requires a buffer of copyable elements", args[1])
+            return Ty("error", ty)
+        count = args[at + 1]
+        self.expect_type(Ty("usize"), self.expr(count), count)
+        if name == "buffer_fill":
+            element = self.expr(args[2])
+            if self.buffer_element_kind(element, site=args[2]) not in {"copy", "dependent"}:
+                self.fail("E122", f"buffer_fill requires a concrete copyable element, found {element}", args[2])
+        return Ty("error", slab_type(element) if name == "slab_reserve" else Ty("buffer", element))
+
     def os_call(self, name, args, n):
         """os.args(host, mut alloc) / os.env(host, mut alloc, name): the Host proves the
         authority and the allocator owns the result. The Host is checked, then erased
@@ -4364,15 +4458,7 @@ class Checker(ViewTypes):
             args = args[1:]
         elif len(args) != arity - 1:
             self.fail("E108", f"{name} expects an allocator" + ("" if name == "os.args" else " and a name"), n)
-        target = args[0]
-        if target.kind != "prefix" or target.value != "mut" or target.children[0].kind != "name":
-            self.fail("E172", "Allocation authority must be an explicit mutable direct name", target)
-        source = target.children[0]
-        provider = self.expr(source)
-        if provider.name not in ALLOCATOR_TYPES:
-            self.fail("E172", "Expected SystemAllocator, Arena or borrowed Allocator", source)
-        self.mutable(source, owning_ok=True)
-        target.attrs["allocator_provider_type"] = provider
+        self.allocation_authority(args[0])
         if name == "os.env":
             key = self.expr(args[1], readonly_slice=True)
             if key != Ty("str"): self.expect_type(Ty("slice", Ty("u8")), key, args[1])
@@ -4470,6 +4556,8 @@ class Checker(ViewTypes):
             from crank_lang.frontend.c_interop import check_c_operation
             return check_c_operation(self, n, name[len("@c."):], args)
         if name in ALLOCATOR_INTRINSICS:
+            for form, operation in ALLOCATOR_FORMS.items():
+                if name == operation: self.fail("E204", f"{name} is not a function", n, f"Write {_ALLOCATING_CALLS[form]}.")
             if name == "native_allocator":
                 if not self.unsafe_depth: self.fail("E210", "native_allocator requires lexical unsafe", n)
                 self.unsafe_operations += 1
@@ -4483,21 +4571,13 @@ class Checker(ViewTypes):
             in_core = self.current is not None and bool(self.current.attrs.get("core_module"))
             # core.io and core.fs name the errors for a failed read and for input that does not fit.
             causes = args[-2:] if name == "allocator_read_file" or (name == "allocator_read_stdin" and in_core and len(args) > 1) else []
-            arity = {"allocator_reserve": 3, "allocator_read_stdin": 1, "allocator_read_file": 2}.get(name, 2) + len(causes)
+            arity = {"allocator_read_stdin": 1, "allocator_read_file": 2}.get(name, 2) + len(causes)
             if name == "allocator_read_file" and not in_core:
                 self.fail("E204", f"{name} is reserved to core.* modules", n, "Use core.fs with the host.files capability.")
             if name == "allocator_read_stdin" and "IO" not in self.caps and not in_core:
                 self.fail("E140", f"{name} requires using IO or a with IO block", n)
             if len(args) != arity: self.fail("E108", f"{name} expects {arity} arguments", n)
-            target = args[0]
-            if target.kind != "prefix" or target.value != "mut" or target.children[0].kind != "name":
-                self.fail("E172", "Allocation authority must be an explicit mutable direct name", target)
-            source = target.children[0]
-            provider = self.expr(source)
-            if provider.name not in ALLOCATOR_TYPES:
-                self.fail("E172", "Expected SystemAllocator, Arena or borrowed Allocator", source)
-            self.mutable(source, owning_ok=True)
-            target.attrs["allocator_provider_type"] = provider
+            self.allocation_authority(args[0])
             if name in {"allocator_read_stdin", "allocator_read_file"}:
                 if name == "allocator_read_file": self.expect_type(Ty("i32"), self.expr(args[1]), args[1])
                 if not causes: return Ty("error", Ty("buffer", Ty("u8")))
@@ -4506,13 +4586,6 @@ class Checker(ViewTypes):
                 if not all(cause.kind == "variant" or "enum_constructor" in cause.attrs for cause in causes) or not self.records[error.name].attrs.get("error_enum"):
                     self.fail("E103", f"{name} expects two error enum constructors", causes[0])
                 return Ty("error", Ty("buffer", Ty("u8")), error)
-            if name == "allocator_reserve":
-                if args[1].kind != "name": self.fail("E108", "allocator_reserve expects an element type", args[1])
-                element = args[1].attrs.get("comptime_type", Ty(args[1].value))
-                if self.buffer_element_kind(element, site=args[1]) not in {"owning", "copy", "dependent"}:
-                    self.fail("E122", "allocator_reserve requires storable elements", args[1])
-                self.expect_type(Ty("usize"), self.expr(args[2]), args[2])
-                return Ty("error", Ty("buffer", element))
             self.expect_type(Ty("usize"), self.expr(args[1]), args[1])
             return Ty("error", Ty("ByteBuf"))
         if name in ARENA_INTRINSICS:
@@ -4550,8 +4623,7 @@ class Checker(ViewTypes):
             self.expect_type(Ty("Arena"), self.expr(place), place)
             self.mutable(place, owning_ok=True)
             if name == "arena_reserve":
-                if args[1].kind != "name": self.fail("E108", "arena_reserve expects an element type", args[1])
-                element = args[1].attrs.get("comptime_type", Ty(args[1].value))
+                element = self.element_operand(name, args[1])
                 if self.buffer_element_kind(element, site=args[1]) not in {"owning", "copy", "dependent"}:
                     self.fail("E122", "arena_reserve requires storable elements", args[1])
                 self.expect_type(Ty("usize"), self.expr(args[2]), args[2])
@@ -4588,29 +4660,8 @@ class Checker(ViewTypes):
             if ty.name not in {"array", "buffer", "slice"}: self.fail("E103", "view requires array-like storage", n)
             self.require_viewable(ty, n)
             return Ty("slice", ty.elem)
-        if name == "buffer":
-            if len(args) != 2 or args[0].kind != "name" or (args[0].value not in NUMBERS and args[0].value not in self.generics
-                                                            and not (self.distinct and self.numeric_distinct(args[0].value))):
-                self.fail("E108", "buffer expects a numeric type and a length", n,
-                          "For another element type, buffer_reserve(T, capacity) starts empty and buffer_fill(length, value) copies a value.")
-            self.expect_type(Ty("usize"), self.expr(args[1]), args[1])
-            return Ty("error", Ty("buffer", Ty(args[0].value)))
-        if name == "buffer_fill":
-            if len(args) != 2:
-                self.fail("E108", "buffer_fill expects a length and an initial value", n)
-            self.expect_type(Ty("usize"), self.expr(args[0]), args[0])
-            element = self.expr(args[1])
-            if self.buffer_element_kind(element, site=args[1]) not in {"copy", "dependent"}:
-                self.fail("E122", f"buffer_fill requires a concrete copyable element, found {element}", args[1])
-            return Ty("error", Ty("buffer", element))
-        if name == "slab_reserve":
-            if len(args) != 2 or args[0].kind != "name":
-                self.fail("E108", "slab_reserve expects an element type and a capacity", n)
-            element = args[0].attrs.get("comptime_type", Ty(args[0].value))
-            if self.buffer_element_kind(element, site=args[0]) not in {"copy", "dependent"}:
-                self.fail("E246", "slab_reserve requires a copyable element type", args[0])
-            self.expect_type(Ty("usize"), self.expr(args[1]), args[1])
-            return Ty("error", slab_type(element))
+        if name in ALLOCATOR_FORMS:
+            return self.allocating_call(name, args, n)
         if name in {"slab_push", "slab_clear"}:
             if len(args) != (2 if name == "slab_push" else 1):
                 self.fail("E108", f"{name} expects a mutable slab" + (" and an item" if name == "slab_push" else ""), n)
@@ -4637,14 +4688,6 @@ class Checker(ViewTypes):
             n.kind, n.value, n.children = "cast", None, [args[0]]
             n.attrs["type"] = Ty("usize"); n.attrs["id_index"] = True
             return Ty("usize")
-        if name == "buffer_reserve":
-            if len(args) != 2 or args[0].kind != "name":
-                self.fail("E108", "buffer_reserve expects an element type and a capacity", n)
-            element = args[0].attrs.get("comptime_type", Ty(args[0].value))
-            if self.buffer_element_kind(element, site=args[0]) not in {"owning", "copy", "dependent"}:
-                self.fail("E122", "buffer_reserve requires a copyable or eligible owning element type", args[0])
-            self.expect_type(Ty("usize"), self.expr(args[1]), args[1])
-            return Ty("error", Ty("buffer", element))
         if name == "buffer_capacity":
             if len(args) != 1:
                 self.fail("E108", "buffer_capacity expects one buffer", n)
@@ -4700,18 +4743,6 @@ class Checker(ViewTypes):
                     self.mark_settled_read(args[2], ty.elem, self.shared_roots(place))
                 return ty.elem
             return Ty("error", VOID)
-        if name == "clone":
-            if len(args) != 1: self.fail("E108", "clone expects one buffer or slice", n)
-            ty = self.expr(args[0])
-            if ty.name not in {"buffer", "slice"}: self.fail("E103", "clone requires a Buffer or a slice", n)
-            if is_slab(ty): self.fail("E243", "A Slab cannot be cloned: its ids would index the copy unchecked", n)
-            if ty.name == "slice":
-                if self.buffer_element_kind(ty.elem, site=args[0]) not in {"copy", "dependent"}:
-                    self.fail("E122", "clone requires a slice of copyable elements", args[0])
-                ty = Ty("buffer", ty.elem)
-            if self.contains_owning_buffer(ty):
-                self.fail("E122", "clone requires a buffer of copyable elements", args[0])
-            return Ty("error", ty)
         if name == "bytes_move":
             if len(args) != 4: self.fail("E108", "bytes_move expects a mutable []u8, a start, an end and a destination", n)
             self.read_into_view(name, args[0])

@@ -106,10 +106,11 @@ test "every overlapping move agrees with a copy" {
 }
 
 fn owned(keys: []u64) -> mem.Error!Buffer(Owned) {
-    mut items = try buffer_reserve(Owned, keys.len)
+    mut heap = system_allocator()
+    mut items = try buffer_reserve(Owned, mut heap, keys.len)
     for key in keys {
         let digits = [1]u8 { (key % 251) as u8 }
-        try buffer_push(mut items, Owned { data: try clone(view(digits)), key: key })
+        try buffer_push(mut items, Owned { data: try clone(mut heap, view(digits)), key: key })
     }
     return move items
 }
@@ -128,12 +129,13 @@ fn check(keys: mut Buffer(u64)) -> mem.Error!void {
 }
 
 test "owners sort like plain keys" {
+    mut heap = system_allocator()
     mut state: u64 = 5
     mut count: usize = 0
     while count < 300 {
         mut kinds: u64 = 1
         while kinds < 100000 {
-            mut keys = try buffer(u64, count)
+            mut keys = try buffer(u64, mut heap, count)
             for mut key in keys { key = random(mut state) % kinds }
             try check(mut keys)
             kinds *= 9
@@ -146,8 +148,9 @@ test "owners sort like plain keys" {
 // Musser's input: each median of three is the second smallest key, so the
 // quicksort runs out of depth and the heap sort finishes.
 test "bad pivots still sort" {
+    mut heap = system_allocator()
     let half: usize = 500
-    mut keys = try buffer(u64, 2 * half)
+    mut keys = try buffer(u64, mut heap, 2 * half)
     mut i: usize = 1
     while i <= half {
         if i % 2 == 1 {

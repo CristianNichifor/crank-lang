@@ -108,15 +108,20 @@ def _unmark(body, drops, verdicts):
         for key in ("body", "else"): _unmark(node.attrs.get(key, ()), drops, verdicts)
 
 
+def _target(node, ir):
+    if node.kind == "call": return ir.call_parts(node)[0]
+    return node.value if node.kind == "function_ref" else None
+
+
 def _pool_safe(call, drops, verdicts):
-    """Whether no Drop body reached from the spawned call leaves what a pool task may do."""
+    roots = {_target(node, drops.ir) for node in _nodes(Node("expr", call.token, children=[call]))}
+    return pool_safe(tuple(sorted(name for name in roots if name in drops.ir.functions)), drops, verdicts)
+
+
+def pool_safe(roots, drops, verdicts):
+    """Whether no Drop body reached from these functions leaves what a pool task may do."""
     from crank_lang.frontend.task_forms import TASK_SAFE_INTRINSICS
     functions = drops.ir.functions
-    def targets(node):
-        if node.kind == "call": return drops.ir.call_parts(node)[0]
-        return node.value if node.kind == "function_ref" else None
-    roots = tuple(sorted({name for node in _nodes(Node("expr", call.token, children=[call]))
-                          if (name := targets(node)) in functions}))
     if roots in verdicts: return verdicts[roots]
     # A visit is (function, whether a Drop body led there): task_forms checked the others.
     pending = [(name, False) for name in roots]
@@ -125,7 +130,7 @@ def _pool_safe(call, drops, verdicts):
         name, dropping = pending.pop()
         following = [(drop, True) for drop in drops.of_function(functions[name])]
         for node in _nodes(functions[name]):
-            target = targets(node)
+            target = _target(node, drops.ir)
             if target in functions: following.append((target, dropping))
             elif dropping and (node.kind in {"unsafe", "with"} or node.kind == "call"
                                and (node.attrs.get("indirect") or target not in TASK_SAFE_INTRINSICS)):
