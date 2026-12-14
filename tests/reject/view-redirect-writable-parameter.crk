@@ -1,0 +1,20 @@
+// expect: E172
+// Slice and buffer are both parameters.
+
+fn filled(n: usize) -> Buffer(u8) { mut heap = system_allocator() return buffer_fill(mut heap, n, 1 as u8) catch { return filled(n) } }
+fn grow(own: mut Buffer(u8)) { buffer_grow(mut own, 5000) catch { return } }
+
+fn both(out: mut []u8, own: mut Buffer(u8)) {
+    out = own[0..]
+    grow(mut own)
+    out[0] = 9
+}
+fn rest(out: mut []u8) {
+    mut own = filled(4)
+    both(mut out, mut own)
+}
+
+fn main() {
+    mut bytes = [4]u8 { 0, 0, 0, 0 }
+    rest(mut bytes[0..])
+}

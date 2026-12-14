@@ -1,0 +1,20 @@
+// expect: E172
+// The buffer lies in an element of another buffer.
+
+fn filled(n: usize) -> Buffer(u8) { mut heap = system_allocator() return buffer_fill(mut heap, n, 1 as u8) catch { return filled(n) } }
+fn grow(own: mut Buffer(u8)) { buffer_grow(mut own, 5000) catch { return } }
+
+type Row { cells: Buffer(u8), n: i32 }
+fn rest(out: mut []u8) {
+    mut heap = system_allocator()
+    mut rows = buffer_reserve(Row, mut heap, 1) catch { return }
+    buffer_push(mut rows, Row { cells: filled(4), n: 1 }) catch { return }
+    out = rows[0].cells[0..2]
+    rows[0].cells = filled(9)
+    out[0] = 9
+}
+
+fn main() {
+    mut bytes = [4]u8 { 0, 0, 0, 0 }
+    rest(mut bytes[0..])
+}
