@@ -180,6 +180,39 @@ class Summary:
         return before != (self.returned, self.return_backing, self.stores, self.borrow_stores, self.deferred, self.releases, self.restricted, self.allocates_from, self.constructs, self.unknown_foreign)
 
 
+def scc_order(functions, graph):
+    """Strongly connected components of functions, callees first, in a fixed order.
+
+    Roots and edges follow function definition order, so the schedule never
+    depends on string hashing (PYTHONHASHSEED).
+    """
+    order = {name: index for index, name in enumerate(functions)}
+    edges = {name: sorted(graph[name], key=order.__getitem__) for name in functions}
+    index, low, stack, on_stack, components = {}, {}, [], set(), []
+    for root in functions:
+        if root in index: continue
+        work = [(root, iter(edges[root]))]
+        index[root] = low[root] = len(index); stack.append(root); on_stack.add(root)
+        while work:
+            name, successors = work[-1]
+            for callee in successors:
+                if callee not in index:
+                    index[callee] = low[callee] = len(index); stack.append(callee); on_stack.add(callee)
+                    work.append((callee, iter(edges[callee])))
+                    break
+                if callee in on_stack: low[name] = min(low[name], index[callee])
+            else:
+                work.pop()
+                if work: low[work[-1][0]] = min(low[work[-1][0]], low[name])
+                if low[name] == index[name]:
+                    component = []
+                    while True:
+                        member = stack.pop(); on_stack.discard(member); component.append(member)
+                        if member == name: break
+                    components.append(sorted(component, key=order.__getitem__))
+    return components
+
+
 class ArenaProvenance:
     skip_settled_passes = True
     fold_enforcement = True
@@ -871,38 +904,6 @@ class ArenaProvenance:
         else: fail(function, 'Owner/deferred provenance exceeds the bounded work budget', 'E183')
         return self.found
 
-    def scc_order(self, graph):
-        """Strongly connected components, callees first, in a fixed order.
-
-        Roots and edges follow function definition order, so the schedule never
-        depends on string hashing (PYTHONHASHSEED).
-        """
-        order = {name: index for index, name in enumerate(self.ir.functions)}
-        edges = {name: sorted(graph[name], key=order.__getitem__) for name in self.ir.functions}
-        index, low, stack, on_stack, components = {}, {}, [], set(), []
-        for root in self.ir.functions:
-            if root in index: continue
-            work = [(root, iter(edges[root]))]
-            index[root] = low[root] = len(index); stack.append(root); on_stack.add(root)
-            while work:
-                name, successors = work[-1]
-                for callee in successors:
-                    if callee not in index:
-                        index[callee] = low[callee] = len(index); stack.append(callee); on_stack.add(callee)
-                        work.append((callee, iter(edges[callee])))
-                        break
-                    if callee in on_stack: low[name] = min(low[name], index[callee])
-                else:
-                    work.pop()
-                    if work: low[work[-1][0]] = min(low[work[-1][0]], low[name])
-                    if low[name] == index[name]:
-                        component = []
-                        while True:
-                            member = stack.pop(); on_stack.discard(member); component.append(member)
-                            if member == name: break
-                        components.append(sorted(component, key=order.__getitem__))
-        return components
-
     def enforced(self, name, faults):
         """Run one function with enforcement, recording rather than raising its rejection.
 
@@ -931,7 +932,7 @@ class ArenaProvenance:
         summary converges, first in definition order, as before the fold.
         """
         faults, updates = {}, 0
-        for component in self.scc_order(graph):
+        for component in scc_order(self.ir.functions, graph):
             name = component[0]
             if self.fold_enforcement and len(component) == 1 and name not in graph[name]:
                 updates += self.summaries[name].grow(self.enforced(name, faults))
