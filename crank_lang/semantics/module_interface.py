@@ -12,9 +12,10 @@ from pathlib import Path
 import re
 
 from crank_lang.frontend.frontend import Fault, Node, StaticTable, Token, Ty, clone_ast
-from crank_lang.frontend.modules import ModuleLoader, builtin_module_name
+from crank_lang.frontend.modules import _BUNDLED_FOLDERS, ModuleLoader, builtin_module_name
 from crank_lang.ir.stable_names import StableNames
 from crank_lang.semantics.affine import Affine
+from crank_lang.semantics.host_uses import module_calls
 from crank_lang.semantics.interface_facts import BORROW, EFFECTS, EMIT, TASK, ModuleFacts, TaskFacts
 
 FORMAT = "crank.interface.v1"
@@ -73,6 +74,8 @@ class Interface:
         facts = ModuleFacts(checker, tasks, bodies, tests=unit is not None and number == 0)
         self._infer(facts, analysed)
         self.warnings = checker.warnings
+        # Who calls what, for the rules of [permissions]: they are about the whole program.
+        self.calls = module_calls(facts.hosts, _BUNDLED_FOLDERS) if unit is not None and unit.store.permissions is not None else {}
         # What this module made from generics, by what it is made of: a program has a limit on them.
         made = StableNames(self.names.modules, facts.ir.made_names)
         self.copies = {"functions": {made.text(copy) for copy in facts.ir.copies},

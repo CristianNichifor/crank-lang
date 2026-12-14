@@ -298,8 +298,11 @@ in one process. No command uses it yet; slice E puts it on disk and behind `cran
   disk, slice E must write the stable names.
 - Two facts were missing in slice C: whether a key policy may call a function (E185), and the
   body of a function that returns `mut`, which every caller expands in place.
-- These programs are still checked whole: C declarations, `own fn`, `spawn`, a `[permissions]`
-  table, and any warning. They are the rest of slice D.
+- A `[permissions]` table is about the whole program. Each module keeps who calls what and which uses
+  its functions answer for; one step joins them with the owners of the files. After a refusal, the
+  ordinary check writes the message with its call chain.
+- These programs are still checked whole: C declarations, `own fn`, `spawn`, and any warning. They
+  are the rest of slice D.
 
 Each slice lands alone. D is the risky one: if it cannot match today's diagnostics, stop after C.
 

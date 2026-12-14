@@ -192,17 +192,57 @@ def display_chain(ir, libraries, chain):
     return [*shown, chain[-1]]
 
 
+def answering_file(graph, name, libraries):
+    """The source file whose library answers for what a function does, or None."""
+    function = graph.ir.functions[name]
+    file = getattr(function.token, "file", "") or ""
+    # A helper the compiler wrote answers only for what it does itself: its callers are charged for the rest.
+    if function.attrs.get("compiler_helper") or not file and not graph.direct(name)[0]: return None
+    return None if libraries.owner(file) is None else file
+
+
 def compute_library_uses(ir, libraries):
     """library -> use -> (chain, node): what the reachable code of each library answers for."""
     graph = HostUses(ir)
     entries, tested = library_roots(ir)
     project, every = graph.reachable(entries), graph.reachable(tested)
     starts = {}
-    for name, function in ir.functions.items():
-        file = getattr(function.token, "file", "") or ""
+    for name in ir.functions:
+        file = answering_file(graph, name, libraries)
+        if file is None: continue
         library = libraries.owner(file)
-        # A helper the compiler wrote answers only for what it does itself: its callers are charged for the rest.
-        if function.attrs.get("compiler_helper") or not file and not graph.direct(name)[0]: continue
-        if library is not None and name in (project if library == "project" else every):
+        if name in (project if library == "project" else every):
             starts.setdefault(library, []).append(name)
     return {library: graph.charged(starts[library]) for library in sorted(starts)}
+
+
+def module_calls(graph, bundled):
+    """What join_library_uses needs of one module: function -> (the file that answers for it or None, its uses, the functions it names).
+
+    graph is of a program that has the facts of other modules in place of their bodies."""
+    libraries, calls = Libraries({}, bundled), {}
+    for name in graph.ir.functions:
+        if name in graph.ir.imported: continue
+        file = answering_file(graph, name, libraries)
+        calls[name] = file, () if file is None else tuple(graph.charged([name])), tuple(dict.fromkeys(edge.target for edge in graph.direct(name)[1]))
+    return calls
+
+
+def join_library_uses(modules, entry, libraries):
+    """library -> uses, as compute_library_uses finds them, from the module_calls of each module.
+
+    A copy of a generic function has a name in the module that made it only, so a name is looked up there first."""
+    home = {name: module for module, calls in modules.items() for name in calls}
+    result = {}
+    for tests in (False, True):
+        pending = [(entry, name) for name in modules[entry] if name == "main" or tests and name.startswith("__test_")]
+        seen = set(pending)
+        while pending:
+            module, name = pending.pop()
+            file, uses, targets = modules[module][name]
+            library = None if file is None else libraries.owner(file)
+            if library is not None and (library != "project" or not tests): result.setdefault(library, set()).update(uses)
+            for target in targets:
+                following = (module if target in modules[module] else home[target]), target
+                if following not in seen: seen.add(following); pending.append(following)
+    return result

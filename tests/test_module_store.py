@@ -15,6 +15,7 @@ from crank_lang.incremental import module_store  # noqa: E402
 from crank_lang.incremental.module_store import ModuleStore, WholeProgram  # noqa: E402
 from crank_lang.ir.ir import lower  # noqa: E402
 from crank_lang.semantics.module_interface import Interface, compiled_by_importers  # noqa: E402
+from tests import test_permissions  # noqa: E402
 
 # File -> its variants. Every pair of variants differs in one thing that an importer may depend on.
 PROJECT = {
@@ -220,6 +221,39 @@ class ModuleStoreTests(unittest.TestCase):
                     for group in module_store._FACTS:
                         with self.subTest(file.stem, item=name, group=group): self.assertEqual(item.get(group), expected[name].get(group))
         self.assertGreater(len(compared), 30)
+
+    def test_a_table_of_permissions_gives_the_verdict_of_the_whole_program(self):
+        stores, verdicts = {}, []
+
+        def compared(path):
+            # One store lives through all the programs and tables of a test, and must decide by itself.
+            store = stores.setdefault(path, ModuleStore(path))
+            found, expected = store.check(), whole(path)
+            self.assertEqual(shown(found.diagnostics), expected, found.whole)
+            if found.whole not in {"spawn", "closure_in", "own fn", "C interface"}:
+                self.assertEqual(found.whole is not None, bool(expected), found.whole)
+                verdicts.append(expected[0][0] if expected else "ok")
+            return compile_path(path)
+        names = ("every_name_is_refused_and_allowed", "every_row_of_the_rules", "a_missing_line_is_an_empty_list_and_unused_code_is_free",
+                 "the_import_decides_who_owns_a_module", "a_module_without_a_certain_owner_is_refused", "an_entry_file_of_a_library_is_the_library")
+        with patch.object(test_permissions, "compile_path", compared):
+            for name in names:
+                stores.clear()
+                result = unittest.TestResult()
+                test_permissions.PermissionsTests(f"test_{name}").run(result)
+                self.assertEqual([text for _, text in (*result.failures, *result.errors)], [], name)
+        self.assertEqual({code: verdicts.count(code) > 10 for code in ("ok", "E410", "E414")}, {"ok": True, "E410": True, "E414": True}, verdicts)
+
+    def test_the_table_counts_what_a_test_of_the_entry_reaches(self):
+        self.write("crank.toml", '[collections]\nlib = "lib"\n[permissions]\nproject = []\n')
+        (self.folder / "lib").mkdir()
+        self.write("lib/loud.crk", "pub fn act() { print(1) }\n")
+        for body, code in (("fn main() { }\ntest \"loud\" { loud.act() }\n", "E410"), ("fn main() { }\nfn idle() { loud.act() }\n", None),
+                           ("fn main() { }\ntest \"mine\" { print(1) }\n", None)):
+            with self.subTest(body):
+                self.write("main.crk", 'import "lib:loud"\n' + body)
+                self.check()
+                self.assertEqual([found[0] for found in whole(self.folder / "main.crk")], [code] if code else [])
 
     def test_the_corpus_has_the_same_first_diagnostic(self):
         accepted = refused = 0

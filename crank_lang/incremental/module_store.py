@@ -16,10 +16,11 @@ from pathlib import Path
 import re
 
 from crank_lang.frontend.frontend import Fault, Node, StaticTable, Ty
-from crank_lang.frontend.modules import ModuleLoader, builtin_module_name, parse_import, COMPILER_MODULES, _parse_module
+from crank_lang.frontend.modules import ModuleLoader, builtin_module_name, module_owners, parse_import, COMPILER_MODULES, _BUNDLED_FOLDERS, _parse_module
 from crank_lang.ir.ir import lower
 from crank_lang.ir.stable_names import module_names
 from crank_lang.semantics.affine import MAX_SPECIALIZATIONS, Affine
+from crank_lang.semantics.host_uses import Libraries, join_library_uses
 from crank_lang.semantics.interface_facts import BORROW, EFFECTS
 from crank_lang.semantics.module_interface import DECLARED, Interface, digest
 
@@ -183,7 +184,7 @@ class ModuleStore:
     def __init__(self, entry):
         self.entry = Path(entry).resolve()
         self.numbers, self.files = {self.entry: 0}, [self.entry]
-        self.modules, self.named = {}, None
+        self.modules, self.named, self.permissions = {}, None, None
         self._names = None
 
     def number(self, path):
@@ -225,7 +226,10 @@ class ModuleStore:
         loader = ModuleLoader()
         loader._entry = self.entry
         if not self.entry.is_file(): raise WholeProgram("no entry")
-        if loader.load_permissions(None) is not None: raise WholeProgram("permissions")
+        permissions = loader.load_permissions(None)
+        # Only a check under a table keeps who calls what.
+        if permissions is not None and self.permissions is None: self.modules.clear()
+        self.permissions = permissions
         self.named = loader.named_collections()
         before = self._names
         pending, seen = [self.entry], set()
@@ -324,11 +328,21 @@ class ModuleStore:
         module.used = {held: self._use(module, held, names) for held, names in module.items.items()}
 
     def _whole_program_rules(self):
-        """What no single module can see. Modules without a C symbol, a spawn or an own fn leave one such rule."""
-        copies = [self.modules[path].interface.copies for path in (*self.modules[self.entry].reach, self.entry)]
+        """What no single module can see. Modules without a C symbol, a spawn or an own fn leave two such rules."""
+        interfaces = {path: self.modules[path].interface for path in (*self.modules[self.entry].reach, self.entry)}
+        if self.permissions is not None: self._enforce({path: interface.calls for path, interface in interfaces.items()})
+        copies = [interface.copies for interface in interfaces.values()]
         closures = {}
         for held in copies:
             for name, count in held["closures"].items(): closures[name] = closures.get(name, 0) + count
         if max(len(set().union(*(held[kind] for held in copies))) for kind in ("functions", "data")) > MAX_SPECIALIZATIONS or any(
                 count > MAX_SPECIALIZATIONS for count in closures.values()):
             raise WholeProgram("specialisations")
+
+    def _enforce(self, calls):
+        """The rules of [permissions]: what the reachable code of each library answers for must be on its line."""
+        owners, unclear = module_owners(self.entry, self.imports, self.named)
+        if unclear: raise WholeProgram("permissions")
+        limits = dict(self.permissions.limits)
+        for library, uses in join_library_uses(calls, self.entry, Libraries(owners, _BUNDLED_FOLDERS)).items():
+            if not uses <= set(limits.get(library, ())): raise WholeProgram("permissions")
