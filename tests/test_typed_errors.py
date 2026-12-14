@@ -509,7 +509,7 @@ class TypedErrors(unittest.TestCase):
             c = (Path(out) / 'module.c').read_text()
         for name, join in (('step', 'UNI_CJOIN'), ('each', 'UNI_EJOIN'), ('sign', 'UNI_CJOIN')):
             with self.subTest(name=name):
-                body = re.search(rf'^static [^;\n]*u_function_{name}_\w+\([^;]*?\)\n\{{.*?^\}}', c, re.M | re.S).group()
+                body = re.search(rf'^static [^;\n]*u_function_{name}_\w+\([^;]*?\)\n(?:#line[^\n]*\n)?\{{.*?^\}}', c, re.M | re.S).group()
                 arm = body[body.index('joined_result;'):]
                 self.assertEqual(arm.count(join + '(joined_result); return joined_result;'), 1)
                 self.assertNotIn('return ', arm[:arm.index(join)])
