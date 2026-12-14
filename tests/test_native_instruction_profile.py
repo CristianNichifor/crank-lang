@@ -152,6 +152,12 @@ class SmokeTests(unittest.TestCase):
         self.assertEqual((result['status'], result['stdout']), (0, b'hi'))
         self.assertGreater(result['instructions'], 1000)
 
+    def test_the_input_is_a_file(self):
+        # One read returns all of a file, but only what its writer has written so far of a pipe.
+        data = b'x' * (1 << 20)
+        result = profile.count(sys.executable, data, ('-c', 'import os; print(len(os.read(0, 1 << 20)))'))
+        self.assertEqual((result['status'], result['stdout']), (0, b'1048576\n'))
+
 
 if __name__ == '__main__':
     unittest.main()
