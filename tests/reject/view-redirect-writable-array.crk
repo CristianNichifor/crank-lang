@@ -1,0 +1,14 @@
+// expect: E172
+// Compiled code would write the array behind the slice, and the interpreter would make a new one.
+
+fn rest(out: mut []u8) {
+    mut own = [4]u8 { 1, 2, 3, 4 }
+    out = own[0..]
+    own = [4]u8 { 5, 6, 7, 8 }
+    print(out[0])
+}
+
+fn main() {
+    mut bytes = [4]u8 { 0, 0, 0, 0 }
+    rest(mut bytes[0..])
+}

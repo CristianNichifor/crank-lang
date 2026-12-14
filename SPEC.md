@@ -2223,7 +2223,8 @@ two and usize eight. On the stack and in locals a type below 32 bits is an i32
 holding the sign- or zero-extended value. This is not a public aggregate interoperability contract.
 Slice descriptors copy their data pointer and 64-bit length while sharing backing
 storage. Rebinding a mutable slice parameter changes only its local descriptor;
-element writes affect the borrowed storage. Array-to-slice assignment and return
+element writes affect the borrowed storage. Until its last use the rebound slice keeps that
+storage in place: changing it through another name is E172. Array-to-slice assignment and return
 borrow the original backing, subject to the existing origin/lifetime checks.
 
 Function frames are statically sized, aligned to 16 bytes, and descend through the

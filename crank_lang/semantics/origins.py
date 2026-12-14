@@ -256,18 +256,43 @@ class Origins:
             self.fail("E172", "Cannot write through a slice redirected to read-only backing", node)
 
     def loans(self, through=None):
-        result = set(self.forced_loans)
+        result, lenders = set(self.forced_loans), self.lenders(through)
         for identity in self.live & self.active:
             if identity == through: continue
             # A view-carrying record pins its sources whether or not its
             # scalar fields are mutable; writes through the record itself pass.
             if identity in self.views and (identity in self.view_records or not self.info[identity]["mutable"]) and identity not in self.parents and identity not in self.path_views:
                 result.update(self.views[identity])
-            if identity in self.redirects:
-                roots, writable = self.redirects[identity]
-                if not writable:
-                    result.update(roots)
+            if identity in self.redirects and identity not in lenders: result.update(self.redirects[identity][0])
         return result
+
+    def lenders(self, identity):
+        """The redirected slices that all the storage behind identity was taken from: they lent it, so a write
+        through identity is a write through them."""
+        found = set()
+        while identity is not None and identity not in found:
+            found.add(identity)
+            identity = self.lent_by.get(identity)
+        return found
+
+    def lend(self, identity, value):
+        """Record the one redirected slice that a mut binding of value borrows through, if there is one."""
+        places = self.lending_places(value)
+        self.lent_by.pop(identity, None)
+        if len(places) == 1 and None not in places: self.lent_by[identity], = places
+
+    def lending_places(self, value):
+        if value.kind == "record":
+            types = {field.value: field.attrs["type"] for field in self.ir.records[value.attrs["resolved"].name].children}
+            return set().union(*(self.lending_places(held) for name, held in value.attrs["fields"].items()
+                                 if types[name].name == "slice" or self.view_value(types[name])))
+        while value.kind == "prefix": value = value.children[0]
+        if value.kind == "call" and (function := self.ir.functions.get(self.ir.call_parts(value)[0])):
+            # The storage that the result can write comes from what the call could write.
+            return set().union(*(self.lending_places(argument) for argument, parameter in zip(self.ir.call_parts(value)[1], function.attrs["params"])
+                                 if self.mut_view_record(parameter.attrs["type"])
+                                 or parameter.attrs["type"].name == "slice" and parameter.attrs["mutable"]))
+        return {self.place_identity(value)}
 
     def node_path(self, node):
         # The binding and field path a read or write of node reaches, or None
@@ -355,8 +380,13 @@ class Origins:
             self.fail("E715", "Cannot mutate storage borrowed by a live view-carrying record", node)
         if self.enforce and roots & (self.loans(self.place_identity(node)) | self.kept_temporaries | self.waiting | (borrowed - self.excused(roots & borrowed, node, self.held_partial))
                                      | (exclusive - self.excused(roots & exclusive, node))):
-            names = [self.info[r]["name"] for r in sorted(roots) if r >= 0]
-            self.fail("E172", f"Cannot mutate or move {', '.join(names) or 'storage'} while a read-only view or argument is live", node)
+            names = ', '.join(self.info[r]["name"] for r in sorted(roots) if r >= 0) or 'storage'
+            holder = next((r for r in sorted(self.live & self.active & self.redirects.keys() - self.lenders(through))
+                           if self.redirects[r][1] and r not in roots and roots & self.redirects[r][0]), None)
+            if holder is not None:
+                self.fail("E172", f"Cannot mutate or move {names} while the slice {self.info[holder]['name']} refers to it", node,
+                          f"Write through {self.info[holder]['name']}, or use it for the last time before this change.")
+            self.fail("E172", f"Cannot mutate or move {names} while a read-only view or argument is live", node)
 
     def expression(self, node, borrowed=frozenset(), exclusive=frozenset()):
         roots = self.origins_of(node, borrowed, exclusive)
@@ -665,6 +695,7 @@ class Origins:
     def register_authority(self, identity, place, roots):
         parent = self.place_identity(place)
         self.parents[identity] = parent if parent in self.iterations else None
+        self.lend(identity, place)
         self.views[identity] = roots
         self.info[identity]["origins"] = set(roots)
         self.keep_owner(identity, place)
@@ -799,6 +830,7 @@ class Origins:
             elif node.attrs["mutable"]:
                 self.require_writable_redirect(source)
                 self.check_write(roots, set(), set(), source)
+                self.lend(identity, source)
                 self.views[identity] = roots
                 self.info[identity]["origins"] = set(roots)
                 self.iteration_places[identity] = self.iteration_permissions(source) | {identity}
@@ -872,6 +904,7 @@ class Origins:
                     self.bind_origins(node, roots)
                 elif self.view_value(node.attrs["resolved"]) or self.view_result(node.attrs["resolved"]):
                     self.bind_origins(node, roots)
+                    self.lend(node.attrs["binding"], node.children[0])
                     if not fallible_view(node.attrs["resolved"]): self.view_records.add(node.attrs["binding"])
                 elif node.attrs["resolved"].name == "Arena" and roots:
                     # Retain backing storage without treating Arena operations
@@ -895,11 +928,14 @@ class Origins:
                         roots = roots - {STATIC} | {TEMPORARY}
                     self.validate_view(roots, right)
                     self.redirects[identity] = (roots, self.writable_backing(right))
+                    # What was taken from it before is another name for the old storage.
+                    self.lent_by = {held: lender for held, lender in self.lent_by.items() if lender != identity}
                     if self.redirects[identity][1] and any(roots & backing for backing in self.iterations.values()):
                         self.locks[identity] = self.locks.get(identity, set()) | roots
                     self.info[identity]["origins"].update(roots)
                 else:
                     roots = self.expression(left)
+                    self.lent_by.pop(self.place_identity(left) if self.view_value(left.attrs["resolved"]) else None, None)
                     self.require_writable_redirect(left)
                     # A field that holds views is written where the record is, not where its views point.
                     viewed = left.kind == "member" and self.view_value(left.attrs["resolved"])
@@ -998,6 +1034,7 @@ class Origins:
         self.path_views = set()
         self.parents = {}
         self.locks = {}
+        self.lent_by = {}  # a binding -> the redirected slice, or the binding of one, that its storage was taken from
         self.scopes = []
         self.loop_exits = []
         self.assigned = None

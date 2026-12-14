@@ -1,0 +1,17 @@
+// expect: E172
+// The slice comes out of a record that was made from the array.
+
+type Writer { out: mut []u8, n: i32 }
+fn rest(out: mut []u8) {
+    mut own = [4]u8 { 1, 2, 3, 4 }
+    mut writer = Writer { out: own[0..], n: 1 }
+    writer.n = 2
+    out = writer.out
+    own = [4]u8 { 5, 6, 7, 8 }
+    print(out[0])
+}
+
+fn main() {
+    mut bytes = [4]u8 { 0, 0, 0, 0 }
+    rest(mut bytes[0..])
+}
