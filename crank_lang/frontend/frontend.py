@@ -303,7 +303,7 @@ PORTABLE_TRAPS = ("R002", "R004", "R005", "R006", "R010", "R011", "R030", "R031"
 ALLOCATOR_INTRINSICS = {"native_allocator", "system_allocator", "allocator_reserve", "allocator_bytebuf_with_capacity",
                         "allocator_read_stdin", "allocator_read_file"}
 # Host handle primitives behind core.fs and core.io (HOST-ABI.md file_* and read imports).
-HOST_FILE_INTRINSICS = frozenset({"host_path_open", "host_file_sync", "host_dir_create", "host_dir_change", "host_dir_rename", "host_file_read", "host_file_write", "host_file_close", "host_stdin_read",
+HOST_FILE_INTRINSICS = frozenset({"host_path_open", "host_file_sync", "host_dir_create", "host_dir_change", "host_dir_rename", "host_dir_mode", "host_file_read", "host_file_write", "host_file_close", "host_stdin_read",
                                   "host_dir_open", "host_dir_open_file", "host_dir_list"})
 HOST_LEAVES = {"stdin", "stdout", "stderr", "files", "anywhere"}
 def is_host(declaration):
@@ -4887,7 +4887,10 @@ class Checker(ViewTypes):
                     expected = enum_name(self, self.ret.size, n)
                     if types[0] == STRING:
                         self.fail("E316", f"An error is a value of an enum, not a string: fail with a variant of {expected}", args[0], NAME_THE_ERROR)
-                    self.fail("E312", f"fail expects a value of {expected}, found {enum_name(self, types[0], n)}", args[0])
+                    found = enum_name(self, types[0], n)
+                    self.fail("E312", f"fail expects a value of {expected}, found {found}", args[0],
+                              f"Only try turns one error into another: {expected} must include {found}. Move the call into a function "
+                              f"that returns {expected}!T with try in front of it, and catch the error of that function here.")
                 return self.ret
             if name == "sqrt" and len(args) == 1:
                 self.expect_type(FLOAT, types[0], args[0]); return FLOAT

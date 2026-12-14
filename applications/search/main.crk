@@ -79,14 +79,14 @@ fn say_line(output: mut Output, folder: []u8, file: []u8, number: u64, column: u
     return try add(mut output, "\n")
 }
 
-fn say_unread(host: ref core_host.Host, output: mut Output, place: []u8, name: []u8, why: fs.Error) -> Failure!void {
+fn say_unread(host: ref core_host.Host, output: mut Output, place: []u8, name: []u8, why: str) -> Failure!void {
     try flush(host, mut output)
     try io.write_stream(host.stderr, "search: ")
     mut line = Output { held: try buffer_reserve(u8, 256) }
     try say_file(mut line, place, name)
     try io.write_stream(host.stderr, line.held)
     try io.write_stream(host.stderr, ": ")
-    try io.write_stream(host.stderr, view(error_message(why)))
+    try io.write_stream(host.stderr, view(why))
     return try io.write_stream(host.stderr, "\n")
 }
 
@@ -149,14 +149,14 @@ fn search_folder(host: ref core_host.Host, root: ref core_host.DirCap, place: []
                 if wanted.name.len > 0 and !wildcard.matches(path.last(file), wanted.name) { continue }
                 let text = read(root, file) catch |why| {
                     totals.unread += 1
-                    try say_unread(host, mut output, place, file, why)
+                    try say_unread(host, mut output, place, file, error_message(why))
                     continue
                 }
                 totals.lines += try search_text(host, mut output, wanted, place, file, text)
             }
             dir.Found.Unread { folder, why } {
                 totals.unread += 1
-                try say_unread(host, mut output, place, folder, why)
+                try say_unread(host, mut output, place, folder, error_message(why))
             }
             dir.Found.End { break }
         }
@@ -165,10 +165,17 @@ fn search_folder(host: ref core_host.Host, root: ref core_host.DirCap, place: []
     return totals
 }
 
+// What the user names cannot be read.
+fn unopened(host: ref core_host.Host, wanted: options.Options, why: str) -> Failure!Totals {
+    mut output = Output { held: try buffer_reserve(u8, 0) }
+    try say_unread(host, mut output, "", wanted.place, why)
+    return Totals { lines: 0, unread: 1 }
+}
+
 // The one file that the user names.
 fn search_file(host: ref core_host.Host, wanted: options.Options) -> Failure!Totals {
     mut space = system_allocator()
-    let text = try fs.read_path(host.anywhere, mut space, wanted.place)
+    let text = fs.read_path(host.anywhere, mut space, wanted.place) catch |why| { return unopened(host, wanted, error_message(why)) }
     mut output = Output { held: try buffer_reserve(u8, HELD_BYTES) }
     let lines = try search_text(host, mut output, wanted, "", wanted.place, text)
     try flush(host, mut output)
@@ -186,7 +193,7 @@ fn run(host: ref core_host.Host) -> Failure!Totals {
     if wanted.place.len == 0 { return search_folder(host, host.files, "", wanted) }
     let folder = open_place(host, wanted) catch |why| {
         if why == Failure.NotDirectory { return search_file(host, wanted) }
-        fail why
+        return unopened(host, wanted, error_message(why))
     }
     defer dir.discard(move folder)
     return search_folder(host, folder, wanted.place, wanted)

@@ -1254,6 +1254,9 @@ class Interpreter:
             from crank_lang.interpreter import os_dirs
             act = os_dirs.create if name == "host_dir_create" else os_dirs.change
             return act(self.expr(args[0]), bytes(self.expr(args[1])), self.expr(args[2]))
+        if name == "host_dir_mode":
+            from crank_lang.interpreter import os_dirs
+            return os_dirs.mode(self.expr(args[0]), bytes(self.expr(args[1])))
         if name == "host_dir_rename":
             from crank_lang.interpreter import os_dirs
             return os_dirs.rename(self.expr(args[0]), bytes(self.expr(args[1])), bytes(self.expr(args[2])))

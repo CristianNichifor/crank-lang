@@ -265,10 +265,13 @@ export async function instantiate(bytes, write = text => console.log(text), io =
     file_sync(handle) {
       return io.files?.sync ? status(io.files.sync(handle)) : -1;
     },
-    // core.dir: optional io.files.openBeneath(handle, pathBytes, directory), create(handle, pathBytes, onlyNew),
+    // core.dir: optional io.files.openBeneath(handle, pathBytes, directory), create(handle, pathBytes, how), mode(handle, pathBytes),
     // change(handle, pathBytes, change), rename(handle, fromBytes, toBytes) and list(handle).
-    dir_create(handle, ptr, length, onlyNew) {
-      return io.files?.create ? status(io.files.create(handle, view(ptr, length).slice(), onlyNew !== 0)) : -2;
+    dir_create(handle, ptr, length, how) {
+      return io.files?.create ? status(io.files.create(handle, view(ptr, length).slice(), how)) : -2;
+    },
+    dir_mode(handle, ptr, length) {
+      return io.files?.mode ? status(io.files.mode(handle, view(ptr, length).slice())) : -2;
     },
     dir_change(handle, ptr, length, change) {
       return io.files?.change ? status(io.files.change(handle, view(ptr, length).slice(), change)) : -2;

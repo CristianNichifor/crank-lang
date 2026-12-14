@@ -116,7 +116,10 @@ fn check_page(output: ref core_host.Stream, root: ref core_host.DirCap, page: []
     }
 }
 
-fn run(root: ref core_host.DirCap, output: ref core_host.Stream) -> Failure!Totals {
+fn run(files: ref core_host.DirCap, output: ref core_host.Stream) -> Failure!Totals {
+    // From here on there is no right to write.
+    let root = try dir.read_only(files)
+    defer dir.discard(move root)
     mut totals = Totals { pages: 0, links: 0, problems: 0 }
     mut space = system_allocator()
     mut walk = try dir.walk(mut space, dir.Hidden.Skip)

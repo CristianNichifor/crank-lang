@@ -1,7 +1,7 @@
 // Node adapter for the core.fs and core.dir host imports (HOST-ABI.md): paths
 // are raw bytes, handles are file descriptors, every failure is a negative status
 // that names its cause.
-import {openSync, readSync, writeSync, closeSync, fsyncSync, fstatSync, lstatSync, ftruncateSync, readdirSync, existsSync,
+import {openSync, readSync, writeSync, closeSync, fsyncSync, fchmodSync, fstatSync, lstatSync, ftruncateSync, readdirSync, existsSync,
   mkdirSync, rmdirSync, unlinkSync, renameSync, constants} from 'node:fs';
 
 // Node has no openat. On Linux /proc/self/fd/N names an open directory itself,
@@ -18,9 +18,9 @@ const failure = error => CAUSES[error.code] ?? FAILED;
 // The last name of a path in the open folder that holds it.
 const inside = (folder, name) => Buffer.concat([Buffer.from(`/proc/self/fd/${folder}/`), name]);
 
-function openName(folder, name, flags) {
+function openName(folder, name, flags, mode = 0o666) {
   const path = inside(folder, name);
-  try { return openSync(path, flags | O_NOFOLLOW, 0o666); } catch (error) {
+  try { return openSync(path, flags | O_NOFOLLOW, mode); } catch (error) {
     const cause = failure(error);
     try { if (cause !== EXISTS && lstatSync(path).isSymbolicLink()) return LINK; } catch { /* the first error is the cause */ }
     return cause;
@@ -70,24 +70,40 @@ export const nodeFiles = {
   },
   sync(handle) { try { fsyncSync(handle); return 0; } catch { return -1; } },
   close(handle) { try { closeSync(handle); return 0; } catch { return -1; } },
-  // Handle -1 with an empty path opens the working directory itself.
+  // An empty path opens the directory itself, afresh.
   openBeneath(handle, path, directory) {
-    if (openat && handle < 0 && !path.length && directory) {
-      try { return openSync('.', O_RDONLY | O_DIRECTORY); } catch (error) { return failure(error); }
+    if (openat && !path.length && directory) {
+      try { return openSync(handle < 0 ? '.' : `/proc/self/fd/${handle}/.`, O_RDONLY | O_DIRECTORY); } catch (error) { return failure(error); }
     }
     // Only a regular file opens; O_NONBLOCK keeps a FIFO from blocking before the check.
     return beneath(handle, path, (folder, name) => directory ? openName(folder, name, O_RDONLY | O_DIRECTORY)
       : checked(openName(folder, name, O_RDONLY | O_NONBLOCK), regular));
   },
-  // What is there already is emptied only once it is open and known to be a regular file.
-  create(handle, path, onlyNew) {
+  // how: 0 empties what is there, once it is open and known to be a regular file, 1 refuses it, and 512 plus
+  // permission bits does too and gives the new file exactly those.
+  create(handle, path, how) {
     return beneath(handle, path, (folder, name) => {
-      const opened = openName(folder, name, O_WRONLY | O_CREAT | (onlyNew ? O_EXCL : O_NONBLOCK));
-      return onlyNew ? opened : checked(opened, found => {
+      const opened = openName(folder, name, O_WRONLY | O_CREAT | (how ? O_EXCL : O_NONBLOCK), how < 512 ? 0o666 : 0o600);
+      if (opened >= 0 && how >= 512) {
+        try { fchmodSync(opened, how - 512); } catch (error) {
+          unlinkSync(inside(folder, name)); closeSync(opened);
+          return failure(error);
+        }
+      }
+      return how ? opened : checked(opened, found => {
         const refused = regular(found);
         if (!refused && found.size) ftruncateSync(opened, 0);
         return refused;
       });
+    });
+  },
+  // The permission bits of the regular file at path, or why there is none.
+  mode(handle, path) {
+    return beneath(handle, path, (folder, name) => {
+      try {
+        const found = lstatSync(inside(folder, name));
+        return found.isSymbolicLink() ? LINK : regular(found) || found.mode & 0o777;
+      } catch (error) { return failure(error); }
     });
   },
   // 0 makes a directory, 1 deletes a file, 2 an empty directory.

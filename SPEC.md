@@ -1301,7 +1301,7 @@ descriptor 2 under `--wasi`. Results that allocate take the allocator explicitly
 or a forwarded Allocator); there is no implicit allocator. The `write_stderr` intrinsic behind the stderr handle and
 `core.host.stream_handle` are reserved to `core.*` modules (E204).
 `Host.files` is a `DirCap`: the working directory of the process, with the rights to
-read (1) and write (2), which only shrink (`core.host.dir_read_only`). It opens
+read (1) and write (2), which only shrink (`core.dir.read_only`). It opens
 nothing and needs no `close`; `core.host.take_files(move host)` takes it out of the
 `Host` as a token of its own, which must then be consumed. `core:dir` works with it
 ("Directories"). No path given to it, and no link, leads out of that directory.
@@ -1417,8 +1417,13 @@ plain Crank and behaves the same on all four backends
 Directories. `core:dir` reads and changes what is beneath a directory held as a
 `core.host.DirCap`, a token like `FileCap` (private `handle: i32` and `rights: u32`,
 affine, E141 to construct). `Host.files` is one, `open_path` opens others. Nothing it
-offers reaches outside that directory:
+offers reaches outside that directory. That is said of names: a hard link or a bind
+mount beneath it leads to what it stands for, and a folder that another process moves
+away while it is open stays open and takes the program along.
 
+- `read_only(ref DirCap) -> fs.Error!DirCap` gives the same directory as a token of its own
+  that can only read, and so can all that is opened from it. A program that only reads
+  passes this one on; the stronger token stays with the caller.
 - `open_dir(ref DirCap, ref path.Path) -> fs.Error!DirCap` opens a directory beneath
   another, with the same rights.
 - `open_read(ref DirCap, ref path.Path) -> fs.Error!FileCap` opens an existing file with
@@ -1432,13 +1437,19 @@ offers reaches outside that directory:
   and closes; a crash in between leaves part of the bytes.
 - `replace_file(ref DirCap, ref path.Path, bytes: []u8) -> fs.Error!void` gives a file new
   contents in one step: at every moment, also after a crash, the path has all of the
-  old bytes or all of the new ones. It writes a new file `.crank-NNN.tmp` in the same
-  directory, syncs and closes it, renames it over the path and syncs the directory. A
+  old bytes or all of the new ones. It writes a new file `.crank-XXXXXXXX.tmp` (eight
+  hexadecimal digits, the first free number from one that the name and the contents decide)
+  in the same directory, syncs and closes it, renames it over the path and syncs the directory. A
   failure before the rename removes the new file and leaves the old one as it was; a
-  crash can leave a `.crank-NNN.tmp` behind. `SyncFailed` can also come after the
+  crash or a kill can leave the new file behind, whole or in part, with the permission bits
+  of the old one. No later call uses, deletes or fails because of such a file: a program
+  may delete it when no other one is replacing a file there. `SyncFailed` can also come after the
   rename: the new bytes are there, but may not last a power cut. The same holds, with no
-  failure, for a host that cannot sync a directory; `dir.sync` tells. The result is a new
-  file with the mode of a new file, and a link at the path is replaced, not followed.
+  failure, for a host that cannot sync a directory; `dir.sync` tells. Only a regular file
+  is replaced: a link fails with `SymbolicLink`, a directory with `IsDirectory` and anything else with
+  `NotRegularFile`. The new file has the nine permission bits of the old one from the moment it is
+  made, but not its owner, access lists or other hard links; where there was none it has the mode of a new file.
+  WASI can neither tell nor set permission bits, so there every result has the mode of a new file.
 - `create_dir`, `delete_file` and `delete_dir` (an empty one) take a path, and
   `rename(ref DirCap, from: ref path.Path, to: ref path.Path)` moves a file or directory
   beneath the same one, over an existing file or empty directory. They act on a link

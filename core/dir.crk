@@ -4,12 +4,13 @@ import "core:host"
 import "core:fs"
 import "core:owned_list"
 import "core:path"
+import "core:text" as core_text
 
 // Directories as capabilities: whoever holds a DirCap can read and write beneath
 // it and nowhere else. Names come as a parsed path.Path, which cannot spell a way
 // out, and the host follows no symbolic link, so the tree cannot hide one.
-// host.files is the working directory; host.dir_read_only takes the right to
-// write away. Like a FileCap, a DirCap must be consumed on every path: by close
+// host.files is the working directory; read_only gives a DirCap without the right
+// to write. Like a FileCap, a DirCap must be consumed on every path: by close
 // or discard. Every call fails with fs.Error.
 
 // Open the directory that a path of the host names, wherever it is: what the
@@ -32,6 +33,18 @@ fn open_beneath(dir: ref host.DirCap, text: []u8) -> fs.Error!host.DirCap {
     if handle < 0 { fail fs.cause(handle, fs.Error.OpenFailed) }
     return host.dir_from_handle(handle, host.dir_rights(dir))
 }
+
+// The same directory as a token of its own that can only read, and so can all that
+// is opened from it. Both are to be closed, in any order.
+export fn read_only(dir: ref host.DirCap) -> fs.Error!host.DirCap {
+    if !host.dir_can_read(dir) { fail fs.Error.NoReadRight }
+    if is_working(dir) { return host.dir_from_handle(host.dir_handle(dir), READ) }
+    let handle = host_dir_open(host.dir_handle(dir), "")
+    if handle < 0 { fail fs.cause(handle, fs.Error.OpenFailed) }
+    return host.dir_from_handle(handle, READ)
+}
+
+const READ: u32 = 1
 
 // Open an existing file for reading; use it through core.fs.
 export fn open_read(dir: ref host.DirCap, at: ref path.Path) -> fs.Error!host.FileCap {
@@ -57,12 +70,12 @@ export fn create(dir: ref host.DirCap, at: ref path.Path) -> fs.Error!host.FileC
 // Create a file for writing; AlreadyExists if the path names anything, a link
 // included, and what it names is untouched.
 export fn create_new(dir: ref host.DirCap, at: ref path.Path) -> fs.Error!host.FileCap {
-    return open_write(dir, path.as_bytes(at), 1)
+    return open_write(dir, path.as_bytes(at), ONLY_NEW)
 }
 
-fn open_write(dir: ref host.DirCap, text: []u8, only_new: i32) -> fs.Error!host.FileCap {
+fn open_write(dir: ref host.DirCap, text: []u8, how: i32) -> fs.Error!host.FileCap {
     if !host.dir_can_write(dir) { fail fs.Error.NoWriteRight }
-    let handle = host_dir_create(host.dir_handle(dir), text, only_new)
+    let handle = host_dir_create(host.dir_handle(dir), text, how)
     if handle < 0 { fail fs.cause(handle, fs.Error.OpenFailed) }
     return host.file_from_handle(handle, 2)
 }
@@ -88,9 +101,10 @@ fn failed(outcome: fs.Error!void) -> bool {
 
 // Give the file at this path new contents in one step that a crash cannot cut in
 // two: afterwards it has all of the old bytes or all of the new ones. The bytes go
-// to a new file beside it, .crank-000.tmp or the next free number, which is
-// written, synced, renamed over the old one, and the directory is synced. A
-// crash can leave that file behind. A failure of the last sync (SyncFailed) comes
+// to a new file beside it, .crank- and eight digits .tmp, which gets the
+// permission bits of the old one, is written, synced and renamed over it, and the
+// directory is synced. Only a regular file is replaced. A crash can leave the new
+// file behind; none is ever used again. A failure of the last sync (SyncFailed) comes
 // after the rename: the new contents are there, but may not last a power cut. The
 // same holds without a failure on a host that cannot sync a directory; dir.sync
 // tells (SyncUnsupported).
@@ -108,8 +122,12 @@ export fn replace_file(dir: ref host.DirCap, at: ref path.Path, bytes: []u8) -> 
 }
 
 fn replace_in(folder: ref host.DirCap, text: []u8, bytes: []u8) -> fs.Error!void {
-    mut spare = [14]u8 { '.', 'c', 'r', 'a', 'n', 'k', '-', '0', '0', '0', '.', 't', 'm', 'p' }
-    finish(try open_spare(folder, mut spare), bytes, true) catch |why| {
+    // From the start on, the new file is as private as the old one.
+    mut how = ONLY_NEW
+    let mode = host_dir_mode(host.dir_handle(folder), text)
+    if mode >= 0 { how = WITH_MODE + mode } else if mode != NOT_FOUND { fail fs.cause(mode, fs.Error.OpenFailed) }
+    mut spare = [19]u8 { '.', 'c', 'r', 'a', 'n', 'k', '-', '0', '0', '0', '0', '0', '0', '0', '0', '.', 't', 'm', 'p' }
+    finish(try open_spare(folder, mut spare, how, first_number(text, bytes)), bytes, true) catch |why| {
         let ignored = host_dir_change(host.dir_handle(folder), spare, DELETE_FILE)
         fail why
     }
@@ -128,20 +146,36 @@ fn sync_names(folder: ref host.DirCap) -> fs.Error!void {
     if status != 0 { fail fs.cause(status, fs.Error.SyncFailed) }
 }
 
-// A new file under the first free number; another writer has its own.
-fn open_spare(folder: ref host.DirCap, spare: mut []u8) -> fs.Error!host.FileCap {
-    for number in 0..1000 {
-        spare[7] = '0' + (number / 100) as u8
-        spare[8] = '0' + (number / 10 % 10) as u8
-        spare[9] = '0' + (number % 10) as u8
-        let file = open_write(folder, spare, 1) catch |why| {
-            if why == fs.Error.AlreadyExists { continue }
+// Where to start looking for a free number. The name and the last bytes decide, so
+// files that crashes left behind are seldom in the way.
+fn first_number(last: []u8, bytes: []u8) -> u32 {
+    mut from: usize = 0
+    if bytes.len > 4096 { from = bytes.len - 4096 }
+    return int.truncate(u32, core_text.hash_bytes_unstable(last) ^ core_text.hash_bytes_unstable(bytes[from..bytes.len]))
+}
+
+// A new file under the first free number from there on; another writer has its own.
+fn open_spare(folder: ref host.DirCap, spare: mut []u8, how: i32, first: u32) -> fs.Error!host.FileCap {
+    mut number = first
+    while true {
+        for place in 0..8 {
+            let digit = (number >> (28 - 4 * place) as u32 & 15) as u8
+            if digit < 10 { spare[7 + place] = '0' + digit } else { spare[7 + place] = 'a' + digit - 10 }
+        }
+        let file = open_write(folder, spare, how) catch |why| {
+            number = int.wrapping_add(number, 1)
+            if why == fs.Error.AlreadyExists and number != first { continue }
             fail why
         }
         return move file
     }
-    fail fs.Error.AlreadyExists
 }
+
+// The status of core.fs for a path that names nothing.
+const NOT_FOUND: i32 = -4
+const ONLY_NEW: i32 = 1
+// Plus the permission bits that the new file gets, whatever the umask.
+const WITH_MODE: i32 = 512
 
 const CREATE_DIR: i32 = 0
 const DELETE_FILE: i32 = 1

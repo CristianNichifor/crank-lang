@@ -38,10 +38,10 @@ def open_path(path, directory):
     return handle
 
 
-def open_name(folder, name, flags):
+def open_name(folder, name, flags, mode=0o666):
     """One name in an open folder, which is None for the working directory; a link is not followed."""
     try:
-        return os.open(name, flags | os.O_NOFOLLOW | os.O_CLOEXEC, 0o666, dir_fd=folder)
+        return os.open(name, flags | os.O_NOFOLLOW | os.O_CLOEXEC, mode, dir_fd=folder)
     except OSError as error:
         return LINK if error.errno != errno.EEXIST and has_type(name, folder, stat.S_IFLNK) else status(error)
 
@@ -89,20 +89,49 @@ def checked(handle, empty=False):
 
 
 def open_beneath(root, path, directory):
-    """Open path beneath root for reading. Root -1 with an empty path is the working directory."""
-    if root < 0 and not path and directory and SUPPORTED:
-        return open_path(b".", True)
+    """Open path beneath root for reading. An empty path is root itself, opened afresh."""
+    if not path and directory and SUPPORTED:
+        return open_name(None if root < 0 else root, b".", os.O_RDONLY | os.O_DIRECTORY)
     if directory:
         return beneath(root, path, lambda folder, name: open_name(folder, name, os.O_RDONLY | os.O_DIRECTORY))
     return beneath(root, path, lambda folder, name: checked(open_name(folder, name, os.O_RDONLY | os.O_NONBLOCK)))
 
 
-def create(root, path, only_new):
-    """A file for writing: a new one, or what is there, emptied once it is open and known to be a regular file."""
+EMPTY, ONLY_NEW, MODE = 0, 1, 512
+
+
+def create(root, path, how):
+    """A file for writing. EMPTY empties what is there, once it is open and known to be a regular file; ONLY_NEW refuses
+    it, and MODE plus permission bits does too and gives the new file exactly those."""
     flags = os.O_WRONLY | os.O_CREAT
-    if only_new:
+
+    def with_mode(folder, name):
+        handle = open_name(folder, name, flags | os.O_EXCL, 0o600)
+        if handle >= 0:
+            try:
+                os.fchmod(handle, how - MODE)
+            except OSError as error:
+                os.unlink(name, dir_fd=folder)
+                os.close(handle)
+                return status(error)
+        return handle
+    if how >= MODE:
+        return beneath(root, path, with_mode)
+    if how == ONLY_NEW:
         return beneath(root, path, lambda folder, name: open_name(folder, name, flags | os.O_EXCL))
     return beneath(root, path, lambda folder, name: checked(open_name(folder, name, flags | os.O_NONBLOCK), empty=True))
+
+
+def mode(root, path):
+    """The permission bits of the regular file at path, or why there is none."""
+    def look(folder, name):
+        try:
+            found = os.stat(name, dir_fd=folder, follow_symlinks=False).st_mode
+        except OSError as error:
+            return status(error)
+        return (LINK if stat.S_ISLNK(found) else DIRECTORY if stat.S_ISDIR(found) else stat.S_IMODE(found) & 0o777
+                if stat.S_ISREG(found) else NOT_REGULAR)
+    return beneath(root, path, look)
 
 
 def change(root, path, kind):

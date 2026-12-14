@@ -113,10 +113,18 @@ class SearchTests(unittest.TestCase):
                         **{b: ["node", call, self.folder / b, "__run", "text", place] for b in BACKENDS}}.items():
                     with self.subTest(name, place=place):
                         self.assertEqual(self.run_in(here, command), (0, f"{shown}:2:1: text\n", ""))
+            (there / "closed").write_text("text")
+            (there / "closed").chmod(0)
+            for place, why in (("../nothing", "no such file or directory"), ("../there/a.txt/b", "path is not a directory"), ("../there/closed", "permission denied")):
+                if place.endswith("closed") and os.geteuid() == 0: continue
+                with self.subTest("refused", place=place):
+                    found = self.run_in(here, [self.folder / "native/program", "text", place])
+                    self.assertEqual(found, (2, "", f"search: {place}: {why}\n"))
+            (there / "closed").unlink()
             for backend in BACKENDS:
                 with self.subTest(f"{backend}-wasi"):
                     self.assertEqual(self.run_in(here, self.wasi(backend, ["text", str(there)], here)),
-                                     (2, "", "search: the host gives the program no access to this path\n"))
+                                     (2, "", f"search: {there}: the host gives the program no access to this path\n"))
                     given = wasi_command(self.folder / f"{backend}-wasi/module.wasm", ["text", "/logs"], folder=there, guest="/logs")
                     self.assertEqual(self.run_in(here, given), (0, "/logs/a.txt:2:1: text\n", ""))
 

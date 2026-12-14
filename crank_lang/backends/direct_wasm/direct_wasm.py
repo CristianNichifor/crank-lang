@@ -37,7 +37,7 @@ from crank_lang.backends.c.native_freestanding import NO_TRAP_ARTIFACT, literal_
 from crank_lang.ir.call_count_sums import module_call_count_additions
 from crank_lang.ir.loop_accumulators import module_bounded_accumulator_operations
 
-IO_INTRINSICS = {"print", "read_stdin", "write_stdout", "write_stderr", "host_path_open", "host_file_sync", "host_dir_create", "host_dir_change", "host_dir_rename", "host_file_read", "host_file_write", "host_file_close", "host_stdin_read", "host_dir_open", "host_dir_open_file", "host_dir_list", "__time_monotonic_ns",
+IO_INTRINSICS = {"print", "read_stdin", "write_stdout", "write_stderr", "host_path_open", "host_file_sync", "host_dir_create", "host_dir_change", "host_dir_rename", "host_dir_mode", "host_file_read", "host_file_write", "host_file_close", "host_stdin_read", "host_dir_open", "host_dir_open_file", "host_dir_list", "__time_monotonic_ns",
                  "allocator_read_stdin", "allocator_read_file",
                  "os.args", "os.env"}
 FLOAT_FORMATTER_MODULE = "core.format_float"

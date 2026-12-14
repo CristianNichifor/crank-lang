@@ -1569,6 +1569,9 @@ class CBackend(NativeBoundsFacts):
                 handle=self.expr(args[0]); old=self.expr(args[1]); new=self.expr(args[2])
                 call=(f"uni_dir_rename({handle},{old}.data,{self.length(old,self.ty(args[1]))},"
                       f"{new}.data,{self.length(new,self.ty(args[2]))})")
+            elif name == "host_dir_mode":
+                handle=self.expr(args[0]); path=self.expr(args[1])
+                call=f"uni_dir_mode({handle},{path}.data,{self.length(path,self.ty(args[1]))})"
             elif name in {"host_dir_open", "host_dir_open_file"}:
                 handle=self.expr(args[0]); path=self.expr(args[1])
                 call=f"uni_dir_open({handle},{path}.data,{self.length(path,self.ty(args[1]))},{int(name == 'host_dir_open')})"

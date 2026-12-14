@@ -657,8 +657,22 @@ def run_command(folders):
     except KeyboardInterrupt:
         print("\nStopped.", file=sys.stderr); return 130
 
+def open_closed_streams():
+    """Put the null device where the caller closed a standard stream: the next file opened would get its
+    descriptor, and print would write into that file."""
+    for number, name in enumerate(("stdin", "stdout", "stderr")):
+        if getattr(sys, name) is None:
+            null = os.open(os.devnull, os.O_RDWR)
+            if null != number:
+                os.dup2(null, number)
+                os.close(null)
+            os.set_inheritable(number, True)
+            setattr(sys, name, open(number, "w" if number else "r"))
+
+
 def run():
     """Run the command line and exit with its status (the crank entry script calls this)."""
+    open_closed_streams()
     from crank_lang.tooling.compiler_profile import install_from_environment, phase
     # The outer CLI consumes the opt-in setting; subprocesses cannot overwrite it.
     try:

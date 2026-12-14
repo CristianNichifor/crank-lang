@@ -21,7 +21,7 @@ MONOTONIC_CLOCK = 1
 # The private host functions that WASI calls can serve.
 SERVED = frozenset({"write", "integer", "read", "write_bytes", "write_error", "monotonic_ns", "args", "env",
                     "path_open", "file_read", "file_write", "file_close", "file_sync",
-                    "dir_open", "dir_list", "dir_create", "dir_change", "dir_rename"})
+                    "dir_open", "dir_list", "dir_create", "dir_change", "dir_rename", "dir_mode"})
 
 
 def float_output_error():
@@ -186,6 +186,8 @@ __attribute__((import_module("env"), import_name("dir_change")))
 extern int uni_host_dir_change(int, const uni_u8 *, uni_u32, int);
 __attribute__((import_module("env"), import_name("dir_rename")))
 extern int uni_host_dir_rename(int, const uni_u8 *, uni_u32, const uni_u8 *, uni_u32);
+__attribute__((import_module("env"), import_name("dir_mode")))
+extern int uni_host_dir_mode(int, const uni_u8 *, uni_u32);
 """
 
 _C_REPLACEMENTS = (

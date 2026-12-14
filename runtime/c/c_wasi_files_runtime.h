@@ -161,16 +161,16 @@ static int uni_host_path_open(const uni_u8 *path, uni_u32 length, int directory)
     if (best<0) return UNI_FILE_NOT_GRANTED;
     return uni_wasi_open_path(best,path+used,length-(uni_u32)used,directory ? UNI_WASI_DIRECTORY : UNI_WASI_FILE,1);
 }
-/* An empty path opens the working directory itself, afresh, so that closing it
-   leaves the embedder's open. */
+/* An empty path opens the directory itself, afresh, so that closing it leaves
+   the one of the embedder open. */
 static int uni_host_dir_open(int dir, const uni_u8 *path, uni_u32 length, int directory) {
     int start=uni_wasi_root(dir);
     if (start<0) return UNI_FILE_UNAVAILABLE;
-    return uni_wasi_open_path(start,path,length,directory ? UNI_WASI_DIRECTORY : UNI_WASI_REGULAR,dir<0 && !length);
+    return uni_wasi_open_path(start,path,length,directory ? UNI_WASI_DIRECTORY : UNI_WASI_REGULAR,directory && !length);
 }
-static int uni_host_dir_create(int dir, const uni_u8 *path, uni_u32 length, int only_new) {
+static int uni_host_dir_create(int dir, const uni_u8 *path, uni_u32 length, int how) {
     int start=uni_wasi_root(dir);
-    return start<0 ? UNI_FILE_UNAVAILABLE : uni_wasi_open_path(start,path,length,only_new ? UNI_WASI_NEW : UNI_WASI_WRITE,0);
+    return start<0 ? UNI_FILE_UNAVAILABLE : uni_wasi_open_path(start,path,length,how ? UNI_WASI_NEW : UNI_WASI_WRITE,0);
 }
 /* Where the last name of a parsed path starts. */
 static uni_u32 uni_wasi_last(const uni_u8 *path, uni_u32 length) {
@@ -188,6 +188,14 @@ static int uni_host_dir_change(int dir, const uni_u8 *path, uni_u32 length, int 
     uni_u32 last=uni_wasi_last(path,length), count=length-last; const uni_u8 *name=path+last;
     return uni_wasi_changed(change==0 ? uni_wasi_path_create_directory(folder,name,count) : change==1
         ? uni_wasi_path_unlink_file(folder,name,count) : uni_wasi_path_remove_directory(folder,name,count),start,folder);
+}
+/* WASI tells no permission bits and sets none, so a regular file has 0. */
+static int uni_host_dir_mode(int dir, const uni_u8 *path, uni_u32 length) {
+    uni_u64 info[8]; int start=uni_wasi_root(dir), folder=start<0 ? UNI_FILE_UNAVAILABLE : uni_wasi_open_path(start,path,length,UNI_WASI_PARENT,0);
+    if (folder<0) return folder;
+    uni_u32 last=uni_wasi_last(path,length);
+    int cause=uni_wasi_path_filestat_get(folder,0,path+last,length-last,info);
+    return uni_wasi_changed(cause,start,folder)|(cause ? 0 : uni_wasi_refusal(UNI_WASI_WRITE,(int)(info[2]&0xff)));
 }
 static int uni_host_dir_rename(int dir, const uni_u8 *from, uni_u32 from_length, const uni_u8 *to, uni_u32 to_length) {
     int start=uni_wasi_root(dir), source=start<0 ? UNI_FILE_UNAVAILABLE : uni_wasi_open_path(start,from,from_length,UNI_WASI_PARENT,0);
