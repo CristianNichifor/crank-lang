@@ -23,7 +23,7 @@ with B001, "Public exports currently require scalar parameters/results". Every o
 | Explicit allocation and capabilities | **strong** | SPEC.md "Host capability tokens"; `--memory-limit` |
 | Syntax | **equal** | on one task: fewer tokens than Rust and Zig, more than Go and Python (docs/design/syntax-ergonomics.md, section 3) |
 | Run time against C | **equal on five of nine programs, behind on four** | 0.84x to 1.05x; sort 1.39x, group-by 1.43x, word-count 1.45x, json 1.90x (ROADMAP.md, one noisy CI run) |
-| Loops the CPU can do in parallel | **behind** | probe: three of five simple loops are not vectorised; C vectorises its versions of those three (section 2) |
+| Loops the CPU can do in parallel | **behind** | probe at a8dfd900: three of five simple loops are not vectorised; C vectorises its versions of those three. All five are since c2b6b394, native only (section 2) |
 | Crank calls C | **partly**: works for C written for it, not for most real headers | probe: section 5.2 |
 | C calls Crank | **behind every compared systems language** | probe: B001 for slices, records and errors |
 | Compile time | **behind** | probe: a 552-line application takes 1.9 s to check and 6.9 s for a cold release build (machine under load, one run; direction only) |
@@ -74,15 +74,17 @@ with B001, "Public exports currently require scalar parameters/results". Every o
 | Interop | Zig, Swift, C++ | Zig compiles C and reads its headers; Swift can implement a C header and gets safe slices from annotated pointers [6][7] | pinned objects, layout checks, callbacks, header check | exports carry numbers only; imports miss the commonest C types |
 
 **Vectorising probe.** Each module was built with `--release`, then `module.c` was compiled again with `clang -O3 -Rpass=loop-vectorize`.
-The C column is the same loop in C with the same flags, for the rows where it was run.
+The C column is the same loop in C with the same flags, for the rows where it was run. The last column is the repeat on
+2026-12-14 at c2b6b394, after length facts and bounded sums landed ([ideas-review-2026-12.md](ideas-review-2026-12.md),
+E1). Text elsewhere on this page that calls these loops scalar describes a8dfd900.
 
-| Loop | Crank | C | Cause |
-| --- | --- | --- | --- |
-| `for mut v in out { v = v * 3.0 }` | vectorised | not run | no checks left |
-| count newlines in `[]u8` | vectorised | not run | the counter is proved bounded |
-| `for i in 0..out.len { out[i] = left[i] * 3.0 + right[i] }` after two length asserts | **scalar** | vectorised | the index checks on `left` and `right` stay; the asserts are not used as facts |
-| sum of `[]i32` into `i32` | **scalar** | vectorised | overflow check on each step |
-| sum of `[]i32` into `i64` | **scalar** | vectorised | same, though it needs 2^32 elements to overflow |
+| Loop | Crank at a8dfd900 | C | Cause then | Crank at c2b6b394 |
+| --- | --- | --- | --- | --- |
+| `for mut v in out { v = v * 3.0 }` | vectorised | not run | no checks left | vectorised |
+| count newlines in `[]u8` | vectorised | not run | the counter is proved bounded | vectorised |
+| `for i in 0..out.len { out[i] = left[i] * 3.0 + right[i] }` after two length asserts | **scalar** | vectorised | the index checks on `left` and `right` stay; the asserts are not used as facts | **vectorised**: no index check is emitted |
+| sum of `[]i32` into `i32` | **scalar** | vectorised | overflow check on each step | **vectorised**; a checked copy runs when the sum might overflow |
+| sum of `[]i32` into `i64` | **scalar** | vectorised | same, though it needs 2^32 elements to overflow | **vectorised**; same checked copy |
 
 ## 3. What to take
 
