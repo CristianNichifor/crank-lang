@@ -211,7 +211,7 @@ class FakeCompilerTests(unittest.TestCase):
                         raise subprocess.CalledProcessError(1, command, stderr=name + " failed")
                     self.compile_ok(command, **kwargs)
                 def is_held(args):
-                    return len(args) == 3 and any(name in args[1].read_text() for name in held)
+                    return len(args) == 4 and any(name in args[2].read_text() for name in held)
                 pool = HeldPool(is_held)
                 with patch.object(native_build, "ThreadPoolExecutor", pool), \
                         patch.object(native_build, "wait", pool.wait), \

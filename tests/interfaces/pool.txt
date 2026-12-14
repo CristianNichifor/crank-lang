@@ -1,0 +1,26 @@
+pub error Error {
+    include mem.Error,
+    PoolFull = "pool full",
+    InvalidHandle = "invalid handle",
+}
+type Item(comptime T: Type) { slot: usize, value: T }
+type Slot { dense: usize, generation: u64, next_free: usize, occupied: bool, retired: bool }
+pub type Handle {
+    private pool_id: u64,
+    private slot: usize,
+    private generation: u64
+}
+pub type Pool(comptime T: Type) {
+    private pool_id: u64,
+    private items: Buffer(Item(T)),
+    private slots: Buffer(Slot),
+    private free_head: usize,
+    private count: usize
+}
+pub fn new(comptime T: Type) -> mem.Error!Pool(T)
+pub fn insert(comptime T: Type, pool: mut Pool(T), value: T) -> Error!Handle
+pub fn contains(comptime T: Type, pool: ref Pool(T), handle: Handle) -> bool
+pub fn get_ref(comptime T: Type, pool: ref Pool(T), handle: Handle) -> Error!ref T
+pub fn remove(comptime T: Type, pool: mut Pool(T), handle: Handle) -> Error!T
+pub fn replace(comptime T: Type, pool: mut Pool(T), handle: Handle, value: T) -> Error!T
+pub fn len(comptime T: Type, pool: ref Pool(T)) -> usize

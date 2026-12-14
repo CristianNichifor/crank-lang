@@ -36,7 +36,7 @@ from crank_lang.tooling.compiler_profile import phase
 from crank_lang.backends.c.native_freestanding import (build_freestanding_native, literal_count, proven_operator, reject_trap_site,
                                  reject_kernel_atomics, reject_kernel_providers)
 from crank_lang.backends.c.c_memory_limit import apply_memory_limit
-from crank_lang.backends.c import c_concurrent
+from crank_lang.backends.c import c_concurrent, compiler_process
 from crank_lang.backends.c.os_host import OS_HOST_C, uses_os_host
 from crank_lang.backends.shared.resource_profile import (MEMORY_ARTIFACT, PROFILE_ARTIFACT, WASM_PAGE_BYTES,
                               check_base_modules, emitted_profile, has_wasm_evidence, prepare_freestanding,
@@ -687,10 +687,12 @@ class CBackend(NativeBoundsFacts):
         # and out-of-line hash and compare calls. Growth is amortized, so the
         # extra call costs little.
         cache = self.__dict__.setdefault("_grows_storage", {})
-        if fn.value not in cache:
-            from crank_lang.semantics.arena_provenance import walk
-            cache[fn.value] = any(n.kind == "call" and self.ir.call_parts(n)[0] == "buffer_grow" for n in walk(fn))
+        if fn.value not in cache: cache[fn.value] = self.calls_growth(self.ir, fn)
         return cache[fn.value]
+    @staticmethod
+    def calls_growth(ir, fn):
+        from crank_lang.semantics.arena_provenance import walk
+        return any(n.kind == "call" and ir.call_parts(n)[0] == "buffer_grow" for n in walk(fn))
     SMALL_LEAF_NODES = 32
     def small_fallible_leaf(self, fn):
         """A fallible function calling no program function, with a small body."""
@@ -3511,11 +3513,14 @@ def _link_reusing(command, output, *, reusable):
     tool environment; the receipt pins the produced file's digest, so an
     edited or replaced output is linked again. Foreign inputs always relink.
     """
-    if not reusable:
-        return subprocess.run(command, check=True, capture_output=True, text=True, timeout=60)
     import os
-    from crank_lang.backends.c.native_build import TOOL_ENV, content_key, digest_file, write_atomic
+    from crank_lang.backends.c.native_build import (COMPILER_SECONDS, TOOL_ENV, compiler_limit, content_key, digest_file,
+                                                    write_atomic)
     dest = Path(command[command.index("-o") + 1])
+    def link():
+        with compiler_limit(f"linking {dest.name}"):
+            compiler_process.run(command, check=True, capture_output=True, text=True, timeout=COMPILER_SECONDS)
+    if not reusable: return link()
     compiler = Path(shutil.which(command[0]) or command[0]).resolve()
     linker = shutil.which("ld")
     key = content_key({"format": "unified.native-link.v1", "command": command,
@@ -3530,7 +3535,7 @@ def _link_reusing(command, output, *, reusable):
     except (OSError, ValueError, KeyError, TypeError):
         pass
     receipt_path.unlink(missing_ok=True)
-    subprocess.run(command, check=True, capture_output=True, text=True, timeout=60)
+    link()
     receipt_path.parent.mkdir(parents=True, exist_ok=True)
     write_atomic(receipt_path, json.dumps({"key": key, "output": digest_file(dest)}) + "\n")
     return None
@@ -3564,13 +3569,14 @@ class _WasmBuild:
         self.thread.start()
 
     def _spawn(self, command):
-        # subprocess.run, not Popen: a cancelled build lets the running step end
-        # (bounded by its timeout) and skips the rest, and tests that wrap
-        # subprocess.run see every Wasm command.
+        # A cancelled build lets the running step end (bounded by its timeout)
+        # and skips the rest.
         if self.stopped.is_set():
             raise RuntimeError("Wasm build cancelled")
-        return subprocess.run(command, stdin=subprocess.DEVNULL, check=True, capture_output=True,
-                              text=True, timeout=60, cwd=self.folder).stdout
+        from crank_lang.backends.c.native_build import COMPILER_SECONDS, compiler_limit
+        with compiler_limit("the Wasm module"):
+            return compiler_process.run(command, stdin=subprocess.DEVNULL, check=True, capture_output=True,
+                                        text=True, timeout=COMPILER_SECONDS, cwd=self.folder).stdout
 
     def _key(self):
         import os
@@ -3615,7 +3621,10 @@ class _WasmBuild:
             self.error = error
 
     def finish(self):
-        self.thread.join()
+        try: self.thread.join()
+        except KeyboardInterrupt:
+            compiler_process.stop_all()
+            raise
         if self.error is not None:
             raise self.error
 
@@ -3701,7 +3710,7 @@ def _build_artifacts(emitter, source, manifest, compiler, output, target, optimi
         run_foreign_header_probe(compiler, declarations, emitter.c_records, foreign_headers, output)
     # An optimized build records lines but no variables. Clang 22 keeps the value of
     # every variable it removes as an expression, and in a long function those grow
-    # with each step: 80 checked additions in a row took InstCombine 60 s, not 0.3 s.
+    # with each step: 80 checked additions in a row took InstCombine a minute, not 0.3 s.
     common=[compiler,"-std=c11",*(["-O2","-gline-tables-only"] if optimize else ["-O0","-g"]),"-ffp-contract=off","-fno-fast-math","-Wall","-Werror","-Wno-unused-variable","-Wno-unused-function",
             "-Wno-infinite-recursion",str(cfile)]  # E712 reports these at the source, on every backend
     artifacts=[cfile,output/"module.h",output/"module.json",output/"module.ir.json",output/"module.layouts.json"]
@@ -3729,9 +3738,10 @@ def _build_artifacts(emitter, source, manifest, compiler, output, target, optimi
         if memory_limit is not None:
             # A sizing link: wasm-ld's default initial memory is the stack and
             # static data rounded up to pages, which the heap reserve adds to.
-            with phase("Clang Wasm compile/link"):
-                subprocess.run([*wasm_command, "-o", str(wasm_dest)], check=True,
-                               capture_output=True, text=True, timeout=60, cwd=output)
+            from crank_lang.backends.c.native_build import COMPILER_SECONDS, compiler_limit
+            with phase("Clang Wasm compile/link"), compiler_limit("the Wasm module"):
+                compiler_process.run([*wasm_command, "-o", str(wasm_dest)], check=True,
+                                     capture_output=True, text=True, timeout=COMPILER_SECONDS, cwd=output)
             wasm_memory_pages = memory_limit_pages(memory_limit, wasm_initial_pages(wasm_dest.read_bytes()))
         if wasm_memory_pages is not None:
             size = wasm_memory_pages * WASM_PAGE_BYTES
@@ -3746,7 +3756,8 @@ def _build_artifacts(emitter, source, manifest, compiler, output, target, optimi
             artifacts.extend(_build_native(emitter, source, manifest, compiler, output, target, optimize,
                                            common, native_artifact, debug_dir, native_lto, foreign_objects,
                                            foreign_inputs, target_cpu, foreign_bitcode, bitcode_pin, libraries))
-    except BaseException:
+    except BaseException as error:
+        if isinstance(error, KeyboardInterrupt): compiler_process.stop_all()
         if wasm_build is not None:
             wasm_build.cancel()
         raise
