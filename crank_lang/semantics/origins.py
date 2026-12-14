@@ -600,17 +600,17 @@ class Origins:
             return {TEMPORARY}
         if kind == "record" and self.view_record(node.attrs["resolved"]):
             # Fields run in written order; a later one cannot write what an earlier view borrows.
-            roots, written, viewed = set(), {}, set()
+            roots, written, viewed, apart = set(), {}, {}, node.attrs.get("apart_fields", ())
             fields = {field.value: field.attrs for field in self.ir.records[node.attrs["resolved"].name].children}
             for name, value in node.attrs["fields"].items():
                 found = self.expression(value, borrowed | roots, exclusive)
                 mutable = fields[name]["type"].name == "slice" and fields[name]["mutable"]
                 if mutable: self.require_writable_redirect(value)
                 if fields[name]["type"].name == "slice" or self.view_value(fields[name]["type"]):
-                    self.check_fields(found, viewed if mutable else set().union(*written.values()), value)
+                    others = {**written, **viewed} if mutable else written
+                    self.check_fields(found, set().union(*(held for other, held in others.items() if (name, other) not in apart)), value)
                     roots |= found
-                    if mutable: written[name] = found
-                    else: viewed |= found
+                    (written if mutable else viewed)[name] = found
             self.field_writes[id(node)] = written
             return roots or {TEMPORARY}
         if kind == "record":
@@ -623,11 +623,13 @@ class Origins:
         return roots if fields is None else set().union(*fields.values())
 
     def check_fields(self, roots, others, node):
-        """A record that can write storage through one field holds no read-only view of it in another."""
+        """Storage that a record can write through one field is behind no other field of it. So two
+        fields of any record are apart, for the tasks that get one each (task_loans.py) as well."""
         shared = sorted(self.info[root]["name"] for root in roots & others if root >= 0)
         if self.enforce and shared:
-            self.fail("E172", f"One field of this record could write {shared[0]} while another one views it", node,
-                      "Keep the view in a local of its own, or copy what it shows.")
+            self.fail("E172", f"Two fields of this record would reach {shared[0]}, and one of them can write it", node,
+                      f"Give each field a range of its own, as in {shared[0]}[0..n] and {shared[0]}[n..], with let n. "
+                      "Or keep one view in a local, or copy what it shows.")
 
     def lends_itself(self, function, index):
         # A view-carrying ref argument may lend a view of its own storage, not only

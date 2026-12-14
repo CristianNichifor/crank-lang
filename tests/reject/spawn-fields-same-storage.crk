@@ -1,0 +1,16 @@
+// expect: E172
+// Two tasks would write the same storage, each through a field of its own.
+type Pair { left: mut []i64, right: mut []i64 }
+fn fill(part: mut []i64, v: i64) { for i in 0..part.len { part[i] = part[i] + v } }
+fn run(executor: task.Executor, pair: mut Pair) -> task.Error!void {
+    try task_scope tasks = task.scope(executor, task.Policy.join_all) {
+        let a = try spawn tasks, fill(mut pair.left, 1)
+        let b = try spawn tasks, fill(mut pair.right, 2)
+    }
+}
+fn main(host: Host) -> task.Error!void {
+    mut values = [400]i64 { repeat 0 }
+    mut pair = Pair { left: values[0..400], right: values[0..400] }
+    try run(task.parallel(host), mut pair)
+    print(values[0], values[3999])
+}
