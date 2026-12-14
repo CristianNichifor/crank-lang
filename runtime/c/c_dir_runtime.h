@@ -14,16 +14,19 @@ __attribute__((import_module("env"), import_name("dir_change")))
 extern int uni_host_dir_change(int, const uni_u8 *, uni_u32, int);
 __attribute__((import_module("env"), import_name("dir_rename")))
 extern int uni_host_dir_rename(int, const uni_u8 *, uni_u32, const uni_u8 *, uni_u32);
+__attribute__((import_module("env"), import_name("dir_mode")))
+extern int uni_host_dir_mode(int, const uni_u8 *, uni_u32);
 #elif defined(_WIN32)
 #error "core:dir is not supported on Windows: it needs openat"
 #else
 #include <dirent.h>
 #include <sys/stat.h>
-static int uni_dir_at(int dir, const char *name, int flags) {
+static int uni_dir_made(int dir, const char *name, int flags, int mode) {
     int handle;
-    do handle=openat(dir,name,O_CLOEXEC|flags,0666); while (handle<0 && errno==EINTR);
-    return handle;
+    do handle=openat(dir,name,O_CLOEXEC|flags,mode); while (handle<0 && errno==EINTR);
+    return uni_file_above(handle);
 }
+static int uni_dir_at(int dir, const char *name, int flags) { return uni_dir_made(dir,name,flags,0666); }
 /* dir -1 is the process's working directory. */
 static int uni_dir_start(int dir) { return dir<0 ? AT_FDCWD : dir; }
 static void uni_dir_leave(int dir, int folder) { if (folder!=uni_dir_start(dir)) close(folder); }
@@ -58,11 +61,11 @@ static int uni_dir_walk(int dir, const uni_u8 *path, uni_u32 length, int *folder
         current=next; start+=count+1;
     }
 }
-/* An empty path opens the working directory itself. */
+/* An empty path opens the directory itself, afresh. */
 static int uni_host_dir_open(int dir, const uni_u8 *path, uni_u32 length, int directory) {
     char name[UNI_DIR_NAME]; struct stat info; int folder;
-    if (dir<0 && !length && directory) {
-        int root=uni_dir_at(AT_FDCWD,".",O_RDONLY|O_DIRECTORY);
+    if (!length && directory) {
+        int root=uni_dir_at(uni_dir_start(dir),".",O_RDONLY|O_DIRECTORY);
         return root<0 ? uni_file_failure(errno) : root;
     }
     int status=uni_dir_walk(dir,path,length,&folder,name);
@@ -76,20 +79,34 @@ static int uni_host_dir_open(int dir, const uni_u8 *path, uni_u32 length, int di
     uni_dir_leave(dir,folder);
     return status ? status : handle;
 }
-/* how: 0 empties what is there, 1 refuses it, 2 writes at its end. Only O_EXCL or a
-   file that is open and regular: it is emptied after that check, not by O_TRUNC. */
+/* how: 0 empties what is there, 1 refuses it, 2 writes at its end, and UNI_DIR_MODE plus
+   permission bits refuses too and gives the new file exactly those bits. Only O_EXCL or a file that is
+   open and regular: it is emptied after that check, not by O_TRUNC. */
+#define UNI_DIR_MODE 512
 static int uni_host_dir_create(int dir, const uni_u8 *path, uni_u32 length, int how) {
     char name[UNI_DIR_NAME]; struct stat info; int folder, status=uni_dir_walk(dir,path,length,&folder,name);
     if (status) return status;
-    int handle=uni_dir_at(folder,name,O_WRONLY|O_CREAT|O_NOFOLLOW|(how==1 ? O_EXCL : how==2 ? O_NONBLOCK|O_APPEND : O_NONBLOCK));
+    int handle=uni_dir_made(folder,name,O_WRONLY|O_CREAT|O_NOFOLLOW|(how==2 ? O_NONBLOCK|O_APPEND : how ? O_EXCL : O_NONBLOCK),how>=UNI_DIR_MODE ? 0600 : 0666);
     if (handle<0) status=uni_dir_failure(folder,name,errno);
-    else if (how!=1) {
+    else if (!how || how==2) {
         status=fstat(handle,&info) ? UNI_FILE_FAILED : !S_ISREG(info.st_mode) ? UNI_FILE_NOT_REGULAR
             : !how && info.st_size && ftruncate(handle,0) ? UNI_FILE_FAILED : 0;
         if (status) close(handle);
+    } else if (how>=UNI_DIR_MODE && fchmod(handle,(mode_t)(how-UNI_DIR_MODE))) {
+        status=uni_file_failure(errno);
+        unlinkat(folder,name,0); close(handle);
     }
     uni_dir_leave(dir,folder);
     return status ? status : handle;
+}
+/* The permission bits of the regular file at path, or why there is none. */
+static int uni_host_dir_mode(int dir, const uni_u8 *path, uni_u32 length) {
+    char name[UNI_DIR_NAME]; struct stat info; int folder, status=uni_dir_walk(dir,path,length,&folder,name);
+    if (status) return status;
+    status=fstatat(folder,name,&info,AT_SYMLINK_NOFOLLOW) ? uni_file_failure(errno) : S_ISLNK(info.st_mode) ? UNI_FILE_LINK
+        : S_ISDIR(info.st_mode) ? UNI_FILE_DIRECTORY : !S_ISREG(info.st_mode) ? UNI_FILE_NOT_REGULAR : (int)(info.st_mode&0777);
+    uni_dir_leave(dir,folder);
+    return status;
 }
 /* change: 0 makes a directory, 1 deletes a file, 2 an empty directory. Like a
    rename, it acts on the name, so a link in the last place is never followed. */
@@ -155,6 +172,9 @@ static int uni_dir_create(uni_i32 dir, const uni_u8 *path, uni_u64 length, int h
 }
 static int uni_dir_change(uni_i32 dir, const uni_u8 *path, uni_u64 length, int change) {
     return length>0xffffffffULL ? UNI_FILE_INVALID_PATH : uni_host_dir_change(dir,path,(uni_u32)length,change);
+}
+static int uni_dir_mode(uni_i32 dir, const uni_u8 *path, uni_u64 length) {
+    return length>0xffffffffULL ? UNI_FILE_INVALID_PATH : uni_host_dir_mode(dir,path,(uni_u32)length);
 }
 static int uni_dir_rename(uni_i32 dir, const uni_u8 *from, uni_u64 from_length, const uni_u8 *to, uni_u64 to_length) {
     if (from_length>0xffffffffULL || to_length>0xffffffffULL) return UNI_FILE_INVALID_PATH;

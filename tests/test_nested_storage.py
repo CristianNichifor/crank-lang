@@ -23,8 +23,8 @@ def chain(n, top_down=False):
 
 
 def use(*types):
-    body = " ".join(f"let r{i} = try buffer_reserve({ty}, 0)" for i, ty in enumerate(types))
-    return f"fn main() -> Error!void {{ {body} return }}\n"
+    body = " ".join(f"let r{i} = try buffer_reserve({ty}, mut heap, 0)" for i, ty in enumerate(types))
+    return f"fn main() -> Error!void {{ mut heap = system_allocator() {body} return }}\n"
 
 
 def codes(source):

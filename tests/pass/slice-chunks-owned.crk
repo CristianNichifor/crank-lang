@@ -2,7 +2,8 @@ import "core:views"
 
 // The pieces are read straight out of a Buffer's storage.
 test "pieces of a buffer are views of its storage" {
-    mut data = try buffer(i32, 7)
+    mut heap = system_allocator()
+    mut data = try buffer(i32, mut heap, 7)
     for i in 0..7 { data[i] = (i + 1) as i32 }
     mut total: i32 = 0
     mut count = 0

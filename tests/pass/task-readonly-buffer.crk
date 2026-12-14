@@ -1,0 +1,29 @@
+// A function that reads a lent buffer, which C gets as two words, and spawns tasks.
+import "base:mem"
+
+fn filled(count: usize, seed: u8) -> mem.Error!Buffer(u8) {
+    mut heap = system_allocator()
+    mut bytes = try buffer(u8, mut heap, count)
+    for i in 0..count { bytes[i] = seed }
+    return move bytes
+}
+
+fn both(sizes: ref Buffer(usize)) -> mem.Error!i64 {
+    mut sum: i64 = 0
+    try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
+        let a = try spawn tasks, filled(sizes[0], 1 as u8)
+        let b = try spawn tasks, filled(sizes[1], 2 as u8)
+        let left = try task.join(move a)
+        let right = try task.join(move b)
+        sum = (left.len as i64) + (right[0] as i64)
+    }
+    return sum + sizes.len as i64
+}
+
+fn main() -> mem.Error!void {
+    mut heap = system_allocator()
+    mut sizes = try buffer(usize, mut heap, 2)
+    sizes[0] = 5
+    sizes[1] = 6
+    print(try both(ref sizes))
+}

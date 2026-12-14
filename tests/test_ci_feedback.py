@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from unittest.mock import patch
 
@@ -134,16 +135,21 @@ os.write(2,b'E'*131072+b'last-err\\n')
         descendant = "import os,time;from pathlib import Path;Path('descendant.pid').write_text(str(os.getpid()));print('descendant ready',flush=True);time.sleep(60)"
         code = f"import subprocess,sys;subprocess.Popen([sys.executable,'-u','-c',{descendant!r}]);print('leader exits',flush=True)"
         try:
+            started = time.monotonic()
             result = self.run_child(code, timeout=1.5)
             self.assertEqual(result.returncode, 124)
             self.assertEqual(result.child_returncode, 0)
             self.assertTrue(result.timed_out)
             self.assertTrue(pidfile.exists(), 'descendant never reached probe')
             pid = int(pidfile.read_text())
-            status = Path(f'/proc/{pid}/status')
-            if status.exists():
-                state = next(line for line in status.read_text().splitlines() if line.startswith('State:'))
-                self.assertIn('Z', state, 'descendant survived process-group timeout')
+            # The kill is sent, not yet done, when run_child returns.
+            def alive():
+                try: return '\nState:\tZ' not in Path(f'/proc/{pid}/status').read_text()
+                except (FileNotFoundError, ProcessLookupError): return False
+            limit = time.monotonic() + 5
+            while alive() and time.monotonic() < limit: time.sleep(0.01)
+            self.assertFalse(alive(), 'descendant survived process-group timeout')
+            self.assertLess(time.monotonic() - started, 50, 'descendant ended by itself')
             self.assertIn(b'leader exits\n', self.out_log.read_bytes())
             self.assertIn(b'descendant ready\n', self.out_log.read_bytes())
         finally:

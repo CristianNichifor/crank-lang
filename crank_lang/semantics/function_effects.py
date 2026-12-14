@@ -6,7 +6,7 @@ resource effects. Unknown syntax and calls fail closed.
 """
 from collections import defaultdict, deque
 
-from crank_lang.frontend.frontend import Node, Ty, expression_children, NUMERIC_INTRINSICS, TRAPPING_NUMERIC_INTRINSICS
+from crank_lang.frontend.frontend import ALLOCATOR_FORMS, ALLOCATOR_NAMES, Node, Ty, expression_children, NUMERIC_INTRINSICS, TRAPPING_NUMERIC_INTRINSICS
 from crank_lang.semantics.drop_calls import DropCalls
 from crank_lang.semantics.ownership import owns
 
@@ -17,12 +17,12 @@ _KNOWN_NODES = frozenset({
     'member', 'index', 'slice', 'deref', 'cast', 'enum_is', 'enum_take',
     'enum_borrow', 'param',
 })
-_IO = frozenset({'print', 'read_stdin', 'write_stdout', 'write_stderr', 'host_path_open', 'host_file_sync', 'host_dir_create', 'host_dir_change', 'host_dir_rename', 'host_file_read', 'host_file_read_at', 'host_file_write', 'host_file_close', 'host_stdin_read', 'host_dir_open', 'host_dir_open_file', 'host_dir_list',
+_IO = frozenset({'print', 'read_stdin', 'write_stdout', 'write_stderr', 'host_path_open', 'host_file_sync', 'host_dir_create', 'host_dir_change', 'host_dir_rename', 'host_dir_mode', 'host_file_read', 'host_file_read_at', 'host_file_write', 'host_file_close', 'host_stdin_read', 'host_dir_open', 'host_dir_open_file', 'host_dir_list',
                  'allocator_read_stdin', 'allocator_read_file', 'os.args', 'os.env', 'IO'})
 _STATE_OBSERVATION = frozenset({'identity_token', 'live_allocations', '__time_monotonic_ns'})
 _ALLOCATE = frozenset({'buffer_reserve', 'buffer_fill', 'clone', 'bytebuf_with_capacity', 'bytebuf_with_capacity_in',
                        'read_stdin', 'slab_reserve', 'slab_push', 'buffer', 'arena', 'arena_from_slice', 'arena_from_address', 'native_allocator',
-                       'system_allocator', 'allocator_reserve',
+                       'system_allocator', *ALLOCATOR_FORMS.values(),
                        'allocator_bytebuf_with_capacity', 'arena_reserve',
                        'allocator_read_stdin', 'allocator_read_file', 'os.args', 'os.env',
                        'buffer_push', 'buffer_grow', 'buffer_append', 'buffer_replace',
@@ -30,7 +30,7 @@ _ALLOCATE = frozenset({'buffer_reserve', 'buffer_fill', 'clone', 'bytebuf_with_c
                        'bytebuf_append_slice'})
 _RELEASE = frozenset({'buffer_pop', 'buffer_replace', 'buffer_swap_remove',
                       'bytebuf_clear', 'arena_reset'})
-_ALLOCATOR_MUTATION = frozenset({'bytebuf_with_capacity_in', 'slab_push', 'slab_clear', 'allocator_reserve', 'allocator_bytebuf_with_capacity',
+_ALLOCATOR_MUTATION = frozenset({'bytebuf_with_capacity_in', 'slab_push', 'slab_clear', *ALLOCATOR_FORMS.values(), 'allocator_bytebuf_with_capacity',
                                  'allocator_read_stdin', 'allocator_read_file', 'os.args', 'os.env',
                                  'arena_reserve', 'arena_reset', 'buffer_push',
                                  'buffer_pop', 'buffer_grow', 'buffer_append', 'buffer_replace',
@@ -41,7 +41,7 @@ _KNOWN_INTRINSICS = frozenset({'slab_reserve', 'slab_push', 'slab_clear',
     'live_allocations', 'buffer_capacity', 'bytebuf_len', 'bytebuf_capacity',
     'closure_env_address', 'closure_env_read',
     'arena', 'arena_from_slice', 'arena_from_address', 'arena_reserve', 'arena_remaining', 'arena_reset',
-    'native_allocator', 'system_allocator', 'allocator_reserve',
+    'native_allocator', 'system_allocator',
     'allocator_bytebuf_with_capacity', 'buffer_push', 'buffer_pop', 'buffer_grow', 'buffer_append',
     'buffer_replace', 'buffer_swap_remove', 'buffer_swap', 'bytebuf_reserve',
     'bytebuf_append_slice', 'bytebuf_clear', 'bytebuf_into_bytes', 'id_index',
@@ -139,7 +139,7 @@ def compute_function_effects(ir):
                     reasons.add('intrinsic-may-trap:' + target)
                     if target in _IO: flags['may_io'] = True; reasons.add('io:' + target)
                     if target in _STATE_OBSERVATION: flags['may_mutable_state'] = True; reasons.add('state-observation:' + target)
-                    if target in _ALLOCATE: flags['may_allocate'] = True; reasons.add('allocation:' + target)
+                    if target in _ALLOCATE: flags['may_allocate'] = True; reasons.add('allocation:' + ALLOCATOR_NAMES.get(target, target))
                     if target in _RELEASE or target in _ALLOCATOR_MUTATION:
                         flags['may_release'] = True; reasons.add('release:' + target)
                     if target in _ALLOCATOR_MUTATION: flags['may_allocator_mutation'] = True; reasons.add('allocator-mutation:' + target)

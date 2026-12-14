@@ -16,7 +16,7 @@ fn equal_key(a: i32, b: i32) -> bool { return a == b }
 keypolicy IntKey(i32) { hash: hash_key, equal: equal_key }
 
 fn key(byte: u8) -> [1]u8 { return [1]u8 {byte} }
-fn filled(count: usize, value: i32) -> Error!Buffer(i32) { return try buffer_fill(count, value) }
+fn filled(count: usize, value: i32) -> Error!Buffer(i32) { mut heap = system_allocator() return try buffer_fill(mut heap, count, value) }
 
 // Drops print 1 and 3 when replaced, then 2 and 4 with the maps.
 fn drops() -> Error!void {

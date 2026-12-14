@@ -12,7 +12,8 @@ fn recursive_b(values: []i32, depth: i32) -> []i32 {
 fn zero(values: []i32) -> []i32 { return values[0..0] }
 fn inspect(data: []i32) { assert(data.len == 2) }
 fn deferred() -> mem.Error!void {
-    let data = try buffer(i32, 2)
+    mut heap = system_allocator()
+    let data = try buffer(i32, mut heap, 2)
     let borrowed = view(data)
     defer inspect(borrowed)
     if true {
@@ -21,7 +22,8 @@ fn deferred() -> mem.Error!void {
     }
 }
 fn temporary() -> mem.Error!void {
-    inspect(try buffer(i32, 2))
+    mut heap = system_allocator()
+    inspect(try buffer(i32, mut heap, 2))
     assert(live_allocations() == 0)
 }
 fn main() {}

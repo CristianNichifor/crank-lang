@@ -57,7 +57,7 @@ class GenericFunctionTests(unittest.TestCase):
             (IDENTITY, 'fn f(x:Buffer(u8)) { let y=keep(Buffer(u8),move x) }', ('E160',)),
             ('fn rem(comptime T:Type,x:T,y:T)->T{return x%y}',
              'fn f(){let x=rem(f64,3.0,2.0)}', ('E103',)),
-            ('import "base:mem"\nerror Error { include mem.Error }\nfn fill(comptime T:Type,x:T)->Error!void{let b=try buffer_fill(1,x) return}',
+            ('import "base:mem"\nerror Error { include mem.Error }\nfn fill(comptime T:Type,x:T)->Error!void{ mut heap = system_allocator() let b=try buffer_fill(mut heap,1,x) return}',
              'fn f()->Error!void{try fill([]u8,view("invalid")) return}', ('E122',)),
             ('type Bin(comptime A:Type){items:[2]A}\n'
              'fn bad_view(comptime T:Type,b:Bin(T))->[]T{return b.items}',
@@ -139,17 +139,16 @@ export extern "C" fn sample()->i32 { if yes() {return read()} return 0 }''',
             self.assertIn(diagnostics[0].code, ('E102','E130','E204'))
             self.assertEqual(Path(diagnostics[0].token.file).name, 'library.crk')
 
-    def test_function_and_data_budgets_are_separate_and_cache_hits_are_free(self):
+    def test_repeated_uses_share_one_copy_of_function_and_data(self):
         def unit(count):
             lines = [BOX, 'fn touch(comptime T:Type,x:Box(T)){}']
             for i in range(count):
                 lines.append(f'type Item{i} {{}}')
                 lines.append(f'fn use{i}(x:Box(Item{i})){{touch(Item{i},x) touch(Item{i},x)}}')
             return '\n'.join(lines)
-        ir = lower(self.checked(unit(256)))
-        self.assertEqual(len(ir.functions), 512)
-        self.assertEqual(sum('display_name' in r.attrs for r in ir.records.values()), 256)
-        self.assertEqual(self.diagnostic(unit(257)).code, 'E183')
+        ir = lower(self.checked(unit(300)))
+        self.assertEqual(len(ir.functions), 600)
+        self.assertEqual(sum('display_name' in r.attrs for r in ir.records.values()), 300)
 
     def test_unused_symbolic_data_consume_no_concrete_instances(self):
         definitions = '\n'.join(f'fn unused{i}(comptime T:Type, x:Box(T)){{}}' for i in range(257))
@@ -186,7 +185,7 @@ export extern "C" fn sample()->i32 { if yes() {return read()} return 0 }''',
 
     def test_fixed_buffer_owner_rejections_require_concrete_specialization(self):
         for body in (
-            'import "base:mem"\nfn bad(x:Owner)->mem.Error!void {let b=try fixed_buffers.filled(Owner,2,move x) return}',
+            'import "base:mem"\nfn bad(x:Owner)->mem.Error!void { mut heap=system_allocator() let b=try fixed_buffers.filled(Owner,mut heap, 2,move x) return}',
             'fn bad(b:mut fixed_buffers.FixedBuffer(Owner))->fixed_buffers.Error!Owner {return fixed_buffers.get(Owner,mut b,0)}',
         ):
             with self.subTest(body=body), tempfile.TemporaryDirectory() as temp:
@@ -198,14 +197,15 @@ export extern "C" fn sample()->i32 { if yes() {return read()} return 0 }''',
                     lower(checker)
                 self.assertEqual(err.exception.diagnostic.code, 'E122')
 
-    def test_base_and_specialization_share_total_data_budget(self):
+    def test_base_and_specialization_share_data_instances(self):
         base = BOX + '\n'.join(f'type Item{i} {{}} fn use{i}(x:Box(Item{i})){{}}'
                                for i in range(255))
         body = 'fn make(comptime T:Type, x:T){let b=Box(T){value:x}}'
         src = base + '\n' + body + '\nfn main(){make(Item0,Item0{}) make(bool,true)}'
         ir = lower(self.checked(src))
         self.assertEqual(sum('display_name' in r.attrs for r in ir.records.values()), 256)
-        self.assertEqual(self.diagnostic(src + '\nfn extra(){make(i32,1)}').code, 'E183')
+        ir = lower(self.checked(src + '\nfn extra(){make(i32,1) make(bool,false)}'))
+        self.assertEqual(sum('display_name' in r.attrs for r in ir.records.values()), 257)
 
     def test_runtime_ir_contains_only_concrete_types_and_function_operands(self):
         ir = lower(self.checked(BOX + REPLY + """

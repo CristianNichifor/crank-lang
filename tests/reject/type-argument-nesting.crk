@@ -1,0 +1,3 @@
+// expect: E183
+fn f(comptime T: Type) -> usize { return 1 }
+fn main() { print(f(Buffer(Buffer(Buffer(Buffer(Buffer(Buffer(Buffer(Buffer(Buffer(Buffer(Buffer(Buffer(Buffer(Buffer(Buffer(Buffer(Buffer(Buffer(Buffer(Buffer(Buffer(Buffer(Buffer(Buffer(Buffer(Buffer(Buffer(Buffer(Buffer(Buffer(Buffer(Buffer(Buffer(Buffer(Buffer(Buffer(Buffer(Buffer(Buffer(Buffer(Buffer(Buffer(Buffer(Buffer(Buffer(Buffer(Buffer(Buffer(Buffer(Buffer(Buffer(Buffer(Buffer(Buffer(Buffer(Buffer(Buffer(Buffer(Buffer(Buffer(Buffer(Buffer(Buffer(Buffer(Buffer(i32))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))) }

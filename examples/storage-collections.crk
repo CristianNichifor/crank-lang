@@ -45,7 +45,8 @@ fn levels() -> Error!i32 {
 }
 
 fn legacy() -> Error!i32 {
-    mut data = try buffer(u8, 2)
+    mut heap = system_allocator()
+    mut data = try buffer(u8, mut heap, 2)
     data[0] = 4
     data[1] = 5
     assert_eq(buffer_capacity(data), 2)

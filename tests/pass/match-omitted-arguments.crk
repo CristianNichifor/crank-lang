@@ -50,7 +50,7 @@ fn pick(comptime T: Type, value: Maybe(T), fallback: T) -> T {
         Maybe.Some(inner) { return move inner }
     }
 }
-fn zeros(count: usize) -> mem.Error!Buffer(i32) { return buffer(i32, count) }
+fn zeros(count: usize) -> mem.Error!Buffer(i32) { mut heap = system_allocator() return buffer(i32, mut heap, count) }
 fn owned() -> mem.Error!usize {
     let some = Maybe(Buffer(i32)).Some(try zeros(3))
     let none = Maybe(Buffer(i32)).None

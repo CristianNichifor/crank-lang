@@ -24,6 +24,7 @@ WASI_FILE_IMPORTS = {
     "dir_create": {**_OPENS, "fd_filestat_set_size": (("i32", "i64"), "i32")},
     "dir_change": {**_OPENS, "path_create_directory": _NAME_CALL, "path_unlink_file": _NAME_CALL, "path_remove_directory": _NAME_CALL},
     "dir_rename": {**_OPENS, "path_rename": (("i32",) * 6, "i32")},
+    "dir_mode": _OPENS,
     "dir_list": {"fd_readdir": (("i32", "i32", "i32", "i64", "i32"), "i32")},
     "file_read_at": {"fd_pread": (("i32", "i32", "i32", "i64", "i32"), "i32")},
     "file_close": {"fd_close": _OPENS["fd_close"]},
@@ -100,8 +101,8 @@ def install_wasi_files(backend, needed):
         return index
 
     changes = bool(needed & CHANGES)
-    if needed & ({"path_open", "dir_open"} | CHANGES):
-        open_name = _define_open_name(imports, base, changes, READ_RIGHTS | (SEEK_RIGHT if "file_read_at" in needed else 0), define)
+    if needed & ({"path_open", "dir_open", "dir_mode"} | CHANGES):
+        open_name, refusal = _define_open_name(imports, base, changes, READ_RIGHTS | (SEEK_RIGHT if "file_read_at" in needed else 0), define)
         open_path = _define_open_path(imports, base, open_name, define)
         start = _define_start(imports, base, define)
     if "path_open" in needed:
@@ -116,15 +117,15 @@ def install_wasi_files(backend, needed):
 
     if "dir_open" in needed:
         handle, path, length, directory, at = range(5)
-        # An empty path opens the working directory itself, afresh, so that closing it leaves the embedder's open.
+        # An empty path opens the directory itself, afresh, so that closing it leaves the one of the embedder open.
         functions["dir_open"] = define(4, 1, beneath(
             handle, at, local_get(path), local_get(length), i32(DIRECTORY) + i32(REGULAR) + local_get(directory) + OP["select"],
-            raw=local_get(handle) + i32(0) + OP["i32.lt_s"] + local_get(length) + OP["i32.eqz"] + OP["i32.and"]))
+            raw=local_get(directory) + local_get(length) + OP["i32.eqz"] + OP["i32.and"]))
     if "dir_create" in needed:
         handle, path, length, how, at = range(5)
-        kind = i32(NEW) + i32(APPEND) + i32(WRITE) + equal(how, 2) + OP["select"] + equal(how, 1) + OP["select"]
+        kind = i32(APPEND) + i32(NEW) + equal(how, 2) + OP["select"] + i32(WRITE) + local_get(how) + OP["select"]
         functions["dir_create"] = define(4, 1, beneath(handle, at, local_get(path), local_get(length), kind))
-    if needed & {"dir_change", "dir_rename"}:
+    if needed & {"dir_change", "dir_rename", "dir_mode"}:
         status_of = define(1, 0, when(local_get(0) + OP["i32.eqz"], answer(0)) + _causes(0) + i32(FAILED))
         # Where the last name of a parsed path starts.
         last_of = define(2, 0, (
@@ -152,6 +153,16 @@ def install_wasi_files(backend, needed):
             + either(equal(change, 0), act("path_create_directory"),
                      either(equal(change, 1), act("path_unlink_file"), act("path_remove_directory"))) + local_set(cause)
             + leave(folder, at) + local_get(cause) + call(status_of)))
+    if "dir_mode" in needed:
+        # WASI tells no permission bits and sets none, so a regular file has 0.
+        handle, path, length, at, folder, last, cause = range(7)
+        functions["dir_mode"] = define(3, 4, (
+            parent(handle, at, path, length, folder)
+            + when(local_get(folder) + i32(0) + OP["i32.lt_s"], local_get(folder) + OP["return"])
+            + local_get(folder) + i32(0) + name_of(path, length, last) + i32(base + _NAMED)
+            + call(imports["path_filestat_get"]) + local_set(cause) + leave(folder, at)
+            + when(local_get(cause), local_get(cause) + call(status_of) + OP["return"])
+            + i32(WRITE) + i32(base + _NAMED) + memory_op("i32.load8_u", offset=16) + call(refusal)))
     if "dir_rename" in needed:
         handle, path, length, new, new_length, at, source, target, last, cause = range(10)
         functions["dir_rename"] = define(5, 5, (
@@ -270,7 +281,7 @@ def _define_open_name(imports, base, changes, read_rights, define):
                      when(i32(base + _OPENED) + memory_op("i64.load", offset=32) + OP["i64.eqz"] + OP["i32.eqz"],
                           when(local_get(file) + i64(0) + call(imports["fd_filestat_set_size"]), failed)))
     code += when(local_get(status), close + local_get(status) + OP["return"])
-    return define(4, 4, code + local_get(file) + OP["return"] + OP["end"] + OP["unreachable"])
+    return define(4, 4, code + local_get(file) + OP["return"] + OP["end"] + OP["unreachable"]), refusal
 
 
 def _define_open_path(imports, base, open_name, define):

@@ -7,8 +7,9 @@ import "core:io"
 error Error { include mem.Error, include io.Error }
 
 fn render() -> Error!void using IO {
+    mut heap = system_allocator()
     let input = try read_stdin()
-    mut out = try buffer_reserve(u8, input.len / 8 * 32 + 64)
+    mut out = try buffer_reserve(u8, mut heap, input.len / 8 * 32 + 64)
     mut at: usize = 0
     while at + 8 <= input.len {
         try format_float.append_f64_bits(mut out, load_le(input[0..input.len], u64, at))

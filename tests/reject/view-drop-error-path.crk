@@ -16,10 +16,11 @@ fn guard_of(text: []u8) -> Guard { return Guard { entry: Entry { name: text, cou
 fn poke(bytes: mut [2]u8) { bytes[0] = 9 }
 
 fn work() -> mem.Error!void {
+    mut heap = system_allocator()
     mut bytes = [2]u8 { 1, 2 }
     let guard = guard_of(bytes[0..])
     defer poke(mut bytes)
-    let copy = try clone(view("abc"))
+    let copy = try clone(mut heap, view("abc"))
     print(guard.entry.count, copy.len)
 }
 

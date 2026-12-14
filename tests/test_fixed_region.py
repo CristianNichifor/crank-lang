@@ -113,10 +113,11 @@ class FixedRegionTests(unittest.TestCase):
     def test_nested_default_owner_and_bytebuf_reset_scrub(self):
         source = '''type Box {bytes:Buffer(u8)}
             fn detached()->Error!Buffer(u8) {
+                mut heap = system_allocator()
                 mut raw=BACKING
                 mut a=try arena_from_slice(mut raw)
                 mut rows=try arena_reserve(mut a,Box,1)
-                try buffer_push(mut rows,Box{bytes:try buffer_fill(1,9 as u8)})
+                try buffer_push(mut rows,Box{bytes:try buffer_fill(mut heap,1,9 as u8)})
                 let Box{bytes:child}=try buffer_pop(mut rows)
                 return move child
             }
@@ -155,7 +156,8 @@ class FixedRegionTests(unittest.TestCase):
             assert_eq(map.len(i32,mut table),3)
             assert_eq(try map.get(i32,mut table,view([1]u8{{99}})),2)
             mut list=try owned_list.with_capacity_in(Buffer(u8),mut a,0)
-            try owned_list.push(Buffer(u8),mut list,try buffer_fill(1,11 as u8))
+            mut heap=system_allocator()
+            try owned_list.push(Buffer(u8),mut list,try buffer_fill(mut heap,1,11 as u8))
             let item=try owned_list.pop(Buffer(u8),mut list) assert_eq(item[0],11 as u8)
             mut words=try set.create_in(mut a,1)
             assert(try set.insert(mut words,view([1]u8{{120}})))
@@ -264,9 +266,9 @@ class FixedRegionTests(unittest.TestCase):
     def test_freestanding_rejects_hosted_default_and_unproved_storage(self):
         prefix=f'mut raw={backing(256)} mut a=try arena_from_slice(mut raw) '
         cases=[
-            probe(prefix+'let b=try buffer_reserve(u8,1) print(b.len) return 0'),
+            probe(prefix+'mut heap=system_allocator() let b=try buffer_reserve(u8,mut heap,1) print(b.len) return 0'),
             probe(prefix+'mut b=try arena(64) return arena_remaining(mut b) as i32'),
-            probe(prefix+'let b=try arena_reserve(mut a,u8,1) let c=try clone(b) return c.len as i32'),
+            probe(prefix+'mut heap=system_allocator() let b=try arena_reserve(mut a,u8,1) let c=try clone(mut heap,b) return c.len as i32'),
         ]
         for source in cases:
             with self.subTest(source=source[-130:]):

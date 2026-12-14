@@ -3,8 +3,9 @@ import "base:mem"
 
 type Owned { field: [1]Buffer(u8) }
 fn main() -> mem.Error!void {
-    let data = try buffer(u8, 1)
+    mut heap = system_allocator()
+    let data = try buffer(u8, mut heap, 1)
     let item = Owned {field: [1]Buffer(u8) {move data}}
-    let invalid = try buffer_fill(0, move item)
+    let invalid = try buffer_fill(mut heap, 0, move item)
     return
 }

@@ -182,7 +182,7 @@ READONLY_INPUT_OUTPUT = b'readonly input 768 32399\n'
 READONLY_INPUT_SOURCE = '''import "base:mem"
 import "core:io"
 error Error { include mem.Error, include io.Error, Empty = "empty" }
-fn reserve(comptime T:Type,n:usize)->mem.Error!Buffer(T){return buffer_reserve(T,n)}
+fn reserve(comptime T:Type,n:usize)->mem.Error!Buffer(T){ mut heap = system_allocator() return buffer_reserve(T,mut heap,n)}
 fn head(values:[]Buffer(u8))->Error!ref Buffer(u8){
     if values.len==0 {fail Error.Empty}
     return ref values[0]
@@ -226,7 +226,7 @@ fn work()->Error!i32 {
     }
     assert_eq(try map.get(i32,mut table,view([1]u8{99})),2)
     mut list=try owned_list.with_capacity_in(Buffer(u8),mut a,0)
-    mut child=try allocator_reserve(mut a,u8,1) try buffer_push(mut child,11 as u8)
+    mut child=try buffer_reserve(u8,mut a,1) try buffer_push(mut child,11 as u8)
     try owned_list.push(Buffer(u8),mut list,move child)
     let item=try owned_list.pop(Buffer(u8),mut list) assert_eq(item[0],11 as u8)
     mut words=try set.create_in(mut a,1)
@@ -254,7 +254,7 @@ WASI_CASES = [
     ('r../outside/secret', b'Failure.NotGranted\n'), ('r/etc/passwd', b'Failure.NotGranted\n'),
     ('c../outside/secret', b'Failure.PathEscapes\n'), ('rlink', b'Failure.SymbolicLink\n'), ('flink', b'Failure.SymbolicLink\n'),
     ('clink', b'Failure.SymbolicLink\n'), ('rsub/up/secret', b'Failure.SymbolicLink\n'), ('dsub/up', b'Failure.SymbolicLink\n'),
-    ('pplain.txt', b'next\n\n'), ('plink', b'next\n\n'), ('psub/up/secret', b'Failure.SymbolicLink\n'), ('knew', b'\n'),
+    ('pplain.txt', b'next\n\n'), ('plink', b'Failure.SymbolicLink\n'), ('psub/up/secret', b'Failure.SymbolicLink\n'), ('knew', b'\n'),
     ('xplain.txt', b'\n'), ('xsub/up', b'\n'), ('xsub/up/secret', b'Failure.SymbolicLink\n'), ('zsub', b'Failure.NotEmpty\n'),
     ('mplain.txt>sub/deep.txt', b'\n'), ('mplain.txt>sub/up/secret', b'Failure.SymbolicLink\n'), ('s', b'Failure.SyncUnsupported\n'),
 ]

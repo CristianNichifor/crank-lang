@@ -3,12 +3,14 @@ import "core:bytes"
 // The corpus runs every test of tests/pass to its end, so these are apart.
 
 test "a second index outside traps" traps R004 {
-    mut items = try buffer(u8, 2)
+    mut heap = system_allocator()
+    mut items = try buffer(u8, mut heap, 2)
     buffer_swap(mut items, 0, 2)
 }
 
 test "a first index outside traps" traps R004 {
-    mut items = try buffer(u8, 2)
+    mut heap = system_allocator()
+    mut items = try buffer(u8, mut heap, 2)
     buffer_swap(mut items, 4294967296, 0)
 }
 

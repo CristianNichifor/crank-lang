@@ -70,11 +70,13 @@ error Error { include mem.Error }
             extern "C" fn observed_events()->u32;
             extern "C" fn observed_calls()->u32;
             fn use_owner()->Error!void {
-                let bytes=try buffer_fill(3,2 as u8)
+                mut heap = system_allocator()
+                let bytes=try buffer_fill(mut heap,3,2 as u8)
                 unsafe { assert_eq(byte_sum(bytes,1),7) }
                 return
             }
             fn main()->Error!i32 {
+                mut heap = system_allocator()
                 mut bytes=[3]u8 {1,2,3}
                 unsafe {
                     print(byte_sum(bytes,mark()))
@@ -82,7 +84,7 @@ error Error { include mem.Error }
                     byte_set_first(mut bytes,9 as u32)
                     print(byte_sum(bytes,0))
                     print(observed_calls())
-                    let empty=try buffer(u8,0)
+                    let empty=try buffer(u8,mut heap,0)
                     print(byte_sum(empty,7))
                 }
                 try use_owner()

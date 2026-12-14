@@ -1,0 +1,7 @@
+// expect: E183
+fn one(x: i32) -> i32 { return x }
+fn walk(comptime T: Type, n: i32, f: ref fn(i32) -> i32) -> i32 {
+    if n == 0 { return f(0) }
+    return walk(Buffer(T), n - 1, one)
+}
+fn main() { print(walk(u8, 3, one)) }

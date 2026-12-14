@@ -103,8 +103,9 @@ fn name(data: mut Buffer(u8), index: usize) -> Error!void {
     try buffer_push(mut data, 48 + (index % 10) as u8)
 }
 fn generated(count: usize) -> Error!u64 {
+    mut heap = system_allocator()
     if count > 512 { fail Error.TooManyDeclarations }
-    mut data = try buffer_reserve(u8, count * 40)
+    mut data = try buffer_reserve(u8, mut heap, count * 40)
     for i in 0..count {
         try append(mut data, [4]u8 {108, 101, 116, 32})
         try name(mut data, i)
@@ -125,7 +126,8 @@ export extern "C" fn verify(count: usize) -> u64 {
 }
 // Boundary probes keep the same pipeline; large construction is compiled-only.
 fn stress_input(which: usize) -> Error!u64 {
-    mut data = try buffer_reserve(u8, 65537)
+    mut heap = system_allocator()
+    mut data = try buffer_reserve(u8, mut heap, 65537)
     if which == 0 or which == 1 {
         mut length: usize = 65536
         if which == 1 { length += 1 }

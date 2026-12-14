@@ -52,7 +52,7 @@ Each owning slot is in exactly one state: **Uninit** (no value, no obligation), 
 | `List.push` | Keep the item until the push succeeds. On growth failure, preserve the list and destroy the item once. | existing |
 | replace, extract, swap-remove | Not in slice 1. | next |
 | copyable element reserve, push, pop, grow | The same prefix rules apply with no destruction plan. A full push returns `buffer full`. Popping a copyable element copies it out. | slice 1 |
-| legacy constructors (`buffer`, `buffer_fill`, `clone`, `read_stdin`) | Publish `capacity = len`. Zero length publishes a null pointer with capacity 0. | slice 1 |
+| filled constructors (`buffer`, `buffer_fill`, `clone`, `read_stdin`) | Publish `capacity = len`. Zero length on the system heap publishes a null pointer with capacity 0; in an arena it owns a header. | slice 1 |
 | `bytebuf_into_bytes` | Zero-copy pointer handoff, with no shrink and no copy. The published capacity is `len`, as for every legacy constructor. Release is by pointer only, so the builder's larger physical block is still freed correctly. | slice 1 |
 
 ### Partial initialization and rollback

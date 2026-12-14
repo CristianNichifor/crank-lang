@@ -7,7 +7,8 @@ import "core:number"
 error Error { include mem.ArenaError, include number.Error, include io.Error, Odd = "odd" }
 
 fn stored(n: usize) -> Error!usize {
-    let r = buffer(u8, n)
+    mut heap = system_allocator()
+    let r = buffer(u8, mut heap, n)
     let b = try move r
     return b.len
 }
@@ -20,7 +21,8 @@ fn added(a: i32, b: i32) -> Error!i32 {
 fn direct(a: i32, b: i32) -> number.Error!i32 { return try int.checked_mul(a, b) }
 
 fn pushed(n: usize) -> str {
-    mut b = buffer_reserve(u8, 1) catch |e| { return error_message(e) }
+    mut heap = system_allocator()
+    mut b = buffer_reserve(u8, mut heap, 1) catch |e| { return error_message(e) }
     for i in 0..n {
         buffer_push(mut b, i as u8) catch |e| {
             match e {
@@ -33,7 +35,8 @@ fn pushed(n: usize) -> str {
 }
 
 fn popped() -> str {
-    mut b = buffer_reserve(u8, 1) catch |_e| { return "memory" }
+    mut heap = system_allocator()
+    mut b = buffer_reserve(u8, mut heap, 1) catch |_e| { return "memory" }
     let last = buffer_pop(mut b) catch |e| { return error_name(e) }
     return "popped"
 }

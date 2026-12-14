@@ -83,7 +83,8 @@ error Error { include map.Error, FillerFull = "filler full" }
 type Hog { bytes: Buffer(u8) }
 fn oom() -> Error!void { fail Error.OutOfMemory }
 fn grab(hogs: mut Buffer(Hog), count: usize) -> Error!void {
-    let chunk = try buffer(u8, count)
+    mut heap = system_allocator()
+    let chunk = try buffer(u8, mut heap, count)
     try buffer_push(mut hogs, Hog {bytes: move chunk})
     return
 }
@@ -96,15 +97,16 @@ fn exhaust(hogs: mut Buffer(Hog)) -> Error!void {
     fail Error.FillerFull
 }
 fn run() -> Error!i32 {
-    mut hogs = try buffer_reserve(Hog, 1024)
+    mut heap = system_allocator()
+    mut hogs = try buffer_reserve(Hog, mut heap, 1024)
     mut table = try map.new(Buffer(u8), 1)
-    try map.add(Buffer(u8), mut table, view([1]u8 {97}), try buffer_fill(2, 7 as u8))
-    try map.add(Buffer(u8), mut table, view([1]u8 {98}), try buffer_fill(2, 8 as u8))
-    try map.add(Buffer(u8), mut table, view([1]u8 {99}), try buffer_fill(2, 9 as u8))
+    try map.add(Buffer(u8), mut table, view([1]u8 {97}), try buffer_fill(mut heap, 2, 7 as u8))
+    try map.add(Buffer(u8), mut table, view([1]u8 {98}), try buffer_fill(mut heap, 2, 8 as u8))
+    try map.add(Buffer(u8), mut table, view([1]u8 {99}), try buffer_fill(mut heap, 2, 9 as u8))
     mut words = try set.create(1)
     assert(try set.insert(mut words, view([1]u8 {97})))
     assert(try set.insert(mut words, view([1]u8 {98})))
-    let offered = try buffer_fill(2, 42 as u8)
+    let offered = try buffer_fill(mut heap, 2, 42 as u8)
     while hogs.len < 256 {
         let result = grab(mut hogs, 1024)
         if result == oom() { break }
@@ -178,12 +180,13 @@ fn main() {}
 import "base:mem"
 error Error { include map.Error, include mem.Error }
 fn make() -> Error!map.Map(Buffer(u8)) {
+    mut heap = system_allocator()
     mut table = try map.new(Buffer(u8), 1)
-    try map.add(Buffer(u8), mut table, view([1]u8 {97}), try buffer_fill(2, 7 as u8))
-    try map.add(Buffer(u8), mut table, view([1]u8 {98}), try buffer_fill(2, 8 as u8))
+    try map.add(Buffer(u8), mut table, view([1]u8 {97}), try buffer_fill(mut heap, 2, 7 as u8))
+    try map.add(Buffer(u8), mut table, view([1]u8 {98}), try buffer_fill(mut heap, 2, 8 as u8))
     return move table
 }
-fn offer() -> Error!Buffer(u8) { return try buffer_fill(2, 9 as u8) }
+fn offer() -> Error!Buffer(u8) { mut heap = system_allocator() return try buffer_fill(mut heap, 2, 9 as u8) }
 fn edit(table:mut map.Map(Buffer(u8)), value:Buffer(u8)) -> Error!i32 {
     let old = try map.update(Buffer(u8), mut table, view([1]u8 {97}), move value)
     assert_eq(old[0], 7)

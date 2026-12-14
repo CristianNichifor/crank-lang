@@ -6,7 +6,7 @@ only actual arena dependencies become lifetime edges in binding metadata.
 """
 from collections import defaultdict, deque
 from dataclasses import dataclass, field
-from crank_lang.frontend.frontend import borrowed_type, ENV_POINTER, Fault, Ty, VOID, expression_children, ARENA_INTRINSICS, BUFFER_MUTATION_INTRINSICS, BYTEBUF_MUTATION_INTRINSICS, NUMERIC_INTRINSICS
+from crank_lang.frontend.frontend import ALLOCATOR_FORMS, TYPE_OPERAND_POSITIONS, borrowed_type, ENV_POINTER, Fault, Ty, VOID, expression_children, ARENA_INTRINSICS, BUFFER_MUTATION_INTRINSICS, BYTEBUF_MUTATION_INTRINSICS, NUMERIC_INTRINSICS
 from crank_lang.semantics.liveness import effective_live
 from crank_lang.semantics.ownership import owns
 
@@ -15,8 +15,9 @@ ELEMENT = ('element',)
 SUCCESS = ('success',)
 ARENA = ('arena',)
 AUTHORITY_TYPES = {'Arena', 'NativeAllocator', 'Allocator', 'SystemAllocator'}
-ALLOCATOR_INTRINSICS = {'system_allocator', 'allocator_reserve', 'allocator_bytebuf_with_capacity',
-                        'allocator_read_stdin', 'allocator_read_file', 'os.args', 'os.env'}
+_STORAGE_OPERATIONS = frozenset(ALLOCATOR_FORMS.values())
+ALLOCATOR_INTRINSICS = {'system_allocator', 'allocator_bytebuf_with_capacity',
+                        'allocator_read_stdin', 'allocator_read_file', 'os.args', 'os.env'} | _STORAGE_OPERATIONS
 MAX_PATHS = 8192
 MAX_UPDATES = 100000
 
@@ -178,6 +179,39 @@ class Summary:
         self.constructs |= other.constructs
         self.unknown_foreign |= other.unknown_foreign
         return before != (self.returned, self.return_backing, self.stores, self.borrow_stores, self.deferred, self.releases, self.restricted, self.allocates_from, self.constructs, self.unknown_foreign)
+
+
+def scc_order(functions, graph):
+    """Strongly connected components of functions, callees first, in a fixed order.
+
+    Roots and edges follow function definition order, so the schedule never
+    depends on string hashing (PYTHONHASHSEED).
+    """
+    order = {name: index for index, name in enumerate(functions)}
+    edges = {name: sorted(graph[name], key=order.__getitem__) for name in functions}
+    index, low, stack, on_stack, components = {}, {}, [], set(), []
+    for root in functions:
+        if root in index: continue
+        work = [(root, iter(edges[root]))]
+        index[root] = low[root] = len(index); stack.append(root); on_stack.add(root)
+        while work:
+            name, successors = work[-1]
+            for callee in successors:
+                if callee not in index:
+                    index[callee] = low[callee] = len(index); stack.append(callee); on_stack.add(callee)
+                    work.append((callee, iter(edges[callee])))
+                    break
+                if callee in on_stack: low[name] = min(low[name], index[callee])
+            else:
+                work.pop()
+                if work: low[work[-1][0]] = min(low[work[-1][0]], low[name])
+                if low[name] == index[name]:
+                    component = []
+                    while True:
+                        member = stack.pop(); on_stack.discard(member); component.append(member)
+                        if member == name: break
+                    components.append(sorted(component, key=order.__getitem__))
+    return components
 
 
 class ArenaProvenance:
@@ -558,12 +592,14 @@ class ArenaProvenance:
             if self.enforce and not constructor: fail(node, 'system_allocator must be immediately bound to a local authority')
             self.found.constructs |= frozenset({'system'})
             return Value()
-        if name in {'allocator_reserve', 'allocator_bytebuf_with_capacity', 'allocator_read_stdin', 'allocator_read_file', 'os.args', 'os.env'}:
+        if name in _STORAGE_OPERATIONS | {'allocator_bytebuf_with_capacity', 'allocator_read_stdin', 'allocator_read_file', 'os.args', 'os.env'}:
             source = args[0].children[0]
             if self.enforce and source.kind != 'name': fail(node, 'Allocator source must be a direct mutable authority name')
             value = self.expr(source, arena_operand=True)
             self.found.allocates_from |= self.provider_atoms(source.attrs['resolved'], value)
-            if name not in {'allocator_read_stdin', 'os.args'}: self.expr(args[2] if name == 'allocator_reserve' else args[1])
+            if name not in {'allocator_read_stdin', 'os.args'}:
+                for index, arg in enumerate(args[1:], 1):
+                    if index != TYPE_OPERAND_POSITIONS.get(name): self.expr(arg)
             return Value(prefix({SLAB: value.pv.get(ARENA, frozenset())}, SUCCESS))
         if name in {'arena', 'arena_from_slice', 'arena_from_address', 'native_allocator'}:
             self.found.constructs |= frozenset({'fixed' if name in {'arena_from_slice', 'arena_from_address'} else 'native' if name == 'native_allocator' else 'hosted'})
@@ -679,7 +715,7 @@ class ArenaProvenance:
             return Value({SLAB: slab}, values[0].backing | self.address(args[0]) | slab)
         if name == 'closure_env_read': return Value(values[0].pv, values[0].backing | frozenset(values[0].pv.get(SLAB, ())))
         known = {'slab_reserve', 'slab_push', 'slab_clear', 'buffer', 'buffer_reserve', 'buffer_fill', 'buffer_capacity', 'clone', 'live_allocations', 'identity_token', '__time_monotonic_ns',
-                 'read_stdin', 'os.args', 'os.env', 'write_stdout', 'write_stderr', 'host_path_open', 'host_file_sync', 'host_dir_create', 'host_dir_change', 'host_dir_rename', 'host_file_read', 'host_file_read_at', 'host_file_write', 'host_file_close', 'host_stdin_read', 'host_dir_open', 'host_dir_open_file', 'host_dir_list', 'print', 'assert', 'assert_eq', 'fail', 'sqrt', 'bytes_move', 'load_le', 'store_le', 'f64_to_bits', 'f32_to_bits',
+                 'read_stdin', 'os.args', 'os.env', 'write_stdout', 'write_stderr', 'host_path_open', 'host_file_sync', 'host_dir_create', 'host_dir_change', 'host_dir_rename', 'host_dir_mode', 'host_file_read', 'host_file_read_at', 'host_file_write', 'host_file_close', 'host_stdin_read', 'host_dir_open', 'host_dir_open_file', 'host_dir_list', 'print', 'assert', 'assert_eq', 'fail', 'sqrt', 'bytes_move', 'load_le', 'store_le', 'f64_to_bits', 'f32_to_bits',
                  'bytebuf_with_capacity', 'bytebuf_len', 'bytebuf_capacity'} | BYTEBUF_MUTATION_INTRINSICS | NUMERIC_INTRINSICS
         if name not in known and self.enforce: fail(node, f'Missing owner effect summary for {name}')
         return Value()
@@ -871,38 +907,6 @@ class ArenaProvenance:
         else: fail(function, 'Owner/deferred provenance exceeds the bounded work budget', 'E183')
         return self.found
 
-    def scc_order(self, graph):
-        """Strongly connected components, callees first, in a fixed order.
-
-        Roots and edges follow function definition order, so the schedule never
-        depends on string hashing (PYTHONHASHSEED).
-        """
-        order = {name: index for index, name in enumerate(self.ir.functions)}
-        edges = {name: sorted(graph[name], key=order.__getitem__) for name in self.ir.functions}
-        index, low, stack, on_stack, components = {}, {}, [], set(), []
-        for root in self.ir.functions:
-            if root in index: continue
-            work = [(root, iter(edges[root]))]
-            index[root] = low[root] = len(index); stack.append(root); on_stack.add(root)
-            while work:
-                name, successors = work[-1]
-                for callee in successors:
-                    if callee not in index:
-                        index[callee] = low[callee] = len(index); stack.append(callee); on_stack.add(callee)
-                        work.append((callee, iter(edges[callee])))
-                        break
-                    if callee in on_stack: low[name] = min(low[name], index[callee])
-                else:
-                    work.pop()
-                    if work: low[work[-1][0]] = min(low[work[-1][0]], low[name])
-                    if low[name] == index[name]:
-                        component = []
-                        while True:
-                            member = stack.pop(); on_stack.discard(member); component.append(member)
-                            if member == name: break
-                        components.append(sorted(component, key=order.__getitem__))
-        return components
-
     def enforced(self, name, faults):
         """Run one function with enforcement, recording rather than raising its rejection.
 
@@ -931,7 +935,7 @@ class ArenaProvenance:
         summary converges, first in definition order, as before the fold.
         """
         faults, updates = {}, 0
-        for component in self.scc_order(graph):
+        for component in scc_order(self.ir.functions, graph):
             name = component[0]
             if self.fold_enforcement and len(component) == 1 and name not in graph[name]:
                 updates += self.summaries[name].grow(self.enforced(name, faults))

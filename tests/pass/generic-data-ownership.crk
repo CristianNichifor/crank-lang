@@ -9,9 +9,10 @@ fn sum(input: []u8) -> i32 {
     return value
 }
 fn owned(n: usize, capacity: usize) -> mem.Error!i32 {
-    mut values = try buffer_reserve(Box(Buffer(u8)), capacity)
+    mut heap = system_allocator()
+    mut values = try buffer_reserve(Box(Buffer(u8)), mut heap, capacity)
     for i in 0..n {
-        let bytes = try buffer_fill(2, (i + 1) as u8)
+        let bytes = try buffer_fill(mut heap, 2, (i + 1) as u8)
         try buffer_push(mut values, Box(Buffer(u8)) {value: move bytes})
     }
     let reply = Reply(Buffer(Box(Buffer(u8)))).Ready(move values)

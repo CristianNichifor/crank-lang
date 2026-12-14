@@ -10,8 +10,9 @@ fn make(t: []u8) -> Rec { return Rec { text: t, n: 2 } }
 fn size(r: Rec) -> usize { return r.text.len }
 
 fn work() -> Error!void {
-    let k = try buffer_fill(40, 2 as u8)
-    print(size(rec(view(k)) catch make(view(try buffer_fill(40, 1 as u8)))))
+    mut heap = system_allocator()
+    let k = try buffer_fill(mut heap, 40, 2 as u8)
+    print(size(rec(view(k)) catch make(view(try buffer_fill(mut heap, 40, 1 as u8)))))
 }
 
 fn main() { work() catch |e| { print("error", e) } }

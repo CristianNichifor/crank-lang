@@ -1,0 +1,3 @@
+pub enum Option(comptime T: Type) { None, Some(T) }
+pub fn is_some(comptime T: Type, value: ref Option(T)) -> bool
+pub fn unwrap_or(comptime T: Type, value: Option(T), fallback: T) -> T

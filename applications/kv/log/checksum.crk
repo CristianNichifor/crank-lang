@@ -31,9 +31,9 @@ pub fn of(tables: ref Tables, data: []u8) -> u32 {
     while data.len - at >= 8 {
         let word = bytes.read_le(u64, data, at) ^ sum as u64
         sum = rows[1792 + (word & 255) as usize] ^ rows[1536 + (word >> 8 & 255) as usize]
-            ^ rows[1280 + (word >> 16 & 255) as usize] ^ rows[1024 + (word >> 24 & 255) as usize]
-            ^ rows[768 + (word >> 32 & 255) as usize] ^ rows[512 + (word >> 40 & 255) as usize]
-            ^ rows[256 + (word >> 48 & 255) as usize] ^ rows[(word >> 56) as usize]
+        ^ rows[1280 + (word >> 16 & 255) as usize] ^ rows[1024 + (word >> 24 & 255) as usize]
+        ^ rows[768 + (word >> 32 & 255) as usize] ^ rows[512 + (word >> 40 & 255) as usize]
+        ^ rows[256 + (word >> 48 & 255) as usize] ^ rows[(word >> 56) as usize]
         at += 8
     }
     for byte in data[at..data.len] { sum = sum >> 8 ^ rows[((sum ^ byte as u32) & 255) as usize] }

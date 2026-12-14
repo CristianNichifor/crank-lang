@@ -83,7 +83,8 @@ test "payloads and ranges" {
 }
 
 test "elements" {
-    mut items = try buffer_reserve(option.Option(i16), 3)
+    mut heap = system_allocator()
+    mut items = try buffer_reserve(option.Option(i16), mut heap, 3)
     try buffer_push(mut items, option.Option.Some(-5))
     try buffer_push(mut items, option.Option.None)
     try buffer_push(mut items, option.Option.Some(COLDEST))

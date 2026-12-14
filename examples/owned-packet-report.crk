@@ -29,7 +29,8 @@ type PacketReport {
 }
 
 fn copy_payload(data: []u8) -> Error!Buffer(u8) {
-    mut payload = try buffer(u8, data.len)
+    mut heap = system_allocator()
+    mut payload = try buffer(u8, mut heap, data.len)
     mut i: usize = 0
     for byte in data {
         payload[i] = byte

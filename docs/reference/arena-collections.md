@@ -44,9 +44,9 @@ Dropping a collection can leave extracted owners alive, so the collection's
 last use alone does not authorize reset. Arenas remain explicit local resources;
 these APIs do not add implicit allocator selection or arena transfer.
 
-`buffer`, `buffer_fill`, `buffer_reserve` and `clone` continue to create default
-storage. Cloning a supported copyable rooted buffer therefore creates an
-independent default allocation. `core.arena_bytebuf` provides explicit arena
+`buffer`, `buffer_fill`, `buffer_reserve`, `clone` and `slab_reserve` take the arena as
+their allocator too. `clone(mut heap, value)` copies a supported copyable rooted
+buffer out of the arena. `core.arena_bytebuf` provides explicit arena
 constructors, implemented by `bytebuf_with_capacity_in(mut a, capacity)`.
 Existing `core.bytebuf` append/reserve/clear/into_bytes operations retain the
 builder's original domain. A zero-capacity arena builder still charges a header;

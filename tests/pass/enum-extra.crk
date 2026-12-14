@@ -18,18 +18,21 @@ fn select_once(counter: mut i32) -> Toggle {
 }
 fn fail_number() -> Error!i32 { fail Error.Expected }
 fn constructor_failure() -> Error!void {
-    let bytes = try buffer(u8, 3)
+    mut heap = system_allocator()
+    let bytes = try buffer(u8, mut heap, 3)
     let value = Build.Payload(BuildPayload {bytes: move bytes, number: try fail_number()})
     print(value)
 }
 fn ignored_payloads() -> Error!void {
-    let value = Choice.Bytes(try buffer(u8, 3))
+    mut heap = system_allocator()
+    let value = Choice.Bytes(try buffer(u8, mut heap, 3))
     match move value { Choice.Bytes(_) {} Choice.Empty {} }
     assert(live_allocations() == 0)
 }
 fn inactive_nested_equality() -> Error!void {
-    let left = Nested.Choices([2]Choice {Choice.Empty, Choice.Bytes(try buffer(u8, 2))})
-    let right = Nested.Choices([2]Choice {Choice.Empty, Choice.Bytes(try buffer(u8, 2))})
+    mut heap = system_allocator()
+    let left = Nested.Choices([2]Choice {Choice.Empty, Choice.Bytes(try buffer(u8, mut heap, 2))})
+    let right = Nested.Choices([2]Choice {Choice.Empty, Choice.Bytes(try buffer(u8, mut heap, 2))})
     assert(left == right)
     assert(left != Nested.Empty)
     assert(Nested.Empty != right)

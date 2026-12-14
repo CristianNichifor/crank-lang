@@ -437,6 +437,14 @@ def run_command(folders):
     s.add_argument("files", nargs="+")
     s.add_argument("--check", action="store_true", help="Change nothing; exit 1 when a file is not formatted")
     s.add_argument("--skip-invalid", action="store_true", help="Leave files with lexical or parse errors alone")
+    s = sub.add_parser("api", help="Print the declarations that other modules can use", formatter_class=DeferredColorHelpFormatter)
+    s.add_argument("file")
+    s.add_argument("--json", action="store_true", help="Print the whole interface in its canonical form, with the hash of each item")
+    s.add_argument("--declared", action="store_true", help="Leave out what the compiler infers from the bodies")
+    s.add_argument("--check", metavar="FILE", help="Print nothing but the difference from this saved copy; exit 1 when there is one")
+    s.add_argument("--target", choices=["native", "wasm"],
+                   help="The target whose files are read of a module that has one per target (default: the one in the name of FILE, or native)")
+    collection_arguments(s)
     # What follows "--" belongs to the program, options included.
     words, program_args = sys.argv[1:], []
     if words[:1] == ["run"] and "--" in words:
@@ -498,6 +506,9 @@ def run_command(folders):
             from crank_lang.frontend.modules import set_cli_collections
             set_cli_collections(args.collection)
         source = Path(args.file).read_text()
+        if args.command == "api":
+            from crank_lang.tooling.module_api import api
+            return api(args.file, as_json=args.json, declared=args.declared, check=args.check, target=args.target)
         if args.command == "tokens":
             _, parser, _, diagnostics = compile_source(source)
             print(json.dumps([vars(t) for t in parser.lossless], indent=2)); return 1 if diagnostics else 0
@@ -657,8 +668,22 @@ def run_command(folders):
     except KeyboardInterrupt:
         print("\nStopped.", file=sys.stderr); return 130
 
+def open_closed_streams():
+    """Put the null device where the caller closed a standard stream: the next file opened would get its
+    descriptor, and print would write into that file."""
+    for number, name in enumerate(("stdin", "stdout", "stderr")):
+        if getattr(sys, name) is None:
+            null = os.open(os.devnull, os.O_RDWR)
+            if null != number:
+                os.dup2(null, number)
+                os.close(null)
+            os.set_inheritable(number, True)
+            setattr(sys, name, open(number, "w" if number else "r"))
+
+
 def run():
     """Run the command line and exit with its status (the crank entry script calls this)."""
+    open_closed_streams()
     from crank_lang.tooling.compiler_profile import install_from_environment, phase
     # The outer CLI consumes the opt-in setting; subprocesses cannot overwrite it.
     try:

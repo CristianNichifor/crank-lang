@@ -4,7 +4,8 @@ import "core:text" as texts
 type Service { name: texts.Text, count: u64 }
 
 fn services(count: usize, kinds: u64) -> texts.Error!Buffer(Service) {
-    mut items = try buffer_reserve(Service, count)
+    mut heap = system_allocator()
+    mut items = try buffer_reserve(Service, mut heap, count)
     mut state: u64 = 99
     while items.len < count {
         state = (state * 1103515245 + 12345) % 2147483648

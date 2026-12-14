@@ -10,7 +10,7 @@ import json
 import math
 import struct
 from tempfile import TemporaryDirectory
-from crank_lang.frontend.frontend import expression_children, BYTEBUF_INTRINSICS, BUFFER_MUTATION_INTRINSICS, BUFFER_TYPE_OPERANDS, Fault, Ty, VOID, BOOL, NUMERIC_INTRINSICS, INT_CHECKED_INTRINSICS, INT_WIDE_INTRINSICS, entry_result, error_messages
+from crank_lang.frontend.frontend import ALLOCATOR_FORMS, expression_children, BYTEBUF_INTRINSICS, BUFFER_MUTATION_INTRINSICS, BUFFER_TYPE_OPERANDS, Fault, Ty, VOID, BOOL, NUMERIC_INTRINSICS, INT_CHECKED_INTRINSICS, INT_WIDE_INTRINSICS, entry_result, error_messages
 from crank_lang.ir.ir import lower, _lower_owned_fresh
 from crank_lang.backends.shared.backend_ops import report_path
 from crank_lang.backends.shared.backend_cleanup import join_owners
@@ -37,7 +37,7 @@ from crank_lang.backends.c.native_freestanding import NO_TRAP_ARTIFACT, literal_
 from crank_lang.ir.call_count_sums import module_call_count_additions
 from crank_lang.ir.loop_accumulators import module_bounded_accumulator_operations
 
-IO_INTRINSICS = {"print", "read_stdin", "write_stdout", "write_stderr", "host_path_open", "host_file_sync", "host_dir_create", "host_dir_change", "host_dir_rename", "host_file_read", "host_file_read_at", "host_file_write", "host_file_close", "host_stdin_read", "host_dir_open", "host_dir_open_file", "host_dir_list", "__time_monotonic_ns",
+IO_INTRINSICS = {"print", "read_stdin", "write_stdout", "write_stderr", "host_path_open", "host_file_sync", "host_dir_create", "host_dir_change", "host_dir_rename", "host_dir_mode", "host_file_read", "host_file_read_at", "host_file_write", "host_file_close", "host_stdin_read", "host_dir_open", "host_dir_open_file", "host_dir_list", "__time_monotonic_ns",
                  "allocator_read_stdin", "allocator_read_file",
                  "os.args", "os.env"}
 FLOAT_FORMATTER_MODULE = "core.format_float"
@@ -378,7 +378,7 @@ class DirectWasmBackend:
                        "enum_is", "enum_take", "enum_borrow", "deref", "static_table"}
         allocation_calls = {"buffer", "buffer_fill", "buffer_reserve", "clone", "live_allocations",
                             "arena", "arena_from_slice", "arena_reserve", "arena_remaining", "arena_reset",
-                            "system_allocator", "allocator_reserve", "allocator_bytebuf_with_capacity",
+                            "system_allocator", *ALLOCATOR_FORMS.values(), "allocator_bytebuf_with_capacity",
                             "allocator_read_stdin", "allocator_read_file",
                             "slab_reserve", "slab_push", "slab_clear", "os.args", "os.env"}
         allocation_calls |= BUFFER_MUTATION_INTRINSICS | BYTEBUF_INTRINSICS
@@ -424,7 +424,7 @@ class DirectWasmBackend:
                     self.intern_string("buffer empty", n)
                 elif name in INT_CHECKED_INTRINSICS:
                     self.intern_string("integer overflow", n)
-                runtime_args = ([args[0], args[2]] if name in {"arena_reserve", "allocator_reserve", "load_le"} else
+                runtime_args = ([args[0], args[2]] if name in {"arena_reserve", "allocator_reserve", "allocator_buffer", "allocator_slab_reserve", "load_le"} else
                                 [args[0], *args[2:]] if name == "store_le" else
                                 args[1:] if name in BUFFER_TYPE_OPERANDS or name == "int.truncate" else
                                 args[:1] if name == "closure_env_read" else args)

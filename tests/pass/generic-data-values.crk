@@ -9,11 +9,12 @@ fn tally(n: Nest(u8)) -> mem.Error!i32 {
     return (n.values[0].first as i32) + ((try n.checked) as i32)
 }
 fn verify() -> mem.Error!i32 {
+    mut heap = system_allocator()
     let a = Pair(u8, bool) {first: 7, last: false}
     let b = Pair(u8, bool) {first: 9, last: true}
     let data = Nest(u8) {values: [2]Pair(u8, bool) {a, b}, checked: 5 as u8}
-    mut originals = try buffer_fill(2, b)
-    mut clone_values = try clone(originals)
+    mut originals = try buffer_fill(mut heap, 2, b)
+    mut clone_values = try clone(mut heap, originals)
     clone_values[1].first = 88
     assert_eq(originals[1].first, 9)
     let msg = Message(Nest(u8)).Value(data)

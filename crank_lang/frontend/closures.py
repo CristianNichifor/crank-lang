@@ -11,6 +11,7 @@ import re
 
 from crank_lang.frontend.frontend import (FUNCTION_VALUE_SCALARS, VOID, Node, Ty, _numeric_literal, _string_literal, clone_ast, is_function_type,
                       type_operand)
+from crank_lang.frontend.instance_chains import asking
 
 CAPTURE_MODES = frozenset({"ref", "copy", "mut", "move"})
 
@@ -275,7 +276,7 @@ def report(checker, diagnostic):
         if any((d.code, d.message, d.token.file, d.token.line, d.token.col) == where for d in checker.diagnostics):
             return
         instance = getattr(checker, "current", None) is not None and checker.current.attrs.get("instance")
-        if instance:
+        if instance and diagnostic.code != "E183":  # whose message names the copies
             note = f"In the copy of {_display_name(checker, checker.current.value)} for {instance}."
             diagnostic.hint = f"{diagnostic.hint} {note}" if diagnostic.hint else note
     checker.diagnostics.append(diagnostic)
@@ -383,7 +384,7 @@ def specialise_call(checker, n):
                      "Call it with a concrete element type.")
     checker.closure_count += 1
     number = checker.closure_count
-    targets, extra_params, extra_args, kept, key = {}, [], [], [], [callee.value]
+    targets, extra_params, extra_args, kept, key, lifted_count = {}, [], [], [], [callee.value], 0
     if mapping: key.append(tuple((name, str(ty)) for name, ty in mapping.items()))
     for p, arg in zip(params, args):
         if p.attrs["comptime"]:
@@ -416,6 +417,8 @@ def specialise_call(checker, n):
                 f"closure in {_display_name(checker, checker.current.value)}")
             checker.program.children.append(lifted)
             checker.functions[lifted.value] = lifted
+            checker.chains.record(lifted.value, lifted.value, (), asking(checker), n.token)
+            lifted_count += 1
             names = []
             for capture, ty in captures:
                 hidden = f"{p.value}__{capture.value}"
@@ -440,10 +443,6 @@ def specialise_call(checker, n):
     if key is not None and key in specs:
         n.children = [Node("name", callee.token, specs[key]), *kept, *extra_args]
         return None
-    counts = checker.__dict__.setdefault("closure_spec_counts", {})
-    counts[callee.value] = counts.get(callee.value, 0) + 1
-    if counts[callee.value] > 256:
-        checker.fail("E183", f"{callee.value} exceeds 256 closure specialisations", n)
     spec = clone_ast(template)
     spec.value = f"{callee.value}__closure{number}"
     if key is not None: specs[key] = spec.value
@@ -478,4 +477,5 @@ def specialise_call(checker, n):
                          "Non-escaping closures cannot be stored or returned; pass them to another ref fn parameter.")
     checker.program.children.append(spec)
     checker.functions[spec.value] = spec
+    checker.chains.record_checked(checker, spec.value, callee.value, tuple(mapping.values()), n.token, lifted_count + 1, closures=True)
     n.children = [Node("name", callee.token, spec.value), *kept, *extra_args]

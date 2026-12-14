@@ -7,7 +7,8 @@ fn enlarge(xs: mut Buffer(u8)) { buffer_grow(mut xs, 1000) catch print("full") }
 fn check(t: []u8) -> Error!void { if t.len == 9 { fail Error.Nine } }
 
 fn after_end() -> Error!void {
-    mut xs = try buffer_fill(3, 'a')
+    mut heap = system_allocator()
+    mut xs = try buffer_fill(mut heap, 3, 'a')
     let found = view(xs)
     print(found[0])
     if xs.len == 3 { defer enlarge(mut xs) }
@@ -16,7 +17,8 @@ fn after_end() -> Error!void {
 }
 
 fn after_inner() -> Error!void {
-    mut xs = try buffer_fill(3, 'a')
+    mut heap = system_allocator()
+    mut xs = try buffer_fill(mut heap, 3, 'a')
     if xs.len == 3 { defer enlarge(mut xs)
         let found = view(xs)
         print(found[0]) }
@@ -25,7 +27,8 @@ fn after_inner() -> Error!void {
 }
 
 fn after_return() -> Error!void {
-    mut xs = try buffer_fill(3, 'a')
+    mut heap = system_allocator()
+    mut xs = try buffer_fill(mut heap, 3, 'a')
     let found = view(xs)
     if xs.len == 3 { defer enlarge(mut xs)
         print(found[0]) return }
@@ -33,7 +36,8 @@ fn after_return() -> Error!void {
 }
 
 fn after_try() -> Error!void {
-    mut xs = try buffer_fill(3, 'a')
+    mut heap = system_allocator()
+    mut xs = try buffer_fill(mut heap, 3, 'a')
     let found = view(xs)
     if xs.len == 9 { defer enlarge(mut xs)
         try check(found)
@@ -42,7 +46,8 @@ fn after_try() -> Error!void {
 }
 
 fn after_break() -> Error!void {
-    mut xs = try buffer_fill(3, 'a')
+    mut heap = system_allocator()
+    mut xs = try buffer_fill(mut heap, 3, 'a')
     let found = view(xs)
     while true { defer enlarge(mut xs)
         print(found[0])
@@ -51,8 +56,9 @@ fn after_break() -> Error!void {
 }
 
 fn after_other() -> Error!void {
-    mut xs = try buffer_fill(3, 'a')
-    mut ys = try buffer_fill(1, 'b')
+    mut heap = system_allocator()
+    mut xs = try buffer_fill(mut heap, 3, 'a')
+    mut ys = try buffer_fill(mut heap, 1, 'b')
     let found = view(xs)
     for i in 0..2 { defer enlarge(mut ys)
         print(i) }

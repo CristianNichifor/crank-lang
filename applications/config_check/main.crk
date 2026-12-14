@@ -355,8 +355,9 @@ fn whole_document(c: mut syntax.Cursor, found: mut Buffer(Report)) -> syntax.Err
 // Every problem of the document, then the syntax error that ended the check if
 // there was one. A failure that is not about the text is passed on.
 fn check(data: []u8) -> syntax.Error!Buffer(Report) {
+    mut heap = system_allocator()
     mut c = try syntax.cursor(data)
-    mut found = try buffer_reserve(Report, MAX_PROBLEMS + 2)
+    mut found = try buffer_reserve(Report, mut heap, MAX_PROBLEMS + 2)
     whole_document(mut c, mut found) catch |why| {
         if !c.stopped {
             if c.fault == syntax.NO_FAULT { fail why }
@@ -454,7 +455,8 @@ fn row_of(row: mut []u8, data: []u8, report: Report) -> format.Error!usize {
 }
 
 fn print_reports(output: ref core_host.Stream, data: []u8, reports: ref Buffer(Report)) -> Failure!void {
-    mut row = try buffer_fill(ROW_BYTES, 0 as u8)
+    mut heap = system_allocator()
+    mut row = try buffer_fill(mut heap, ROW_BYTES, 0 as u8)
     for report in reports {
         let used = try row_of(mut row, data, report)
         try io.write_stream(output, row[0..used])
@@ -475,8 +477,9 @@ impl Source for core_host.FileCap {
 }
 
 fn read_all(comptime S: Type, source: mut S) -> Failure!ByteBuf where S: Source {
+    mut heap = system_allocator()
     mut all = try bytebuf.new()
-    mut chunk = try buffer_fill(CHUNK_BYTES, 0 as u8)
+    mut chunk = try buffer_fill(mut heap, CHUNK_BYTES, 0 as u8)
     while true {
         let got = try Source.fill(mut source, mut chunk[0..chunk.len])
         if got == 0 { break }

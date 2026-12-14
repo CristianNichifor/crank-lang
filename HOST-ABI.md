@@ -29,8 +29,9 @@ themselves; the low-level instance facade does not have manifest type informatio
 | `file_write` | `(i32 handle, i32 pointer, i32 length) -> i32` | As `write_bytes`, to an open file. |
 | `file_close` | `(i32 handle) -> i32` | Close the handle; zero for success, nonzero for failure. |
 | `file_sync` | `(i32 handle) -> i32` | Wait until the contents of an open file, or the names in an open directory, are on the disk; zero for success, -13 when the host cannot do that for a directory, another value for failure. |
-| `dir_open` | `(i32 handle, i32 path, i32 length, i32 directory) -> i32` | Open the path beneath an open directory, as a directory (directory 1) or as a file for reading (directory 0). Handle -1 is the working directory here and in the three calls below, and with an empty path it opens that directory itself. Return a non-negative handle or a status (below); -2 when the host has no directory support. |
-| `dir_create` | `(i32 handle, i32 path, i32 length, i32 only_new) -> i32` | Open a file beneath an open directory for writing: create it, or empty the one that is there; with only_new 1 fail with -6 if the path names anything. Return a non-negative handle or a status. |
+| `dir_open` | `(i32 handle, i32 path, i32 length, i32 directory) -> i32` | Open the path beneath an open directory, as a directory (directory 1) or as a file for reading (directory 0). Handle -1 is the working directory here and in the four calls below. An empty path opens the directory itself, as a handle of its own. Return a non-negative handle or a status (below); -2 when the host has no directory support. |
+| `dir_create` | `(i32 handle, i32 path, i32 length, i32 how) -> i32` | Open a file beneath an open directory for writing. How 0 creates it or empties the one that is there. How 1 only creates and fails with -6 if the path names anything. How 512 plus nine permission bits does the same and gives the file exactly those bits, whatever the umask, and never more on the way there; a host without permission bits ignores them. Return a non-negative handle or a status. |
+| `dir_mode` | `(i32 handle, i32 path, i32 length) -> i32` | The nine permission bits of the regular file at the path beneath an open directory, 0 from a host that has none, or a status: -3 for a link, -7 for a directory, -9 for anything else that is not a regular file. |
 | `dir_change` | `(i32 handle, i32 path, i32 length, i32 change) -> i32` | Make a directory (change 0), delete a file or link (1) or delete an empty directory (2) beneath an open directory. Return zero or a status. |
 | `dir_rename` | `(i32 handle, i32 from, i32 from_length, i32 to, i32 to_length) -> i32` | Rename beneath an open directory, over an existing file or empty directory, as POSIX `rename` does. Return zero or a status. |
 | `dir_list` | `(i32 handle, i32 pointer, i32 capacity) -> i32` | List an open directory without `.` and `..`: for each entry a kind byte (`f` file, `d` directory, `l` symbolic link, `o` other), the raw name and a NUL, in any order. Return the full length (negative for failure) and copy at most capacity bytes. |
@@ -48,7 +49,7 @@ the `fs.Error` variant, so hosts must agree on them:
 | -6 | `EEXIST` | `AlreadyExists` |
 | -7 | `EISDIR`, or a directory opened as a file | `IsDirectory` |
 | -8 | `ENOTDIR` | `NotDirectory` |
-| -9 | `ENXIO`, or not a regular file in `dir_open` and `dir_create` | `NotRegularFile` |
+| -9 | `ENXIO`, or not a regular file in `dir_open`, `dir_create` and `dir_mode` | `NotRegularFile` |
 | -10 | `ENAMETOOLONG`, a NUL byte, a name a `dir_*` call refuses | `InvalidPath` |
 | -11 | `ENOTEMPTY` | `NotEmpty` |
 | -12 | none; a `--wasi` module alone: the path is in no directory that the host gave | `NotGranted` |
@@ -66,6 +67,8 @@ when it is a link. As a file it opens only a regular
 file and never blocks on a FIFO: POSIX hosts open with `O_NONBLOCK`, then check
 the type. `file_read`, `file_write`, `file_sync` and `file_close` take
 the handles `dir_open` and `dir_create` return. `file_close` of -1 fails and changes nothing.
+Native programs never get a file on descriptors 0 to 2: one that starts with a standard
+stream closed would print into it.
 
 The `file_*` imports exist only in modules that call `core.fs`, each only when
 the program reaches the function that uses it. The handle is the one a
@@ -156,7 +159,7 @@ at the same time.
 optional `io.read(view)` / `io.write(view)` / `io.error(view)` callbacks and an
 `io.files` object (`openPath(pathBytes, directory)`, `read(handle, view)`, `write(handle, view)`,
 `sync(handle)`, `close(handle)`, and for `core.dir` `openBeneath(handle, pathBytes, directory)`,
-`list(handle)`, `create(handle, pathBytes, onlyNew)`, `change(handle, pathBytes, change)` and
+`list(handle)`, `create(handle, pathBytes, how)`, `mode(handle, pathBytes)`, `change(handle, pathBytes, change)` and
 `rename(handle, fromBytes, toBytes)`; a missing one of these is `Unavailable`; `runtime/js/wasm-node-files.mjs` is the Node adapter, whose
 directory calls need Linux's `/proc/self/fd` because Node has no `openat`). Without `io.files`,
 as in the browser worker (`runtime/js/wasm-worker.mjs`), `path_open` returns -2 and every
@@ -272,6 +275,7 @@ are imported only by a module with file calls:
 | `path_open`, `dir_open`, `dir_create` | for each name of the path `path_filestat_get`, `path_open`, `path_filestat_get`, `fd_filestat_get`; `fd_close` for each directory on the way |
 | `dir_change` | the same for the directory that holds the last name, then `path_create_directory`, `path_unlink_file` or `path_remove_directory` with that name |
 | `dir_rename` | the same for both directories, then `path_rename` |
+| `dir_mode` | the same for the directory that holds the last name, then `path_filestat_get` with that name |
 | `file_read`, `file_write`, `file_close` | `fd_read`, `fd_write` until every byte is accepted, `fd_close` |
 | `file_sync` | `fd_sync`; its `badf`, Wasmtime's answer for any directory, is -13 |
 | `dir_list` | `fd_readdir` from the start into 4096 bytes, then 16 times as many while they fill; again from the start on `noent`, at most 16 times |

@@ -1202,13 +1202,28 @@ class Interpreter:
             return self.invoke(fn, bindings)
         name, args = self.checker.call_parts(n)
         if name == "system_allocator": return SystemAllocator()
-        if name in {"allocator_reserve", "allocator_bytebuf_with_capacity"}:
+        if name in {"allocator_reserve", "allocator_slab_reserve", "allocator_bytebuf_with_capacity"}:
             authority = self.ref(args[0].children[0]).get()
             if not isinstance(authority, (Arena, SystemAllocator)): raise ValueError("Invalid allocator authority")
             bytebuf = name == "allocator_bytebuf_with_capacity"
             element = Ty("u8") if bytebuf else self.resolve(n.attrs["resolved"].elem.elem)
             capacity = self.expr(args[1] if bytebuf else args[2])
             return self.allocate_from(authority, element, capacity, bytebuf=bytebuf)
+        if name in {"allocator_buffer", "allocator_buffer_fill", "allocator_clone"}:
+            authority = self.ref(args[0].children[0]).get()
+            if not isinstance(authority, (Arena, SystemAllocator)): raise ValueError("Invalid allocator authority")
+            element = self.resolve(n.attrs["resolved"].elem.elem)
+            if name == "allocator_clone":
+                original = self.expr(args[1])
+                length = len(original)
+            elif name == "allocator_buffer": length, seed = self.expr(args[2]), self.coerce(0, element, n)
+            else: length, seed = self.expr(args[1]), self.expr(args[2])
+            result = self.allocate_from(authority, element, length)
+            if result.error is None:
+                for index in range(length):
+                    result.value.data[index] = copy.deepcopy(original[index] if name == "allocator_clone" else seed)
+                result.value.initialized = length
+            return result
         if name == "view": return view_of(self.expr(args[0]))
         if name in {"allocator_read_stdin", "allocator_read_file"}:
             result = self.read_all(name, args)
@@ -1254,6 +1269,9 @@ class Interpreter:
             from crank_lang.interpreter import os_dirs
             act = os_dirs.create if name == "host_dir_create" else os_dirs.change
             return act(self.expr(args[0]), bytes(self.expr(args[1])), self.expr(args[2]))
+        if name == "host_dir_mode":
+            from crank_lang.interpreter import os_dirs
+            return os_dirs.mode(self.expr(args[0]), bytes(self.expr(args[1])))
         if name == "host_dir_rename":
             from crank_lang.interpreter import os_dirs
             return os_dirs.rename(self.expr(args[0]), bytes(self.expr(args[1])), bytes(self.expr(args[2])))

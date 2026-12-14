@@ -1,0 +1,6 @@
+// expect: E183
+fn f(comptime A: Type, comptime B: Type, n: usize) -> usize {
+    if n == 0 { return 0 }
+    return f(Buffer(A), B, n - 1) + f(B, A, n - 1)
+}
+fn main() { print(f(i32, u8, 3)) }

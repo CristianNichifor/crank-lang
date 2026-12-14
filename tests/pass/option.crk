@@ -22,11 +22,12 @@ fn lookups() -> map.Error!i32 {
     return option.unwrap_or(i32, hit, 1) + option.unwrap_or(map.find(table, key(99)), 1)
 }
 fn owned() -> map.Error!usize {
-    let some = option.Option(Buffer(u8)).Some(try buffer(u8, 2))
+    mut heap = system_allocator()
+    let some = option.Option(Buffer(u8)).Some(try buffer(u8, mut heap, 2))
     let none = option.Option(Buffer(u8)).None
     assert(option.is_some(some))
-    let first = option.unwrap_or(move some, try buffer(u8, 4))
-    let second = option.unwrap_or(move none, try buffer(u8, 4))
+    let first = option.unwrap_or(move some, try buffer(u8, mut heap, 4))
+    let second = option.unwrap_or(move none, try buffer(u8, mut heap, 4))
     return first.len * 10 + second.len
 }
 fn probe() -> i32 {

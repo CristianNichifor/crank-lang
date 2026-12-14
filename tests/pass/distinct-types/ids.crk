@@ -8,7 +8,8 @@ export fn ticket(seed: u64) -> Ticket { return Ticket.wrap(seed * 31) }
 export fn redeem(t: Ticket) -> u64 { return Ticket.unwrap(t) }
 
 export fn packet(length: usize, fill: u8) -> mem.Error!Packet {
-    mut bytes = try buffer(u8, length)
+    mut heap = system_allocator()
+    mut bytes = try buffer(u8, mut heap, length)
     for i in 0..length {
         bytes[i] = fill
     }

@@ -1,7 +1,8 @@
 // expect: E311
 error Odd { Odd = "odd" }
 fn f(n: usize) -> Odd!usize {
-    let made = buffer(u8, n)
+    mut heap = system_allocator()
+    let made = buffer(u8, mut heap, n)
     let b = try move made
     return b.len
 }

@@ -6,7 +6,8 @@ type Entry { service: []u8, number: u64 }
 fn entry(line: []u8) -> Entry { return Entry { service: line, number: 1 } }
 
 fn work() -> mem.Error!void {
-    let Entry { service, number } = entry(view(try buffer_fill(2, 7 as u8)))
+    mut heap = system_allocator()
+    let Entry { service, number } = entry(view(try buffer_fill(mut heap, 2, 7 as u8)))
     print(service[0], number)
     return
 }

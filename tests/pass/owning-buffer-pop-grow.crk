@@ -9,9 +9,10 @@ fn pop_owned(comptime T: Type, rows: mut Buffer(T)) -> mem.PopError!T {
 }
 
 fn parcel(tag: u8) -> Error!Parcel {
-    mut first = try buffer(u8, 1)
+    mut heap = system_allocator()
+    mut first = try buffer(u8, mut heap, 1)
     first[0] = tag
-    mut second = try buffer(u8, 1)
+    mut second = try buffer(u8, mut heap, 1)
     second[0] = tag + 1
     return Parcel {tag, parts: [2]Buffer(u8) {move first, move second}}
 }
@@ -41,7 +42,8 @@ fn grow_at(pair: mut [2]Buffer(Parcel), trace: mut i32, bad: bool) -> Error!void
 }
 
 fn replay() -> Error!i32 {
-    mut pair = [2]Buffer(Parcel) {try buffer_reserve(Parcel, 0), try buffer_reserve(Parcel, 1)}
+    mut heap = system_allocator()
+    mut pair = [2]Buffer(Parcel) {try buffer_reserve(Parcel, mut heap, 0), try buffer_reserve(Parcel, mut heap, 1)}
     assert_eq(live_allocations(), 1)
     try buffer_grow(mut pair[0], 0)
     assert(pop_tag(mut pair[0]) == empty())
@@ -78,7 +80,8 @@ fn late_fail(rows: mut Buffer(Parcel)) -> Error!usize {
     return consume(try buffer_pop(mut rows), try missing())
 }
 fn error_path() -> Error!i32 {
-    mut rows = try buffer_reserve(Parcel, 2)
+    mut heap = system_allocator()
+    mut rows = try buffer_reserve(Parcel, mut heap, 2)
     try buffer_push(mut rows, try parcel(4))
     try buffer_push(mut rows, try parcel(6))
     assert(late_fail(mut rows) == missing())

@@ -9,7 +9,8 @@ type Entry { key: Buffer(u8), cells: Buffer(i32), id: i32 }
 type Pair { a: i32, b: u8 }
 
 fn text(n: usize) -> Error!Text {
-    return Text { bytes: try buffer_fill(n, 65 as u8), checks: 1 }
+    mut heap = system_allocator()
+    return Text { bytes: try buffer_fill(mut heap, n, 65 as u8), checks: 1 }
 }
 
 fn into_bytes(t: Text) -> Buffer(u8) {
@@ -19,7 +20,8 @@ fn into_bytes(t: Text) -> Buffer(u8) {
 }
 
 fn entry(id: i32) -> Error!Entry {
-    return Entry { key: try buffer_fill(2, 7 as u8), cells: try buffer_fill(3, id), id }
+    mut heap = system_allocator()
+    return Entry { key: try buffer_fill(mut heap, 2, 7 as u8), cells: try buffer_fill(mut heap, 3, id), id }
 }
 
 fn split() -> Error!i32 {

@@ -12,7 +12,7 @@ impl drop.Drop for File { fn drop(self: mut Self) { print("close", self.id) } }
 type Job { lock: Lock, n: i32 }
 enum Slot { Free, Held(File) }
 
-fn open(id: i32) -> Error!File { return File { id, data: try buffer(i32, 1) } }
+fn open(id: i32) -> Error!File { mut heap = system_allocator() return File { id, data: try buffer(i32, mut heap, 1) } }
 fn job(id: i32) -> Error!Job { return Job { lock: Lock { id }, n: id } }
 fn checked(n: i32) -> Error!i32 {
     if n < 0 { fail Error.Negative }
@@ -22,7 +22,8 @@ fn use(file: File, n: i32) -> i32 { return file.id + n }
 
 // The first error exit must not stop later exits from dropping the elements.
 fn elements(n: i32) -> Error!i32 {
-    mut files = try buffer_reserve(File, 2)
+    mut heap = system_allocator()
+    mut files = try buffer_reserve(File, mut heap, 2)
     try buffer_push(mut files, try open(1))
     try buffer_push(mut files, try open(2))
     return try checked(n) + files.len as i32

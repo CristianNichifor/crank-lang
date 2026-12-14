@@ -6,15 +6,17 @@ enum Maybe { Empty, Bytes(Error!Buffer(u8)) }
 fn require_live(expected: usize) { assert(live_allocations() == expected) }
 
 fn payload(ok: bool) -> Error!Buffer(u8) {
-    if ok { return try buffer(u8, 3) }
+    mut heap = system_allocator()
+    if ok { return try buffer(u8, mut heap, 3) }
     fail Error.Expected
 }
 fn exercise(ok: bool) -> Error!i32 {
+    mut heap = system_allocator()
     let choice = Maybe.Bytes(payload(ok))
     match move choice {
         Maybe.Empty { return 0 }
         Maybe.Bytes(outcome) {
-            let bytes = (move outcome) catch try buffer(u8, 9)
+            let bytes = (move outcome) catch try buffer(u8, mut heap, 9)
             require_live(1)
             return bytes.len as i32
         }
@@ -22,11 +24,12 @@ fn exercise(ok: bool) -> Error!i32 {
 }
 fn observe_length(data: []u8, expected: usize) { assert(data.len == expected) }
 fn branch_lifetime(run: bool) -> Error!void {
-    let before = try buffer(u8, 5)
+    mut heap = system_allocator()
+    let before = try buffer(u8, mut heap, 5)
     let length: usize = 5
     defer observe_length(before, length)
     if run {
-        let after = try buffer(u8, 7)
+        let after = try buffer(u8, mut heap, 7)
         let length: usize = 7
         defer observe_length(after, length)
         require_live(2)

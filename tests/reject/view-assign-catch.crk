@@ -5,7 +5,8 @@ import "base:mem"
 fn bytes(xs: mut Buffer(u8)) -> mem.Error!u8 { try buffer_grow(mut xs, 1000) return 9 }
 
 fn work() -> mem.Error!void {
-    mut xs = try buffer_fill(3, 'a')
+    mut heap = system_allocator()
+    mut xs = try buffer_fill(mut heap, 3, 'a')
     xs[0] = bytes(mut xs) catch 4
     print(xs[0])
 }

@@ -51,6 +51,7 @@ How to use, build, test and measure Crank.
 - [Opt-in compiler phase profiles](guides/compiler-profile.md)
 - [Formatter (`crank fmt`)](guides/formatter.md)
 - [Experimental MVP snapshot](guides/mvp-quickstart.md)
+- [What a module offers (`crank api`)](guides/module-api.md)
 - [Portability evidence](guides/portability.md)
 - [Profiling](guides/profiling.md)
 - [Versioning and release milestones](guides/versioning.md)

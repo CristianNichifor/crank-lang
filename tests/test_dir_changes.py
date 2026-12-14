@@ -29,7 +29,7 @@ CHANGES = (
     # No link is followed, on the way or at the end; a change of names acts on the link itself.
     ('cout/x', 'SymbolicLink'), ('csecret', 'SymbolicLink'), ('nsecret', 'AlreadyExists'), ('kout/x', 'SymbolicLink'), ('kout', 'AlreadyExists'),
     ('xout/secret', 'SymbolicLink'), ('zout', 'NotDirectory'), ('mout/secret>x', 'SymbolicLink'), ('mplain.txt>out/x', 'SymbolicLink'),
-    ('psub/up/secret', 'SymbolicLink'), ('psecret', 'next'), ('xup', ''), ('fup', 'NotFound'), ('mout>away', ''), ('laway', 'SymbolicLink'),
+    ('psub/up/secret', 'SymbolicLink'), ('psecret', 'SymbolicLink'), ('pzpipe', 'NotRegularFile'), ('xup', ''), ('fup', 'NotFound'), ('mout>away', ''), ('laway', 'SymbolicLink'),
     ('czpipe', 'NotRegularFile'), ('csub', 'IsDirectory'), ('cplain.txt/x', 'NotDirectory'), ('c' + LONG, 'InvalidPath'),
     ('arow', 'more'), ('arow', 'more\nmore'), ('trow', 'mre\no.'), ('tsub', 'IsDirectory'), ('asub', 'IsDirectory'), ('aplain', 'more'),
     ('aout/x', 'SymbolicLink'), ('amissing/x', 'NotFound'), ('azpipe', 'NotRegularFile'),
@@ -68,8 +68,7 @@ class DirChangeTests(DirChangeBase):
                 self.run_requests(backend, root, CHANGES)
                 self.assertEqual([path.name for path in (root.parent / 'outside').iterdir()], ['secret'])
                 self.assertEqual((root.parent / 'outside/secret').read_text(), 'secret\n')
-                self.assertEqual((root / 'secret').read_text(), 'next\n')
-                self.assertFalse((root / 'secret').is_symlink())
+                self.assertTrue((root / 'secret').is_symlink())
                 self.assertEqual(list(root.rglob('.crank-*')), [])
                 umask = os.umask(0)
                 os.umask(umask)
@@ -169,8 +168,81 @@ class HostileTests(DirChangeBase):
                 self.assertEqual(list(root.glob('.crank-*')), [])
 
 
+class ReplaceTests(HostileTests):
+    """The permission bits and the new file beside the old one."""
+    # Only the tests of this class.
+    test_names_that_become_links_lead_nowhere = test_a_replace_that_fails_keeps_the_old_file = None
+
+    def ways(self):
+        yield 'interpreter', [sys.executable, str(ROOT / 'crank'), 'run', str(FIXTURE), '--']
+        for name, command in self.commands.items(): yield name, [*map(str, command)]
+
+    def test_a_replaced_file_keeps_its_permission_bits(self):
+        umask = os.umask(0)
+        os.umask(umask)
+        for name, command in self.ways():
+            with self.subTest(name):
+                root = self.tree()
+                for bits in (0o600, 0o400, 0o755, 0o666):
+                    (root / f'{bits:o}').write_text('old')
+                    (root / f'{bits:o}').chmod(bits)
+                run = subprocess.run([*command, 'p600', 'p400', 'p755', 'p666', 'pfresh'], cwd=root, stdin=subprocess.DEVNULL, capture_output=True,
+                                     timeout=120)
+                self.assertEqual((run.returncode, run.stdout), (0, b'next\n\n' * 5), run.stderr)
+                modes = {path: stat.S_IMODE((root / path).stat().st_mode) for path in ('600', '400', '755', '666', 'fresh')}
+                self.assertEqual(modes, {'600': 0o600, '400': 0o400, '755': 0o755, '666': 0o666, 'fresh': 0o666 & ~umask})
+
+    def test_files_that_crashes_left_are_never_in_the_way(self):
+        root = self.tree()
+        program = str(self.commands['native'][0])
+        for _ in range(3):
+            run = subprocess.run([program, 'pplain.txt'], cwd=root, stdin=subprocess.DEVNULL, capture_output=True, timeout=60,
+                                 preexec_fn=lambda: (resource.setrlimit(resource.RLIMIT_CORE, (0, 0)), resource.setrlimit(resource.RLIMIT_FSIZE, (2, 2))))
+            self.assertEqual(run.returncode, -signal.SIGXFSZ)
+            self.assertEqual((root / 'plain.txt').read_text(), 'plain\n')
+        left = sorted(path.name for path in root.glob('.crank-*'))
+        self.assertEqual(len(left), 3)
+        for number in range(1000): (root / f'.crank-{number:03d}.tmp').write_text('')
+        for _, command in self.ways():
+            run = subprocess.run([*command, 'pplain.txt'], cwd=root, stdin=subprocess.DEVNULL, capture_output=True, timeout=120)
+            self.assertEqual((run.returncode, run.stdout), (0, b'next\n\n'), run.stderr)
+        self.assertEqual(sorted(path.name for path in root.glob('.crank-????????.tmp')), left)
+
+    def test_no_file_takes_the_place_of_a_closed_stream(self):
+        source = CapabilityTests.HEAD + '''
+error Failure { include fs.Error, include path.Error }
+fn main(host: core_host.Host) -> Failure!void {
+    mut space = system_allocator()
+    let at = try path.parse(mut space, "made")
+    mut file = try dir.create(host.files, at)
+    defer fs.discard(move file)
+    try fs.write(mut file, "data")
+    let out = io.write_stream(host.stdout, "streamed")
+    out catch {}
+    let err = io.write_stream(host.stderr, "streamed")
+    err catch {}
+    try fs.write(mut file, "more")
+}
+'''
+        with tempfile.TemporaryDirectory() as folder:
+            program = Path(folder) / 'program.crk'
+            program.write_text(source)
+            ways = {'interpreter': [sys.executable, ROOT / 'crank', 'run', program]}
+            for name, *options in (('native', '--target', 'native'), ('wasm', '--target', 'wasm')):
+                built = crank('build', program, '-o', Path(folder) / name, *options)
+                self.assertEqual(built.returncode, 0, built.stderr.decode())
+            ways['native'] = [Path(folder) / 'native/program']
+            ways['wasm'] = ['node', ROOT / 'runtime/js/wasm-call.mjs', Path(folder) / 'wasm', '__run']
+            for name, command in ways.items():
+                with self.subTest(name):
+                    made = Path(folder) / 'made'
+                    made.unlink(missing_ok=True)
+                    subprocess.run(['sh', '-c', 'exec "$@" 0<&- 1>&- 2>&-', 'sh', *map(str, command)], cwd=folder, timeout=120)
+                    self.assertEqual(made.read_bytes(), b'datamore')
+
+
 class CapabilityTests(unittest.TestCase):
-    HEAD = 'import "core:host" as core_host\nimport "core:dir"\nimport "core:fs"\nimport "core:path"\n'
+    HEAD = 'import "core:host" as core_host\nimport "core:dir"\nimport "core:fs"\nimport "core:io"\nimport "core:path"\n'
 
     def codes(self, text):
         with tempfile.TemporaryDirectory() as folder:
@@ -190,14 +262,25 @@ class CapabilityTests(unittest.TestCase):
 
     def test_a_directory_for_reading_gives_no_write(self):
         source = self.HEAD + '''
-error Failure { include fs.Error, include path.Error }
+error Failure { include fs.Error, include path.Error, include io.Error }
 fn why(outcome: fs.Error!void) { outcome catch |e| { print(error_name(e)) return } print("ok") }
+// The weaker token outlives the one that it comes from.
+fn narrowed(root: ref core_host.DirCap, at: ref path.Path) -> fs.Error!core_host.DirCap {
+    let there = try dir.open_dir(root, at)
+    defer dir.discard(move there)
+    return dir.read_only(there)
+}
 fn main(host: core_host.Host) -> Failure!void {
     mut space = system_allocator()
     let at = try path.parse(mut space, "plain.txt")
     let sub = try path.parse(mut space, "sub")
-    let all = core_host.dir_read_only(core_host.take_files(move host))
+    let all = try dir.read_only(host.files)
     defer dir.discard(move all)
+    let weak = try narrowed(host.files, sub)
+    defer dir.discard(move weak)
+    why(dir.write_file(weak, at, "x"))
+    let entries = try dir.entries(weak, mut space)
+    try io.write_stream(host.stdout, "still there\\n")
     let inner = try dir.open_dir(all, sub)
     defer dir.discard(move inner)
     why(dir.write_file(all, at, "x"))
@@ -217,7 +300,22 @@ fn main(host: core_host.Host) -> Failure!void {
                 program = Path(folder) / 'program.crk'
                 program.write_text(source)
                 run = crank('run', '--backend', backend, program, cwd=root)
-                self.assertEqual((run.returncode, run.stdout.decode()), (0, 'Error.NoWriteRight\n' * 7 + '6\n'), run.stderr.decode())
+                self.assertEqual((run.returncode, run.stdout.decode()), (0, 'Error.NoWriteRight\nstill there\n' + 'Error.NoWriteRight\n' * 7 + '6\n'), run.stderr.decode())
+
+    def test_an_error_of_another_set_comes_with_the_way_to_turn_it(self):
+        with tempfile.TemporaryDirectory() as folder:
+            program = Path(folder) / 'program.crk'
+            program.write_text(self.HEAD + '''error Failure { include fs.Error }
+fn go(host: ref core_host.Host) -> Failure!void {
+    let found = dir.open_path(host.anywhere, "x") catch |why| { fail why }
+    dir.discard(move found)
+}
+fn main(host: core_host.Host) -> Failure!void { try go(host) }
+''')
+            with self.assertRaises(Fault) as caught: checked(program)
+        found = caught.exception.diagnostic
+        self.assertEqual(found.code, 'E312')
+        self.assertIn('returns Failure!T with try in front of it', found.hint)
 
 
 if __name__ == '__main__':

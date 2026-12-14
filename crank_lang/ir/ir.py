@@ -11,6 +11,7 @@ import math
 from crank_lang.semantics import affine
 from collections import deque
 from crank_lang.frontend.frontend import Node, Ty, VOID, Fault, Checker, clone_ast, TYPE_OPERAND_POSITIONS, native_only_feature_token, RAW_POINTER_TYPES
+from crank_lang.frontend.instance_chains import InstanceChains
 from crank_lang.integer_types import INTEGER_RANGES
 ADDRESS_WORD = Ty("usize")
 
@@ -111,7 +112,7 @@ def _is_parameter(ty, mapping):
 
 class Lowerer:
     def __init__(self, checker, *, stable_bindings=False, _function_reuse=None,
-                 _owned_entry=False):
+                 _owned_entry=False, _observe=None):
         if type(stable_bindings) is not bool:
             raise TypeError("stable_bindings must be a boolean")
         if _function_reuse is not None:
@@ -126,6 +127,7 @@ class Lowerer:
         self.checker = checker
         self.stable_bindings = stable_bindings
         self._function_reuse = _function_reuse
+        self._observe = _observe
         self.source_function_names = frozenset(checker.functions)
         self.function_signatures = {
             name: _FunctionSignature(
@@ -154,6 +156,7 @@ class Lowerer:
         self.pending = deque()
         self.specializations = {}
         self.specialization_sites = {}
+        self.chains = InstanceChains(self.data, self._spelled_function)
         self.active_instantiation = None
         self._active_source_function = None
         # Functions that call themselves, the only ones E712 examines.
@@ -196,6 +199,13 @@ class Lowerer:
         if isinstance(value, dict): return {k: self.subst(v, mapping) for k, v in value.items()}
         return value
 
+    def _spelled_function(self, name):
+        from crank_lang.frontend.closures import display
+        lowered, source = self.ir.functions.get(name), self.checker.functions.get(name)
+        if lowered is not None and "test_name" in lowered.attrs: return f'the test "{lowered.attrs["test_name"]}"'
+        method = source is not None and (source.attrs.get("trait_impl") or source.attrs.get("trait_dispatch"))
+        return f"{method[0]}.{method[1]}" if method else display(self.checker, name.split("__for_mut_")[0])
+
     def specialize(self, name, mapping, site=None):
         original = self.checker.functions[name]
         signature = self.function_signatures[name]
@@ -205,14 +215,16 @@ class Lowerer:
             key = self.specializations[identity]
             self._record_reuse_recipe(original, mapping, site, key)
             return key
-        if mapping and sum(bool(k[1]) for k in self.specializations) >= affine.MAX_SPECIALIZATIONS:
-            raise Fault("E183", "Module exceeds 256 compile-time specializations", original.token)
         key = name
         if mapping:
             key = name + "__ct_" + str(len(self.specializations))
             while key in self.source_function_names or key in self.ir.functions: key += "_"
         self.specializations[identity] = key
         if mapping and site is not None: self.specialization_sites[key] = site
+        asking = self._active_source_function
+        grows = bool(mapping) and self.chains.record(
+            key, name, tuple(mapping[param.value] for param in signature.params if param.comptime),
+            asking.value if asking is not None else None, site if self.active_instantiation is None else self.token)
         integer_names = {param.value for param in signature.params
                          if param.comptime and param.type == Ty("usize")}
         for condition in affine.constraints(original.attrs.get("constraints", []),integer_names):
@@ -247,7 +259,8 @@ class Lowerer:
         else:
             fn = replayed
         self.ir.functions[key] = fn
-        self.pending.append((fn, self._with_associated_types(original, mapping, site), replayed is not None))
+        (self.pending.appendleft if grows else self.pending.append)(
+            (fn, self._with_associated_types(original, mapping, site), replayed is not None))
         self._record_reuse_recipe(original, mapping, site, key)
         return key
 
@@ -499,7 +512,11 @@ class Lowerer:
                         self.ir.functions[fn.value] = reused
                         self._self_recursive.add(fn.value)
                         continue
-                self.node(fn, mapping)
+                try: self.node(fn, mapping)
+                except Fault as error:
+                    link = self.chains.links.get(fn.value)
+                    if link is None or not link.grows or not getattr(error, "long_name", False): raise
+                    raise self.chains.fault(fn.value, error.diagnostic.token, "whose type names exceed 4096 characters") from None
                 if cacheable:
                     self._function_reuse.capture(fn, tuple(self._active_recipe_list),
                                                  recipes_valid=not self._active_recipe_invalid)
@@ -533,6 +550,8 @@ class Lowerer:
         if endless is None and len(self.ir.functions) > 1:
             from crank_lang.semantics.self_recursion import mutual_recursion
             endless = mutual_recursion(self.ir.functions)
+        from crank_lang.ir.allocator_lowering import lower_allocators
+        lower_allocators(self.ir, checked.allocating)
         from crank_lang.ir.enum_lowering import lower_matches
         lower_matches(self.ir, self.checker)
         from crank_lang.semantics.ownership import check_ownership, owns
@@ -566,6 +585,7 @@ class Lowerer:
         from crank_lang.semantics.arena_provenance import analyze_arena_provenance, verify_arena_cleanup
         with phase("arena provenance"):
             analyze_arena_provenance(self.ir)
+        if self._observe is not None: self._observe(self.ir)
         with phase("drop insertion"):
             insert_last_use_drops(self.ir)
         with phase("cleanup verification"):
@@ -619,13 +639,14 @@ def _readable_faults(checker):
         raise
 
 
-def lower(checker, *, stable_bindings=False, _function_reuse=None):
+def lower(checker, *, stable_bindings=False, _function_reuse=None, _observe=None):
+    """_observe is called with the program once its bodies are analysed, before drops are inserted."""
     from crank_lang.tooling.compiler_profile import phase
     if getattr(checker, "__dict__", {}).get(_OWNED_LOWERING_CONSUMED):
         raise RuntimeError("Checker was already consumed by owned lowering")
     with phase("lower"), _readable_faults(checker):
         return Lowerer(checker, stable_bindings=stable_bindings,
-                       _function_reuse=_function_reuse).lower()
+                       _function_reuse=_function_reuse, _observe=_observe).lower()
 
 
 class LoweredNativeEvidence:

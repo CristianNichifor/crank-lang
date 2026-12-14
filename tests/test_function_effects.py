@@ -38,7 +38,7 @@ class FunctionEffectsTests(unittest.TestCase):
             import "base:mem"
             error Error { include mem.Error }
             fn output()->void {print(1)}
-            fn allocate()->Error!Buffer(u8) {return try buffer(u8,1)}
+            fn allocate()->Error!Buffer(u8) { mut heap = system_allocator() return try buffer(u8,mut heap,1)}
             fn release(b:Buffer(u8)) {}
             fn mutate(x:mut i32) {x=2}
             fn read_allocations()->usize {return live_allocations()}
@@ -96,9 +96,9 @@ class FunctionEffectsTests(unittest.TestCase):
         summaries = self.effects('''
             import "base:mem"
             error Error { include mem.Error }
-            fn reserves()->Error!Buffer(u8) {return try buffer_reserve(u8,1)}
-            fn fills()->Error!Buffer(u8) {return try buffer_fill(2,7 as u8)}
-            fn copies(x:[]u8)->Error!Buffer(u8) {return try clone(x)}
+            fn reserves()->Error!Buffer(u8) { mut heap = system_allocator() return try buffer_reserve(u8,mut heap,1)}
+            fn fills()->Error!Buffer(u8) { mut heap = system_allocator() return try buffer_fill(mut heap,2,7 as u8)}
+            fn copies(x:[]u8)->Error!Buffer(u8) { mut heap = system_allocator() return try clone(mut heap, x)}
         ''')
         for name in ('reserves', 'fills', 'copies'):
             self.assertTrue(summaries[name]['may_allocate'], name)

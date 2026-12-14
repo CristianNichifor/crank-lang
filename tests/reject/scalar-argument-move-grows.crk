@@ -6,6 +6,7 @@ fn grow(xs: mut Buffer(u8)) -> usize {
     return 0
 }
 fn main() -> mem.Error!void {
-    mut xs = try buffer(u8, 2)
+    mut heap = system_allocator()
+    mut xs = try buffer(u8, mut heap, 2)
     bytes_move(mut xs, 0, 1, grow(mut xs))
 }

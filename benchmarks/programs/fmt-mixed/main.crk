@@ -54,7 +54,8 @@ fn fill(scratch: mut []u8, count: usize, name: ref text.Text) -> Error!u64 {
 }
 
 fn run(count: usize) -> Error!u64 {
-    mut scratch = try buffer(u8, 4096)
+    mut heap = system_allocator()
+    mut scratch = try buffer(u8, mut heap, 4096)
     let name = try text.from_slice([5]u8 {105, 116, 101, 109, 115})
     return fill(mut scratch, count, name)
 }

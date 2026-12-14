@@ -22,7 +22,7 @@ _KNOWN_NODES = _EFFECT_NODES | {"static_table", "c_function", "c_null"}
 HOST_FUNCTIONS = {
     "host_path_open": "anywhere",
     "host_file_read": "files", "host_file_read_at": "files", "host_file_write": "files", "host_file_sync": "files", "host_file_close": "files",
-    "host_dir_create": "files", "host_dir_change": "files", "host_dir_rename": "files", "host_dir_open": "files", "host_dir_open_file": "files", "host_dir_list": "files", "allocator_read_file": "files",
+    "host_dir_create": "files", "host_dir_change": "files", "host_dir_rename": "files", "host_dir_mode": "files", "host_dir_open": "files", "host_dir_open_file": "files", "host_dir_list": "files", "allocator_read_file": "files",
     "read_stdin": "input", "host_stdin_read": "input", "allocator_read_stdin": "input",
     "print": "output", "write_stdout": "output", "write_stderr": "output",
     "os.args": "args", "os.env": "env", "__time_monotonic_ns": "clock",

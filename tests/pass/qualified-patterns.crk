@@ -19,6 +19,7 @@ fn entry_width(entry: config.Entry) -> usize {
 }
 
 fn main() -> mem.Error!void {
+    mut heap = system_allocator()
     let data = [3]u8 {49, 50, 65}
     let bytes.Statistics {bytes: n, lines: l, digits: d, checksum: c} = bytes.inspect(data)
     print(n)
@@ -27,6 +28,6 @@ fn main() -> mem.Error!void {
     let config.Diagnostic {kind: k, start: a, end: b} = diagnostic
     print(kind_code(k))
     print(b - a)
-    let entry = config.Entry {section: try buffer(u8, 1), key: try buffer(u8, 2), value: try buffer(u8, 3)}
+    let entry = config.Entry {section: try buffer(u8, mut heap, 1), key: try buffer(u8, mut heap, 2), value: try buffer(u8, mut heap, 3)}
     print(entry_width(move entry))
 }

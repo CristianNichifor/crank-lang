@@ -1,0 +1,7 @@
+// expect: E183
+type Box(comptime T: Type) { value: T }
+fn f(comptime T: Type, x: T, n: usize) -> usize {
+    if n == 0 { return 0 }
+    return f(Box(T) { value: x }, n - 1)
+}
+fn main() { print(f(i32, 1, 3)) }

@@ -85,7 +85,8 @@ class TrapCleanupBoundaryTests(unittest.TestCase):
                     import "base:mem"
                     error Error { include mem.Error }
                     fn work() -> Error!void {
-                        let data = try buffer(u8, 1)
+                        mut heap = system_allocator()
+                        let data = try buffer(u8, mut heap, 1)
                         defer assert_eq(data.len, 1)
                         defer print("deferred")
                         EXPRESSION
@@ -95,8 +96,8 @@ class TrapCleanupBoundaryTests(unittest.TestCase):
                 '''.replace('EXPRESSION', expression), '', fault_code=code)
 
     def test_traps_abandon_pending_argument_and_condition_owners(self):
-        for statement in ['consume(try buffer(u8, 1), halt())',
-                          'while consume(try buffer(u8, 1), halt()) {}']:
+        for statement in ['consume(try buffer(u8, mut heap, 1), halt())',
+                          'while consume(try buffer(u8, mut heap, 1), halt()) {}']:
             with self.subTest(statement=statement):
                 self.assert_boundary('''
                     import "base:mem"
@@ -104,7 +105,8 @@ class TrapCleanupBoundaryTests(unittest.TestCase):
                     fn halt() -> i32 { assert(false) return 0 }
                     fn consume(data:Buffer(u8), value:i32) -> bool { return false }
                     fn work() -> Error!void {
-                        let data = try buffer(u8, 1)
+                        mut heap = system_allocator()
+                        let data = try buffer(u8, mut heap, 1)
                         defer assert_eq(data.len, 1)
                         defer print("deferred")
                         STATEMENT
@@ -118,14 +120,16 @@ class TrapCleanupBoundaryTests(unittest.TestCase):
             import "base:mem"
             error Error { include mem.Error }
             fn inner() -> Error!void {
-                let data = try buffer(u8, 1)
+                mut heap = system_allocator()
+                let data = try buffer(u8, mut heap, 1)
                 defer assert_eq(data.len, 1)
                 defer print("inner")
                 assert(false)
                 return
             }
             fn outer() -> Error!void {
-                let data = try buffer(u8, 1)
+                mut heap = system_allocator()
+                let data = try buffer(u8, mut heap, 1)
                 defer assert_eq(data.len, 1)
                 defer print("outer")
                 try inner()
@@ -142,7 +146,8 @@ class TrapCleanupBoundaryTests(unittest.TestCase):
             import "base:mem"
             error Error { include mem.Error, OrdinaryError = "ordinary error" }
             fn work() -> Error!void {
-                let data = try buffer(u8, 1)
+                mut heap = system_allocator()
+                let data = try buffer(u8, mut heap, 1)
                 defer assert_eq(data.len, 1)
                 defer print("skipped")
                 defer assert(false)
@@ -160,14 +165,16 @@ class TrapCleanupBoundaryTests(unittest.TestCase):
             import "base:mem"
             error Error { include mem.Error, OrdinaryError = "ordinary error" }
             fn inner() -> Error!void {
-                let data = try buffer(u8, 1)
+                mut heap = system_allocator()
+                let data = try buffer(u8, mut heap, 1)
                 defer assert_eq(data.len, 1)
                 defer print("inner first")
                 defer print("inner second")
                 fail Error.OrdinaryError
             }
             fn outer() -> Error!void {
-                let data = try buffer(u8, 1)
+                mut heap = system_allocator()
+                let data = try buffer(u8, mut heap, 1)
                 defer assert_eq(data.len, 1)
                 defer print("outer")
                 try inner()
@@ -184,7 +191,8 @@ class TrapCleanupBoundaryTests(unittest.TestCase):
             import "base:mem"
             error Error { include mem.Error }
             fn work() -> Error!void {
-                let data = try buffer(u8, 1)
+                mut heap = system_allocator()
+                let data = try buffer(u8, mut heap, 1)
                 defer assert_eq(data.len, 1)
                 defer print("deferred")
                 print("abort")

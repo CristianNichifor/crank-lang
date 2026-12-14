@@ -3,7 +3,8 @@ import "base:mem"
 
 type Packet { data: Buffer(u8) }
 fn main() -> mem.Error!void {
-    let data = try buffer(u8, 2)
+    mut heap = system_allocator()
+    let data = try buffer(u8, mut heap, 2)
     let packet = Packet { data: move data }
     let bad = move packet.data
     return

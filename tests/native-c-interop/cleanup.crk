@@ -10,12 +10,13 @@ extern "C" fn sum_bytes(bytes: []u8) -> u64;
 fn fail_now() -> Error!void {fail Error.Expected}
 
 fn normal() -> Error!i32 {
-    let outer = try buffer(u8, 2)
+    mut heap = system_allocator()
+    let outer = try buffer(u8, mut heap, 2)
     defer assert_eq(outer.len, 2)
     unsafe {
         defer record_event(1)
         unsafe {
-            mut inner = try buffer(u8, 3)
+            mut inner = try buffer(u8, mut heap, 3)
             fill_bytes(mut inner)
             assert_eq(sum_bytes(view(inner)), 18 as u64)
             defer assert_eq(inner.len, 3)
@@ -26,12 +27,13 @@ fn normal() -> Error!i32 {
 }
 
 fn ordinary_error() -> Error!void {
-    let outer = try buffer(u8, 2)
+    mut heap = system_allocator()
+    let outer = try buffer(u8, mut heap, 2)
     defer assert_eq(outer.len, 2)
     unsafe {
         defer record_event(3)
         unsafe {
-            mut inner = try buffer(u8, 3)
+            mut inner = try buffer(u8, mut heap, 3)
             fill_bytes(mut inner)
             assert_eq(sum_bytes(view(inner)), 18 as u64)
             defer assert_eq(inner.len, 3)

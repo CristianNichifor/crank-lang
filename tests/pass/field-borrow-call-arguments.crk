@@ -11,8 +11,9 @@ fn swap_add(a: mut i32, b: mut i32) { a += b
     b += 1 }
 
 fn main() -> mem.Error!void {
-    mut left = try buffer_reserve(i32, 8)
-    mut right = try buffer_reserve(i32, 8)
+    mut heap = system_allocator()
+    mut left = try buffer_reserve(i32, mut heap, 8)
+    mut right = try buffer_reserve(i32, mut heap, 8)
     mut i = 0
     while i < 3 {
         try buffer_push(mut left, 1)

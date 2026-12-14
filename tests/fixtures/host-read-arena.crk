@@ -8,6 +8,7 @@ error Error { include fs.Error, include io.Error, include mem.ArenaError }
 // stdin holds a path. Both reads land in an arena and charge exactly one
 // block each; a file that does not fit leaves its arena untouched.
 fn main(host: core_host.Host) -> Error!void {
+    mut heap = system_allocator()
     mut space = try arena(4096)
     mut small = try arena(64)
     let before = arena_remaining(mut space)
@@ -18,7 +19,7 @@ fn main(host: core_host.Host) -> Error!void {
     print(room - arena_remaining(mut space), bytes.len)
     try io.write_stream(host.stdout, bytes)
     let small_room = arena_remaining(mut small)
-    let missed = fs.read_path(host.anywhere, mut small, path) catch try buffer(u8, 0)
+    let missed = fs.read_path(host.anywhere, mut small, path) catch try buffer(u8, mut heap, 0)
     print(missed.len, small_room - arena_remaining(mut small), live_allocations())
     let exact = try fs.read_path(host.anywhere, mut small, path)
     return

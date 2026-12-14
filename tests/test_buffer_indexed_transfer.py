@@ -78,8 +78,9 @@ error Error { include mem.Error, OfferFailed = "offer failed" }
                 return
             }
             fn work(index:usize) -> Error!i32 {
-                mut rows = try buffer_reserve(Item, 1)
-                try buffer_push(mut rows, Item {bytes:try buffer(u8, 1)})
+                mut heap = system_allocator()
+                mut rows = try buffer_reserve(Item, mut heap, 1)
+                try buffer_push(mut rows, Item {bytes:try buffer(u8, mut heap, 1)})
                 assert(attempt(mut rows, index) == expected())
                 assert_eq(rows.len, 1)
                 assert_eq(rows[0].bytes.len, 1)
@@ -114,12 +115,14 @@ error Error { include mem.Error, OfferFailed = "offer failed" }
 error Error { include mem.Error }
 
             fn replace(index:usize) -> Error!i32 {
-                mut rows = try buffer_reserve(i32, 8)
+                mut heap = system_allocator()
+                mut rows = try buffer_reserve(i32, mut heap, 8)
                 try buffer_push(mut rows, 3)
                 return buffer_replace(mut rows, index, 7)
             }
             fn remove(index:usize) -> Error!i32 {
-                mut rows = try buffer_reserve(i32, 8)
+                mut heap = system_allocator()
+                mut rows = try buffer_reserve(i32, mut heap, 8)
                 try buffer_push(mut rows, 3)
                 return buffer_swap_remove(mut rows, index)
             }

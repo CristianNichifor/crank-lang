@@ -92,15 +92,10 @@ pub(package) fn dir_handle(d: ref DirCap) -> i32 { return d.handle }
 pub(package) fn dir_rights(d: ref DirCap) -> u32 { return d.rights }
 pub(package) fn anywhere_rights(a: ref AnywhereCap) -> u32 { return a.rights }
 
-// The same directory for reading only, for what is opened from it too.
-export fn dir_read_only(d: DirCap) -> DirCap {
-    mut narrowed = move d
-    narrowed.rights = narrowed.rights & 1
-    return move narrowed
-}
 export fn dir_can_read(d: ref DirCap) -> bool { return (d.rights & 1) != 0 }
 export fn dir_can_write(d: ref DirCap) -> bool { return (d.rights & 2) != 0 }
-export fn anywhere_read_only(a: AnywhereCap) -> AnywhereCap { return AnywhereCap { rights: a.rights & 1 } }
+// A weaker one to pass on: what it opens can only be read.
+export fn anywhere_read_only(a: ref AnywhereCap) -> AnywhereCap { return AnywhereCap { rights: a.rights & 1 } }
 export fn anywhere_can_read(a: ref AnywhereCap) -> bool { return (a.rights & 1) != 0 }
 
 // Splitting consumes the Host: the other leaves are dropped, never copied.

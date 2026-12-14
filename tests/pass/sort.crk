@@ -59,15 +59,16 @@ fn square_sum(values: []i32) -> i64 {
 
 // Sorts one pattern both ways and checks order and contents.
 fn check(n: usize, pattern: u32) -> mem.Error!bool {
-    mut values = try buffer(i32, n)
+    mut heap = system_allocator()
+    mut values = try buffer(i32, mut heap, n)
     fill(mut values, pattern)
     let before = sum(values)
     let squares = square_sum(values)
     sort.unstable(i32, mut values)
     if sort.is_sorted(i32, values) == false { return false }
     if sum(values) != before or square_sum(values) != squares { return false }
-    mut again = try buffer(i32, n)
-    mut scratch = try buffer(i32, n)
+    mut again = try buffer(i32, mut heap, n)
+    mut scratch = try buffer(i32, mut heap, n)
     fill(mut again, pattern)
     sort.stable(i32, mut again, mut scratch)
     if sort.is_sorted(i32, again) == false { return false }
@@ -92,8 +93,9 @@ fn check_all(n: usize) -> bool {
 }
 
 fn stable_keeps_order(n: usize) -> mem.Error!bool {
-    mut entries = try buffer_reserve(Entry, n)
-    mut scratch = try buffer_reserve(Entry, n)
+    mut heap = system_allocator()
+    mut entries = try buffer_reserve(Entry, mut heap, n)
+    mut scratch = try buffer_reserve(Entry, mut heap, n)
     mut state: u64 = 99
     mut i: usize = 0
     while i < n {

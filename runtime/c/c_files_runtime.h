@@ -75,6 +75,18 @@ static int uni_file_sync(uni_i32 file) { return uni_host_file_sync(file); }
 #define uni_sys_write write
 #define uni_sys_close close
 #endif
+/* In a process started with a standard stream closed, the first file opened would
+   get its descriptor, and print would write into that file. */
+static int uni_file_above(int handle) {
+#ifndef _WIN32
+    if (handle>=0 && handle<=2) {
+        int moved=fcntl(handle,F_DUPFD_CLOEXEC,3), cause=errno;
+        close(handle); errno=cause;
+        return moved;
+    }
+#endif
+    return handle;
+}
 /* The status for a failed call that opens or changes a name; the same table as os_dirs.py and wasm-node-files.mjs. */
 static int uni_file_failure(int cause) {
     switch (cause) {
@@ -101,6 +113,7 @@ static int uni_path_open(const uni_u8 *path, uni_u64 length, int directory) {
     name[length]=0;
     int handle;
     do handle=uni_sys_open(name,directory ? UNI_OPEN_DIRECTORY : UNI_OPEN_READ); while (handle<0 && errno==EINTR);
+    handle=uni_file_above(handle);
     int cause=errno;
     free(name);
     if (handle<0) return uni_file_failure(cause);

@@ -18,7 +18,8 @@ fn scaled(space: mut Arena, k: i32) -> Error!own fn(i32) -> i32 {
 
 // Takes the memory an arena released too early would leave behind.
 fn overwrite() -> Error!void {
-    let bytes = try buffer_fill(512, 9 as u8)
+    mut heap = system_allocator()
+    let bytes = try buffer_fill(mut heap, 512, 9 as u8)
     print("bytes", bytes.len)
 }
 
@@ -40,8 +41,9 @@ fn captured() -> Error!void {
 }
 
 fn stored() -> Error!void {
+    mut heap = system_allocator()
     mut space = try arena(64)
-    mut all = try buffer_reserve(Holder, 1)
+    mut all = try buffer_reserve(Holder, mut heap, 1)
     try add(mut all, try scaled(mut space, 5))
     try overwrite()
     print("stored", peek(ref all[0].f))

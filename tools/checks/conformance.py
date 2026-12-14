@@ -34,7 +34,7 @@ DIRECT_REQUIRED = {
     "tests/pass/error-memory.crk", "tests/trap/error-memory-bounds.crk",
     "tests/pass/owned-list-errors.crk", "tests/pass/text-errors.crk", "tests/pass/map-errors.crk", "tests/pass/map-dense.crk",
     "tests/pass/bytebuf-errors.crk", "tests/pass/format-errors.crk",
-    "tests/pass/open-constructors.crk",
+    "tests/pass/open-constructors.crk", "tests/pass/many-copies.crk",
     "tests/pass/catch-block.crk", "tests/trap/catch-block-overflow.crk",
     "tests/pass/return-void-call.crk", "tests/pass/closure-short-forms.crk",
     "tests/pass/small-integers-in-values.crk", "tests/pass/small-integers-in-nested-views.crk",

@@ -302,23 +302,24 @@ fn main() -> map.Error!void {{
     def test_validation_duplicates_and_missing_keys(self):
         lines, live = self.run_main(MAP + ERRORS + """
 fn run() -> map.Error!i32 {
+    mut heap = system_allocator()
     mut m = try map.new(Buffer(u8), 0)
     let name = [4]u8 {110, 97, 109, 101}
     let bad = [2]u8 {195, 40}
     let base = live_allocations()
     // Invalid keys fail validation first; the consumed value is dropped once.
-    if map.add(Buffer(u8), mut m, bad, try buffer(u8, 3)) != invalid() { return 1 }
+    if map.add(Buffer(u8), mut m, bad, try buffer(u8, mut heap, 3)) != invalid() { return 1 }
     if live_allocations() != base { return 2 }
-    try map.add(Buffer(u8), mut m, name, try buffer(u8, 2))
+    try map.add(Buffer(u8), mut m, name, try buffer(u8, mut heap, 2))
     let after = live_allocations()
-    if map.add(Buffer(u8), mut m, name, try buffer(u8, 5)) != dup() { return 3 }
+    if map.add(Buffer(u8), mut m, name, try buffer(u8, mut heap, 5)) != dup() { return 3 }
     if live_allocations() != after { return 4 }
     // Lookups never validate: an invalid slice simply matches nothing.
     if map.contains(Buffer(u8), mut m, bad) { return 5 }
     if !map.contains(Buffer(u8), mut m, name) { return 6 }
     let empty = [0]u8 {}
     if map.contains(Buffer(u8), mut m, empty) { return 7 }
-    try map.add(Buffer(u8), mut m, empty, try buffer(u8, 0))
+    try map.add(Buffer(u8), mut m, empty, try buffer(u8, mut heap, 0))
     if !map.contains(Buffer(u8), mut m, empty) or map.len(Buffer(u8), mut m) != 2 { return 8 }
     mut c = try map.new(i32, 0)
     if map.set(i32, mut c, bad, 1) != invalid() { return 9 }
@@ -380,7 +381,8 @@ fn main() {}
         ir = self.source(MAP + ERRORS + ascii_key() + """
 type Hog { bytes: Buffer(u8) }
 fn grab(hogs: mut Buffer(Hog)) -> map.Error!void {
-    let chunk = try buffer(u8, 1024)
+    mut heap = system_allocator()
+    let chunk = try buffer(u8, mut heap, 1024)
     try buffer_push(mut hogs, Hog {bytes: move chunk})
     return
 }
@@ -410,7 +412,8 @@ fn fill(m: mut map.Map(i32), from: u32) -> u32 {
     return n
 }
 fn run() -> map.Error!i32 {
-    mut hogs = try buffer_reserve(Hog, 256)
+    mut heap = system_allocator()
+    mut hogs = try buffer_reserve(Hog, mut heap, 256)
     mut m = try map.new(i32, 1)
     while hogs.len < 256 {
         if grab(mut hogs) != ok() { break }
@@ -443,11 +446,12 @@ fn main() {}
 error Error { include mem.Error, include mem.PopError }
 type Row { cells: Buffer(u8), n: i32 }
 fn run() -> Error!i32 {
-    mut owned = try buffer_reserve(Row, 5)
-    mut plain = try buffer_reserve(i64, 7)
+    mut heap = system_allocator()
+    mut owned = try buffer_reserve(Row, mut heap, 5)
+    mut plain = try buffer_reserve(i64, mut heap, 7)
     mut i = 0
     while i < 5 {
-        try buffer_push(mut owned, Row {cells: try buffer(u8, 1), n: i})
+        try buffer_push(mut owned, Row {cells: try buffer(u8, mut heap, 1), n: i})
         try buffer_push(mut plain, i as i64)
         i += 1
     }
@@ -456,7 +460,7 @@ fn run() -> Error!i32 {
         let v = try buffer_pop(mut plain)
         if buffer_capacity(owned) != 5 or buffer_capacity(plain) != 7 { return -1 }
     }
-    try buffer_push(mut owned, Row {cells: try buffer(u8, 1), n: 9})
+    try buffer_push(mut owned, Row {cells: try buffer(u8, mut heap, 1), n: 9})
     if buffer_capacity(owned) != 5 { return -2 }
     return (buffer_capacity(owned) + buffer_capacity(plain)) as i32
 }

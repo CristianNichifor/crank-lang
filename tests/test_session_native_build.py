@@ -95,10 +95,13 @@ class SessionNativeBuildTests(unittest.TestCase):
             fresh_out = root / 'fresh'
             scalar = ('fn leaf(x:i32)->i32 { return x+STEP }\\n'
                       'fn other(x:i32)->i32 { return x*2 }\\n')
-            space = ('fn reserved(count:usize)->usize {\\n'
-                     '    mut owner = system_allocator()\\n'
-                     '    let data = allocator_reserve(mut owner, u8, count) catch return 0\\n'
+            space = ('fn kept(owner: mut Allocator, count:usize)->usize {\\n'
+                     '    let data = buffer_reserve(u8, mut owner, count) catch return 0\\n'
                      '    return buffer_capacity(data)\\n'
+                     '}\\n'
+                     'fn reserved(count:usize)->usize {\\n'
+                     '    mut owner = system_allocator()\\n'
+                     '    return kept(mut owner, count)\\n'
                      '}\\n')
             plain = scalar + 'fn main() { print(leaf(40), other(4)) }\\n'
             unreached = scalar + space + 'fn main() { print(leaf(40), other(4)) }\\n'
@@ -307,13 +310,13 @@ class SessionNativeBuildTests(unittest.TestCase):
             assert session._functions._entries is previous_functions
             assert files() == previous_files
 
-            real_run = backend.subprocess.run
+            real_run = backend.compiler_process.run
             def fail_program_link(command, *args, **kwargs):
                 if '-o' in command and any(
                         Path(arg).name == 'program' for arg in command):
                     raise RuntimeError('link failed')
                 return real_run(command, *args, **kwargs)
-            with patch.object(backend.subprocess, 'run', side_effect=fail_program_link):
+            with patch.object(backend.compiler_process, 'run', side_effect=fail_program_link):
                 try:
                     session.build(source, output, native_artifact='exe')
                 except RuntimeError as error:

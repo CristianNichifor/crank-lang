@@ -16,7 +16,8 @@ type Row {
 enum Batch { Empty, Rows(Buffer(Row)) }
 
 fn copy_bytes(input: []u8) -> Error!Buffer(u8) {
-    mut bytes = try buffer(u8, input.len)
+    mut heap = system_allocator()
+    mut bytes = try buffer(u8, mut heap, input.len)
     mut i: usize = 0
     for byte in input {
         bytes[i] = byte
@@ -27,9 +28,10 @@ fn copy_bytes(input: []u8) -> Error!Buffer(u8) {
 
 // Each row starts with a one-byte ID and a one-byte payload length.
 fn parse(input: []u8) -> Error!Batch {
+    mut heap = system_allocator()
     if input.len == 0 { return Batch.Empty }
     if input.len > 512 { fail Error.BatchIsTooLarge }
-    mut rows = try buffer_reserve(Row, input.len / 2)
+    mut rows = try buffer_reserve(Row, mut heap, input.len / 2)
     mut cursor: usize = 0
     while cursor < input.len {
         if input.len - cursor < 2 { fail Error.TruncatedRowHeader }

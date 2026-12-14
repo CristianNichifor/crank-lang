@@ -59,13 +59,13 @@ only by a recorded proof.
 index into one slab. Both are compiler-known generic types, like `Buffer(T)`.
 
 ```text
-slab_reserve(T, capacity: usize) -> mem.Error!Slab(T)     // allocates; arena form below
+slab_reserve(T, mut allocator, capacity: usize) -> mem.Error!Slab(T)     // any allocator, arenas too
 slab_push(mut slab, value: T) -> mem.SlabError!Id(T)     // fails with SlabFull
 slab[id]                                         // place: read, write, field access
 slab.len                                         // usize
 slab_clear(mut slab)                             // standalone; see rule H4
 id_index(id) -> usize                            // for printing and hashing
-arena_slab(mut arena, T, capacity) -> mem.Error!Slab(T)   // same type, arena domain
+
 ```
 
 There is no pop, remove, truncate or swap-remove, and no way to build an `Id`

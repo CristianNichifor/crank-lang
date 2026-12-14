@@ -37,7 +37,8 @@ type Output { held: Buffer(u8) }
 fn flush(host: ref core_host.Host, output: mut Output) -> Failure!void {
     if output.held.len == 0 { return }
     try io.write_stream(host.stdout, output.held)
-    output.held = try buffer_reserve(u8, OUTPUT_BYTES)
+    mut heap = system_allocator()
+    output.held = try buffer_reserve(u8, mut heap, OUTPUT_BYTES)
     return
 }
 
@@ -63,7 +64,7 @@ fn complain(host: ref core_host.Host, line: u64, why: str) -> Failure!void {
 // The name of the lock file of a store.
 fn lock_name(name: []u8) -> Failure!path.Path {
     mut space = system_allocator()
-    mut text = try buffer_reserve(u8, name.len + 5)
+    mut text = try buffer_reserve(u8, mut space, name.len + 5)
     try buffer_append(mut text, name)
     try buffer_append(mut text, ".lock")
     return try path.parse(mut space, text)
@@ -84,7 +85,8 @@ fn read_store(host: ref core_host.Host, at: ref path.Path, command: ref commands
     defer fs.discard(move file)
     let store = try stores.scan(tables, mut file)
     if store.damaged { fail Failure.Damaged }
-    mut output = Output { held: try buffer_reserve(u8, 0) }
+    mut heap = system_allocator()
+    mut output = Output { held: try buffer_reserve(u8, mut heap, 0) }
     match borrow command {
         commands.Command.Get { key } { try say_value(store, mut file, key, mut output) }
         _ {
@@ -180,7 +182,7 @@ fn batch(host: ref core_host.Host, at: ref path.Path, store: mut stores.Store, f
     let input = try io.read_stream(host.stdin, mut space)
     mut end = try dir.append(host.files, at)
     defer fs.discard(move end)
-    mut output = Output { held: try buffer_reserve(u8, OUTPUT_BYTES) }
+    mut output = Output { held: try buffer_reserve(u8, mut space, OUTPUT_BYTES) }
     mut missing: u64 = 0
     mut number: u64 = 0
     mut start: usize = 0
@@ -206,7 +208,7 @@ fn batch(host: ref core_host.Host, at: ref path.Path, store: mut stores.Store, f
 }
 
 fn run_line(line: []u8, store: mut stores.Store, file: mut core_host.FileCap, end: mut core_host.FileCap, tables: ref checksum.Tables,
-            output: mut Output) -> Failure!bool {
+    output: mut Output) -> Failure!bool {
     match try commands.from_line(line) {
         commands.Command.Get { key } {
             if !try stores.get(store, mut file, key, mut output.held) { return false }

@@ -364,3 +364,21 @@ Focused validation:
 ```sh
 PYTHONPATH=.:tests python -m unittest tests.test_native_incremental tests.test_native_artifacts tests.test_native_parallel
 ```
+
+## The same files from any folder
+
+A release build gives the same `program`, `module.so`, `libmodule.a` and
+`module.wasm`, byte for byte, whatever folder holds the source, the output or the
+shell (`tests/test_reproducible_builds.py`). Three rules keep folders out:
+
+- Clang runs in the cache (native) or in the output folder (Wasm), gets bare file
+  names, and writes `.` as the compilation folder of the debug info.
+- A unit's file in the cache is named after its text, because debug info and bitcode
+  hold that name. The object keeps the name of its key, which also covers the machine.
+- Keys and the order of units use a C name of the module, never its path.
+
+The compiler and the system headers must be the same: their versions change the code,
+and debug info names the folders of the headers.
+A debug build also holds the path of each source file, for trap reports, so
+it is the same only for sources at the same path. To step through the generated C, give
+the debugger its folder: `gdb -d OUTPUT/.native-cache OUTPUT/program`.

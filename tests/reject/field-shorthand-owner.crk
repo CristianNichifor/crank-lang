@@ -3,7 +3,8 @@ import "base:mem"
 
 type Packet { bytes: Buffer(u8), id: i32 }
 fn pack(id: i32) -> mem.Error!Packet {
-    let bytes = try buffer(u8, 3)
+    mut heap = system_allocator()
+    let bytes = try buffer(u8, mut heap, 3)
     return Packet { bytes, id }
 }
 fn main() {}
