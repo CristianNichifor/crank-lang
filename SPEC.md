@@ -76,7 +76,11 @@ and `repeat(` calls a function. Records use `Name { field: value }`, where `fiel
 alone is short for `field: field`, also in a variant with named fields. An owning
 field keeps the long form `field: move field` (E160). Record
 constructor names begin uppercase in source. Comments use `//`; strings use JSON
-escapes, `\0` and `\xNN`. A byte literal `'a'` is another spelling of the number 97: one
+escapes, `\0` and `\xNN`. An integer is written in decimal, in hexadecimal as `0x1f`
+or in binary as `0b1010`: the same number, with the same type and range checks. The
+prefix is lower case, the digits `a` to `f` may be either, there are no
+separators, and a float is always decimal; anything else after the prefix is E001.
+A byte literal `'a'` is another spelling of the number 97: one
 printable ASCII character other than `'` and `\`, one of `\n \r \t \0 \\ \'`, or
 `\xNN`, the byte with that value from `'\x00'` to `'\xff'`. It stands wherever a
 number may, match ranges (`'a'..='z'`) included, and prints as a number.

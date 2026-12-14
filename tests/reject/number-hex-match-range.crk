@@ -1,0 +1,2 @@
+// expect: E701
+fn main() { let value: u8 = 1 match value { 0x100 {} _ {} } }

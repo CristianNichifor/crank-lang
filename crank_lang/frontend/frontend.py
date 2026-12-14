@@ -654,7 +654,7 @@ def expression_children(node):
     yield from node.attrs.get("fields", {}).values()
 
 
-_PATTERN = re.compile(r'''(?P<space>[ \t\r]+)|(?P<comment>//[^\n]*)|(?P<nl>\n)|(?P<number>\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|'(?:[ -&(-\[\]-~]|\\[nrt0\\']|\\x[0-9A-Fa-f]{2})')|(?P<string>"(?:\\.|[^"\\\n])*")|(?P<id>[A-Za-z_][A-Za-z_0-9]*)|(?P<op>->|==|!=|<=|>=|\+=|-=|\*=|/=|<<|>>|\.\.|[{}()\[\],:;.+=*/%<>!&|^\-])|(?P<bad>'(?:\\.|[^'\\\n])*'|.)''')
+_PATTERN = re.compile(r'''(?P<space>[ \t\r]+)|(?P<comment>//[^\n]*)|(?P<nl>\n)|(?P<number>0[xXbB]\w*|\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|'(?:[ -&(-\[\]-~]|\\[nrt0\\']|\\x[0-9A-Fa-f]{2})')|(?P<string>"(?:\\.|[^"\\\n])*")|(?P<id>[A-Za-z_][A-Za-z_0-9]*)|(?P<op>->|==|!=|<=|>=|\+=|-=|\*=|/=|<<|>>|\.\.|[{}()\[\],:;.+=*/%<>!&|^\-])|(?P<bad>'(?:\\.|[^'\\\n])*'|.)''')
 
 # Spellings the parser matches by SymbolId. Every symbol table starts with
 # them in this order, so their ids are the same in every parse. Each must lex
@@ -689,6 +689,20 @@ def byte_literal(text):
     if text[0] != "'": return None
     if text[1] != "\\": return ord(text[1])
     return int(text[3:5], 16) if text[2] == "x" else _BYTE_ESCAPES[text[2]]
+
+
+_PREFIXED_INTEGER = re.compile(r"0x[0-9A-Fa-f]+|0b[01]+", re.ASCII)
+
+
+def integer_literal(t):
+    """The value of a number token that spells an integer, or None for a float."""
+    text = t.text
+    if text[0] == "'": return byte_literal(text)
+    if text[1:2] in {"x", "X", "b", "B"}:
+        if _PREFIXED_INTEGER.fullmatch(text): return int(text, 0)
+        raise Fault("E001", f"{text} is not a number", t,
+                    "Write hexadecimal digits after 0x, as in 0x1f, or 0 and 1 after 0b, as in 0b1010, without separators.")
+    return int(text) if text.isdigit() else None
 
 
 # "\\x" is a backslash and an x, so every escape is read whole.
@@ -1907,10 +1921,9 @@ class Parser:
         def bound():
             token = self.take(); negative = token.text == "-"
             number = self.take() if negative else token
-            byte = byte_literal(number.text) if number.kind == "number" else None
-            if byte is None and (number.kind != "number" or not number.text.isdigit()):
-                raise Fault("E701", "Match arms take integer or bool literals", number)
-            literal = Node("literal", number, int(number.text) if byte is None else byte)
+            integer = integer_literal(number) if number.kind == "number" else None
+            if integer is None: raise Fault("E701", "Match arms take integer or bool literals", number)
+            literal = Node("literal", number, integer)
             return (-literal.value, Node("prefix", token, "-", [literal])) if negative else (literal.value, literal)
         name = f"@match_literal_{t.start}"
         def scrutinee(token): return Node("name", token, name)
@@ -1954,7 +1967,8 @@ class Parser:
             # The number itself; "byte" only makes u8 its type where no other is expected.
             n = Node("literal", t, byte_literal(text), attrs={"byte": True})
         elif kind == "number":
-            n = Node("literal", t, float(text) if "." in text or "e" in text or "E" in text else int(text))
+            integer = integer_literal(t)
+            n = Node("literal", t, float(text) if integer is None else integer)
         elif kind == "string":
             try: value = _string_value(t)
             except ValueError: raise Fault("E001", "Invalid string escape", t)

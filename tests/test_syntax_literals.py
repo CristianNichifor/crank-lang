@@ -93,6 +93,39 @@ class ByteLiteralTests(SameCode):
         self.assert_four_backends(ROOT / "tests/pass/byte-literals.crk", 2)
 
 
+class NumberPrefixTests(SameCode):
+    def test_value_is_that_of_the_decimal_number(self):
+        for text, value in (("0x0", 0), ("0xff", 255), ("0xFf", 255), ("0x1e5", 485), ("0x00ff", 255), ("0b0", 0), ("0b1010", 10)):
+            tokens, diagnostics = lex(text)
+            self.assertEqual((diagnostics, [t.text for t in tokens]), ([], [text, "<eof>"]))
+            node = Parser(text).expr()
+            self.assertEqual((type(node.value), node.value, node.attrs), (int, value, {}), text)
+
+    def test_one_diagnostic_for_a_malformed_number(self):
+        for text in ("0x", "0b", "0xg", "0x1g", "0b2", "0b12", "0X1f", "0B1", "0x1_f", "0b1_0", "0xé"):
+            for body in (f"let x = {text}", f"match 1 {{ {text} {{}} _ {{}} }}"):
+                diagnostics = compile_source(f"fn main() {{\n    {body}\n}}")[3]
+                self.assertEqual(diagnostics[0].code, "E001", text)
+                self.assertIn("without separators", diagnostics[0].hint)
+
+    def test_formatter_keeps_the_spelling(self):
+        self.assertEqual(format_source("fn main() { print(0xFf&0b01,-0x1) }"), "fn main() { print(0xFf & 0b01, -0x1) }\n")
+
+    @unittest.skipUnless(TOOLS, "needs clang and node")
+    def test_same_code_as_the_decimal_number(self):
+        # Leading zeros keep the columns.
+        source = ("fn low(byte: u8) -> i32 {\n    match byte { 0x10..=0x1f { return 0b11 } _ {} }\n"
+                  "    return (byte & 0x7f) as i32\n}\nfn main() { print(low(0xff)) }\n")
+        long = source
+        for short, number in (("0x10", "0016"), ("0x1f", "0031"), ("0b11", "0003"), ("0x7f", "0127"), ("0xff", "0255")):
+            long = long.replace(short, number)
+        self.assert_same_code(source, long)
+
+    @unittest.skipUnless(TOOLS, "needs clang and node")
+    def test_fixture_on_four_backends(self):
+        self.assert_four_backends(ROOT / "tests/pass/number-prefixes.crk", 3)
+
+
 class BitOperatorPrecedenceTests(unittest.TestCase):
     def shape(self, text):
         def walk(n): return f"({walk(n.children[0])}{n.value}{walk(n.children[1])})" if n.kind == "binary" else str(n.value)
