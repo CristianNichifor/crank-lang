@@ -1,0 +1,16 @@
+// expect: E305
+// The task reaches a C function through two others.
+
+error Error { include task.Error }
+
+extern "C" fn abs(x: i32) -> i32;
+
+fn mag(x: i32) -> i32 { unsafe { return abs(x) } }
+fn deep(x: i32) -> i32 { return mag(x) }
+fn work() -> Error!void {
+
+    try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
+        let a = try spawn tasks, deep(2)
+    }
+}
+fn main() { work() catch |e| print(error_message(e)) }

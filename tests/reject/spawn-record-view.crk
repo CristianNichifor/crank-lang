@@ -1,0 +1,21 @@
+// expect: E172
+// The view is inside a record that moved to the task.
+import "base:mem"
+
+error Error { include task.Error, include mem.Error }
+
+type Entry { text: []u8, n: u64 }
+fn total(text: []u8) -> u64 { mut s: u64 = 0 for b in text { s += b as u64 } return s }
+fn entry(e: Entry) -> u64 { return total(e.text) + e.n }
+
+fn work() -> Error!void {
+    mut xs = try buffer_fill(8, 1 as u8)
+    mut n: i64 = 1
+    let t = view(xs)
+    let e = Entry { text: t, n: 1 }
+    try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
+        let a = try spawn tasks, entry(move e)
+        xs[0] = 2
+    }
+}
+fn main() { work() catch |e| print(error_message(e)) }

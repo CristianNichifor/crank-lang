@@ -1,5 +1,5 @@
-// Pooled spawns that allocate, grow or release in one arena end the batch: an arena has no lock, and
-// which request finds it full depends on the order. Spawns on their own arenas or the heap stay together.
+// An arena has no lock, so one task at a time allocates, grows or releases in it, and the next one is
+// spawned after its join. Spawns on their own arenas or the heap run together.
 import "base:mem"
 
 error Error { include task.Error, include mem.ArenaError }
@@ -54,12 +54,12 @@ fn shared_arena() -> Error!void {
     let third = Batch { items: try arena_reserve(mut space, u8, 4), n: 1 }
     try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
         let a = try spawn tasks, extend(move first, 50)
-        let b = try spawn tasks, extend(move second, 50)
-        let c = try spawn tasks, extend_batch(move third, 50)
-        let d = try spawn tasks, taken(mut space, 100)
         let x = try task.join(move a)
+        let b = try spawn tasks, extend(move second, 50)
         let y = try task.join(move b)
+        let c = try spawn tasks, extend_batch(move third, 50)
         let z = try task.join(move c)
+        let d = try spawn tasks, taken(mut space, 100)
         let w = try task.join(move d)
         print("shared", x.len, y.len, z.items.len, z.n, buffer_capacity(w))
     }
@@ -72,14 +72,14 @@ fn full_arena() -> Error!void {
     let second = try arena_reserve(mut space, u8, 4)
     try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
         let a = try spawn tasks, extended(move first, 6)
-        let b = try spawn tasks, extended(move second, 6)
         let x = task.join(move a) catch 0
+        let b = try spawn tasks, extended(move second, 6)
         let y = task.join(move b) catch 0
         print("full", x, y)
     }
 }
 
-// The parameters of both() stand for the two arenas, or for one, as the program passes them.
+// The parameters of both() stand for every arena that the program passes: left is always in one, right in two.
 fn through_parameters() -> Error!void {
     mut one = try arena(100000)
     mut two = try arena(100000)
@@ -87,7 +87,7 @@ fn through_parameters() -> Error!void {
     let b = try arena_reserve(mut two, u8, 4)
     try both(move a, move b)
     let c = try arena_reserve(mut one, u8, 4)
-    let d = try arena_reserve(mut one, u8, 4)
+    let d = try arena_reserve(mut two, u8, 4)
     try both(move c, move d)
 }
 

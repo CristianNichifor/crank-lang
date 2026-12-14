@@ -14,7 +14,7 @@ from crank_lang.frontend.frontend import BOOL, NUMBERS, NUMERIC_INTRINSICS, TASK
 CANCELLED = "task cancelled"
 DEADLINE = "deadline exceeded"
 _VARIANTS = {CANCELLED: "Cancelled", DEADLINE: "DeadlineExceeded"}  # of task.Error (compiler_enums/task.crk)
-_FLAG = "__task_cancelled"
+FLAG = "__task_cancelled"
 _VALUE = "__task_value"
 _LOOPS = {"while", "for"}
 # Static cost model of the inline cutoff, in estimated cycles. A pooled batch pays one lock, one
@@ -198,6 +198,7 @@ def _requests(statement):
 class _Scope:
     def __init__(self, name, fail_fast, flag, outer):
         self.name, self.fail_fast, self.flag, self.outer = name, fail_fast, flag, outer
+        self.numbers = {}  # handle name -> the number of its spawn in the program
         self.handles = {}  # handle name -> joined explicitly; insertion order is spawn order
         self.fallible = []  # per top-level spawn, in order: whether its callee can fail
         self.spawned = 0
@@ -238,6 +239,8 @@ class _Rewriter:
         self.functions = {n.value: n for n in program.children if n.kind == "fn"}
         self.wrappers = {}
         self.count = 0
+        self.tasks = 0
+        self.conditional = False
         self.helpers = {}
         # task.Error, where the module loader read it.
         self.enum = next((n.value for n in program.children if n.kind == "enum" and _bundled_module(n.token) == "compiler.task"), None)
@@ -317,6 +320,9 @@ class _Rewriter:
                 if scope.deadline is not None: before[index] = self.refresh_deadline(scope, statement.token)
                 statement.children[0], probe = self.spawn(spawn, scope, statement.value)
                 if scope.deadline is not None: statement.children[0] = self.deadline_gate(statement.children[0], scope)
+                self.tasks += 1
+                scope.numbers[statement.value] = self.tasks
+                statement.children[0].attrs["task_spawn"] = (statement.value, self.tasks)  # semantics/task_loans.py
                 if top and any(_conflict(names, scope.parallel_names[handle]) for handle in scope.parallel):
                     # A pending pool task still reads or owns a name this spawn uses: a later move,
                     # mut lend or release must not overtake it, so the batch ends here.
@@ -521,11 +527,19 @@ class _Rewriter:
             if not top:
                 raise Fault("E309", "This slice joins a task at the top level of its task_scope block", node.token)
             scope.handles[handle.value] = True
+            if not self.conditional: operand.attrs["task_join"] = scope.numbers[handle.value]
             return operand
         if scope is not None and node.kind == "name" and scope.owns(node.value):
             raise Fault("E303", f"{node.value} cannot leave its task_scope block", node.token,
                         "A scope is named only by spawn; a handle is consumed only by task.join(move handle).")
-        node.children = [self.expression(child, scope, top) for child in node.children]
+        if node.kind == "binary" and node.value in {"&&", "||", "and", "or", "catch"}:
+            outer = self.conditional
+            first = self.expression(node.children[0], scope, top)
+            self.conditional = True  # a join there does not end the task on every path
+            node.children = [first, *(self.expression(child, scope, top) for child in node.children[1:])]
+            self.conditional = outer
+        else:
+            node.children = [self.expression(child, scope, top) for child in node.children]
         fields = node.attrs.get("fields")
         if fields:
             for name in fields: fields[name] = self.expression(fields[name], scope, top)
@@ -542,7 +556,7 @@ class _Rewriter:
         body = node.attrs["body"]
         self.check_exits(body, False)
         self.count += 1
-        scope = _Scope(node.value, init.children[2].value == "fail_fast", f"{_FLAG}_{self.count}", outer)
+        scope = _Scope(node.value, init.children[2].value == "fail_fast", f"{FLAG}_{self.count}", outer)
         scope.fallible = [self.spawn_fallible(s.children[0].children[0]) for s in body
                           if s.kind == "bind" and _try_of(s.children[0], "spawn")]
         scope.joined_as_value = self.joins_used_as_values(body)
@@ -894,11 +908,11 @@ class _Rewriter:
         if fallible: call = Node("prefix", token, "try", [call])
         body = []
         if fail_fast:
-            params.insert(0, Node("param", token, _FLAG, attrs={"type": BOOL, "mutable": tracked, "comptime": False}))
+            params.insert(0, Node("param", token, FLAG, attrs={"type": BOOL, "mutable": tracked, "comptime": False}))
             if checked:
-                body.append(Node("if", token, children=[name(_FLAG)], attrs={"else": [], "body": [
+                body.append(Node("if", token, children=[name(FLAG)], attrs={"else": [], "body": [
                     self.failure(token, error, CANCELLED)]}))
-            if fallible and tracked: body.append(Node("assign", token, "=", [name(_FLAG), literal(True)]))
+            if fallible and tracked: body.append(Node("assign", token, "=", [name(FLAG), literal(True)]))
         if signalled:  # a void task reports success as true, so its handle is probed like a bool
             body += [Node("expr", token, children=[call])]
             done = Node("return", token, children=[literal(True)])
@@ -909,7 +923,7 @@ class _Rewriter:
         else:
             body.append(Node("bind", token, _VALUE, [call], {"mutable": False, "type": None}))
             done = Node("return", token, children=[_result(token, value_type)])
-        if tracked and fallible: body.append(Node("assign", token, "=", [name(_FLAG), literal(False)]))
+        if tracked and fallible: body.append(Node("assign", token, "=", [name(FLAG), literal(False)]))
         body.append(done)
         return Node("fn", token, f"__task_spawn_{mode}_{callee.value}", body,
                     {"params": params, "return": Ty("error", value_type, error), "using": None, "constraints": []})

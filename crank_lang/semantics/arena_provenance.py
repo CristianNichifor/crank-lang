@@ -196,6 +196,7 @@ class ArenaProvenance:
         # For the batches of pooled spawns: the allocators a call may use or release into, by the
         # node of the call or of the authority named, and every atom a parameter receives, by (function, index); both name (function, atom).
         self.call_allocators = defaultdict(set)
+        self.call_reads = defaultdict(set)  # of a spawned call: the arenas behind its views and refs
         self.received = defaultdict(set)
         for function in ir.functions.values():
             for param in function.attrs['params']:
@@ -630,6 +631,7 @@ class ArenaProvenance:
                     self.received[name, index] |= atoms
                     if param.attrs['mutable'] or not (param.attrs.get('readonly') or param.attrs['type'].name == 'slice'):
                         self.call_allocators[id(node)] |= atoms
+                    elif 'task_spawn' in node.attrs: self.call_reads[id(node)] |= atoms
             self.found.unknown_foreign |= summary.unknown_foreign
             self.found.allocates_from |= self.substitute_effects(summary.allocates_from, providers, actuals)
             self.found.constructs |= summary.constructs
@@ -1026,25 +1028,89 @@ def needs_arena_provenance(ir):
 def analyze_arena_provenance(ir):
     provenance = ArenaProvenance(ir) if needs_arena_provenance(ir) else None
     if provenance is not None: provenance.run()
-    if ir.task_functions: SharedAllocatorBatches(ir, provenance).run()
+    if ir.task_functions: TaskAllocators(ir, provenance).run()
 
 
-class SharedAllocatorBatches:
-    """Ends a batch of pooled spawns before a spawn that uses an allocator a pending one uses.
+class TaskAllocators:
+    """Refuses code that uses the arena of a task before the task is joined (E172).
 
-    An Arena or a provider has no lock, and a full Arena fails by allocation order, so two spawns
-    given owners or authorities of one allocator must run in spawn order. A parameter stands for
-    every allocator the program passes it, and a provider for all of them. The system
-    heap is thread-safe, but live_allocations() in a spawn the caller runs must see what the
-    pending spawns allocate and release."""
+    An Arena has no lock, and a value in it can allocate from it when it grows. So a task holds the
+    arenas behind all its arguments, those it can allocate from alone. A parameter stands for every
+    arena the program passes it.
+
+    The system heap is thread-safe, but live_allocations() in a spawn the caller runs must see what
+    the pending spawns allocate and release, and a native provider locks out every other allocation:
+    such a spawn ends a batch of pooled spawns."""
     def __init__(self, ir, provenance):
         self.ir, self.info = ir, ir.binding_info
         self.calls = provenance.call_allocators if provenance else {}
+        self.reads = provenance.call_reads if provenance else {}
         self.received = provenance.received if provenance else {}
         self.resolved = {}
+        self.function = None
 
     def run(self):
-        for name in sorted(self.ir.task_functions): self.block(self.ir.functions[name].children)
+        for name in sorted(self.ir.task_functions):
+            self.function = name
+            self.held(self.ir.functions[name].children, {})
+            self.block(self.ir.functions[name].children)
+
+    def held(self, body, tasks):
+        """tasks: spawn number -> (name of the handle, the arenas it allocates from, the others it reads)."""
+        tasks = dict(tasks)
+        for node in body:
+            for item in self.evaluated(node):
+                if 'task_join' in item.attrs: tasks.pop(item.attrs['task_join'], None)
+                used = self.allocates(item)
+                name, number = item.attrs.get('task_spawn', (None, None))
+                read = set()
+                for source in self.reads.get(id(item), ()): read |= self.resolve(source)
+                for root in item.attrs.get('task_holds', ()): read |= self.behind(root)
+                for task, takes, reads in tasks.values():
+                    shared = used & (takes | reads) | read & takes
+                    if shared - {'provider'}: self.refuse(item, task, name, min(shared - {'provider'}))
+                if name is not None: tasks[number] = name, used, read - used
+            for key in ('body', 'else'): self.held(node.attrs.get(key, ()), tasks)
+
+    def refuse(self, node, task, other, arena):
+        name = self.info[arena]['name']
+        what = f"task {other} uses" if other is not None else "this uses"
+        raise Fault('E172', f"Arena {name} belongs to task {task} until it is joined, and {what} it too", node.token,
+                    f"Give each task an arena of its own, or join the task first with task.join(move {task}).")
+
+    @staticmethod
+    def evaluated(node):
+        """The expressions of a statement, without its blocks, each after its operands."""
+        pending, found = list(expression_children(node)), []
+        while pending:
+            item = pending.pop()
+            found.append(item)
+            pending.extend(expression_children(item))
+        return reversed(found)
+
+    def allocates(self, item):
+        found = set()
+        for source in self.calls.get(id(item), ()): found |= self.resolve(source)
+        if item.kind == 'call' and 'indirect' not in item.attrs and item.children[0].value not in self.ir.functions:
+            # A builtin changes its first operand, as buffer_push(mut items, x) does.
+            for index, operand in enumerate(self.ir.call_parts(item)[1]):
+                if index and not (operand.kind == 'prefix' and operand.value == 'mut'): continue
+                while operand.kind in {'member', 'index', 'slice', 'enum_borrow', 'prefix', 'deref'}: operand = operand.children[0]
+                if operand.kind == 'name' and operand.attrs.get('binding') is not None and self.changes(item): found |= self.behind(operand.attrs['binding'])
+        return found
+
+    @staticmethod
+    def changes(call):
+        return call.children[0].value in (BUFFER_MUTATION_INTRINSICS | BYTEBUF_MUTATION_INTRINSICS | ARENA_INTRINSICS | ALLOCATOR_INTRINSICS
+                                          | {'bytebuf_with_capacity_in', 'slab_push', 'slab_reserve', 'slab_clear'})
+
+    def behind(self, binding):
+        """The arenas that hold a local value, or whatever the program passes for a parameter."""
+        info = self.info[binding]
+        found = {'provider' if self.info[root].get('arena_kind') == 'native' else root for root in info.get('arena_roots', ())}
+        if info['kind'] == 'parameter':
+            for source in self.received.get((self.function, info['parameter']), ()): found |= self.resolve(source)
+        return found
 
     def block(self, body):
         from crank_lang.frontend.task_forms import end_batch
@@ -1057,7 +1123,7 @@ class SharedAllocatorBatches:
     @staticmethod
     def conflict(first, second):
         # A provider call locks out every other allocation in the process, the heap's included.
-        return (bool(first[0] & second[0]) or 'provider' in first[0] | second[0] or first[1] or second[1])
+        return 'provider' in first[0] | second[0] or first[1] or second[1]
 
     def uses(self, node):
         allocators, counts = set(), False

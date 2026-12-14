@@ -8,6 +8,7 @@ from collections import defaultdict, deque
 from crank_lang.frontend.frontend import BOOL, NUMBERS, VOID, borrowed_type, fallible_view, holds_view, is_slab, Fault, BUFFER_MUTATION_INTRINSICS, TYPE_OPERAND_POSITIONS, BYTEBUF_MUTATION_INTRINSICS, ARENA_INTRINSICS, ALLOCATOR_INTRINSICS
 from crank_lang.semantics.liveness import effective_live, expression_children
 from crank_lang.semantics.ownership import owns
+from crank_lang.semantics.task_loans import TaskTypes, check as check_task_loans, join as join_task, lend as lend_to_task
 
 TEMPORARY = -1
 CONTEXT = -2
@@ -36,6 +37,7 @@ class Origins:
         # Lent roots the argument being checked may read (Checker.mark_settled_read).
         self.settled = frozenset()
         self.drops = {}  # drops_view's answer per type
+        self.task_types = TaskTypes(ir.records, ir.closure_environments)
         self.ir_drops = any(record.attrs.get("drop") for record in ir.records.values())
         self.views = {}
         self.live = set()
@@ -126,6 +128,23 @@ class Origins:
     def mut_view_record(self, ty):
         return self.view_record(ty) and any(f.attrs["type"].name == "slice" and f.attrs["mutable"]
                                             for f in self.ir.records[ty.name].children)
+
+    def writes_through(self, ty):
+        """Whether a value of type ty can change what its views borrow."""
+        seen, pending = set(), [ty]
+        while pending:
+            ty = pending.pop()
+            if ty in seen: continue
+            seen.add(ty)
+            if self.mut_view_record(ty): return True
+            if ty.elem is not None: pending.append(ty.elem)
+            if ty.name in self.ir.records: pending += [f.attrs["type"] for f in self.ir.records[ty.name].children if f.attrs.get("type")]
+        return False
+
+    def keeps_storage(self, node):
+        """Whether passing node by address points at a temporary that its statement destroys."""
+        ty = node.attrs.get("resolved")
+        return node.kind not in {"literal", "static_table"} and ty is not None and (ty.name in {"array", "buffer"} or ty.name in self.ir.records)
 
     def place_identity(self, node):
         while node.kind in {"member", "index", "slice", "enum_borrow", "prefix", "deref"}:
@@ -296,6 +315,7 @@ class Origins:
 
     def check_read(self, roots, exclusive, node):
         self.check_iteration_access(roots, node)
+        if self.task_loans: check_task_loans(self, roots, node, False)
         overlap = (roots & exclusive) - self.settled
         if self.enforce and overlap - self.excused(overlap, node):
             self.fail("E172", "Read overlaps an exclusive argument or active mutation", node,
@@ -342,6 +362,7 @@ class Origins:
 
     def check_write(self, roots, borrowed, exclusive, node):
         self.check_iteration_access(roots, node)
+        if self.task_loans: check_task_loans(self, roots, node, True)
         if self.enforce and self.assigned: self.check_assigned(roots, node)
         if self.enforce: self.check_path_loans(roots, node)
         through = self.place_identity(node)
@@ -401,6 +422,7 @@ class Origins:
             return roots
         if kind == "prefix":
             roots = self.expression(node.children[0], borrowed, exclusive)
+            if "task_join" in node.attrs: join_task(self, node.attrs["task_join"])
             if node.value == "move":
                 if node.children[0].attrs["resolved"].name == "slice" or borrowed_type(node.children[0].attrs["resolved"]): return roots
                 held = set(borrowed)
@@ -570,6 +592,7 @@ class Origins:
                     held.update(roots)
                 self.wait(actual, roots)
         self.partial, self.held_partial, self.waiting = outer_partial, outer_held_partial, outer_waiting
+        if self.enforce and "task_spawn" in node.attrs: lend_to_task(self, node, function, arguments, actual_origins)
         if function and function.attrs.get("using"):
             self.check_write({CONTEXT}, held, writes, node)
         if name == "view" and arguments[0].kind == "literal":
@@ -750,21 +773,21 @@ class Origins:
         """task_forms ends a batch where two spawns share a name; here a spawn that shares storage
         with a pending one through a view ends it too."""
         from crank_lang.frontend.task_forms import end_batch
-        self.ir.task_functions.add(self.function.value)  # arena_provenance.py ends batches on shared allocators
         return end_batch(node, pending, self.task_uses, self.task_conflict)
 
     def check_defers(self, start, live=(), undropped=None):
         # live: what the code this exit reaches still uses, beside later defers.
         # undropped: the values whose Drop runs after the defers of their scope.
         if undropped is None: undropped = (self.live & self.guards | self.pinned) - self.given
-        saved = self.active, self.forced_loans, self.iterations, self.live, self.assigned
+        saved = self.active, self.forced_loans, self.iterations, self.live, self.assigned, self.task_loans
         self.assigned = None  # an exit leaves the statement before it stores
-        for active, loans, _, deferred in reversed(self.scopes[start:]):
-            self.active, self.forced_loans = active, loans
+        for active, loans, _, deferred, task_loans in reversed(self.scopes[start:]):
+            # Every task of a scope has ended before the defers of its block run.
+            self.active, self.forced_loans, self.task_loans = active, loans, task_loans
             for node, self.iterations in reversed(deferred):
                 self.live = {*node.attrs["deferred_live"], *live, *undropped, *self.undropped(node.attrs["deferred_live"])}
                 self.expression(node.children[0])
-        self.active, self.forced_loans, self.iterations, self.live, self.assigned = saved
+        self.active, self.forced_loans, self.iterations, self.live, self.assigned, self.task_loans = saved
 
     def static_views(self):
         """The view values a literal may reach now; a loop repeats until its body adds none at the head."""
@@ -844,7 +867,8 @@ class Origins:
         self.active = outer_active.union(initial)
         self.forced_loans = outer_loans.copy()
         deferred = []
-        self.scopes.append([self.active, self.forced_loans, self.iterations, deferred])
+        outer_task_loans = self.task_loans
+        self.scopes.append([self.active, self.forced_loans, self.iterations, deferred, outer_task_loans])
         outer_live, outer_guards, outer_pinned, outer_temporaries = self.live, self.guards, self.pinned, self.kept_temporaries
         self.guards, self.pinned = self.guards.copy(), (self.pinned | self.live & self.guards) - self.given
         outer_given, self.given, given = self.given, set(), set()
@@ -873,6 +897,9 @@ class Origins:
                     # Retain backing storage without treating Arena operations
                     # as reads/writes through an ordinary byte-view descriptor.
                     self.info[node.attrs["binding"]]["origins"] = set(roots)
+                if node.children[0].attrs.get("task_holds"):
+                    # What the task reads lives until its handle is joined.
+                    self.info[node.attrs["binding"]]["origins"] = set(node.children[0].attrs["task_holds"])
                 self.active.add(node.attrs["binding"])
             elif node.kind == "destructure":
                 roots = self.expression(node.children[0])
@@ -971,6 +998,7 @@ class Origins:
         self.scopes.pop()
         self.redirects = self.leave_scope(outer_active)
         self.active, self.forced_loans, self.iterations = outer_active, outer_loans, outer_iterations
+        self.task_loans = outer_task_loans
         return falls_through
 
     def analyze_function(self, function):
@@ -997,6 +1025,7 @@ class Origins:
         self.scopes = []
         self.loop_exits = []
         self.assigned = None
+        self.task_loans = ()
         for parameter in function.attrs["params"]:
             identity = parameter.attrs["binding"]
             self.active.add(identity)

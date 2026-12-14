@@ -61,7 +61,7 @@ DIRECT_REQUIRED = {
     "tests/pass/assign-element-value.crk", "tests/pass/assign-order.crk",
     "tests/pass/view-redirects.crk", "tests/pass/task-view-batch.crk",
     "tests/pass/task-shared-arena.crk", "tests/pass/task-wait-lowered.crk",
-    "tests/pass/task-drop-output.crk", "tests/pass/task-owner-results.crk",
+    "tests/pass/task-drop-output.crk", "tests/pass/task-sharing.crk", "tests/pass/task-owner-results.crk",
     "tests/pass/view-catch-fallback.crk",
     "tests/pass/base-collection-imports.crk",
     "tests/pass/graph-analyzer.crk",

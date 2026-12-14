@@ -1,0 +1,18 @@
+// expect: E172
+// A ref capture is a ref argument.
+import "base:mem"
+
+error Error { include task.Error, include mem.Error }
+
+fn apply(f: ref fn(i64) -> i64, x: i64) -> i64 { return f(x) }
+
+fn work() -> Error!void {
+    mut xs = try buffer_fill(8, 1 as u8)
+    mut n: i64 = 1
+
+    try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
+        let a = try spawn tasks, apply(fn [ref xs](x) { return x + xs[0] as i64 }, 2)
+        xs[0] = 4
+    }
+}
+fn main() { work() catch |e| print(error_message(e)) }

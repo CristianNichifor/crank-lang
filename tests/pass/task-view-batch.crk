@@ -1,5 +1,5 @@
-// A spawn that writes or takes over storage a pooled spawn still views ends the batch, as a shared name does:
-// with --threads N the result is the one of the sequential executor. Spawns without shared storage stay together.
+// A spawn writes or takes over storage only after the tasks that view it are joined. Tasks that only read
+// the same storage, or that share none, run together.
 import "base:mem"
 
 error Error { include task.Error, include mem.Error }
@@ -32,10 +32,10 @@ fn through_view() -> Error!void {
     try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
         let a = try spawn tasks, total(text)
         let b = try spawn tasks, total(part)
-        let c = try spawn tasks, clear(mut xs)
-        let d = try spawn tasks, total("abc")
         print("view", try task.join(move a))
         print("view", try task.join(move b))
+        let c = try spawn tasks, clear(mut xs)
+        let d = try spawn tasks, total("abc")
         print("view", try task.join(move c))
         print("view", try task.join(move d))
     }
@@ -65,8 +65,8 @@ fn through_values(clearing: usize) -> Error!void {
     if clearing == 1 {
         try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
             let a = try spawn tasks, total_entry(move entry)
-            let b = try spawn tasks, clear(mut xs)
             print("record", try task.join(move a))
+            let b = try spawn tasks, clear(mut xs)
             print("record", try task.join(move b))
         }
         return
@@ -74,16 +74,16 @@ fn through_values(clearing: usize) -> Error!void {
     if clearing == 2 {
         try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
             let a = try spawn tasks, total_next(move line)
-            let b = try spawn tasks, clear(mut ys)
             print("enum", try task.join(move a))
+            let b = try spawn tasks, clear(mut ys)
             print("enum", try task.join(move b))
         }
         return
     }
     try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
         let a = try spawn tasks, total_ref(held)
-        let b = try spawn tasks, clear(mut zs)
         print("ref", try task.join(move a))
+        let b = try spawn tasks, clear(mut zs)
         print("ref", try task.join(move b))
     }
 }
@@ -93,12 +93,12 @@ fn through_place() -> Error!void {
     let text = view(pair.left)
     try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
         let a = try spawn tasks, total(text)
+        print("place", try task.join(move a))
         let b = try spawn tasks, clear(mut pair.left)
         let c = try spawn tasks, total(view(pair.right))
-        let d = try spawn tasks, clear_pair(mut pair)
-        print("place", try task.join(move a))
         print("place", try task.join(move b))
         print("place", try task.join(move c))
+        let d = try spawn tasks, clear_pair(mut pair)
         print("place", try task.join(move d))
     }
 }
@@ -108,8 +108,8 @@ fn through_move() -> Error!void {
     let text = view(xs)
     try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
         let a = try spawn tasks, total(text)
-        let b = try spawn tasks, total_owned(move xs)
         print("move", try task.join(move a))
+        let b = try spawn tasks, total_owned(move xs)
         print("move", try task.join(move b))
     }
 }

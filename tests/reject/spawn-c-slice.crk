@@ -1,0 +1,17 @@
+// expect: E304
+// The memory behind the slice has no owner here.
+import "base:c"
+
+error Error { include task.Error }
+
+fn total(text: []u8) -> u64 { mut s: u64 = 0 for b in text { s += b as u64 } return s }
+
+fn go(p: Ptr(u8)) -> Error!void {
+    unsafe {
+        let t = c.slice_from(p, 4)
+        try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
+            let a = try spawn tasks, total(t)
+        }
+    }
+}
+fn main() { print(1) }

@@ -1,0 +1,16 @@
+// expect: E240
+// An id stays tied to its slab in a spawn.
+import "base:mem"
+
+type N { v: u32 }
+fn at(s: ref Slab(N), i: Id(N)) -> u32 { return s[i].v }
+error E2 { include task.Error, include mem.SlabError, include mem.Error }
+fn go() -> E2!void {
+    mut s = try slab_reserve(N, 4)
+    mut t = try slab_reserve(N, 4)
+    let i = try slab_push(mut s, N { v: 2 })
+    try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
+        let a = try spawn tasks, at(t, i)
+    }
+}
+fn main() { go() catch |e| print(error_message(e)) }

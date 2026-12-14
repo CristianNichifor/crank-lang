@@ -4,8 +4,9 @@ Status: **partly implemented.** Slices C1 (structured tasks) and C2
 (cancellation tokens) and live task deadlines are on `dev`: SPEC.md
 "Structured tasks (slice C1)", "Cancellation tokens (slice C2)" and "Clocks
 and deadlines" (deadlines: #126); `crank build --threads N` runs spawns on native
-threads, and spawn arguments may be moved, viewed or lent
-(`tests/pass/task-spawn-arguments.crk`). Everything else from C3 onward is
+threads, and the argument rules of C3 are checked: SPEC.md "What tasks may
+share", which is the text to follow where section 2.4 differs. Open in C3:
+`Buffer(Task(T))`. Everything from C4 onward is
 still a proposal: syntax, names and diagnostic numbers below are frozen only
 when a slice lands with its SPEC.md text. This
 document covers the phase 4 row of [the roadmap](../../ROADMAP.md): "Structured
@@ -224,7 +225,31 @@ then restarts them, which this design does not). The same dependency
 reading applies here: spawn a task after the tasks it logically depends on,
 and a failure cancels only its dependants.
 
-### 2.4 What may cross a spawn (proposed E300-E307)
+### 2.4 What may cross a spawn (E300-E307)
+
+As built (C3), with these choices:
+
+- A loan ends at the `task.join` of its task, not only at the closing brace
+  (section 9, question 5). Spawns stand at the top level of their block, and
+  only a join that runs for certain ends a loan, so the analysis needs no
+  flow: it drops the loans of one task. Without it, "spawn, join, use the
+  result, spawn again" would need a scope for each step.
+- The rules hold for every executor, the sequential one too. A library then
+  stays correct when its caller passes another executor.
+- A conflict is an error. An earlier build let the second task wait without a
+  word, which hid that nothing ran in parallel.
+- Arenas are held by what is behind the arguments, not only by `mut Arena`: two
+  owners from one arena cannot go to two tasks, since both may grow there.
+- C pointers, `CFn` and slices from `c.slice_from` are refused (E304), and so is
+  every `extern "C"` function (E305), until declarations can say more
+  (question 6).
+- The host tokens say themselves what tasks may share: `impl Shareable` in
+  `core/host.crk`, today only for `Files`. The other tokens are lent to one task,
+  by `ref` too.
+- Not built: `Buffer(Task(T))`, `chunks_mut` parts, and shared `atomic.Cell`
+  views, whose stores still take `mut`.
+- The dynamic lend check of the interpreter (P16) is not built. The interpreter
+  runs a task at its spawn, so it can only see what the checker sees.
 
 These codes sit in E300-E309 because every E2xx block is owned: E210-E219 C
 interop, E220-E239 traits, E240-E249 handles, E270-E279 context sets,
@@ -273,12 +298,9 @@ Rejected, with proposed diagnostics:
 | E307 | `return`, `break` or `continue` leaving a `task_scope` block |
 | E308 | reading a place lent `mut` to a task of a failed scope before restoring it, on the `catch` path (section 2.5; reserved, specified in C2) |
 
-Parent bindings locked or frozen by a spawn stay so until the closing brace
-of the scope, not until the join. This is D4's "loans last to the end of the
-scope": `crank_lang/semantics/origins.py` records each spawn's roots on the scope instead of
-releasing them after the call, and every later statement, including other
-spawns, is checked with the existing `check_read`/`check_write`. This is deliberately coarse: it needs
-no flow-sensitive "joined yet" analysis and keeps incremental summaries small.
+`crank_lang/semantics/task_loans.py` records the roots that each spawn lends, and
+`crank_lang/semantics/origins.py` checks every later statement against them in
+`check_read` and `check_write`.
 
 A returned owner comes back through `task.join`. If it was allocated in a
 lent arena, the existing arena provenance rules tie it to that arena, which
@@ -709,8 +731,8 @@ unchanged semantics.
    the argument mandatory; a hidden default contradicts the naming rule.
 4. **Typed errors before phase 4?** Recommended: do not block on it; reserve
    the `task cancelled` message and `task.is_cancelled` now.
-5. **Per-join unlocking of lent roots.** Recommended: not in phase 4. Scope
-   granularity is simpler to explain and cheaper for incremental reuse.
+5. **Per-join unlocking of lent roots.** Built with C3 (section 2.4): a join
+   that runs for certain ends the loans of its task.
 6. **Marking `extern "C"` functions safe for concurrent calls (E305).**
    Recommended: an explicit marker on the declaration, designed with phase 5
    interop; until then spawned functions may not reach any `extern` under

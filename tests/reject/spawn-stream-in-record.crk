@@ -1,0 +1,15 @@
+// expect: E172
+// The record hides the stream.
+import "core:host"
+
+error Error { include task.Error }
+
+type Log { out: host.Stream, n: i32 }
+fn can(l: ref Log) -> bool { return host.can_write(l.out) }
+fn main(h: Host) -> Error!void {
+    let log = Log { out: host.take_stdout(move h), n: 1 }
+    try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
+        let a = try spawn tasks, can(log)
+        let b = try spawn tasks, can(log)
+    }
+}

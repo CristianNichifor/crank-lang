@@ -2833,14 +2833,11 @@ try task_scope tasks = task.scope(task.sequential(), task.Policy.fail_fast) {
   only use of a scope name (E303). At the closing brace the tasks not
   joined explicitly are joined in spawn order and the first error is the
   scope's result; an error leaving the body propagates at its own `try`.
-- A native build with `--threads N` may run consecutive spawns together. A
-  spawn that writes, moves or is lent `mut` storage that a pending one uses,
-  by name or through a view, a view-carrying record or an enum, first waits
-  for the pending ones, so the result is the sequential one. So does a spawn
-  given an `Arena`, an `Allocator` or an owner allocated from the arena of a
-  pending one, or that reads `live_allocations()`; a parameter stands for
-  every arena the program passes it. The system heap is thread-safe: spawns
-  that use only it, or arenas of their own, stay together. A task that may
+- What a task may share is checked the same way for every executor, see
+  [What tasks may share](#what-tasks-may-share).
+- A native build with `--threads N` may run consecutive spawns together, and
+  the result is the sequential one. A spawn that reads `live_allocations()`
+  first waits for the pending ones. A task that may
   destroy a value whose `Drop` body prints, or has another effect a second task
   can see, runs on the caller, so its output keeps the sequential order. With
   `--memory-limit` every task runs on the caller, since which allocation meets
@@ -2863,6 +2860,43 @@ executor must be `task.sequential()`; a task is bound with `let` and
 joined at the top level of its block; a spawn names the innermost scope; the
 spawned function has no `comptime` parameter. `task` is a compiler-known
 name here until `base:task` exists as a module (collection roots).
+
+### What tasks may share
+
+A spawn lends its arguments to the task. The loan ends at the
+`task.join(move handle)` of that task, or at the end of the block. A join
+inside `if`, `match`, a loop or the right side of `and`, `or` and `catch` may
+not run, so it ends no loan.
+
+| Argument | What other tasks and the caller may do until the loan ends |
+| --- | --- |
+| a copied value | anything: the task has its own |
+| `move` of an owner | nothing: the caller no longer has it |
+| a view, `ref`, a `ref` capture, a record or enum that holds a view | read the same storage; changing or moving it is E172 |
+| `mut`, a `mut` capture, a `mut []T`, a record that can write through a view | nothing: any use is E172 |
+| a `core:host` token with a position, such as `Stream`, or a value that holds one | nothing: any use is E172, also when it is lent by `ref` |
+| `host.Files`, which only opens paths (`impl Shareable` in `core/host.crk`) | use it too |
+
+- A loan covers the place that is named: after `mut pair.left` the caller still
+  has `pair.right`. The element of a `for mut` loop is such a place. Two slices
+  of one buffer are not. A function with two `mut []T` parameters can spawn on
+  each, and the call that passes `mut items[0..n]` and `mut items[n..m]` proves
+  that they are apart.
+- An arena has no lock. A task has every arena that its arguments come from, so
+  a second task or the caller that allocates, grows, releases or resets there
+  is E172. A parameter stands for every arena the program passes to it, over all
+  calls. Give each task an arena of its own; the system heap is thread-safe.
+- A `defer` of the block runs after its tasks, so it may use what they had. One
+  in an inner block runs before that and may not.
+- A C pointer, a `CFn`, a value that holds one (also in a closure or a generic
+  type) and a slice from `c.slice_from` cannot be passed: nothing says what other
+  code does with that memory (E304). A value of a `with` context, and a view of a
+  temporary that ends with the statement, cannot either (E304).
+- A task that can reach an `extern "C"` function, also through a closure, a
+  `Drop` body or a function value, is E305: nothing says that the function may
+  run on several threads. The code that spawns may call it.
+
+Fixtures: `tests/pass/task-sharing.crk`, `tests/reject/spawn-*.crk`.
 
 ## Cancellation tokens (slice C2)
 

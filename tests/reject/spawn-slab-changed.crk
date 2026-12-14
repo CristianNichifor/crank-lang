@@ -1,0 +1,16 @@
+// expect: E172
+// The caller reads a slab that a task fills.
+import "base:mem"
+
+type N { v: u32 }
+fn add(s: mut Slab(N)) -> mem.SlabError!usize { let i = try slab_push(mut s, N { v: 1 }) return id_index(i) }
+error E2 { include task.Error, include mem.SlabError, include mem.Error }
+fn go() -> E2!void {
+    mut s = try slab_reserve(N, 4)
+    let i = try slab_push(mut s, N { v: 2 })
+    try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
+        let a = try spawn tasks, add(mut s)
+        print(s[i].v)
+    }
+}
+fn main() { go() catch |e| print(error_message(e)) }

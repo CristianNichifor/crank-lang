@@ -1,0 +1,20 @@
+// expect: E172
+// The second field is inside the first.
+import "base:mem"
+
+error Error { include task.Error, include mem.Error }
+
+type Pair { left: Buffer(u8), right: Buffer(u8), n: i64 }
+fn clear(xs: mut Buffer(u8)) -> u64 { for i in 0..xs.len { xs[i] = 0 } return 1 }
+fn make(v: u8) -> Error!Buffer(u8) { return try buffer_fill(8, v) }
+
+type Outer { in_: Pair, k: i64 }
+fn touch(p: mut Pair) -> i64 { p.n += 1 return p.n }
+fn work() -> Error!void {
+    mut o = Outer { in_: Pair { left: try make(1), right: try make(2), n: 3 }, k: 1 }
+    try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
+        let a = try spawn tasks, touch(mut o.in_)
+        let b = try spawn tasks, clear(mut o.in_.left)
+    }
+}
+fn main() { work() catch |e| print(error_message(e)) }

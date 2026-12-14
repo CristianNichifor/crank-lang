@@ -22,6 +22,7 @@ VIEWS = ROOT / "tests" / "pass" / "task-view-batch.crk"
 LOWERED = ROOT / "tests" / "pass" / "task-wait-lowered.crk"
 SHARED = ROOT / "tests" / "pass" / "task-shared-arena.crk"
 QUALIFIED = ROOT / "tests" / "pass" / "task-parallel-qualified.crk"
+SHARING = ROOT / "tests" / "pass" / "task-sharing.crk"
 OWNER_RESULTS = ROOT / "tests" / "pass" / "task-owner-results.crk"
 DROP_OUTPUT = ROOT / "tests" / "pass" / "task-drop-output.crk"
 SPAWN_ERRORS = {"spawn-argument-type.crk": ("E103", ":13:40:"), "spawn-argument-count.crk": ("E108", ":13:39:")}
@@ -77,6 +78,10 @@ class TaskScopeTest(unittest.TestCase):
 
     def test_fail_fast_tasks_give_back_owners(self):
         self.agree(OWNER_RESULTS, ["26 0 0", "0"])
+
+    def test_storage_shared_under_the_rules_is_free_of_data_races(self):
+        for fixture in (SHARING, SHARED, VIEWS):
+            with self.subTest(fixture.name): self.race_free(fixture)
 
     def test_threaded_native_matches_the_sequential_executor(self):
         self.agree(PARALLEL, ["fan 4359862068", "failing -1", "many 80630561998"])
@@ -157,16 +162,15 @@ fn main() {
             text = "".join(p.read_text() for p in (native / ".native-cache").glob("*.c"))
             return sorted(int(size) for size in re.findall(r"uni_task_group\(u_task_group\w*, (\d+)\)", text))
 
-    def test_a_spawn_that_changes_viewed_storage_ends_the_batch(self):
-        # through_values(0) and together share no storage between their pooled spawns.
+    def test_tasks_that_only_read_the_same_storage_stay_together(self):
         self.assertEqual(self.batches(VIEWS), [1] * 8 + [2, 3, 4])
 
     def test_a_statement_lowering_replaces_waits_for_the_batch(self):
         self.assertEqual(self.batches(LOWERED), [2] * 5)
 
-    def test_a_spawn_that_shares_an_arena_ends_the_batch(self):
-        # own_arenas keeps its five spawns together: two arenas of their own and the system heap.
-        self.assertEqual(self.batches(SHARED), [1] * 8 + [5])
+    def test_tasks_with_arenas_of_their_own_stay_together(self):
+        # both() and own_arenas(): each spawn has an arena of its own or uses the system heap.
+        self.assertEqual(self.batches(SHARED), [1] * 6 + [2, 5])
         self.batches(SHARED, "--memory-limit", "1MiB")
 
     def test_observable_effects_and_mut_captures_stay_on_the_caller(self):
@@ -228,45 +232,6 @@ fn main() {
             # The two quiet tasks of mixed() are the only batch left.
             self.assertEqual(set(re.findall(r"uni_task_group\(u_task_group\w*, (\d+)\)", text)), {"2"})
 
-    def test_a_move_after_a_pooled_view_ends_the_batch(self):
-        source = """import "base:mem"
-error Error { include mem.Error }
-fn first(data: []u8) -> Error!i64 {
-    mut sum: i64 = 0
-    for byte in data { sum += byte as i64 }
-    return sum
-}
-
-fn total(data: Buffer(u8)) -> Error!i64 {
-    mut sum: i64 = 0
-    for byte in data[0..data.len] { sum += byte as i64 }
-    return sum
-}
-
-fn run() -> Error!i64 {
-    let bytes = try buffer_fill(64, 3 as u8)
-    mut sum: i64 = 0
-    try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
-        let a = try spawn tasks, first(bytes[0..bytes.len])
-        let b = try spawn tasks, total(move bytes)
-        sum = try task.join(move a) + try task.join(move b)
-    }
-    return sum
-}
-
-fn main() {
-    print("hazard", run() catch -1)
-}
-"""
-        with tempfile.TemporaryDirectory() as folder:
-            fixture = Path(folder) / "hazard.crk"
-            fixture.write_text(source)
-            self.agree(fixture, ["hazard 384"])
-            native = build(fixture, Path(folder) / "threaded", "--target", "native", "--threads", "4")
-            text = "".join(p.read_text() for p in (native / ".native-cache").glob("*.c"))
-            self.assertEqual(text.count("uni_task_group(u_task_group"), 2, "the view and the move run in separate batches")
-            self.assertEqual(run(native / "program").stdout, "hazard 384\n")
-
     def test_a_loop_in_a_closure_argument_sends_the_spawn_to_the_pool(self):
         source = """error Error { include task.Error }
 fn apply(x: i64, f: ref fn(i64) -> i64) -> Error!i64 {
@@ -306,10 +271,13 @@ fn main() {
             self.assertEqual(run(native / "program").stdout, "fan 862\n")
 
     def test_threaded_allocation_is_free_of_data_races(self):
-        """ThreadSanitizer over the allocating fixture: the runtime counters a pool task updates
-        are atomic. Skipped where Clang has no TSan runtime."""
+        self.race_free(ALLOCATING)
+
+    def race_free(self, fixture):
+        """ThreadSanitizer over the threaded build. Skipped where Clang has no TSan runtime."""
+        expected = [line for line in uni("run", fixture).stdout.splitlines() if "interpreter steps" not in line]
         with tempfile.TemporaryDirectory() as folder:
-            native = build(ALLOCATING, Path(folder) / "threaded", "--target", "native", "--threads", "4")
+            native = build(fixture, Path(folder) / "threaded", "--target", "native", "--threads", "4")
             cache = native / ".native-cache"
             program = Path(folder) / "tsan"
             compiled = subprocess.run(["clang", "-O1", "-g", "-fsanitize=thread", "-pthread", "-DUNI_THREADS=4", "-I", str(cache),
@@ -320,7 +288,7 @@ fn main() {
             done = subprocess.run([str(program)], capture_output=True, text=True, timeout=120,
                                   env={"TSAN_OPTIONS": "halt_on_error=1"})
             self.assertNotIn("ThreadSanitizer", done.stderr)
-            self.assertEqual(done.stdout.splitlines(), ["owned 308", "moved 4494", "closures 567590"])
+            self.assertEqual(done.stdout.splitlines(), expected)
 
     def test_qualified_calls_in_spawned_tasks(self):
         """x.name(...) checks like name(x, ...): safe builtins and task-safe user functions pool,

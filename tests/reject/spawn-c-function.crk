@@ -1,0 +1,13 @@
+// expect: E304
+// A C function pointer may lead to any C code.
+import "base:c"
+
+error Error { include task.Error }
+
+fn run(f: CFn(fn(i32) -> i32)) -> i32 { return 1 }
+fn go(f: CFn(fn(i32) -> i32)) -> Error!void {
+    try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
+        let a = try spawn tasks, run(f)
+    }
+}
+fn main() { print(1) }

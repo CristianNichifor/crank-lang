@@ -185,6 +185,7 @@ fn tasks() -> Error!i64 {
     mut total: i64 = 3
     try task_scope all = task.scope(task.sequential(), task.Policy.fail_fast) {
         let a = try spawn all, add_task(mut total, total + 1)
+        let _n = try task.join(move a)
         let b = try spawn all, add_task(mut total, total * 2)
     }
     return total

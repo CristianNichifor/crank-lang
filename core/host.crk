@@ -27,6 +27,12 @@ pub type Files {
     private rights: u32
 }
 
+// A token that several tasks may borrow at once, because using it changes
+// nothing that another user of it sees. A stream, an open file and a directory
+// have a position, so a task that borrows one has it alone.
+pub(package) trait Shareable {}
+impl Shareable for Files {}
+
 pub type Host {
     stdin: Stream,
     stdout: Stream,

@@ -1,0 +1,15 @@
+// expect: E172
+// An arena has no lock.
+import "base:mem"
+
+error Error { include task.Error, include mem.Error, include mem.ArenaError }
+
+fn carve(s: mut Arena) -> mem.Error!usize { let b = try arena_reserve(mut s, u8, 4) return b.len }
+fn work() -> Error!void {
+    mut s = try arena(256)
+    try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
+        let a = try spawn tasks, carve(mut s)
+        let b = try spawn tasks, carve(mut s)
+    }
+}
+fn main() { work() catch |e| print(error_message(e)) }
