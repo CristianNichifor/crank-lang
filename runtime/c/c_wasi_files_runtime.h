@@ -79,7 +79,8 @@ static int uni_wasi_open_name(int dir, const uni_u8 *name, uni_u32 count, int ki
         if (make) return file;
         type=uni_wasi_look(dir,name,count,named);
         status=uni_wasi_refusal(kind,type);
-        if (!status && (type<0 || uni_wasi_fd_filestat_get(file,opened) || named[0]!=opened[0] || named[1]!=opened[1])) status=UNI_FILE_FAILED;
+        if (!status && uni_wasi_fd_filestat_get(file,opened)) status=UNI_FILE_FAILED;
+        if (!status && (type<0 || named[0]!=opened[0] || named[1]!=opened[1])) { uni_wasi_fd_close(file); continue; } /* the name was replaced since */
         if (!status && kind==UNI_WASI_WRITE && type==4 && opened[4] && uni_wasi_fd_filestat_set_size(file,0)) status=UNI_FILE_FAILED;
         if (!status) return file;
         uni_wasi_fd_close(file);
