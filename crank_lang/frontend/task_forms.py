@@ -51,6 +51,11 @@ def _owned(ty):
     return ty.name not in _PROBED | {"f32", "f64", "str", "slice", "ref"}
 
 
+def _result(token, ty):
+    value = Node("name", token, _VALUE)
+    return Node("prefix", token, "move", [value]) if _owned(ty) else value
+
+
 def _argument_names(call):
     """The names a spawn's arguments read and the names they take over: a move, a mut lend or a
     mut capture. Two spawns of one batch conflict only when one takes over a name the other uses."""
@@ -664,7 +669,7 @@ class _Rewriter:
             if value_type.name == "void":
                 body += [Node("expr", token, children=[call]), Node("return", token)]
             else:
-                body += [Node("bind", token, _VALUE, [call], {"mutable": False, "type": None}), Node("return", token, children=[name(_VALUE)])]
+                body += [Node("bind", token, _VALUE, [call], {"mutable": False, "type": None}), Node("return", token, children=[_result(token, value_type)])]
             params.insert(0, Node("param", token, "__task_expired", attrs={"type": BOOL, "mutable": False, "comptime": False}))
             self.wrappers[key] = Node("fn", token, f"__task_spawn_deadline_{inner.value}", body,
                                       {"params": params, "return": Ty("error", value_type, error), "using": None, "constraints": []})
@@ -903,7 +908,7 @@ class _Rewriter:
             done = Node("return", token)
         else:
             body.append(Node("bind", token, _VALUE, [call], {"mutable": False, "type": None}))
-            done = Node("return", token, children=[name(_VALUE)])
+            done = Node("return", token, children=[_result(token, value_type)])
         if tracked and fallible: body.append(Node("assign", token, "=", [name(_FLAG), literal(False)]))
         body.append(done)
         return Node("fn", token, f"__task_spawn_{mode}_{callee.value}", body,

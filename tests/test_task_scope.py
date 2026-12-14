@@ -22,6 +22,7 @@ VIEWS = ROOT / "tests" / "pass" / "task-view-batch.crk"
 LOWERED = ROOT / "tests" / "pass" / "task-wait-lowered.crk"
 SHARED = ROOT / "tests" / "pass" / "task-shared-arena.crk"
 QUALIFIED = ROOT / "tests" / "pass" / "task-parallel-qualified.crk"
+OWNER_RESULTS = ROOT / "tests" / "pass" / "task-owner-results.crk"
 DROP_OUTPUT = ROOT / "tests" / "pass" / "task-drop-output.crk"
 SPAWN_ERRORS = {"spawn-argument-type.crk": ("E103", ":13:40:"), "spawn-argument-count.crk": ("E108", ":13:39:")}
 REJECTS = sorted((ROOT / "tests" / "reject").glob("task-*.crk"))
@@ -73,6 +74,9 @@ class TaskScopeTest(unittest.TestCase):
 
     def test_owned_view_ref_and_mut_arguments_agree(self):
         self.agree(ARGUMENTS, ["arguments 1071", "arguments -1"])
+
+    def test_fail_fast_tasks_give_back_owners(self):
+        self.agree(OWNER_RESULTS, ["26 0 0", "0"])
 
     def test_threaded_native_matches_the_sequential_executor(self):
         self.agree(PARALLEL, ["fan 4359862068", "failing -1", "many 80630561998"])

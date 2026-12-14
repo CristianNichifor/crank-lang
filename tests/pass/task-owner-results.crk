@@ -1,0 +1,30 @@
+// A task that can fail gives back an owner under fail_fast, also when a later spawn reads the flag.
+import "base:mem"
+
+error Error { include task.Error, include mem.Error, Refused = "refused" }
+
+type Named { bytes: Buffer(u8), number: i64 }
+
+fn made(value: u8) -> Error!Buffer(u8) {
+    if value == 9 { fail Error.Refused }
+    return try buffer_fill(8, value)
+}
+fn named(value: u8) -> Error!Named { return Named { bytes: try made(value), number: value as i64 } }
+
+fn pair(first: u8, second: u8) -> Error!usize {
+    mut size: usize = 0
+    try task_scope tasks = task.scope(task.sequential(), task.Policy.fail_fast) {
+        let a = try spawn tasks, made(first)
+        let b = try spawn tasks, named(second)
+        let c = try spawn tasks, made(3)
+        let bytes = try task.join(move a)
+        let other = try task.join(move b)
+        size = bytes.len + other.bytes.len + (try task.join(move c)).len + other.number as usize
+    }
+    return size
+}
+
+fn main() {
+    print(pair(1, 2) catch 0, pair(9, 2) catch 0, pair(1, 9) catch 0)
+    print(live_allocations())
+}
