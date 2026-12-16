@@ -66,7 +66,7 @@ fn complain(host: ref core_host.Host, line: u64, why: str) -> Failure!void {
 
 // The name of the lock file of a store. The lock ends by defer and not by a Drop
 // type: a record cannot hold the ref DirCap that deleting needs (E172,
-// tests/reject/drop-capability-guard.crk), and drop gets nothing but the value.
+// tests/reject/capability-drop-guard.crk), and drop gets nothing but the value.
 fn lock_name(name: []u8) -> Failure!path.Path {
     mut space = system_allocator()
     mut text = try buffer_reserve(u8, mut space, name.len + 5)

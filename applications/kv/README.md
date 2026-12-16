@@ -88,7 +88,7 @@ and `compact` puts a new one in its place.
 
 Files end by `defer fs.discard`, because `FileCap` is `MustConsume`. The lock ends by
 `defer` too and not by a `Drop` type: deleting it needs `ref DirCap`, a record cannot
-hold a `ref` (E172, `tests/reject/drop-capability-guard.crk`), and `drop` gets nothing but
+hold a `ref` (E172, `tests/reject/capability-drop-guard.crk`), and `drop` gets nothing but
 the value.
 
 ## Against C
