@@ -112,7 +112,7 @@ migration belongs to a `crank fix` rule ([docs/design/tooling-design.md](tooling
 ### 1. `fail X`, and leaving directly after `catch`
 
 ```text
-// today, core/io.crk:27
+// today, core/io.crk:40
 write_stdout(data) catch |_e| { return fail(Error.OutputFailed()) }
 // proposed (with 3)
 write_stdout(data) catch fail Error.OutputFailed
