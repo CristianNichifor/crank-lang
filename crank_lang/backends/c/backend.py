@@ -3720,7 +3720,7 @@ def _build_native(emitter, source, manifest, compiler, output, target, optimize,
         dest=output/"module.so"
         # The pool's workers never end, so dlclose must not unmap their code.
         resident = ["-Wl,-z,nodelete"] if NATIVE_THREADS and platform.system() not in {"Darwin", "Windows"} else []
-        links.append([*native_common,*link_options,*map(str,objects),"-shared","-fPIC",*hardening.link_options(program=False),*resident,*library_options,*(["-Wl,--no-undefined"] if foreign_inputs or foreign_bitcode or libraries else []),"-lm","-o",str(dest)])
+        links.append([*native_common,*link_options,*map(str,objects),"-shared",*hardening.link_options(program=False),*resident,*library_options,*(["-Wl,--no-undefined"] if foreign_inputs or foreign_bitcode or libraries else []),"-lm","-o",str(dest)])
         artifacts.append(dest)
     if native_artifact != "shared" and "__run" in manifest:
         dest=output/"program"

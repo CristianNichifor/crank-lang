@@ -335,7 +335,7 @@ def build_objects(emitter, output, command, *, cache_output=None, link_options=(
     # The folder of the build stays out of objects, so equal sources give equal files anywhere.
     # A prefix map would also rewrite the source paths that a debug build names for debuggers.
     # The caller chose -fPIE for a build that links only a program (Hardening.compile_options).
-    command = [*command, *([] if "-fPIE" in command else ["-fPIC"]), DEBUG_FOLDER]
+    command = [*command, *([] if "-fPIE" in command or "-fPIC" in command else ["-fPIC"]), DEBUG_FOLDER]
     header_text = ("#ifdef UNI_NATIVE_RUNTIME\n"
                    '#define UNI_RUNTIME_STORAGE __attribute__((visibility("hidden")))\n'
                    '#else\n#define UNI_RUNTIME_STORAGE extern __attribute__((visibility("hidden")))\n'

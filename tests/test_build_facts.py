@@ -74,6 +74,7 @@ class BuildFactsTests(unittest.TestCase):
         self.assertEqual(facts["outputs"]["module.c"], digest_file(output / "module.c"))
         self.assertEqual(set(facts["outputs"]), {"module.c", "module.h", "module.json", "module.layouts.json", "program"})
         self.assertEqual(facts["compile"][0], "clang")
+        self.assertEqual(len(facts["compile"]), len(set(facts["compile"])))
         self.assertIn("-O3", facts["compile"])
         self.assertEqual(facts["link"]["program"][-2:], ["-o", "program"])
 
