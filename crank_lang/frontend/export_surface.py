@@ -1,7 +1,7 @@
 """What a library gives to other languages, described once.
 
 export_surface reads the checked program; every interface file (module.h,
-module.hpp, module.wit, the export rows of module.json) and every entry point
+module.hpp, module.py, module.wit, the export rows of module.json) and every entry point
 of a backend is a function of the records here, never of the syntax tree again.
 """
 from dataclasses import dataclass
@@ -229,6 +229,124 @@ def cxx_header(surface):
         lines += [place(function), f"[[nodiscard]] inline {result} {function.symbol}({', '.join(parameters)}) {{" if result != "void"
                   else f"inline void {function.symbol}({', '.join(parameters)}) {{", *body, "}"]
     return "\n".join([*lines, "}", ""])
+
+
+_PY_SCALARS = {"i8": "c_int8", "i16": "c_int16", "i32": "c_int32", "i64": "c_int64", "u8": "c_uint8", "u16": "c_uint16", "u32": "c_uint32",
+               "u64": "c_uint64", "usize": "c_size_t", "f32": "c_float", "f64": "c_double", "bool": "c_bool"}
+_PY_PRELUDE = '''"""Python binding of the library {library}: generated from its exports, do not edit."""
+import ctypes
+from pathlib import Path
+
+
+def _find():
+    here = Path(__file__).resolve().parent
+    for name in ("module.so", "module.dylib", "module.dll"):
+        if (here / name).is_file(): return str(here / name)
+    raise ImportError(f"no module.so beside {{__file__}}")
+
+
+_library = ctypes.CDLL(_find())
+
+
+class CrankError(Exception):
+    """A failed call: code is the number that the export returned."""
+    names, messages = {{}}, {{}}
+
+    def __init__(self, code):
+        self.code, self.name = code, self.names.get(code)
+        super().__init__(self.messages.get(code) or self.name or f"error code {{code}}")
+
+
+def _slice(element, value, mutable):
+    """The pointer and count of a slice parameter; a mutable one is written in place, so it needs a writable buffer."""
+    if isinstance(value, ctypes.Array) and value._type_ is element: return value, len(value)
+    size = ctypes.sizeof(element)
+    if mutable or isinstance(value, (bytes, bytearray, memoryview)):
+        view = memoryview(value)
+        if mutable and view.readonly: raise TypeError("a mut slice needs a writable buffer, such as a bytearray")
+        if view.nbytes % size: raise ValueError(f"{{view.nbytes}} bytes are not a whole number of {{element.__name__}}")
+        count = view.nbytes // size
+        if not count: return None, 0
+        return ((element * count).from_buffer(value) if mutable else (element * count).from_buffer_copy(view.tobytes())), count
+    values = list(value)
+    return ((element * len(values))(*values) if values else None), len(values)
+'''
+
+
+def _py_name(name):
+    """A name that Python can bind: a keyword gets a trailing underscore."""
+    from keyword import iskeyword
+    return name + "_" if iskeyword(name) or name in ("ctypes", "Path", "CrankError") or name.startswith("_") and name in ("_library", "_slice", "_find") else name
+
+
+def python_binding(surface):
+    """module.py: the exports for Python through ctypes, loading the module.so beside it.
+
+    Load it by path (importlib.util.spec_from_file_location) or under another
+    name: in its own folder, import module finds module.so first and takes it
+    for an extension module. A record is a Structure whose layout is asserted at import, a slice takes
+    bytes, a bytearray, a ctypes array or a sequence, and a fallible export
+    returns its value or raises the exception class of its error enum.
+    """
+    from crank_lang.frontend.c_interop import is_c_function, is_c_pointer
+    classes = {record.tag: _py_name(record.name) for record in surface.records}
+    def typed(ty):
+        if ty.name in _PY_SCALARS and not ty.args and ty.elem is None: return "ctypes." + _PY_SCALARS[ty.name]
+        if ty.name == "array": return f"({typed(ty.elem)} * {ty.size})"
+        if is_c_pointer(ty) or is_c_function(ty): return "ctypes.c_void_p"
+        if ty.name in classes: return classes[ty.name]
+        raise ValueError(f"{ty} has no ctypes spelling")
+    lines = [_PY_PRELUDE.format(library=surface.library)]
+    for record in surface.records:
+        name = classes[record.tag]
+        lines += ["", f"class {name}(ctypes.Structure):", f"    # {record.file}:{record.line}"]
+        if record.opaque or record.size is None:
+            lines += ["    pass", ""]
+            continue
+        fields = ", ".join(f'("{field.name}", {typed(field.c_type)})' for field in record.fields)
+        lines += [f"    _fields_ = [{fields}]", "", "",
+                  f"assert ctypes.sizeof({name}) == {record.size}, \"{name}: size\"",
+                  f"assert ctypes.alignment({name}) == {record.alignment}, \"{name}: alignment\"",
+                  *(f"assert getattr({name}, \"{field.name}\").offset == {offset}, \"{name}.{field.name}: offset\""
+                    for field, offset in zip(record.fields, record.offsets)), ""]
+    enums = {}
+    for error in surface.errors:
+        enums[error.c_name] = name = _py_name(error.name)
+        lines += ["", f"class {name}(CrankError):", f"    # {error.file}:{error.line}",
+                  f"    names = {{{', '.join(f'{variant.code}: {variant.name!r}' for variant in error.variants)}}}",
+                  f"    messages = {{{', '.join(f'{variant.code}: {variant.message!r}' for variant in error.variants)}}}",
+                  *(f"    {_py_name(variant.name)} = {variant.code}" for variant in error.variants), ""]
+    for function in surface.functions:
+        raw, value = f"_{function.symbol}", None if function.value == VOID else typed(function.value)
+        argtypes, parameters, prepare, arguments = [], [], [], []
+        taken = {"out", "code"}
+        for param in function.params:
+            name = _py_name(param.name)
+            while name in taken: name += "_"
+            taken.add(name)
+            parameters.append(name)
+            if param.type.name == "slice":
+                element = typed(param.type.elem)
+                argtypes += [f"ctypes.POINTER({element})", "ctypes.c_size_t"]
+                prepare.append(f"    {name}, {name}_len = _slice({element}, {name}, {bool(param.mutable)})")
+                arguments += [name, f"{name}_len"]
+            else:
+                argtypes.append(typed(param.type))
+                arguments.append(name)
+        if function.fallible and value: argtypes.append(f"ctypes.POINTER({value})")
+        restype = "ctypes.c_int32" if function.fallible else value
+        lines += ["", f'{raw} = getattr(_library, "{function.symbol}")', f"{raw}.argtypes = [{', '.join(argtypes)}]", f"{raw}.restype = {restype}",
+                  "", "", f"def {_py_name(function.symbol)}({', '.join(parameters)}):", f"    # {function.file}:{function.line}", *prepare]
+        if not function.fallible: lines.append(f"    return {raw}({', '.join(arguments)})")
+        else:
+            if value:
+                lines.append(f"    out = {value}()")
+                arguments.append("ctypes.byref(out)")
+            scalar = value and value.startswith("ctypes.")
+            lines += [f"    code = {raw}({', '.join(arguments)})", f"    if code: raise {enums.get(function.error, 'CrankError')}(code)",
+                      *([f"    return out{'.value' if scalar else ''}"] if value else [])]
+        lines.append("")
+    return "\n".join(lines)
 
 
 _WIT_NUMBERS = {"i8": "s8", "i16": "s16", "i32": "s32", "i64": "s64", "u8": "u8", "u16": "u16", "u32": "u32", "u64": "u64",
