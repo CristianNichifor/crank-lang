@@ -3169,8 +3169,17 @@ class CBackend(NativeBoundsFacts):
         # that keeps its inlining under ThinLTO.
         leaf_bodies = {fn.value: body for parts in native_modules.values() for fn, body, _ in parts
                        if fn.value in shared and fn.value not in pinned and fn.attrs.get("core_module")}
+        # A context function with one call (io.read_all) is a leaf even when it
+        # calls capability functions, which every unit has inline. Copied and
+        # marked UNI_SINGLE_CALL, it is inlined before its caller is optimized,
+        # as the builtin it replaced was; inlined only at link time it cost
+        # nbody 4.5% and packets 0.6%. Stream and file functions stay shared:
+        # copying fs.read_at cost kv 2.4%.
+        def context_leaf(name):
+            return name in self.single_call_functions() and bool(self.ir.functions[name].attrs.get("using"))
         header_inline = {name for name, body in leaf_bodies.items()
-                         if references[name] - definitions.keys() <= {name} and body.count("\n") <= NATIVE_HEADER_INLINE_LINES}
+                         if references[name] - definitions.keys() - (inlined if context_leaf(name) else set()) <= {name}
+                         and body.count("\n") <= NATIVE_HEADER_INLINE_LINES}
         def native_linkage(fn, text):
             thunks, end, text = text.rpartition(TASK_THUNK_END + "\n")
             return thunks + end + function_linkage(fn, text)
@@ -3179,12 +3188,12 @@ class CBackend(NativeBoundsFacts):
             # unit links against keeps an ordinary definition.
             forced = text.startswith(ALWAYS_INLINE)
             text = text.removeprefix(ALWAYS_INLINE).removeprefix("static inline ").removeprefix("static ")
+            single = "UNI_SINGLE_CALL " if fn.value in self.single_call_functions() else ""
             if fn.value in header_inline:
-                return "static inline " + text
+                return single + "static inline " + text
             if fn.value in self.external_functions:
                 return text
             if fn.value in shared:
-                single = "UNI_SINGLE_CALL " if fn.value in self.single_call_functions() else ""
                 return single + '__attribute__((visibility("hidden"))) ' + text
             return (ALWAYS_INLINE if forced else "static ") + text
         # The common header is the runtime, which only a change of what the

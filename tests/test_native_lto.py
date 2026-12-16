@@ -154,6 +154,30 @@ class NativeLTOTests(unittest.TestCase):
         self.compile()
         self.execute(22)
 
+    def test_a_context_function_called_once_is_copied_into_its_caller_unit(self):
+        # io.read_all calls core.host capability functions, which every unit
+        # has inline; its caller must inline it before optimizing, as it did
+        # the builtin io.read_all replaced, not only at link time.
+        self.main.write_text('import "core:io"\n'
+                             'error Error { include io.Error }\n'
+                             'fn size() -> Error!i32 using IO {\n'
+                             '    mut heap = system_allocator()\n'
+                             '    let input = try io.read_all(mut heap)\n'
+                             '    return input.len as i32\n}\n'
+                             'fn main(host: Host) -> Error!i32 {\n'
+                             '    mut n: i32 = 0\n'
+                             '    with IO = stdio(host) { n = size() catch 0 }\n'
+                             '    return n\n}\n')
+        emitter = CBackend(self.checker())
+        emitter.generate()
+        read_all = emitter.function_symbols[next(name for name in emitter.ir.functions if name.endswith("read_all"))]
+        [unit] = [body for body in emitter.native_modules.values() if read_all + "(u_v" in body]
+        [definition] = [line for line in unit.splitlines() if read_all + "(" in line and not line.endswith(";")
+                        and "=" not in line]
+        self.assertTrue(definition.startswith("UNI_SINGLE_CALL static inline "), definition)
+        self.compile(optimize=True, native_lto="thin")
+        self.execute(0)
+
     def test_calls_from_unreachable_library_exports_do_not_count(self):
         self.dep.write_text('export fn helper(n:i32)->i32 {return n * 2}\n'
                             'export fn unused(n:i32)->i32 {return helper(n) + 1}')
