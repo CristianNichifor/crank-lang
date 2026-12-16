@@ -10,7 +10,7 @@ No summary is published for provider-free programs. Verification recomputes
 from current lowered IR rather than trusting a stale dictionary/certificate.
 """
 from collections import defaultdict, deque
-from crank_lang.frontend.frontend import Ty, Node, expression_children, NUMERIC_INTRINSICS
+from crank_lang.frontend.frontend import Ty, Node, expression_children, PURE_SCALAR_INTRINSICS
 from crank_lang.semantics.ownership import owns
 
 FIELD = 'native_callback_effects'
@@ -18,11 +18,11 @@ FLAG = 'unknown_native_provider'
 # These operations neither allocate through nor release a native provider.
 # Future intrinsics are effectful until explicitly reviewed here.
 _NO_CALLBACK_INTRINSICS = frozenset({
-    'view', 'fail', 'assert', 'assert_eq', 'sqrt', 'bytes_move', 'load_le', 'store_le', 'buffer_swap', 'f64_to_bits', 'f32_to_bits', 'f64_from_bits', 'f32_from_bits', 'print', 'write_stdout', 'write_stderr', 'host_path_open', 'host_file_sync', 'host_dir_create', 'host_dir_change', 'host_dir_rename', 'host_dir_mode', 'host_file_read', 'host_file_read_at', 'host_file_write', 'host_file_close', 'host_stdin_read', 'host_dir_open', 'host_dir_open_file', 'host_dir_list',
+    'view', 'fail', 'assert', 'assert_eq', 'bytes_move', 'load_le', 'store_le', 'buffer_swap', 'print', 'write_stdout', 'write_stderr', 'host_path_open', 'host_file_sync', 'host_dir_create', 'host_dir_change', 'host_dir_rename', 'host_dir_mode', 'host_file_read', 'host_file_read_at', 'host_file_write', 'host_file_close', 'host_stdin_read', 'host_dir_open', 'host_dir_open_file', 'host_dir_list',
     'identity_token', 'live_allocations', '__time_monotonic_ns', 'buffer_capacity', 'bytebuf_len', 'bytebuf_capacity',
     'closure_env_address', 'closure_env_read',
     'arena_remaining', 'arena_reset', 'system_allocator', 'allocator_of',
-}) | NUMERIC_INTRINSICS
+}) | PURE_SCALAR_INTRINSICS
 _KNOWN_NODES = frozenset({
     'bind', 'destructure', 'assign', 'drop', 'return', 'expr', 'expr_stmt',
     'if', 'while', 'for', 'break', 'continue', 'with', 'unsafe', 'defer',

@@ -10,7 +10,7 @@ import json
 import math
 import struct
 from tempfile import TemporaryDirectory
-from crank_lang.frontend.frontend import ALLOCATOR_FORMS, ARENA_FORMS, expression_children, BYTEBUF_INTRINSICS, BUFFER_MUTATION_INTRINSICS, BUFFER_TYPE_OPERANDS, Fault, Ty, VOID, BOOL, NUMERIC_INTRINSICS, INT_CHECKED_INTRINSICS, INT_WIDE_INTRINSICS, entry_result, error_messages
+from crank_lang.frontend.frontend import ALLOCATOR_FORMS, ARENA_FORMS, expression_children, BYTEBUF_INTRINSICS, BUFFER_MUTATION_INTRINSICS, BUFFER_TYPE_OPERANDS, Fault, Ty, VOID, BOOL, NUMERIC_INTRINSICS, PURE_SCALAR_INTRINSICS, INT_CHECKED_INTRINSICS, INT_WIDE_INTRINSICS, entry_result, error_messages
 from crank_lang.ir.ir import lower, _lower_owned_fresh
 from crank_lang.backends.shared.backend_ops import report_path
 from crank_lang.backends.shared.backend_cleanup import join_owners
@@ -385,7 +385,7 @@ class DirectWasmBackend:
                             "allocator_read_stdin", "allocator_read_file",
                             "slab_reserve", "slab_push", "slab_clear", "os.args", "os.env"}
         allocation_calls |= BUFFER_MUTATION_INTRINSICS | BYTEBUF_INTRINSICS | set(ARENA_FORMS.values())
-        supported = NUMERIC_INTRINSICS | {"identity_token", "assert", "assert_eq", "sqrt", "bytes_move", "load_le", "store_le", "f64_to_bits", "f32_to_bits", "f64_from_bits", "f32_from_bits", "view", "fail", "buffer_capacity",
+        supported = PURE_SCALAR_INTRINSICS | {"identity_token", "assert", "assert_eq", "bytes_move", "load_le", "store_le", "view", "fail", "buffer_capacity",
                      "closure_env_address", "closure_env_read"} | allocation_calls
         def expression(n):
             if n.kind not in expressions:

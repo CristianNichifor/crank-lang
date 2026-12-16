@@ -5,14 +5,14 @@ import json
 
 from crank_lang.frontend.frontend import (
     BUFFER_INDEXED_MUTATION_INTRINSICS, BUFFER_MUTATION_INTRINSICS,
-    ALLOCATOR_FORMS, ALLOCATOR_NAMES, ARENA_FORMS, BYTEBUF_INTRINSICS, Fault, Ty, expression_children, NUMERIC_INTRINSICS,
+    ALLOCATOR_FORMS, ALLOCATOR_NAMES, ARENA_FORMS, BYTEBUF_INTRINSICS, Fault, Ty, expression_children, PURE_SCALAR_INTRINSICS,
 )
 from crank_lang.semantics.drop_calls import DropCalls
 
 
 PROFILES = ("hosted", "bounded", "freestanding")
-_PURE_INTRINSICS = {"assert", "assert_eq", "fail", "sqrt", "bytes_move", "load_le", "store_le", "f64_to_bits", "f32_to_bits", "f64_from_bits", "f32_from_bits", "view",
-                    "closure_env_address", "closure_env_read"} | NUMERIC_INTRINSICS
+_PURE_INTRINSICS = {"assert", "assert_eq", "fail", "bytes_move", "load_le", "store_le", "view",
+                    "closure_env_address", "closure_env_read"} | PURE_SCALAR_INTRINSICS
 _ALLOCATION_INTRINSICS = {
     "buffer", "buffer_fill", "buffer_reserve", "clone", "live_allocations",
     "slab_reserve", "slab_push", "slab_clear",

@@ -6,7 +6,7 @@ only actual arena dependencies become lifetime edges in binding metadata.
 """
 from collections import defaultdict, deque
 from dataclasses import dataclass, field
-from crank_lang.frontend.frontend import ALLOCATOR_FORMS, TYPE_OPERAND_POSITIONS, borrowed_type, ENV_POINTER, Fault, Ty, VOID, expression_children, ARENA_INTRINSICS, BUFFER_MUTATION_INTRINSICS, BYTEBUF_MUTATION_INTRINSICS, NUMERIC_INTRINSICS
+from crank_lang.frontend.frontend import ALLOCATOR_FORMS, TYPE_OPERAND_POSITIONS, borrowed_type, ENV_POINTER, Fault, Ty, VOID, expression_children, ARENA_INTRINSICS, BUFFER_MUTATION_INTRINSICS, BYTEBUF_MUTATION_INTRINSICS, NUMERIC_INTRINSICS, PURE_SCALAR_INTRINSICS
 from crank_lang.integer_types import INTEGER_RANGES
 from crank_lang.semantics.liveness import effective_live
 from crank_lang.semantics.ownership import owns
@@ -22,6 +22,12 @@ ALLOCATOR_INTRINSICS = {'system_allocator', 'allocator_of', 'allocator_bytebuf_w
                         'allocator_read_stdin', 'allocator_read_file', 'os.args', 'os.env'} | _STORAGE_OPERATIONS
 MAX_PATHS = 8192
 MAX_UPDATES = 100000
+
+
+# Builtins whose result holds no owner and no arena: they need no summary of their own.
+_NO_OWNER_EFFECT_INTRINSICS = frozenset({'slab_reserve', 'slab_push', 'slab_clear', 'buffer', 'buffer_reserve', 'buffer_fill', 'buffer_capacity', 'clone', 'live_allocations', 'identity_token', '__time_monotonic_ns',
+         'read_stdin', 'os.args', 'os.env', 'write_stdout', 'write_stderr', 'host_path_open', 'host_file_sync', 'host_dir_create', 'host_dir_change', 'host_dir_rename', 'host_dir_mode', 'host_file_read', 'host_file_read_at', 'host_file_write', 'host_file_close', 'host_stdin_read', 'host_dir_open', 'host_dir_open_file', 'host_dir_list', 'print', 'assert', 'assert_eq', 'fail', 'bytes_move', 'load_le', 'store_le', 
+         'bytebuf_with_capacity', 'bytebuf_len', 'bytebuf_capacity'}) | BYTEBUF_MUTATION_INTRINSICS | PURE_SCALAR_INTRINSICS
 
 
 def fail(node, message, code='E172'):
@@ -729,10 +735,7 @@ class ArenaProvenance:
             slab = frozenset(values[0].pv.get(SLAB, ()))
             return Value({SLAB: slab}, values[0].backing | self.address(args[0]) | slab)
         if name == 'closure_env_read': return Value(values[0].pv, values[0].backing | frozenset(values[0].pv.get(SLAB, ())))
-        known = {'slab_reserve', 'slab_push', 'slab_clear', 'buffer', 'buffer_reserve', 'buffer_fill', 'buffer_capacity', 'clone', 'live_allocations', 'identity_token', '__time_monotonic_ns',
-                 'read_stdin', 'os.args', 'os.env', 'write_stdout', 'write_stderr', 'host_path_open', 'host_file_sync', 'host_dir_create', 'host_dir_change', 'host_dir_rename', 'host_dir_mode', 'host_file_read', 'host_file_read_at', 'host_file_write', 'host_file_close', 'host_stdin_read', 'host_dir_open', 'host_dir_open_file', 'host_dir_list', 'print', 'assert', 'assert_eq', 'fail', 'sqrt', 'bytes_move', 'load_le', 'store_le', 'f64_to_bits', 'f32_to_bits', 'f64_from_bits', 'f32_from_bits',
-                 'bytebuf_with_capacity', 'bytebuf_len', 'bytebuf_capacity'} | BYTEBUF_MUTATION_INTRINSICS | NUMERIC_INTRINSICS
-        if name not in known and self.enforce: fail(node, f'Missing owner effect summary for {name}')
+        if name not in _NO_OWNER_EFFECT_INTRINSICS and self.enforce: fail(node, f'Missing owner effect summary for {name}')
         return Value()
 
     def block(self, body):

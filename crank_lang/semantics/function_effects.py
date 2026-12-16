@@ -6,7 +6,7 @@ resource effects. Unknown syntax and calls fail closed.
 """
 from collections import defaultdict, deque
 
-from crank_lang.frontend.frontend import ALLOCATOR_FORMS, ALLOCATOR_NAMES, Node, Ty, expression_children, NUMERIC_INTRINSICS, TRAPPING_NUMERIC_INTRINSICS
+from crank_lang.frontend.frontend import ALLOCATOR_FORMS, ALLOCATOR_NAMES, Node, Ty, expression_children, PURE_SCALAR_INTRINSICS, TRAPPING_NUMERIC_INTRINSICS
 from crank_lang.semantics.drop_calls import DropCalls
 from crank_lang.semantics.ownership import owns
 
@@ -37,7 +37,7 @@ _ALLOCATOR_MUTATION = frozenset({'bytebuf_with_capacity_in', 'slab_push', 'slab_
                                  'buffer_swap_remove', 'bytebuf_reserve',
                                  'bytebuf_append_slice', 'bytebuf_clear'})
 _KNOWN_INTRINSICS = frozenset({'slab_reserve', 'slab_push', 'slab_clear',
-    'view', 'fail', 'assert', 'assert_eq', 'sqrt', 'bytes_move', 'load_le', 'store_le', 'f64_to_bits', 'f32_to_bits', 'f64_from_bits', 'f32_from_bits', 'buffer', 'identity_token',
+    'view', 'fail', 'assert', 'assert_eq', 'bytes_move', 'load_le', 'store_le', 'buffer', 'identity_token',
     'live_allocations', 'buffer_capacity', 'bytebuf_len', 'bytebuf_capacity',
     'closure_env_address', 'closure_env_read',
     'arena', 'arena_from_slice', 'arena_from_address', 'arena_reserve', 'arena_remaining', 'arena_reset',
@@ -45,7 +45,7 @@ _KNOWN_INTRINSICS = frozenset({'slab_reserve', 'slab_push', 'slab_clear',
     'allocator_bytebuf_with_capacity', 'buffer_push', 'buffer_pop', 'buffer_grow', 'buffer_append',
     'buffer_replace', 'buffer_swap_remove', 'buffer_swap', 'bytebuf_reserve',
     'bytebuf_append_slice', 'bytebuf_clear', 'bytebuf_into_bytes', 'id_index',
-}) | _ALLOCATE | _IO | _STATE_OBSERVATION | NUMERIC_INTRINSICS
+}) | _ALLOCATE | _IO | _STATE_OBSERVATION | PURE_SCALAR_INTRINSICS
 _FLAGS = ('may_mutable_state', 'may_io', 'may_allocate', 'may_release',
           'may_allocator_mutation', 'may_foreign', 'may_unknown',
           'may_trap', 'may_diverge')
