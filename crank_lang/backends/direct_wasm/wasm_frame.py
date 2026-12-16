@@ -432,8 +432,25 @@ def _constant_blocks(kept):
 
 _I32_LT_U, _CALL, _UNREACHABLE, _MEMORY_COPY, _MEMORY_FILL = 0x49, 0x10, 0x00, 0xfc0a, 0xfc0b
 # global.get sp; local.tee saved; guard that traps; saved - size; local.tee frame; global.set sp
+# The guard reports the trap where the module has a trap report, and is a
+# bare unreachable where it has none (freestanding, no-trap, a backend made
+# without _build), so both shapes take a frame alike.
 _TAKE = (GLOBAL_GET, LOCAL_TEE, _I32_CONST, _I32_LT_U, IF, _I32_CONST, _I32_CONST, _CALL, _UNREACHABLE, END,
          LOCAL_GET, _I32_CONST, _I32_SUB, LOCAL_TEE, GLOBAL_SET)
+_BARE_TAKE = (GLOBAL_GET, LOCAL_TEE, _I32_CONST, _I32_LT_U, IF, _UNREACHABLE, END,
+              LOCAL_GET, _I32_CONST, _I32_SUB, LOCAL_TEE, GLOBAL_SET)
+
+
+def _guard_length(ops, start, tail=5):
+    """Index from start of the local.get of the saved pointer when a frame is
+    taken at start, matching tail instructions from that get on; else None."""
+    if start < 0 or ops[start] != GLOBAL_GET:
+        return None
+    for take in (_TAKE, _BARE_TAKE):
+        guard = len(take) - 5
+        if tuple(ops[start:start + guard + tail]) == take[:guard + tail]:
+            return guard
+    return None
 _MAX_PROMOTED = 128
 # An i32 store to a cell keeps its high half: extend, old value, mask, and, or.
 _KEEP_HIGH = b'\xad', b'\x83\x84'
@@ -533,10 +550,11 @@ def _promote(instructions, first_local, arity):
     the locals added, or None."""
     ops = [item[0] for item in instructions]
     writes = Counter(item[1] for item in instructions if item[0] in (LOCAL_SET, LOCAL_TEE))
-    for start in range(len(ops) - len(_TAKE) + 1):
-        if tuple(ops[start:start + len(_TAKE)]) != _TAKE:
+    for start in range(len(ops) - len(_BARE_TAKE) + 1):
+        guard = _guard_length(ops, start)
+        if guard is None:
             continue
-        edits = _promotion(instructions, ops, writes, start, first_local, arity)
+        edits = _promotion(instructions, ops, writes, start, guard, first_local, arity)
         if edits is None:
             continue
         cells = max((item[1] for parts in edits.values() for item in parts if item[0] in (LOCAL_GET, LOCAL_SET)),
@@ -546,15 +564,17 @@ def _promote(instructions, first_local, arity):
     return None
 
 
-def _promotion(instructions, ops, writes, start, first_local, arity):
+def _promotion(instructions, ops, writes, start, guard, first_local, arity):
     """{index: instructions that replace it} that removes the frame taken at
-    start, or None when a use of it is not proven to be a cell access."""
-    pointer, saved, root = instructions[start][1], instructions[start + 1][1], instructions[start + 13][1]
-    body = start + len(_TAKE)
-    if (instructions[start + 14][1] != pointer or instructions[start + 10][1] != saved or saved == root
+    start, whose saved pointer is read at start + guard, or None when a use of
+    it is not proven to be a cell access."""
+    restore = start + guard
+    pointer, saved, root = instructions[start][1], instructions[start + 1][1], instructions[restore + 3][1]
+    body = restore + 5
+    if (instructions[restore + 4][1] != pointer or instructions[restore][1] != saved or saved == root
             or writes[saved] != 1 or writes[root] != 1):
         return None
-    size = _signed_leb(instructions[start + 11][2])
+    size = _signed_leb(instructions[restore + 1][2])
     if size <= 0 or size % 8 or size > _MAX_PROMOTED:
         return None
     count = len(instructions)
@@ -607,7 +627,7 @@ def _promotion(instructions, ops, writes, start, first_local, arity):
             if op != LOCAL_GET:
                 continue
             if local == saved:
-                if at == start + 10:
+                if at == restore:
                     continue
                 if (not body <= at < offsets[root][2] or at + 1 >= count or ops[at + 1] != GLOBAL_SET
                         or instructions[at + 1][1] != pointer):
@@ -690,19 +710,21 @@ def merge_frames(code):
 def _taken(instructions, ops, start):
     """(end, pointer, saved, root, size, bytes lowered below the root, limit)
     of the frame taken at start, or None."""
-    if start < 0 or tuple(ops[start:start + 14]) != _TAKE[:14]:
+    guard = _guard_length(ops, start, tail=4)
+    if guard is None:
         return None
-    pointer, saved, root = instructions[start][1], instructions[start + 1][1], instructions[start + 13][1]
-    end, below = start + 14, 0
+    restore = start + guard
+    pointer, saved, root = instructions[start][1], instructions[start + 1][1], instructions[restore + 3][1]
+    end, below = restore + 4, 0
     if ops[end:end + 2] == [_I32_CONST, _I32_SUB]:
         below, end = _signed_leb(instructions[end][2]), end + 2
     if (end >= len(ops) or ops[end] != GLOBAL_SET or instructions[end][1] != pointer
-            or instructions[start + 10][1] != saved or instructions[start + 4][1] != 0x40 or saved == root):
+            or instructions[restore][1] != saved or instructions[start + 4][1] != 0x40 or saved == root):
         return None
-    size, limit = _signed_leb(instructions[start + 11][2]), _signed_leb(instructions[start + 2][2])
+    size, limit = _signed_leb(instructions[restore + 1][2]), _signed_leb(instructions[start + 2][2])
     if size <= 0 or below < 0 or limit < size + below:
         return None
-    return end + 1, pointer, saved, root, size, below, limit
+    return end + 1, pointer, saved, root, size, below, limit, restore
 
 
 def _merge(instructions):
@@ -711,20 +733,20 @@ def _merge(instructions):
     ops = [item[0] for item in instructions]
     writes = Counter(item[1] for item in instructions if item[0] in (LOCAL_SET, LOCAL_TEE))
     count = len(ops)
-    for start in range(count - 15, 0, -1):
+    for start in range(count - len(_BARE_TAKE), 0, -1):
         inner = _taken(instructions, ops, start)
         if inner is None:
             continue
         before = start - 1
         while before >= 0 and ops[before] == BLOCK:
             before -= 1
-        outer_start = next((at for at in (before - 14, before - 16)
+        outer_start = next((at for at in (before - 14, before - 16, before - 11, before - 13)
                             if (_taken(instructions, ops, at) or (-1,))[0] == before + 1), None)
         if outer_start is None:
             continue
-        outer_end, pointer, outer_saved, outer_root, outer_size, outer_below, outer_limit = _taken(
+        outer_end, pointer, outer_saved, outer_root, outer_size, outer_below, outer_limit, _ = _taken(
             instructions, ops, outer_start)
-        end, inner_pointer, saved, root, size, below, limit = inner
+        end, inner_pointer, saved, root, size, below, limit, restore = inner
         if (inner_pointer != pointer or len({outer_saved, outer_root, saved, root}) != 4
                 or writes[outer_root] != 1 or writes[saved] != 1 or writes[root] != 1
                 or limit - size - below != outer_limit - outer_size - outer_below):
@@ -732,7 +754,7 @@ def _merge(instructions):
         edits = {at: () for at in range(start, end)}
         gives_back = True
         for at in range(count):
-            if ops[at] == LOCAL_GET and instructions[at][1] == saved and at != start + 10:
+            if ops[at] == LOCAL_GET and instructions[at][1] == saved and at != restore:
                 if at + 1 >= count or ops[at + 1] != GLOBAL_SET or instructions[at + 1][1] != pointer:
                     gives_back = False
                     break
