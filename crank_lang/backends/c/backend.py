@@ -14,7 +14,7 @@ import sys
 import threading
 from tempfile import TemporaryDirectory
 from crank_lang.frontend.error_handlers import BUILTIN_FAILURES, diverges, failure_code, shown_name
-from crank_lang.frontend.frontend import (Fault, Ty, VOID, BOOL, NUMBERS, WRITTEN_OUT_LIMIT, NUMERIC_INTRINSICS, INT_COUNT_INTRINSICS, static_tables, entry_result,
+from crank_lang.frontend.frontend import (Fault, Ty, VOID, BOOL, NUMBERS, RAW_POINTER_TYPES, WRITTEN_OUT_LIMIT, NUMERIC_INTRINSICS, INT_COUNT_INTRINSICS, static_tables, entry_result,
                       error_messages, HOST_FILE_INTRINSICS)
 from crank_lang.integer_types import INTEGER_RANGES, INTEGER_TYPES, LANGUAGE_INTEGERS
 from crank_lang.ir.ir import lower, _lower_owned_fresh
@@ -1018,6 +1018,9 @@ class CBackend(NativeBoundsFacts):
             # c.mut_slice_from: a local descriptor; writes go through .data to C memory.
             return self.temporary(n.attrs["type"], self.expr(n))
         self.fail(n, "Expression does not denote mutable storage")
+    def address_word(self, ty, value):
+        """An address as the type's value: a uni_u64 word, or a C pointer where pointers are kept."""
+        return f"({self.ctype(ty)})({value})" if ty.name in RAW_POINTER_TYPES else f"(uni_u64)({value})"
     def raw_pointer(self, n, ty):
         """Lower the base:ptr shapes the checker marks to real memory access.
 
@@ -1035,7 +1038,7 @@ class CBackend(NativeBoundsFacts):
                 start = raw if raw is not None else f"({self.base_place(place)}).data"
             else:
                 start = f"&({self.place(place)})"
-            return self.temporary(ty, f"(uni_u64)({word})({start})")
+            return self.temporary(ty, self.address_word(ty, f"({word})({start})"))
         if "raw_read" in attrs:
             address = self.expr(n.children[0].children[1])
             self.line(f"if (!{address}) {self.trap('R030', 'Access through a pointer with no allocation')};")
@@ -1059,7 +1062,7 @@ class CBackend(NativeBoundsFacts):
             count = self.expr(moved.children[1].children[1].children[0])
             address = self.expr(address_node)
             self.line(f"if (!{address} && {count}) {self.trap('R031', 'Pointer offset is outside its allocation')};")
-            return self.temporary(ty, f"(uni_u64)((uni_i64){address} + (uni_i64){count} * {attrs['raw_offset']})")
+            return self.temporary(ty, self.address_word(ty, f"(uni_i64){address} + (uni_i64){count} * {attrs['raw_offset']}"))
         return None
     def readonly_address(self, node, target):
         source = self.ty(node)
@@ -1682,6 +1685,9 @@ class CBackend(NativeBoundsFacts):
             return f"uni_checked_{ty.name}_{plan.kind.value}({a}, {b}{self.site_argument()})"
         return f"({a} {op} {b})"
     def cast(self, value, source, target):
+        if source.name in RAW_POINTER_TYPES:
+            # A pointer kept as a C pointer (extern "C" signatures take pointers): its address word.
+            return f"(({self.ctype(target)})(__UINTPTR_TYPE__)({value}))"
         plan = plan_cast(source.name, target.name)
         failed = self.trap("R002", f"Integer overflow for {target.name}") if plan.checks else None
         for check in plan.checks:
