@@ -142,6 +142,8 @@ class DirectWasmBackend:
     # Debug builds name the code and source line of a failed check (HOST-ABI.md,
     # "Trap reports"); _build() turns this on before generate().
     trap_reports = False
+    # Debug modules with "crank.lines" (build(line_table=True)).
+    line_table = False
     # A hosted release module with a stack: trap_report tells an exhausted stack and nothing else.
     stack_report = False
     def __init__(self, checker, *, profile="hosted", wasm_memory_pages=None, memory_limit=None, fuse_try_push=True,
@@ -735,11 +737,11 @@ class DirectWasmBackend:
         return path
 
     def line_mark(self, n):
-        """Debug modules: an instruction pair in front of a statement that does
+        """Debug modules with a line table: an instruction pair in front of a statement that does
         nothing and names its line. It goes through inlining and the rewrites
         with the code, which look past it, and source_lines() takes it out."""
         token = getattr(n, "token", None)
-        if not self.trap_reports or token is None or not token.line: return b""
+        if not self.line_table or token is None or not token.line: return b""
         mark = self.line_marks.get((token.file, token.line))
         if mark is None:
             key = (self.report_path(token.file), token.line)
@@ -1611,26 +1613,32 @@ class FunctionEmitter:
 
 
 def build(checker, output, *, profile="hosted", wasm_memory_pages=None, memory_limit=None, fuse_try_push=True,
-          _owned_lowering=False, wasi=False, recompile=None, no_trap=False, trap_reports=False, component=False):
+          _owned_lowering=False, wasi=False, recompile=None, no_trap=False, trap_reports=False, component=False,
+          line_table=False):
     """Build a module; recompile(implicit_modules) returns a fresh checker when
     the program needs a bundled module compiled in (float output under --wasi).
     trap_reports makes a hosted module a debug one whose failed checks name
-    their code and source line."""
+    their code and source line. line_table adds "crank.lines" to a debug
+    module; it is left out by default, since it makes emission slower."""
     try:
         return _build(checker, output, profile=profile, wasm_memory_pages=wasm_memory_pages, memory_limit=memory_limit,
                       fuse_try_push=fuse_try_push, _owned_lowering=_owned_lowering, wasi=wasi,
-                      can_recompile=recompile is not None, no_trap=no_trap, trap_reports=trap_reports, component=component)
+                      can_recompile=recompile is not None, no_trap=no_trap, trap_reports=trap_reports, component=component,
+                      line_table=line_table)
     except FloatFormatterRequired:
         if recompile is None:
             from crank_lang.backends.shared.wasi_target import float_output_error
             raise float_output_error() from None
         return _build(recompile((FLOAT_FORMATTER_MODULE,)), output, profile=profile,
                       wasm_memory_pages=wasm_memory_pages, memory_limit=memory_limit, fuse_try_push=fuse_try_push,
-                      _owned_lowering=_owned_lowering, wasi=wasi, no_trap=no_trap, trap_reports=trap_reports, component=component)
+                      _owned_lowering=_owned_lowering, wasi=wasi, no_trap=no_trap, trap_reports=trap_reports, component=component,
+                      line_table=line_table)
 
 
 def _build(checker, output, *, profile, wasm_memory_pages, fuse_try_push, _owned_lowering, wasi,
-           memory_limit=None, can_recompile=False, no_trap=False, trap_reports=False, component=False):
+           memory_limit=None, can_recompile=False, no_trap=False, trap_reports=False, component=False, line_table=False):
+    if line_table and not trap_reports:
+        raise ValueError("a line table needs a debug build (trap_reports)")
     from crank_lang.frontend.target_files import require_target
     require_target(checker, "wasm")
     validate_profile(profile, "wasm")
@@ -1652,6 +1660,7 @@ def _build(checker, output, *, profile, wasm_memory_pages, fuse_try_push, _owned
     emitter.export_source = (getattr(checker, "source_folder", None), getattr(checker, "source_collections", ()))
     emitter.component = component
     emitter.trap_reports = trap_reports and profile == "hosted" and not no_trap
+    emitter.line_table = line_table and emitter.trap_reports
     emitter.stack_report = not trap_reports and profile == "hosted" and not no_trap
     emitter.can_recompile = can_recompile
     if component:

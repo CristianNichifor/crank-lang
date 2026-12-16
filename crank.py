@@ -479,6 +479,8 @@ def run_command(folders):
                    help="Wasm: exports follow the component model's canonical ABI; also writes module.wit and module.component.wasm; E217 for what WIT cannot state")
     s.add_argument("--wasm-backend", choices=["clang", "direct"], default="clang",
                    help="Experimental direct emitter requires --target wasm; --release leaves out trap reports")
+    s.add_argument("--line-table", action="store_true",
+                   help="Direct Wasm debug builds: add the crank.lines line table, so a trap without a check names its line")
     s = sub.add_parser("call", help="Call a compiled native export; run this in a separate process", formatter_class=DeferredColorHelpFormatter)
     s.add_argument("directory"); s.add_argument("name"); s.add_argument("args", nargs="*")
     s = sub.add_parser("verify", help="Run interpreter/native/Wasm conformance and rejection tests", formatter_class=DeferredColorHelpFormatter)
@@ -622,6 +624,8 @@ def run_command(folders):
                       file=sys.stderr)
             if args.wasm_fuse_try_push is not None and (args.target != "wasm" or args.wasm_backend != "direct"):
                 raise ValueError("--wasm-fuse-try-push requires --target wasm --wasm-backend direct")
+            if args.line_table and (args.target != "wasm" or args.wasm_backend != "direct" or args.release):
+                raise ValueError("--line-table requires --target wasm --wasm-backend direct without --release")
         if args.collection:
             from crank_lang.frontend.modules import set_cli_collections
             set_cli_collections(args.collection)
@@ -707,7 +711,7 @@ def run_command(folders):
                                      wasm_memory_pages=args.wasm_memory_pages, memory_limit=args.memory_limit,
                                      fuse_try_push=args.wasm_fuse_try_push is not False,
                                      _owned_lowering=True, no_trap=args.no_trap, wasi=args.wasi, recompile=recompile,
-                                     trap_reports=not args.release, component=args.component)
+                                     trap_reports=not args.release, component=args.component, line_table=args.line_table)
             else:
                 from crank_lang.backends.c import backend
                 from crank_lang.backends.c.backend import build

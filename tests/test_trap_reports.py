@@ -234,7 +234,7 @@ class TrapReportTests(unittest.TestCase):
                           "        let found = ptr.read(ptr.offset(first, far))\n        return found\n    }\n}\n\n"
                           'fn main() {\n    print("start")\n    print(peek(0))\n    print(peek(500000000))\n}\n')
         output = self.directory / "fault"
-        build_direct(checked(source), output, trap_reports=True)
+        build_direct(checked(source), output, trap_reports=True, line_table=True)
         run = command([*WASM_CALL, output, "__run"])
         self.assertEqual((run.returncode, run.stdout), (1, b"start\n7\n"))
         self.assertRegex(run.stderr.decode(), rf"^Wasm execution failed: {re.escape(str(source))}:7: \S")
@@ -242,6 +242,18 @@ class TrapReportTests(unittest.TestCase):
         run = command([*WASM_CALL, output, "__run"])
         self.assertEqual((run.returncode, run.stdout), (1, b"start\n7\n"))
         self.assertNotIn(b"fault.crk", run.stderr)
+
+    def test_line_table_flag_adds_crank_lines(self):
+        source = self.directory / "lines.crk"
+        source.write_text("fn main() {\n    mut total = 0\n    total = total + 2\n    print(total)\n}\n")
+        output = self.directory / "lines"
+        build_direct(checked(source), output, trap_reports=True, line_table=True)
+        binary = (output / "module.wasm").read_bytes()
+        self.assertIn(str(source).encode(), binary[binary.index(b"crank.lines"):binary.rindex(b"\x04name")])
+        # The marks that carry a line through the emitter are not in the module.
+        self.assertNotIn(b"LKRC", binary)
+        with self.assertRaises(ValueError):
+            build_direct(checked(source), output, line_table=True)
 
     def test_lines_are_found_where_a_rewrite_merged_two_statements(self):
         from crank_lang.backends.direct_wasm.direct_wasm import DirectWasmBackend, LINE_MARK
@@ -280,10 +292,10 @@ class TrapReportTests(unittest.TestCase):
         for source in sorted(sources):
             with self.subTest(source=str(source.relative_to(ROOT))):
                 output = self.directory / "marks"
-                build_direct(checked(source), output, trap_reports=True)
+                build_direct(checked(source), output, trap_reports=True, line_table=True)
                 marked = code_section((output / "module.wasm").read_bytes())
                 with mock.patch.object(DirectWasmBackend, "line_mark", lambda self, n: b""):
-                    build_direct(checked(source), output, trap_reports=True)
+                    build_direct(checked(source), output, trap_reports=True, line_table=True)
                 self.assertEqual(marked, code_section((output / "module.wasm").read_bytes()))
 
     def test_direct_debug_modules_name_functions_and_parameters(self):
@@ -298,9 +310,8 @@ class TrapReportTests(unittest.TestCase):
         name = binary[binary.rindex(b"\x04name"):]
         self.assertIn(b"\x04main", name)
         self.assertIn(f"{source}:5:1".encode(), binary[binary.index(b"crank.places"):])
-        self.assertIn(str(source).encode(), binary[binary.index(b"crank.lines"):binary.rindex(b"\x04name")])
-        # The marks that carry a line through the emitter are not in the module.
-        self.assertNotIn(b"LKRC", binary)
+        # The line table is opt-in.
+        self.assertNotIn(b"crank.lines", binary)
         if b"scale" in name:  # unless it was inlined away
             self.assertIn(b"\x06amount", name)
             self.assertIn(b"\x06factor", name)
