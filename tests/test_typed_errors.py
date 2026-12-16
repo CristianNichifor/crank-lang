@@ -16,10 +16,10 @@ from crank_lang.frontend.frontend import Ty
 FIXTURES = {'typed-errors.crk': b'42\n-1\n-3\n0\n',
             'task-errors.crk': b'19\nLoad.Cancelled task cancelled true\nLoad.Missing missing false\n-1\n3\n'
                                b'requested -10\n-20\nexpired Error.DeadlineExceeded\n-10\nmissing\n',
-            'error-print-module-name.crk': b'Error.BufferFull Error.BufferFull\n'
-                                           b'[Error.OutOfMemory] Box(Error) {value: Error.BufferFull}\n',
+            'error-print-module-name.crk': b'Error.OutOfMemory Error.OutOfMemory\n'
+                                           b'[Error.OutOfMemory] Box(Error) {value: Error.OutOfMemory}\n',
             'builtin-errors.crk': b'4\nError.OutOfMemory allocation failed\n3\nError.Overflow\n-1\n7\n'
-                                  b'Error.OutOfMemory\n-2\nok full PopError.BufferEmpty\n',
+                                  b'Error.OutOfMemory\n-2\nok memory PopError.BufferEmpty\n',
             'joined-error-exits.crk': b'-100 4\n927 16\n-1 23\n-2 23\n139\nfalse true\nfailed Error.Deep\n',
             'typed-errors-stored.crk': b'1\n2\n3\n0\n1000000000006\n7\n4\n99\n98\n2\n3\n',
             'catch-binding.crk': b'4 -1 -2 -3\nParseError.TooLong too long\n',
@@ -49,11 +49,11 @@ FIXTURES = {'typed-errors.crk': b'42\n-1\n-3\n0\n',
             b'7 8 AppError.Own AppError.Own\nOuter.Own AppError.Own\n8 8\nOuter.Last\n8 8\n'
             b'Outer.Last\n',
             'error-memory.crk':
-            b'0 AppError.BufferFull buffer full\n1 AppError.OutOfMemory allocation failed\n'
+            b'0 AppError.OutOfMemory allocation failed\n1 AppError.OutOfMemory allocation failed\n'
             b'2 AppError.OutOfMemory allocation failed\n3 AppError.OutOfMemory allocation failed\n'
             b'4 AppError.OutOfMemory allocation failed\n5 AppError.NoKey TableError.NoKey\n'
-            b'6 AppError.BufferFull buffer full\n7 AppError.BufferFull buffer full\n'
-            b'8 AppError.OutOfMemory allocation failed\n9 5\n2 1\nLate.BufferFull\n16\n'
+            b'6 AppError.OutOfMemory allocation failed\n7 AppError.OutOfMemory allocation failed\n'
+            b'8 AppError.OutOfMemory allocation failed\n9 5\n2 1\nLate.OutOfMemory\n16\n'
             b'AppError.OutOfMemory\n'}
 BENCHMARK_CASES = {'9\n': 0, '20000\n': 0, '+5': 1}
 TYPED_MAIN = '''
@@ -426,7 +426,7 @@ class TypedErrors(unittest.TestCase):
                           ('error-memory-own-enum', rb'include cannot join mem\.Error and \w+, which both declare')):
             ran = crank('check', ROOT / 'tests' / 'reject' / f'{name}.crk', check=False)
             with self.subTest(name=name):
-                self.assertRegex(ran.stdout + ran.stderr, rb'help: .*BufferFull: ' + way)
+                self.assertRegex(ran.stdout + ran.stderr, rb'help: .*OutOfMemory: ' + way)
 
     def test_session_reuse_follows_an_included_enum(self):
         with tempfile.TemporaryDirectory() as root:

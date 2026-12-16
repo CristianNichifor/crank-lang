@@ -7,7 +7,6 @@ type Item { n: i32, bytes: Buffer(u8) }
 type Row { id: i32, items: Buffer(Item) }
 type Table { rows: Buffer(Row), tags: [2]Buffer(u8) }
 
-fn full() -> mem.Error!void { fail mem.Error.BufferFull }
 fn missing() -> Error!Item { fail Error.Missing }
 fn item(n: i32) -> Error!Item {
     mut heap = system_allocator()
@@ -62,7 +61,8 @@ fn work() -> Error!i32 {
     assert_eq(live_allocations(), 5)
     let skipped = failing_row(2) catch try row(9, 0)
     assert_eq(live_allocations(), 5)
-    assert(buffer_push(mut table.rows, move skipped) == full())
+    try buffer_push(mut table.rows, move skipped)
+    try buffer_pop(mut table.rows)
     assert_eq(live_allocations(), 5)
     try buffer_grow(mut table.rows, 3)
     try buffer_push(mut table.rows, try row(3, 1))

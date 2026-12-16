@@ -21,7 +21,7 @@ fn run() -> map.Error!usize {
     if set.insert(mut s, view([1]u8 {255})) == invalid() { rejected += 1 }
     if set.has(mut s, view([1]u8 {255})) { rejected += 10 }
     print(rejected + 1)
-    return set.size(mut s) - 3
+    return set.size(s) - 3
 }
 
 fn main() -> map.Error!void {

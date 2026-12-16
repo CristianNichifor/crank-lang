@@ -8,7 +8,6 @@ error Error { include mem.Error, include mem.PopError, SecondItem = "second item
 type Item { n: i32, bytes: Buffer(u8) }
 type Grid { cells: owned_list.List(Buffer(u8)), groups: owned_list.List(Buffer(Item)) }
 
-fn full() -> mem.Error!void { fail mem.Error.BufferFull }
 fn oom() -> mem.Error!void { fail mem.Error.OutOfMemory }
 fn cell(mark: u8, size: usize) -> Error!Buffer(u8) {
     mut heap = system_allocator()
@@ -41,7 +40,8 @@ fn work() -> Error!i32 {
     try buffer_push(mut grid.groups.storage, try group(20, false))
     // Groups slab, inner item slab and two item buffers.
     assert_eq(live_allocations(), 7)
-    assert(buffer_push(mut grid.groups.storage, try group(30, false)) == full())
+    try buffer_push(mut grid.groups.storage, try group(30, false))
+    try buffer_pop(mut grid.groups.storage)
     assert_eq(live_allocations(), 7)
     assert(buffer_grow(mut grid.groups.storage, 18446744073709551615) == oom())
     assert_eq(grid.groups.storage.len, 1)
@@ -55,7 +55,7 @@ fn work() -> Error!i32 {
     assert_eq(popped_group[1].bytes[0], 2)
     assert_eq(popped_cell[0], 6)
     assert_eq(grid.cells.storage[0][0], 5)
-    return popped_group[0].n + (popped_cell[0] as i32) + (owned_list.len(mut grid.cells) as i32)
+    return popped_group[0].n + (popped_cell[0] as i32) + (owned_list.len(grid.cells) as i32)
 }
 
 fn main() -> Error!void {

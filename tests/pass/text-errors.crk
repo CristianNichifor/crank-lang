@@ -28,7 +28,6 @@ fn code(e: Failure) -> i32 {
     match e {
         Failure.InvalidUtf8 { return 1 }
         Failure.OutOfMemory { return 2 }
-        Failure.BufferFull { return 3 }
         Failure.IndexOutOfRange { return 4 }
         Failure.Empty { return 5 }
     }

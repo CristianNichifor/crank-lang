@@ -318,9 +318,9 @@ class NativeProviderIntegrationTests(unittest.TestCase):
             let offered=try buffer_fill(mut heap,1,11 as u8)
             assert(insert(mut p,mut m,move offered)==oom())
             assert_eq(fixture_requests(),requests+3)
-            assert_eq(live_allocations(),before) assert_eq(map.len(Buffer(u8),mut m),4)
+            assert_eq(live_allocations(),before) assert_eq(map.len(Buffer(u8),m),4)
             let existing=try map.take(Buffer(u8),mut m,[1]u8{97})
-            assert_eq(existing[0],7 as u8) assert_eq(map.len(Buffer(u8),mut m),3)
+            assert_eq(existing[0],7 as u8) assert_eq(map.len(Buffer(u8),m),3)
             fixture_set_limit(18446744073709551615)
             return 42
         }}

@@ -44,7 +44,7 @@ fn work() -> WorkError!i32 {
     let legacy = Legacy {private: 4}
     let named = private(legacy)
     mut back_mut = move back
-    return balance(mut back_mut) + held.note + named + (rows.len as i32) + (owned_list.len(mut list) as i32)
+    return balance(mut back_mut) + held.note + named + (rows.len as i32) + (owned_list.len(list) as i32)
 }
 fn negative() -> Error!void { fail Error.NegativeAmount }
 

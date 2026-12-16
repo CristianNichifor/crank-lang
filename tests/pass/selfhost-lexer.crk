@@ -6,7 +6,7 @@ import "core:owned_list"
 fn valid_tokens() -> LexerError!void {
     let source = [7]u8 { 120, 13, 10, 47, 47, 99, 10 }
     mut tokens = try lex(source)
-    assert_eq(owned_list.len(mut tokens), 6)
+    assert_eq(owned_list.len(tokens), 6)
     let items = owned_list.as_slice(tokens)
     assert_eq(items[0].kind, 5)
     assert_eq(items[0].start, 0)
@@ -37,7 +37,7 @@ fn marker() -> LexerError!owned_list.List(Token) {
 fn rejects_non_ascii() -> LexerError!void {
     let source = [4]u8 { 47, 47, 32, 233 }
     mut tokens = lex(source) catch try marker()
-    assert_eq(owned_list.len(mut tokens), 1)
+    assert_eq(owned_list.len(tokens), 1)
     assert_eq(owned_list.as_slice(tokens)[0].kind, 255)
 }
 

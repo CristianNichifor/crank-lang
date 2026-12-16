@@ -60,7 +60,7 @@ export fn new(comptime K: Type, comptime V: Type, comptime P: Type, allocator: m
     return Map(K, V, P) { buckets: move outer, active: size, count: 0 }
 }
 
-export fn len(comptime K: Type, comptime V: Type, comptime P: Type, map: mut Map(K, V, P)) -> usize {
+export fn len(comptime K: Type, comptime V: Type, comptime P: Type, map: ref Map(K, V, P)) -> usize {
     return map.count
 }
 

@@ -51,8 +51,8 @@ export fn remove(comptime K: Type, comptime P: Type, set: mut Set(K, P), key: re
     return key_map.take(mut set.members, key) catch false
 }
 
-export fn size(comptime K: Type, comptime P: Type, set: mut Set(K, P)) -> usize {
-    return key_map.len(mut set.members)
+export fn size(comptime K: Type, comptime P: Type, set: ref Set(K, P)) -> usize {
+    return key_map.len(set.members)
 }
 
 export fn get(comptime K: Type, comptime P: Type, set: ref Set(K, P), key: ref K) -> key_map.Error!ref K {

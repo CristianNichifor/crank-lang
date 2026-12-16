@@ -78,7 +78,7 @@ export extern "C" fn probe()->i32 {
  let result=try key_map.take(i32,Buffer(u8),IntKey,mut table,7)
  assert(result.len==2)
  assert(key_map.remove(i32,Buffer(u8),IntKey,mut table,9))
- let count=key_map.len(i32,Buffer(u8),IntKey,mut table)
+ let count=key_map.len(i32,Buffer(u8),IntKey,table)
  assert(live_allocations()==0)
  return count as i32
 }
@@ -152,7 +152,7 @@ fn work()->Error!i32 {
  assert(inserted>0 and inserted<100)
  mut j:i32=0 while j<inserted {assert(key_set.has(i32,IntKey,mut values,j)) j+=1}
  assert(!(try key_set.insert(i32,IntKey,mut values,0)))
- assert(key_set.size(i32,IntKey,mut values)==inserted as usize)
+ assert(key_set.size(i32,IntKey,values)==inserted as usize)
  assert(key_set.remove(i32,IntKey,mut values,0))
  return 42
 }

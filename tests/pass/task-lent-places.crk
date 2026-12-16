@@ -55,7 +55,7 @@ fn run(executor: task.Executor) -> Error!void {
         print("slab", try task.join(move t5), try task.join(move u5))
     }
     print(a[0], a[4], b[0], b[15], d.grid[2][3], d.inner.tags[2], d.name, bu.len, bu[119], f, fl)
-    print(map.len(mut m1), map.len(mut m2))
+    print(map.len(m1), map.len(m2))
     print(rows[1][0], rows[1][1], rows[1][4], rows[1][5], counts[0], counts[1], counts[2], tally[3], sl.len)
     match s {
         Shape.Dot(x) { print("dot", x) }

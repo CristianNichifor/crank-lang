@@ -30,7 +30,7 @@ pub type Interner {
     private slots: Buffer(u32)
 }
 
-// Geometric growth before a push; buffer_push itself never grows.
+// Room in each of the three buffers comes first, so a refused one leaves them equal.
 fn room(comptime T: Type, items: mut Buffer(T), extra: usize) -> mem.Error!void {
     let needed = items.len + extra
     let capacity = buffer_capacity(items)
@@ -41,8 +41,7 @@ fn room(comptime T: Type, items: mut Buffer(T), extra: usize) -> mem.Error!void 
 }
 
 fn fill_empty(slots: mut Buffer(u32), target: usize) -> mem.Error!void {
-    try buffer_grow(mut slots, target)
-    while slots.len < target { try buffer_push(mut slots, 0 as u32) }
+    try buffer_extend(mut slots, target - slots.len, 0)
 }
 
 // expected_symbols and expected_bytes size the first allocations only; the
@@ -118,7 +117,7 @@ export fn intern(table: mut Interner, name: []u8) -> Error!u32 {
     try room(mut table.bytes, name.len)
     try room(mut table.hashes, 1)
     try room(mut table.ends, 1)
-    for byte in name { try buffer_push(mut table.bytes, byte) }
+    try buffer_append(mut table.bytes, name)
     try buffer_push(mut table.hashes, h)
     let end = table.bytes.len
     try buffer_push(mut table.ends, end)

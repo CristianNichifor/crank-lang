@@ -45,7 +45,7 @@ fn in_arena(bytes: usize) -> mem.ArenaError!void {
 fn plain(capacity: usize) -> mem.Error!usize {
     mut heap = system_allocator()
     let list = try owned_list.with_capacity(Row, mut heap, capacity)
-    return owned_list.len_readonly(list)
+    return owned_list.len(list)
 }
 
 fn main() {

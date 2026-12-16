@@ -2,7 +2,6 @@
 import "base:mem"
 
 type Row { a: u8, b: i32 }
-fn full() -> mem.Error!void { fail mem.Error.BufferFull }
 fn sum(values: []u8) -> i32 {
     mut total = 0
     for value in values { total += value as i32 }
@@ -26,7 +25,9 @@ fn main() -> mem.Error!void {
     assert_eq(live_allocations(), 3)
 
     zero[2] = 5
-    assert(buffer_push(mut zero, 1) == full())
+    try buffer_push(mut zero, 1)
+    assert_eq(buffer_capacity(zero), 6)
+    buffer_truncate(mut zero, 3)
     assert_eq(zero.len, 3)
     try buffer_grow(mut zero, 6)
     assert_eq(buffer_capacity(zero), 6)

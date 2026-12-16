@@ -50,13 +50,13 @@ class CollectionRemovalTests(unittest.TestCase):
                 body += f'assert(map.remove(i32, mut table, view(key{i}())))\n'
             else:
                 body += f'assert_eq(try map.update(i32, mut table, view(key{i}()), {i+1000}), {i})\n'
-        body += 'assert_eq(map.len(i32, mut table), 16)\n'
+        body += 'assert_eq(map.len(i32, table), 16)\n'
         for i in reversed(range(len(keys))):
             if i % 2:
                 body += f'assert(!map.contains(i32, mut table, view(key{i}())))\n'
             else:
                 body += f'assert_eq(try map.take(i32, mut table, view(key{i}())), {i+1000})\n'
-        body += 'assert_eq(map.len(i32, mut table), 0)\nreturn 31\n'
+        body += 'assert_eq(map.len(i32, table), 0)\nreturn 31\n'
         source = 'import "core:map"\n' + declarations + '''
 fn work() -> Error!i32 {
     mut heap = system_allocator()
@@ -118,29 +118,29 @@ fn run() -> Error!i32 {
     assert(!map.remove(Buffer(u8), mut table, view([1]u8 {255})))
     assert(!erase(mut words, view([1]u8 {255})))
     assert(!erase(mut words, view([1]u8 {100})))
-    assert_eq(map.len(Buffer(u8), mut table), 3)
-    assert_eq(set.size(mut words), 2)
+    assert_eq(map.len(Buffer(u8), table), 3)
+    assert_eq(set.size(words), 2)
     assert_eq(live_allocations(), live)
     let old = try map.update(Buffer(u8), mut table, view([1]u8 {97}), move offered)
     assert_eq(live_allocations(), live)
     assert_eq(old.len, 2)
     assert_eq(old[0], 7)
     assert_eq(old[1], 7)
-    assert_eq(map.len(Buffer(u8), mut table), 3)
+    assert_eq(map.len(Buffer(u8), table), 3)
     try exhaust(mut hogs)
     let moved = try map.take(Buffer(u8), mut table, view([1]u8 {97}))
     assert_eq(moved.len, 2)
     assert_eq(moved[0], 42)
     assert_eq(moved[1], 42)
     assert(!map.contains(Buffer(u8), mut table, view([1]u8 {97})))
-    assert_eq(map.len(Buffer(u8), mut table), 2)
+    assert_eq(map.len(Buffer(u8), table), 2)
     try exhaust(mut hogs)
     assert(map.remove(Buffer(u8), mut table, view([1]u8 {98})))
-    assert_eq(map.len(Buffer(u8), mut table), 1)
+    assert_eq(map.len(Buffer(u8), table), 1)
     assert(map.contains(Buffer(u8), mut table, view([1]u8 {99})))
     try exhaust(mut hogs)
     assert(erase(mut words, view([1]u8 {97})))
-    assert_eq(set.size(mut words), 1)
+    assert_eq(set.size(words), 1)
     assert(set.has(mut words, view([1]u8 {98})))
     assert(!set.has(mut words, view([1]u8 {97})))
     return 42
@@ -194,7 +194,7 @@ fn edit(table:mut map.Map(Buffer(u8)), value:Buffer(u8)) -> Error!i32 {
     let moved = try map.take(Buffer(u8), mut table, view([1]u8 {97}))
     assert_eq(moved[0], 9)
     assert(map.remove(Buffer(u8), mut table, view([1]u8 {98})))
-    assert_eq(map.len(Buffer(u8), mut table), 0)
+    assert_eq(map.len(Buffer(u8), table), 0)
     return 17
 }
 fn discard(table:map.Map(Buffer(u8))) {}

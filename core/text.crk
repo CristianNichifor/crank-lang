@@ -42,7 +42,7 @@ export fn from_slice(allocator: mut Allocator, source: []u8) -> Error!Text {
     return Text { bytes: try clone(mut allocator, source) }
 }
 
-export fn len(text: mut Text) -> usize {
+export fn len(text: ref Text) -> usize {
     return text.bytes.len
 }
 

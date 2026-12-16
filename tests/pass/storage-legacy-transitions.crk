@@ -6,7 +6,6 @@ import "base:mem"
 error Error { include mem.Error, include mem.PopError }
 
 type Pair { a: u8, b: i32 }
-fn full() -> mem.Error!void { fail mem.Error.BufferFull }
 fn empty_u8() -> mem.PopError!u8 { fail mem.PopError.BufferEmpty }
 fn oom() -> mem.Error!void { fail mem.Error.OutOfMemory }
 fn sum(values: []u8) -> i32 {
@@ -25,11 +24,9 @@ fn finished() -> Error!i32 {
     mut bytes = bytebuf.into_bytes(move builder)
     assert_eq(live_allocations(), 1)
     assert_eq(buffer_capacity(bytes), 3)
-    assert(buffer_push(mut bytes, 9) == full())
     assert_eq(try buffer_pop(mut bytes), 3)
     assert_eq(buffer_capacity(bytes), 3)
     try buffer_push(mut bytes, 7)
-    assert(buffer_push(mut bytes, 9) == full())
     try buffer_grow(mut bytes, 0)
     try buffer_grow(mut bytes, 3)
     assert_eq(buffer_capacity(bytes), 3)
@@ -40,9 +37,11 @@ fn finished() -> Error!i32 {
     try buffer_grow(mut bytes, 5)
     try buffer_push(mut bytes, 4)
     try buffer_push(mut bytes, 5)
-    assert(buffer_push(mut bytes, 9) == full())
-    assert_eq(live_allocations(), 1)
     assert_eq(buffer_capacity(bytes), 5)
+    try buffer_push(mut bytes, 9)
+    assert_eq(live_allocations(), 1)
+    assert_eq(buffer_capacity(bytes), 10)
+    buffer_truncate(mut bytes, 5)
     return sum(view(bytes))
 }
 

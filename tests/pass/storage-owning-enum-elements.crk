@@ -7,7 +7,6 @@ type Item { n: i32, bytes: Buffer(u8) }
 enum Packet { Empty, Count(i32), Bytes(Buffer(u8)), Owned(Item), Pair([2]Buffer(u8)) }
 type Slot { tag: u8, parts: [2]Packet }
 
-fn full() -> mem.Error!void { fail mem.Error.BufferFull }
 fn oom() -> mem.Error!void { fail mem.Error.OutOfMemory }
 fn bytes(n: usize, mark: u8) -> Error!Buffer(u8) {
     mut heap = system_allocator()
@@ -52,7 +51,8 @@ fn packets() -> Error!i32 {
     try buffer_push(mut rows, Packet.Pair([2]Buffer(u8) {try bytes(1, 1), try bytes(4, 2)}))
     // One slab plus four payload buffers (Bytes 1, Owned 1, Pair 2); unit and scalar variants own nothing.
     assert_eq(live_allocations(), 5)
-    assert(buffer_push(mut rows, Packet.Bytes(try bytes(1, 0))) == full())
+    try buffer_push(mut rows, Packet.Bytes(try bytes(1, 0)))
+    try buffer_pop(mut rows)
     assert_eq(live_allocations(), 5)
     assert(buffer_grow(mut rows, 18446744073709551615) == oom())
     assert_eq(rows.len, 5)
