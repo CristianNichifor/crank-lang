@@ -360,6 +360,25 @@ class CleanupSchedulerTests(unittest.TestCase):
         self.assertFalse(fuzz.divergence(results), results)
         self.assertEqual(results['interpreter']['output'].decode().splitlines(), ['defer live 0', 'caught', '0'])
 
+    def test_each_try_lowering_ends_pending_arguments_first_on_four_backends(self):
+        import shutil
+        import tempfile
+        from pathlib import Path
+        if not (shutil.which('node') and shutil.which('clang')):
+            self.skipTest('Node and Clang are required')
+        from tools.checks import fuzz_differential as fuzz
+        source = (Path(__file__).resolve().parent / 'pass' / 'try-pending-paths.crk').read_text()
+        with tempfile.TemporaryDirectory() as folder:
+            results = fuzz.execute(source, folder)
+        self.assertEqual(set(results), {'interpreter', 'native', 'clang-wasm', 'direct-wasm'})
+        self.assertFalse(fuzz.divergence(results), results)
+        self.assertEqual(results['interpreter']['output'].decode().splitlines(), [
+            'drop 1', 'defer scalar', '-1',                                   # a scalar result
+            'drop 2', 'defer checked', '-1',                                  # a checked sum that overflows
+            'drop 3', 'defer slab', '3', 'drop 3', 'defer slab', '-1',        # a push that fits, then a full slab
+            'drop 4', 'defer catch', '-1',                                    # the right side of catch
+            'drop 6', 'defer inner 5', 'drop 5', 'defer outer', '-1'])
+
     def test_invalid_depths_and_marks(self):
         scheduler = CleanupScheduler()
         scope = scheduler.push()
