@@ -468,7 +468,8 @@ def resolve_call(checker, n):
     if not operands: checker.fail("E220", f"Trait method {method} needs a receiver", n)
     receiver = operands[0]
     value = receiver.children[0] if receiver.kind == "prefix" and receiver.value == "mut" else receiver
-    actual = checker.expr(value)
+    # Only its type matters here: the direct call checks how the parameter takes it.
+    actual = checker.expr(value, projection_base=True)
     # A ref T value calls the methods of T, as it passes to a ref T parameter.
     if actual.name == "ref" and value is receiver: actual = actual.elem
     if actual.name in checker.generics:

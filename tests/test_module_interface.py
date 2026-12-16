@@ -120,6 +120,7 @@ pub fn window(text: []u8) -> Window
     // result: view of text
 pub fn add(names: mut Names, item: Buffer(u8)) -> mem.Error!void
     // names keeps: item
+    // uses: memory of names
 pub fn fill(space: mut Allocator, other: mut Allocator) -> mem.Error!Buffer(u8)
     // result: memory of space
     // uses: memory of space

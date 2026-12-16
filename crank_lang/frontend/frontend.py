@@ -388,7 +388,7 @@ def is_host(declaration):
 ARENA_FORMS = {"buffer_reserve": "arena_reserve", "bytebuf_with_capacity": "bytebuf_with_capacity_in"}
 ARENA_INTRINSICS = {"arena", "arena_from_slice", "arena_from_address", "arena_remaining", "arena_reset"} | set(ARENA_FORMS.values())
 BUFFER_INDEXED_MUTATION_INTRINSICS = {"buffer_replace", "buffer_swap_remove", "buffer_swap"}
-BUFFER_MUTATION_INTRINSICS = {"buffer_push", "buffer_pop", "buffer_grow", "buffer_append"} | BUFFER_INDEXED_MUTATION_INTRINSICS
+BUFFER_MUTATION_INTRINSICS = {"buffer_push", "buffer_pop", "buffer_grow", "buffer_append", "buffer_extend", "buffer_truncate"} | BUFFER_INDEXED_MUTATION_INTRINSICS
 BYTEBUF_MUTATION_INTRINSICS = {"bytebuf_reserve", "bytebuf_append_slice", "bytebuf_clear"}
 BYTEBUF_INSPECTION_INTRINSICS = {"bytebuf_len", "bytebuf_capacity"}
 BYTEBUF_INTRINSICS = BYTEBUF_MUTATION_INTRINSICS | BYTEBUF_INSPECTION_INTRINSICS | {
@@ -5123,6 +5123,8 @@ class Checker(ViewTypes):
                 "buffer_pop": (1, "one mutable buffer"),
                 "buffer_grow": (2, "a mutable buffer and a minimum capacity"),
                 "buffer_append": (2, "a mutable buffer and a slice of its elements"),
+                "buffer_extend": (3, "a mutable buffer, a count, and the value of the new elements"),
+                "buffer_truncate": (2, "a mutable buffer and the number of elements to keep"),
                 "buffer_replace": (3, "a mutable buffer, an index, and an item"),
                 "buffer_swap_remove": (2, "a mutable buffer and an index"),
                 "buffer_swap": (3, "a mutable buffer and two indices"),
@@ -5144,9 +5146,10 @@ class Checker(ViewTypes):
             if name == "buffer_pop":
                 return Ty("error", ty.elem)
             argument = args[1]
+            if name in {"buffer_append", "buffer_extend", "buffer_truncate"} and self.buffer_element_kind(ty.elem, site=place) != "copy":
+                self.fail("E122", f"{name} requires a buffer with copyable elements", place,
+                          "Remove owning elements one by one with buffer_pop." if name == "buffer_truncate" else "")
             if name == "buffer_append":
-                if self.buffer_element_kind(ty.elem, site=place) != "copy":
-                    self.fail("E122", "buffer_append requires a buffer with copyable elements", place)
                 self.expect_type(Ty("slice", ty.elem), self.expr(argument, readonly_slice=True), argument)
                 return Ty("error", VOID)
             expected = ty.elem if name == "buffer_push" else Ty("usize")
@@ -5157,6 +5160,11 @@ class Checker(ViewTypes):
                 self.check_as(Ty("usize"), args[2])
                 self.mark_settled_read(args[2], Ty("usize"), self.shared_roots(place))
                 return VOID
+            if name == "buffer_truncate": return VOID
+            if name == "buffer_extend":
+                self.expect_data(ty.elem, args[2])
+                self.expect_type(ty.elem, self.expr(args[2]), args[2])
+                self.mark_settled_read(args[2], ty.elem, self.shared_roots(place))
             if name in BUFFER_INDEXED_MUTATION_INTRINSICS:
                 if name == "buffer_replace":
                     self.expect_data(ty.elem, args[2])

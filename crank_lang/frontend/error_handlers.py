@@ -366,12 +366,11 @@ def mapped_code(runs, code):
 # variant of each message a runtime has for it. The first byte tells the messages of one builtin apart
 # (tests/test_builtin_failures.py holds each entry to the backends' sources).
 BUILTIN_FAILURES = {
-    **dict.fromkeys(("buffer", "buffer_fill", "buffer_reserve", "buffer_grow", "buffer_append", "clone",
+    **dict.fromkeys(("buffer", "buffer_fill", "buffer_reserve", "buffer_grow", "buffer_push", "buffer_append", "buffer_extend", "clone",
                      "arena_reserve", "slab_reserve", *ALLOCATOR_FORMS.values(),
                      "bytebuf_with_capacity", "bytebuf_with_capacity_in", "allocator_bytebuf_with_capacity",
                      "bytebuf_reserve", "bytebuf_append_slice"),
                     ("core.mem", "Error", {"allocation failed": "OutOfMemory"})),
-    "buffer_push": ("core.mem", "Error", {"buffer full": "BufferFull"}),
     "buffer_pop": ("core.mem", "PopError", {"buffer empty": "BufferEmpty"}),
     "slab_push": ("core.mem", "SlabError", {"slab full": "SlabFull"}),
     **dict.fromkeys(("arena", "arena_from_slice"),

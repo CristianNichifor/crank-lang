@@ -102,6 +102,22 @@ def watches_stack(emitter, *, profile, target="native", native_artifact=None, no
         emit and (emitter.foreign_functions or emitter.c_records))
 C_IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 # What C exports and records need of stddef.h and stdint.h: a freestanding unit includes no header (E721).
+# Moves the len elements of a full buffer to room for at least needed and says
+# how much that is. A buffer doubles, so repeated pushes and appends cost the
+# same per element; when that much is refused, the exact need is tried once.
+ENLARGE_C = """
+static __attribute__((unused, noinline, cold)) void *uni_enlarge(void *data, uni_u64 len, uni_u64 *capacity, uni_u64 needed, uni_u64 width) {
+    uni_u64 limit = UNI_ALLOCATION_LIMIT / width, wider = *capacity <= limit / 2 ? *capacity * 2 : limit;
+    if (needed > limit) return 0;
+    void *fresh = wider > needed ? ALLOCATE(wider * width) : 0;
+    if (!fresh) { wider = needed; fresh = ALLOCATE(needed * width); }
+    if (!fresh) return 0;
+    if (len) memcpy(fresh, data, len * width);
+    uni_release(data);
+    *capacity = wider;
+    return fresh;
+}
+"""
 FREESTANDING_C_TYPES = "\n".join([
     *(f"typedef __{kind}{bits}_TYPE__ {kind.lower()}{bits}_t;" for kind in ("INT", "UINT") for bits in (8, 16, 32, 64)),
     "typedef __SIZE_TYPE__ size_t;", "#undef offsetof", "#define offsetof __builtin_offsetof"])
@@ -2063,6 +2079,10 @@ class CBackend(NativeBoundsFacts):
             return self.grow_buffer(ty, args[0].children[0], args[1])
         if name == "buffer_append":
             return self.append_buffer(ty, args[0].children[0], args[1])
+        if name == "buffer_extend":
+            return self.extend_buffer(ty, args[0].children[0], args[1], args[2])
+        if name == "buffer_truncate":
+            return self.truncate_buffer(args[0].children[0], args[1])
         if name in {"buffer", "buffer_fill", "clone", "allocator_buffer", "allocator_buffer_fill", "allocator_clone"}:
             element = ty.elem.elem
             i = self.fresh("alloc")
@@ -2271,7 +2291,14 @@ class CBackend(NativeBoundsFacts):
         self.indent -= 1
         self.line("}")
         return result
-    def push_buffer(self, ty, destination, item, full="buffer full"):
+    def enlarge_buffer(self, buffer, element, needed):
+        """Give buffer room for needed elements and open the block that runs when there is none."""
+        element = self.ctype(element)
+        room, fresh = self.temporary(Ty("usize"), f"{buffer}.capacity"), self.fresh("fresh")
+        self.line(f"{element} *{fresh} = uni_enlarge({buffer}.data, {buffer}.len, &{room}, {needed}, sizeof({element}));")
+        self.line(f"if ({fresh}) {{ {buffer}.data = {fresh}; {buffer}.capacity = {room}; }}")
+        self.line("else {")
+    def push_buffer(self, ty, destination, item, full="allocation failed"):
         buffer = self.fresh("buffer")
         place = self.place(destination)
         self.line(f"{self.ctype(self.ty(destination))} *{buffer} = &({place});")
@@ -2280,11 +2307,19 @@ class CBackend(NativeBoundsFacts):
         result = self.temporary(ty, f"({self.ctype(ty)}){{0}}")
         self.line(f"if ({buffer}->len == {buffer}->capacity) {{")
         self.indent += 1
+        if full != "slab full":
+            self.enlarge_buffer(f"(*{buffer})", self.ty(destination).elem, f"{buffer}->len + 1")
+            self.indent += 1
         self.destroy(offered, element)
         self.clear(offered, element)
         self.line(f"{self.failure(result, ty, full)}")
         self.indent -= 1
-        self.line("} else {")
+        if full != "slab full":
+            self.line("}")
+            self.indent -= 1
+            self.line("}")
+            self.line(f"if (!{result}.failed) {{")
+        else: self.line("} else {")
         self.indent += 1
         length = f"{buffer}->len"
         if full == "slab full":
@@ -2371,6 +2406,35 @@ class CBackend(NativeBoundsFacts):
         self.indent -= 1
         self.line("}")
         return result
+    def truncate_buffer(self, destination, count):
+        buffer = self.capture_place(self.place(destination), self.ty(destination), "buffer")
+        length = self.temporary(Ty("usize"), self.expr(count))
+        self.line(f"if ({length} > {buffer}.len) {self.trap('R004', 'Length is outside its buffer')};")
+        self.line(f"{buffer}.len = {length};")
+        return "0"
+    def extend_buffer(self, ty, destination, count, value):
+        buffer_type = self.ty(destination)
+        buffer = self.capture_place(self.place(destination), buffer_type, "buffer")
+        count, value = [self.temporary(self.ty(n), code) for n, code in zip((count, value), self.eager([count, value]))]
+        result = self.temporary(ty, f"({self.ctype(ty)}){{0}}")
+        self.line(f"if ({count} > {buffer}.capacity - {buffer}.len) {{")
+        self.indent += 1
+        failure = self.failure(result, ty, "allocation failed")
+        self.line(f"if ({count} > UNI_ALLOCATION_LIMIT) {{ {failure} }} else {{")
+        self.indent += 1
+        self.enlarge_buffer(buffer, buffer_type.elem, f"{buffer}.len + {count}")
+        self.line(f"    {failure}")
+        self.line("}")
+        self.indent -= 1
+        self.line("}")
+        self.indent -= 1
+        self.line("}")
+        index = self.fresh("index")
+        self.line(f"if (!{result}.failed) {{")
+        self.line(f"    for (uni_u64 {index} = 0; {index} < {count}; ++{index}) {buffer}.data[{buffer}.len + {index}] = {value};")
+        self.line(f"    {buffer}.len += {count};")
+        self.line("}")
+        return result
     def append_buffer(self, ty, destination, operand):
         buffer_type = self.ty(destination)
         buffer = self.capture_place(self.place(destination), buffer_type, "buffer")
@@ -2386,20 +2450,8 @@ class CBackend(NativeBoundsFacts):
         needed = self.temporary(Ty("usize"), f"{buffer}.len + {count}")
         self.line(f"if ({needed} > {buffer}.capacity) {{")
         self.indent += 1
-        # One geometric step amortizes repeated appends; past the limit it falls back to the exact need.
-        capacity = self.temporary(Ty("usize"), f"{buffer}.capacity <= {limit} / 2 && {buffer}.capacity * 2 > {needed} ? {buffer}.capacity * 2 : {needed}")
-        fresh = self.fresh("fresh")
-        allocation = f"uni_allocate_like({buffer}.data, {capacity} * sizeof({element}))" if self.arena_enabled else f"uni_allocate({capacity} * sizeof({element}))"
-        self.line(f"{element} *{fresh} = {allocation};")
-        self.line(f"if (!{fresh}) {{ {failure} }}")
-        self.line("else {")
-        self.indent += 1
-        old = self.fresh("old")
-        self.line(f"{element} *{old} = {buffer}.data;")
-        self.line(f"if ({buffer}.len) memcpy({fresh}, {old}, {buffer}.len * sizeof({element}));")
-        self.line(f"{buffer}.data = {fresh}; {buffer}.capacity = {capacity};")
-        self.line(f"uni_release({old});")
-        self.indent -= 1
+        self.enlarge_buffer(buffer, buffer_type.elem, needed)
+        self.line(f"    {failure}")
         self.line("}")
         self.indent -= 1
         self.line("}")
@@ -3245,6 +3297,8 @@ class CBackend(NativeBoundsFacts):
             header += "\n" + self.runtime_text("c_files_runtime.h")
         if getattr(self, "uses_dirs", False):
             header += "\n" + self.runtime_text("c_dir_runtime.h")
+        if any("uni_enlarge(" in body for body in bodies):
+            header += ENLARGE_C.replace("ALLOCATE(", "uni_allocate_like(data, " if self.arena_enabled else "uni_allocate(")
         if uses_os_host(bodies):
             header += OS_HOST_C
         structs = ""

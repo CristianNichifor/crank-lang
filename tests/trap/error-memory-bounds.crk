@@ -3,12 +3,18 @@ import "base:mem"
 
 fn add(items: mut Buffer(u8)) -> mem.Error!void { try buffer_push(mut items, 1) }
 
-fn main() {
+// The reserved byte and its header take 32 bytes, so nothing larger fits.
+fn main() -> mem.ArenaError!void {
     mut heap = system_allocator()
-    mut items = buffer_reserve(u8, mut heap, 1) catch |_e| { return }
+    mut space = try arena(mut heap, 48)
+    overfill(mut space)
+}
+
+fn overfill(space: mut Allocator) {
+    mut items = buffer_reserve(u8, mut space, 1) catch |_e| { return }
     add(mut items) catch assert(false)
     add(mut items) catch |e| {
-        // The message is "buffer full", so this reads past the end.
+        // The message is "allocation failed", so this reads past the end.
         print(items[error_message(e).len])
         return
     }

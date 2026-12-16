@@ -24,7 +24,6 @@ fn pop_tag(rows: mut Buffer(Parcel)) -> Error!u8 {
     return owned.tag
 }
 fn empty() -> Error!u8 { fail Error.BufferEmpty }
-fn full() -> mem.Error!void { fail mem.Error.BufferFull }
 fn oom() -> mem.Error!void { fail mem.Error.OutOfMemory }
 fn missing() -> Error!usize { fail Error.MissingCapacity }
 fn missing_grow() -> Error!void { fail Error.MissingCapacity }
@@ -51,7 +50,8 @@ fn replay() -> Error!i32 {
     mut trace = 0
     assert(grow_at(mut pair, mut trace, true) == missing_grow())
     assert_eq(trace, 12)
-    assert(buffer_push(mut pair[1], try parcel(90)) == full())
+    try buffer_push(mut pair[1], try parcel(90))
+    assert_eq(try pop_tag(mut pair[1]), 90)
     try grow_at(mut pair, mut trace, false)
     assert_eq(trace, 1212)
     try buffer_grow(mut pair[1], 0)
@@ -59,19 +59,21 @@ fn replay() -> Error!i32 {
     try buffer_push(mut pair[1], try parcel(2))
     try buffer_push(mut pair[1], try parcel(3))
     assert_eq(live_allocations(), 7)
-    assert(buffer_push(mut pair[1], try parcel(90)) == full())
+    try buffer_push(mut pair[1], try parcel(90))
+    assert_eq(try pop_tag(mut pair[1]), 90)
+    assert_eq(buffer_capacity(pair[1]), 6)
     assert(buffer_grow(mut pair[1], 18446744073709551615) == oom())
     assert_eq(live_allocations(), 7)
     let top = try buffer_pop(mut pair[1])
-    buffer_push(mut pair[0], move top) catch assert_eq(live_allocations(), 5)
+    try buffer_push(mut pair[0], move top)
     assert_eq(try pop_tag(mut pair[1]), 2)
     assert_eq(try pop_tag(mut pair[1]), 1)
     assert(pop_tag(mut pair[1]) == empty())
-    assert_eq(live_allocations(), 1)
+    assert_eq(live_allocations(), 4)
     try buffer_grow(mut pair[0], 1)
     try buffer_push(mut pair[0], try parcel(7))
     try buffer_pop(mut pair[0])
-    assert_eq(live_allocations(), 2)
+    assert_eq(live_allocations(), 4)
     try buffer_push(mut pair[1], try parcel(11))
     return (try pop_tag(mut pair[1])) as i32
 }

@@ -23,16 +23,17 @@ class TryPushTests(unittest.TestCase):
     def test_success_and_stored_error_results_share_mutation_semantics(self):
         self.compare('''
             import "base:mem"
-            error Error { include mem.Error, include mem.PopError }
-            fn full()->mem.Error!void {fail mem.Error.BufferFull}
+            error Error { include mem.ArenaError, include mem.PopError }
+            fn refused()->mem.Error!void {fail mem.Error.OutOfMemory}
             fn push(b:mut Buffer(u8),n:u8)->Error!void {try buffer_push(mut b,n) return}
             fn work()->Error!i32 {
                 mut heap = system_allocator()
-                mut b=try buffer_reserve(u8,mut heap,2)
+                mut space = try arena(mut heap, 48)
+                mut b=try buffer_reserve(u8,mut space,2)
                 try push(mut b,17 as u8)
                 try buffer_push(mut b,19 as u8)
                 let result=buffer_push(mut b,23 as u8)
-                assert(result==full()) assert_eq(b.len,2)
+                assert(result==refused()) assert_eq(b.len,2)
                 assert_eq(b[0],17 as u8) assert_eq(b[1],19 as u8)
                 return (try buffer_pop(mut b)) as i32
             }

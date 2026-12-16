@@ -30,7 +30,7 @@ NAMED = {
     'os.env': ('os.env(system, mut heap, bytes)', 'os.env(system, bytes)'),
 }
 # These grow or fill storage that the caller passes, in the allocator it already has.
-OWNER = {'buffer_push', 'buffer_grow', 'buffer_append', 'buffer_replace', 'buffer_swap_remove', 'slab_push',
+OWNER = {'buffer_push', 'buffer_grow', 'buffer_append', 'buffer_extend', 'buffer_replace', 'buffer_swap_remove', 'slab_push',
          'bytebuf_reserve', 'bytebuf_append_slice'}
 # These are the allocators themselves; none of them takes heap storage.
 PROVIDERS = {'system_allocator', 'allocator_of', 'native_allocator', 'arena_from_slice', 'arena_from_address'}
@@ -63,12 +63,12 @@ keypolicy IntKey(i32) {hash:hash_key,equal:equal_key}
 fn policies(a:mut Allocator)->Error!i32 {
     mut keyed=try key_map.new(i32,i32,IntKey,mut a,1) mut members=try key_set.create(i32,IntKey,mut a,1)
     for i in 0 as i32..24 { try key_map.set(mut keyed,i,i) let _new=try key_set.insert(mut members,i) }
-    return (key_map.len(mut keyed)+key_set.size(mut members)) as i32
+    return (key_map.len(keyed)+key_set.size(members)) as i32
 }
 fn strings(a:mut Allocator)->Error!i32 {
     mut table=try map.new(i32,mut a,0) mut words=try set.create(mut a,0)
     for i in 0 as i32..24 { let key=[2]u8 {65+(i as u8),66} try map.set(mut table,key,i) let _new=try set.insert(mut words,key) }
-    return (map.len(mut table)+set.size(mut words)) as i32
+    return (map.len(table)+set.size(words)) as i32
 }
 fn sequences(a:mut Allocator)->Error!i32 {
     mut numbers=try owned_list.new(i32,mut a) mut rows=try pool.new(i32,mut a) mut slots=try fixed_buffers.filled(i32,mut a,3,1)
@@ -77,7 +77,7 @@ fn sequences(a:mut Allocator)->Error!i32 {
         let key=[2]u8 {65+(i as u8),66} try owned_list.push(mut numbers,i) let _row=try pool.insert(mut rows,i)
         try bytebuf.append_slice(mut builder,key) try text_builder.push_slice(mut line,key) let _symbol=try text_intern.intern(mut names,key)
     }
-    return (owned_list.len(mut numbers)+bytebuf.len(mut builder)) as i32+(try fixed_buffers.get(mut slots,2))
+    return (owned_list.len(numbers)+bytebuf.len(mut builder)) as i32+(try fixed_buffers.get(mut slots,2))
 }
 fn texts(a:mut Allocator)->Error!i32 {
     let copy=try text.from_slice(mut a,"abc") let file=try path.parse(mut a,"a/b") let both=try path.join(mut a,ref file,ref file)
@@ -171,7 +171,7 @@ fn work()->Error!i32 {
     for i in 0 as i32..40 { try key_map.add(mut table,i,i) let key=[1]u8 {65+(i as u8)} try map.set(mut words,key,i) }
     mut names=try buffer_reserve(text.Text,mut heap,2) let n=try copied(mut heap,mut names)
     EXTRA
-    return (key_map.len(mut table)+map.len(mut words)+n) as i32
+    return (key_map.len(table)+map.len(words)+n) as i32
 }
 export extern "C" fn probe()->i32 { let n=work() catch -1 assert_eq(live_allocations(),0) return n }
 '''

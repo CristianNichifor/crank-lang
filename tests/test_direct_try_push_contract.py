@@ -36,7 +36,7 @@ class DirectTryPushContractTests(unittest.TestCase):
             export extern "C" fn probe()->i32 {let n=work() catch -1 assert_eq(live_allocations(),0) return n}
         ''',53)
 
-    def test_full_destroys_offered_owner_and_unwinds_nested_result_and_defers(self):
+    def test_refused_push_destroys_offered_owner_and_unwinds_nested_result_and_defers(self):
         self.compare('''
             type Packet{bytes:Buffer(u8),number:i32}
             fn digit(trace:mut i32,n:i32){trace=trace*10+n}
@@ -45,7 +45,9 @@ class DirectTryPushContractTests(unittest.TestCase):
                 defer digit(mut trace,9)
                 let retained=try buffer_fill(mut heap,1,4 as u8)
                 defer assert_eq(retained[0],4 as u8)
-                mut sink=try reserve(Buffer(u8),0)
+                // Its header takes 16 of the 32 bytes, so nothing can grow.
+                mut space=try arena(mut heap, 32)
+                mut sink=try reserve_in(Buffer(u8),mut space,0)
                 let offered=try buffer_fill(mut heap,1,8 as u8)
                 if true {
                     defer digit(mut trace,2)
@@ -90,7 +92,9 @@ class DirectTryPushContractTests(unittest.TestCase):
         self.compare('''
             fn work()->Error!i32 {
                 mut heap = system_allocator()
-                mut sink=try reserve(Buffer(u8),0)
+                // Its header takes 16 of the 32 bytes, so nothing can grow.
+                mut space=try arena(mut heap, 32)
+                mut sink=try reserve_in(Buffer(u8),mut space,0)
                 let first=try buffer_fill(mut heap,1,2 as u8)
                 let result=buffer_push(mut sink,move first)
                 mut caught=false
@@ -103,11 +107,11 @@ class DirectTryPushContractTests(unittest.TestCase):
             export extern "C" fn probe()->i32 {let n=work() catch -1 assert_eq(live_allocations(),0) return n}
         ''',67)
 
-    def test_full_mixed_domain_owner_is_destroyed_before_defer_observes_live_count(self):
+    def test_refused_push_mixed_domain_owner_is_destroyed_before_defer_observes_live_count(self):
         self.compare('''
             fn produce()->Error!i32 {
                 mut heap = system_allocator()
-                mut space=try arena(mut heap, 64)
+                mut space=try arena(mut heap, 32)
                 mut sink=try reserve_in(Buffer(u8),mut space,0)
                 defer assert_eq(live_allocations(),2)
                 let offered=try buffer_fill(mut heap,1,8 as u8)
@@ -124,7 +128,8 @@ class DirectTryPushContractTests(unittest.TestCase):
     def test_default_path_keeps_ordinary_result_and_error_semantics(self):
         self.compare('''fn work()->Error!i32 {
             mut heap = system_allocator()
-            mut sink=try buffer_reserve(u8,mut heap,1)
+            mut space=try arena(mut heap, 32)
+            mut sink=try buffer_reserve(u8,mut space,1)
             try buffer_push(mut sink,7 as u8)
             let failed=buffer_push(mut sink,8 as u8)
             failed catch assert(true)

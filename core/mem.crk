@@ -6,8 +6,6 @@ module core.mem
 pub error Error {
     // The allocator, the arena or the memory limit has no room.
     OutOfMemory = "allocation failed",
-    // A push into a buffer at its capacity; buffer_push never grows it.
-    BufferFull = "buffer full",
 }
 
 // The builtins that fail in one way of their own, or in one more than running

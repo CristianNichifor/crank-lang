@@ -1,0 +1,12 @@
+// expect: E172
+// A push can move the storage that a view reads.
+import "base:mem"
+
+fn main() -> mem.Error!void {
+    mut heap = system_allocator()
+    mut items = try buffer_reserve(i32, mut heap, 1)
+    try buffer_push(mut items, 1)
+    let seen = view(items)
+    try buffer_push(mut items, 2)
+    print(seen[0])
+}

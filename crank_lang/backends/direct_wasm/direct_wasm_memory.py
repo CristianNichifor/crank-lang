@@ -1981,10 +1981,7 @@ class MemoryEmitter(FunctionEmitter):
             end = self.local(Ty("u32"))
             code += local_get(pointer) + local_set(cursor)
             code += local_get(pointer) + size + OP["i32.wrap_i64"] + OP["i32.add"] + local_set(end)
-            fill = OP["loop"] + BLOCK_VOID
-            fill += self.write(local_get(cursor), local_get(seed), buffer_ty.elem)
-            fill += local_get(cursor) + const(width, "i32") + OP["i32.add"] + local_set(cursor)
-            fill += local_get(cursor) + local_get(end) + OP["i32.ne"] + OP["br_if"] + uleb(0) + OP["end"]
+            fill = self.fill_elements(cursor, end, seed, buffer_ty.elem)
             # Only an arena gets here with an empty block; the loop runs at least once.
             code += fill if token is None else local_get(length) + OP["i64.eqz"] + OP["i32.eqz"] + OP["if"] + BLOCK_VOID + fill + OP["end"]
         elif name == "buffer":
@@ -2026,7 +2023,7 @@ class MemoryEmitter(FunctionEmitter):
         # The payload store that follows writes the id of the other variant.
         return b"" if tag == niche else destination + const(-1, "i32") + store(Ty("u32"))
 
-    def push_buffer(self, n, destination, item, *, full="buffer full", error_code=None):
+    def push_buffer(self, n, destination, item, *, full="allocation failed", error_code=None):
         buffer_ty = destination.attrs["resolved"]
         element = item.attrs["resolved"]
         ty = n.attrs["resolved"]
@@ -2064,7 +2061,11 @@ class MemoryEmitter(FunctionEmitter):
         result = None if error_code is not None else self.slot(ty)
         if result is not None and not status_only:
             code += self.zero(result, ty)
+        if full != "slab full": code += OP["block"] + BLOCK_VOID
         code += length + capacity + OP["i64.eq"] + OP["if"] + BLOCK_VOID
+        if full != "slab full":
+            code += buffer + length + const(1, "i64") + OP["i64.add"] + const(self.layout(buffer_ty.elem).size, "i64")
+            code += call(self.backend.allocator.enlarge) + OP["i32.eqz"] + OP["if"] + BLOCK_VOID
         if value is not None:
             code += self.destroy(value, element) + self.clear(value, element, item)
         if error_code is not None: code += self.return_code(const(error_code, "i32"))
@@ -2072,7 +2073,10 @@ class MemoryEmitter(FunctionEmitter):
             if status_only:
                 code += self.zero(result, ty)
             code += self.write_static_failure(result, ty, full, n)
-        code += OP["else"]
+        if full != "slab full":
+            if error_code is None: code += OP["br"] + uleb(2)
+            code += OP["end"] + OP["end"]
+        else: code += OP["else"]
         if status_only:
             code += result + const(0, "i32") + store(Ty("u32"), self.layout(ty).offset("failed"))
         if value is None:
@@ -2129,6 +2133,48 @@ class MemoryEmitter(FunctionEmitter):
         code += self.write(payload, self.read(local_get(element), ty.elem) if not is_aggregate(ty.elem) else local_get(element), ty.elem)
         code += self.clear(local_get(element), ty.elem)
         code += buffer + local_get(index) + store(Ty("usize"), self.layout(buffer_ty).offset("len"))
+        return code + OP["end"] + result
+
+    def fill_elements(self, cursor, end, seed, element):
+        """Write seed to every element from cursor up to end, which differ."""
+        code = OP["loop"] + BLOCK_VOID + self.write(local_get(cursor), local_get(seed), element)
+        code += local_get(cursor) + const(self.layout(element).size, "i32") + OP["i32.add"] + local_set(cursor)
+        return code + local_get(cursor) + local_get(end) + OP["i32.ne"] + OP["br_if"] + uleb(0) + OP["end"]
+
+    def truncate_buffer(self, n, destination, count):
+        buffer_ty = destination.attrs["resolved"]
+        code, address = self.reuse(self.place(destination), Ty("u32"))
+        part, kept = self.capture(self.expr(count), Ty("usize"))
+        buffer, kept = local_get(address), local_get(kept)
+        code += part + trap_if(kept + self.length(buffer, buffer_ty) + OP["i64.gt_u"],
+                               self.backend.trap(n, "R004", "Length is outside its buffer"))
+        return code + buffer + kept + store(Ty("usize"), self.layout(buffer_ty).offset("len"))
+
+    def extend_buffer(self, n, destination, count, value):
+        ty, buffer_ty = n.attrs["resolved"], destination.attrs["resolved"]
+        code, address = self.reuse(self.place(destination), Ty("u32"))
+        part, more = self.capture(self.expr(count), Ty("usize"))
+        code += part
+        part, seed = self.capture(self.expr(value), buffer_ty.elem)
+        code += part
+        buffer, layout, width = local_get(address), self.layout(buffer_ty), self.layout(buffer_ty.elem).size
+        part, length = self.capture(self.length(buffer, buffer_ty), Ty("usize"))
+        code += part
+        result = self.slot(ty)
+        code += self.zero(result, ty) + OP["block"] + BLOCK_VOID
+        code += local_get(more) + buffer + load(Ty("usize"), layout.offset("capacity")) + local_get(length) + OP["i64.sub"]
+        code += OP["i64.gt_u"] + OP["if"] + BLOCK_VOID
+        # A count above the limit could wrap when added to the length.
+        code += local_get(more) + const(CAP, "i64") + OP["i64.gt_u"] + OP["if"] + VALTYPE["i32"] + const(0, "i32") + OP["else"]
+        code += buffer + local_get(length) + local_get(more) + OP["i64.add"] + const(width, "i64") + call(self.backend.allocator.enlarge)
+        code += OP["end"] + OP["i32.eqz"] + OP["if"] + BLOCK_VOID
+        code += self.write_static_failure(result, ty, "allocation failed", n) + OP["br"] + uleb(2) + OP["end"] + OP["end"]
+        code += local_get(more) + OP["i64.eqz"] + OP["br_if"] + uleb(0)
+        cursor, end = self.local(Ty("u32")), self.local(Ty("u32"))
+        code += self.element(buffer, buffer_ty, local_get(length)) + local_tee(cursor)
+        code += local_get(more) + const(width, "i64") + OP["i64.mul"] + OP["i32.wrap_i64"] + OP["i32.add"] + local_set(end)
+        code += self.fill_elements(cursor, end, seed, buffer_ty.elem)
+        code += buffer + local_get(length) + local_get(more) + OP["i64.add"] + store(Ty("usize"), layout.offset("len"))
         return code + OP["end"] + result
 
     def take_buffer_slot(self, n, destination, index, item=None):
@@ -2284,21 +2330,8 @@ class MemoryEmitter(FunctionEmitter):
         tail += self.data(local_get(source), slice_ty) + scaled(count) + memory_copy()
         tail += buffer + local_get(needed) + store(Ty("usize"), layout.offset("len"))
         code += local_get(needed) + local_get(capacity) + OP["i64.gt_u"] + OP["if"] + BLOCK_VOID
-        # One geometric step amortizes repeated appends; past the limit it falls back to the exact need.
-        code += local_get(capacity) + const(limit // 2, "i64") + OP["i64.le_u"]
-        code += local_get(capacity) + const(2, "i64") + OP["i64.mul"] + local_get(needed) + OP["i64.gt_u"] + OP["i32.and"]
-        code += OP["if"] + BLOCK_VOID + local_get(capacity) + const(2, "i64") + OP["i64.mul"] + local_set(capacity)
-        code += OP["else"] + local_get(needed) + local_set(capacity) + OP["end"]
-        original = self.data(buffer, buffer_ty) if self.backend.arena_enabled else None
-        part, fresh = self.tee(self.checked_buffer_allocation(local_get(capacity), width, original), Ty("u32"))
-        code += part + OP["if"] + BLOCK_VOID
-        part, old = self.capture(self.data(buffer, buffer_ty), Ty("u32"))
-        code += part
-        code += local_get(length) + OP["i64.eqz"] + OP["i32.eqz"] + OP["if"] + BLOCK_VOID
-        code += local_get(fresh) + local_get(old) + scaled(length) + memory_copy() + OP["end"]
-        code += buffer + local_get(fresh) + store(Ty("u32"), layout.offset("data"))
-        code += buffer + local_get(capacity) + store(Ty("usize"), layout.offset("capacity"))
-        code += local_get(old) + call(self.backend.allocator.release)
+        code += buffer + local_get(needed) + const(width, "i64") + call(self.backend.allocator.enlarge)
+        code += OP["if"] + BLOCK_VOID
         code += tail
         code += OP["else"] + self.write_static_failure(result, ty, "allocation failed", n) + OP["end"]
         code += OP["else"] + tail + OP["end"]
@@ -2580,6 +2613,10 @@ class MemoryEmitter(FunctionEmitter):
             return self.grow_buffer(n, args[0].children[0], args[1])
         if name == "buffer_append":
             return self.append_buffer(n, args[0].children[0], args[1])
+        if name == "buffer_extend":
+            return self.extend_buffer(n, args[0].children[0], args[1], args[2])
+        if name == "buffer_truncate":
+            return self.truncate_buffer(n, args[0].children[0], args[1])
         if name not in self.backend.functions:
             if name == "assert_eq" and is_aggregate(args[0].attrs["resolved"]):
                 code = self.equal_values(*args, n)

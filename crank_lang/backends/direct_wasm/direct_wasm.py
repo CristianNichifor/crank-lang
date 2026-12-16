@@ -219,7 +219,7 @@ class DirectWasmBackend:
         self.strings = {}
         self.tables = {}
         self.pool_end = STACK_TOP
-        self.needs_allocator = False
+        self.needs_allocator = self.needs_enlarge = False
         self.identity_global = None
         self.destruction = DestructionPlans(self.ir.records)
         self.allocator = None
@@ -429,11 +429,14 @@ class DirectWasmBackend:
 
     def install_allocator(self):
         """Install the shared allocator after static data has fixed its heap base."""
-        from crank_lang.backends.direct_wasm.wasm_allocator import install_allocator, install_region_allocator
+        from crank_lang.backends.direct_wasm.wasm_allocator import install_allocator, install_enlarge, install_region_allocator
         arena_table = self.arena_table if self.arena_enabled else None
         self.allocator = (install_region_allocator(self.module, arena_table) if self.region_only
                           else install_allocator(self.module, self.free_lists, arena_table=arena_table,
                                                  memory_limit=self.memory_limit))
+        if self.needs_enlarge:
+            buffer = self.layouts.layout(Ty("buffer", Ty("u8")), "wasm32")
+            install_enlarge(self.module, self.allocator, *map(buffer.offset, ("data", "len", "capacity")))
 
     def validate(self):
         statements = {"bind", "destructure", "assign", "return", "expr", "with", "defer", "drop", "if", "while", "for", "break", "continue", "unsafe"}
@@ -474,9 +477,8 @@ class DirectWasmBackend:
                 if name in allocation_calls:
                     self.needs_allocator = True
                     self.memory = True
-                if name == "buffer_push":
-                    self.intern_string("buffer full", n)
-                elif name == "slab_push":
+                if name in {"buffer_push", "buffer_append", "buffer_extend"}: self.needs_enlarge = True
+                if name == "slab_push":
                     self.intern_string("slab full", n)
                 elif name == "buffer_pop":
                     self.intern_string("buffer empty", n)

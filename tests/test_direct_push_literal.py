@@ -9,7 +9,7 @@ from test_wasm_stable_views import copy_counts
 
 PUSHES = '''import "base:mem"
 
-pub error Error { include mem.Error }
+pub error Error { include mem.ArenaError }
 
 type Node { left: usize, right: usize }
 type Padded { tag: u8, value: u32 }
@@ -24,7 +24,9 @@ fn padded(items:mut Buffer(Padded))->Error!u32 {
 }
 fn run()->Error!usize {
     mut heap = system_allocator()
-    mut nodes=try buffer_reserve(Node,mut heap,2)
+    // Two nodes and their header take 48 bytes, so a third has no room.
+    mut space=try arena(mut heap, 80)
+    mut nodes=try buffer_reserve(Node,mut space,2)
     mut counter:usize=0
     let first=fill(mut nodes,mut counter) catch 100
     let second=fill(mut nodes,mut counter) catch 100
@@ -44,7 +46,7 @@ class PushLiteralTests(unittest.TestCase):
     execute = helpers.ArenaDomainTests.execute
 
     def test_pushed_literals_agree_across_backends(self):
-        # Operands run before the full-buffer failure, as in the interpreter.
+        # Operands run before the push is refused, as in the interpreter.
         expected = 1 + 20 * 10 + 3 * 1000 + 40 * 10000 + 121 * 1000000 + 6 * 1000000000 + 12 * 100000000000
         self.compare(PUSHES, expected)
 
