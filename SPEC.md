@@ -2585,6 +2585,24 @@ export extern "C" fn parse(text: []u8) -> ParseError!u32 { ... }
   address, with the same checks. [HOST-ABI.md](HOST-ABI.md), "C exports", has the
   signatures and how a host gets memory for them.
 
+### Component exports
+
+`crank build --target wasm --component` builds the same exports as a WebAssembly
+component, `module.component.wasm`. This is a build mode, not syntax: the
+source is unchanged, and for Crank code, the interpreter and a native build
+nothing differs. The Wasm module then has the entry points of the canonical ABI
+instead of the ones above.
+
+- Numbers and `bool` keep their type, with `usize` as `u64`. `[]T` is `list<T>`,
+  an `extern "C" type` with fields a `record`, an error enum an `enum`, and
+  `E!T` a `result<T, E>`. Names are in kebab-case.
+- The case of an error in the enum is its code minus 1; a result has no code 0.
+- A list is borrowed for the call, as a slice is.
+- `mut []T`, an opaque type, a name without a kebab-case form and more than 16
+  flattened parameters have no component form yet.
+
+[HOST-ABI.md](HOST-ABI.md), "Component exports", has the core signatures.
+
 ### base:c types, pointers and callbacks
 
 `import "base:c"` binds `c` (docs/design/interop-design.md section 1). Native only,

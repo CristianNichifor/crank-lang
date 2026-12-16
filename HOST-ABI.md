@@ -154,30 +154,55 @@ A Wasm instance is for one thread. Any number of threads may call a native libra
 at once; memory that one call can write must not be passed to another call that runs
 at the same time.
 
-## Component interface
+## Component exports
 
-`crank build lib.crk --target wasm --component` also writes `module.wit`: the
-exports as one world, `package crank:LIBRARY; world LIBRARY { ... }`, the same
-text from both Wasm backends. The module itself still has the entry points of
-"C exports" above; entry points of the canonical ABI and the component binary
-are not built yet.
+`crank build --target wasm --component` is a build mode of the same
+`export extern "C" fn`; there is no other syntax. Both Wasm backends then export
+the entry points of the component model's canonical ABI instead of the ones
+of "C exports", never both, and write two files beside `module.wasm`:
+`module.wit`, the exports as one world, `package crank:LIBRARY; world LIBRARY { ... }`,
+and `module.component.wasm`, a component that instantiates the core module and
+lifts each export under the names of `module.wit`. Both files and the entry
+points come from one description of the exports, and both backends write the
+same `module.wit`. The core module must import nothing.
 
-| Crank | WIT |
-| --- | --- |
-| `i8`..`i64`, `u8`..`u64` | `s8`..`s64`, `u8`..`u64` |
-| `usize` | `u64` |
-| `f32`, `f64`, `bool` | the same |
-| `[]T` | `list<T>` |
-| `extern "C" type` with fields | `record` |
-| error enum | `enum` |
-| `E!T`, `E!void` | `result<T, E>`, `result<_, E>` |
+| Crank | WIT | Core values |
+|---|---|---|
+| `i8` to `u32`, `bool` | `s8` to `u32`, `bool` | i32 |
+| `i64`, `u64`, `usize` | `s64`, `u64`, `u64` | i64 |
+| `f32`, `f64` | the same | the same |
+| `[]T` | `list<T>` | i32 address, i32 count |
+| an `extern "C" type` with fields | `record` | its fields, one after another |
+| an error enum | `enum` | i32 case |
+| `E!T`, `E!void` | `result<T, E>`, `result<_, E>` | see below |
 
-Names become kebab-case (`parse_number` is `parse-number`, `ParseError` is
-`parse-error`). **E217**, reported only with `--component`, refuses what WIT
-cannot state: a `mut []T` parameter, an opaque type, a pointer or array field,
-a name with no kebab-case form or two names with the same one, more than 16
-values in the parameters once records are spread out, and a list under
-`--profile freestanding`, which has no allocator.
+Names are in kebab-case: `parse_number` is `parse-number`, `ParseError` is
+`parse-error`, `too_long` is `too-long`.
+
+- A result of more than one core value is written to memory of the guest and
+  its i32 address is the result. This holds for a record of more than one
+  number and for every `E!T`, also `E!void`: the case of the result and the
+  case of the enum are two values. The storage holds until the next call.
+- In a result the case is 0 for the value and 1 for the error, in one byte.
+  The case of the enum is the code of "C exports" minus 1.
+- A record and an enum are exported by the component as types of their own
+  name, and the functions refer to those exports.
+- A module with a list in a signature exports
+  `cabi_realloc: (i32 old, i32 old_size, i32 alignment, i32 size) -> i32` on the
+  allocator behind `crank_alloc`, so `--memory-limit` bounds it. The host asks
+  for the address of an empty list too; the answer is then the alignment, and
+  nothing frees it. `crank_alloc` and `crank_free` are not exported.
+- The entry point frees each list after the call, which keeps the argument
+  borrowed for the call as in "C exports".
+- There are no R012 checks: a component host passes no address but the one
+  that `cabi_realloc` returned, which traps instead of returning null.
+
+**E217**, reported only with `--component` and before anything is written,
+refuses what WIT cannot state: a `mut []T` parameter, an opaque type, a pointer
+or array field, a name with no kebab-case form or two names with the same one,
+more than 16 values in the parameters once records are spread out, and a list
+under `--profile freestanding`, which has no allocator. `--wasi` has no
+component form yet. The `LIBRARY_E_message` functions stay core exports only.
 
 ## JavaScript integration
 
