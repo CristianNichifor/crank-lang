@@ -82,6 +82,14 @@ class SbomTests(unittest.TestCase):
         (self.root / 'lib/unused.crk').write_text('pub fn idle() { print(1) }\n')
         with self.assertRaisesRegex(ValueError, 'lib:unused.crk differs from crank.lock'): sbom_text(self.root / 'app')
 
+    def test_linked_inputs_are_places(self):
+        self.lock()
+        linked = [('--foreign-object', 'work.o'), ('--link-library', 'c')]
+        notes = [note['comment'] for note in json.loads(sbom_text(self.root / 'app', linked=linked))['annotations']]
+        self.assertIn('crank:unsafe --foreign-object work.o in project; allowed; permission: none', notes)
+        values = [p['value'] for p in json.loads(sbom_text(self.root / 'app', 'cyclonedx', linked=linked))['properties']]
+        self.assertIn('--link-library c in project; allowed; permission: none', values)
+
     def test_a_project_without_a_lock_is_refused(self):
         self.assertEqual(sbom_command(self.root / 'app'), 2)
 

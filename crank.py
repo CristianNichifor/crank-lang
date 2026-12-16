@@ -489,6 +489,8 @@ def run_command(folders):
     s = sub.add_parser("sbom", help="Print the bill of materials: the package, the roots and files of crank.lock, the compiler and the unsafe places", formatter_class=DeferredColorHelpFormatter)
     s.add_argument("path", nargs="?", default=".", help="The project folder, or its entry file (default: the current folder)")
     s.add_argument("--format", choices=["spdx", "cyclonedx"], default="spdx", help="SPDX 2.3 JSON (default) or CycloneDX 1.5 JSON")
+    for option, what in (("--foreign-object", "PATH"), ("--foreign-bitcode", "PATH"), ("--link-library", "NAME")):
+        s.add_argument(option, action="append", default=[], metavar=what, help="A native input of the build, listed as a use of extern by project (repeatable)")
     s.add_argument("--target", choices=["native", "wasm"],
                    help="The target whose files are read of a module that has one per target (default: native)")
     collection_arguments(s)
@@ -599,7 +601,9 @@ def run_command(folders):
                 print("warning: --release --unlocked builds from named roots that crank.lock does not pin", file=sys.stderr)
         if args.command == "sbom":
             from crank_lang.tooling.sbom import sbom_command
-            return sbom_command(args.path, args.format, args.target)
+            linked = [(option, name) for option in ("--foreign-object", "--foreign-bitcode", "--link-library")
+                      for name in getattr(args, option[2:].replace("-", "_"))]
+            return sbom_command(args.path, args.format, args.target, linked)
         source = Path(args.file).read_text()
         if args.command == "api":
             from crank_lang.tooling.module_api import api

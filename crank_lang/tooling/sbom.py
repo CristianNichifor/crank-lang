@@ -18,7 +18,7 @@ FORMATS = ("spdx", "cyclonedx")
 TOOL = "crank"
 
 
-def gather(path, target=None):
+def gather(path, target=None, linked=()):
     """What both formats print: (name, compiler identity, {root: lock entry}, places with files below the project)."""
     from crank_lang.frontend.lockfile import LockError, compiler_identity, lock_place, read_lock, read_package
     from crank_lang.frontend.modules import compile_path
@@ -36,7 +36,7 @@ def gather(path, target=None):
     _, checker, diagnostics, _ = compile_path(str(entry), target=target)
     if diagnostics: raise LockError("\n".join(d.render(entry.read_text(), str(entry)) for d in diagnostics))
     places = []
-    for place in collect(checker)["places"]:
+    for place in collect(checker, linked)["places"]:
         file = Path(os.path.relpath(place["file"], project)).as_posix() if place["line"] else place["file"]
         places.append({**place, "file": file})
     return name, compiler_identity(), roots, places
@@ -67,7 +67,9 @@ def place_text(place):
     """One place as a single line, the form of an annotation or a property value."""
     symbol = f" {place['symbol']}" if "symbol" in place else ""
     allowed = "allowed" if place["allowed"] else "not allowed"
-    return f"{place['kind']}{symbol} at {place['file']}:{place['line']} in {place['package']}; {allowed}; permission: {place['permission'] or 'none'}"
+    # A linked input has no line: its place is the option that names it.
+    where = f"{place['kind']}{symbol} at {place['file']}:{place['line']}" if place["line"] else f"--{place['kind']} {place['file']}"
+    return f"{where} in {place['package']}; {allowed}; permission: {place['permission'] or 'none'}"
 
 
 def _hex(digest):
@@ -139,17 +141,17 @@ def cyclonedx(name, compiler, roots, places):
             "properties": [{"name": "crank:unsafe", "value": place_text(place)} for place in places]}
 
 
-def sbom_text(path, format="spdx", target=None):
+def sbom_text(path, format="spdx", target=None, linked=()):
     """The document as text: sorted keys and a final newline, so it is byte-stable."""
-    document = {"spdx": spdx, "cyclonedx": cyclonedx}[format](*gather(path, target))
+    document = {"spdx": spdx, "cyclonedx": cyclonedx}[format](*gather(path, target, linked))
     return json.dumps(document, indent=2, sort_keys=True, ensure_ascii=False) + "\n"
 
 
-def sbom_command(path, format="spdx", target=None):
+def sbom_command(path, format="spdx", target=None, linked=()):
     """crank sbom: print the document; 2 when the project has no lock or does not check."""
     from crank_lang.frontend.lockfile import LockError
     from crank_lang.frontend.modules import ConfigError
-    try: sys.stdout.write(sbom_text(path, format, target))
+    try: sys.stdout.write(sbom_text(path, format, target, linked))
     except (ConfigError, LockError, OSError, UnicodeDecodeError, ValueError) as error:
         print(f"crank sbom: {error}", file=sys.stderr)
         return 2
