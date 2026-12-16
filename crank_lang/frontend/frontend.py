@@ -1155,7 +1155,10 @@ def expand_repeat(node):
     value = node.children[0]
     count = written_values(value)
     if count is None or size * count > REPEAT_LIMIT: return
-    node.children = [value, *(clone_ast(value) for _ in range(size - 1))] if size else []
+    # A literal is never rewritten in place, so one node stands for every element: a pass that copies
+    # the tree copies it once. Any other value gets a node for each element.
+    shared = value.kind == "literal" and not value.children and not value.attrs.get("fields")
+    node.children = [value] * size if shared else [value, *(clone_ast(value) for _ in range(size - 1))] if size else []
     node.attrs["repeat"] = True
 
 
