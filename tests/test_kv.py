@@ -211,6 +211,9 @@ class StoreTests(unittest.TestCase):
                    "kv: the batch stopped there; what came before that line is kept\n"))
         self.assertEqual(self.kv("native", "compact"), (0, "", ""))
         self.assertEqual(self.store.read_bytes(), MAGIC + record(b"k" * 255, b"x" * 100_000) + record(b"v", b"x" * 1048576))
+        # The longest value fits the scratch arena, once and line after line.
+        self.assertEqual(self.kv("native", "get", "v"), (0, "x" * 1048576 + "\n", ""))
+        self.assertEqual(self.kv("native", "batch", given=b"get v\nget v\nget v\n"), (0, ("x" * 1048576 + "\n") * 3, ""))
 
     def test_the_module_asks_only_for_what_it_uses(self):
         for backend in BACKENDS:
