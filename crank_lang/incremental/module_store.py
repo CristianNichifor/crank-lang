@@ -103,6 +103,11 @@ class ModuleStore:
             seen.add(path)
             pending += self._read(path, loader)
             self.number(path)
+        # crank.lock and allow-unsafe hold for a check from the cache too: E802 and E805 send it to the whole check.
+        from crank_lang.frontend.lockfile import check_pinned
+        check_pinned(self.entry, [(path, name, targets[name], token) for path, (spellings, targets) in self.targets.items()
+                                  for name, token in spellings if name in targets],
+                     self.named, {str(path): source for path, source in self.sources.items()})
         self._names = None
         # An interface holds the names of modules, so a new name makes it another one.
         if self.names()[:len(self.checked_names)] != self.checked_names: self.modules.clear()

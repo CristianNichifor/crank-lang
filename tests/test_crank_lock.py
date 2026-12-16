@@ -172,6 +172,16 @@ class VerifyOnReadTests(LockCase):
         self.write("shared/text/wrap.crk", WRAP.replace("return 3", "return 4"))
         self.assertEqual(self.fault().code, "E802")
 
+    def test_check_from_the_cache_verifies_the_lock(self):
+        self.run_lock()
+        crank = Path(__file__).resolve().parents[1] / "crank.py"
+        def check(): return subprocess.run([sys.executable, str(crank), "check", "--cache", "on", "main.crk"], cwd=self.app, capture_output=True, text=True)
+        self.assertEqual(check().returncode, 0)
+        self.write("shared/text/wrap.crk", WRAP.replace("return 3", "return 4"))
+        done = check()
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("E802", done.stdout + done.stderr)
+
     def test_unreadable_lock_is_e802(self):
         self.lock.write_text("not toml =")
         self.assertEqual(self.fault().code, "E802")
