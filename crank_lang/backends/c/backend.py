@@ -3486,6 +3486,15 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
         dependencies = dependency_file(output, ["module.c", "module.h"] if emit else [STATIC_LIBRARY],
                                        source_inputs or token_paths)
     output = Path(output).resolve()
+    def with_build_facts(artifacts):
+        """build.json of a native build: its tool and flags, and the digest of every module read and file written."""
+        facts = getattr(emitter, "build_facts", None)
+        if facts is None: return artifacts
+        from crank_lang.backends.c.build_facts import input_digests, write_build_facts
+        folder, collections = getattr(checker, "source_folder", None), getattr(checker, "source_collections", ())
+        read = source_inputs or {path: None for path in sorted(token_paths) if Path(path).is_file()}
+        inputs = input_digests(read, lambda path: release_source_name(path, folder, collections))
+        return [*artifacts, write_build_facts(output, facts, inputs, artifacts)]
     if emit:
         output.mkdir(parents=True, exist_ok=True)
         artifacts = []
@@ -3526,7 +3535,7 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
         if bounded:
             artifacts.append(write_bounded_evidence(output, target=target, memory_limit=memory_limit,
                                                     artifacts=artifacts))
-        return artifacts, manifest
+        return with_build_facts(artifacts), manifest
     output.mkdir(parents=True, exist_ok=True)
     preserve_previous = target in {"wasm", "both"} and has_wasm_evidence(output)
     wasm_limit = memory_limit if target in {"wasm", "both"} else None
@@ -3553,6 +3562,8 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
     if target in {"wasm", "both"}:
         if wasm_memory_pages is None and wasm_limit is None:
             (output / MEMORY_ARTIFACT).unlink(missing_ok=True)
+    # Before module.d: that file names the folders of this machine, and build.json names none.
+    artifacts = with_build_facts(artifacts)
     if outside:
         (output / "module.d").write_text(dependencies)
         artifacts.append(output / "module.d")
@@ -3622,6 +3633,21 @@ def _build_emitted_native(emitter, source, manifest, output, *, native_artifact,
     return artifacts, native_objects_reused
 
 
+def _record_native_facts(emitter, output, command, links, hardening, native_artifact, optimize, native_lto):
+    """Keep the tool, flags and hardening of this native build for build.json."""
+    from crank_lang.backends.c.build_facts import native_facts
+    from crank_lang.backends.c.native_build import FORMAT
+    try:
+        # The command of every object as build_objects ran it, with the options it adds.
+        cached = json.loads((output / ".native-cache" / "build.json").read_text())
+        if cached.get("format") == FORMAT: command = cached["command"]
+    except (OSError, ValueError, KeyError):
+        pass
+    emitter.build_facts = native_facts(output, tool=getattr(emitter, "native_tool", {}), compile_command=command,
+                                       links=links, hardening=hardening, native_artifact=native_artifact,
+                                       optimize=optimize, native_lto=native_lto)
+
+
 def _build_native(emitter, source, manifest, compiler, output, target, optimize, common, native_artifact,
                   debug_dir, native_lto, foreign_objects, foreign_inputs, target_cpu,
                   foreign_bitcode, bitcode_pin, libraries=(), hardening=None):
@@ -3668,6 +3694,7 @@ def _build_native(emitter, source, manifest, compiler, output, target, optimize,
             [built] = objects
             member = shutil.copyfile(built, Path(members) / "module.o")
             subprocess.run([archiver, "rcsD", str(archive), str(member)], check=True, capture_output=True, text=True, timeout=60)
+        _record_native_facts(emitter, output, native_common, [], hardening, native_artifact, optimize, native_lto)
         return [archive]
     links = []
     objects = [*objects, *foreign_objects]
@@ -3713,6 +3740,7 @@ def _build_native(emitter, source, manifest, compiler, output, target, optimize,
         else:
             for command in links:
                 link(command)
+    _record_native_facts(emitter, output, native_common, links, hardening, native_artifact, optimize, native_lto)
     if cache_options:
         added = len(thinlto_cache_entries(output) - cached_before)
         if active_profile(): active_profile().add_counter("native_thinlto_backends_compiled", added)

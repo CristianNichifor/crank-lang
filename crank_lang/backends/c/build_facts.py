@@ -1,0 +1,88 @@
+"""build.json: what a native build was made from, with, and into.
+
+The file holds no time and no folder of this machine, so the same compiler, Clang,
+sources and options write the same bytes anywhere.
+"""
+from dataclasses import asdict
+import functools
+from hashlib import sha256
+import json
+import os
+from pathlib import Path
+import platform
+import subprocess
+
+from crank_lang.backends.c.native_build import digest_file, write_atomic
+
+FORMAT = "crank.build-facts.v1"
+BUILD_FACTS = "build.json"
+# The IR dump names every source file by its folder on this machine, so it is no output with a digest.
+MACHINE_FILES = frozenset({"module.ir.json"})
+_COMPILER_ROOT = Path(__file__).resolve().parents[3]
+
+
+@functools.cache
+def compiler_version():
+    """git describe of the compiler's checkout; "unknown" for a copy without its history."""
+    try:
+        found = subprocess.run(["git", "-C", str(_COMPILER_ROOT), "describe", "--always", "--dirty", "--abbrev=12"],
+                               capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.TimeoutExpired):
+        return "unknown"
+    return found.stdout.strip() if found.returncode == 0 and found.stdout.strip() else "unknown"
+
+
+def host_triple():
+    return f"{platform.machine().lower()}-{platform.system().lower()}"
+
+
+def portable_command(command, output):
+    """A command without this machine in it: the tool by its name, files from the output folder."""
+    folder = str(output)
+    words = [Path(command[0]).name]
+    for word in command[1:]:
+        if word.startswith("-Wl,--thinlto-jobs="): continue  # the processors of this machine; no output depends on it
+        word = word.replace(folder + os.sep, "").replace(folder, ".")
+        if word.startswith("-fuse-ld=") and os.sep in word:
+            word = "-fuse-ld=" + Path(word.split("=", 1)[1]).name
+        words.append(word)
+    return words
+
+
+def native_facts(output, *, tool, compile_command, links, hardening, native_artifact, optimize, native_lto):
+    """The part of the facts that only the native build knows; build() adds inputs and outputs."""
+    program_only = native_artifact == "exe"
+    return {
+        "clang": {"version": tool.get("version", ""), "target": tool.get("target", "")},
+        "host": host_triple(),
+        "target": tool.get("target", ""),
+        "optimize": bool(optimize),
+        "native_artifact": native_artifact,
+        "native_lto": native_lto,
+        "compile": portable_command(compile_command, output),
+        "link": {Path(command[-1]).name: portable_command(command, output) for command in links},
+        "hardening": {**asdict(hardening),
+                      "compile_options": hardening.compile_options(program_only=program_only),
+                      "link_options": {"library": hardening.link_options(program=False),
+                                       "program": hardening.link_options(program=True)}},
+    }
+
+
+def input_digests(sources, name):
+    """SHA-256 of every source module read, core: and base: included, under a name that holds no folder.
+
+    sources maps a path to its text, or to None for a file to read now."""
+    digests = {}
+    for path, text in sources.items():
+        digests[name(path)] = sha256(text.encode()).hexdigest() if text is not None else digest_file(path)
+    return digests
+
+
+def write_build_facts(output, facts, inputs, artifacts):
+    """Write build.json into output and return its path; artifacts are the files the build wrote there."""
+    record = {"format": FORMAT, "compiler": compiler_version(), **facts, "inputs": inputs,
+              "outputs": {Path(path).name: digest_file(path) for path in artifacts
+                          if Path(path).is_file() and Path(path).name not in MACHINE_FILES}}
+    path = Path(output) / BUILD_FACTS
+    write_atomic(path, json.dumps(record, indent=2, sort_keys=True) + "\n")
+    return path

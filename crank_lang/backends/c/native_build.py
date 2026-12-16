@@ -359,6 +359,7 @@ def build_objects(emitter, output, command, *, cache_output=None, link_options=(
                                            "binary": digest_file(linker.resolve())}
         with phase("native tool identity"):
             compiler_identity = pending_identity.result()
+    emitter.native_tool = compiler_identity  # build.json names the Clang of this build
     base = {"format": FORMAT, "command": command, "tool": compiler_identity,
             "link": link_identity, "dependencies": dependencies}
     include = f'#include "{header.name}"\n'

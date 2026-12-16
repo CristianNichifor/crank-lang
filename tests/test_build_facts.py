@@ -1,0 +1,110 @@
+"""build.json names the tool, the flags, the sources and the files of a native build, and nothing of the machine."""
+from contextlib import chdir
+import json
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+from crank_lang.backends.c.backend import build
+from crank_lang.backends.c.build_facts import BUILD_FACTS, FORMAT, portable_command
+from crank_lang.backends.c.native_build import Hardening, digest_file
+from crank_lang.frontend.modules import compile_path
+
+FILES = {"main.crk": 'import "core:bytes"\nimport part.{twice}\n'
+                     'fn main() -> i32 {\n    let found = bytes.inspect("abc")\n    return twice(3) + 1\n}\n',
+         "part.crk": "pub fn twice(n: i32) -> i32 { return n + n }\n"}
+
+
+def readelf(*arguments):
+    return subprocess.run(["readelf", "-W", *arguments], check=True, capture_output=True, text=True, timeout=30).stdout
+
+
+class PortableCommandTests(unittest.TestCase):
+    def test_a_command_names_no_folder_and_no_processor_count(self):
+        command = ["/usr/bin/clang", "-O2", "-fuse-ld=/usr/bin/ld.lld", "-Wl,--thinlto-cache-dir=/out/.native-cache/thinlto",
+                   "-Wl,--thinlto-jobs=16", "/out/.native-cache/a.o", "-o", "/out/program"]
+        self.assertEqual(portable_command(command, Path("/out")),
+                         ["clang", "-O2", "-fuse-ld=ld.lld", "-Wl,--thinlto-cache-dir=.native-cache/thinlto",
+                          ".native-cache/a.o", "-o", "program"])
+
+
+@unittest.skipUnless(shutil.which("clang"), "Clang required")
+class BuildFactsTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name).resolve()
+
+    def build(self, name, files=FILES, **options):
+        """One release program built in its own folder; returns the output folder and the parsed facts."""
+        folder = self.root / name
+        (folder / "source").mkdir(parents=True)
+        for file, text in files.items():
+            (folder / "source" / file).write_text(text)
+        with chdir(folder):
+            _, checker, diagnostics, _ = compile_path(folder / "source" / "main.crk")
+            self.assertEqual(diagnostics, [])
+            artifacts, _ = build(checker, folder / "out", target="native", optimize=True, native_lto="none",
+                                 native_artifact="exe", **options)
+        self.assertIn(folder / "out" / BUILD_FACTS, artifacts)
+        return folder / "out", json.loads((folder / "out" / BUILD_FACTS).read_text())
+
+    def test_two_builds_in_two_folders_write_the_same_bytes(self):
+        first, facts = self.build("a")
+        second, _ = self.build("zz/second and longer")
+        text = (first / BUILD_FACTS).read_bytes()
+        self.assertEqual(text, (second / BUILD_FACTS).read_bytes())
+        self.assertNotIn(str(self.root).encode(), text)
+        self.assertNotIn(b'"/', text)  # no word of a command and no name starts at the root folder
+        self.assertEqual(text.decode(), json.dumps(facts, indent=2, sort_keys=True) + "\n")
+
+    def test_facts_name_the_tool_the_sources_and_the_files(self):
+        output, facts = self.build("a")
+        self.assertEqual(facts["format"], FORMAT)
+        self.assertTrue(facts["compiler"])
+        self.assertIn("clang version", facts["clang"]["version"])
+        self.assertEqual(facts["target"], facts["clang"]["target"])
+        self.assertEqual(facts["target"].split("-")[0], facts["host"].split("-")[0])
+        self.assertLessEqual({"main.crk", "part.crk", "core:bytes.crk"}, set(facts["inputs"]))
+        self.assertEqual(facts["inputs"]["part.crk"], digest_file(output.parent / "source" / "part.crk"))
+        self.assertEqual(facts["outputs"]["program"], digest_file(output / "program"))
+        self.assertEqual(facts["outputs"]["module.c"], digest_file(output / "module.c"))
+        self.assertEqual(set(facts["outputs"]), {"module.c", "module.h", "module.json", "module.layouts.json", "program"})
+        self.assertEqual(facts["compile"][0], "clang")
+        self.assertIn("-O3", facts["compile"])
+        self.assertEqual(facts["link"]["program"][-2:], ["-o", "program"])
+
+    def test_a_changed_source_changes_its_digest_and_no_other_input(self):
+        _, before = self.build("a")
+        _, after = self.build("b", {**FILES, "part.crk": "pub fn twice(n: i32) -> i32 { return n * 2 }\n"})
+        changed = {name for name in before["inputs"] if before["inputs"][name] != after["inputs"][name]}
+        self.assertEqual(changed, {"part.crk"})
+        self.assertEqual(set(before["inputs"]), set(after["inputs"]))
+        self.assertNotEqual(before["outputs"]["module.c"], after["outputs"]["module.c"])
+
+    @unittest.skipUnless(sys.platform.startswith("linux") and shutil.which("readelf"), "Linux and readelf required")
+    def test_recorded_flags_match_the_program(self):
+        for name, hardening in (("on", Hardening()), ("off", Hardening(position_independent=False,
+                                                                       read_only_relocations=False))):
+            with self.subTest(name):
+                output, facts = self.build(name, hardening=hardening)
+                program, link = str(output / "program"), facts["link"]["program"]
+                record = facts["hardening"]
+                self.assertEqual(record["position_independent"], hardening.position_independent)
+                self.assertEqual(record["link_options"]["program"], hardening.link_options(program=True))
+                for option in record["compile_options"]: self.assertIn(option, facts["compile"])
+                for option in record["link_options"]["program"]: self.assertIn(option, link)
+                self.assertEqual("-pie" in link, "DYN (Position-Independent Executable file)" in readelf("-h", program))
+                self.assertEqual("-no-pie" in link, "EXEC (Executable file)" in readelf("-h", program))
+                self.assertEqual("-Wl,-z,relro,-z,now" in link,
+                                 bool(__import__("re").search(r"BIND_NOW|FLAGS_1.*NOW", readelf("-d", program))))
+                [stack] = [line for line in readelf("-l", program).splitlines() if "GNU_STACK" in line]
+                self.assertEqual("-Wl,-z,noexecstack" in link, stack.split()[-2] == "RW")
+                self.assertEqual(subprocess.run([program], timeout=10).returncode, 7)
+
+
+if __name__ == "__main__":
+    unittest.main()
