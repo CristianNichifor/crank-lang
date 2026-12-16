@@ -3080,11 +3080,13 @@ class CBackend(NativeBoundsFacts):
             marker = "/* Runtime identity namespace;"
             if marker not in header: raise ValueError("c_runtime.h has no place for c_trap_report.h")
             report = self.runtime_text("c_trap_report.h")
+            self.note_runtime("c_wasm_stack_report.h")
             report = report.replace("/* c_wasm_stack_report.h */\n", wasm_stack_report(), 1)
             header = header.replace(marker, report + marker, 1)
         elif self.wasm_stack_report:
             marker = "/* Runtime identity namespace;"
             if marker not in header: raise ValueError("c_runtime.h has no place for c_wasm_stack_report.h")
+            self.note_runtime("c_wasm_stack_report.h")
             report = f"#ifdef __wasm__\n#define UNI_WASM_STACK_REPORT_ONLY 1\n{wasm_stack_report()}#endif\n"
             header = header.replace(marker, report + marker, 1)
         if self.watch_stack: header = "#define UNI_WATCH_STACK 1\n" + header
@@ -3477,7 +3479,9 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
                                         no_trap=no_trap, emit=emit)
     with phase("emission"):
         source,manifest=emitter.generate()
-    if emit and emitter.watch_stack: source = stack_watch_source() + source
+    if emit and emitter.watch_stack:
+        emitter.note_runtime("c_stack_watch.h")
+        source = stack_watch_source() + source
     if wasi:
         from crank_lang.backends.shared.wasi_target import wasi_c_source
         source = wasi_c_source(source, manifest)
