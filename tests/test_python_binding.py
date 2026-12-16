@@ -45,6 +45,18 @@ second = module.Node(3, ctypes.pointer(first), last=ctypes.pointer(leaf))
 second.visit = type(second.visit)(lambda n: n + 1)
 print(module.value_of(second), second.next.contents.value, second.visit(4), second.raw, second.last.contents.weight, bool(first.next))
 '''
+TRAPS = 'export extern "C" fn pick(data: []u8, index: usize) -> u8 { return data[index] }\n'
+
+TRAPS_HOST = '''import sys
+sys.path.insert(0, sys.argv[1])
+import module_ctypes as module
+module.on_trap(lambda report: print("took", type(report).__name__, len(report) > 0, flush=True))
+print(module.pick(b"ab", 1), flush=True)
+module.on_trap(None)
+module.on_trap(lambda report: print("took", type(report).__name__, len(report) > 0, flush=True))
+module.pick(b"ab", 2)
+print("not reached")
+'''
 
 
 @unittest.skipUnless(CLANG, 'needs clang')
@@ -69,6 +81,12 @@ class PythonBinding(CExportTestCase):
 
     def test_pointers_and_c_functions_have_their_types(self):
         self.assertEqual(self.call(POINTERS, POINTERS_HOST), ['3 7 5 None 0.5 False'])
+
+    def test_the_host_takes_the_report_of_a_trap(self):
+        self.build(TRAPS)
+        done = subprocess.run([sys.executable, self.source(TRAPS_HOST, 'host.py'), self.out], capture_output=True, text=True)
+        self.assertNotEqual(done.returncode, 0)
+        self.assertEqual(done.stdout.splitlines(), ['98', 'took str True'], done.stderr)
 
 
 if __name__ == '__main__': unittest.main()

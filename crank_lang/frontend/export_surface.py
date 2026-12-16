@@ -350,6 +350,15 @@ def python_binding(surface):
             lines += [f"    code = {raw}({', '.join(arguments)})", f"    if code: raise {enums.get(function.error, 'CrankError')}(code)",
                       *([f"    return out{'.value' if scalar else ''}"] if value else [])]
         lines.append("")
+    if surface.trap_hook:
+        lines += ["", "_TrapHook = ctypes.CFUNCTYPE(None, ctypes.c_char_p)", f'_on_trap = getattr(_library, "{surface.library}_on_trap")',
+                  "_on_trap.argtypes, _on_trap.restype = [_TrapHook], None", "_trap_hook = None", "", "",
+                  "def on_trap(hook):",
+                  '    """A failed check ends the process. Before that, hook gets the report as text instead of stderr; it must not call this library.',
+                  '    Any thread may call it. None restores stderr."""',
+                  "    global _trap_hook",
+                  '    held = _TrapHook(lambda report: hook(report.decode(errors="replace"))) if hook else _TrapHook()',
+                  "    _on_trap(held)", "    _trap_hook = held  # the library calls it later, so it must stay alive", ""]
     return "\n".join(lines)
 
 
