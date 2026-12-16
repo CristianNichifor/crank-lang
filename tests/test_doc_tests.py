@@ -210,9 +210,14 @@ test "wrong" {{ assert(1 == 2) }}
     def test_examples_of_the_repository(self):
         from crank import compile_path, evaluate
         lines = []
-        status = doc_tests.run([ROOT / "SPEC.md", ROOT / "docs"], evaluate, compile_path, lines.append)
+        status = doc_tests.run([ROOT / "SPEC.md", ROOT / "docs", ROOT / "core"], evaluate, compile_path, lines.append)
         self.assertEqual(status, 0, "\n".join(lines))
         self.assertNotEqual(lines[-1], "0/0 doc examples passed")
+
+    def test_core_modules_have_examples(self):
+        documented = {path.stem for path in sorted((ROOT / "core").glob("*.crk")) if doc_tests.examples(path)}
+        self.assertLessEqual({"map", "bytes", "text", "sort", "option", "pool", "parse", "set", "key_map", "key_set",
+                              "owned_list", "utf8", "format", "path", "io", "fs"}, documented)
 
 
 if __name__ == "__main__":
