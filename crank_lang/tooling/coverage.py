@@ -8,7 +8,7 @@ from pathlib import Path
 
 from crank_lang.frontend.frontend import Node
 from crank_lang.frontend.modules import BUNDLED_CORE
-from crank_lang.interpreter.runtime import Interpreter
+from crank_lang.interpreter.runtime import Interpreter, Propagate
 
 # The kinds that Interpreter.execute_statement runs. drop is left out: the compiler places it.
 STATEMENT_KINDS = frozenset({"bind", "destructure", "assign", "return", "expr", "if", "while", "for",
@@ -17,13 +17,20 @@ STATEMENT_KINDS = frozenset({"bind", "destructure", "assign", "return", "expr", 
 
 def is_arm_test(node):
     """A match arm after lowering: an if that tests the tag or the literal, with the later arms as its else."""
-    return node.kind == "if" and bool(node.children) and (node.children[0].kind == "enum_is" or bool(node.attrs.get("literal_arm")))
+    return (node.kind == "if" and bool(node.children) and not is_catch_test(node)
+            and (node.children[0].kind == "enum_is" or bool(node.attrs.get("literal_arm"))))
+
+
+def is_catch_test(node):
+    """The if that catch |e| lowers to: it asks the held result whether it is the error."""
+    return (node.kind == "if" and bool(node.children) and node.children[0].kind == "enum_is"
+            and node.children[0].attrs.get("tag") == "error")
 
 
 def is_branch(node):
     """An if that the source wrote as a choice: not the scope of a match or the step of a range loop."""
     return (node.kind == "if" and not node.attrs.get("latched") and not node.attrs.get("match_scope")
-            and bool(node.children) and node.children[0].kind != "literal")
+            and not is_catch_test(node) and bool(node.children) and node.children[0].kind != "literal")
 
 
 def place(token): return (token.file, token.line)
@@ -34,7 +41,8 @@ class Sites:
 
     lines and branches hold every (file, line) and (file, line, side); executed and taken hold the
     ones that ran. side is "then" or "else" of an if, "arm" of a match, "loop" with "exit" or "skip"
-    of a loop, or "and@COLUMN right" and "and@COLUMN short" (or likewise) of a short-circuit operator."""
+    of a loop, or "and@COLUMN right" and "and@COLUMN short" (or likewise) of a short-circuit operator, or
+    "try@COLUMN error" and "try@COLUMN value" (catch likewise) of an error exit."""
     def __init__(self, typed):
         self.lines, self.branches, self.executed, self.taken = set(), set(), set(), set()
         # A body list by identity names the branch that enters it; the lowered program keeps each alive.
@@ -47,6 +55,9 @@ class Sites:
         # The right operand of an and/or names the side that evaluates it; the operator, the other side.
         self.rights, self.shorts = {}, {}
         self.right_runs = {}
+        # A try names the side that propagates and the side that goes on; its operand tells them
+        # apart, since a try inside the operand propagates through this one without ending it.
+        self.tries, self.operands, self.operand_ends = {}, set(), {}
         # Written by a lowering, not by the source: the test of a range arm, the loop of a range for.
         self.synthetic, self.range_loops = set(), set()
         seen = set()
@@ -70,10 +81,20 @@ class Sites:
         if node.kind == "if" and node.attrs.get("range_scope"):
             self.range_loops.update(id(inner) for inner in node.attrs["body"] if inner.kind == "while")
         if node.kind == "while" or node.kind == "for": self.loop(node)
-        if node.kind == "binary" and node.value in {"and", "or"} and id(node) not in self.synthetic and len(node.children) == 2:
+        if node.kind == "binary" and node.value in {"and", "or", "catch"} and id(node) not in self.synthetic and len(node.children) == 2:
             at = f"{node.value}@{node.token.col}"
-            self.rights[id(node.children[1])] = self.side(node.token, f"{at} right")
-            self.shorts[id(node)] = (id(node.children[1]), self.side(node.token, f"{at} short"))
+            # The fallback of a catch runs for an error as the right operand of an and runs for true.
+            right, short = ("error", "value") if node.value == "catch" else ("right", "short")
+            self.rights[id(node.children[1])] = self.side(node.token, f"{at} {right}")
+            self.shorts[id(node)] = (id(node.children[1]), self.side(node.token, f"{at} {short}"))
+        if node.kind == "prefix" and node.value == "try" and node.children:
+            at = f"try@{node.token.col}"
+            self.operands.add(id(node.children[0]))
+            self.tries[id(node)] = (id(node.children[0]), self.side(node.token, f"{at} error"), self.side(node.token, f"{at} value"))
+        if is_catch_test(node):
+            at = f"catch@{node.token.col}"
+            self.branch(node.attrs["body"], node.token, f"{at} error")
+            self.branch(node.attrs["else"], node.token, f"{at} value")
         if is_arm_test(node):
             if node.attrs.get("literal_arm"): self.synthetic.add(id(node.children[0]))
             # The line of an arm runs when the arm is chosen, not when its tag is tested.
@@ -141,11 +162,20 @@ class CoverageInterpreter(Interpreter):
         if right is not None:
             sites.taken.add(right)
             sites.right_runs[id(n)] = sites.right_runs.get(id(n), 0) + 1
-        short = sites.shorts.get(id(n))
-        if short is None: return super().expr(n)
-        before = sites.right_runs.get(short[0], 0)
-        value = super().expr(n)
-        if sites.right_runs.get(short[0], 0) == before: sites.taken.add(short[1])
+        short, tried = sites.shorts.get(id(n)), sites.tries.get(id(n))
+        if short is not None:
+            before = sites.right_runs.get(short[0], 0)
+            value = super().expr(n)
+            if sites.right_runs.get(short[0], 0) == before: sites.taken.add(short[1])
+        elif tried is not None:
+            before = sites.operand_ends.get(tried[0], 0)
+            try: value = super().expr(n)
+            except Propagate:
+                if sites.operand_ends.get(tried[0], 0) != before: sites.taken.add(tried[1])
+                raise
+            sites.taken.add(tried[2])
+        else: value = super().expr(n)
+        if id(n) in sites.operands: sites.operand_ends[id(n)] = sites.operand_ends.get(id(n), 0) + 1
         return value
 
 

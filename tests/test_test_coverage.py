@@ -15,6 +15,7 @@ MAIN = "tests/fixtures/coverage/main.crk"
 MATCH = "tests/fixtures/coverage/match.crk"
 ARMS = "tests/fixtures/coverage/arms.crk"
 LOOPS = "tests/fixtures/coverage/loops.crk"
+ERRORS = "tests/fixtures/coverage/errors.crk"
 HELPER = "tests/fixtures/coverage/helper.crk"
 
 
@@ -65,6 +66,17 @@ class CoverageTests(unittest.TestCase):
             "coverage: 18/21 lines (85.7%), branches: 7/11",
             f"  {LOOPS}: 18/21 (85.7%); not run: 17, 26, 34; branches: 7/11; "
             "not taken: 13 skip, 16 loop, 30 and@14 right, 30 or@20 short",
+        ])
+
+    def test_try_and_catch_have_an_error_side_and_a_value_side(self):
+        status, out, _ = crank_test("--coverage", file=ERRORS)
+        self.assertEqual(status, 0)
+        # No try met an error; the fallback on line 15 always ran and the others never did,
+        # the handler block of catch |e| on line 23 included.
+        self.assertEqual(out.splitlines()[-2:], [
+            "coverage: 13/15 lines (86.7%), branches: 8/14",
+            f"  {ERRORS}: 13/15 (86.7%); not run: 24, 30; branches: 8/14; not taken: 9 try@17 error, "
+            "10 try@18 error, 15 catch@25 value, 19 catch@25 error, 23 catch@30 error, 34 catch@25 error",
         ])
 
     def test_json_carries_the_report(self):

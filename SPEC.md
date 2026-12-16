@@ -2173,7 +2173,9 @@ took are listed after their line. An arm is `LINE arm`, at the line of the arm i
 the wildcard included. A loop has `loop` (its body ran) and, for a `while`, `exit` (its
 condition was false; `while true` has none) or, for a `for`, `skip` (it ran no item).
 An operator at column C has `and@C right` (the right operand was evaluated) and
-`and@C short` (it was not), and likewise for `or`.
+`and@C short` (it was not), and likewise for `or`. A `try` and a `catch` at column C
+have `try@C error` (the error left the function, or the fallback or handler ran) and
+`try@C value`, and likewise `catch@C`.
 
 Tests are isolated, so a trap, a hang or a crash fails only its own test: the
 interpreter gives each test a fresh state, step budget and output limit, native
