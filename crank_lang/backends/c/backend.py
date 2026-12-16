@@ -2993,7 +2993,6 @@ class CBackend(NativeBoundsFacts):
         from crank_lang.frontend.c_interop import (COMPONENT_REALLOC, WASM_EXPORT_ALLOCATOR, component_export_wrapper, c_error_function, c_export_wrapper,
                                                    c_trap_hook_prototype,
                                                    wasm_export_uses_memory, wasm_export_wrapper)
-        from crank_lang.backends.shared.wasm_component import needs_realloc
         component = self.world.exports if self.component else None
         silent_guard = ("uni_provider_entry_guard(&uni_native_provider_runtime);" if self.provider_enabled else
                         "if (uni_foreign_depth) uni_trap();" if self.foreign_functions else "")
@@ -3014,6 +3013,7 @@ class CBackend(NativeBoundsFacts):
             elif not self.foreign_functions: wasm.append(wasm_export_wrapper(function, call, self.ctype, trap))
             self.trap_site = None
         if component:
+            from crank_lang.backends.shared.wasm_component import needs_realloc
             if needs_realloc(component): wasm.append(COMPONENT_REALLOC)
         elif self.profile != "freestanding" and any(map(wasm_export_uses_memory, functions)): wasm.append(WASM_EXPORT_ALLOCATOR)
         includes = [FREESTANDING_C_TYPES] if self.profile == "freestanding" else ["#include <stddef.h>", "#include <stdint.h>"]
