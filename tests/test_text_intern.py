@@ -42,13 +42,13 @@ class TextInternTests(unittest.TestCase):
             build_direct(ir, directory)
             self.assertEqual(self.execute(Path(directory), [('probe', [])] * 2), [{'value': str(expected)}] * 2)
 
-    def refusing(self, source, expected, names, turns):
+    def refusing(self, source, expected, names, turns, first=1):
         """Runs probe once for each turn, refusing that turn's call of the named builtins."""
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / 'refused.crk'
             path.write_text(source)
             ir = checked(path)
-        for turn in range(1, turns + 1):
+        for turn in range(first, turns + 1):
             vm = Interpreter(ir)
             real_call, seen = vm.call, 0
 
@@ -99,6 +99,52 @@ class TextInternTests(unittest.TestCase):
             export extern "C" fn probe() -> i32 { return work() catch -1 }
             fn main() {}
         ''', 6, {'buffer_push', 'buffer_append'}, 18)
+
+    def test_refused_index_growth_takes_the_symbol_back(self):
+        # new fills the eight slots with the first buffer_extend; the fifth and
+        # the ninth symbol each double the index with the next one.
+        self.refusing('''
+            import "core:text_intern"
+            fn added(t: mut text_intern.Interner, name: []u8) -> bool {
+                let id = text_intern.intern(mut t, name) catch { return false }
+                return true
+            }
+            fn found(t: mut text_intern.Interner, name: []u8) -> bool {
+                let id = text_intern.find(mut t, name) catch { return false }
+                return true
+            }
+            fn work() -> text_intern.Error!i32 {
+                mut heap = system_allocator()
+                mut t = try text_intern.new(mut heap, 2, 4)
+                mut refused: i32 = 0
+                mut i: u8 = 0
+                while i < 10 {
+                    let name = [3]u8 { 110, 48 + i, 33 }
+                    let symbols = text_intern.count(t)
+                    let bytes = text_intern.byte_count(t)
+                    if !added(mut t, name) {
+                        refused += 1
+                        assert_eq(text_intern.count(t), symbols)
+                        assert_eq(text_intern.byte_count(t), bytes)
+                        assert(!found(mut t, name))
+                    }
+                    assert_eq((try text_intern.intern(mut t, name)) as usize, symbols)
+                    assert_eq(text_intern.byte_count(t), bytes + 3)
+                    i += 1
+                }
+                assert_eq(refused, 1)
+                i = 0
+                while i < 10 {
+                    let name = [3]u8 { 110, 48 + i, 33 }
+                    assert_eq(try text_intern.find(mut t, name), i as u32)
+                    assert(text_intern.symbol_bytes(t, i as u32) == name)
+                    i += 1
+                }
+                return text_intern.count(t) as i32
+            }
+            export extern "C" fn probe() -> i32 { return work() catch -1 }
+            fn main() {}
+        ''', 10, {'buffer_extend'}, 3, first=2)
 
     def test_ids_are_dense_stable_and_survive_growth(self):
         self.compare(f'''
