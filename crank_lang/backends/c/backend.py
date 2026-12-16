@@ -21,6 +21,7 @@ from crank_lang.ir.ir import lower, _lower_owned_fresh
 from crank_lang.semantics.ownership import owns
 from crank_lang.ir.call_count_sums import call_count_additions
 from crank_lang.ir.loop_accumulators import bounded_accumulator_operations
+from crank_lang.ir.monotone_offsets import monotone_offsets
 from crank_lang.ir.stable_names import StableNames
 from crank_lang.backends.shared.backend_arena import uses_arena, uses_regions_and_authority, uses_native_providers, without_unused_arena
 from crank_lang.backends.shared.backend_layouts import BackendLayouts, Scalar, Pointer, Reference, Array, Struct, Union, SCALARS, niche_tag, NICHE_EMPTY
@@ -3004,7 +3005,8 @@ class CBackend(NativeBoundsFacts):
                                       if p.attrs["type"].name == "slice" and not p.attrs["mutable"]
                                       and not p.attrs.get("readonly") and p.attrs["binding"] not in self.address_taken}
                 self.call_count_sums = call_count_additions(fn, self.ir.functions, self.ir.call_parts)
-                self.accumulator_operations = bounded_accumulator_operations(fn, self.ir.functions, self.ir.call_parts)
+                self.accumulator_operations = (bounded_accumulator_operations(fn, self.ir.functions, self.ir.call_parts)
+                                               | monotone_offsets(fn))
                 self.internal_result = (fn.value in self.typed_void_results
                                         or fn.value in self.typed_word_results)
                 self.owned_params=[(f"arg_{p.value}",p.attrs["type"]) for p in fn.attrs["params"] if not p.attrs["mutable"] and not p.attrs.get("readonly") and owns(p.attrs["type"],self.ir.records)]

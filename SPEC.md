@@ -1162,6 +1162,24 @@ The json benchmark's digit loop is the motivating case: at most 18 steps of
 `48..57`, end at `10^18 - 1`; a 19th step could reach `10^19 - 1` and
 keeps its checks.
 
+### Monotone offsets
+
+A `-` of an unsigned difference `i - b` is emitted without its underflow
+check when `i` cannot be below `b` (`crank_lang/ir/monotone_offsets.py`):
+
+- `i` is a `mut` local whose every use other than a read is the target of
+  `i += e`. Each such addition is checked, so `i` never decreases; a plain
+  `=`, `-=`, `mut` lending or a borrow of `i` anywhere in the function
+  voids the proof.
+- `b` is an immutable local bound either as a copy of `i` (`let b = i`) or
+  as `i`'s initializer (`mut i = b`). Every read of `b` follows its
+  binding, so `i` is at least `b` there.
+
+The check could never fail, so no result, trap or output changes; the
+interpreter keeps it. All three compiled backends ask the same analysis. The
+scanner shape `let start = pos` ... `pos - start` of the json, sort and
+group-by benchmarks is the motivating case.
+
 ### Proven check elision
 
 A backend may drop a bounds or overflow check only when the check provably

@@ -38,6 +38,7 @@ from crank_lang.backends.direct_wasm import wasm_inline
 from crank_lang.backends.c.native_freestanding import NO_TRAP_ARTIFACT, literal_count, no_trap_wasm_evidence, proven_operator
 from crank_lang.ir.call_count_sums import module_call_count_additions
 from crank_lang.ir.loop_accumulators import module_bounded_accumulator_operations
+from crank_lang.ir.monotone_offsets import module_monotone_offsets
 
 IO_INTRINSICS = {"print", "read_stdin", "write_stdout", "write_stderr", "host_path_open", "host_file_sync", "host_dir_create", "host_dir_change", "host_dir_rename", "host_dir_mode", "host_file_read", "host_file_read_at", "host_file_write", "host_file_close", "host_stdin_read", "host_dir_open", "host_dir_open_file", "host_dir_list", "__time_monotonic_ns",
                  "allocator_read_stdin", "allocator_read_file",
@@ -854,7 +855,8 @@ class DirectWasmBackend:
 
     def accumulator_operations(self):
         if self._accumulator_operations is None:
-            self._accumulator_operations = module_bounded_accumulator_operations(self.ir.functions, self.ir.call_parts)
+            self._accumulator_operations = (module_bounded_accumulator_operations(self.ir.functions, self.ir.call_parts)
+                                            | module_monotone_offsets(self.ir.functions))
         return self._accumulator_operations
 
     def call_count_sums(self):
