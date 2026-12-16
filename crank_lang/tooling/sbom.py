@@ -40,7 +40,7 @@ def gather(path, target=None, linked=()):
     for relative, digest in root_files(project).items():
         file = project / relative
         if any(folder == file.parent or folder in file.parents for folder in inside): continue
-        own[relative] = hashlib.sha1(file.read_text().encode("utf-8")).hexdigest(), digest
+        own[relative] = hashlib.sha1(file.read_bytes()).hexdigest(), digest
     _, checker, diagnostics, _ = compile_path(str(entry), target=target)
     if diagnostics: raise LockError("\n".join(d.render(entry.read_text(), str(entry)) for d in diagnostics))
     places = []
@@ -55,10 +55,10 @@ def _sha1_files(folder, files, label):
     from crank_lang.frontend.lockfile import LockError, bytes_digest
     found = {}
     for path, digest in sorted(files.items()):
-        try: text = (folder / path).read_text()
-        except (OSError, UnicodeDecodeError): raise LockError(f"{label}{path} is in crank.lock and cannot be read; run crank lock") from None
-        if bytes_digest(text.encode('utf-8')) != digest: raise LockError(f"{label}{path} differs from crank.lock; run crank lock")
-        found[path] = hashlib.sha1(text.encode("utf-8")).hexdigest()
+        try: data = (folder / path).read_bytes()
+        except OSError: raise LockError(f"{label}{path} is in crank.lock and cannot be read; run crank lock") from None
+        if bytes_digest(data) != digest: raise LockError(f"{label}{path} differs from crank.lock; run crank lock")
+        found[path] = hashlib.sha1(data).hexdigest()
     return found
 
 

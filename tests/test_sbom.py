@@ -91,6 +91,20 @@ class SbomTests(unittest.TestCase):
         (self.root / 'lib/unused.crk').write_text('pub fn idle() { print(1) }\n')
         with self.assertRaisesRegex(ValueError, 'lib:unused.crk differs from crank.lock'): sbom_text(self.root / 'app')
 
+    def test_digests_are_of_the_bytes_on_disk(self):
+        crlf = LIB.replace('\n', '\r\n').encode()
+        marked = b'\xef\xbb\xbfpub fn idle() {}\r\n'
+        (self.root / 'lib/lib.crk').write_bytes(crlf)
+        (self.root / 'lib/marked.crk').write_bytes(marked)
+        lock = self.lock()
+        self.assertEqual(lock['lib']['files'], {'lib.crk': 'sha256:' + hashlib.sha256(crlf).hexdigest(),
+                                                'marked.crk': 'sha256:' + hashlib.sha256(marked).hexdigest()})
+        # The build reads lib.crk with its line ends translated and still agrees with the lock.
+        files = {file['fileName']: {c['algorithm']: c['checksumValue'] for c in file['checksums']}
+                 for file in json.loads(sbom_text(self.root / 'app'))['files']}
+        self.assertEqual(files['./lib/lib.crk'], {'SHA1': hashlib.sha1(crlf).hexdigest(), 'SHA256': hashlib.sha256(crlf).hexdigest()})
+        self.assertEqual(files['./lib/marked.crk'], {'SHA1': hashlib.sha1(marked).hexdigest(), 'SHA256': hashlib.sha256(marked).hexdigest()})
+
     def test_linked_inputs_are_places(self):
         self.lock()
         linked = [('--foreign-object', 'work.o'), ('--link-library', 'c')]
