@@ -255,11 +255,13 @@ stack in `memory` still exports `trap_report`, for the one line below. In a Clan
 module the C stack is at the bottom of `memory`, so a stack that runs out traps
 instead of writing over the data, and the host can tell that trap from any other.
 
-An exhausted stack is the trap R011, `error[R011]: Stack overflow`, without a
-position. For the C or Direct Wasm stack in linear memory, `trap_report` returns
-that line. The engine's own call stack has no check in the module: the host maps
-the engine's error (`RangeError` in V8, `TrapCode.STACK_OVERFLOW` in Wasmtime)
-to R011.
+An exhausted stack is the trap R011, `error[R011]: Stack overflow`. For the C or
+Direct Wasm stack in linear memory, `trap_report` returns that line; a Direct
+Wasm module puts the position of the function that overflowed in front, as a
+native debug build does, and a Clang module gives no position. The engine's own
+call stack has no check in the module: the host maps the engine's error
+(`RangeError` in V8, `TrapCode.STACK_OVERFLOW` in Wasmtime) to R011, and places
+it with "Debug data" below when the module has it.
 
 `instantiate` in `runtime/js/wasm-runtime.mjs` does both. A call into the module throws a
 `WebAssembly.RuntimeError` whose `message` and `trapReport` are the line without
@@ -271,6 +273,27 @@ Freestanding modules and `--no-trap` builds have neither the export nor any sour
 path; a release module has no source path, and the export only for its stack. `--wasm-backend direct` accepts `--release` for this:
 it selects no other optimization. A driver that calls `direct_wasm.build` gets
 the reports of a debug module only with `trap_reports=True`.
+
+## Debug data
+
+A hosted Direct Wasm module built without `--release` has two custom sections
+after its data section. Neither changes what the module does, and a host may
+ignore both.
+
+- `name`, the standard name section: the source name of each function of the
+  program (subsection 1) and of each parameter (subsection 2). Engines and
+  tools show these in place of `wasm-function[n]`. Other locals have no name:
+  the emitter reuses and merges them.
+- `crank.places`: a vector of `(function index, text)` in index order, the
+  index and the length of the text as unsigned LEB128, the text
+  `file:line:col` of the function's declaration in UTF-8. Functions the
+  compiler adds have no entry.
+
+`instantiate` reads `crank.places` when the engine's stack runs out: R011 gets
+the place of the innermost function on the engine's stack trace that has one.
+
+Release, freestanding and `--no-trap` modules have neither section and no
+source name. Clang Wasm modules have neither.
 
 ## Input ownership and resource limits
 
