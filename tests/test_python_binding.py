@@ -105,5 +105,16 @@ class PythonBinding(CExportTestCase):
         with self.assertRaisesRegex(ValueError, 'lib.crk:3: the export Point and the type Point would both be Point in module_ctypes.py: rename one of them'):
             python_binding(clash)
 
+    def test_a_code_with_the_name_of_a_class_attribute_gives_way(self):
+        from dataclasses import replace
+        from crank_lang.frontend.export_surface import python_binding
+        from tests.test_export_surface import emitter
+        surface = emitter({'lib.crk': SOURCE}, 'lib.crk').surface
+        error = surface.errors[0]
+        renamed = replace(error, variants=tuple(replace(variant, name=name) for variant, name in zip(error.variants, ('names', 'args', 'messages'))))
+        text = python_binding(replace(surface, errors=(renamed, *surface.errors[1:])))
+        for line in ('    names_ = 1', '    args_ = 2'): self.assertIn(line + '\n', text)
+        self.assertIn("    names = {1: 'names', 2: 'args'", text)
+
 
 if __name__ == '__main__': unittest.main()

@@ -326,13 +326,18 @@ def python_binding(surface):
                   f"assert ctypes.alignment({name}) == {record.alignment}, \"{name}: alignment\"",
                   *(f"assert getattr({name}, \"{field.name}\").offset == {offset}, \"{name}.{field.name}: offset\""
                     for field, offset in zip(record.fields, record.offsets)), ""]
+    def attribute(name):
+        """The class attribute of a code: one that the exception class already has gives way."""
+        name = _py_name(name)
+        while name in ("names", "messages") or hasattr(Exception, name): name += "_"
+        return name
     enums = {}
     for error in surface.errors:
         enums[error.c_name] = name = claim(error.name, error, f"the error enum {error.name}")
         lines += ["", f"class {name}(CrankError):", f"    # {error.file}:{error.line}",
                   f"    names = {{{', '.join(f'{variant.code}: {variant.name!r}' for variant in error.variants)}}}",
                   f"    messages = {{{', '.join(f'{variant.code}: {variant.message!r}' for variant in error.variants)}}}",
-                  *(f"    {_py_name(variant.name)} = {variant.code}" for variant in error.variants), ""]
+                  *(f"    {attribute(variant.name)} = {variant.code}" for variant in error.variants), ""]
     for function in surface.functions:
         public = claim(function.symbol, function, f"the export {function.symbol}")
         raw, value = claim(f"_{function.symbol}", function, f"the C function of the export {function.symbol}"), None if function.value == VOID else typed(function.value)
