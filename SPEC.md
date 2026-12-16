@@ -2037,6 +2037,13 @@ become exit status; returned errors print a message and exit 1. Wasm exposes an
 adapter named `uni_run`. Primitive widths and overflow semantics match both
 backends; `usize` is fixed at 64 bits. Runtime traps fail the process/guest.
 
+Exit status of a trap: `crank run` exits 1 after a trap on every backend (interpreter,
+native, Wasm, Direct Wasm), with the trap report on stderr. A native executable started
+directly has no such wrapper: it ends by the signal of its trap instruction (`SIGILL` on
+x86-64 and AArch64, so a shell shows 132), and a Wasm module traps with `unreachable`,
+which its host turns into a status. A status of 1 alone therefore does not tell a trap
+from a returned error; the report on stderr does.
+
 ### Trap reports
 
 A hosted build without `--release` names a failed check before it traps, on every
