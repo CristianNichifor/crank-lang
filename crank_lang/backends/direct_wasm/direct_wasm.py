@@ -1264,6 +1264,7 @@ class FunctionEmitter:
                 code += OP["if"] + BLOCK_VOID + self.backend.trap(n, "R004", f"{width}-byte word is outside its bytes") + OP["end"]
                 code += local_get(source) + memory_op("i32.load", offset=layout.offset("data"))
                 return code + local_get(at) + OP["i32.wrap_i64"] + OP["i32.add"] + memory_op(row.wasm_load)
+            if name == "bytes_find": return self.find_byte(args)
             if name in NUMERIC_INTRINSICS: return self.numeric_intrinsic(name, args, ty, n)
             code = self.eager(args)
             if name == "f64_to_bits": return code + OP["i64.reinterpret_f64"]
@@ -1281,6 +1282,40 @@ class FunctionEmitter:
             if name in {"assert", "assert_eq"}:
                 return code + OP["i32.eqz"] + OP["if"] + BLOCK_VOID + self.backend.trap(n, "R010", "Assertion failed") + OP["end"]
         self.backend.fail(n, f"unsupported expression {n.kind}")
+
+    def find_byte(self, args):
+        """bytes_find: the first position of the byte at or after the start, or
+        the length. Eight bytes at a time, then the rest one by one; no trap."""
+        low, high = 0x0101010101010101, 0x8080808080808080
+        layout = self.backend.layouts.layout(args[0].attrs["resolved"], "wasm32")
+        code, (source, byte, at) = self.eager_slots(args)
+        length, pattern, word = (self.local(Ty("u64")) for _ in range(3))
+        data = self.local(Ty("u32"))
+        address = local_get(data) + local_get(at) + OP["i32.wrap_i64"] + OP["i32.add"]
+        def step(count): return local_get(at) + const(count, "i64") + OP["i64.add"] + local_set(at)
+        code += local_get(source) + memory_op("i64.load", offset=layout.offset("len")) + local_set(length)
+        code += local_get(source) + memory_op("i32.load", offset=layout.offset("data")) + local_set(data)
+        code += OP["block"] + BLOCK_VOID
+        code += local_get(length) + const(8, "i64") + OP["i64.ge_u"] + OP["if"] + BLOCK_VOID
+        code += local_get(byte) + OP["i64.extend_i32_u"] + const(low, "i64") + OP["i64.mul"] + local_set(pattern)
+        code += OP["loop"] + BLOCK_VOID
+        # A length is at least 8 here, so length - 8 cannot wrap.
+        code += local_get(at) + local_get(length) + const(8, "i64") + OP["i64.sub"] + OP["i64.le_u"] + OP["if"] + BLOCK_VOID
+        code += address + memory_op("i64.load") + local_get(pattern) + OP["i64.xor"] + local_tee(word)
+        # A byte of hits has its high bit set where the word holds the byte. Bits
+        # above the first hit may be false, so the lowest counts.
+        code += const(low, "i64") + OP["i64.sub"] + local_get(word) + const(-1, "i64") + OP["i64.xor"] + OP["i64.and"]
+        code += const(high, "i64") + OP["i64.and"] + local_tee(word)
+        code += OP["i64.eqz"] + OP["i32.eqz"] + OP["if"] + BLOCK_VOID
+        code += local_get(at) + local_get(word) + OP["i64.ctz"] + const(3, "i64") + OP["i64.shr_u"] + OP["i64.add"] + local_set(at)
+        code += OP["br"] + uleb(4) + OP["end"]
+        code += step(8) + OP["br"] + uleb(1) + OP["end"] + OP["end"] + OP["end"]
+        code += OP["loop"] + BLOCK_VOID
+        code += local_get(at) + local_get(length) + OP["i64.lt_u"] + OP["if"] + BLOCK_VOID
+        code += address + memory_op("i32.load8_u") + local_get(byte) + OP["i32.eq"] + OP["br_if"] + uleb(2)
+        code += step(1) + OP["br"] + uleb(1) + OP["end"] + OP["end"]
+        code += local_get(length) + local_set(at) + OP["end"]
+        return code + local_get(at)
 
     def loop_condition(self, node):
         return self.expr(node)

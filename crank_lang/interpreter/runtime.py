@@ -1651,6 +1651,11 @@ class Interpreter:
                 raise Fault("R004", "Range is outside its backing storage", n.token)
             for index, byte in enumerate([into[at] for at in range(start, end)], to): into[index] = byte
             return None
+        if name == "bytes_find":
+            data, byte, start = [self.expr(arg) for arg in args]
+            for at in range(start, len(data)):
+                if data[at] == byte: return at
+            return len(data)
         if name in {"load_le", "store_le"}:
             data = self.expr(args[0] if name == "load_le" else args[0].children[0])
             at, *value = [self.expr(arg) for arg in args[2:]]

@@ -271,6 +271,35 @@ __attribute__((weak, visibility("hidden"))) void uni_watch_worker(void *memory, 
 #define UNI_PLACED
 #define UNI_PLACE(name, place)
 #endif
+/* bytes_find: the first position of byte at or after from, or length when there
+   is none. One memchr where a C library is linked; Wasm and a freestanding
+   object link none and search eight bytes at a time, as Direct Wasm does. */
+static __attribute__((unused)) uni_u64 uni_find(const uni_u8 *data, uni_u64 length, uni_u8 byte, uni_u64 from) {
+#if !defined(__wasm__) && !defined(UNI_FREESTANDING)
+    if (from >= length) return length;
+    const uni_u8 *hit = __builtin_memchr(data + from, byte, (__SIZE_TYPE__)(length - from));
+    return hit ? (uni_u64)(hit - data) : length;
+#else
+    uni_u64 at = from;
+    if (length >= 8) {
+        /* A byte of hits has its high bit set where the word holds byte. Bits
+           above the first hit may be false, so the lowest counts. */
+        uni_u64 pattern = byte * 0x0101010101010101ULL;
+        for (uni_u64 last = length - 8; at <= last; at += 8) {
+            uni_u64 word;
+            __builtin_memcpy(&word, data + at, 8);
+            #if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+            word = __builtin_bswap64(word);
+            #endif
+            word ^= pattern;
+            uni_u64 hits = (word - 0x0101010101010101ULL) & ~word & 0x8080808080808080ULL;
+            if (hits) return at + ((uni_u64)__builtin_ctzll(hits) >> 3);
+        }
+    }
+    for (; at < length; ++at) if (data[at] == byte) return at;
+    return length;
+#endif
+}
 #if !defined(UNI_THREADS) || defined(__wasm__)
 #undef UNI_THREADS
 #define UNI_THREADS 0

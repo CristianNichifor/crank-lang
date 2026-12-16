@@ -5221,6 +5221,11 @@ class Checker(ViewTypes):
             if len(args) != 1: self.fail("E108", f"{name} expects one {bits} operand", n)
             self.check_as(Ty(bits), args[0])
             return Ty(target)
+        if name == "bytes_find":
+            if len(args) != 3: self.fail("E108", "bytes_find expects a []u8 slice, a byte and a start", n)
+            if self.value_expr(args[0]) != Ty("slice", Ty("u8")): self.fail("E108", "bytes_find expects a []u8 slice", args[0])
+            for arg, want in zip(args[1:], (Ty("u8"), Ty("usize"))): self.expect_type(want, self.value_expr(arg), arg)
+            return Ty("usize")
         if name in {"load_le", "store_le"}:
             # The primitives of core:bytes read and write: the bytes, the type, the offset, and the value to write.
             count = 3 if name == "load_le" else 4

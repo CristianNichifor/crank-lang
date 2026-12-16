@@ -437,8 +437,9 @@ declared `const uint8_t *`.
 
 - `index_of(data, byte)` and `index_of_from(data, byte, from)` give the first
   position as `Option(usize)`; a `from` past the end gives `None`. The search
-  reads eight bytes at a time and agrees with the byte loop at every length and
-  alignment.
+  agrees with the byte loop at every length and alignment. It is the intrinsic
+  `bytes_find`: `memchr` natively and eight bytes at a time on both Wasm
+  backends.
 - `starts_with(data, prefix)` and `ends_with(data, suffix)`; an empty prefix or
   suffix always matches. Trimming ASCII blanks is `trim_ascii` in `core:views`.
 - `split(data, separator)` is a value that `for` walks, bound to a name first:

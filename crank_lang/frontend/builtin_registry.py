@@ -75,6 +75,7 @@ BUILTINS = {
     'bytebuf_reserve': _row('reserved effect_summary allocates mutates_allocator no_owner_effect task_safe task_allocates wasm_direct wasm_allocates'),
     'bytebuf_with_capacity': _row('reserved effect_summary allocates no_owner_effect wasm_direct wasm_allocates'),
     'bytebuf_with_capacity_in': _row('reserved effect_summary allocates mutates_allocator profile_allocates wasm_direct wasm_allocates'),
+    'bytes_find': _row('reserved settled_read key_policy_pure effect_summary no_native_callback no_owner_effect task_safe profile_pure wasm_direct'),
     'bytes_move': _row('reserved effect_summary no_native_callback no_owner_effect task_safe profile_pure wasm_direct'),
     'clone': _row('reserved effect_summary allocates no_owner_effect profile_allocates wasm_direct wasm_allocates'),
     'closure_env_address': _row('reserved effect_summary no_native_callback profile_pure wasm_direct'),

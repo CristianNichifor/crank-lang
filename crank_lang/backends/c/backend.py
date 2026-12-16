@@ -1660,20 +1660,6 @@ class CBackend(NativeBoundsFacts):
                     self.print_value(f"{value}.f_{f.value}", f.attrs["type"])
                 self.line(f"uni_write({self.text('}')});")
         else: raise ValueError(f"Printing {ty} is not supported; handle errors with try/catch")
-    def byte_search_lines(self, fn):
-        """core.bytes.scan as one memchr where a C library is linked.
-
-        The word loop of its Crank body, which follows as dead code there, stays
-        the search of Wasm and of a freestanding object, which link none.
-        """
-        names = [p.value for p in fn.attrs["params"]]
-        source = str(fn.token.file or "").replace("\\", "/")
-        if not source.endswith("core/bytes.crk") or fn.value.rsplit("__", 1)[-1] != "scan" or names != ["data", "byte", "from"]: return ()
-        return ("#if !defined(__wasm__) && !defined(UNI_FREESTANDING)",
-                "if (arg_from >= arg_data.len) return arg_data.len;",
-                "{ const uni_u8 *uni_hit = memchr(arg_data.data + arg_from, arg_byte, (__SIZE_TYPE__)(arg_data.len - arg_from));",
-                "  return uni_hit ? (uni_u64)(uni_hit - arg_data.data) : arg_data.len; }",
-                "#endif")
     def word_bounds(self, data, at, width):
         # Subtracting first cannot wrap, unlike at + width.
         self.line(f"if (({data}).len < {width} || {at} > (uni_u64)({data}).len - {width}) {self.trap('R004', f'{width}-byte word is outside its bytes')};")
@@ -2042,6 +2028,10 @@ class CBackend(NativeBoundsFacts):
             word = self.temporary(ty, "0")
             self.line(f"{{ {source} uni_bits_source = {value}; __builtin_memcpy(&{word}, &uni_bits_source, sizeof(uni_bits_source)); }}")
             return word
+        if name == "bytes_find":
+            source, byte, start = self.eager(args)
+            source = self.temporary(self.ty(args[0]), source)
+            return self.temporary(ty, f"uni_find(({source}).data, ({source}).len, {byte}, {start})")
         if name == "load_le":
             width = INTEGER_TYPES[ty.name].bits // 8
             source, at = self.eager([args[0], args[2]])
@@ -2425,8 +2415,6 @@ class CBackend(NativeBoundsFacts):
             facts, self.slice_length_facts = getattr(self, "slice_length_facts", ()), ()
             for expression in facts:
                 self.line(f"UNI_ASSUME({expression}.len <= UNI_OBJECT_SIZE_MAX);")
-            lines, self.entry_lines = getattr(self, "entry_lines", ()), ()
-            for text in lines: self.line(text)
             for node, pointer in getattr(self, "raw_backings", ()):
                 self.line(f"unsigned char *{pointer} = __builtin_alloca_with_align(sizeof({self.ctype(node.attrs['resolved'])}), 128);")
         previous = None
@@ -3035,7 +3023,6 @@ class CBackend(NativeBoundsFacts):
                 self.line(signature)
                 header = self.lines[-1]
                 self.joined, self.joined_exit = self.joined_arm(fn.children), None
-                self.entry_lines = self.byte_search_lines(fn)
                 self.block(fn.children)
                 if descriptors:
                     if self.debug_lines: descriptors = map(self.mark_line, descriptors)
