@@ -865,11 +865,22 @@ def run_foreign_header_probe(compiler, declarations, c_records, headers, directo
     import subprocess
     from pathlib import Path
     probe = Path(directory) / "foreign-header-probe.c"
-    probe.write_text(foreign_header_probe(declarations, c_records, headers))
-    result = subprocess.run([compiler, "-std=c11", "-fsyntax-only", "-Wno-unused", str(probe)],
-                            capture_output=True, text=True)
+    import re
+    text = foreign_header_probe(declarations, c_records, headers)
+    def compiled(source):
+        probe.write_text(source)
+        return subprocess.run([compiler, "-std=c11", "-fsyntax-only", "-Wno-unused", str(probe)], capture_output=True, text=True)
+    result = compiled(text)
     if result.returncode == 0: return
     mismatches = foreign_header_mismatches(result.stderr) or [result.stderr.strip()]
+    # "typedef struct { ... } Name;" gives C no tag "struct Name". The layout is the same, so such a
+    # record is compared under its typedef name; a name that is no typedef either stays "not defined".
+    untagged = set(re.findall(r"incomplete (?:definition of )?type 'struct (\w+)'", result.stderr)) & c_records.keys()
+    if untagged:
+        again = compiled(re.sub(rf"\bstruct ({'|'.join(sorted(untagged))})\b", r"\1", text))
+        if again.returncode == 0: return
+        if not re.search(r"unknown type name|undeclared identifier", again.stderr):
+            mismatches = foreign_header_mismatches(again.stderr) or [again.stderr.strip()]
     raise ValueError("error[E213]: generated C declarations do not match --foreign-header:\n  "
                      + "\n  ".join(mismatches))
 
