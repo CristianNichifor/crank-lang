@@ -12,6 +12,7 @@ import io
 import json
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -22,6 +23,7 @@ _FENCE = re.compile(r"^\s*(```+|~~~+)\s*(.*?)\s*$")
 _OUTPUT = re.compile(r"// output: ?(.*)$")
 _MAIN = re.compile(r"^(?:export\s+)?fn main\b", re.M)
 _TEST = re.compile(r'^test "', re.M)
+_FILE = re.compile(r"^// file: (\S+\.crk)\s*$")
 _DOC = re.compile(r"^\s*/// ?(.*)$")
 ROOT = Path(__file__).resolve().parents[2]
 BACKENDS = ("interpreter", "native", "wasm", "direct-wasm")
@@ -36,6 +38,8 @@ class Example:
     run: bool
     expected: str | None  # None: any output passes
     stdin: bytes | None = None  # what the program reads; None is no input
+    name: str = "example.crk"
+    others: tuple = ()  # (name, text) of the files beside the program
 
     @property
     def actions(self):
@@ -90,8 +94,18 @@ def _examples(file, numbered):
         if expected is None:
             comments = [match[1] for match in map(_OUTPUT.search, body) if match]
             if comments: expected = "\n".join(comments)
-        line = numbered[start][0] if body else numbered[start - 1][0] + 1
-        found.append(Example(str(file), line, "\n".join(_dedent(body)) + "\n", "no-run" not in info, expected, stdin))
+        # A "// file: name.crk" line starts another file; the last one is the program.
+        parts = [["example.crk", 0, []]]
+        for offset, text in enumerate(_dedent(body)):
+            header = _FILE.match(text)
+            if header:
+                if not any(line.strip() for line in parts[-1][2]): parts.pop()
+                parts.append([header[1], offset + 1, []])
+            else: parts[-1][2].append(text)
+        name, offset, root = parts[-1]
+        others = tuple((other, "\n".join(lines) + "\n") for other, _, lines in parts[:-1])
+        found.append(Example(str(file), numbered[start - 1][0] + 1 + offset, "\n".join(root) + "\n",
+                             "no-run" not in info, expected, stdin, name, others))
     return found
 
 
@@ -143,8 +157,12 @@ def failure(example, evaluate, compile_path, steps=200_000, backend="interpreter
     """
     padded = "\n" * (example.line - 1) + example.source
     with tempfile.TemporaryDirectory() as temporary:
-        path = Path(temporary) / "example.crk"
+        path = Path(temporary) / example.name
         path.write_text(padded)
+        for name, text in example.others: (path.parent / Path(name).name).write_text(text)
+        # The modules beside the document, so that an example can import them.
+        for sibling in Path(example.file).parent.glob("*.crk"):
+            if not (path.parent / sibling.name).exists(): shutil.copy(sibling, path.parent)
         for action in example.actions:
             try: ast, checker, diagnostics, _ = compile_path(path)
             except Fault as fault:
@@ -178,12 +196,11 @@ def run(paths, evaluate, compile_path, show, steps=200_000, as_json=False, backe
     if found and not selected:
         raise ValueError(f"--filter {text!r} matches none of the {len(found)} doc examples (it is compared with FILE:LINE)")
     for example in selected:
-        if True:
-            reason = failure(example, evaluate, compile_path, steps, backend)
-            records.append({"file": example.file, "line": example.line, "actions": list(example.actions),
-                            "ok": reason is None, "reason": reason})
-            if reason is not None and not as_json:
-                show(f"FAIL {example.file}:{example.line}: " + reason.replace("\n", "\n  "))
+        reason = failure(example, evaluate, compile_path, steps, backend)
+        records.append({"file": example.file, "line": example.line, "actions": list(example.actions),
+                        "ok": reason is None, "reason": reason})
+        if reason is not None and not as_json:
+            show(f"FAIL {example.file}:{example.line}: " + reason.replace("\n", "\n  "))
     passed = sum(record["ok"] for record in records)
     if as_json: show(json.dumps({"ok": passed == len(records), "passed": passed, "total": len(records), "examples": records}))
     else: show(f"{passed}/{len(records)} doc examples passed")

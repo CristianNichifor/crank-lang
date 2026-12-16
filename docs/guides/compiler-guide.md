@@ -578,13 +578,13 @@ zero-global-state goal.
 
 ### Modules and core library
 
-```text
-// math.crk
+```crk test
+// file: math.crk
 export fn twice(x: i32) -> i32 { return x * 2 }
 
-// main.crk
+// file: main.crk
 import math.{twice}
-fn main() { print(twice(21)) }
+fn main() { print(twice(21)) } // output: 42
 ```
 
 Imports resolve relative to the importing file. `core.*` additionally resolves to

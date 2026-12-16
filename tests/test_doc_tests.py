@@ -177,6 +177,18 @@ test "wrong" {{ assert(1 == 2) }}
         self.assertEqual(status, 1)
         self.assertIn("--filter 'nowhere' matches none of the 2 doc examples", output)
 
+    def test_files_of_one_block_and_modules_beside_the_document(self):
+        (self.folder / "beside.crk").write_text("export fn three(x: i32) -> i32 { return x * 3 }\n")
+        path = self.document(f"intro\n\n{FENCE}crk test\n// file: math.crk\nexport fn twice(x: i32) -> i32 {{ return x * 2 }}\n\n"
+                             f"// file: main.crk\nimport math.{{twice}}\nimport beside.{{three}}\nfn main() {{ print(twice(21), three(2)) }}\n{FENCE}\n{FENCE}text\n42 6\n{FENCE}\n")
+        (example,) = doc_tests.examples(path)
+        self.assertEqual((example.line, example.name, [name for name, _ in example.others]), (8, "main.crk", ["math.crk"]))
+        self.assertEqual(crank_docs(path), (0, "1/1 doc examples passed\n"))
+        path.write_text(path.read_text().replace("twice(21)", "twice(true)"))
+        status, output = crank_docs(path)
+        self.assertEqual(status, 1)
+        self.assertIn(f"{path}:10:", output)
+
     def test_examples_of_the_repository(self):
         from crank import compile_path, evaluate
         lines = []
