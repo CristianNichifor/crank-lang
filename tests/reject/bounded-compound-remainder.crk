@@ -1,0 +1,13 @@
+// expect: E225
+trait Counted {}
+impl Counted for i32 {}
+
+fn fold(comptime T: Type, start: T, step: T) -> T where T: Counted {
+    mut total = start
+    total %= step
+    return total
+}
+
+fn main() {
+    print(fold(i32, 6, 2))
+}
