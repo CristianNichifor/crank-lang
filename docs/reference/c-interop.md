@@ -128,6 +128,10 @@ cc main.c -Iout out/module.so -Wl,-rpath,"$PWD/out" -o main
 ```
 
 `out/module.h` has `uint32_t checksum(const uint8_t *data, size_t data_len);`.
+`out/module.hpp` wraps it for C++23 with `std::span` and `std::expected`. With
+`--target wasm --component` the same exports become a WebAssembly component:
+`module.wit` states the world and `module.component.wasm` holds it (SPEC.md,
+"Component exports"; **E217** for what WIT cannot state).
 `out/module.c` also compiles with Clang or GCC inside another build. To replace a
 C function, pass its old header with `--foreign-header`: the build fails when the
 new definition differs. `tests/test_c_exports.py` calls this library from C, C++,

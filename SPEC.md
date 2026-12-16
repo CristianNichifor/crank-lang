@@ -2577,7 +2577,9 @@ export extern "C" fn parse(text: []u8) -> ParseError!u32 { ... }
   one call can write must not be passed to another call that runs at the same time:
   that is the host's duty.
 - `module.h` declares the exports and their records for C and C++, also beside
-  the object of a freestanding build.
+  the object of a freestanding build. `module.hpp` beside it is the same
+  interface for C++23: `std::span` for a slice, `std::expected` with an
+  `enum class` for an export that can fail (docs/guides/calling-crank.md).
   `--foreign-header` checks them against an existing header (**E213**).
 - For Crank code it is an ordinary function on every backend: `crank test` runs
   the file, and calls need no `unsafe`.
@@ -2588,7 +2590,8 @@ export extern "C" fn parse(text: []u8) -> ParseError!u32 { ... }
 ### Component exports
 
 `crank build --target wasm --component` builds the same exports as a WebAssembly
-component, `module.component.wasm`. This is a build mode, not syntax: the
+component, `module.component.wasm`, and writes its interface as `module.wit`,
+one world named after the library. This is a build mode, not syntax: the
 source is unchanged, and for Crank code, the interpreter and a native build
 nothing differs. The Wasm module then has the entry points of the canonical ABI
 instead of the ones above.
@@ -2598,8 +2601,10 @@ instead of the ones above.
   `E!T` a `result<T, E>`. Names are in kebab-case.
 - The case of an error in the enum is its code minus 1; a result has no code 0.
 - A list is borrowed for the call, as a slice is.
-- `mut []T`, an opaque type, a name without a kebab-case form and more than 16
-  flattened parameters have no component form yet.
+- `mut []T`, an opaque type, a pointer or array field, a name without a
+  kebab-case form, two names with the same one, more than 16 flattened
+  parameters and a list under `--profile freestanding` have no component form
+  yet: **E217**, before any file is written.
 
 [HOST-ABI.md](HOST-ABI.md), "Component exports", has the core signatures.
 
