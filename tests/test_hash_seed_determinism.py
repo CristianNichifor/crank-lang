@@ -57,5 +57,35 @@ class HashSeedDeterminismTests(unittest.TestCase):
                 self.assertEqual(outputs[seed], first)
 
 
+E112_SOURCE = """import "core:views"
+
+type Copy { out: mut []i64, text: []i64 }
+fn mk(out: mut []i64, text: []i64) -> Copy { return Copy { out, text } }
+
+fn main() {
+    mut values = [8]i64 { repeat 0 }
+    mut halves = views.split_mut(i64, mut values[0..], 4)
+    mut q = views.split_mut(i64, mut halves.left, 2)
+    mut cp = mk(mut q.left, halves.left)
+}
+"""
+
+
+class OverlapRootNameTests(unittest.TestCase):
+    def test_e112_names_the_written_root_under_every_hash_seed(self):
+        # The roots of an argument form a set; the message must not depend on its iteration order
+        # or name the type argument of split_mut.
+        import tempfile
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "overlap.crk"
+            path.write_text(E112_SOURCE)
+            for seed in ("0", "2"):
+                with self.subTest(seed=seed):
+                    result = subprocess.run([sys.executable, str(ROOT / "crank.py"), "check", str(path)], cwd=ROOT,
+                                            env=dict(os.environ, PYTHONHASHSEED=seed), capture_output=True, text=True,
+                                            timeout=120)
+                    self.assertIn("error[E112]: Overlapping access to 'halves' in call to mk", result.stdout + result.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()

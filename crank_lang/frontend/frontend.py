@@ -2404,6 +2404,8 @@ class Checker(ViewTypes):
             # view never comes from a mut argument (origins.returned_parameter).
             readonly = not self.mut_view_record(n.attrs.get("resolved"))
             def lends(a):
+                # A comptime type argument such as i64 names a type, not storage.
+                if "comptime_type" in a.attrs: return False
                 ty = a.attrs.get("resolved")
                 return not (ty is not None and (ty.name in NUMBERS or ty == BOOL) or readonly and a.kind == "prefix" and a.value == "mut")
             return frozenset().union(*(self.shared_roots(a) for a in n.children[1:] if lends(a)))
@@ -5189,7 +5191,7 @@ class Checker(ViewTypes):
             path = self.argument_field_path(actual)
             if path: actual.attrs["field_place"] = True
             bounds = self.subslice_bounds(actual)
-            for r in roots:
+            for r in self.report_order(actual, roots):
                 here = bounds if bounds and r == bounds[0] else None
                 own = path if r == root else ()
                 for old, old_path, was_mut, span in accesses:
@@ -5451,6 +5453,21 @@ class Checker(ViewTypes):
             if item.kind == "name": roots |= self.shared_roots(item)
             pending.extend(item.children)
         return roots
+    def report_order(self, n, roots):
+        """roots in a stable order for diagnostics: the names written in n, in
+        source order, then the roots they borrow from, in declaration order."""
+        written = []
+        pending = [n]
+        while pending:
+            node = pending.pop()
+            root = self.root(node)
+            if root:
+                if root not in written: written.append(root)
+                continue
+            pending.extend(reversed(node.children))
+        declared = {name: i for i, name in enumerate(name for scope in self.scopes for name in scope)}
+        rank = {r: i for i, r in enumerate(written)}
+        return sorted(roots, key=lambda r: (rank.get(r, len(rank)), declared.get(r, len(declared)), r))
     def read_roots(self, n):
         root = self.root(n)
         if root: return {root}
