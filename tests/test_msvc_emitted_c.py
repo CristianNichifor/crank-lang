@@ -24,6 +24,15 @@ INTRIN = r"""
 #define UNI_DECLSPEC_align(n) __attribute__((aligned(n)))
 static inline unsigned char _BitScanReverse(unsigned long *at, unsigned long x) { *at = 63 - __builtin_clzl(x); return 1; }
 static inline unsigned char _BitScanForward(unsigned long *at, unsigned long x) { *at = __builtin_ctzl(x); return 1; }
+typedef long long __int64;
+#define UNI_INTERLOCKED(suffix, type) \
+    static inline type _InterlockedExchange##suffix(volatile void *cell, type value) { return __atomic_exchange_n((type *)cell, value, __ATOMIC_SEQ_CST); } \
+    static inline type _InterlockedExchangeAdd##suffix(volatile void *cell, type value) { return __atomic_fetch_add((type *)cell, value, __ATOMIC_SEQ_CST); } \
+    static inline type _InterlockedCompareExchange##suffix(volatile void *cell, type desired, type expected) { \
+        __atomic_compare_exchange_n((type *)cell, &expected, desired, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST); return expected; }
+/* The 32-bit ones take long, which is 32 bits wide only on Windows. */
+UNI_INTERLOCKED(8, char) UNI_INTERLOCKED(16, short) UNI_INTERLOCKED(, int) UNI_INTERLOCKED(64, __int64)
+static inline void *_InterlockedExchangePointer(void *volatile *cell, void *value) { return __atomic_exchange_n(cell, value, __ATOMIC_SEQ_CST); }
 static inline void __fastfail(unsigned code) { (void)code; __builtin_trap(); }
 #define __assume(x) ((void)0)
 /* GCC's offsetof is the builtin that the block renames. */
@@ -77,6 +86,12 @@ int main(void) {
         if ((u32)x && (__builtin_clz((u32)x) != real_clz((u32)x) || __builtin_ctz((u32)x) != real_ctz((u32)x))) return 5;
         if (__builtin_popcountll(x) != real_popcountll(x) || __builtin_popcount((u32)x) != real_popcountll((u32)x)) return 6;
     }
+    u64 cell = 5, seen = 4; i8 small = -3; void *place = 0;
+    if (__atomic_fetch_add(&cell, 2, __ATOMIC_SEQ_CST) != 5 || __atomic_exchange_n(&cell, 9, __ATOMIC_RELAXED) != 7) return 9;
+    if (__atomic_compare_exchange_n(&cell, &seen, 1, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST) || seen != 9) return 10;
+    if (!__atomic_compare_exchange_n(&cell, &seen, 1, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST) || __atomic_load_n(&cell, __ATOMIC_ACQUIRE) != 1) return 11;
+    __atomic_store_n(&small, 4, __ATOMIC_RELEASE); __atomic_store_n(&place, &cell, __ATOMIC_RELEASE);
+    if (__atomic_fetch_add(&small, 1, __ATOMIC_SEQ_CST) != 4 || small != 5 || place != &cell) return 12;
     unsigned char *aligned = __builtin_alloca_with_align(48, 128);
     if ((uintptr_t)aligned % 16) return 7;
     memset(aligned, 1, 48);

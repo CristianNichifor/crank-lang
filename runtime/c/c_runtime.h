@@ -89,6 +89,42 @@ static inline unsigned long long uni_msvc_mul_wide(unsigned long long a, unsigne
     *high = a1 * b1 + (first >> 32) + (second >> 32);
     return (second << 32) | (unsigned int)low;
 }
+/* base:atomic cells. Every order is the full barrier of the Interlocked
+   intrinsics; a load is a plain read, which is atomic for an aligned cell. */
+#define __ATOMIC_RELAXED 0
+#define __ATOMIC_CONSUME 1
+#define __ATOMIC_ACQUIRE 2
+#define __ATOMIC_RELEASE 3
+#define __ATOMIC_ACQ_REL 4
+#define __ATOMIC_SEQ_CST 5
+#define UNI_MSVC_ATOMIC(name, type, raw, suffix) \
+    static inline type uni_msvc_swap_##name(type *cell, type value) { \
+        return (type)_InterlockedExchange##suffix((raw volatile *)cell, (raw)value); } \
+    static inline type uni_msvc_fetch_add_##name(type *cell, type value) { \
+        return (type)_InterlockedExchangeAdd##suffix((raw volatile *)cell, (raw)value); } \
+    static inline _Bool uni_msvc_exchange_##name(type *cell, type *expected, type desired) { \
+        type seen = (type)_InterlockedCompareExchange##suffix((raw volatile *)cell, (raw)desired, (raw)*expected); \
+        _Bool same = seen == *expected; *expected = seen; return same; }
+UNI_MSVC_ATOMIC(i8, signed char, char, 8)
+UNI_MSVC_ATOMIC(u8, unsigned char, char, 8)
+UNI_MSVC_ATOMIC(i16, short, short, 16)
+UNI_MSVC_ATOMIC(u16, unsigned short, short, 16)
+UNI_MSVC_ATOMIC(i32, int, long, )
+UNI_MSVC_ATOMIC(u32, unsigned int, long, )
+UNI_MSVC_ATOMIC(i64, long long, __int64, 64)
+UNI_MSVC_ATOMIC(u64, unsigned long long, __int64, 64)
+static inline void *uni_msvc_swap_pointer(void *cell, void *value) { return _InterlockedExchangePointer((void *volatile *)cell, value); }
+#define UNI_MSVC_ATOMIC_CHOICE(operation, cell) _Generic(*(cell), \
+    signed char: uni_msvc_##operation##_i8, unsigned char: uni_msvc_##operation##_u8, \
+    short: uni_msvc_##operation##_i16, unsigned short: uni_msvc_##operation##_u16, \
+    int: uni_msvc_##operation##_i32, unsigned int: uni_msvc_##operation##_u32, \
+    long long: uni_msvc_##operation##_i64, unsigned long long: uni_msvc_##operation##_u64
+#define __atomic_load_n(cell, order) (*(cell))
+#define __atomic_exchange_n(cell, value, order) UNI_MSVC_ATOMIC_CHOICE(swap, cell), default: uni_msvc_swap_pointer)((cell), (value))
+#define __atomic_store_n(cell, value, order) ((void)__atomic_exchange_n(cell, value, order))
+#define __atomic_fetch_add(cell, value, order) UNI_MSVC_ATOMIC_CHOICE(fetch_add, cell))((cell), (value))
+#define __atomic_compare_exchange_n(cell, expected, desired, weak, success, failure) \
+    UNI_MSVC_ATOMIC_CHOICE(exchange, cell))((cell), (expected), (desired))
 /* __builtin_add_overflow and the like, chosen by the type of the result. Both
    operands are converted to that type first, which is what the emitted C passes. */
 #define UNI_MSVC_NARROW(name, type, low, high) \
