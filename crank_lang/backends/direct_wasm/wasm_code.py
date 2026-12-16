@@ -126,22 +126,14 @@ def tee_pairs(code):
         instructions = decode(code)
     except Unsupported:
         return code
-    from crank_lang.backends.direct_wasm.wasm_binary import is_line_mark
     out, index, count = bytearray(), 0, len(instructions)
     while index < count:
         op, immediate, raw = instructions[index]
-        if op == LOCAL_SET:
-            # The line marks of a debug build stand between statements and are
-            # no code: the pair is merged across them, and they go in front.
-            after = index + 1
-            while after + 1 < count and is_line_mark(instructions[after][2], instructions[after + 1][2]):
-                after += 2
-            if after < count and instructions[after][0] == LOCAL_GET and instructions[after][1] == immediate:
-                for mark in instructions[index + 1:after]:
-                    out += mark[2]
-                out += bytes([LOCAL_TEE]) + raw[1:]
-                index = after + 1
-                continue
+        if (op == LOCAL_SET and index + 1 < count and instructions[index + 1][0] == LOCAL_GET
+                and instructions[index + 1][1] == immediate):
+            out += bytes([LOCAL_TEE]) + raw[1:]
+            index += 2
+            continue
         out += raw
         index += 1
     return bytes(out)

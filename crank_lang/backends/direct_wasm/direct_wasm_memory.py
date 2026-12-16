@@ -935,9 +935,16 @@ class MemoryEmitter(FunctionEmitter):
         else:
             body += OP["unreachable"]
         if self.elide_frame and not self.frame_used:
-            lean = without_frame(self.setup + body, self.saved_sp, self.frame, self.backend.stack_global)
+            # Line marks are no code: the frame is judged without them, and
+            # they stay only where the lean code is the same with them.
+            plain = self.backend.without_line_marks(body)
+            lean = without_frame(self.setup + plain, self.saved_sp, self.frame, self.backend.stack_global)
             if lean is not None:
                 self.frameless = True
+                if plain is not body:
+                    marked = without_frame(self.setup + body, self.saved_sp, self.frame, self.backend.stack_global)
+                    if marked is not None and self.backend.without_line_marks(marked) == lean:
+                        return marked
                 return lean
         size = align(max(self.frame_size, 1), ALIGNMENT)
         if size >= 1 << 32:
