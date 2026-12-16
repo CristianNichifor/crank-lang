@@ -1176,7 +1176,8 @@ interpreter keeps it. All three compiled backends ask the same analysis.
 - Step bound: the body's first statements are exit guards `if c { ...;
   return }` or `if c { ...; break }` with call-free conditions, and one of
   them is `if m == K`, `m >= K` or `m > K` (`K + 1`) for a literal `K`,
-  where `m` is a counter local `i` or `i - b`. The body's only write of
+  where `m` is a counter local `i` or `i - b`; that comparison may also
+  be one disjunct of the guard's `or`. The body's only write of
   `i` is a top-level `i += 1` after the guard, the loop condition does not
   write `i` or `b`, and the body holds no `continue`. The entry value of
   `m` is `i`'s literal initializer, or `0` when `b` is an immutable
@@ -1194,7 +1195,10 @@ interpreter keeps it. All three compiled backends ask the same analysis.
   `<=`, `>`, `>=`, `==`), or by a call of a predicate whose body is a
   single `return` of such comparisons on its by-value parameters. A
   condition with any other call proves nothing. Everything before the
-  update is call-free, so these facts still hold there.
+  update is call-free, so these facts still hold there. The other
+  disjuncts of the counter's guard are false past it, so each that compares
+  a local or `v[i]` with a literal narrows it the opposite way (`x < 48`
+  gives `x >= 48`); an accumulator that writes such a local ends the proof.
 - Proof: starting from the entry value, each step's range is `f` applied
   to the previous one; every operation of `f` must stay inside its type at
   every step up to the bound, or no operation of `f` is selected.
@@ -1202,7 +1206,9 @@ interpreter keeps it. All three compiled backends ask the same analysis.
 The json benchmark's digit loop is the motivating case: at most 18 steps of
 `n * 10 + (data[pos] - 48)` from `0`, with `digit(data[pos])` giving
 `48..57`, end at `10^18 - 1`; a 19th step could reach `10^19 - 1` and
-keeps its checks.
+keeps its checks. group-by's digit loop has one guard, `if data[pos] < 48
+or data[pos] > 57 or digits == 10`: ten steps of the same update from `0`
+end at `10^10 - 1`.
 
 ### Monotone offsets
 

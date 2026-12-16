@@ -120,6 +120,26 @@ BACKENDS = ('interpreter', 'native', 'wasm', 'direct-wasm')
 NINES = b'9' * 18
 FIRST = b'633333333333333327 999999999999999999 888888888888888888 999999999999999999\n'
 CHECKED_MUL = re.compile(r'= uni_checked_i64_mul\(')
+# The group-by shape: one guard refuses a byte that is no digit and the eleventh digit.
+GUARDED = """module tests.loop_accumulator_guards
+fn value(data: []u8) -> u64 {
+    mut pos: usize = 0
+    mut digits: usize = 0
+    mut n: u64 = 0
+    while pos < data.len and data[pos] != 10 {
+        if data[pos] < 48 or data[pos] > 57 or digits == 10 { return 0 }
+        n = n * 10 + ((data[pos] - 48) as u64)
+        digits += 1
+        pos += 1
+    }
+    return n
+}
+
+fn main() {
+    print(value([10]u8 { 52, 50, 57, 52, 57, 54, 55, 50, 57, 53 }), value([2]u8 { 49, 47 }), value([11]u8 { repeat 57 }))
+}
+"""
+CHECKED_U64_MUL = re.compile(r'= uni_checked_u64_mul\(')
 
 
 def lowered(source=SOURCE):
@@ -147,6 +167,29 @@ class LoopAccumulatorAnalysisTests(unittest.TestCase):
         self.assertEqual(len(bounded_accumulator_operations(fn, ir.functions, ir.call_parts)), 3)
         # Without the predicate the digit is any u8: data[pos] - 48 may trap.
         self.assertFalse(bounded_accumulator_operations(fn, {}, ir.call_parts))
+
+    def proven_in_guarded(self, old='', new=''):
+        self.assertIn(old, GUARDED)
+        ir = lowered(GUARDED.replace(old, new))
+        return len(bounded_accumulator_operations(ir.functions['value'], ir.functions, ir.call_parts))
+
+    def test_a_disjunct_of_the_guard_bounds_the_loop(self):
+        # *, + and the u8 subtraction, which the two refused comparisons keep in 0..9.
+        self.assertEqual(self.proven_in_guarded(), 3)
+
+    def test_a_guard_without_the_counter_keeps_the_checks(self):
+        self.assertEqual(self.proven_in_guarded(' or digits == 10', ''), 0)
+
+    def test_a_guard_without_the_lower_bound_keeps_the_checks(self):
+        # data[pos] - 48 may trap, so nothing of the update is selected.
+        self.assertEqual(self.proven_in_guarded('data[pos] < 48 or ', ''), 0)
+
+    def test_twenty_digits_leave_u64(self):
+        self.assertEqual(self.proven_in_guarded('digits == 10', 'digits == 19'), 3)
+        self.assertEqual(self.proven_in_guarded('digits == 10', 'digits == 20'), 0)
+
+    def test_a_second_counter_write_keeps_the_checks(self):
+        self.assertEqual(self.proven_in_guarded('        pos += 1\n', '        pos += 1\n        if n == 7 { digits = 0 }\n'), 0)
 
     def test_the_counter_base_must_copy_the_counter(self):
         ir = lowered(SOURCE.replace('    let start = pos\n    mut n: i64 = 0\n    if pos',
@@ -188,6 +231,22 @@ class LoopAccumulatorBackendTests(unittest.TestCase):
                     emitted = (out / 'module.c').read_text()
                     # nineteen, skipping, rewritten and seeded keep theirs.
                     self.assertEqual(len(CHECKED_MUL.findall(emitted)), 4)
+
+    def test_native_emits_the_guarded_digits_unchecked(self):
+        with TemporaryDirectory() as tmp:
+            for name, text, checked in (('bounded', GUARDED, 0), ('unbounded', GUARDED.replace(' or digits == 10', ''), 1)):
+                with self.subTest(name=name):
+                    source, out = Path(tmp, name + '.crk'), Path(tmp, name)
+                    source.write_text(text.replace('loop_accumulator_guards', name))
+                    subprocess.run([sys.executable, str(ROOT / 'crank'), 'build', str(source), '--target', 'native',
+                                    '--release', '--native-artifact', 'exe', '-o', str(out)],
+                                   check=True, capture_output=True, timeout=180)
+                    self.assertEqual(len(CHECKED_U64_MUL.findall((out / 'module.c').read_text())), checked)
+                    run = subprocess.run([str(out / 'program')], capture_output=True, timeout=30)
+                    reference = subprocess.run([sys.executable, str(ROOT / 'crank'), 'run', str(source)],
+                                               capture_output=True, timeout=60)
+                    self.assertEqual((run.returncode, run.stdout), (reference.returncode, reference.stdout), reference.stderr)
+                    if name == 'bounded': self.assertEqual(run.stdout, b'4294967295 0 0\n')
 
     def test_direct_wasm_emits_the_accumulators_unchecked(self):
         from crank_lang.backends.direct_wasm.direct_wasm import build
