@@ -803,30 +803,53 @@ class CBackend(NativeBoundsFacts):
         leaf may call loop-free functions that call nothing (byte tests)."""
         from crank_lang.semantics.arena_provenance import walk
         if fn.attrs["return"].name != "error": return False
-        nodes = list(walk(fn))
-        if len(nodes) > self.RECURSION_LEAF_NODES: return False
-        for n in nodes:
-            if n.kind != "call" or self.ir.call_parts(n)[0] not in self.ir.functions: continue
-            callee = self.ir.functions[self.ir.call_parts(n)[0]]
-            if any(item.kind in {"while", "for"} or item.kind == "call" and self.ir.call_parts(item)[0] in self.ir.functions
-                   for item in walk(callee)):
-                return False
+        cache = self.__dict__.setdefault("_recursion_leaf", {})
+        if fn.value in cache: return cache[fn.value]
         callers = self.function_callers().get(fn.value)
-        return bool(callers) and all(self.cycle_member(name) for name in callers)
-    def function_callers(self):
-        """Callee name -> names of the functions whose bodies call it."""
-        if "_function_callers" not in self.__dict__:
+        found = bool(callers) and all(self.cycle_member(name) for name in callers)
+        if found:
+            nodes = list(walk(fn))
+            found = len(nodes) <= self.RECURSION_LEAF_NODES and not any(
+                n.kind == "call" and self.ir.call_parts(n)[0] in self.ir.functions
+                and not self.loop_free_leaf(self.ir.call_parts(n)[0]) for n in nodes)
+        cache[fn.value] = found
+        return found
+    def loop_free_leaf(self, name):
+        """Whether the program function `name` has no loop and calls no program function."""
+        from crank_lang.semantics.arena_provenance import walk
+        cache = self.__dict__.setdefault("_loop_free_leaf", {})
+        if name not in cache:
+            cache[name] = not any(item.kind in {"while", "for"} or item.kind == "call"
+                                  and self.ir.call_parts(item)[0] in self.ir.functions
+                                  for item in walk(self.ir.functions[name]))
+        return cache[name]
+    def call_graph(self):
+        """(callee -> callers, caller -> callees) over the program functions, one walk each."""
+        if "_call_graph" not in self.__dict__:
             from crank_lang.semantics.arena_provenance import walk
-            found = {}
+            callers, callees = {}, {}
             for caller in self.ir.functions.values():
                 for n in walk(caller):
                     if n.kind == "call" and self.ir.call_parts(n)[0] in self.ir.functions:
-                        found.setdefault(self.ir.call_parts(n)[0], set()).add(caller.value)
-            self._function_callers = found
-        return self._function_callers
+                        callers.setdefault(self.ir.call_parts(n)[0], set()).add(caller.value)
+                        callees.setdefault(caller.value, set()).add(self.ir.call_parts(n)[0])
+            self._call_graph = callers, callees
+        return self._call_graph
+    def function_callers(self):
+        """Callee name -> names of the functions whose bodies call it."""
+        return self.call_graph()[0]
     def cycle_member(self, name):
+        """Whether `name` reaches itself through calls, as reaches_itself."""
         cache = self.__dict__.setdefault("_cycle_member", {})
-        if name not in cache: cache[name] = self.reaches_itself(self.ir.functions[name])
+        if name not in cache:
+            callees = self.call_graph()[1]
+            seen, stack = set(), list(callees.get(name, ()))
+            while stack and name not in seen:
+                callee = stack.pop()
+                if callee not in seen:
+                    seen.add(callee)
+                    stack.extend(callees.get(callee, ()))
+            cache[name] = name in seen
         return cache[name]
     SMALL_LEAF_NODES = 32
     def small_fallible_leaf(self, fn):

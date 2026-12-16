@@ -53,7 +53,14 @@ def _may_lower(node, binding):
 
 def monotone_offsets(fn):
     """Ids of the `i - b` nodes of `fn` whose operands make the check unreachable."""
-    binds = [node for root in fn.children for node in _walk(root) if node.kind == "bind" and node.children]
+    binds, differences = [], []
+    for root in fn.children:
+        for node in _walk(root):
+            if node.kind == "bind" and node.children: binds.append(node)
+            elif (node.kind == "binary" and node.value == "-" and len(node.children) == 2
+                  and all(_name(child) is not None for child in node.children) and _unsigned(node)):
+                differences.append(node)
+    if not differences: return NONE
     mutable = {node.attrs.get("binding"): node for node in binds if node.attrs.get("mutable")}
     immutable = {node.attrs.get("binding"): node for node in binds if not node.attrs.get("mutable")}
     pairs = set()
@@ -66,11 +73,9 @@ def monotone_offsets(fn):
     if not pairs: return NONE
     growing = {counter: not any(_may_lower(root, counter) for root in fn.children) for counter, _ in pairs}
     found = set()
-    for root in fn.children:
-        for node in _walk(root):
-            if node.kind != "binary" or node.value != "-" or len(node.children) != 2 or not _unsigned(node): continue
-            counter, base = (_name(child) for child in node.children)
-            if (counter, base) in pairs and growing[counter]: found.add(id(node))
+    for node in differences:
+        counter, base = (_name(child) for child in node.children)
+        if (counter, base) in pairs and growing[counter]: found.add(id(node))
     return frozenset(found)
 
 
