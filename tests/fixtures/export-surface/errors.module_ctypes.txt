@@ -1,0 +1,120 @@
+"""Python binding of the library lib: generated from its exports, do not edit."""
+import ctypes
+from pathlib import Path
+
+
+def _find():
+    here = Path(__file__).resolve().parent
+    for name in ("module.so", "module.dylib", "module.dll"):
+        if (here / name).is_file(): return str(here / name)
+    raise ImportError(f"no module.so beside {__file__}")
+
+
+_library = ctypes.CDLL(_find())
+
+
+class CrankError(Exception):
+    """A failed call: code is the number that the export returned."""
+    names, messages = {}, {}
+
+    def __init__(self, code):
+        self.code, self.name = code, self.names.get(code)
+        super().__init__(self.messages.get(code) or self.name or f"error code {code}")
+
+
+def _slice(element, value, mutable):
+    """The pointer and count of a slice parameter; a mutable one is written in place, so it needs a writable buffer."""
+    if isinstance(value, ctypes.Array) and value._type_ is element: return value, len(value)
+    size = ctypes.sizeof(element)
+    if mutable or isinstance(value, (bytes, bytearray, memoryview)):
+        view = memoryview(value)
+        if mutable and view.readonly: raise TypeError("a mut slice needs a writable buffer, such as a bytearray")
+        if view.nbytes % size: raise ValueError(f"{view.nbytes} bytes are not a whole number of {element.__name__}")
+        count = view.nbytes // size
+        if not count: return None, 0
+        return ((element * count).from_buffer(value) if mutable else (element * count).from_buffer_copy(view.tobytes())), count
+    values = list(value)
+    return ((element * len(values))(*values) if values else None), len(values)
+
+
+class Span(ctypes.Structure):
+    # lib.crk:3
+    pass
+
+
+Span._fields_ = [("count", ctypes.c_size_t), ("first", ctypes.c_uint8), ("half", ctypes.c_float)]
+assert ctypes.sizeof(Span) == 16, "Span: size"
+assert ctypes.alignment(Span) == 8, "Span: alignment"
+assert getattr(Span, "count").offset == 0, "Span.count: offset"
+assert getattr(Span, "first").offset == 8, "Span.first: offset"
+assert getattr(Span, "half").offset == 12, "Span.half: offset"
+
+
+class ParseError(CrankError):
+    # lib.crk:2
+    names = {1: 'Empty', 2: 'BadDigit', 3: 'TooLarge'}
+    messages = {1: 'DigitError.Empty', 2: 'not a decimal digit', 3: 'the number does not fit'}
+    Empty = 1
+    BadDigit = 2
+    TooLarge = 3
+
+
+class DigitError(CrankError):
+    # lib.crk:1
+    names = {1: 'Empty', 2: 'BadDigit'}
+    messages = {1: 'DigitError.Empty', 2: 'not a decimal digit'}
+    Empty = 1
+    BadDigit = 2
+
+
+_parse_number = getattr(_library, "parse_number")
+_parse_number.argtypes = [ctypes.POINTER(ctypes.c_uint8), ctypes.c_size_t, ctypes.POINTER(ctypes.c_uint32)]
+_parse_number.restype = ctypes.c_int32
+
+
+def parse_number(text):
+    # lib.crk:10
+    text, text_len = _slice(ctypes.c_uint8, text, False)
+    out = ctypes.c_uint32()
+    code = _parse_number(text, text_len, ctypes.byref(out))
+    if code: raise ParseError(code)
+    return out.value
+
+
+_measure = getattr(_library, "measure")
+_measure.argtypes = [ctypes.POINTER(ctypes.c_uint8), ctypes.c_size_t, ctypes.POINTER(Span)]
+_measure.restype = ctypes.c_int32
+
+
+def measure(text):
+    # lib.crk:21
+    text, text_len = _slice(ctypes.c_uint8, text, False)
+    out = Span()
+    code = _measure(text, text_len, ctypes.byref(out))
+    if code: raise ParseError(code)
+    return out
+
+
+_verify = getattr(_library, "verify")
+_verify.argtypes = [ctypes.POINTER(ctypes.c_uint8), ctypes.c_size_t]
+_verify.restype = ctypes.c_int32
+
+
+def verify(text):
+    # lib.crk:26
+    text, text_len = _slice(ctypes.c_uint8, text, False)
+    code = _verify(text, text_len)
+    if code: raise ParseError(code)
+
+
+_even = getattr(_library, "even")
+_even.argtypes = [ctypes.c_int32, ctypes.POINTER(ctypes.c_bool)]
+_even.restype = ctypes.c_int32
+
+
+def even(n):
+    # lib.crk:30
+    out = ctypes.c_bool()
+    code = _even(n, ctypes.byref(out))
+    if code: raise DigitError(code)
+    return out.value

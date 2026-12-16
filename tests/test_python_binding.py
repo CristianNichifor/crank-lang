@@ -76,6 +76,25 @@ print("not reached")
 '''
 
 
+def golden(write=False):
+    """module_ctypes.py of the library of tests/test_c_export_errors.py, and the file that holds it.
+
+    After a change to the generator, regenerate the file and read its diff:
+    python -c "from tests.test_python_binding import golden; golden(write=True)"
+    """
+    from crank_lang.frontend.export_surface import python_binding
+    from tests.test_export_surface import FIXTURES, emitter
+    text, path = python_binding(emitter({'lib.crk': SOURCE}, 'lib.crk').surface), FIXTURES / 'errors.module_ctypes.txt'
+    if write: path.write_text(text)
+    return text, path
+
+
+class GoldenText(unittest.TestCase):
+    def test_module_ctypes_py_matches_the_golden_text(self):
+        text, path = golden()
+        self.assertEqual(text, path.read_text())
+
+
 @unittest.skipUnless(CLANG, 'needs clang')
 class PythonBinding(CExportTestCase):
     def call(self, library, host):
