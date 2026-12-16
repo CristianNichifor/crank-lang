@@ -294,7 +294,10 @@ void *memset(void *dst, int value, __SIZE_TYPE__ n) {
 #if defined(UNI_ALLOC_PROFILE) && !defined(__wasm__)
 /* Opt-in allocation profile (crank profile --alloc). Domain 0 is the system
    heap, 1 is arena blocks. Preprocessed away unless the flag is given. */
-static uni_u64 uni_alloc_profile_counts[2][3], uni_alloc_profile_live, uni_alloc_profile_peak;
+/* One set of counts for the program: a block may be freed by another module's object than made it. */
+UNI_RUNTIME_STORAGE uni_u64 uni_alloc_profile_counts[2][3] UNI_RUNTIME_INIT(= {{0}});
+UNI_RUNTIME_STORAGE uni_u64 uni_alloc_profile_live UNI_RUNTIME_INIT(= 0);
+UNI_RUNTIME_STORAGE uni_u64 uni_alloc_profile_peak UNI_RUNTIME_INIT(= 0);
 static __attribute__((unused)) void uni_alloc_profile_dump(void) {
     const char *path=getenv("UNI_ALLOC_PROFILE_OUT");
     FILE *f=path ? fopen(path,"w") : stderr;
