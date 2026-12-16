@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 from tools.checks.conformance import checked
 from crank_lang.frontend.frontend import Fault, Node
-from crank_lang.interpreter.runtime import Interpreter
+from crank_lang.interpreter.runtime import Interpreter, Result
 from crank_lang.backends.c.backend import build
 from crank_lang.backends.direct_wasm.direct_wasm import build as build_direct
 import test_direct_wasm as scalar
@@ -136,6 +136,48 @@ fn main()->Error!void {
 fn h(k:A)->u64{return 1} fn eq(a:A,b:A)->bool{return a.x==b.x}
 keypolicy AP(A){hash:h,equal:eq}
 fn main(){key_policy_check(AP,B)}""",'E184')
+
+    def test_refused_bucket_push_leaves_the_map_unchanged(self):
+        ir=self.source(POLICY+"""
+fn added(m:mut key_map.Map(i32,i32,IntKey), key:i32)->bool {
+ key_map.add(i32,i32,IntKey,mut m,key,key*10) catch { return false }
+ return true
+}
+fn work()->Error!i32 {
+ mut heap = system_allocator()
+ mut m=try key_map.new(i32,i32,IntKey,mut heap,8)
+ mut i:i32=0
+ while i<6 {
+  let before=key_map.len(i32,i32,IntKey,m)
+  if !added(mut m,i) {
+   assert_eq(key_map.len(i32,i32,IntKey,m),before)
+   assert(!key_map.contains(i32,i32,IntKey,mut m,i))
+   try key_map.add(i32,i32,IntKey,mut m,i,i*10)
+  }
+  assert_eq(key_map.len(i32,i32,IntKey,m),before+1)
+  i+=1
+ }
+ i=0
+ while i<6 { assert_eq(try key_map.get(i32,i32,IntKey,m,i),i*10) i+=1 }
+ return key_map.len(i32,i32,IntKey,m) as i32
+}
+export extern "C" fn probe()->i32 {let n=work() catch -1 assert(live_allocations()==0) return n}
+fn main(){}""")
+        # new pushes its eight buckets first; six keys in eight buckets never rehash,
+        # so every later push is the one that add ends in.
+        for turn in range(9, 15):
+            vm=Interpreter(ir); real_call=vm.call; seen=0
+            def refuse(node):
+                nonlocal seen
+                if vm.checker.call_parts(node)[0]=='buffer_push':
+                    seen+=1
+                    if seen==turn: return Result(error='allocation failed')
+                return real_call(node)
+            vm.call=refuse
+            with self.subTest(turn=turn):
+                self.assertEqual(vm.run('probe'),6)
+                self.assertEqual(seen,15)
+                self.assertEqual(vm.live,0)
 
     def test_set_arena_and_failed_growth_preserve_contents(self):
         ir=self.source('import "core:key_set"\n'+POLICY+"""
