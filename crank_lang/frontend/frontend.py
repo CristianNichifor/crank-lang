@@ -1874,7 +1874,7 @@ class Parser:
             while self.t.text != "}" and self.t.kind != "eof":
                 owner = self.t
                 if owner.text == "_" and self.tokens[self.pos + 1].text == "{":
-                    self.take(); wildcard = self.block(); self.accept(","); wildcard_token = owner
+                    self.take(); wildcard = self.block(); self.accept(","); wildcard_token = (owner.file, owner.line)
                     if self.t.text != "}": raise Fault("E700", "The wildcard arm _ must be the single last arm", owner)
                     break
                 if owner.kind == "number" or owner.text in {"-", "true", "false"}:
@@ -1901,7 +1901,7 @@ class Parser:
             if any("nested" in arm.attrs for arm in arms):
                 arms = self.group_nested_arms(arms, wildcard, borrowed)
             n = Node("match",t,children=[value],attrs={"arms":arms})
-            if wildcard is not None: n.attrs.update({"wildcard": True, "else": wildcard, "wildcard_token": wildcard_token})
+            if wildcard is not None: n.attrs.update({"wildcard": True, "else": wildcard, "wildcard_arm": wildcard_token})
             if borrowed: n.attrs["borrowed"] = True
         elif text == "if":
             self.take()
@@ -2095,7 +2095,7 @@ class Parser:
         while self.t.text != "}" and self.t.kind != "eof":
             token = self.t
             if token.text == "_" and self.tokens[self.pos + 1].text == "{":
-                self.take(); wildcard = self.block(); self.accept(","); rest_arm = token
+                self.take(); wildcard = self.block(); self.accept(","); rest_arm = (token.file, token.line)
                 if self.t.text != "}": raise Fault("E700", "The wildcard arm _ must be the single last arm", token)
                 break
             if token.text in {"true", "false"}:
@@ -2118,7 +2118,8 @@ class Parser:
         chain = wildcard or []
         for token, condition, body in reversed(arms):
             chain = [Node("if", token, children=[condition], attrs={"body": body, "else": chain, "literal_arm": True})]
-            # The arm whose else is the wildcard's body names where that arm stands, for crank test --coverage.
+            # The arm whose else is the wildcard's body names the file and line of that arm, for crank test
+            # --coverage. Not a Token: a walk that asks a value for .kind would take one for a node.
             if rest_arm is not None: chain[0].attrs["rest_arm"] = rest_arm; rest_arm = None
         binding = Node("bind", t, name, [value], {"mutable": False, "type": None})
         return Node("if", t, children=[Node("literal", t, True)],
@@ -3479,7 +3480,7 @@ class Checker(ViewTypes):
                     parent = None; last = body[first]
                     while last.attrs["else"]: parent, last = last, last.attrs["else"][0]
                     if parent is None: body[first:] = [Node("if", last.token, children=[Node("literal", last.token, True)], attrs={"body": last.attrs["body"], "else": []})]
-                    else: parent.attrs["else"] = last.attrs["body"]; parent.attrs["rest_arm"] = last.token
+                    else: parent.attrs["else"] = last.attrs["body"]; parent.attrs["rest_arm"] = (last.token.file, last.token.line)
             for statement in body[first:]:
                 try: self.stmt(statement)
                 except Fault as e: self.diagnostics.append(e.diagnostic)

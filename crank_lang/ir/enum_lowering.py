@@ -78,9 +78,9 @@ def lower_matches(ir, checker=None):
                     # The ownership pass reports a borrowed owner here as a pattern error.
                     if any("bindings" in arm.attrs for arm in node.attrs["arms"]): binding.attrs["field_pattern"] = True
                 branches = []
-                # Where the arm without a test of its own stands (the last one, or the wildcard), for
-                # crank test --coverage: the test before it carries the token as rest_arm.
-                rest_arm = node.attrs.get("wildcard_token")
+                # The file and line of the arm without a test of its own (the last one, or the wildcard), for
+                # crank test --coverage: the test before it carries them as rest_arm.
+                rest_arm = node.attrs.get("wildcard_arm")
                 if node.attrs.get("wildcard"):
                     # The wildcard arm is the rest branch; every variant arm keeps its test.
                     branches = block(node.attrs["else"]) or [Node("if",node.token,children=[Node("literal",node.token,True,attrs={"resolved":BOOL})],attrs={"body":[],"else":[]})]
@@ -106,7 +106,7 @@ def lower_matches(ir, checker=None):
                         # only the failed tests of the arms before it.
                         access.attrs["tag_known"] = "tested" if branches else "rest"
                     if not branches:
-                        rest_arm = arm.token
+                        rest_arm = (arm.token.file, arm.token.line)
                         branches = arm_body
                         # Keep an explicit branch even for an empty final arm.
                         if not branches: branches = [Node("if",arm.token,children=[Node("literal",arm.token,True,attrs={"resolved":BOOL})],attrs={"body":[],"else":[]})]

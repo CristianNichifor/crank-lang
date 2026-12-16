@@ -115,14 +115,15 @@ class Sites:
             self.exits[id(node.children[0])] = self.side(node.token, "exit")
 
     def side(self, token, name):
-        key = (*place(token), name)
+        """token is a Token, or the (file, line) that a lowering kept of one."""
+        key = (*(token if isinstance(token, tuple) else place(token)), name)
         self.branches.add(key)
         return key
 
     def branch(self, body, token, side):
         key = self.side(token, side)
         self.entered[id(body)] = key
-        if side == "arm": self.lines.add(place(token))
+        if side == "arm": self.lines.add(key[:2])
 
 
 class CoverageInterpreter(Interpreter):
