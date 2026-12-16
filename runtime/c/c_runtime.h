@@ -138,7 +138,7 @@ static void uni_run_task(uni_task *task) {
 static void *uni_pool_worker(void *unused) {
     (void)unused;
 #ifdef UNI_WATCH_STACK
-    unsigned char handler_stack[65536];
+    _Alignas(16) unsigned char handler_stack[65536];
     UNI_WATCH_WORKER(handler_stack, sizeof handler_stack);
 #endif
     pthread_mutex_lock(&uni_pool.lock);
