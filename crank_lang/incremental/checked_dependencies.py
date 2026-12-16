@@ -74,7 +74,7 @@ _CHECKED_NODE_ATTRS = frozenset({
     'arena_backing_storage', 'arena_kind', 'owner_provenance', 'binding',
     'live_before', 'live_after', 'deferred_live', 'allocator_effects',
     'owner_effects', 'return_origins', 'arena_return_params',
-    'replaced_arena_roots',
+    'replaced_arena_roots', 'mut_place', 'mut_through',
 })
 _SORTED_CHECKED_NODE_ATTRS = tuple(sorted(_CHECKED_NODE_ATTRS))
 _BINDING_LIST_KEYS = frozenset({

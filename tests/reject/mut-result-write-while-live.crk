@@ -1,0 +1,14 @@
+// expect: E715
+error Error { Missing = "missing" }
+type Pair { left: i64, right: i64 }
+fn slot(items: mut [2]Pair, index: usize) -> Error!mut Pair {
+    if index >= 2 { fail Error.Missing }
+    return mut items[index]
+}
+fn main() -> Error!i32 {
+    mut items = [2]Pair { Pair { left: 1, right: 2 }, Pair { left: 3, right: 4 } }
+    let p = mut try slot(mut items, 0)
+    items[1].right = 5
+    p.left += 1
+    return 0
+}

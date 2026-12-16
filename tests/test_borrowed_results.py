@@ -464,3 +464,29 @@ class BorrowedResultTests(unittest.TestCase):
             let reference=try at(u8,items,0) let copied=reference
             arena_reset(mut space) assert_eq(copied,7 as u8) return
         }''')
+
+    def test_mut_result_writes_in_place_and_pins_its_argument_until_last_use(self):
+        self.compare('''
+            type Pair { left: i64, right: i64 }
+            fn slot(comptime T:Type, items: mut Buffer(T), index: usize) -> Error!mut T {
+                if index >= items.len { fail Error.Missing }
+                return mut items[index]
+            }
+            fn work()->Error!i32 {
+                mut heap = system_allocator()
+                mut items = try buffer_reserve(Pair, mut heap, 2)
+                try buffer_push(mut items, Pair { left: 1, right: 2 })
+                try buffer_push(mut items, Pair { left: 3, right: 4 })
+                let p = mut try slot(Pair, mut items, 1)
+                p.left += 10
+                assert_eq(items[0].left, 1)
+                p.right = p.left * 2
+                items[0].right = 5
+                let q = try slot(Pair, mut items, 0)
+                assert_eq(q.right, 5)
+                assert_eq(items[1].left + items[1].right, 39)
+                let missing = slot(Pair, mut items, 5) catch |e| { return 7 }
+                return 0
+            }
+            export extern "C" fn probe()->i32{let n=work() catch -1 assert_eq(live_allocations(),0) return n}
+        ''', 7)

@@ -1399,6 +1399,8 @@ class Parser:
         if self.t.text == "error" or self.t.text == "fail": raise Fault("E002", f"{self.t.text} is a reserved word", self.t)
         return self.take()
     def typ(self, qualified=True):
+        # Only the success type of a function's own result may be mut (E!mut V).
+        result, self.result_position = getattr(self, "result_position", False), False
         if self.t.text == "!":
             raise Fault("E316", "!T does not exist: a fallible function names its error enum", self.t, NAME_THE_ERROR)
         if self.accept("ref"): return Ty("ref", self.typ())
@@ -1458,7 +1460,11 @@ class Parser:
             while self.accept(","): args.append(self.typ())
             self.expect(")")
             return Ty(name, args=tuple(args))
-        if self.accept("!"): return Ty("error", self.typ(), Ty(name))
+        if self.accept("!"):
+            if result and self.accept("mut"):
+                self.mut_result_parsed = True
+                return Ty("error", Ty("ref", self.typ()), Ty(name))
+            return Ty("error", self.typ(), Ty(name))
         return Ty(name)
     def type_parameters(self):
         parameters = []
@@ -1640,7 +1646,9 @@ class Parser:
             self.expect(")")
             arrow = bool(self.accept("->"))
             mut_return = arrow and bool(self.accept("mut"))
+            self.result_position, self.mut_result_parsed = arrow and not mut_return, False
             ret = self.typ() if arrow else VOID
+            self.result_position = False
             using = self.ident().text if self.accept("using") else None
             constraints, bounds = [], {}
             if self.accept("where"):
@@ -1654,6 +1662,7 @@ class Parser:
             attrs = {"params": params, "return": ret, "using": using, "constraints": constraints}
             if bounds: attrs["bounds"] = bounds
             if mut_return: attrs["mut_return"] = True
+            if self.mut_result_parsed: attrs["mut_result"] = True
             if foreign:
                 attrs.update(foreign=True, foreign_abi="C", c_symbol=name)
                 if self.t.text == "{":
@@ -2285,6 +2294,8 @@ class Checker(ViewTypes):
         self._owned_generic_data = _owned_generic_data
         self.functions, self.records, self.contexts = {}, {}, {}
         self.place_functions = {}
+        # Locals bound with let x = mut to a mut-result call, by id of their Binding.
+        self.writable_results = set()
         self.native_providers = {}
         # Cell element types already reported as E760 where a type was written.
         self.reported_cell_elements = set()
@@ -3100,6 +3111,9 @@ class Checker(ViewTypes):
             dispatcher = self.trait_dispatch.get((tag[0], tag[1])) if tag else None
             if dispatcher is not None and bool(dispatcher.attrs.get("mut_return")) != bool(fn.attrs.get("mut_return")):
                 self.diagnostics.append(Diagnostic("E397", f"{tag[1]} must {'' if dispatcher.attrs.get('mut_return') else 'not '}return mut as its trait declares", fn.token, ""))
+        for fn in self.functions.values():
+            if fn.attrs.get("mut_result") and sum(1 for p in fn.attrs["params"] if p.attrs.get("mutable")) != 1:
+                self.diagnostics.append(Diagnostic("E393", f"{fn.value} returns mut and needs exactly one mut parameter to borrow from", fn.token, ""))
         for fn in [fn for fn in self.functions.values() if fn.attrs.get("mut_return") and fn.children]:
             try: self.place_functions[fn.value] = place_function(self, fn)
             except Fault as error: self.diagnostics.append(error.diagnostic)
@@ -3523,6 +3537,7 @@ class Checker(ViewTypes):
         if root is None or root == "context" or (n.kind == "prefix" and n.value == "mut"):
             self.fail("E122", "A borrow requires a stable local, parameter, or alias place", n)
     def mutable(self, n, owning_ok=False):
+        if self.writes_through_result(n): return
         if n.kind == "cast" and n.attrs.get("raw_mutable"):
             return  # c.mut_slice_from: writable C memory, the unsafe author's contract
         if n.attrs.get('readonly_slice_projection'):
@@ -3563,6 +3578,38 @@ class Checker(ViewTypes):
             self.fail("E110", f"Cannot mutate immutable binding {root!r}", n,
                       "It is a read-only view; change the storage it borrows, or a copy of it." if b.ty.name == "slice"
                       else f"Declare '{root}' with mut instead of let.")
+    def mut_result_place(self, value):
+        """return mut PLACE in a function that returns E!mut V: a place rooted at its one mut parameter.
+        It is lowered as a reference; the caller may write through it (writable_result)."""
+        if value.attrs.get("mut_place"): return
+        if value.kind == "prefix" and value.value == "ref":
+            self.fail("E393", f"{self.current.value} returns mut, so it returns mut PLACE of its mut parameter", value)
+        if value.kind != "prefix" or value.value != "mut": return
+        place = base = value.children[0]
+        while base.kind in {"member", "index"}: base = base.children[0]
+        lent = next(p for p in self.current.attrs["params"] if p.attrs.get("mutable"))
+        if base.kind != "name" or base.value != lent.value:
+            self.fail("E393", f"The returned place must be rooted at the mut parameter {lent.value}", place)
+        value.value = "ref"
+        value.attrs["mut_place"] = True
+    def mut_result_call(self, node):
+        """A call of a function that returns E!mut V, or try of one."""
+        while node.kind == "prefix" and node.value == "try": node = node.children[0]
+        if node.kind != "call": return False
+        fn = self.functions.get(node.attrs.get("callee")) or self.functions.get(node.children[0].value if node.children[0].kind == "name" else None)
+        return fn is not None and bool(fn.attrs.get("mut_result"))
+    def writable_result(self, node):
+        """A value written through: the result of a mut-result call, or a local bound with let x = mut to one."""
+        if node.kind == "name":
+            binding = next((scope[node.value] for scope in reversed(self.scopes) if node.value in scope), None)
+            return binding is not None and id(binding) in self.writable_results
+        return self.mut_result_call(node)
+    def writes_through_result(self, n):
+        place = n
+        while place.kind in {"member", "index", "slice"}: place = place.children[0]
+        if place.kind != "deref" or not self.writable_result(place.children[0]): return False
+        place.attrs["mut_through"] = True  # the backends write through the reference
+        return True
     def check_alias_bind(self, n, init):
         # let a = mut PLACE: a lexically scoped exclusive alias of a stable place.
         if n.attrs["mutable"] or (n.attrs["type"] is not None and not n.attrs.get("alias_mutable")):
@@ -3655,6 +3702,20 @@ class Checker(ViewTypes):
             if n.value in self.integer_params or n.value in self.generics: self.fail("E180", "Cannot shadow a compile-time parameter", n)
             declared = n.attrs["type"]
             init = n.children[0]
+            if n.attrs.get("writable_result") or init.kind == "prefix" and init.value == "mut" and self.mut_result_call(init.children[0]):
+                # let x = mut try f(mut m, ...): a writable reference into m.
+                if n.attrs["mutable"] or declared is not None:
+                    self.fail("E111", "A mutable alias is declared as an untyped let binding", n)
+                if init.kind == "prefix" and init.value == "mut": init = init.children[0]
+                ty = self.expr(init)
+                if ty.name != "ref": self.fail("E151", "Handle the error of a mut result with try or catch first", init)
+                if n.value in self.scopes[-1]: self.fail("E104", f"Duplicate local binding {n.value}", n)
+                n.children[0] = init
+                bound = self.scopes[-1][n.value] = Binding(ty, False)
+                self.writable_results.add(id(bound))
+                n.attrs.update({"resolved": ty, "mut_result": True, "writable_result": True})
+                if self.index_sink is not None: self.index_declaration(n.value, bound, n)
+                return
             if (init.kind == "prefix" and init.value == "mut") or n.attrs.get("alias_mutable"):
                 returned = None
                 call = init.children[0] if init.kind == "prefix" else None
@@ -3687,11 +3748,15 @@ class Checker(ViewTypes):
                 self.index_declaration(n.attrs.get("caught", n.value), bound, n)
             if self.raw_derived_slice(n.children[0]): self.raw_slice_bindings[id(self.scopes[-1][n.value])] = self.scopes[-1][n.value]
             n.attrs["resolved"] = want
+            if want.name == "ref" and self.mut_result_call(init): n.attrs["mut_result"] = True
         elif n.kind == "destructure":
             self.check_destructure(n)
         elif n.kind == "assign":
             left, right = n.children
             ty = self.expr(left, projection_base=True)
+            if ty.name == "ref" and self.writable_result(left):
+                ty = self.read_through(left, ty, owning=True)
+                left.attrs["alias_mut"] = True
             # A plain field reached through an owning element is written in place:
             # no owner is created, dropped or duplicated by the store.
             from crank_lang.semantics.ownership import owns
@@ -3719,6 +3784,7 @@ class Checker(ViewTypes):
             if n.value != "=" and ty.name not in NUMBERS and ty.name not in self.generics: self.fail("E103", "Compound assignment requires numeric operands", n)
             if n.value[:-1] in {"&", "|", "^", "<<", ">>", "%"} and ty.name.startswith("f"): self.fail("E103", "Operator requires integer operands", n)
         elif n.kind == "return":
+            if self.current is not None and self.current.attrs.get("mut_result") and n.children: self.mut_result_place(n.children[0])
             if n.children: self.expect_data(self.ret, n.children[0])
             got = (self.typed_constant(n.children[0], self.ret.elem if self.ret.name == "error" else self.ret)
                    or self.expr(n.children[0], readonly_slice=self.ret.name == "slice" or fallible_view(self.ret))) if n.children else VOID
@@ -3931,6 +3997,10 @@ class Checker(ViewTypes):
 
     def expr(self, n, projection_base=False, readonly_slice=False):
         ty = self._expr(n)
+        if ty.name == "ref" and n.kind == "name" and self.writable_results and self.writable_result(n):
+            # A local bound with let x = mut to a mut result names the stored place.
+            ty = self.read_through(n, ty, owning=True)
+            n.attrs.update({"alias_mut": True, "mut_through": True})
         n.attrs["resolved"] = ty
         if ty.name == "IO" and not projection_base and n.kind == "name" and n.value == "context":
             self.fail("E160", "The bound IO is lent to this function: it cannot be copied, moved or kept", n,
@@ -3959,7 +4029,8 @@ class Checker(ViewTypes):
             from crank_lang.frontend.error_handlers import builtin_result
             return builtin_result(self, n, self.call(n))
         if k == "deref":
-            source = self.expr(n.children[0])
+            # Not expr: a writable result name would be read through a second time.
+            source = n.children[0].attrs["resolved"] = self._expr(n.children[0])
             if source.name != 'ref': self.fail('E172', 'Internal borrowed projection requires a reference', n)
             n.attrs['borrowed_projection'] = True
             return source.elem

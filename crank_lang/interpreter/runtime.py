@@ -104,6 +104,10 @@ class ReadonlyReference:
     def get(self): return self.place.get()
     def __deepcopy__(self, memo): return self
 
+class MutReference(ReadonlyReference):
+    """The result of a function that returns E!mut V: its caller may write through it."""
+    def set(self, value): self.place.set(value)
+
 class SystemAllocator:
     """Opaque process-lifetime authority with no owning cleanup."""
     def __deepcopy__(self, memo): return self
@@ -776,7 +780,7 @@ class Interpreter:
         k = n.kind
         if k == "deref": return self.ref(n).get()
         if k == "prefix" and n.value == "ref":
-            return ReadonlyReference(self.ref(n.children[0]))
+            return (MutReference if n.attrs.get("mut_place") else ReadonlyReference)(self.ref(n.children[0]))
         if k == "literal": return n.value
         if k == "function_ref": return FunctionValue(n.value)
         if k == "static_table":

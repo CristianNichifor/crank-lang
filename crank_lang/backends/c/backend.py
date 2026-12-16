@@ -872,6 +872,8 @@ class CBackend(NativeBoundsFacts):
         return self.expr(index)
     def place(self, n):
         if n.kind == "deref":
+            if n.attrs.get("mut_through"):
+                return f"(*({self.ctype(self.ty(n))} *){self.expr(n.children[0])})"
             return f"(*{self.expr(n.children[0])})"
         if n.kind == "static_table":
             # Read-only data: callers only read through this place.
