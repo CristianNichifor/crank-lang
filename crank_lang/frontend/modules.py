@@ -133,6 +133,11 @@ BASE_DIRECTORY_MODULES = frozenset({"atomic", "drop", "iter"})
 BASE_MODULES = frozenset({"fixed_buffers", "mem", "pool", "views"}) | BASE_DIRECTORY_MODULES
 
 
+def in_bundled_folder(path):
+    """Whether a module file is shipped with the compiler: in base/ or core/, at any depth."""
+    return not _BUNDLED_FOLDERS.isdisjoint(path.parents)
+
+
 def bundled_root(collection, module_path):
     """The bundled directory that serves base:module_path or core:module_path, or None."""
     if collection == "base" and module_path in BASE_DIRECTORY_MODULES: return BUNDLED_CORE.parent / "base"
@@ -277,7 +282,7 @@ def module_owners(entry, imports, roots):
         return None if root is None or project in path.parents and root in (project, *project.parents) else name
     owners, unclear = {entry: place(entry) or PROJECT_COLLECTION}, []
     for importer, spelling, path, token in imports:
-        if path.parent in _BUNDLED_FOLDERS: continue
+        if in_bundled_folder(path): continue
         library = spelling.split(":", 1)[0] if ":" in spelling else owners.get(importer, UNOWNED)
         found = place(path)
         if found is not None and found != library:

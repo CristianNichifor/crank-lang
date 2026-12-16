@@ -101,5 +101,25 @@ class UnsafeScopeTests(unittest.TestCase):
                     self.assertEqual(codes, ["E374"])
 
 
+class BundledFolderTests(unittest.TestCase):
+    def test_nested_bundled_modules_belong_to_no_library(self):
+        from crank_lang.frontend.modules import PROJECT_COLLECTION, _BUNDLED_FOLDERS, module_owners
+        from crank_lang.semantics.host_uses import Libraries, UNOWNED
+        project = ROOT / "examples"
+        entry = project / "main.crk"
+        direct, nested = ROOT / "core" / "bytes.crk", ROOT / "core" / "nested" / "bytes.crk"
+        beside, in_base = ROOT / "core" / "nested" / "helper.crk", ROOT / "base" / "nested" / "atomic.crk"
+        imports = [(entry, "core:bytes", direct, None), (entry, "core:nested/bytes", nested, None),
+                   (nested, "helper", beside, None), (entry, "base:nested/atomic", in_base, None)]
+        owners, unclear = module_owners(entry, imports, {PROJECT_COLLECTION: project})
+        self.assertEqual((owners, unclear), ({str(entry): PROJECT_COLLECTION}, []))
+        libraries = Libraries(owners, _BUNDLED_FOLDERS)
+        for path in (direct, nested, beside, in_base):
+            self.assertIsNone(libraries.owner(str(path)), path)
+        for path in (ROOT / "core.crk", ROOT / "corelike" / "bytes.crk", project / "core" / "bytes.crk"):
+            self.assertEqual(libraries.owner(str(path)), UNOWNED, path)
+        self.assertEqual(libraries.owner(""), UNOWNED)
+
+
 if __name__ == "__main__":
     unittest.main()
