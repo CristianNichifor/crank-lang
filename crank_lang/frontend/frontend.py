@@ -1867,14 +1867,14 @@ class Parser:
             borrowed = self.t.text == "borrow" and self.tokens[self.pos + 1].kind == "id"
             if borrowed: self.take()
             value = self.expr(record=False); self.expect("{"); arms = []
-            wildcard = None
+            wildcard = wildcard_token = None
             if self.t.kind == "number" or self.t.text in {"-", "true", "false"} or (self.t.text == "_" and self.tokens[self.pos + 1].text == "{"):
                 if borrowed: raise Fault("E704", "match borrow requires an enum value", t)
                 return self.literal_match(t, value)
             while self.t.text != "}" and self.t.kind != "eof":
                 owner = self.t
                 if owner.text == "_" and self.tokens[self.pos + 1].text == "{":
-                    self.take(); wildcard = self.block(); self.accept(",")
+                    self.take(); wildcard = self.block(); self.accept(","); wildcard_token = owner
                     if self.t.text != "}": raise Fault("E700", "The wildcard arm _ must be the single last arm", owner)
                     break
                 if owner.kind == "number" or owner.text in {"-", "true", "false"}:
@@ -1901,7 +1901,7 @@ class Parser:
             if any("nested" in arm.attrs for arm in arms):
                 arms = self.group_nested_arms(arms, wildcard, borrowed)
             n = Node("match",t,children=[value],attrs={"arms":arms})
-            if wildcard is not None: n.attrs.update({"wildcard": True, "else": wildcard})
+            if wildcard is not None: n.attrs.update({"wildcard": True, "else": wildcard, "wildcard_token": wildcard_token})
             if borrowed: n.attrs["borrowed"] = True
         elif text == "if":
             self.take()
@@ -2091,11 +2091,11 @@ class Parser:
             return (-literal.value, Node("prefix", token, "-", [literal])) if negative else (literal.value, literal)
         name = f"@match_literal_{t.start}"
         def scrutinee(token): return Node("name", token, name)
-        arms = []; ranges = []; wildcard = None
+        arms = []; ranges = []; wildcard = rest_arm = None
         while self.t.text != "}" and self.t.kind != "eof":
             token = self.t
             if token.text == "_" and self.tokens[self.pos + 1].text == "{":
-                self.take(); wildcard = self.block(); self.accept(",")
+                self.take(); wildcard = self.block(); self.accept(","); rest_arm = token
                 if self.t.text != "}": raise Fault("E700", "The wildcard arm _ must be the single last arm", token)
                 break
             if token.text in {"true", "false"}:
@@ -2118,6 +2118,8 @@ class Parser:
         chain = wildcard or []
         for token, condition, body in reversed(arms):
             chain = [Node("if", token, children=[condition], attrs={"body": body, "else": chain, "literal_arm": True})]
+            # The arm whose else is the wildcard's body names where that arm stands, for crank test --coverage.
+            if rest_arm is not None: chain[0].attrs["rest_arm"] = rest_arm; rest_arm = None
         binding = Node("bind", t, name, [value], {"mutable": False, "type": None})
         return Node("if", t, children=[Node("literal", t, True)],
                     attrs={"body": [binding, *chain], "else": [], "match_scope": True,
@@ -3477,7 +3479,7 @@ class Checker(ViewTypes):
                     parent = None; last = body[first]
                     while last.attrs["else"]: parent, last = last, last.attrs["else"][0]
                     if parent is None: body[first:] = [Node("if", last.token, children=[Node("literal", last.token, True)], attrs={"body": last.attrs["body"], "else": []})]
-                    else: parent.attrs["else"] = last.attrs["body"]
+                    else: parent.attrs["else"] = last.attrs["body"]; parent.attrs["rest_arm"] = last.token
             for statement in body[first:]:
                 try: self.stmt(statement)
                 except Fault as e: self.diagnostics.append(e.diagnostic)

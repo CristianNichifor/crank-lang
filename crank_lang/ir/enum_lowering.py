@@ -78,6 +78,9 @@ def lower_matches(ir, checker=None):
                     # The ownership pass reports a borrowed owner here as a pattern error.
                     if any("bindings" in arm.attrs for arm in node.attrs["arms"]): binding.attrs["field_pattern"] = True
                 branches = []
+                # Where the arm without a test of its own stands (the last one, or the wildcard), for
+                # crank test --coverage: the test before it carries the token as rest_arm.
+                rest_arm = node.attrs.get("wildcard_token")
                 if node.attrs.get("wildcard"):
                     # The wildcard arm is the rest branch; every variant arm keeps its test.
                     branches = block(node.attrs["else"]) or [Node("if",node.token,children=[Node("literal",node.token,True,attrs={"resolved":BOOL})],attrs={"body":[],"else":[]})]
@@ -103,12 +106,14 @@ def lower_matches(ir, checker=None):
                         # only the failed tests of the arms before it.
                         access.attrs["tag_known"] = "tested" if branches else "rest"
                     if not branches:
+                        rest_arm = arm.token
                         branches = arm_body
                         # Keep an explicit branch even for an empty final arm.
                         if not branches: branches = [Node("if",arm.token,children=[Node("literal",arm.token,True,attrs={"resolved":BOOL})],attrs={"body":[],"else":[]})]
                     else:
                         condition = Node("enum_is",arm.token,children=[reference()],attrs={"tag":arm.attrs["tag"],"resolved":BOOL})
                         branches = [Node("if",arm.token,children=[condition],attrs={"body":arm_body,"else":branches})]
+                        if rest_arm is not None: branches[0].attrs["rest_arm"] = rest_arm; rest_arm = None
                 # A scope represented by if(true) keeps hidden bindings inaccessible
                 # to source and lets existing return/break/continue cleanup work.
                 lowered = Node("if",node.token,children=[Node("literal",node.token,True,attrs={"resolved":BOOL})],attrs={"body":[binding,*branches],"else":[],"match_scope":True})

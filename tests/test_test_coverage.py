@@ -13,6 +13,7 @@ from crank_lang.tooling.coverage import ranges
 
 MAIN = "tests/fixtures/coverage/main.crk"
 MATCH = "tests/fixtures/coverage/match.crk"
+ARMS = "tests/fixtures/coverage/arms.crk"
 HELPER = "tests/fixtures/coverage/helper.crk"
 
 
@@ -41,6 +42,17 @@ class CoverageTests(unittest.TestCase):
         self.assertEqual(out.splitlines()[-2:], [
             "coverage: 7/10 lines (70.0%), branches: 2/3",
             f"  {MATCH}: 7/10 (70.0%); not run: 10-11, 17; branches: 2/3; not taken: 10 arm",
+        ])
+
+    def test_every_arm_is_named_by_its_own_line(self):
+        status, out, _ = crank_test("--coverage", file=ARMS)
+        self.assertEqual(status, 0)
+        # Wildcards (7, 25), a last enum arm (16) and the last arm of a covering bool match (33) have
+        # no test of their own; integer, range and bool arms are branches as enum arms are.
+        self.assertEqual(out.splitlines()[-2:], [
+            "coverage: 14/23 lines (60.9%), branches: 5/12",
+            f"  {ARMS}: 14/23 (60.9%); not run: 6-7, 13, 15-17, 25, 33, 38; branches: 5/12; "
+            "not taken: 6 arm, 7 arm, 13 arm, 15 arm, 16 arm, 25 arm, 33 arm",
         ])
 
     def test_json_carries_the_report(self):

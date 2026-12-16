@@ -16,8 +16,8 @@ STATEMENT_KINDS = frozenset({"bind", "destructure", "assign", "return", "expr", 
 
 
 def is_arm_test(node):
-    """A match arm after lowering: an if that tests the tag, with the later arms as its else."""
-    return node.kind == "if" and bool(node.children) and node.children[0].kind == "enum_is"
+    """A match arm after lowering: an if that tests the tag or the literal, with the later arms as its else."""
+    return node.kind == "if" and bool(node.children) and (node.children[0].kind == "enum_is" or bool(node.attrs.get("literal_arm")))
 
 
 def is_branch(node):
@@ -63,9 +63,8 @@ class Sites:
             # The line of an arm runs when the arm is chosen, not when its tag is tested.
             self.arm_tests.add(id(node))
             self.branch(node.attrs["body"], node.token, "arm")
-            rest = node.attrs["else"]
             # The last arm (or the wildcard) has no test of its own: it is what the else holds.
-            if rest and not (len(rest) == 1 and is_arm_test(rest[0])): self.branch(rest, rest[0].token, "arm")
+            if "rest_arm" in node.attrs: self.branch(node.attrs["else"], node.attrs["rest_arm"], "arm")
         elif is_branch(node):
             self.branch(node.attrs["body"], node.token, "then")
             self.branch(node.attrs["else"], node.token, "else")

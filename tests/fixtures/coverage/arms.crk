@@ -1,0 +1,47 @@
+enum Op { Add, Sub, Neg(i32), Halt }
+
+fn weight(op: Op) -> i32 {
+    match op {
+        Op.Add { return 1 }
+        Op.Neg(n) { return n }
+        _ { return 7 }
+    }
+}
+
+fn last(op: Op) -> i32 {
+    match op {
+        Op.Add { return 1 }
+        Op.Sub { return 2 }
+        Op.Neg(n) { return n }
+        Op.Halt {
+            return 4
+        }
+    }
+}
+
+fn classify(byte: u8) -> i32 {
+    match byte {
+        48..=57 { return 1 }
+        95 { return 2 }
+        _ { return 3 }
+    }
+}
+
+fn pick(flag: bool) -> i32 {
+    match flag {
+        true { return 10 }
+        false { return 20 }
+    }
+}
+
+fn main() {
+    print(weight(Op.Add))
+}
+
+test "arms" {
+    assert(weight(Op.Add) == 1)
+    assert(last(Op.Sub) == 2)
+    assert(classify('7') == 1)
+    assert(classify('x') == 3)
+    assert(pick(true) == 10)
+}
