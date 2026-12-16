@@ -2,7 +2,8 @@
 
 Status: proposed 2026-12-16, not built. It extends docs/design/atomics-design.md
 (the single-threaded S1 surface in base/atomic.crk) and section 2.4 of
-docs/design/concurrency-design.md (task loans).
+docs/design/concurrency-design.md, "What may cross a spawn (E300-E307)",
+whose table gives the `mut` and `ref` loan rows and E172.
 
 **Recommendation.** Let every operation of `base:atomic` take `ref Cell(T)`.
 A cell is then the one type whose `ref` allows a change, so several tasks can
@@ -54,9 +55,9 @@ breaks old forms before launch). `crank fix` gets a rule that rewrites
 5. **A record that holds a cell follows the ordinary rules for its other
    fields.** With `ref Pair`, `p.hits` may be stored to and `p.other` may
    only be read. A `ref` to the record is therefore not proof that the record
-   does not change: the optimizer facts for `ref` parameters (read-only,
-   `noalias`) must leave out every type that holds a cell at any depth.
-   `TaskTypes.holds` already answers that question for tasks.
+   does not change, and no backend may tell the optimizer that it is.
+   Section 5.1 lists what the C backend emits today: nothing that has to go
+   for a record that holds a cell, and one cast that has to go for the cell.
 
 ## 4. Task-loan rules
 
@@ -85,6 +86,24 @@ a plain field. That is a logic error the compiler does not look for.
 | direct Wasm | the plain body while the backend has no threads; `iNN.atomic.rmw.*` and `atomic.load/store` once it does. A parallel executor without them is refused, not lowered to a plain access |
 | interpreter | the plain body; tasks run one at a time, so it is the reference result |
 
+### 5.1 What the C backend says about a `ref` parameter today
+
+Found with `rg -n "restrict|noalias|readonly" crank_lang/backends` on
+2c4c2136; line numbers are of crank_lang/backends/c/backend.py.
+
+| Line | What is emitted | For a cell |
+| --- | --- | --- |
+| 488-489 | `restrict` on a `mut` parameter of a scalar type only | not touched: a cell is a record and `ref` never gets it. It must stay that way: no `restrict` for a type that holds a cell |
+| 492-493 | `const T *arg` for a `ref` parameter passed by address (`readonly`) | may stay for a record that holds a cell. `const` on the pointee of a parameter is no promise to Clang: the object is not defined `const`, so a write through a cast is defined |
+| 652 | `atomic_body` casts the storage to `const T *` when the target is `readonly` | **must drop** for store, swap, compare_exchange and wrapping_add: the `__atomic_*` builtins that write refuse a pointer to const. `load` may keep it |
+| 840-842, 956-964, 2422 | `const` pointers for captures, argument addresses and the fields of a task's argument record | may stay, for the reason of line 493 |
+
+No `noalias`, `readonly`, `pure` or `const` function attribute is emitted
+anywhere, so nothing else has to change today. Whatever Clang infers itself
+it infers from bodies that contain the atomic writes, which is sound. The
+rule for later work: a fact of that kind is never emitted for a parameter
+whose type holds a cell at any depth (`TaskTypes.holds` answers that).
+
 The layout does not change: a cell is its value, with the alignment of `T`.
 `i64` and `u64` cells on a 32-bit target need 8-byte alignment for the
 builtins to stay lock-free; the layout pass must give it, or E760 must refuse
@@ -106,15 +125,19 @@ them there.
 The probes a1 to a4 of the F22 task study
 (/tmp/claude-1000/s/177339053671/scratchpad/f22-tasks; copy them to
 tests/ when slice 1 lands, the scratch folder does not last). Each is written
-with today's `mut` forms; the accepted form replaces `mut c` by `c`. Their
-results on today's compiler were not rerun for this document.
+with today's `mut` forms; the accepted form replaces `mut c` by `c`.
+"Today" is the output of `python crank.py check <probe>` on 2c4c2136,
+2026-12-16: all four are refused with E172, at the place named.
 
-| Probe | Program | Required after the change |
-| --- | --- | --- |
-| a1-cell-two-mut | two tasks each `wrapping_add` 100000 times on one cell | compiles; prints 200000 on every run; TSan silent |
-| a2-cell-ref-and-mut | one task stores, one loads, same cell | compiles; TSan silent |
-| a3-cell-readers-caller-stores | two tasks load, the spawner stores inside the scope | compiles; prints true; TSan silent |
-| a4-cell-in-record-two-readers-one-writer-field | one task stores to `p.hits`, another reads `ref Pair` (`hits` and `other`) | compiles; prints 1; TSan silent; `other` stays read-only |
+| Probe | Program | Today | Required after the change |
+| --- | --- | --- | --- |
+| a1-cell-two-mut | two tasks each `wrapping_add` 100000 times on one cell | E172 at 10:43, "Cannot use c while task a has it" | compiles; prints 200000 on every run; TSan silent |
+| a2-cell-ref-and-mut | one task stores, one loads, same cell | E172 at 11:39, "Cannot use c while task a has it" | compiles; TSan silent |
+| a3-cell-readers-caller-stores | two tasks load, the spawner stores inside the scope | E172 at 11:52, "Cannot change or move c while task a reads it" (the two `ref` lends are accepted) | compiles; prints true; TSan silent |
+| a4-cell-in-record-two-readers-one-writer-field | one task stores to `p.hits`, another reads `ref Pair` (`hits` and `other`) | E172 at 12:39, "Cannot use p.hits while task a has it" | compiles; prints 1; TSan silent; `other` stays read-only |
+
+`crank check` prints these errors and exits 0 for all four, which is a
+separate defect of the command and not part of this design.
 
 Written with `mut c` in two tasks, a1 must keep being refused, with a hint
 that names the `ref` form.
@@ -122,8 +145,8 @@ that names the `ref` form.
 ## 8. Slices
 
 1. TSan job and the control of section 6, on a program that is legal today.
-2. The five signatures, the fix rule, and the optimizer-fact exclusion of
-   section 3 rule 5. a1 to a4 pass natively.
+2. The five signatures, the fix rule, and the cast of line 652 (section
+   5.1). a1 to a4 pass natively.
 3. Wasm with threads through C; refusal for direct Wasm with a parallel
    executor.
 4. SPEC.md and docs/design/atomics-design.md updated; the `mut` forms gone.
@@ -132,8 +155,8 @@ that names the `ref` form.
 
 | Risk | Mitigation |
 | --- | --- |
-| `ref` no longer means "does not change" for every type | the exception is one declared type; facts are withheld for any type that holds a cell (section 3 rule 5), with a test that a load is not hoisted out of a loop |
-| a wrong read-only or `noalias` fact on a `ref` parameter miscompiles silently | slice 2 lands the exclusion and its test together with the signatures, not after |
+| `ref` no longer means "does not change" for every type | the exception is one declared type; a test that a load is not hoisted out of a loop while another task stores |
+| a later read-only or `noalias` fact on a `ref` parameter miscompiles silently | none is emitted today (section 5.1); the rule there binds the optimizer-facts work, with a rejection test in slice 2 |
 | users expect a lock: two cells updated "together" | documented in section 4; no API suggests it |
 | `compare_exchange` loops and ABA | `T` is scalar and there are no pointers in safe cells, so ABA cannot free memory; documented |
 | false sharing of cells in one record | not solved here; a later `align` attribute can |
