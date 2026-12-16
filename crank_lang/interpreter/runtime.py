@@ -166,7 +166,10 @@ class RegionData:
         start = index * self.stride
         data = self.staged if not self.published else self.arena.backing
         if self.published: start += self.start
-        return struct.unpack('<' + self.format, bytes(data[start:start+self.stride]))[0]
+        value = struct.unpack('<' + self.format, bytes(data[start:start+self.stride]))[0]
+        # A NaN read through a Python float could come back quieted; its four bytes are its pattern.
+        if self.format == 'f' and value != value: return F32NaN(int.from_bytes(data[start:start+4], 'little'))
+        return value
     def __setitem__(self, index, value):
         if self.released or self.arena.released: raise ValueError('Released region storage')
         if not 0 <= index < self.capacity: raise IndexError(index)
@@ -175,7 +178,8 @@ class RegionData:
             start = index * self.stride
             data = self.staged if not self.published else self.arena.backing
             if self.published: start += self.start
-            data[start:start+self.stride] = struct.pack('<' + self.format, 0 if value is None else value)
+            if isinstance(value, F32NaN): data[start:start+4] = value.bits.to_bytes(4, 'little')
+            else: data[start:start+self.stride] = struct.pack('<' + self.format, 0 if value is None else value)
     def publish(self):
         if self.format is not None:
             for index, value in enumerate(self.staged): self.arena.backing[self.start+index] = value
