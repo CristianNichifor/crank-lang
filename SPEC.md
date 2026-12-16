@@ -2599,6 +2599,29 @@ pointer operation below is **E212** on every other target, with or without an
 - Casting between a pointer and a function or `CFn` is **E377**.
 - `core:` modules declare no `extern "C"` item (**E374**).
 
+### Declarations from a C header: `crank bindgen`
+
+`./crank bindgen HEADER [--match PATTERN] [-o FILE.crk]` reads a C header with
+`clang -Xclang -ast-dump=json -fsyntax-only` and prints the declarations above
+for what the header itself declares: `extern "C" fn` for functions,
+`extern "C" type` with fields for tagged structs, an opaque handle for a struct
+with no definition, `type name = T` for typedefs, and `const` for enum
+constants and for the header's own macros that are one number. Every C pointer
+becomes `NullablePtr` or `NullableMutPtr`. It is a tool run by hand: no build
+runs it, and its output is ordinary source that is committed.
+
+- What has no Crank form is left out and named, in a `// skipped NAME: reason`
+  line and on stderr: unions, bit fields, structs with no tag, variable
+  arguments, `static` and `inline` functions, `long double`, `char` by
+  value, arrays with no length, and each function that needs one of them.
+  Only a 64-bit Linux target is read; another is an error.
+- The output starts with a provenance comment: the header's path and SHA-256,
+  the same for each project header it includes, the Clang version, the target,
+  the flags and the pattern.
+- `./crank bindgen --check FILE.crk` regenerates from what that comment records
+  and compares the text; a difference is **E324** and exit status 1. A header
+  path given too replaces the recorded one.
+
 ## Function values (slice 1: non-capturing)
 
 `fn(P1, ..., Pn) -> R` is the type of a non-capturing function value; `-> R`
