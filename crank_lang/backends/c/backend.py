@@ -3574,10 +3574,12 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
     if target in {"wasm", "both"}:
         if wasm_memory_pages is None and wasm_limit is None:
             (output / MEMORY_ARTIFACT).unlink(missing_ok=True)
+    # Before module.d: a make rule names the folders of this machine, and build.json names none.
+    artifacts = with_build_facts(artifacts)
     if outside:
         (output / "module.d").write_text(dependencies)
         artifacts.append(output / "module.d")
-    return with_build_facts(artifacts), manifest
+    return artifacts, manifest
 
 
 def _build_emitted_native(emitter, source, manifest, output, *, native_artifact,

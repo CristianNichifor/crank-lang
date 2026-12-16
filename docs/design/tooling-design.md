@@ -279,9 +279,9 @@ link command, the hardening record, and the SHA-256 of every module read and fil
 has sorted keys, no time and no folder of the machine, so two release builds in two folders
 write the same bytes (`tests/test_build_facts.py`). `module.ir.json` names a source file as the
 facts do (`part.crk`, `core:bytes.crk`), so it has a digest too. The inputs include the files of
-`runtime/c` that the program's C holds. The linker's job count is left out. Two digests still
-follow the folder: `module.c` of a debug build, and `module.d` of a static library, which is a
-make rule over real paths. Still open: the lock digest and
+`runtime/c` that the program's C holds. The linker's job count is left out. `module.d` of a static library is a
+make rule over real paths, so it has no digest; `module.c` of a debug build still names source
+folders, and its digest follows them. Still open: the lock digest and
 `locked` (T-7), a digest of the compiler's own sources for an edited checkout (today only
 `-dirty`), Wasm and freestanding builds, `--reproduce-check` and E817.
 

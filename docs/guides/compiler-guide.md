@@ -621,8 +621,9 @@ measure different costs.
   record, and the SHA-256 of every source module read (`core:` and `base:` included) and
   of every file written. Keys are sorted and it holds no time and no folder, so the same
   compiler, Clang, sources and options write the same bytes anywhere. The inputs also list
-  the files of `runtime/c` that the program holds, as `runtime:c_runtime.h`. A debug
-  `module.c` and the `module.d` of a static library name folders, so their digests follow them.
+  the files of `runtime/c` that the program holds, as `runtime:c_runtime.h`. The make
+  rule `module.d` names real folders and has no digest; a debug `module.c` names source
+  folders, so its digest follows them.
 
 `--emit c` writes only `module.c`, `module.h` and the dependency file `module.d`, and
 `--native-artifact static` writes `libmodule.a`, for the build system of another

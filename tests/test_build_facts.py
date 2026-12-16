@@ -39,12 +39,17 @@ class BuildFactsTests(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name).resolve()
 
-    def test_a_static_library_has_digests_of_its_archive_and_make_rule(self):
+    def test_a_static_library_writes_the_same_bytes_in_two_folders(self):
         library = {"main.crk": 'export extern "C" fn four(n: i32) -> i32 { return n + n + n + n }\n'}
         output, facts = self.build("a", library, native_artifact="static")
+        second, _ = self.build("zz/second", library, native_artifact="static")
+        self.assertEqual((output / BUILD_FACTS).read_bytes(), (second / BUILD_FACTS).read_bytes())
         self.assertEqual(facts["link"], {})
-        for name in ("libmodule.a", "module.d", "module.ir.json"):
+        for name in ("libmodule.a", "module.ir.json"):
             self.assertEqual(facts["outputs"][name], digest_file(output / name))
+        # The make rule names real folders, so it has no digest.
+        self.assertTrue((output / "module.d").is_file())
+        self.assertNotIn("module.d", facts["outputs"])
 
     def build(self, name, files=FILES, **options):
         """One release program built in its own folder; returns the output folder and the parsed facts."""
