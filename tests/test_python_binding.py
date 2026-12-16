@@ -53,10 +53,10 @@ TRAPS = 'export extern "C" fn pick(data: []u8, index: usize) -> u8 { return data
 TRAPS_HOST = '''import sys
 sys.path.insert(0, sys.argv[1])
 import module_ctypes as module
-module.on_trap(lambda report: print("took", type(report).__name__, len(report) > 0, flush=True))
+module.on_trap(lambda report: print(report.split(": ", 1)[1], flush=True))
 print(module.pick(b"ab", 1), flush=True)
 module.on_trap(None)
-module.on_trap(lambda report: print("took", type(report).__name__, len(report) > 0, flush=True))
+module.on_trap(lambda report: print(report.split(": ", 1)[1], flush=True))
 module.pick(b"ab", 2)
 print("not reached")
 '''
@@ -89,7 +89,7 @@ class PythonBinding(CExportTestCase):
         self.build(TRAPS)
         done = subprocess.run([sys.executable, self.source(TRAPS_HOST, 'host.py'), self.out], capture_output=True, text=True)
         self.assertNotEqual(done.returncode, 0)
-        self.assertEqual(done.stdout.splitlines(), ['98', 'took str True'], done.stderr)
+        self.assertEqual(done.stdout.splitlines(), ['98', 'error[R004]: Index 2 is outside 0..1'], done.stderr)
 
     def test_a_name_of_the_binding_itself_gives_way(self):
         host = 'import sys\nsys.path.insert(0, sys.argv[1])\nimport module_ctypes as module\nprint(module.ctypes_(4), module.find(5))\n'
