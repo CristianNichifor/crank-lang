@@ -302,5 +302,6 @@ value, arrays with no length, and every function that needs one of these.
 function needs comes along. The output starts with the header's path and SHA-256,
 the same for each project header it includes, the Clang version, the target,
 the flags and the pattern. `./crank bindgen --check FILE.crk` regenerates from
-what `FILE.crk` records and exits 1 with **E324** when the text differs; run it
-from the same folder, since the recorded path is relative to it.
+what `FILE.crk` records and exits 1 with **E324** when the text differs. The
+recorded paths are relative to the folder of `FILE.crk`, so the check runs from
+anywhere and on any machine with the same layout.

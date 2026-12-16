@@ -104,8 +104,17 @@ class BindgenTest(unittest.TestCase):
             header.write_text(header.read_text() + 'int demo_added(int x);\n')
             self.assertEqual(crank('bindgen', '--check', str(out)).returncode, 1)
 
-    def test_header_path_is_relative_to_the_project(self):
+    def test_header_path_is_relative_to_the_generated_file(self):
         self.assertIn('// header: tests/fixtures/bindgen/demo.h sha256 ', crank('bindgen', str(HEADER)).stdout)
+        with tempfile.TemporaryDirectory() as folder:
+            header, out = Path(folder) / 'include/demo.h', Path(folder) / 'vendor/demo/demo.crk'
+            header.parent.mkdir(); out.parent.mkdir(parents=True)
+            header.write_text(HEADER.read_text())
+            self.assertEqual(crank('bindgen', str(header), '-o', str(out)).returncode, 0)
+            self.assertIn('// header: ../../include/demo.h sha256 ', out.read_text())
+            self.assertEqual(crank('bindgen', '--check', str(out)).returncode, 0)  # run from another folder
+            header.write_text(HEADER.read_text() + 'int demo_added(int x);\n')
+            self.assertEqual(crank('bindgen', '--check', str(out)).returncode, 1)
 
     def test_output_builds_against_the_header_and_calls_c(self):
         # --foreign-header compares every generated prototype and layout with the real header (E213).

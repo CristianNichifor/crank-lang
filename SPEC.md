@@ -2605,7 +2605,9 @@ pointer operation below is **E212** on every other target, with or without an
 `clang -Xclang -ast-dump=json -fsyntax-only` and prints the declarations above
 for what the header itself declares: `extern "C" fn` for functions,
 `extern "C" type` with fields for tagged structs, an opaque handle for a struct
-with no definition, `type name = T` for typedefs, and `const` for enum
+with no definition, `type name = T` for typedefs, a capitalised alias
+(`type DemoPoint = demo_point`) for a record whose tag starts in lower case, so
+that a record literal can name it, and `const` for enum
 constants and for the header's own macros that are one integer. Every C pointer
 becomes `NullablePtr` or `NullableMutPtr`. It is a tool run by hand: no build
 runs it, and its output is ordinary source that is committed.
@@ -2616,7 +2618,8 @@ runs it, and its output is ordinary source that is committed.
   number (a constant is never a float, E705), `long double`, `char` by
   value, arrays with no length, and each function that needs one of them.
   Only a 64-bit Linux target is read; another is an error.
-- The output starts with a provenance comment: the header's path and SHA-256,
+- The output starts with a provenance comment: the header's path, relative to
+  the folder of the generated file, and SHA-256,
   the same for each project header it includes, the Clang version, the target,
   the flags and the pattern.
 - `./crank bindgen --check FILE.crk` regenerates from what that comment records
