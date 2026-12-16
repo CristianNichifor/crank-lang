@@ -26,7 +26,7 @@ class NativeLTOTests(unittest.TestCase):
         self.compile(optimize=True)
         for mode in ("thin", "full"):
             with self.subTest(mode=mode):
-                self.assertEqual(len(self.compile(optimize=True, native_lto=mode)), 4)
+                self.assertEqual(len(self.compile(optimize=True, native_lto=mode)), 5)
                 self.assertIn("-flto=" + mode, self.report["command"])
                 self.assertIn("binary", self.report["link"]["linker"])
                 self.execute(22)
@@ -36,7 +36,7 @@ class NativeLTOTests(unittest.TestCase):
         self.assertEqual(self.compile(optimize=True, native_lto="thin"), [])
         self.dep.write_text('export fn twice(n:i64)->i32{return (n*2) as i32}')
         self.main.write_text('import dep.{twice}\nfn main()->i32{return twice(11 as i64)}')
-        self.assertEqual(len(self.compile(optimize=True, native_lto="thin")), 4)
+        self.assertEqual(len(self.compile(optimize=True, native_lto="thin")), 5)
         self.execute(22)
 
     def test_lto_flags_do_not_reach_wasm_and_debug_flags_remain(self):
@@ -66,7 +66,7 @@ class NativeLTOTests(unittest.TestCase):
         def changed_linker(path):
             return "changed-linker-content" if Path(path).resolve() == linker.resolve() else digest_file(path)
         with patch("crank_lang.backends.c.native_build.digest_file", side_effect=changed_linker):
-            self.assertEqual(len(self.compile(optimize=True, native_lto="thin")), 4)
+            self.assertEqual(len(self.compile(optimize=True, native_lto="thin")), 5)
             self.assertEqual(self.compile(optimize=True, native_lto="thin"), [])
         self.execute(22)
 
@@ -85,7 +85,7 @@ class NativeLTOTests(unittest.TestCase):
             with self.assertRaises(subprocess.CalledProcessError):
                 build(self.checker(), self.output, target="both", native_lto="thin")
         self.assertEqual(snapshot(), before)
-        self.assertEqual(len(self.compile(target="both", native_lto="thin")), 4)
+        self.assertEqual(len(self.compile(target="both", native_lto="thin")), 5)
         self.assertEqual(self.compile(native_lto="thin"), [])
 
     def test_thin_link_reuses_cached_backends_of_unchanged_modules(self):
@@ -322,7 +322,7 @@ class DefaultReleaseLTOTests(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("ld.lld"), "LLD required")
     def test_auto_release_links_thin_with_the_persistent_cache(self):
-        self.assertEqual(len(self.compile(optimize=True, native_lto="auto")), 4)
+        self.assertEqual(len(self.compile(optimize=True, native_lto="auto")), 5)
         self.assertIn("-flto=thin", self.report["command"])
         self.assertTrue(native_build.thinlto_cache_directory(self.output).is_dir())
         self.execute(22)
@@ -330,13 +330,13 @@ class DefaultReleaseLTOTests(unittest.TestCase):
 
     def test_auto_release_without_lld_compiles_one_unit(self):
         with patch("crank_lang.backends.c.native_build.release_thinlto_linker", return_value=None):
-            self.assertEqual(len(self.compile(optimize=True, native_lto="auto")), 1)
+            self.assertEqual(len(self.compile(optimize=True, native_lto="auto")), 2)
         self.assertFalse(any(arg.startswith("-flto") for arg in self.report["command"]))
         self.assertFalse(native_build.thinlto_cache_directory(self.output).exists())
         self.execute(22)
 
     def test_auto_debug_and_wasm_builds_do_not_use_lto(self):
-        self.assertEqual(len(self.compile(native_lto="auto")), 4)
+        self.assertEqual(len(self.compile(native_lto="auto")), 5)
         self.assertIn("-O0", self.report["command"])
         self.assertFalse(any(arg.startswith("-flto") for arg in self.report["command"]))
         build(self.checker(), self.root / "wasm", target="wasm", optimize=True, native_lto="auto")

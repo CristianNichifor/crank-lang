@@ -48,7 +48,7 @@ class NativeIncrementalTests(unittest.TestCase):
 
     def test_unchanged_reuses_real_objects_body_edit_rebuilds_only_its_module(self):
         first = self.compile()
-        self.assertEqual(len(first), 4)  # runtime, two source modules, entry
+        self.assertEqual(len(first), 5)  # runtime, two source modules, entry, stack watch
         self.assertTrue(all("-fPIC" in command for command in first))
         original = self.units()
         self.assertEqual(self.compile(), [])
@@ -65,8 +65,8 @@ class NativeIncrementalTests(unittest.TestCase):
         self.dep.write_text('export fn twice(n:i64)->i32 {return (n * 2) as i32}')
         self.main.write_text('import dep.{twice}\nfn main()->i32 {return twice(11 as i64)}')
         self.assertEqual(len(self.compile()), 2)  # not the runtime and the entry
-        # A release build without LTO compiles the whole program as one unit.
-        self.assertEqual(len(self.compile(optimize=True)), 1)
+        # A release build without LTO compiles the program as one unit, beside the stack watch.
+        self.assertEqual(len(self.compile(optimize=True)), 2)
         self.assertEqual(self.compile(optimize=True), [])
         self.execute(22)
 
@@ -74,13 +74,13 @@ class NativeIncrementalTests(unittest.TestCase):
         self.compile()
         identity = native_build.tool_identity(shutil.which("clang"))
         with patch("crank_lang.backends.c.native_build.tool_identity", return_value={**identity, "target": "changed"}):
-            self.assertEqual(len(self.compile()), 4)
+            self.assertEqual(len(self.compile()), 5)
         self.assertEqual(self.compile(), [])
         real_dependencies = native_build.dependency_identity
         def changed_dependencies(command, header):
             return real_dependencies(command, header) + [("toolchain-header", "changed")]
         with patch("crank_lang.backends.c.native_build.dependency_identity", side_effect=changed_dependencies):
-            self.assertEqual(len(self.compile()), 4)
+            self.assertEqual(len(self.compile()), 5)
 
     def test_tool_identity_overlaps_dependency_scan(self):
         started = threading.Event()
@@ -94,7 +94,7 @@ class NativeIncrementalTests(unittest.TestCase):
             return real_dependencies(command, header)
         with patch("crank_lang.backends.c.native_build.tool_identity", side_effect=identity), \
                 patch("crank_lang.backends.c.native_build.dependency_identity", side_effect=dependencies):
-            self.assertEqual(len(self.compile()), 4)
+            self.assertEqual(len(self.compile()), 5)
         self.assertEqual(self.compile(), [])
         self.execute(22)
 
@@ -134,10 +134,10 @@ class NativeIncrementalTests(unittest.TestCase):
             emitter.native_header += f'#include "{header}"\n'
             return result
         with patch.object(CBackend, "generate", with_header):
-            self.assertEqual(len(self.compile()), 4)
+            self.assertEqual(len(self.compile()), 5)
             self.assertEqual(self.compile(), [])
             header.write_text("#define EXTERNAL_HEADER_VERSION 2\n")
-            self.assertEqual(len(self.compile()), 4)
+            self.assertEqual(len(self.compile()), 5)
             self.assertEqual(self.compile(), [])
 
     def slow_compiler(self, slow):
@@ -191,7 +191,7 @@ class NativeIncrementalTests(unittest.TestCase):
 
     def test_staged_mixed_target_builds_reuse_the_persistent_native_cache(self):
         build(self.checker(), self.output, target="wasm", wasm_memory_pages=3)
-        self.assertEqual(len(self.compile(target="both")), 4)
+        self.assertEqual(len(self.compile(target="both")), 5)
         binaries = {name: (self.output / name).read_bytes() for name in ("program", "module.so")}
         build(self.checker(), self.output, target="wasm", wasm_memory_pages=3)
         self.assertEqual(self.compile(target="both"), [])
