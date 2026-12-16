@@ -53,7 +53,48 @@ fn main() {
 STORED_EXPECTED = ["2139095041", "2139095041", "4286578689", "4286578689", "2139095041", "2139095041", "2139095041"]
 
 
+# The same NaN as an enum payload and as a capture of a borrowed and of an arena closure.
+CARRIED = """import "base:mem"
+enum Cell { Empty, Full(f32) }
+fn bits_of(cell: Cell) -> u32 {
+    match cell {
+        Cell.Empty { return 0 }
+        Cell.Full(value) { return f32_to_bits(value) }
+    }
+}
+fn call(read: ref fn() -> u32) -> u32 { return read() }
+fn reader(space: mut Arena, value: f32) -> mem.ArenaError!own fn(u32) -> u32 {
+    let made = closure_in(mut space, fn[copy value](extra: u32) -> u32 { return f32_to_bits(value) + extra })
+    return try move made
+}
+fn held(value: f32) -> mem.ArenaError!u32 {
+    mut heap = system_allocator()
+    mut space = try arena(mut heap, 64)
+    let read = try reader(mut space, value)
+    return read(0)
+}
+fn main() {
+    let signalling: f32 = f32_from_bits(2139095041 as u32)
+    let cell = Cell.Full(signalling)
+    print(bits_of(cell))
+    print(call(fn[copy signalling]() -> u32 { return f32_to_bits(signalling) }))
+    print(held(signalling) catch 0)
+}
+"""
+
+
 class FloatBitsTests(unittest.TestCase):
+    def test_a_carried_signalling_nan_keeps_its_bits(self):
+        # Also the arena provenance pass, which only runs where a program holds an arena.
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "carried.crk"
+            source.write_text(CARRIED)
+            for backend in ("interpreter", "native", "wasm", "direct-wasm"):
+                with self.subTest(backend=backend):
+                    result = subprocess.run([sys.executable, str(ROOT / "crank"), "run", "--backend", backend, str(source)],
+                                            capture_output=True, text=True, check=True, timeout=300)
+                    self.assertEqual(result.stdout.splitlines()[:3], ["2139095041"] * 3)
+
     def test_a_stored_signalling_nan_keeps_its_bits(self):
         with tempfile.TemporaryDirectory() as directory:
             source = Path(directory) / "stored.crk"
