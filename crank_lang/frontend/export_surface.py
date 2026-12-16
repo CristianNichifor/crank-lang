@@ -234,7 +234,7 @@ def cxx_header(surface):
 _WIT_NUMBERS = {"i8": "s8", "i16": "s16", "i32": "s32", "i64": "s64", "u8": "u8", "u16": "u16", "u32": "u32", "u64": "u64",
                 "usize": "u64", "f32": "f32", "f64": "f64", "bool": "bool"}  # usize is 64 bits wide in a Wasm export (HOST-ABI.md)
 _WIT_KEYWORDS = frozenset("use type resource func record enum flags variant static interface world import export package include as from "
-                          "with constructor async bool s8 s16 s32 s64 u8 u16 u32 u64 f32 f64 char string list option result tuple "
+                          "with constructor async map union bool s8 s16 s32 s64 u8 u16 u32 u64 f32 f64 char string list option result tuple "
                           "future stream own borrow".split())
 WIT_FLAT_PARAMETERS = 16  # more core values than this and the canonical ABI passes the parameters through memory
 
