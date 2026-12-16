@@ -95,6 +95,27 @@ fn main() {
             evidence = json.loads((folder / 'module.freestanding.json').read_text())
             self.assertEqual((evidence['undefined_symbols'], evidence['trap_instructions']), ([], 0))
 
+    def test_a_propagated_failure_builds_without_a_trap(self):
+        text = '''import "core:number"
+fn narrow(x: i64) -> number.Error!u8 { return try int.convert(u8, x) }
+fn both(x: i64, y: u64) -> number.Error!i32 {
+    let a = try narrow(x)
+    let b = try int.convert(i32, y)
+    return int.wrapping_add(a as i32, b)
+}
+export extern "C" fn summed(x: i64, y: u64) -> i32 { return both(x, y) catch -1 }
+'''
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / 'free.crk'
+            source.write_text(text)
+            folder = Path(directory) / 'out'
+            result = subprocess.run([sys.executable, str(ROOT / 'crank'), 'build', str(source), '-o', str(folder),
+                                     '--target', 'native', '--profile', 'freestanding', '--no-trap'],
+                                    capture_output=True, text=True, timeout=120)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            evidence = json.loads((folder / 'module.freestanding.json').read_text())
+            self.assertEqual((evidence['undefined_symbols'], evidence['trap_instructions']), ([], 0))
+
     def test_rejects_what_is_not_an_integer(self):
         cases = {'int.convert(f64, 1)': 'E380', 'int.convert(u8, 1.5)': 'E380', 'int.convert(bool, 1)': 'E380',
                  'int.convert(u8, true)': 'E380', 'int.convert(1, 1)': 'E380', 'int.convert(u8)': 'E108'}
