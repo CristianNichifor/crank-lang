@@ -7,7 +7,7 @@ fn poke(p: ref Pair) {
     p.other = 2
 }
 fn main() {
-    mut p = Pair { hits: atomic.cell(i64, 0), other: 1 }
+    let p = Pair { hits: atomic.cell(i64, 0), other: 1 }
     poke(p)
     print(p.other)
 }

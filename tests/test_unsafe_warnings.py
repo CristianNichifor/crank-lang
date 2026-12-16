@@ -40,12 +40,12 @@ class UnusedUnsafeTest(unittest.TestCase):
                      "atomic.store(u32, flag, 7, atomic.Order.release)",
                      "print(atomic.wrapping_add(u32, flag, 1, atomic.Order.acq_rel))"):
             with self.subTest(call=call):
-                source = ('import "base:atomic"\n\nfn main() {\n    mut flag = atomic.cell(u32, 0)\n'
+                source = ('import "base:atomic"\n\nfn main() {\n    let flag = atomic.cell(u32, 0)\n'
                           '    unsafe {\n        ' + call + '\n    }\n}\n')
                 self.assertEqual(warnings_of(source), [])
 
     def test_unsafe_around_a_safe_atomic_ordering_warns(self):
-        source = ('import "base:atomic"\n\nfn main() {\n    mut flag = atomic.cell(u32, 0)\n'
+        source = ('import "base:atomic"\n\nfn main() {\n    let flag = atomic.cell(u32, 0)\n'
                   '    unsafe {\n        print(atomic.load(u32, flag, atomic.Order.seq_cst))\n    }\n}\n')
         self.assertEqual(warnings_of(source), ["W370"])
 
