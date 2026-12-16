@@ -2996,6 +2996,40 @@ storage. They have no mutable slice and cannot be held in a local while others
 move, so it exchanges them with `buffer_swap`: none is copied or dropped. It is
 not stable.
 
+## Float sum and dot library
+
+`core:float` adds up `f32` or `f64` slices in one fixed order, so the result has
+the same bits on every backend and Clang may still vectorise the loop without
+reassociating:
+
+```
+float.sum(comptime T: Type, items: []T) -> T
+float.dot(comptime T: Type, left: []T, right: []T) -> T
+```
+
+The order is part of the contract, for `n` elements:
+
+- `n > 128`: split at `half = n / 16 * 8` (half of `n`, rounded down to a
+  multiple of eight). The result is the sum of the first `half` elements plus
+  the sum of the rest, each in this same order.
+- `n <= 128`, a run: eight lanes start at `0.0`; lane `j` adds
+  `items[8k + j]` for each full block `k` of eight, in rising `k`. The lanes
+  are then added as `((a0 + a1) + (a2 + a3)) + ((a4 + a5) + (a6 + a7))`, and
+  the last `n % 8` elements are added to that total from left to right.
+
+The tree over runs is balanced, so the rounding error grows with `log n`
+rather than `n`.
+`dot` uses the same order over the products `left[k] * right[k]`; each
+product is rounded before it is added, never fused. It traps unless the two
+lengths match.
+
+An empty slice gives `0.0`. Because a lane starts at `+0.0`, a sum of only
+`-0.0` elements is `+0.0`. The result generally differs from a left-to-right
+loop in the last bits. Nothing allocates. `T` is `f32` or `f64`, the two
+types that implement `float.Float`; any other is E223 at the call
+(`tests/reject/core-float-not-float.crk`). Cases: `examples/core-float.crk`,
+`tests/test_core_float.py`.
+
 ## Configuration reference library
 
 `core.config.parse(allocator: mut Allocator, input: []u8) -> mem.Error!ParseResult` demonstrates library composition

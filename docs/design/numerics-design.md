@@ -181,6 +181,10 @@ where the order is in the source.
 loop keeps its order, so Clang does not vectorise it. A library `sum` and `dot`
 over float slices in a fixed pairwise order give the same bits on all four
 backends and still vectorise. Measured first (B6) before they are added.
+Built as `core:float` (`float.sum(T, items)`, `float.dot(T, left, right)`): a
+balanced tree over runs of at most 128 elements, each run eight lanes joined
+by a fixed tree, then its tail in order; SPEC.md "Float sum and
+dot library" states the order.
 
 **F3. `base:float` holds the operations IEEE defines exactly**, so all four
 backends agree bit for bit: `float.sqrt`, `float.abs`, `float.floor`,

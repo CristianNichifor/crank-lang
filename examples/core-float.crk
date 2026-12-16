@@ -1,0 +1,44 @@
+module tests.core_float_driver
+
+// Reads records of a u32 count n and n pairs of u32 (little endian). A pair
+// (high, low) is the f64 (high - 2^31) / ((low & 0xffff) + 1). For each record
+// prints the bits of float.sum, float.dot of the two halves, and the same two for
+// the values narrowed to f32.
+import "core:float"
+import "base:mem"
+import "core:io"
+
+error Error { include mem.Error, include io.Error }
+
+fn report() -> Error!void using IO {
+    mut heap = system_allocator()
+    let input = try io.read_all(mut heap)
+    let bytes = input[0..input.len]
+    mut at: usize = 0
+    while at + 4 <= bytes.len {
+        let n = load_le(bytes, u32, at) as usize
+        at += 4
+        mut wide = try buffer(f64, mut heap, n)
+        mut narrow = try buffer(f32, mut heap, n)
+        mut k: usize = 0
+        while k < n {
+            let high = load_le(bytes, u32, at) as f64 - 2147483648.0
+            let low = (load_le(bytes, u32, at + 4) & 65535) as f64 + 1.0
+            wide[k] = high / low
+            narrow[k] = (high / low) as f32
+            at += 8
+            k += 1
+        }
+        let half = n / 2
+        print(f64_to_bits(float.sum(f64, wide)))
+        print(f64_to_bits(float.dot(f64, wide[0..half], wide[half..half * 2])))
+        print(f32_to_bits(float.sum(f32, narrow)))
+        print(f32_to_bits(float.dot(f32, narrow[0..half], narrow[half..half * 2])))
+    }
+}
+
+fn main(host: Host) -> Error!void {
+    with IO = stdio(host) {
+        try report()
+    }
+}

@@ -1,0 +1,9 @@
+// expect: E223
+import "core:float"
+import "base:mem"
+
+fn main() -> mem.Error!void {
+    mut heap = system_allocator()
+    let counts = try buffer(i32, mut heap, 4)
+    print(float.sum(i32, counts))
+}
