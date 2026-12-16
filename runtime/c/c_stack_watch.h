@@ -176,6 +176,10 @@ __attribute__((visibility("hidden"))) void uni_watch_stack(int replace) {
 __attribute__((visibility("hidden"))) void uni_watch_worker(void *memory, unsigned long size) {
     if (uni_stack_watched) uni_stack_handler_on(memory, size);
 }
+#elif defined(_MSC_VER) && !defined(__clang__)
+/* Ahead of c_runtime.h, which is where MSVC learns the attribute spelling. */
+void uni_watch_stack(int replace) { (void)replace; }
+void uni_watch_worker(void *memory, unsigned long size) { (void)memory; (void)size; }
 #else
 __attribute__((visibility("hidden"))) void uni_watch_stack(int replace) { (void)replace; }
 __attribute__((visibility("hidden"))) void uni_watch_worker(void *memory, unsigned long size) { (void)memory; (void)size; }

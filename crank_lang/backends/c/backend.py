@@ -1673,8 +1673,13 @@ class CBackend(NativeBoundsFacts):
             wide, bits = ("unsigned __int128", 64) if element == "u64" else ("uni_u64", 32)
             if element == "u64": self.helpers.add(WIDE_MULTIPLY)
             result = self.temporary(ty, f"({self.ctype(ty)}){{0}}")
+            if element == "u64":  # MSVC has no 128-bit type; see UNI_MSVC in c_runtime.h.
+                self.line("#ifdef UNI_MSVC")
+                self.line(f"{result}.f_low = uni_msvc_mul_wide({values[0]}, {values[1]}, &{result}.f_high);")
+                self.line("#else")
             self.line(f"{{ {wide} product = ({wide}){values[0]} * {values[1]}; {result}.f_low = ({CTYPES[element]})product; "
                       f"{result}.f_high = ({CTYPES[element]})(product >> {bits}); }}")
+            if element == "u64": self.line("#endif")
             return result
         if name.startswith("int.checked_"):
             # The overflow flag feeds the error result directly: one jo/jc branch, no call.
