@@ -1,0 +1,17 @@
+// expect: true
+// Two tasks load a cell while the spawner stores to it inside the scope.
+import "base:mem"
+import "base:atomic"
+error Error { include task.Error, include mem.Error, include mem.ArenaError }
+const ROUNDS: i64 = 1000
+fn read(c: ref atomic.Cell(i64), n: i64) -> i64 { mut s: i64 = 0 for i in 0..n { s += atomic.load(i64, c, atomic.Order.seq_cst) } return s }
+fn run(ex: task.Executor) -> Error!void {
+    mut c = atomic.cell(i64, 0)
+    try task_scope tasks = task.scope(ex, task.Policy.join_all) {
+        let a = try spawn tasks, read(c, ROUNDS)
+        let b = try spawn tasks, read(c, ROUNDS)
+        for i in 0..ROUNDS { atomic.store(i64, c, 5, atomic.Order.seq_cst) }
+    }
+    print(atomic.load(i64, c, atomic.Order.seq_cst) > 0)
+}
+fn main(host: Host) { run(task.parallel(host)) catch |e| print(error_message(e)) }
