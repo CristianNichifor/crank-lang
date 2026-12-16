@@ -44,7 +44,7 @@ PROGRAM_ACTIONS = {"check", "test", "run"}
 
 
 def evaluate(source, action="run", name="playground.crk", steps=200_000, compiled=None, input_reader=None,
-             memory_limit=None, test_filter=None, program_args=()):
+             memory_limit=None, test_filter=None, program_args=(), coverage=False):
     # The interpreter is only needed to run code; builds skip its import.
     from crank_lang.interpreter.runtime import Interpreter, Result
     start = time.perf_counter()
@@ -128,11 +128,16 @@ def evaluate(source, action="run", name="playground.crk", steps=200_000, compile
                 selected, selection = select(cases(typed.tests, name), test_filter, name)
                 if selection: output.append(selection)
                 failed = result["failed"] = []
+                machine, executed = Interpreter, set()
+                if coverage:
+                    from crank_lang.tooling import coverage as line_coverage
+                    machine = line_coverage.CoverageInterpreter
                 for case in selected:
                     # Independent runtime state, output and step budget for each test.
                     output_bytes = 0
                     printed, written = len(output), len(chunks)
-                    vm = Interpreter(typed, emit, steps, input_reader, emit_bytes, native_evidence, memory_limit=memory_limit)
+                    vm = machine(typed, emit, steps, input_reader, emit_bytes, native_evidence, memory_limit=memory_limit)
+                    vm.executed = executed
                     outcome, rendered = Outcome(), None
                     try:
                         vm.test(typed.tests[case.index])
@@ -159,6 +164,10 @@ def evaluate(source, action="run", name="playground.crk", steps=200_000, compile
                 output.append(summary(len(selected) - len(failed), len(selected)) if selected
                               else f"no tests: {name} declares no test blocks")
                 result["ok"] = not failed
+                if coverage:
+                    # The lines of the selected tests only: --filter narrows what counts as run.
+                    result["coverage"] = line_coverage.report(typed, executed, name)
+                    output.extend(line_coverage.render(result["coverage"]))
             elif action == "check": output.append("Type and access checks passed.")
             elif action == "ast": output.append(json.dumps(ast.dump(), indent=2))
             elif action == "ir": output.append(json.dumps(typed.dump(), indent=2))
@@ -403,6 +412,8 @@ def run_command(folders):
                                 "verify also runs the ordinary check and compares")
         if command=="test":
             s.add_argument("--filter", metavar="TEXT", help="Run only the tests whose name contains TEXT")
+            s.add_argument("--coverage", action="store_true",
+                           help="Report which statement lines of your modules the tests ran (--backend interpreter only)")
             s.add_argument("--foreign-object", action="append", default=[], metavar="PATH",
                            help="Link a trusted native ELF .o or regular .a archive (repeatable, ordered, --backend native only)")
             s.add_argument("--link-library", action="append", default=[], metavar="NAME",
@@ -695,6 +706,8 @@ def run_command(folders):
         linked = {"foreign_objects": getattr(args, "foreign_object", ()), "link_libraries": getattr(args, "link_library", ())}
         if any(linked.values()) and selected != "native":
             raise ValueError("--foreign-object and --link-library require --backend native")
+        if getattr(args, "coverage", False) and selected != "interpreter":
+            raise ValueError("--coverage requires --backend interpreter")
         # The interpreter runs the files for native, or for the target in the name of args.file.
         target = {"interpreter": getattr(args, "target", None), "native": "native", "all": "native"}.get(selected, "wasm")
         ast, checker, diagnostics, _ = compile_path(args.file, target=target)
@@ -762,7 +775,8 @@ def run_command(folders):
             show_failures(failed)
             return 1 if failed or status else 0
         result = evaluate(source, args.command, args.file, args.steps, (ast,checker,diagnostics), sys.stdin.buffer.read,
-                          memory_limit=getattr(args, "memory_limit", None), test_filter=getattr(args, "filter", None), program_args=program_args)
+                          memory_limit=getattr(args, "memory_limit", None), test_filter=getattr(args, "filter", None), program_args=program_args,
+                          coverage=getattr(args, "coverage", False))
         if args.command == "check" and result["ok"] and target is None and checker.target_files:
             result = check_other_targets(args, source, checker, result)
         if cached is not None and any(cached[key] != result[key] for key in ("ok", "output", "diagnostics", "warnings")):
