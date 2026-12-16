@@ -125,6 +125,22 @@ class SbomTests(unittest.TestCase):
         names = [file['name'] for file in json.loads(sbom_text(self.root / 'app', 'cyclonedx'))['components'][0]['components']]
         self.assertIn('core/option.crk', names)
 
+    def test_a_root_inside_the_project_is_listed_once_under_its_name(self):
+        inner = 'pub fn act() {}\n'
+        (self.root / 'app/vendor/inner').mkdir(parents=True)
+        (self.root / 'app/vendor/inner/inner.crk').write_text(inner)
+        (self.root / 'app/crank.toml').write_text('[package]\nname = "demo"\n[collections]\ninner = "vendor/inner"\n')
+        self.entry.write_text('import "inner:inner"\nfn main() { inner.act() }\n')
+        lock = self.lock()
+        self.assertEqual(lock['inner']['files'], {'inner.crk': bytes_digest(inner.encode('utf-8'))})
+        document = json.loads(sbom_text(self.root / 'app'))
+        self.assertEqual([file['fileName'] for file in document['files']], ['./project/main.crk', './inner/inner.crk'])
+        packages = {package['name']: package for package in document['packages']}
+        self.assertEqual(packages['demo']['packageVerificationCode'], {'packageVerificationCodeValue': sha1(sha1(self.entry.read_text()))})
+        self.assertEqual(packages['inner']['packageVerificationCode'], {'packageVerificationCodeValue': sha1(sha1(inner))})
+        cyclone = json.loads(sbom_text(self.root / 'app', 'cyclonedx'))
+        self.assertEqual([file['name'] for file in cyclone['metadata']['component']['components']], ['main.crk'])
+
     def test_linked_inputs_are_places(self):
         self.lock()
         linked = [('--foreign-object', 'work.o'), ('--link-library', 'c')]
