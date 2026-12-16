@@ -293,6 +293,19 @@ console.log(JSON.stringify([lines, exports.at(1), exports.trap_report(), plain.a
         self.assertIn(-run.returncode, (signal.SIGILL, signal.SIGTRAP))
         self.assertNotIn(b"main.crk", (output / "program").read_bytes())
 
+    @unittest.skipUnless(sys.platform == "linux", "The stack watch is Linux only")
+    def test_release_stack_overflow_of_a_huge_frame_is_r011(self):
+        # A frame of 512 KiB steps far past the guard page; its first write still lies above the stack pointer.
+        names = [f"a{index}" for index in range(8)]
+        body = "".join(f"    mut {name} = [8192]u64 {{ repeat 0 }}\n    {name}[n as usize % 8192] = 1\n" for name in names)
+        reads = "".join(f"    total += {name}[total as usize % 8192] as i32\n" for name in names)
+        text = ("fn down(n: i32) -> i32 {\n    if n == 0 { return 0 }\n" + body + "    mut total: i32 = down(n - 1) + 1\n"
+                + reads + "    return total\n}\n\nfn main() {\n    print(\"start\")\n    print(down(100000000))\n}\n")
+        output = self.program(text, optimize=True)
+        run = command([output / "program"])
+        self.assertEqual((run.stdout, run.stderr), (b"start\n", b"error[R011]: Stack overflow\n"))
+        self.assertIn(-run.returncode, (signal.SIGILL, signal.SIGTRAP))
+
     def foreign(self, text):
         source = self.directory / "foreign.c"
         source.write_text(text)
