@@ -187,6 +187,24 @@ class CompiledRunnerTests(unittest.TestCase):
                 self.assertEqual([(name, outcome.ended, outcome.output) for name, outcome in found],
                                  [("before", None, "a\n"), ("hangs", "no result after 2 s", ""), ("after", None, "b\n")])
 
+    def test_output_this_process_buffered_is_not_a_test_output(self):
+        import ctypes
+        import os
+        saved = os.dup(1)
+        try:
+            with open(os.devnull, "w") as null: os.dup2(null.fileno(), 1)
+            sys.stdout.write("pending")
+            ctypes.CDLL(None).printf(b"pending")
+            results = self.outcomes('test "quiet" { }\ntest "loud" { print("a") }\n', timeout=15)
+        finally:
+            sys.stdout.flush()
+            ctypes.CDLL(None).fflush(None)
+            os.dup2(saved, 1)
+            os.close(saved)
+        found = results["native"]
+        self.assertEqual([(name, outcome.ended, outcome.output) for name, outcome in found],
+                         [("quiet", None, ""), ("loud", None, "a\n")])
+
     def test_direct_wasm_gap_is_a_visible_skip(self):
         import contextlib
         import io

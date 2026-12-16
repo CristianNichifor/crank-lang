@@ -121,9 +121,16 @@ def _native_child(library, symbol, output, errors, leaks):
 
 def run_native(folder, manifest, selected, timeout=TIMEOUT):
     """Yield (case, outcome), each test in a forked child of this process."""
+    import ctypes
     import multiprocessing
+    import sys
     context = multiprocessing.get_context("fork")
     library = str(Path(folder).resolve() / "module.so")
+    # A forked child inherits what this process has buffered but not yet written,
+    # in Python and in C, and would write it as the test's own output.
+    sys.stdout.flush()
+    sys.stderr.flush()
+    ctypes.CDLL(None).fflush(None)
     for case in selected:
         with tempfile.TemporaryFile() as output, tempfile.TemporaryFile() as errors, tempfile.TemporaryFile() as leaks:
             child = context.Process(target=_native_child, daemon=True, args=(
