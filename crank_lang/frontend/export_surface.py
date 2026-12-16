@@ -7,8 +7,8 @@ of a backend is a function of the records here, never of the syntax tree again.
 from dataclasses import dataclass
 
 from crank_lang.frontend.c_interop import (_c_and_cxx, _define_once, _in_definition_order, c_declarator, c_error_enums, c_field_type,
-                                           c_ordered_records, c_record_layout, c_records_of, c_trap_hook_prototype, declared_c_name,
-                                           export_prototype)
+                                           c_ordered_records, c_record_layout, c_records_of, c_trap_hook_prototype, c_type_name, declared_c_name,
+                                           export_parameter_names, export_prototype)
 from crank_lang.frontend.frontend import VOID
 
 
@@ -156,3 +156,76 @@ def manifest(surface):
     """The rows of module.json for the exports."""
     return {function.symbol: {"symbol": function.symbol, "params": [str(param.type) for param in function.params],
                               "return": str(function.returns), "c_export": True} for function in surface.functions}
+
+
+def _cxx_name(name):
+    """A name that C++ can declare: a word of the language gets a trailing underscore."""
+    from crank_lang.frontend.c_interop import _c_name_problem
+    return name + "_" if _c_name_problem(name) else name
+
+
+def _cxx_type(ty):
+    """The C++ spelling of a type of the surface; a record is the struct of module.h, in the global namespace."""
+    text = _c_and_cxx(c_type_name(ty, None))
+    return "::" + text.removeprefix("struct ") if text.startswith("struct ") else text
+
+
+def cxx_header(surface):
+    """module.hpp: the exports for C++23, in a namespace named after the library.
+
+    Slices are spans, a fallible export returns std::expected with an enum class,
+    and the layout that module.c asserts in C is asserted here for the C++ compiler.
+    Each declaration names its source line; module.h, which users commit and
+    --foreign-header checks, does not.
+    """
+    def place(item): return f"// {item.file}:{item.line}"
+    namespace = surface.library
+    while namespace in {*(function.symbol for function in surface.functions), *(record.name for record in surface.records)}:
+        namespace += "_"  # one global name cannot be a namespace and a function or struct
+    lines = ["#pragma once", "#if !defined(__cplusplus) || __cplusplus < 202302L",
+             '#error "module.hpp needs C++23: compile with -std=c++23 or newer"', "#endif",
+             "#include <cstddef>", "#include <cstdint>", "#include <expected>", "#include <span>", '#include "module.h"', "",
+             f"namespace {namespace} {{"]
+    for record in surface.records:
+        if record.opaque or record.size is None: continue
+        name = f"::{record.name}"
+        lines += [place(record), "#ifndef __wasm__",
+                  f"static_assert(sizeof({name}) == {record.size});", f"static_assert(alignof({name}) == {record.alignment});",
+                  *(f"static_assert(offsetof({name}, {field.name}) == {offset});" for field, offset in zip(record.fields, record.offsets)),
+                  "#endif"]
+    enums = {}
+    for error in surface.errors:
+        enums[error.c_name] = error.name
+        variants = ", ".join(f"{_cxx_name(variant.name)} = {variant.code}" for variant in error.variants)
+        lines += [place(error), f"enum class {error.name} : int32_t {{ {variants} }};",
+                  f"inline const char *message({error.name} error) {{ return ::{error.c_name}_message(static_cast<int32_t>(error)); }}"]
+    for function in surface.functions:
+        names = iter(export_parameter_names(function))
+        parameters, arguments = [], []
+        for param in function.params:
+            name = next(names)
+            if param.type.name == "slice":
+                next(names)  # the count
+                element = _cxx_type(param.type.elem)
+                parameters.append(f"std::span<{element if param.mutable else 'const ' + element}> {name}")
+                arguments += [f"{name}.data()", f"{name}.size()"]
+            else:
+                parameters.append(f"{_cxx_type(param.type)} {name}")
+                arguments.append(name)
+        value = _cxx_type(function.value)
+        if not function.fallible:
+            result, body = value, [f"    {'' if function.value == VOID else 'return '}::{function.symbol}({', '.join(arguments)});"]
+        else:
+            taken, code = set(export_parameter_names(function)), "code"
+            while code in taken: code += "_"
+            error = enums.get(function.error, "int32_t")
+            result, body = f"std::expected<{value}, {error}>", []
+            if function.value != VOID:
+                out = export_parameter_names(function)[-1]
+                body.append(f"    {value} {out}{{}};")
+                arguments.append(f"&{out}")
+            body += [f"    if (const int32_t {code} = ::{function.symbol}({', '.join(arguments)})) return std::unexpected(static_cast<{error}>({code}));",
+                     f"    return {out};" if function.value != VOID else "    return {};"]
+        lines += [place(function), f"[[nodiscard]] inline {result} {function.symbol}({', '.join(parameters)}) {{" if result != "void"
+                  else f"inline void {function.symbol}({', '.join(parameters)}) {{", *body, "}"]
+    return "\n".join([*lines, "}", ""])

@@ -3522,7 +3522,8 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
         # Clang may fuse a * b + c inside one expression even under -std=c11, where GCC
         # does not; the other products of a build get -ffp-contract=off instead.
         source = "#ifdef __clang__\n#pragma STDC FP_CONTRACT OFF\n#endif\n" + source
-        for name, text in (("module.h", module_header(emitter)), ("module.c", source), ("module.d", dependencies)):
+        for name, text in (("module.h", module_header(emitter)), *([("module.hpp", cxx_module_header(emitter))] if emitter.c_exports else []),
+                           ("module.c", source), ("module.d", dependencies)):
             (output / name).write_text(text)
             artifacts.append(output / name)
         return artifacts, manifest
@@ -3530,7 +3531,8 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
         artifacts = build_freestanding_native(emitter, source, manifest, compiler, output, optimize, no_trap=no_trap)
         if emitter.c_exports:
             (output / "module.h").write_text(module_header(emitter))
-            artifacts.append(output / "module.h")
+            (output / "module.hpp").write_text(cxx_module_header(emitter))
+            artifacts += [output / "module.h", output / "module.hpp"]
         return artifacts, manifest
     if (foreign and not outside) or foreign_inputs or bitcode_inputs or libraries or foreign_headers:
         staging_parent = output.parent
@@ -3984,6 +3986,12 @@ def module_header(emitter):
     return c_header(emitter.surface)
 
 
+def cxx_module_header(emitter):
+    """module.hpp, for a library with C exports: the same functions for C++23."""
+    from crank_lang.frontend.export_surface import cxx_header
+    return cxx_header(emitter.surface)
+
+
 def _build_artifacts(emitter, source, manifest, compiler, output, target, optimize,
                      native_artifact, *, debug_dir=None, wasm_memory_pages=None, native_lto="none",
                      foreign_objects=(), foreign_inputs=(), target_cpu=None, foreign_headers=(),
@@ -4002,7 +4010,7 @@ def _build_artifacts(emitter, source, manifest, compiler, output, target, optimi
     (output/"module.layouts.json").write_text(json.dumps(emitter.layout_manifest(),indent=2)+"\n")
     imports_header = emitter.foreign_header() if emitter.foreign_functions or emitter.provider_enabled else ""
     (output/"module.h").write_text(module_header(emitter))
-
+    if emitter.c_exports: (output / "module.hpp").write_text(cxx_module_header(emitter))
     if imports_header: (output / "module.imports.h").write_text(imports_header)
     if foreign_headers:
         if not emitter.foreign_functions and not emitter.c_exports:
@@ -4017,6 +4025,7 @@ def _build_artifacts(emitter, source, manifest, compiler, output, target, optimi
     common=[compiler,"-std=c11",*(["-O2","-gline-tables-only"] if optimize else ["-O0","-g"]),"-ffp-contract=off","-fno-fast-math","-Wall","-Werror","-Wno-unused-variable","-Wno-unused-function",
             "-Wno-infinite-recursion",str(cfile)]  # E712 reports these at the source, on every backend
     artifacts=[cfile,output/"module.h",output/"module.json",output/"module.ir.json",output/"module.layouts.json"]
+    if emitter.c_exports: artifacts.insert(2, output / "module.hpp")
     if emitter.foreign_functions or emitter.provider_enabled:
         artifacts.append(output / "module.imports.h")
     if emitter.provider_enabled:

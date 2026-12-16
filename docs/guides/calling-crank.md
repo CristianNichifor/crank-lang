@@ -9,8 +9,8 @@ where the tool is installed.
 
 | Command | Files | Needs |
 | --- | --- | --- |
-| `crank build lib.crk --emit c --release -o out` | `module.c`, `module.h`, `module.d` | no C compiler |
-| `crank build lib.crk --native-artifact static --release -o out` | `libmodule.a`, `module.h`, `module.d` and the reports of a build | Clang |
+| `crank build lib.crk --emit c --release -o out` | `module.c`, `module.h`, `module.hpp`, `module.d` | no C compiler |
+| `crank build lib.crk --native-artifact static --release -o out` | `libmodule.a`, `module.h`, `module.hpp`, `module.d` and the reports of a build | Clang |
 
 - **`module.c` is C11 for GCC 13 or newer and for Clang**, with the GNU extensions that
   both accept under `-std=c11`. It needs no other file and no Crank library. Other
@@ -21,6 +21,13 @@ where the tool is installed.
 - **The exports in `module.h` are the interface.** `export extern "C" fn adler` is
   the C function `adler`. Every other name, the layout of the text and the runtime inside it may change with each
   compiler version: do not call them and do not patch the file.
+- **`module.hpp` is the same interface for C++23**, written beside `module.h` when the library has
+  exports. It includes `module.h` and adds a namespace named after the library: a slice is a
+  `std::span`, an export that can fail returns `std::expected` with an `enum class`, and the size,
+  alignment and field offsets of each record are checked with `static_assert`. Each declaration names
+  its `.crk` line in a comment; `module.h` holds no line numbers, so it changes only when the interface does.
+  An older standard is refused with `#error`. If an export or record has the name of the library, the
+  namespace gets a trailing underscore.
 - Only the exports are global symbols, so two modules link into one program when
   their exports have different names. Two Crank libraries in one program need
   different library names, set with `--library-name`.
@@ -96,6 +103,29 @@ out/module.c: checksum.crk
 
 ```sh
 make
+./app
+```
+
+## C++23
+
+**`main.cpp`**
+
+```cpp
+#include "module.hpp"
+#include <cstdio>
+#include <string_view>
+
+int main() {
+    std::string_view text = "Wikipedia";
+    auto bytes = std::span(reinterpret_cast<const uint8_t *>(text.data()), text.size());
+    std::printf("%08x\n", static_cast<unsigned>(checksum::adler(bytes)));
+}
+```
+
+```sh
+crank build checksum.crk --emit c --release -o out
+cc -std=c11 -O2 -c out/module.c -o module.o
+clang++ -std=c++23 -O2 -Iout main.cpp module.o -lm -o app
 ./app
 ```
 

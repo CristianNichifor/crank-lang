@@ -2,6 +2,8 @@
 import importlib
 import json
 from pathlib import Path
+import shutil
+import subprocess
 import tempfile
 import unittest
 
@@ -60,6 +62,41 @@ class SourceLines(unittest.TestCase):
             surface = emitter(*library(module, constant)).surface
             for item in (*surface.functions, *surface.records, *surface.errors):
                 self.assertFalse(Path(item.file).is_absolute(), item)
+
+
+LIBRARIES = {'errors': ('tests.test_c_export_errors', 'SOURCE'), 'border': ('tests.test_c_exports', 'BORDER')}
+HOSTS = {'errors': 'int main() { auto n = lib::parse_number({}); return n ? int(*n) : int(n.error() == lib::ParseError::Empty) - 1; }\n',
+         'border': 'int main() { ::Point p{1, 2}; lib::scale(std::span(&p, 1), 2); return lib::flip(p).x == 2 ? 0 : 1; }\n'}
+
+
+class CxxHeader(unittest.TestCase):
+    def header(self, name):
+        from crank_lang.frontend.export_surface import cxx_header
+        return cxx_header(emitter(*library(*LIBRARIES[name])).surface)
+
+    def test_module_hpp_matches_the_golden_text(self):
+        for name in LIBRARIES:
+            with self.subTest(name): self.assertEqual(self.header(name), (FIXTURES / f'{name}.hpp').read_text())
+
+    def test_only_module_hpp_names_source_lines(self):
+        built = emitter(*library(*LIBRARIES['errors']))
+        self.assertIn('// lib.crk:10\n', self.header('errors'))
+        self.assertNotIn('lib.crk', module_header(built))
+
+    @unittest.skipUnless(shutil.which('clang++'), 'clang++ required')
+    def test_clang_compiles_a_caller_as_cxx23_and_refuses_an_older_standard(self):
+        for name, host in HOSTS.items():
+            with self.subTest(name), tempfile.TemporaryDirectory() as folder:
+                built = emitter(*library(*LIBRARIES[name]))
+                Path(folder, 'module.h').write_text(module_header(built))
+                Path(folder, 'module.hpp').write_text(self.header(name))
+                Path(folder, 'main.cpp').write_text('#include "module.hpp"\n' + host)
+                def compile_as(standard):
+                    return subprocess.run(['clang++', f'-std={standard}', '-fsyntax-only', '-Wall', '-Wextra', '-Werror', 'main.cpp'],
+                                          cwd=folder, capture_output=True, text=True)
+                done = compile_as('c++23')
+                self.assertEqual(done.returncode, 0, done.stderr)
+                self.assertIn('module.hpp needs C++23', compile_as('c++20').stderr)
 
 
 if __name__ == '__main__':
