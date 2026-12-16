@@ -15,6 +15,7 @@ FIXTURE = ROOT / "tests" / "fixtures" / "session_aggregates"
 MOVED_ROOT = '''
 from pathlib import Path
 from crank_lang.backends.c.emitted_c import CEmissionSession
+from crank_lang.frontend.lockfile import lock_command
 
 root = Path(__file__).parent
 for name, value in (('one', 1), ('two', 2)):
@@ -26,6 +27,7 @@ session = CEmissionSession()
 seen = []
 for name in ('one', 'two', 'two'):
     config.write_text(f'[collections]\\nlib = "{name}"\\n')
+    lock_command(root, out=lambda line: None)  # a build reads lib only under a crank.lock (E802)
     emission = session.emit(entry)
     seen.append((emission.bundle_reused, emission.source))
 assert [reused for reused, _ in seen] == [False, False, True], seen
