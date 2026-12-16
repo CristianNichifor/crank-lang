@@ -247,7 +247,12 @@ def config_identity(entry):
     "" for a program with neither, so its cached results stay as they were."""
     project, lock, config = lock_place(entry)
     package = read_package(config) if config is not None else None
-    locked = hashlib.sha256(lock.read_bytes()).hexdigest() if lock.is_file() else ""
+    locked = ""
+    if lock.is_file():
+        # The root names and file digests, not the paths: a root moved with the same content is the same program.
+        try: locked = repr(sorted((name, sorted(root["files"].items())) for name, root in read_lock(lock).items()))
+        except LockError: locked = repr(lock.read_bytes())
+        locked = hashlib.sha256(locked.encode("utf-8")).hexdigest()
     if package is None and not locked and not _unlocked: return ""
     return repr((package, locked, _unlocked))
 

@@ -228,6 +228,18 @@ class VerifyOnReadTests(LockCase):
         self.assertIn(lockfile.bytes_digest(WRAP.replace("\n", "\r\n").encode()), found.message)
         self.assertEqual(self.run_lock(check=True)[0], 1)
 
+    def test_a_moved_root_with_the_same_content_keeps_the_session_key(self):
+        from crank_lang.incremental.semantic_dependencies import _permissions_identity
+        import shutil
+        entry = str(self.app / "main.crk")
+        self.run_lock()
+        first = _permissions_identity(entry)
+        shutil.copytree(self.top / "shared", self.top / "moved")
+        self.write("app/crank.toml", (PACKAGE + ROOTS).replace("../shared", "../moved"))
+        self.run_lock()
+        self.assertIn('path = "../moved"', self.lock.read_text())
+        self.assertEqual(_permissions_identity(entry), first)
+
     def test_unreadable_lock_is_e802(self):
         self.lock.write_text("not toml =")
         self.assertEqual(self.fault().code, "E802")

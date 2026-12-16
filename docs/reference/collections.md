@@ -123,8 +123,9 @@ allow-unsafe = ["shared"]   # named roots that may contain unsafe or extern
   root is a note for readers and is copied from the previous lock.
 - `crank lock --check` writes nothing, prints each file that differs and exits
   1 when the lock is missing or would change; 2 when it cannot be read.
-- A build checks each file it read from a named root against the lock, with
-  the text it parsed. No lock, a root or file missing from it, or a digest
+- A digest is the SHA-256 of the bytes of a file as they are on disk. A build
+  checks each file it read from a named root against the lock, with the bytes
+  it parsed. No lock, a root or file missing from it, or a digest
   that differs is E802 at the import that reaches the file. Files that no
   import reaches are not hashed by a build.
 - `--unlocked` skips that check for one command. `build --release --unlocked`
@@ -141,7 +142,8 @@ allow-unsafe = ["shared"]   # named roots that may contain unsafe or extern
   root, with or without `[package]`. A single file without a `crank.toml`,
   with roots from `--collection`, needs no lock and has no E805.
 - A cached check or build is reused only under the same `[package]` table,
-  the same bytes of `crank.lock` and the same `--unlocked`.
+  the same root names and file digests in `crank.lock` and the same
+  `--unlocked`. The path of a root is not part of it.
 - A program that imports from no named root reads neither the lock nor
   `[package]`.
 
