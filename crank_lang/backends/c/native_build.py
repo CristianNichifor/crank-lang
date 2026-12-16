@@ -135,7 +135,8 @@ def compiler_limit(work):
 def unit_description(name):
     kind, colon, path = name.partition(":")
     return f"the module {path}" if colon else {"runtime": "the C runtime", "entry": "the entry point of the program",
-                                               "program": "the program, which is one C file here"}[kind]
+                                               "program": "the program, which is one C file here",
+                                               "stack watch": "the stack overflow watch (c_stack_watch.h)"}[kind]
 
 
 def _compile_object(name, compile_command, source_path, cache):
@@ -276,7 +277,7 @@ def seed_thinlto_cache(canonical_root, staging_root):
             shutil.copy2(entry, target)
 
 
-def build_objects(emitter, output, command, *, cache_output=None, link_options=(), whole_program=None):
+def build_objects(emitter, output, command, *, cache_output=None, link_options=(), whole_program=None, stack_watch=None):
     """Compile each source module once, reusing valid content-addressed objects.
 
     All objects are PIC, so executable and shared links reuse exactly the same
@@ -332,6 +333,7 @@ def build_objects(emitter, output, command, *, cache_output=None, link_options=(
         units.append(("entry", "entry", emitter.native_entry))
     if whole_program is not None:
         units = [("program", "program", whole_program)]
+    if stack_watch is not None: units.append(("stack watch", "stack watch", stack_watch))
     # Units are scheduled in order. With one job each compile runs inline before
     # the next unit is materialized; otherwise compiles overlap on a bounded pool
     # (subprocesses release the GIL). Publication waits for every scheduled
@@ -362,7 +364,7 @@ def build_objects(emitter, output, command, *, cache_output=None, link_options=(
             for name, stable_name, body in units:
                 if stop.is_set():
                     break  # a sequential build would not reach later units
-                source = body if name in {"runtime", "program"} else include + body
+                source = body if name in {"runtime", "program", "stack watch"} else include + body
                 key = content_key({"base": base, "name": stable_name, "source": source})
                 canonical_object = canonical_cache / (key + ".o")
                 reused = cached_object_valid(canonical_object, canonical_cache / (key + ".json"), key)

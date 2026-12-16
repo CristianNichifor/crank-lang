@@ -55,6 +55,33 @@ __attribute__((target("bulk-memory")))
 static __attribute__((unused)) void uni_move(uni_u8 *to, const uni_u8 *from, uni_u64 count) {
     if (count) __builtin_memmove(to, from, (__SIZE_TYPE__)count);
 }
+#if defined(UNI_WATCH_STACK) && defined(__linux__) && !defined(__wasm__)
+#ifdef UNI_STACK_WATCH_UNIT
+/* C for another build system: c_stack_watch.h is at the top of this file. */
+#define UNI_WATCH_MAIN(replace) uni_watch_stack(replace)
+#define UNI_WATCH_WORKER(memory, size) uni_watch_worker(memory, size)
+#else
+/* c_stack_watch.h. Weak, since a build that compiles module.c alone does not have that unit. */
+__attribute__((weak, visibility("hidden"))) void uni_watch_stack(int replace);
+__attribute__((weak, visibility("hidden"))) void uni_watch_worker(void *memory, unsigned long size);
+#define UNI_WATCH_MAIN(replace) do { if (uni_watch_stack) uni_watch_stack(replace); } while (0)
+#define UNI_WATCH_WORKER(memory, size) do { if (uni_watch_worker) uni_watch_worker(memory, size); } while (0)
+#endif
+#if defined(__clang__)
+/* Debug builds: the functions of the program in one section, and a table of their places. */
+#define UNI_PLACED _Pragma("clang section text=\"crank_text\"")
+#define UNI_PLACE(name, place) _Pragma("clang section text=\"\"") \
+    static const struct { void (*function)(void); const char *text; } uni_place_##name \
+    __attribute__((used, section("crank_places"))) = { (void (*)(void))name, place };
+#endif
+#else
+#undef UNI_WATCH_STACK
+#define UNI_WATCH_MAIN(replace) ((void)0)
+#endif
+#ifndef UNI_PLACED
+#define UNI_PLACED
+#define UNI_PLACE(name, place)
+#endif
 #if !defined(UNI_THREADS) || defined(__wasm__)
 #undef UNI_THREADS
 #define UNI_THREADS 0
@@ -107,8 +134,13 @@ static void uni_run_task(uni_task *task) {
     uni_running = outer;
     __atomic_store_n(&task->ended, 1, __ATOMIC_RELEASE);
 }
+#define UNI_WORKER_GUARD (64UL * 1024UL * 1024UL) /* a larger frame could step over it into other memory */
 static void *uni_pool_worker(void *unused) {
     (void)unused;
+#ifdef UNI_WATCH_STACK
+    unsigned char handler_stack[65536];
+    UNI_WATCH_WORKER(handler_stack, sizeof handler_stack);
+#endif
     pthread_mutex_lock(&uni_pool.lock);
     for (;;) {
         while (!uni_pool.count) pthread_cond_wait(&uni_pool.work, &uni_pool.lock);
@@ -138,9 +170,13 @@ static void uni_task_group(uni_task **tasks, unsigned n, uni_u8 executor) {
     pthread_mutex_lock(&uni_pool.lock);
     if (!uni_pool.started) {
         uni_pool.started = 1;
+        pthread_attr_t guarded;
+        int plain = pthread_attr_init(&guarded) || pthread_attr_setguardsize(&guarded, UNI_WORKER_GUARD);
         for (int i = 0; i < UNI_THREADS - 1; i++) {
             pthread_t thread;
-            if (!pthread_create(&thread, 0, uni_pool_worker, 0)) pthread_detach(thread);
+            /* A limit on address space can refuse the guard. */
+            if ((!plain && !pthread_create(&thread, &guarded, uni_pool_worker, 0))
+                || !pthread_create(&thread, 0, uni_pool_worker, 0)) pthread_detach(thread);
         }
     }
     for (unsigned i = 1; i < n && uni_pool.count < UNI_TASK_QUEUE; i++, queued++) {

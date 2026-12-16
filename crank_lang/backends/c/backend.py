@@ -10,6 +10,7 @@ import platform
 import re
 import shutil
 import subprocess
+import sys
 import threading
 from tempfile import TemporaryDirectory
 from crank_lang.frontend.error_handlers import BUILTIN_FAILURES, diverges, failure_code, shown_name
@@ -298,6 +299,16 @@ class CBackend(NativeBoundsFacts):
     # A native library with C exports: it reports in --release too, and its host may take the report.
     trap_hook = release_reports = False
     source_folder, source_collections = None, ()
+    # A hosted Linux executable, or a test, names a stack overflow (c_stack_watch.h), also in --release.
+    watch_stack = False
+    def placed(self, fn, text):
+        """The definition of fn for the table that names the function of a stack overflow.
+
+        Only debug builds have it: the text of a release executable names no source."""
+        if not (self.watch_stack and self.trap_reports) or self.release_reports: return text
+        thunks, end, text = text.rpartition(TASK_THUNK_END + "\n")
+        self.trap_site = fn
+        return f"{thunks}{end}UNI_PLACED\n{text}\nUNI_PLACE({self.function_symbols[fn.value]}, {self.source_site()})"
     def report_traps(self):
         self.trap_reports, self.report_files, self.line_files = True, {}, {}
         self.expr, self.place = self.site_expr, self.site_place
@@ -2997,7 +3008,7 @@ class CBackend(NativeBoundsFacts):
             guard = ("uni_provider_entry_guard(&uni_native_provider_runtime); " if self.provider_enabled else
                      "if (uni_foreign_depth) uni_trap(); " if self.foreign_functions else "")
             bodies.append("int uni_run(void) { " + guard + entry + " }")
-            watch = "uni_watch_stack(); " if self.trap_reports else ""
+            watch = "UNI_WATCH_MAIN(0); " if self.watch_stack else ""
             if uses_os_host(bodies):
                 bodies.append("#ifndef __wasm__\nint main(int argc, char **argv) { " + watch + "uni_os_argc = argc; uni_os_argv = argv; return uni_run(); }\n#endif")
             else:
@@ -3012,9 +3023,9 @@ class CBackend(NativeBoundsFacts):
             for reader, value in readers:
                 bodies.append(f'#ifdef __wasm__\n__attribute__((export_name("{reader}")))\n#endif\n'
                               f"uni_u64 {reader}(void) {{ return {value}; }}")
-        if self.trap_reports and self.ir.tests and not (self.foreign_functions or self.c_records):
+        if self.watch_stack and self.ir.tests:
             # A test runs inside its host, not under main, and crank test asks for the same watch.
-            bodies.append("#ifndef __wasm__\nvoid crank_watch_stack(void) { uni_watch_stack(); }\n#endif")
+            bodies.append("#ifndef __wasm__\nvoid crank_watch_stack(void) { UNI_WATCH_MAIN(1); }\n#endif")
         header=(Path(__file__).parents[3]/"runtime/c/c_runtime.h").read_text()
         if self.memory_limit is not None:
             header = apply_memory_limit("c_runtime.h", header)
@@ -3027,9 +3038,7 @@ class CBackend(NativeBoundsFacts):
             if marker not in header: raise ValueError("c_runtime.h has no place for c_trap_report.h")
             report = (Path(__file__).parents[3] / "runtime/c/c_trap_report.h").read_text()
             header = header.replace(marker, report + marker, 1)
-            if not (self.foreign_functions or self.c_records or self.release_reports):
-                # The POSIX headers declare names a C import may declare itself.
-                header = "#ifdef __linux__\n#define _GNU_SOURCE 1\n#define UNI_WATCH_STACK 1\n#endif\n" + header
+        if self.watch_stack: header = "#define UNI_WATCH_STACK 1\n" + header
         if self.arena_enabled:
             arena_runtime = (Path(__file__).parents[3] / "runtime/c/c_arena_runtime.h").read_text()
             if self.memory_limit is not None:
@@ -3213,11 +3222,12 @@ class CBackend(NativeBoundsFacts):
             used = {fn.value for fn, _, _ in parts}.union(*(references[fn.value] for fn, _, _ in parts))
             local = [native_linkage(fn, signature) + ";" for fn, _, signature in parts if fn.value not in shared]
             self.native_modules[name] = self.with_debug_lines(prologue(used, given)[0] + "\n".join(
-                local + [native_linkage(fn, body) for fn, body, _ in parts]) + "\n")
+                local + [self.placed(fn, native_linkage(fn, body)) for fn, body, _ in parts]) + "\n")
         self.native_entry = self.with_debug_lines(prologue(entry_references, given)[0] + native_entry)
         # A harness that replaces the entry needs what its own text uses.
         self.declare_shared_for = lambda text: self.with_debug_lines(prologue(referenced(text), given)[0])
-        source="/* Generated from unified.typed-ir.v2. */\n"+prelude+"\n".join(signatures+bodies)+"\n"
+        source="/* Generated from unified.typed-ir.v2. */\n"+prelude+"\n".join(
+            signatures + list(map(self.placed, self.ir.functions.values(), bodies)) + bodies[function_body_count:])+"\n"
         return self.with_debug_lines(source),manifest
 
 def referenced_names(text, named):
@@ -3233,6 +3243,11 @@ def reject_trapping_operations(checker, profile):
     emitter.expr = emitter.site_expr
     with phase("no-trap check"):
         emitter.generate()
+
+def stack_watch_source():
+    return (Path(__file__).parents[3] / "runtime/c/c_stack_watch.h").read_text()
+
+
 FLOAT_FORMATTER_MARKER = "/* UNI_FLOAT_FORMATTER:"
 
 
@@ -3396,8 +3411,13 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
         emitter.report_traps()
         # C for another build system and release code name no place for a debugger.
         emitter.debug_lines = not optimize and not emit
+    if profile == "hosted" and target != "wasm" and native_artifact != "static" and not no_trap:
+        # In C for another build system, the POSIX headers of the watch would meet the names of C imports.
+        emitter.watch_stack = ("main" in emitter.ir.functions or bool(emitter.ir.tests)) and not (
+            emit and (emitter.foreign_functions or emitter.c_records))
     with phase("emission"):
         source,manifest=emitter.generate()
+    if emit and emitter.watch_stack: source = stack_watch_source() + source
     if wasi:
         from crank_lang.backends.shared.wasi_target import wasi_c_source
         source = wasi_c_source(source, manifest)
@@ -3581,6 +3601,7 @@ def _build_native(emitter, source, manifest, compiler, output, target, optimize,
         whole = native_artifact == "static" or (optimize and native_lto == "none")
         objects = build_objects(emitter, debug_dir or output, native_common,
                                 whole_program=source if whole else None,
+                                stack_watch=stack_watch_source() if emitter.watch_stack and sys.platform == "linux" else None,
                                 cache_output=output if debug_dir is not None else None,
                                 link_options=link_options)
     if native_artifact == "static":

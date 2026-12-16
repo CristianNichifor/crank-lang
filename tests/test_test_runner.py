@@ -200,12 +200,13 @@ class CompiledRunnerTests(unittest.TestCase):
         self.assertIn("SKIP [direct-wasm] ", out.getvalue())
         self.assertIn("Direct Wasm: unsupported", out.getvalue())
 
-    def test_release_build_has_no_test_hook(self):
+    def test_debug_and_release_builds_have_the_test_hook(self):
+        # Both name a stack overflow; only a static build has no watch.
         with tempfile.TemporaryDirectory() as temporary:
             for optimize in (False, True):
                 folder = Path(temporary) / str(optimize)
                 build(checked(TRAPS), folder, target="native", optimize=optimize)
-                self.assertEqual("crank_watch_stack" in (folder / "module.c").read_text(), not optimize)
+                self.assertIn("crank_watch_stack", (folder / "module.c").read_text())
 
 
 LOST = '''import "base:mem"
