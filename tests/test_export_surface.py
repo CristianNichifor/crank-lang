@@ -46,5 +46,21 @@ class ModuleHeader(unittest.TestCase):
                 self.assertEqual(module_header(emitter(files, entry, trap_hook=flags[0] == '1', no_trap=flags[1] == '1')), text)
 
 
+TWO_MODULES = {'lib.crk': 'import part.{Point, turn}\n\nexport extern "C" fn flip(p: Point) -> Point { return turn(p) }\n',
+               'part.crk': '\npub extern "C" type Point { x: f64, y: f64 }\npub fn turn(p: Point) -> Point { return Point { x: p.y, y: p.x } }\n'}
+
+
+class SourceLines(unittest.TestCase):
+    def test_each_item_names_its_file_from_the_root_folder_and_its_line(self):
+        surface = emitter(TWO_MODULES, 'lib.crk').surface
+        self.assertEqual([(item.file, item.line) for item in (*surface.functions, *surface.records)], [('lib.crk', 3), ('part.crk', 2)])
+
+    def test_no_file_name_is_a_path_of_this_machine(self):
+        for module, constant in (('tests.test_reproducible_builds', 'PROGRAM'), ('tests.test_reproducible_builds', 'LIBRARY')):
+            surface = emitter(*library(module, constant)).surface
+            for item in (*surface.functions, *surface.records, *surface.errors):
+                self.assertFalse(Path(item.file).is_absolute(), item)
+
+
 if __name__ == '__main__':
     unittest.main()
