@@ -98,10 +98,16 @@ class CollectionRootTests(unittest.TestCase):
     def test_config_is_found_above_the_entry_and_the_cli_overrides_it(self):
         self.write('app/crank.toml', '[collections]\ngeo = "../packages"\n')
         run = self.run_cli('run')
+        self.assertEqual(run.returncode, 1)
+        self.assertIn('E802', run.stdout + run.stderr)
+        from crank_lang.frontend.lockfile import lock_command
+        self.assertEqual(lock_command(self.folder / 'app', out=lambda line: None), 0)
+        run = self.run_cli('run')
         self.assertEqual((run.returncode, run.stdout.splitlines()), (0, EXPECTED), run.stderr)
         self.write('other/shapes.crk', 'pub fn area(n: i32) -> i32 { return n }\n')
         entry = self.write('app/src/small.crk', 'import "geo:shapes"\nfn main() { print(shapes.area(41)) }\n')
-        run = self.run_cli('run', '--collection', f'geo={self.folder / "other"}', entry=entry)
+        # The lock pins geo as ../packages, so another directory for it is an unlocked build.
+        run = self.run_cli('run', '--unlocked', '--collection', f'geo={self.folder / "other"}', entry=entry)
         self.assertEqual((run.returncode, run.stdout.splitlines()), (0, ['41']), run.stderr)
 
     def test_without_a_table_the_collection_is_unknown(self):

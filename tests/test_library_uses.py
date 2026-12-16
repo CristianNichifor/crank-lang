@@ -53,6 +53,8 @@ class LibraryUsesTests(unittest.TestCase):
         (self.root / 'codec/codec.crk').write_text(codec)
         entry = self.root / 'app/main.crk'
         entry.write_text(head + main)
+        from crank_lang.frontend.lockfile import lock_command
+        self.assertEqual(lock_command(self.root / 'app', out=lambda line: None), 0)
         _, checker, diagnostics, _ = compile_path(entry)
         self.assertEqual(diagnostics, [])
         ir = lower(checker)

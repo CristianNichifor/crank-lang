@@ -143,6 +143,8 @@ fn main() {
         (self.root / "lib" / "shapes.crk").write_text(
             "module shapes\npub enum Shape { Dot, Rect { w: i32, h: i32 } }\n"
             "pub enum Slot(comptime T: Type) { Empty, Full { item: T } }\npub type Size { n: i32 }\n")
+        from crank_lang.frontend.lockfile import lock_command
+        self.assertEqual(lock_command(self.root, out=lambda line: None), 0)
         lines = self.output("""import "lib:shapes"
 import "lib:shapes" as Other
 fn area(s: shapes.Shape) -> i32 { match s { shapes.Shape.Rect { w, h } { return w * h } shapes.Shape.Dot { return 0 } } }
