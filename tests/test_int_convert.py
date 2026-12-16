@@ -1,5 +1,5 @@
 """int.convert(T, x) returns number.Error!T: x itself, or Overflow where x is outside T, on every backend."""
-import subprocess, sys, tempfile, unittest
+import json, subprocess, sys, tempfile, unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -79,6 +79,21 @@ fn main() {
                     result = subprocess.run([sys.executable, str(ROOT / 'crank'), 'run', '--backend', backend, str(source)],
                                             capture_output=True, text=True, check=True, timeout=300)
                     self.assertEqual(result.stdout.splitlines()[:len(expected)], expected)
+
+    def test_a_no_trap_freestanding_object_holds_it(self):
+        # The failure is a value, so the emitted check is no trap site (E720) and calls nothing.
+        text = ('export extern "C" fn narrow(x: i64) -> u8 { return int.convert(u8, x) catch 255 }\n'
+                'export extern "C" fn to_signed(x: u64) -> i32 { return int.convert(i32, x) catch -1 }\n')
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / 'free.crk'
+            source.write_text(text)
+            folder = Path(directory) / 'out'
+            result = subprocess.run([sys.executable, str(ROOT / 'crank'), 'build', str(source), '-o', str(folder),
+                                     '--target', 'native', '--profile', 'freestanding', '--no-trap'],
+                                    capture_output=True, text=True, timeout=120)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            evidence = json.loads((folder / 'module.freestanding.json').read_text())
+            self.assertEqual((evidence['undefined_symbols'], evidence['trap_instructions']), ([], 0))
 
     def test_rejects_what_is_not_an_integer(self):
         cases = {'int.convert(f64, 1)': 'E380', 'int.convert(u8, 1.5)': 'E380', 'int.convert(bool, 1)': 'E380',
