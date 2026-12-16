@@ -103,7 +103,45 @@ shared = "../shared"
   import that names a root outside `base:` and `core:`. The `[collections]`
   table is read only then. Every build looks for `crank.toml`, because its
   `[permissions]` table may limit a program without named roots (SPEC.md,
-  "Permissions per library"; E410 and E414). Any other table is E414.
+  "Permissions per library"; E410 and E414). `[package]` is the third table
+  (below). Any other table is E414.
+
+## Pinned roots: `crank.lock` and `allow-unsafe`
+
+Section 3 of `docs/design/tooling-design.md`, slice T-7.
+
+```toml
+[package]
+name = "conofto"            # optional identifier
+allow-unsafe = ["shared"]   # named roots that may contain unsafe or extern
+```
+
+- `crank lock [PATH]` writes `crank.lock` beside `crank.toml`: the SHA-256 of
+  every `.crk` file under each named root, hidden folders left out, sorted by
+  root name then path. `project:` is not pinned, and a digest of the bundled
+  `base:` and `core:` sources stands in the header. An `origin` line of a
+  root is a note for readers and is copied from the previous lock.
+- `crank lock --check` writes nothing, prints each file that differs and exits
+  1 when the lock is missing or would change; 2 when it cannot be read.
+- A build checks each file it read from a named root against the lock, with
+  the text it parsed. No lock, a root or file missing from it, or a digest
+  that differs is E802 at the import that reaches the file. Files that no
+  import reaches are not hashed by a build.
+- `--unlocked` skips that check for one command. `build --release --unlocked`
+  prints a warning. No key in `crank.toml` does the same.
+- A file of a named root with an `unsafe` block or an `extern` declaration
+  is E805 at the import that reaches it, unless `allow-unsafe` lists the root.
+  This holds for a root that only a dependency imports. `--unlocked` does not
+  switch it off. `[permissions]` still decides what an allowed root may call
+  (E410): `allow-unsafe` admits the code, the permission admits the use.
+- A bad `[package]` table is E800: an unknown key, a value of the wrong type,
+  or an `allow-unsafe` entry that is `project`, listed twice or not a named
+  root.
+- Both checks apply to a project whose `crank.toml` has a `[package]` table.
+  Without one, a `crank.lock` that exists is still verified and E805 is off,
+  so a project that only names collections builds as before.
+- A program that imports from no named root reads neither the lock nor
+  `[package]`.
 
 ## Module identity and cache impact
 
@@ -258,6 +296,9 @@ build for freestanding Wasm. The compiler driver stays outside `core:`.
 | E298 | two files of a module serve one target: a plain file beside one for a single target |
 | E299 | the files of a module declare different interfaces |
 | E414 | a `crank.toml` that does not parse, cannot be read or is spelled in another case, or a bad `[permissions]` table (SPEC.md) |
+| E800 | a bad `[package]` table |
+| E802 | `crank.lock` missing or unreadable, a root or file missing from it, or a file digest that differs |
+| E805 | `unsafe` or `extern` in a named root that `allow-unsafe` does not list |
 
 E2xx blocks by feature: E201-E207 modules, E210-E219 C interop, E220-E239 traits, E240-E249 handles, E250-E269 concurrency, E270-E279 context sets, E280-E289 sticky allocation, E290-E296 collection imports, E297-E299 files for one target; E300-E309 is the `task_scope` concurrency proposal.
 

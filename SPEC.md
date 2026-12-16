@@ -2227,7 +2227,7 @@ codec = []
 - A bad table is **E414**: an unknown permission or library, a line for `base` or
   `core`, a duplicate, a wrong type, or a `crank.toml` that does not parse, is not a
   readable file or is spelled in another case (`Crank.toml`). So is a
-  table other than `[collections]` and `[permissions]`, because a misspelled
+  table other than `[collections]`, `[package]` and `[permissions]`, because a misspelled
   `[permission]` would limit nothing. `process`, `network` and `random` do not
   exist yet, so they are unknown permissions.
 - The check runs once, on the lowered program: the four backends report the same
