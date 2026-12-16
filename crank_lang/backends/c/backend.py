@@ -90,8 +90,6 @@ SINGLE_CALL_INLINE_NODES = 120
 NATIVE_HEADER_INLINE_LINES = 200
 def wasm_stack_report():
     return (Path(__file__).parents[3] / "runtime/c/c_wasm_stack_report.h").read_text()
-# The C stack of a Clang Wasm module. wasm-ld would give 64 KiB.
-CLANG_WASM_STACK_BYTES = 1 << 20
 def watches_stack(emitter, *, profile, target="native", native_artifact=None, no_trap=False, emit=None):
     """Whether the program carries the stack overflow watch (c_stack_watch.h).
 
