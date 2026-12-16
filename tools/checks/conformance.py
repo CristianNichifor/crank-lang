@@ -415,6 +415,7 @@ def verify(phase="all", shard_index=None, shard_count=None, output_dir=None):
         if selected_operations is None or key in selected_operations:
             completed_operations.append(key)
     def record(label,okay,detail=""):
+        if isinstance(detail,bytes): detail=detail.decode(errors="replace")
         results.append({"case":label,"passed":bool(okay),"detail":detail})
         print(f"{'PASS' if okay else 'FAIL'} {label}"+(f": {detail}" if detail else ""),flush=True)
     def direct_artifact(ir, folder, label):
