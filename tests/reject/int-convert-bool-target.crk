@@ -1,0 +1,5 @@
+// expect: E380
+fn main() {
+    let wide: i64 = 1
+    print(int.convert(bool, wide) catch false)
+}

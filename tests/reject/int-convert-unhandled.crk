@@ -1,0 +1,6 @@
+// expect: E103
+fn main() {
+    let wide: i64 = 300
+    let byte: u8 = int.convert(u8, wide)
+    print(byte)
+}

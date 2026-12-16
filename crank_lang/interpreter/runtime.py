@@ -1647,6 +1647,10 @@ class Interpreter:
             for index, byte in enumerate(value[0].to_bytes(width, "little", signed=row.signed), at): data[index] = byte
             return None
         if name in NUMERIC_INTRINSICS:
+            if name == "int.convert":
+                value = self.expr(args[1])
+                low, high = INTEGER_RANGES[self.resolve(n.attrs["resolved"]).elem.name]
+                return Result(value) if low <= value <= high else Result(error="integer overflow")
             if name == "int.truncate":
                 row = INTEGER_TYPES[self.resolve(n.attrs["resolved"]).name]
                 low = self.expr(args[1]) & ((1 << row.bits) - 1)

@@ -379,7 +379,7 @@ BUILTIN_FAILURES = {
     "arena_from_address": ("core.mem", "ArenaError", {"allocation failed": "OutOfMemory"}),
     "native_allocator": ("core.mem", "Error", {"allocation failed": "OutOfMemory"}),
     **dict.fromkeys(("write_stdout", "write_stderr"), ("core.io", "Error", {"output write failed": "OutputFailed"})),
-    **dict.fromkeys(("int.checked_add", "int.checked_sub", "int.checked_mul"),
+    **dict.fromkeys(("int.checked_add", "int.checked_sub", "int.checked_mul", "int.convert"),
                     ("core.number", "Error", {"integer overflow": "Overflow"})),
     # A Wasm host that answers -1 to either query gives the unset message.
     **dict.fromkeys(("os.args", "os.env"),

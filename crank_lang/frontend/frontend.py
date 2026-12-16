@@ -357,7 +357,7 @@ def _static_view(node):
 OS_INTRINSIC_MEMBERS = {"args", "env"}
 OS_INTRINSICS = {"os." + member for member in OS_INTRINSIC_MEMBERS}
 TYPE_OPERAND_POSITIONS = {"buffer": 0, "buffer_reserve": 0, "slab_reserve": 0, "arena_reserve": 1, "allocator_reserve": 1,
-                          "allocator_buffer": 1, "allocator_slab_reserve": 1, "closure_env_read": 1, "int.truncate": 0, "load_le": 1, "store_le": 1}
+                          "allocator_buffer": 1, "allocator_slab_reserve": 1, "closure_env_read": 1, "int.truncate": 0, "int.convert": 0, "load_le": 1, "store_le": 1}
 # The builtins that make fresh storage, with the allocator's place among the arguments: after the
 # type, before the values. The operation beside each name is the IR's, for any provider but the
 # system heap (ir/allocator_lowering.py).
@@ -427,7 +427,8 @@ def literal_arithmetic(n, ty=None):
     if n.kind == "prefix": return n.value in {"-", "~"} and literal_arithmetic(n.children[0], ty)
     return n.kind == "binary" and n.value in CONSTANT_OPERATORS and all(literal_arithmetic(child, ty) for child in n.children)
 # Return number.Error!T, failing with Overflow where the exact result leaves the type.
-INT_CHECKED_INTRINSICS = frozenset({"int.checked_add", "int.checked_sub", "int.checked_mul"})
+# int.convert(T, x) is the same for a value of another integer type: x itself, or Overflow.
+INT_CHECKED_INTRINSICS = frozenset({"int.checked_add", "int.checked_sub", "int.checked_mul", "int.convert"})
 # Return a checker-owned record per unsigned type: int.Carry(T) {value, carry}, int.Wide(T) {low, high}.
 INT_WIDE_INTRINSICS = frozenset({"int.add_carry", "int.mul_wide"})
 INT_WIDE_RECORDS = {"Carry": (("value", None), ("carry", "bool")), "Wide": (("low", None), ("high", None))}
@@ -440,7 +441,7 @@ INT_COUNT_INTRINSICS = frozenset({"int.rotate_left", "int.rotate_right", "int.wr
 INT_DIVISION_INTRINSICS = frozenset({"int.floor_div", "int.floor_rem"})
 TRAPPING_NUMERIC_INTRINSICS = INT_COUNT_INTRINSICS | INT_DIVISION_INTRINSICS
 FLOAT_INTRINSICS = frozenset({"float.sqrt"})
-NUMERIC_INTRINSICS = INT_BINARY_INTRINSICS | INT_UNARY_INTRINSICS | INT_TYPE_INTRINSICS | FLOAT_INTRINSICS | INT_WIDE_INTRINSICS | {"int.truncate"}
+NUMERIC_INTRINSICS = INT_BINARY_INTRINSICS | INT_UNARY_INTRINSICS | INT_TYPE_INTRINSICS | FLOAT_INTRINSICS | INT_WIDE_INTRINSICS | {"int.truncate", "int.convert"}
 # What a scalar argument beside a mut argument of the same variable may be built from (Checker.mark_settled_read).
 SETTLED_READ_KINDS = frozenset({"literal", "name", "member", "index", "slice", "deref", "binary", "prefix", "cast", "call"})
 SETTLED_READ_INTRINSICS = NUMERIC_INTRINSICS | BYTEBUF_INSPECTION_INTRINSICS | {
@@ -5133,6 +5134,20 @@ class Checker(ViewTypes):
                 n.kind, n.value, n.children = "literal", 0, []
             n.attrs["resolved"] = ty
             return ty
+        if name == "int.convert":
+            # The conversion that reports a value outside the target instead of trapping as `as` does.
+            if len(args) != 2: self.fail("E108", f"{name} expects an integer type and a value", n)
+            target = args[0].value if args[0].kind == "name" else None
+            if target not in LANGUAGE_INTEGERS and target not in self.generics:
+                self.fail("E380", f"{name} expects an integer type and an integer", args[0],
+                          f"It accepts {', '.join(sorted(LANGUAGE_INTEGERS))}.")
+            source = self.value_expr(args[1])
+            self.number_operand(source, args[1], name)
+            if target in self.generics: self.number_operand(Ty(target), args[0], name)
+            if source.name not in LANGUAGE_INTEGERS and source.name not in self.generics:
+                self.fail("E380", f"{name} is not defined for {source}", args[1],
+                          f"It accepts {', '.join(sorted(LANGUAGE_INTEGERS))}.")
+            return Ty("error", Ty(target))
         if name == "int.truncate":
             if len(args) != 2: self.fail("E108", f"{name} expects an integer type and a value", n)
             target = args[0].value if args[0].kind == "name" else None

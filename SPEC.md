@@ -166,6 +166,7 @@ of the operands, which must agree (E103), and N its width in bits.
 | `int.count_ones`, `int.leading_zeros`, `int.trailing_zeros(a)` | a count as a `T`; N zeros for `a == 0` | never |
 | `int.byte_swap(a)` | the bytes reversed; E380 for `i8` and `u8` | never |
 | `int.truncate(To, a)` | the low bits of `a` as a `To` | never |
+| `int.convert(To, a)` | `number.Error!To`: `a` itself, failing with `Overflow` where `To` cannot hold it | never |
 | `int.min_value(T)`, `int.max_value(T)` | constants | never |
 | `int.add_carry(a, b, carry)` | `{ value: T, carry: bool }`; `u32` and `u64` only | never |
 | `int.mul_wide(a, b)` | `{ low: T, high: T }`; `u32` and `u64` only | never |
@@ -175,6 +176,17 @@ literal count or divisor that always traps is E382. `int.truncate` is the only
 conversion that drops bits: `int.truncate(u8, word)` of 0x1234 is 0x34, and an
 `i16` -1 truncated to `u16` is 65535. `To` must not be wider than the type of `a`
 (E380), since `as` already widens. Another type is E380.
+
+`int.convert` is the conversion that reports instead of trapping: where `a as To`
+traps (R002) for a value outside `To`, `int.convert(To, a)` fails with
+`number.Error.Overflow`, so `int.convert(u8, 300) catch 255` is 255. `To` and the
+type of `a` are any two integer types, of any width and sign, also the same one;
+a type or a value that is not an integer is E380.
+
+`f64_to_bits(x)` is the IEEE 754 bit pattern of an `f64` as a `u64`, and
+`f64_from_bits(bits)` the `f64` with that pattern; `f32_to_bits` and
+`f32_from_bits` do the same between `f32` and `u32`. Neither direction changes a
+bit or fails, so a NaN keeps its payload.
 
 Array lengths and integer compile-time arguments accept literals, integer comptime
 parameters, addition, subtraction, and multiplication with a constant operand.
@@ -1829,7 +1841,7 @@ used by two enums, so one error enum may include all of them together with
 `fs.Error`, `io.Error` and `parse.Error`. Fixtures: `tests/pass/*-errors.crk`.
 
 Other built-in functions fail with one of these enums: `closure_in` and `native_allocator` with
-`mem.Error`, `int.checked_add`, `_sub` and `_mul` with `number.Error`
+`mem.Error`, `int.checked_add`, `_sub`, `_mul` and `int.convert` with `number.Error`
 (`core:number`), `os.args` and `os.env` with `host.Error`, `c.non_null` with
 `c.Error` (`Null`). A call of a builtin needs no import; to write the name of its
 enum, import the module.

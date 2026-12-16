@@ -429,7 +429,7 @@ class DirectWasmBackend:
                     self.intern_string("integer overflow", n)
                 runtime_args = ([args[0], args[2]] if name in {"arena_reserve", "allocator_reserve", "allocator_buffer", "allocator_slab_reserve", "load_le"} else
                                 [args[0], *args[2:]] if name == "store_le" else
-                                args[1:] if name in BUFFER_TYPE_OPERANDS or name == "int.truncate" else
+                                args[1:] if name in BUFFER_TYPE_OPERANDS or name in {"int.truncate", "int.convert"} else
                                 args[:1] if name == "closure_env_read" else args)
                 for arg in runtime_args: expression(arg)
             else:
@@ -918,6 +918,22 @@ class FunctionEmitter:
         carrier, bits = INTEGER_TYPES[ty.name].wasm_value, INTEGER_TYPES[ty.name].bits
         op = lambda suffix: OP[f"{carrier}.{suffix}"]
         c = lambda value: const(value, carrier)
+        if name == "int.convert":
+            # Every source but u64 and usize is exact as a signed i64, where both bounds of the target compare.
+            source = args[1].attrs["resolved"].name
+            code, (a,) = self.eager_slots([args[1]])
+            wide, r = self.numeric_local("checked", 1, "i64"), self.numeric_local("checked", 0, carrier)
+            widen = b"" if INTEGER_TYPES[source].wasm_value == "i64" else OP["i64.extend_i32_s" if source.startswith("i") else "i64.extend_i32_u"]
+            code += local_get(a) + widen + local_set(wide)
+            code += local_get(wide) + (OP["i32.wrap_i64"] if carrier == "i32" else b"") + local_set(r)
+            low, high = (-(1 << bits - 1), (1 << bits - 1) - 1) if signed else (0, (1 << bits) - 1)
+            if INTEGER_TYPES[source].bits == 64 and not source.startswith("i"):
+                overflow = const(0, "i32") if bits == 64 and not signed else local_get(wide) + const(high, "i64") + OP["i64.gt_u"]
+            elif bits == 64 and not signed: overflow = local_get(wide) + const(0, "i64") + OP["i64.lt_s"]
+            elif bits == 64: overflow = const(0, "i32")
+            else:
+                overflow = local_get(wide) + const(low, "i64") + OP["i64.lt_s"] + local_get(wide) + const(high, "i64") + OP["i64.gt_s"] + OP["i32.or"]
+            return code, r, overflow
         operation = name.removeprefix("int.checked_")
         code, (a, b) = self.eager_slots(args)
         r = self.numeric_local("checked", 0, carrier)

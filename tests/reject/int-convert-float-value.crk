@@ -1,0 +1,5 @@
+// expect: E380
+fn main() {
+    let ratio: f64 = 1.5
+    print(int.convert(u8, ratio) catch 0)
+}

@@ -1987,6 +1987,13 @@ class CBackend(NativeBoundsFacts):
             self.line(f"for (uni_u64 {i}=0; {i}<{length}; ++{i}) {result}.value.data[{i}]={initial};")
             self.indent-=1; self.line("}"); self.indent-=1; self.line("}")
             return result
+        if name == "int.convert":
+            # Adding zero in the exact integers leaves the target's range exactly when the value does.
+            value = self.expr(args[1])
+            result = self.temporary(ty, f"({self.ctype(ty)}){{0}}")
+            self.line(f"if (__builtin_add_overflow({value}, 0, &{result}.value)) "
+                      f"{{ {self.failure(result, ty, 'integer overflow')} }}")
+            return result
         if name == "int.truncate":
             return self.temporary(ty, f"({self.ctype(ty)})(uni_u{INTEGER_TYPES[ty.name].bits})({self.expr(args[1])})")
         if name in NUMERIC_INTRINSICS: return self.numeric_intrinsic(name, self.eager(args), ty, args)
