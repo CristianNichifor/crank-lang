@@ -12,6 +12,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / "tests")]
 
+from crank_lang.frontend.frontend import _TASK_FORMS_PARSED  # noqa: E402
 from crank_lang.incremental import module_cache, module_store  # noqa: E402
 from crank_lang.incremental.module_cache import CachedStore, differences  # noqa: E402
 import test_module_store  # noqa: E402
@@ -25,6 +26,7 @@ class NewProcess:
         self.entry, self.compare = entry, compare
 
     def check(self):
+        _TASK_FORMS_PARSED[0] = False
         store = CachedStore(self.entry)
         found = store.check()
         store.save()

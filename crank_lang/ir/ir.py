@@ -61,6 +61,7 @@ class ProgramIR:
     binding_info: dict = field(default_factory=dict)
     analysis_stats: dict = field(default_factory=dict)
     task_functions: set = field(default_factory=set)  # functions with a pooled spawn, found by origins.py
+    arena_parameters: set = field(default_factory=set)  # functions whose callers decide which arenas a task holds
     source_native_only_token: object | None = None
     closure_environments: dict = field(default_factory=dict)  # closure signature -> its environment records
     c_library: str = "module"  # the prefix of the C names that module.h generates

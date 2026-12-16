@@ -310,8 +310,12 @@ in one process. No command uses it yet; slice E puts it on disk and behind `cran
 - A `[permissions]` table is about the whole program. Each module keeps who calls what and which uses
   its functions answer for; one step joins them with the owners of the files. After a refusal, the
   ordinary check writes the message with its call chain.
-- These programs are still checked whole: C declarations, `own fn`, `spawn`. They are the rest
-  of slice D.
+- A function with `spawn` is checked like any other, with one exception. A task holds the arenas behind its
+  arguments, and an arena can come from a caller in another module. When a module has such a function
+  and any module of the program makes an arena, the program is checked whole. So is one under a
+  `[permissions]` table in which one module has `time.cancel_after` and another `task.check`, which then
+  reads the clock.
+- These programs are still checked whole: C declarations and `own fn`. They are the rest of slice D.
 
 Each slice lands alone. D is the risky one: if it cannot match today's diagnostics, stop after C.
 

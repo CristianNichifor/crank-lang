@@ -7,9 +7,9 @@ from copy import deepcopy
 from functools import cached_property
 import re
 
-from crank_lang.frontend.frontend import Fault, Node, StaticTable, Token, Ty
+from crank_lang.frontend.frontend import Fault, Node, StaticTable, Token, Ty, is_host, _TASK_FORMS_PARSED
 from crank_lang.frontend.modules import ModuleLoader, trait_module, _BUNDLED_FOLDERS
-from crank_lang.frontend.traits import impl_self_type
+from crank_lang.frontend.traits import impl_self_type, source_name
 from crank_lang.ir.ir import lower
 from crank_lang.ir.stable_names import StableNames
 from crank_lang.semantics.affine import Affine
@@ -78,13 +78,15 @@ class CheckedModule(PlainData):
         self.forms, self.mentions, self.imported = {}, {}, {}
         self.constant_names = {}                # key of a constant -> its name
         # Methods of traits -> (the trait, for an implementation the names in the type that has it). Enums that name errors.
-        self.implementations, self.error_enums = {}, []
+        self.implementations, self.error_enums, self.hosts = {}, [], []  # hosts: the Host record, in its module
         self.tables = {}                        # what ModuleLoader.visit leaves for importers
         self.reach = self.direct = ()           # every module below this one, dependencies first; those it asked for itself
         self.named = frozenset()                # those that an import names, as against read for one enum
         self.used, self.items = {}, {}          # module below -> itself as it was; the declarations taken from it
         self.warnings, self.warned = [], {}     # file with a warning -> its source digest
         self.calls = {}                         # host_uses.module_calls, under a table of permissions
+        self.tasks = False                      # whether it uses a form of task.* or time.*
+        self.makes_arenas = self.asks_arenas = False  # for the arenas of tasks, module_store._whole_program_rules
         self._digests = {}
 
     def check(self, unit, permissions):
@@ -106,6 +108,7 @@ class CheckedModule(PlainData):
         self.warnings = checker.warnings
         # The interpreter, which crank check asks last, refuses these programs by their whole tree.
         if ir.source_native_only_token is not None: raise WholeProgram("native only")
+        self.asks_arenas = bool(unit.number) and not ir.arena_parameters.isdisjoint(self.nodes)
         self._keep(unit)
         del self.nodes, self.analysed, self.memory, self.brands
 
@@ -132,6 +135,7 @@ class CheckedModule(PlainData):
             if "trait_impl" in attrs: self.implementations[name] = attrs["trait_impl"][0], sorted(names_in(impl_self_type(form)))
             elif "trait_dispatch" in attrs: self.implementations[name] = attrs["trait_dispatch"][0], None
             if attrs.get("error_enum"): self.error_enums.append(name)
+            if is_host(form): self.hosts.append(name)
 
     def take(self, name):
         """A declaration for a checker to write into."""
@@ -139,6 +143,7 @@ class CheckedModule(PlainData):
 
     def _observe(self, ir, provenance, brands):
         self.brands = brands
+        self.makes_arenas = provenance is not None and any(summary.constructs - {"system"} for summary in provenance.summaries.values())
         self.memory = provenance.summaries if provenance is not None else summaries_without_allocators(ir, [name for name in self.analysed if name in ir.functions])
 
     def _infer(self, ir, permissions):
@@ -256,12 +261,16 @@ class ModuleUnit(ModuleLoader):
     def _reached(self, own):
         """The declarations of other modules that this one can reach, by name or through an implementation."""
         owner, waiting = {}, []
+        # A module from the cache was not parsed, so it did not tell the checker of its tasks.
+        tasks = self.path in self.store.tasks or any(module.tasks for module in self.adopted.values())
+        if tasks: _TASK_FORMS_PARSED[0] = True
         found, pending = set(), [*names_in(own)]
         for module in self.adopted.values():
             for name in (*module.forms, *module.constant_names): owner[name] = module
             if module.path in self.named: waiting += module.implementations.items()
             # The compiler looks these up by itself, for the faults of builtins.
             pending += module.error_enums
+            if tasks: pending += module.hosts  # for task.parallel(host) and time.monotonic(host)
         def close():
             while pending:
                 name = pending.pop()
@@ -283,7 +292,7 @@ class ModuleUnit(ModuleLoader):
         return {owner[name].constant_names.get(name, name) for name in found if name in owner}
 
     def _shipped(self, trait):
-        return trait in self.trait_table and trait_module(self.trait_table[trait]) is not None
+        return trait in self.trait_table and (trait_module(self.trait_table[trait]) is not None or source_name(trait) == "Shareable")  # task_loans.py
 
     def check(self, program, **options):
         # Only what has facts stands without a body.

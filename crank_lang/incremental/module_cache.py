@@ -33,7 +33,7 @@ _PLAIN = frozenset({str, int, bool, float, type(None)})
 _SUMMARY_FIELDS = tuple(Summary.__dataclass_fields__)
 _FACT_FIELDS = tuple(ImportedFunction.__dataclass_fields__)
 # What an importer, or a check of the module itself against a changed import, reads of a module.
-_PARTS = ("forms", "mentions", "imported", "constant_names", "implementations", "error_enums", "tables", "named", "items", "calls")
+_PARTS = ("forms", "mentions", "imported", "constant_names", "implementations", "error_enums", "hosts", "tables", "named", "items", "calls")
 
 
 class Miss(Exception):
@@ -243,6 +243,7 @@ class CachedStore(ModuleStore):
             held.targets = {name: self.files[target] for name, target in record["targets"].items()}
             held.reach, held.direct = (tuple(self.files[below] for below in record[name]) for name in ("reach", "direct"))
             held.used = {self.files[int(below)]: module(int(below), identity) for below, identity in record["used"].items()}
+            held.tasks, held.makes_arenas, held.asks_arenas = record["tasks"]
             held.warnings = [Diagnostic(code, message, Token(*token), hint) for code, message, token, hint in record["warnings"]]
             held.warned = {self.files[int(below)]: source for below, source in record["warned"].items()}
         self.written = text
@@ -265,6 +266,7 @@ class CachedStore(ModuleStore):
                 "imports": [name for name, _ in held.spellings], "targets": {name: self.numbers[target] for name, target in held.targets.items()},
                 "reach": [self.numbers[below] for below in held.reach], "direct": [self.numbers[below] for below in held.direct],
                 "used": {self.numbers[below]: identity(module) for below, module in held.used.items()},
+                "tasks": [held.tasks, held.makes_arenas, held.asks_arenas],
                 "warnings": [[d.code, d.message, _Writer._token(d.token), d.hint] for d in held.warnings],
                 "warned": {self.numbers[below]: source for below, source in held.warned.items()}}
         body = json.dumps({"compiler": self.compiler, "files": [str(path) for path in self.files], "names": self.checked_names,
