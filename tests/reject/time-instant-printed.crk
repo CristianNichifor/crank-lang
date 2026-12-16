@@ -1,0 +1,6 @@
+// expect: E103
+// An instant has no number to print; print a span through time.as_nanos.
+fn main() -> task.Error!void {
+    let clock = time.test_clock()
+    print(time.now(clock))
+}

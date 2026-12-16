@@ -1,0 +1,6 @@
+// expect: E103
+// No cast makes a span.
+fn main() -> task.Error!void {
+    let span = 5 as time.Duration
+    print(time.as_nanos(span))
+}

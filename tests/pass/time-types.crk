@@ -1,0 +1,27 @@
+// time.Instant and time.Duration: the operators between them, the unit constructors and readers.
+
+fn elapsed(start: time.Instant, end: time.Instant) -> time.Duration { return end - start }
+fn main(host: Host) -> task.Error!void {
+    let test = time.test_clock()
+    let zero = time.now(test)
+    print(time.as_nanos(zero - zero))
+    let span = time.from_millis(3) + time.from_seconds(2) - time.from_nanos(500)
+    print(time.as_nanos(span))
+    print(time.as_millis(span))
+    print(time.as_seconds(span))
+    print(time.as_millis(time.from_nanos(-1500000)))
+    let later = zero + span
+    let same = span + zero
+    print(later > zero, later >= zero, later < zero, later <= zero, later == same, later != zero)
+    print(time.as_nanos(elapsed(zero, later)))
+    print(time.as_nanos(later - span - zero))
+    print(span == span, span < time.from_seconds(1), span > time.from_seconds(1))
+    let clock = time.monotonic(host)
+    let first = time.now(clock)
+    let second = time.now(clock)
+    print(second >= first)
+    print(time.as_nanos(second - first) >= 0)
+    try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
+        time.cancel_after(tasks, clock, time.from_seconds(1000))
+    }
+}
