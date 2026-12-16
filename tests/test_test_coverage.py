@@ -1,6 +1,7 @@
 """crank test --coverage: statement lines of user modules that the interpreter ran."""
 import json
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import unittest
@@ -46,7 +47,14 @@ class CoverageTests(unittest.TestCase):
 
     def test_compiled_backends_refuse(self):
         status, _, err = crank_test("--coverage", "--backend", "native")
-        self.assertEqual((status, err.strip()), (1, "error: --coverage requires --backend interpreter"))
+        self.assertEqual((status, err.strip()), (1, "error: --coverage requires --backend interpreter or all"))
+
+    @unittest.skipUnless(shutil.which("clang") and shutil.which("node"), "Clang and Node required")
+    def test_all_backends_report_the_interpreter_pass(self):
+        status, out, _ = crank_test("--coverage", "--backend", "all")
+        self.assertEqual(status, 0)
+        self.assertEqual(sum(line.startswith("coverage: ") for line in out.splitlines()), 1)
+        self.assertIn("coverage: 6/10 lines (60.0%)", out)
 
     def test_ranges_join_runs(self):
         self.assertEqual(ranges([3, 4, 5, 9]), "3-5, 9")

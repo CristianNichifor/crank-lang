@@ -413,7 +413,7 @@ def run_command(folders):
         if command=="test":
             s.add_argument("--filter", metavar="TEXT", help="Run only the tests whose name contains TEXT")
             s.add_argument("--coverage", action="store_true",
-                           help="Report which statement lines of your modules the tests ran (--backend interpreter only)")
+                           help="Report which statement lines of your modules the tests ran on the interpreter (--backend interpreter or all)")
             s.add_argument("--foreign-object", action="append", default=[], metavar="PATH",
                            help="Link a trusted native ELF .o or regular .a archive (repeatable, ordered, --backend native only)")
             s.add_argument("--link-library", action="append", default=[], metavar="NAME",
@@ -706,8 +706,8 @@ def run_command(folders):
         linked = {"foreign_objects": getattr(args, "foreign_object", ()), "link_libraries": getattr(args, "link_library", ())}
         if any(linked.values()) and selected != "native":
             raise ValueError("--foreign-object and --link-library require --backend native")
-        if getattr(args, "coverage", False) and selected != "interpreter":
-            raise ValueError("--coverage requires --backend interpreter")
+        if getattr(args, "coverage", False) and selected not in {"interpreter", "all"}:
+            raise ValueError("--coverage requires --backend interpreter or all")
         # The interpreter runs the files for native, or for the target in the name of args.file.
         target = {"interpreter": getattr(args, "target", None), "native": "native", "all": "native"}.get(selected, "wasm")
         ast, checker, diagnostics, _ = compile_path(args.file, target=target)
@@ -757,7 +757,7 @@ def run_command(folders):
             failed, status = [], 0
             if selected=="all":
                 result=evaluate(source,"test",args.file,args.steps,(ast,checker,diagnostics),
-                                memory_limit=args.memory_limit,test_filter=args.filter)
+                                memory_limit=args.memory_limit,test_filter=args.filter,coverage=args.coverage)
                 status=display(result,failures=False)
                 failed+=result.get("failed",())
             elif selection: show(selection)

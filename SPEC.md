@@ -2161,7 +2161,7 @@ interpreter (the default), `native`, `wasm`, `direct-wasm` or `all` four. Under
 `all`, a program that Direct Wasm cannot lower (W001) prints `SKIP [direct-wasm]`
 with the reason and does not fail the run.
 
-`--coverage` (interpreter only) reports the statement lines of your modules that the
+`--coverage` (with `--backend interpreter` or `all`, from the interpreter's pass) reports the statement lines of your modules that the
 selected tests ran: a summary line, then each file with its count and the lines that
 did not run, and the same under `coverage` in `--json`. A line counts when it starts
 a statement of a function or test of the checked program; `base:` and `core:`
