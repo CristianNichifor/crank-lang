@@ -2,6 +2,7 @@
 from __future__ import annotations
 from dataclasses import dataclass, field, asdict
 import copy
+import functools
 import re
 from crank_lang.semantics import affine
 from array import array
@@ -561,7 +562,12 @@ def in_core_collection(token):
     import "core:a/b" reads core/a/b.crk, so a nested file is as much core: as a direct one.
     """
     path = getattr(token, "file", None)
-    if not path: return False
+    return bool(path) and _under_core(str(path))
+
+
+@functools.lru_cache(maxsize=None)
+def _under_core(path):
+    """in_core_collection for one file path; a compile asks it for every checked node of a file."""
     from pathlib import Path
     try:
         return Path(__file__).resolve().parents[2] / "core" in Path(path).resolve().parents
