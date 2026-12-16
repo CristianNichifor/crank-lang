@@ -124,6 +124,28 @@ export fn decimal_u64(w: mut Writer, value: u64) -> Error!void {
     w.used = at + try format_digits.decimal_u64(mut w.out, at, value)
 }
 
+/// Example:
+///
+/// ```crk test
+/// import "core:format"
+///
+/// fn render(scratch: mut []u8) -> format.Error!usize {
+///     mut w = format.Writer {out: scratch, used: 0}
+///     try format.text(mut w, "A")
+///     try format.decimal_i64(mut w, -42)
+///     try format.hex_lower_u64(mut w, 255)
+///     return w.used
+/// }
+///
+/// fn main() -> format.Error!void {
+///     mut scratch = [8]u8 {0, 0, 0, 0, 0, 0, 0, 0}
+///     let used = try render(mut scratch)
+///     print(used, scratch[0..used])
+/// }
+/// ```
+/// ```text
+/// 6 [65, 45, 52, 50, 102, 102]
+/// ```
 export fn decimal_i64(w: mut Writer, value: i64) -> Error!void {
     let at = w.used
     w.used = at + try format_digits.decimal_i64(mut w.out, at, value)
