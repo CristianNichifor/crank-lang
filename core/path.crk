@@ -18,6 +18,28 @@ pub error Error {
 // Only parse and join build one; the bytes have one reading on every host.
 pub distinct type Path = Buffer(u8)
 
+/// Example:
+///
+/// ```crk test
+/// import "core:path"
+///
+/// fn main() -> path.Error!void {
+///     mut space = system_allocator()
+///     let file = try path.parse(mut space, "logs/2026/day.txt")
+///     let names = path.segments(file)
+///     for name in names { print(name.len) }
+///     let folder = try path.parse(mut space, "logs")
+///     let rest = try path.parse(mut space, "2026/day.txt")
+///     let joined = try path.join(mut space, folder, rest)
+///     print(path.as_bytes(joined) == path.as_bytes(file))
+/// }
+/// ```
+/// ```text
+/// 4
+/// 4
+/// 7
+/// true
+/// ```
 // Accepts exactly one spelling of a path and never rewrites it. ".." and an
 // absolute path fail with PathEscapes; everything else that is
 // not a plain name fails with InvalidSegment: an empty path or
