@@ -820,7 +820,13 @@ class CBackend(NativeBoundsFacts):
     @staticmethod
     def calls_growth(ir, fn):
         from crank_lang.semantics.arena_provenance import walk
-        return any(n.kind == "call" and ir.call_parts(n)[0] == "buffer_grow" for n in walk(fn))
+        called = {ir.call_parts(n)[0] for n in walk(fn) if n.kind == "call"}
+        if "buffer_grow" in called: return True
+        # An insert whose push grows by itself is still that slow path when it
+        # may also rebuild an index (core.map append, core.key_map append).
+        return bool(called & {"buffer_push", "buffer_append"}) and any(
+            n.kind == "call" and ir.call_parts(n)[0] == "buffer_grow"
+            for name in called if name in ir.functions for n in walk(ir.functions[name]))
     RECURSION_LEAF_NODES = 96
     def recursion_leaf(self, fn):
         """A fallible leaf that only functions in a call cycle call, with a mid-sized body.
