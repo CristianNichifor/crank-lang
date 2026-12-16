@@ -14,6 +14,10 @@ PROGRAM = """fn main() -> void {
     print(f32_from_bits(f32_to_bits(small)))
     print(f64_to_bits(f64_from_bits(9221120237041090561)))
     print(f32_to_bits(f32_from_bits(2143289345 as u32)))
+    let signalling: f32 = f32_from_bits(2139095041 as u32)
+    print(f32_to_bits(signalling))
+    print(f32_to_bits(f32_from_bits(4286578689 as u32)))
+    print(f64_to_bits(f64_from_bits(9218868437227405313)))
     return
 }
 """
@@ -21,6 +25,8 @@ EXPECTED = [str(struct.unpack("<Q", struct.pack("<d", v))[0]) for v in (0.1, -0.
 EXPECTED.append(str(struct.unpack("<I", struct.pack("<f", 1.5))[0]))
 # from_bits inverts to_bits, and a NaN keeps its payload through both.
 EXPECTED += ["0.1", "1.5", "1.5", "9221120237041090561", "2143289345"]
+# A signalling NaN is not quieted, through a binding either.
+EXPECTED += ["2139095041", "4286578689", "9218868437227405313"]
 
 
 class FloatBitsTests(unittest.TestCase):

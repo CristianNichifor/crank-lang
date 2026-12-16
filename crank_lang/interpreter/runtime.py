@@ -17,6 +17,15 @@ from crank_lang.semantics.ownership import owns
 from crank_lang.integer_types import INTEGER_RANGES, INTEGER_TYPES
 from crank_lang.ir.call_count_sums import call_count_additions, wrap
 
+class F32NaN(float):
+    """An f32 NaN made by f32_from_bits, with its pattern: a Python float is an f64, and
+    narrowing a signalling NaN back to an f32 would quiet it."""
+    def __new__(cls, bits):
+        value = super().__new__(cls, "nan")
+        value.bits = bits
+        return value
+
+
 @dataclass(frozen=True)
 class FunctionValue:
     """A non-capturing function value: only the callee's name."""
@@ -330,6 +339,7 @@ class Interpreter:
             return Result(self.coerce(value, ty.elem, n))
         if ty.name in NUMBERS:
             if ty.name.startswith("f"):
+                if ty.name == "f32" and isinstance(value, F32NaN): return value
                 value = float(value)
                 if ty.name == "f32":
                     try: value = struct.unpack("f", struct.pack("f", value))[0]
@@ -1658,10 +1668,14 @@ class Interpreter:
             return self.numeric_intrinsic(name, [self.expr(arg) for arg in args], args[0].attrs["resolved"].name, n)
         if name in {"f64_to_bits", "f32_to_bits"}:
             fmt = "<d" if name == "f64_to_bits" else "<f"
-            return int.from_bytes(struct.pack(fmt, self.expr(args[0])), "little")
+            value = self.expr(args[0])
+            if isinstance(value, F32NaN): return value.bits
+            return int.from_bytes(struct.pack(fmt, value), "little")
         if name in {"f64_from_bits", "f32_from_bits"}:
             fmt, width = ("<d", 8) if name == "f64_from_bits" else ("<f", 4)
-            return struct.unpack(fmt, self.expr(args[0]).to_bytes(width, "little"))[0]
+            bits = self.expr(args[0])
+            value = struct.unpack(fmt, bits.to_bytes(width, "little"))[0]
+            return F32NaN(bits) if width == 4 and value != value else value
         if name in {"print", "assert", "assert_eq", "fail", "sqrt"}:
             values = [self.expr(a) for a in args]
             if name == "print":
