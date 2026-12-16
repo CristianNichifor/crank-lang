@@ -7,11 +7,32 @@ no pointer to those bytes exists outside the function's locals: a callee, a
 bulk memory instruction and a store through any other address cannot touch
 them. A constant stored to such a cell is then what a later load of it reads,
 and a store to a cell that no load in the function can read is dead.
+
+What the emitter guarantees, and where (checked 2026-12-16):
+- The stack pointer global is read in one place, the prologue
+  (direct_wasm_memory.py:943), and written by the prologue (:960), the
+  epilogue (:920) and the entry wrappers, which set it to a constant
+  (direct_wasm_memory.py:3205-3220, direct_wasm.py:650 and :692,
+  wasm_c_exports.py:106). No code adds to a value read from it: a frame takes
+  bytes below the pointer it found (wasm_abi.py:19-25), so a callee's frame,
+  and the frame of a body expanded in place, lie below the caller's.
+- A frame address is only made by slot() from the frame local
+  (direct_wasm_memory.py:526); arguments and results that live in memory
+  travel as such an address on the operand stack, which _frame() treats as
+  the address leaving.
+- The entry wrappers address their slots by constants at or above the pointer
+  they set (direct_wasm_memory.py:3204-3219, wasm_c_exports.py:102-106), so
+  above every frame taken after them, and they hold no prologue.
+- wasm_inline.py copies a body with its prologue and epilogue and renames
+  locals only. A body expanded without a block (_expansion, "bare") can put
+  its prologue first in a caller that has no frame; its frame is given back
+  before the caller ends, so _frame() takes only a frame that is given back
+  right before a return or the end of the code.
 """
 from collections import Counter
 
 from crank_lang.backends.direct_wasm.wasm_code import (BLOCK, ELSE, END, GLOBAL_GET, GLOBAL_SET, IF, LOCAL_GET,
-                                                         LOCAL_SET, LOCAL_TEE, LOOP, Unsupported, _encode_s64, _leb,
+                                                         LOCAL_SET, LOCAL_TEE, LOOP, RETURN, Unsupported, _encode_s64, _leb,
                                                          _signed_leb, _stack_effect, decode)
 
 _I32_CONST, _I64_CONST, _I32_EQZ, _I32_EQ, _I32_NE, _I32_ADD, _I32_SUB, _I32_AND = 0x41, 0x42, 0x45, 0x46, 0x47, 0x6a, 0x6b, 0x71
@@ -24,6 +45,7 @@ _CONST_BLOCK = {_I32_CONST: 0x7f, _I64_CONST: 0x7e}
 _PURE = frozenset((LOCAL_GET, _I32_CONST, _I64_CONST, _I32_ADD, _I32_SUB, _I32_AND))
 # The prologue ends within this many instructions: get, tee, guard, lower, set.
 _PROLOGUE = 16
+_ROUNDS = 4
 
 
 def _memarg(raw):
@@ -65,12 +87,23 @@ def _frame(instructions):
         return None
     if any(item[0] in (LOOP, BLOCK) for item in instructions[:lowered]):
         return None
+    saved = instructions[1][1]
     size = _signed_leb(instructions[lowered - 3][2])
     root = instructions[lowered - 1][1]
     writes = Counter(item[1] for item in instructions if item[0] in (LOCAL_SET, LOCAL_TEE))
     if size <= 0 or writes[root] != 1:
         return None
     count = len(instructions)
+    # The frame lasts to the end of the function: after each restore of the
+    # pointer only a straight-line result and the return follow.
+    for at in range(lowered + 1, count):
+        if (instructions[at][0] == GLOBAL_SET and instructions[at][1] == pointer
+                and instructions[at - 1][0] == LOCAL_GET and instructions[at - 1][1] == saved):
+            after = at + 1
+            while after < count and instructions[after][0] != RETURN:
+                if _stack_effect(instructions[after][0]) is None or 0x28 <= instructions[after][0] <= 0x3e:
+                    return None
+                after += 1
 
     def derived(at, offsets):
         """(local, offset) defined from the frame address left by at."""
@@ -122,7 +155,7 @@ def _frame(instructions):
         if producer[0] in (LOCAL_GET, LOCAL_TEE) and producer[1] in offsets:
             if offsets[producer[1]] + _memarg(raw) + width > size:
                 return None
-    return root, offsets, size
+    return root, offsets, {local for local, times in writes.items() if times == 1 and local not in offsets}
 
 
 def _const(value):
@@ -175,25 +208,33 @@ def forward_frame_cells(code):
     was passed on the way, so a read before it is never taken for a cell.
     An `if` without else on a constant is dropped or becomes a block, and
     `block; const; br 0; end` becomes the constant: labels keep their depth.
+    A local written once, by a constant, is read as that constant where the
+    write was passed on the way, and the write goes when nothing reads it.
     """
     try:
-        instructions = decode(code)
-        frame = _frame(instructions)
-        if frame is None:
-            return code
-        root, offsets, _ = frame
-        kept, changed = _forward(instructions, root, offsets)
-        removed = _dead_stores(kept, offsets)
+        # A removed definition can leave a block that is a constant, which the
+        # next round reads.
+        for _ in range(_ROUNDS):
+            instructions = decode(code)
+            frame = _frame(instructions)
+            if frame is None:
+                return code
+            root, offsets, single = frame
+            kept, changed = _forward(instructions, root, offsets, single)
+            removed = _dead_stores(kept, offsets, single)
+            if not changed and not removed:
+                return code
+            code = b''.join(item[2] for item in kept)
     except Unsupported:
-        return code
-    if not changed and not removed:
-        return code
-    return b''.join(item[2] for item in kept)
+        pass
+    return code
 
 
-def _forward(instructions, root, offsets):
+def _forward(instructions, root, offsets, single):
     kept, changed = [], False
-    known, cells, frames = set(), {}, []
+    # known holds the frame locals defined on the way here, and maps each
+    # local written once on the way here by a constant to that constant.
+    known, cells, frames = {}, {}, []
 
     def kill(start, width):
         for address in [a for a, cell in cells.items() if a < start + width and start < a + cell[0]]:
@@ -218,14 +259,14 @@ def _forward(instructions, root, offsets):
                 instruction = [BLOCK, immediate, bytes([BLOCK]) + raw[1:]]
         kept.append(instruction)
         if op == BLOCK or op == IF:
-            frames.append([set(known), dict(cells), set()])
+            frames.append([dict(known), dict(cells), set()])
         elif op == LOOP:
             kill(0, 1 << 62)
-            frames.append([set(known), {}, set()])
+            frames.append([dict(known), {}, set()])
         elif op == ELSE:
             if not frames:
                 raise Unsupported('else outside if')
-            known = set(frames[-1][0])
+            known = dict(frames[-1][0])
             cells = dict(frames[-1][1])
         elif op == END:
             if frames:
@@ -240,13 +281,20 @@ def _forward(instructions, root, offsets):
                     changed = True
         elif op in (LOCAL_SET, LOCAL_TEE):
             if immediate == root:
-                known.add(root)
+                known[root] = None
+            elif immediate in single:
+                if len(kept) >= 2 and kept[-2][0] in _CONST_BLOCK:
+                    known[immediate] = kept[-2]
             elif immediate in offsets:
                 source = kept[-2] if len(kept) >= 2 else None
                 if source is not None and source[0] == _I32_ADD and len(kept) >= 4:
                     source = kept[-4]
                 if source is not None and source[0] in (LOCAL_GET, LOCAL_TEE) and source[1] in known:
-                    known.add(immediate)
+                    known[immediate] = None
+        elif op == LOCAL_GET and immediate in single:
+            if known.get(immediate) is not None:
+                kept[-1] = known[immediate]
+                changed = True
         elif op in _LOAD_WIDTH:
             source = kept[-2] if len(kept) >= 2 else None
             if (op in (0x28, 0x29) and source is not None and source[0] in (LOCAL_GET, LOCAL_TEE)
@@ -276,7 +324,7 @@ def _forward(instructions, root, offsets):
     return kept, changed
 
 
-def _dead_stores(kept, offsets):
+def _dead_stores(kept, offsets, single=frozenset()):
     """Remove from kept the stores to frame cells no load reads. True when
     one went."""
     loaded = []
@@ -302,17 +350,24 @@ def _dead_stores(kept, offsets):
             kept[source] = [LOCAL_SET, kept[source][1], bytes([LOCAL_SET]) + kept[source][2][1:]]
             source += 1
         del kept[source:at + 1]
-    return bool(dead) | _dead_locals(kept, offsets) | _constant_blocks(kept)
+    return bool(dead) | _dead_locals(kept, offsets, single) | _constant_blocks(kept)
 
 
-def _dead_locals(kept, offsets):
-    """Remove the definition of each frame local nothing reads any more."""
+def _dead_locals(kept, offsets, single):
+    """Remove the definition of each frame local, and each local set once to
+    a constant, that nothing reads any more."""
     removed, again = False, True
     while again:
         again = False
         uses = Counter(item[1] for item in kept if item[0] in (LOCAL_GET, LOCAL_SET, LOCAL_TEE))
         for at, (op, immediate, _) in enumerate(kept):
-            if op != LOCAL_SET or immediate not in offsets or uses[immediate] != 1:
+            if op != LOCAL_SET or uses[immediate] != 1:
+                continue
+            if immediate in single and at and kept[at - 1][0] in _CONST_BLOCK:
+                del kept[at - 1:at + 1]
+                removed = again = True
+                break
+            if immediate not in offsets:
                 continue
             start = at - 1
             if at >= 3 and kept[at - 1][0] == _I32_ADD and kept[at - 2][0] == _I32_CONST:
