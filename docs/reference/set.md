@@ -43,6 +43,6 @@ every set. Reset must wait for the set and every view of it. See
 
 ## Shared borrowed lookup
 
-`get_ref(set: ref Set, key: []u8) -> map.Error![]u8` borrows the stored key bytes.
+`get(set: ref Set, key: []u8) -> map.Error![]u8` borrows the stored key bytes.
 Missing and invalid queries return `key not found`. The result retains the set;
 the query slice does not back it.

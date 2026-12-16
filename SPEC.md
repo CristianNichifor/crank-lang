@@ -890,6 +890,13 @@ transfer through a reference are rejected. Whole `E!ref T` printing and equality
 are rejected; no pointer identity API is defined. References cannot be stored in
 records, arrays, buffers or arbitrary enum payloads or passed as generic storage
 type arguments. Nested reference wrappers and public reference exports are excluded. A
+function with exactly one `mut` parameter may return `E!mut T`: each return is
+`return mut PLACE` rooted at that parameter (E393 otherwise, also for a second
+`mut` parameter), and the result is a reference that its caller may write
+through when bound with `let x = mut try f(mut c, ...)`. While it is live the
+argument is pinned as a view record pins a mut view: reads are allowed, a write or
+a second `mut` lend is E715, and the pin ends at the result's last use. It cannot
+be returned from a function that does not itself return `mut` (E171). A plain
 mutable result is a place function, `fn f(c: mut C, i: usize) -> mut T { return mut PLACE }`,
 rooted at its one `mut` parameter and used only as `let x = mut f(mut c, i)`
 (E393-E397, docs/reference/iteration.md). It may take compile-time type parameters, as a
@@ -2854,7 +2861,8 @@ empty storage. Existing Buffer layouts and scalar export ABI remain unchanged.
 optional value shared by libraries. `is_some(T, ref value)` tests it without
 consuming it. `unwrap_or(T, value, fallback)` returns the payload or `fallback`
 and drops the other once. `T` follows the generic data rules, so a reference or
-slice payload is rejected. `core.map.find` returns `Option(V)` for copyable `V`.
+slice payload is rejected. `core.map.get` reports absence as `key not found`; `catch` or a
+`match` on the result handles it.
 
 ## UTF-8 library boundary
 

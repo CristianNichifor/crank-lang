@@ -55,7 +55,7 @@ source diagnostics rather than internal errors.
 
 ## Selected lookup design and traversal prerequisites
 
-The implemented lookup API is `get_ref(...) -> E!ref V`, using the existing
+The implemented lookup API is `get(...) -> E!ref V`, using the existing
 `key not found` error rather than introducing optional syntax. `return ref place`
 explicitly borrows the value. Its nonowning representation, error-success origin
 tracking and ephemeral-storage restrictions were implemented and gated together. See [docs/design/borrowed-results-design.md](../design/borrowed-results-design.md).

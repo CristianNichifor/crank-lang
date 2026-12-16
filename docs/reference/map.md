@@ -8,14 +8,12 @@ A string-keyed table. Keys are valid UTF-8; the map stores their bytes, not a
 | `new(V, mut a, n) -> map.Error!Map(V)` | Room in the index for `n` keys, at least four. More than 1048576 is `map too large`; the map can still grow past it. Every slab is in `a` for as long as the map lives. |
 | `len(V, mut m) -> usize` | Entry count. |
 | `contains(V, mut m, key: []u8) -> bool` | Bytewise lookup, no validation: an invalid slice matches no stored key. |
-| `get(V, mut m, key) -> map.Error!V` | Copyable `V` only. `key not found` when absent. |
-| `find(V, m: ref Map(V), key) -> option.Option(V)` | Copyable `V` only. `Option.None` when absent, so a missing key needs no error path. |
-| `get_ref(V, m: ref Map(V), key) -> map.Error!ref V` | Borrows the stored value. |
+| `get(V, m: ref Map(V), key) -> map.Error!ref V` | Any `V`. Borrows the stored value; `key not found` when absent. A typed `let n: i32 = try map.get(m, key)` or any value position copies a copyable value. |
 | `get_key_ref(V, m: ref Map(V), key) -> map.Error![]u8` | Borrows the stored key bytes. |
 | `key_of(V, m: ref Map(V), entry) -> []u8` | The key of an entry from a `for` loop over the same map. |
 | `add(V, mut m, key, value) -> map.Error!void` | Any `V`. Validates the key first (`invalid UTF-8`); an existing key is `duplicate key`. The value is dropped once on every error. |
 | `set(V, mut m, key, value) -> map.Error!void` | Any `V`. Insert or overwrite. An overwritten value is dropped once, and every error drops the offered value once. |
-| `increment(V, mut m: Map(V), key, by: V) -> map.Error!V` | Counting maps with an integer value type. Adds `by` to the stored count, or inserts the key with `by`, and returns the new count. One hash and one lookup; a key that is already stored is neither validated nor copied, and allocates nothing. An absent invalid key is `invalid UTF-8`. Overflow traps like any checked `u32` addition. |
+| `get_or_add(V, mut m, key, value) -> map.Error!mut V` | Any `V`. The stored value, after inserting `value` when the key is absent; a value not inserted is dropped once. Write through it with `let n = mut try map.get_or_add(mut m, key, 0)` then `n += 1`; a `Buffer` value can be pushed to in place. One hash and one lookup; a key that is already stored is neither validated nor copied, and allocates nothing. An absent invalid key is `invalid UTF-8`. |
 | `update(V, mut m, key, value) -> map.Error!V` | Any `V`. Replaces only an existing value and returns the previous value. The key and count stay unchanged. Returns `invalid UTF-8` or `key not found` and drops the offered value on error. |
 | `take(V, mut m, key) -> map.Error!V` | Any `V`. Removes the entry, drops the stored key and returns its value. Returns `key not found` when absent. |
 | `remove(V, mut m, key) -> bool` | Any `V`. Removes the entry and drops both its key and value. Returns `true` when removed or `false` when absent. |
@@ -23,7 +21,7 @@ A string-keyed table. Keys are valid UTF-8; the map stores their bytes, not a
 `add`, `set` and `update` reject an invalid key with `invalid UTF-8`; `add` and
 `set` validate only a key they are about to insert, since an invalid key equals
 no stored key. `contains`,
-`get`, `find`, `take` and `remove` compare bytes without validating, so an invalid key
+`get`, `take` and `remove` compare bytes without validating, so an invalid key
 is absent. `update`, `take` and `remove` allocate nothing and retain the
 existing capacity. `take` and `remove` decrement the count on success.
 
@@ -80,9 +78,11 @@ cannot grow keeps working while one slot stays empty, so inserts go on, slower.
 A failed insert leaves the logical map unchanged, but private storage may be
 larger.
 
-`get_ref` and `get_key_ref` results keep the map borrowed: an insert, removal or
+`get` and `get_key_ref` results keep the map borrowed: an insert, removal or
 move of the map while one is live is refused (E172), and one from a local map
-cannot be returned (E171). `Entry` is module-private.
+cannot be returned (E171). A `get_or_add` result keeps the map lent: reading the
+map is allowed, changing it or lending it `mut` again is refused (E715) until
+the result's last use. `Entry` is module-private.
 
 [Indexed collection changes](indexed-collections.md) shows how `update`, `take`
 and `remove` handle owning values.

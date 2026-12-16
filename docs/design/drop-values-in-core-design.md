@@ -1,6 +1,8 @@
 # Drop values in core: proposed lookup contract
 
-Status: proposal, nothing built. It extends
+Status: proposal 1 built without tag equality (`get` returns `E!ref V`,
+`find` and `get_ref` deleted) and proposal 2 built (`E!mut V` results,
+`get_or_add`, `increment` deleted); proposal 3 not built. It extends
 [borrowed-results-design.md](borrowed-results-design.md).
 
 ## Problem
