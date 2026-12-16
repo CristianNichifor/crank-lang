@@ -139,6 +139,16 @@ Two more small gaps, from writing `config_check`: string escapes such as `\xNN` 
 | User-written `noalias` | quick wins | an unchecked promise. The checker already knows |
 | A shared library ABI for Crank types | plug-ins | freezes layout before 1.0. The C border is the stable one |
 
+### Design rules for new surface
+
+- **Options are plain records with defaults** (a thread name, a stack size).
+  No builder types and no type-level tricks to encode them.
+- **One type per concept** (`Option(T)`, `E!T`). A new type must show why an
+  existing one does not fit; a queue or channel type waits for a real program
+  that needs it.
+- **Old forms are deleted, not layered.** Before 1.0 there is no shim and no
+  warning period (see docs/guides/versioning.md for what changes at 1.0).
+
 ## 5. Replacing code step by step
 
 ### 5.1 The rule: the C header stays the truth
