@@ -339,7 +339,40 @@ def collection_arguments(parser):
                         help="Name a collection root for import \"NAME:path\"; overrides crank.toml")
 
 def main():
-    with ExitStack() as folders: return run_command(folders)
+    try:
+        with ExitStack() as folders: return run_command(folders)
+    except RecursionError:
+        return main_on_deep_stack()
+
+def main_on_deep_stack():
+    """Run the command again from the start on a thread whose stack fits deep nesting.
+
+    The frontend reports nesting past its own limit as E003. A pass after it may need several
+    Python frames for each level of an expression that the frontend accepted, such as a sum of
+    some hundred terms, and so run out on the main thread. A second failure is reported, not raised."""
+    import threading
+    from crank_lang.interpreter.runtime import DEEP_PYTHON_FRAMES, DEEP_STACK_BYTES
+    outcome = []
+    def body():
+        try:
+            with ExitStack() as folders: outcome.append((run_command(folders), None))
+        except RecursionError:
+            print("error[E003]: Type or expression nesting exceeds the prototype limit", file=sys.stderr)
+            outcome.append((1, None))
+        except BaseException as error: outcome.append((None, error))
+    frames, stack = sys.getrecursionlimit(), threading.stack_size()
+    sys.setrecursionlimit(max(frames, DEEP_PYTHON_FRAMES))
+    try:
+        threading.stack_size(DEEP_STACK_BYTES)
+        worker = threading.Thread(target=body, name="crank-deep-nesting", daemon=True)
+        try: worker.start()
+        finally: threading.stack_size(stack)
+        worker.join()
+    finally:
+        sys.setrecursionlimit(frames)
+    code, error = outcome[0]
+    if error is not None: raise error
+    return code
 
 def run_command(folders):
     """Parse and run one command; folders holds the output folder it uses until the end."""
