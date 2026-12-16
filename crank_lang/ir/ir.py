@@ -157,8 +157,10 @@ class Lowerer:
         if hasattr(checker, "source_inputs"):
             self.ir.source_inputs = dict(checker.source_inputs)
         # The roots that name a source file without its folder (module.ir.json, build.json).
-        self.ir.source_folder = getattr(checker, "source_folder", None)
-        self.ir.source_collections = getattr(checker, "source_collections", ())
+        # Plain strings: the IR holds no Path (canonical IR fingerprints).
+        folder = getattr(checker, "source_folder", None)
+        self.ir.source_folder = None if folder is None else str(folder)
+        self.ir.source_collections = tuple((name, str(root)) for name, root in getattr(checker, "source_collections", ()))
         self.pending = deque()
         self.specializations = {}
         self.specialization_sites = {}
