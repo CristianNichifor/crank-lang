@@ -13,6 +13,7 @@ from crank_lang.backends.c.build_facts import BUILD_FACTS, FORMAT, portable_comm
 from crank_lang.backends.c.native_build import Hardening, digest_file
 from crank_lang.frontend.modules import compile_path
 
+ROOT = Path(__file__).resolve().parents[1]
 FILES = {"main.crk": 'import "core:bytes"\nimport part.{twice}\n'
                      'fn main() -> i32 {\n    let found = bytes.inspect("abc")\n    return twice(3) + 1\n}\n',
          "part.crk": "pub fn twice(n: i32) -> i32 { return n + n }\n"}
@@ -68,7 +69,10 @@ class BuildFactsTests(unittest.TestCase):
         self.assertIn("clang version", facts["clang"]["version"])
         self.assertEqual(facts["target"], facts["clang"]["target"])
         self.assertEqual(facts["target"].split("-")[0], facts["host"].split("-")[0])
-        self.assertLessEqual({"main.crk", "part.crk", "core:bytes.crk"}, set(facts["inputs"]))
+        self.assertLessEqual({"main.crk", "part.crk", "core:bytes.crk", "runtime:c_runtime.h"}, set(facts["inputs"]))
+        # A release program reports no trap and this one prints no float, so those files are no input.
+        self.assertFalse({"runtime:c_trap_report.h", "runtime:c_float_ryu.h"} & set(facts["inputs"]))
+        self.assertEqual(facts["inputs"]["runtime:c_runtime.h"], digest_file(ROOT / "runtime/c/c_runtime.h"))
         self.assertEqual(facts["inputs"]["part.crk"], digest_file(output.parent / "source" / "part.crk"))
         self.assertEqual(facts["outputs"]["program"], digest_file(output / "program"))
         self.assertEqual(facts["outputs"]["module.c"], digest_file(output / "module.c"))

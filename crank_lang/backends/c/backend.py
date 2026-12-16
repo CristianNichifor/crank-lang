@@ -324,6 +324,12 @@ class CBackend(NativeBoundsFacts):
         thunks, end, text = text.rpartition(TASK_THUNK_END + "\n")
         self.trap_site = fn
         return f"{thunks}{end}UNI_PLACED\n{text}\nUNI_PLACE({self.function_symbols[fn.value]}, {self.source_site()})"
+    def note_runtime(self, *names):
+        """The files of runtime/c that this program's C holds: inputs of the build, for build.json."""
+        self.__dict__.setdefault("runtime_headers", set()).update(names)
+    def runtime_text(self, name):
+        self.note_runtime(name)
+        return (Path(__file__).parents[3] / "runtime/c" / name).read_text()
     def report_traps(self):
         self.trap_reports, self.report_files, self.line_files = True, {}, {}
         self.expr, self.place = self.site_expr, self.site_place
@@ -3061,17 +3067,19 @@ class CBackend(NativeBoundsFacts):
         if self.watch_stack and self.ir.tests:
             # A test runs inside its host, not under main, and crank test asks for the same watch.
             bodies.append("#ifndef __wasm__\nvoid crank_watch_stack(void) { UNI_WATCH_MAIN(1); }\n#endif")
-        header=(Path(__file__).parents[3]/"runtime/c/c_runtime.h").read_text()
+        header=self.runtime_text("c_runtime.h")
         if self.memory_limit is not None:
             header = apply_memory_limit("c_runtime.h", header)
         if self.concurrent:
             header = c_concurrent.concurrent_runtime(header, self.memory_limit is not None)
-        if self.trap_hook: header = with_trap_hook(header)
+        if self.trap_hook:
+            header = with_trap_hook(header)
+            self.note_runtime("c_trap_hook.h")
         if self.release_reports: header = "#define UNI_RELEASE_REPORTS 1\n" + header
         if self.trap_reports:
             marker = "/* Runtime identity namespace;"
             if marker not in header: raise ValueError("c_runtime.h has no place for c_trap_report.h")
-            report = (Path(__file__).parents[3] / "runtime/c/c_trap_report.h").read_text()
+            report = self.runtime_text("c_trap_report.h")
             report = report.replace("/* c_wasm_stack_report.h */\n", wasm_stack_report(), 1)
             header = header.replace(marker, report + marker, 1)
         elif self.wasm_stack_report:
@@ -3081,7 +3089,7 @@ class CBackend(NativeBoundsFacts):
             header = header.replace(marker, report + marker, 1)
         if self.watch_stack: header = "#define UNI_WATCH_STACK 1\n" + header
         if self.arena_enabled:
-            arena_runtime = (Path(__file__).parents[3] / "runtime/c/c_arena_runtime.h").read_text()
+            arena_runtime = self.runtime_text("c_arena_runtime.h")
             if self.memory_limit is not None:
                 arena_runtime = apply_memory_limit("c_arena_runtime.h", arena_runtime)
             if self.concurrent:
@@ -3089,14 +3097,14 @@ class CBackend(NativeBoundsFacts):
             if self.provider_enabled:
                 for name in ("uni_release", "uni_allocate_from", "uni_allocate_like"):
                     arena_runtime = arena_runtime.replace(name + "(", "uni_builtin_" + name[4:] + "(")
-                self.provider_abi_header = (Path(__file__).parents[3] / "runtime/c/uni_allocator_provider.h").read_text()
+                self.provider_abi_header = self.runtime_text("uni_allocator_provider.h")
                 abi = self.provider_abi_header
-                provider = (Path(__file__).parents[3] / "runtime/c/c_provider_runtime.h").read_text()
+                provider = self.runtime_text("c_provider_runtime.h")
                 if self.trap_hook:
                     silent = "uni_provider_trap(void) { abort(); }"
                     if silent not in provider: raise ValueError("c_provider_runtime.h has no place for the trap hook")
                     provider = provider.replace(silent, "uni_provider_trap(void) { uni_trap(); }")
-                domains = (Path(__file__).parents[3] / "runtime/c/c_provider_domains.h").read_text()
+                domains = self.runtime_text("c_provider_domains.h")
                 if self.concurrent:
                     provider = c_concurrent.concurrent_provider_runtime(provider)
                     domains = c_concurrent.concurrent_provider_domains(domains)
@@ -3113,16 +3121,16 @@ class CBackend(NativeBoundsFacts):
             # The arena runtime refuses instead of trapping (c_arena_runtime.h).
             header = "#define UNI_NO_TRAP 1\n" + header
         if self.arena_enabled and not self.region_only:
-            arena_read = (Path(__file__).parents[3] / "runtime/c/c_arena_read_runtime.h").read_text()
+            arena_read = self.runtime_text("c_arena_read_runtime.h")
             header += "\n" + (c_concurrent.concurrent_arena_read_runtime(arena_read) if self.concurrent else arena_read)
         if getattr(self, "uses_files", False):
             # -std=c11 hides openat, fsync and O_NOFOLLOW unless this precedes the first include.
             header = "#define _DEFAULT_SOURCE 1\n" + header
             if getattr(self, "changes_dirs", False): header = "#define UNI_DIR_CHANGES 1\n" + header
             if getattr(self, "reads_at", False): header = "#define UNI_FILE_AT 1\n" + header
-            header += "\n" + (Path(__file__).parents[3] / "runtime/c/c_files_runtime.h").read_text()
+            header += "\n" + self.runtime_text("c_files_runtime.h")
         if getattr(self, "uses_dirs", False):
-            header += "\n" + (Path(__file__).parents[3] / "runtime/c/c_dir_runtime.h").read_text()
+            header += "\n" + self.runtime_text("c_dir_runtime.h")
         if uses_os_host(bodies):
             header += OS_HOST_C
         structs = ""
@@ -3156,6 +3164,7 @@ class CBackend(NativeBoundsFacts):
         # multiply, which on wasm32 calls __multi3.
         if prints_floats and WASM_MULTI3 not in support: support = WASM_MULTI3+"\n"+support
         runtime = include_float_formatter(header, prints_floats) + "\n"
+        if prints_floats: self.note_runtime("c_pow5_tables.h", "c_float_ryu.h")
         prelude = runtime + support
         # The order of a unit comes from its source alone: specialisations are
         # created in the order in which the program meets them.
@@ -3494,6 +3503,8 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
         folder, collections = getattr(checker, "source_folder", None), getattr(checker, "source_collections", ())
         read = source_inputs or {path: None for path in sorted(token_paths) if Path(path).is_file()}
         inputs = input_digests(read, lambda path: release_source_name(path, folder, collections))
+        runtime = Path(__file__).resolve().parents[3] / "runtime/c"
+        inputs.update(("runtime:" + name, digest_file(runtime / name)) for name in getattr(emitter, "runtime_headers", ()))
         return [*artifacts, write_build_facts(output, facts, inputs, artifacts)]
     if emit:
         output.mkdir(parents=True, exist_ok=True)
