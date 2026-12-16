@@ -16,7 +16,7 @@ GCC_13 = shutil.which('gcc') and int(subprocess.run(['gcc', '-dumpversion'], cap
 def section(title):
     """(files by name, shell commands) of one section of the page."""
     text = re.search(rf'^## {re.escape(title)}\n(.*?)(?=^## |\Z)', PAGE, re.M | re.S)[1]
-    files = {name: body for name, body in re.findall(r'^\*\*`([^`]+)`\*\*\n\n```\w+\n(.*?)^```$', text, re.M | re.S)}
+    files = {name: body for name, body in re.findall(r'^\*\*`([^`]+)`\*\*\n\n```\w+[^\n]*\n(.*?)^```$', text, re.M | re.S)}
     return files, ''.join(re.findall(r'^```sh\n(.*?)^```$', text, re.M | re.S))
 
 
