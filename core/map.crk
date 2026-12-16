@@ -238,6 +238,12 @@ fn append(comptime V: Type, map: mut Map(V), tag: u64, key: []u8, value: V) -> E
         // A fuller index still works while one slot stays empty.
         rebuild_index(mut map, map.slots.len * 2) catch |e| { if count + 1 >= map.slots.len { fail e } }
     }
+    // First slabs of four entries and sixteen key bytes: doubling from nothing
+    // would leave three smaller slabs behind, which an arena never gives back.
+    if count == 0 {
+        if buffer_capacity(map.entries) == 0 { buffer_grow(mut map.entries, 4) catch {} }
+        if buffer_capacity(map.keys) == 0 and key.len < 16 { buffer_grow(mut map.keys, 16) catch {} }
+    }
     if key.len > buffer_capacity(map.keys) - map.keys.len or key.len > 4294967295 - map.keys.len {
         try append_key(mut map, key)
     } else {
