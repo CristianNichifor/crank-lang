@@ -331,7 +331,7 @@ The registry row is still to be added on `docs/design-order`.
 | --- | --- |
 | E310 | Malformed error enum: payload variant, no variants, more than 65535, duplicate variant or message, `include` of a non-error type, include cycle, name clash between blocks |
 | E311 | `try` would change the error type. The message names both types; the hint lists `include`, `via` and `catch |e|` |
-| E312 | `fail` argument is not a value of the function's error type |
+| E312 | `fail` argument is not a value of the function's error type or of an enum it includes |
 | E313 | `E!T` where E is not an error enum |
 | E314 | `catch |e| { ... }` block can fall through, or the binding escapes |
 | E315 | `via` target is not a named infallible `fn(E1) -> E2` without `using` |

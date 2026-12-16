@@ -1,0 +1,60 @@
+// fail takes a value of any enum that the error enum of the function includes.
+import "base:mem"
+
+error Inner { Closed, Torn = "torn" }
+error Middle { include mem.Error, include Inner }
+error Outer { Usage = "usage", include Middle, Last }
+type Wide { a: i64, b: i64, c: i64 }
+
+fn low(n: i32) -> Inner!i32 {
+    if n == 0 { fail Inner.Closed }
+    if n == 1 { fail Inner.Torn }
+    return n
+}
+fn pick(n: i32) -> Middle {
+    if n == 5 { return Middle.Torn }
+    return Middle.OutOfMemory
+}
+fn high(n: i32) -> Outer!i32 {
+    let value = low(n) catch |why| { fail why }
+    if value == 2 { fail Inner.Closed }
+    if value == 3 { fail mem.Error.OutOfMemory }
+    if value == 4 { fail Outer.Last }
+    if value <= 6 { fail pick(value) }
+    return value * 10
+}
+// The three shapes a result has: a scalar above, storage and nothing.
+fn wide(n: i32) -> Outer!Wide {
+    let value = low(n) catch |why| { fail why }
+    return Wide { a: value as i64, b: 2, c: 3 }
+}
+fn nothing(n: i32) -> Outer!void { low(n) catch |why| { fail why } }
+
+fn name(n: i32) -> str {
+    high(n) catch |why| { return error_name(why) }
+    return "none"
+}
+
+fn main() {
+    for n in 0 as i32..8 {
+        let value = high(n) catch |why| { print(n, error_name(why), error_message(why)) continue }
+        print(n, value)
+    }
+    nothing(0) catch |why| print(error_name(why))
+    nothing(7) catch |why| print(error_name(why))
+    for n in 1 as i32..8 {
+        let made = wide(n) catch |why| { print(error_name(why)) continue }
+        print(made.a, made.b, made.c)
+    }
+}
+
+test "a wider enum keeps the variant" {
+    assert_eq(name(0), "Outer.Closed")
+    assert_eq(name(1), "Outer.Torn")
+    assert_eq(name(2), "Outer.Closed")
+    assert_eq(name(3), "Outer.OutOfMemory")
+    assert_eq(name(4), "Outer.Last")
+    assert_eq(name(5), "Outer.Torn")
+    assert_eq(name(6), "Outer.OutOfMemory")
+    assert_eq(name(7), "none")
+}

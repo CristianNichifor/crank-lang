@@ -699,11 +699,13 @@ class MemoryEmitter(FunctionEmitter):
         part, tag = self.capture(code, Ty("u32"))
         return part + self.zero(result, ty, stores=True) + result + local_get(tag) + store(Ty("u32"), self.layout(ty).offset("failed"))
 
-    def error_code(self, node):
-        """The u32 code of an error enum value; a constant for a variant constructor."""
-        if node.kind == "variant":
-            return const(node.attrs["tag"], "i32")
-        return self.expr(node) + load(Ty("u32"))
+    def error_code(self, call):
+        """The u32 code that a fail leaves with; a constant for a variant constructor."""
+        value = self.backend.ir.call_parts(call)[1][0]
+        if value.kind == "variant":
+            from crank_lang.frontend.error_handlers import mapped_code
+            return const(mapped_code(call.attrs.get("error_runs", ((1, 0),)), value.attrs["tag"]), "i32")
+        return self.included_code(call, self.expr(value) + load(Ty("u32")))
 
     def included_code(self, node, code):
         """The propagated code: the operand's, plus the offset of its run in an including enum,
@@ -935,7 +937,7 @@ class MemoryEmitter(FunctionEmitter):
         if node.kind == "call":
             name, args = self.backend.ir.call_parts(node)
             if name == "fail":
-                code, tag = self.capture(self.error_code(args[0]), Ty("u32"))
+                code, tag = self.capture(self.error_code(node), Ty("u32"))
                 return code + self.ires_finish(b"", local_get(tag))
         layout = self.layout(ty)
         code, result = self.capture(self.expression_as(node, ty), Ty("u32"))
@@ -1684,7 +1686,7 @@ class MemoryEmitter(FunctionEmitter):
             if node.kind == "call":
                 name, args = self.backend.ir.call_parts(node)
                 if name == "fail":
-                    return self.write_code(destination, ty, self.error_code(args[0]))
+                    return self.write_code(destination, ty, self.error_code(node))
         if ty.name == "error" and is_aggregate(ty.elem) and node.attrs["resolved"] == ty.elem:
             # Success with an aggregate value: write the value field of the
             # caller's slot directly instead of building a whole result to copy.
@@ -2470,7 +2472,7 @@ class MemoryEmitter(FunctionEmitter):
             code += result + local_get(value) + store(ty.elem, self.layout(ty).offset("value"))
             return code + OP["end"] + result
         if name == "fail":
-            return self.code_value(ty, self.error_code(args[0]))
+            return self.code_value(ty, self.error_code(n))
         if name == "arena":
             code, budget = self.capture(self.expr(args[0]), Ty("usize"))
             result = self.slot(ty)

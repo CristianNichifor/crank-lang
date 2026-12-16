@@ -503,28 +503,32 @@ def _bundled_module(token):
     return builtin_module_name(path) if path else None
 
 
-def convert_try(checker, node, ty):
-    """Accept a try whose operand fails with the enum of the function or one it includes, or report E311.
+def included_runs(checker, caught, target):
+    """The runs that map a code of enum caught to one of target, or None when target does not hold its variants."""
+    return ((1, 0),) if caught == target else checker.records[target.name].attrs.get("included", {}).get(caught.name)
 
-    An including enum maps the code by its runs, error_runs. A builtin that fails
-    in one way gives error_code, the code itself."""
-    if len(node.children) > 1: return  # the IR's recheck of a test body: report_try settled this one
-    target, caught = checker.ret.size, ty.size
-    enum = checker.records[target.name]
-    runs = ((1, 0),) if caught == target else enum.attrs.get("included", {}).get(caught.name)
-    failure = _builtin_failure(node.children[0])
+
+def convert_fail(checker, node, value, ty):
+    """Accept a fail with a value of an enum that the enum of the function includes, or report E312."""
+    target = checker.ret.size
+    runs = included_runs(checker, ty, target)
     if runs is not None:
-        if failure is not None and len(failure[2]) == 1:
-            node.attrs["error_code"] = mapped_code(runs, failure_code(checker.records, ty, *failure[2]))
-        elif caught != target: node.attrs["error_runs"] = runs
+        node.attrs["error_runs"] = runs
         return
-    inner, outer = enum_name(checker, caught, node), enum_name(checker, target, node)
-    hint = (f"handle the failure with catch |_e| and fail with a value of {outer}." if failure is not None
-            else f"handle the error with catch |e| and fail with a value of {outer}.")
-    if ty.elem.name in ALLOCATOR_TYPES:  # catch takes no arena
-        hint = f"open it in a function of its own that fails with {inner}, and catch the error of that call."
-    found = inner
-    declared = checker.records.get(caught.name)  # absent or no enum: E313 was reported
+    expected = enum_name(checker, target, node)
+    if ty == STRING:
+        from crank_lang.frontend.frontend import NAME_THE_ERROR
+        checker.fail("E316", f"An error is a value of an enum, not a string: fail with a variant of {expected}", value, NAME_THE_ERROR)
+    found, way = way_to_include(checker, ty, target, node, f"fail with a variant of {expected}.")
+    checker.fail("E312", f"fail expects a value of {expected}, found {found}", value, way[0].upper() + way[1:])
+
+
+def way_to_include(checker, caught, target, node, otherwise):
+    """The name of enum caught at a node, and how target comes to include it, or else otherwise."""
+    enum = checker.records[target.name]
+    found, outer = enum_name(checker, caught, node), enum_name(checker, target, node)
+    inner, hint = found, otherwise
+    declared = checker.records.get(caught.name)  # absent or no enum: another type, or E313 was reported
     if declared is not None and declared.attrs.get("error_enum"):
         line = written_name(checker, declared, node.token)[1]
         if line: found = f"{_bundled_module(declared.token).rpartition('.')[2]}.{shown_name(declared)}"  # not yet under an alias
@@ -536,6 +540,29 @@ def convert_try(checker, node, ty):
         elif clash is not None: hint = f"include cannot join {inner} and {outer}, which both declare {clash}; " + hint
         elif enum.token.file == node.token.file and line != "":
             hint = f"{line + ' and add' if line else 'add'} include {inner} to error {outer}, or {hint}"
+    return found, hint
+
+
+def convert_try(checker, node, ty):
+    """Accept a try whose operand fails with the enum of the function or one it includes, or report E311.
+
+    An including enum maps the code by its runs, error_runs. A builtin that fails
+    in one way gives error_code, the code itself."""
+    if len(node.children) > 1: return  # the IR's recheck of a test body: report_try settled this one
+    target, caught = checker.ret.size, ty.size
+    runs = included_runs(checker, caught, target)
+    failure = _builtin_failure(node.children[0])
+    if runs is not None:
+        if failure is not None and len(failure[2]) == 1:
+            node.attrs["error_code"] = mapped_code(runs, failure_code(checker.records, ty, *failure[2]))
+        elif caught != target: node.attrs["error_runs"] = runs
+        return
+    inner, outer = enum_name(checker, caught, node), enum_name(checker, target, node)
+    hint = (f"handle the failure with catch |_e| and fail with a value of {outer}." if failure is not None
+            else f"handle the error with catch |e| and fail with a value of {outer}.")
+    if ty.elem.name in ALLOCATOR_TYPES:  # catch takes no arena
+        hint = f"open it in a function of its own that fails with {inner}, and catch the error of that call."
+    found, hint = way_to_include(checker, caught, target, node, hint)
     if failure is not None: hint = f"This can only fail with {' or '.join(failure[2].values())}: {hint}"
     checker.fail("E311", f"try would change the error type from {found} to {outer}", node, hint[0].upper() + hint[1:])
 

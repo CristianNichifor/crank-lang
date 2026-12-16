@@ -1,0 +1,6 @@
+// expect: E312
+// include is one way: a value of the wider enum may be a variant that the other lacks.
+error Inner { Closed }
+error Outer { include Inner, Other }
+fn f(why: Outer) -> Inner!void { fail why }
+fn main() {}

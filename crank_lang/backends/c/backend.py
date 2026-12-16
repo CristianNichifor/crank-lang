@@ -1122,6 +1122,12 @@ class CBackend(NativeBoundsFacts):
     def eager(self, operands):
         _, values = self.sequence(plan_eager(self.ty(n) for n in operands), operands)
         return [values[i] for i in range(len(operands))]
+    def included_code(self, n, code):
+        """The code that an error keeps or takes in the including enum of a try or fail."""
+        runs = n.attrs.get("error_runs", ((1, 0),))
+        added = f"{runs[0][1] % 2 ** 32}u"
+        for first, offset in runs[1:]: added = f"({code} >= {first}u ? {offset % 2 ** 32}u : {added})"
+        return code + (f" + {added}" if added != "0u" else "")
     def filled_array(self, n, ty):
         """A large { repeat value }: the value once, then a loop, which Clang makes a memset where it can."""
         value = self.adapt(self.expr(n.children[0]), self.ty(n.children[0]), ty.elem)
@@ -1296,10 +1302,7 @@ class CBackend(NativeBoundsFacts):
                     error = f".failed={n.attrs['error_code']}u"
                     self.mark_failure_path()
                 else:
-                    runs = n.attrs.get("error_runs", ((1, 0),))
-                    added = f"{runs[0][1] % 2 ** 32}u"
-                    for first, offset in runs[1:]: added = f"({v}.failed >= {first}u ? {offset % 2 ** 32}u : {added})"
-                    error = f".failed={v}.failed" + (f" + {added}" if added != "0u" else "")
+                    error = f".failed={self.included_code(n, f'{v}.failed')}"
                     # The value of a failure is never read. Passing it on leaves both
                     # registers as the callee set them, so success needs no jump around a reset.
                     if self.joined_exit is not None and self.ty(n.children[0]).elem == self.return_type.elem != VOID:
@@ -1989,7 +1992,10 @@ class CBackend(NativeBoundsFacts):
                 return "0"
             if name == "fail":
                 self.mark_failure_path()
-                return self.temporary(ty, f"({self.ctype(ty)}){{.failed={values[0]}.tag}}")
+                code = self.included_code(n, values[0] + ".tag")
+                result = self.temporary(ty, f"({self.ctype(ty)}){{.failed={code}}}")
+                if " + " in code: self.line(f"UNI_ASSUME({result}.failed != 0);")  # as a try maps it
+                return result
             if not never_negative(args[0], self.nonnegative_bindings):
                 self.line(f"if ({values[0]} < 0) {self.trap('R005', 'sqrt requires a nonnegative argument')};")
             return self.temporary(ty, f"__builtin_sqrt({values[0]})")

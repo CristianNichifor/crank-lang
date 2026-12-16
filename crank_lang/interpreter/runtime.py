@@ -1643,7 +1643,10 @@ class Interpreter:
                 if not self.equal_values(values[0], args[0].attrs["resolved"], values[1], args[1].attrs["resolved"], n):
                     raise Fault("R010", f"Assertion failed: {values[0]!r} != {values[1]!r}", n.token)
                 return None
-            if name == "fail": return Result(error=values[0])
+            if name == "fail":
+                if "error_runs" not in n.attrs: return Result(error=values[0])
+                from crank_lang.frontend.error_handlers import mapped_code
+                return Result(error=EnumValue(mapped_code(n.attrs["error_runs"], values[0].tag)))
             if name == "sqrt":
                 if values[0] < 0: raise Fault("R005", "sqrt requires a nonnegative argument", n.token)
                 return math.sqrt(values[0])

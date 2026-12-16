@@ -1729,8 +1729,10 @@ Fixtures: `tests/exit/host-capabilities.crk` (the corpus checks its
 variants, each with an optional static message (default `Name.Variant`); 1 to
 65535 variants, no duplicate variant or message (E310). `E!T` is "a T or an E"
 and E must be an error enum (E313). In a function returning `E!T`,
-`fail` takes a value of E, a variant constructor or any other expression of
-that type; a string is E316 and anything else is E312. `try` requires the
+`fail` takes a value of E or of an error enum that E includes, a variant
+constructor or any other expression of that type; a string is E316 and anything
+else is E312. So `f() catch |why| { clean() fail why }` leaves with the error of
+`f` whenever `try f()` could. `try` requires the
 operand's error type to be the enclosing function's error type or one that its
 enum includes. Anything else is E311. `error` is a reserved word.
 

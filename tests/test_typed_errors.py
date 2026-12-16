@@ -165,7 +165,10 @@ INCLUDING_MODULES = {
         error Error { First, include io.Error }
         fn run(n: i32) -> Error!i32 {
             if n == 5 { fail Error.First }
-            return try io.read(n) + try mem.take(n - 5)
+            let read = try io.read(n)
+            // As a try does, but through the value of the error.
+            let taken = mem.take(n - 5) catch |why| { fail why }
+            return read + taken
         }
         fn main() {
             mut n = 1

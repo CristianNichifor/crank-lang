@@ -3002,7 +3002,17 @@ class Checker(ViewTypes):
                 if start is not None:
                     hint = f"Two literals count in usize. Write {start} as {want} in the range of {node.value} to count in {want}."
             nominal = lambda ty: ty.size if ty in {TASK_CANCEL, TASK_EXECUTOR, TIME_CLOCK} else ty
-            self.fail("E103", f"Expected {nominal(want)}, found {nominal(got)}", node, hint)
+            expected, found = self.distinct_names(nominal(want), nominal(got))
+            self.fail("E103", f"Expected {expected}, found {found}", node, hint)
+    def distinct_names(self, *types):
+        """The types as a message shows them; with the module of each name where they would read the same."""
+        shown = [self.type_name(ty) for ty in types]
+        if len(set(shown)) == len(shown): return shown
+        from pathlib import Path
+        def with_module(match):
+            declaration = self.records.get(match[0])
+            return f"{Path(declaration.token.file).stem}.{match[1]}" if declaration is not None else match[1]
+        return [re.sub(r"\bm\d+__(\w+)", with_module, str(ty)) for ty in types]
     def check(self):
         found = self.check_program()
         for diagnostic in [*found, *self.warnings] if getattr(self, "data", None) is not None else ():
@@ -5060,14 +5070,8 @@ class Checker(ViewTypes):
                 if self.ret.name != "error" or self.in_fallible_test():
                     self.fail("E151", "fail requires an error-returning function", n, "In a test, use assert or a try that fails." if self.current.kind == "test" else "")
                 if types[0] != self.ret.size:
-                    from crank_lang.frontend.error_handlers import enum_name
-                    expected = enum_name(self, self.ret.size, n)
-                    if types[0] == STRING:
-                        self.fail("E316", f"An error is a value of an enum, not a string: fail with a variant of {expected}", args[0], NAME_THE_ERROR)
-                    found = enum_name(self, types[0], n)
-                    self.fail("E312", f"fail expects a value of {expected}, found {found}", args[0],
-                              f"Only try turns one error into another: {expected} must include {found}. Move the call into a function "
-                              f"that returns {expected}!T with try in front of it, and catch the error of that function here.")
+                    from crank_lang.frontend.error_handlers import convert_fail
+                    convert_fail(self, n, args[0], types[0])
                 return self.ret
             if name == "sqrt" and len(args) == 1:
                 self.expect_type(FLOAT, types[0], args[0]); return FLOAT
