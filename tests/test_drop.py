@@ -27,7 +27,8 @@ class DropTests(unittest.TestCase):
         for path in fixtures:
             with self.subTest(fixture=path.name):
                 expected = path.read_text().splitlines()[0].removeprefix("// expect: ").strip()
-                self.assertIn(expected, {"E330", "E332", "E333"})
+                # E172: drop-capability-guard.crk is refused for its field, before any cleanup rule applies.
+                self.assertIn(expected, {"E172", "E330", "E332", "E333"})
                 self.assertEqual(fault(path), expected)
 
     def test_without_the_impl_the_move_fixtures_are_accepted(self):
