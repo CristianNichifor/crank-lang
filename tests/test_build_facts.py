@@ -39,6 +39,13 @@ class BuildFactsTests(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name).resolve()
 
+    def test_a_static_library_has_digests_of_its_archive_and_make_rule(self):
+        library = {"main.crk": 'export extern "C" fn four(n: i32) -> i32 { return n + n + n + n }\n'}
+        output, facts = self.build("a", library, native_artifact="static")
+        self.assertEqual(facts["link"], {})
+        for name in ("libmodule.a", "module.d", "module.ir.json"):
+            self.assertEqual(facts["outputs"][name], digest_file(output / name))
+
     def build(self, name, files=FILES, **options):
         """One release program built in its own folder; returns the output folder and the parsed facts."""
         folder = self.root / name
@@ -48,8 +55,8 @@ class BuildFactsTests(unittest.TestCase):
         with chdir(folder):
             _, checker, diagnostics, _ = compile_path(folder / "source" / "main.crk")
             self.assertEqual(diagnostics, [])
-            artifacts, _ = build(checker, folder / "out", target="native", optimize=True, native_lto="none",
-                                 native_artifact="exe", **options)
+            artifacts, _ = build(checker, folder / "out", **{"target": "native", "optimize": True, "native_lto": "none",
+                                                             "native_artifact": "exe", **options})
         self.assertIn(folder / "out" / BUILD_FACTS, artifacts)
         return folder / "out", json.loads((folder / "out" / BUILD_FACTS).read_text())
 
@@ -76,7 +83,11 @@ class BuildFactsTests(unittest.TestCase):
         self.assertEqual(facts["inputs"]["part.crk"], digest_file(output.parent / "source" / "part.crk"))
         self.assertEqual(facts["outputs"]["program"], digest_file(output / "program"))
         self.assertEqual(facts["outputs"]["module.c"], digest_file(output / "module.c"))
-        self.assertEqual(set(facts["outputs"]), {"module.c", "module.h", "module.json", "module.layouts.json", "program"})
+        self.assertEqual(set(facts["outputs"]), {"module.c", "module.h", "module.json", "module.ir.json",
+                                                  "module.layouts.json", "program"})
+        files = set(__import__("re").findall(r'"file": "([^"]*)"', (output / "module.ir.json").read_text()))
+        self.assertLessEqual({"main.crk", "part.crk", "core:bytes.crk"}, files)
+        self.assertFalse([file for file in files if file.startswith("/")])
         self.assertEqual(facts["compile"][0], "clang")
         self.assertEqual(len(facts["compile"]), len(set(facts["compile"])))
         self.assertIn("-O3", facts["compile"])

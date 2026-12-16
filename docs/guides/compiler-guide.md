@@ -612,15 +612,17 @@ measure different costs.
 - `module.wasm`: core Wasm with memory and declared entry exports.
 - `module.h`: C declarations for public scalar exports.
 - `module.json`: export names, symbols, and scalar signatures.
-- `module.ir.json`: checked, concrete typed IR with source locations.
+- `module.ir.json`: checked, concrete typed IR with source locations; a file is named from
+  the folder of the root file, or as `core:bytes.crk`.
 - `module.layouts.json`: internal native64/wasm32 sizes, alignments, and field offsets.
 - `module.c`: inspectable generated C.
 - `build.json`: the facts of a hosted native build: the compiler (`git describe`), the Clang
   version, host and target, the compile command and each link command with the hardening
   record, and the SHA-256 of every source module read (`core:` and `base:` included) and
   of every file written. Keys are sorted and it holds no time and no folder, so the same
-  compiler, Clang, sources and options write the same bytes anywhere. `module.ir.json` has no
-  digest there, because it names source files by their folder.
+  compiler, Clang, sources and options write the same bytes anywhere. The inputs also list
+  the files of `runtime/c` that the program holds, as `runtime:c_runtime.h`. A debug
+  `module.c` and the `module.d` of a static library name folders, so their digests follow them.
 
 `--emit c` writes only `module.c`, `module.h` and the dependency file `module.d`, and
 `--native-artifact static` writes `libmodule.a`, for the build system of another

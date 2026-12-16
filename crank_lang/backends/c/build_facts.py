@@ -16,8 +16,6 @@ from crank_lang.backends.c.native_build import digest_file, write_atomic
 
 FORMAT = "crank.build-facts.v1"
 BUILD_FACTS = "build.json"
-# The IR dump names every source file by its folder on this machine, so it is no output with a digest.
-MACHINE_FILES = frozenset({"module.ir.json"})
 _COMPILER_ROOT = Path(__file__).resolve().parents[3]
 
 
@@ -78,11 +76,23 @@ def input_digests(sources, name):
     return digests
 
 
+def name_files(value, name):
+    """Rename, in place, the "file" of every record of a dumped tree; name maps a path to its portable name."""
+    pending = [value]
+    while pending:
+        item = pending.pop()
+        if isinstance(item, dict):
+            file = item.get("file")
+            if file and isinstance(file, (str, os.PathLike)): item["file"] = name(os.fspath(file))
+            pending.extend(child for child in item.values() if isinstance(child, (dict, list)))
+        elif isinstance(item, list):
+            pending.extend(child for child in item if isinstance(child, (dict, list)))
+
+
 def write_build_facts(output, facts, inputs, artifacts):
     """Write build.json into output and return its path; artifacts are the files the build wrote there."""
     record = {"format": FORMAT, "compiler": compiler_version(), **facts, "inputs": inputs,
-              "outputs": {Path(path).name: digest_file(path) for path in artifacts
-                          if Path(path).is_file() and Path(path).name not in MACHINE_FILES}}
+              "outputs": {Path(path).name: digest_file(path) for path in artifacts if Path(path).is_file()}}
     path = Path(output) / BUILD_FACTS
     write_atomic(path, json.dumps(record, indent=2, sort_keys=True) + "\n")
     return path

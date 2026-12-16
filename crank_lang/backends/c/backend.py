@@ -3444,6 +3444,7 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
         from crank_lang.backends.c.native_build import foreign_bitcode_inputs
         bitcode_inputs, bitcode_pin = foreign_bitcode_inputs(foreign_bitcode, compiler, native_lto)
     emitter=CBackend(checker, profile=profile, _owned_lowering=_owned_lowering)
+    emitter.input_roots = (getattr(checker, "source_folder", None), getattr(checker, "source_collections", ()))
     emitter.no_trap = no_trap
     if no_trap:
         emitter.expr = emitter.site_expr
@@ -3500,7 +3501,7 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
         facts = getattr(emitter, "build_facts", None)
         if facts is None: return artifacts
         from crank_lang.backends.c.build_facts import input_digests, write_build_facts
-        folder, collections = getattr(checker, "source_folder", None), getattr(checker, "source_collections", ())
+        folder, collections = emitter.input_roots
         read = source_inputs or {path: None for path in sorted(token_paths) if Path(path).is_file()}
         inputs = input_digests(read, lambda path: release_source_name(path, folder, collections))
         runtime = Path(__file__).resolve().parents[3] / "runtime/c"
@@ -3573,12 +3574,10 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
     if target in {"wasm", "both"}:
         if wasm_memory_pages is None and wasm_limit is None:
             (output / MEMORY_ARTIFACT).unlink(missing_ok=True)
-    # Before module.d: that file names the folders of this machine, and build.json names none.
-    artifacts = with_build_facts(artifacts)
     if outside:
         (output / "module.d").write_text(dependencies)
         artifacts.append(output / "module.d")
-    return artifacts, manifest
+    return with_build_facts(artifacts), manifest
 
 
 def _build_emitted_native(emitter, source, manifest, output, *, native_artifact,
@@ -3972,7 +3971,14 @@ def _build_artifacts(emitter, source, manifest, compiler, output, target, optimi
                      hardening=None):
     cfile=output/"module.c"; cfile.write_text(source)
     (output/"module.json").write_text(json.dumps(manifest,indent=2)+"\n")
-    (output/"module.ir.json").write_text(json.dumps({**emitter.program.dump(), "c_symbols": emitter.function_symbols},indent=2)+"\n")
+    typed = {**emitter.program.dump(), "c_symbols": emitter.function_symbols}
+    folder, collections = getattr(emitter, "input_roots", (None, ()))
+    if folder is not None:
+        # As the trap reports of a release library name a file: from the root file's folder, or COLLECTION:path.
+        from crank_lang.backends.c.build_facts import name_files
+        import functools
+        name_files(typed, functools.cache(lambda file: release_source_name(file, folder, collections)))
+    (output/"module.ir.json").write_text(json.dumps(typed,indent=2)+"\n")
     (output/"module.layouts.json").write_text(json.dumps(emitter.layout_manifest(),indent=2)+"\n")
     imports_header = emitter.foreign_header() if emitter.foreign_functions or emitter.provider_enabled else ""
     (output/"module.h").write_text(module_header(emitter))

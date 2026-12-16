@@ -277,8 +277,11 @@ State: a hosted native build writes `build.json` (`crank_lang/backends/c/build_f
 the compiler's `git describe`, the Clang version, host and target, the compile command and each
 link command, the hardening record, and the SHA-256 of every module read and file written. It
 has sorted keys, no time and no folder of the machine, so two release builds in two folders
-write the same bytes (`tests/test_build_facts.py`). It leaves out `module.ir.json`, which names
-source files by their folder, and the linker's job count. Still open: the lock digest and
+write the same bytes (`tests/test_build_facts.py`). `module.ir.json` names a source file as the
+facts do (`part.crk`, `core:bytes.crk`), so it has a digest too. The inputs include the files of
+`runtime/c` that the program's C holds. The linker's job count is left out. Two digests still
+follow the folder: `module.c` of a debug build, and `module.d` of a static library, which is a
+make rule over real paths. Still open: the lock digest and
 `locked` (T-7), a digest of the compiler's own sources for an edited checkout (today only
 `-dirty`), Wasm and freestanding builds, `--reproduce-check` and E817.
 
