@@ -2,7 +2,9 @@
 //   node tools/profiling/wasm_instruction_profile.mjs MODULE SYMBOL BLOCKS FUNCTIONS ROUNDS...
 // Main mode runs uni_run once with INPUT on stdin, through RUNTIME (default:
 // the sibling wasm-runtime.mjs), and prints status, output and counters:
-//   node tools/profiling/wasm_instruction_profile.mjs --main RUNTIME MODULE INPUT BLOCKS FUNCTIONS
+//   node tools/profiling/wasm_instruction_profile.mjs --main RUNTIME MODULE INPUT BLOCKS FUNCTIONS [--args ARG...]
+// With --args the program gets these arguments and the files of the working
+// directory, through the wasm-node-files.mjs beside RUNTIME.
 import {readFileSync} from 'node:fs';
 import {fileURLToPath, pathToFileURL} from 'node:url';
 const argv=process.argv.slice(2);
@@ -13,7 +15,9 @@ const read=(guest,prefix,keys)=>keys.map(key=>guest.exports[prefix+key].value);
 const counters=(guest,blocks,functions)=>[read(guest,'__profile_block_',Array.from({length:blocks},(_,i)=>i)),
   read(guest,'__profile_copy_bytes_',functions),read(guest,'__profile_fill_bytes_',functions)];
 if (mainMode) {
-  const [, , filename, inputFile, blocksText, functionsText]=argv;
+  const [, , filename, inputFile, blocksText, functionsText, more, ...words]=argv;
+  const hosted=more==='--args' ? {args:words, error(){return 0;},
+    files:(await import(new URL('./wasm-node-files.mjs', pathToFileURL(runtimePath)).href)).nodeFiles} : {};
   const input=inputFile ? readFileSync(inputFile) : Buffer.alloc(0);
   const functions=functionsText ? functionsText.split(',') : [];
   let offset=0;
@@ -21,7 +25,8 @@ if (mainMode) {
   const guest=await instantiate(new WebAssembly.Module(readFileSync(filename)),text=>{output.push(Buffer.from(text));},{
     read(target){const n=Math.min(input.length-offset,target.length);
       target.set(input.subarray(offset,offset+n)); offset+=n; return n;},
-    write(bytes){output.push(Buffer.from(bytes)); return 0;}
+    write(bytes){output.push(Buffer.from(bytes)); return 0;},
+    ...hosted
   });
   const run=guest.exports.uni_run;
   if (typeof run!=='function') throw new Error('Module has no uni_run export (no main)');

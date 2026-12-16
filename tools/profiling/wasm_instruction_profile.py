@@ -424,8 +424,11 @@ def _per_function(blocks, functions, record, names):
     return per_function
 
 
-def run_main(binary, data=b'', *, stack_global=0, node=None, names=None, runtime=None, timeout=600):
+def run_main(binary, data=b'', *, stack_global=0, node=None, names=None, runtime=None, timeout=600, args=(), files=()):
     """Execute uni_run once with DATA on stdin: {'status', 'stdout', 'consumed', 'functions'}.
+
+    With args or files, (name, bytes) pairs, the program gets the arguments and
+    runs in a new folder that holds the files.
 
     runtime is the wasm-runtime.mjs that hosts the module (default: this
     checkout's), so a caller can measure another tree's host glue.
@@ -438,9 +441,14 @@ def run_main(binary, data=b'', *, stack_global=0, node=None, names=None, runtime
         path, stdin = Path(directory) / 'instrumented.wasm', Path(directory) / 'input'
         path.write_bytes(module)
         stdin.write_bytes(data)
+        hosted, folder = [], None
+        if args or files:
+            hosted, folder = ['--args', *map(str, args)], Path(directory) / 'folder'
+            folder.mkdir()
+            for name, content in files: (folder / name).write_bytes(content)
         done = subprocess.run([node, *NODE_FLAGS, str(RUNNER), '--main', str(runtime or ROOT / 'runtime/js/wasm-runtime.mjs'),
-                               str(path), str(stdin), str(len(blocks)), ','.join(map(str, functions))],
-                              capture_output=True, text=True, timeout=timeout)
+                               str(path), str(stdin), str(len(blocks)), ','.join(map(str, functions)), *hosted],
+                              cwd=folder, capture_output=True, text=True, timeout=timeout)
     if done.returncode:
         raise RuntimeError('Instruction profile run failed: ' + done.stderr)
     record = json.loads(done.stdout)
