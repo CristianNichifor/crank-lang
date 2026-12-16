@@ -3497,16 +3497,8 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
                                        source_inputs or token_paths)
     output = Path(output).resolve()
     def with_build_facts(artifacts):
-        """build.json of a native build: its tool and flags, and the digest of every module read and file written."""
-        facts = getattr(emitter, "build_facts", None)
-        if facts is None: return artifacts
-        from crank_lang.backends.c.build_facts import input_digests, write_build_facts
-        folder, collections = emitter.input_roots
         read = source_inputs or {path: None for path in sorted(token_paths) if Path(path).is_file()}
-        inputs = input_digests(read, lambda path: release_source_name(path, folder, collections))
-        runtime = Path(__file__).resolve().parents[3] / "runtime/c"
-        inputs.update(("runtime:" + name, digest_file(runtime / name)) for name in getattr(emitter, "runtime_headers", ()))
-        return [*artifacts, write_build_facts(output, facts, inputs, artifacts)]
+        return _with_build_facts(emitter, output, artifacts, read)
     if emit:
         output.mkdir(parents=True, exist_ok=True)
         artifacts = []
@@ -3582,9 +3574,23 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
     return artifacts, manifest
 
 
+def _with_build_facts(emitter, output, artifacts, sources):
+    """artifacts and build.json of a native build: its tool and flags, and the digest of every module read,
+    every runtime file held and every file written. sources maps a path to its text, or to None to read it."""
+    facts = getattr(emitter, "build_facts", None)
+    if facts is None: return artifacts
+    from crank_lang.backends.c.build_facts import input_digests, write_build_facts
+    from crank_lang.backends.c.native_build import digest_file
+    folder, collections = getattr(emitter, "input_roots", (None, ()))
+    inputs = input_digests(sources, lambda path: release_source_name(path, folder, collections))
+    runtime = Path(__file__).resolve().parents[3] / "runtime/c"
+    inputs.update(("runtime:" + name, digest_file(runtime / name)) for name in getattr(emitter, "runtime_headers", ()))
+    return [*artifacts, write_build_facts(output, facts, inputs, artifacts)]
+
+
 def _build_emitted_native(emitter, source, manifest, output, *, native_artifact,
                           optimize, native_lto, source_inputs, validate_runtime,
-                          target_cpu=None):
+                          target_cpu=None, input_roots=(None, ())):
     """Publish a session-produced C emission through a staged hosted-native build.
 
     This private path is called only by CEmissionSession while it still owns the
@@ -3628,6 +3634,7 @@ def _build_emitted_native(emitter, source, manifest, output, *, native_artifact,
     staging_parent = output.parent
     while not staging_parent.is_dir():
         staging_parent = staging_parent.parent
+    emitter.input_roots = input_roots
     with TemporaryDirectory(dir=staging_parent, prefix=".uni-session-native-build-") as staging:
         staged = _build_artifacts(
             emitter, source, manifest, compiler, Path(staging), "native", optimize,
@@ -3642,7 +3649,7 @@ def _build_emitted_native(emitter, source, manifest, output, *, native_artifact,
         # publication. Compilation/link failures leave the destination intact.
         publish_cache(staging, output)
         artifacts = [artifact.replace(output / artifact.name) for artifact in staged]
-    return artifacts, native_objects_reused
+    return _with_build_facts(emitter, output, artifacts, source_inputs), native_objects_reused
 
 
 def _record_native_facts(emitter, output, command, links, hardening, native_artifact, optimize, native_lto):

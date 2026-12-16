@@ -156,6 +156,9 @@ class Lowerer:
             self._function_reuse.disabled |= self.ir.source_native_only_token is not None
         if hasattr(checker, "source_inputs"):
             self.ir.source_inputs = dict(checker.source_inputs)
+        # The roots that name a source file without its folder (module.ir.json, build.json).
+        self.ir.source_folder = getattr(checker, "source_folder", None)
+        self.ir.source_collections = getattr(checker, "source_collections", ())
         self.pending = deque()
         self.specializations = {}
         self.specialization_sites = {}

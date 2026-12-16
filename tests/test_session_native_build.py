@@ -82,6 +82,36 @@ class SessionNativeBuildTests(unittest.TestCase):
             session.close()
         ''')
 
+    def test_each_build_writes_the_facts_of_its_sources_runtime_and_files(self):
+        self.client('''
+            from crank_lang.backends.c.emitted_c import CEmissionSession
+            from crank_lang.backends.c.native_build import digest_file
+            import json
+
+            source = root / 'main.crk'
+            output = root / 'out'
+            source.write_text('fn main()->i32 { return 7 }')
+            session = CEmissionSession()
+
+            def facts(result):
+                assert output / 'build.json' in result.artifacts
+                found = json.loads((output / 'build.json').read_text())
+                assert found['inputs']['main.crk'] == digest_file(source), found['inputs']
+                assert 'runtime:c_runtime.h' in found['inputs'], found['inputs']
+                for name in ('program', 'module.c', 'module.ir.json'):
+                    assert found['outputs'][name] == digest_file(output / name), name
+                assert str(root) not in (output / 'build.json').read_text()
+                assert str(root) not in (output / 'module.ir.json').read_text()
+                return found
+
+            first = facts(session.build(source, output, native_artifact='exe'))
+            source.write_text('fn main()->i32 { return 8 }')
+            second = facts(session.build(source, output, native_artifact='exe'))
+            assert first['inputs']['main.crk'] != second['inputs']['main.crk']
+            assert first['outputs']['program'] != second['outputs']['program']
+            assert first['compile'] == second['compile']
+        ''')
+
     def test_builds_match_fresh_when_an_edit_switches_the_arena_runtime(self):
         self.client('''
             from crank_lang.backends.c.emitted_c import CEmissionSession

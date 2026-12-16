@@ -345,6 +345,7 @@ class CEmissionSession:
                 native_artifact=native_artifact, optimize=optimize,
                 native_lto=native_lto, target_cpu=target_cpu,
                 source_inputs=getattr(stage.ir, "source_inputs", None),
+                input_roots=(getattr(stage.ir, "source_folder", None), getattr(stage.ir, "source_collections", ())),
                 validate_runtime=self._functions._validate)
         self._commit_emission(transaction, stage.entries)
         return CEmissionBuild(tuple(artifacts), manifest,
