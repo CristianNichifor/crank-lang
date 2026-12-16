@@ -54,7 +54,8 @@ failure other than by printing it.
 
   The six runtime messages and their literal counts: `allocation failed`
   51, `input read failed` 7, `invalid arena size` 7, `buffer full` 6,
-  `output write failed` 5, `buffer empty` 4. `feat/host-io` adds
+  `output write failed` 5, `buffer empty` 4. `buffer full` has had no
+  producer since `buffer_push` grows a full buffer. `feat/host-io` adds
   `stream is not readable` and its siblings; D3 plans a string table
   mapped from errno. No `.crk` file uses `error` as an identifier
   (`grep -rnE "\berror\b" --include=*.crk .` outside string literals: 0).

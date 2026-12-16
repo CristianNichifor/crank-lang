@@ -267,7 +267,8 @@ No universal runtime improvement or memory-footprint reduction is claimed.
 
 Read-only `ref` parameters can now back inferred-origin slice returns with
 copyable elements. `core.text.as_bytes(ref Text)` and
-`core.owned_list.len_readonly(ref List)` are additive shared readers. Caller owners
+`core.owned_list.len(ref List)` are shared readers (`len_readonly` until `len`
+took a shared reference). Caller owners
 and allocation domains remain pinned through helper forwarding and deferred
 uses. Materialized/adapted argument storage cannot back an escaping result.
 The internal slice ABI is unchanged; C const-array-field adaptation is explicit.
