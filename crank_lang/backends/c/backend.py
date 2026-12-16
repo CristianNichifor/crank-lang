@@ -2841,6 +2841,10 @@ class CBackend(NativeBoundsFacts):
                 else:
                     body = f"if (b && a > {high}/b) {overflow}; "
                 body += "return a * b;"
+            elif plan.kind == OperationKind.SUBTRACT and not plan.result.signed:
+                # As a comparison the C compiler knows a >= b afterwards, which the
+                # overflow builtin does not tell it: a bounds test that follows goes.
+                body = f"if (a < b) {overflow}; return ({c})(a - b);"
             elif plan.kind in {OperationKind.ADD, OperationKind.SUBTRACT, OperationKind.MULTIPLY}:
                 body = f"{c} out; if (__builtin_{op}_overflow(a,b,&out)) {overflow}; return out;"
             elif CheckKind.SHIFT_COUNT in checks:
