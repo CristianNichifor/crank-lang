@@ -140,5 +140,13 @@ class PythonBinding(CExportTestCase):
         found = self.build('export extern "C" fn ctypes(n: i32) -> i32 { return n }\nexport extern "C" fn ctypes_(n: i32) -> i32 { return n }\n', status=1)
         self.assertIn('error: main.crk:2: the export ctypes_ and the export ctypes would both be ctypes_ in module_ctypes.py: rename one of them', found)
 
+    def test_a_code_with_the_name_of_a_class_attribute_gives_way(self):
+        library = ('error Bad { names, args = "no arguments", messages }\n'
+                   'export extern "C" fn get(n: i32) -> Bad!i32 {\n    if n == 1 { fail Bad.names }\n    if n == 2 { fail Bad.args }\n    return n\n}\n')
+        host = ('import sys\nsys.path.insert(0, sys.argv[1])\nimport module_ctypes as module\n'
+                'for n in (1, 2):\n    try: module.get(n)\n    except module.Bad as error: print(error.code, error.name, error, error.args)\n'
+                'print(module.get(3), module.Bad.names_, module.Bad.args_, module.Bad.messages_)\n')
+        self.assertEqual(self.call(library, host), ["1 names Bad.names ('Bad.names',)", "2 args no arguments ('no arguments',)", '3 1 2 3'])
+
 
 if __name__ == '__main__': unittest.main()
