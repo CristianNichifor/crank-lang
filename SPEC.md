@@ -492,9 +492,12 @@ named `align` is still written `align: T`.
   Clang Wasm (`_Alignas`), Direct Wasm aligns the function frame, and the
   interpreter gives a `ptr.of` place of such a field an address that is a
   multiple of N.
-- Heap blocks are 16-byte aligned. A type aligned above 16 bytes cannot be an
-  element of a `Buffer` (and so of any collection) or a capture of an escaping
-  closure (**E350**) until the allocators take an alignment.
+- Heap storage of such a type starts at its alignment too: the elements of a
+  `Buffer` (and so of any collection) and the environment of an escaping
+  closure. Every allocator returns 16-byte-aligned blocks, so a type aligned to
+  N above 16 asks for a block N bytes longer and starts at the next multiple of
+  N in it. Arena budgets, `--memory-limit` and allocator providers count those
+  bytes; a provider sees a 16-byte-aligned request.
 - `c.size_of` and `c.align_of` of an `extern "C" type` count the alignment.
   `module.h` spells it `CRANK_ALIGNAS(N)` (`_Alignas` in C, `alignas` in C++)
   and asserts the size and alignment of such a struct in both languages.

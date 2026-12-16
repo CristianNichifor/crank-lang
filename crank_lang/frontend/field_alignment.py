@@ -74,10 +74,3 @@ def heap_alignment(element, records):
     """The alignment a heap block of element values needs beyond HEAP_ALIGNMENT, or 0."""
     alignment = declared_alignment(element, records) if element is not None else 1
     return alignment if alignment > HEAP_ALIGNMENT else 0
-
-def reject_heap_alignment(checker, element, node, subject):
-    """E350: a heap block is 16-byte aligned, so it cannot hold a value that needs more."""
-    alignment = declared_alignment(element, checker.records)
-    if alignment > HEAP_ALIGNMENT:
-        checker.fail("E350", f"{subject} {element}, which is aligned to {alignment} bytes; heap blocks are aligned to {HEAP_ALIGNMENT}", node,
-                     "Keep such a value in a local, a record field or a fixed array.")

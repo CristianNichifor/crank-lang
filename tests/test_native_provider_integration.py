@@ -172,6 +172,37 @@ class NativeProviderIntegrationTests(unittest.TestCase):
                                    preexec_fn=no_core_dump)
         self.assertEqual(completed.returncode, 0, completed.stderr + completed.stdout)
 
+    def test_over_aligned_elements_start_at_their_alignment(self):
+        # The provider sees a 16-aligned request that much longer; the payload
+        # starts at the next multiple of 128 and a release finds the block again.
+        # The sanitized run checks each access against the 128-byte alignment.
+        source = DECL + CONTROL + '''
+        import "base:mem"
+        error Error { include mem.ArenaError }
+        type Padded { align(128) value: u64 }
+        fn work()->Error!i32 { unsafe {
+            mut p=try native_allocator(custom_storage)
+            mut items=try buffer_reserve(Padded,mut p,1)
+            try buffer_push(mut items,Padded { value: 40 })
+            try buffer_grow(mut items,3)
+            try buffer_push(mut items,Padded { value: 2 })
+            mut filled=try buffer_fill(mut p,3,Padded { value: 1 })
+            filled[2].value=0
+            mut from=allocator_of(mut items)
+            mut more=try buffer_reserve(Padded,mut from,2)
+            try buffer_push(mut more,Padded { value: 0 })
+            return (items[0].value + items[1].value + more[0].value + filled[2].value) as i32
+        }}
+        export extern "C" fn probe()->i32 {
+            let result=work() catch -1
+            assert_eq(live_allocations(),0)
+            unsafe {assert_eq(fixture_live(),0) assert_eq(fixture_opens(),fixture_closes())}
+            return result
+        }
+        ''' + ADAPTERS
+        self.execute(source)
+        self.sanitize_output()
+
     def test_scoped_erased_authority_zero_adoption_and_growth(self):
         source = DECL + CONTROL + '''
         import "base:mem"

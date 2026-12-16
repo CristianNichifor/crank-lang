@@ -2814,9 +2814,6 @@ class Checker(ViewTypes):
         if node is not None and self.capability_type(element):
             self.fail("E144", "Host capabilities cannot be stored in element storage", node,
                       "Keep capabilities in locals, parameters and record fields.")
-        if node is not None and self.__dict__.get("field_alignments"):
-            from crank_lang.frontend.field_alignment import reject_heap_alignment
-            reject_heap_alignment(self, element, node, "Element storage cannot hold")
         info = self._storable(element, node)
         if info is None:
             return None
@@ -3204,7 +3201,6 @@ class Checker(ViewTypes):
                 else:
                     self.records[n.value] = n
                     if n.kind == "context": self.contexts[n.value] = n
-                    if n.kind == "type" and any("align" in f.attrs for f in n.children): self.field_alignments = True
         if any(n.attrs.get("distinct") for n in self.records.values()):
             from crank_lang.frontend import distinct_types
             distinct_types.index(self)

@@ -108,7 +108,7 @@ DIRECT_REQUIRED = {
     "tests/pass/generic-data-values.crk",
     "tests/pass/generic-function-specialization.crk",
     "tests/pass/atomic-cell.crk", "tests/pass/atomic-orderings.crk", "tests/pass/wrapping-add-widths.crk",
-    "tests/pass/field-alignment.crk",
+    "tests/pass/field-alignment.crk", "tests/pass/field-alignment-heap.crk",
     "examples/generic-functions.crk",
     "examples/borrowed-visitor.crk",
     "tests/pass/borrowed-access-exits.crk",

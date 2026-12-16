@@ -88,9 +88,9 @@ class ParseTest(unittest.TestCase):
         self.assertEqual(fields, {"value": 64, "page": 4096, "align": None})
         self.assertTrue(checker.records["P"].children[1].attrs["private"])
 
-    def test_heap_blocks_hold_at_most_sixteen(self):
+    def test_heap_blocks_take_any_alignment(self):
         heap = "fn main() -> i32 {{ mut heap = system_allocator() let b = buffer_reserve({}, mut heap, 1) catch {{ return 1 }} return 0 }}\n"
-        self.assertEqual(codes("type P { align(32) value: u64 }\ntype Q { p: P }\n" + heap.format("Q")), ["E350"])
+        self.assertEqual(codes("type P { align(4096) value: u64 }\ntype Q { p: P }\n" + heap.format("Q")), [])
         self.assertEqual(codes("type P { align(16) value: u64 }\n" + heap.format("P")), [])
 
 
