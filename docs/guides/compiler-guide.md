@@ -113,6 +113,32 @@ behavior/leak sanitizers. Its machine-readable report is
 `outputs/conformance/report.json`. LeakSanitizer needs a normal process environment;
 it cannot run under a ptrace-based sandbox.
 
+`report unsafe` lists what a compliance review of native code asks for, over
+the entry file and every module it imports:
+
+```sh
+./crank report unsafe examples/native-c-interop/main.crk --link-library c
+./crank report unsafe app/main.crk --json
+./crank report unsafe app/main.crk --check
+```
+
+Each line is the library that owns the file, `file:line`, the kind and the
+line of `[permissions]` in `crank.toml` that allows it:
+
+| Kind | What it is | Permission |
+| --- | --- | --- |
+| `unsafe` | an `unsafe { }` block | `"unsafe"` |
+| `extern` | an `extern "C" fn` declaration | `"extern"` |
+| `callback` | an `extern "C" fn` with a body, which C calls by its symbol | `"extern"` |
+| `export` | an `export extern "C" fn` | none |
+| `foreign-object`, `foreign-bitcode`, `link-library` | a native input given with the option of that name; counts for `project` | `"extern"` |
+
+The list is read from the source, so it includes functions that nothing
+calls, which E410 never refuses. Code in `base:` and `core:` counts for the
+code that calls it. Without a `[permissions]` table every place is allowed.
+`--json` prints the same places under the schema `crank.unsafe_report`
+(version 1), and `--check` exits 1 when a place is not allowed.
+
 `demo` is a quicker smoke demonstration. `--steps` controls the interpreter's
 execution budget. Compiled CLI executions have a 30-second launcher timeout;
 directly executing a generated binary has no language-level instruction budget.
