@@ -63,7 +63,7 @@ class LockFileTests(LockCase):
     def test_lock_records_digest_and_tree(self):
         self.run_lock()
         roots = lockfile.read_lock(self.lock)
-        self.assertEqual(roots["shared"]["files"], {"text/wrap.crk": lockfile.text_digest(WRAP)})
+        self.assertEqual(roots["shared"]["files"], {"text/wrap.crk": lockfile.bytes_digest((WRAP).encode())})
         self.assertEqual(roots["shared"]["tree"], lockfile.tree_digest(roots["shared"]["files"]))
         self.assertNotIn("project", roots)
 
@@ -90,7 +90,7 @@ class LockFileTests(LockCase):
         (self.top / "other/gone.crk").unlink()
         status, text = self.run_lock(check=True)
         self.assertEqual(status, 1)
-        self.assertIn("shared:text/wrap.crk: lock has " + lockfile.text_digest(WRAP), text)
+        self.assertIn("shared:text/wrap.crk: lock has " + lockfile.bytes_digest((WRAP).encode()), text)
         self.assertIn("shared:new.crk: on disk, not in the lock", text)
         self.assertIn("other:gone.crk: in the lock, not on disk", text)
         self.assertEqual(self.lock.read_bytes(), before)
@@ -123,7 +123,7 @@ class VerifyOnReadTests(LockCase):
         changed = self.write("shared/text/wrap.crk", WRAP.replace("return 3", "return 4"))
         found = self.fault()
         self.assertEqual(found.code, "E802")
-        for part in (str(changed), lockfile.text_digest(WRAP), lockfile.text_digest(WRAP.replace("return 3", "return 4"))):
+        for part in (str(changed), lockfile.bytes_digest((WRAP).encode()), lockfile.bytes_digest((WRAP.replace("return 3", "return 4")).encode())):
             self.assertIn(part, found.message)
 
     def test_file_missing_from_the_lock_is_e802(self):
@@ -217,6 +217,16 @@ class VerifyOnReadTests(LockCase):
         done = check()
         self.assertEqual(done.returncode, 1)
         self.assertIn("E802", done.stdout + done.stderr)
+
+    def test_the_digest_is_of_the_bytes_on_disk(self):
+        (self.top / "shared/text/wrap.crk").write_bytes(WRAP.encode())
+        self.run_lock()
+        compile_path(self.app / "main.crk")
+        (self.top / "shared/text/wrap.crk").write_bytes(WRAP.replace("\n", "\r\n").encode())
+        found = self.fault()
+        self.assertEqual(found.code, "E802")
+        self.assertIn(lockfile.bytes_digest(WRAP.replace("\n", "\r\n").encode()), found.message)
+        self.assertEqual(self.run_lock(check=True)[0], 1)
 
     def test_unreadable_lock_is_e802(self):
         self.lock.write_text("not toml =")

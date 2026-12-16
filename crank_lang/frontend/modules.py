@@ -424,6 +424,7 @@ class ModuleLoader:
         self.inline_sources = {}
         self._entry = None
         self._named_collections = None
+        self.byte_digests = {}  # file -> digest of the bytes read, once a named root is in use
         self.permissions = None
         self.library_name = None  # --library-name; the stem of the entry file without it
         self.imports = []  # (importer, module spelling, file, token) of every import of a source file
@@ -441,7 +442,13 @@ class ModuleLoader:
             compare_interfaces(path, self.sources[str(self.real(path))], file, source, self.named_collections)
     def read_source(self, path):
         """Source text for a resolved module path; editors overlay unsaved buffers."""
-        return path.read_text()
+        if self._named_collections is None: return path.read_text()
+        # A build that names roots keeps the digest of the bytes it parses, for crank.lock (E802).
+        import io
+        from crank_lang.frontend.lockfile import bytes_digest
+        raw = path.read_bytes()
+        self.byte_digests[str(path)] = bytes_digest(raw)
+        with io.TextIOWrapper(io.BytesIO(raw)) as stream: return stream.read()
     def named_collections(self):
         """Named roots of this build, read on the first import that needs them."""
         if self._named_collections is None:
@@ -1062,7 +1069,7 @@ class ModuleLoader:
         if self._named_collections and self._entry not in self.inline_sources:
             # Only a program that imported from a named root pays for the lock and [package].
             from crank_lang.frontend.lockfile import check_pinned
-            try: check_pinned(self._entry, self.imports, self._named_collections, self.sources)
+            try: check_pinned(self._entry, self.imports, self._named_collections, self.sources, self.byte_digests)
             except ConfigError as error: raise error.fault(token) from None
         program=Node("program",token,children=self.units)
         if any(node.attrs.get("type_params") for node in self.units):

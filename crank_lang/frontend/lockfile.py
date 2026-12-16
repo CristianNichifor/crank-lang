@@ -50,9 +50,9 @@ class LockError(ValueError):
     """A crank.lock that cannot be read."""
 
 
-def text_digest(text):
-    """The digest of one source file, over the text the compiler parses."""
-    return "sha256:" + hashlib.sha256(text.encode("utf-8")).hexdigest()
+def bytes_digest(raw):
+    """The digest of one file, over its bytes as they are on disk."""
+    return "sha256:" + hashlib.sha256(raw).hexdigest()
 
 
 def tree_digest(files):
@@ -87,8 +87,8 @@ def root_files(root, project=None):
         relative = path.relative_to(root)
         if any(part.startswith(".") for part in relative.parts) or not path.is_file(): continue
         if project is not None and root in project.parents and project in path.parents: continue
-        try: files[relative.as_posix()] = text_digest(path.read_text())
-        except (OSError, UnicodeDecodeError) as error: raise LockError(f"{path} cannot be read: {error}") from None
+        try: files[relative.as_posix()] = bytes_digest(path.read_bytes())
+        except OSError as error: raise LockError(f"{path} cannot be read: {error}") from None
     return files
 
 
@@ -252,6 +252,11 @@ def config_identity(entry):
     return repr((package, locked, _unlocked))
 
 
+def _digest_again(path, source):
+    try: return bytes_digest(path.read_bytes())
+    except OSError: return bytes_digest(source.encode("utf-8"))
+
+
 def unsafe_word(source):
     """The first unsafe or extern keyword of source, or None. Words in strings and comments do not count."""
     if not _UNSAFE_WORD.search(source): return None
@@ -261,11 +266,12 @@ def unsafe_word(source):
     return next((token for token in tokens if token.kind == "id" and token.text in ("unsafe", "extern")), None)
 
 
-def check_pinned(entry, imports, roots, sources):
+def check_pinned(entry, imports, roots, sources, digests=None):
     """E802 and E805 for the files this build read from named roots.
 
     imports lists (importer, module spelling, file, token) in the order of discovery; sources holds
-    the text that was parsed, so the digest is of the bytes the build used and costs no second read.
+    the text that was parsed and digests the digest of the bytes it was decoded from, so a file costs
+    no second read. A file without a digest (an editor buffer, a check from the cache) is read again.
     Files never imported are not hashed."""
     from crank_lang.frontend.modules import PROJECT_COLLECTION
     pinned = pinned_roots(roots)
@@ -289,7 +295,7 @@ def check_pinned(entry, imports, roots, sources):
             source = sources.get(str(path))
             if source is None: continue
             if name not in lock: raise Fault("E802", f"root {name} is not in {lock_path}; {path} is read from it", token, hint)
-            wanted, found = lock[name]["files"].get(relative), text_digest(source)
+            wanted, found = lock[name]["files"].get(relative), (digests or {}).get(str(path)) or _digest_again(path, source)
             if wanted is None: raise Fault("E802", f"{path} is not in {lock_path}: root {name} has no entry {relative}; it has {found}", token, hint)
             if wanted != found: raise Fault("E802", f"{path} differs from {lock_path}: the lock has {wanted}, the file has {found}", token, hint)
     if config is None: return
