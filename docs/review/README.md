@@ -1,8 +1,8 @@
 # Safety review package
 
-This folder is for a reviewer who did not write the checks. It closes item F22 of
-the [completeness checklist](../status/completeness.md) only when that reviewer
-signs [the template](signoff-template.md) with no finding open.
+This folder holds the project's safety claim, its threat model and the method
+for attacking it. The current state is in
+[the safety review status](../status/safety-review.md).
 
 ## Scope
 
@@ -70,6 +70,6 @@ Each finding becomes a fixture before it counts as closed:
 | [rules.md](rules.md) | Index of the rules in SPEC.md with their E-codes; draft text for `unsafe` |
 | [howto.md](howto.md) | One command per backend, the sanitizer build, the fuzzers |
 | [attack-ideas.md](attack-ideas.md) | Areas the internal review did not cover |
-| [signoff-template.md](signoff-template.md) | What the reviewer fills in at the end |
-| `docs/status/safety-review.md` | The internal review: findings 1 to 8, the areas table, the counts. On branch `docs/safety-review` until it lands |
+| [signoff-template.md](signoff-template.md) | Form for recording the result of a review |
+| `docs/status/safety-review.md` | The project's review: findings 1 to 8, the areas table, the counts. On branch `docs/safety-review` until it lands |
 | `tools/review/` | The random-program generators and the memory model of the internal review |

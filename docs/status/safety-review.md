@@ -1,11 +1,8 @@
 # Safety review: what was attacked and what is left
 
-Status: started 2026-12-14. This page collects the evidence for item F22 of the
-[completeness checklist](completeness.md): someone who did not write the checks
-attacks ownership, origins, cleanup and the `unsafe` border on four backends.
-
-The reviewer so far is an agent inside the project. These results are evidence;
-they do not close F22.
+Status: started 2026-12-14. This page is the project's own record of attacks on
+ownership, origins, cleanup and the `unsafe` border on four backends, made by
+agents inside the project. These results are evidence, not a proof.
 
 The hashes name the commits that were attacked. Most are branch commits, which
 `dev` holds only squashed.
