@@ -90,8 +90,8 @@ class DiagnosticRegistryTests(unittest.TestCase):
     def test_reserved_range_registers_nothing(self):
         text = REGISTRY.read_text()
         self.assertNotIn('E250', registered(text))
-        self.assertNotIn('E350', registered(text))
-        self.assertEqual({'E350': 'x.py'}, missing(text, {'E350': 'x.py'}))
+        self.assertNotIn('E270', registered(text))
+        self.assertEqual({'E270': 'x.py'}, missing(text, {'E270': 'x.py'}))
 
 
 if __name__ == '__main__':

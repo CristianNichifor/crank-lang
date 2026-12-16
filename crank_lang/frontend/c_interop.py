@@ -155,6 +155,7 @@ def c_record_layout(record, c_records, visiting=None):
         layout = c_field_layout(field.attrs["type"], c_records, visiting)
         if layout is None: return None
         size, align = layout
+        align = max(align, field.attrs.get("align", 1))
         offset = (offset + align - 1) // align * align
         offsets.append(offset)
         offset += size
@@ -407,10 +408,13 @@ def parse_extern_type(parser, t):
         return Node("type", t, name, [], {"c_layout": True, "c_opaque": True})
     parser.expect("{")
     fields = []
+    from crank_lang.frontend.field_alignment import parse_field_alignment
     while not parser.accept("}"):
+        alignment = parse_field_alignment(parser, "type")
         f = parser.ident(); parser.expect(":")
         mutable = bool(parser.accept("mut"))
         fields.append(Node("field", f, f.text, attrs={"type": parser.typ(), "mutable": mutable, "private": False}))
+        if alignment is not None: fields[-1].attrs["align"] = alignment
         parser.accept(","); parser.accept(";")
     return Node("type", t, name, fields, {"c_layout": True})
 
@@ -729,10 +733,27 @@ def c_header_records(c_records):
     lines = []
     for name, record, forward in _in_definition_order(c_records):
         lines += [_c_and_cxx(f"struct {other};") for other in forward]
-        body = " ".join(c_declarator(c_field_type(f), f.value, c_records) + ";" for f in record.children)
+        aligned = [_alignas(f, c_records) for f in record.children]
+        body = " ".join(a.replace("_Alignas", "CRANK_ALIGNAS") + c_declarator(c_field_type(f), f.value, c_records) + ";"
+                        for a, f in zip(aligned, record.children))
         definition = _c_and_cxx(f"struct {name} {{ {body} }};")
+        if any(aligned):
+            # A raised alignment is the one layout fact a hand-written mirror easily
+            # misses, so the header checks it in both languages.
+            lines.append(_ALIGNAS_MACRO)
+            size, alignment, _ = c_record_layout(record, c_records)
+            definition += ("\n#ifdef __cplusplus\n"
+                           f"static_assert(sizeof(struct {name}) == {size} && alignof(struct {name}) == {alignment}, \"{name} layout\");"
+                           "\n#else\n"
+                           f"_Static_assert(sizeof(struct {name}) == {size} && _Alignof(struct {name}) == {alignment}, \"{name} layout\");"
+                           "\n#endif")
         lines.append(_c_and_cxx(f"struct {name};") if record.attrs.get("c_opaque") else _define_once(definition))
     return list(dict.fromkeys(lines))
+
+
+# align(N) in a header that C and C++ both read.
+_ALIGNAS_MACRO = ("#ifndef CRANK_ALIGNAS\n#ifdef __cplusplus\n#define CRANK_ALIGNAS(n) alignas(n)\n"
+                  "#else\n#define CRANK_ALIGNAS(n) _Alignas(n)\n#endif\n#endif")
 
 
 def c_ordered_records(records):
@@ -833,10 +854,17 @@ def c_struct_definitions(c_records, array_names):
         for field in record.children:
             ty = field.attrs["type"]
             define(ty)
-            fields.append(held(ty, "f_" + field.value) + ";")
+            fields.append(_alignas(field, c_records) + held(ty, "f_" + field.value) + ";")
         lines.append(f"struct {name} {{ {' '.join(fields)} }};")
         lines.extend(c_layout_asserts(name, record, c_records, "f_"))
     return lines
+
+
+def _alignas(field, c_records):
+    """_Alignas of an align(N) field when N is above the type's own C alignment, which C may not lower."""
+    alignment = field.attrs.get("align", 1)
+    natural = c_field_layout(field.attrs["type"], c_records)
+    return f"_Alignas({alignment}) " if natural and alignment > natural[1] else ""
 
 
 def c_layout_asserts(name, record, c_records, prefix=""):

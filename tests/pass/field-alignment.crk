@@ -1,0 +1,80 @@
+// expect: 79
+// align(N) places a field at a multiple of N; the record takes that alignment.
+import "base:c"
+import "base:ptr"
+
+extern "C" type Slots {
+    head: u64
+    align(128) tail: u64
+    count: u32
+}
+
+type Padded {
+    align(128) value: u64
+}
+
+type Lanes {
+    name: str
+    first: Padded
+    second: Padded
+    tag: u8
+}
+
+const TABLE: [2]Padded = [2]Padded { Padded { value: 1 }, Padded { value: 2 } }
+
+// A field merely named align keeps the plain form.
+type Named {
+    align: u8
+}
+
+fn bump(lanes: mut Lanes) {
+    lanes.first.value += 1
+    lanes.second.value += 2
+}
+
+fn padded_at(p: ref Padded) -> bool {
+    mut at: usize = 1
+    unsafe { at = ptr.address(ptr.of(ref p.value)) }
+    return at % 128 == 0
+}
+
+fn aligned(lanes: ref Lanes) -> bool {
+    mut first: usize = 1
+    mut second: usize = 1
+    unsafe {
+        first = ptr.address(ptr.of(ref lanes.first.value))
+        second = ptr.address(ptr.of(ref lanes.second.value))
+    }
+    return first % 128 == 0 and second % 128 == 0
+}
+
+// Each frame below holds a Lanes beside smaller locals.
+fn nested(depth: u32) -> bool {
+    let bytes = [3]u8 { 1, 2, 3 }
+    let lanes = Lanes { name: "x", first: Padded { value: depth as u64 }, second: Padded { value: 7 }, tag: bytes[1] }
+    if depth == 0 { return aligned(lanes) }
+    return aligned(lanes) and nested(depth - 1)
+}
+
+fn main() -> i32 {
+    assert_eq(c.size_of(Slots), 256)
+    assert_eq(c.align_of(Slots), 128)
+    assert(nested(4))
+    assert(padded_at(TABLE[0]) and padded_at(TABLE[1]))
+    assert_eq(TABLE[1].value, 2)
+    mut lanes = Lanes { name: "lanes", first: Padded { value: 40 }, second: Padded { value: 7 }, tag: 3 }
+    bump(mut lanes)
+    let slots = Slots { head: 1, tail: 2, count: 3 }
+    mut padded = [4]Padded { repeat Padded { value: 5 } }
+    padded[2].value = 9
+    mut total: u64 = 0
+    for i in 0..4 {
+        mut at: usize = 1
+        unsafe { at = ptr.address(ptr.of(ref padded[i].value)) }
+        assert(at % 128 == 0)
+        total += padded[i].value
+    }
+    let named = Named { align: 0 }
+    print(lanes.first.value + lanes.second.value + slots.tail + total + (lanes.tag as u64) + (named.align as u64))
+    return 0
+}

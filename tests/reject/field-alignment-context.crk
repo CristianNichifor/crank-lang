@@ -1,0 +1,6 @@
+// expect: E350
+context Shared {
+    align(64) value: u64
+}
+
+fn main() -> i32 { return 0 }

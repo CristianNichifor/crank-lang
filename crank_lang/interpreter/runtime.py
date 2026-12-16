@@ -952,12 +952,21 @@ class Interpreter:
             return found[0].base
         allocations = self.raw_allocations
         base = allocations[-1].end + RAW_ALLOCATION_GAP if allocations else RAW_FIRST_ADDRESS
-        base += -base % 16
+        base += -base % max(16, self.raw_field_alignment(place_node))
         allocation = RawAllocation(base, size, places, self.raw_root(place_node),
                                    align=n.attrs.get("raw_element_align", size), depth=self.depth)
         allocations.append(allocation)
         memo[key] = (allocation, storage)  # storage keeps the id stable
         return base
+    def raw_field_alignment(self, place):
+        """align(N) of the record field a place names: the compiled backends place it at a multiple of N."""
+        if place.kind != "member": return 1
+        ty = place.children[0].attrs.get("resolved")
+        while ty is not None and ty.name == "ref": ty = ty.elem
+        record = self.layouts.records.get(ty.name) if ty is not None else None
+        if record is None or record.kind != "type": return 1
+        field = next((f for f in record.children if f.value == place.value), None)
+        return field.attrs.get("align", 1) if field is not None else 1
     def end_raw_allocations(self, ended):
         cells = {id(cell) for cell in ended.values()}
         for allocation in self.raw_allocations:

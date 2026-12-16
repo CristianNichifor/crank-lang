@@ -38,6 +38,7 @@ class Reference:
 class Field:
     name: str
     representation: 'Representation'
+    alignment: int = 1  # align(N) of a record field: at least N, never below the type's own
 
 
 @dataclass(frozen=True)
@@ -190,9 +191,10 @@ def _calculate_layout(rep, target, resolve, cache, active):
                 raise ValueError(f'Duplicate representation field: {field.name}')
             names.add(field.name)
             member = _calculate_layout(field.representation, target, resolve, cache, active)
-            offset = _align(size, member.alignment) if isinstance(rep, Struct) else 0
+            member_alignment = max(member.alignment, field.alignment)
+            offset = _align(size, member_alignment) if isinstance(rep, Struct) else 0
             size = offset + member.size if isinstance(rep, Struct) else max(size, member.size)
-            alignment = max(alignment, member.alignment)
+            alignment = max(alignment, member_alignment)
             fields.append(FieldLayout(field.name, offset, member))
         return Layout('struct' if isinstance(rep, Struct) else 'union',
                       _align(size, alignment), alignment, tuple(fields))
@@ -274,7 +276,7 @@ class BackendLayouts:
                                for i, v in enumerate(record.children, 1) if v.attrs['type'] != VOID)
                 payload = Union(fields or (Field('empty', SCALARS['u8']),))
                 return Struct((Field('tag', SCALARS['u32']), Field('payload', payload)))
-            fields = tuple(Field(f'f_{f.value}', Reference(f.attrs['type']))
+            fields = tuple(Field(f'f_{f.value}', Reference(f.attrs['type']), f.attrs.get('align', 1))
                            for f in record.children)
             return Struct(fields or (Field('empty', SCALARS['u8']),))
         raise ValueError(f'No C representation for {ty}')

@@ -378,6 +378,7 @@ class MemoryEmitter(FunctionEmitter):
                            if quiet and p.attrs.get("readonly") and not p.attrs["mutable"]}
         self.frozen = set()
         self.frame_size = 0
+        self.frame_alignment = ALIGNMENT  # above ALIGNMENT only for an align(N) field wider than it
         self.frame = self.local(Ty("u32"))
         self.setup = b""
         self.cleanup = CleanupScheduler()
@@ -520,6 +521,7 @@ class MemoryEmitter(FunctionEmitter):
         layout = self.layout(ty)
         self.frame_used = True
         offset = align(self.frame_size, alignment or layout.alignment)
+        self.frame_alignment = max(self.frame_alignment, alignment or layout.alignment)
         self.frame_size = offset + layout.size
         if self.frame_size >= 1 << 32:
             self.backend.fail(self.fn, "function frame exceeds wasm32 address space")
@@ -946,7 +948,9 @@ class MemoryEmitter(FunctionEmitter):
                     if marked is not None and self.backend.without_line_marks(marked) == lean:
                         return marked
                 return lean
-        size = align(max(self.frame_size, 1), ALIGNMENT)
+        # The stack pointer is only ALIGNMENT-aligned: a stricter slot takes the
+        # frame base down to its alignment, inside room reserved for that.
+        size = align(max(self.frame_size, 1), ALIGNMENT) + self.frame_alignment - ALIGNMENT
         if size >= 1 << 32:
             self.backend.fail(self.fn, "aligned function frame exceeds wasm32 address space")
         prologue = global_get(self.backend.stack_global) + local_tee(self.saved_sp)
@@ -964,6 +968,8 @@ class MemoryEmitter(FunctionEmitter):
             prologue += trap_if(local_get(self.saved_sp) + const(STACK_BOTTOM, "i32")
                                 + OP["i32.sub"] + const(size, "i32") + OP["i32.lt_u"], overflow)
         prologue += local_get(self.saved_sp) + const(size, "i32") + OP["i32.sub"]
+        if self.frame_alignment > ALIGNMENT:
+            prologue += const(-self.frame_alignment, "i32") + OP["i32.and"]
         if self.frame_used:
             # An unused frame only bounds recursion, so nothing reads its base.
             prologue += local_tee(self.frame)

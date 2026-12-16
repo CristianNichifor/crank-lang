@@ -19,7 +19,7 @@ data-params  = "(" "comptime" identifier ":" "Type" {"," "comptime" identifier "
 variant      = identifier ["(" type ")" | "{" named-field { [","] named-field } [","] "}"] ;
 named-field  = identifier ":" type ;
 context      = "context" identifier "{" { field [","] } "}" ;
-field        = identifier ":" ["mut"] type ;
+field        = ["align" "(" integer ")"] identifier ":" ["mut"] type ;
 function     = "fn" identifier "(" [parameters] ")"
                ["->" type] ["using" identifier]
                ["where" constraint {"," constraint}] block ;
@@ -471,6 +471,31 @@ declared `const uint8_t *`.
   cannot be returned from the function that owns the data (E171) and the data
   cannot be written while the value is live (E715). Elements that own storage
   are not accepted: a view of them cannot be stored in the record (E120).
+
+### Field alignment
+
+`align(N) name: T` in a record (`type` or `extern "C" type`) starts the field
+at a multiple of N bytes. N is an integer literal, a power of two from 1 to
+4096 (one page); anything else is **E350**, and so is `align` on a context
+field. The record's alignment is the largest of its fields', and its size a
+multiple of it, so `type Padded { align(128) value: u64 }` takes 128 bytes on
+every target, and two `Padded` fields of one record never share a 128-byte
+block: the separation that adjacent-line prefetchers need, not only one cache
+line. N raises alignment and never lowers it: `align(4) x: u64` stays 8-aligned,
+since a misaligned field is the hazard that rules out packed records. A field
+named `align` is still written `align: T`.
+
+- Locals, parameters, fixed arrays and fields of such a type are placed at
+  their alignment on all four backends: the C compiler does it for native and
+  Clang Wasm (`_Alignas`), Direct Wasm aligns the function frame, and the
+  interpreter gives a `ptr.of` place of such a field an address that is a
+  multiple of N.
+- Heap blocks are 16-byte aligned. A type aligned above 16 bytes cannot be an
+  element of a `Buffer` (and so of any collection) or a capture of an escaping
+  closure (**E350**) until the allocators take an alignment.
+- `c.size_of` and `c.align_of` of an `extern "C" type` count the alignment.
+  `module.h` spells it `CRANK_ALIGNAS(N)` (`_Alignas` in C, `alignas` in C++)
+  and asserts the size and alignment of such a struct in both languages.
 
 ## Ownership
 

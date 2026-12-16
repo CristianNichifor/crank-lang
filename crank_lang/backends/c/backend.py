@@ -431,9 +431,14 @@ class CBackend(NativeBoundsFacts):
         if isinstance(rep, Array): return self.declaration(rep.element, f"{name}[{rep.count}]")
         if isinstance(rep, (Struct, Union)):
             kind = "struct" if isinstance(rep, Struct) else "union"
-            fields = " ".join(self.declaration(f.representation, f.name) + ";" for f in rep.fields)
+            fields = " ".join(self.field_alignment(f) + self.declaration(f.representation, f.name) + ";" for f in rep.fields)
             return f"{kind} {{ {fields} }} {name}"
         raise ValueError(f"Unsupported representation: {rep}")
+    def field_alignment(self, field):
+        """_Alignas of an align(N) field. The second specifier keeps the type's own
+        alignment when it is stricter: C rejects one that would lower it."""
+        if field.alignment == 1: return ""
+        return f"_Alignas({field.alignment}) _Alignas({self.ctype(field.representation.ty)}) "
     small_integers = frozenset()  # the types of _SMALL_INTEGERS the emitted text names, set by generate()
     def layout_types(self):
         return [*(Ty(name) for name in CTYPES if name != "void" and (name not in _SMALL_INTEGERS or name in self.small_integers) and (name != "Arena" or self.arena_enabled) and (name != "NativeAllocator" or self.provider_enabled) and (name not in {"Allocator", "SystemAllocator"} or self.authority_enabled)), *self.types]
