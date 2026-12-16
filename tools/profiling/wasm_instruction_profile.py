@@ -244,6 +244,11 @@ def _instruction(reader, stack_global):
             reader.take(2); return 'memory_copy', (op, sub), None
         if sub == 11:
             reader.take(1); return 'memory_fill', (op, sub), None
+        if sub == 8:
+            # memory.init: data index, memory index. Its bytes are not counted.
+            reader.leb(); reader.take(1); return 'other', (op, sub), None
+        if sub == 9:
+            reader.leb(); return 'other', (op, sub), None
         raise ValueError(f'Unsupported 0xfc instruction {sub}')
     raise ValueError(f'Unsupported Wasm opcode 0x{op:02x}')
 

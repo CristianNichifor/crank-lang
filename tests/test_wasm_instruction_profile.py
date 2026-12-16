@@ -72,6 +72,12 @@ class InstructionProfileTests(unittest.TestCase):
         self.assertEqual(high['functions'][max(names)]['fill_bytes'], 50)
         self.assertEqual(profile.totals(profile.per_iteration(low, high))['total'], 26)
 
+    def test_memory_init_and_data_drop_are_read_whole(self):
+        reader = profile.Reader(b'\xfc\x08\x03\x00\xfc\x09\x03\x41\x01')
+        self.assertEqual(profile._instruction(reader, 0), ('other', (0xfc, 8), None))
+        self.assertEqual(profile._instruction(reader, 0), ('other', (0xfc, 9), None))
+        self.assertEqual(profile._instruction(reader, 0), ('const', 0x41, None))
+
     def test_dead_code_and_unknown_opcodes(self):
         module = Module()
         index = module.declare_function((), 'i32', export='f')
