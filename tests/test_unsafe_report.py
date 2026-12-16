@@ -7,6 +7,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+from crank_lang.frontend.lockfile import lock_command
 from crank_lang.frontend.modules import compile_path
 from crank_lang.semantics.host_uses import Libraries
 from crank_lang.tooling.unsafe_report import BUNDLED, NO_PERMISSION, collect, render, report_unsafe
@@ -36,7 +37,9 @@ class UnsafeReportTests(unittest.TestCase):
         self.config = self.root / 'app/crank.toml'
 
     def table(self, text=''):
-        self.config.write_text('[collections]\nlib = "../lib"\n' + text)
+        # lib may hold unsafe and extern (E805), and a build reads it only under crank.lock (E802).
+        self.config.write_text('[collections]\nlib = "../lib"\n' + text + '[package]\nallow-unsafe = ["lib"]\n')
+        self.assertEqual(lock_command(self.root / 'app', out=lambda line: None), 0)
 
     def report(self):
         _, checker, diagnostics, _ = compile_path(self.entry)
