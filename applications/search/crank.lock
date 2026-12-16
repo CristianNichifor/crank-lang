@@ -1,0 +1,12 @@
+# crank.lock: written by "crank lock"; do not edit
+lock = 1
+compiler = "crank sha256:6473a108c15d5e4514977dd31fd7a7d51f9f7015274dedbc2f141e3454b46289"
+
+[[root]]
+name = "matching"
+path = "matching"
+tree = "sha256:31084d24d733f564317dfbcb0424c534a3380ff1613d55468c0bc5931908fba3"
+files = [
+  ["find.crk", "sha256:62d6f56dbecc4a7e6c904cb1c116605b369312e329d26edc8020007ae7091a6e"],
+  ["wildcard.crk", "sha256:de5aa8ecf423a1f475831b1153c241b170445b14bd1063ebedeea1fe32fdcaa5"],
+]

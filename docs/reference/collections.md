@@ -137,9 +137,11 @@ allow-unsafe = ["shared"]   # named roots that may contain unsafe or extern
 - A bad `[package]` table is E800: an unknown key, a value of the wrong type,
   or an `allow-unsafe` entry that is `project`, listed twice or not a named
   root.
-- Both checks apply to a project whose `crank.toml` has a `[package]` table.
-  Without one, a `crank.lock` that exists is still verified and E805 is off,
-  so a project that only names collections builds as before.
+- Both checks apply to every program below a `crank.toml` that reads a named
+  root, with or without `[package]`. A single file without a `crank.toml`,
+  with roots from `--collection`, needs no lock and has no E805.
+- A cached check or build is reused only under the same `[package]` table,
+  the same bytes of `crank.lock` and the same `--unlocked`.
 - A program that imports from no named root reads neither the lock nor
   `[package]`.
 

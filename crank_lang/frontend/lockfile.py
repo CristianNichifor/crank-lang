@@ -6,8 +6,8 @@ refuses unsafe or extern in a root that [package] allow-unsafe does not list
 (E805). project: is not pinned: version control tracks it. base: and core: ship
 with the compiler.
 
-Both checks apply to a project whose crank.toml has a [package] table. Without
-one, a crank.lock that exists is still verified, and E805 is off.
+Both checks apply to every program below a crank.toml that reads a named root.
+A single file without a crank.toml needs no lock; one that exists is verified.
 """
 from dataclasses import dataclass
 import hashlib
@@ -241,6 +241,17 @@ def read_package(config, roots=None, loaded=None):
     return Package(str(config), name, tuple(sorted(allowed)))
 
 
+def config_identity(entry):
+    """What a cached result depends on besides [permissions]: [package], the bytes of crank.lock and --unlocked.
+
+    "" for a program with neither, so its cached results stay as they were."""
+    project, lock, config = lock_place(entry)
+    package = read_package(config) if config is not None else None
+    locked = hashlib.sha256(lock.read_bytes()).hexdigest() if lock.is_file() else ""
+    if package is None and not locked and not _unlocked: return ""
+    return repr((package, locked, _unlocked))
+
+
 def unsafe_word(source):
     """The first unsafe or extern keyword of source, or None. Words in strings and comments do not count."""
     if not _UNSAFE_WORD.search(source): return None
@@ -268,7 +279,7 @@ def check_pinned(entry, imports, roots, sources):
     if not reached: return
     project, lock_path, config = lock_place(entry)
     package = read_package(config, roots) if config is not None else None
-    if not _unlocked and (package is not None or lock_path.is_file()):
+    if not _unlocked and (config is not None or lock_path.is_file()):
         first = reached[0][2]
         hint = "Run crank lock and review the change, or pass --unlocked for this one command."
         if not lock_path.is_file(): raise Fault("E802", f"{lock_path} is missing, and this build reads named roots", first, hint)
@@ -281,11 +292,12 @@ def check_pinned(entry, imports, roots, sources):
             wanted, found = lock[name]["files"].get(relative), text_digest(source)
             if wanted is None: raise Fault("E802", f"{path} is not in {lock_path}: root {name} has no entry {relative}; it has {found}", token, hint)
             if wanted != found: raise Fault("E802", f"{path} differs from {lock_path}: the lock has {wanted}, the file has {found}", token, hint)
-    if package is None: return
+    if config is None: return
+    allowed = package.allow_unsafe if package is not None else ()
     for path, (name, _), token in reached:
-        if name in package.allow_unsafe: continue
+        if name in allowed: continue
         word = unsafe_word(sources.get(str(path)) or "")
         if word is not None:
-            raise Fault("E805", f"{path}:{word.line} uses {word.text}, and {name} is not in allow-unsafe of {package.config}", token,
+            raise Fault("E805", f"{path}:{word.line} uses {word.text}, and {name} is not in allow-unsafe of {config}", token,
                         f'Add "{name}" to allow-unsafe in [package] after reviewing the root, or remove the import. '
                         f"[permissions] then decides what {name} may call.")
