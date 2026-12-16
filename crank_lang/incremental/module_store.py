@@ -18,7 +18,7 @@ import re
 from crank_lang.frontend.frontend import Fault, in_source_order
 from crank_lang.frontend.modules import ModuleLoader, builtin_module_name, module_owners, parse_import, COMPILER_MODULES, _BUNDLED_FOLDERS, _parse_module
 from crank_lang.frontend.target_files import file_target
-from crank_lang.incremental.module_unit import CheckedModule, ModuleUnit
+from crank_lang.incremental.module_unit import CheckedModule, ModuleUnit, WholeProgram
 from crank_lang.ir.ir import lower
 from crank_lang.ir.stable_names import module_names
 from crank_lang.semantics.host_uses import Libraries, join_library_uses
@@ -29,10 +29,6 @@ _COMMENT = re.compile(r"//[^\n]*")
 _WHOLE = re.compile(r"\b(own\s+fn|closure_in|spawn)\b")
 # C: symbols must agree across modules, and a pointer has another form in the whole program.
 _FOREIGN = {"foreign", "c_export", "c_layout", "callback"}
-
-
-class WholeProgram(Exception):
-    """Why this program cannot be checked one module at a time."""
 
 
 @dataclass
@@ -48,7 +44,8 @@ class ModuleStore:
         self.entry = Path(entry).resolve()
         self.numbers, self.files = {self.entry: 0}, [self.entry]
         self.modules, self.named, self.permissions = {}, None, None
-        self._names = None
+        self.keeps_calls = False  # whether the modules were checked under a table of permissions
+        self._names, self.checked_names = None, ()  # now, and those that the modules were checked with
 
     def number(self, path):
         """A module keeps its number, so the names in an interface stay the same when imports change."""
@@ -64,6 +61,11 @@ class ModuleStore:
 
     def check(self):
         """Check the program as its files are now."""
+        try: return self.check_modules()
+        except WholeProgram as reason: return self._check_whole(str(reason))
+
+    def check_modules(self):
+        """The same without the ordinary check: WholeProgram with a reason when only that one can answer."""
         self.sources, self.done, self.active, self.rechecked = {}, set(), [], []
         self.parsed, self.imports, self.texts, self.targets = {}, [], {}, {}
         try:
@@ -72,9 +74,8 @@ class ModuleStore:
             self._whole_program_rules()
             warnings = [found for path in (*self.modules[self.entry].reach, self.entry) for found in self.modules[path].warnings]
             return Checked([], in_source_order(warnings), self.rechecked, None)
-        except WholeProgram as reason: return self._check_whole(str(reason))
-        except Fault as fault: return self._check_whole(fault.diagnostic.code)
-        except RecursionError: return self._check_whole("nesting")
+        except Fault as fault: raise WholeProgram(fault.diagnostic.code) from fault
+        except RecursionError: raise WholeProgram("nesting") from None
 
     def _check_whole(self, reason):
         loader = ModuleLoader()
@@ -92,10 +93,9 @@ class ModuleStore:
         if not self.entry.is_file(): raise WholeProgram("no entry")
         permissions = loader.load_permissions(None)
         # Only a check under a table keeps who calls what.
-        if permissions is not None and self.permissions is None: self.modules.clear()
-        self.permissions = permissions
+        if permissions is not None and not self.keeps_calls: self.modules.clear()
+        self.permissions, self.keeps_calls = permissions, permissions is not None
         self.named = loader.named_collections()
-        before = self._names
         pending, seen = [self.entry], set()
         while pending:
             path = pending.pop()
@@ -105,7 +105,8 @@ class ModuleStore:
             self.number(path)
         self._names = None
         # An interface holds the names of modules, so a new name makes it another one.
-        if before is not None and self.names()[:len(before)] != before: self.modules.clear()
+        if self.names()[:len(self.checked_names)] != self.checked_names: self.modules.clear()
+        self.checked_names = self.names()
 
     def _read(self, path, loader):
         if not path.is_file(): raise WholeProgram("missing module")

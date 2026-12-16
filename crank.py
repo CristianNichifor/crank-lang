@@ -184,6 +184,18 @@ def render_warnings(checker, source, name):
 def report_warnings(checker, source, name):
     for line in render_warnings(checker, source, name): print(line, file=sys.stderr)
 
+def check_from_cache(args, source):
+    """The result of crank check --cache, or None when the ordinary check must answer."""
+    from crank_lang.incremental.module_cache import check_cached, differences
+    start = time.perf_counter()
+    found, store = check_cached(args.file)
+    if found is None: return None
+    if args.cache == "verify":
+        wrong = [f"{path}: {name} ({group})" for path, name, group in differences(store)]
+        if wrong: raise ValueError("the check cache differs from a new check; please report this:\n" + "\n".join(wrong))
+    return {"ok": True, "output": ["Type and access checks passed."], "diagnostics": [], "warnings": render_warnings(found, source, args.file),
+            "tokens": None, "steps": 0, "milliseconds": round((time.perf_counter() - start) * 1000, 3)}
+
 def show_failures(failed):
     if failed: print(f"{len(failed)} failed:", *failed, sep="\n")
 
@@ -350,6 +362,10 @@ def run_command(folders):
             s.add_argument("--memory-limit", type=memory_limit_argument, metavar="BYTES",
                            help="Bound live heap bytes, e.g. 64MiB; an allocation past it fails with OutOfMemory")
             s.add_argument("--backend",choices=["interpreter","native","wasm","direct-wasm","all"] if command=="test" else ["interpreter","native","wasm","direct-wasm"],default="interpreter")
+        if command=="check":
+            s.add_argument("--cache", choices=["off", "on", "verify"], default="off",
+                           help="Check only the modules that an edit can reach, from results in .crank-cache beside the file; "
+                                "verify also runs the ordinary check and compares")
         if command=="test":
             s.add_argument("--filter", metavar="TEXT", help="Run only the tests whose name contains TEXT")
             s.add_argument("--foreign-object", action="append", default=[], metavar="PATH",
@@ -585,6 +601,10 @@ def run_command(folders):
                                      memory_limit=getattr(args, "memory_limit", None))
             for path in artifacts: print(path)
             return 0
+        cached = None
+        if args.command == "check" and args.cache != "off" and not args.json and not args.explain_generics and getattr(args, "target", None) is None:
+            cached = check_from_cache(args, source)
+            if cached is not None and args.cache == "on": return display(cached)
         selected=getattr(args,"backend","interpreter")
         linked = {"foreign_objects": getattr(args, "foreign_object", ()), "link_libraries": getattr(args, "link_library", ())}
         if any(linked.values()) and selected != "native":
@@ -657,6 +677,9 @@ def run_command(folders):
                           memory_limit=getattr(args, "memory_limit", None), test_filter=getattr(args, "filter", None), program_args=program_args)
         if args.command == "check" and result["ok"] and target is None and checker.target_files:
             result = check_other_targets(args, source, checker, result)
+        if cached is not None and any(cached[key] != result[key] for key in ("ok", "output", "diagnostics", "warnings")):
+            display(result)
+            raise ValueError("the check cache gave another answer than the ordinary check; please report this")
         if getattr(args, "explain_generics", False):
             result["output"][:0] = [f"{token.file or args.file}:{token.line}: {call}" for token, call in getattr(checker, "inferred_calls", ())]
         if args.json: print(json.dumps(result)); return 0 if result["ok"] else 1

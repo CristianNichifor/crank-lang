@@ -84,12 +84,10 @@ def whole(path, warnings=None):
 def alone(path):
     """What the store finds by itself: the first fault of a module, "ok", or why it needs the whole program."""
     store = ModuleStore(path)
-    with patch.object(store, "_check_whole", side_effect=WholeProgram) as needed:
-        try: store.check()
-        except WholeProgram as reason:
-            fault = reason.__context__
-            return shown([fault.diagnostic])[0] if isinstance(fault, Fault) else str(reason)
-    needed.assert_not_called()
+    try: store.check_modules()
+    except WholeProgram as reason:
+        fault = reason.__cause__
+        return shown([fault.diagnostic])[0] if isinstance(fault, Fault) else str(reason)
     return "ok"
 
 
@@ -192,7 +190,7 @@ class ModuleStoreTests(unittest.TestCase):
         for group in ("declared", "borrow", "key_policy"):
             with self.subTest(group), patch.object(CheckedModule, "facts_of", lambda module, name: {**real(module, name), group: None}):
                 result = unittest.TestResult()
-                case = ModuleStoreTests("test_every_edit_and_its_return_agree_with_the_whole_program")
+                case = type(self)("test_every_edit_and_its_return_agree_with_the_whole_program")
                 case.run(result)
                 self.assertTrue(result.failures)
 
