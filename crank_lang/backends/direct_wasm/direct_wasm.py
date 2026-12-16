@@ -80,8 +80,7 @@ class FloatFormatterRequired(Exception):
 # Where a failed check copies its report: the words below STACK_BOTTOM, which
 # nothing else uses. A WASI build puts its iovec in front.
 TRAP_TEXT, TRAP_TEXT_BYTES = 16, 1000
-# The high half of the i64 constant that marks a source line (line_mark()).
-LINE_MARK = 0x43524B4C << 32
+from crank_lang.backends.direct_wasm.wasm_binary import LINE_MARK
 
 
 class DirectWasmBackend:

@@ -243,6 +243,30 @@ class TrapReportTests(unittest.TestCase):
         self.assertEqual((run.returncode, run.stdout), (1, b"start\n7\n"))
         self.assertNotIn(b"fault.crk", run.stderr)
 
+    def test_line_marks_leave_the_code_of_a_debug_module_as_it_was(self):
+        # The marks pass through inlining and the code rewrites; taking them
+        # out must give the code a build without marks has.
+        from unittest import mock
+        from crank_lang.backends.direct_wasm.direct_wasm import DirectWasmBackend
+        from crank_lang.backends.direct_wasm.wasm_binary import _read_uleb
+
+        def code_section(binary):
+            offset = 8
+            while offset < len(binary):
+                kind = binary[offset]
+                size, offset = _read_uleb(binary, offset + 1)
+                if kind == 10: return binary[offset:offset + size]
+                offset += size
+
+        for source in sorted((ROOT / "tests" / "trap").glob("*.crk")):
+            with self.subTest(source=source.name):
+                output = self.directory / "marks"
+                build_direct(checked(source), output, trap_reports=True)
+                marked = code_section((output / "module.wasm").read_bytes())
+                with mock.patch.object(DirectWasmBackend, "line_mark", lambda self, n: b""):
+                    build_direct(checked(source), output, trap_reports=True)
+                self.assertEqual(marked, code_section((output / "module.wasm").read_bytes()))
+
     def test_direct_debug_modules_name_functions_and_parameters(self):
         source = self.directory / "names.crk"
         source.write_text("fn scale(amount: i32, factor: i32) -> i32 {\n    return amount * factor\n}\n\n"
