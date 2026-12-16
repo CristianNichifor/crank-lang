@@ -486,6 +486,12 @@ def run_command(folders):
     s.add_argument("--check", action="store_true", help="Write nothing; exit 1 when crank.lock is missing or would change")
     s.add_argument("--collection", action="append", default=[], metavar="NAME=DIR",
                    help="Name a collection root; overrides crank.toml")
+    s = sub.add_parser("sbom", help="Print the bill of materials: the package, the roots and files of crank.lock, the compiler and the unsafe places", formatter_class=DeferredColorHelpFormatter)
+    s.add_argument("path", nargs="?", default=".", help="The project folder, or its entry file (default: the current folder)")
+    s.add_argument("--format", choices=["spdx", "cyclonedx"], default="spdx", help="SPDX 2.3 JSON (default) or CycloneDX 1.5 JSON")
+    s.add_argument("--target", choices=["native", "wasm"],
+                   help="The target whose files are read of a module that has one per target (default: native)")
+    collection_arguments(s)
     sub.add_parser("demo", help="Run all examples, rejection cases, and cross-backend smoke checks", formatter_class=DeferredColorHelpFormatter)
     sub.add_parser("play", help="Interactive terminal explorer", formatter_class=DeferredColorHelpFormatter)
     sub.add_parser("lsp", help="Language server on stdio: diagnostics, navigation, hover, rename, completion and formatting", formatter_class=DeferredColorHelpFormatter)
@@ -591,6 +597,9 @@ def run_command(folders):
             set_unlocked(True)
             if args.command == "build" and args.release:
                 print("warning: --release --unlocked builds from named roots that crank.lock does not pin", file=sys.stderr)
+        if args.command == "sbom":
+            from crank_lang.tooling.sbom import sbom_command
+            return sbom_command(args.path, args.format, args.target)
         source = Path(args.file).read_text()
         if args.command == "api":
             from crank_lang.tooling.module_api import api

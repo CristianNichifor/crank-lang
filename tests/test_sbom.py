@@ -1,0 +1,76 @@
+"""crank sbom: SPDX 2.3 and CycloneDX 1.5 documents from crank.lock and the unsafe report."""
+import json
+from pathlib import Path
+import tempfile
+import unittest
+
+from crank_lang.frontend.lockfile import compiler_identity, lock_command, read_lock, bytes_digest
+from crank_lang.tooling.sbom import sbom_command, sbom_text
+
+LIB = ('extern "C" fn c_work() -> i32;\n'
+       'pub fn act() {}\n'
+       'pub fn never_called() {\n'
+       'unsafe { c_work() }\n'
+       '}\n')
+
+
+class SbomTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name).resolve()
+        (self.root / 'lib').mkdir()
+        (self.root / 'app').mkdir()
+        (self.root / 'lib/lib.crk').write_text(LIB)
+        self.entry = self.root / 'app/main.crk'
+        self.entry.write_text('import "lib:lib"\nfn main() { lib.act() }\n')
+        (self.root / 'app/crank.toml').write_text('[package]\nname = "demo"\nallow-unsafe = ["lib"]\n[collections]\nlib = "../lib"\n')
+
+    def lock(self):
+        self.assertEqual(lock_command(self.root / 'app', out=lambda line: None), 0)
+        return read_lock(self.root / 'app/crank.lock')
+
+    def test_spdx_lists_roots_files_compiler_and_places(self):
+        lock = self.lock()
+        text = sbom_text(self.root / 'app')
+        self.assertEqual(text, sbom_text(self.entry))
+        document = json.loads(text)
+        self.assertEqual((document['spdxVersion'], document['name']), ('SPDX-2.3', 'demo'))
+        self.assertNotIn(str(self.root), text)
+        packages = {package['name']: package for package in document['packages']}
+        self.assertEqual(set(packages), {'demo', 'crank', 'lib'})
+        self.assertEqual(packages['lib']['checksums'], [{'algorithm': 'SHA256', 'checksumValue': lock['lib']['tree'].removeprefix('sha256:')}])
+        self.assertEqual(packages['crank']['checksums'][0]['checksumValue'], compiler_identity().removeprefix('crank sha256:'))
+        self.assertEqual(document['creationInfo']['comment'], compiler_identity())
+        self.assertEqual(document['files'], [{'SPDXID': 'SPDXRef-File-lib-lib.crk', 'fileName': './lib/lib.crk',
+                                              'checksums': [{'algorithm': 'SHA256', 'checksumValue': bytes_digest(LIB.encode('utf-8')).removeprefix('sha256:')}]}])
+        self.assertIn({'spdxElementId': 'SPDXRef-Root-lib', 'relationshipType': 'CONTAINS', 'relatedSpdxElement': 'SPDXRef-File-lib-lib.crk'},
+                      document['relationships'])
+        self.assertEqual([note['comment'] for note in document['annotations']],
+                         ['crank:unsafe extern c_work at ../lib/lib.crk:1 in lib; allowed; permission: none',
+                          'crank:unsafe unsafe at ../lib/lib.crk:4 in lib; allowed; permission: none'])
+
+    def test_cyclonedx_lists_the_same(self):
+        lock = self.lock()
+        document = json.loads(sbom_text(self.root / 'app', 'cyclonedx'))
+        self.assertEqual((document['bomFormat'], document['specVersion']), ('CycloneDX', '1.5'))
+        self.assertEqual(document['metadata']['component']['name'], 'demo')
+        self.assertEqual(document['metadata']['properties'], [{'name': 'crank:compiler', 'value': compiler_identity()}])
+        (lib,) = document['components']
+        self.assertEqual((lib['name'], lib['hashes'][0]['content']), ('lib', lock['lib']['tree'].removeprefix('sha256:')))
+        self.assertEqual([(file['name'], file['hashes'][0]['content']) for file in lib['components']],
+                         [('lib.crk', bytes_digest(LIB.encode('utf-8')).removeprefix('sha256:'))])
+        self.assertEqual([p['name'] for p in document['properties']], ['crank:unsafe', 'crank:unsafe'])
+        self.assertEqual(document['dependencies'], [{'ref': 'package:demo', 'dependsOn': ['root:lib']}])
+
+    def test_output_is_the_same_bytes_each_time(self):
+        self.lock()
+        for format in ('spdx', 'cyclonedx'):
+            self.assertEqual(sbom_text(self.root / 'app', format), sbom_text(self.root / 'app', format))
+
+    def test_a_project_without_a_lock_is_refused(self):
+        self.assertEqual(sbom_command(self.root / 'app'), 2)
+
+
+if __name__ == '__main__':
+    unittest.main()
