@@ -576,7 +576,7 @@ def run_command(folders):
             return fix(args.rule, args.paths, check=args.check, diff=args.diff)
         if args.command == "test" and args.docs:
             from crank_lang.tooling.doc_tests import run as run_doc_tests
-            return run_doc_tests([args.file], evaluate, compile_path, print, args.steps, as_json=args.json)
+            return run_doc_tests([args.file], evaluate, compile_path, print, args.steps, as_json=args.json, backend=args.backend)
         if args.command == "demo": return demo()
         if args.command == "play": return play()
         if args.command == "lsp":

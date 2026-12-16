@@ -2192,7 +2192,8 @@ run, one with `test` blocks has them run, and any other is only checked;
 compared with the `text` block that directly follows the example, or else with
 its `// output: ...` comments in order; without either the run only has to
 succeed. An `input` block directly after the example, before the `text` block,
-is what the program reads; without one it reads nothing. Each example is a root file of its own, run by the interpreter, and a
+is what the program reads; without one it reads nothing. Each example is a root file of its own, run by the interpreter; `--backend`
+runs it on that backend as well, and `all` on the four. A
 diagnostic names the line of the document. A plain `crk` block is not an
 example, since most are fragments. `--json` prints one object instead: `ok`,
 `passed`, `total` and, for each example, its `file`, `line`, `actions`, `ok` and

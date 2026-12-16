@@ -1,5 +1,6 @@
 """crank test --docs: which blocks are examples, what each must do, and the repository's own."""
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -61,8 +62,8 @@ fn twice(x: i32) -> i32 {{ return x * 2 }}
 """
 
 
-def crank_docs(path):
-    run = subprocess.run([sys.executable, ROOT / "crank", "test", path, "--docs"], capture_output=True, text=True, timeout=120)
+def crank_docs(path, *options):
+    run = subprocess.run([sys.executable, ROOT / "crank", "test", path, "--docs", *options], capture_output=True, text=True, timeout=120)
     return run.returncode, run.stdout + run.stderr
 
 
@@ -151,6 +152,22 @@ test "wrong" {{ assert(1 == 2) }}
         status, output = crank_docs(path)
         self.assertEqual(status, 1)
         self.assertIn("--- printed\n  other\n", output)
+
+    @unittest.skipUnless(shutil.which("clang"), "Clang required")
+    def test_backend_runs_the_compiled_program(self):
+        path = self.document(f"{FENCE}crk test\nfn main() {{ print(6 * 7) }}\n{FENCE}\n{FENCE}text\n42\n{FENCE}\n")
+        self.assertEqual(crank_docs(path, "--backend", "native"), (0, "1/1 doc examples passed\n"))
+
+    def test_backend_output_is_compared(self):
+        from unittest.mock import patch
+        from crank import compile_path, evaluate
+        (example,) = doc_tests.examples(self.document(f"{FENCE}crk test\nfn main() {{ print(6 * 7) }}\n{FENCE}\n{FENCE}text\n42\n{FENCE}\n"))
+        with patch.object(doc_tests, "_compiled", return_value=(True, "41\n")) as compiled:
+            reason = doc_tests.failure(example, evaluate, compile_path, backend="all")
+        self.assertEqual(reason, "output differs [native]\n--- expected\n42\n--- printed\n41")
+        self.assertEqual(compiled.call_args.args[1:], ("run", compiled.call_args.args[2], "native"))
+        with patch.object(doc_tests, "_compiled", return_value=(False, "boom")):
+            self.assertEqual(doc_tests.failure(example, evaluate, compile_path, backend="wasm"), "run failed [wasm]\nboom")
 
     def test_examples_of_the_repository(self):
         from crank import compile_path, evaluate

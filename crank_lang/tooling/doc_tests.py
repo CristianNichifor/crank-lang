@@ -12,6 +12,8 @@ import io
 import json
 from pathlib import Path
 import re
+import subprocess
+import sys
 import tempfile
 
 from crank_lang.frontend.frontend import Fault
@@ -21,6 +23,8 @@ _OUTPUT = re.compile(r"// output: ?(.*)$")
 _MAIN = re.compile(r"^(?:export\s+)?fn main\b", re.M)
 _TEST = re.compile(r'^test "', re.M)
 _DOC = re.compile(r"^\s*/// ?(.*)$")
+ROOT = Path(__file__).resolve().parents[2]
+BACKENDS = ("interpreter", "native", "wasm", "direct-wasm")
 _SKIPPED = {".git", ".worktrees", "node_modules", "__pycache__"}
 
 
@@ -123,8 +127,20 @@ def _same(printed, expected):
     return clean(printed) == clean(expected)
 
 
-def failure(example, evaluate, compile_path, steps=200_000):
-    """Why the example fails, or None. The source keeps its line numbers from the document."""
+def _compiled(example, action, path, backend):
+    """(ok, output) of crank ACTION on a compiled backend, in a process of its own."""
+    done = subprocess.run([sys.executable, str(ROOT / "crank"), action, str(path), "--backend", backend],
+                          input=example.stdin or b"", capture_output=True, timeout=300)
+    text = done.stdout.decode(errors="replace")
+    return done.returncode == 0, text if done.returncode == 0 and action == "run" else text + done.stderr.decode(errors="replace")
+
+
+def failure(example, evaluate, compile_path, steps=200_000, backend="interpreter"):
+    """Why the example fails, or None. The source keeps its line numbers from the document.
+
+    A check is the same on every backend. With all, a run is compared on each of
+    the four and the tests run as crank test --backend all does.
+    """
     padded = "\n" * (example.line - 1) + example.source
     with tempfile.TemporaryDirectory() as temporary:
         path = Path(temporary) / "example.crk"
@@ -144,15 +160,22 @@ def failure(example, evaluate, compile_path, steps=200_000):
                 return f"{action} failed\n{detail}".replace(str(path), example.file).rstrip()
             if action == "run" and example.expected is not None and not _same(printed, example.expected):
                 return f"output differs\n--- expected\n{example.expected.strip()}\n--- printed\n{printed.strip()}"
+        for action in example.actions:
+            if action == "check" or backend == "interpreter": continue
+            for compiled in (BACKENDS[1:] if backend == "all" and action == "run" else [backend]):
+                ok, printed = _compiled(example, action, path, compiled)
+                if not ok: return f"{action} failed [{compiled}]\n{printed}".replace(str(path), example.file).rstrip()
+                if action == "run" and example.expected is not None and not _same(printed, example.expected):
+                    return f"output differs [{compiled}]\n--- expected\n{example.expected.strip()}\n--- printed\n{printed.strip()}"
     return None
 
 
-def run(paths, evaluate, compile_path, show, steps=200_000, as_json=False):
+def run(paths, evaluate, compile_path, show, steps=200_000, as_json=False, backend="interpreter"):
     """Run every example under the paths; the exit status. as_json shows one object instead of lines."""
     records = []
     for file in files(paths):
         for example in examples(file):
-            reason = failure(example, evaluate, compile_path, steps)
+            reason = failure(example, evaluate, compile_path, steps, backend)
             records.append({"file": example.file, "line": example.line, "actions": list(example.actions),
                             "ok": reason is None, "reason": reason})
             if reason is not None and not as_json:
