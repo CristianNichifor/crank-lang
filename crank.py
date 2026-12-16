@@ -514,6 +514,7 @@ def run_command(folders):
     s.add_argument("what", choices=["unsafe"])
     s.add_argument("file")
     s.add_argument("--json", action="store_true", help="Print the places with the library and the permission of each")
+    s.add_argument("--check", action="store_true", help="Exit 1 when [permissions] does not allow a place, reached or not")
     for option, what in (("--foreign-object", "PATH"), ("--foreign-bitcode", "PATH"), ("--link-library", "NAME")):
         s.add_argument(option, action="append", default=[], metavar=what, help="A native input of the build, listed as a use of extern by project (repeatable)")
     s.add_argument("--target", choices=["native", "wasm"],
@@ -598,7 +599,7 @@ def run_command(folders):
             from crank_lang.tooling.unsafe_report import report_unsafe
             linked = [(option, name) for option in ("--foreign-object", "--foreign-bitcode", "--link-library")
                       for name in getattr(args, option[2:].replace("-", "_"))]
-            return report_unsafe(args.file, as_json=args.json, target=args.target, linked=linked)
+            return report_unsafe(args.file, as_json=args.json, target=args.target, linked=linked, check=args.check)
         if args.command == "tokens":
             _, parser, _, diagnostics = compile_source(source)
             print(json.dumps([vars(t) for t in parser.lossless], indent=2)); return 1 if diagnostics else 0

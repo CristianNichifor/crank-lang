@@ -97,8 +97,9 @@ def render(report, base=None):
     return "\n".join(lines)
 
 
-def report_unsafe(file, *, as_json=False, target=None, linked=()):
-    """Print the report of the program at file; 1 when the program does not check."""
+def report_unsafe(file, *, as_json=False, target=None, linked=(), check=False):
+    """Print the report of the program at file; 1 when the program does not check,
+    and with check also when [permissions] does not allow a place."""
     from crank_lang.frontend.modules import compile_path
     _, checker, diagnostics, _ = compile_path(file, target=target)
     if diagnostics:
@@ -107,4 +108,4 @@ def report_unsafe(file, *, as_json=False, target=None, linked=()):
         return 1
     report = collect(checker, linked)
     print(json.dumps(report, indent=2, sort_keys=True) if as_json else render(report))
-    return 0
+    return 1 if check and not all(place["allowed"] for place in report["places"]) else 0

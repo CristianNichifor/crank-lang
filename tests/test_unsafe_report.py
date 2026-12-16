@@ -94,6 +94,15 @@ class UnsafeReportTests(unittest.TestCase):
                                                for line, kind in ((2, 'extern'), (5, 'unsafe'), (8, 'unsafe'))])
         self.assertIn('lib  lib/lib.crk:5  unsafe  allowed by ' + BUNDLED, render(report, self.root))
 
+    def test_check_fails_when_a_place_is_not_allowed(self):
+        def status(**options):
+            with contextlib.redirect_stdout(io.StringIO()): return report_unsafe(str(self.entry), **options)
+        self.table('[permissions]\nproject = []\nlib = ["unsafe"]\n')
+        self.assertEqual((status(), status(check=True)), (0, 1))
+        self.table('[permissions]\nproject = []\nlib = ["extern", "unsafe"]\n')
+        self.assertEqual(status(check=True), 0)
+        self.assertEqual(status(check=True, linked=[('--link-library', 'c')]), 1)
+
     def test_exports_callbacks_and_linked_inputs(self):
         self.table('[permissions]\nproject = []\nlib = ["unsafe"]\n')
         self.entry.write_text(MAIN + 'export extern "C" fn twice(n: i32) -> i32 { return n + n }\n'
