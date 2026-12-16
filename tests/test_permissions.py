@@ -105,7 +105,9 @@ class PermissionsTests(unittest.TestCase):
         except Fault: pass
 
     def limit(self, **lists):
-        self.table('[permissions]\n' + ''.join(f'{name} = {json.dumps(list(items))}\n' for name, items in lists.items()))
+        # [package] stands last, so the lines of [permissions] keep their numbers. lib may hold unsafe and extern (E805).
+        self.table('[permissions]\n' + ''.join(f'{name} = {json.dumps(list(items))}\n' for name, items in lists.items())
+                   + '[package]\nallow-unsafe = ["lib"]\n')
 
     def program(self, lib, main):
         (self.root / 'lib/lib.crk').write_text(lib)
@@ -191,6 +193,7 @@ class PermissionsTests(unittest.TestCase):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(text)
         self.entry.write_text(main)
+        self.pin()
         try: lower(self.checker())
         except Fault as fault: return fault.diagnostic
         return None
