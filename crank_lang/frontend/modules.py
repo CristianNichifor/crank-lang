@@ -1063,7 +1063,10 @@ class ModuleLoader:
         # What the backends compare with the target they emit for (target_files.require_target).
         checker.target_files = (self.target, tuple(sorted({module_stem(path) for path in self.target_files}))) if self.target_files else None
         with phase("checking"):
-            diagnostics=checker.check()
+            try:
+                diagnostics=checker.check()
+            except RecursionError:
+                raise Fault("E003", "Type or expression nesting exceeds the frontend limit", program.token) from None
         checker.module_imports = self._entry, tuple(self.imports)
         checker.permissions = self.permissions  # set last: checking own fn values replaces the state of the checker
         return checker, diagnostics
