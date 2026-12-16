@@ -146,6 +146,17 @@ def place_of(origins, node):
     return (node.attrs["binding"], tuple(path)) if node.kind == "name" and node.attrs.get("binding") is not None else None
 
 
+def view_field(origins, place):
+    """Whether place is inside one view field of a local record. No two fields of a record reach storage
+    that one of them can write (check_fields in origins.py), so each field may go to a task of its own;
+    the loan holds the record too, so nothing sets it or its field again before the join."""
+    binding, path = place
+    if binding not in origins.view_records or binding in origins.iteration_paths: return False
+    record = origins.ir.records.get(origins.info[binding]["type"].name)
+    field = next((field for field in record.children if field.value == path[0]), None) if record is not None else None
+    return field is not None and (field.attrs["type"].name == "slice" or origins.view_value(field.attrs["type"]))
+
+
 def lend(origins, node, function, arguments, roots):
     """Check the arguments of a spawned call and hold what they reach for the task."""
     from crank_lang.frontend.task_forms import FLAG
@@ -175,7 +186,8 @@ def lend(origins, node, function, arguments, roots):
         for root in held:
             known = place is not None and place[1] and (  # an element alias of a loop names one element for the whole scope
                 place[0] in origins.iterations and root in {place[0], *origins.views.get(place[0], ())}
-                or place[0] == root and root not in origins.views or root in origins.reached_roots(place))
+                or place[0] == root and root not in origins.views or root in origins.reached_roots(place)
+                or view_field(origins, place))
             loans.append(Loan(root, place if known else None, exclusive, task))
         # An allocator_of local: its owner stays as it is, but others may read it.
         loans += [Loan(root, None, False, task) for root in origins.allocator_owners.get(owner, ()) if root >= 0]

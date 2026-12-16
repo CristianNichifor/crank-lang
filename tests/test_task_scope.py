@@ -35,6 +35,8 @@ NESTED = ROOT / "tests" / "pass" / "task-nested.crk"
 NESTED_BESIDE = ROOT / "tests" / "pass" / "task-nested-beside.crk"
 SPLIT = ROOT / "tests" / "pass" / "views-split-mut.crk"
 SCALAR_REF = ROOT / "tests" / "pass" / "task-closure-scalar-ref.crk"
+SPLIT_LOCAL = ROOT / "tests" / "pass" / "views-split-mut-local.crk"
+SPLIT_REJECTS = sorted((ROOT / "tests" / "reject").glob("views-split-mut-*.crk"))
 DROP_OUTPUT = ROOT / "tests" / "pass" / "task-drop-output.crk"
 SPAWN_ERRORS = {"spawn-argument-type.crk": ("E103", ":13:40:"), "spawn-argument-count.crk": ("E108", ":13:39:")}
 REJECTS = sorted((ROOT / "tests" / "reject").glob("task-*.crk"))
@@ -245,6 +247,19 @@ fn main(host: Host) {
     def test_a_scalar_read_through_ref_captures_is_free_again_after_the_joins(self):
         self.agree(SCALAR_REF, ["1", "joined 1000 2000 3", "4"])
         self.race_free(SCALAR_REF)
+
+    def test_the_parts_of_a_local_split_go_to_the_pool(self):
+        self.agree(SPLIT_LOCAL, ["[1, 1, 1, 1, 2, 2, 2, 2]"])
+        self.assertEqual(self.batches(SPLIT_LOCAL), [2])
+        self.race_free(SPLIT_LOCAL)
+
+    def test_a_part_of_a_split_has_one_holder(self):
+        self.assertGreaterEqual(len(SPLIT_REJECTS), 5)
+        for path in SPLIT_REJECTS:
+            expected = path.read_text().splitlines()[0].removeprefix("// expect: ")
+            done = uni("check", path, check=False)
+            self.assertNotEqual(done.returncode, 0, path.name)
+            self.assertIn(f"error[{expected}]", done.stdout + done.stderr, path.name)
 
     def test_tasks_that_only_read_the_same_storage_stay_together(self):
         self.assertEqual(self.batches(VIEWS), [1] * 8 + [2, 3, 4])

@@ -1,0 +1,16 @@
+// expect: E172
+// A local split is made again while a task has one of its parts.
+import "core:views"
+
+fn fill(part: mut []i64, value: i64) { for i in 0..part.len { part[i] = part[i] + value } }
+
+fn main(host: Host) -> task.Error!void {
+    mut values = [8]i64 { repeat 0 }
+    mut halves = views.split_mut(i64, mut values[0..], 4)
+    try task_scope tasks = task.scope(task.parallel(host), task.Policy.join_all) {
+        let a = try spawn tasks, fill(mut halves.left, 1)
+        halves = views.split_mut(i64, mut values[0..], 2)
+        let b = try spawn tasks, fill(mut halves.right, 2)
+    }
+    print(values)
+}
