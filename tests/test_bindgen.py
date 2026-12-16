@@ -27,7 +27,7 @@ class BindgenTest(unittest.TestCase):
             'const DEMO_LAST: u32 = 5',
             'const DEMO_NEG: i32 = -1',
             'extern "C" type demo_point {\n    x: i32,\n    y: i32,\n}',
-            '    scale: [3]f32,\n    visible: bool,\n    label: NullablePtr(c.Char),',
+            'extern "C" type demo_shape {\n    origin: demo_point,\n    scale: [3]f32,\n    visible: bool,\n    label: NullablePtr(c.Char),\n}',
             'extern "C" type demo_stream;',
             '    next: NullableMutPtr(demo_node),',
             'type demo_compare = CFn(fn(NullablePtr(c.Opaque), NullablePtr(c.Opaque)) -> i32)',
@@ -46,6 +46,8 @@ class BindgenTest(unittest.TestCase):
         for reason in (
             "skipped demo_bits: struct demo_bits has the bit field 'a'",
             'skipped demo_either: a union',
+            "skipped demo_tagless: the struct behind typedef demo_tagless has no tag, and a Crank record is always 'struct demo_tagless' in C",
+            "skipped demo_tagless_get: the struct behind typedef demo_tagless has no tag, and a Crank record is always 'struct demo_tagless' in C",
             'skipped demo_log: variable arguments (E210)',
             "skipped demo_bits_get: struct demo_bits has the bit field 'a'",
             "skipped demo_precise: 'long double' has no Crank type",

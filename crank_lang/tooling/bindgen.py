@@ -124,7 +124,8 @@ class Header:
                     enum = next((e for e in self.enums.values() if e["id"] == tag), None)
                     if enum is not None: return self.enum_type(enum)
                     raise Unmapped(f"'{text}' is an unnamed union or type that has no Crank form")
-                return self.record(text, by_pointer, record)
+                # Crank declares "struct Name"; C has no such tag here, so --foreign-header could never agree.
+                raise Unmapped(f"the struct behind typedef {text} has no tag, and a Crank record is always 'struct {text}' in C")
             if text == "size_t": return "usize"
             crank = self.type(decl["type"]["qualType"], position, by_pointer)
             if not decl["_main"] or not self.aliased(text, crank): return crank
@@ -234,6 +235,7 @@ class Header:
                     label = name or self.anonymous.get(decl["id"])
                     if not label or not wanted.search(label) or self.records.get(name or decl["id"]) is not decl: continue
                     if decl.get("tagUsed") == "union": raise Unmapped("a union")
+                    if not name: self.type(label, "field")
                     if _name(label) in self.emitted and not isinstance(self.emitted[_name(label)], Unmapped): continue
                     self.record(label, not decl.get("completeDefinition"), decl)
                     self.lines += self.pending

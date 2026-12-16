@@ -293,7 +293,8 @@ changes.
 
 Integer sizes are those of 64-bit Linux (`long` is `i64`); another target is
 refused. What has no Crank form is left out, with a `// skipped NAME: reason`
-line in the output and the same on stderr: unions, bit fields, variable
+line in the output and the same on stderr: unions, bit fields, a `typedef struct { ... } Name` with no
+tag (a Crank record is `struct Name` in C, so `--foreign-header` could not agree), variable
 arguments, `static` or `inline` functions, `long double`, plain `char` by
 value, arrays with no length, and every function that needs one of these.
 `--match` takes a regular expression on the name; a type that a matched

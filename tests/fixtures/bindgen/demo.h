@@ -7,7 +7,8 @@ typedef double demo_real;
 enum demo_mode { DEMO_FAST, DEMO_SMALL = 4, DEMO_LAST };
 enum demo_sign { DEMO_NEG = -1, DEMO_POS = 1 };
 struct demo_point { int32_t x; int32_t y; };
-typedef struct { struct demo_point origin; float scale[3]; _Bool visible; const char *label; } demo_shape;
+typedef struct demo_shape { struct demo_point origin; float scale[3]; _Bool visible; const char *label; } demo_shape;
+typedef struct { int only; } demo_tagless;
 struct demo_stream;
 typedef struct demo_stream demo_stream;
 struct demo_node { struct demo_node *next; uint64_t value; };
@@ -26,4 +27,5 @@ void demo_sort(void *base, size_t count, size_t size, demo_compare compare);
 int demo_dump(FILE *out, enum demo_mode mode);
 int demo_bits_get(struct demo_bits b);
 long double demo_precise(void);
+int demo_tagless_get(const demo_tagless *value);
 static inline int demo_twice(int x) { return 2 * x; }
