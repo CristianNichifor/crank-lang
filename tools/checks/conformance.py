@@ -600,6 +600,8 @@ def verify(phase="all", shard_index=None, shard_count=None, output_dir=None):
                       and (expected_output is None or run.stdout==expected_output))
                 record(label+" address/undefined/leak sanitizers",okay,run.stderr.decode())
             complete_operation(sanitizer_key)
+        except subprocess.TimeoutExpired as e:
+            record(label,False,f"timed out after {e.timeout}s: {' '.join(map(str,e.cmd))}")
         except Exception as e:
             detail=e.stderr.decode() if isinstance(e,subprocess.CalledProcessError) and isinstance(e.stderr,bytes) else getattr(e,"stderr",None) or repr(e)
             record(label,False,detail)
