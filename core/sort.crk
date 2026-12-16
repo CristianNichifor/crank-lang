@@ -227,6 +227,24 @@ fn log2_floor(value: usize) -> u32 {
     return bits
 }
 
+/// Example:
+///
+/// ```crk test
+/// import "core:sort"
+///
+/// fn main() {
+///     mut values = [5]i32 {4, 1, 5, 2, 3}
+///     sort.unstable(i32, mut values)
+///     print(values, sort.is_sorted(i32, values))
+///     let key: i32 = 4
+///     let found = sort.binary_search(i32, values, key)
+///     print(found.found, found.index)
+/// }
+/// ```
+/// ```text
+/// [1, 2, 3, 4, 5] true
+/// true 3
+/// ```
 // Unstable in-place sort, O(n log n) worst case, no allocation.
 export fn unstable(comptime T: Type, items: mut []T) where T: Ord {
     let count = items.len
