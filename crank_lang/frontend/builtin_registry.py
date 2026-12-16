@@ -3,29 +3,30 @@
 The passes derive their sets from this table (having), so a builtin is added in one
 place and no pass can lack it. This module imports nothing from the compiler.
 """
-from typing import NamedTuple
+from collections import namedtuple
 
-
-class Builtin(NamedTuple):
-    pure_scalar: bool = False  # computes a scalar from scalar arguments alone (frontend.PURE_SCALAR_INTRINSICS)
-    reserved: bool = False  # a name no declaration may take
-    settled_read: bool = False  # may build a scalar argument beside a mut argument of the same variable
-    key_policy_pure: bool = False  # a key policy body may call it
-    effect_summary: bool = False  # function effects know it; without this a caller gets every effect
-    io: bool = False  # reads or writes outside the program
-    observes_state: bool = False  # reads process-wide state
-    allocates: bool = False  # may allocate
-    releases: bool = False  # may release storage
-    mutates_allocator: bool = False  # changes the state of an allocator it is given
-    no_native_callback: bool = False  # neither allocates through nor releases a native provider
-    no_owner_effect: bool = False  # its result holds no owner and no arena, so it needs no provenance rule
-    task_safe: bool = False  # a pool task may call it
-    task_allocates: bool = False  # costs an allocation in the task cost estimate
-    profile_pure: bool = False  # the resource profile counts nothing for it
-    profile_allocates: bool = False  # the resource profile counts an allocation
-    profile_host: bool = False  # the resource profile counts a host call
-    wasm_direct: bool = False  # the direct Wasm backend emits it
-    wasm_allocates: bool = False  # needs the direct Wasm allocator
+# Not typing.NamedTuple: importing typing costs every compiler run more than this table.
+Builtin = namedtuple('Builtin', (
+    'pure_scalar',         # computes a scalar from scalar arguments alone (frontend.PURE_SCALAR_INTRINSICS)
+    'reserved',            # a name no declaration may take
+    'settled_read',        # may build a scalar argument beside a mut argument of the same variable
+    'key_policy_pure',     # a key policy body may call it
+    'effect_summary',      # function effects know it; without this a caller gets every effect
+    'io',                  # reads or writes outside the program
+    'observes_state',      # reads process-wide state
+    'allocates',           # may allocate
+    'releases',            # may release storage
+    'mutates_allocator',   # changes the state of an allocator it is given
+    'no_native_callback',  # neither allocates through nor releases a native provider
+    'no_owner_effect',     # its result holds no owner and no arena, so it needs no provenance rule
+    'task_safe',           # a pool task may call it
+    'task_allocates',      # costs an allocation in the task cost estimate
+    'profile_pure',        # the resource profile counts nothing for it
+    'profile_allocates',   # the resource profile counts an allocation
+    'profile_host',        # the resource profile counts a host call
+    'wasm_direct',         # the direct Wasm backend emits it
+    'wasm_allocates',      # needs the direct Wasm allocator
+), defaults=(False,) * 19)
 
 
 def _row(fields):
