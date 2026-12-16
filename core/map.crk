@@ -37,13 +37,20 @@ fn index_size(keys: usize) -> Error!usize {
     return size
 }
 
-// Room in the index and the entries for that many keys; more than 1048576 is
-// "map too large".
+// The first growth in append makes room for four, so a smaller slab would only
+// be left behind in an arena.
+fn entry_room(keys: usize) -> usize {
+    if keys < 4 { return 0 }
+    return keys
+}
+
+// Room in the index for that many keys, at least four, and in the entries for
+// four or more; more than 1048576 is "map too large".
 // The map stays in allocator for as long as it lives, also when it grows.
 export fn new(comptime V: Type, allocator: mut Allocator, keys: usize) -> Error!Map(V) {
     let slots = try buffer(u64, mut allocator, try index_size(keys))
     return Map(V) {
-        entries: try buffer_reserve(Entry(V), mut allocator, keys), keys: try buffer_reserve(u8, mut allocator, 0), dead: 0, slots: move slots
+        entries: try buffer_reserve(Entry(V), mut allocator, entry_room(keys)), keys: try buffer_reserve(u8, mut allocator, 0), dead: 0, slots: move slots
     }
 }
 
