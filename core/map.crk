@@ -93,7 +93,7 @@ export fn contains(comptime V: Type, map: mut Map(V), key: []u8) -> bool {
     return lookup(map, tag_of(key), key) != 0
 }
 
-// Copyable V only: an owning value cannot be copied out.
+// Copyable V only: an owning or Drop value cannot be copied out; use get_ref.
 export fn get(comptime V: Type, map: mut Map(V), key: []u8) -> Error!V {
     let slot = lookup(map, tag_of(key), key)
     if slot == 0 { fail Error.KeyNotFound }
@@ -101,6 +101,7 @@ export fn get(comptime V: Type, map: mut Map(V), key: []u8) -> Error!V {
 }
 
 // Copyable V only, like get, but absence is Option.None instead of an error.
+// An Option cannot hold a ref: for any other V, use get_ref.
 export fn find(comptime V: Type, map: ref Map(V), key: []u8) -> option.Option(V) {
     let slot = lookup(map, tag_of(key), key)
     if slot == 0 { return option.Option(V).None }
@@ -297,7 +298,8 @@ export fn increment(comptime V: Type, map: mut Map(V), key: []u8, by: V) -> Erro
     return entry.value
 }
 
-// Returns the value under key, inserting `value` when absent, copyable V only.
+// Returns the value under key, inserting `value` when absent, copyable V only:
+// a mut map cannot hand out a ref. For any other V, use contains, add, get_ref.
 // One hash and one probe; only a new key is validated and copied.
 export fn get_or_add(comptime V: Type, map: mut Map(V), key: []u8, value: V) -> Error!V {
     let tag = tag_of(key)
