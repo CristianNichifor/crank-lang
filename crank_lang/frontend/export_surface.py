@@ -340,7 +340,9 @@ def python_binding(surface):
                   *(f"    {attribute(variant.name)} = {variant.code}" for variant in error.variants), ""]
     for function in surface.functions:
         public = claim(function.symbol, function, f"the export {function.symbol}")
-        raw, value = claim(f"_{function.symbol}", function, f"the C function of the export {function.symbol}"), None if function.value == VOID else typed(function.value)
+        raw, value = f"_{function.symbol}", None if function.value == VOID else typed(function.value)
+        while raw in own or raw in taken: raw += "_"  # private to the binding, so it gives way to every other name
+        taken[raw] = f"the C function of the export {function.symbol}"
         argtypes, parameters, prepare, arguments = [], [], [], []
         local = {"out", "code"}
         for param in function.params:

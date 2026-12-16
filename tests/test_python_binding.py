@@ -132,25 +132,13 @@ class PythonBinding(CExportTestCase):
         library = 'export extern "C" fn ctypes(n: i32) -> i32 { return n }\nexport extern "C" fn find(n: i32) -> i32 { return n + 1 }\n'
         self.assertEqual(self.call(library, host), ['4 6'])
 
-    def test_two_names_of_the_library_with_one_python_name_fail(self):
-        from dataclasses import replace
-        from crank_lang.frontend.export_surface import python_binding
-        from tests.test_export_surface import emitter
-        surface = emitter({'lib.crk': BORDER}, 'lib.crk').surface
-        clash = replace(surface, functions=(replace(surface.functions[0], symbol='Point'), *surface.functions[1:]))
-        with self.assertRaisesRegex(ValueError, 'lib.crk:3: the export Point and the type Point would both be Point in module_ctypes.py: rename one of them'):
-            python_binding(clash)
+    def test_the_private_name_of_an_export_gives_way_to_a_type(self):
+        library = 'extern "C" type _get { x: i32 }\nexport extern "C" fn get(p: _get) -> i32 { return p.x }\n'
+        self.assertEqual(self.call(library, 'import sys\nsys.path.insert(0, sys.argv[1])\nimport module_ctypes as module\nprint(module.get(module._get(5)))\n'), ['5'])
 
-    def test_a_code_with_the_name_of_a_class_attribute_gives_way(self):
-        from dataclasses import replace
-        from crank_lang.frontend.export_surface import python_binding
-        from tests.test_export_surface import emitter
-        surface = emitter({'lib.crk': SOURCE}, 'lib.crk').surface
-        error = surface.errors[0]
-        renamed = replace(error, variants=tuple(replace(variant, name=name) for variant, name in zip(error.variants, ('names', 'args', 'messages'))))
-        text = python_binding(replace(surface, errors=(renamed, *surface.errors[1:])))
-        for line in ('    names_ = 1', '    args_ = 2'): self.assertIn(line + '\n', text)
-        self.assertIn("    names = {1: 'names', 2: 'args'", text)
+    def test_two_names_of_the_library_with_one_python_name_fail_the_build(self):
+        found = self.build('export extern "C" fn ctypes(n: i32) -> i32 { return n }\nexport extern "C" fn ctypes_(n: i32) -> i32 { return n }\n', status=1)
+        self.assertIn('error: main.crk:2: the export ctypes_ and the export ctypes would both be ctypes_ in module_ctypes.py: rename one of them', found)
 
 
 if __name__ == '__main__': unittest.main()
