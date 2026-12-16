@@ -10,6 +10,7 @@ from crank_lang.frontend.c_interop import (_c_and_cxx, _in_definition_order, c_e
                                            c_ordered_records, c_record_layout, c_records_of, c_trap_hook_prototype, c_type_name, declared_c_name,
                                            export_parameter_names, export_prototype)
 from crank_lang.frontend.frontend import VOID
+from crank_lang.integer_types import FIXED_WIDTH_INTEGERS, INTEGER_TYPES, WIT_INTEGERS
 
 
 class ExportParam(namedtuple("ExportParam", (
@@ -236,8 +237,8 @@ def cxx_header(surface):
     return "\n".join([*lines, "}", ""])
 
 
-_PY_SCALARS = {"i8": "c_int8", "i16": "c_int16", "i32": "c_int32", "i64": "c_int64", "u8": "c_uint8", "u16": "c_uint16", "u32": "c_uint32",
-               "u64": "c_uint64", "usize": "c_size_t", "f32": "c_float", "f64": "c_double", "bool": "c_bool"}
+_PY_SCALARS = {**{name: "c_size_t" if name not in FIXED_WIDTH_INTEGERS else f"c_{'' if row.signed else 'u'}int{row.bits}"
+                  for name, row in INTEGER_TYPES.items()}, "f32": "c_float", "f64": "c_double", "bool": "c_bool"}
 _PY_PRELUDE = '''"""Python binding of the library {library}: generated from its exports, do not edit."""
 import ctypes
 from pathlib import Path
@@ -393,8 +394,7 @@ def python_binding(surface):
     return "\n".join(lines)
 
 
-_WIT_NUMBERS = {"i8": "s8", "i16": "s16", "i32": "s32", "i64": "s64", "u8": "u8", "u16": "u16", "u32": "u32", "u64": "u64",
-                "usize": "u64", "f32": "f32", "f64": "f64", "bool": "bool"}  # usize is 64 bits wide in a Wasm export (HOST-ABI.md)
+_WIT_NUMBERS = {**WIT_INTEGERS, "f32": "f32", "f64": "f64", "bool": "bool"}
 _WIT_KEYWORDS = frozenset("use type resource func record enum flags variant static interface world import export package include as from "
                           "with constructor async map union bool s8 s16 s32 s64 u8 u16 u32 u64 f32 f64 char string list option result tuple "
                           "future stream own borrow".split())

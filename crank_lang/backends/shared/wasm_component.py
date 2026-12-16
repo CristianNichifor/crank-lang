@@ -16,14 +16,17 @@ the backends and to encode_component.
 from dataclasses import dataclass
 
 from crank_lang.backends.direct_wasm.wasm_binary import sleb, uleb
+from crank_lang.integer_types import FIXED_WIDTH_INTEGERS, INTEGER_TYPES, WIT_INTEGERS
 
 MAX_FLAT_PARAMS, MAX_FLAT_RESULTS = 16, 1
 REALLOC = "cabi_realloc"
 
-# name: (primvaltype opcode, bytes in memory, core type)
+# name: (primvaltype opcode, bytes in memory, core type). The integer opcodes run down
+# from s8 0x7e: two per doubling of the width, the unsigned one after the signed.
 PRIMITIVES = {
-    "bool": (0x7f, 1, "i32"), "s8": (0x7e, 1, "i32"), "u8": (0x7d, 1, "i32"), "s16": (0x7c, 2, "i32"), "u16": (0x7b, 2, "i32"),
-    "s32": (0x7a, 4, "i32"), "u32": (0x79, 4, "i32"), "s64": (0x78, 8, "i64"), "u64": (0x77, 8, "i64"),
+    "bool": (0x7f, 1, "i32"),
+    **{WIT_INTEGERS[name]: (0x7e - 2 * (row.bits.bit_length() - 4) - (not row.signed), row.bits // 8, row.wasm_value)
+       for name, row in INTEGER_TYPES.items() if name in FIXED_WIDTH_INTEGERS},
     "f32": (0x76, 4, "f32"), "f64": (0x75, 8, "f64")}
 
 

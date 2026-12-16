@@ -41,3 +41,10 @@ INTEGER_RANGES = {row.name: (row.low, row.high) for row in INTEGER_TYPES.values(
 UNSIGNED_INTEGERS = frozenset(row.name for row in INTEGER_TYPES.values() if not row.signed)
 # The types whose name states the width, the same on every machine.
 FIXED_WIDTH_INTEGERS = frozenset(INTEGER_TYPES) - {"usize"}
+# The WIT name of each type: s or u and the width; usize is 64 bits wide in a Wasm export (HOST-ABI.md).
+WIT_INTEGERS = {row.name: ("s" if row.signed else "u") + str(row.bits) for row in INTEGER_TYPES.values()}
+
+
+def fixed_width(bits, signed):
+    """The fixed-width type of that width and sign."""
+    return next(name for name in FIXED_WIDTH_INTEGERS if (INTEGER_TYPES[name].bits, INTEGER_TYPES[name].signed) == (bits, signed))

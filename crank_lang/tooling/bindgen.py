@@ -12,15 +12,20 @@ import sys
 from pathlib import Path
 
 from crank_lang.frontend.frontend import RESERVED_DECLARATIONS, _FIXED_SPELLINGS
+from crank_lang.integer_types import INTEGER_TYPES, fixed_width
 
 CLANG_FLAGS = ["-Xclang", "-ast-dump=json", "-fsyntax-only"]
 
 # LP64 (x86-64 and AArch64 Linux): long is 64 bits.
+_C_WIDTHS = {"char": 8, "short": 16, "int": 32, "long": 64}
 SCALARS = {
-    "signed char": "i8", "short": "i16", "int": "i32", "long": "i64",
-    "unsigned char": "u8", "unsigned short": "u16", "unsigned int": "u32", "unsigned long": "u64",
+    **{("signed " if c == "char" else "") + c: fixed_width(bits, True) for c, bits in _C_WIDTHS.items()},
+    **{"unsigned " + c: fixed_width(bits, False) for c, bits in _C_WIDTHS.items()},
     "float": "f32", "double": "f64", "_Bool": "bool",
 }
+# The type of an integer macro: the first that holds it, of these widths and signs.
+_MACRO_TYPES = {True: [INTEGER_TYPES[fixed_width(bits, False)] for bits in (32, 64)],
+                False: [INTEGER_TYPES[fixed_width(bits, signed)] for bits, signed in ((32, True), (64, True), (64, False))]}
 LONG_LONG = {"long long": ("c.LongLong", "i64"), "unsigned long long": ("c.UnsignedLongLong", "u64")}
 # What a C name may not be spelled as in Crank: the lexer's words and the names no declaration may take.
 RESERVED = frozenset(word for word in _FIXED_SPELLINGS if word[0].isalpha()) | RESERVED_DECLARATIONS
@@ -294,8 +299,7 @@ def constants(header, pattern, clang, flags, taken):
         value = int(digits, 16 if digits[:2].lower() == "0x" else 8 if digits[0] == "0" and len(digits) > 1 else 10)
         value = -value if whole[1] else value
         unsigned = "u" in whole[3].lower()
-        kind = next((k for k, low, high in (("u32", 0, 2**32), ("u64", 0, 2**64)) if low <= value < high), None) if unsigned else \
-            next((k for k, low, high in (("i32", -2**31, 2**31), ("i64", -2**63, 2**63), ("u64", 0, 2**64)) if low <= value < high), None)
+        kind = next((row.name for row in _MACRO_TYPES[unsigned] if row.low <= value <= row.high), None)
         if kind: lines.append(f"const {_name(name)}: {kind} = {value}")
     return lines + [f"// skipped {line}" for line in skipped], skipped
 
