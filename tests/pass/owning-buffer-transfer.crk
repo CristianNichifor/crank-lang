@@ -15,6 +15,8 @@ fn make_table(n: usize) -> mem.Error!Table {
     for i in 0..n {
         mut bytes = try buffer(u8, mut heap, 3)
         bytes[2] = (i + 2) as u8
+        // Six rows fit; the seventh is refused while its bytes are live.
+        if rows.len == 6 { fail mem.Error.OutOfMemory }
         try buffer_push(mut rows, Item {id: (i as i32) + 1, bytes: move bytes})
     }
     return Table {rows: move rows}
