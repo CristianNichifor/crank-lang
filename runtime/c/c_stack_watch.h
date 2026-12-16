@@ -28,8 +28,6 @@
 #include <sys/syscall.h>
 #include <sys/uio.h>
 #include <stdio.h>
-#include <string.h>
-#include <time.h>
 #include <ucontext.h>
 #include <unistd.h>
 #define UNI_BELOW_STACK 4096UL /* how far below its stack pointer a function may write */
@@ -53,6 +51,8 @@ static const char *uni_stack_place_of(unsigned long code) {
 }
 
 static long uni_stack_call(long number, long first, long second, long third, long fourth);
+/* The kernel's struct sigaction, which differs from libc's in the size of the mask. */
+struct uni_stack_action { void (*handler)(int, siginfo_t *, void *); unsigned long flags; void (*restorer)(void); unsigned long mask; };
 
 static void uni_stack_fault(int number, siginfo_t *info, void *context) {
     /* The handler stack of this thread, unless the thread is not watched or a C library set its own. */
@@ -75,8 +75,10 @@ static void uni_stack_fault(int number, siginfo_t *info, void *context) {
         if (!thread || info->si_code <= 0 || address >= thread->start || address + UNI_BELOW_STACK < stack) {
             /* Any other fault takes the default action when the instruction runs
                again; a signal another process sent has no instruction to rerun. */
-            signal(number, SIG_DFL);
-            if (info->si_code <= 0) raise(number);
+            struct uni_stack_action plain = {0};
+            uni_stack_call(SYS_rt_sigaction, number, (long)&plain, 0, sizeof plain.mask);
+            if (info->si_code <= 0)
+                uni_stack_call(SYS_tgkill, uni_stack_call(SYS_getpid, 0, 0, 0, 0), uni_stack_call(SYS_gettid, 0, 0, 0, 0), number, 0);
             return;
         }
         thread->stage = 1;
@@ -93,27 +95,26 @@ static void uni_stack_fault(int number, siginfo_t *info, void *context) {
     }
     if (thread->stage == 1) {
         thread->stage = 2;
-        /* Another thread may hold the stream, and may wait for this one. */
-        const struct timespec pause = {.tv_nsec = 1000000};
-        int held = ftrylockfile(stdout);
-        for (int tries = 0; held && tries < 100; tries++) { nanosleep(&pause, 0); held = ftrylockfile(stdout); }
-        if (!held) fflush_unlocked(stdout);
+        /* As uni_trap does. All streams, since naming stdout binds that symbol at start
+           in a program that prints nothing. */
+        fflush(0);
     }
     if (thread->stage == 2) {
         thread->stage = 3;
         static const char message[] = "error[R011]: Stack overflow\n";
-        /* One writev, not memcpy into a line: memcpy needs a newer libc version, which
-           every program would check at start. */
-        size_t at = thread->place ? strnlen(thread->place, 1000) : 0;
+        size_t at = 0;
+        while (thread->place && at < 1000 && thread->place[at]) at++;
         struct iovec parts[3] = {{(void *)thread->place, at}, {(void *)": ", at ? 2 : 0},
                                  {(void *)message, sizeof message - 1}};
-        if (writev(2, parts, 3) < 0) { /* the trap still follows */ }
+        uni_stack_call(SYS_writev, 2, (long)parts, 3, 0); /* the trap follows whatever it returns */
     }
     __builtin_trap();
 }
 
-/* Start-up makes its system calls itself: a call through libc would first look up
-   the symbol in the dynamic linker, about a thousand instructions each. */
+/* The watch makes its system calls itself. Each libc function the unit names costs
+   every program a relocation at start, even if never called, and a call looks the
+   symbol up first, about a thousand instructions. memcpy would also add a libc
+   version to check, and stdout a symbol bound at start. */
 static long uni_stack_call(long number, long first, long second, long third, long fourth) {
 #ifdef __x86_64__
     long result;
@@ -128,8 +129,6 @@ static long uni_stack_call(long number, long first, long second, long third, lon
     return x0;
 #endif
 }
-/* The kernel's struct sigaction, which differs from libc's in the size of the mask. */
-struct uni_stack_action { void (*handler)(int, siginfo_t *, void *); unsigned long flags; void (*restorer)(void); unsigned long mask; };
 #ifdef __x86_64__
 /* The kernel returns from a handler through this; libc's sigaction supplies its own. The
    bytes are the ones debuggers recognize as a signal frame. */
