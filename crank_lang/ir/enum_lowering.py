@@ -111,7 +111,12 @@ def lower_matches(ir, checker=None):
                         # Keep an explicit branch even for an empty final arm.
                         if not branches: branches = [Node("if",arm.token,children=[Node("literal",arm.token,True,attrs={"resolved":BOOL})],attrs={"body":[],"else":[]})]
                     else:
-                        condition = Node("enum_is",arm.token,children=[reference()],attrs={"tag":arm.attrs["tag"],"resolved":BOOL})
+                        condition = None
+                        # An arm naming several variants tests each tag; Clang still
+                        # turns the chain into one jump table.
+                        for tag in arm.attrs.get("tags") or (arm.attrs["tag"],):
+                            test = Node("enum_is",arm.token,children=[reference()],attrs={"tag":tag,"resolved":BOOL})
+                            condition = test if condition is None else Node("binary",arm.token,"or",[condition,test],{"resolved":BOOL})
                         branches = [Node("if",arm.token,children=[condition],attrs={"body":arm_body,"else":branches})]
                         if rest_arm is not None: branches[0].attrs["rest_arm"] = rest_arm; rest_arm = None
                 # A scope represented by if(true) keeps hidden bindings inaccessible

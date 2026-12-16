@@ -1893,6 +1893,8 @@ class Parser:
                 if enum_type != Ty(enum_type.name):
                     attrs["enum_type"] = enum_type
                 if pattern is not None: attrs["pattern"] = pattern
+                alternatives = self.arm_alternatives(enum_type, binding is not None or nested is not None or pattern is not None)
+                if alternatives: attrs["alternatives"] = alternatives
                 arm = Node("arm", variant, variant.text, self.block(), attrs)
                 if nested is not None: arm.attrs["nested"] = nested
                 arms.append(arm)
@@ -2042,6 +2044,28 @@ class Parser:
         self.expect(")")
         ret = self.typ() if self.accept("->") else None
         return Node("closure", t, None, self.block(), {"captures": captures, "params": params, "return": ret})
+    def arm_alternatives(self, enum_type, has_payload):
+        """The further variants of one arm, as in Shape.Dot, Shape.Empty { ... }.
+
+        Each is written in full with the enum of the first and takes no payload.
+        """
+        alternatives = []
+        while self.accept(","):
+            token = self.t
+            if has_payload:
+                raise Fault("E190", "An arm that names several variants takes no payload or fields", token,
+                            "Write a separate arm for each variant with a payload.")
+            if token.text == "_":
+                raise Fault("E700", "The wildcard arm _ stands alone", token)
+            alternative_type = self.typ(qualified=self.arm_enum_is_qualified())
+            if alternative_type != enum_type:
+                raise Fault("E190", f"One arm names variants of one enum: {alternative_type.name} is not {enum_type.name}", token)
+            self.expect("."); variant = self.ident()
+            if self.t.text == "(" or self.field_pattern_follows():
+                raise Fault("E190", "An arm that names several variants takes no payload or fields", self.t,
+                            "Write a separate arm for each variant with a payload.")
+            alternatives.append(Node("variant", variant, variant.text))
+        return alternatives
     def nested_pattern(self):
         """Parse the inner variant of a one-level nested arm (Expr.Unary(Op.Neg))."""
         inner_type = self.typ(qualified=self.arm_enum_is_qualified())
@@ -2099,21 +2123,30 @@ class Parser:
                 self.take(); wildcard = self.block(); self.accept(","); rest_arm = (token.file, token.line)
                 if self.t.text != "}": raise Fault("E700", "The wildcard arm _ must be the single last arm", token)
                 break
-            if token.text in {"true", "false"}:
-                self.take(); low = high = int(token.text == "true"); kind = "bool"
-                condition = Node("binary", token, "==", [scrutinee(token), Node("literal", token, token.text == "true")])
-            elif token.kind == "number" or token.text == "-":
-                kind = "int"; low, low_node = bound(); high = low
-                if self.t.text == "..":
-                    self.take(); self.expect("=")
-                    high, high_node = bound()
-                    condition = Node("binary", token, "and", [Node("binary", token, ">=", [scrutinee(token), low_node]),
-                                                              Node("binary", token, "<=", [scrutinee(token), high_node])])
+            condition = None
+            while True:
+                # One arm may list several literals and ranges: 1, 3..=5 { ... }.
+                part = self.t
+                if part.text in {"true", "false"}:
+                    self.take(); low = high = int(part.text == "true"); kind = "bool"
+                    test = Node("binary", part, "==", [scrutinee(part), Node("literal", part, part.text == "true")])
+                elif part.kind == "number" or part.text == "-":
+                    kind = "int"; low, low_node = bound(); high = low
+                    if self.t.text == "..":
+                        self.take(); self.expect("=")
+                        high, high_node = bound()
+                        test = Node("binary", part, "and", [Node("binary", part, ">=", [scrutinee(part), low_node]),
+                                                            Node("binary", part, "<=", [scrutinee(part), high_node])])
+                    else:
+                        test = Node("binary", part, "==", [scrutinee(part), low_node])
+                elif part.text == "_" and condition is not None:
+                    raise Fault("E700", "The wildcard arm _ stands alone", part)
                 else:
-                    condition = Node("binary", token, "==", [scrutinee(token), low_node])
-            else:
-                raise Fault("E701", "Literal arms cannot be mixed with variant arms", token)
-            ranges.append([low, high, kind]); arms.append((token, condition, self.block()))
+                    raise Fault("E701", "Literal arms cannot be mixed with variant arms", part)
+                ranges.append([low, high, kind])
+                condition = test if condition is None else Node("binary", part, "or", [condition, test])
+                if not self.accept(","): break
+            arms.append((token, condition, self.block()))
             self.accept(",")
         self.expect("}")
         chain = wildcard or []
@@ -3482,7 +3515,7 @@ class Checker(ViewTypes):
                     info["final_arm_untested"] = True
                     parent = None; last = body[first]
                     while last.attrs["else"]: parent, last = last, last.attrs["else"][0]
-                    if parent is None: body[first:] = [Node("if", last.token, children=[Node("literal", last.token, True)], attrs={"body": last.attrs["body"], "else": []})]
+                    if parent is None: body[first:] = [Node("if", last.token, children=[Node("literal", last.token, True)], attrs={"body": last.attrs["body"], "else": [], "match_scope": True})]
                     else: parent.attrs["else"] = last.attrs["body"]; parent.attrs["rest_arm"] = (last.token.file, last.token.line)
             for statement in body[first:]:
                 try: self.stmt(statement)
@@ -3902,6 +3935,22 @@ class Checker(ViewTypes):
                 if arm.value in seen: self.fail("E191", f"Duplicate match arm {arm.value}",arm)
                 seen.add(arm.value)
                 tag,payload = variants[arm.value]; binding = arm.attrs["payload_name"]
+                alternatives = arm.attrs.get("alternatives", ())
+                if alternatives:
+                    tags = []
+                    for named in (arm, *alternatives):
+                        if named is not arm:
+                            if named.value not in variants: self.unknown_arm(named, arm_type, ty, variants)
+                            if named.value in seen: self.fail("E191", f"Duplicate match arm {named.value}", named)
+                            seen.add(named.value)
+                        named_tag, named_payload = variants[named.value]
+                        if named_payload != VOID:
+                            self.fail("E190", f"{self.type_display(ty)}.{named.value} has a payload; an arm that names several variants takes only variants without payload",
+                                      named, "Write a separate arm for each variant with a payload.")
+                        tags.append(named_tag)
+                        if self.index_sink is not None and named is not arm:
+                            self.index_sink.reference(named.token, named.value, declaration.children[named_tag-1], ty)
+                    arm.attrs["tags"] = tags
                 if self.index_sink is not None:
                     self.index_sink.reference(arm.token, declaration.value, declaration, None)
                     self.index_sink.reference(arm.token, arm.value, declaration.children[tag-1], ty)
