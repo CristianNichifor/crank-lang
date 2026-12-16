@@ -1,0 +1,7 @@
+// expect: E103
+type Point { x: i32, y: i32 }
+fn whole(comptime T: Type, value: T) -> i64 { return value as i64 }
+
+fn main() {
+    print(whole(Point, Point { x: 1, y: 2 }))
+}

@@ -4309,6 +4309,10 @@ class Checker(ViewTypes):
                 for ty in (source, target):
                     self.reject_token(ty, n)
             # A comptime type converts like the number it is given; each instantiation is checked again with that type.
+            # That copy is checked after erase, so a distinct type is refused through check_generic_numbers.
+            if self.distinct:
+                for ty in (source, target):
+                    if ty.name in self.generics: self.generic_numbers.setdefault(self.current.value, {}).setdefault(ty.name, (n, "as"))
             if any(ty.name not in NUMBERS and ty.name not in self.generics for ty in (source, target)): self.fail("E103", "Only numeric casts are supported", n)
             return target
         if k == "prefix":

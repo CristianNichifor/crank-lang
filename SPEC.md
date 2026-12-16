@@ -128,8 +128,9 @@ concrete IR replaces those reads with constants. They are erased from the call A
 
 A cast may name a comptime type on either side, as in `0.0 as T` or
 `n as T`: it converts like the number `T` is in each instantiation, and an
-instantiation with a type that is not a number is E103. Cases:
-`tests/pass/generic-casts.crk`, `tests/reject/generic-cast-not-number.crk`.
+instantiation with a type that is not a number is E103. With a distinct type
+it is E404, as for arithmetic: only the type's own operations make its values.
+Cases: `tests/pass/generic-casts.crk`, `tests/reject/generic-cast-*.crk`.
 
 ### Integer types
 

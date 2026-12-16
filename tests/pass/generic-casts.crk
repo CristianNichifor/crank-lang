@@ -11,6 +11,9 @@ fn scale(comptime T: Type, a: T, n: i32) -> T {
 
 fn whole(comptime T: Type, a: T) -> i64 { return a as i64 }
 
+// Never called: there is no instantiation to check, like unbounded generic arithmetic.
+fn unused(comptime T: Type, a: T) -> T { return a + (1 as T) }
+
 fn main() {
     assert(zero(f64) == 0.0)
     assert(zero(u8) == 0)
