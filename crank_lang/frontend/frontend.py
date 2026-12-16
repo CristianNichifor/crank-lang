@@ -5470,6 +5470,7 @@ class Checker(ViewTypes):
     def report_order(self, n, roots):
         """roots in a stable order for diagnostics: the names written in n, in
         source order, then the roots they borrow from, in declaration order."""
+        if len(roots) < 2: return roots
         written = []
         pending = [n]
         while pending:
