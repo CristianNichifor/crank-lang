@@ -15,6 +15,7 @@ from crank_lang.backends.shared.wasi_target import WASI_MODULE, wasm_imports  # 
 from crank_lang.frontend.modules import compile_path  # noqa: E402
 from crank_lang.ir.ir import lower  # noqa: E402
 from crank_lang.frontend.frontend import Fault  # noqa: E402
+from crank_lang.frontend.lockfile import lock_command  # noqa: E402
 
 APPLICATION = ROOT / "applications/link_check"
 SAMPLE = APPLICATION / "sample"
@@ -119,6 +120,7 @@ class PermissionTests(unittest.TestCase):
             text = (copy / file).read_text()
             self.assertEqual(text.count(old), 1)
             (copy / file).write_text(text.replace(old, new))
+            self.assertEqual(lock_command(copy, out=lambda line: None), 0)  # the edited root is pinned (E802)
             _, checker, diagnostics, _ = compile_path(copy / "main.crk")
             self.assertEqual([d.message for d in diagnostics], [])
             try: lower(checker)
