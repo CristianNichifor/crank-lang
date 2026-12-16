@@ -22,6 +22,9 @@ jobs:
       - name: Detect docs-only change
         id: docs
         run: bash scripts/ci_docs_only.sh
+      # The unit suite is skipped for a docs-only change, so the examples run here.
+      - name: Run the documentation examples
+        run: ./crank test docs --docs && ./crank test SPEC.md --docs
       # A later push of the same tree to dev finds this run by the marker's name.
       - name: Name the tested tree
         id: tree
