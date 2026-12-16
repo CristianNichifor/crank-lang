@@ -1,0 +1,50 @@
+// sort.stable keeps elements with equal keys in the order they came in.
+import "core:sort"
+
+type Keyed { key: u32, origin: u32 }
+
+impl sort.Ord for Keyed {
+    fn less(self: ref Keyed, other: ref Keyed) -> bool { return self.key < other.key }
+}
+
+fn random(state: mut u64) -> u64 {
+    state = (state * 1103515245 + 12345) % 2147483648
+    return state >> 8
+}
+
+// Fills items with keys below `keys`, sorts them and checks order and origins.
+fn sorted_in_order(count: usize, keys: u64, seed: u64) -> bool {
+    mut items = [400]Keyed { repeat Keyed { key: 0, origin: 0 } }
+    mut scratch = [400]Keyed { repeat Keyed { key: 0, origin: 0 } }
+    mut state = seed
+    mut at: usize = 0
+    while at < count {
+        items[at] = Keyed { key: (random(mut state) % keys) as u32, origin: at as u32 }
+        at += 1
+    }
+    sort.stable(Keyed, mut items[0..count], mut scratch[0..count])
+    at = 1
+    while at < count {
+        if items[at].key < items[at - 1].key { return false }
+        if items[at].key == items[at - 1].key and items[at].origin <= items[at - 1].origin { return false }
+        at += 1
+    }
+    return true
+}
+
+test "equal keys keep their order below and above the run width" {
+    assert(sorted_in_order(2, 1, 3))
+    assert(sorted_in_order(16, 3, 5))
+    assert(sorted_in_order(17, 2, 7))
+    assert(sorted_in_order(33, 4, 9))
+    assert(sorted_in_order(100, 5, 11))
+    assert(sorted_in_order(400, 7, 13))
+}
+
+test "one key everywhere leaves the input as it was" {
+    assert(sorted_in_order(400, 1, 17))
+}
+
+test "distinct keys are only ordered" {
+    assert(sorted_in_order(300, 1000000, 19))
+}
