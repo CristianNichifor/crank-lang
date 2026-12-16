@@ -11,3 +11,6 @@
 0.6% [small check per-line] batch 14 frontend: the builtin registry and the larger frontend module take +2.53% per line of numeric.crk over the 2% limit
 2.2% [small emit-c per-line] batch 14 C exports and field alignment: the larger C backend takes +4.16% per line of numeric.crk over the 2% limit
 1.5% [small emit-wasm per-line] batch 14 debug names and the ir file naming: Direct Wasm emission takes +3.48% per line of numeric.crk over the 2% limit
+3.0% [application emit-c per-line] the bounds and growth branch removes hand-written buffer growth, so the application source falls from 967 to 944 lines; per line +4.94%, total compiler instructions +2.44% (emit-c)
+1.3% [application emit-wasm per-line] the bounds and growth branch removes hand-written buffer growth, so the application source falls from 967 to 944 lines; per line +3.23%, total compiler instructions +0.77% (emit-wasm)
+0.8% [imports check per-line] the bounds and growth branch removes hand-written buffer growth, so the imports source falls from 382 to 363 lines; per line +2.72%, total compiler instructions -2.39% (check)
