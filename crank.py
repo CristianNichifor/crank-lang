@@ -475,6 +475,8 @@ def run_command(folders):
                    help="Immediate try-push fusion; direct Wasm only, default on")
     s.add_argument("--wasi", action="store_true",
                    help="Wasm: emit a WASI preview 1 command module (wasi_snapshot_preview1, _start)")
+    s.add_argument("--component", action="store_true",
+                   help="Wasm: also write module.wit, the exports as a WebAssembly component world; E217 for what WIT cannot state")
     s.add_argument("--wasm-backend", choices=["clang", "direct"], default="clang",
                    help="Experimental direct emitter requires --target wasm; --release leaves out trap reports")
     s = sub.add_parser("call", help="Call a compiled native export; run this in a separate process", formatter_class=DeferredColorHelpFormatter)
@@ -670,6 +672,8 @@ def run_command(folders):
             if args.output is None:
                 from crank_lang.tooling.run_folders import build_folder
                 args.output = folders.enter_context(build_folder(args.file))
+            if args.component and args.target != "wasm":
+                raise ValueError("--component requires --target wasm")
             if args.foreign_header and args.target != "native":
                 raise ValueError("--foreign-header requires --target native")
             if args.foreign_object and (args.target != "native" or args.wasm_backend == "direct"):
@@ -703,7 +707,7 @@ def run_command(folders):
                                      wasm_memory_pages=args.wasm_memory_pages, memory_limit=args.memory_limit,
                                      fuse_try_push=args.wasm_fuse_try_push is not False,
                                      _owned_lowering=True, no_trap=args.no_trap, wasi=args.wasi, recompile=recompile,
-                                     trap_reports=not args.release)
+                                     trap_reports=not args.release, component=args.component)
             else:
                 from crank_lang.backends.c import backend
                 from crank_lang.backends.c.backend import build
@@ -716,7 +720,7 @@ def run_command(folders):
                                      _owned_lowering=True, target_cpu=args.target_cpu, wasi=args.wasi,
                                      foreign_headers=args.foreign_header, no_trap=args.no_trap,
                                      foreign_bitcode=args.foreign_bitcode, link_libraries=args.link_library, emit=args.emit,
-                                     memory_limit=getattr(args, "memory_limit", None))
+                                     memory_limit=getattr(args, "memory_limit", None), component=args.component)
             for path in artifacts: print(path)
             return 0
         cached = None

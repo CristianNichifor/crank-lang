@@ -154,6 +154,31 @@ A Wasm instance is for one thread. Any number of threads may call a native libra
 at once; memory that one call can write must not be passed to another call that runs
 at the same time.
 
+## Component interface
+
+`crank build lib.crk --target wasm --component` also writes `module.wit`: the
+exports as one world, `package crank:LIBRARY; world LIBRARY { ... }`, the same
+text from both Wasm backends. The module itself still has the entry points of
+"C exports" above; entry points of the canonical ABI and the component binary
+are not built yet.
+
+| Crank | WIT |
+| --- | --- |
+| `i8`..`i64`, `u8`..`u64` | `s8`..`s64`, `u8`..`u64` |
+| `usize` | `u64` |
+| `f32`, `f64`, `bool` | the same |
+| `[]T` | `list<T>` |
+| `extern "C" type` with fields | `record` |
+| error enum | `enum` |
+| `E!T`, `E!void` | `result<T, E>`, `result<_, E>` |
+
+Names become kebab-case (`parse_number` is `parse-number`, `ParseError` is
+`parse-error`). **E217**, reported only with `--component`, refuses what WIT
+cannot state: a `mut []T` parameter, an opaque type, a pointer or array field,
+a name with no kebab-case form or two names with the same one, more than 16
+values in the parameters once records are spread out, and a list under
+`--profile freestanding`, which has no allocator.
+
 ## JavaScript integration
 
 `instantiate(bytes, write, io)` in `runtime/js/wasm-runtime.mjs` accepts a text callback and

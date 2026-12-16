@@ -1468,7 +1468,7 @@ class FunctionEmitter:
 
 
 def build(checker, output, *, profile="hosted", wasm_memory_pages=None, memory_limit=None, fuse_try_push=True,
-          _owned_lowering=False, wasi=False, recompile=None, no_trap=False, trap_reports=False):
+          _owned_lowering=False, wasi=False, recompile=None, no_trap=False, trap_reports=False, component=False):
     """Build a module; recompile(implicit_modules) returns a fresh checker when
     the program needs a bundled module compiled in (float output under --wasi).
     trap_reports makes a hosted module a debug one whose failed checks name
@@ -1476,18 +1476,18 @@ def build(checker, output, *, profile="hosted", wasm_memory_pages=None, memory_l
     try:
         return _build(checker, output, profile=profile, wasm_memory_pages=wasm_memory_pages, memory_limit=memory_limit,
                       fuse_try_push=fuse_try_push, _owned_lowering=_owned_lowering, wasi=wasi,
-                      can_recompile=recompile is not None, no_trap=no_trap, trap_reports=trap_reports)
+                      can_recompile=recompile is not None, no_trap=no_trap, trap_reports=trap_reports, component=component)
     except FloatFormatterRequired:
         if recompile is None:
             from crank_lang.backends.shared.wasi_target import float_output_error
             raise float_output_error() from None
         return _build(recompile((FLOAT_FORMATTER_MODULE,)), output, profile=profile,
                       wasm_memory_pages=wasm_memory_pages, memory_limit=memory_limit, fuse_try_push=fuse_try_push,
-                      _owned_lowering=_owned_lowering, wasi=wasi, no_trap=no_trap, trap_reports=trap_reports)
+                      _owned_lowering=_owned_lowering, wasi=wasi, no_trap=no_trap, trap_reports=trap_reports, component=component)
 
 
 def _build(checker, output, *, profile, wasm_memory_pages, fuse_try_push, _owned_lowering, wasi,
-           memory_limit=None, can_recompile=False, no_trap=False, trap_reports=False):
+           memory_limit=None, can_recompile=False, no_trap=False, trap_reports=False, component=False):
     from crank_lang.frontend.target_files import require_target
     require_target(checker, "wasm")
     validate_profile(profile, "wasm")
@@ -1510,6 +1510,10 @@ def _build(checker, output, *, profile, wasm_memory_pages, fuse_try_push, _owned
     emitter.trap_reports = trap_reports and profile == "hosted" and not no_trap
     emitter.stack_report = not trap_reports and profile == "hosted" and not no_trap
     emitter.can_recompile = can_recompile
+    if component:
+        # Before the module is emitted: E217 for an export that WIT cannot state.
+        from crank_lang.frontend.export_surface import wit_text
+        wit = wit_text(emitter.surface, freestanding=profile == "freestanding")
     from crank_lang.tooling.compiler_profile import phase
     with phase("Direct Wasm emission"):
         binary, manifest = emitter.generate()
@@ -1546,6 +1550,9 @@ def _build(checker, output, *, profile, wasm_memory_pages, fuse_try_push, _owned
         (output / PROFILE_ARTIFACT).unlink(missing_ok=True)
     if wasm_memory_pages is None:
         (output / MEMORY_ARTIFACT).unlink(missing_ok=True)
+    if component:
+        (output / "module.wit").write_text(wit)
+        artifacts.append(output / "module.wit")
     artifacts.append(_write_build_facts(output, checker, artifacts, roots, {
         "profile": profile, "bounded": bounded, "memory_pages": wasm_memory_pages, "memory_limit": memory_limit,
         "wasi": bool(wasi), "no_trap": bool(no_trap), "trap_reports": bool(emitter.trap_reports)}))

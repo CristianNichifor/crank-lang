@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -97,6 +98,54 @@ class CxxHeader(unittest.TestCase):
                 done = compile_as('c++23')
                 self.assertEqual(done.returncode, 0, done.stderr)
                 self.assertIn('module.hpp needs C++23', compile_as('c++20').stderr)
+
+
+class ComponentInterface(unittest.TestCase):
+    def test_module_wit_matches_the_golden_text_from_both_wasm_backends(self):
+        from crank_lang.backends.direct_wasm.direct_wasm import DirectWasmBackend
+        from crank_lang.frontend.export_surface import wit_text
+        files, entry = library(*LIBRARIES['errors'])
+        golden = (FIXTURES / 'errors.wit').read_text()
+        self.assertEqual(wit_text(emitter(files, entry).surface), golden)
+        with tempfile.TemporaryDirectory() as folder:
+            Path(folder, entry).write_text(files[entry])
+            _, checker, _, _ = compile_path(str(Path(folder) / entry), target='wasm')
+            self.assertEqual(wit_text(DirectWasmBackend(checker).surface), golden)
+
+    def test_what_wit_cannot_state_is_e217_at_its_source_line(self):
+        from crank_lang.frontend.export_surface import wit_text
+        fixtures = sorted((FIXTURES / 'reject').glob('wit-*.crk'))
+        self.assertEqual(len(fixtures), 4)
+        for path in fixtures:
+            with self.subTest(path.name):
+                source = path.read_text()
+                code, wanted = source.splitlines()[0].removeprefix('// expect: ').split(' ', 1)
+                with self.assertRaises(ValueError) as raised: wit_text(emitter({'lib.crk': source}, 'lib.crk').surface)
+                self.assertRegex(str(raised.exception), rf'^{code}: lib\.crk:\d+: ')
+                self.assertIn(wanted, str(raised.exception))
+
+    def test_a_freestanding_module_has_no_allocator_for_a_list(self):
+        from crank_lang.frontend.export_surface import wit_text
+        surface = emitter(*library('tests.test_c_exports', 'CHECKSUM')).surface
+        self.assertIn('list<u8>', wit_text(surface))
+        with self.assertRaisesRegex(ValueError, '^E217: lib.crk:1: parameter data of checksum is a list'): wit_text(surface, freestanding=True)
+
+    def test_a_name_has_a_kebab_form_or_none(self):
+        from crank_lang.frontend.export_surface import wit_name
+        self.assertEqual([wit_name(name) for name in ('parse_number', 'ParseError', 'HTTPServer', 'x1', 'point_2d', 'a__b', '_a')],
+                         ['parse-number', 'parse-error', 'http-server', 'x1', None, None, None])
+
+    def test_component_writes_module_wit_and_needs_the_wasm_target(self):
+        files, entry = library(*LIBRARIES['errors'])
+        with tempfile.TemporaryDirectory() as folder:
+            Path(folder, entry).write_text(files[entry])
+            def build(*options):
+                return subprocess.run([sys.executable, str(ROOT / 'crank.py'), 'build', entry, '--component', '-o', 'out', *options],
+                                      cwd=folder, capture_output=True, text=True)
+            done = build('--target', 'wasm', '--wasm-backend', 'direct')
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertEqual(Path(folder, 'out/module.wit').read_text(), (FIXTURES / 'errors.wit').read_text())
+            self.assertIn('--component requires --target wasm', build('--target', 'native').stderr)
 
 
 if __name__ == '__main__':

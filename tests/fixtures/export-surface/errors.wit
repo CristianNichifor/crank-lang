@@ -1,0 +1,25 @@
+package crank:lib;
+
+world lib {
+  record span {
+    count: u64,
+    first: u8,
+    half: f32,
+  }
+
+  enum parse-error {
+    empty,
+    bad-digit,
+    too-large,
+  }
+
+  enum digit-error {
+    empty,
+    bad-digit,
+  }
+
+  export parse-number: func(text: list<u8>) -> result<u32, parse-error>;
+  export measure: func(text: list<u8>) -> result<span, parse-error>;
+  export verify: func(text: list<u8>) -> result<_, parse-error>;
+  export even: func(n: s32) -> result<bool, digit-error>;
+}

@@ -1,0 +1,4 @@
+// expect: E217 takes 18 values
+extern "C" type Box { left: f64, top: f64, right: f64, bottom: f64 }
+
+export extern "C" fn area(a: Box, b: Box, c: Box, d: Box, weights: []f64) -> f64 { return a.left + b.top + c.right + d.bottom }

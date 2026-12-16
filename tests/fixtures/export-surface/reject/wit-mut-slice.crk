@@ -1,0 +1,2 @@
+// expect: E217 is mut []u8
+export extern "C" fn clear(data: mut []u8) { for mut b in data { b = 0 } }

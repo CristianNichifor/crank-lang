@@ -379,6 +379,7 @@ class CBackend(NativeBoundsFacts):
         from crank_lang.frontend.c_interop import c_ordered_records
         return c_ordered_records(self.ir.records)
     export_source = (None, ())  # the folder of the root file and the collections, for the file names of the surface
+    component = False  # --component: module.wit beside the Wasm module
     @cached_property
     def surface(self):
         """The exports, described once for the header, the manifest and the wrappers."""
@@ -3363,7 +3364,7 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
           profile="hosted", wasm_memory_pages=None, native_lto="none",
           foreign_objects=(), source_inputs=None, _owned_lowering=False, target_cpu=None,
           foreign_headers=(), foreign_bitcode=(), no_trap=False, memory_limit=None, wasi=False,
-          trap_reports=None, link_libraries=(), emit=None, hardening=None):
+          trap_reports=None, link_libraries=(), emit=None, hardening=None, component=False):
     """Compile a checked program into output; returns the files written and the export manifest.
 
     emit="c" writes module.c, module.h and the dependency file module.d, and runs no C
@@ -3467,6 +3468,8 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
         reject_kernel_atomics(emitter.ir)
     emitter.memory_limit = memory_limit
     emitter.export_source = (getattr(checker, "source_folder", None), getattr(checker, "source_collections", ()))
+    if component and target != "wasm": raise ValueError("--component requires --target wasm")
+    emitter.component = component
     if native_artifact == "exe" and not (foreign_objects or foreign_bitcode or link_libraries):
         # No C code that could start a thread and call an export is in this program.
         emitter.concurrent = False
@@ -3997,6 +4000,10 @@ def _build_artifacts(emitter, source, manifest, compiler, output, target, optimi
                      foreign_objects=(), foreign_inputs=(), target_cpu=None, foreign_headers=(),
                      foreign_bitcode=(), bitcode_pin=None, memory_limit=None, wasi=False, libraries=(),
                      hardening=None):
+    if emitter.component:
+        # Before any compiler runs: E217 for an export that WIT cannot state.
+        from crank_lang.frontend.export_surface import wit_text
+        wit = wit_text(emitter.surface, freestanding=emitter.profile == "freestanding")
     cfile=output/"module.c"; cfile.write_text(source)
     (output/"module.json").write_text(json.dumps(manifest,indent=2)+"\n")
     typed = {**emitter.program.dump(), "c_symbols": emitter.function_symbols}
@@ -4026,6 +4033,9 @@ def _build_artifacts(emitter, source, manifest, compiler, output, target, optimi
             "-Wno-infinite-recursion",str(cfile)]  # E712 reports these at the source, on every backend
     artifacts=[cfile,output/"module.h",output/"module.json",output/"module.ir.json",output/"module.layouts.json"]
     if emitter.c_exports: artifacts.insert(2, output / "module.hpp")
+    if emitter.component:
+        (output / "module.wit").write_text(wit)
+        artifacts.append(output / "module.wit")
     if emitter.foreign_functions or emitter.provider_enabled:
         artifacts.append(output / "module.imports.h")
     if emitter.provider_enabled:

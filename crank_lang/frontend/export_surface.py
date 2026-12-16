@@ -229,3 +229,85 @@ def cxx_header(surface):
         lines += [place(function), f"[[nodiscard]] inline {result} {function.symbol}({', '.join(parameters)}) {{" if result != "void"
                   else f"inline void {function.symbol}({', '.join(parameters)}) {{", *body, "}"]
     return "\n".join([*lines, "}", ""])
+
+
+_WIT_NUMBERS = {"i8": "s8", "i16": "s16", "i32": "s32", "i64": "s64", "u8": "u8", "u16": "u16", "u32": "u32", "u64": "u64",
+                "usize": "u64", "f32": "f32", "f64": "f64", "bool": "bool"}  # usize is 64 bits wide in a Wasm export (HOST-ABI.md)
+_WIT_KEYWORDS = frozenset("use type resource func record enum flags variant static interface world import export package include as from "
+                          "with constructor async bool s8 s16 s32 s64 u8 u16 u32 u64 f32 f64 char string list option result tuple "
+                          "future stream own borrow".split())
+WIT_FLAT_PARAMETERS = 16  # more core values than this and the canonical ABI passes the parameters through memory
+
+
+def wit_name(name):
+    """The kebab-case form of a Crank name, or None: each word starts with a letter, and _ joins exactly two words."""
+    import re
+    words = []
+    for part in name.split("_"):
+        pieces = re.findall(r"[A-Z]+(?=[A-Z][a-z])|[A-Z]?[a-z0-9]+|[A-Z0-9]+", part) if part.isascii() else []
+        if not pieces or "".join(pieces) != part or not all(piece[0].isalpha() for piece in pieces): return None
+        words += [piece.lower() for piece in pieces]
+    return "-".join(words)
+
+
+def wit_text(surface, *, freestanding=False):
+    """module.wit: the exports as one world of a WebAssembly component, or E217 for what WIT cannot state."""
+    def reject(item, message): raise ValueError(f"E217: {item.file}:{item.line}: {message}")
+    def named(item, name, what, taken):
+        kebab = wit_name(name)
+        if kebab is None: reject(item, f"{what} {name} has no kebab-case form for WIT: use words of letters and digits, joined by one _")
+        if kebab in taken: reject(item, f"{what} {name} and {taken[kebab]} are both {kebab} in WIT")
+        taken[kebab] = name
+        return "%" + kebab if kebab in _WIT_KEYWORDS else kebab
+    records = {record.tag: record for record in surface.records}
+    world = {}  # one namespace for types and functions
+    package = wit_name(surface.library)
+    if package is None: raise ValueError(f"E217: the library name {surface.library} has no kebab-case form for WIT: pass --library-name")
+    if not surface.functions: raise ValueError('--component needs an export extern "C" fn: the program has none')
+    type_names = {}
+    for record in surface.records:
+        if record.opaque: reject(record, f"the opaque type {record.name} has no WIT type: a component needs a resource for it")
+        type_names[record.tag] = named(record, record.name, "the type", world)
+    for error in surface.errors: type_names[error.c_name] = named(error, error.name, "the error enum", world)
+
+    def flat(ty):
+        """How many core values the type takes in a call."""
+        if ty.name == "slice": return 2
+        return sum(flat(field.type) for field in records[ty.name].fields) if ty.name in records else 1
+
+    def spelled(ty, item, what):
+        if ty.name in _WIT_NUMBERS and not ty.args and ty.elem is None: return _WIT_NUMBERS[ty.name]
+        if ty.name in records: return type_names[ty.name]
+        if ty.name == "slice": return f"list<{spelled(ty.elem, item, what)}>"
+        reject(item, f"{what} has the type {ty}, which has no WIT type")
+
+    lines = [f"package crank:{package};", "", f"world {package} {{"]
+    for record in surface.records:
+        taken = {}
+        fields = [f"    {named(record, field.name, f'the field of {record.name}', taken)}: "
+                  f"{spelled(field.c_type, record, f'the field {field.name} of {record.name}')}," for field in record.fields]
+        lines += [f"  record {type_names[record.tag]} {{", *fields, "  }", ""]
+    for error in surface.errors:
+        taken = {}
+        lines += [f"  enum {type_names[error.c_name]} {{",
+                  *(f"    {named(error, variant.name, f'the code of {error.name}', taken)}," for variant in error.variants), "  }", ""]
+    for function in surface.functions:
+        name, taken, parameters = named(function, function.symbol, "the export", world), {}, []
+        for param in function.params:
+            if param.type.name == "slice" and param.mutable:
+                reject(function, f"parameter {param.name} of {function.symbol} is {'mut ' + str(param.type)}: WIT has no list that the callee writes; "
+                                 "return the values, or leave the function out of the component")
+            if param.type.name == "slice" and freestanding:
+                reject(function, f"parameter {param.name} of {function.symbol} is a list, and a freestanding module has no allocator "
+                                 "for the host to place it with")
+            parameters.append(f"{named(function, param.name, f'the parameter of {function.symbol}', taken)}: "
+                              f"{spelled(param.type, function, f'parameter {param.name} of {function.symbol}')}")
+        count = sum(flat(param.type) for param in function.params)
+        if count > WIT_FLAT_PARAMETERS:
+            reject(function, f"{function.symbol} takes {count} values once its records are spread out, and a component function takes "
+                             f"at most {WIT_FLAT_PARAMETERS}: pass a record in a list, or split the function")
+        value = "" if function.value == VOID else spelled(function.value, function, f"the result of {function.symbol}")
+        if function.fallible: result = f" -> result<{value or '_'}, {type_names.get(function.error, 's32')}>"
+        else: result = f" -> {value}" if value else ""
+        lines.append(f"  export {name}: func({', '.join(parameters)}){result};")
+    return "\n".join([*lines, "}", ""])
