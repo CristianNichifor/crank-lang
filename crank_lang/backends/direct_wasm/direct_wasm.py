@@ -1511,17 +1511,18 @@ def _build(checker, output, *, profile, wasm_memory_pages, fuse_try_push, _owned
         memory_verified = verify_wasm_memory(binary, wasm_memory_pages)
     output = Path(output).resolve()
     output.mkdir(parents=True, exist_ok=True)
+    roots = (getattr(checker, "source_folder", None), getattr(checker, "source_collections", ()))
     if profile == "freestanding" or wasm_memory_pages is not None or has_wasm_evidence(output):
         with TemporaryDirectory(dir=output, prefix=".wasm-build-") as staging:
             staging = Path(staging)
-            artifacts = _write_artifacts(staging, binary, manifest, emitter.program)
+            artifacts = _write_artifacts(staging, binary, manifest, emitter.program, roots)
             if profile == "freestanding":
                 artifacts.append(write_profile_evidence(staging, "direct", emitter.reachability, binary, profile_verified))
             if wasm_memory_pages is not None:
                 artifacts.append(write_memory_evidence(staging, binary, memory_verified))
             artifacts = [artifact.replace(output / artifact.name) for artifact in artifacts]
     else:
-        artifacts = _write_artifacts(output, binary, manifest, emitter.program)
+        artifacts = _write_artifacts(output, binary, manifest, emitter.program, roots)
     if no_trap:
         artifacts.append(no_trap_wasm_evidence(output, binary))
     else:
@@ -1533,12 +1534,31 @@ def _build(checker, output, *, profile, wasm_memory_pages, fuse_try_push, _owned
         (output / PROFILE_ARTIFACT).unlink(missing_ok=True)
     if wasm_memory_pages is None:
         (output / MEMORY_ARTIFACT).unlink(missing_ok=True)
+    artifacts.append(_write_build_facts(output, checker, artifacts, roots, {
+        "profile": profile, "bounded": bounded, "memory_pages": wasm_memory_pages, "memory_limit": memory_limit,
+        "wasi": bool(wasi), "no_trap": bool(no_trap), "trap_reports": bool(emitter.trap_reports)}))
     return artifacts, manifest
 
 
-def _write_artifacts(output, binary, manifest, ir):
+def _write_artifacts(output, binary, manifest, ir, roots=(None, ())):
     artifacts = [output / "module.wasm", output / "module.json", output / "module.ir.json"]
     artifacts[0].write_bytes(binary)
     artifacts[1].write_text(json.dumps(manifest, indent=2) + "\n")
-    artifacts[2].write_text(json.dumps(ir.dump(), indent=2) + "\n")
+    typed = ir.dump()
+    folder, collections = roots
+    if folder is not None:
+        # As the C backend names a file: from the root file's folder, or COLLECTION:path.
+        import functools
+        from crank_lang.backends.c.backend import release_source_name
+        from crank_lang.backends.c.build_facts import name_files
+        name_files(typed, functools.cache(lambda file: release_source_name(file, folder, collections)))
+    artifacts[2].write_text(json.dumps(typed, indent=2) + "\n")
     return artifacts
+
+
+def _write_build_facts(output, checker, artifacts, roots, options):
+    """build.json of a Direct Wasm build: no C compiler and no linker, so its options, sources and files."""
+    from crank_lang.backends.c.build_facts import source_inputs, wasm_only_facts, write_build_facts
+    facts = wasm_only_facts({"backend": "direct", "stack_size": STACK_TOP, **options})
+    inputs = source_inputs(getattr(checker, "source_inputs", None) or {}, *roots)
+    return write_build_facts(output, facts, inputs, artifacts)

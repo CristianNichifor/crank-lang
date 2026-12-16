@@ -39,6 +39,54 @@ class BuildFactsTests(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name).resolve()
 
+    def test_a_clang_wasm_build_records_its_one_command(self):
+        output, facts = self.build("a", target="wasm", native_artifact=None, native_lto="none")
+        second, _ = self.build("zz/second", target="wasm", native_artifact=None, native_lto="none")
+        self.assertEqual((output / BUILD_FACTS).read_bytes(), (second / BUILD_FACTS).read_bytes())
+        wasm = facts["wasm"]
+        self.assertEqual((facts["target"], wasm["backend"], wasm["clang"]["target"]), ("wasm32", "clang", "wasm32"))
+        self.assertIn("clang version", wasm["clang"]["version"])
+        self.assertEqual(wasm["command"][0], "clang")
+        self.assertIn("--target=wasm32", wasm["command"])
+        self.assertEqual(wasm["command"][-2:], ["-o", "module.wasm"])
+        self.assertIn("-Wl,--no-entry", wasm["link_options"])
+        self.assertEqual(wasm["link_options"], [word for word in wasm["command"] if word.startswith("-Wl,")])
+        self.assertEqual(wasm["stack_size"], "wasm-ld default")
+        self.assertNotIn("hardening", facts)
+        self.assertEqual(facts["outputs"]["module.wasm"], digest_file(output / "module.wasm"))
+        self.assertLessEqual({"main.crk", "part.crk", "core:bytes.crk", "runtime:c_runtime.h"}, set(facts["inputs"]))
+
+    def test_a_build_of_both_targets_records_native_and_wasm(self):
+        output, facts = self.build("a", target="both", native_artifact=None)
+        self.assertIn("program", facts["link"])
+        self.assertEqual(facts["wasm"]["backend"], "clang")
+        self.assertLessEqual({"program", "module.so", "module.wasm"}, set(facts["outputs"]))
+
+    def test_a_direct_wasm_build_records_its_options_sources_and_files(self):
+        from crank_lang.backends.direct_wasm.direct_wasm import build as build_direct
+        found = []
+        for name in ("a", "zz/second"):
+            folder = self.root / name
+            (folder / "source").mkdir(parents=True)
+            for file, text in FILES.items():
+                (folder / "source" / file).write_text(text)
+            _, checker, diagnostics, _ = compile_path(folder / "source" / "main.crk")
+            self.assertEqual(diagnostics, [])
+            artifacts, _ = build_direct(checker, folder / "out")
+            self.assertIn(folder / "out" / BUILD_FACTS, artifacts)
+            found.append(folder / "out")
+        first, second = found
+        self.assertEqual((first / BUILD_FACTS).read_bytes(), (second / BUILD_FACTS).read_bytes())
+        self.assertEqual((first / "module.ir.json").read_bytes(), (second / "module.ir.json").read_bytes())
+        self.assertNotIn(str(self.root), (first / "module.ir.json").read_text())
+        facts = json.loads((first / BUILD_FACTS).read_text())
+        self.assertEqual((facts["target"], facts["wasm"]["backend"]), ("wasm32", "direct"))
+        self.assertEqual(facts["wasm"]["stack_size"], 65536)
+        self.assertLessEqual({"main.crk", "part.crk", "core:bytes.crk"}, set(facts["inputs"]))
+        self.assertFalse([name for name in facts["inputs"] if name.startswith("runtime:")])
+        self.assertEqual(set(facts["outputs"]), {"module.wasm", "module.json", "module.ir.json"})
+        self.assertEqual(facts["outputs"]["module.wasm"], digest_file(first / "module.wasm"))
+
     def test_a_static_library_writes_the_same_bytes_in_two_folders(self):
         library = {"main.crk": 'export extern "C" fn four(n: i32) -> i32 { return n + n + n + n }\n'}
         output, facts = self.build("a", library, native_artifact="static")

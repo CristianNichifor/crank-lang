@@ -66,6 +66,45 @@ def native_facts(output, *, tool, compile_command, links, hardening, native_arti
     }
 
 
+@functools.cache
+def _clang_version_at(path, stamp):
+    try:
+        found = subprocess.run([path, "--version"], capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    return found.stdout.splitlines()[0] if found.returncode == 0 and found.stdout else ""
+
+
+def clang_version(compiler):
+    """The first line of clang --version, asked once for one installed file."""
+    path = Path(compiler).resolve()
+    status = path.stat()
+    return _clang_version_at(str(path), (status.st_mtime_ns, status.st_size))
+
+
+WASM_LD_STACK = "wasm-ld default"
+
+
+def clang_wasm_facts(output, command, *, compiler, optimize):
+    """The one Clang command that compiles and links module.wasm, and what it asks of wasm-ld."""
+    words = portable_command(command, output)
+    stack = next((word.rsplit("=", 1)[1] for word in words if word.startswith("-Wl,-z,stack-size=")), WASM_LD_STACK)
+    return {"backend": "clang", "clang": {"version": clang_version(compiler), "target": "wasm32"},
+            "optimize": bool(optimize), "command": words,
+            "link_options": [word for word in words if word.startswith("-Wl,")], "stack_size": stack}
+
+
+def wasm_only_facts(wasm):
+    """The facts of a build that wrote no native file."""
+    return {"host": host_triple(), "target": "wasm32", "wasm": wasm}
+
+
+def source_inputs(sources, folder, collections):
+    """input_digests under the names that a release trap report gives a file."""
+    from crank_lang.backends.c.backend import release_source_name
+    return input_digests(sources, functools.cache(lambda path: release_source_name(path, folder, collections)))
+
+
 def input_digests(sources, name):
     """SHA-256 of every source module read, core: and base: included, under a name that holds no folder.
 

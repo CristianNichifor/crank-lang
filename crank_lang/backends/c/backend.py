@@ -3577,9 +3577,11 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
 def _with_build_facts(emitter, output, artifacts, sources):
     """artifacts and build.json of a native build: its tool and flags, and the digest of every module read,
     every runtime file held and every file written. sources maps a path to its text, or to None to read it."""
-    facts = getattr(emitter, "build_facts", None)
-    if facts is None: return artifacts
-    from crank_lang.backends.c.build_facts import input_digests, write_build_facts
+    facts, wasm = getattr(emitter, "build_facts", None), getattr(emitter, "wasm_facts", None)
+    if facts is None and wasm is None: return artifacts
+    from crank_lang.backends.c.build_facts import input_digests, wasm_only_facts, write_build_facts
+    if facts is None: facts = wasm_only_facts(wasm)
+    elif wasm is not None: facts = {**facts, "wasm": wasm}
     from crank_lang.backends.c.native_build import digest_file
     folder, collections = getattr(emitter, "input_roots", (None, ()))
     inputs = input_digests(sources, lambda path: release_source_name(path, folder, collections))
@@ -4043,6 +4045,9 @@ def _build_artifacts(emitter, source, manifest, compiler, output, target, optimi
             wasm_command.extend([f"-Wl,--initial-memory={size}", f"-Wl,--max-memory={size}"])
         # New modules are cached in the build's own .native-cache, which a staged
         # build publishes only after every requested artifact succeeded.
+        from crank_lang.backends.c.build_facts import clang_wasm_facts
+        emitter.wasm_facts = clang_wasm_facts(output, [*wasm_command, "-o", str(wasm_dest)],
+                                              compiler=compiler, optimize=optimize)
         wasm_build = _WasmBuild([*wasm_command, "-o", str(wasm_dest)], source, wasm_dest,
                                 output/".native-cache"/WASM_MODULE_CACHE,
                                 published_cache=Path(debug_dir or output)/".native-cache"/WASM_MODULE_CACHE)

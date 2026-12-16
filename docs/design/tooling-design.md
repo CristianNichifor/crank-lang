@@ -2,7 +2,7 @@
 
 Status: design, 2026-12-10. Branch `docs/tooling-design`, from `origin/dev` at 3db5a65.
 Docs only; nothing here is implemented unless a file:line says so.
-Built from T-8: `build.json` for hosted native builds (`crank_lang/backends/c/build_facts.py`,
+Built from T-8: `build.json` for hosted native and Wasm builds (`crank_lang/backends/c/build_facts.py`,
 `tests/test_build_facts.py`). Not built: the lock digest and `locked`, `--reproduce-check`, E817.
 
 It supersedes sections 1 to 3 of `docs/TOOLING-SELFHOST-PLAN.md` (branch
@@ -273,7 +273,10 @@ input and output. `crank build --reproduce-check` builds twice into separate
 directories and compares; a difference is E817 naming the first differing
 artifact.
 
-State: a hosted native build writes `build.json` (`crank_lang/backends/c/build_facts.py`) with
+State: a Wasm build writes `build.json` too: the Clang backend records its one compile-and-link
+command with the `-Wl,` options of wasm-ld (it passes no stack size, so the record says
+`wasm-ld default`), and the Direct backend, which runs no tool, records its options and its
+64 KiB stack. A hosted native build writes `build.json` (`crank_lang/backends/c/build_facts.py`) with
 the compiler's `git describe`, the Clang version, host and target, the compile command and each
 link command, the hardening record, and the SHA-256 of every module read and file written. It
 has sorted keys, no time and no folder of the machine, so two release builds in two folders
@@ -283,7 +286,7 @@ facts do (`part.crk`, `core:bytes.crk`), so it has a digest too. The inputs incl
 make rule over real paths, so it has no digest; `module.c` of a debug build still names source
 folders, and its digest follows them. Still open: the lock digest and
 `locked` (T-7), a digest of the compiler's own sources for an edited checkout (today only
-`-dirty`), Wasm and freestanding builds, `--reproduce-check` and E817.
+`-dirty`), freestanding native objects and `--emit c`, `--reproduce-check` and E817.
 
 Compared:
 
