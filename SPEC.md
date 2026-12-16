@@ -126,6 +126,11 @@ and ownership/origins are checked after substitution, before backend emission. C
 cannot be shadowed. Integer parameters may also be read as runtime `usize` values;
 concrete IR replaces those reads with constants. They are erased from the call ABI.
 
+A cast may name a comptime type on either side, as in `0.0 as T` or
+`n as T`: it converts like the number `T` is in each instantiation, and an
+instantiation with a type that is not a number is E103. Cases:
+`tests/pass/generic-casts.crk`, `tests/reject/generic-cast-not-number.crk`.
+
 ### Integer types
 
 `i8`, `i16`, `i32` and `i64` are signed, `u8`, `u16`, `u32`, `u64` and `usize`

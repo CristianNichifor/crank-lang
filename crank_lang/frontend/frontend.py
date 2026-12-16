@@ -4308,7 +4308,8 @@ class Checker(ViewTypes):
             if source != target and not n.attrs.get("task_internal") and not n.attrs.get("id_index"):
                 for ty in (source, target):
                     self.reject_token(ty, n)
-            if source.name not in NUMBERS or target.name not in NUMBERS: self.fail("E103", "Only numeric casts are supported", n)
+            # A comptime type converts like the number it is given; each instantiation is checked again with that type.
+            if any(ty.name not in NUMBERS and ty.name not in self.generics for ty in (source, target)): self.fail("E103", "Only numeric casts are supported", n)
             return target
         if k == "prefix":
             source = n.children[0]
