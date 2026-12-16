@@ -121,8 +121,8 @@ BUNDLED_CORE = Path(__file__).resolve().parents[2] / "core"
 
 
 def bundled_core(path):
-    """Whether a resolved module path is one of the bundled core.* modules."""
-    return Path(path).parent == BUNDLED_CORE
+    """Whether a resolved module path is one of the bundled core.* modules, at any depth under core/."""
+    return BUNDLED_CORE in Path(path).parents
 
 
 # Collection roots (docs/reference/collections.md). base: admits only the freestanding

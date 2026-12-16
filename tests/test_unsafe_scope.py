@@ -5,6 +5,7 @@ import unittest
 from pathlib import Path
 
 from crank_lang.frontend import frontend
+from crank_lang.frontend.modules import ModuleLoader, bundled_core
 from crank_lang.frontend.frontend import compile_source, Fault, Ty, in_core_collection, plain_pointee, reject_foreign_features
 
 
@@ -78,6 +79,26 @@ class UnsafeScopeTests(unittest.TestCase):
         self.assertTrue(in_core_collection(Token(ROOT / "core" / "bytes.crk")))
         self.assertFalse(in_core_collection(Token(ROOT / "examples" / "bytes.crk")))
         self.assertFalse(in_core_collection(Token(None)))
+        self.assertTrue(in_core_collection(Token(ROOT / "core" / "nested" / "deeper" / "bytes.crk")))
+        self.assertFalse(in_core_collection(Token(ROOT / "core.crk")))
+        self.assertFalse(in_core_collection(Token(ROOT / "examples" / "core" / "bytes.crk")))
+        self.assertTrue(bundled_core(ROOT / "core" / "bytes.crk"))
+        self.assertTrue(bundled_core(ROOT / "core" / "nested" / "deeper" / "bytes.crk"))
+        self.assertFalse(bundled_core(ROOT / "examples" / "core" / "bytes.crk"))
+
+    def test_nested_core_module_has_no_unsafe_and_no_extern(self):
+        # import "core:nested/probe" reads core/nested/probe.crk: the rule follows the collection, not one folder.
+        sources = {"unsafe block": "fn main() {\n    unsafe {\n        print(1)\n    }\n}\n",
+                   "extern": 'extern "C" fn c_abs(value: i32) -> i32;\nfn main() {}\n'}
+        for folder in (ROOT / "core", ROOT / "core" / "nested", ROOT / "core" / "nested" / "deeper"):
+            for name, source in sources.items():
+                with self.subTest(folder=folder.relative_to(ROOT), source=name):
+                    loader = ModuleLoader()
+                    entry = folder / "unsafe_probe.crk"
+                    loader.inline_sources[entry] = source
+                    try: codes = [d.code for d in loader.load(entry)[2]]
+                    except Fault as error: codes = [error.diagnostic.code]
+                    self.assertEqual(codes, ["E374"])
 
 
 if __name__ == "__main__":

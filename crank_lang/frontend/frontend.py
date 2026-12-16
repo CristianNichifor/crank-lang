@@ -556,12 +556,15 @@ def plain_pointee(ty):
 
 
 def in_core_collection(token):
-    """True for a source file inside the compiler's core: collection root."""
+    """True for a source file anywhere under the compiler's core: collection root.
+
+    import "core:a/b" reads core/a/b.crk, so a nested file is as much core: as a direct one.
+    """
     path = getattr(token, "file", None)
     if not path: return False
     from pathlib import Path
     try:
-        return Path(path).resolve().parent == Path(__file__).resolve().parents[2] / "core"
+        return Path(__file__).resolve().parents[2] / "core" in Path(path).resolve().parents
     except OSError:
         return False
 
