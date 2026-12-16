@@ -20,7 +20,7 @@ pub type List(comptime T: Type) {
 ///     try owned_list.push(mut items, 1)
 ///     try owned_list.push(mut items, 2)
 ///     try owned_list.push(mut items, 3)
-///     print(owned_list.swap_remove(mut items, 0), owned_list.len(mut items))
+///     print(owned_list.swap_remove(mut items, 0), owned_list.len(items))
 ///     print(owned_list.as_slice(ref items))
 /// }
 /// ```

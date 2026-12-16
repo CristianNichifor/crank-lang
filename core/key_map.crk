@@ -39,7 +39,7 @@ fn empty_bucket(comptime K: Type, comptime V: Type, comptime P: Type, allocator:
 ///     let four: i32 = 4
 ///     let five: i32 = 5
 ///     let square: i32 = try key_map.get(squares, four)
-///     print(key_map.len(mut squares), square, key_map.contains(mut squares, five))
+///     print(key_map.len(squares), square, key_map.contains(mut squares, five))
 /// }
 /// ```
 /// ```text

@@ -59,7 +59,7 @@ fn entry_room(keys: usize) -> usize {
 ///     try map.set(mut ages, "alan", 41)
 ///     try map.set(mut ages, "ada", 37)
 ///     let age: i32 = try map.get(ages, "ada")
-///     print(map.len(mut ages), age, map.contains(mut ages, "kurt"))
+///     print(map.len(ages), age, map.contains(mut ages, "kurt"))
 /// }
 /// ```
 /// ```text

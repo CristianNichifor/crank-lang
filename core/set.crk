@@ -20,7 +20,7 @@ fn duplicate() -> map.Error!void { fail map.Error.DuplicateKey }
 ///     mut heap = system_allocator()
 ///     mut seen = try set.create(mut heap, 4)
 ///     print(try set.insert(mut seen, "ada"), try set.insert(mut seen, "ada"))
-///     print(set.has(mut seen, "alan"), set.size(mut seen))
+///     print(set.has(mut seen, "alan"), set.size(seen))
 /// }
 /// ```
 /// ```text

@@ -30,7 +30,7 @@ export fn from_bytes(source: Buffer(u8)) -> utf8.Error!Text {
 /// fn main() -> text.Error!void {
 ///     mut heap = system_allocator()
 ///     mut name = try text.from_slice(mut heap, "crank")
-///     print(text.len(mut name), text.eq_slice(mut name, "crank"), text.eq_slice(mut name, "cog"))
+///     print(text.len(name), text.eq_slice(mut name, "crank"), text.eq_slice(mut name, "cog"))
 /// }
 /// ```
 /// ```text
