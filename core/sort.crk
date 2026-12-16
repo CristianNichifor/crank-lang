@@ -28,13 +28,13 @@ fn swap(comptime T: Type, items: mut []T, a: usize, b: usize) {
     items[b] = held
 }
 
-// Sorts items[lo..hi]; stable because only strictly smaller elements move left.
-fn insertion_sort(comptime T: Type, items: mut []T, lo: usize, hi: usize) where T: Ord {
-    mut i = lo + 1
-    while i < hi {
+// Sorts items; stable because only strictly smaller elements move left.
+fn insertion_sort(comptime T: Type, items: mut []T) where T: Ord {
+    mut i: usize = 1
+    while i < items.len {
         let held = items[i]
         mut j = i
-        while j > lo and Ord.less(held, items[j - 1]) {
+        while j > 0 and Ord.less(held, items[j - 1]) {
             items[j] = items[j - 1]
             j -= 1
         }
@@ -44,16 +44,16 @@ fn insertion_sort(comptime T: Type, items: mut []T, lo: usize, hi: usize) where 
 }
 
 // Fixes a nearly sorted range with a bounded number of shifts; true when sorted.
-fn partial_insertion_sort(comptime T: Type, items: mut []T, lo: usize, hi: usize) -> bool where T: Ord {
+fn partial_insertion_sort(comptime T: Type, items: mut []T) -> bool where T: Ord {
     mut shifted: u32 = 0
-    mut i = lo + 1
-    while i < hi {
+    mut i: usize = 1
+    while i < items.len {
         if Ord.less(items[i], items[i - 1]) {
             if shifted == 8 { return false }
             shifted += 1
             let held = items[i]
             mut j = i
-            while j > lo and Ord.less(held, items[j - 1]) {
+            while j > 0 and Ord.less(held, items[j - 1]) {
                 items[j] = items[j - 1]
                 j -= 1
             }
@@ -64,31 +64,32 @@ fn partial_insertion_sort(comptime T: Type, items: mut []T, lo: usize, hi: usize
     return true
 }
 
-fn sift_down(comptime T: Type, items: mut []T, lo: usize, count: usize, start: usize) where T: Ord {
+// Restores the heap order of items below start.
+fn sift_down(comptime T: Type, items: mut []T, start: usize) where T: Ord {
     mut root = start
     while true {
         mut child = 2 * root + 1
-        if child >= count { return }
-        if child + 1 < count and Ord.less(items[lo + child], items[lo + child + 1]) { child += 1 }
-        if Ord.less(items[lo + root], items[lo + child]) == false { return }
-        swap(mut items, lo + root, lo + child)
+        if child >= items.len { return }
+        if child + 1 < items.len and Ord.less(items[child], items[child + 1]) { child += 1 }
+        if Ord.less(items[root], items[child]) == false { return }
+        swap(mut items, root, child)
         root = child
     }
 }
 
 // O(n log n) worst case; used when quicksort keeps choosing bad pivots.
-fn heap_sort(comptime T: Type, items: mut []T, lo: usize, hi: usize) where T: Ord {
-    let count = hi - lo
+fn heap_sort(comptime T: Type, items: mut []T) where T: Ord {
+    let count = items.len
     mut start = count / 2
     while start > 0 {
         start -= 1
-        sift_down(mut items, lo, count, start)
+        sift_down(mut items, start)
     }
     mut end = count
     while end > 1 {
         end -= 1
-        swap(mut items, lo, lo + end)
-        sift_down(mut items, lo, end, 0)
+        swap(mut items, 0, end)
+        sift_down(mut items[0..end], 0)
     }
 }
 
@@ -99,30 +100,30 @@ fn sort3(comptime T: Type, items: mut []T, a: usize, b: usize, c: usize) where T
     if Ord.less(items[b], items[a]) { swap(mut items, a, b) }
 }
 
-// Moves the chosen pivot to items[lo].
-fn choose_pivot(comptime T: Type, items: mut []T, lo: usize, hi: usize) where T: Ord {
-    let count = hi - lo
-    let mid = lo + count / 2
+// Moves the chosen pivot to items[0].
+fn choose_pivot(comptime T: Type, items: mut []T) where T: Ord {
+    let count = items.len
+    let mid = count / 2
     if count > 128 {
-        sort3(mut items, lo, mid, hi - 1)
-        sort3(mut items, lo + 1, mid - 1, hi - 2)
-        sort3(mut items, lo + 2, mid + 1, hi - 3)
+        sort3(mut items, 0, mid, count - 1)
+        sort3(mut items, 1, mid - 1, count - 2)
+        sort3(mut items, 2, mid + 1, count - 3)
         sort3(mut items, mid - 1, mid, mid + 1)
     } else {
-        sort3(mut items, lo, mid, hi - 1)
+        sort3(mut items, 0, mid, count - 1)
     }
-    swap(mut items, lo, mid)
+    swap(mut items, 0, mid)
 }
 
 // Swaps a few elements to pseudo-random places after an unbalanced split.
-fn break_patterns(comptime T: Type, items: mut []T, lo: usize, hi: usize) {
-    let count = hi - lo
+fn break_patterns(comptime T: Type, items: mut []T) {
+    let count = items.len
     mut state = count as u64
-    let mid = lo + count / 2
+    let mid = count / 2
     mut k: usize = 0
     while k < 3 {
         state = (state % 2147483648 * 1103515245 + 12345) % 2147483648
-        let other = lo + (state % (count as u64)) as usize
+        let other = (state % (count as u64)) as usize
         swap(mut items, mid - 1 + k, other)
         k += 1
     }
@@ -130,11 +131,11 @@ fn break_patterns(comptime T: Type, items: mut []T, lo: usize, hi: usize) {
 
 type Split { mid: usize, moved: bool }
 
-// Pivot at items[lo]. Result: [lo, mid) < pivot <= [mid + 1, hi).
-fn partition_right(comptime T: Type, items: mut []T, lo: usize, hi: usize) -> Split where T: Ord {
-    let pivot = items[lo]
-    mut i = lo + 1
-    mut j = hi
+// Pivot at items[0]. Result: [0, mid) < pivot <= [mid + 1, items.len).
+fn partition_right(comptime T: Type, items: mut []T) -> Split where T: Ord {
+    let pivot = items[0]
+    mut i: usize = 1
+    mut j = items.len
     mut moved = false
     while true {
         while i < j and Ord.less(items[i], pivot) { i += 1 }
@@ -146,16 +147,16 @@ fn partition_right(comptime T: Type, items: mut []T, lo: usize, hi: usize) -> Sp
         j -= 1
     }
     let mid = i - 1
-    swap(mut items, lo, mid)
+    swap(mut items, 0, mid)
     return Split { mid, moved }
 }
 
-// Pivot at items[lo], no element of the range is below it.
+// Pivot at items[0], no element is below it.
 // Groups elements equal to the pivot at the front; returns the end of that group.
-fn partition_equal(comptime T: Type, items: mut []T, lo: usize, hi: usize) -> usize where T: Ord {
-    let pivot = items[lo]
-    mut i = lo + 1
-    mut j = hi
+fn partition_equal(comptime T: Type, items: mut []T) -> usize where T: Ord {
+    let pivot = items[0]
+    mut i: usize = 1
+    mut j = items.len
     while true {
         while i < j and Ord.less(pivot, items[i]) == false { i += 1 }
         while i < j and Ord.less(pivot, items[j - 1]) { j -= 1 }
@@ -179,24 +180,25 @@ fn quick_sort(comptime T: Type, items: mut []T, lo_start: usize, hi_start: usize
     while true {
         let count = hi - lo
         if count <= 16 {
-            insertion_sort(mut items, lo, hi)
+            insertion_sort(mut items[lo..hi])
             return
         }
         if limit == 0 {
-            heap_sort(mut items, lo, hi)
+            heap_sort(mut items[lo..hi])
             return
         }
         if balanced == false {
-            break_patterns(mut items, lo, hi)
+            break_patterns(mut items[lo..hi])
             limit -= 1
         }
-        choose_pivot(mut items, lo, hi)
+        choose_pivot(mut items[lo..hi])
         if has_floor and Ord.less(items[lo - 1], items[lo]) == false {
-            lo = partition_equal(mut items, lo, hi)
+            let equal = partition_equal(mut items[lo..hi])
+            lo += equal
             continue
         }
-        let split = partition_right(mut items, lo, hi)
-        let mid = split.mid
+        let split = partition_right(mut items[lo..hi])
+        let mid = lo + split.mid
         let left = mid - lo
         let right = hi - mid - 1
         mut smaller = right
@@ -204,7 +206,7 @@ fn quick_sort(comptime T: Type, items: mut []T, lo_start: usize, hi_start: usize
         balanced = smaller >= count / 8
         partitioned = split.moved == false
         if balanced and partitioned {
-            if partial_insertion_sort(mut items, lo, mid) and partial_insertion_sort(mut items, mid + 1, hi) { return }
+            if partial_insertion_sort(mut items[lo..mid]) and partial_insertion_sort(mut items[mid + 1..hi]) { return }
         }
         if left < right {
             quick_sort(mut items, lo, mid, has_floor, limit)
@@ -290,7 +292,7 @@ export fn stable(comptime T: Type, items: mut []T, scratch: mut []T) where T: Or
     while lo < count {
         mut hi = count
         if lo + 16 < count { hi = lo + 16 }
-        insertion_sort(mut items, lo, hi)
+        insertion_sort(mut items[lo..hi])
         lo = hi
     }
     mut width: usize = 16
