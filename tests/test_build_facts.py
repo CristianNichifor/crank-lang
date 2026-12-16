@@ -9,6 +9,7 @@ import tempfile
 import unittest
 
 from crank_lang.backends.c.backend import build
+from crank_lang.backends.direct_wasm.wasm_abi import STACK_TOP
 from crank_lang.backends.c.build_facts import BUILD_FACTS, FORMAT, portable_command
 from crank_lang.backends.c.native_build import Hardening, digest_file
 from crank_lang.frontend.modules import compile_path
@@ -51,7 +52,7 @@ class BuildFactsTests(unittest.TestCase):
         self.assertEqual(wasm["command"][-2:], ["-o", "module.wasm"])
         self.assertIn("-Wl,--no-entry", wasm["link_options"])
         self.assertEqual(wasm["link_options"], [word for word in wasm["command"] if word.startswith("-Wl,")])
-        self.assertEqual(wasm["stack_size"], "wasm-ld default")
+        self.assertEqual(wasm["stack_size"], str(STACK_TOP))
         self.assertNotIn("hardening", facts)
         self.assertEqual(facts["outputs"]["module.wasm"], digest_file(output / "module.wasm"))
         self.assertLessEqual({"main.crk", "part.crk", "core:bytes.crk", "runtime:c_runtime.h"}, set(facts["inputs"]))
