@@ -153,6 +153,13 @@ def canonical_entry_point(backend, fn, index, export):
     the caller's allocation from cabi_realloc, released after the call, which
     keeps it borrowed for the call. A result of more than one core value is
     written to the frame, whose address is the result; it holds until the next call.
+
+    There are no R012 checks of addresses as in entry_point: the host of a
+    component never chooses one. The address of a list is what cabi_realloc
+    returned, which traps instead of returning null, and the host itself traps
+    on one that is misaligned or out of bounds (CanonicalABI.md,
+    store_list_into_range). A record arrives as values and a result leaves
+    through storage of the guest.
     """
     from crank_lang.backends.shared.wasm_component import core_signature, discriminant_size, payload_offset, result_in_memory, size
     parameters, setup, arguments, slots, lists, pieces = [], b"", b"", [], [], []

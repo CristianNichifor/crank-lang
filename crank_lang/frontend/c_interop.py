@@ -639,6 +639,11 @@ def component_export_wrapper(fn, call, c_type, export, records):
     A record arrives as its fields. A list is the caller's allocation from
     cabi_realloc, released after the call. A result of more than one core
     value is written to static storage, whose address is the result.
+
+    There are no R012 checks of addresses as in wasm_export_wrapper: the only
+    address a component host passes is the one cabi_realloc gave it, which
+    traps instead of returning null, and records and results use no address
+    of the host.
     """
     from crank_lang.backends.shared.wasm_component import discriminant_size, result_in_memory
     def spelling(ty): return "uint64_t" if ty.name == "usize" else c_type_name(ty, None)
