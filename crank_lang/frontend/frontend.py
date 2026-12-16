@@ -1350,6 +1350,21 @@ def resolve_aliases_and_constants(nodes, diagnostics, exports=None):
     for node in kept:
         try: rewrite(node, frozenset())
         except Fault as e: diagnostics.append(e.diagnostic)
+    # A record literal names its record by a word, not a type, so the substitution above does not reach it.
+    nominal = {name: ty.name for name, ty in resolved_aliases.items()
+               if isinstance(ty, Ty) and ty.elem is None and ty.size is None and not ty.args and ty.name not in TYPES}
+    if nominal:
+        seen, waiting = set(), list(kept)
+        while waiting:
+            value = waiting.pop()
+            if isinstance(value, Node):
+                if id(value) in seen: continue
+                seen.add(id(value))
+                if value.kind == "record" and "instance_type" not in value.attrs and value.value in nominal:
+                    value.value = nominal[value.value]
+                waiting.extend(value.children); waiting.extend(value.attrs.values())
+            elif isinstance(value, (list, tuple)): waiting.extend(value)
+            elif isinstance(value, dict): waiting.extend(value.values())
     if exports is not None:
         # Importers read exported constants as typed literals and exported
         # aliases as their target type; nothing reaches a backend.
