@@ -177,6 +177,11 @@ in crank_lang/backends/c/backend.py:1740 are part of the language contract, not 
 wants a reassociated reduction writes it with explicit vectors (section 7),
 where the order is in the source.
 
+**F2a. Float `sum` and `dot` for slices.** `core:` has no sum yet, and a plain
+loop keeps its order, so Clang does not vectorise it. A library `sum` and `dot`
+over float slices in a fixed pairwise order give the same bits on all four
+backends and still vectorise. Measured first (B6) before they are added.
+
 **F3. `base:float` holds the operations IEEE defines exactly**, so all four
 backends agree bit for bit: `float.sqrt`, `float.abs`, `float.floor`,
 `float.ceil`, `float.truncate`, `float.round_ties_even`, `float.copy_sign`,
@@ -247,6 +252,9 @@ export signatures (E389).
 
 **S3. No operators on vectors; every operation names its behaviour.**
 `+` on integer lanes would have to pick trap or wrap without saying so.
+`==` is the one operator kept: it compares whole values and returns `bool`,
+like `==` on records. A lane-wise compare is the named `simd.equal`, which
+returns a mask.
 
 | Group | Calls |
 | --- | --- |

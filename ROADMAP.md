@@ -45,6 +45,9 @@ Next, in this order:
 4. binary-trees: needs a language feature (checked handles or arena pointers).
 5. Build time: smaller emitted C and fewer repeated scans.
 
+Also, measured first: `sum` and `dot` for float slices in a fixed pairwise
+order ([numerics F2a](docs/design/numerics-design.md)).
+
 Later, on one condition:
 
 - `restrict` on `mut` slices, when a benchmark loses to C and the cause is that

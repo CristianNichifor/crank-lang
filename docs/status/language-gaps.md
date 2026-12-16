@@ -193,6 +193,7 @@ overloading; the last is decision D1-1 in docs/design/design-order.md section 5)
 | No per-test allocator; the only capability a test receives is `(host: Host)`. The leak check exists: a test that ends with more live allocations than it began with fails on four backends (SPEC.md "Tests") | SPEC.md "Host capability tokens" | 4.8 rule 3 | X3 |
 | No fuzzing or benchmarks for user code | `tools/checks/fuzz_differential.py` fuzzes the compiler, not user programs (tools/checks/fuzz_differential.py:1-9) | **NONE** (4.8) | R |
 | No coverage | none | **NONE** (4.8) | L |
+| No doc tests | none | **NONE** (4.8 rule 8) | L |
 | Interpreter step budget is the only runaway guard | R001 (crank_lang/interpreter/runtime.py:225); `--steps` (crank.py:207) | **NONE** (4.8: per-test budget) | X3 |
 
 ### 3.13 Build and packages
@@ -411,6 +412,8 @@ free E range and needs a registry line.
 7. Coverage is derived from the existing instruction profiles
    (`tools/profiling/wasm_instruction_profile.py`, `crank_lang/tooling/native_instruction_profile.py`); no
    instrumentation mode is added.
+8. Doc tests: examples in documentation comments and docs are run by
+   `crank test`, so an example that stops compiling fails a build.
 
 Codes: E717 malformed test declaration or unknown trap code; E718 test
 parameter type the runner cannot supply.
