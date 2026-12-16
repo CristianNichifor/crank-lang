@@ -739,7 +739,7 @@ variant selection. Generic enums are described under generic data.
 Payloads must have runtime value types: slices, `void`, and `Type` cannot be stored.
 Value-recursive layouts, including cycles through records and arrays, are rejected.
 
-```text
+```crk test
 enum Message { Empty, Count(i32), Bytes(Buffer(u8)) }
 
 fn size(message: Message) -> usize {
@@ -1315,7 +1315,7 @@ Range proofs (Direct Wasm, `crank_lang/backends/direct_wasm/direct_wasm.py`) com
 is always written: `!T` and `fail` with a string are E316. A program
 declares its own in one line:
 
-```text
+```crk test
 error Bad { Digit = "not a digit" }
 
 fn digit(byte: u8) -> Bad!u8 {

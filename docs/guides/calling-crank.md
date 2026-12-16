@@ -49,7 +49,7 @@ pointer and a count: `uint32_t adler(const uint8_t *data, size_t data_len);`.
 
 **`checksum.crk`**
 
-```crk
+```crk test
 export extern "C" fn adler(data: []u8) -> u32 {
     mut low: u32 = 1
     mut high: u32 = 0

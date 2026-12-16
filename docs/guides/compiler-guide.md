@@ -314,7 +314,7 @@ host pointer width. Strings are immutable UTF-8 literals; `.len` counts bytes.
 
 ### Ownership and cleanup
 
-```text
+```crk test
 import "base:mem"
 
 fn consume(data: Buffer(u8)) -> usize {
@@ -391,7 +391,7 @@ provenance and buffers stored in contexts are intentionally not supported yet.
 
 ### Enums and exhaustive matching
 
-```text
+```crk test
 enum Message { Empty, Count(i32), Bytes(Buffer(u8)) }
 
 fn describe(message: Message) -> i32 {
@@ -425,7 +425,7 @@ supported payload. Structural equality has no general constant-cost guarantee.
 
 ### Bounded integer compile-time parameters
 
-```text
+```crk test
 fn prefix(comptime T: Type, comptime N: usize, values: []T) -> []T
 where N <= 1024 {
     return values[0..N]
@@ -498,7 +498,7 @@ prior entries and has quadratic worst-case work; performance measurements remain
 
 ### Read-only views without lifetime annotations
 
-```text
+```crk test
 fn middle(values: []i32) -> []i32 {
     return values[1..3]
 }
@@ -506,7 +506,7 @@ fn middle(values: []i32) -> []i32 {
 fn main() {
     mut data = [4]i32 {10, 20, 30, 40}
     let center = middle(data)
-    print(center) // [20, 30]; no element copy
+    print(center) // output: [20, 30]
     data[0] = 99 // allowed after center's final use
 }
 ```
@@ -542,7 +542,7 @@ by the [owning-slice contract](../reference/owning-slices.md) and
 
 ### Capabilities and I/O
 
-```text
+```crk test no-run
 import "core:host"
 import "core:io"
 
