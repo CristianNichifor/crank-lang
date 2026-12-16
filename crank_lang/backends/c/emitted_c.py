@@ -209,8 +209,8 @@ class CEmissionSession:
             self.close()
             raise
 
-    def _emit(self, entry, *, profile, snapshot_mode, _allow_parser_replay=False, native_artifact=None):
-        from crank_lang.backends.c.backend import CBackend, watches_stack
+    def _emit(self, entry, *, profile, snapshot_mode, _allow_parser_replay=False):
+        from crank_lang.backends.c.backend import CBackend
         with self._guard_runtime():
             functions = self._functions
             if type(functions) is not FunctionReuseSession:
@@ -231,10 +231,6 @@ class CEmissionSession:
                     backend._initialize(stage.ir, profile=profile,
                                         _function_emission_reuse=transaction,
                                         _producer_owned=True)
-                if native_artifact is not None:
-                    # What build() decides before it emits: a session build must emit the same C.
-                    backend.watch_stack = watches_stack(backend, profile=profile, target="native",
-                                                        native_artifact=native_artifact)
                 with phase("C emission"):
                     source, manifest = backend.generate()
             except BaseException:
@@ -341,7 +337,7 @@ class CEmissionSession:
         if native_artifact not in {"exe", "shared", "both"}:
             raise ValueError("native_artifact must be exe, shared, or both")
         stage, backend, source, manifest, transaction = self._emit(
-            entry, profile="hosted", snapshot_mode=_SnapshotMode.OMIT, native_artifact=native_artifact)
+            entry, profile="hosted", snapshot_mode=_SnapshotMode.OMIT)
         from crank_lang.backends.c.backend import _build_emitted_native
         with self._guard_runtime():
             artifacts, native_objects_reused = _build_emitted_native(

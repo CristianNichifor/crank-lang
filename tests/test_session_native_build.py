@@ -228,11 +228,7 @@ class SessionNativeBuildTests(unittest.TestCase):
                 assert warm.body_hits == 1 and warm.eligible_bodies_emitted == 0
                 emitted = session.emit(source)
                 assert emitted.body_hits == 1 and emitted.eligible_bodies_emitted == 0
-                # The built program watches its stack; the bundle of emit() has no host for that.
-                built = (output / 'module.c').read_text()
-                assert '#define UNI_WATCH_STACK 1\\n' in built and 'UNI_WATCH_MAIN(0); ' in built
-                assert emitted.source == built.replace('#define UNI_WATCH_STACK 1\\n', '', 1).replace(
-                    'UNI_WATCH_MAIN(0); ', '', 1)
+                assert emitted.source == (output / 'module.c').read_text()
                 captures.assert_not_called()
 
             previous_entries = session._functions._entries

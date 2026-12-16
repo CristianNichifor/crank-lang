@@ -92,10 +92,10 @@ def wasm_stack_report():
     return (Path(__file__).parents[3] / "runtime/c/c_wasm_stack_report.h").read_text()
 # The C stack of a Clang Wasm module. wasm-ld would give 64 KiB.
 CLANG_WASM_STACK_BYTES = 1 << 20
-def watches_stack(emitter, *, profile, target, native_artifact, no_trap=False, emit=None):
+def watches_stack(emitter, *, profile, target="native", native_artifact=None, no_trap=False, emit=None):
     """Whether the program carries the stack overflow watch (c_stack_watch.h).
 
-    One rule for build() and the session build, whose output must match it."""
+    One rule: CBackend.generate() asks it with the defaults, build() with what it was given."""
     if profile != "hosted" or target == "wasm" or native_artifact == "static" or no_trap: return False
     # In C for another build system, the POSIX headers of the watch would meet the names of C imports.
     return ("main" in emitter.ir.functions or bool(emitter.ir.tests)) and not (
@@ -315,7 +315,9 @@ class CBackend(NativeBoundsFacts):
     wasm_stack_report = False
     source_folder, source_collections = None, ()
     # A hosted Linux executable, or a test, names a stack overflow (c_stack_watch.h), also in --release.
-    watch_stack = False
+    # None: generate() decides by watches_stack(), so emitted C is the same whoever asks for it;
+    # build() turns the watch off where its target or artifact has no place for it.
+    watch_stack = None
     def placed(self, fn, text):
         """The definition of fn for the table that names the function of a stack overflow.
 
@@ -2902,6 +2904,7 @@ class CBackend(NativeBoundsFacts):
                           *(c_error_function(name, enum, c_string) for name, enum in c_error_enums(functions, self.ir.records, self.ir.c_library).items())])
 
     def generate(self):
+        if self.watch_stack is None: self.watch_stack = watches_stack(self, profile=self.profile)
         signatures = [self.signature(fn) + ";" for fn in self.ir.functions.values()]
         bodies = []
         native_modules = {}
