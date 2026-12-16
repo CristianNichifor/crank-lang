@@ -31,6 +31,8 @@ What the emitter guarantees, and where (checked 2026-12-16):
 """
 from collections import Counter
 
+from crank_lang.backends.direct_wasm.wasm_binary import const as _const_code, local_get as _get_code, local_set as _set_code
+
 from crank_lang.backends.direct_wasm.wasm_code import (BLOCK, ELSE, END, GLOBAL_GET, GLOBAL_SET, IF, LOCAL_GET,
                                                          LOCAL_SET, LOCAL_TEE, LOOP, RETURN, Unsupported, _encode_s64, _leb,
                                                          _signed_leb, _stack_effect, decode)
@@ -426,3 +428,235 @@ def _constant_blocks(kept):
             removed = True
         at += 1
     return removed
+
+
+_I32_LT_U, _CALL, _UNREACHABLE, _MEMORY_COPY, _MEMORY_FILL = 0x49, 0x10, 0x00, 0xfc0a, 0xfc0b
+# global.get sp; local.tee saved; guard that traps; saved - size; local.tee frame; global.set sp
+_TAKE = (GLOBAL_GET, LOCAL_TEE, _I32_CONST, _I32_LT_U, IF, _I32_CONST, _I32_CONST, _CALL, _UNREACHABLE, END,
+         LOCAL_GET, _I32_CONST, _I32_SUB, LOCAL_TEE, GLOBAL_SET)
+_MAX_PROMOTED = 128
+# An i32 store to a cell keeps its high half: extend, old value, mask, and, or.
+_KEEP_HIGH = b'\xad', b'\x83\x84'
+
+
+def promote_frame_cells(code, first_local, arity=None):
+    """(code, value types of added locals): each frame whose address is used
+    only to load and store whole 4 and 8 byte values at multiples of 8, or to
+    zero such cells, is replaced by one i64 local per cell, and the frame is
+    no longer taken. first_local is the index the first added local gets;
+    arity gives (pops, pushes) of a call by function index, and without it a
+    value is not followed past a call.
+
+    The frame may be that of a body expanded in place. Nothing else can name
+    its bytes, since every use of its address is one of those accesses, so
+    the cells behave as locals do; a cell read before it is written held
+    whatever was below the stack and now holds zero. A frame that is not
+    taken needs no room, so its guard goes with it. Anything else through the
+    address, an access outside the frame, or a use the definition does not
+    come before keeps the frame.
+    """
+    try:
+        instructions, added, removed = decode(code), [], False
+        for _ in range(_ROUNDS * 4):
+            cells = _promote(instructions, first_local + len(added), arity)
+            if cells is None:
+                break
+            added += cells
+            removed = True
+    except Unsupported:
+        return code, ()
+    if not removed:
+        return code, ()
+    return b''.join(item[2] for item in instructions), tuple(added)
+
+
+def _store_address(instructions, index, arity=None):
+    """Index of the instruction that pushes the address of the store at
+    index, or -1. Unlike _address_at it steps over blocks without a result,
+    which leave the stack as they found it, over bulk memory instructions,
+    and over calls when arity is given."""
+    at, need = index - 1, 2
+    while need and at >= 0:
+        op = instructions[at][0]
+        if op == END:
+            depth, start = 0, at - 1
+            while start >= 0:
+                inner = instructions[start][0]
+                if inner == END:
+                    depth += 1
+                elif inner in (BLOCK, LOOP, IF):
+                    if not depth:
+                        break
+                    depth -= 1
+                start -= 1
+            if start < 0 or instructions[start][1] != 0x40:
+                return -1
+            if instructions[start][0] == IF:
+                need += 1
+            at = start - 1
+            continue
+        if op == _CALL and arity is not None:
+            effect = arity(instructions[at][1])
+        elif op in (_MEMORY_FILL, _MEMORY_COPY):
+            effect = 3, 0
+        else:
+            effect = _stack_effect(op)
+        if effect is None or effect[1] > 1:
+            return -1
+        # Only the address is still owed, so what this pushes is the address.
+        if need == 1 and effect[1]:
+            return at
+        need += effect[0] - effect[1]
+        at -= 1
+    return -1
+
+
+def _scope_end(instructions, start):
+    """Index that ends the block or arm holding start: everything from start
+    to it runs only after the instruction before start."""
+    depth = 0
+    for at in range(start, len(instructions)):
+        op = instructions[at][0]
+        if op in (BLOCK, LOOP, IF):
+            depth += 1
+        elif op == ELSE and not depth:
+            return at
+        elif op == END:
+            if not depth:
+                return at
+            depth -= 1
+    return len(instructions)
+
+
+def _promote(instructions, first_local, arity):
+    """Promote the first frame that allows it, in place. The value types of
+    the locals added, or None."""
+    ops = [item[0] for item in instructions]
+    writes = Counter(item[1] for item in instructions if item[0] in (LOCAL_SET, LOCAL_TEE))
+    for start in range(len(ops) - len(_TAKE) + 1):
+        if tuple(ops[start:start + len(_TAKE)]) != _TAKE:
+            continue
+        edits = _promotion(instructions, ops, writes, start, first_local, arity)
+        if edits is None:
+            continue
+        cells = max((item[1] for parts in edits.values() for item in parts if item[0] in (LOCAL_GET, LOCAL_SET)),
+                    default=first_local - 1) - first_local + 1
+        instructions[:] = [item for at, old in enumerate(instructions) for item in edits.get(at, (old,))]
+        return ['i64'] * cells
+    return None
+
+
+def _promotion(instructions, ops, writes, start, first_local, arity):
+    """{index: instructions that replace it} that removes the frame taken at
+    start, or None when a use of it is not proven to be a cell access."""
+    pointer, saved, root = instructions[start][1], instructions[start + 1][1], instructions[start + 13][1]
+    body = start + len(_TAKE)
+    if (instructions[start + 14][1] != pointer or instructions[start + 10][1] != saved or saved == root
+            or writes[saved] != 1 or writes[root] != 1):
+        return None
+    size = _signed_leb(instructions[start + 11][2])
+    if size <= 0 or size % 8 or size > _MAX_PROMOTED:
+        return None
+    count = len(instructions)
+
+    def derived(at):
+        """(index of the local.set, local, offset) for a frame address read
+        at index at and stored in a local, or None."""
+        base, last = offsets[instructions[at][1]][0], at + 1
+        if last + 2 < count and ops[last] == _I32_CONST and ops[last + 1] == _I32_ADD:
+            constant = _signed_leb(instructions[last][2])
+            if constant < 0:
+                return None
+            base, last = base + constant, last + 2
+        if last < count and ops[last] == LOCAL_SET:
+            return last, instructions[last][1], base
+        return None
+
+    # local: (offset, first index after its definition, end of that scope)
+    offsets = {root: (0, body, _scope_end(instructions, body))}
+    grown = True
+    while grown:
+        grown = False
+        for at in range(body, count):
+            if ops[at] == LOCAL_GET and instructions[at][1] in offsets:
+                target = derived(at)
+                if (target is not None and target[1] not in offsets and writes[target[1]] == 1
+                        and target[1] != saved):
+                    offsets[target[1]] = (target[2], target[0] + 1, _scope_end(instructions, target[0] + 1))
+                    grown = True
+    stores = {}
+    for at in range(count):
+        if ops[at] in _STORE_WIDTH:
+            address = _store_address(instructions, at, arity)
+            if address >= 0 and ops[address] == LOCAL_GET and instructions[address][1] in offsets:
+                stores[address] = at
+    edits = {at: () for at in range(start, body)}
+
+    def cell(address):
+        if address % 8 or address < 0 or address + 8 > size:
+            raise Unsupported('Not a whole cell')
+        return first_local + address // 8
+
+    try:
+        for at in range(count):
+            op, local = ops[at], instructions[at][1]
+            if op in (LOCAL_SET, LOCAL_TEE) and (local in offsets or local == saved):
+                if at in edits:
+                    continue
+                return None
+            if op != LOCAL_GET:
+                continue
+            if local == saved:
+                if at == start + 10:
+                    continue
+                if (not body <= at < offsets[root][2] or at + 1 >= count or ops[at + 1] != GLOBAL_SET
+                        or instructions[at + 1][1] != pointer):
+                    return None
+                edits[at] = edits[at + 1] = ()
+                continue
+            if local not in offsets or at in edits:
+                continue
+            base, defined, end = offsets[local]
+            if not defined <= at < end or at + 1 >= count:
+                return None
+            following = ops[at + 1]
+            target = derived(at)
+            if following in (0x28, 0x29):
+                held = cell(base + _memarg(instructions[at + 1][2]))
+                edits[at] = ()
+                edits[at + 1] = decode(_get_code(held) + (b'\xa7' if following == 0x28 else b''))
+            elif target is not None:
+                if offsets.get(target[1], (None,))[0] != target[2] or offsets[target[1]][1] != target[0] + 1:
+                    return None
+                for index in range(at, target[0] + 1):
+                    edits[index] = ()
+            elif at in stores:
+                store = stores[at]
+                if ops[store] not in _FULL_STORES or store in edits:
+                    return None
+                held = cell(base + _memarg(instructions[store][2]))
+                edits[at] = ()
+                if ops[store] == 0x37:
+                    edits[store] = decode(_set_code(held))
+                else:
+                    edits[store] = decode(_KEEP_HIGH[0] + _get_code(held) + _const_code(-(1 << 32), 'i64')
+                                          + _KEEP_HIGH[1] + _set_code(held))
+            else:
+                first, fill = base, at + 1
+                if fill + 1 < count and ops[fill] == _I32_CONST and ops[fill + 1] == _I32_ADD:
+                    first, fill = base + _signed_leb(instructions[fill][2]), fill + 2
+                if (fill + 2 >= count or ops[fill] != _I32_CONST or ops[fill + 1] != _I32_CONST
+                        or ops[fill + 2] != _MEMORY_FILL or instructions[fill + 2][2] != b'\xfc\x0b\x00'
+                        or _signed_leb(instructions[fill][2]) != 0):
+                    return None
+                length = _signed_leb(instructions[fill + 1][2])
+                if length <= 0 or length % 8:
+                    return None
+                zero = b''.join(_const_code(0, 'i64') + _set_code(cell(first + step))
+                                for step in range(0, length, 8))
+                for index in range(at, fill + 2):
+                    edits[index] = ()
+                edits[fill + 2] = decode(zero)
+    except Unsupported:
+        return None
+    return edits

@@ -1,7 +1,7 @@
 import unittest
 
 from crank_lang.backends.direct_wasm.wasm_binary import OP, const, global_get, global_set, local_get, local_set, local_tee, memory_op, uleb
-from crank_lang.backends.direct_wasm.wasm_frame import forward_frame_cells
+from crank_lang.backends.direct_wasm.wasm_frame import forward_frame_cells, promote_frame_cells
 
 VOID = b"\x40"
 I32 = b"\x7f"
@@ -157,6 +157,75 @@ class ForwardFrameCells(unittest.TestCase):
                  + OP["call"] + uleb(0) + b"\x0b")
         code = FRAME + store(8, 0, base=3) + check + LEAVE
         self.assertEqual(forward_frame_cells(code), code)
+
+
+# A frame of 32 bytes in local 1 taken behind the guard the emitter writes.
+TAKE = (global_get(0) + local_tee(0) + const(4104, "i32") + b"\x49" + OP["if"] + VOID + const(0, "i32")
+        + const(0, "i32") + OP["call"] + uleb(0) + b"\x00" + OP["end"] + local_get(0) + const(32, "i32")
+        + OP["i32.sub"] + local_tee(1) + global_set(0))
+WRAP, KEEP_HIGH = b"\xa7", (b"\xad", const(-(1 << 32), "i64") + b"\x83\x84")
+
+
+class PromoteFrameCells(unittest.TestCase):
+    def test_whole_cells_become_locals_and_the_frame_is_not_taken(self):
+        code = TAKE + store(8, 7, kind="i64") + load(8, kind="i64") + SINK + LEAVE
+        self.assertEqual(promote_frame_cells(code, 5),
+                         (const(7, "i64") + local_set(6) + local_get(6) + SINK, ("i64", "i64")))
+
+    def test_half_cell_store_keeps_the_other_half(self):
+        code = TAKE + store(0, 7) + load(0) + SINK + LEAVE
+        kept = const(7, "i32") + KEEP_HIGH[0] + local_get(5) + KEEP_HIGH[1] + local_set(5)
+        self.assertEqual(promote_frame_cells(code, 5), (kept + local_get(5) + WRAP + SINK, ("i64",)))
+
+    def test_zeroed_cells_and_a_derived_local(self):
+        zero = local_get(1) + const(8, "i32") + OP["i32.add"] + const(0, "i32") + const(16, "i32") + OP["memory.fill"] + b"\x00"
+        derive = local_get(1) + const(16, "i32") + OP["i32.add"] + local_set(3)
+        code = TAKE + zero + derive + load(0, base=3, kind="i64") + SINK + LEAVE
+        kept = const(0, "i64") + local_set(6) + const(0, "i64") + local_set(7) + local_get(7) + SINK
+        self.assertEqual(promote_frame_cells(code, 5), (kept, ("i64", "i64", "i64")))
+
+    def test_unused_frame_goes_with_its_guard(self):
+        self.assertEqual(promote_frame_cells(TAKE + const(1, "i32") + SINK + LEAVE, 5), (const(1, "i32") + SINK, ()))
+
+    def test_frame_inside_a_block_is_promoted_alone(self):
+        inner = OP["block"] + VOID + TAKE + store(0, 7, kind="i64") + LEAVE + OP["end"]
+        after = OP["block"] + VOID + const(7, "i64") + local_set(5) + OP["end"]
+        outer = local_get(2) + OP["call"] + uleb(0)
+        self.assertEqual(promote_frame_cells(outer + inner + outer, 5), (outer + after + outer, ("i64",)))
+
+    def test_store_address_below_a_call_needs_its_arity(self):
+        test = local_get(2) + OP["call"] + uleb(3) + OP["if"] + VOID + store(8, 5) + OP["end"]
+        code = TAKE + local_get(1) + test + load(8, kind="i64") + memory_op("i64.store") + LEAVE
+        self.assertEqual(promote_frame_cells(code, 5), (code, ()))
+        kept = (local_get(2) + OP["call"] + uleb(3) + OP["if"] + VOID + const(5, "i32") + KEEP_HIGH[0] + local_get(6)
+                + KEEP_HIGH[1] + local_set(6) + OP["end"] + local_get(6) + local_set(5))
+        self.assertEqual(promote_frame_cells(code, 5, lambda index: (1, 1)), (kept, ("i64", "i64")))
+        self.assertEqual(promote_frame_cells(code, 5, lambda index: (0, 1)), (code, ()))
+
+    def test_anything_but_a_cell_access_keeps_the_frame(self):
+        uses = (local_get(1) + OP["call"] + uleb(0),
+                local_get(3) + local_get(1) + memory_op("i32.store"),
+                local_get(1) + local_tee(3) + SINK,
+                local_get(1) + const(8, "i32") + OP["i32.add"] + SINK,
+                local_get(1) + const(8, "i32") + OP["i32.add"] + const(7, "i32") + memory_op("i32.store"),
+                store(4, 7),
+                store(32, 7),
+                store(0, 7, kind="i64") + local_get(1) + memory_op("i32.load8_u") + SINK,
+                local_get(1) + const(1, "i32") + memory_op("i32.store8"),
+                local_get(1) + const(1, "i32") + const(8, "i32") + OP["memory.fill"] + b"\x00",
+                local_get(1) + const(0, "i32") + const(4, "i32") + OP["memory.fill"] + b"\x00",
+                local_get(1) + local_get(3) + const(8, "i32") + OP["memory.copy"] + b"\x00\x00",
+                local_get(0) + SINK)
+        for use in uses:
+            code = TAKE + use + LEAVE
+            self.assertEqual(promote_frame_cells(code, 5), (code, ()))
+
+    def test_use_the_frame_does_not_come_before_keeps_it(self):
+        inner = OP["block"] + VOID + TAKE + store(0, 7, kind="i64") + LEAVE + OP["end"]
+        code = inner + load(0, kind="i64") + SINK
+        self.assertEqual(promote_frame_cells(code, 5), (code, ()))
+        arms = local_get(2) + OP["if"] + VOID + TAKE + LEAVE + b"\x05" + load(0, kind="i64") + SINK + OP["end"]
+        self.assertEqual(promote_frame_cells(arms, 5), (arms, ()))
 
 
 if __name__ == "__main__":

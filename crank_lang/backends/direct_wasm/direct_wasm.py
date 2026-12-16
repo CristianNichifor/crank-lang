@@ -30,7 +30,7 @@ from crank_lang.backends.shared.resource_profile import (MEMORY_ARTIFACT, PROFIL
                               verify_freestanding_wasm, verify_wasm_memory, write_memory_evidence,
                               write_profile_evidence)
 from crank_lang.backends.direct_wasm import wasm_numeric
-from crank_lang.backends.direct_wasm.wasm_frame import forward_frame_cells
+from crank_lang.backends.direct_wasm.wasm_frame import forward_frame_cells, promote_frame_cells
 from crank_lang.backends.direct_wasm.wasm_code import (drop_masked_range_checks, flatten_or, fold_offsets, forward_loads, mask_tests,
                        reuse_checked_byte_loads, tee_pairs, thread_width_chains)
 from crank_lang.backends.direct_wasm import wasm_inline
@@ -625,7 +625,10 @@ class DirectWasmBackend:
             self.inlined = {names[index] for index in inlined}
             self.removed = {names[index] for index in unreferenced}
         for index, function in emitted.items():
-            self.module.define_function(index, tuple(function.locals), thread_width_chains(reuse_checked_byte_loads(tee_pairs(drop_masked_range_checks(mask_tests(flatten_or(forward_loads(forward_frame_cells(fold_offsets(function.code))))))))))
+            code, cells = promote_frame_cells(forward_frame_cells(fold_offsets(function.code)),
+                                              len(function.params) + len(function.locals),
+                                              self.module.function_arity)
+            self.module.define_function(index, tuple(function.locals) + cells, thread_width_chains(reuse_checked_byte_loads(tee_pairs(drop_masked_range_checks(mask_tests(flatten_or(forward_loads(code))))))))
         if self.ir.exports:
             from crank_lang.backends.direct_wasm.wasm_c_exports import define_c_exports
             define_c_exports(self)
