@@ -569,6 +569,14 @@ def in_core_collection(token):
         return False
 
 
+def core_module_path(token):
+    """The a/b of import "core:a/b" for a source file under the core: root, else None."""
+    if not in_core_collection(token): return None
+    from pathlib import Path
+    relative = Path(token.file).resolve().relative_to(Path(__file__).resolve().parents[2] / "core")
+    return "/".join([*relative.parts[:-1], relative.stem])
+
+
 def qualified_name(node):
     """The namespace.Name spelling of a member of a plain name, else None."""
     if node.kind == "member" and node.children[0].kind == "name":
@@ -2365,7 +2373,8 @@ class Checker(ViewTypes):
         spelled = self.type_display(arm_type)
         if arm.value in variants and arm_type.name not in self.records and arm_type.name not in self.data.templates and spelled == owner:
             module = Path(declaration.token.file).stem if declaration.token.file else "module"
-            place = f'import "core:{module}"' if in_core_collection(declaration.token) else f"import {module}.crk, which declares it,"
+            core_path = core_module_path(declaration.token)
+            place = f'import "core:{core_path}"' if core_path else f"import {module}.crk, which declares it,"
             self.fail("E190", f"Enum {spelled} is not in scope; the matched value has type {self.type_display(ty)}", arm,
                       f"Write {place} and name the variant {module}.{spelled}.{arm.value}.")
         self.fail("E190", f"Unknown variant {spelled}.{arm.value} for {self.type_display(ty)}", arm)

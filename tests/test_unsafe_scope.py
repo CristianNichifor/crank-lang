@@ -6,7 +6,7 @@ from pathlib import Path
 
 from crank_lang.frontend import frontend
 from crank_lang.frontend.modules import ModuleLoader, bundled_core
-from crank_lang.frontend.frontend import compile_source, Fault, Ty, in_core_collection, plain_pointee, reject_foreign_features
+from crank_lang.frontend.frontend import core_module_path, compile_source, Fault, Ty, in_core_collection, plain_pointee, reject_foreign_features
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -119,6 +119,28 @@ class BundledFolderTests(unittest.TestCase):
         for path in (ROOT / "core.crk", ROOT / "corelike" / "bytes.crk", project / "core" / "bytes.crk"):
             self.assertEqual(libraries.owner(str(path)), UNOWNED, path)
         self.assertEqual(libraries.owner(""), UNOWNED)
+
+    def test_enum_not_in_scope_hint_spells_the_nested_core_import(self):
+        loader = ModuleLoader()
+        folder, entry = ROOT / "core" / "nested", ROOT / "examples" / "shade_probe.crk"
+        loader.inline_sources[folder / "shade.crk"] = (
+            "pub enum Shade(comptime T: Type) { Dark(T), Light }\n"
+            "pub fn pick() -> Shade(u8) { return Shade(u8).Dark(1) }\n")
+        loader.inline_sources[folder / "user.crk"] = (
+            'import "core:nested/shade"\npub fn pick() -> shade.Shade(u8) { return shade.pick() }\n')
+        loader.inline_sources[entry] = (
+            'import "core:nested/user"\nfn main() {\n    match user.pick() {\n'
+            '        Shade.Dark(v) { print(v) }\n        Shade.Light { print(2) }\n    }\n}\n')
+        try: found = loader.load(entry)[2][0]
+        except Fault as error: found = error.diagnostic
+        self.assertEqual(found.code, "E190")
+        self.assertEqual(found.hint, 'Write import "core:nested/shade" and name the variant shade.Shade.Dark.')
+
+    def test_core_module_path(self):
+        self.assertEqual(core_module_path(Token(ROOT / "core" / "option.crk")), "option")
+        self.assertEqual(core_module_path(Token(ROOT / "core" / "nested" / "deeper" / "shade.crk")), "nested/deeper/shade")
+        self.assertIsNone(core_module_path(Token(ROOT / "examples" / "option.crk")))
+        self.assertIsNone(core_module_path(Token(None)))
 
 
 if __name__ == "__main__":
