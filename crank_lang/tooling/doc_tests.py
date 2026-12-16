@@ -12,6 +12,8 @@ from pathlib import Path
 import re
 import tempfile
 
+from crank_lang.frontend.frontend import Fault
+
 _FENCE = re.compile(r"^\s*(```+|~~~+)\s*(.*?)\s*$")
 _OUTPUT = re.compile(r"// output: ?(.*)$")
 _MAIN = re.compile(r"^(?:export\s+)?fn main\b", re.M)
@@ -121,12 +123,16 @@ def failure(example, evaluate, compile_path, steps=200_000):
         path = Path(temporary) / "example.crk"
         path.write_text(padded)
         for action in example.actions:
-            ast, checker, diagnostics, _ = compile_path(path)
+            try: ast, checker, diagnostics, _ = compile_path(path)
+            except Fault as fault:
+                return f"{action} failed\n{fault.diagnostic.render(padded, example.file)}".replace(str(path), example.file).rstrip()
             checker.testing = action == "test"
             result = evaluate(padded, action, str(path), steps, (ast, checker, diagnostics), test_filter=None)
             printed = "\n".join(result["output"])
             if not result["ok"] or result.get("failed"):
-                detail = "\n".join([*result["diagnostics"], *result.get("failed", ()), *([printed] if printed and action == "run" else [])])
+                # A failed test's line already holds its diagnostic.
+                reasons = [line.strip() for line in result.get("failed", ())] or result["diagnostics"]
+                detail = "\n".join([*reasons, *([printed] if printed and action == "run" else [])])
                 return f"{action} failed\n{detail}".replace(str(path), example.file).rstrip()
             if action == "run" and example.expected is not None and not _same(printed, example.expected):
                 return f"output differs\n--- expected\n{example.expected.strip()}\n--- printed\n{printed.strip()}"

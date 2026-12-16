@@ -117,8 +117,16 @@ test "wrong" {{ assert(1 == 2) }}
         self.assertEqual(status, 1)
         self.assertIn(f"FAIL {path}:4: output differs\n  --- expected\n  two\n  --- printed\n  one\n", output)
         self.assertIn(f"FAIL {path}:11: check failed\n  {path}:11:26: error[E103]", output)
-        self.assertIn(f"FAIL {path}:15: test failed\n  {path}:15:22: error[R010]", output)
+        self.assertIn(f"FAIL {path}:15: test failed\n  {path}:15:1: wrong [interpreter]: {path}:15:22: error[R010]: Assertion failed\n", output)
+        self.assertEqual(output.count("error[R010]"), 1, output)
         self.assertTrue(output.endswith("0/3 doc examples passed\n"), output)
+
+    def test_missing_module_fails_the_example(self):
+        path = self.document(f"{FENCE}crk test\nimport absent.{{twice}}\nfn main() {{}}\n{FENCE}\n")
+        status, output = crank_docs(path)
+        self.assertEqual(status, 1)
+        self.assertIn(f"FAIL {path}:2: run failed\n", output)
+        self.assertIn("Module file not found", output)
 
     def test_examples_of_the_repository(self):
         from crank import compile_path, evaluate
