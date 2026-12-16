@@ -636,6 +636,19 @@ static __attribute__((unused)) int uni_str_eq(uni_str a, uni_str b) {
     return 1;
 }
 
+/* Storage for a type aligned above 16 (an align(N) field): its allocation is
+   alignment bytes longer, the payload starts at the next multiple of alignment
+   past the block, and the word before the payload holds the distance back, so
+   uni_block_of finds the block for a release or a domain lookup. */
+static __attribute__((unused)) void *uni_align_block(void *block, uni_u64 alignment) {
+    if (!block) return 0;
+    unsigned char *payload=(unsigned char *)(((__UINTPTR_TYPE__)block+alignment) & ~(__UINTPTR_TYPE__)(alignment-1));
+    ((uni_u64 *)payload)[-1]=(uni_u64)(payload-(unsigned char *)block);
+    return payload;
+}
+static __attribute__((unused)) void *uni_block_of(void *payload) {
+    return payload ? (unsigned char *)payload-((uni_u64 *)payload)[-1] : 0;
+}
 /* Explicit buffer allocation uses a process/instance-lifetime allocator. A
    deterministic ceiling makes allocation failure testable on every platform. */
 #ifndef UNI_FREESTANDING

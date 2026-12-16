@@ -565,11 +565,12 @@ class Interpreter:
         """Move buffer to storage for capacity elements, or answer False and leave it. It never shrinks."""
         if capacity <= buffer.logical_capacity(): return True
         stride = self.layouts.layout(buffer.element_type, "native64").size
-        if capacity > (64 * 1024 * 1024) // stride: return False
+        extra = self.aligned_extra(buffer.element_type)
+        if capacity > (64 * 1024 * 1024) // stride or capacity * stride + extra > 64 * 1024 * 1024: return False
         arena = buffer.arena
-        charge = 16 + ((capacity * stride + 15) & ~15)
+        charge = 16 + ((capacity * stride + extra + 15) & ~15)
         if arena is not None and (arena.released or charge > arena.budget - arena.used): return False
-        if arena is None and not self.heap_fits(capacity * stride): return False
+        if arena is None and not self.heap_fits(capacity * stride + extra): return False
         try:
             slots = self.region_data(arena, capacity, buffer.element_type, stride) if arena is not None and arena.backing is not None else [None] * capacity
             for index in range(buffer.initialized):
@@ -584,7 +585,7 @@ class Interpreter:
         buffer.data, buffer.capacity = slots, capacity
         if arena is None:
             self.heap_return(buffer)
-            self.heap_take(buffer, capacity * stride)
+            self.heap_take(buffer, capacity * stride + extra)
         self.live = live
         return True
 
@@ -610,6 +611,14 @@ class Interpreter:
             count = min(capacity - used, length - used)
             if not count: return capacity
             used += count
+
+    aligned_records = None  # whether a record has an align(N) field, found at the first aligned_extra
+    def aligned_extra(self, element):
+        """Bytes more that a compiled heap block of element values takes to start
+        at an align(N) above 16; arena and --memory-limit charges count them."""
+        from crank_lang.frontend.field_alignment import records_align_fields, heap_alignment
+        if self.aligned_records is None: self.aligned_records = records_align_fields(self.layouts.records)
+        return heap_alignment(element, self.layouts.records) if self.aligned_records else 0
 
     def heap_take(self, owner, nbytes):
         owner.heap_charge = (nbytes + 15) & ~15
@@ -1172,10 +1181,11 @@ class Interpreter:
         arena = authority if isinstance(authority, Arena) else None
         if arena is not None and arena.released: raise ValueError('Released arena authority')
         stride = self.layouts.layout(element, 'native64').size
-        if capacity > (64 * 1024 * 1024) // stride: return Result(error='allocation failed')
-        charge = 16 + ((capacity * stride + 15) & ~15)
+        extra = 0 if bytebuf else self.aligned_extra(element)
+        if capacity > (64 * 1024 * 1024 - extra) // stride: return Result(error='allocation failed')
+        charge = 16 + ((capacity * stride + extra + 15) & ~15)
         if arena is not None and charge > arena.budget - arena.used: return Result(error='allocation failed')
-        if arena is None and capacity and not self.heap_fits(capacity * stride): return Result(error='allocation failed')
+        if arena is None and capacity and not self.heap_fits(capacity * stride + extra): return Result(error='allocation failed')
         try:
             if arena is not None:
                 data = bytearray(capacity) if bytebuf and arena.backing is None else self.region_data(arena, capacity, element, stride)
@@ -1190,7 +1200,7 @@ class Interpreter:
             self.live += 1
         elif capacity:
             self.live += 1
-            self.heap_take(owner, capacity * stride)
+            self.heap_take(owner, capacity * stride + extra)
         self.transfer(owner, self.resource_scopes[-1])
         return result
 
@@ -1432,8 +1442,9 @@ class Interpreter:
             element = self.resolve(n.attrs["resolved"].elem.elem)
             capacity = self.expr(args[2])
             stride = self.layouts.layout(element, "native64").size
-            charge = 16 + ((capacity * stride + 15) & ~15)
-            if capacity > (64 * 1024 * 1024) // stride or charge > arena.budget - arena.used:
+            extra = self.aligned_extra(element)
+            charge = 16 + ((capacity * stride + extra + 15) & ~15)
+            if capacity > (64 * 1024 * 1024 - extra) // stride or charge > arena.budget - arena.used:
                 return Result(error="allocation failed")
             try: buffer = Buffer(self.region_data(arena, capacity, element, stride), arena=arena, element_type=element)
             except MemoryError: return Result(error="allocation failed")
@@ -1534,7 +1545,8 @@ class Interpreter:
             element = self.resolve(n.attrs["resolved"].elem.elem)
             capacity = self.expr(args[1])
             stride = self.layouts.layout(element, "native64").size
-            if capacity > (64 * 1024 * 1024) // stride or not self.heap_fits(capacity * stride):
+            extra = self.aligned_extra(element) if capacity else 0
+            if capacity > (64 * 1024 * 1024 - extra) // stride or not self.heap_fits(capacity * stride + extra):
                 return Result(error="allocation failed")
             try:
                 result = Buffer([None] * capacity, element_type=element)
@@ -1542,7 +1554,7 @@ class Interpreter:
                 return Result(error="allocation failed")
             if capacity:
                 self.live += 1
-                self.heap_take(result, capacity * stride)
+                self.heap_take(result, capacity * stride + extra)
             self.transfer(result, self.resource_scopes[-1])
             return Result(result)
         if name in BUFFER_MUTATION_INTRINSICS:
@@ -1643,7 +1655,8 @@ class Interpreter:
                 length = self.expr(args[1])
                 seed = self.coerce(0, element, n)
             size = self.layouts.layout(element, "native64").size
-            if length > (64*1024*1024)//size or not self.heap_fits(length * size): return Result(error="allocation failed")
+            extra = self.aligned_extra(element) if length else 0
+            if length > (64*1024*1024 - extra)//size or not self.heap_fits(length * size + extra): return Result(error="allocation failed")
             scalar = element.name in NUMBERS or element.name == "bool"
             try:
                 if name == "clone":
@@ -1657,7 +1670,7 @@ class Interpreter:
             result=Buffer(data)
             if length:
                 self.live+=1
-                self.heap_take(result, length * size)
+                self.heap_take(result, length * size + extra)
             self.transfer(result,self.resource_scopes[-1])
             return Result(result)
         if name == "bytes_move":

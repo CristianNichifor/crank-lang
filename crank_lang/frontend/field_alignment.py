@@ -7,9 +7,11 @@ the hazard that rules out packed records (docs/design/atomics-design.md A2).
 """
 from crank_lang.frontend.frontend import Fault
 
-# Every allocator of the runtime (malloc, the Wasm heaps, arenas) returns
-# 16-byte-aligned blocks; a function frame on the Direct Wasm stack aligns
-# itself further, a heap block does not yet.
+# Every allocator of the runtime (malloc, the Wasm heaps, arenas, providers)
+# returns 16-byte-aligned blocks. Storage for a type aligned above that asks
+# its allocator for heap_alignment(ty) bytes more and starts at the next
+# multiple of it; the word before that start holds the distance back to the
+# block, so a release or a domain lookup finds the block again.
 HEAP_ALIGNMENT = 16
 
 # One 4 KiB page: the largest unit any allocator of the runtime hands out
@@ -61,6 +63,17 @@ def declared_alignment(ty, records, seen=None):
             result = max(result, declared_alignment(child_type, records, seen))
     return result
 
+
+def records_align_fields(records):
+    """Whether any record of the program has an align(N) field."""
+    return any(record.kind == "type" and any("align" in f.attrs for f in record.children)
+               for record in records.values())
+
+
+def heap_alignment(element, records):
+    """The alignment a heap block of element values needs beyond HEAP_ALIGNMENT, or 0."""
+    alignment = declared_alignment(element, records) if element is not None else 1
+    return alignment if alignment > HEAP_ALIGNMENT else 0
 
 def reject_heap_alignment(checker, element, node, subject):
     """E350: a heap block is 16-byte aligned, so it cannot hold a value that needs more."""

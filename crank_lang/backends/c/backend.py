@@ -2011,7 +2011,9 @@ class CBackend(NativeBoundsFacts):
         if name == "system_allocator": return self.temporary(ty, "0")
         if name == "allocator_of":
             domain = "uni_allocation_authority" if self.provider_enabled else "uni_allocation_domain"
-            return self.temporary(ty, f"{domain}({self.place(args[0].children[0])}.data)")
+            owner = args[0].children[0]
+            data = self.block_of(f"{self.place(owner)}.data", self.heap_alignment(self.ty(owner)))
+            return self.temporary(ty, f"{domain}({data})")
         if name in {"arena_reserve", "allocator_reserve", "allocator_slab_reserve"}:
             arena = self.place(args[0].children[0])
             capacity = self.expr(args[2])
@@ -2019,7 +2021,12 @@ class CBackend(NativeBoundsFacts):
             result = self.temporary(ty, f"({self.ctype(ty)}){{0}}")
             self.line(f"if ({capacity} <= UNI_ALLOCATION_LIMIT / sizeof({element}))")
             allocate = "uni_arena_allocate" if name == "arena_reserve" else "uni_allocate_from"
-            self.line(f"    {result}.value.data={allocate}({arena}, {capacity} * sizeof({element}));")
+            alignment = self.heap_alignment(ty.elem)
+            size = f"{capacity} * sizeof({element})"
+            if alignment:
+                # The system allocator gives nothing for an empty request, an arena a header.
+                size = f"{size} + {alignment}" if name == "arena_reserve" else f"(({arena} || {capacity}) ? {size} + {alignment} : 0)"
+            self.line(f"    {result}.value.data={self.aligned_block(f'{allocate}({arena}, {size})', alignment)};")
             empty = f" || (!{arena} && !{capacity})" if name.startswith("allocator_") else ""
             self.line(f"if (!({result}.value.data{empty})) {{ {self.failure(result, ty, 'allocation failed')} }}")
             self.line(f"else {{ {result}.value.capacity={capacity}; }}")
@@ -2126,7 +2133,12 @@ class CBackend(NativeBoundsFacts):
             self.indent-=1; self.line("} else {"); self.indent+=1
             self.line(f"{result}.value.len={length}; {result}.value.capacity={length};")
             allocate = f"uni_allocate_from({provider}, " if provider else "uni_allocate("
-            self.line(f"{result}.value.data={allocate}{length} * sizeof({self.ctype(element)}));")
+            alignment = self.heap_alignment(ty.elem)
+            size = f"{length} * sizeof({self.ctype(element)})"
+            if alignment:
+                wanted = f"({provider} || {length})" if provider else length
+                size = f"({wanted} ? {size} + {alignment} : 0)"
+            self.line(f"{result}.value.data={self.aligned_block(f'{allocate}{size})', alignment)};")
             # An arena charges a header even for an empty block, so that growth stays in it.
             needed = f"({provider} || {length})" if provider else length
             self.line(f"if ({needed} && !{result}.value.data) {{ {self.failure(result, ty, 'allocation failed')} }}")
@@ -2308,7 +2320,9 @@ class CBackend(NativeBoundsFacts):
         self.line(f"if ({length}) {{")
         self.indent += 1
         self.line(f"if ({length} <= UNI_ALLOCATION_LIMIT / sizeof({element}))")
-        self.line(f"    {result}.value.data = uni_allocate({length} * sizeof({element}));")
+        alignment = self.heap_alignment(ty.elem)
+        size = f"{length} * sizeof({element})" + (f" + {alignment}" if alignment else "")
+        self.line(f"    {result}.value.data = {self.aligned_block(f'uni_allocate({size})', alignment)};")
         self.line(f"if ({result}.value.data) {{ {result}.value.capacity = {length}; }}")
         self.line(f"else {{ {self.failure(result, ty, 'allocation failed')} }}")
         self.indent -= 1
@@ -2316,7 +2330,29 @@ class CBackend(NativeBoundsFacts):
         return result
     def enlarge_buffer(self, buffer, element, needed):
         """Give buffer room for needed elements and open the block that runs when there is none."""
-        self.line(f"if (!uni_enlarge(&{buffer}, {needed}, sizeof({self.ctype(element)}))) {{")
+        buffer_type = Ty("buffer", element)
+        alignment = self.heap_alignment(buffer_type)
+        if not alignment:
+            self.line(f"if (!uni_enlarge(&{buffer}, {needed}, sizeof({self.ctype(element)}))) {{")
+            return
+        # uni_enlarge knows no alignment: this follows its steps with an aligned block.
+        ctype = self.ctype(element)
+        limit = f"(UNI_ALLOCATION_LIMIT / sizeof({ctype}))"
+        grown, wider, fresh = self.fresh("grown"), self.fresh("wider"), self.fresh("fresh")
+        self.line(f"int {grown} = 0;")
+        self.line(f"if ({needed} <= {limit}) {{")
+        self.indent += 1
+        self.line(f"uni_u64 {wider} = {buffer}.capacity <= {limit} / 2 ? {buffer}.capacity * 2 : {limit};")
+        self.line(f"{ctype} *{fresh} = {wider} > {needed} ? {self.buffer_allocation(buffer, wider, ctype, buffer_type)} : 0;")
+        self.line(f"if (!{fresh}) {{ {wider} = {needed}; {fresh} = {self.buffer_allocation(buffer, needed, ctype, buffer_type)}; }}")
+        self.line(f"if ({fresh}) {{")
+        self.line(f"    if ({buffer}.len) memcpy({fresh}, {buffer}.data, {buffer}.len * sizeof({ctype}));")
+        self.line(f"    uni_release({self.block_of(f'{buffer}.data', alignment)});")
+        self.line(f"    {buffer}.data = {fresh}; {buffer}.capacity = {wider}; {grown} = 1;")
+        self.line("}")
+        self.indent -= 1
+        self.line("}")
+        self.line(f"if (!{grown}) {{")
     def push_buffer(self, ty, destination, item, full="allocation failed"):
         buffer = self.fresh("buffer")
         place = self.place(destination)
@@ -2407,7 +2443,7 @@ class CBackend(NativeBoundsFacts):
         fresh = self.fresh("fresh")
         self.line(f"{element} *{fresh} = 0;")
         self.line(f"if ({capacity} <= UNI_ALLOCATION_LIMIT / sizeof({element}))")
-        allocation = f"uni_allocate_like({buffer}.data, {capacity} * sizeof({element}))" if self.arena_enabled else f"uni_allocate({capacity} * sizeof({element}))"
+        allocation = self.buffer_allocation(buffer, capacity, element, buffer_type)
         self.line(f"    {fresh} = {allocation};")
         self.line(f"if (!{fresh}) {{")
         self.indent += 1
@@ -2419,7 +2455,7 @@ class CBackend(NativeBoundsFacts):
         self.line(f"{element} *{old} = {buffer}.data;")
         self.line(f"if ({buffer}.len) memcpy({fresh}, {old}, {buffer}.len * sizeof({element}));")
         self.line(f"{buffer}.data = {fresh}; {buffer}.capacity = {capacity};")
-        self.line(f"uni_release({old});")
+        self.line(f"uni_release({self.block_of(old, self.heap_alignment(buffer_type))});")
         self.indent -= 1
         self.line("}")
         self.indent -= 1
@@ -2457,6 +2493,28 @@ class CBackend(NativeBoundsFacts):
         self.line(f"    {buffer}.len += {count};")
         self.line("}")
         return result
+    aligned_records = None  # whether a record has an align(N) field, found at the first heap_alignment
+    def heap_alignment(self, buffer_type):
+        """The alignment above 16 that the heap block of a buffer type needs, or 0."""
+        if self.aligned_records is None:
+            from crank_lang.frontend.field_alignment import records_align_fields
+            self.aligned_records = records_align_fields(self.ir.records)
+        if not self.aligned_records or buffer_type.name != "buffer": return 0
+        from crank_lang.frontend.field_alignment import heap_alignment
+        return heap_alignment(buffer_type.elem, self.ir.records)
+    @staticmethod
+    def aligned_block(allocation, alignment):
+        return f"uni_align_block({allocation}, {alignment})" if alignment else allocation
+    @staticmethod
+    def block_of(data, alignment):
+        return f"uni_block_of({data})" if alignment else data
+    def buffer_allocation(self, buffer, capacity, element, buffer_type):
+        """A larger block for a growing buffer, in the domain of its present one."""
+        alignment = self.heap_alignment(buffer_type)
+        size = f"{capacity} * sizeof({element})" + (f" + {alignment}" if alignment else "")
+        if self.arena_enabled: allocation = f"uni_allocate_like({self.block_of(f'{buffer}.data', alignment)}, {size})"
+        else: allocation = f"uni_allocate({size})"
+        return self.aligned_block(allocation, alignment)
     def append_buffer(self, ty, destination, operand):
         buffer_type = self.ty(destination)
         buffer = self.capture_place(self.place(destination), buffer_type, "buffer")
@@ -2508,7 +2566,7 @@ class CBackend(NativeBoundsFacts):
                 self.line(f"uni_arena_destroy({value});")
                 self.zero(value, plan.ty)
             elif isinstance(action, ReleaseBuffer):
-                self.line(f"uni_release(({value}).data);")
+                self.line(f"uni_release({self.block_of(f'({value}).data', self.heap_alignment(plan.ty))});")
                 self.zero(value, plan.ty)
             elif isinstance(action, OnSuccess):
                 self.line(f"if (!({value}).failed) {{"); self.indent += 1
