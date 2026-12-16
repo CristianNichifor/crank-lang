@@ -85,7 +85,7 @@ error Error { include mem.Error, include mem.ArenaError }
 
             fn bounded(clock:time.Clock)->Error!void {
                 try task_scope tasks=task.scope(task.sequential(),task.Policy.fail_fast) {
-                    time.cancel_after(tasks,clock,1000)
+                    time.cancel_after(tasks, clock, time.from_nanos(1000))
                 }
             }
             fn far() {near()}

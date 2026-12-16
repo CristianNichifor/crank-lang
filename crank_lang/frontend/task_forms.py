@@ -11,7 +11,7 @@ from copy import deepcopy
 
 from crank_lang.frontend.closures import is_ref_fn_param
 from crank_lang.frontend.error_handlers import _bundled_module
-from crank_lang.frontend.frontend import BOOL, NUMBERS, NUMERIC_INTRINSICS, TASK_CANCEL, TASK_EXECUTOR, TIME_CLOCK, Fault, Node, Ty, is_host
+from crank_lang.frontend.frontend import BOOL, NUMBERS, NUMERIC_INTRINSICS, TASK_CANCEL, TASK_EXECUTOR, TIME_CLOCK, TIME_DURATION, TIME_INSTANT, Fault, Node, Ty, is_host
 
 CANCELLED = "task cancelled"
 DEADLINE = "deadline exceeded"
@@ -135,6 +135,9 @@ def _task_member(node, member):
 
 def _task_call(node, member, count):
     return node.kind == "call" and len(node.children) == count + 1 and _task_member(node.children[0], member)
+
+
+_TIME_UNITS = {"nanos": 1, "millis": 1_000_000, "seconds": 1_000_000_000}  # nanoseconds in one
 
 
 def _time_call(node, member, count):
@@ -593,8 +596,38 @@ class _Rewriter:
             Node("cast", t, None, [Node("literal", t, value)], {"type": TIME_CLOCK, "task_internal": True})])])
         return Node("call", token, children=[Node("name", token, name)])
 
+    def instant(self, token, clock):
+        """time.now(clock) -> time.Instant: a reading of the clock."""
+        I64 = Ty("i64")
+        name = self.helper("__time_instant_now", [("clock", TIME_CLOCK)], TIME_INSTANT, lambda t: [
+            Node("bind", t, "nanos", [self.now(t, Node("name", t, "clock"))], {"mutable": False, "type": I64}),
+            Node("return", t, children=[Node("cast", t, None, [Node("name", t, "nanos")], {"type": TIME_INSTANT, "task_internal": True})])])
+        return Node("call", token, children=[Node("name", token, name), clock])
+
+    def duration_from(self, token, unit, count):
+        """time.from_nanos, from_millis, from_seconds(count: i64) -> time.Duration; a span past the i64 range of nanoseconds traps."""
+        I64 = Ty("i64")
+        def body(t):
+            nanos = Node("name", t, "count")
+            if _TIME_UNITS[unit] != 1: nanos = Node("binary", t, "*", [nanos, Node("literal", t, _TIME_UNITS[unit])])
+            return [Node("bind", t, "nanos", [nanos], {"mutable": False, "type": I64}),
+                    Node("return", t, children=[Node("cast", t, None, [Node("name", t, "nanos")], {"type": TIME_DURATION, "task_internal": True})])]
+        name = self.helper(f"__time_duration_from_{unit}", [("count", I64)], TIME_DURATION, body)
+        return Node("call", token, children=[Node("name", token, name), count])
+
+    def duration_as(self, token, unit, span):
+        """time.as_nanos, as_millis, as_seconds(span: time.Duration) -> i64, truncated toward zero."""
+        I64 = Ty("i64")
+        def body(t):
+            nanos = Node("cast", t, None, [Node("name", t, "span")], {"type": I64, "task_internal": True})
+            if _TIME_UNITS[unit] == 1: return [Node("return", t, children=[nanos])]
+            return [Node("bind", t, "nanos", [nanos], {"mutable": False, "type": I64}),
+                    Node("return", t, children=[Node("binary", t, "/", [Node("name", t, "nanos"), Node("literal", t, _TIME_UNITS[unit])])])]
+        name = self.helper(f"__time_duration_as_{unit}", [("span", TIME_DURATION)], I64, body)
+        return Node("call", token, children=[Node("name", token, name), span])
+
     def now(self, token, clock):
-        """time.now(clock) -> i64: monotonic nanoseconds of the host clock; the test clock always reads 0."""
+        """The clock as i64 inside this module: monotonic nanoseconds of the host clock; the test clock always reads 0."""
         def body(t):
             raw = Node("cast", t, None, [Node("name", t, "clock")], {"type": Ty("u8"), "task_internal": True})
             host = Node("call", t, children=[Node("name", t, "__time_monotonic_ns")])
@@ -640,27 +673,31 @@ class _Rewriter:
                         "Declare fn main(host: Host) and pass host; time.test_clock() needs no capability.")
         if _time_call(node, "monotonic", 1): return self.host_clock(token, self.expression(node.children[1], scope, top))
         if _time_call(node, "test_clock", 0): return self.clock(token, 0)
-        if _time_call(node, "now", 1): return self.now(token, self.expression(node.children[1], scope, top))
+        if _time_call(node, "now", 1): return self.instant(token, self.expression(node.children[1], scope, top))
+        for unit in _TIME_UNITS:
+            if _time_call(node, f"from_{unit}", 1): return self.duration_from(token, unit, self.expression(node.children[1], scope, top))
+            if _time_call(node, f"as_{unit}", 1): return self.duration_as(token, unit, self.expression(node.children[1], scope, top))
         if _time_call(node, "cancel_after", 3):
-            raise Fault("E309", "time.cancel_after(scope, clock, ns) is a statement at the top level of that scope's block", token)
+            raise Fault("E309", "time.cancel_after(scope, clock, span) is a statement at the top level of that scope's block", token)
         raise Fault("E309", f"time.{node.children[0].value} is not a function of this slice", token,
-                    "The time functions are time.monotonic(host), time.test_clock, time.now and time.cancel_after.")
+                    "The time functions are time.monotonic(host), time.test_clock, time.now, time.cancel_after, "
+                    "time.from_nanos, from_millis, from_seconds and time.as_nanos, as_millis, as_seconds.")
 
     def cancel_after(self, statement, scope, top):
-        """time.cancel_after(scope, clock, ns): later spawns and token reads see "deadline exceeded" once now >= start + ns."""
+        """time.cancel_after(scope, clock, span): later spawns and token reads see "deadline exceeded" once now >= start + span."""
         token = statement.token
         call = statement.children[0]
         named = call.children[1]
         if scope is None or named.kind != "name" or not scope.owns(named.value) or named.value in scope.handles:
             raise Fault("E300", "time.cancel_after names a task scope in lexical scope", token)
         if named.value != scope.name or not top:
-            raise Fault("E309", "time.cancel_after(scope, clock, ns) is a statement at the top level of that scope's block", token)
+            raise Fault("E309", "time.cancel_after(scope, clock, span) is a statement at the top level of that scope's block", token)
         if scope.deadline is not None:
             raise Fault("E309", "This slice sets one deadline per task scope", token)
         self.count += 1
         names = (f"__task_clock_{self.count}", f"__task_deadline_{self.count}", f"__task_expired_{self.count}", f"__task_live_{self.count}")
         clock = self.expression(call.children[2], scope, top)
-        span = self.expression(call.children[3], scope, top)
+        span = self.duration_as(token, "nanos", self.expression(call.children[3], scope, top))
         bind = lambda name, value, mutable=False: Node("bind", token, name, [value], {"mutable": mutable, "type": None, "task_follow_up": True})
         start = Node("binary", token, "+", [self.now(token, Node("name", token, names[0])), span])
         first = bind(names[0], clock)

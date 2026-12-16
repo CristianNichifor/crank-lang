@@ -263,7 +263,7 @@ class ModuleStoreTests(unittest.TestCase):
         self.write("crank.toml", "[collections]\nlib = \"lib\"\n[permissions]\nproject = [\"clock\"]\nlib = []\n")
         (self.folder / "lib").mkdir()
         self.write("lib/work.crk", "pub error Error { include task.Error }\npub fn work(cancel: task.Cancel) -> Error!void { try task.check(cancel) }\n")
-        deadline = "time.cancel_after(tasks, time.monotonic(host), 1000)"
+        deadline = "time.cancel_after(tasks, time.monotonic(host), time.from_nanos(1000))"
         for line in (deadline, ""):
             self.write("main.crk", "import \"lib:work\"\nfn main(host: Host) -> work.Error!void {\n"
                        "    try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {\n"
@@ -279,7 +279,7 @@ class ModuleStoreTests(unittest.TestCase):
         self.write("lib/work.crk", "pub error Error { include task.Error }\npub fn work() -> Error!void {}\n")
         self.write("main.crk", "import \"lib:work\"\nfn main(host: Host) -> work.Error!void {\n"
                    "    try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {\n"
-                   "        time.cancel_after(tasks, time.monotonic(host), 1000)\n        let cancel = task.cancel_token(tasks)\n"
+                   "        time.cancel_after(tasks, time.monotonic(host), time.from_nanos(1000))\n        let cancel = task.cancel_token(tasks)\n"
                    "        try task.check(cancel)\n        let a = try spawn tasks, work.work()\n    }\n}\n")
         found = self.store.check()
         self.assertEqual(shown(found.diagnostics), whole(self.folder / "main.crk"))

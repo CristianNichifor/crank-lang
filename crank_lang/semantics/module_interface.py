@@ -180,7 +180,7 @@ class Interface(PlainData):
 def written(ty):
     """A type as text. str() leaves out a size that no type of the language has today."""
     sized = {"array", "buffer", "error", "fn"}
-    plain = ty.name in sized or ty.size in (None, "id", "task.Cancel", "task.Executor", "time.Clock")
+    plain = ty.name in sized or ty.size in (None, "id", "task.Cancel", "task.Executor", "time.Clock", "time.Instant", "time.Duration")
     return str(ty) if plain else repr(ty)
 
 

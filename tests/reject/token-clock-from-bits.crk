@@ -2,5 +2,5 @@
 // The bits of a test clock are not a host clock.
 fn main() {
     let clock = int.leading_zeros(time.test_clock())
-    print(time.now(clock))
+    print(time.now(clock) == time.now(clock))
 }

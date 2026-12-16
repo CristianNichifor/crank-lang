@@ -41,7 +41,7 @@ NAMES = {
     'args': (IDLE, 'import "base:mem"\nimport "core:host" as core_host\nerror Error { include core_host.Error, include mem.ArenaError }\nfn main(host: Host) -> Error!void {\nmut heap = system_allocator()\nmut space = try arena(mut heap, 4096)\nlet t = try os.args(host, mut space)\n}\n', 'project'),
     'env': (IDLE, 'import "base:mem"\nimport "core:host" as core_host\nerror Error { include core_host.Error, include mem.ArenaError }\nfn main(host: Host) -> Error!void {\nmut heap = system_allocator()\nmut space = try arena(mut heap, 4096)\nlet t = try os.env(host, mut space, "A")\n}\n', 'project'),
     'clock': (IDLE, 'error Error { include task.Error }\nfn act(clock: time.Clock) -> Error!void {\ntry task_scope tasks = task.scope(task.sequential(), task.Policy.fail_fast) {\n'
-                    'time.cancel_after(tasks, clock, 1000)\n}\n}\nfn main(host: Host) -> Error!void { try act(time.monotonic(host)) }\n', 'project'),
+                    'time.cancel_after(tasks, clock, time.from_nanos(1000))\n}\n}\nfn main(host: Host) -> Error!void { try act(time.monotonic(host)) }\n', 'project'),
     'threads': (IDLE, 'error Error { include task.Error }\nfn act(executor: task.Executor) -> Error!void {\ntry task_scope tasks = task.scope(executor, task.Policy.fail_fast) {}\n}\n'
                       'fn main(host: Host) -> Error!void { try act(task.parallel(host)) }\n', 'project'),
     'extern': ('extern "C" fn c_work() -> i32;\npub fn act() {\nunsafe { c_work() }\n}\n', CALL, 'lib'),
@@ -248,7 +248,7 @@ class PermissionsTests(unittest.TestCase):
         self.program('pub error Error { include task.Error }\npub fn act(cancel: task.Cancel) -> Error!void { try task.check(cancel) }\n',
                      'error Error { include lib.Error }\nfn main(host: Host) -> Error!void {\nlet clock = time.monotonic(host)\n'
                      'try task_scope tasks = task.scope(task.sequential(), task.Policy.fail_fast) {\n'
-                     'time.cancel_after(tasks, clock, 1000000000)\nlet cancel = task.cancel_token(tasks)\n'
+                     'time.cancel_after(tasks, clock, time.from_nanos(1000000000))\nlet cancel = task.cancel_token(tasks)\n'
                      'let a = try spawn tasks, lib.act(cancel)\n}\n}\n')
         self.limit(project=['clock'], lib=[])
         self.assertIn('lib uses clock', self.fault().message)

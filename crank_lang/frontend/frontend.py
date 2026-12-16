@@ -229,7 +229,7 @@ class Ty:
         if self.name == "slice": return f"[]{self.elem}"
         if self.name == "buffer": return f"{'Slab' if self.size == 'slab' else 'Buffer'}({self.elem})"
         if self.size == "id": return f"Id({self.elem})"
-        if self.size in {"task.Cancel", "task.Executor", "time.Clock"}: return self.size
+        if self.size in {"task.Cancel", "task.Executor", "time.Clock", "time.Instant", "time.Duration"}: return self.size
         if self.name == "error": return f"{self.size or ''}!{self.elem}"
         if self.name == "ref": return f"ref {self.elem}"
         if self.name == "fn" and self.size == "own": return f"own fn({', '.join(map(str, self.args))})" + ("" if self.elem == VOID else f" -> {self.elem}")
@@ -247,6 +247,10 @@ BOOL = Ty("bool")
 TASK_CANCEL = Ty("i64", None, "task.Cancel")
 # time.Clock: a u8 at run time (0 test clock reading 0, 1 host monotonic), nominal.
 TIME_CLOCK = Ty("u8", None, "time.Clock")
+# time.Instant: a reading of a time.Clock, an i64 of nanoseconds at run time, nominal. Only time.now makes one.
+TIME_INSTANT = Ty("i64", None, "time.Instant")
+# time.Duration: a span between two instants, an i64 of nanoseconds at run time, nominal.
+TIME_DURATION = Ty("i64", None, "time.Duration")
 # task.Executor: a u8 at run time (0 runs tasks on the caller, 1 may use the thread pool), nominal.
 TASK_EXECUTOR = Ty("u8", None, "task.Executor")
 # The types that are numbers at run time and names in the checker: a value comes only from the
@@ -257,11 +261,28 @@ TOKEN_NUMBERS = {
     "task.Cancel": ("E103", "task.Cancel is not a number: a token comes only from task.cancel_token or task.never_cancelled"),
     "time.Clock": ("E103", "time.Clock is not a number: a clock comes only from time.monotonic(host) or time.test_clock"),
     "task.Executor": ("E103", "task.Executor is not a number: an executor comes only from task.sequential() or task.parallel(host)"),
+    "time.Instant": ("E103", "time.Instant is not a number: an instant comes only from time.now(clock); subtract two for a time.Duration"),
+    "time.Duration": ("E103", "time.Duration is not a number: make one with time.from_nanos, time.from_millis or time.from_seconds and read it with time.as_nanos"),
 }
+_TIME_ORDERING = frozenset({"<", "<=", ">", ">="})
+
+
+def time_arithmetic(operator, left, right):
+    """The type of left operator right when the operator is one that time.Instant and time.Duration have, else None.
+
+    Instant - Instant = Duration, Instant +/- Duration = Instant, Duration + Instant = Instant, Duration +/- Duration = Duration.
+    """
+    if operator == "-":
+        if left == TIME_INSTANT: return TIME_DURATION if right == TIME_INSTANT else TIME_INSTANT if right == TIME_DURATION else None
+        return TIME_DURATION if left == right == TIME_DURATION else None
+    if operator == "+":
+        if left == TIME_DURATION: return right if right in (TIME_INSTANT, TIME_DURATION) else None
+        return TIME_INSTANT if left == TIME_INSTANT and right == TIME_DURATION else None
+    return None
 
 
 def is_token(ty):
-    """True for a number type whose values only its own module makes: Id, task.Cancel, time.Clock, task.Executor."""
+    """True for a number type whose values only its own module makes: Id, task.Cancel, time.Clock, time.Instant, time.Duration, task.Executor."""
     return ty.size is not None and ty.size in TOKEN_NUMBERS
 
 
@@ -1441,10 +1462,12 @@ class Parser:
             return Ty(f"int.{kind}({element})")
         if name == "time" and self.accept("."):
             member = self.ident()
-            if member.text != "Clock":
-                raise Fault("E309", f"time.{member.text} is not a type of this slice", member, "The time type is time.Clock.")
+            time_types = {"Clock": TIME_CLOCK, "Instant": TIME_INSTANT, "Duration": TIME_DURATION}
+            if member.text not in time_types:
+                raise Fault("E309", f"time.{member.text} is not a type of this slice", member,
+                            "The time types are time.Clock, time.Instant and time.Duration.")
             _TASK_FORMS_PARSED[0] = True
-            return TIME_CLOCK
+            return time_types[member.text]
         if qualified and self.tokens[self.pos].text == "." and name != "Buffer":
             # namespace.Type, bound by a collection import (docs/reference/collections.md),
             # or T.Item, an associated type of a type parameter.
@@ -3037,7 +3060,7 @@ class Checker(ViewTypes):
                 start = next((scope[node.value].literal_start for scope in reversed(self.scopes) if node.value in scope), None)
                 if start is not None:
                     hint = f"Two literals count in usize. Write {start} as {want} in the range of {node.value} to count in {want}."
-            nominal = lambda ty: ty.size if ty in {TASK_CANCEL, TASK_EXECUTOR, TIME_CLOCK} else ty
+            nominal = lambda ty: ty.size if ty in {TASK_CANCEL, TASK_EXECUTOR, TIME_CLOCK, TIME_INSTANT, TIME_DURATION} else ty
             expected, found = self.distinct_names(nominal(want), nominal(got))
             self.fail("E103", f"Expected {expected}, found {found}", node, hint)
     def distinct_names(self, *types):
@@ -4297,7 +4320,9 @@ class Checker(ViewTypes):
                 bt = n.value not in {"catch", "and", "or"} and not literal_arithmetic(a) and self.typed_constant(b, at.elem if at.name == "ref" else at) or self.expr(b)
             if n.value != "catch":
                 at = self.read_through(a, at); bt = self.read_through(b, bt)
-                if n.value in {"==", "!="}:
+                timed = time_arithmetic(n.value, at, bt)
+                if timed is not None: return timed
+                if n.value in {"==", "!="} or n.value in _TIME_ORDERING and at == bt and at in (TIME_INSTANT, TIME_DURATION):
                     if self.distinct:
                         self.reject_distinct_operand(at, n, n.value); self.reject_distinct_operand(bt, n, n.value)
                 elif self.distinct or at.size is not None or bt.size is not None:
