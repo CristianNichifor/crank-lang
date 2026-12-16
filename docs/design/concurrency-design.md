@@ -545,6 +545,15 @@ submits a batch of consecutive spawns, whose records are locals of the caller:
 - The caller never runs beside its tasks: any statement that is not a spawn first
   waits for the batch.
 
+There is no `thread.pool` API: the executor is `task.parallel(host)` and the
+thread count is `--threads`. The nested-scope slice adds one benchmark, many tiny
+tasks on all cores. If time per task grows steeply with cores, the central queue
+is the bottleneck, and a signal-tree executor may be offered as a second
+executor behind the same `task_scope` interface. Nothing is built before that
+number. A cache-line padded type later needs a field alignment attribute; it
+takes any power of two, not a fixed 64, because adjacent-line prefetchers need
+128 bytes of separation.
+
 Not built, and open: tasks that print or do I/O on threads, nested parallel scopes,
 the million-task and `par-checksum` measurements of the C4 row, and everything
 for Wasm (C6), where tasks stay sequential.
