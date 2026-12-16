@@ -44,6 +44,10 @@ GATED_KEYS = ('unified-release',)
 # by more than 0.1% against base fails the job. Cache misses and branch
 # mispredicts are reported only: they follow the simulated model, not the code.
 MAX_INSTRUCTION_INCREASE = 0.001
+# The owner's starter bar (docs/status/completeness.md section 5): the Crank release
+# build of a workload named here may execute at most this many times the instructions
+# of its own C port, both counted on the candidate. Other workloads are report only.
+MAX_C_RATIO = {'kv': Fraction(5, 4)}
 # A rise the owner accepts, tied to one base commit; the limit itself stays.
 ACCEPTED = 'benchmarks/cachegrind/accepted.txt'
 ACCEPTED_LINE = re.compile(r'(\d+(?:\.\d+)?)% \[([^\s/\]]+)/([^\s/\]]+) ([0-9a-f]{40})\] (\S.*)')
@@ -199,6 +203,32 @@ def gate_message(offenders, max_increase=MAX_INSTRUCTION_INCREASE):
     return '\n'.join(lines)
 
 
+def against_c(results, limits=MAX_C_RATIO):
+    """Rows (workload, crank, c, ratio, limit or None, failed) of the candidate builds against their C ports.
+
+    results maps workload -> key -> {'base': metrics, 'candidate': metrics}.
+    crank > c * limit fails, compared exactly; a workload without a limit never fails.
+    """
+    rows = []
+    for workload, builds in results.items():
+        if 'unified-release' not in builds or 'c' not in builds:
+            continue
+        crank = builds['unified-release']['candidate']['instructions']
+        c = builds['c']['candidate']['instructions']
+        limit = limits.get(workload)
+        rows.append((workload, crank, c, ratio(c, crank), limit, limit is not None and crank > c * limit))
+    return rows
+
+
+def against_c_message(rows):
+    failed = [row for row in rows if row[5]]
+    lines = [f'Cachegrind gate: the Crank release build executed more than its limit times the '
+             f'instructions of its C port in {len(failed)} program(s):']
+    for workload, crank, c, measured, limit, _ in failed:
+        lines.append(f'  {workload}: {crank:,} against {c:,} ({measured:.4f}x, limit {float(limit):.2f}x)')
+    return '\n'.join(lines)
+
+
 def run_cachegrind(root, workload, key, expected, out):
     out.mkdir(parents=True, exist_ok=True)
     data = out / f'{workload}.{key}.cachegrind.out'
@@ -240,7 +270,6 @@ def cachegrind(args):
                                           f"({ratio(result['base'][m], result['candidate'][m]):.4f}x)"
                                           for m in metrics)))
             print(f'cachegrind {workload}/{key} done', flush=True)
-    (args.out / 'cachegrind.json').write_text(json.dumps(report, indent=2) + '\n')
     lines = ['## Cachegrind: base -> candidate (deterministic)', '',
              f"Input size {candidate['size']}; simulated caches {' '.join(CACHES)}.", '',
              '| Program | Build | Instructions | D1 misses | LL misses | Branch mispredicts |',
@@ -248,7 +277,7 @@ def cachegrind(args):
     lines += ['| ' + ' | '.join(row) + ' |' for row in rows]
     offenders = gate(report['results'], args.max_instruction_increase, accepted=accepted)
     lines += ['', f"Gate: Crank release instructions may rise at most {args.max_instruction_increase:.1%}; "
-              'C ports are controls and misses/mispredicts are report only. '
+              'C ports are never gated against their base, and misses/mispredicts are report only. '
               + ('**FAILED**' if offenders else 'passed') + '.']
     if accepted:
         lines += ['', f'Rises accepted for this base ({ACCEPTED}):', '']
@@ -259,10 +288,25 @@ def cachegrind(args):
             lines.append(f'- {line} (measured {measured})')
     if offenders:
         lines += ['', '```', gate_message(offenders, args.max_instruction_increase), '```']
+    c_rows = against_c(report['results'])
+    report['against_c'] = {workload: {'unified-release': crank, 'c': c, 'ratio': measured,
+                                      'limit': float(limit) if limit is not None else None, 'failed': failed}
+                           for workload, crank, c, measured, limit, failed in c_rows}
+    c_failed = any(row[5] for row in c_rows)
+    lines += ['', '## Cachegrind: candidate against its C port', '',
+              '| Program | Crank instructions | C instructions | Crank / C | Limit |',
+              '| --- | ---: | ---: | ---: | ---: |']
+    lines += [f"| {workload} | {crank:,} | {c:,} | {measured:.4f}x | "
+              + (f"{float(limit):.2f}x{' **FAILED**' if failed else ''}" if limit is not None else 'report only') + ' |'
+              for workload, crank, c, measured, limit, failed in c_rows]
+    if c_failed:
+        lines += ['', '```', against_c_message(c_rows), '```']
+    (args.out / 'cachegrind.json').write_text(json.dumps(report, indent=2) + '\n')
     (args.out / 'cachegrind.md').write_text('\n'.join(lines) + '\n')
     print('\n'.join(lines))
-    if offenders:
-        raise SystemExit(gate_message(offenders, args.max_instruction_increase))
+    if offenders or c_failed:
+        raise SystemExit('\n'.join(([gate_message(offenders, args.max_instruction_increase)] if offenders else [])
+                                   + ([against_c_message(c_rows)] if c_failed else [])))
 
 
 def run_once(program, input_path, root=None, entry=None):
