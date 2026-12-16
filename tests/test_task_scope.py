@@ -1,6 +1,7 @@
 """Slice C1 of docs/design/concurrency-design.md on the four backends."""
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -424,6 +425,23 @@ fn main(host: Host) {
                 done = self.sanitized(native)
                 self.assertNotIn("ThreadSanitizer", done.stderr)
                 self.assertEqual(done.stdout.splitlines(), [expected])
+
+    def test_a_spin_on_a_shared_cell_ends(self):
+        """A release build may not hoist the load out of the loop of a task that waits for another's store:
+        a ref to a cell is no promise that it does not change. A hoisted load spins until the timeout.
+        Link-time optimization inlines the load into the loop; a plain read there hangs, checked by hand."""
+        fixture = ROOT / "tests" / "pass" / "shared-cell-spin.crk"
+        self.agree(fixture, ["true"])
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder) / "spin.crk"
+            source.write_text(fixture.read_text().replace("const ROUNDS: i64 = 1000\n", "const ROUNDS: i64 = 50000000\n"))
+            if shutil.which("ld.lld") is None: self.skipTest("no ld.lld for thin LTO")
+            native = build(source, Path(folder) / "threaded", "--target", "native", "--release", "--native-lto", "thin",
+                           "--threads", "4")
+            text = "".join(p.read_text() for p in (native / ".native-cache").glob("*.c"))
+            self.assertIn("uni_task_group(u_task_group", text)
+            done = subprocess.run([str(native / "program")], capture_output=True, text=True, timeout=30)
+            self.assertEqual(done.stdout.splitlines(), ["true"])
 
     def test_a_plain_counter_on_two_threads_is_reported(self):
         """The control of the test above: without it a silent ThreadSanitizer proves nothing.
