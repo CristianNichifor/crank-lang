@@ -87,6 +87,8 @@ SINGLE_CALL_INLINE_NODES = 120
 # Largest leaf body, in emitted C lines, copied into the native units that call
 # it so they can inline it.
 NATIVE_HEADER_INLINE_LINES = 200
+# The C stack of a Clang Wasm module. wasm-ld would give 64 KiB.
+CLANG_WASM_STACK_BYTES = 1 << 20
 C_IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 # What C exports and records need of stddef.h and stdint.h: a freestanding unit includes no header (E721).
 FREESTANDING_C_TYPES = "\n".join([
@@ -3918,6 +3920,11 @@ def _build_artifacts(emitter, source, manifest, compiler, output, target, optimi
         wasm_command = [str(Path(compiler).absolute()), *common[1:-1], cfile.name, DEBUG_FOLDER, "--target=wasm32", "-ffreestanding", "-fno-builtin", "-nostdlib",
                         "-Wl,--no-entry", "-Wl,--export-memory",
                         *(f'-Wl,--export={v["symbol"]}' for v in manifest.values() if "c_export" not in v)]
+        # wasm-ld's default stack is 64 KiB, which an unoptimized build exhausts after
+        # 20 calls that pass [200]i32 by value; the other backends finish that program.
+        # An exact page count (--wasm-memory-pages) keeps the default: 2 pages must still link.
+        stack_bytes = CLANG_WASM_STACK_BYTES if wasm_memory_pages is None else WASM_PAGE_BYTES
+        wasm_command.extend([f"-Wl,-z,stack-size={stack_bytes}", f"-DUNI_WASM_STACK_BYTES={stack_bytes}"])
         if emitter.trap_reports and not emitter.release_reports:
             # crank_trap_report tells an exhausted stack by its place at address 0.
             wasm_command.append("-Wl,--stack-first")

@@ -17,6 +17,18 @@ from crank_lang.backends.direct_wasm.direct_wasm import build as build_direct
 from crank_lang.frontend.frontend import Fault
 from crank_lang.interpreter.runtime import CALL_DEPTH, Interpreter
 
+WIDE_ARGUMENTS = """fn deep(a: [200]i32, n: i32) -> i32 {
+    if n == 0 { return a[7] }
+    mut b = a
+    b[7] = a[7] + n
+    return deep(b, n - 1) + b[3]
+}
+
+fn main() {
+    let a = [200]i32 { repeat 1 }
+    print(deep(a, 20))
+}
+"""
 WASM_CALL = ["node", ROOT / "runtime/js/wasm-call.mjs"]
 REPORT = re.compile(r"^(.*:\d+:\d+): error\[(R\d+)\]: (.*)$", re.M)
 
@@ -130,6 +142,20 @@ class TrapReportTests(unittest.TestCase):
                 run = command([*WASM_CALL, directory, "__run"])
                 self.assertEqual((run.returncode, run.stdout, run.stderr),
                                  (1, b"start\n", b"error[R011]: Stack overflow\n"))
+
+    @unittest.skipUnless(shutil.which("node"), "Node required for Wasm")
+    def test_large_arguments_fit_the_wasm_stack(self):
+        # 20 calls that pass [200]i32 by value ended with R011 on Clang Wasm alone,
+        # under wasm-ld's 64 KiB stack (safety review, finding 5).
+        source = self.directory / "wide.crk"
+        source.write_text(WIDE_ARGUMENTS)
+        lines = []
+        Interpreter(checked(source), lines.append).run()
+        self.assertEqual(lines, ["231"])
+        for backend, directory in self.wasm_modules(source):
+            with self.subTest(backend=backend):
+                run = command([*WASM_CALL, directory, "__run"])
+                self.assertEqual((run.returncode, run.stdout, run.stderr), (0, b"231\n", b""))
 
     @unittest.skipUnless(shutil.which("node"), "Node required for Wasm")
     def test_engine_stack_exhaustion_is_r011(self):
