@@ -499,7 +499,7 @@ class Interpreter:
                             self.release_drop_temporaries(mark)
                         finally:
                             self.scopes, self.capabilities = previous_scopes, previous_capabilities
-                    # Temporaries of a return or try that left from this block end after its defers.
+                    # Temporaries of a return that left from this block end after its defers (a try ended them before).
                     self.release_drop_temporaries(exit_mark)
                     # Drop owners still live here (not moved, not dropped at last use) end now.
                     for cell, ty in reversed(self.drop_owners[-1]):
@@ -626,7 +626,7 @@ class Interpreter:
         else:
             mark = len(self.drop_temporaries)
             # Any exit leaves its temporaries to the enclosing block, which ends
-            # them after its defers, as on the compiled backends.
+            # them before its defers for a try and after them for a return, as on the compiled backends.
             self.execute_statement(n)
             self.release_drop_temporaries(mark)
         # Control-flow exits unwind through block(), whose defers must execute
@@ -640,8 +640,8 @@ class Interpreter:
         mark = len(self.drop_temporaries)
         result = self.expr(n)
         self.release_drop_temporaries(mark)
-        # Propagation skips this boundary and leaves cleanup to block() so defers
-        # still run before pending owners. Normal false evaluations clean here too.
+        # Propagation skips this boundary and leaves cleanup to block(), which ends
+        # the pending owners before its defers. Normal false evaluations clean here too.
         for identity, value in list(self.temporaries.items()):
             if identity not in pending and value.owner is scope and not value.bound:
                 self.release(value)

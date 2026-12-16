@@ -113,7 +113,8 @@ class Origins:
 
     def wait(self, node, roots):
         """A value with such a Drop, made or moved for a call, an operator or a literal, waits there for
-        the later parts. If one of them leaves through try, the value is destroyed after the defers."""
+        the later parts. If one of them leaves through try, the value is destroyed before the defers
+        (SPEC "Destruction order" rule 7); a return keeps it until after them, so both are covered."""
         if self.ir_drops and node.kind not in {"name", "member", "index", "slice", "enum_borrow", "deref", "static_table"} and not (
                 node.kind == "prefix" and node.value in {"ref", "mut"}) and self.drops_view(node.attrs["resolved"]):
             self.waiting = self.waiting | roots

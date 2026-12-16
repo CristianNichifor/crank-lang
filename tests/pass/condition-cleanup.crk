@@ -13,8 +13,9 @@ fn inspect_deferred(data: []u8) {
     assert(data[0] == 7)
 }
 
+// SPEC.md "Destruction order" rule 7: the pending buffer is gone when the defer runs.
 fn inspect_pending_deferred(data: []u8) {
-    assert(live_allocations() == 2)
+    assert(live_allocations() == 1)
     assert(data.len == 2)
     assert(data[0] == 7)
 }
@@ -102,7 +103,7 @@ test "later condition errors clean earlier pending owners" {
     assert((failing_condition() catch 0) == 0)
     assert(live_allocations() == 0)
 }
-test "later call errors run defers before pending owner cleanup" {
+test "later call errors clean pending owners before defers" {
     assert((failing_call() catch 0) == 0)
     assert(live_allocations() == 0)
 }
