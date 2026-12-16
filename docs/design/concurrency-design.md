@@ -287,7 +287,7 @@ it reuses binding origins and root exclusivity.
 | `Slab`, `Pool`, `Box` (default domain) | owners: `move` or `mut` lend | as the owner rows |
 | `Handle(T)` | copied; checked on every use | none |
 | `Id(T)` | only beside a lend of its slab in the same `spawn` | as the slab's lend |
-| Disjoint `mut` parts from `slices.chunks_mut(mut data, n)` iteration | each part lent to one task | the whole root is locked |
+| Disjoint `mut` parts made by the library, such as `views.split_mut` ([design](parallel-parts-design.md)) | each part lent to one task | the whole root is locked |
 
 The last four rows come from D4 and the registry's item 6 ("D4's type table
 has no rows for D2 and D3 types"). Disjoint mutation of one buffer is only by
@@ -544,6 +544,10 @@ submits a batch of consecutive spawns, whose records are locals of the caller:
   `join_all` is the policy for tasks that can fail and should run together.
 - The caller never runs beside its tasks: any statement that is not a spawn first
   waits for the batch.
+- A pooled task may open scopes of its own; their tasks go to the same queue, and a
+  waiter runs its own unstarted tasks, so nested scopes cannot deadlock.
+  `crank effects FILE` lists each spawn with the tasks beside it or the reason that
+  the caller runs it.
 
 There is no `thread.pool` API: the executor is `task.parallel(host)` and the
 thread count is `--threads`. The nested-scope slice adds one benchmark, many tiny
@@ -554,9 +558,9 @@ number. A cache-line padded type later needs a field alignment attribute; it
 takes any power of two, not a fixed 64, because adjacent-line prefetchers need
 128 bytes of separation.
 
-Not built, and open: tasks that print or do I/O on threads, nested parallel scopes,
-the million-task and `par-checksum` measurements of the C4 row, and everything
-for Wasm (C6), where tasks stay sequential.
+Not built, and open: tasks that print or do I/O on threads, the million-task and
+`par-checksum` measurements of the C4 row, and everything for Wasm (C6), where
+tasks stay sequential.
 
 The text below is the original proposal.
 

@@ -67,6 +67,7 @@ Decisions and proposals. A design can be ahead of the implementation.
 - [Cleanup design: one rule for destruction, defer and drop](design/cleanup-design.md)
 - [Closures design](design/closures-design.md)
 - [Concurrency: structured tasks and cancellation (phase 4 design)](design/concurrency-design.md)
+- [Parts of one slice for several tasks](design/parallel-parts-design.md)
 - [Concurrency lessons from Erlang/OTP and Go](design/concurrency-lessons.md)
 - [Design order, interface locks and diagnostic registry](design/design-order.md)
 - [Distinct types: zero-cost nominal wrappers (design)](design/distinct-types-design.md)
