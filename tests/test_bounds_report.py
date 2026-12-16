@@ -64,6 +64,62 @@ fn main() {
 }
 """
 
+COPIES = """module tests.bounds_report
+
+fn copy_proven(source: []u8, at: usize) -> u8 {
+    if at < source.len {
+        let j = at
+        return source[j]
+    }
+    return 0
+}
+
+fn copy_stepped(source: []u8, at: usize) -> u8 {
+    if at < source.len {
+        mut j = at
+        j += 1
+        return source[j]
+    }
+    return 0
+}
+
+fn original_stepped(source: []u8, at: usize) -> u8 {
+    mut i = at
+    if i < source.len {
+        let j = i
+        i += 5
+        return source[j] + source[i]
+    }
+    return 0
+}
+
+fn copied_in_a_branch(source: []u8, at: usize) -> u8 {
+    mut j: usize = 0
+    if at < source.len { j = at }
+    return source[j]
+}
+
+fn shifted(items: mut []u8) {
+    mut i: usize = 1
+    while i < items.len {
+        let held = items[i]
+        mut j = i
+        while j > 0 and held < items[j - 1] {
+            items[j] = items[j - 1]
+            j -= 1
+        }
+        items[j] = held
+        i += 1
+    }
+}
+
+fn main() {
+    mut text = [6]u8 {49, 50, 32, 51, 32, 52}
+    shifted(mut text)
+    print(copy_proven(text, 1), copy_stepped(text, 1), original_stepped(text, 0), copied_in_a_branch(text, 2))
+}
+"""
+
 
 class BoundsReportTests(unittest.TestCase):
     def report(self, *options, source=SOURCE):
@@ -101,6 +157,26 @@ class BoundsReportTests(unittest.TestCase):
         self.assertEqual([site for site in kept if 9 <= site[0] <= 13], [(10, 13), (10, 24), (11, 13)])
         # A slice the function rebinds has a length that changes: both of its reads stay checked.
         self.assertEqual([site for site in kept if site[0] >= 15], [(16, 13), (18, 17)])
+
+    def test_a_copied_index_keeps_the_facts_of_its_source(self):
+        done = self.report("--json", source=COPIES)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        report = json.loads(done.stdout)
+        # Kept: the copy after its own step, the source after its step, and a copy made in a
+        # branch that may not run. Removed: the plain copy, the copy whose source stepped
+        # later, and every access of the insertion loop through `mut j = i`.
+        self.assertEqual([(row["line"], row["column"]) for row in report["checks"]], [(15, 22), (25, 34), (33, 18)])
+        self.assertEqual((report["kept"], report["proven"]), (3, 7))
+
+    def test_the_program_with_copied_indexes_runs_alike_compiled(self):
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "program.crk"
+            path.write_text(COPIES)
+            for backend in ("interpreter", "native", "direct-wasm"):
+                with self.subTest(backend=backend):
+                    ran = subprocess.run([sys.executable, str(ROOT / "crank.py"), "run", str(path), "--backend", backend],
+                                         capture_output=True, text=True, cwd=folder)
+                    self.assertEqual(ran.stdout.splitlines()[:1], ["32 49 84 49"], ran.stdout + ran.stderr)
 
     def test_a_program_with_a_fault_reports_it_and_no_checks(self):
         done = self.report(source="module tests.bounds_report\nfn main() { missing() }\n")

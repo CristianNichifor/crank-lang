@@ -171,6 +171,9 @@ class NativeBoundsFacts:
             length = facts_rules.length_fact(n, self.stable_views) or facts_rules.sum_fact(n, kept)
             if length is not None and length[1] not in getattr(self, "address_taken", ()):
                 self.proven = self.proven | {length}
+            copied = facts_rules.copy_facts(n, kept)
+            if copied and next(iter(copied))[1] not in getattr(self, "address_taken", ()):
+                self.proven = self.proven | copied
             alias = facts_rules.remaining_alias(n, self.stable_views)
             if alias is not None:
                 self.remaining_views = {**self.remaining_views, n.attrs["binding"]: alias}

@@ -476,6 +476,33 @@ def only_lowers(node, key, address_taken):
     return not _writes(node, key, is_write)
 
 
+def copy_facts(node, proven):
+    """The facts of `i` restated for `j` when `node` is `let j = i`, `mut j = i` or `j = i`.
+
+    Right after the copy both usize names hold one value, so an upper bound
+    `i + k < view.len`, a limit `i < L` and a floor `i >= L` hold for `j`
+    too. Each new fact rests on `j` alone: a later write of `i` leaves it
+    true, a write of `j` drops it like any other fact. `proven` is what held
+    before `node` and still holds after it."""
+    if node.kind == "bind" and node.children and "binding" in node.attrs and not node.attrs.get("borrow_alias"):
+        target, value = node.attrs["binding"], node.children[0]
+    elif node.kind == "assign" and node.value == "=" and node.children[0].kind == "name":
+        target, value = node.children[0].attrs.get("binding"), node.children[1]
+    else:
+        return frozenset()
+    if target is None or value.kind != "name" or not proven:
+        return frozenset()
+    source = index_key(value)
+    if source is None or isinstance(source, tuple) or source == target:
+        return frozenset()
+    resolved = node.attrs.get("resolved") if node.kind == "bind" else node.children[0].attrs.get("resolved")
+    if resolved is None or resolved.name != "usize":
+        return frozenset()
+    return frozenset((fact[0], target, fact[2]) for fact in proven
+                     if len(fact) == 3 and fact[1] == source
+                     and (not isinstance(fact[0], tuple) or fact[0][0] in {"limit", "lower"}))
+
+
 def length_fact(node, views):
     """(view, i, -1) when `node` is `mut i = s.len` or `i = s.len` over a stable view."""
     if node.kind == "bind" and node.children and "binding" in node.attrs and not node.attrs.get("borrow_alias"):

@@ -15,7 +15,7 @@ from crank_lang.ir.bounds_facts import (bound_facts, remaining_alias, sure_index
                           may_write_index, view_index_proven, array_index_proven, exact_step,
                           stepped_facts, branch_facts, facts_after_statement,
                           call_result_facts, callee_result_bounds, call_index_proven, fact_survives, fact_written,
-                          length_fact, sum_fact, descriptor_untouched, loop_invariant_facts)
+                          length_fact, sum_fact, copy_facts, descriptor_untouched, loop_invariant_facts)
 from crank_lang.backends.shared.backend_sequence import plan_call, Parameter, StepKind
 from crank_lang.integer_types import INTEGER_TYPES, UNSIGNED_INTEGERS
 from crank_lang.backends.direct_wasm.wasm_abi import SCALARS, is_aggregate, value_type, signature, align, STACK_BOTTOM, STACK_TOP, ALIGNMENT
@@ -2777,6 +2777,9 @@ class MemoryEmitter(FunctionEmitter):
         length = length_fact(n, self.slice_fields) or sum_fact(n, saved)
         if length is not None and length[1] not in self.fact_blockers:
             self.proven.add(length)
+        copied = copy_facts(n, saved) if self.slice_fields else ()
+        if copied and next(iter(copied))[1] not in self.fact_blockers:
+            self.proven |= copied
         end = self.__dict__.get("loop_end_facts")
         if n.kind == "while" and end is not None and end[0] is n:
             self.proven |= loop_invariant_facts(n, entry, end[1], written)
