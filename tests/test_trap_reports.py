@@ -198,6 +198,33 @@ class TrapReportTests(unittest.TestCase):
         run = command([*WASM_CALL, self.directory, "__run"])
         self.assertEqual((run.returncode, run.stderr), (1, b"spin.crk:3:1: error[R011]: Stack overflow\n"))
 
+    @unittest.skipUnless(shutil.which("node"), "Node required for Wasm")
+    def test_engine_trap_without_a_check_names_its_line(self):
+        from crank_lang.backends.direct_wasm.wasm_binary import Module, OP, call, const
+        module = Module()
+        index = module.declare_function((), None, export="uni_run")
+        inner = module.declare_function((), None)
+        step = const(1, "i32") + OP["drop"]
+        module.define_function(index, (), step + call(inner), lines=[(0, "top.crk", 2), (len(step), "top.crk", 3)])
+        module.define_function(inner, (), step + step + OP["unreachable"],
+                               lines=[(0, "inner.crk", 7), (len(step), "inner.crk", 8), (2 * len(step), "inner.crk", 9)])
+        (self.directory / "module.wasm").write_bytes(module.encode())
+        (self.directory / "module.json").write_text(
+            '{"__run": {"symbol": "uni_run", "params": [], "return": "i32"}}')
+        run = command([*WASM_CALL, self.directory, "__run"])
+        self.assertEqual(run.returncode, 1)
+        # The engine's own message, at the line of the innermost frame.
+        self.assertRegex(run.stderr.decode(), r"^Wasm execution failed: inner\.crk:9: \S")
+        # A frame without lines gives way to its caller's.
+        module = Module()
+        index = module.declare_function((), None, export="uni_run")
+        inner = module.declare_function((), None)
+        module.define_function(index, (), step + call(inner), lines=[(0, "top.crk", 2), (len(step), "top.crk", 3)])
+        module.define_function(inner, (), OP["unreachable"])
+        (self.directory / "module.wasm").write_bytes(module.encode())
+        run = command([*WASM_CALL, self.directory, "__run"])
+        self.assertRegex(run.stderr.decode(), r"^Wasm execution failed: top\.crk:3: \S")
+
     def test_direct_debug_modules_name_functions_and_parameters(self):
         source = self.directory / "names.crk"
         source.write_text("fn scale(amount: i32, factor: i32) -> i32 {\n    return amount * factor\n}\n\n"
@@ -210,12 +237,15 @@ class TrapReportTests(unittest.TestCase):
         name = binary[binary.rindex(b"\x04name"):]
         self.assertIn(b"\x04main", name)
         self.assertIn(f"{source}:5:1".encode(), binary[binary.index(b"crank.places"):])
+        self.assertIn(str(source).encode(), binary[binary.index(b"crank.lines"):binary.rindex(b"\x04name")])
+        # The marks that carry a line through the emitter are not in the module.
+        self.assertNotIn(b"LKRC", binary)
         if b"scale" in name:  # unless it was inlined away
             self.assertIn(b"\x06amount", name)
             self.assertIn(b"\x06factor", name)
         build_direct(checked(source), output)
         binary = (output / "module.wasm").read_bytes()
-        for absent in (b"crank.places", b"\x04name", b"names.crk", b"amount"):
+        for absent in (b"crank.places", b"crank.lines", b"\x04name", b"names.crk", b"amount"):
             self.assertNotIn(absent, binary)
 
     @unittest.skipUnless(shutil.which("node"), "Node required for Wasm")
@@ -290,6 +320,7 @@ console.log(JSON.stringify([lines, exports.at(1), exports.trap_report(), plain.a
                 self.assertNotIn(b"trap_report", binary)
                 self.assertNotIn(b"quiet.crk", binary)
                 self.assertNotIn(b"crank.places", binary)
+                self.assertNotIn(b"crank.lines", binary)
                 self.assertNotIn(b"\x04name", binary)
 
     def test_output_before_the_trap_comes_out(self):
