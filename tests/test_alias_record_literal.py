@@ -43,6 +43,37 @@ fn main() -> i32 {
 ''', 'check', '--target', 'native')
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
 
+    def test_alias_of_a_generic_record(self):
+        done = self.source('''type Pair(comptime T: Type) { a: T, b: T }
+type P = Pair(i32)
+fn main() -> i32 {
+    let p = P { a: 40, b: 2 }
+    let q: Pair(i32) = p
+    print(q.a + q.b)
+    return 0
+}
+''', 'run')
+        self.assertEqual((done.returncode, done.stdout.splitlines()[:1]), (0, ['42']), done.stdout + done.stderr)
+
+    def test_alias_imported_from_another_module(self):
+        with tempfile.TemporaryDirectory() as folder:
+            folder = Path(folder)
+            (folder / 'shapes.crk').write_text('''pub type Point { x: i32, y: i32 }
+pub type Pair(comptime T: Type) { a: T, b: T }
+pub type Place = Point
+pub type P = Pair(i32)
+pub fn sum(p: Point) -> i32 { return p.x + p.y }
+''')
+            (folder / 'main.crk').write_text('''import shapes.{Place, P, sum}
+fn main() -> i32 {
+    let p = P { a: 40, b: 2 }
+    print(sum(Place { x: p.a, y: p.b }))
+    return 0
+}
+''')
+            done = crank('run', str(folder / 'main.crk'))
+            self.assertEqual((done.returncode, done.stdout.splitlines()[:1]), (0, ['42']), done.stdout + done.stderr)
+
     def test_alias_of_a_number_is_still_no_record(self):
         done = self.source('''type Wide = i64
 fn main() -> i32 {

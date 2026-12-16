@@ -850,6 +850,14 @@ class ModuleLoader:
                 parameters |= set(n.attrs.get("trait_types", ()))
                 strict = not entry or any(param.attrs["comptime"] and param.attrs["type"] == Ty("Type")
                                           for param in n.attrs["params"])
+            if (n.kind == "record" and "instance_type" not in n.attrs and "variant_payload" not in n.attrs
+                    and n.value in alias_imports and n.value not in parameters):
+                # A record literal that names an imported alias constructs the alias's record.
+                target = alias_imports[n.value]
+                if target.elem is None and target.size is None:
+                    # Left as the alias: the type pass below replaces it by the exporter's resolved type.
+                    if target.args: n.attrs["instance_type"] = Ty(n.value)
+                    n.value = target.name
             if strict and n.kind == "record" and "instance_type" not in n.attrs and "variant_payload" not in n.attrs and (
                     n.value not in mapping and n.value != "IO" and n.value not in resolved_symbols):
                 self.error("E102", f"Unknown record {n.value} in this module", n.token)

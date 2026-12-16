@@ -1351,8 +1351,9 @@ def resolve_aliases_and_constants(nodes, diagnostics, exports=None):
         try: rewrite(node, frozenset())
         except Fault as e: diagnostics.append(e.diagnostic)
     # A record literal names its record by a word, not a type, so the substitution above does not reach it.
-    nominal = {name: ty.name for name, ty in resolved_aliases.items()
-               if isinstance(ty, Ty) and ty.elem is None and ty.size is None and not ty.args and ty.name not in TYPES}
+    # An alias of a generic record carries its arguments: P { .. } is Pair(i32) { .. }.
+    nominal = {name: ty for name, ty in resolved_aliases.items()
+               if isinstance(ty, Ty) and ty.elem is None and ty.size is None and ty.name not in TYPES}
     if nominal:
         seen, waiting = set(), list(kept)
         while waiting:
@@ -1361,7 +1362,9 @@ def resolve_aliases_and_constants(nodes, diagnostics, exports=None):
                 if id(value) in seen: continue
                 seen.add(id(value))
                 if value.kind == "record" and "instance_type" not in value.attrs and value.value in nominal:
-                    value.value = nominal[value.value]
+                    target = nominal[value.value]
+                    value.value = target.name
+                    if target.args: value.attrs["instance_type"] = target
                 waiting.extend(value.children); waiting.extend(value.attrs.values())
             elif isinstance(value, (list, tuple)): waiting.extend(value)
             elif isinstance(value, dict): waiting.extend(value.values())
