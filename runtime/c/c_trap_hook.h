@@ -13,7 +13,12 @@ UNI_RUNTIME_STORAGE _Thread_local int uni_trapping UNI_RUNTIME_INIT(= 0);
    a name of its own for the symbol. */
 #define UNI_TRAP_TEXT_OF(prefix) #prefix
 #define UNI_TRAP_TEXT(prefix) UNI_TRAP_TEXT_OF(prefix)
+#ifdef UNI_MSVC
+#include <io.h>
+#define uni_trap_write(file, data, size) _write(file, data, (unsigned)(size))
+#else
 extern long uni_trap_write(int file, const void *data, size_t size) __asm__(UNI_TRAP_TEXT(__USER_LABEL_PREFIX__) "write");
+#endif
 static __attribute__((unused, noinline, cold, noreturn)) void uni_trap_end(const char *report) {
     uni_trap_hook_type hook = __atomic_load_n(&uni_trap_hook, __ATOMIC_ACQUIRE);
     if (hook && !uni_trapping) {

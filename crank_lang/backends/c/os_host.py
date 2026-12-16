@@ -19,7 +19,11 @@ extern int uni_host_env(const uni_u8 *, uni_u32, uni_u8 *, uni_u32);
 
 OS_HOST_C = OS_HOST_IMPORTS + """UNI_RUNTIME_STORAGE int uni_os_argc UNI_RUNTIME_INIT(= 0);
 UNI_RUNTIME_STORAGE char **uni_os_argv UNI_RUNTIME_INIT(= 0);
+#ifndef UNI_MSVC
 extern char **environ;
+#elif !defined(environ) /* stdlib.h has it, as a macro unless the old names are off */
+#define environ _environ
+#endif
 static int uni_host_args(uni_u8 *out, uni_u32 capacity) {
     uni_u64 total = 0;
     for (int i = 1; i < uni_os_argc; ++i) {
