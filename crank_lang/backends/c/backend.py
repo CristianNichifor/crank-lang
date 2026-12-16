@@ -1332,7 +1332,7 @@ class CBackend(NativeBoundsFacts):
             elif id(n) in self.accumulator_operations:
                 # A bounded loop keeps the result inside its type (SPEC
                 # "Bounded-loop accumulators"), so the check cannot fail.
-                result = f"({self.ctype(ty)})({a} {n.value} {b})"
+                result = self.unchecked(n.value, a, b, ty)
             elif self.no_trap and proven_operator(n, ty.name): result = f"({a} {n.value} {b})"
             else: result = self.arithmetic(n.value, a, b, ty)
             return self.temporary(ty, result)
@@ -1532,8 +1532,19 @@ class CBackend(NativeBoundsFacts):
                 if (name[1] if isinstance(name, tuple) else name) not in spoiled}
     call_count_sums = frozenset()
     accumulator_operations = frozenset()
+    def unchecked(self, op, a, b, ty):
+        """a op b whose check a proof removed, for +, - and *.
+
+        Unsigned, so a wrong proof gives a wrong number and never undefined
+        behavior, which would let Clang drop later checks too. No narrower than
+        32 bits: C computes smaller types in signed int. Unsigned types of 32
+        bits or more already wrap, so they keep the plain form."""
+        row = INTEGER_TYPES.get(ty.name)
+        if row is None or (not row.signed and row.bits >= 32): return f"({a} {op} {b})"
+        wide = "uni_u64" if row.bits > 32 else "uni_u32"
+        return f"({self.ctype(ty)})(({wide}){a} {op} ({wide}){b})"
     def arithmetic(self, op, a, b, ty):
-        if self.wrapping_add and op == "+": return f"({a} + {b})"
+        if self.wrapping_add and op == "+": return self.unchecked(op, a, b, ty)
         plan = plan_arithmetic(op, ty.name)
         if plan.checks or plan.min_neg_one_result is not None:
             self.helpers.add((ty.name, op))
