@@ -58,6 +58,19 @@ class BindgenTest(unittest.TestCase):
         for name in ('demo_log', 'demo_precise', 'demo_twice', 'demo_bits_get'):
             self.assertNotIn(f'fn {name}(', done.stdout)
 
+    def test_macros_that_are_one_number_become_constants(self):
+        done = crank('bindgen', str(HEADER), '--match', '^DEMO_[A-Z]+$')
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual([line for line in done.stdout.splitlines() if line.startswith('const') and 'DEMO_FAST' not in line
+                          and 'DEMO_SMALL' not in line and 'DEMO_LAST' not in line and 'DEMO_NEG' not in line and 'DEMO_POS' not in line], [
+            'const DEMO_VERSION: i32 = 259',
+            'const DEMO_LIMIT: u32 = 4096',
+            'const DEMO_MINUS: i32 = -7',
+            'const DEMO_BIG: i64 = 5000000000',
+            'const DEMO_SCALE: f64 = 1.5',
+            'const DEMO_HALF: f32 = 0.5',
+        ])
+
     def test_match_keeps_what_the_match_needs(self):
         done = crank('bindgen', str(HEADER), '--match', '^demo_(open|move)$')
         self.assertEqual(done.returncode, 0, done.stderr)

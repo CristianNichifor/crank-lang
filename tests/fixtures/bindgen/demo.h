@@ -2,6 +2,17 @@
 #include <stddef.h>
 #include <stdio.h>
 
+#ifndef DEMO_H
+#define DEMO_H
+#define DEMO_VERSION 0x0103
+#define DEMO_LIMIT (4096UL)
+#define DEMO_MINUS -7
+#define DEMO_BIG 5000000000
+#define DEMO_SCALE 1.5
+#define DEMO_HALF 0.5f
+#define DEMO_NAME "demo"
+#define DEMO_TWICE(x) ((x) * 2)
+#define DEMO_SUM (DEMO_VERSION + 1)
 typedef uint32_t demo_flags;
 typedef double demo_real;
 enum demo_mode { DEMO_FAST, DEMO_SMALL = 4, DEMO_LAST };
@@ -29,3 +40,4 @@ int demo_bits_get(struct demo_bits b);
 long double demo_precise(void);
 int demo_tagless_get(const demo_tagless *value);
 static inline int demo_twice(int x) { return 2 * x; }
+#endif
