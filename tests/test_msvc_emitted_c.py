@@ -54,6 +54,11 @@ PROGRAM_HEAD = r"""
 typedef signed char i8; typedef unsigned char u8; typedef short i16; typedef unsigned short u16;
 typedef int i32; typedef unsigned int u32; typedef long long i64; typedef unsigned long long u64;
 REALS(i8) REALS(u8) REALS(i16) REALS(u16) REALS(i32) REALS(u32) REALS(i64) REALS(u64)
+#define MIX(operation, name, A, B, R) \
+    static int mix_##operation##_##name(u64 a, u64 b, u64 *out) { R r; int failed = __builtin_##operation##_overflow((A)a, (B)b, &r); *out = (u64)r; return failed; }
+#define MIXES(name, A, B, R) MIX(add, name, A, B, R) MIX(sub, name, A, B, R) MIX(mul, name, A, B, R)
+#define EVERY_MIX(X) X(a, u64, i8, i32) X(b, i64, u64, u64) X(c, i32, u32, i64) X(d, u64, u64, i8) X(e, i64, i64, u64) X(f, u8, i64, u16) X(g, i64, u32, i64) X(h, u64, i64, i64)
+EVERY_MIX(MIXES)
 static int real_clz(unsigned x) { return __builtin_clz(x); }
 static int real_ctz(unsigned x) { return __builtin_ctz(x); }
 static int real_clzll(u64 x) { return __builtin_clzll(x); }
@@ -74,12 +79,17 @@ static const u64 EDGES[] = {0, 1, 2, 3, 7, 127, 128, 255, 256, 32767, 32768, 655
 #define CHECK(operation, type) do { type x = (type)EDGES[i], y = (type)EDGES[j], mine, real; \
     int a = __builtin_##operation##_overflow(x, y, &mine), b = real_##operation##_##type(x, y, &real); \
     if (a != b || mine != real) { printf("%s %s %llu %llu\n", #operation, #type, EDGES[i], EDGES[j]); return 1; } } while (0)
+#define CHECK_MIX(operation, name, A, B, R) do { R mine; u64 real; \
+    int x = __builtin_##operation##_overflow((A)EDGES[i], (B)EDGES[j], &mine), y = mix_##operation##_##name(EDGES[i], EDGES[j], &real); \
+    if (x != y || (u64)mine != real) { printf("%s %s %llu %llu\\n", #operation, #name, EDGES[i], EDGES[j]); return 1; } } while (0);
+#define CHECK_MIXES(name, A, B, R) CHECK_MIX(add, name, A, B, R) CHECK_MIX(sub, name, A, B, R) CHECK_MIX(mul, name, A, B, R)
 #define CHECKS(type) CHECK(add, type); CHECK(sub, type); CHECK(mul, type)
 int main(void) {
     if (three() != 3 || four(0) != 4 || _Alignof(padded) != 64 || shared_state != 5) return 2;
     for (unsigned i = 0; i < COUNT; i++) {
         for (unsigned j = 0; j < COUNT; j++) {
             CHECKS(i8); CHECKS(u8); CHECKS(i16); CHECKS(u16); CHECKS(i32); CHECKS(u32); CHECKS(i64); CHECKS(u64);
+            EVERY_MIX(CHECK_MIXES)
             u64 high, low = uni_msvc_mul_wide(EDGES[i], EDGES[j], &high);
             if (low != EDGES[i] * EDGES[j] || high != real_high(EDGES[i], EDGES[j])) return 3;
         }

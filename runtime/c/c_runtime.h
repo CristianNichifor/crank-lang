@@ -137,54 +137,53 @@ static inline void *uni_msvc_swap_pointer(void *cell, void *value) { return _Int
 #define __atomic_clear(flag, order) ((void)_InterlockedExchange8((char volatile *)(flag), 0))
 #define __atomic_compare_exchange_n(cell, expected, desired, weak, success, failure) \
     UNI_MSVC_ATOMIC_CHOICE(exchange, cell))((cell), (expected), (desired))
-/* __builtin_add_overflow and the like, chosen by the type of the result. Both
-   operands are converted to that type first, which is what the emitted C passes. */
-#define UNI_MSVC_NARROW(name, type, low, high) \
-    static inline _Bool uni_msvc_add_##name(type a, type b, type *out) { long long r = (long long)a + b; *out = (type)r; return r < (low) || r > (high); } \
-    static inline _Bool uni_msvc_sub_##name(type a, type b, type *out) { long long r = (long long)a - b; *out = (type)r; return r < (low) || r > (high); } \
-    static inline _Bool uni_msvc_mul_##name(type a, type b, type *out) { long long r = (long long)a * b; *out = (type)r; return r < (low) || r > (high); }
-UNI_MSVC_NARROW(i8, signed char, -128, 127)
-UNI_MSVC_NARROW(u8, unsigned char, 0, 255)
-UNI_MSVC_NARROW(i16, short, -32768, 32767)
-UNI_MSVC_NARROW(u16, unsigned short, 0, 65535)
-UNI_MSVC_NARROW(i32, int, -2147483647LL - 1, 2147483647LL)
-UNI_MSVC_NARROW(u32, unsigned int, 0, 4294967295LL)
-static inline _Bool uni_msvc_add_u64(unsigned long long a, unsigned long long b, unsigned long long *out) { *out = a + b; return *out < a; }
-static inline _Bool uni_msvc_sub_u64(unsigned long long a, unsigned long long b, unsigned long long *out) { *out = a - b; return a < b; }
-static inline _Bool uni_msvc_mul_u64(unsigned long long a, unsigned long long b, unsigned long long *out) {
-    unsigned long long high; *out = uni_msvc_mul_wide(a, b, &high); return high != 0;
+/* __builtin_add_overflow and the like. As there, the operands may have any
+   integer types: the result is exact, as a sign and a size, and overflows when
+   the type of the result cannot hold it. Each operand is named three times,
+   so it must have no effect of its own; the emitted C passes values. */
+typedef struct { unsigned long long size; _Bool negative, beyond; } uni_msvc_exact;
+static inline uni_msvc_exact uni_msvc_exact_add(_Bool a_negative, unsigned long long a, _Bool b_negative, unsigned long long b) {
+    uni_msvc_exact r = {0, 0, 0};
+    if (a_negative == b_negative) { r.size = a + b; r.beyond = r.size < a; r.negative = a_negative && (r.size || r.beyond); }
+    else if (a >= b) { r.size = a - b; r.negative = a_negative && r.size; }
+    else { r.size = b - a; r.negative = b_negative; }
+    return r;
 }
-static inline _Bool uni_msvc_add_i64(long long a, long long b, long long *out) {
-    long long r = (long long)((unsigned long long)a + (unsigned long long)b); *out = r; return ((a ^ r) & (b ^ r)) < 0;
+static inline uni_msvc_exact uni_msvc_exact_sub(_Bool a_negative, unsigned long long a, _Bool b_negative, unsigned long long b) {
+    return uni_msvc_exact_add(a_negative, a, !b_negative, b);
 }
-static inline _Bool uni_msvc_sub_i64(long long a, long long b, long long *out) {
-    long long r = (long long)((unsigned long long)a - (unsigned long long)b); *out = r; return ((a ^ b) & (a ^ r)) < 0;
+static inline uni_msvc_exact uni_msvc_exact_mul(_Bool a_negative, unsigned long long a, _Bool b_negative, unsigned long long b) {
+    uni_msvc_exact r = {0, 0, 0}; unsigned long long high;
+    r.size = uni_msvc_mul_wide(a, b, &high); r.beyond = high != 0;
+    r.negative = a_negative != b_negative && (r.size || r.beyond);
+    return r;
 }
-static inline _Bool uni_msvc_mul_i64(long long a, long long b, long long *out) {
-    long long r = (long long)((unsigned long long)a * (unsigned long long)b); *out = r;
-    if (!a || !b) return 0;
-    if ((a == -1 && b == (-9223372036854775807LL - 1)) || (b == -1 && a == (-9223372036854775807LL - 1))) return 1;
-    return r / b != a;
-}
+/* The wrapped result, and whether the exact one is out of the range of bits. */
+#define UNI_MSVC_STORE(name, type, bits, is_signed) \
+    static inline _Bool uni_msvc_store_##name(uni_msvc_exact r, type *out) { \
+        *out = (type)(r.negative ? 0 - r.size : r.size); \
+        if (r.beyond) return 1; \
+        if (is_signed) return r.size > (~0ULL >> (65 - (bits))) + r.negative; \
+        return r.negative || r.size > ~0ULL >> (64 - (bits)); }
+UNI_MSVC_STORE(i8, signed char, 8, 1)
+UNI_MSVC_STORE(u8, unsigned char, 8, 0)
+UNI_MSVC_STORE(i16, short, 16, 1)
+UNI_MSVC_STORE(u16, unsigned short, 16, 0)
+UNI_MSVC_STORE(i32, int, 32, 1)
+UNI_MSVC_STORE(u32, unsigned int, 32, 0)
 /* long is its own type, 32 bits wide on Windows. */
-#define UNI_MSVC_LONG(operation) \
-    static inline _Bool uni_msvc_##operation##_long(long a, long b, long *out) { \
-        long long wide; int narrow; \
-        _Bool failed = sizeof(long) == 8 ? uni_msvc_##operation##_i64(a, b, &wide) : uni_msvc_##operation##_i32((int)a, (int)b, &narrow); \
-        *out = sizeof(long) == 8 ? (long)wide : (long)narrow; return failed; } \
-    static inline _Bool uni_msvc_##operation##_ulong(unsigned long a, unsigned long b, unsigned long *out) { \
-        unsigned long long wide; unsigned int narrow; \
-        _Bool failed = sizeof(long) == 8 ? uni_msvc_##operation##_u64(a, b, &wide) : uni_msvc_##operation##_u32((unsigned int)a, (unsigned int)b, &narrow); \
-        *out = sizeof(long) == 8 ? (unsigned long)wide : (unsigned long)narrow; return failed; }
-UNI_MSVC_LONG(add)
-UNI_MSVC_LONG(sub)
-UNI_MSVC_LONG(mul)
+UNI_MSVC_STORE(long, long, (int)(8 * sizeof(long)), 1)
+UNI_MSVC_STORE(ulong, unsigned long, (int)(8 * sizeof(long)), 0)
+UNI_MSVC_STORE(i64, long long, 64, 1)
+UNI_MSVC_STORE(u64, unsigned long long, 64, 0)
+#define UNI_MSVC_SIZE(x) ((x) < 0 ? 0 - (unsigned long long)(x) : (unsigned long long)(x))
 #define UNI_MSVC_OVERFLOW(operation, a, b, out) _Generic(*(out), \
-    signed char: uni_msvc_##operation##_i8, unsigned char: uni_msvc_##operation##_u8, \
-    short: uni_msvc_##operation##_i16, unsigned short: uni_msvc_##operation##_u16, \
-    int: uni_msvc_##operation##_i32, unsigned int: uni_msvc_##operation##_u32, \
-    long: uni_msvc_##operation##_long, unsigned long: uni_msvc_##operation##_ulong, \
-    long long: uni_msvc_##operation##_i64, unsigned long long: uni_msvc_##operation##_u64)((a), (b), (out))
+    signed char: uni_msvc_store_i8, unsigned char: uni_msvc_store_u8, \
+    short: uni_msvc_store_i16, unsigned short: uni_msvc_store_u16, \
+    int: uni_msvc_store_i32, unsigned int: uni_msvc_store_u32, \
+    long: uni_msvc_store_long, unsigned long: uni_msvc_store_ulong, \
+    long long: uni_msvc_store_i64, unsigned long long: uni_msvc_store_u64)( \
+        uni_msvc_exact_##operation((a) < 0, UNI_MSVC_SIZE(a), (b) < 0, UNI_MSVC_SIZE(b)), (out))
 #define __builtin_add_overflow(a, b, out) UNI_MSVC_OVERFLOW(add, a, b, out)
 #define __builtin_sub_overflow(a, b, out) UNI_MSVC_OVERFLOW(sub, a, b, out)
 #define __builtin_mul_overflow(a, b, out) UNI_MSVC_OVERFLOW(mul, a, b, out)
