@@ -1,0 +1,5 @@
+# Rises of the count gate (bench_changed.py --max-count-increase) that the
+# owner accepts, one line each: "PERCENT% [SUITE ROW] reason". ROW is the gated
+# key without " executed cost" or " executed total"; PERCENT is added to the
+# limit of that one row. Only lines a pull request adds count. Blank lines and
+# lines starting with # are ignored. See docs/guides/ci.md.
