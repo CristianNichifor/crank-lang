@@ -99,7 +99,8 @@ runs both on the cases of `kv()` in `tools/bench/benchmark_programs.py`, whose a
 come from the model in `oracle.py`, and compares the stores that they leave. The
 Cachegrind job counts the instructions of both on a batch of 100,000 lines
 (`scripts/bench_cachegrind.py`); the write and the sync are calls of the system, which
-it does not count.
+it does not count. The job fails when the Crank build executes more than 1.25 times
+the instructions of the C port.
 
 A count on one laptop, one run each on that batch (10,000 keys in the store): 76,779,381
 user-space instructions for the Crank release build and 67,438,009 for the C port, 1.14
