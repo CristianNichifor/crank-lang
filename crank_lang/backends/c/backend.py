@@ -102,20 +102,26 @@ def watches_stack(emitter, *, profile, target="native", native_artifact=None, no
         emit and (emitter.foreign_functions or emitter.c_records))
 C_IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 # What C exports and records need of stddef.h and stdint.h: a freestanding unit includes no header (E721).
-# Moves the len elements of a full buffer to room for at least needed and says
-# how much that is. A buffer doubles, so repeated pushes and appends cost the
-# same per element; when that much is refused, the exact need is tried once.
+# Moves the elements of a full buffer to room for at least needed and widens
+# its capacity; 0 leaves it as it was. A buffer doubles, so repeated pushes and
+# appends cost the same per element; when that much is refused, the exact need
+# is tried once. It takes the buffer by address, every Buffer(T) being a
+# pointer and two lengths: the caller keeps the three in memory, where passing
+# them one by one holds a register each across the caller's hot loop.
 ENLARGE_C = """
-static __attribute__((unused, noinline, cold)) void *uni_enlarge(void *data, uni_u64 len, uni_u64 *capacity, uni_u64 needed, uni_u64 width) {
-    uni_u64 limit = UNI_ALLOCATION_LIMIT / width, wider = *capacity <= limit / 2 ? *capacity * 2 : limit;
+static __attribute__((unused, noinline, cold)) int uni_enlarge(void *buffer, uni_u64 needed, uni_u64 width) {
+    struct { void *data; uni_u64 len, capacity; } now;
+    memcpy(&now, buffer, sizeof now);
+    uni_u64 limit = UNI_ALLOCATION_LIMIT / width, wider = now.capacity <= limit / 2 ? now.capacity * 2 : limit;
     if (needed > limit) return 0;
     void *fresh = wider > needed ? ALLOCATE(wider * width) : 0;
     if (!fresh) { wider = needed; fresh = ALLOCATE(needed * width); }
     if (!fresh) return 0;
-    if (len) memcpy(fresh, data, len * width);
-    uni_release(data);
-    *capacity = wider;
-    return fresh;
+    if (now.len) memcpy(fresh, now.data, now.len * width);
+    uni_release(now.data);
+    now.data = fresh; now.capacity = wider;
+    memcpy(buffer, &now, sizeof now);
+    return 1;
 }
 """
 FREESTANDING_C_TYPES = "\n".join([
@@ -2293,11 +2299,7 @@ class CBackend(NativeBoundsFacts):
         return result
     def enlarge_buffer(self, buffer, element, needed):
         """Give buffer room for needed elements and open the block that runs when there is none."""
-        element = self.ctype(element)
-        room, fresh = self.temporary(Ty("usize"), f"{buffer}.capacity"), self.fresh("fresh")
-        self.line(f"{element} *{fresh} = uni_enlarge({buffer}.data, {buffer}.len, &{room}, {needed}, sizeof({element}));")
-        self.line(f"if ({fresh}) {{ {buffer}.data = {fresh}; {buffer}.capacity = {room}; }}")
-        self.line("else {")
+        self.line(f"if (!uni_enlarge(&{buffer}, {needed}, sizeof({self.ctype(element)}))) {{")
     def push_buffer(self, ty, destination, item, full="allocation failed"):
         buffer = self.fresh("buffer")
         place = self.place(destination)
@@ -2431,7 +2433,10 @@ class CBackend(NativeBoundsFacts):
         self.line("}")
         index = self.fresh("index")
         self.line(f"if (!{result}.failed) {{")
-        self.line(f"    for (uni_u64 {index} = 0; {index} < {count}; ++{index}) {buffer}.data[{buffer}.len + {index}] = {value};")
+        # Through a local pointer: a store through the buffer could change its own data pointer,
+        # as far as the C compiler knows, so it would load that again for every element.
+        self.line(f"    {self.ctype(buffer_type.elem)} *{index}_at = {buffer}.data + {buffer}.len;")
+        self.line(f"    for (uni_u64 {index} = 0; {index} < {count}; ++{index}) {index}_at[{index}] = {value};")
         self.line(f"    {buffer}.len += {count};")
         self.line("}")
         return result
@@ -3298,7 +3303,7 @@ class CBackend(NativeBoundsFacts):
         if getattr(self, "uses_dirs", False):
             header += "\n" + self.runtime_text("c_dir_runtime.h")
         if any("uni_enlarge(" in body for body in bodies):
-            header += ENLARGE_C.replace("ALLOCATE(", "uni_allocate_like(data, " if self.arena_enabled else "uni_allocate(")
+            header += ENLARGE_C.replace("ALLOCATE(", "uni_allocate_like(now.data, " if self.arena_enabled else "uni_allocate(")
         if uses_os_host(bodies):
             header += OS_HOST_C
         structs = ""
