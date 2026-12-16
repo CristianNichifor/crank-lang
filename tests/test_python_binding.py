@@ -31,6 +31,20 @@ for call, argument in ((module.parse_number, b"4x"), (module.parse_number, b""),
     except module.CrankError as error: print(type(error).__name__, error.code, error.name, error)
 print(module.ParseError.TooLarge, issubclass(module.DigitError, module.CrankError))
 '''
+POINTERS = '''extern "C" type Node { value: i32, next: NullablePtr(Node), visit: CFn(fn(i32) -> i32), raw: NullableMutPtr(Opaque), last: NullablePtr(Leaf) }
+extern "C" type Leaf { weight: f32 }
+
+export extern "C" fn value_of(n: Node) -> i32 { return n.value }
+'''
+
+POINTERS_HOST = '''import ctypes, sys
+sys.path.insert(0, sys.argv[1])
+import module_ctypes as module
+first, leaf = module.Node(value=7), module.Leaf(0.5)
+second = module.Node(3, ctypes.pointer(first), last=ctypes.pointer(leaf))
+second.visit = type(second.visit)(lambda n: n + 1)
+print(module.value_of(second), second.next.contents.value, second.visit(4), second.raw, second.last.contents.weight, bool(first.next))
+'''
 
 
 @unittest.skipUnless(CLANG, 'needs clang')
@@ -52,6 +66,9 @@ class PythonBinding(CExportTestCase):
             'ParseError 2 BadDigit not a decimal digit', 'ParseError 1 Empty DigitError.Empty',
             'ParseError 3 TooLarge the number does not fit', 'DigitError 2 BadDigit not a decimal digit',
             '3 True'])
+
+    def test_pointers_and_c_functions_have_their_types(self):
+        self.assertEqual(self.call(POINTERS, POINTERS_HOST), ['3 7 5 None 0.5 False'])
 
 
 if __name__ == '__main__': unittest.main()

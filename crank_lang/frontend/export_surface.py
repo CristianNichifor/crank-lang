@@ -287,23 +287,28 @@ def python_binding(surface):
     bytes, a bytearray, a ctypes array or a sequence, and a fallible export
     returns its value or raises the exception class of its error enum.
     """
-    from crank_lang.frontend.c_interop import is_c_function, is_c_pointer
+    from crank_lang.frontend.c_interop import C_CHAR, is_c_function, is_c_pointer
     classes = {record.tag: _py_name(record.name) for record in surface.records}
     def typed(ty):
         if ty.name in _PY_SCALARS and not ty.args and ty.elem is None: return "ctypes." + _PY_SCALARS[ty.name]
         if ty.name == "array": return f"({typed(ty.elem)} * {ty.size})"
-        if is_c_pointer(ty) or is_c_function(ty): return "ctypes.c_void_p"
+        if is_c_pointer(ty):
+            pointee = ty.args[0]
+            if pointee.name == "Opaque": return "ctypes.c_void_p"
+            return f"ctypes.POINTER({'ctypes.c_char' if pointee.name == C_CHAR else typed(pointee)})"
+        if is_c_function(ty):
+            signature = ty.args[0]
+            return f"ctypes.CFUNCTYPE({', '.join(['None' if signature.elem == VOID else typed(signature.elem), *map(typed, signature.args)])})"
         if ty.name in classes: return classes[ty.name]
         raise ValueError(f"{ty} has no ctypes spelling")
     lines = [_PY_PRELUDE.format(library=surface.library)]
+    for record in surface.records:  # every class before any field: a pointer may name a record that comes later
+        lines += ["", f"class {classes[record.tag]}(ctypes.Structure):", f"    # {record.file}:{record.line}", "    pass", ""]
     for record in surface.records:
         name = classes[record.tag]
-        lines += ["", f"class {name}(ctypes.Structure):", f"    # {record.file}:{record.line}"]
-        if record.opaque or record.size is None:
-            lines += ["    pass", ""]
-            continue
+        if record.opaque or record.size is None: continue
         fields = ", ".join(f'("{field.name}", {typed(field.c_type)})' for field in record.fields)
-        lines += [f"    _fields_ = [{fields}]", "", "",
+        lines += ["", f"{name}._fields_ = [{fields}]",
                   f"assert ctypes.sizeof({name}) == {record.size}, \"{name}: size\"",
                   f"assert ctypes.alignment({name}) == {record.alignment}, \"{name}: alignment\"",
                   *(f"assert getattr({name}, \"{field.name}\").offset == {offset}, \"{name}.{field.name}: offset\""
@@ -341,7 +346,7 @@ def python_binding(surface):
             if value:
                 lines.append(f"    out = {value}()")
                 arguments.append("ctypes.byref(out)")
-            scalar = value and value.startswith("ctypes.")
+            scalar = function.value.name in _PY_SCALARS or value == "ctypes.c_void_p"
             lines += [f"    code = {raw}({', '.join(arguments)})", f"    if code: raise {enums.get(function.error, 'CrankError')}(code)",
                       *([f"    return out{'.value' if scalar else ''}"] if value else [])]
         lines.append("")
