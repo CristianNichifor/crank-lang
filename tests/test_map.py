@@ -3,6 +3,7 @@ hash (docs/reference/operational-contract.md section 14). take/update wait for t
 replace/swap_remove primitives."""
 import ctypes
 import itertools
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -510,6 +511,22 @@ fn main() {}
     def test_graph_model_refused_push_keeps_index_and_arrays_equal(self):
         # The probe sits beside a link to applications/, which its import is relative to.
         self.refusing(ROOT / 'tests/fixtures/graph-model-refused/probe.crk', 43, {'buffer_push'}, 18)
+
+    @unittest.skipUnless(shutil.which('clang'), 'Clang is not installed')
+    def test_native_refused_inserts_leave_every_table_unchanged(self):
+        # The interpreter tests refuse one chosen call; here arenas of 64 to 4088
+        # bytes refuse wherever they run out, in the compiled undo paths.
+        out = self.folder / 'refused-native'
+        subprocess.run([sys.executable, str(ROOT / 'crank'), 'build', str(ROOT / 'tests/fixtures/refused-inserts.crk'),
+                        '--target', 'native', '--release', '--native-artifact', 'exe', '-o', str(out)],
+                       check=True, capture_output=True, timeout=180)
+        run = subprocess.run([str(out / 'program')], capture_output=True, timeout=60)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        words = run.stdout.split()
+        self.assertEqual(words[0], b'refused')
+        # Interner, map, key_map and pool: nearly every arena is too small for 90 inserts.
+        self.assertEqual(len(words), 5)
+        for count in words[1:]: self.assertGreater(int(count), 400)
 
     def test_pop_never_shrinks_capacity(self):
         # The rehash move-phase proof relies on this on every engine.
