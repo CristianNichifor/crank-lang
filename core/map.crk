@@ -217,7 +217,8 @@ fn make_key_room(comptime V: Type, map: mut Map(V), bytes: usize) -> Error!void 
 // lookups: an invalid key equals no stored one, so the error is the same.
 // The call to buffer_grow also keeps this function out of line (a growth path),
 // so that callers inline only the lookup.
-fn append(comptime V: Type, map: mut Map(V), tag: u64, key: []u8, value: V) -> Error!void {
+// Returns the inserted value, so that get_or_add holds nothing across the call.
+fn append(comptime V: Type, map: mut Map(V), tag: u64, key: []u8, value: V) -> Error!mut V {
     try utf8.validate(key)
     let count = map.entries.len
     // Positions and key offsets take 32 bits, and the index twice the entries.
@@ -244,13 +245,14 @@ fn append(comptime V: Type, map: mut Map(V), tag: u64, key: []u8, value: V) -> E
     while map.slots[at] != 0 { at = (at + 1) & mask }
     buffer_push(mut map.entries, Entry(V) { start, len: key.len as u32, tag: tag as u32, value: move value }) catch assert(false)
     map.slots[at] = tag << 32 | map.entries.len as u64
+    return mut map.entries[count].value
 }
 
 // Insert only: an existing key is an error and the value is dropped once.
 export fn add(comptime V: Type, map: mut Map(V), key: []u8, value: V) -> Error!void {
     let tag = tag_of(key)
     if lookup(map, tag, key) != 0 { fail Error.DuplicateKey }
-    return append(mut map, tag, key, move value)
+    let _ = try append(mut map, tag, key, move value)
 }
 
 // Field assignment drops the old value once, after the new one is in hand.
@@ -263,7 +265,7 @@ export fn set(comptime V: Type, map: mut Map(V), key: []u8, value: V) -> Error!v
     let tag = tag_of(key)
     let slot = lookup(map, tag, key)
     if slot == 0 {
-        return append(mut map, tag, key, move value)
+        let _ = try append(mut map, tag, key, move value)
     } else {
         replace_value(mut map.entries[position(slot)], move value)
     }
@@ -279,9 +281,7 @@ export fn get_or_add(comptime V: Type, map: mut Map(V), key: []u8, value: V) -> 
     let tag = tag_of(key)
     let slot = lookup(map, tag, key)
     if slot != 0 { return mut map.entries[position(slot)].value }
-    let at = map.entries.len
-    try append(mut map, tag, key, move value)
-    return mut map.entries[at].value
+    return try append(mut map, tag, key, move value)
 }
 
 // Empties a slot of the index and returns its entry. Later slots of the run move back,
