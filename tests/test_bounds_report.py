@@ -120,6 +120,46 @@ fn main() {
 }
 """
 
+FLOORS = """module tests.bounds_report
+
+fn pairs(items: []u8) -> u8 {
+    mut total: u8 = 0
+    mut i: usize = 1
+    while i < items.len {
+        if items[i] < items[i - 1] { total += 1 }
+        i += 1
+    }
+    return total
+}
+
+fn first(items: []u8) -> u8 {
+    if items.len == 0 { return 0 }
+    return items[0]
+}
+
+fn second(items: []u8) -> u8 {
+    if items.len < 2 { return 0 }
+    return items[0] + items[1]
+}
+
+fn guarded(items: []u8, at: usize) -> u8 {
+    if at > 0 and at < items.len { return items[at - 1] }
+    return 0
+}
+
+fn sift(items: []u8, root: usize) -> u8 {
+    mut child = 2 * root + 1
+    if child >= items.len { return 0 }
+    if child + 1 < items.len and items[child] < items[child + 1] { child += 1 }
+    return items[child]
+}
+
+fn main() {
+    let text = [6]u8 {49, 50, 32, 51, 32, 52}
+    print(pairs(text), first(text), second(text), guarded(text, 2), sift(text, 1))
+}
+"""
+
 
 class BoundsReportTests(unittest.TestCase):
     def report(self, *options, source=SOURCE):
@@ -177,6 +217,25 @@ class BoundsReportTests(unittest.TestCase):
                     ran = subprocess.run([sys.executable, str(ROOT / "crank.py"), "run", str(path), "--backend", backend],
                                          capture_output=True, text=True, cwd=folder)
                     self.assertEqual(ran.stdout.splitlines()[:1], ["32 49 84 49"], ran.stdout + ran.stderr)
+
+    def test_floors_and_lengths_above_zero_remove_checks(self):
+        done = self.report("--json", source=FLOORS)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        report = json.loads(done.stdout)
+        # Removed: items[i - 1] with i from 1 upwards, items[0] past `len == 0`, items[0] and
+        # items[1] past `len < 2`, items[at - 1] under `at > 0`. Kept: the stepped child.
+        self.assertEqual([(row["line"], row["column"]) for row in report["checks"]], [(32, 17)])
+        self.assertEqual((report["kept"], report["proven"]), (1, 8))
+
+    def test_the_program_with_floors_runs_alike_compiled(self):
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "program.crk"
+            path.write_text(FLOORS)
+            for backend in ("interpreter", "native", "direct-wasm"):
+                with self.subTest(backend=backend):
+                    ran = subprocess.run([sys.executable, str(ROOT / "crank.py"), "run", str(path), "--backend", backend],
+                                         capture_output=True, text=True, cwd=folder)
+                    self.assertEqual(ran.stdout.splitlines()[:1], ["2 49 99 50 51"], ran.stdout + ran.stderr)
 
     def test_a_program_with_a_fault_reports_it_and_no_checks(self):
         done = self.report(source="module tests.bounds_report\nfn main() { missing() }\n")

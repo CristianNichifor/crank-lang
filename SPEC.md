@@ -1224,6 +1224,8 @@ change, its descriptor cannot. In the native build it may also be an
 argument of calls of the program's functions, which get a descriptor of their own.
 A copy `let j = i`, `mut j = i` or `j = i` of a usize name restates the upper
 bounds, limits and floors of `i` for `j`; from then on they rest on `j` alone.
+A usize set to a literal L >= 1 has the floor `i >= L`, which survives every
+checked `i += x`; `s.len != 0`, or a false `s.len == 0`, gives a length of at least 1.
 
 - Dominating length tests (`bound_facts`): a condition `i < s.len`,
   `i + k < s.len`, `i + k <= s.len` (with `k >= 1`), or `k < s.len - i`

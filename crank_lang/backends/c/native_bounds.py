@@ -171,6 +171,9 @@ class NativeBoundsFacts:
             length = facts_rules.length_fact(n, self.stable_views) or facts_rules.sum_fact(n, kept)
             if length is not None and length[1] not in getattr(self, "address_taken", ()):
                 self.proven = self.proven | {length}
+            floor = facts_rules.floor_fact(n)
+            if floor is not None and floor[1] not in getattr(self, "address_taken", ()):
+                self.proven = self.proven | {floor}
             copied = facts_rules.copy_facts(n, kept)
             if copied and next(iter(copied))[1] not in getattr(self, "address_taken", ()):
                 self.proven = self.proven | copied

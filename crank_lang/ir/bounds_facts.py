@@ -191,6 +191,11 @@ def bound_facts(node, slice_fields, aliases=None, holds=True):
             facts |= compare(right, left, False)
         elif relation == "==" and (view_length(left) or view_length(right)):
             facts |= compare(left, right, False) | compare(right, left, False)
+        elif (relation or item.value) == "!=" or (not holds and item.value == "=="):
+            # `s.len != 0`, or a false `s.len == 0`: an unsigned length is then at least 1.
+            for length, other in ((left, right), (right, left)):
+                if view_length(length) and literal(other) == 0:
+                    facts.add((("atleast", 1), length.children[0].attrs["binding"], 0))
     # A later operand of the same condition may still move the index.
     return {fact for fact in facts if not any(may_write(node, key) for key in fact_keys(fact))}
 
@@ -428,7 +433,7 @@ def fact_survives(fact, node, may_write_index, address_taken):
     Each key must stay unwritten, or, for an upper bound, only be lowered
     (see only_lowers)."""
     return all(not may_write_index(node, key)
-               or (not is_floor(fact) and only_lowers(node, key, address_taken))
+               or (only_raises(node, key, address_taken) if is_floor(fact) else only_lowers(node, key, address_taken))
                for key in fact_keys(fact))
 
 
@@ -501,6 +506,37 @@ def copy_facts(node, proven):
     return frozenset((fact[0], target, fact[2]) for fact in proven
                      if len(fact) == 3 and fact[1] == source
                      and (not isinstance(fact[0], tuple) or fact[0][0] in {"limit", "lower"}))
+
+
+def only_raises(node, key, address_taken):
+    """Whether every write of the usize name `key` in `node` is a checked `key += x`.
+
+    A usize addition either raises the value or traps, so a floor
+    `key >= L` survives `node`."""
+    if isinstance(key, tuple) or key in address_taken:
+        return False
+
+    def is_write(item, parent):
+        if (parent is not None and parent.kind == "assign" and parent.value == "+="
+                and parent.children[0] is item and item.attrs.get("resolved") is not None
+                and item.attrs["resolved"].name == "usize"):
+            return False
+        return may_write_wide_use(item, parent)
+    return not _writes(node, key, is_write)
+
+
+def floor_fact(node):
+    """(("lower", L), i, 0) when `node` is `let i = L`, `mut i = L` or `i = L` with a usize `i` and a literal L >= 1."""
+    if node.kind == "bind" and node.children and "binding" in node.attrs and not node.attrs.get("borrow_alias"):
+        target, value, resolved = node.attrs["binding"], node.children[0], node.attrs.get("resolved")
+    elif node.kind == "assign" and node.value == "=" and node.children[0].kind == "name":
+        target, value, resolved = node.children[0].attrs.get("binding"), node.children[1], node.children[0].attrs.get("resolved")
+    else:
+        return None
+    if (target is None or resolved is None or resolved.name != "usize" or value.kind != "literal"
+            or type(value.value) is not int or value.value < 1):
+        return None
+    return ("lower", value.value), target, 0
 
 
 def length_fact(node, views):
