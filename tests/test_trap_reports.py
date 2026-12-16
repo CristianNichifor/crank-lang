@@ -225,6 +225,24 @@ class TrapReportTests(unittest.TestCase):
         run = command([*WASM_CALL, self.directory, "__run"])
         self.assertRegex(run.stderr.decode(), r"^Wasm execution failed: top\.crk:3: \S")
 
+    @unittest.skipUnless(shutil.which("node"), "Node required for Wasm")
+    def test_memory_fault_in_a_direct_debug_program_names_its_line(self):
+        # A raw read has no check: only the engine's memory bounds stop it.
+        source = self.directory / "fault.crk"
+        source.write_text('import "base:ptr"\n\nfn peek(far: i32) -> i32 {\n    mut cell: i32 = 7\n    unsafe {\n'
+                          "        let first = ptr.of_mut(mut cell)\n"
+                          "        let found = ptr.read(ptr.offset(first, far))\n        return found\n    }\n}\n\n"
+                          'fn main() {\n    print("start")\n    print(peek(0))\n    print(peek(500000000))\n}\n')
+        output = self.directory / "fault"
+        build_direct(checked(source), output, trap_reports=True)
+        run = command([*WASM_CALL, output, "__run"])
+        self.assertEqual((run.returncode, run.stdout), (1, b"start\n7\n"))
+        self.assertRegex(run.stderr.decode(), rf"^Wasm execution failed: {re.escape(str(source))}:7: \S")
+        build_direct(checked(source), output)
+        run = command([*WASM_CALL, output, "__run"])
+        self.assertEqual((run.returncode, run.stdout), (1, b"start\n7\n"))
+        self.assertNotIn(b"fault.crk", run.stderr)
+
     def test_direct_debug_modules_name_functions_and_parameters(self):
         source = self.directory / "names.crk"
         source.write_text("fn scale(amount: i32, factor: i32) -> i32 {\n    return amount * factor\n}\n\n"
