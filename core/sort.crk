@@ -133,6 +133,7 @@ type Split { mid: usize, moved: bool }
 
 // Pivot at items[0]. Result: [0, mid) < pivot <= [mid + 1, items.len).
 fn partition_right(comptime T: Type, items: mut []T) -> Split where T: Ord {
+    assert(items.len > 0)
     let pivot = items[0]
     mut i: usize = 1
     mut j = items.len
@@ -154,6 +155,7 @@ fn partition_right(comptime T: Type, items: mut []T) -> Split where T: Ord {
 // Pivot at items[0], no element is below it.
 // Groups elements equal to the pivot at the front; returns the end of that group.
 fn partition_equal(comptime T: Type, items: mut []T) -> usize where T: Ord {
+    assert(items.len > 0)
     let pivot = items[0]
     mut i: usize = 1
     mut j = items.len
