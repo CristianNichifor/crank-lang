@@ -2511,8 +2511,10 @@ class Checker(ViewTypes):
                 self.fail("E762", "An ordering must be written as a constant Order member, such as Order.seq_cst()", arg)
             order = member.value
             if order not in ATOMIC_ORDERS: continue  # the enum check reports an unknown member
-            if order not in ATOMIC_SAFE_ORDERS and not self.unsafe_depth:
-                self.fail("E763", f"Order.{order} requires unsafe; safe code uses Order.relaxed() or Order.seq_cst()", arg)
+            if order not in ATOMIC_SAFE_ORDERS:
+                if not self.unsafe_depth:
+                    self.fail("E763", f"Order.{order} requires unsafe; safe code uses Order.relaxed() or Order.seq_cst()", arg)
+                self.unsafe_operations += 1
             invalid = {"load": {"release", "acq_rel"}, "store": {"acquire", "acq_rel"}}.get(operation and operation.group(1), set())
             if operation and operation.group(1) == "compare_exchange" and p.value == "failure": invalid = {"release", "acq_rel"}
             if order in invalid:
