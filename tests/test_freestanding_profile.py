@@ -9,7 +9,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from crank_lang.backends.c.backend import build as clang_build
+from crank_lang.backends.c.backend import build as clang_build, release_source_name
+from crank_lang.backends.c.build_facts import name_files
 from crank_lang.backends.direct_wasm.direct_wasm import build as direct_build
 from crank_lang.frontend.frontend import Fault, compile_source
 from crank_lang.ir.ir import lower
@@ -77,6 +78,14 @@ class FreestandingProfileTests(unittest.TestCase):
         _, _, checker, diagnostics = compile_source(source)
         self.assertEqual(diagnostics, [], '\n'.join(d.message for d in diagnostics))
         return lower(checker)
+
+    def named_files(self, ir, dump):
+        """dump with each source file named as module.ir.json names it (build.json, "inputs")."""
+        named = json.loads(json.dumps(dump))
+        folder, collections = getattr(ir, 'source_folder', None), getattr(ir, 'source_collections', ())
+        if folder is not None:
+            name_files(named, lambda file: release_source_name(file, folder, collections))
+        return named
 
     def build(self, engine, ir, out, **options):
         if engine == 'direct':
@@ -180,7 +189,7 @@ export extern "C" fn probe() -> i32 { return leaf() }
                 self.assertTrue(self.inspect(out)['imports'])
                 written = json.loads((out / 'module.ir.json').read_text())
                 written.pop('c_symbols', None)  # only where the C backend ran
-                self.assertEqual(written, before)
+                self.assertEqual(written, self.named_files(ir, before))
                 explicit_files, explicit = self.build(engine, ir, out, profile='hosted')
                 self.assertEqual((explicit_files, explicit), (hosted_files, hosted_manifest))
 
