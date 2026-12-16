@@ -484,6 +484,34 @@ fn main() -> Error!void {
         for engine, got in self.guests(ir, 'pop', [('probe', [])]).items():
             self.assertEqual(got, [{'value': '12'}], engine)
 
+    def test_new_reserves_entries_for_the_requested_keys(self):
+        # Four keys share the eight-slot index of none, so the difference in
+        # arena use is the four entries map.new reserves up front.
+        ir = self.source(MAP + """import "base:mem"
+error Error { include map.Error, include mem.ArenaError }
+fn used(keys: usize) -> Error!usize {
+    mut raw = [512]u8 { repeat 0 } mut a = try arena_from_slice(mut raw)
+    let before = arena_remaining(mut a)
+    let m = try map.new(i32, mut a, keys)
+    return before - arena_remaining(mut a)
+}
+fn run() -> Error!i32 { return (try used(4) - try used(0)) as i32 }
+export extern "C" fn probe() -> i32 { return run() catch -1 }
+fn main() -> Error!void {
+    print(try run())
+    return
+}
+""", 'reserve.crk')
+        lines = []
+        Interpreter(ir, lines.append).run('main')
+        out = self.folder / 'reserve-native'
+        _, manifest = build(ir, out, optimize=True, target='native')
+        native = getattr(ctypes.CDLL(str(out / 'module.so')), manifest['probe']['symbol'])
+        native.restype = ctypes.c_int32
+        results = {'interpreter': lines, 'native': [str(native())]}
+        results.update({engine: [got[0]['value']] for engine, got in self.guests(ir, 'reserve', [('probe', [])]).items()})
+        self.assertEqual(results, dict.fromkeys(results, ['64']))
+
     def test_value_admission(self):
         self.rejected(MAP + 'fn f(m: mut map.Map(Buffer(u8)), k: []u8) -> map.Error!void { let v: Buffer(u8) = try map.get(Buffer(u8), m, k) return }\nfn main() {}\n',
                       ('E103', 'E122', 'E160'))

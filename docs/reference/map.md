@@ -5,7 +5,7 @@ A string-keyed table. Keys are valid UTF-8; the map stores their bytes, not a
 
 | Call | Contract |
 | --- | --- |
-| `new(V, mut a, n) -> map.Error!Map(V)` | Room in the index for `n` keys, at least four. More than 1048576 is `map too large`; the map can still grow past it. Every slab is in `a` for as long as the map lives. |
+| `new(V, mut a, n) -> map.Error!Map(V)` | Room in the index for `n` keys, at least four, and in the entries for `n`. More than 1048576 is `map too large`; the map can still grow past it. Every slab is in `a` for as long as the map lives. |
 | `len(V, mut m) -> usize` | Entry count. |
 | `contains(V, mut m, key: []u8) -> bool` | Bytewise lookup, no validation: an invalid slice matches no stored key. |
 | `get(V, m: ref Map(V), key) -> map.Error!ref V` | Any `V`. Borrows the stored value; `key not found` when absent. A typed `let n: i32 = try map.get(m, key)` or any value position copies a copyable value. |
