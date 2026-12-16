@@ -243,9 +243,29 @@ class TrapReportTests(unittest.TestCase):
         self.assertEqual((run.returncode, run.stdout), (1, b"start\n7\n"))
         self.assertNotIn(b"fault.crk", run.stderr)
 
+    def test_lines_are_found_where_a_rewrite_merged_two_statements(self):
+        from crank_lang.backends.direct_wasm.direct_wasm import DirectWasmBackend, LINE_MARK
+        from crank_lang.backends.direct_wasm.wasm_binary import OP, const, local_get, local_set, local_tee
+        backend = object.__new__(DirectWasmBackend)
+        backend.line_ids = {("a.crk", 1): 0, ("a.crk", 2): 1, ("a.crk", 3): 2}
+        backend.line_alignment = {"exact": 0, "aligned": 0, "dropped": 0}
+        mark = lambda line: const(LINE_MARK | line, "i64") + OP["drop"]
+        tail = OP["drop"] + mark(2) + OP["unreachable"]
+        # The copy with marks kept its set and get apart; the code has a tee.
+        marked = mark(0) + local_set(0) + mark(1) + local_get(0) + tail
+        code = local_tee(0) + OP["drop"] + OP["unreachable"]
+        self.assertEqual(backend.without_line_marks(marked), local_set(0) + local_get(0) + OP["drop"] + OP["unreachable"])
+        self.assertEqual(backend.source_lines(code, marked),
+                         [(0, "a.crk", 1), (0, "a.crk", 2), (len(local_tee(0)) + 1, "a.crk", 3)])
+        self.assertEqual(backend.line_alignment, {"exact": 0, "aligned": 1, "dropped": 0})
+        marked = mark(0) + local_tee(0) + tail
+        self.assertEqual(backend.source_lines(code, marked), [(0, "a.crk", 1), (len(local_tee(0)) + 1, "a.crk", 3)])
+        self.assertEqual(backend.line_alignment, {"exact": 1, "aligned": 1, "dropped": 0})
+
     def test_line_marks_leave_the_code_of_a_debug_module_as_it_was(self):
-        # The marks pass through inlining and the code rewrites; taking them
-        # out must give the code a build without marks has.
+        # The code that is written never held a mark: the inlining and the
+        # rewrites see marks only in a copy. What is left to hold is that the
+        # emitter itself gives the same code with and without them.
         from unittest import mock
         from crank_lang.backends.direct_wasm.direct_wasm import DirectWasmBackend
         from crank_lang.backends.direct_wasm.wasm_binary import _read_uleb
@@ -258,9 +278,8 @@ class TrapReportTests(unittest.TestCase):
                 if kind == 10: return binary[offset:offset + size]
                 offset += size
 
-        # The benchmark programs inline more: a function that returns a constant
-        # is a block of marks and that constant where it is expanded.
-        sources = [*(ROOT / "tests" / "trap").glob("*.crk"), *(ROOT / "benchmarks" / "programs").glob("*/main.crk")]
+        sources = [*(ROOT / "tests" / "trap").glob("*.crk"), *(ROOT / "benchmarks" / "programs").glob("*/main.crk"),
+                   *(ROOT / "applications").glob("*/main.crk")]
         for source in sorted(sources):
             with self.subTest(source=str(source.relative_to(ROOT))):
                 output = self.directory / "marks"
