@@ -510,6 +510,13 @@ def run_command(folders):
     s.add_argument("--check", metavar="FILE", help="Print nothing; exit 1 (E324) when FILE differs from what its header and the project headers it includes give now, with the pattern and flags that FILE records")
     s.add_argument("--clang", default="clang")
     s.add_argument("--clang-flag", action="append", metavar="FLAG", help="Passed to Clang, for example -I or -D (repeatable)")
+    s = sub.add_parser("report", help="List what a review asks for; unsafe: every unsafe block and extern \"C\" declaration", formatter_class=DeferredColorHelpFormatter)
+    s.add_argument("what", choices=["unsafe"])
+    s.add_argument("file")
+    s.add_argument("--json", action="store_true", help="Print the places with the library and the permission of each")
+    s.add_argument("--target", choices=["native", "wasm"],
+                   help="The target whose files are read of a module that has one per target (default: native)")
+    collection_arguments(s)
     # What follows "--" belongs to the program, options included.
     words, program_args = sys.argv[1:], []
     if words[:1] == ["run"] and "--" in words:
@@ -585,6 +592,9 @@ def run_command(folders):
         if args.command == "api":
             from crank_lang.tooling.module_api import api
             return api(args.file, as_json=args.json, declared=args.declared, check=args.check, target=args.target)
+        if args.command == "report":
+            from crank_lang.tooling.unsafe_report import report_unsafe
+            return report_unsafe(args.file, as_json=args.json, target=args.target)
         if args.command == "tokens":
             _, parser, _, diagnostics = compile_source(source)
             print(json.dumps([vars(t) for t in parser.lossless], indent=2)); return 1 if diagnostics else 0
