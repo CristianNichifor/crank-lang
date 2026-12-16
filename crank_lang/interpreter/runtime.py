@@ -292,6 +292,9 @@ class Interpreter:
         self.resource_scopes = []
         self.drop_owners = []
         self.drop_temporaries = []
+        # One count over Drop temporaries and unbound buffers and arenas: a try that propagates ends them newest first.
+        self.registered = 0
+        self.temporary_sequence = {}
         # Only programs with a Drop impl pay for tracking Drop owners.
         from crank_lang.backends.shared.backend_cleanup import DestructionPlans
         self.drop_plans = (DestructionPlans(self.checker.records)
@@ -418,12 +421,27 @@ class Interpreter:
         if isinstance(value, (Buffer, Arena)):
             value.owner = owner
             if owner is not None: owner.add(value)
-            if not value.bound: self.temporaries[id(value)] = value
+            if not value.bound: self.add_temporary(value)
         elif isinstance(value, (Result, EnumValue)): self.transfer(value.value, owner)
         elif isinstance(value, dict):
             for v in value.values(): self.transfer(v,owner)
         elif isinstance(value, list):
             for v in value: self.transfer(v,owner)
+    def add_temporary(self, value):
+        if id(value) not in self.temporaries:
+            self.registered += 1
+            self.temporary_sequence[id(value)] = self.registered
+        self.temporaries[id(value)] = value
+
+    def release_pending(self, mark, resources):
+        """SPEC "Destruction order" rule 7: what a propagating try leaves pending in this block, in reverse registration order."""
+        pending = [(sequence, value, ty) for value, ty, sequence in self.drop_temporaries[mark:]]
+        del self.drop_temporaries[mark:]
+        pending += [(self.temporary_sequence[id(value)], value, None) for value in self.temporaries.values()
+                    if value.owner is resources and not value.bound]
+        for _, value, ty in sorted(pending, key=lambda held: -held[0]):
+            if ty is not None or not value.released: self.release(value, ty)
+
     def consume(self, value):
         """An operand whose owner is now a binding, a container or a callee is no temporary any more."""
         for index in range(len(self.drop_temporaries) - 1, -1, -1):
@@ -433,7 +451,7 @@ class Interpreter:
 
     def release_drop_temporaries(self, mark):
         while len(self.drop_temporaries) > mark:
-            value, ty = self.drop_temporaries.pop()
+            value, ty, _ = self.drop_temporaries.pop()
             self.release(value, ty)
 
     def calls_drop(self, ty):
@@ -459,9 +477,7 @@ class Interpreter:
                 else: self.stmt(n)
         except Propagate:
             # SPEC "Destruction order" rule 7: pending arguments end before the defers.
-            self.release_drop_temporaries(exit_mark)
-            for value in reversed(list(self.temporaries.values())):
-                if value.owner is resources and not value.bound: self.release(value)
+            self.release_pending(exit_mark, resources)
             cleanup = True
             raise
         except (Return, Break, Continue):
@@ -505,7 +521,7 @@ class Interpreter:
         if isinstance(value, (Buffer, Arena)):
             value.bound = bound
             if bound: self.temporaries.pop(id(value), None)
-            elif not value.released: self.temporaries[id(value)] = value
+            elif not value.released: self.add_temporary(value)
         elif isinstance(value, (Result, EnumValue)): self.mark_bound(value.value,bound)
         elif isinstance(value, dict):
             for child in value.values(): self.mark_bound(child,bound)
@@ -742,7 +758,8 @@ class Interpreter:
                 or n.kind == "prefix" and n.value in {"move", "try"} or n.kind == "binary" and n.value == "catch") \
                 and self.calls_drop(ty):
             # A Drop value in flight ends with its statement unless consume() says who took it.
-            self.drop_temporaries.append((value, ty))
+            self.registered += 1
+            self.drop_temporaries.append((value, ty, self.registered))
         # Do not copy borrowed aggregates while traversing paths.
         if ty and self.resolve(ty).name in NUMBERS: return self.coerce(value, ty, n)
         return value

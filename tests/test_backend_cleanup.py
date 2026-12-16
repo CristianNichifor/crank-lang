@@ -379,6 +379,22 @@ class CleanupSchedulerTests(unittest.TestCase):
             'drop 4', 'defer catch', '-1',                                    # the right side of catch
             'drop 6', 'defer inner 5', 'drop 5', 'defer outer', '-1'])
 
+    def test_mixed_pending_arguments_end_in_one_reverse_order_on_four_backends(self):
+        import shutil
+        import tempfile
+        from pathlib import Path
+        if not (shutil.which('node') and shutil.which('clang')):
+            self.skipTest('Node and Clang are required')
+        from tools.checks import fuzz_differential as fuzz
+        source = (Path(__file__).resolve().parent / 'pass' / 'try-pending-mixed.crk').read_text()
+        with tempfile.TemporaryDirectory() as folder:
+            results = fuzz.execute(source, folder)
+        self.assertEqual(set(results), {'interpreter', 'native', 'clang-wasm', 'direct-wasm'})
+        self.assertFalse(fuzz.divergence(results), results)
+        # The buffer between the two Drop arguments is released between their drops.
+        self.assertEqual(results['interpreter']['output'].decode().splitlines(),
+                         ['drop 2 live 1', 'drop 1 live 0', 'defer live 0', 'caught', '0'])
+
     def test_invalid_depths_and_marks(self):
         scheduler = CleanupScheduler()
         scope = scheduler.push()
