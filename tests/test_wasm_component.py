@@ -1,10 +1,11 @@
 """The canonical ABI shapes, the component encoding, and --component builds on both Wasm backends."""
 import importlib.util
+import re
 import shutil
 import unittest
 
 from crank_lang.backends.shared.wasm_component import (PREAMBLE, Enum, Export, List, Record, Result, alignment, core_signature,
-                                                       encode_component, field_offsets, flatten, kebab, needs_memory, needs_realloc,
+                                                       encode_component, field_offsets, flatten, needs_memory, needs_realloc,
                                                        payload_offset, result_in_memory, size)
 from tests.test_c_exports import CExportTestCase
 from tests.test_c_exports_wasm import BACKENDS
@@ -88,11 +89,6 @@ class ShapeTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'more than 16'):
             core_signature(Export('wide', 'wide', tuple((f'p{i}', WIDE) for i in range(6)), None))
 
-    def test_kebab_names(self):
-        self.assertEqual([kebab(name) for name in ('ParseError', 'too_long', 'HTTPCode', 'x1')], ['parse-error', 'too-long', 'http-code', 'x1'])
-        for name in ('_', 'a_1', 'é'):
-            with self.assertRaises(ValueError): kebab(name)
-
 
 class EncodingTests(unittest.TestCase):
     def test_empty_world(self):
@@ -145,6 +141,55 @@ class ComponentBuildTests(CExportTestCase):
         self.crank('build', self.source(SOURCE), '--target', 'wasm', *(['--wasm-backend', 'direct'] if backend == 'direct' else []),
                    '--component', '-o', self.out)
         return self.out / 'module.component.wasm'
+
+    def test_module_wit_and_the_component_have_the_same_names(self):
+        from crank_lang.backends.direct_wasm.wasm_binary import _read_uleb
+        def sections(binary):
+            at = 8
+            while at < len(binary):
+                length, start = _read_uleb(binary, at + 1)
+                yield binary[at], binary[start:start + length]
+                at = start + length
+        def name(data, at):
+            length, at = _read_uleb(data, at)
+            return data[at:at + length].decode(), at + length
+        for backend in BACKENDS:
+            with self.subTest(backend=backend):
+                binary = self.component(backend).read_bytes()
+                wit = (self.out / 'module.wit').read_text()
+                stated = ({('type', text) for text in re.findall(r'^  (?:record|enum) %?([a-z0-9-]+) \{$', wit, re.M)}
+                          | {('func', text) for text in re.findall(r'^  export %?([a-z0-9-]+): func\(', wit, re.M)})
+                embedded, core = set(), set()
+                for kind, payload in sections(binary):
+                    if kind == 11:  # exports of the component: 0, name, sort, index, no type
+                        count, at = _read_uleb(payload, 0)
+                        for _ in range(count):
+                            text, at = name(payload, at + 1)
+                            embedded.add(({1: 'func', 3: 'type'}[payload[at]], text))
+                            at = _read_uleb(payload, at + 1)[1] + 1
+                    elif kind == 1:
+                        self.assertEqual(payload, (self.out / 'module.wasm').read_bytes())
+                        for core_kind, core_payload in sections(payload):
+                            if core_kind != 7: continue
+                            count, at = _read_uleb(core_payload, 0)
+                            for _ in range(count):
+                                text, at = name(core_payload, at)
+                                core.add(text)
+                                at = _read_uleb(core_payload, at + 1)[1]
+                self.assertEqual(embedded, stated)
+                self.assertEqual(len(stated), 8)
+                # Only the canonical entry points: no crank_alloc or crank_free beside them.
+                self.assertEqual(core - {'_initialize', '__indirect_function_table', 'trap_report'},
+                                 {'memory', 'cabi_realloc', 'add', 'checksum', 'grow', 'twice', 'parse', 'main_ParseError_message'})
+
+    def test_what_wit_cannot_state_writes_nothing(self):
+        source = self.source('export extern "C" fn clear(data: mut []u8) { for mut b in data { b = 0 } }\n', 'fill.crk')
+        for backend in BACKENDS:
+            with self.subTest(backend=backend):
+                done = self.crank('build', source, '--target', 'wasm', *(['--wasm-backend', 'direct'] if backend == 'direct' else []),
+                                  '--component', '-o', self.out, status=1)
+                self.assertRegex(done, r'E217: [^\n]*fill\.crk:1: parameter data of clear is mut \[\]u8')
+                self.assertEqual([path.name for path in self.out.glob('module.*')], [])
 
     @unittest.skipUnless(shutil.which('node'), 'needs node')
     def test_canonical_entry_points(self):

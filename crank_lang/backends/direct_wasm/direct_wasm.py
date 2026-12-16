@@ -96,6 +96,14 @@ class DirectWasmBackend:
                                            source_name=lambda file: release_source_name(file, *self.export_source))
         return self._surface
     component = False  # exports follow the canonical ABI
+    _world = None
+    @property
+    def world(self):
+        """The surface as a component: module.wit, the canonical entry points and module.component.wasm; E217 when it has none."""
+        if self._world is None:
+            from crank_lang.frontend.export_surface import component_world
+            self._world = component_world(self.surface, freestanding=self.profile == "freestanding")
+        return self._world
     c_bools = None  # whether a bool in memory may hold another byte than 0 and 1
     # Debug builds name the code and source line of a failed check (HOST-ABI.md,
     # "Trap reports"); _build() turns this on before generate().
@@ -1514,8 +1522,8 @@ def _build(checker, output, *, profile, wasm_memory_pages, fuse_try_push, _owned
     emitter.can_recompile = can_recompile
     if component:
         # Before the module is emitted: E217 for an export that WIT cannot state.
-        from crank_lang.frontend.export_surface import wit_text
-        wit = wit_text(emitter.surface, freestanding=profile == "freestanding")
+        from crank_lang.frontend.export_surface import world_wit
+        wit = world_wit(emitter.world)
     from crank_lang.tooling.compiler_profile import phase
     with phase("Direct Wasm emission"):
         binary, manifest = emitter.generate()
@@ -1542,9 +1550,9 @@ def _build(checker, output, *, profile, wasm_memory_pages, fuse_try_push, _owned
     else:
         artifacts = _write_artifacts(output, binary, manifest, emitter.program, roots)
     if component:
-        from crank_lang.backends.shared.wasm_component import component_exports, encode_component
+        from crank_lang.backends.shared.wasm_component import encode_component
         artifacts.append(output / "module.component.wasm")
-        artifacts[-1].write_bytes(encode_component(binary, component_exports(emitter.ir)))
+        artifacts[-1].write_bytes(encode_component(binary, emitter.world.exports))
     if no_trap:
         artifacts.append(no_trap_wasm_evidence(output, binary))
     else:

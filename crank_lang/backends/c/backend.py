@@ -380,7 +380,11 @@ class CBackend(NativeBoundsFacts):
         from crank_lang.frontend.c_interop import c_ordered_records
         return c_ordered_records(self.ir.records)
     export_source = (None, ())  # the folder of the root file and the collections, for the file names of the surface
-    component = False  # --component: module.wit beside the Wasm module
+    @cached_property
+    def world(self):
+        """The surface as a component: module.wit, the canonical entry points and module.component.wasm; E217 when it has none."""
+        from crank_lang.frontend.export_surface import component_world
+        return component_world(self.surface, freestanding=self.profile == "freestanding")
     @cached_property
     def surface(self):
         """The exports, described once for the header, the manifest and the wrappers."""
@@ -2905,8 +2909,8 @@ class CBackend(NativeBoundsFacts):
         from crank_lang.frontend.c_interop import (COMPONENT_REALLOC, WASM_EXPORT_ALLOCATOR, component_export_wrapper, c_error_function, c_export_wrapper,
                                                    c_trap_hook_prototype,
                                                    wasm_export_uses_memory, wasm_export_wrapper)
-        from crank_lang.backends.shared.wasm_component import component_exports, needs_realloc
-        component = component_exports(self.ir) if self.component else None
+        from crank_lang.backends.shared.wasm_component import needs_realloc
+        component = self.world.exports if self.component else None
         silent_guard = ("uni_provider_entry_guard(&uni_native_provider_runtime);" if self.provider_enabled else
                         "if (uni_foreign_depth) uni_trap();" if self.foreign_functions else "")
         functions = self.surface.functions
@@ -4011,8 +4015,8 @@ def _build_artifacts(emitter, source, manifest, compiler, output, target, optimi
                      hardening=None):
     if emitter.component:
         # Before any compiler runs: E217 for an export that WIT cannot state.
-        from crank_lang.frontend.export_surface import wit_text
-        wit = wit_text(emitter.surface, freestanding=emitter.profile == "freestanding")
+        from crank_lang.frontend.export_surface import world_wit
+        wit = world_wit(emitter.world)
     cfile=output/"module.c"; cfile.write_text(source)
     (output/"module.json").write_text(json.dumps(manifest,indent=2)+"\n")
     typed = {**emitter.program.dump(), "c_symbols": emitter.function_symbols}
@@ -4115,9 +4119,9 @@ def _build_artifacts(emitter, source, manifest, compiler, output, target, optimi
             verify_wasi_imports(dest.read_bytes())
         artifacts.append(dest)
         if emitter.component:
-            from crank_lang.backends.shared.wasm_component import component_exports, encode_component
+            from crank_lang.backends.shared.wasm_component import encode_component
             artifacts.append(output / "module.component.wasm")
-            artifacts[-1].write_bytes(encode_component(dest.read_bytes(), component_exports(emitter.ir)))
+            artifacts[-1].write_bytes(encode_component(dest.read_bytes(), emitter.world.exports))
         if emitter.profile == "freestanding" or wasm_memory_pages is not None:
             binary = dest.read_bytes()
         if emitter.profile == "freestanding":

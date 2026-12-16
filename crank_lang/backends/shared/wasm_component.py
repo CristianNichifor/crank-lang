@@ -9,12 +9,11 @@ Written against the component model repository, main branch, read on 2026-12-16:
     alias, defvaltype and functype, canon lift with canonopt, export.
 
 A value type is a primitive name of PRIMITIVES, or a List, Record, Enum or Result.
-An Export describes one function. Whoever describes the exports of a program (today
-component_exports, later the export surface) hands a list of them to the backends and
-to encode_component.
+An Export describes one function. component_world of frontend/export_surface.py
+describes the exports of a program, with the names of module.wit, and hands them to
+the backends and to encode_component.
 """
 from dataclasses import dataclass
-import re
 
 from crank_lang.backends.direct_wasm.wasm_binary import sleb, uleb
 
@@ -147,55 +146,6 @@ def needs_realloc(exports): return any(_has_list(ty) for export in exports for _
 
 def needs_memory(exports):
     return needs_realloc(exports) or any(result_in_memory(e) or e.result is not None and _has_list(e.result) for e in exports)
-
-
-def kebab(name):
-    """A C or Crank name as a label: lower-case words joined by -; ValueError when it has none."""
-    words = [w.lower() for part in name.split("_") for w in re.findall(r"[A-Z]+(?![a-z])|[A-Z]?[a-z0-9]+", part)]
-    label = "-".join(words)
-    if not words or not all(re.fullmatch(r"[a-z][a-z0-9]*", w) for w in words): raise ValueError(f"{name} has no kebab-case form")
-    return label
-
-
-# --- the exports of a Crank program
-
-_CRANK_PRIMITIVES = {"bool": "bool", "i8": "s8", "u8": "u8", "i16": "s16", "u16": "u16", "i32": "s32", "u32": "u32",
-                     "i64": "s64", "u64": "u64", "usize": "u64", "isize": "s64", "f32": "f32", "f64": "f64"}
-
-
-def component_type(ty, records):
-    """The component value type of a Crank type; ValueError when v1 has none."""
-    from crank_lang.frontend.c_interop import c_field_type, declared_c_name
-    if ty.name in _CRANK_PRIMITIVES: return _CRANK_PRIMITIVES[ty.name]
-    if ty.name == "slice": return List(component_type(ty.elem, records))
-    record = records.get(ty.name)
-    if record is None or record.attrs.get("c_opaque") or not record.children: raise ValueError(f"{ty} has no component type")
-    return Record(kebab(declared_c_name(record.value)),
-                  tuple((kebab(f.value), component_type(c_field_type(f), records)) for f in record.children))
-
-
-def component_export(fn, records):
-    from crank_lang.frontend.c_interop import declared_c_name
-    from crank_lang.frontend.frontend import VOID
-    params = []
-    for param in fn.attrs["params"]:
-        ty = param.attrs["type"]
-        if ty.name == "slice" and param.attrs.get("mutable"): raise ValueError(f"{param.value}: a component has no mut []T")
-        params.append((kebab(param.value), component_type(ty, records)))
-    ret = fn.attrs["return"]
-    if ret.name == "error":
-        enum = records[ret.size.name]
-        result = Result(None if ret.elem == VOID else component_type(ret.elem, records),
-                        Enum(kebab(declared_c_name(enum.value)), tuple(kebab(v.value) for v in enum.children)))
-    else: result = None if ret == VOID else component_type(ret, records)
-    export = Export(kebab(fn.attrs["c_export"]), fn.attrs["c_export"], tuple(params), result)
-    core_signature(export)
-    return export
-
-
-def component_exports(ir):
-    """One Export per export extern "C" fn, in the order of the program."""
-    return [component_export(ir.functions[name], ir.records) for name in ir.exports.values()]
 
 
 # --- the binary

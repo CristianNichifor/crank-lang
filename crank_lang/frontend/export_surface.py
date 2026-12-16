@@ -250,15 +250,28 @@ def wit_name(name):
     return "-".join(words)
 
 
-def wit_text(surface, *, freestanding=False):
-    """module.wit: the exports as one world of a WebAssembly component, or E217 for what WIT cannot state."""
+@dataclass(frozen=True)
+class ComponentWorld:
+    """The exports as a component sees them, in the value types of backends/shared/wasm_component.py.
+
+    module.wit, the canonical entry points of both Wasm backends and the type
+    section of module.component.wasm are all read from this.
+    """
+    package: str  # also the name of the world
+    types: tuple  # each Record and Enum, in the order of module.wit
+    exports: tuple  # one Export per function, in the order of the surface
+
+
+def component_world(surface, *, freestanding=False):
+    """The one world of a --component build, or E217 for what WIT cannot state."""
+    from crank_lang.backends.shared.wasm_component import Enum, Export, List, Record, Result
     def reject(item, message): raise ValueError(f"E217: {item.file}:{item.line}: {message}")
     def named(item, name, what, taken):
         kebab = wit_name(name)
         if kebab is None: reject(item, f"{what} {name} has no kebab-case form for WIT: use words of letters and digits, joined by one _")
         if kebab in taken: reject(item, f"{what} {name} and {taken[kebab]} are both {kebab} in WIT")
         taken[kebab] = name
-        return "%" + kebab if kebab in _WIT_KEYWORDS else kebab
+        return kebab
     records = {record.tag: record for record in surface.records}
     world = {}  # one namespace for types and functions
     package = wit_name(surface.library)
@@ -267,6 +280,7 @@ def wit_text(surface, *, freestanding=False):
     type_names = {}
     for record in surface.records:
         if record.opaque: reject(record, f"the opaque type {record.name} has no WIT type: a component needs a resource for it")
+        if not record.fields: reject(record, f"the type {record.name} has no fields, and a WIT record has at least one")
         type_names[record.tag] = named(record, record.name, "the type", world)
     for error in surface.errors: type_names[error.c_name] = named(error, error.name, "the error enum", world)
 
@@ -275,22 +289,28 @@ def wit_text(surface, *, freestanding=False):
         if ty.name == "slice": return 2
         return sum(flat(field.type) for field in records[ty.name].fields) if ty.name in records else 1
 
-    def spelled(ty, item, what):
+    built = {}
+    def record_type(record):
+        if record.tag not in built:
+            taken = {}
+            built[record.tag] = Record(type_names[record.tag], tuple(
+                (named(record, field.name, f"the field of {record.name}", taken),
+                 typed(field.c_type, record, f"the field {field.name} of {record.name}")) for field in record.fields))
+        return built[record.tag]
+
+    def typed(ty, item, what):
         if ty.name in _WIT_NUMBERS and not ty.args and ty.elem is None: return _WIT_NUMBERS[ty.name]
-        if ty.name in records: return type_names[ty.name]
-        if ty.name == "slice": return f"list<{spelled(ty.elem, item, what)}>"
+        if ty.name in records: return record_type(records[ty.name])
+        if ty.name == "slice": return List(typed(ty.elem, item, what))
         reject(item, f"{what} has the type {ty}, which has no WIT type")
 
-    lines = [f"package crank:{package};", "", f"world {package} {{"]
-    for record in surface.records:
-        taken = {}
-        fields = [f"    {named(record, field.name, f'the field of {record.name}', taken)}: "
-                  f"{spelled(field.c_type, record, f'the field {field.name} of {record.name}')}," for field in record.fields]
-        lines += [f"  record {type_names[record.tag]} {{", *fields, "  }", ""]
+    types = [record_type(record) for record in surface.records]
+    enums = {}
     for error in surface.errors:
         taken = {}
-        lines += [f"  enum {type_names[error.c_name]} {{",
-                  *(f"    {named(error, variant.name, f'the code of {error.name}', taken)}," for variant in error.variants), "  }", ""]
+        enums[error.c_name] = Enum(type_names[error.c_name],
+                                   tuple(named(error, variant.name, f"the code of {error.name}", taken) for variant in error.variants))
+    exports = []
     for function in surface.functions:
         name, taken, parameters = named(function, function.symbol, "the export", world), {}, []
         for param in function.params:
@@ -300,14 +320,44 @@ def wit_text(surface, *, freestanding=False):
             if param.type.name == "slice" and freestanding:
                 reject(function, f"parameter {param.name} of {function.symbol} is a list, and a freestanding module has no allocator "
                                  "for the host to place it with")
-            parameters.append(f"{named(function, param.name, f'the parameter of {function.symbol}', taken)}: "
-                              f"{spelled(param.type, function, f'parameter {param.name} of {function.symbol}')}")
+            parameters.append((named(function, param.name, f"the parameter of {function.symbol}", taken),
+                               typed(param.type, function, f"parameter {param.name} of {function.symbol}")))
         count = sum(flat(param.type) for param in function.params)
         if count > WIT_FLAT_PARAMETERS:
             reject(function, f"{function.symbol} takes {count} values once its records are spread out, and a component function takes "
                              f"at most {WIT_FLAT_PARAMETERS}: pass a record in a list, or split the function")
-        value = "" if function.value == VOID else spelled(function.value, function, f"the result of {function.symbol}")
-        if function.fallible: result = f" -> result<{value or '_'}, {type_names.get(function.error, 's32')}>"
-        else: result = f" -> {value}" if value else ""
-        lines.append(f"  export {name}: func({', '.join(parameters)}){result};")
+        value = None if function.value == VOID else typed(function.value, function, f"the result of {function.symbol}")
+        result = Result(value, enums.get(function.error, "s32")) if function.fallible else value
+        exports.append(Export(name, function.symbol, tuple(parameters), result))
+    return ComponentWorld(package, (*types, *enums.values()), tuple(exports))
+
+
+def _wit_label(name): return "%" + name if name in _WIT_KEYWORDS else name
+
+
+def _wit_type(ty):
+    from crank_lang.backends.shared.wasm_component import List, Result
+    if isinstance(ty, str): return ty
+    if isinstance(ty, List): return f"list<{_wit_type(ty.element)}>"
+    if isinstance(ty, Result): return f"result<{'_' if ty.ok is None else _wit_type(ty.ok)}, {_wit_type(ty.error)}>"
+    return _wit_label(ty.name)
+
+
+def world_wit(world):
+    """module.wit: the world as text."""
+    from crank_lang.backends.shared.wasm_component import Record
+    lines = [f"package crank:{world.package};", "", f"world {world.package} {{"]
+    for ty in world.types:
+        if isinstance(ty, Record):
+            lines += [f"  record {_wit_label(ty.name)} {{", *(f"    {_wit_label(label)}: {_wit_type(field)}," for label, field in ty.fields), "  }", ""]
+        else: lines += [f"  enum {_wit_label(ty.name)} {{", *(f"    {_wit_label(label)}," for label in ty.labels), "  }", ""]
+    for export in world.exports:
+        parameters = ", ".join(f"{_wit_label(label)}: {_wit_type(ty)}" for label, ty in export.params)
+        result = "" if export.result is None else f" -> {_wit_type(export.result)}"
+        lines.append(f"  export {_wit_label(export.name)}: func({parameters}){result};")
     return "\n".join([*lines, "}", ""])
+
+
+def wit_text(surface, *, freestanding=False):
+    """module.wit of a surface, or E217 for what WIT cannot state."""
+    return world_wit(component_world(surface, freestanding=freestanding))

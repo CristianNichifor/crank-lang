@@ -122,15 +122,12 @@ def entry_point(backend, function, index):
 
 def define_component_exports(backend):
     """The entry points of a --component build: the canonical ABI instead of the HOST-ABI one, never both."""
-    from crank_lang.backends.shared.wasm_component import REALLOC, component_exports, needs_realloc
-    module, first = backend.module, next(iter(backend.ir.functions.values()))
-    try: exports = component_exports(backend.ir)
-    except ValueError as error: backend.fail(first, str(error))
-    for export, name in zip(exports, backend.ir.exports.values(), strict=True):
-        parameters, result, code = canonical_entry_point(backend, backend.ir.functions[name], backend.functions[name], export)
+    from crank_lang.backends.shared.wasm_component import REALLOC, needs_realloc
+    module, exports = backend.module, backend.world.exports
+    for export, function in zip(exports, backend.surface.functions, strict=True):
+        parameters, result, code = canonical_entry_point(backend, backend.ir.functions[function.name], backend.functions[function.name], export)
         module.define_function(module.declare_function(parameters, result, export=export.core_name), (), code)
     if not needs_realloc(exports): return
-    if backend.profile == "freestanding": backend.fail(first, "a freestanding component has no allocator for a list")
     old, old_size, alignment, size, new = range(5)
     module.define_function(module.declare_function(("i32",) * 4, "i32", export=REALLOC), ("i32",), (
         # The host asks for the address of no bytes too; any aligned one will do, and nothing frees it.
