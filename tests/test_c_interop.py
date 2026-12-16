@@ -437,6 +437,19 @@ fn main() {
 }
 '''
 
+LITERAL_COUNT_PROGRAM = '''import "base:c"
+
+extern "C" fn values() -> Ptr(i32);
+
+fn main() {
+    unsafe {
+        let view = c.slice_from(values(), 2 + 2)
+        print(view[3])
+        print(c.read(c.offset(values(), 4 - 2)))
+    }
+}
+'''
+
 SLICE_FROM_ESCAPE_PROGRAM = '''import "base:c"
 
 extern "C" fn values() -> Ptr(i32);
@@ -467,6 +480,12 @@ class NativeSliceFromTest(unittest.TestCase):
         out = self.build(SLICE_FROM_C, MUT_SLICE_FROM_PROGRAM)
         result = subprocess.run([out / 'program'], capture_output=True, text=True, timeout=30)
         self.assertEqual(result.stdout.split(), ['31'])
+
+    def test_literal_arithmetic_takes_the_type_of_the_count(self):
+        # An unsuffixed sum is an i32 on its own: the u64 count and the i64 offset have to type it.
+        out = self.build(SLICE_FROM_C, LITERAL_COUNT_PROGRAM)
+        result = subprocess.run([out / 'program'], capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.stdout.split(), ['40', '30'])
 
     def test_a_later_variable_is_not_a_slice_from_view(self):
         # The ids of freed bindings come back, so one function is not enough to see it.
