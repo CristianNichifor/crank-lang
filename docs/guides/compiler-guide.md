@@ -147,8 +147,11 @@ code that calls it. Without a `[permissions]` table every place is allowed.
 ```
 
 The default is SPDX 2.3 JSON; `--format cyclonedx` gives CycloneDX 1.5 JSON.
-Both list the package, each named root of `crank.lock` with the SHA-256 of
-its tree and of every file, the compiler identity that pins `base:` and
+Both list the package with its own source files (hashed as the document is
+written and marked as not locked), each named root of `crank.lock` with the
+SHA-256 of its tree and the SHA-1 and SHA-256 of every file, the native
+inputs given with `--foreign-object`, `--foreign-bitcode` and
+`--link-library`, the compiler identity that pins `base:` and
 `core:`, and the places of `report unsafe` (SPDX annotations and CycloneDX
 properties that start with `crank:unsafe`). The same sources give the same
 bytes; `SOURCE_DATE_EPOCH` sets the SPDX creation date, which is otherwise
