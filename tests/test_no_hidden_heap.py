@@ -189,6 +189,15 @@ export extern "C" fn probe()->i32 { let n=work() catch -1 assert_eq(live_allocat
                 self.assertEqual({name: function.dump() for name, function in ir.functions.items()}, before)  # other backends read the same IR
                 self.compare(source, 85)
 
+    def test_reading_all_input_needs_no_arena_runtime(self):
+        # io.read_all passes its two causes, and still reads on the system heap.
+        ir = self.compile('import "core:io"\nfn main(host: Host) {\n    with IO = stdio(host) {\n        mut heap = system_allocator()\n'
+                          '        let bytes = io.read_all(mut heap) catch return\n        print(bytes.len)\n    }\n}\n')
+        text, _ = CBackend(ir).generate()
+        self.assertIn('uni_read_all(', text)
+        for call in ('uni_read_all_from', 'uni_allocate_from', 'uni_arenas'):
+            self.assertNotIn(call, text)
+
 
 if __name__ == '__main__':
     unittest.main()
