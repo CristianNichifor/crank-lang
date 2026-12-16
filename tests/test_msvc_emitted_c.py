@@ -29,7 +29,9 @@ typedef long long __int64;
     static inline type _InterlockedExchange##suffix(volatile void *cell, type value) { return __atomic_exchange_n((type *)cell, value, __ATOMIC_SEQ_CST); } \
     static inline type _InterlockedExchangeAdd##suffix(volatile void *cell, type value) { return __atomic_fetch_add((type *)cell, value, __ATOMIC_SEQ_CST); } \
     static inline type _InterlockedCompareExchange##suffix(volatile void *cell, type desired, type expected) { \
-        __atomic_compare_exchange_n((type *)cell, &expected, desired, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST); return expected; }
+        __atomic_compare_exchange_n((type *)cell, &expected, desired, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST); return expected; } \
+    static inline type _InterlockedAnd##suffix(volatile void *cell, type value) { return __atomic_fetch_and((type *)cell, value, __ATOMIC_SEQ_CST); } \
+    static inline type _InterlockedOr##suffix(volatile void *cell, type value) { return __atomic_fetch_or((type *)cell, value, __ATOMIC_SEQ_CST); }
 /* The 32-bit ones take long, which is 32 bits wide only on Windows. */
 UNI_INTERLOCKED(8, char) UNI_INTERLOCKED(16, short) UNI_INTERLOCKED(, int) UNI_INTERLOCKED(64, __int64)
 static inline void *_InterlockedExchangePointer(void *volatile *cell, void *value) { return __atomic_exchange_n(cell, value, __ATOMIC_SEQ_CST); }
@@ -94,6 +96,11 @@ int main(void) {
     if (__atomic_fetch_add(&small, 1, __ATOMIC_SEQ_CST) != 4 || small != 5 || place != &cell) return 12;
     if (__atomic_add_fetch(&cell, 4, __ATOMIC_RELAXED) != 5 || __atomic_sub_fetch(&cell, 2, __ATOMIC_RELAXED) != 3) return 13;
     if (__atomic_fetch_sub(&cell, 3, __ATOMIC_RELAXED) != 3 || cell != 0) return 14;
+    u32 claims = 5; volatile char busy = 0;
+    if (__atomic_fetch_or(&claims, 2u, __ATOMIC_ACQUIRE) != 5 || __atomic_fetch_and(&claims, ~1u, __ATOMIC_RELEASE) != 7 || claims != 6) return 15;
+    if (__atomic_test_and_set(&busy, __ATOMIC_ACQUIRE) || !__atomic_test_and_set(&busy, __ATOMIC_ACQUIRE)) return 16;
+    __atomic_clear(&busy, __ATOMIC_RELEASE);
+    if (busy) return 17;
     unsigned char *aligned = __builtin_alloca_with_align(48, 128);
     if ((uintptr_t)aligned % 16) return 7;
     memset(aligned, 1, 48);

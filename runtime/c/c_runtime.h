@@ -104,7 +104,11 @@ static inline unsigned long long uni_msvc_mul_wide(unsigned long long a, unsigne
         return (type)_InterlockedExchangeAdd##suffix((raw volatile *)cell, (raw)value); } \
     static inline _Bool uni_msvc_exchange_##name(type *cell, type *expected, type desired) { \
         type seen = (type)_InterlockedCompareExchange##suffix((raw volatile *)cell, (raw)desired, (raw)*expected); \
-        _Bool same = seen == *expected; *expected = seen; return same; }
+        _Bool same = seen == *expected; *expected = seen; return same; } \
+    static inline type uni_msvc_fetch_and_##name(type *cell, type value) { \
+        return (type)_InterlockedAnd##suffix((raw volatile *)cell, (raw)value); } \
+    static inline type uni_msvc_fetch_or_##name(type *cell, type value) { \
+        return (type)_InterlockedOr##suffix((raw volatile *)cell, (raw)value); }
 UNI_MSVC_ATOMIC(i8, signed char, char, 8)
 UNI_MSVC_ATOMIC(u8, unsigned char, char, 8)
 UNI_MSVC_ATOMIC(i16, short, short, 16)
@@ -126,6 +130,11 @@ static inline void *uni_msvc_swap_pointer(void *cell, void *value) { return _Int
 #define __atomic_fetch_sub(cell, value, order) __atomic_fetch_add(cell, 0 - (value), order)
 #define __atomic_add_fetch(cell, value, order) (__atomic_fetch_add(cell, value, order) + (value))
 #define __atomic_sub_fetch(cell, value, order) (__atomic_fetch_sub(cell, value, order) - (value))
+#define __atomic_fetch_and(cell, value, order) UNI_MSVC_ATOMIC_CHOICE(fetch_and, cell))((cell), (value))
+#define __atomic_fetch_or(cell, value, order) UNI_MSVC_ATOMIC_CHOICE(fetch_or, cell))((cell), (value))
+/* The flag is one byte, as GCC has it. */
+#define __atomic_test_and_set(flag, order) (_InterlockedExchange8((char volatile *)(flag), 1) != 0)
+#define __atomic_clear(flag, order) ((void)_InterlockedExchange8((char volatile *)(flag), 0))
 #define __atomic_compare_exchange_n(cell, expected, desired, weak, success, failure) \
     UNI_MSVC_ATOMIC_CHOICE(exchange, cell))((cell), (expected), (desired))
 /* __builtin_add_overflow and the like, chosen by the type of the result. Both
