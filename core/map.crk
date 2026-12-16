@@ -44,6 +44,27 @@ fn entry_room(keys: usize) -> usize {
     return keys
 }
 
+/// Example:
+///
+/// ```crk test
+/// import "core:map"
+/// import "base:mem"
+///
+/// error Error { include map.Error, include mem.Error }
+///
+/// fn main() -> Error!void {
+///     mut heap = system_allocator()
+///     mut ages = try map.new(i32, mut heap, 4)
+///     try map.set(mut ages, "ada", 36)
+///     try map.set(mut ages, "alan", 41)
+///     try map.set(mut ages, "ada", 37)
+///     let age: i32 = try map.get(ages, "ada")
+///     print(map.len(mut ages), age, map.contains(mut ages, "kurt"))
+/// }
+/// ```
+/// ```text
+/// 2 37 false
+/// ```
 // Room in the index for that many keys, at least four, and in the entries for
 // four or more; more than 1048576 is "map too large".
 // The map stays in allocator for as long as it lives, also when it grows.
