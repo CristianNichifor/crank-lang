@@ -1,0 +1,16 @@
+// expect: E715
+// A split that is set again names no part for good, so it stays in the way of the other part.
+import "core:views"
+
+fn fill(part: mut []i64, value: i64) { for i in 0..part.len { part[i] = part[i] + value } }
+
+fn main() {
+    mut values = [8]i64 { repeat 0 }
+    mut halves = views.split_mut(i64, mut values[0..], 4)
+    mut quarters = views.split_mut(i64, mut halves.left, 2)
+    fill(mut halves.right, 3)
+    quarters = views.split_mut(i64, mut halves.right, 1)
+    fill(mut halves.left, 3)
+    fill(mut quarters.left, 1)
+    print(values)
+}

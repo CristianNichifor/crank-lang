@@ -36,6 +36,7 @@ NESTED_BESIDE = ROOT / "tests" / "pass" / "task-nested-beside.crk"
 SPLIT = ROOT / "tests" / "pass" / "views-split-mut.crk"
 SCALAR_REF = ROOT / "tests" / "pass" / "task-closure-scalar-ref.crk"
 SPLIT_LOCAL = ROOT / "tests" / "pass" / "views-split-mut-local.crk"
+SPLIT_AGAIN = ROOT / "tests" / "pass" / "views-split-mut-local-again.crk"
 SPLIT_REJECTS = sorted((ROOT / "tests" / "reject").glob("views-split-mut-*.crk"))
 DROP_OUTPUT = ROOT / "tests" / "pass" / "task-drop-output.crk"
 SPAWN_ERRORS = {"spawn-argument-type.crk": ("E103", ":13:40:"), "spawn-argument-count.crk": ("E108", ":13:39:")}
@@ -253,8 +254,13 @@ fn main(host: Host) {
         self.assertEqual(self.batches(SPLIT_LOCAL), [2])
         self.race_free(SPLIT_LOCAL)
 
+    def test_the_parts_of_a_part_of_a_local_split_go_to_the_pool(self):
+        self.agree(SPLIT_AGAIN, ["[11, 12, 13, 13, 4, 4, 4, 4]"])
+        self.assertEqual(self.batches(SPLIT_AGAIN), [4])
+        self.race_free(SPLIT_AGAIN)
+
     def test_a_part_of_a_split_has_one_holder(self):
-        self.assertGreaterEqual(len(SPLIT_REJECTS), 5)
+        self.assertGreaterEqual(len(SPLIT_REJECTS), 8)
         for path in SPLIT_REJECTS:
             expected = path.read_text().splitlines()[0].removeprefix("// expect: ")
             done = uni("check", path, check=False)

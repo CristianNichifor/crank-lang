@@ -207,7 +207,7 @@ def check(origins, roots, node, write):
     place = place_of(origins, node)
     for loan in sorted(origins.task_loans, key=lambda loan: loan.root != identity):  # names the place itself if it can
         if loan.root not in roots or not (write or loan.exclusive): continue
-        if place is not None and loan.place is not None and origins.places_disjoint(place, loan.place): continue
+        if place is not None and loan.place is not None and origins.places_apart(place, loan.place): continue
         root, path = loan.place or (loan.root, ())
         name = origins.info[root]["name"] + "".join(f".{part}" if isinstance(part, str) else f"[{part}]" for part in path)
         task = loan.task[0]

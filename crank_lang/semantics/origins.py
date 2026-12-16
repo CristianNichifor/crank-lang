@@ -8,7 +8,7 @@ from crank_lang.frontend.frontend import BOOL, NUMBERS, VOID, borrowed_type, fal
 from crank_lang.semantics.arena_provenance import scc_order
 from crank_lang.semantics.liveness import effective_live, expression_children
 from crank_lang.semantics.ownership import owns
-from crank_lang.semantics.task_loans import TaskTypes, check as check_task_loans, join as join_task, lend as lend_to_task
+from crank_lang.semantics.task_loans import TaskTypes, every as every_node, check as check_task_loans, join as join_task, lend as lend_to_task
 
 TEMPORARY = -1
 CONTEXT = -2
@@ -212,6 +212,41 @@ class Origins:
                     return bool(a[1]) and bool(b[1]) and any(x != y for x, y in zip(a[1], b[1]))
         return False
 
+    def places_apart(self, left, right, depth=8):
+        """Whether two places share no storage: they part inside one binding, or one is in a view record
+        that was made from places which are apart from the other."""
+        if self.places_disjoint(left, right): return True
+        if left[0] == right[0] or not depth: return False
+        return any(self.taken.get(a[0]) and all(self.places_apart(place, b, depth - 1) for place in self.taken[a[0]])
+                   for a, b in ((left, right), (right, left)))
+
+    def made_from(self, identity, lender, depth=8):
+        """Whether all that the view record identity reaches was taken from lender, at any distance."""
+        taken = self.taken.get(identity)
+        return bool(taken and depth) and all(place[0] == lender or self.made_from(place[0], lender, depth - 1) for place in taken)
+
+    def beside(self, held, node):
+        """Whether a write through node may pass the live view record held: node is in a record made from
+        a part of held, which a write through that part of held then refuses in turn, or the two are apart."""
+        place = self.access_path(node)
+        return place is not None and (self.made_from(place[1], held) or self.places_apart(place[1:], (held, ())))
+
+    def taken_places(self, identity, value):
+        """The places that hold all the storage a new view record reaches, or None: its initializer is
+        a call, and every argument that can carry storage is a place. Nothing sets the record or the
+        bindings of those places again in this function, so the places name that storage for good."""
+        while value.kind == "prefix": value = value.children[0]
+        function = self.ir.functions.get(self.ir.call_parts(value)[0]) if value.kind == "call" and "indirect" not in value.attrs else None
+        if function is None or identity in self.rebound: return None
+        places = set()
+        for argument, parameter in zip(self.ir.call_parts(value)[1], function.attrs["params"]):
+            ty = parameter.attrs["type"]
+            if ty == BOOL or ty.name in NUMBERS: continue
+            place = self.access_path(argument)
+            if place is None or place[1] in self.rebound: return None
+            places.add(place[1:])
+        return frozenset(places) or None
+
     def iteration_permissions(self, node):
         return self.iteration_places.get(self.place_identity(node), set())
 
@@ -289,7 +324,8 @@ class Origins:
             if identity in self.allocator_owners and not self.allocated_before(identity): result |= self.allocator_owners[identity]
             # A view-carrying record pins its sources whether or not its
             # scalar fields are mutable; writes through the record itself pass.
-            if identity in self.views and (identity in self.view_records or not self.info[identity]["mutable"]) and identity not in self.parents and identity not in self.path_views:
+            if (identity in self.views and (identity in self.view_records or not self.info[identity]["mutable"]) and identity not in self.parents
+                    and identity not in self.path_views and not (self.taken and identity in self.view_records and self.beside(identity, node))):
                 result.update(self.views[identity])
             if identity in self.redirects and not self.redirects[identity][1]: result.update(self.redirects[identity][0])
         return result
@@ -456,7 +492,8 @@ class Origins:
         through = self.place_identity(node)
         # Nothing writes static bytes; a view of what the value itself stores names the value.
         roots = roots - {STATIC} | ({through} if through in self.view_records else set())
-        if self.enforce and any(roots & self.views[r] for r in self.live & self.active & self.view_records if r != through):
+        if self.enforce and any(roots & self.views[r] for r in self.live & self.active & self.view_records
+                                if r != through and not (self.taken and self.beside(r, node))):
             self.fail("E715", "Cannot mutate storage borrowed by a live view-carrying record", node)
         if not self.enforce: return
         for identity in sorted(self.live & self.active & self.allocator_owners.keys() - {through}):
@@ -985,6 +1022,9 @@ class Origins:
                 elif self.view_value(node.attrs["resolved"]) or self.view_result(node.attrs["resolved"]):
                     self.bind_origins(node, roots)
                     self.lend(node.attrs["binding"], node.children[0])
+                    taken = self.taken_places(node.attrs["binding"], node.children[0])
+                    if taken: self.taken[node.attrs["binding"]] = taken
+                    else: self.taken.pop(node.attrs["binding"], None)
                     self.writes[node.attrs["binding"]] = self.written(node.children[0], roots)
                     if not fallible_view(node.attrs["resolved"]): self.view_records.add(node.attrs["binding"])
                 elif node.attrs["resolved"].name == "Allocator" and node.children[0].kind == "call":
@@ -1132,6 +1172,9 @@ class Origins:
         self.parents = {}
         self.locks = {}
         self.lent_by = {}  # a binding -> ({field, or None: the place that its mut slice was taken from}, apart)
+        self.taken = {}  # a view record -> the places that hold all it reaches (taken_places)
+        self.rebound = {node.children[0].attrs.get("binding") for node in every_node(function.children)
+                        if node.kind == "assign" and node.children[0].kind == "name"}
         self.field_writes, self.writes = {}, {}  # a record literal -> {mut field: roots}, a binding -> all of them
         self.scopes = []
         self.loop_exits = []
