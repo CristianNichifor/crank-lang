@@ -118,20 +118,29 @@ def input_digests(sources, name):
 
 def name_files(value, name):
     """Rename, in place, the "file" of every record of a dumped tree; name maps a path to its portable name."""
+    # A dump is plain JSON data, so the exact types are tested: this walk runs on every build.
     pending = [value]
+    pop, push = pending.pop, pending.append
     while pending:
-        item = pending.pop()
-        if isinstance(item, dict):
+        item = pop()
+        if type(item) is dict:
             file = item.get("file")
             if file and isinstance(file, (str, os.PathLike)): item["file"] = name(os.fspath(file))
             # Declaration identities start with the file of the declaration.
-            for key in ("source_declaration_id", "function_instance_id"):
-                identity = item.get(key)
+            for key in _IDENTITY_KEYS:
+                if key not in item: continue
+                identity = item[key]
                 while isinstance(identity, list) and identity and isinstance(identity[0], list): identity = identity[0]
                 if isinstance(identity, list) and identity and isinstance(identity[0], str): identity[0] = name(identity[0])
-            pending.extend(child for child in item.values() if isinstance(child, (dict, list)))
-        elif isinstance(item, list):
-            pending.extend(child for child in item if isinstance(child, (dict, list)))
+            children = item.values()
+        else:
+            children = item
+        for child in children:
+            kind = type(child)
+            if kind is dict or kind is list: push(child)
+
+
+_IDENTITY_KEYS = ("source_declaration_id", "function_instance_id")
 
 
 def write_build_facts(output, facts, inputs, artifacts):
