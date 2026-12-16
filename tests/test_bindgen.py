@@ -86,15 +86,25 @@ class BindgenTest(unittest.TestCase):
     def test_output_type_checks_and_check_finds_a_changed_header(self):
         with tempfile.TemporaryDirectory() as folder:
             header, out = Path(folder) / 'demo.h', Path(folder) / 'demo.crk'
-            header.write_text(HEADER.read_text())
+            part = Path(folder) / 'part.h'
+            part.write_text('struct demo_part { int a; };\n')
+            header.write_text('#include "part.h"\n' + HEADER.read_text() + 'int demo_part_get(struct demo_part p);\n')
             self.assertEqual(crank('bindgen', str(header), '--match', 'demo_', '-o', str(out)).returncode, 0)
+            self.assertRegex(out.read_text(), r'// header: \S*demo\.h sha256 [0-9a-f]{64}\n// includes: \S*part\.h sha256 [0-9a-f]{64}\n')
             checked = crank('check', '--target', 'native', str(out))
             self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr)
+            self.assertEqual(crank('bindgen', '--check', str(out)).returncode, 0)
             self.assertEqual(crank('bindgen', str(header), '--check', str(out)).returncode, 0)
-            header.write_text(HEADER.read_text() + 'int demo_added(int x);\n')
-            changed = crank('bindgen', str(header), '--check', str(out))
+            part.write_text('struct demo_part { int a; };\n// a comment changes no declaration\n')
+            changed = crank('bindgen', '--check', str(out))
             self.assertEqual(changed.returncode, 1)
             self.assertIn('error[E324]', changed.stderr)
+            part.write_text('struct demo_part { int a; };\n')
+            header.write_text(header.read_text() + 'int demo_added(int x);\n')
+            self.assertEqual(crank('bindgen', '--check', str(out)).returncode, 1)
+
+    def test_header_path_is_relative_to_the_project(self):
+        self.assertIn('// header: tests/fixtures/bindgen/demo.h sha256 ', crank('bindgen', str(HEADER)).stdout)
 
     def test_unreadable_header(self):
         with tempfile.TemporaryDirectory() as folder:

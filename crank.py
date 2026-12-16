@@ -497,10 +497,10 @@ def run_command(folders):
                    help="The target whose files are read of a module that has one per target (default: the one in the name of FILE, or native)")
     collection_arguments(s)
     s = sub.add_parser("bindgen", help="Print Crank declarations for a C header, read through Clang", formatter_class=DeferredColorHelpFormatter)
-    s.add_argument("header")
+    s.add_argument("header", nargs="?", help="The C header; with --check, the one that FILE records unless given")
     s.add_argument("--match", default=".", metavar="PATTERN", help="Regular expression that the name of a function, type or constant must match (default: all)")
     s.add_argument("-o", "--output", metavar="FILE", help="Write here instead of printing")
-    s.add_argument("--check", metavar="FILE", help="Print nothing; exit 1 (E324) when FILE differs from what the header gives now, with the pattern and flags that FILE records")
+    s.add_argument("--check", metavar="FILE", help="Print nothing; exit 1 (E324) when FILE differs from what its header and the project headers it includes give now, with the pattern and flags that FILE records")
     s.add_argument("--clang", default="clang")
     s.add_argument("--clang-flag", action="append", metavar="FLAG", help="Passed to Clang, for example -I or -D (repeatable)")
     # What follows "--" belongs to the program, options included.
