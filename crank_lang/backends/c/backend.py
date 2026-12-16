@@ -993,6 +993,7 @@ class CBackend(NativeBoundsFacts):
                 if fixed:
                     return f"{raw}[(uni_u64){idx}]"
                 checked = self.temporary(Ty("usize"), f"uni_index((uni_i64){idx}, {self.length(raw, self.ty(base))}{self.site_argument()})")
+                self.note_kept_check(n, base, index)
                 return f"{raw}[{checked}]"
             value = self.base_place(base)
             if fixed:
@@ -1014,6 +1015,7 @@ class CBackend(NativeBoundsFacts):
                 return f"({value}).data[(uni_u64){idx}]"
             checked = self.temporary(Ty("usize"), f"uni_index((uni_i64){idx}, {self.length(value, self.ty(base))}{self.site_argument()})")
             self.note_checked_read(n, base, index)
+            self.note_kept_check(n, base, index)
             return f"({value}).data[{checked}]"
         if n.kind == "cast" and n.attrs.get("raw_mutable"):
             # c.mut_slice_from: a local descriptor; writes go through .data to C memory.

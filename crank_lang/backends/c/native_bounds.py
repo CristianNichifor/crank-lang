@@ -9,6 +9,16 @@ from crank_lang.ir import bounds_facts as facts_rules
 from crank_lang.ir.bounds_facts import may_write_wide as native_may_write  # noqa: F401 (re-exported)
 
 
+def _source_text(node):
+    """A short source spelling of an index expression for the report."""
+    if node.kind in {"name", "literal"}: return str(node.value)
+    if node.kind == "member": return f"{_source_text(node.children[0])}.{node.value}"
+    if node.kind == "index": return f"{_source_text(node.children[0])}[{_source_text(node.children[1])}]"
+    if node.kind == "binary" and len(node.children) == 2:
+        return f"{_source_text(node.children[0])} {node.value} {_source_text(node.children[1])}"
+    return "the index"
+
+
 def _analysis():
     # Imported on first use: stable_view_bindings sits with the Wasm emitter.
     from crank_lang.backends.direct_wasm import direct_wasm_memory as memory
@@ -24,6 +34,41 @@ class NativeBoundsFacts:
     operand_facts = {}
     sure_reads = frozenset()
     learned_facts = frozenset()
+    kept_checks = None  # crank bounds sets a list: (index node, missing fact) of each emitted check
+
+    def note_kept_check(self, n, base, index):
+        """Record for crank bounds that the access `n` keeps its check, and which fact was missing."""
+        if self.kept_checks is not None:
+            self.kept_checks.append((n, self.missing_fact(base, index)))
+
+    def missing_fact(self, base, index):
+        """Why no rule of bounds_facts removed the check of `base[index]`, in words for the report."""
+        ty = self.ty(base)
+        shown = facts_rules.offset_name(index)
+        lowered = (index.kind == "binary" and index.value == "-" and index.children[1].kind == "literal"
+                   and facts_rules.offset_name(index.children[0]) is not None)
+        text = _source_text(index)
+        if ty.name == "array":
+            if shown is None:
+                return f"`{text}` is not a literal, a usize `i` or `i + k`: no fact can bound it"
+            if facts_rules.key_binding(shown[2]) in getattr(self, "address_taken", ()):
+                return f"the address of `{_source_text(shown[0])}` is taken: facts about it are not kept"
+            return f"no guard gives `{text} < {ty.size}` (the array size) on every path here"
+        if ty.name != "slice":
+            return f"facts are kept for slices and fixed arrays, not for {ty.name}"
+        if base.kind != "name":
+            return f"`{_source_text(base)}` is not a local name: facts are kept for named slices"
+        if base.attrs.get("binding") not in self.stable_views:
+            return (f"`{base.value}` is not a stable view: it is mutable, borrowed as an alias or has its address taken,"
+                    " so its length may change")
+        if index.kind == "literal":
+            return f"no fact gives `{base.value}.len > {text}`"
+        if lowered:
+            name, drop = _source_text(index.children[0]), index.children[1].value
+            return f"needs both `{name} >= {drop}` and `{name} < {base.value}.len` on every path here"
+        if shown is None:
+            return f"`{text}` is not a usize `i`, `i + k` or `i - c`: no fact can bound it"
+        return f"no guard gives `{text} < {base.value}.len` on every path here, unwritten since"
 
     def reset_bounds_facts(self, fn):
         memory = _analysis()

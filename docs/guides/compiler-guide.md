@@ -157,6 +157,26 @@ properties that start with `crank:unsafe`). The same sources give the same
 bytes; `SOURCE_DATE_EPOCH` sets the SPDX creation date, which is otherwise
 the epoch. Without a `crank.lock` the command exits 2.
 
+`./crank bounds prog.crk` lists every element access whose bounds check the
+native build keeps, one line each, and ends with the totals:
+
+```text
+prog.crk:14:18: slice read: no guard gives `at + 1 < source.len` on every path here, unwritten since
+prog.crk:18:9: array write: no guard gives `at < 4` (the array size) on every path here
+2 bounds checks kept (2 in the emitted C), 2 removed
+```
+
+A line has the position of the access, its kind (the indexed type, then
+`read` or `write`) and the missing fact: what the emitter would have needed to
+remove the check (the rules are in `crank_lang/ir/bounds_facts.py`). It covers
+the modules the program imports too. An access in a generic function is one
+line, kept when any copy keeps its check; the count in parentheses is the
+number of checks in the emitted C, where each copy has its own. `--json`
+prints the same as one document (`schema` `crank.bounds_checks`, with
+`kept`, `proven`, `emitted` and `checks`: `file`, `line`, `column`, `kind`,
+`missing`). The report is for the native C backend; ranges (`a[lo..hi]`) and
+word reads are not in it.
+
 `demo` is a quicker smoke demonstration. `--steps` controls the interpreter's
 execution budget. Compiled CLI executions have a 30-second launcher timeout;
 directly executing a generated binary has no language-level instruction budget.

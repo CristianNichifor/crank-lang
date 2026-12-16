@@ -558,6 +558,11 @@ def run_command(folders):
     s.add_argument("--target", choices=["native", "wasm"],
                    help="The target whose files are read of a module that has one per target (default: native)")
     collection_arguments(s)
+    s = sub.add_parser("bounds", help="List the element accesses whose bounds check the native build keeps, with the missing fact",
+                       formatter_class=DeferredColorHelpFormatter)
+    s.add_argument("file")
+    s.add_argument("--json", action="store_true", help="Print the report as one JSON document")
+    collection_arguments(s)
     # What follows "--" belongs to the program, options included.
     words, program_args = sys.argv[1:], []
     if words[:1] == ["run"] and "--" in words:
@@ -653,6 +658,9 @@ def run_command(folders):
             linked = [(option, name) for option in ("--foreign-object", "--foreign-bitcode", "--link-library")
                       for name in getattr(args, option[2:].replace("-", "_"))]
             return report_unsafe(args.file, as_json=args.json, target=args.target, linked=linked, check=args.check)
+        if args.command == "bounds":
+            from crank_lang.tooling.bounds_report import bounds_report
+            return bounds_report(args.file, as_json=args.json)
         if args.command == "tokens":
             _, parser, _, diagnostics = compile_source(source)
             print(json.dumps([vars(t) for t in parser.lossless], indent=2)); return 1 if diagnostics else 0
