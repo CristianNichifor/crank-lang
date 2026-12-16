@@ -80,13 +80,7 @@ class FloatFormatterRequired(Exception):
 # Where a failed check copies its report: the words below STACK_BOTTOM, which
 # nothing else uses. A WASI build puts its iovec in front.
 TRAP_TEXT, TRAP_TEXT_BYTES = 16, 1000
-# The high half of the i64 constant that marks a source line (line_mark()).
-LINE_MARK = 0x43524B4C << 32
-
-
-# The longest stretch of instructions, in a function whose copy with line
-# marks came out differently, that is searched for where its lines went.
-ALIGNED_INSTRUCTIONS = 4000
+from crank_lang.backends.direct_wasm.wasm_binary import LINE_MARK, LINE_MARK_BYTES, LINE_MARK_TAIL
 
 
 def _rewritten(code, local_count, function_arity):
@@ -98,25 +92,28 @@ def _rewritten(code, local_count, function_arity):
 
 
 def _split_line_marks(code):
-    """([bytes of each instruction that is no line mark], [(index of the
-    instruction a mark stands in front of, line id)])."""
-    from crank_lang.backends.direct_wasm.wasm_code import decode
-    instructions = decode(code)
-    parts, marks, i = [], [], 0
-    while i < len(instructions):
-        op, _, raw = instructions[i]
-        if op == 0x42 and i + 1 < len(instructions) and instructions[i + 1][2] == OP["drop"]:
-            value, shift = 0, 0
-            for byte in raw[1:]:
-                value |= (byte & 127) << shift
-                shift += 7
-            if value >> 32 == LINE_MARK >> 32:
-                marks.append((len(parts), value & 0xffffffff))
-                i += 2
-                continue
-        parts.append(raw)
-        i += 1
-    return parts, marks
+    """(code without its line marks, [(offset in it of the instruction a mark
+    stood in front of, line id)]).
+
+    A mark is found by its bytes rather than by decoding: the tail of its
+    constant and the drop, behind i64.const and four LEB bytes that go on.
+    Inside another instruction those eleven bytes could only be part of an
+    f64 constant, whose bits would have to match 56 of them."""
+    parts, marks, start, removed = [], [], 0, 0
+    find, size = code.find, LINE_MARK_BYTES
+    found = find(LINE_MARK_TAIL)
+    while found >= 0:
+        at = found - 6
+        if (at >= start and code[at] == 0x42 and code[at + 1] & code[at + 2] & code[at + 3] & code[at + 4] & 0x80
+                and code[at + 5] & 0xf0 == 0xc0):
+            parts.append(code[start:at])
+            marks.append((at - removed, (code[at + 1] & 127 | (code[at + 2] & 127) << 7 | (code[at + 3] & 127) << 14
+                                         | (code[at + 4] & 127) << 21 | (code[at + 5] & 15) << 28)))
+            start, removed = at + size, removed + size
+        found = find(LINE_MARK_TAIL, found + 1)
+    if not marks: return code, marks
+    parts.append(code[start:])
+    return b"".join(parts), marks
 
 
 class DirectWasmBackend:
@@ -227,9 +224,8 @@ class DirectWasmBackend:
         self.trap_pool = bytearray()
         self.trap_function = self.trap_global = None
         self.line_ids = {}
-        # Functions whose lines were read off as they stood, those that had to
-        # be aligned, and the marks no place was found for.
-        self.line_alignment = {"exact": 0, "aligned": 0, "dropped": 0}
+        self.line_marks = {}
+        self.report_paths = {}
 
     internal_results = internal_result_ids = frozenset()
     # Source file of the compiled-in core/format_float, once generate() knows it.
@@ -292,7 +288,7 @@ class DirectWasmBackend:
         if not self.trap_reports and not (self.stack_report and code == "R011"): return OP["unreachable"]
         text = f"error[{code}]: {message}\n"
         if node is not None:
-            text = f"{report_path(node.token.file or '<source>')}:{node.token.line}:{node.token.col}: {text}"
+            text = f"{self.report_path(node.token.file)}:{node.token.line}:{node.token.col}: {text}"
         data = text.encode("utf-8", "replace")[:TRAP_TEXT_BYTES - 1] + b"\0"
         if data not in self.trap_texts:
             self.trap_texts[data] = len(self.trap_pool)
@@ -665,15 +661,6 @@ class DirectWasmBackend:
             if not self.memory and fn.attrs["return"] != VOID: code += OP["unreachable"]
             emitted[self.functions[name]] = wasm_inline.Function(*self.signature(fn), emitter.locals, code)
         if self.left_out is not None: return None
-        # The line marks of a debug build stay out of the code that is written:
-        # the functions lose them here, and a copy that keeps them goes through
-        # the same inlining and rewrites only to say where the lines ended up.
-        shadow = None
-        if self.line_ids:
-            shadow = {index: wasm_inline.Function(function.params, function.result, function.locals, function.code)
-                      for index, function in emitted.items()}
-            for function in emitted.values():
-                function.code = self.without_line_marks(function.code)
         unreferenced = set()
         if self.inline_calls:
             # Wrappers and the run entry call these; nothing else outside
@@ -687,19 +674,15 @@ class DirectWasmBackend:
             keep.update(self.functions[name] for name in self.float_writer_callees())
             names = {index: name for name, index in self.functions.items()}
             inlined, unreferenced = wasm_inline.inline_calls(emitted, keep, compact=self.formatter_function_indices())
-            if shadow:
-                wasm_inline.inline_calls(shadow, keep, compact=self.formatter_function_indices())
             self.inlined = {names[index] for index in inlined}
             self.removed = {names[index] for index in unreferenced}
         for index, function in emitted.items():
             code, cells = _rewritten(function.code, len(function.params) + len(function.locals),
                                      self.module.function_arity)
             locals_ = tuple(function.locals) + cells
-            if shadow:
-                marked = shadow[index]
-                marked_code, _ = _rewritten(marked.code, len(marked.params) + len(marked.locals),
-                                            self.module.function_arity)
-                self.module.define_function(index, locals_, code, lines=self.source_lines(code, marked_code))
+            if self.line_ids:
+                code, lines = self.source_lines(code)
+                self.module.define_function(index, locals_, code, lines=lines)
             else:
                 self.module.define_function(index, locals_, code)
         if self.ir.exports:
@@ -744,71 +727,44 @@ class DirectWasmBackend:
             self.set_debug_data()
         return self.module.encode(), self.manifest
 
+    def report_path(self, file):
+        """report_path() of a source file, once per file."""
+        path = self.report_paths.get(file)
+        if path is None:
+            path = self.report_paths[file] = report_path(file or "<source>")
+        return path
+
     def line_mark(self, n):
         """Debug modules: an instruction pair in front of a statement that does
-        nothing and names its line. No code that is written holds one: it
-        goes through inlining and the rewrites in a copy (source_lines())."""
+        nothing and names its line. It goes through inlining and the rewrites
+        with the code, which look past it, and source_lines() takes it out."""
         token = getattr(n, "token", None)
         if not self.trap_reports or token is None or not token.line: return b""
-        key = (report_path(token.file or "<source>"), token.line)
-        return const(LINE_MARK | self.line_ids.setdefault(key, len(self.line_ids)), "i64") + OP["drop"]
+        mark = self.line_marks.get((token.file, token.line))
+        if mark is None:
+            key = (self.report_path(token.file), token.line)
+            mark = const(LINE_MARK | self.line_ids.setdefault(key, len(self.line_ids)), "i64") + OP["drop"]
+            self.line_marks[(token.file, token.line)] = mark
+        return mark
 
     def without_line_marks(self, code):
-        """code without its line marks; code itself when the build has none."""
+        """code without its line marks."""
         if not self.line_ids: return code
-        return b"".join(_split_line_marks(code)[0])
+        return _split_line_marks(code)[0]
 
-    def source_lines(self, code, marked):
-        """[(offset in code, file, line)] for the code of a function, from the
-        copy of it that kept its line marks through the same rewrites.
-
-        Where the copy is the code but for its marks, every mark is the offset
-        of the instruction after it. Where a rewrite took the marks for code
-        and came out differently, the two are aligned by their instructions:
-        a mark in a stretch that differs goes to the start of that stretch."""
-        texts = list(self.line_ids)
-        shadow, marks = _split_line_marks(marked)
-        if not marks: return []
-        from crank_lang.backends.direct_wasm.wasm_code import decode
-        own = [raw for _, _, raw in decode(code)]
-        offsets = [0]
-        for raw in own:
-            offsets.append(offsets[-1] + len(raw))
-        if shadow == own:
-            self.line_alignment["exact"] += 1
-            return [(offsets[at], *texts[line]) for at, line in marks]
-        self.line_alignment["aligned"] += 1
-        # The ends that agree need no search; only the middle is compared.
-        head = 0
-        while head < len(own) and head < len(shadow) and own[head] == shadow[head]:
-            head += 1
-        tail = 0
-        while tail < len(own) - head and tail < len(shadow) - head and own[-1 - tail] == shadow[-1 - tail]:
-            tail += 1
-        middle_own, middle_shadow = own[head:len(own) - tail], shadow[head:len(shadow) - tail]
-        target = {}
-        if len(middle_own) <= ALIGNED_INSTRUCTIONS and len(middle_shadow) <= ALIGNED_INSTRUCTIONS:
-            from difflib import SequenceMatcher
-            for tag, i1, i2, j1, j2 in SequenceMatcher(None, middle_shadow, middle_own, autojunk=False).get_opcodes():
-                for at in range(i1, i2):
-                    target[head + at] = head + (j1 + at - i1 if tag == "equal" else j1)
-        lines = []
-        for at, line in marks:
-            if at < head:
-                position = at
-            elif at >= len(shadow) - tail:
-                position = len(own) - (len(shadow) - at)
-            elif at in target:
-                position = target[at]
-            else:
-                self.line_alignment["dropped"] += 1
-                continue
-            lines.append((offsets[position], *texts[line]))
-        return lines
+    def source_lines(self, marked):
+        """(code, [(offset in code, file, line)]): the code of a function
+        without its line marks, and where each mark stood."""
+        code, marks = _split_line_marks(marked)
+        if not marks: return code, []
+        texts = self.line_texts if len(getattr(self, "line_texts", ())) == len(self.line_ids) else None
+        if texts is None:
+            texts = self.line_texts = list(self.line_ids)
+        return code, [(offset, *texts[line]) for offset, line in marks]
 
     def place(self, fn):
         """Where a function is declared, as a trap report names it."""
-        return f"{report_path(fn.token.file or '<source>')}:{fn.token.line}:{fn.token.col}"
+        return f"{self.report_path(fn.token.file)}:{fn.token.line}:{fn.token.col}"
 
     def set_debug_data(self):
         """Debug modules name their functions and parameters and say where each

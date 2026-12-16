@@ -246,26 +246,23 @@ class TrapReportTests(unittest.TestCase):
     def test_lines_are_found_where_a_rewrite_merged_two_statements(self):
         from crank_lang.backends.direct_wasm.direct_wasm import DirectWasmBackend, LINE_MARK
         from crank_lang.backends.direct_wasm.wasm_binary import OP, const, local_get, local_set, local_tee
+        from crank_lang.backends.direct_wasm.wasm_code import tee_pairs
         backend = object.__new__(DirectWasmBackend)
         backend.line_ids = {("a.crk", 1): 0, ("a.crk", 2): 1, ("a.crk", 3): 2}
-        backend.line_alignment = {"exact": 0, "aligned": 0, "dropped": 0}
         mark = lambda line: const(LINE_MARK | line, "i64") + OP["drop"]
         tail = OP["drop"] + mark(2) + OP["unreachable"]
-        # The copy with marks kept its set and get apart; the code has a tee.
-        marked = mark(0) + local_set(0) + mark(1) + local_get(0) + tail
-        code = local_tee(0) + OP["drop"] + OP["unreachable"]
-        self.assertEqual(backend.without_line_marks(marked), local_set(0) + local_get(0) + OP["drop"] + OP["unreachable"])
-        self.assertEqual(backend.source_lines(code, marked),
-                         [(0, "a.crk", 1), (0, "a.crk", 2), (len(local_tee(0)) + 1, "a.crk", 3)])
-        self.assertEqual(backend.line_alignment, {"exact": 0, "aligned": 1, "dropped": 0})
-        marked = mark(0) + local_tee(0) + tail
-        self.assertEqual(backend.source_lines(code, marked), [(0, "a.crk", 1), (len(local_tee(0)) + 1, "a.crk", 3)])
-        self.assertEqual(backend.line_alignment, {"exact": 1, "aligned": 1, "dropped": 0})
+        # The set and the get of two statements merge across the mark between
+        # them, which goes in front of the tee.
+        marked = tee_pairs(mark(0) + local_set(0) + mark(1) + local_get(0) + tail)
+        self.assertEqual(backend.source_lines(marked),
+                         (local_tee(0) + OP["drop"] + OP["unreachable"],
+                          [(0, "a.crk", 1), (0, "a.crk", 2), (len(local_tee(0)) + 1, "a.crk", 3)]))
+        self.assertEqual(backend.without_line_marks(marked), local_tee(0) + OP["drop"] + OP["unreachable"])
 
     def test_line_marks_leave_the_code_of_a_debug_module_as_it_was(self):
-        # The code that is written never held a mark: the inlining and the
-        # rewrites see marks only in a copy. What is left to hold is that the
-        # emitter itself gives the same code with and without them.
+        # Marks go through the inlining and the rewrites with the code, and
+        # each pass that looks at neighbouring instructions looks past them:
+        # a debug module has the same code with and without them.
         from unittest import mock
         from crank_lang.backends.direct_wasm.direct_wasm import DirectWasmBackend
         from crank_lang.backends.direct_wasm.wasm_binary import _read_uleb

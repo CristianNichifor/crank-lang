@@ -198,6 +198,26 @@ def const(value, wasm_type):
     return OP[wasm_type + '.const'] + payload
 
 
+# The high half of the i64 constant that marks a source line in a debug
+# build (DirectWasmBackend.line_mark): the constant and a drop. Marks go
+# through inlining and the rewrites with the code and are taken out before a
+# body is defined, so a pass that looks at neighbouring instructions must
+# look past them, and none may count them as code.
+LINE_MARK = 0x43524B4C << 32
+LINE_MARK_BYTES = len(const(LINE_MARK, 'i64')) + 1
+LINE_MARK_TAIL = const(LINE_MARK, 'i64')[6:] + OP['drop']
+
+
+def is_line_mark(constant, following):
+    """Whether two consecutive instructions, as their bytes, are a line mark."""
+    return following == OP['drop'] and constant[:1] == b'\x42' and constant[6:] == LINE_MARK_TAIL[:-1]
+
+
+def unmarked_size(code):
+    """The size of code without its line marks."""
+    return len(code) - LINE_MARK_BYTES * code.count(LINE_MARK_TAIL)
+
+
 def _vector(items):
     return _u32(len(items)) + b''.join(items)
 
