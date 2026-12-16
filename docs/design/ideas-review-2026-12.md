@@ -176,7 +176,7 @@ scalar is the second, checked copy. tests/test_length_and_sum_facts.py holds mos
 `rows[j]` (E112), a record that holds a view (E112), a loop element with its array (E112), a closure that captured the
 array, whole or for a range (E112), and, after `a = b` between two `mut` parameters, `g(mut a, b)` in four forms and a
 write under a view, with and without the redirect (E172). Accepted, correctly: literal ranges `b[0..2]` and `b[2..4]`, which do not overlap, and `a = b` alone.
-A redirect inside a callee does not reach the caller. Not tested: `unsafe` code and tasks on threads. This is evidence, not a proof (F22).
+A redirect inside a callee does not reach the caller. Not tested: `unsafe` code and tasks on threads. This is evidence, not a proof.
 
 **E3. What do split slices and `restrict` gain?** A scratch copy of the compiler marked each slice parameter as `mut` or
 read-only in the emitted C. A script rewrote `module.c`: each function takes `(T *p, uni_u64 len)`, with

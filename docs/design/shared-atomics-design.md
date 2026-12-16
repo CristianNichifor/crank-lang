@@ -123,7 +123,7 @@ them there.
 
 ## 7. Acceptance cases
 
-The probes a1 to a4 of the F22 task study
+The probes a1 to a4 of the safety-review task study
 (/tmp/claude-1000/s/177339053671/scratchpad/f22-tasks; copy them to
 tests/ when slice 1 lands, the scratch folder does not last). Each is written
 with today's `mut` forms; the accepted form replaces `mut c` by `c`.
