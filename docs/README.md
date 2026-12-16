@@ -119,6 +119,7 @@ What is complete, what is missing and how Crank compares.
 - [Language gaps: what Crank lacks to be a production systems language](status/language-gaps.md)
 - [Parity audit: Crank against C, Rust, Go and Zig](status/parity-audit.md)
 - [Safety review: what was attacked and what is left](status/safety-review.md)
+- [Safety review package for an outside reviewer](review/README.md)
 
 ## Benchmarks and reports
 

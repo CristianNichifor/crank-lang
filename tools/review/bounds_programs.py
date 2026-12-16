@@ -4,7 +4,7 @@ Each seed is one file of functions over slices, with indexes that are tested,
 changed by calls, deferred calls, labelled loops and wrapping arithmetic, and
 tests that call them at and past the limits. The interpreter checks every index;
 a backend that gives another result for a test removed a check it needed.
-These programs found findings 6 and 7 of docs/status/safety-review.md.
+These programs report finding 6 of docs/status/safety-review.md on f31bb101.
 
     python3 tools/review/bounds_programs.py --seeds 0:20 --backends native,direct-wasm
 

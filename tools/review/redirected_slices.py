@@ -15,7 +15,7 @@ version and its write count, and computes the result the program must print.
     python3 tools/review/redirected_slices.py --seeds 0:200 --run --batch 20
 
 A seed always gives the same program. Exit code 1 means a finding.
-These programs found findings 1 to 4 of docs/status/safety-review.md.
+They test the rule that closed findings 1 to 4 of docs/status/safety-review.md.
 """
 import argparse
 import collections

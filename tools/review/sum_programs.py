@@ -4,7 +4,7 @@ Each function is a loop of the form v = v * 10 + d under a limit on d and a
 bound on the number of rounds, for seven integer types, with writes to d, to
 the counter and to the slice placed before and after the sum. The interpreter
 checks every operation; a backend that gives another result removed a check it
-needed. These programs found finding 8 of docs/status/safety-review.md.
+needed. These programs report finding 8 of docs/status/safety-review.md on f31bb101.
 
     python3 tools/review/sum_programs.py --seeds 0:20 --backends native,direct-wasm
 
