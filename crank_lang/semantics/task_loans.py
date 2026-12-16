@@ -155,7 +155,7 @@ def lend(origins, node, function, arguments, roots):
         if parameter.value.startswith(FLAG): continue  # of the scope itself
         ty = parameter.attrs["type"]
         lent = parameter.attrs["mutable"]
-        by_address = lent or bool(parameter.attrs.get("readonly")) or borrowed_type(ty)
+        by_address = lent or bool(parameter.attrs.get("readonly") or parameter.attrs.get("ref_capture")) or borrowed_type(ty)
         if not (by_address or ty.name in {"slice", "str"} or origins.view_value(ty)): continue
         actual = argument
         while actual.kind == "prefix" and actual.value in {"mut", "ref", "move"}: actual = actual.children[0]

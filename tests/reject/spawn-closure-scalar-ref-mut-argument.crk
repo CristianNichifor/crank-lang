@@ -1,0 +1,17 @@
+// expect: E172
+// One task reads a scalar through a ref capture; another cannot take it as a mut argument.
+import "base:mem"
+
+error Error { include task.Error, include mem.Error }
+
+fn apply(f: ref fn(i64) -> i64, n: i64) -> i64 { mut s: i64 = 0 for i in 0..n { s += f(i) % 7 } return s }
+fn bump(n: mut i64, by: i64) { for i in 0..by { n += 1 } }
+
+fn work(executor: task.Executor) -> Error!void {
+    mut n: i64 = 1
+    try task_scope tasks = task.scope(executor, task.Policy.join_all) {
+        let a = try spawn tasks, apply(fn [ref n](x) { return n + x }, 1000)
+        let b = try spawn tasks, bump(mut n, 1000)
+    }
+}
+fn main(host: Host) { work(task.parallel(host)) catch |e| print(error_message(e)) }

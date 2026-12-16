@@ -424,6 +424,8 @@ def specialise_call(checker, n):
                 hidden = f"{p.value}__{capture.value}"
                 mutable = capture.attrs["mode"] == "mut"
                 extra_params.append(_param(capture.token, hidden, ty, _by_address(capture.attrs["mode"], ty), mutable))
+                # A scalar ref capture passes a copy, yet a task that has it still reads the variable (task_loans.lend).
+                if capture.attrs["mode"] == "ref": extra_params[-1].attrs["ref_capture"] = True
                 extra_args.append(_argument(capture.token, capture.value, mutable))
                 mode = "mut" if mutable else "ref" if _by_address(capture.attrs["mode"], ty) else "copy"
                 names.append((hidden, mode))
