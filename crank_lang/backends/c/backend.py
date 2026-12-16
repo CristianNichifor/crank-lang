@@ -2900,32 +2900,31 @@ class CBackend(NativeBoundsFacts):
 
     def c_export_wrappers(self):
         """The entry points of export extern "C" fn: C symbols natively, exports of the same name in a Wasm module."""
-        from crank_lang.frontend.c_interop import (WASM_EXPORT_ALLOCATOR, c_error_enums, c_error_function, c_export_wrapper,
-                                                   c_trap_hook_prototype,
+        from crank_lang.frontend.c_interop import (WASM_EXPORT_ALLOCATOR, c_error_function, c_export_wrapper, c_trap_hook_prototype,
                                                    wasm_export_uses_memory, wasm_export_wrapper)
         silent_guard = ("uni_provider_entry_guard(&uni_native_provider_runtime);" if self.provider_enabled else
                         "if (uni_foreign_depth) uni_trap();" if self.foreign_functions else "")
-        functions = [self.ir.functions[name] for name in self.c_exports]
+        functions = self.surface.functions
         native, wasm = [], []
-        for fn in functions:
-            self.trap_site = fn
+        for function in functions:
+            self.trap_site = self.ir.functions[function.name]
             reentry = self.trap("R013", "A C export was called during a foreign call of the same thread")
             guard = ((f"if (uni_foreign_depth) {reentry}; " if self.foreign_functions else "")
                      + ("uni_provider_entry_guard(&uni_native_provider_runtime);" if self.provider_enabled else "")
                      if self.trap_reports else silent_guard)
             # A --no-trap build has no checks of addresses: they become the caller's precondition (SPEC.md, "C exports").
             trap = None if self.no_trap else lambda message: self.trap("R012", message)
-            def call(arguments, name=fn.value): return self.internal_call(name, f"{self.function_symbols[name]}({arguments})")
-            native.append(c_export_wrapper(fn, call, self.ctype, guard, trap))
+            def call(arguments, name=function.name): return self.internal_call(name, f"{self.function_symbols[name]}({arguments})")
+            native.append(c_export_wrapper(function, call, self.ctype, guard, trap))
             # Pointers, and so C imports, are native-only.
-            if not self.foreign_functions: wasm.append(wasm_export_wrapper(fn, call, self.ctype, trap))
+            if not self.foreign_functions: wasm.append(wasm_export_wrapper(function, call, self.ctype, trap))
             self.trap_site = None
         if self.profile != "freestanding" and any(map(wasm_export_uses_memory, functions)): wasm.append(WASM_EXPORT_ALLOCATOR)
         includes = [FREESTANDING_C_TYPES] if self.profile == "freestanding" else ["#include <stddef.h>", "#include <stdint.h>"]
         if self.trap_hook:
             native.append(f"{c_trap_hook_prototype(self.ir.c_library)} {{ __atomic_store_n(&uni_trap_hook, hook, __ATOMIC_RELEASE); }}")
         return "\n".join([*includes, "#ifndef __wasm__", *native, "#else", *wasm, "#endif",
-                          *(c_error_function(name, enum, c_string) for name, enum in c_error_enums(functions, self.ir.records, self.ir.c_library).items())])
+                          *(c_error_function(error, c_string) for error in self.surface.errors)])
 
     def generate(self):
         if self.watch_stack is None: self.watch_stack = watches_stack(self, profile=self.profile)
@@ -3041,8 +3040,8 @@ class CBackend(NativeBoundsFacts):
         if self.c_exports: bodies.append(self.c_export_wrappers())
         manifest = {}
         if self.c_exports:
-            from crank_lang.frontend.c_interop import add_c_exports
-            add_c_exports(manifest, self.ir)
+            from crank_lang.frontend.export_surface import manifest as export_manifest
+            manifest.update(export_manifest(self.surface))
         if "main" in self.ir.functions:
             fn=self.ir.functions["main"]
             if fn.attrs["params"] or fn.attrs.get("using") or not entry_result(fn.attrs["return"]):
@@ -4008,9 +4007,9 @@ def _build_artifacts(emitter, source, manifest, compiler, output, target, optimi
     if foreign_headers:
         if not emitter.foreign_functions and not emitter.c_exports:
             raise ValueError("--foreign-header checks extern \"C\" declarations; the program has none")
-        from crank_lang.frontend.c_interop import c_export_prototype, foreign_prototype, run_foreign_header_probe
+        from crank_lang.frontend.c_interop import export_prototype, foreign_prototype, run_foreign_header_probe
         declarations = [foreign_prototype(fn, fn.attrs["c_symbol"]) + ";" for fn in emitter.foreign_functions.values()]
-        declarations += [c_export_prototype(emitter.ir.functions[name]) for name in emitter.c_exports]
+        declarations += [export_prototype(function) for function in emitter.surface.functions]
         run_foreign_header_probe(compiler, declarations, emitter.c_records, foreign_headers, output)
     # An optimized build records lines but no variables. Clang 22 keeps the value of
     # every variable it removes as an expression, and in a long function those grow

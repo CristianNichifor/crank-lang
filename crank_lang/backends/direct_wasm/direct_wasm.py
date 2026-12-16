@@ -84,6 +84,17 @@ TRAP_TEXT, TRAP_TEXT_BYTES = 16, 1000
 
 class DirectWasmBackend:
     no_trap = False
+    export_source = (None, ())  # the folder of the root file and the collections, for the file names of the surface
+    _surface = None
+    @property
+    def surface(self):
+        """The exports, described once for the entry points, the manifest and module.wit."""
+        if self._surface is None:
+            from crank_lang.backends.c.backend import release_source_name
+            from crank_lang.frontend.export_surface import export_surface
+            self._surface = export_surface(self.ir, checked=not self.no_trap,
+                                           source_name=lambda file: release_source_name(file, *self.export_source))
+        return self._surface
     c_bools = None  # whether a bool in memory may hold another byte than 0 and 1
     # Debug builds name the code and source line of a failed check (HOST-ABI.md,
     # "Trap reports"); _build() turns this on before generate().
@@ -463,10 +474,10 @@ class DirectWasmBackend:
                     self.intern_string(message, fn)
         if self.ir.exports and self.profile != "freestanding":
             from crank_lang.backends.direct_wasm.wasm_c_exports import needs_memory
-            self.needs_allocator |= needs_memory(self.ir)  # for crank_alloc
+            self.needs_allocator |= needs_memory(self)  # for crank_alloc
         if self.ir.exports:
-            from crank_lang.backends.direct_wasm.wasm_c_exports import error_texts
-            list(error_texts(self))
+            from crank_lang.backends.direct_wasm.wasm_c_exports import message_addresses
+            list(message_addresses(self))
         if self.needs_allocator:
             self.intern_string("allocation failed", next(iter(self.ir.functions.values())))
         if self.arena_enabled:
@@ -543,7 +554,7 @@ class DirectWasmBackend:
             maximum = None if self.needs_allocator and not self.region_only else pages
             if self.ir.exports and not self.region_only:
                 from crank_lang.backends.direct_wasm.wasm_c_exports import needs_memory
-                if needs_memory(self.ir): maximum = None  # a freestanding module has no crank_alloc: its host grows the memory
+                if needs_memory(self): maximum = None  # a freestanding module has no crank_alloc: its host grows the memory
             if self.wasm_memory_pages is not None:
                 if self.wasm_memory_pages < pages:
                     raise ValueError(f"Wasm memory budget of {self.wasm_memory_pages} pages cannot fit static data "
@@ -1495,6 +1506,7 @@ def _build(checker, output, *, profile, wasm_memory_pages, fuse_try_push, _owned
     emitter = DirectWasmBackend(checker, profile=profile, wasm_memory_pages=wasm_memory_pages, memory_limit=memory_limit,
                                 fuse_try_push=fuse_try_push, _owned_lowering=_owned_lowering, wasi=wasi)
     emitter.no_trap = no_trap
+    emitter.export_source = (getattr(checker, "source_folder", None), getattr(checker, "source_collections", ()))
     emitter.trap_reports = trap_reports and profile == "hosted" and not no_trap
     emitter.stack_report = not trap_reports and profile == "hosted" and not no_trap
     emitter.can_recompile = can_recompile

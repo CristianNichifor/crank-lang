@@ -8,48 +8,47 @@ from crank_lang.backends.direct_wasm.wasm_abi import STACK_BOTTOM, STACK_TOP, al
 from crank_lang.backends.direct_wasm.wasm_binary import (BLOCK_VOID, OP, call, const, global_set, local_get, memory_copy,
                                                          memory_op)
 from crank_lang.backends.direct_wasm.direct_wasm_memory import load, store
-from crank_lang.frontend.c_interop import (add_c_exports, c_error_enums, c_error_messages, null_record, null_slice,
-                                           wasm_export_uses_memory)
+from crank_lang.frontend.c_interop import UNKNOWN_ERROR, null_record, null_slice, wasm_export_uses_memory
+from crank_lang.frontend.export_surface import manifest
 from crank_lang.frontend.frontend import Ty, VOID
 
 
-def needs_memory(ir):
+def needs_memory(backend):
     """Whether some C export has an address in its Wasm signature."""
-    return any(wasm_export_uses_memory(ir.functions[name]) for name in ir.exports.values())
+    return any(map(wasm_export_uses_memory, backend.surface.functions))
 
 
-def error_texts(backend):
-    """(enum name, addresses by code, address for another number); interned before the static data ends."""
-    functions = [backend.ir.functions[name] for name in backend.ir.exports.values()]
-    for name, enum in c_error_enums(functions, backend.ir.records, backend.ir.c_library).items():
-        messages, unknown = c_error_messages(enum)
-        yield name, *([backend.intern_string(text + "\0", enum)[0] for text in texts] for texts in (messages, [unknown]))
+def message_addresses(backend):
+    """(C name of an error enum, addresses of its messages by code, address for another number); interned before the static data ends."""
+    for error in backend.surface.errors:
+        enum = backend.ir.records[error.tag]
+        yield error.c_name, *([backend.intern_string(text + "\0", enum)[0] for text in texts] for texts in (error.messages, [UNKNOWN_ERROR]))
 
 
 def define_c_exports(backend):
     module = backend.module
-    for name, addresses, (unknown,) in error_texts(backend):
+    for name, addresses, (unknown,) in message_addresses(backend):
         code = b"".join(local_get(0) + const(number, "i32") + OP["i32.eq"] + OP["if"] + BLOCK_VOID
                         + const(address, "i32") + OP["return"] + OP["end"] for number, address in enumerate(addresses))
         module.define_function(module.declare_function(("i32",), "i32", export=f"{name}_message"), (), code + const(unknown, "i32"))
-    for name in backend.ir.exports.values():
-        fn = backend.ir.functions[name]
-        parameters, result, code = entry_point(backend, fn, backend.functions[name])
-        if code == b"".join(map(local_get, range(len(parameters)))) + call(backend.functions[name]):
-            module.export_function(fn.attrs["c_export"], backend.functions[name])  # numbers and no stack to reset
-        else: module.define_function(module.declare_function(parameters, result, export=fn.attrs["c_export"]), (), code)
-    add_c_exports(backend.manifest, backend.ir)
-    if backend.profile != "freestanding" and needs_memory(backend.ir):
+    for function in backend.surface.functions:
+        index = backend.functions[function.name]
+        parameters, result, code = entry_point(backend, function, index)
+        if code == b"".join(map(local_get, range(len(parameters)))) + call(index):
+            module.export_function(function.symbol, index)  # numbers and no stack to reset
+        else: module.define_function(module.declare_function(parameters, result, export=function.symbol), (), code)
+    backend.manifest.update(manifest(backend.surface))
+    if backend.profile != "freestanding" and needs_memory(backend):
         module.define_function(module.declare_function(("i32",), "i32", export="crank_alloc"), (),
                                local_get(0) + OP["i64.extend_i32_u"] + call(backend.allocator.allocate))
         module.define_function(module.declare_function(("i32",), None, export="crank_free"), (),
                                local_get(0) + call(backend.allocator.release))
 
 
-def entry_point(backend, fn, index):
+def entry_point(backend, function, index):
     """(parameter types, result type, code): check the addresses, reset the stack, build the descriptors, call."""
     parameters, checks, setup, arguments, slots = [], b"", b"", b"", []
-    result = fn.attrs["return"]
+    fn, result = backend.ir.functions[function.name], function.returns
 
     def add(wasm_type):
         parameters.append(wasm_type)
@@ -73,8 +72,8 @@ def entry_point(backend, fn, index):
     if result.name == "error":
         error, offset = slot(result)
         pieces.append((offset, lambda at: b"", None))
-    for param in fn.attrs["params"]:
-        ty = param.attrs["type"]
+    for param in function.params:
+        ty = param.type
         if not is_aggregate(ty):
             pieces.append((None, None, local_get(add(value_type(ty)))))
             continue
@@ -83,13 +82,13 @@ def entry_point(backend, fn, index):
         if ty.name == "slice":
             count = add("i32")
             checks += trap_if(local_get(address) + OP["i32.eqz"] + local_get(count) + const(0, "i32") + OP["i32.ne"]
-                              + OP["i32.and"], null_slice(param))
+                              + OP["i32.and"], null_slice(param.name))
             pieces.append((offset, lambda at, address=address, count=count, layout=layout: (
                 const(at + layout.offset("data"), "i32") + local_get(address) + memory_op("i32.store")
                 + const(at + layout.offset("len"), "i32") + local_get(count) + OP["i64.extend_i32_u"] + memory_op("i64.store")), None))
         else:
             # A copy, as C passes it: the result may be written to the same place.
-            checks += trap_if(local_get(address) + OP["i32.eqz"], null_record(param.value))
+            checks += trap_if(local_get(address) + OP["i32.eqz"], null_record(param.name))
             pieces.append((offset, lambda at, address=address, size=layout.size: (
                 const(at, "i32") + local_get(address) + const(size, "i32") + memory_copy()), None))
     out = None

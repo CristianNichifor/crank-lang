@@ -11,8 +11,6 @@ from crank_lang.frontend.c_interop import (_c_and_cxx, _define_once, _in_definit
                                            export_prototype)
 from crank_lang.frontend.frontend import VOID
 
-UNKNOWN_ERROR = "unknown error"  # the message of a number that is no code
-
 
 @dataclass(frozen=True)
 class ExportParam:
@@ -73,6 +71,7 @@ class ExportVariant:
 @dataclass(frozen=True)
 class ExportError:
     c_name: str  # LIBRARY_Enum
+    tag: str  # its name among the records of the program
     name: str
     variants: tuple
     file: str
@@ -121,7 +120,8 @@ def export_surface(ir, *, checked=True, trap_hook=False, source_name=None):
         size, alignment, offsets = (None if opaque else c_record_layout(record, c_records)) or (None, None, ())
         records.append(ExportRecord(tag, declared_c_name(tag), tuple(ExportField(f.value, f.attrs["type"], c_field_type(f)) for f in record.children),
                                     opaque, size, alignment, tuple(offsets), tuple(lines), *place(record)))
-    errors = [ExportError(c_name, declared_c_name(enum.value),
+    tags = {id(node): tag for tag, node in ir.records.items()}
+    errors = [ExportError(c_name, tags[id(enum)], declared_c_name(enum.value),
                           tuple(ExportVariant(v.value, code, v.attrs["message"]) for code, v in enumerate(enum.children, 1)), *place(enum))
               for c_name, enum in enums.items()]
     return ExportSurface(ir.c_library, tuple(functions), tuple(records), tuple(errors), checked, trap_hook)
