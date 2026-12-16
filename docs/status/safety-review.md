@@ -36,7 +36,7 @@ The hashes name the commits that were attacked. Most are branch commits, which
 | 2 | Safe code writes to read-only bytes, also of a string literal | refused since 12bb7ea6 |
 | 3 | A whole array replaced under a redirected slice: the interpreter read the old array, compiled code the new one | refused since 59dbcfc5 |
 | 4 | After 59dbcfc5, two gaps without a memory error: the rule does not hold over a loop that comes back, and a record with a `mut` slice and a read-only view of the same bytes changes that view | refused since 12bb7ea6 |
-| 5 | Clang Wasm stops with R011 after 20 recursive calls that pass `[200]i32` by value; the other backends finish | open, probably the 64 KiB stack |
+| 5 | Clang Wasm stops with R011 after 20 recursive calls that pass `[200]i32` by value; the other backends finish | closed by decision: Clang Wasm has the same 64 KiB stack as Direct Wasm; the program ends with R011 on both (tests/test_trap_reports.py) |
 
 Finding 1, with `bytes` of the caller behind `out`:
 

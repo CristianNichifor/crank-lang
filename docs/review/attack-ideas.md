@@ -91,5 +91,5 @@ random programs at the later commit, and the accepted ones on the backends.
   the one-line form, were not tested.
 - Tasks: compared with a model and ThreadSanitizer, but not together with
   redirected slices or pools.
-- Stack depth: finding 5 was the 64 KiB stack of Clang Wasm, now 1 MiB. Look
+- Stack depth: finding 5 was the 64 KiB stack of Clang Wasm, which now equals Direct Wasm. Look
   for a program inside 1000 calls that ends differently on two backends.

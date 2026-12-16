@@ -3,7 +3,7 @@
    for a release one: that module reports an exhausted stack and nothing else. */
 /* The stack size of the link (-z stack-size); backend.py passes the same number. */
 #ifndef UNI_WASM_STACK_BYTES
-#define UNI_WASM_STACK_BYTES 1048576
+#define UNI_WASM_STACK_BYTES 65536
 #endif
 #define UNI_WASM_STACK_TEXT_(bytes) #bytes
 #define UNI_WASM_STACK_TEXT(bytes) UNI_WASM_STACK_TEXT_(bytes)

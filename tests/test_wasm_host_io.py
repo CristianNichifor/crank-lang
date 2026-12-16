@@ -130,7 +130,7 @@ class WasmHostIOTests(unittest.TestCase):
                 fill = false; readBytes = 0;
                 assert.equal(guest.length(), 0n);
             }
-        """, flags=['--wasm-max-mem-pages=24'])  # the Clang module starts at 17: a 1 MiB stack
+        """, flags=['--wasm-max-mem-pages=8'])
 
     def test_host_contract(self):
         self.engines("""

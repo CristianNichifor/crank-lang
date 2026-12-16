@@ -36,7 +36,7 @@ import, built with this repository's compiler:
   not portable (SPEC.md, "Call depth"). Running out of stack ends with
   `error[R011]: Stack overflow` where the backend can tell; a program with C
   imports, a release native build and a worker thread still end with a plain
-  fault. The stack sizes differ: 64 KiB on Direct Wasm, 1 MiB on Clang Wasm, the
+  fault. The stack sizes differ: 64 KiB on both Wasm backends, the
   host's limit on native. A different depth at which the stack runs out is a
   finding only when a program inside 1000 calls and inside 64 KiB of frames ends
   differently.

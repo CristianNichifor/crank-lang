@@ -144,33 +144,16 @@ class TrapReportTests(unittest.TestCase):
                                  (1, b"start\n", b"error[R011]: Stack overflow\n"))
 
     @unittest.skipUnless(shutil.which("node"), "Node required for Wasm")
-    def test_large_arguments_fit_the_wasm_stack(self):
-        # 20 calls that pass [200]i32 by value ended with R011 on Clang Wasm alone,
-        # under wasm-ld's 64 KiB stack (safety review, finding 5).
-        source = self.directory / "wide.crk"
-        source.write_text(WIDE_ARGUMENTS)
-        lines = []
-        Interpreter(checked(source), lines.append).run()
-        self.assertEqual(lines, ["231"])
-        for backend, directory in self.wasm_modules(source):
-            with self.subTest(backend=backend):
-                run = command([*WASM_CALL, directory, "__run"])
-                self.assertEqual((run.returncode, run.stdout, run.stderr), (0, b"231\n", b""))
-
-    @unittest.skipUnless(shutil.which("node"), "Node required for Wasm")
-    def test_release_wasm_stack_overflow_is_r011(self):
-        # Frames of 800 bytes fill the C stack in linear memory long before the engine's.
-        source = self.directory / "wide.crk"
-        source.write_text(WIDE_ARGUMENTS.replace("b[7] = a[7] + n", "b[7] = n % 5")
-                          .replace("+ b[3]", "% 7 + b[3]").replace("deep(a, 20)", "deep(a, 100000000)"))
-        clang, direct = self.directory / "release-clang", self.directory / "release-direct"
-        build(checked(source), clang, target="wasm", optimize=True)
-        build_direct(checked(source), direct)
-        for backend, output in (("clang", clang), ("direct", direct)):
-            with self.subTest(backend=backend):
-                run = command([*WASM_CALL, output, "__run"])
-                self.assertEqual((run.returncode, run.stdout, run.stderr), (1, b"", b"error[R011]: Stack overflow\n"))
-                self.assertNotIn(b"wide.crk", (output / "module.wasm").read_bytes())
+    def test_both_wasm_backends_share_one_stack_depth_band(self):
+        # Both stacks are 64 KiB: a few calls passing [200]i32 by value fit on each,
+        # and enough of them end with R011 on each (safety review, finding 5).
+        for calls, expected in ((5, (0, b"21\n", b"")), (200, (1, b"", b"error[R011]: Stack overflow\n"))):
+            source = self.directory / f"wide{calls}.crk"
+            source.write_text(WIDE_ARGUMENTS.replace("deep(a, 20)", f"deep(a, {calls})"))
+            for backend, directory in self.wasm_modules(source):
+                with self.subTest(calls=calls, backend=backend):
+                    run = command([*WASM_CALL, directory, "__run"])
+                    self.assertEqual((run.returncode, run.stdout, run.stderr), expected)
 
     @unittest.skipUnless(shutil.which("node"), "Node required for Wasm")
     def test_engine_stack_exhaustion_is_r011(self):

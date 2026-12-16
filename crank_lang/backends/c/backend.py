@@ -31,6 +31,7 @@ from crank_lang.backends.shared.backend_sequence import (StepKind, Gate, Paramet
                               plan_condition, plan_move)
 from crank_lang.backends.shared.backend_access import plan_index, plan_range
 from crank_lang.backends.c.native_bounds import NativeBoundsFacts
+from crank_lang.backends.direct_wasm.wasm_abi import STACK_TOP
 from crank_lang.backends.shared.backend_ops import CheckKind, OperationKind, plan_arithmetic, plan_cast, report_path
 from crank_lang.ir.float_facts import never_negative, record_binding
 from crank_lang.tooling.compiler_profile import phase
@@ -87,8 +88,6 @@ SINGLE_CALL_INLINE_NODES = 120
 # Largest leaf body, in emitted C lines, copied into the native units that call
 # it so they can inline it.
 NATIVE_HEADER_INLINE_LINES = 200
-# The C stack of a Clang Wasm module. wasm-ld would give 64 KiB.
-CLANG_WASM_STACK_BYTES = 1 << 20
 def wasm_stack_report():
     return (Path(__file__).parents[3] / "runtime/c/c_wasm_stack_report.h").read_text()
 C_IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
@@ -3942,11 +3941,8 @@ def _build_artifacts(emitter, source, manifest, compiler, output, target, optimi
         wasm_command = [str(Path(compiler).absolute()), *common[1:-1], cfile.name, DEBUG_FOLDER, "--target=wasm32", "-ffreestanding", "-fno-builtin", "-nostdlib",
                         "-Wl,--no-entry", "-Wl,--export-memory",
                         *(f'-Wl,--export={v["symbol"]}' for v in manifest.values() if "c_export" not in v)]
-        # wasm-ld's default stack is 64 KiB, which an unoptimized build exhausts after
-        # 20 calls that pass [200]i32 by value; the other backends finish that program.
-        # An exact page count (--wasm-memory-pages) keeps the default: 2 pages must still link.
-        stack_bytes = CLANG_WASM_STACK_BYTES if wasm_memory_pages is None else WASM_PAGE_BYTES
-        wasm_command.extend([f"-Wl,-z,stack-size={stack_bytes}", f"-DUNI_WASM_STACK_BYTES={stack_bytes}"])
+        # The stack is as large as Direct Wasm's, so both end in R011 at a similar depth.
+        wasm_command.extend([f"-Wl,-z,stack-size={STACK_TOP}", f"-DUNI_WASM_STACK_BYTES={STACK_TOP}"])
         if emitter.wasm_stack_report or emitter.trap_reports and not emitter.release_reports:
             # crank_trap_report tells an exhausted stack by its place at address 0. Behind
             # the data, where wasm-ld puts it, a deep stack would first overwrite the data.

@@ -1633,7 +1633,7 @@ Direct Wasm. The value is an integer with an optional unit: `B`, `KiB`, `MiB`,
   `static_pages` is the module's own stack and static data as built, everything
   below its heap base rounded up to whole pages (Direct Wasm: the 64 KiB stack
   plus its data pool; Clang Wasm: the initial memory wasm-ld lays out for its
-  1 MiB stack and data). The heap reserve doubles the limit because every live block also
+  64 KiB stack and data). The heap reserve doubles the limit because every live block also
   carries a 16-byte allocator header. The page count is recorded in
   `module.memory.json`.
 - `--wasm-memory-pages N` is deprecated: it keeps its meaning (fix memory to N
