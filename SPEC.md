@@ -2184,6 +2184,32 @@ test has 15 seconds. Standard input is empty on compiled backends. The run ends
 with the number passed per backend and one line per failed test with its
 position, name, backend and reason; the status is nonzero if any test failed.
 
+`crank test PATH --docs` runs documentation examples instead: the fenced blocks
+whose info string is `crk test`, in a `.md` document, in the `///` comments of a
+`.crk` file, or in every such file under a folder. An example with a `main` is
+run, one with `test` blocks has them run, and any other is only checked;
+`crk test no-run` is only checked whatever it holds. The output of a run is
+compared with the `text` block that directly follows the example, or else with
+its `// output: ...` comments in order; without either the run only has to
+succeed. Each example is a root file of its own, run by the interpreter, and a
+diagnostic names the line of the document. A plain `crk` block is not an
+example, since most are fragments. The status is 1 when an example fails, so
+`./crank test docs --docs` is the command for CI.
+
+```crk test
+fn area(width: i32, height: i32) -> i32 { return width * height }
+
+fn main() {
+    print("area:", area(3, 4))
+}
+
+test "area" { assert(area(2, 5) == 10) }
+```
+
+```text
+area: 12
+```
+
 Only the root file's tests exist in a program. A `test` block of an imported
 module is parsed, so a syntax error in it is reported when the module is imported,
 but it is not checked, lowered or compiled: it adds no function, specialisation or

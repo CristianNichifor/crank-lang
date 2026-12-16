@@ -1,0 +1,147 @@
+"""crank test --docs: the fenced examples of documents and of /// comments.
+
+An example is a fenced block whose info string is `crk test`. One with a main
+is run, one with test blocks has them run, and any other is only checked;
+`crk test no-run` is only checked whatever it holds. The expected output of a
+run is the `text` block that directly follows the example, or else its
+`// output: ...` comments in order; without either only success is required.
+Plain `crk` blocks stay untested, because most of them are fragments.
+"""
+from dataclasses import dataclass
+from pathlib import Path
+import re
+import tempfile
+
+_FENCE = re.compile(r"^\s*(```+|~~~+)\s*(.*?)\s*$")
+_OUTPUT = re.compile(r"// output: ?(.*)$")
+_MAIN = re.compile(r"^(?:export\s+)?fn main\b", re.M)
+_TEST = re.compile(r'^test "', re.M)
+_DOC = re.compile(r"^\s*/// ?(.*)$")
+_SKIPPED = {".git", ".worktrees", "node_modules", "__pycache__"}
+
+
+@dataclass(frozen=True)
+class Example:
+    file: str
+    line: int  # of the first line of code
+    source: str
+    run: bool
+    expected: str | None  # None: any output passes
+
+    @property
+    def actions(self):
+        """What crank does with it, in order."""
+        if not self.run: return ("check",)
+        found = [action for action, pattern in (("run", _MAIN), ("test", _TEST)) if pattern.search(self.source)]
+        return tuple(found) or ("check",)
+
+
+def _blocks(lines):
+    """(info words, first line index, lines) of every closed fenced block."""
+    found, index = [], 0
+    while index < len(lines):
+        opened = _FENCE.match(lines[index])
+        index += 1
+        if not opened: continue
+        start = index
+        while index < len(lines):
+            closed = _FENCE.match(lines[index])
+            if closed and closed[1].startswith(opened[1]) and not closed[2]: break
+            index += 1
+        else: break  # an open fence holds no example
+        found.append((opened[2].split(), start, lines[start:index]))
+        index += 1
+    return found
+
+
+def _dedent(lines):
+    width = min((len(line) - len(line.lstrip()) for line in lines if line.strip()), default=0)
+    return [line[width:] for line in lines]
+
+
+def _examples(file, numbered):
+    """The examples in (line number, text) pairs that read as one document."""
+    lines = [text for _, text in numbered]
+    blocks = _blocks(lines)
+    found = []
+    for position, (info, start, body) in enumerate(blocks):
+        if info[:2] != ["crk", "test"]: continue
+        unknown = [word for word in info[2:] if word != "no-run"]
+        if unknown:
+            raise ValueError(f"{file}:{numbered[start - 1][0]}: unknown example option {unknown[0]!r} (the only one is no-run)")
+        expected = None
+        following = blocks[position + 1] if position + 1 < len(blocks) else None
+        between = lines[start + len(body) + 1:following[1] - 1] if following else ["x"]
+        if following and following[0] == ["text"] and not any(line.strip() for line in between):
+            expected = "\n".join(_dedent(following[2]))
+        else:
+            comments = [match[1] for match in map(_OUTPUT.search, body) if match]
+            if comments: expected = "\n".join(comments)
+        line = numbered[start][0] if body else numbered[start - 1][0] + 1
+        found.append(Example(str(file), line, "\n".join(_dedent(body)) + "\n", "no-run" not in info, expected))
+    return found
+
+
+def examples(path):
+    """The examples of one .md document or of the /// comments of one .crk file."""
+    path = Path(path)
+    lines = path.read_text().splitlines()
+    if path.suffix != ".crk": return _examples(path, list(enumerate(lines, 1)))
+    found, comment = [], []
+    for number, text in [*enumerate(lines, 1), (0, "")]:
+        doc = _DOC.match(text)
+        if doc: comment.append((number, doc[1]))
+        elif comment:
+            found += _examples(path, comment)
+            comment = []
+    return found
+
+
+def files(paths):
+    """The documents and source files under the paths, in a fixed order."""
+    found = []
+    for path in map(Path, paths):
+        if path.is_dir():
+            found += sorted(p for p in path.rglob("*") if p.suffix in {".md", ".crk"} and p.is_file()
+                            and not _SKIPPED.intersection(p.relative_to(path).parts))
+        elif path.is_file(): found.append(path)
+        else: raise ValueError(f"{path}: no such file or folder")
+    return found
+
+
+def _same(printed, expected):
+    clean = lambda text: [line.rstrip() for line in text.strip("\n").splitlines()]
+    return clean(printed) == clean(expected)
+
+
+def failure(example, evaluate, compile_path, steps=200_000):
+    """Why the example fails, or None. The source keeps its line numbers from the document."""
+    padded = "\n" * (example.line - 1) + example.source
+    with tempfile.TemporaryDirectory() as temporary:
+        path = Path(temporary) / "example.crk"
+        path.write_text(padded)
+        for action in example.actions:
+            ast, checker, diagnostics, _ = compile_path(path)
+            checker.testing = action == "test"
+            result = evaluate(padded, action, str(path), steps, (ast, checker, diagnostics), test_filter=None)
+            printed = "\n".join(result["output"])
+            if not result["ok"] or result.get("failed"):
+                detail = "\n".join([*result["diagnostics"], *result.get("failed", ()), *([printed] if printed and action == "run" else [])])
+                return f"{action} failed\n{detail}".replace(str(path), example.file).rstrip()
+            if action == "run" and example.expected is not None and not _same(printed, example.expected):
+                return f"output differs\n--- expected\n{example.expected.strip()}\n--- printed\n{printed.strip()}"
+    return None
+
+
+def run(paths, evaluate, compile_path, show, steps=200_000):
+    """Run every example under the paths; the exit status."""
+    total = failed = 0
+    for file in files(paths):
+        for example in examples(file):
+            total += 1
+            reason = failure(example, evaluate, compile_path, steps)
+            if reason is None: continue
+            failed += 1
+            show(f"FAIL {example.file}:{example.line}: " + reason.replace("\n", "\n  "))
+    show(f"{total - failed}/{total} doc examples passed")
+    return 1 if failed else 0

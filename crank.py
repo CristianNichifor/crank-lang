@@ -414,6 +414,9 @@ def run_command(folders):
             s.add_argument("--filter", metavar="TEXT", help="Run only the tests whose name contains TEXT")
             s.add_argument("--coverage", action="store_true",
                            help="Report which statement lines of your modules the tests ran on the interpreter (--backend interpreter or all)")
+            s.add_argument("--docs", action="store_true",
+                           help="Run the `crk test` examples of FILE instead: a .md document, the /// comments of a "
+                                ".crk file, or every such file in a folder")
             s.add_argument("--foreign-object", action="append", default=[], metavar="PATH",
                            help="Link a trusted native ELF .o or regular .a archive (repeatable, ordered, --backend native only)")
             s.add_argument("--link-library", action="append", default=[], metavar="NAME",
@@ -571,6 +574,9 @@ def run_command(folders):
                 from crank_lang.tooling.fix_permissions import fix_permissions
                 return fix_permissions(args.paths, check=args.check, diff=args.diff)
             return fix(args.rule, args.paths, check=args.check, diff=args.diff)
+        if args.command == "test" and args.docs:
+            from crank_lang.tooling.doc_tests import run as run_doc_tests
+            return run_doc_tests([args.file], evaluate, compile_path, print, args.steps)
         if args.command == "demo": return demo()
         if args.command == "play": return play()
         if args.command == "lsp":

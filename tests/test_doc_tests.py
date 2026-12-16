@@ -1,0 +1,132 @@
+"""crank test --docs: which blocks are examples, what each must do, and the repository's own."""
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+from crank_lang.tooling import doc_tests
+
+FENCE = "```"
+PASSING = f"""# Title
+
+{FENCE}crk test
+fn main() {{
+    print("hi", 1 + 2)
+}}
+{FENCE}
+
+{FENCE}text
+hi 3
+{FENCE}
+
+{FENCE}crk test
+fn main() {{
+    print("a") // output: a
+    // output: b
+    print("b")
+}}
+{FENCE}
+
+{FENCE}crk test no-run
+fn zero() -> i32 {{ return 0 }}
+fn main() {{ print(1 / zero()) }}
+{FENCE}
+
+{FENCE}crk test
+fn twice(x: i32) -> i32 {{ return x * 2 }}
+test "twice" {{ assert(twice(2) == 4) }}
+{FENCE}
+
+{FENCE}crk
+this is a fragment, not an example
+{FENCE}
+"""
+MODULE = f"""/// Doubles a number.
+///
+/// {FENCE}crk test
+/// fn main() {{ print(2 * 21) }}
+/// {FENCE}
+/// {FENCE}text
+/// 42
+/// {FENCE}
+fn twice(x: i32) -> i32 {{ return x * 2 }}
+
+// {FENCE}crk test
+// not a doc comment
+// {FENCE}
+"""
+
+
+def crank_docs(path):
+    run = subprocess.run([sys.executable, ROOT / "crank", "test", path, "--docs"], capture_output=True, text=True, timeout=120)
+    return run.returncode, run.stdout + run.stderr
+
+
+class DocTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.folder = Path(temporary.name)
+
+    def document(self, text, name="doc.md"):
+        path = self.folder / name
+        path.write_text(text)
+        return path
+
+    def test_examples_and_what_each_does(self):
+        found = doc_tests.examples(self.document(PASSING))
+        self.assertEqual([(e.line, e.actions, e.expected) for e in found],
+                         [(4, ("run",), "hi 3"), (14, ("run",), "a\nb"), (22, ("check",), None), (27, ("test",), None)])
+
+    def test_doc_comments_of_a_module(self):
+        found = doc_tests.examples(self.document(MODULE, "module.crk"))
+        self.assertEqual([(e.line, e.source, e.expected) for e in found], [(4, "fn main() { print(2 * 21) }\n", "42")])
+
+    def test_unknown_option_is_an_error(self):
+        with self.assertRaisesRegex(ValueError, "doc.md:1: unknown example option 'norun'"):
+            doc_tests.examples(self.document(f"{FENCE}crk test norun\nfn main() {{}}\n{FENCE}\n"))
+
+    def test_folder_passes(self):
+        self.document(PASSING)
+        self.document(MODULE, "module.crk")
+        self.assertEqual(crank_docs(self.folder), (0, "5/5 doc examples passed\n"))
+
+    def test_failures_name_the_line_of_the_document(self):
+        path = self.document(f"""intro
+
+{FENCE}crk test
+fn main() {{ print("one") }}
+{FENCE}
+{FENCE}text
+two
+{FENCE}
+
+{FENCE}crk test no-run
+fn main() {{ let x: i32 = "no" }}
+{FENCE}
+
+{FENCE}crk test
+test "wrong" {{ assert(1 == 2) }}
+{FENCE}
+""")
+        status, output = crank_docs(path)
+        self.assertEqual(status, 1)
+        self.assertIn(f"FAIL {path}:4: output differs\n  --- expected\n  two\n  --- printed\n  one\n", output)
+        self.assertIn(f"FAIL {path}:11: check failed\n  {path}:11:26: error[E103]", output)
+        self.assertIn(f"FAIL {path}:15: test failed\n  {path}:15:22: error[R010]", output)
+        self.assertTrue(output.endswith("0/3 doc examples passed\n"), output)
+
+    def test_examples_of_the_repository(self):
+        from crank import compile_path, evaluate
+        lines = []
+        status = doc_tests.run([ROOT / "SPEC.md", ROOT / "docs"], evaluate, compile_path, lines.append)
+        self.assertEqual(status, 0, "\n".join(lines))
+        self.assertNotEqual(lines[-1], "0/0 doc examples passed")
+
+
+if __name__ == "__main__":
+    unittest.main()
