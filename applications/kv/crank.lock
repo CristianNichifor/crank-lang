@@ -1,12 +1,12 @@
 # crank.lock: written by "crank lock"; do not edit
 lock = 1
-compiler = "crank sha256:6473a108c15d5e4514977dd31fd7a7d51f9f7015274dedbc2f141e3454b46289"
+compiler = "crank sha256:f07a0c3ae03df0fbd61f3fadf4cbc4a6ac2968f568a4bd1866f3673fc13bc5ab"
 
 [[root]]
 name = "log"
 path = "log"
-tree = "sha256:f7bb9ed8c461056c5b84bb93437d7767092349e6146df4d4ede6f05969acf350"
+tree = "sha256:8999a6cb739afe9436823549c02086ce76fc66276637b7b6c24b70f1c8828ac8"
 files = [
-  ["checksum.crk", "sha256:2ec40dac6de63dd2957c315e09ae68b04ec1d501a899b54e700392063456489e"],
+  ["checksum.crk", "sha256:45e1408ca5ee78c63d626ebc1c6206e88f35f574e4147372f895c2a8a375d9ac"],
   ["record.crk", "sha256:283ac3d7a8391c2f7475c225995781e76fe67e1cac5aaecedffc3f7c59920100"],
 ]
