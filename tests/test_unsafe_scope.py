@@ -1,3 +1,6 @@
+import shutil
+import subprocess
+import sys
 import unittest
 from pathlib import Path
 
@@ -30,6 +33,38 @@ class UnsafeScopeTests(unittest.TestCase):
         with self.assertRaises(Fault) as caught:
             reject_foreign_features(program, "wasm")
         self.assertEqual(caught.exception.diagnostic.code, "E212")
+
+    def test_c_pointer_operations_without_an_extern_stay_native_only(self):
+        body = {"pointer_of": "let p = c.pointer_of(a)",
+                "read": "print(c.read(view))",
+                "cast": "let p = c.cast(view, i8)",
+                "offset": "let p = c.offset(view, 1)",
+                "write": "c.write(out, 9 as u8)",
+                "slice_from": "let s = c.slice_from(view, 2)\n        print(s.len)"}
+        for operation, statement in body.items():
+            source = ('import "base:c"\nfn use(a: [4]u8, view: Ptr(u8), out: MutPtr(u8)) {\n    unsafe {\n        '
+                      + statement + '\n    }\n}\nfn main() {}\n')
+            program = load(source)
+            for target in ("interpreter", "wasm", "direct-wasm"):
+                with self.subTest(operation=operation, target=target):
+                    with self.assertRaises(Fault) as caught:
+                        reject_foreign_features(program, target)
+                    self.assertEqual(caught.exception.diagnostic.code, "E212")
+
+    def test_c_pointer_fixture_runs_natively_and_is_rejected_elsewhere(self):
+        fixture = ROOT / "tests" / "native-c-interop" / "pointers.crk"
+        for backend in ("interpreter", "wasm", "direct-wasm", "native"):
+            if backend != "interpreter" and not shutil.which("clang"): continue
+            with self.subTest(backend=backend):
+                result = subprocess.run([sys.executable, ROOT / "crank", "run", "--backend", backend, fixture],
+                                        capture_output=True, text=True, timeout=120)
+                self.assertNotIn("Traceback", result.stderr)
+                if backend == "native":
+                    self.assertEqual((result.returncode, result.stdout), (0, "1 9 4\n9\n"), result.stderr)
+                else:
+                    self.assertEqual(result.returncode, 1, result.stdout)
+                    self.assertIn("error[E212]", result.stderr)
+                    self.assertEqual(result.stdout.count("1 9 4"), 0)
 
     def test_plain_pointees(self):
         for ty in (Ty("u8"), Ty("f64"), Ty("bool"), Ty("Opaque"), Ty("array", Ty("u32"), 4),

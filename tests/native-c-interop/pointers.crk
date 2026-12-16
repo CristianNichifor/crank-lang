@@ -1,0 +1,15 @@
+import "base:c"
+
+// base:c pointer operations with no extern declaration. The C layer is native
+// only (SPEC "base:c types, pointers and callbacks"): the interpreter, Wasm
+// and Direct Wasm reject this program with E212 (tests/test_unsafe_scope.py).
+fn main() {
+    mut a = [4]u8 {1, 2, 3, 4}
+    unsafe {
+        let p = c.pointer_of(mut a)
+        c.write(c.offset(p, 2), 9 as u8)
+        let s = c.slice_from(p, 4)
+        print(c.read(p), s[2], s.len)
+    }
+    print(a[2])
+}

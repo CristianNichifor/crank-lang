@@ -2508,7 +2508,9 @@ export extern "C" fn parse(text: []u8) -> ParseError!u32 { ... }
 ### base:c types, pointers and callbacks
 
 `import "base:c"` binds `c` (docs/design/interop-design.md section 1). Native only,
-like every C form; the types keep the bare spellings already in the tree.
+like every C form; the types keep the bare spellings already in the tree. A
+pointer operation below is **E212** on every other target, with or without an
+`extern` declaration in the program.
 
 - `extern "C" type Name { field: T, ... }` is a record with C layout: fields in
   declaration order, C padding, never reordered. Fields are C scalars,

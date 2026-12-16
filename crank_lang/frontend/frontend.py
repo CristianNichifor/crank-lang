@@ -5563,10 +5563,11 @@ def native_only_feature_token(program):
     # Every hit reports node.token, so attribute order within a node is free;
     # the push order below fixes which node is found first. Most nodes carry
     # only "resolved", so one pass over attrs replaces seven lookups.
-    type_keys, nested_keys = _NATIVE_TYPE_KEYS, _NATIVE_NESTED_KEYS
+    type_keys, nested_keys, c_operation_keys = _NATIVE_TYPE_KEYS, _NATIVE_NESTED_KEYS, _C_OPERATION_KEYS
     while pending:
         node = pop()
         attrs = node.attrs
+        if node.kind == "cast" and not c_operation_keys.isdisjoint(attrs): return node.token
         nested = False
         for key, value in attrs.items():
             if key in type_keys:
@@ -5584,6 +5585,10 @@ def native_only_feature_token(program):
 
 
 _NATIVE_TYPE_KEYS = frozenset(("type", "resolved", "return"))
+# The marks check_unsafe_c_operation leaves on a base:c pointer operation. The
+# C layer is native only (SPEC "base:c types, pointers and callbacks") even
+# when no extern is declared: other engines have no C object to point into.
+_C_OPERATION_KEYS = frozenset(("c_pointer_of", "c_cast", "c_offset", "c_read", "c_write", "c_slice_from", "c_non_null"))
 _NATIVE_NESTED_KEYS = frozenset(("body", "else", "arms", "params"))
 
 
