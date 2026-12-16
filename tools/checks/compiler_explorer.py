@@ -28,10 +28,12 @@ MSVC_FLAGS = "/std:c11 /W3"
 DEFAULT_SPECS = {
     "gcc": (r"^x86-64 gcc \d", GCC_FLAGS),
     "clang": (r"^x86-64 clang \d", GCC_FLAGS),
-    "msvc": (r"^x64 msvc v?\d", MSVC_FLAGS),
+    "msvc": (r"^x64 msvc v19", MSVC_FLAGS),
     "arm64-gcc": (r"^ARM64 gcc \d", GCC_FLAGS),
-    "riscv64-gcc": (r"^RISC-V rv64gc gcc \d", GCC_FLAGS),
+    "riscv64-gcc": (r"^RISC-V \(64-bits\) gcc \d", GCC_FLAGS),
 }
+SKIP = ("trunk", "assertions", "wine", "morello")
+VERSION = re.compile(r"(?:gcc|clang|msvc)\s+v?(\d+(?:\.\d+)*)", re.I)
 
 ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 ABS_PATH = re.compile(r"(?<![\w.])(?:[A-Za-z]:)?[\\/](?:[\w.+@~-]+[\\/])+")
@@ -48,9 +50,11 @@ def sanitize_source(source):
 
 
 def version_key(compiler):
-    text = compiler.get("semver") or compiler.get("name", "")
-    found = re.findall(r"\d+", text)
-    return tuple(int(n) for n in found) or (0,)
+    """Numeric version from the name; "latest" aliases rank above any number."""
+    name = compiler.get("name", "")
+    found = VERSION.search(name)
+    numbers = tuple(int(n) for n in found.group(1).split(".")) if found else (0,)
+    return ("latest" in name.lower(), numbers)
 
 
 def select_compilers(listing, specs=DEFAULT_SPECS):
@@ -58,8 +62,8 @@ def select_compilers(listing, specs=DEFAULT_SPECS):
     chosen = []
     for label, (pattern, flags) in specs.items():
         found = [c for c in listing
-                 if re.search(pattern, c.get("name", "")) and "trunk" not in c.get("name", "")
-                 and "assertions" not in c.get("name", "")]
+                 if re.search(pattern, c.get("name", ""), re.I)
+                 and not any(word in c.get("name", "").lower() for word in SKIP)]
         if not found:
             chosen.append((label, None, None, flags))
             continue
@@ -123,20 +127,23 @@ def format_report(rows):
 
 def emit_c(crk):
     with tempfile.TemporaryDirectory(prefix="crank-ce-") as tmp:
-        subprocess.run([sys.executable, str(ROOT / "crank.py"), "build", str(crk),
-                        "--emit", "c", "--release", "-o", tmp], check=True)
+        built = subprocess.run([sys.executable, str(ROOT / "crank.py"), "build", str(crk),
+                                "--emit", "c", "--release", "-o", tmp],
+                               capture_output=True, text=True)
+        if built.returncode:
+            raise SystemExit("crank build failed:\n" + strip_paths(built.stdout + built.stderr))
         return (Path(tmp) / "module.c").read_text()
 
 
 def run(args, out=print):
-    path = Path(args.file)
-    source = emit_c(path) if path.suffix == ".crk" else path.read_text()
-    source = sanitize_source(source)
     listing = list_compilers(args.url)
     if args.list_compilers:
         for compiler in sorted(listing, key=lambda c: c["name"]):
             out(f"{compiler['id']}\t{compiler['name']}")
         return 0
+    path = Path(args.file)
+    source = emit_c(path) if path.suffix == ".crk" else path.read_text()
+    source = sanitize_source(source)
     if args.compilers:
         by_id = {c["id"]: c for c in listing}
         chosen = [(cid, cid, by_id.get(cid, {}).get("name", cid),
@@ -164,14 +171,17 @@ def run(args, out=print):
 
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("file", help="emitted module.c, or a .crk file to emit first")
+    p.add_argument("file", nargs="?", help="emitted module.c, or a .crk file to emit first")
     p.add_argument("--compilers", nargs="+", metavar="ID",
                    help="Compiler Explorer compiler ids (default: newest GCC, Clang, MSVC x64, ARM64 GCC, RISC-V GCC)")
     p.add_argument("--flags", help=f"override flags (default {GCC_FLAGS!r}; MSVC {MSVC_FLAGS!r})")
     p.add_argument("--list-compilers", action="store_true", help="print C compiler ids and exit")
     p.add_argument("--delay", type=float, default=2.0, help="seconds between requests (default 2)")
     p.add_argument("--url", default=BASE_URL, help="Compiler Explorer base URL")
-    return run(p.parse_args(argv))
+    args = p.parse_args(argv)
+    if not args.file and not args.list_compilers:
+        p.error("a file is required unless --list-compilers is given")
+    return run(args)
 
 
 if __name__ == "__main__":
