@@ -220,6 +220,8 @@ def forward_frame_cells(code):
     constant kept by local.tee decides an `if` as well. So a slot just
     emptied is not tested again before it is dropped.
     """
+    if not code or code[0] != GLOBAL_GET:
+        return code
     try:
         # A removed definition can leave a block that is a constant, which the
         # next round reads.
@@ -437,6 +439,9 @@ _I32_LT_U, _CALL, _UNREACHABLE, _MEMORY_COPY, _MEMORY_FILL = 0x49, 0x10, 0x00, 0
 # without _build), so both shapes take a frame alike.
 _TAKE = (GLOBAL_GET, LOCAL_TEE, _I32_CONST, _I32_LT_U, IF, _I32_CONST, _I32_CONST, _CALL, _UNREACHABLE, END,
          LOCAL_GET, _I32_CONST, _I32_SUB, LOCAL_TEE, GLOBAL_SET)
+# Every frame guard holds these bytes (i32.lt_u; if with no result), so code
+# without them takes no frame and needs no decoding to tell.
+_GUARD_BYTES = bytes((_I32_LT_U, IF, 0x40))
 _BARE_TAKE = (GLOBAL_GET, LOCAL_TEE, _I32_CONST, _I32_LT_U, IF, _UNREACHABLE, END,
               LOCAL_GET, _I32_CONST, _I32_SUB, LOCAL_TEE, GLOBAL_SET)
 
@@ -472,6 +477,8 @@ def promote_frame_cells(code, first_local, arity=None):
     address, an access outside the frame, or a use the definition does not
     come before keeps the frame.
     """
+    if _GUARD_BYTES not in code:
+        return code, ()
     try:
         instructions, added, removed = decode(code), [], False
         for _ in range(_ROUNDS * 4):
@@ -696,6 +703,8 @@ def merge_frames(code):
     guard with the same floor, and the pointer the second saved may only be
     used to give its frame back; anything else keeps both.
     """
+    if code.count(_GUARD_BYTES) < 2:
+        return code
     try:
         instructions, merged = decode(code), False
         for _ in range(_ROUNDS * 4):
