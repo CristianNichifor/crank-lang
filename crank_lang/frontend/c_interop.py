@@ -537,6 +537,36 @@ def _c_and_cxx(declaration):
     return re.sub(r"\b_Bool\b", "bool", declared_c_type(declaration))
 
 
+def export_parameter_names(function):
+    """The C parameter names of an export in a header; the count of a slice is named after it, the place of a result out."""
+    names, wanted = [], []
+    for param in function.params: wanted += [param.name, param.name + "_len"][:2 if param.type.name == "slice" else 1]
+    if function.returns.name == "error" and function.returns.elem != VOID: wanted.append("out")
+    for name in wanted:
+        if name.startswith("_"): name = "a" + name
+        while name in names or _c_name_problem(name): name += "_"
+        names.append(name)
+    return names
+
+
+def export_prototype(function, names=None):
+    """The C prototype of an export of the surface: its declaration in module.h, or with names the head of its definition."""
+    parameters = []
+    for param in function.params:
+        if param.type.name == "slice":
+            element = c_type_name(param.type.elem, None)
+            parameters += [f"{element} *" if param.mutable else f"const {element} *", "size_t"]
+        else: parameters.append(param.c_type or c_type_name(param.type, None))
+    result = function.returns
+    if result.name == "error":  # a code, and the value through a last pointer
+        if result.elem != VOID: parameters.append(f"{c_type_name(result.elem, None)} *")
+        result = Ty("i32")
+    parameters = [f"{ty}{'' if ty.endswith('*') else ' '}{argument}"
+                  for ty, argument in zip(parameters, names or export_parameter_names(function), strict=True)]
+    prototype = f"{function.c_result or c_type_name(result, None)} {function.symbol}({', '.join(parameters) or 'void'})"
+    return prototype if names else _c_and_cxx(prototype) + ";"
+
+
 def c_export_prototype(fn):
     """The declaration of an export in module.h; the count of a slice is named after it."""
     names, wanted = [], []

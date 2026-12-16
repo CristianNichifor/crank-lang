@@ -378,6 +378,14 @@ class CBackend(NativeBoundsFacts):
     def c_records(self):
         from crank_lang.frontend.c_interop import c_ordered_records
         return c_ordered_records(self.ir.records)
+    export_source = (None, ())  # the folder of the root file and the collections, for the file names of the surface
+    @cached_property
+    def surface(self):
+        """The exports, described once for the header, the manifest and the wrappers."""
+        from crank_lang.frontend.export_surface import export_surface
+        folder, collections = self.export_source
+        return export_surface(self.ir, checked=not self.no_trap, trap_hook=self.trap_hook,
+                              source_name=lambda file: release_source_name(file, folder, collections))
     @cached_property
     def c_bools(self):
         from crank_lang.frontend.c_interop import reads_c_bools
@@ -3459,6 +3467,7 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
     if profile == "freestanding" and target == "native" and no_trap:
         reject_kernel_atomics(emitter.ir)
     emitter.memory_limit = memory_limit
+    emitter.export_source = (getattr(checker, "source_folder", None), getattr(checker, "source_collections", ()))
     if native_artifact == "exe" and not (foreign_objects or foreign_bitcode or link_libraries):
         # No C code that could start a thread and call an export is in this program.
         emitter.concurrent = False
@@ -3972,16 +3981,8 @@ def with_trap_hook(header):
 
 def module_header(emitter):
     """module.h: what C and C++ callers of a native build include."""
-    includes, declarations = [], []
-    if emitter.c_exports:
-        from crank_lang.frontend.c_interop import c_error_enums, c_export_header
-        functions = [emitter.ir.functions[name] for name in emitter.c_exports]
-        includes, declarations = c_export_header(functions, emitter.c_records,
-                                                 c_error_enums(functions, emitter.ir.records, emitter.ir.c_library), checked=not emitter.no_trap,
-                                                 hook=emitter.ir.c_library if emitter.trap_hook else None)
-    return "\n".join(["#pragma once", "#include <stdint.h>", *includes,
-                      "#ifdef __cplusplus", 'extern "C" {', "#endif", *(declarations or [""]),
-                      "#ifdef __cplusplus", "}", "#endif", ""])
+    from crank_lang.frontend.export_surface import c_header
+    return c_header(emitter.surface)
 
 
 def _build_artifacts(emitter, source, manifest, compiler, output, target, optimize,

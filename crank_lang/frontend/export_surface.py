@@ -1,0 +1,158 @@
+"""What a library gives to other languages, described once.
+
+export_surface reads the checked program; every interface file (module.h,
+module.hpp, module.wit, the export rows of module.json) and every entry point
+of a backend is a function of the records here, never of the syntax tree again.
+"""
+from dataclasses import dataclass
+
+from crank_lang.frontend.c_interop import (_c_and_cxx, _define_once, _in_definition_order, c_declarator, c_error_enums, c_field_type,
+                                           c_ordered_records, c_record_layout, c_records_of, c_trap_hook_prototype, declared_c_name,
+                                           export_prototype)
+from crank_lang.frontend.frontend import VOID
+
+UNKNOWN_ERROR = "unknown error"  # the message of a number that is no code
+
+
+@dataclass(frozen=True)
+class ExportParam:
+    name: str
+    type: object
+    mutable: bool
+    c_type: object = None  # a C spelling that the type alone does not give
+
+
+@dataclass(frozen=True)
+class ExportFunction:
+    name: str  # in the program
+    symbol: str  # for the other language
+    params: tuple
+    returns: object  # as declared: E!T when it can fail
+    error: object  # the C name of its error enum, or None
+    c_result: object
+    file: str
+    line: int
+
+    @property
+    def value(self):
+        """What a call gives on success."""
+        return self.returns.elem if self.returns.name == "error" else self.returns
+
+    @property
+    def fallible(self): return self.returns.name == "error"
+
+
+@dataclass(frozen=True)
+class ExportField:
+    name: str
+    type: object
+    c_type: object  # as declared: lowering may make a pointer an address word
+
+
+@dataclass(frozen=True)
+class ExportRecord:
+    tag: str  # the struct tag in generated C
+    name: str  # as its module declares it
+    fields: tuple
+    opaque: bool
+    size: object  # None when opaque
+    alignment: object
+    offsets: tuple
+    c_lines: tuple  # its declaration in a C header, after the declarations it needs
+    file: str
+    line: int
+
+
+@dataclass(frozen=True)
+class ExportVariant:
+    name: str
+    code: int  # from 1; 0 is success
+    message: str
+
+
+@dataclass(frozen=True)
+class ExportError:
+    c_name: str  # LIBRARY_Enum
+    name: str
+    variants: tuple
+    file: str
+    line: int
+
+    @property
+    def messages(self):
+        """The messages by code."""
+        return ["success", *(variant.message for variant in self.variants)]
+
+
+@dataclass(frozen=True)
+class ExportSurface:
+    library: str
+    functions: tuple
+    records: tuple
+    errors: tuple
+    checked: bool  # false under --no-trap: null addresses are the caller's precondition
+    trap_hook: bool  # the host may take trap reports through LIBRARY_on_trap
+
+
+def export_surface(ir, *, checked=True, trap_hook=False, source_name=None):
+    """The surface of a lowered program; source_name gives the name of a source file that a generated file may hold."""
+    def place(node):
+        file = node.token.file or "<source>"
+        return (source_name(file) if source_name else file), node.token.line
+    nodes = {name: ir.functions[name] for name in ir.exports.values()}
+    enums = c_error_enums(nodes.values(), ir.records, ir.c_library)
+    error_names = {id(enum): c_name for c_name, enum in enums.items()}
+    functions = []
+    for name, fn in nodes.items():
+        returns = fn.attrs["return"]
+        enum = ir.records.get(returns.size.name) if returns.name == "error" else None
+        params = tuple(ExportParam(p.value, p.attrs["type"], bool(p.attrs.get("mutable")), p.attrs.get("c_type")) for p in fn.attrs["params"])
+        functions.append(ExportFunction(name, fn.attrs["c_export"], params, returns, error_names.get(id(enum)), fn.attrs.get("c_type"), *place(fn)))
+    c_records = c_ordered_records(ir.records)
+    needed = c_records_of(nodes.values(), c_records)
+    records = []
+    for tag, record, forward in _in_definition_order(needed):
+        opaque = bool(record.attrs.get("c_opaque"))
+        lines = [_c_and_cxx(f"struct {other};") for other in forward]
+        if opaque: lines.append(_c_and_cxx(f"struct {tag};"))
+        else:
+            body = " ".join(c_declarator(c_field_type(field), field.value, needed) + ";" for field in record.children)
+            lines.append(_define_once(_c_and_cxx(f"struct {tag} {{ {body} }};")))
+        size, alignment, offsets = (None if opaque else c_record_layout(record, c_records)) or (None, None, ())
+        records.append(ExportRecord(tag, declared_c_name(tag), tuple(ExportField(f.value, f.attrs["type"], c_field_type(f)) for f in record.children),
+                                    opaque, size, alignment, tuple(offsets), tuple(lines), *place(record)))
+    errors = [ExportError(c_name, declared_c_name(enum.value),
+                          tuple(ExportVariant(v.value, code, v.attrs["message"]) for code, v in enumerate(enum.children, 1)), *place(enum))
+              for c_name, enum in enums.items()]
+    return ExportSurface(ir.c_library, tuple(functions), tuple(records), tuple(errors), checked, trap_hook)
+
+
+def c_header(surface):
+    """module.h: what C and C++ callers of a native build include."""
+    includes, declarations = [], []
+    if surface.functions:
+        includes = ["#include <stdbool.h>", "#include <stddef.h>"]
+        declarations = list(dict.fromkeys(line for record in surface.records for line in record.c_lines))
+        slices = any(param.type.name == "slice" for function in surface.functions for param in function.params)
+        results = any(function.fallible and function.value != VOID for function in surface.functions)
+        if not surface.checked and (slices or results):
+            nulls = ["a null pointer with a length other than 0"] * slices + ["a null pointer for the result"] * results
+            declarations.append(f"/* Built with --no-trap: {' or '.join(nulls)} is undefined behavior here. */")
+        declarations.append("/* Threads may call these functions at the same time. Memory that one call can write must not be in use by another. */")
+        for error in surface.errors:
+            codes = ", ".join(f"{error.c_name}_{name} = {code}" for code, name in enumerate(("success", *(v.name for v in error.variants))))
+            declarations += [f"enum {error.c_name} {{ {codes} }};", f"const char *{error.c_name}_message(int32_t code);"]
+        declarations += [export_prototype(function) for function in surface.functions]
+        if surface.trap_hook:
+            declarations += [
+                "/* A failed check ends the process. Before that, hook gets the report instead of stderr; it must not call this library.",
+                "   Any thread may call it, several at once. A null hook restores stderr. */", c_trap_hook_prototype(surface.library) + ";"]
+    return "\n".join(["#pragma once", "#include <stdint.h>", *includes,
+                      "#ifdef __cplusplus", 'extern "C" {', "#endif", *(declarations or [""]),
+                      "#ifdef __cplusplus", "}", "#endif", ""])
+
+
+def manifest(surface):
+    """The rows of module.json for the exports."""
+    return {function.symbol: {"symbol": function.symbol, "params": [str(param.type) for param in function.params],
+                              "return": str(function.returns), "c_export": True} for function in surface.functions}
