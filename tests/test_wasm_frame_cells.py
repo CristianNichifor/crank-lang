@@ -123,6 +123,41 @@ class ForwardFrameCells(unittest.TestCase):
             expected = result if rights == 1 else OP["block"] + I32 + OP["block"] + VOID + result[:4] + OP["end"] + result[4:] + OP["end"]
             self.assertEqual(forward_frame_cells(code), FRAME + expected + SINK + LEAVE)
 
+    def test_load_through_any_local_reads_the_constant_just_stored(self):
+        kept = store(4, 0, base=3) + store(8, 9, base=3)
+        code = FRAME + kept + load(4, base=3) + SINK + LEAVE
+        self.assertEqual(forward_frame_cells(code), FRAME + kept + const(0, "i32") + SINK + LEAVE)
+
+    def test_anything_that_may_write_between_keeps_the_load(self):
+        between = (OP["call"] + uleb(0),
+                   store(4, 1, base=5),
+                   local_get(5) + local_set(3),
+                   local_get(3) + local_get(5) + memory_op("i32.store", offset=4),
+                   local_get(3) + const(1, "i32") + memory_op("i32.store8", offset=5),
+                   local_get(5) + const(0, "i32") + const(8, "i32") + OP["memory.fill"] + b"\x00",
+                   b"\x02" + VOID + b"\x0b")
+        for other in between:
+            code = FRAME + store(4, 0, base=3) + other + load(4, base=3) + SINK + LEAVE
+            self.assertEqual(forward_frame_cells(code), code)
+
+    def test_narrow_or_wider_load_of_the_stored_constant_is_kept(self):
+        for kind, name in (("i32", "i32.load8_u"), ("i32", "i64.load"), ("i64", "i32.load")):
+            code = (FRAME + store(0, 0, base=3, kind=kind) + local_get(3) + memory_op(name) + SINK + LEAVE)
+            self.assertEqual(forward_frame_cells(code), code)
+
+    def test_drop_check_of_a_slot_just_emptied_goes(self):
+        empty = store(0, 0, base=3) + store(8, 0, base=3, kind="i64")
+        check = (local_get(3) + memory_op("i32.load") + local_tee(4) + b"\x04" + VOID + local_get(4)
+                 + OP["call"] + uleb(0) + b"\x0b")
+        code = FRAME + empty + check + LEAVE
+        self.assertEqual(forward_frame_cells(code), FRAME + empty + LEAVE)
+
+    def test_drop_check_of_a_slot_that_may_be_full_stays(self):
+        check = (local_get(3) + memory_op("i32.load") + local_tee(4) + b"\x04" + VOID + local_get(4)
+                 + OP["call"] + uleb(0) + b"\x0b")
+        code = FRAME + store(8, 0, base=3) + check + LEAVE
+        self.assertEqual(forward_frame_cells(code), code)
+
 
 if __name__ == "__main__":
     unittest.main()

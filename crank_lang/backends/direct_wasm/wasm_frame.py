@@ -44,6 +44,8 @@ _CONST_BLOCK = {_I32_CONST: 0x7f, _I64_CONST: 0x7e}
 # A removed store's value may hold only these: none traps or writes.
 _PURE = frozenset((LOCAL_GET, _I32_CONST, _I64_CONST, _I32_ADD, _I32_SUB, _I32_AND))
 # The prologue ends within this many instructions: get, tee, guard, lower, set.
+# These change neither memory nor a local, so a stored constant outlives them.
+_KEEPS_RECENT = _PURE | frozenset(_LOAD_WIDTH)
 _PROLOGUE = 16
 _ROUNDS = 4
 
@@ -210,6 +212,11 @@ def forward_frame_cells(code):
     `block; const; br 0; end` becomes the constant: labels keep their depth.
     A local written once, by a constant, is read as that constant where the
     write was passed on the way, and the write goes when nothing reads it.
+    A full-width load through a local reads the constant stored through the
+    same local at the same offset when only constants, local reads, loads,
+    pure arithmetic and stores through that local elsewhere lie between; a
+    constant kept by local.tee decides an `if` as well. So a slot just
+    emptied is not tested again before it is dropped.
     """
     try:
         # A removed definition can leave a block that is a constant, which the
@@ -235,6 +242,12 @@ def _forward(instructions, root, offsets, single):
     # known holds the frame locals defined on the way here, and maps each
     # local written once on the way here by a constant to that constant.
     known, cells, frames = {}, {}, []
+    # recent maps (local, offset) to the constant a store through that local
+    # put there, while nothing passed since can have changed the bytes or the
+    # local: only instructions in _KEEPS_RECENT and stores through the same
+    # local elsewhere. It needs no frame: the store and the load use one
+    # unchanged address with no other write between them.
+    recent = {}
 
     def kill(start, width):
         for address in [a for a, cell in cells.items() if a < start + width and start < a + cell[0]]:
@@ -247,10 +260,16 @@ def _forward(instructions, root, offsets, single):
         instruction = instructions[index]
         op, immediate, raw = instruction
         index += 1
-        if op == IF and kept and kept[-1][0] == _I32_CONST:
+        teed = op == IF and len(kept) >= 2 and kept[-1][0] == LOCAL_TEE and kept[-2][0] == _I32_CONST
+        if op == IF and kept and (kept[-1][0] == _I32_CONST or teed):
             other, end = _if_shape(instructions, index - 1)
             if end is not None and other is None:
-                taken = _signed_leb(kept.pop()[2]) != 0
+                if teed:
+                    # The tested constant stays in its local.
+                    kept[-1] = [LOCAL_SET, kept[-1][1], bytes([LOCAL_SET]) + kept[-1][2][1:]]
+                    taken = _signed_leb(kept[-2][2]) != 0
+                else:
+                    taken = _signed_leb(kept.pop()[2]) != 0
                 changed = True
                 if not taken:
                     index = end + 1
@@ -258,6 +277,11 @@ def _forward(instructions, root, offsets, single):
                 op = BLOCK
                 instruction = [BLOCK, immediate, bytes([BLOCK]) + raw[1:]]
         kept.append(instruction)
+        if op in (LOCAL_SET, LOCAL_TEE):
+            for key in [key for key in recent if key[0] == immediate]:
+                del recent[key]
+        elif op not in _KEEPS_RECENT and op not in _STORE_WIDTH:
+            recent.clear()
         if op == BLOCK or op == IF:
             frames.append([dict(known), dict(cells), set()])
         elif op == LOOP:
@@ -308,9 +332,22 @@ def _forward(instructions, root, offsets, single):
                         kept[-1] = [LOCAL_SET, source[1], bytes([LOCAL_SET]) + source[2][1:]]
                     kept.append(cell[2])
                     changed = True
+            if (kept[-1] is instruction and source is not None and source[0] == LOCAL_GET
+                    and recent.get((source[1], _memarg(raw)), (0, 0))[1] == op):
+                del kept[-2:]
+                kept.append(recent[source[1], _memarg(raw)][2])
+                changed = True
         elif op in _STORE_WIDTH:
             at = _address_at(kept, len(kept) - 1)
             source = kept[at] if at >= 0 else None
+            if source is None or source[0] != LOCAL_GET:
+                recent.clear()
+            else:
+                start, width = _memarg(raw), _STORE_WIDTH[op]
+                recent = {key: cell for key, cell in recent.items()
+                          if key[0] == source[1] and (key[1] >= start + width or start >= key[1] + cell[0])}
+                if op in _FULL_STORES and at == len(kept) - 3 and kept[-2][0] in _CONST_BLOCK:
+                    recent[source[1], start] = (width, _FULL_STORES[op], kept[-2])
             if source is not None and source[0] in (LOCAL_GET, LOCAL_TEE) and source[1] in offsets:
                 if source[1] not in known:
                     kill(0, 1 << 62)
