@@ -23,6 +23,7 @@ fn main(host: Host) -> task.Error!void {
     print(time.as_nanos(second - first) >= 0)
     let count: i64 = 2
     print(time.as_nanos(time.from_nanos(3000) * 2), time.as_nanos(count * time.from_nanos(3000)), time.as_nanos(time.from_nanos(3000) / count), time.as_nanos(time.from_nanos(-3) / 2))
+    print(time.as_nanos((1 + 1) * time.from_nanos(3000)), time.as_nanos(time.from_nanos(3000) * (1 + 2)), time.as_nanos(time.from_nanos(3000) / (4 - 1)), time.as_nanos(-2 * time.from_nanos(3000)))
     mut total = time.from_nanos(5)
     total += time.from_nanos(2)
     print(time.as_nanos(total))

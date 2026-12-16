@@ -4325,11 +4325,15 @@ class Checker(ViewTypes):
             a, b = n.children
             # Arithmetic on literals takes the type of the other side.
             waiting = n.value not in {"catch", "and", "or"} and a.kind in {"binary", "prefix"} and literal_arithmetic(a) and not literal_arithmetic(b)
-            if waiting: bt = self.expr(b); at = self.typed_constant(a, bt.elem if bt.name == "ref" else bt) or self.expr(a)
+            # Literal arithmetic beside a span counts in i64: (1 + 1) * span, span / (1 + 1).
+            def peer(ty, operators):
+                ty = ty.elem if ty.name == "ref" else ty
+                return _TIME_COUNT if ty == TIME_DURATION and n.value in operators else ty
+            if waiting: bt = self.expr(b); at = self.typed_constant(a, peer(bt, {"*"})) or self.expr(a)
             else:
                 at = self.expr(a)
                 if n.value == "catch" or n.value in {"==", "!="} and "open_data" in b.attrs: self.expect_data(at, b)
-                bt = n.value not in {"catch", "and", "or"} and not literal_arithmetic(a) and self.typed_constant(b, at.elem if at.name == "ref" else at) or self.expr(b)
+                bt = n.value not in {"catch", "and", "or"} and not literal_arithmetic(a) and self.typed_constant(b, peer(at, {"*", "/"})) or self.expr(b)
             if n.value != "catch":
                 at = self.read_through(a, at); bt = self.read_through(b, bt)
                 # A literal beside a span counts in i64: span * 2, span / 2, 2 * span.

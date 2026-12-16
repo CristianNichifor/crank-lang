@@ -11,7 +11,7 @@ from crank_lang.frontend.frontend import TIME_CLOCK, TIME_DURATION, TIME_INSTANT
 
 FIXTURE = ROOT / "tests" / "pass" / "time-types.crk"
 EXPECTED = ["0", "2002999500", "2002", "2", "-1", "true true false false true true", "2002999500", "0", "true false true", "true", "true",
-            "6000 6000 1500 -1", "7", "4", "12", "3", "true"]
+            "6000 6000 1500 -1", "6000 9000 1000 -6000", "7", "4", "12", "3", "true"]
 REJECTS = sorted((ROOT / "tests" / "reject").glob("time-*.crk"))
 
 
