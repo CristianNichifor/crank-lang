@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Deterministic native benchmark evidence for shared CI runners.
 
-The five benchmark programs' native release builds (Crank, crank --release)
+The benchmark programs' native release builds (Crank, crank --release)
 and their C ports run under Cachegrind with a fixed simulated cache, so the
 numbers do not depend on the runner's CPU or its neighbours:
 
@@ -31,11 +31,12 @@ import shutil
 import statistics
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-WORKLOADS = ('expressions', 'packets', 'nbody', 'binary-trees', 'word-count')
+WORKLOADS = ('expressions', 'packets', 'nbody', 'binary-trees', 'word-count', 'kv')
 KEYS = ('unified-release', 'c')
 # Only our builds are gated; the C port is a control and is never gated.
 GATED_KEYS = ('unified-release',)
@@ -69,6 +70,9 @@ def build(args):
     out = args.out.resolve()
     manifest = {'tree': str(tree), 'size': args.size, 'workloads': {}}
     for workload in args.workloads:
+        if workload not in bp.GENERATORS:  # a base tree from before the workload
+            print(f'skipped {workload}: not in {tree}', flush=True)
+            continue
         case = next(c for c in bp.GENERATORS[workload]() if c.name == args.size)
         dest = out / workload
         commands = bp.build_commands(workload, dest, tools)
@@ -77,15 +81,43 @@ def build(args):
             made = subprocess.run(commands[key], cwd=tree, capture_output=True, text=True)
             if made.returncode:
                 raise SystemExit(f'{workload}/{key}: build failed\n{made.stdout}{made.stderr}')
-            program = dest / key / 'program'
-            run = subprocess.run([program], input=case.data, capture_output=True, timeout=120)
+        (dest / 'input').write_bytes(case.data)
+        entry = {'status': case.status, 'stdout': case.stdout.decode('ascii'), 'input_bytes': len(case.data)}
+        # Older trees have cases without arguments and files.
+        if getattr(case, 'args', ()):
+            entry['args'] = list(case.args)
+        for name, content in getattr(case, 'files', ()):
+            (dest / 'files').mkdir(exist_ok=True)
+            (dest / 'files' / name).write_bytes(content)
+            entry.setdefault('files', []).append(name)
+        for key in KEYS:
+            with staged(dest, entry) as cwd, open(dest / 'input', 'rb') as stdin:
+                run = subprocess.run([dest / key / 'program', *entry.get('args', ())], cwd=cwd, stdin=stdin,
+                                     capture_output=True, timeout=120)
             if (run.returncode, run.stdout) != (case.status, case.stdout):
                 raise SystemExit(f'{workload}/{key}: wrong output for the {args.size} input')
-        (dest / 'input').write_bytes(case.data)
-        manifest['workloads'][workload] = {'status': case.status, 'stdout': case.stdout.decode('ascii'),
-                                           'input_bytes': len(case.data)}
+        manifest['workloads'][workload] = entry
         print(f'built {workload} ({args.size}, {len(case.data)} input bytes)', flush=True)
     (out / 'manifest.json').write_text(json.dumps(manifest, indent=2) + '\n')
+
+
+class staged:
+    """The working directory of one run: None, or a new folder with the files of the workload."""
+
+    def __init__(self, dest, entry):
+        self.dest, self.names, self.folder = dest, entry.get('files', ()), None
+
+    def __enter__(self):
+        if not self.names:
+            return None
+        self.folder = tempfile.TemporaryDirectory()
+        for name in self.names:
+            shutil.copyfile(self.dest / 'files' / name, Path(self.folder.name) / name)
+        return self.folder.name
+
+    def __exit__(self, *_):
+        if self.folder:
+            self.folder.cleanup()
 
 
 def load(root):
@@ -171,10 +203,11 @@ def run_cachegrind(root, workload, key, expected, out):
     out.mkdir(parents=True, exist_ok=True)
     data = out / f'{workload}.{key}.cachegrind.out'
     program = root / workload / key / 'program'
-    with open(root / workload / 'input', 'rb') as stdin:  # not a pipe: its reads, and so the count, vary
+    # Not a pipe: its reads, and so the count, vary.
+    with staged(root / workload, expected) as cwd, open(root / workload / 'input', 'rb') as stdin:
         run = subprocess.run(['valgrind', '--tool=cachegrind', '--cache-sim=yes', '--branch-sim=yes', *CACHES,
-                              f'--cachegrind-out-file={data}', str(program)],
-                             stdin=stdin, capture_output=True, timeout=3600)
+                              f'--cachegrind-out-file={data}', str(program), *expected.get('args', ())],
+                             cwd=cwd, stdin=stdin, capture_output=True, timeout=3600)
     if (run.returncode, run.stdout.decode('ascii', 'replace')) != (expected['status'], expected['stdout']):
         raise SystemExit(f'{workload}/{key} under cachegrind: wrong output\n{run.stderr.decode()[-2000:]}')
     annotate = subprocess.run(['cg_annotate', str(data)], capture_output=True, text=True)
@@ -232,33 +265,35 @@ def cachegrind(args):
         raise SystemExit(gate_message(offenders, args.max_instruction_increase))
 
 
-def run_once(program, input_path):
+def run_once(program, input_path, root=None, entry=None):
     """One run: (child CPU ms, wall ms). CPU is the child's user+sys from
     wait4's rusage, charged from the scheduler's nanosecond runtime, so it is
     not quantised by the VM's coarse clock tick the way short wall times are."""
-    with open(input_path, 'rb') as stdin:
+    entry = entry or {}
+    # The files are copied before the clock starts.
+    with staged(root, entry) as cwd, open(input_path, 'rb') as stdin:
         start = time.perf_counter_ns()
-        child = subprocess.Popen([program], stdin=stdin, stdout=subprocess.DEVNULL)
+        child = subprocess.Popen([program, *entry.get('args', ())], cwd=cwd, stdin=stdin, stdout=subprocess.DEVNULL)
         _, status, usage = os.wait4(child.pid, 0)
         wall = (time.perf_counter_ns() - start) / 1e6
     child.returncode = os.waitstatus_to_exitcode(status)
     return (usage.ru_utime + usage.ru_stime) * 1e3, wall
 
 
-def timed(program, input_path, repeats=1):
+def timed(program, input_path, repeats=1, root=None, entry=None):
     """One timing sample: the program run `repeats` times back to back,
     returned as per-run (CPU ms, wall ms)."""
     cpu = wall = 0.0
     for _ in range(repeats):
-        c, w = run_once(program, input_path)
+        c, w = run_once(program, input_path, root, entry)
         cpu, wall = cpu + c, wall + w
     return cpu / repeats, wall / repeats
 
 
-def repeats_for(programs, input_path):
+def repeats_for(programs, input_path, root=None, entry=None):
     """Runs per sample so one sample spans at least MIN_SAMPLE_MS of wall time
     (many 15.625 ms Hyper-V clock ticks); both arms use the same count."""
-    slowest = max(statistics.median(timed(p, input_path)[1] for _ in range(3)) for p in programs)
+    slowest = max(statistics.median(timed(p, input_path, 1, root, entry)[1] for _ in range(3)) for p in programs)
     return max(1, min(MAX_REPEATS, math.ceil(MIN_SAMPLE_MS / max(slowest, 0.1))))
 
 
@@ -275,17 +310,19 @@ def timing(args):
         if workload not in base['workloads']:
             continue
         data = args.candidate / workload / 'input'
+        # Both arms run on the candidate's input, and so on its files.
+        root, entry = args.candidate / workload, candidate['workloads'][workload]
         for key in KEYS:
             programs = {arm: root / workload / key / 'program'
                         for arm, root in (('base', args.base), ('candidate', args.candidate))}
             for arm in programs:  # warm the page cache
-                timed(programs[arm], data)
-            repeats = repeats_for(programs.values(), data)
+                timed(programs[arm], data, 1, root, entry)
+            repeats = repeats_for(programs.values(), data, root, entry)
             samples = {measure: {'base': [], 'candidate': []} for measure in ('cpu', 'wall')}
             for pair in range(args.pairs):
                 order = ('base', 'candidate') if pair % 2 == 0 else ('candidate', 'base')  # ABBA
                 for arm in order:
-                    cpu, wall = timed(programs[arm], data, repeats)
+                    cpu, wall = timed(programs[arm], data, repeats, root, entry)
                     samples['cpu'][arm].append(cpu)
                     samples['wall'][arm].append(wall)
             result = {'repeats_per_sample': repeats}
