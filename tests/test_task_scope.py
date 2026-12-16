@@ -378,7 +378,7 @@ fn main(host: Host) {
         on the pool, and the table still gives each arena a slot of its own."""
         with tempfile.TemporaryDirectory() as folder:
             switched_off = ("import sys, crank; from crank_lang.semantics import drop_calls; "
-                            "drop_calls.pool_safe = lambda *_: True; crank.main()")
+                            "drop_calls.why_on_caller = lambda *_: None; crank.main()")
             run(sys.executable, "-c", switched_off, "build", "-o", folder, "--target", "native", "--threads", "4", HIDDEN)
             text = "".join(p.read_text() for p in (Path(folder) / ".native-cache").glob("*.c"))
             self.assertIn("uni_task_group(u_task_group", text)
