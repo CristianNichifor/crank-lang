@@ -125,7 +125,7 @@ class DirectWasmBackend:
     def surface(self):
         """The exports, described once for the entry points, the manifest and module.wit."""
         if self._surface is None:
-            from crank_lang.backends.c.backend import release_source_name
+            from crank_lang.backends.shared.build_files import release_source_name
             from crank_lang.frontend.export_surface import export_surface
             self._surface = export_surface(self.ir, checked=not self.no_trap,
                                            source_name=lambda file: release_source_name(file, *self.export_source))
@@ -1727,7 +1727,7 @@ def _write_artifacts(output, binary, manifest, ir, roots=(None, ())):
     if folder is not None:
         # As the C backend names a file: from the root file's folder, or COLLECTION:path.
         import functools
-        from crank_lang.backends.c.backend import release_source_name
+        from crank_lang.backends.shared.build_files import release_source_name
         from crank_lang.backends.c.build_facts import name_files
         name_files(typed, functools.cache(lambda file: release_source_name(file, folder, collections)))
     artifacts[2].write_text(json.dumps(typed, indent=2) + "\n")

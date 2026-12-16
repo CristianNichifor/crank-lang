@@ -38,6 +38,7 @@ from crank_lang.ir.float_facts import never_negative, record_binding
 from crank_lang.tooling.compiler_profile import phase
 from crank_lang.backends.c.native_freestanding import (build_freestanding_native, literal_count, proven_operator, reject_trap_site,
                                  reject_kernel_atomics, reject_kernel_providers)
+from crank_lang.backends.shared.build_files import release_source_name
 from crank_lang.backends.c.c_memory_limit import apply_memory_limit
 from crank_lang.backends.c import c_concurrent, compiler_process
 from crank_lang.backends.c.os_host import OS_HOST_C, uses_os_host
@@ -4057,18 +4058,6 @@ def dependency_file(output, targets, sources):
     return (" \\\n  ".join([rule, *map(spelled, files)]) + "\n"
             # An empty rule each, so that make does not stop at a deleted module.
             + "".join(f"\n{spelled(path)}:\n" for path in files))
-
-
-def release_source_name(file, folder, collections):
-    """A source path that names nothing of this machine: from the root file's directory, else COLLECTION:path, else the name."""
-    path = Path(file).resolve()
-    if folder is not None and path.is_relative_to(folder): return path.relative_to(folder).as_posix()
-    bundled = Path(__file__).resolve().parents[3]
-    roots = [(name, Path(root).resolve()) for name, root in (*collections, ("core", bundled / "core"), ("base", bundled / "base"))]
-    owners = [(name, root) for name, root in roots if path.is_relative_to(root)]
-    if not owners: return path.name
-    name, root = max(owners, key=lambda owner: len(owner[1].parts))  # one root may lie in another
-    return f"{name}:{path.relative_to(root).as_posix()}"
 
 
 def with_trap_hook(header):

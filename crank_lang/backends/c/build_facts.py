@@ -12,7 +12,7 @@ from pathlib import Path
 import platform
 import subprocess
 
-from crank_lang.backends.c.native_build import digest_file, write_atomic
+from crank_lang.backends.shared.build_files import digest_file, release_source_name, write_atomic
 
 FORMAT = "crank.build-facts.v1"
 BUILD_FACTS = "build.json"
@@ -103,7 +103,6 @@ def wasm_only_facts(wasm):
 
 def source_inputs(sources, folder, collections):
     """input_digests under the names that a release trap report gives a file."""
-    from crank_lang.backends.c.backend import release_source_name
     return input_digests(sources, functools.cache(lambda path: release_source_name(path, folder, collections)))
 
 

@@ -21,6 +21,7 @@ import shutil
 from subprocess import TimeoutExpired
 from tempfile import NamedTemporaryFile
 import threading
+from crank_lang.backends.shared.build_files import digest_file, write_atomic
 
 
 FORMAT = "unified.native-objects.v1"
@@ -70,28 +71,8 @@ def elf_host():
     return platform.system() not in {"Darwin", "Windows"}
 
 
-def digest_file(path):
-    digest = sha256()
-    with Path(path).open("rb") as stream:
-        for block in iter(lambda: stream.read(1024 * 1024), b""):
-            digest.update(block)
-    return digest.hexdigest()
-
-
 def content_key(value):
     return sha256(json.dumps(value, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-
-
-def write_atomic(path, text):
-    """Publish complete text; readers never observe a partial cache receipt."""
-    with NamedTemporaryFile(dir=path.parent, mode="w", delete=False) as stream:
-        temporary = Path(stream.name)
-        try:
-            stream.write(text)
-            stream.close()
-            temporary.replace(path)
-        finally:
-            temporary.unlink(missing_ok=True)
 
 
 def tool_identity(compiler):
