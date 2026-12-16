@@ -18,11 +18,11 @@ fn exercise() -> Error!i32 {
     let current = try pool.insert(mut left, try buffer_fill(mut heap, 3, 5 as u8))
     assert(!pool.contains(ref left, stale))
     assert(pool.contains(ref left, current))
-    assert((try pool.get_ref(ref left, current))[2] == 5)
-    assert((try pool.get_ref(ref right, foreign))[0] == 29)
+    assert((try pool.get(ref left, current))[2] == 5)
+    assert((try pool.get(ref right, foreign))[0] == 29)
     assert(pool.len(ref left) == 1)
-    return (removed[0] as i32) + ((try pool.get_ref(ref left, current))[2] as i32) +
-    ((try pool.get_ref(ref right, foreign))[0] as i32)
+    return (removed[0] as i32) + ((try pool.get(ref left, current))[2] as i32) +
+    ((try pool.get(ref right, foreign))[0] as i32)
 }
 
 fn main() -> Error!void {

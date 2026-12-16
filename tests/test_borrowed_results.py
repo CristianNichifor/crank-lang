@@ -298,7 +298,7 @@ class BorrowedResultTests(unittest.TestCase):
                 let key=try buffer_fill(mut heap,1,7 as u8)
                 assert(try key_set.insert(Buffer(u8),Bytes,mut set,move key))
                 let query=try buffer_fill(mut heap,1,7 as u8)
-                let stored=try key_set.get_ref(Buffer(u8),Bytes,set,query)
+                let stored=try key_set.get(Buffer(u8),Bytes,set,query)
                 assert_eq(live_allocations(),3)
                 assert_eq(stored[0],7 as u8)
                 let again=try buffer_fill(mut heap,1,7 as u8)

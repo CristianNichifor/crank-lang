@@ -582,7 +582,7 @@ class CBackend(NativeBoundsFacts):
     LOOKUP_NODES = 96
     def borrowed_lookup(self, fn):
         # A small function returning a reference or view into its arguments
-        # (core.map get_ref, get_key_ref) is always inlined. Clang's budget
+        # (core.map get, get_key_ref) is always inlined. Clang's budget
         # weighs the out-of-line body: one more bounds check on a lookup
         # (a key-buffer slice) tips it, and the caller then loses the key
         # length it knows, so the hash and compare stay generic loops.

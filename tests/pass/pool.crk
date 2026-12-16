@@ -8,7 +8,7 @@ fn bytes(value: u8) -> core_pool.Error!Buffer(u8) {
     return move result
 }
 fn attempt_get(pool: ref core_pool.Pool(i32), handle: core_pool.Handle) -> core_pool.Error!void {
-    let value = try core_pool.get_ref(pool, handle)
+    let value = try core_pool.get(pool, handle)
     assert(value == 0)
 }
 fn attempt_remove(pool: mut core_pool.Pool(i32), handle: core_pool.Handle) -> core_pool.Error!void {
@@ -38,13 +38,13 @@ fn basic() -> core_pool.Error!i32 {
     assert(!core_pool.contains(first, b))
     assert(attempt_remove(mut first, b) == missing())
     // Swap removal moves c into b's dense position; its handle still resolves.
-    assert_eq(try core_pool.get_ref(first, c), 33)
-    assert_eq(try core_pool.get_ref(first, a), 11)
+    assert_eq(try core_pool.get(first, c), 33)
+    assert_eq(try core_pool.get(first, a), 11)
     assert_eq(core_pool.len(first), 2)
     let reused = try core_pool.insert(mut first, 55)
     assert(core_pool.contains(first, reused))
     assert(!core_pool.contains(first, b))
-    assert_eq(try core_pool.get_ref(first, reused), 55)
+    assert_eq(try core_pool.get(first, reused), 55)
     return 1
 }
 
@@ -59,7 +59,7 @@ fn owning() -> core_pool.Error!i32 {
     assert(core_pool.contains(pool, b))
     assert_eq(live_allocations(), base + 4)
     if true {
-        let held = try core_pool.get_ref(pool, a)
+        let held = try core_pool.get(pool, a)
         assert_eq(held[0], 7)
     }
     let removed = try core_pool.remove(mut pool, a)
@@ -68,7 +68,7 @@ fn owning() -> core_pool.Error!i32 {
     assert(!core_pool.contains(pool, a))
     assert(attempt_replace(mut pool, a) == missing())
     assert_eq(live_allocations(), base + 3)
-    assert_eq((try core_pool.get_ref(pool, b))[0], 9)
+    assert_eq((try core_pool.get(pool, b))[0], 9)
     // Returning drops removed and both pool slabs and remaining value exactly once.
     return 2
 }

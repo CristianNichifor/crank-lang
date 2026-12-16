@@ -124,7 +124,7 @@ fn stored() -> map.Error!usize {
     mut names = try set.create(mut heap, 1)
     assert(try set.insert(mut names, "alpha"))
     assert(!try set.insert(mut names, "alpha"))
-    return (try set.get_ref(names, "alpha")).len
+    return (try set.get(names, "alpha")).len
 }
 
 test "a set gives the stored bytes" { assert_eq(stored() catch 0, 5) }

@@ -10,7 +10,7 @@ fn main() -> core_pool.Error!void {
     mut heap = system_allocator()
     mut pool = try core_pool.new(i32, mut heap)
     let handle = try core_pool.insert(i32, mut pool, 4)
-    let borrowed = try core_pool.get_ref(i32, pool, handle)
+    let borrowed = try core_pool.get(i32, pool, handle)
     attempt(mut pool, handle) catch assert(true)
     print(borrowed)
     return
