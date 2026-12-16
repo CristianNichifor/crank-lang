@@ -26,7 +26,7 @@ class BindgenTest(unittest.TestCase):
             'const DEMO_SMALL: u32 = 4',
             'const DEMO_LAST: u32 = 5',
             'const DEMO_NEG: i32 = -1',
-            'extern "C" type demo_point {\n    x: i32,\n    y: i32,\n}',
+            'extern "C" type demo_point {\n    x: i32,\n    y: i32,\n}\ntype DemoPoint = demo_point',
             'extern "C" type demo_shape {\n    origin: demo_point,\n    scale: [3]f32,\n    visible: bool,\n    label: NullablePtr(c.Char),\n}',
             'extern "C" type demo_stream;',
             '    next: NullableMutPtr(demo_node),',
@@ -80,6 +80,7 @@ class BindgenTest(unittest.TestCase):
             'type demo_flags = u32',
             'extern "C" fn demo_open(path: NullablePtr(c.Char), flags: demo_flags) -> NullableMutPtr(demo_stream);',
             'extern "C" type demo_point {',
+            'type DemoPoint = demo_point',
             'extern "C" fn demo_move(p: demo_point, dx: i32, dy: i64) -> demo_point;',
         ])
 
@@ -116,6 +117,8 @@ class BindgenTest(unittest.TestCase):
 fn main() -> i32 {
     unsafe {
         print(demo_wide(DEMO_SMALL as u64) + 38)
+        let moved = demo_move(DemoPoint { x: 1, y: 2 }, DEMO_MINUS, 30)
+        print(moved.x + moved.y)
     }
     return 0
 }
@@ -124,7 +127,7 @@ fn main() -> i32 {
                           '--foreign-header', str(HEADER), '-o', str(folder / 'out'))
             self.assertEqual(built.returncode, 0, built.stdout + built.stderr)
             ran = subprocess.run([str(folder / 'out/program')], capture_output=True, text=True)
-            self.assertEqual((ran.returncode, ran.stdout), (0, '42\n'))
+            self.assertEqual((ran.returncode, ran.stdout), (0, '42\n26\n'))
 
     def test_unreadable_header(self):
         with tempfile.TemporaryDirectory() as folder:
