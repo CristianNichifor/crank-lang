@@ -10,7 +10,8 @@ import json
 import math
 import struct
 from tempfile import TemporaryDirectory
-from crank_lang.frontend.frontend import ALLOCATOR_FORMS, ARENA_FORMS, expression_children, BYTEBUF_INTRINSICS, BUFFER_MUTATION_INTRINSICS, BUFFER_TYPE_OPERANDS, Fault, Ty, VOID, BOOL, NUMERIC_INTRINSICS, PURE_SCALAR_INTRINSICS, INT_CHECKED_INTRINSICS, INT_WIDE_INTRINSICS, entry_result, error_messages
+from crank_lang.frontend.builtin_registry import having
+from crank_lang.frontend.frontend import expression_children, BUFFER_TYPE_OPERANDS, Fault, Ty, VOID, BOOL, NUMERIC_INTRINSICS, INT_CHECKED_INTRINSICS, INT_WIDE_INTRINSICS, entry_result, error_messages
 from crank_lang.ir.ir import lower, _lower_owned_fresh
 from crank_lang.backends.shared.backend_ops import report_path
 from crank_lang.backends.shared.backend_cleanup import join_owners
@@ -379,14 +380,8 @@ class DirectWasmBackend:
         expressions = {"literal", "name", "function_ref", "binary", "prefix", "cast", "call",
                        "array", "record", "variant", "member", "index", "slice",
                        "enum_is", "enum_take", "enum_borrow", "deref", "static_table"}
-        allocation_calls = {"buffer", "buffer_fill", "buffer_reserve", "clone", "live_allocations",
-                            "arena", "arena_from_slice", "arena_reserve", "arena_remaining", "arena_reset",
-                            "system_allocator", "allocator_of", *ALLOCATOR_FORMS.values(), "allocator_bytebuf_with_capacity",
-                            "allocator_read_stdin", "allocator_read_file",
-                            "slab_reserve", "slab_push", "slab_clear", "os.args", "os.env"}
-        allocation_calls |= BUFFER_MUTATION_INTRINSICS | BYTEBUF_INTRINSICS | set(ARENA_FORMS.values())
-        supported = PURE_SCALAR_INTRINSICS | {"identity_token", "assert", "assert_eq", "bytes_move", "load_le", "store_le", "view", "fail", "buffer_capacity",
-                     "closure_env_address", "closure_env_read"} | allocation_calls
+        allocation_calls = having("wasm_allocates")
+        supported = having("wasm_direct")
         def expression(n):
             if n.kind not in expressions:
                 self.fail(n, f"unsupported expression {n.kind}")

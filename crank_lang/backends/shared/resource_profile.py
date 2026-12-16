@@ -3,23 +3,15 @@ from dataclasses import replace
 from hashlib import sha256
 import json
 
-from crank_lang.frontend.frontend import (
-    BUFFER_INDEXED_MUTATION_INTRINSICS, BUFFER_MUTATION_INTRINSICS,
-    ALLOCATOR_FORMS, ALLOCATOR_NAMES, ARENA_FORMS, BYTEBUF_INTRINSICS, Fault, Ty, expression_children, PURE_SCALAR_INTRINSICS,
-)
+from crank_lang.frontend.builtin_registry import having
+from crank_lang.frontend.frontend import BUFFER_INDEXED_MUTATION_INTRINSICS, BUFFER_MUTATION_INTRINSICS, ALLOCATOR_FORMS, ALLOCATOR_NAMES, ARENA_FORMS, BYTEBUF_INTRINSICS, Fault, Ty, expression_children
 from crank_lang.semantics.drop_calls import DropCalls
 
 
 PROFILES = ("hosted", "bounded", "freestanding")
-_PURE_INTRINSICS = {"assert", "assert_eq", "fail", "bytes_move", "load_le", "store_le", "view",
-                    "closure_env_address", "closure_env_read"} | PURE_SCALAR_INTRINSICS
-_ALLOCATION_INTRINSICS = {
-    "buffer", "buffer_fill", "buffer_reserve", "clone", "live_allocations",
-    "slab_reserve", "slab_push", "slab_clear",
-    "arena", *ARENA_FORMS.values(), "arena_remaining", "arena_reset",
-} | (BUFFER_MUTATION_INTRINSICS - BUFFER_INDEXED_MUTATION_INTRINSICS)
-_HOST_INTRINSICS = {"print", "read_stdin", "write_stdout", "write_stderr", "host_path_open", "host_file_sync", "host_dir_create", "host_dir_change", "host_dir_rename", "host_dir_mode", "host_file_read", "host_file_read_at", "host_file_write", "host_file_close", "host_stdin_read", "host_dir_open", "host_dir_open_file", "host_dir_list", "__time_monotonic_ns",
-                    "allocator_read_stdin", "allocator_read_file", "os.args", "os.env"}
+_PURE_INTRINSICS = having("profile_pure")
+_ALLOCATION_INTRINSICS = having("profile_allocates")
+_HOST_INTRINSICS = having("profile_host")
 PROFILE_ARTIFACT = "module.profile.json"
 MEMORY_ARTIFACT = "module.memory.json"
 WASM_PAGE_BYTES = 65536

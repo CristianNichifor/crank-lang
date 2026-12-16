@@ -9,9 +9,10 @@ reaches this module.
 """
 from copy import deepcopy
 
+from crank_lang.frontend.builtin_registry import having
 from crank_lang.frontend.closures import is_ref_fn_param
 from crank_lang.frontend.error_handlers import _bundled_module
-from crank_lang.frontend.frontend import BOOL, NUMBERS, PURE_SCALAR_INTRINSICS, TASK_CANCEL, TASK_EXECUTOR, TIME_CLOCK, TIME_DURATION, TIME_INSTANT, Fault, Node, Ty, is_host
+from crank_lang.frontend.frontend import BOOL, NUMBERS, TASK_CANCEL, TASK_EXECUTOR, TIME_CLOCK, TIME_DURATION, TIME_INSTANT, Fault, Node, Ty, is_host
 
 CANCELLED = "task cancelled"
 DEADLINE = "deadline exceeded"
@@ -36,15 +37,8 @@ _SQRT_COST = 20
 # Built-in calls a pool task may make (drop_calls.py decides with it on the lowered program): arithmetic intrinsics and the system heap through owned
 # values the task holds alone. Output, identity tokens, live-allocation reads, native providers
 # and the arena slot table are process-wide state, so they are absent.
-TASK_SAFE_INTRINSICS = frozenset({
-    "fail", "error_message", "error_name", "assert", "assert_eq", "view", "bytes_move", "load_le", "store_le",
-    "buffer", "buffer_capacity", "buffer_push", "buffer_pop", "buffer_grow", "buffer_replace", "buffer_swap_remove", "buffer_swap",
-    "bytebuf_len", "bytebuf_capacity", "bytebuf_reserve", "bytebuf_append_slice", "bytebuf_clear",
-    "slab_reserve", "slab_push", "slab_clear", "system_allocator", "allocator_of", "buffer_reserve", "allocator_bytebuf_with_capacity",
-}) | PURE_SCALAR_INTRINSICS
-_ALLOCATING_INTRINSICS = frozenset({"buffer", "buffer_push", "buffer_grow", "buffer_replace", "bytebuf_reserve",
-                                    "bytebuf_append_slice", "slab_reserve", "slab_push", "buffer_reserve",
-                                    "allocator_bytebuf_with_capacity"})
+TASK_SAFE_INTRINSICS = having("task_safe")
+_ALLOCATING_INTRINSICS = having("task_allocates")
 _PROBED = frozenset(NUMBERS - {"f32", "f64"} | {"bool"})  # a failure is the only way two catch fallbacks differ
 
 

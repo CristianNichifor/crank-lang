@@ -8,7 +8,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from crank_lang.backends.shared import resource_profile
-from crank_lang.frontend import key_policies, task_forms
+from crank_lang.frontend import frontend, key_policies, task_forms
+from crank_lang.frontend.builtin_registry import BUILTINS, having
 from crank_lang.frontend.frontend import (FLOAT_BITS_INTRINSICS, NUMERIC_INTRINSICS, PURE_SCALAR_INTRINSICS,
                                           RESERVED_DECLARATIONS, SETTLED_READ_INTRINSICS)
 from crank_lang.semantics import arena_provenance, function_effects, native_callback_effects
@@ -53,6 +54,36 @@ class BuiltinRegistryTests(unittest.TestCase):
     def test_the_unqualified_names_are_reserved(self):
         bare = {name for name in PURE_SCALAR_INTRINSICS if '.' not in name}
         self.assertEqual(sorted(bare - RESERVED_DECLARATIONS), [])
+
+    def test_the_shared_set_is_its_field(self):
+        self.assertEqual(sorted(having('pure_scalar')), sorted(PURE_SCALAR_INTRINSICS))
+
+    def test_every_frontend_builtin_has_a_row(self):
+        # The checker keeps these sets for its own typing rules; a name added to one needs a row.
+        for kind in ('NUMERIC_INTRINSICS', 'BYTEBUF_INTRINSICS', 'BUFFER_MUTATION_INTRINSICS', 'ARENA_INTRINSICS',
+                     'ALLOCATOR_INTRINSICS', 'HOST_FILE_INTRINSICS', 'SLAB_INTRINSICS', 'OS_INTRINSICS'):
+            with self.subTest(kind=kind):
+                names = getattr(frontend, kind)
+                self.assertEqual(sorted(set(names) - set(BUILTINS)), [])
+                self.assertEqual(sorted(name for name in names if '.' not in name and not BUILTINS[name].reserved), [])
+
+    def test_every_row_says_something(self):
+        self.assertEqual(sorted(name for name, row in BUILTINS.items() if not any(row)), [])
+
+    def test_every_builtin_has_a_function_effect_summary(self):
+        # A caller of a builtin without one gets every effect; these are checker forms, not calls a pass sees.
+        without = {'Buffer', 'Id', 'Slab', '[]', 'closure_in', 'context', 'error_message', 'error_name',
+                   'key_equal', 'key_hash', 'key_policy_check', 'read_host_file', 'write_host_file'}
+        self.assertEqual(sorted(set(BUILTINS) - having('effect_summary')), sorted(without))
+
+    def test_an_effect_implies_a_summary(self):
+        for field in ('io', 'observes_state', 'allocates', 'releases', 'mutates_allocator'):
+            with self.subTest(field=field):
+                self.assertEqual(sorted(having(field) - having('effect_summary')), [])
+
+    def test_a_pure_scalar_builtin_is_emitted_by_direct_wasm(self):
+        self.assertEqual(sorted(having('pure_scalar') - having('wasm_direct')), [])
+        self.assertEqual(sorted(having('wasm_allocates') - having('wasm_direct')), [])
 
     def test_a_program_that_reaches_every_pass_runs(self):
         with tempfile.TemporaryDirectory() as directory:

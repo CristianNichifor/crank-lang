@@ -1,8 +1,9 @@
 """Nominal, statically bound key policies; no runtime function values."""
-from crank_lang.frontend.frontend import BOOL, VOID, Fault, Node, Ty, expression_children, type_operand, PURE_SCALAR_INTRINSICS
+from crank_lang.frontend.builtin_registry import having
+from crank_lang.frontend.frontend import BOOL, Fault, Node, Ty, expression_children, type_operand
 
 INTRINSICS = frozenset({'key_hash', 'key_equal', 'key_policy_check'})
-PURE_INTRINSICS = frozenset({'assert', 'assert_eq', 'fail', 'load_le', 'view'}) | PURE_SCALAR_INTRINSICS
+PURE_INTRINSICS = having("key_policy_pure")
 
 
 def parse_declaration(parser, token):

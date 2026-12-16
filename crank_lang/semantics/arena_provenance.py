@@ -6,7 +6,8 @@ only actual arena dependencies become lifetime edges in binding metadata.
 """
 from collections import defaultdict, deque
 from dataclasses import dataclass, field
-from crank_lang.frontend.frontend import ALLOCATOR_FORMS, TYPE_OPERAND_POSITIONS, borrowed_type, ENV_POINTER, Fault, Ty, VOID, expression_children, ARENA_INTRINSICS, BUFFER_MUTATION_INTRINSICS, BYTEBUF_MUTATION_INTRINSICS, NUMERIC_INTRINSICS, PURE_SCALAR_INTRINSICS
+from crank_lang.frontend.builtin_registry import having
+from crank_lang.frontend.frontend import ALLOCATOR_FORMS, TYPE_OPERAND_POSITIONS, borrowed_type, ENV_POINTER, Fault, Ty, VOID, expression_children, ARENA_INTRINSICS, BUFFER_MUTATION_INTRINSICS, BYTEBUF_MUTATION_INTRINSICS
 from crank_lang.integer_types import INTEGER_RANGES
 from crank_lang.semantics.liveness import effective_live
 from crank_lang.semantics.ownership import owns
@@ -25,9 +26,7 @@ MAX_UPDATES = 100000
 
 
 # Builtins whose result holds no owner and no arena: they need no summary of their own.
-_NO_OWNER_EFFECT_INTRINSICS = frozenset({'slab_reserve', 'slab_push', 'slab_clear', 'buffer', 'buffer_reserve', 'buffer_fill', 'buffer_capacity', 'clone', 'live_allocations', 'identity_token', '__time_monotonic_ns',
-         'read_stdin', 'os.args', 'os.env', 'write_stdout', 'write_stderr', 'host_path_open', 'host_file_sync', 'host_dir_create', 'host_dir_change', 'host_dir_rename', 'host_dir_mode', 'host_file_read', 'host_file_read_at', 'host_file_write', 'host_file_close', 'host_stdin_read', 'host_dir_open', 'host_dir_open_file', 'host_dir_list', 'print', 'assert', 'assert_eq', 'fail', 'bytes_move', 'load_le', 'store_le', 
-         'bytebuf_with_capacity', 'bytebuf_len', 'bytebuf_capacity'}) | BYTEBUF_MUTATION_INTRINSICS | PURE_SCALAR_INTRINSICS
+_NO_OWNER_EFFECT_INTRINSICS = having("no_owner_effect")
 
 
 def fail(node, message, code='E172'):
