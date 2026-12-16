@@ -8,6 +8,7 @@ run is the `text` block that directly follows the example, or else its
 Plain `crk` blocks stay untested, because most of them are fragments.
 """
 from dataclasses import dataclass
+import json
 from pathlib import Path
 import re
 import tempfile
@@ -139,15 +140,17 @@ def failure(example, evaluate, compile_path, steps=200_000):
     return None
 
 
-def run(paths, evaluate, compile_path, show, steps=200_000):
-    """Run every example under the paths; the exit status."""
-    total = failed = 0
+def run(paths, evaluate, compile_path, show, steps=200_000, as_json=False):
+    """Run every example under the paths; the exit status. as_json shows one object instead of lines."""
+    records = []
     for file in files(paths):
         for example in examples(file):
-            total += 1
             reason = failure(example, evaluate, compile_path, steps)
-            if reason is None: continue
-            failed += 1
-            show(f"FAIL {example.file}:{example.line}: " + reason.replace("\n", "\n  "))
-    show(f"{total - failed}/{total} doc examples passed")
-    return 1 if failed else 0
+            records.append({"file": example.file, "line": example.line, "actions": list(example.actions),
+                            "ok": reason is None, "reason": reason})
+            if reason is not None and not as_json:
+                show(f"FAIL {example.file}:{example.line}: " + reason.replace("\n", "\n  "))
+    passed = sum(record["ok"] for record in records)
+    if as_json: show(json.dumps({"ok": passed == len(records), "passed": passed, "total": len(records), "examples": records}))
+    else: show(f"{passed}/{len(records)} doc examples passed")
+    return 0 if passed == len(records) else 1

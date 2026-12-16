@@ -128,6 +128,17 @@ test "wrong" {{ assert(1 == 2) }}
         self.assertIn(f"FAIL {path}:2: run failed\n", output)
         self.assertIn("Module file not found", output)
 
+    def test_json_report(self):
+        import json
+        path = self.document(f"{FENCE}crk test\nfn main() {{ print(1) }}\n{FENCE}\n{FENCE}text\n2\n{FENCE}\n\n{FENCE}crk test\nfn one() -> i32 {{ return 1 }}\n{FENCE}\n")
+        run = subprocess.run([sys.executable, ROOT / "crank", "test", path, "--docs", "--json"], capture_output=True, text=True, timeout=120)
+        self.assertEqual(run.returncode, 1)
+        report = json.loads(run.stdout)
+        self.assertEqual((report["ok"], report["passed"], report["total"]), (False, 1, 2))
+        self.assertEqual([(e["line"], e["actions"], e["ok"]) for e in report["examples"]], [(2, ["run"], False), (9, ["check"], True)])
+        self.assertIn("output differs", report["examples"][0]["reason"])
+        self.assertIsNone(report["examples"][1]["reason"])
+
     def test_examples_of_the_repository(self):
         from crank import compile_path, evaluate
         lines = []

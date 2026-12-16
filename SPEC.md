@@ -2193,7 +2193,9 @@ compared with the `text` block that directly follows the example, or else with
 its `// output: ...` comments in order; without either the run only has to
 succeed. Each example is a root file of its own, run by the interpreter, and a
 diagnostic names the line of the document. A plain `crk` block is not an
-example, since most are fragments. The status is 1 when an example fails, so
+example, since most are fragments. `--json` prints one object instead: `ok`,
+`passed`, `total` and, for each example, its `file`, `line`, `actions`, `ok` and
+`reason`. The status is 1 when an example fails, so
 `./crank test docs --docs` is the command for CI.
 
 ```crk test
