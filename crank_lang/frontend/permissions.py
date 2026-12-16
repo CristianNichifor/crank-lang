@@ -14,7 +14,7 @@ from crank_lang.frontend.frontend import Fault, Token
 
 SECTION = "permissions"
 # Every table that the compiler reads from crank.toml.
-TABLES = ("collections", SECTION)
+TABLES = ("collections", "package", SECTION)
 
 
 @dataclass(frozen=True)

@@ -1,0 +1,289 @@
+"""crank.lock: the SHA-256 of every source file a build may read from a named root.
+
+Section 3 of docs/design/tooling-design.md. "crank lock" is the only writer. A
+build checks each file it read from a named root against the lock (E802) and
+refuses unsafe or extern in a root that [package] allow-unsafe does not list
+(E805). project: is not pinned: version control tracks it. base: and core: ship
+with the compiler.
+
+Both checks apply to a project whose crank.toml has a [package] table. Without
+one, a crank.lock that exists is still verified, and E805 is off.
+"""
+from dataclasses import dataclass
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+
+from crank_lang.frontend.frontend import Fault
+
+LOCK_FILE = "crank.lock"
+LOCK_FORMAT = 1
+PACKAGE = "package"
+PACKAGE_KEYS = ("name", "allow-unsafe")
+HEADER = '# crank.lock: written by "crank lock"; do not edit'
+_NAME = re.compile(r"[A-Za-z_][\w-]*")
+_UNSAFE_WORD = re.compile(r"\b(?:unsafe|extern)\b")
+# --unlocked: skip the lock for this one command. There is no manifest key for it.
+_unlocked = False
+
+
+def set_unlocked(value):
+    global _unlocked
+    _unlocked = bool(value)
+
+
+def unlocked():
+    return _unlocked
+
+
+@dataclass(frozen=True)
+class Package:
+    """The [package] table of the root crank.toml."""
+    config: str
+    name: str | None
+    allow_unsafe: tuple[str, ...]
+
+
+class LockError(ValueError):
+    """A crank.lock that cannot be read."""
+
+
+def text_digest(text):
+    """The digest of one source file, over the text the compiler parses."""
+    return "sha256:" + hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def tree_digest(files):
+    """One digest for a root: over its sorted 'path<TAB>digest' lines."""
+    lines = "".join(f"{path}\t{digest}\n" for path, digest in sorted(files.items()))
+    return "sha256:" + hashlib.sha256(lines.encode("utf-8")).hexdigest()
+
+
+def pinned_roots(roots):
+    """The named roots a lock pins: all but project: and a root that is the project directory."""
+    from crank_lang.frontend.modules import PROJECT_COLLECTION
+    project = roots.get(PROJECT_COLLECTION)
+    return {name: root for name, root in roots.items() if name != PROJECT_COLLECTION and root != project}
+
+
+def pinned_owner(path, pinned, project):
+    """(name, path below the root) of the innermost pinned root that holds path, or None.
+
+    A root that holds the project directory does not pin the files of the project."""
+    for name, root in sorted(pinned.items(), key=lambda item: -len(item[1].parts)):
+        if root in path.parents:
+            if project is not None and root in project.parents and (project == path.parent or project in path.parents): return None
+            return name, path.relative_to(root).as_posix()
+    return None
+
+
+def root_files(root, project=None):
+    """{path below root: digest} of every source file under root, hidden folders left out."""
+    from crank_lang.frontend.modules import SOURCE_SUFFIX
+    files = {}
+    for path in sorted(root.rglob("*" + SOURCE_SUFFIX)):
+        relative = path.relative_to(root)
+        if any(part.startswith(".") for part in relative.parts) or not path.is_file(): continue
+        if project is not None and root in project.parents and project in path.parents: continue
+        try: files[relative.as_posix()] = text_digest(path.read_text())
+        except (OSError, UnicodeDecodeError) as error: raise LockError(f"{path} cannot be read: {error}") from None
+    return files
+
+
+def compiler_identity():
+    """What pins base: and core:, which ship with the compiler: a digest of their sources."""
+    from crank_lang.frontend.modules import BUNDLED_CORE
+    hasher = hashlib.sha256()
+    for folder in (BUNDLED_CORE.parent / "base", BUNDLED_CORE):
+        for path, digest in sorted(root_files(folder).items()):
+            hasher.update(f"{folder.name}/{path}\t{digest}\n".encode("utf-8"))
+    return "crank sha256:" + hasher.hexdigest()
+
+
+def _quote(text):
+    return json.dumps(text, ensure_ascii=False)
+
+
+def lock_text(project, roots, origins=None):
+    """The bytes of crank.lock for these named roots: sorted by name then path, so it is byte-stable."""
+    origins = origins or {}
+    lines = [HEADER, f"lock = {LOCK_FORMAT}", f"compiler = {_quote(compiler_identity())}"]
+    for name, root in sorted(pinned_roots(roots).items()):
+        files = root_files(root, project)
+        lines += ["", "[[root]]", f"name = {_quote(name)}",
+                  f"path = {_quote(Path(os.path.relpath(root, project)).as_posix())}"]
+        if origins.get(name): lines.append(f"origin = {_quote(origins[name])}")
+        lines.append(f"tree = {_quote(tree_digest(files))}")
+        lines.append("files = [")
+        lines += [f"  [{_quote(path)}, {_quote(digest)}]," for path, digest in sorted(files.items())]
+        lines.append("]")
+    return "\n".join(lines) + "\n"
+
+
+def read_lock(path):
+    """{root name: {"path", "tree", "origin", "files": {path: digest}}} of a crank.lock, or LockError."""
+    import tomllib
+    try: document = tomllib.loads(path.read_bytes().decode("utf-8"))
+    except OSError as error: raise LockError(f"{path} cannot be read: {error.strerror}") from None
+    except (UnicodeDecodeError, tomllib.TOMLDecodeError) as error: raise LockError(f"{path}: {error}") from None
+    if document.get("lock") != LOCK_FORMAT: raise LockError(f"{path}: lock = {LOCK_FORMAT} is the only format this compiler reads")
+    roots = {}
+    for entry in document.get("root", ()):
+        files = entry.get("files") if isinstance(entry, dict) else None
+        if (not isinstance(entry, dict) or type(entry.get("name")) is not str or not isinstance(files, list)
+                or not all(isinstance(pair, list) and len(pair) == 2 and all(type(part) is str for part in pair) for pair in files)):
+            raise LockError(f"{path}: a [[root]] needs a name and files = [[path, digest], ...]")
+        if entry["name"] in roots: raise LockError(f"{path}: root {entry['name']} is listed twice")
+        roots[entry["name"]] = {"path": entry.get("path"), "tree": entry.get("tree"), "origin": entry.get("origin"),
+                                "files": dict(map(tuple, files))}
+    return roots
+
+
+def lock_place(entry):
+    """(project directory, path of crank.lock, crank.toml or None) for the build that compiles entry."""
+    from crank_lang.frontend.modules import nearest_config
+    config = nearest_config(entry)
+    project = (config.parent if config is not None else Path(entry).absolute().parent).resolve()
+    return project, project / LOCK_FILE, config
+
+
+def lock_differences(old, new):
+    """One line per difference between two parsed locks."""
+    lines = []
+    for name in sorted({*old, *new}):
+        if name not in new: lines.append(f"root {name}: in the lock, not a named root any more")
+        elif name not in old: lines.append(f"root {name}: not in the lock")
+        else:
+            before, after = old[name]["files"], new[name]["files"]
+            if old[name]["path"] != new[name]["path"]: lines.append(f"root {name}: path {old[name]['path']} is now {new[name]['path']}")
+            for path in sorted({*before, *after}):
+                if path not in after: lines.append(f"{name}:{path}: in the lock, not on disk")
+                elif path not in before: lines.append(f"{name}:{path}: on disk, not in the lock")
+                elif before[path] != after[path]: lines.append(f"{name}:{path}: lock has {before[path]}, disk has {after[path]}")
+    return lines
+
+
+def lock_command(path, *, check=False, out=print):
+    """crank lock [--check]: write crank.lock, or exit 1 when writing would change it. Returns the exit status."""
+    from crank_lang.frontend.modules import ConfigError, named_collections
+    path = Path(path)
+    entry = path / "main.crk" if path.is_dir() else path
+    try:
+        project, lock, config = lock_place(entry)
+        roots = named_collections(entry)
+        if config is not None: read_package(config, roots)
+        old_text = lock.read_bytes().decode("utf-8") if lock.is_file() else None
+        old = None
+        if old_text is not None:
+            try: old = read_lock(lock)
+            except LockError:
+                if check: raise
+        new_text = lock_text(project, roots, {name: root["origin"] for name, root in (old or {}).items()})
+    except Fault: raise
+    except (ConfigError, LockError, OSError, UnicodeDecodeError, ValueError) as error:
+        out(f"crank lock: {error}")
+        return 2
+    if old_text == new_text:
+        out(f"{lock}: up to date")
+        return 0
+    if check:
+        if old_text is None: out(f"{lock}: missing; run crank lock")
+        else:
+            differences = lock_differences(old, read_lock_text(new_text)) or ["the header or the layout differs"]
+            for line in differences: out(line)
+            out(f"{lock}: stale; run crank lock")
+        return 1
+    temporary = lock.with_name(lock.name + ".tmp")
+    temporary.write_bytes(new_text.encode("utf-8"))
+    os.replace(temporary, lock)
+    out(f"{lock}: written, {len(pinned_roots(roots))} root(s)")
+    return 0
+
+
+def read_lock_text(text):
+    """A lock this module wrote, parsed without a file."""
+    import tomllib
+    return {entry["name"]: {"path": entry.get("path"), "tree": entry.get("tree"), "origin": entry.get("origin"),
+                            "files": dict(map(tuple, entry["files"]))} for entry in tomllib.loads(text).get("root", ())}
+
+
+def read_package(config, roots=None):
+    """The [package] table of config, or None without one. E800 for an unknown key or a value of the wrong type."""
+    from crank_lang.frontend.modules import PROJECT_COLLECTION
+    from crank_lang.frontend.permissions import _place, read_config
+    lines, document = read_config(config)
+    if PACKAGE not in document: return None
+    table = document[PACKAGE]
+
+    def bad(message, hint, at=PACKAGE):
+        raise Fault("E800", f"{config}: {message}", _place(config, lines, at), hint)
+
+    if not isinstance(table, dict): bad("[package] must be a table", 'Write name = "..." and allow-unsafe = [...] below [package].')
+    for key in table:
+        if key not in PACKAGE_KEYS: bad(f"unknown key {key} in [package]", "The keys are " + " and ".join(PACKAGE_KEYS) + ".", key)
+    name = table.get("name")
+    if name is not None and (type(name) is not str or not _NAME.fullmatch(name)):
+        bad("name in [package] must be an identifier", 'Write name = "my_package".', "name")
+    allowed = table.get("allow-unsafe", [])
+    if not isinstance(allowed, list) or not all(type(item) is str for item in allowed):
+        bad("allow-unsafe must be a list of root names", 'Write allow-unsafe = ["shared"].', "allow-unsafe")
+    for index, item in enumerate(allowed):
+        if item in allowed[:index]: bad(f"allow-unsafe lists {item} twice", "List each root once.", "allow-unsafe")
+        if item == PROJECT_COLLECTION:
+            bad(f"allow-unsafe lists {PROJECT_COLLECTION}", "The project itself needs no entry; allow-unsafe names pinned roots.", "allow-unsafe")
+        if roots is not None and item not in roots:
+            bad(f"allow-unsafe names {item}, which is not a named root",
+                "Named roots: " + (", ".join(sorted(name for name in roots if name != PROJECT_COLLECTION)) or "none") + ".", "allow-unsafe")
+    return Package(str(config), name, tuple(sorted(allowed)))
+
+
+def unsafe_word(source):
+    """The first unsafe or extern keyword of source, or None. Words in strings and comments do not count."""
+    if not _UNSAFE_WORD.search(source): return None
+    from crank_lang.frontend.frontend import lex
+    tokens = lex(source)
+    if isinstance(tokens, tuple): tokens = tokens[0]
+    return next((token for token in tokens if token.kind == "id" and token.text in ("unsafe", "extern")), None)
+
+
+def check_pinned(entry, imports, roots, sources):
+    """E802 and E805 for the files this build read from named roots.
+
+    imports lists (importer, module spelling, file, token) in the order of discovery; sources holds
+    the text that was parsed, so the digest is of the bytes the build used and costs no second read.
+    Files never imported are not hashed."""
+    from crank_lang.frontend.modules import PROJECT_COLLECTION
+    pinned = pinned_roots(roots)
+    if not pinned: return
+    project_root = roots.get(PROJECT_COLLECTION)
+    reached = []
+    for _, _, path, token in imports:
+        path = Path(path)
+        owner = pinned_owner(path, pinned, project_root)
+        if owner is not None and all(path != seen for seen, _, _ in reached): reached.append((path, owner, token))
+    if not reached: return
+    project, lock_path, config = lock_place(entry)
+    package = read_package(config, roots) if config is not None else None
+    if not _unlocked and (package is not None or lock_path.is_file()):
+        first = reached[0][2]
+        hint = "Run crank lock and review the change, or pass --unlocked for this one command."
+        if not lock_path.is_file(): raise Fault("E802", f"{lock_path} is missing, and this build reads named roots", first, hint)
+        try: lock = read_lock(lock_path)
+        except LockError as error: raise Fault("E802", str(error), first, hint) from None
+        for path, (name, relative), token in reached:
+            source = sources.get(str(path))
+            if source is None: continue
+            if name not in lock: raise Fault("E802", f"root {name} is not in {lock_path}; {path} is read from it", token, hint)
+            wanted, found = lock[name]["files"].get(relative), text_digest(source)
+            if wanted is None: raise Fault("E802", f"{path} is not in {lock_path}: root {name} has no entry {relative}; it has {found}", token, hint)
+            if wanted != found: raise Fault("E802", f"{path} differs from {lock_path}: the lock has {wanted}, the file has {found}", token, hint)
+    if package is None: return
+    for path, (name, _), token in reached:
+        if name in package.allow_unsafe: continue
+        word = unsafe_word(sources.get(str(path)) or "")
+        if word is not None:
+            raise Fault("E805", f"{path}:{word.line} uses {word.text}, and {name} is not in allow-unsafe of {package.config}", token,
+                        f'Add "{name}" to allow-unsafe in [package] after reviewing the root, or remove the import. '
+                        f"[permissions] then decides what {name} may call.")

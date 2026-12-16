@@ -337,6 +337,8 @@ class DeferredColorHelpFormatter(argparse.HelpFormatter):
 def collection_arguments(parser):
     parser.add_argument("--collection", action="append", default=[], metavar="NAME=DIR",
                         help="Name a collection root for import \"NAME:path\"; overrides crank.toml")
+    parser.add_argument("--unlocked", action="store_true",
+                        help="Skip the crank.lock check of named roots for this one command (E802)")
 
 def main():
     try:
@@ -479,6 +481,11 @@ def run_command(folders):
     s.add_argument("--list", action="store_true", help="Print the rules and exit")
     s.add_argument("--check", action="store_true", help="Write nothing; list the places and exit 1 when there are any")
     s.add_argument("--diff", action="store_true", help="Write nothing; print the change")
+    s = sub.add_parser("lock", help="Write crank.lock: the SHA-256 of every source file under each named root", formatter_class=DeferredColorHelpFormatter)
+    s.add_argument("path", nargs="?", default=".", help="The project folder, or a source file in it (default: the current folder)")
+    s.add_argument("--check", action="store_true", help="Write nothing; exit 1 when crank.lock is missing or would change")
+    s.add_argument("--collection", action="append", default=[], metavar="NAME=DIR",
+                   help="Name a collection root; overrides crank.toml")
     sub.add_parser("demo", help="Run all examples, rejection cases, and cross-backend smoke checks", formatter_class=DeferredColorHelpFormatter)
     sub.add_parser("play", help="Interactive terminal explorer", formatter_class=DeferredColorHelpFormatter)
     sub.add_parser("lsp", help="Language server on stdio: diagnostics, navigation, hover, rename, completion and formatting", formatter_class=DeferredColorHelpFormatter)
@@ -566,6 +573,14 @@ def run_command(folders):
         if args.collection:
             from crank_lang.frontend.modules import set_cli_collections
             set_cli_collections(args.collection)
+        if args.command == "lock":
+            from crank_lang.frontend.lockfile import lock_command
+            return lock_command(args.path, check=args.check)
+        if getattr(args, "unlocked", False):
+            from crank_lang.frontend.lockfile import set_unlocked
+            set_unlocked(True)
+            if args.command == "build" and args.release:
+                print("warning: --release --unlocked builds from named roots that crank.lock does not pin", file=sys.stderr)
         source = Path(args.file).read_text()
         if args.command == "api":
             from crank_lang.tooling.module_api import api

@@ -1059,6 +1059,11 @@ class ModuleLoader:
         if self.permissions is not None:
             for at, reason, hint in module_owners(self._entry, self.imports, named_collections(self._entry))[1]:
                 raise Fault("E414", f"No library owns this module for certain: {reason}", at, hint)
+        if self._named_collections and self._entry not in self.inline_sources:
+            # Only a program that imported from a named root pays for the lock and [package].
+            from crank_lang.frontend.lockfile import check_pinned
+            try: check_pinned(self._entry, self.imports, self._named_collections, self.sources)
+            except ConfigError as error: raise error.fault(token) from None
         program=Node("program",token,children=self.units)
         if any(node.attrs.get("type_params") for node in self.units):
             program.attrs["type_spellings"] = self.type_spellings
