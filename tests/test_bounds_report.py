@@ -204,6 +204,86 @@ fn main() {
 }
 """
 
+# Slices and buffers whose length may change: no main, each test adds its own.
+VIEWS = """module tests.bounds_report
+import "base:mem"
+
+error Error { include mem.Error, include mem.PopError }
+
+type Box { bytes: Buffer(u8), spare: usize }
+
+fn guarded(box: ref Box, at: usize) -> u8 {
+    if at >= box.bytes.len { return 0 }
+    return box.bytes[at]
+}
+
+fn summed(box: ref Box) -> u32 {
+    mut total: u32 = 0
+    mut at: usize = 0
+    while at < box.bytes.len {
+        total += box.bytes[at] as u32
+        at += 1
+    }
+    return total
+}
+
+fn both(box: ref Box, at: usize) -> bool {
+    return at < box.bytes.len and box.bytes[at] == 5
+}
+
+fn named(data: ref Buffer(u8), at: usize) -> u8 {
+    if at < data.len { return data[at] }
+    return 0
+}
+
+fn popped(box: mut Box, at: usize) -> Error!u8 {
+    if at >= box.bytes.len { return 0 }
+    let dropped = try buffer_pop(mut box.bytes)
+    return box.bytes[at] + dropped
+}
+
+fn shrink(box: mut Box) -> Error!void {
+    let dropped = try buffer_pop(mut box.bytes)
+    box.spare += dropped as usize
+}
+
+fn lent(box: mut Box, at: usize) -> Error!u8 {
+    if at >= box.bytes.len { return 0 }
+    try shrink(mut box)
+    return box.bytes[at]
+}
+
+fn drained(box: mut Box) -> Error!u32 {
+    mut total: u32 = 0
+    mut at: usize = 0
+    while at < box.bytes.len {
+        let dropped = try buffer_pop(mut box.bytes)
+        total += box.bytes[at] as u32 + dropped as u32
+        at += 1
+    }
+    return total
+}
+
+fn named_popped(data: mut Buffer(u8), at: usize) -> Error!u8 {
+    if at < data.len {
+        let dropped = try buffer_pop(mut data)
+        return data[at] + dropped
+    }
+    return 0
+}
+
+fn filled(count: usize) -> Error!Box {
+    mut heap = system_allocator()
+    mut bytes = try buffer(u8, mut heap, count)
+    mut next: usize = 0
+    while next < bytes.len {
+        bytes[next] = next as u8 + 4
+        next += 1
+    }
+    return Box { bytes: move bytes, spare: 0 }
+}
+"""
+
 
 class BoundsReportTests(unittest.TestCase):
     def report(self, *options, source=SOURCE):
@@ -290,6 +370,58 @@ class BoundsReportTests(unittest.TestCase):
         # Kept: the same read when the loop raises j, and a read under `at <= j`.
         self.assertEqual([(row["line"], row["column"]) for row in report["checks"]], [(19, 26), (28, 30)])
         self.assertEqual((report["kept"], report["proven"]), (2, 2))
+
+    VIEWS_MAIN = """
+fn main() -> Error!void {
+    mut box = try filled(4)
+    print(guarded(box, 1), guarded(box, 9), summed(box), both(box, 1), named(box.bytes, 3))
+    print(try popped(mut box, 0), try lent(mut box, 0), try named_popped(mut box.bytes, 0))
+}
+"""
+
+    def test_a_buffer_keeps_its_facts_until_its_length_may_change(self):
+        done = self.report("--json", source=VIEWS + self.VIEWS_MAIN)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        report = json.loads(done.stdout)
+        # Removed: the reads of a field buffer and of a named buffer under their guards.
+        # Kept: a read after a pop of the buffer, after the record was lent, in a loop that
+        # pops, and of buffers that are lent by name somewhere in their function.
+        self.assertEqual([(row["line"], row["column"]) for row in report["checks"]],
+                         [(35, 21), (46, 21), (54, 27), (63, 20), (73, 14)])
+        self.assertEqual((report["kept"], report["proven"]), (5, 4))
+        self.assertIn("since the last use that may change that length", report["checks"][0]["missing"])
+        self.assertIn("is lent or has its address taken", report["checks"][1]["missing"])
+
+    def run_views(self, main, backend):
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "program.crk"
+            path.write_text(VIEWS + main)
+            return subprocess.run([sys.executable, str(ROOT / "crank.py"), "run", str(path), "--backend", backend],
+                                  capture_output=True, text=True, cwd=folder)
+
+    def test_guarded_buffer_reads_run_alike_compiled(self):
+        for backend in ("interpreter", "native"):
+            with self.subTest(backend=backend):
+                ran = self.run_views(self.VIEWS_MAIN, backend)
+                self.assertEqual(ran.stdout.splitlines()[:2], ["5 0 22 true 7", "11 4 9"], ran.stdout + ran.stderr)
+
+    def test_a_read_past_a_shortened_buffer_still_traps(self):
+        # Each guard held before the buffer lost its last element; the read after it is outside.
+        cases = {"a pop between the guard and the read": ("4", "try popped(mut box, 3)"),
+                 "a callee that pops between them": ("4", "try lent(mut box, 3)"),
+                 "a pop of the named buffer": ("4", "try named_popped(mut box.bytes, 3)"),
+                 "a pop in the loop whose condition is the guard": ("1", "try drained(mut box)")}
+        for name, (count, call) in cases.items():
+            for backend in ("interpreter", "native"):
+                with self.subTest(name, backend=backend):
+                    ran = self.run_views(f"""
+fn main() -> Error!void {{
+    mut box = try filled({count})
+    print({call})
+}}
+""", backend)
+                    self.assertNotEqual(ran.returncode, 0, ran.stdout + ran.stderr)
+                    self.assertIn("error[R004]", ran.stdout + ran.stderr)
 
     def test_a_program_with_a_fault_reports_it_and_no_checks(self):
         done = self.report(source="module tests.bounds_report\nfn main() { missing() }\n")

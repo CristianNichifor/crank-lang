@@ -168,7 +168,8 @@ prog.crk:18:9: array write: no guard gives `at < 4` (the array size) on every pa
 
 A line has the position of the access, its kind (the indexed type, then
 `read` or `write`) and the missing fact: what the emitter would have needed to
-remove the check (the rules are in `crank_lang/ir/bounds_facts.py`). It covers
+remove the check (the rules are in `crank_lang/ir/bounds_facts.py`). A slice or buffer whose
+length may change keeps a fact only up to the next use that may change it. It covers
 the modules the program imports too. An access in a generic function is one
 line, kept when any copy keeps its check; the count in parentheses is the
 number of checks in the emitted C, where each copy has its own. `--json`

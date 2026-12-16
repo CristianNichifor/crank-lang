@@ -34,6 +34,8 @@ class NativeBoundsFacts:
     operand_facts = {}
     sure_reads = frozenset()
     learned_facts = frozenset()
+    view_blockers = frozenset()  # names whose slices and buffers hold no fact: their address is taken
+    readonly_views = frozenset()
     kept_checks = None  # crank bounds sets a list: (index node, missing fact) of each emitted check
 
     def note_kept_check(self, n, base, index):
@@ -54,13 +56,17 @@ class NativeBoundsFacts:
             if facts_rules.key_binding(shown[2]) in getattr(self, "address_taken", ()):
                 return f"the address of `{_source_text(shown[0])}` is taken: facts about it are not kept"
             return f"no guard gives `{text} < {ty.size}` (the array size) on every path here"
-        if ty.name != "slice":
-            return f"facts are kept for slices and fixed arrays, not for {ty.name}"
-        if base.kind != "name":
-            return f"`{_source_text(base)}` is not a local name: facts are kept for named slices"
-        if base.attrs.get("binding") not in self.stable_views:
-            return (f"`{base.value}` is not a stable view: it is mutable, borrowed as an alias or has its address taken,"
-                    " so its length may change")
+        if ty.name not in {"slice", "buffer"}:
+            return f"facts are kept for slices, buffers and fixed arrays, not for {ty.name}"
+        if base.kind != "name" or base.attrs.get("binding") not in self.stable_views:
+            # A view whose length may change (bounds_facts.VolatileView).
+            shown_base = _source_text(base)
+            key = facts_rules.view_key(base)
+            if key is None:
+                return f"`{shown_base}` is not a name or a field of a record name: no fact can follow its length"
+            if facts_rules.key_binding(key) in self.view_blockers:
+                return f"`{shown_base}` is lent or has its address taken in this function: its length may change unseen"
+            return f"no guard gives `{text} < {shown_base}.len` since the last use that may change that length"
         if index.kind == "literal":
             return f"no fact gives `{base.value}.len > {text}`"
         if lowered:
@@ -87,8 +93,13 @@ class NativeBoundsFacts:
         self.proven = frozenset()
         self.remaining_views = {}
         self.operand_facts = {}
+        self.readonly_views = facts_rules.readonly_records(fn)
+        self.view_blockers = frozenset(address_taken) - self.readonly_views
 
     def may_write_index(self, node, binding):
+        if isinstance(binding, facts_rules.VolatileView) and facts_rules.key_binding(binding) in self.readonly_views:
+            # A read-only record handed on to a callee is not changed by it.
+            return facts_rules.may_write_wide(node, binding)
         return facts_rules.may_write_index(node, binding, getattr(self, "address_taken", ()))
 
     def result_below_parameters(self, call):
@@ -159,6 +170,7 @@ class NativeBoundsFacts:
     def guard_facts(self, condition, holds=True):
         """Facts that hold while `condition` is true (or false, with holds off)."""
         facts = frozenset(facts_rules.bound_facts(condition, self.stable_views, self.remaining_views, holds=holds))
+        facts = facts | facts_rules.volatile_guard_facts(condition, self.stable_views, self.view_blockers, holds)
         if holds and self.proven:
             # Called where the condition has just held, so what is proven here held beside it.
             facts = facts | facts_rules.transitive_facts(condition, self.proven)
@@ -176,6 +188,8 @@ class NativeBoundsFacts:
             kept = kept | facts_rules.call_result_facts(n, self.stable_views, self.result_below_parameters)
         self.proven = facts_rules.facts_after_statement(n, kept, self.stable_views, self.remaining_views,
                                                         self.may_write_index)
+        self.proven = self.proven | facts_rules.volatile_facts_after_statement(
+            n, self.stable_views, self.view_blockers, self.may_write_index)
         if self.stable_views:
             length = facts_rules.length_fact(n, self.stable_views) or facts_rules.sum_fact(n, kept)
             if length is not None and length[1] not in getattr(self, "address_taken", ()):
@@ -220,13 +234,18 @@ class NativeBoundsFacts:
         """True when a fact puts `index` below the length of the view `base`.
 
         The index is `i` or `i + k` with `i` a usize name and the fact
-        `i + j < base.len` with `j >= k >= 0`.
+        `i + j < base.len` with `j >= k >= 0`. A stable view is a name; a
+        slice or buffer in another name or in a field of a record name has
+        facts that end where its length may change (bounds_facts.VolatileView).
         """
-        if base.kind != "name":
+        view = base.attrs.get("binding") if base.kind == "name" else None
+        if view is not None and view in self.stable_views:
+            if facts_rules.call_index_proven(view, index, self.result_below_parameters):
+                return True
+            return bool(self.proven) and facts_rules.view_index_proven(self.proven, view, index) is not None
+        if not self.proven or self.ty(base).name not in {"slice", "buffer"}:
             return False
-        view = base.attrs.get("binding")
-        if view not in self.stable_views:
+        key = facts_rules.view_key(base)
+        if key is None or facts_rules.key_binding(key) in self.view_blockers:
             return False
-        if facts_rules.call_index_proven(view, index, self.result_below_parameters):
-            return True
-        return bool(self.proven) and facts_rules.view_index_proven(self.proven, view, index) is not None
+        return facts_rules.view_index_proven(self.proven, facts_rules.VolatileView(key), index) is not None

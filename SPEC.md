@@ -1230,6 +1230,12 @@ Past `if c { i += k }` with no else, a fact `i + b < s.len` from before it and a
 guard `i + g < s.len` in `c` leave `i + min(b, max(b, g) - k) < s.len`.
 A true `i + k < j` between usize names, where `j + m < s.len` holds, gives
 `i + (k + m + 1) < s.len` (`<=` gives one less); the new fact rests on `i` alone.
+The native build also keeps upper bounds over a slice or buffer whose length
+may change, held in a name or in a field of a record name: such a fact ends
+at the first statement that uses the name as anything but the base of an
+element access or of `.len` (for a field, any read of a field of the record
+as an index base, an index or an operand), and a name that is lent or has
+its address taken in the function holds none, but a read-only record parameter.
 
 - Dominating length tests (`bound_facts`): a condition `i < s.len`,
   `i + k < s.len`, `i + k <= s.len` (with `k >= 1`), or `k < s.len - i`
