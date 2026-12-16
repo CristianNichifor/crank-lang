@@ -10,6 +10,7 @@ compiler is a miss, and the program is checked again.
 """
 from functools import cached_property
 from hashlib import sha256
+import hmac
 import json
 import os
 from pathlib import Path
@@ -38,6 +39,29 @@ _PARTS = ("forms", "mentions", "imported", "constant_names", "implementations", 
 
 class Miss(Exception):
     """The files cannot be used."""
+
+
+def cache_key():
+    """The secret of this user that seals an index, made on first use and kept outside every project.
+
+    A cache that came with a project was sealed with another key, so it is a miss: its results cannot stand in for a check."""
+    path = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "crank" / "cache-key"
+    try: key = path.read_bytes()
+    except FileNotFoundError:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        handle, made = tempfile.mkstemp(dir=path.parent)  # mode 0600
+        try:
+            with os.fdopen(handle, "wb") as stream: stream.write(os.urandom(32))
+            # A link never replaces the key another check made first, and no reader sees half a key.
+            try: os.link(made, path)
+            except FileExistsError: pass
+        finally: Path(made).unlink(missing_ok=True)
+        key = path.read_bytes()
+    if len(key) < 32: raise Miss
+    return key
+
+
+def seal(key, body): return hmac.new(key, body, sha256).hexdigest().encode()
 
 
 def compiler_digest():
@@ -197,6 +221,9 @@ class CachedStore(ModuleStore):
         self.folder = (Path(folder) if folder else self.entry.parent / FOLDER) / ("check-" + sha256(str(self.entry).encode()).hexdigest()[:16])
         self.written, self.constants = None, {}
         self.compiler = compiler_digest()
+        # Without the key nothing is read and nothing is written.
+        try: self.key = cache_key()
+        except (OSError, RuntimeError, Miss): self.key = None
         try: self._load()
         except (OSError, ValueError, KeyError, IndexError, TypeError, Miss): self._forget()
 
@@ -224,8 +251,10 @@ class CachedStore(ModuleStore):
 
     def _load(self):
         text = (self.folder / "index.json").read_bytes()
-        seal, _, body = text.partition(b"\n")
-        if sha256(body).hexdigest().encode() != seal: raise Miss
+        if self.key is None: raise Miss
+        held, _, body = text.partition(b"\n")
+        # The index names every module file by its digest, so the seal of the index covers them all.
+        if not hmac.compare_digest(seal(self.key, body), held): raise Miss
         index = json.loads(body)
         if index["compiler"] != self.compiler or index["files"][0] != str(self.entry): raise Miss
         self.files[:] = map(Path, index["files"])
@@ -254,6 +283,7 @@ class CachedStore(ModuleStore):
         except (OSError, RecursionError): return
 
     def _save(self):
+        if self.key is None: return
         live = set()
         def identity(module):
             if getattr(module, "identity", None) is None: module.identity = self._write(module)
@@ -271,7 +301,7 @@ class CachedStore(ModuleStore):
                 "warned": {self.numbers[below]: source for below, source in held.warned.items()}}
         body = json.dumps({"compiler": self.compiler, "files": [str(path) for path in self.files], "names": self.checked_names,
                            "keeps_calls": self.keeps_calls, "modules": modules}, separators=(",", ":")).encode()
-        text = sha256(body).hexdigest().encode() + b"\n" + body
+        text = seal(self.key, body) + b"\n" + body
         if text == self.written: return
         self._put("index.json", text)
         self.written = text

@@ -327,8 +327,15 @@ in one process. Slice E puts it on disk and behind `crank check`.
 - There is one folder for each entry file, not one set of files for each module and key. The numbers
   of modules belong to the folder, so the files need no stable names. Two programs share nothing.
 - Each module is one JSON file named by the digest of its content, and `index.json` starts with its
-  own digest. A file that is missing, cut, altered or written by another compiler is a miss, and
-  everything is checked again. Files are read in parts, only when a check asks for them.
+  seal: an HMAC-SHA-256 of the rest under a secret of the user. A file that is missing, cut, altered,
+  written by another compiler or sealed with another key is a miss, and everything is checked again.
+  Files are read in parts, only when a check asks for them.
+- The secret is 32 random bytes in `${XDG_CACHE_HOME:-~/.cache}/crank/cache-key`, made with mode 0600
+  on first use and never inside a project. A `.crank-cache/` that came with a project (a clone, an
+  archive, another user) can therefore not make `--cache on` accept a program that the ordinary check
+  rejects: nobody else can seal an index. The index names each module file by its digest, so its seal
+  covers them. Without a readable key the cache is neither read nor written. Deleting the key only
+  makes every cache a miss once. This does not protect against a process that already runs as the user.
 - Nothing is stored for a program with a fault or one that is checked whole, so these cost a little more
   than without the cache.
 - With `--json`, `--explain-generics` or `--target` the option has no effect.

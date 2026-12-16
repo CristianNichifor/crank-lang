@@ -1,5 +1,8 @@
 """crank check --cache: the answers of the ordinary check, from files that another process wrote."""
 from pathlib import Path
+import hashlib
+import json
+import os
 import random
 import re
 import shutil
@@ -17,6 +20,15 @@ from crank_lang.incremental import module_cache, module_store  # noqa: E402
 from crank_lang.incremental.module_cache import CachedStore, differences  # noqa: E402
 import test_module_store  # noqa: E402
 from test_module_store import DEEP, MAIN, MIDDLE, shown, whole  # noqa: E402
+
+
+def setUpModule():
+    """The key of these tests is not the one of the user who runs them."""
+    home = tempfile.TemporaryDirectory()
+    unittest.addModuleCleanup(home.cleanup)
+    patched = patch.dict(os.environ, {"XDG_CACHE_HOME": home.name})
+    patched.start()
+    unittest.addModuleCleanup(patched.stop)
 
 
 class NewProcess:
@@ -105,6 +117,40 @@ class CacheTests(unittest.TestCase):
                     (self.folder / "main.crk").write_text(f"// {index} {damage}\n" + MAIN)
                     self.assertIn(self.check(), {1, every})
                     self.assertEqual(self.check(), 0)
+
+    def test_a_forged_index_is_a_miss(self):
+        """A cache that came with a project says that an edited module was checked: only the key of the user seals an index."""
+        good = "pub fn pick(a: []u8, b: []u8) -> []u8 { return a }\n"
+        bad = good.replace("return a", "return b")
+        (self.folder / "deep.crk").write_text(good)
+        (self.folder / "main.crk").write_text("import deep.{pick}\nfn first(a: []u8) -> []u8 { let own = [2]u8 { 1, 2 } return pick(a, own[0..]) }\n"
+                                              "fn main() { let z = [2]u8 { 5, 6 } print(first(z[0..])[0]) }\n")
+        self.assertEqual(self.check(), 2)
+        index = next(path for path in self.files() if path.name == "index.json")
+        body = json.loads(index.read_bytes().partition(b"\n")[2])
+        record = body["modules"][str(body["files"].index(str(self.folder / "deep.crk")))]
+        self.assertEqual(record["source"], hashlib.sha256(good.encode()).hexdigest())
+        record["source"] = hashlib.sha256(bad.encode()).hexdigest()
+        forged = json.dumps(body, separators=(",", ":")).encode()
+        (self.folder / "deep.crk").write_text(bad)
+        rejected = whole(self.entry)
+        self.assertTrue(rejected)
+        for name, seal in (("digest", hashlib.sha256(forged).hexdigest()), ("another key", module_cache.seal(b"k" * 32, forged).decode())):
+            with self.subTest(name):
+                index.write_bytes(seal.encode() + b"\n" + forged)
+                store = CachedStore(self.entry)
+                self.assertEqual(shown(store.check().diagnostics), rejected)
+
+    def test_the_key_is_private_and_made_once(self):
+        with tempfile.TemporaryDirectory() as home, patch.dict(os.environ, {"XDG_CACHE_HOME": home}):
+            key = module_cache.cache_key()
+            path = Path(home) / "crank" / "cache-key"
+            self.assertEqual((len(key), path.stat().st_mode & 0o777, module_cache.cache_key()), (32, 0o600, key))
+            every = self.check()
+            self.assertTrue(every)
+            self.assertEqual(self.check(), 0)
+        # Under another key the files of the first are a miss.
+        with tempfile.TemporaryDirectory() as home, patch.dict(os.environ, {"XDG_CACHE_HOME": home}): self.assertEqual(self.check(), every)
 
     def test_another_compiler_is_a_miss(self):
         every = self.check()
