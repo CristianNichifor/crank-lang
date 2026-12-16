@@ -5,8 +5,10 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from crank_lang.frontend.modules import compile_path
+from crank_lang.semantics.host_uses import Libraries
 from crank_lang.tooling.unsafe_report import BUNDLED, collect, render, report_unsafe
 
 LIB = ('import "base:ptr"\n'
@@ -84,10 +86,13 @@ class UnsafeReportTests(unittest.TestCase):
         self.assertIn('extern c_work  allowed by lib = ["extern", "unsafe"]', out.getvalue())
 
     def test_bundled_code_counts_for_its_caller(self):
-        self.table('[permissions]\nproject = []\nlib = []\n')
-        (self.root / 'lib/lib.crk').write_text('import "core:fs"\npub fn act() {}\n')
-        bundled = [p for p in self.report()['places'] if p['package'] in {'base', 'core'}]
-        for place in bundled: self.assertEqual((place['allowed'], place['permission']), (True, BUNDLED))
+        # No module of base: or core: has an unsafe block today, so lib stands in for a bundled folder.
+        self.table('[permissions]\nproject = []\n')
+        bundled = Libraries({str(self.entry): 'project'}, [self.root / 'lib'])
+        with patch('crank_lang.frontend.modules.source_libraries', return_value=bundled): report = self.report()
+        self.assertEqual(self.places(report), [('lib', 'lib.crk', line, kind, True, BUNDLED)
+                                               for line, kind in ((2, 'extern'), (5, 'unsafe'), (8, 'unsafe'))])
+        self.assertIn('lib  lib/lib.crk:5  unsafe  allowed by ' + BUNDLED, render(report, self.root))
 
 
 if __name__ == '__main__':
