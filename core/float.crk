@@ -1,0 +1,106 @@
+module core.float
+// Sum and dot product of f32 or f64 slices in one fixed pairwise order, so
+// every backend gives the same bits and Clang can still vectorise the loop.
+//
+// The order, for n elements:
+// - n > 128: split at half = n / 16 * 8 (half of n, rounded down to a multiple
+//   of eight); the result is order(first half elements) + order(the rest).
+// - n <= 128, a run: eight lanes start at 0.0; lane j adds items[8k + j] for
+//   each full block k of eight, in rising k. The lanes are then added as
+//   ((a0 + a1) + (a2 + a3)) + ((a4 + a5) + (a6 + a7)), and the last n % 8
+//   elements are added to that total from left to right.
+// The tree over runs is balanced, so the rounding error grows with log n.
+//
+// A lane starts at +0.0, so a sum of only -0.0 elements is +0.0. NaN and
+// infinities follow IEEE addition in this order.
+
+// The element types of this module; another type is E223 at the call. A
+// bound gives T no operators, so the arithmetic is in unbounded functions
+// that only sum and dot reach.
+pub trait Float {}
+impl Float for f32 {}
+impl Float for f64 {}
+
+fn run_sum(comptime T: Type, items: []T) -> T {
+    mut a0 = 0.0 as T
+    mut a1 = 0.0 as T
+    mut a2 = 0.0 as T
+    mut a3 = 0.0 as T
+    mut a4 = 0.0 as T
+    mut a5 = 0.0 as T
+    mut a6 = 0.0 as T
+    mut a7 = 0.0 as T
+    let n = items.len
+    mut i: usize = 0
+    while i + 8 <= items.len {
+        a0 += items[i]
+        a1 += items[i + 1]
+        a2 += items[i + 2]
+        a3 += items[i + 3]
+        a4 += items[i + 4]
+        a5 += items[i + 5]
+        a6 += items[i + 6]
+        a7 += items[i + 7]
+        i += 8
+    }
+    mut total = ((a0 + a1) + (a2 + a3)) + ((a4 + a5) + (a6 + a7))
+    while i < n {
+        total += items[i]
+        i += 1
+    }
+    return total
+}
+
+fn tree_sum(comptime T: Type, items: []T) -> T {
+    let n = items.len
+    if n <= 128 { return run_sum(T, items) }
+    let half = n / 16 * 8
+    return tree_sum(T, items[0..half]) + tree_sum(T, items[half..n])
+}
+
+// Sum of items in the fixed order above; 0.0 when items is empty.
+export fn sum(comptime T: Type, items: []T) -> T where T: Float { return tree_sum(T, items) }
+
+fn run_dot(comptime T: Type, left: []T, right: []T) -> T {
+    mut a0 = 0.0 as T
+    mut a1 = 0.0 as T
+    mut a2 = 0.0 as T
+    mut a3 = 0.0 as T
+    mut a4 = 0.0 as T
+    mut a5 = 0.0 as T
+    mut a6 = 0.0 as T
+    mut a7 = 0.0 as T
+    let n = left.len
+    mut i: usize = 0
+    while i + 8 <= left.len and i + 8 <= right.len {
+        a0 += left[i] * right[i]
+        a1 += left[i + 1] * right[i + 1]
+        a2 += left[i + 2] * right[i + 2]
+        a3 += left[i + 3] * right[i + 3]
+        a4 += left[i + 4] * right[i + 4]
+        a5 += left[i + 5] * right[i + 5]
+        a6 += left[i + 6] * right[i + 6]
+        a7 += left[i + 7] * right[i + 7]
+        i += 8
+    }
+    mut total = ((a0 + a1) + (a2 + a3)) + ((a4 + a5) + (a6 + a7))
+    while i < n {
+        total += left[i] * right[i]
+        i += 1
+    }
+    return total
+}
+
+fn tree_dot(comptime T: Type, left: []T, right: []T) -> T {
+    let n = left.len
+    if n <= 128 { return run_dot(T, left, right) }
+    let half = n / 16 * 8
+    return tree_dot(T, left[0..half], right[0..half]) + tree_dot(T, left[half..n], right[half..n])
+}
+
+// Sum of left[k] * right[k] in the same order; each product is rounded
+// before it is added (no fused multiply-add). Traps unless the lengths match.
+export fn dot(comptime T: Type, left: []T, right: []T) -> T where T: Float {
+    assert(left.len == right.len)
+    return tree_dot(T, left, right)
+}

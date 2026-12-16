@@ -4,6 +4,7 @@ from dataclasses import dataclass, field, asdict
 import copy
 import functools
 import re
+from crank_lang.frontend.builtin_registry import having
 from crank_lang.semantics import affine
 from array import array
 from copy import deepcopy, _keep_alive
@@ -229,7 +230,7 @@ class Ty:
         if self.name == "slice": return f"[]{self.elem}"
         if self.name == "buffer": return f"{'Slab' if self.size == 'slab' else 'Buffer'}({self.elem})"
         if self.size == "id": return f"Id({self.elem})"
-        if self.size in {"task.Cancel", "task.Executor", "time.Clock"}: return self.size
+        if self.size in {"task.Cancel", "task.Executor", "time.Clock", "time.Instant", "time.Duration"}: return self.size
         if self.name == "error": return f"{self.size or ''}!{self.elem}"
         if self.name == "ref": return f"ref {self.elem}"
         if self.name == "fn" and self.size == "own": return f"own fn({', '.join(map(str, self.args))})" + ("" if self.elem == VOID else f" -> {self.elem}")
@@ -247,6 +248,10 @@ BOOL = Ty("bool")
 TASK_CANCEL = Ty("i64", None, "task.Cancel")
 # time.Clock: a u8 at run time (0 test clock reading 0, 1 host monotonic), nominal.
 TIME_CLOCK = Ty("u8", None, "time.Clock")
+# time.Instant: a reading of a time.Clock, an i64 of nanoseconds at run time, nominal. Only time.now makes one.
+TIME_INSTANT = Ty("i64", None, "time.Instant")
+# time.Duration: a span between two instants, an i64 of nanoseconds at run time, nominal.
+TIME_DURATION = Ty("i64", None, "time.Duration")
 # task.Executor: a u8 at run time (0 runs tasks on the caller, 1 may use the thread pool), nominal.
 TASK_EXECUTOR = Ty("u8", None, "task.Executor")
 # The types that are numbers at run time and names in the checker: a value comes only from the
@@ -257,11 +262,39 @@ TOKEN_NUMBERS = {
     "task.Cancel": ("E103", "task.Cancel is not a number: a token comes only from task.cancel_token or task.never_cancelled"),
     "time.Clock": ("E103", "time.Clock is not a number: a clock comes only from time.monotonic(host) or time.test_clock"),
     "task.Executor": ("E103", "task.Executor is not a number: an executor comes only from task.sequential() or task.parallel(host)"),
+    "time.Instant": ("E103", "time.Instant is not a number: an instant comes only from time.now(clock); subtract two for a time.Duration"),
+    "time.Duration": ("E103", "time.Duration is not a number: make one with time.from_nanos, time.from_millis or time.from_seconds and read it with time.as_nanos"),
 }
+_TIME_ORDERING = frozenset({"<", "<=", ">", ">="})
+_TIME_COUNT = Ty("i64")  # what scales a time.Duration
+
+
+def time_assignment(operator, place):
+    """The type of the right side of place operator= value for a time.Instant or time.Duration place, else None."""
+    if operator in {"+=", "-="} and place in (TIME_INSTANT, TIME_DURATION): return TIME_DURATION
+    if operator in {"*=", "/="} and place == TIME_DURATION: return _TIME_COUNT
+    return None
+
+
+def time_arithmetic(operator, left, right):
+    """The type of left operator right when the operator is one that time.Instant and time.Duration have, else None.
+
+    Instant - Instant = Duration, Instant +/- Duration = Instant, Duration + Instant = Instant, Duration +/- Duration = Duration,
+    Duration * i64 = i64 * Duration = Duration / i64 = Duration.
+    """
+    if operator == "*" and (left, right) in ((TIME_DURATION, _TIME_COUNT), (_TIME_COUNT, TIME_DURATION)): return TIME_DURATION
+    if operator == "/" and (left, right) == (TIME_DURATION, _TIME_COUNT): return TIME_DURATION
+    if operator == "-":
+        if left == TIME_INSTANT: return TIME_DURATION if right == TIME_INSTANT else TIME_INSTANT if right == TIME_DURATION else None
+        return TIME_DURATION if left == right == TIME_DURATION else None
+    if operator == "+":
+        if left == TIME_DURATION: return right if right in (TIME_INSTANT, TIME_DURATION) else None
+        return TIME_INSTANT if left == TIME_INSTANT and right == TIME_DURATION else None
+    return None
 
 
 def is_token(ty):
-    """True for a number type whose values only its own module makes: Id, task.Cancel, time.Clock, task.Executor."""
+    """True for a number type whose values only its own module makes: Id, task.Cancel, time.Clock, time.Instant, time.Duration, task.Executor."""
     return ty.size is not None and ty.size in TOKEN_NUMBERS
 
 
@@ -325,7 +358,7 @@ def _static_view(node):
 OS_INTRINSIC_MEMBERS = {"args", "env"}
 OS_INTRINSICS = {"os." + member for member in OS_INTRINSIC_MEMBERS}
 TYPE_OPERAND_POSITIONS = {"buffer": 0, "buffer_reserve": 0, "slab_reserve": 0, "arena_reserve": 1, "allocator_reserve": 1,
-                          "allocator_buffer": 1, "allocator_slab_reserve": 1, "closure_env_read": 1, "int.truncate": 0, "load_le": 1, "store_le": 1}
+                          "allocator_buffer": 1, "allocator_slab_reserve": 1, "closure_env_read": 1, "int.truncate": 0, "int.convert": 0, "load_le": 1, "store_le": 1}
 # The builtins that make fresh storage, with the allocator's place among the arguments: after the
 # type, before the values. The operation beside each name is the IR's, for any provider but the
 # system heap (ir/allocator_lowering.py).
@@ -395,7 +428,8 @@ def literal_arithmetic(n, ty=None):
     if n.kind == "prefix": return n.value in {"-", "~"} and literal_arithmetic(n.children[0], ty)
     return n.kind == "binary" and n.value in CONSTANT_OPERATORS and all(literal_arithmetic(child, ty) for child in n.children)
 # Return number.Error!T, failing with Overflow where the exact result leaves the type.
-INT_CHECKED_INTRINSICS = frozenset({"int.checked_add", "int.checked_sub", "int.checked_mul"})
+# int.convert(T, x) is the same for a value of another integer type: x itself, or Overflow.
+INT_CHECKED_INTRINSICS = frozenset({"int.checked_add", "int.checked_sub", "int.checked_mul", "int.convert"})
 # Return a checker-owned record per unsigned type: int.Carry(T) {value, carry}, int.Wide(T) {low, high}.
 INT_WIDE_INTRINSICS = frozenset({"int.add_carry", "int.mul_wide"})
 INT_WIDE_RECORDS = {"Carry": (("value", None), ("carry", "bool")), "Wide": (("low", None), ("high", None))}
@@ -408,17 +442,16 @@ INT_COUNT_INTRINSICS = frozenset({"int.rotate_left", "int.rotate_right", "int.wr
 INT_DIVISION_INTRINSICS = frozenset({"int.floor_div", "int.floor_rem"})
 TRAPPING_NUMERIC_INTRINSICS = INT_COUNT_INTRINSICS | INT_DIVISION_INTRINSICS
 FLOAT_INTRINSICS = frozenset({"float.sqrt"})
-NUMERIC_INTRINSICS = INT_BINARY_INTRINSICS | INT_UNARY_INTRINSICS | INT_TYPE_INTRINSICS | FLOAT_INTRINSICS | INT_WIDE_INTRINSICS | {"int.truncate"}
+NUMERIC_INTRINSICS = INT_BINARY_INTRINSICS | INT_UNARY_INTRINSICS | INT_TYPE_INTRINSICS | FLOAT_INTRINSICS | INT_WIDE_INTRINSICS | {"int.truncate", "int.convert"}
+# Builtins that only compute a scalar from their scalar arguments: no allocation, output, state or
+# owner effect (some trap). Every pass that sorts builtins by effect takes them from here, so a
+# new one cannot be known to one pass and missing from another (tests/test_builtin_registry.py).
+FLOAT_BITS_INTRINSICS = frozenset({"f64_to_bits", "f32_to_bits", "f64_from_bits", "f32_from_bits"})
+PURE_SCALAR_INTRINSICS = NUMERIC_INTRINSICS | FLOAT_BITS_INTRINSICS | {"sqrt"}
 # What a scalar argument beside a mut argument of the same variable may be built from (Checker.mark_settled_read).
 SETTLED_READ_KINDS = frozenset({"literal", "name", "member", "index", "slice", "deref", "binary", "prefix", "cast", "call"})
-SETTLED_READ_INTRINSICS = NUMERIC_INTRINSICS | BYTEBUF_INSPECTION_INTRINSICS | {
-    "buffer_capacity", "view", "sqrt", "load_le", "f64_to_bits", "f32_to_bits",
-}
-RESERVED_DECLARATIONS = TYPES | {"closure_in", "key_hash", "key_equal", "key_policy_check","print", "assert", "assert_eq", "fail", "error_message", "error_name", "sqrt", "context",
-                                 "bytes_move", "load_le", "store_le", "f64_to_bits", "f32_to_bits",
-                                 "buffer", "buffer_fill", "buffer_reserve", "clone", "live_allocations", "identity_token",
-                                 "buffer_capacity", "Buffer", "[]", "read_stdin", "write_stdout", "write_stderr", "read_host_file", "write_host_file", "closure_env_address", "closure_env_read", "__time_monotonic_ns",
-                                 "view", "IO", "Slab", "Id"} | HOST_FILE_INTRINSICS | SLAB_INTRINSICS | BUFFER_MUTATION_INTRINSICS | BYTEBUF_INTRINSICS | ARENA_INTRINSICS | ALLOCATOR_INTRINSICS
+SETTLED_READ_INTRINSICS = having("settled_read")
+RESERVED_DECLARATIONS = TYPES | having("reserved")
 
 
 def function_type(params, result):
@@ -1074,6 +1107,8 @@ def _evaluate_table(declaration, ty, values, evaluate):
         raise Fault("E705", f"A constant array needs an array initialiser such as {ty} {{ ... }}", init.token)
     if init.attrs["type"] != ty:
         raise Fault("E103", f"Array initialiser of type {init.attrs['type']} does not match {ty}", init.token)
+    if init.attrs.get("filled"):
+        return StaticTable(declaration.value, ty, [_evaluate_constant(init.children[0], ty.elem, values, evaluate)] * ty.size)
     if len(init.children) != ty.size:
         raise Fault("E103", "Array initializer length does not match its type", init.token)
     return StaticTable(declaration.value, ty, [_evaluate_constant(item, ty.elem, values, evaluate) for item in init.children])
@@ -1094,8 +1129,9 @@ def variant_record_name(enum, variant): return f"{enum}@{variant}"
 # An array { repeat value } is written out element by element, as if the source did it. Clang takes
 # time quadratic in such an initialiser for Wasm (17 s at 8192 bytes), so the number of values is bounded.
 REPEAT_LIMIT = 8192
-# Above this many values a backend fills the array from one value (attrs["filled"]). Written out, each
-# value is a C variable, and Clang takes the array apart into that many registers.
+# Above this many values the array keeps its one value as its only child (attrs["filled"]) and a backend
+# fills it from that value, so no pass walks a node for each element. Written out, each value is a C
+# variable, and Clang takes the array apart into that many registers.
 WRITTEN_OUT_LIMIT = 64
 
 
@@ -1113,17 +1149,21 @@ def written_values(node):
     if node.kind == "array" and node.attrs.get("repeat") is False: return None
     parts = [*node.children[1 if node.kind == "call" else 0:], *node.attrs.get("fields", {}).values()]
     counts = [written_values(part) for part in parts]
-    return None if None in counts else sum(counts) or 1
+    if None in counts: return None
+    return (sum(counts) or 1) * (node.attrs["type"].size if node.attrs.get("filled") else 1)
 
 
 def expand_repeat(node):
-    """Write [N]T { repeat value } out as N elements once N is a number; attrs["repeat"] records that it happened."""
+    """Settle [N]T { repeat value } once N is a number: N elements written out, or the one value of a filled array.
+
+    attrs["repeat"] records that it happened."""
     size = node.attrs["type"].size
     if node.attrs.get("repeat") is not False or type(size) is not int or size < 0: return
     value = node.children[0]
     count = written_values(value)
     if count is None or size * count > REPEAT_LIMIT: return
-    node.children = [value, *(clone_ast(value) for _ in range(size - 1))] if size else []
+    if size * count > WRITTEN_OUT_LIMIT: node.attrs["filled"] = True
+    else: node.children = [value, *(clone_ast(value) for _ in range(size - 1))] if size else []
     node.attrs["repeat"] = True
 
 
@@ -1311,6 +1351,24 @@ def resolve_aliases_and_constants(nodes, diagnostics, exports=None):
     for node in kept:
         try: rewrite(node, frozenset())
         except Fault as e: diagnostics.append(e.diagnostic)
+    # A record literal names its record by a word, not a type, so the substitution above does not reach it.
+    # An alias of a generic record carries its arguments: P { .. } is Pair(i32) { .. }.
+    nominal = {name: ty for name, ty in resolved_aliases.items()
+               if isinstance(ty, Ty) and ty.elem is None and ty.size is None and ty.name not in TYPES}
+    if nominal:
+        seen, waiting = set(), list(kept)
+        while waiting:
+            value = waiting.pop()
+            if isinstance(value, Node):
+                if id(value) in seen: continue
+                seen.add(id(value))
+                if value.kind == "record" and "instance_type" not in value.attrs and value.value in nominal:
+                    target = nominal[value.value]
+                    value.value = target.name
+                    if target.args: value.attrs["instance_type"] = target
+                waiting.extend(value.children); waiting.extend(value.attrs.values())
+            elif isinstance(value, (list, tuple)): waiting.extend(value)
+            elif isinstance(value, dict): waiting.extend(value.values())
     if exports is not None:
         # Importers read exported constants as typed literals and exported
         # aliases as their target type; nothing reaches a backend.
@@ -1441,10 +1499,12 @@ class Parser:
             return Ty(f"int.{kind}({element})")
         if name == "time" and self.accept("."):
             member = self.ident()
-            if member.text != "Clock":
-                raise Fault("E309", f"time.{member.text} is not a type of this slice", member, "The time type is time.Clock.")
+            time_types = {"Clock": TIME_CLOCK, "Instant": TIME_INSTANT, "Duration": TIME_DURATION}
+            if member.text not in time_types:
+                raise Fault("E309", f"time.{member.text} is not a type of this slice", member,
+                            "The time types are time.Clock, time.Instant and time.Duration.")
             _TASK_FORMS_PARSED[0] = True
-            return TIME_CLOCK
+            return time_types[member.text]
         if qualified and self.tokens[self.pos].text == "." and name != "Buffer":
             # namespace.Type, bound by a collection import (docs/reference/collections.md),
             # or T.Item, an associated type of a type parameter.
@@ -1607,10 +1667,15 @@ class Parser:
                 if self.t.text == "private" and self.tokens[self.pos + 1].kind == "id":
                     private = self.take()
                     if t.text == "context": raise Fault("E206", "Context fields cannot be private", private)
+                alignment = None
+                if self.t.text == "align":
+                    from crank_lang.frontend.field_alignment import parse_field_alignment
+                    alignment = parse_field_alignment(self, t.text)
                 f = self.ident(); self.expect(":")
                 mutable = bool(self.accept("mut"))
                 fields.append(Node("field", f, f.text, attrs={"type": self.typ(), "mutable": mutable,
                                                               "private": private is not None}))
+                if alignment is not None: fields[-1].attrs["align"] = alignment
                 self.accept(","); self.accept(";")
             self.expect("}")
             return Node(t.text, t, name, fields, attrs)
@@ -1807,14 +1872,14 @@ class Parser:
             borrowed = self.t.text == "borrow" and self.tokens[self.pos + 1].kind == "id"
             if borrowed: self.take()
             value = self.expr(record=False); self.expect("{"); arms = []
-            wildcard = None
+            wildcard = wildcard_token = None
             if self.t.kind == "number" or self.t.text in {"-", "true", "false"} or (self.t.text == "_" and self.tokens[self.pos + 1].text == "{"):
                 if borrowed: raise Fault("E704", "match borrow requires an enum value", t)
                 return self.literal_match(t, value)
             while self.t.text != "}" and self.t.kind != "eof":
                 owner = self.t
                 if owner.text == "_" and self.tokens[self.pos + 1].text == "{":
-                    self.take(); wildcard = self.block(); self.accept(",")
+                    self.take(); wildcard = self.block(); self.accept(","); wildcard_token = (owner.file, owner.line)
                     if self.t.text != "}": raise Fault("E700", "The wildcard arm _ must be the single last arm", owner)
                     break
                 if owner.kind == "number" or owner.text in {"-", "true", "false"}:
@@ -1833,6 +1898,8 @@ class Parser:
                 if enum_type != Ty(enum_type.name):
                     attrs["enum_type"] = enum_type
                 if pattern is not None: attrs["pattern"] = pattern
+                alternatives = self.arm_alternatives(enum_type, binding is not None or nested is not None or pattern is not None)
+                if alternatives: attrs["alternatives"] = alternatives
                 arm = Node("arm", variant, variant.text, self.block(), attrs)
                 if nested is not None: arm.attrs["nested"] = nested
                 arms.append(arm)
@@ -1841,7 +1908,7 @@ class Parser:
             if any("nested" in arm.attrs for arm in arms):
                 arms = self.group_nested_arms(arms, wildcard, borrowed)
             n = Node("match",t,children=[value],attrs={"arms":arms})
-            if wildcard is not None: n.attrs.update({"wildcard": True, "else": wildcard})
+            if wildcard is not None: n.attrs.update({"wildcard": True, "else": wildcard, "wildcard_arm": wildcard_token})
             if borrowed: n.attrs["borrowed"] = True
         elif text == "if":
             self.take()
@@ -1982,6 +2049,28 @@ class Parser:
         self.expect(")")
         ret = self.typ() if self.accept("->") else None
         return Node("closure", t, None, self.block(), {"captures": captures, "params": params, "return": ret})
+    def arm_alternatives(self, enum_type, has_payload):
+        """The further variants of one arm, as in Shape.Dot, Shape.Empty { ... }.
+
+        Each is written in full with the enum of the first and takes no payload.
+        """
+        alternatives = []
+        while self.accept(","):
+            token = self.t
+            if has_payload:
+                raise Fault("E190", "An arm that names several variants takes no payload or fields", token,
+                            "Write a separate arm for each variant with a payload.")
+            if token.text == "_":
+                raise Fault("E700", "The wildcard arm _ stands alone", token)
+            alternative_type = self.typ(qualified=self.arm_enum_is_qualified())
+            if alternative_type != enum_type:
+                raise Fault("E190", f"One arm names variants of one enum: {alternative_type.name} is not {enum_type.name}", token)
+            self.expect("."); variant = self.ident()
+            if self.t.text == "(" or self.field_pattern_follows():
+                raise Fault("E190", "An arm that names several variants takes no payload or fields", self.t,
+                            "Write a separate arm for each variant with a payload.")
+            alternatives.append(Node("variant", variant, variant.text))
+        return alternatives
     def nested_pattern(self):
         """Parse the inner variant of a one-level nested arm (Expr.Unary(Op.Neg))."""
         inner_type = self.typ(qualified=self.arm_enum_is_qualified())
@@ -2010,7 +2099,8 @@ class Parser:
             if key not in inner_matches:
                 payload = f"@nested_{arm.token.start}"
                 inner = Node("match", arm.token, children=[Node("name", arm.token, payload)], attrs={"arms": []})
-                if wildcard is not None: inner.attrs.update({"wildcard": True, "else": copy.deepcopy(wildcard)})
+                # The copied wildcard serves the outer arms too, so it may cover no inner variant.
+                if wildcard is not None: inner.attrs.update({"wildcard": True, "else": copy.deepcopy(wildcard), "inherited_wildcard": True})
                 if borrowed: inner.attrs["borrowed"] = True
                 inner_matches[key] = inner
                 arm.attrs["payload_name"] = payload; arm.children = [inner]
@@ -2031,33 +2121,45 @@ class Parser:
             return (-literal.value, Node("prefix", token, "-", [literal])) if negative else (literal.value, literal)
         name = f"@match_literal_{t.start}"
         def scrutinee(token): return Node("name", token, name)
-        arms = []; ranges = []; wildcard = None
+        arms = []; ranges = []; wildcard = rest_arm = None
         while self.t.text != "}" and self.t.kind != "eof":
             token = self.t
             if token.text == "_" and self.tokens[self.pos + 1].text == "{":
-                self.take(); wildcard = self.block(); self.accept(",")
+                self.take(); wildcard = self.block(); self.accept(","); rest_arm = (token.file, token.line)
                 if self.t.text != "}": raise Fault("E700", "The wildcard arm _ must be the single last arm", token)
                 break
-            if token.text in {"true", "false"}:
-                self.take(); low = high = int(token.text == "true"); kind = "bool"
-                condition = Node("binary", token, "==", [scrutinee(token), Node("literal", token, token.text == "true")])
-            elif token.kind == "number" or token.text == "-":
-                kind = "int"; low, low_node = bound(); high = low
-                if self.t.text == "..":
-                    self.take(); self.expect("=")
-                    high, high_node = bound()
-                    condition = Node("binary", token, "and", [Node("binary", token, ">=", [scrutinee(token), low_node]),
-                                                              Node("binary", token, "<=", [scrutinee(token), high_node])])
+            condition = None
+            while True:
+                # One arm may list several literals and ranges: 1, 3..=5 { ... }.
+                part = self.t
+                if part.text in {"true", "false"}:
+                    self.take(); low = high = int(part.text == "true"); kind = "bool"
+                    test = Node("binary", part, "==", [scrutinee(part), Node("literal", part, part.text == "true")])
+                elif part.kind == "number" or part.text == "-":
+                    kind = "int"; low, low_node = bound(); high = low
+                    if self.t.text == "..":
+                        self.take(); self.expect("=")
+                        high, high_node = bound()
+                        test = Node("binary", part, "and", [Node("binary", part, ">=", [scrutinee(part), low_node]),
+                                                            Node("binary", part, "<=", [scrutinee(part), high_node])])
+                    else:
+                        test = Node("binary", part, "==", [scrutinee(part), low_node])
+                elif part.text == "_" and condition is not None:
+                    raise Fault("E700", "The wildcard arm _ stands alone", part)
                 else:
-                    condition = Node("binary", token, "==", [scrutinee(token), low_node])
-            else:
-                raise Fault("E701", "Literal arms cannot be mixed with variant arms", token)
-            ranges.append([low, high, kind]); arms.append((token, condition, self.block()))
+                    raise Fault("E701", "Literal arms cannot be mixed with variant arms", part)
+                ranges.append([low, high, kind])
+                condition = test if condition is None else Node("binary", part, "or", [condition, test])
+                if not self.accept(","): break
+            arms.append((token, condition, self.block()))
             self.accept(",")
         self.expect("}")
         chain = wildcard or []
         for token, condition, body in reversed(arms):
             chain = [Node("if", token, children=[condition], attrs={"body": body, "else": chain, "literal_arm": True})]
+            # The arm whose else is the wildcard's body names the file and line of that arm, for crank test
+            # --coverage. Not a Token: a walk that asks a value for .kind would take one for a node.
+            if rest_arm is not None: chain[0].attrs["rest_arm"] = rest_arm; rest_arm = None
         binding = Node("bind", t, name, [value], {"mutable": False, "type": None})
         return Node("if", t, children=[Node("literal", t, True)],
                     attrs={"body": [binding, *chain], "else": [], "match_scope": True,
@@ -2712,6 +2814,9 @@ class Checker(ViewTypes):
         if node is not None and self.capability_type(element):
             self.fail("E144", "Host capabilities cannot be stored in element storage", node,
                       "Keep capabilities in locals, parameters and record fields.")
+        if node is not None and self.__dict__.get("field_alignments"):
+            from crank_lang.frontend.field_alignment import reject_heap_alignment
+            reject_heap_alignment(self, element, node, "Element storage cannot hold")
         info = self._storable(element, node)
         if info is None:
             return None
@@ -3037,7 +3142,7 @@ class Checker(ViewTypes):
                 start = next((scope[node.value].literal_start for scope in reversed(self.scopes) if node.value in scope), None)
                 if start is not None:
                     hint = f"Two literals count in usize. Write {start} as {want} in the range of {node.value} to count in {want}."
-            nominal = lambda ty: ty.size if ty in {TASK_CANCEL, TASK_EXECUTOR, TIME_CLOCK} else ty
+            nominal = lambda ty: ty.size if ty in {TASK_CANCEL, TASK_EXECUTOR, TIME_CLOCK, TIME_INSTANT, TIME_DURATION} else ty
             expected, found = self.distinct_names(nominal(want), nominal(got))
             self.fail("E103", f"Expected {expected}, found {found}", node, hint)
     def distinct_names(self, *types):
@@ -3099,6 +3204,7 @@ class Checker(ViewTypes):
                 else:
                     self.records[n.value] = n
                     if n.kind == "context": self.contexts[n.value] = n
+                    if n.kind == "type" and any("align" in f.attrs for f in n.children): self.field_alignments = True
         if any(n.attrs.get("distinct") for n in self.records.values()):
             from crank_lang.frontend import distinct_types
             distinct_types.index(self)
@@ -3409,6 +3515,8 @@ class Checker(ViewTypes):
                     if low != expected: break
                     expected = high + 1
                 exhaustive = expected == high_bound + 1
+                if exhaustive and info["wildcard"]:
+                    self.fail("E700", f"The wildcard arm _ is unreachable: the arms cover {ty}", n, "Remove the _ arm.")
                 if not exhaustive and not info["wildcard"]:
                     self.fail("E702", f"Non-exhaustive match on {ty}; add a wildcard arm _", n)
                 if exhaustive and not info["wildcard"] and not info.get("final_arm_untested"):
@@ -3416,8 +3524,8 @@ class Checker(ViewTypes):
                     info["final_arm_untested"] = True
                     parent = None; last = body[first]
                     while last.attrs["else"]: parent, last = last, last.attrs["else"][0]
-                    if parent is None: body[first:] = [Node("if", last.token, children=[Node("literal", last.token, True)], attrs={"body": last.attrs["body"], "else": []})]
-                    else: parent.attrs["else"] = last.attrs["body"]
+                    if parent is None: body[first:] = [Node("if", last.token, children=[Node("literal", last.token, True)], attrs={"body": last.attrs["body"], "else": [], "match_scope": True})]
+                    else: parent.attrs["else"] = last.attrs["body"]; parent.attrs["rest_arm"] = (last.token.file, last.token.line)
             for statement in body[first:]:
                 try: self.stmt(statement)
                 except Fault as e: self.diagnostics.append(e.diagnostic)
@@ -3773,7 +3881,8 @@ class Checker(ViewTypes):
             # Ownership admits only field places; every engine destroys the old owner first.
             if owns(ty, self.records): n.attrs["replaces_owner"] = True
             self.expect_data(ty, right)
-            self.check_as(ty, right)
+            timed = time_assignment(n.value, ty)
+            self.check_as(timed or ty, right)
             if left.kind == "name" and self.view_record(ty):
                 # Checking the value is what records the storage its views borrow.
                 binding = self.lookup(left.value, left)
@@ -3783,7 +3892,10 @@ class Checker(ViewTypes):
             if self.raw_derived_slice(right):
                 self.fail("E371", "A slice from c.slice_from cannot be stored: it borrows from its unsafe block", right,
                           "Copy the elements into owned storage inside the unsafe block.")
-            if n.value != "=": self.number_operand(ty, n, n.value)
+            if n.value != "=" and timed is None: self.number_operand(ty, n, n.value)
+            # As for the binary operator: a bounded type has only what its bounds provide.
+            if n.value != "=" and ty.name in self.current.attrs.get("bounds", {}):
+                self.fail("E225", f"Operator {n.value} is not provided by the bounds of {ty.name}", n)
             if n.value != "=" and ty.name not in NUMBERS and ty.name not in self.generics: self.fail("E103", "Compound assignment requires numeric operands", n)
             if n.value[:-1] in {"&", "|", "^", "<<", ">>", "%"} and ty.name.startswith("f"): self.fail("E103", "Operator requires integer operands", n)
         elif n.kind == "return":
@@ -3832,6 +3944,22 @@ class Checker(ViewTypes):
                 if arm.value in seen: self.fail("E191", f"Duplicate match arm {arm.value}",arm)
                 seen.add(arm.value)
                 tag,payload = variants[arm.value]; binding = arm.attrs["payload_name"]
+                alternatives = arm.attrs.get("alternatives", ())
+                if alternatives:
+                    tags = []
+                    for named in (arm, *alternatives):
+                        if named is not arm:
+                            if named.value not in variants: self.unknown_arm(named, arm_type, ty, variants)
+                            if named.value in seen: self.fail("E191", f"Duplicate match arm {named.value}", named)
+                            seen.add(named.value)
+                        named_tag, named_payload = variants[named.value]
+                        if named_payload != VOID:
+                            self.fail("E190", f"{self.type_display(ty)}.{named.value} has a payload; an arm that names several variants takes only variants without payload",
+                                      named, "Write a separate arm for each variant with a payload.")
+                        tags.append(named_tag)
+                        if self.index_sink is not None and named is not arm:
+                            self.index_sink.reference(named.token, named.value, declaration.children[named_tag-1], ty)
+                    arm.attrs["tags"] = tags
                 if self.index_sink is not None:
                     self.index_sink.reference(arm.token, declaration.value, declaration, None)
                     self.index_sink.reference(arm.token, arm.value, declaration.children[tag-1], ty)
@@ -3859,7 +3987,11 @@ class Checker(ViewTypes):
                         view_sources=self.view_sources(n.children[0]) if self.view_value(payload) else None)
                     if self.index_sink is not None: self.index_declaration(binding, declared, arm)
                 self.scopes.append(scope); self.block(arm.children); self.scopes.pop()
-            if n.attrs.get("wildcard"): self.block(n.attrs["else"])
+            if n.attrs.get("wildcard"):
+                if not set(variants) - seen and not n.attrs.get("inherited_wildcard"):
+                    self.fail("E700", f"The wildcard arm _ is unreachable: every variant of {self.type_display(ty)} has an arm", n,
+                              "Remove the _ arm.")
+                self.block(n.attrs["else"])
             missing = set() if n.attrs.get("wildcard") else set(variants)-seen
             if missing: self.fail("E192", "Non-exhaustive match; missing " + ", ".join(sorted(missing)),n)
         elif n.kind == "if" and n.attrs.get("literal_match"):
@@ -4088,7 +4220,8 @@ class Checker(ViewTypes):
                     self.fail("E181", f"repeat writes out at most {REPEAT_LIMIT} values, found {ty.size * count}", n, "Use a Buffer and buffer_fill.")
                 self.fail("E180", f"repeat needs a literal or constant length, found {ty}", n,
                           "Use a Buffer and buffer_fill for a length known only to the caller.")
-            if ty.name != "array" or affine.Affine(len(n.children)) != affine.as_affine(ty.size):
+            filled = n.attrs.get("filled")  # one child stands for ty.size values
+            if ty.name != "array" or not filled and affine.Affine(len(n.children)) != affine.as_affine(ty.size):
                 self.fail("E103", "Array initializer length does not match its type", n,
                           f"Found {len(n.children)} values for {ty}; {{ repeat value }} fills the whole array with one value." if n.children else "")
             for item in n.children:
@@ -4097,7 +4230,6 @@ class Checker(ViewTypes):
             if repeated and n.children:
                 if self.owns_value(ty.elem): self.fail("E160", f"repeat copies its value, but {self.type_display(ty.elem)} owns storage", n.children[0])
                 self.check_repeated(n.children[0])
-                if written_values(n) > WRITTEN_OUT_LIMIT: n.attrs["filled"] = True
             return ty
         if k == "variant":
             ty = n.attrs["type"]; declaration = self.records[ty.name]
@@ -4247,7 +4379,12 @@ class Checker(ViewTypes):
             if source != target and not n.attrs.get("task_internal") and not n.attrs.get("id_index"):
                 for ty in (source, target):
                     self.reject_token(ty, n)
-            if source.name not in NUMBERS or target.name not in NUMBERS: self.fail("E103", "Only numeric casts are supported", n)
+            # A comptime type converts like the number it is given; each instantiation is checked again with that type.
+            # That copy is checked after erase, so a distinct type is refused through check_generic_numbers.
+            if self.distinct:
+                for ty in (source, target):
+                    if ty.name in self.generics: self.generic_numbers.setdefault(self.current.value, {}).setdefault(ty.name, (n, "as"))
+            if any(ty.name not in NUMBERS and ty.name not in self.generics for ty in (source, target)): self.fail("E103", "Only numeric casts are supported", n)
             return target
         if k == "prefix":
             source = n.children[0]
@@ -4290,14 +4427,23 @@ class Checker(ViewTypes):
             a, b = n.children
             # Arithmetic on literals takes the type of the other side.
             waiting = n.value not in {"catch", "and", "or"} and a.kind in {"binary", "prefix"} and literal_arithmetic(a) and not literal_arithmetic(b)
-            if waiting: bt = self.expr(b); at = self.typed_constant(a, bt.elem if bt.name == "ref" else bt) or self.expr(a)
+            # Literal arithmetic beside a span counts in i64: (1 + 1) * span, span / (1 + 1).
+            def peer(ty, operators):
+                ty = ty.elem if ty.name == "ref" else ty
+                return _TIME_COUNT if ty == TIME_DURATION and n.value in operators else ty
+            if waiting: bt = self.expr(b); at = self.typed_constant(a, peer(bt, {"*"})) or self.expr(a)
             else:
                 at = self.expr(a)
                 if n.value == "catch" or n.value in {"==", "!="} and "open_data" in b.attrs: self.expect_data(at, b)
-                bt = n.value not in {"catch", "and", "or"} and not literal_arithmetic(a) and self.typed_constant(b, at.elem if at.name == "ref" else at) or self.expr(b)
+                bt = n.value not in {"catch", "and", "or"} and not literal_arithmetic(a) and self.typed_constant(b, peer(at, {"*", "/"})) or self.expr(b)
             if n.value != "catch":
                 at = self.read_through(a, at); bt = self.read_through(b, bt)
-                if n.value in {"==", "!="}:
+                # A literal beside a span counts in i64: span * 2, span / 2, 2 * span.
+                if at == TIME_DURATION and n.value in {"*", "/"} and not is_token(bt): self.expect_type(_TIME_COUNT, bt, b); bt = _TIME_COUNT
+                elif bt == TIME_DURATION and n.value == "*" and not is_token(at): self.expect_type(_TIME_COUNT, at, a); at = _TIME_COUNT
+                timed = time_arithmetic(n.value, at, bt)
+                if timed is not None: return timed
+                if n.value in {"==", "!="} or n.value in _TIME_ORDERING and at == bt and at in (TIME_INSTANT, TIME_DURATION):
                     if self.distinct:
                         self.reject_distinct_operand(at, n, n.value); self.reject_distinct_operand(bt, n, n.value)
                 elif self.distinct or at.size is not None or bt.size is not None:
@@ -5064,6 +5210,20 @@ class Checker(ViewTypes):
                 n.kind, n.value, n.children = "literal", 0, []
             n.attrs["resolved"] = ty
             return ty
+        if name == "int.convert":
+            # The conversion that reports a value outside the target instead of trapping as `as` does.
+            if len(args) != 2: self.fail("E108", f"{name} expects an integer type and a value", n)
+            target = args[0].value if args[0].kind == "name" else None
+            if target not in LANGUAGE_INTEGERS and target not in self.generics:
+                self.fail("E380", f"{name} expects an integer type and an integer", args[0],
+                          f"It accepts {', '.join(sorted(LANGUAGE_INTEGERS))}.")
+            source = self.value_expr(args[1])
+            self.number_operand(source, args[1], name)
+            if target in self.generics: self.number_operand(Ty(target), args[0], name)
+            if source.name not in LANGUAGE_INTEGERS and source.name not in self.generics:
+                self.fail("E380", f"{name} is not defined for {source}", args[1],
+                          f"It accepts {', '.join(sorted(LANGUAGE_INTEGERS))}.")
+            return Ty("error", Ty(target))
         if name == "int.truncate":
             if len(args) != 2: self.fail("E108", f"{name} expects an integer type and a value", n)
             target = args[0].value if args[0].kind == "name" else None
@@ -5120,6 +5280,17 @@ class Checker(ViewTypes):
             if len(args) != 1: self.fail("E108", f"{name} expects one {source} operand", n)
             self.check_as(Ty(source), args[0])
             return Ty(bits)
+        if name in {"f64_from_bits", "f32_from_bits"}:
+            # The float with this IEEE 754 bit pattern; every pattern is a value, so it never fails.
+            bits, target = ("u64", "f64") if name == "f64_from_bits" else ("u32", "f32")
+            if len(args) != 1: self.fail("E108", f"{name} expects one {bits} operand", n)
+            self.check_as(Ty(bits), args[0])
+            return Ty(target)
+        if name == "bytes_find":
+            if len(args) != 3: self.fail("E108", "bytes_find expects a []u8 slice, a byte and a start", n)
+            if self.value_expr(args[0]) != Ty("slice", Ty("u8")): self.fail("E108", "bytes_find expects a []u8 slice", args[0])
+            for arg, want in zip(args[1:], (Ty("u8"), Ty("usize"))): self.expect_type(want, self.value_expr(arg), arg)
+            return Ty("usize")
         if name in {"load_le", "store_le"}:
             # The primitives of core:bytes read and write: the bytes, the type, the offset, and the value to write.
             count = 3 if name == "load_le" else 4

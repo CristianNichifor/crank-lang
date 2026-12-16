@@ -1,0 +1,6 @@
+// expect: E103
+// No cast reads the nanoseconds of an instant.
+fn main() -> task.Error!void {
+    let clock = time.test_clock()
+    print(time.now(clock) as i64)
+}

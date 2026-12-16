@@ -1,0 +1,7 @@
+// expect: E103
+// A span takes += of a span, not of a number.
+fn main() -> task.Error!void {
+    mut span = time.from_nanos(7)
+    span += 2
+    print(span == span)
+}

@@ -8,3 +8,6 @@
 0.8% [application check per-line] core:map drops increment and the copying get and find, so the application source falls from 997 to 960 lines while its total compiler instructions fall 1.1% (check)
 1.2% [application emit-c per-line] core:map drops increment and the copying get and find, so the application source falls from 997 to 960 lines while its total compiler instructions fall 0.8% (emit-c)
 1.4% [application emit-wasm per-line] core:map drops increment and the copying get and find, so the application source falls from 997 to 960 lines while its total compiler instructions fall 0.5% (emit-wasm)
+0.6% [small check per-line] batch 14 frontend: the builtin registry and the larger frontend module take +2.53% per line of numeric.crk over the 2% limit
+2.2% [small emit-c per-line] batch 14 C exports and field alignment: the larger C backend takes +4.16% per line of numeric.crk over the 2% limit
+1.5% [small emit-wasm per-line] batch 14 debug names and the ir file naming: Direct Wasm emission takes +3.48% per line of numeric.crk over the 2% limit

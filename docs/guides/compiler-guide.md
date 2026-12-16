@@ -113,6 +113,50 @@ behavior/leak sanitizers. Its machine-readable report is
 `outputs/conformance/report.json`. LeakSanitizer needs a normal process environment;
 it cannot run under a ptrace-based sandbox.
 
+`report unsafe` lists what a compliance review of native code asks for, over
+the entry file and every module it imports:
+
+```sh
+./crank report unsafe examples/native-c-interop/main.crk --link-library c
+./crank report unsafe app/main.crk --json
+./crank report unsafe app/main.crk --check
+```
+
+Each line is the library that owns the file, `file:line`, the kind and the
+line of `[permissions]` in `crank.toml` that allows it:
+
+| Kind | What it is | Permission |
+| --- | --- | --- |
+| `unsafe` | an `unsafe { }` block | `"unsafe"` |
+| `extern` | an `extern "C" fn` declaration | `"extern"` |
+| `callback` | an `extern "C" fn` with a body, which C calls by its symbol | `"extern"` |
+| `export` | an `export extern "C" fn` | none |
+| `foreign-object`, `foreign-bitcode`, `link-library` | a native input given with the option of that name; counts for `project` | `"extern"` |
+
+The list is read from the source, so it includes functions that nothing
+calls, which E410 never refuses. Code in `base:` and `core:` counts for the
+code that calls it. Without a `[permissions]` table every place is allowed.
+`--json` prints the same places under the schema `crank.unsafe_report`
+(version 1), and `--check` exits 1 when a place is not allowed.
+
+`sbom` prints the bill of materials of a project that has a `crank.lock`:
+
+```sh
+./crank sbom app > app.spdx.json
+./crank sbom app --format cyclonedx > app.cdx.json
+```
+
+The default is SPDX 2.3 JSON; `--format cyclonedx` gives CycloneDX 1.5 JSON.
+Both list the package with its own source files (hashed as the document is
+written and marked as not locked), each named root of `crank.lock` with the
+SHA-256 of its tree and the SHA-1 and SHA-256 of every file, the native
+inputs given with `--foreign-object`, `--foreign-bitcode` and
+`--link-library`, the compiler identity that pins `base:` and
+`core:`, and the places of `report unsafe` (SPDX annotations and CycloneDX
+properties that start with `crank:unsafe`). The same sources give the same
+bytes; `SOURCE_DATE_EPOCH` sets the SPDX creation date, which is otherwise
+the epoch. Without a `crank.lock` the command exits 2.
+
 `demo` is a quicker smoke demonstration. `--steps` controls the interpreter's
 execution budget. Compiled CLI executions have a 30-second launcher timeout;
 directly executing a generated binary has no language-level instruction budget.
@@ -270,7 +314,7 @@ host pointer width. Strings are immutable UTF-8 literals; `.len` counts bytes.
 
 ### Ownership and cleanup
 
-```text
+```crk test
 import "base:mem"
 
 fn consume(data: Buffer(u8)) -> usize {
@@ -347,7 +391,7 @@ provenance and buffers stored in contexts are intentionally not supported yet.
 
 ### Enums and exhaustive matching
 
-```text
+```crk test
 enum Message { Empty, Count(i32), Bytes(Buffer(u8)) }
 
 fn describe(message: Message) -> i32 {
@@ -360,16 +404,17 @@ fn describe(message: Message) -> i32 {
 ```
 
 Construct values with `Message.Empty`, `Message.Count(42)`, or
-`Message.Bytes(move buffer_value)`. Every variant needs exactly one match arm.
-Unit patterns omit parentheses; payload patterns bind an immutable local, or use
-`Message.Bytes(_)` to discard the payload with automatic cleanup.
+`Message.Bytes(move buffer_value)`. Every variant is named in exactly one match
+arm. Unit patterns omit parentheses, and one arm may name several of them:
+`Message.Empty, Message.Done { ... }`. Payload patterns bind an immutable local,
+or use `Message.Bytes(_)` to discard the payload with automatic cleanup.
 
 Enums copy when all their payload types are plain values. If any variant contains
 an owner, the entire enum is move-only, including its unit variants. `match move`
 consumes a named owning enum and transfers its active payload into the arm. Nested
 matches handle nested enums. Equality compares the variant and its active payload.
-`match borrow place` inspects a stable enum without consuming it. Wildcard arms,
-guards and match expressions remain unsupported.
+`match borrow place` inspects a stable enum without consuming it. A final `_`
+arm covers the variants not named; guards and match expressions remain unsupported.
 `print` rejects enums and other aggregates containing an error union (`E193`),
 regardless of the active variant. Match and handle the error before printing its
 supported payload. Structural equality has no general constant-cost guarantee.
@@ -381,7 +426,7 @@ supported payload. Structural equality has no general constant-cost guarantee.
 
 ### Bounded integer compile-time parameters
 
-```text
+```crk test
 fn prefix(comptime T: Type, comptime N: usize, values: []T) -> []T
 where N <= 1024 {
     return values[0..N]
@@ -454,7 +499,7 @@ prior entries and has quadratic worst-case work; performance measurements remain
 
 ### Read-only views without lifetime annotations
 
-```text
+```crk test
 fn middle(values: []i32) -> []i32 {
     return values[1..3]
 }
@@ -462,7 +507,7 @@ fn middle(values: []i32) -> []i32 {
 fn main() {
     mut data = [4]i32 {10, 20, 30, 40}
     let center = middle(data)
-    print(center) // [20, 30]; no element copy
+    print(center) // output: [20, 30]
     data[0] = 99 // allowed after center's final use
 }
 ```
@@ -498,7 +543,7 @@ by the [owning-slice contract](../reference/owning-slices.md) and
 
 ### Capabilities and I/O
 
-```text
+```crk test
 import "core:host"
 import "core:io"
 
@@ -511,6 +556,14 @@ fn echo() -> io.Error!void using IO {
 fn main(system: host.Host) -> io.Error!void {
     with IO = host.stdio(system) { try echo() }
 }
+```
+
+```input
+hello
+```
+
+```text
+hello
 ```
 
 `IO` is a compiler-provided empty capability type. Input/output intrinsics require
@@ -526,13 +579,13 @@ zero-global-state goal.
 
 ### Modules and core library
 
-```text
-// math.crk
+```crk test
+// file: math.crk
 export fn twice(x: i32) -> i32 { return x * 2 }
 
-// main.crk
+// file: main.crk
 import math.{twice}
-fn main() { print(twice(21)) }
+fn main() { print(twice(21)) } // output: 42
 ```
 
 Imports resolve relative to the importing file. `core.*` additionally resolves to
@@ -612,9 +665,19 @@ measure different costs.
 - `module.wasm`: core Wasm with memory and declared entry exports.
 - `module.h`: C declarations for public scalar exports.
 - `module.json`: export names, symbols, and scalar signatures.
-- `module.ir.json`: checked, concrete typed IR with source locations.
+- `module.ir.json`: checked, concrete typed IR with source locations; a file is named from
+  the folder of the root file, or as `core:bytes.crk`.
 - `module.layouts.json`: internal native64/wasm32 sizes, alignments, and field offsets.
 - `module.c`: inspectable generated C.
+- `build.json`: the facts of a build, written by `--release` or `--build-facts`. A Wasm build records, under `wasm`, the Clang command
+  with its wasm-ld options, or the options of the Direct backend. A hosted native build records the compiler (`git describe`), the Clang
+  version, host and target, the compile command and each link command with the hardening
+  record, and the SHA-256 of every source module read (`core:` and `base:` included) and
+  of every file written. Keys are sorted and it holds no time and no folder, so the same
+  compiler, Clang, sources and options write the same bytes anywhere. The inputs also list
+  the files of `runtime/c` that the program holds, as `runtime:c_runtime.h`. The make
+  rule `module.d` names real folders and has no digest; a debug `module.c` names source
+  folders, so its digest follows them.
 
 `--emit c` writes only `module.c`, `module.h` and the dependency file `module.d`, and
 `--native-artifact static` writes `libmodule.a`, for the build system of another

@@ -1,0 +1,10 @@
+// expect: E190
+enum Op { Add, Sub }
+enum Mode { Fast, Slow }
+fn weight(op: Op) -> i32 {
+    match op {
+        Op.Add, Mode.Fast { return 1 }
+        Op.Sub { return 2 }
+    }
+}
+fn main() { print(weight(Op.Sub)) }

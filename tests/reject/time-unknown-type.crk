@@ -1,0 +1,7 @@
+// expect: E309
+// time has three types: Clock, Instant and Duration.
+fn main() -> task.Error!void {
+    let clock = time.test_clock()
+    let now: time.Moment = time.now(clock)
+    print(now == now)
+}

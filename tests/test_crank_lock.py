@@ -1,0 +1,332 @@
+"""crank.lock: crank lock, lock --check, E802 on read, --unlocked, and [package] allow-unsafe (E800, E805)."""
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+from crank_lang.frontend import lockfile
+from crank_lang.frontend.frontend import Fault
+from crank_lang.frontend.modules import compile_path
+
+WRAP = 'pub fn width() -> i32 { return 3 }\n'
+MAIN = 'import "shared:text/wrap"\nfn main() { print(wrap.width()) }\n'
+RAW = 'import "base:ptr"\npub fn peek() -> i32 {\nlet x: i32 = 1\nunsafe { return ptr.read(ptr.of(ref x)) }\n}\n'
+FOREIGN = 'extern "C" fn c_work() -> i32;\npub fn idle() {}\n'
+PACKAGE = '[package]\nname = "demo"\n'
+ROOTS = '[collections]\nshared = "../shared"\nother = "../other"\n'
+
+
+class LockCase(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.addCleanup(lockfile.set_unlocked, False)
+        self.top = Path(folder.name).resolve()
+        self.app = self.top / "app"
+        self.write("app/crank.toml", PACKAGE + ROOTS)
+        self.write("shared/text/wrap.crk", WRAP)
+        self.write("other/idle.crk", "pub fn idle() {}\n")
+        self.write("app/main.crk", MAIN)
+        self.lock = self.app / "crank.lock"
+
+    def write(self, name, text):
+        path = self.top / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+        return path
+
+    def run_lock(self, *, check=False):
+        lines = []
+        return lockfile.lock_command(self.app, check=check, out=lines.append), "\n".join(lines)
+
+    def fault(self, name="app/main.crk"):
+        with self.assertRaises(Fault) as caught: compile_path(self.top / name)
+        return caught.exception.diagnostic
+
+
+class LockFileTests(LockCase):
+    def test_lock_is_sorted_and_stable(self):
+        self.write("shared/a.crk", "pub fn a() {}\n")
+        self.assertEqual(self.run_lock()[0], 0)
+        first = self.lock.read_bytes()
+        self.assertNotIn(b"\r", first)
+        self.assertTrue(first.startswith(lockfile.HEADER.encode() + b"\nlock = 1\ncompiler = "))
+        text = first.decode()
+        self.assertLess(text.index('name = "other"'), text.index('name = "shared"'))
+        self.assertLess(text.index('"a.crk"'), text.index('"text/wrap.crk"'))
+        self.assertIn('path = "../shared"', text)
+        self.lock.unlink()
+        self.assertEqual(self.run_lock()[0], 0)
+        self.assertEqual(self.lock.read_bytes(), first)
+
+    def test_lock_records_digest_and_tree(self):
+        self.run_lock()
+        roots = lockfile.read_lock(self.lock)
+        self.assertEqual(roots["shared"]["files"], {"text/wrap.crk": lockfile.bytes_digest((WRAP).encode())})
+        self.assertEqual(roots["shared"]["tree"], lockfile.tree_digest(roots["shared"]["files"]))
+        self.assertNotIn("project", roots)
+
+    def test_hidden_folders_and_other_files_are_not_pinned(self):
+        self.write("shared/.git/x.crk", "x")
+        self.write("shared/notes.txt", "x")
+        self.run_lock()
+        self.assertEqual(list(lockfile.read_lock(self.lock)["shared"]["files"]), ["text/wrap.crk"])
+
+    def test_check_passes_after_lock_and_writes_nothing(self):
+        self.assertEqual(self.run_lock(check=True)[0], 1)
+        self.assertFalse(self.lock.exists())
+        self.run_lock()
+        before = self.lock.read_bytes()
+        self.assertEqual(self.run_lock(check=True)[0], 0)
+        self.assertEqual(self.lock.read_bytes(), before)
+
+    def test_check_names_a_changed_added_and_removed_file(self):
+        self.write("other/gone.crk", "pub fn gone() {}\n")
+        self.run_lock()
+        before = self.lock.read_bytes()
+        self.write("shared/text/wrap.crk", WRAP.replace("return 3", "return 4"))
+        self.write("shared/new.crk", "pub fn new() {}\n")
+        (self.top / "other/gone.crk").unlink()
+        status, text = self.run_lock(check=True)
+        self.assertEqual(status, 1)
+        self.assertIn("shared:text/wrap.crk: lock has " + lockfile.bytes_digest((WRAP).encode()), text)
+        self.assertIn("shared:new.crk: on disk, not in the lock", text)
+        self.assertIn("other:gone.crk: in the lock, not on disk", text)
+        self.assertEqual(self.lock.read_bytes(), before)
+
+    def test_check_refuses_a_lock_that_does_not_parse(self):
+        self.lock.write_text("lock = 2\n")
+        self.assertEqual(self.run_lock(check=True)[0], 2)
+
+    def test_origin_is_copied_from_the_previous_lock(self):
+        self.run_lock()
+        self.lock.write_text(self.lock.read_text().replace('path = "../shared"', 'path = "../shared"\norigin = "https://git.example/shared#3ddf8b8"'))
+        self.assertEqual(self.run_lock()[0], 0)
+        self.assertEqual(lockfile.read_lock(self.lock)["shared"]["origin"], "https://git.example/shared#3ddf8b8")
+        self.assertEqual(self.run_lock(check=True)[0], 0)
+
+
+class VerifyOnReadTests(LockCase):
+    def test_locked_program_compiles(self):
+        self.run_lock()
+        compile_path(self.app / "main.crk")
+
+    def test_missing_lock_is_e802(self):
+        found = self.fault()
+        self.assertEqual(found.code, "E802")
+        self.assertIn(str(self.lock), found.message)
+        self.assertEqual((found.token.line, Path(found.token.file).name), (1, "main.crk"))
+
+    def test_one_changed_byte_is_e802_naming_the_file_and_both_digests(self):
+        self.run_lock()
+        changed = self.write("shared/text/wrap.crk", WRAP.replace("return 3", "return 4"))
+        found = self.fault()
+        self.assertEqual(found.code, "E802")
+        for part in (str(changed), lockfile.bytes_digest((WRAP).encode()), lockfile.bytes_digest((WRAP.replace("return 3", "return 4")).encode())):
+            self.assertIn(part, found.message)
+
+    def test_file_missing_from_the_lock_is_e802(self):
+        self.run_lock()
+        self.write("shared/late.crk", "pub fn late() {}\n")
+        self.write("app/late_main.crk", 'import "shared:late"\nfn main() { late.late() }\n')
+        found = self.fault("app/late_main.crk")
+        self.assertEqual(found.code, "E802")
+        self.assertIn("late.crk", found.message)
+
+    def test_root_missing_from_the_lock_is_e802(self):
+        self.write("app/crank.toml", PACKAGE + '[collections]\nshared = "../shared"\n')
+        self.run_lock()
+        self.write("app/crank.toml", PACKAGE + ROOTS)
+        self.write("app/other_main.crk", 'import "other:idle"\nfn main() { idle.idle() }\n')
+        found = self.fault("app/other_main.crk")
+        self.assertEqual(found.code, "E802")
+        self.assertIn("root other", found.message)
+
+    def test_a_file_never_imported_is_not_hashed_by_a_build(self):
+        self.run_lock()
+        self.write("other/idle.crk", "pub fn idle() { }\n")
+        compile_path(self.app / "main.crk")
+        self.assertEqual(self.run_lock(check=True)[0], 1)
+
+    def test_unlocked_skips_the_lock(self):
+        lockfile.set_unlocked(True)
+        compile_path(self.app / "main.crk")
+
+    def test_program_without_named_imports_needs_no_lock(self):
+        self.write("app/plain.crk", "fn main() { print(1) }\n")
+        compile_path(self.app / "plain.crk")
+
+    def test_bad_package_key_is_e800_without_named_imports(self):
+        self.write("app/plain.crk", "fn main() { print(1) }\n")
+        self.write("app/crank.toml", PACKAGE + "allow_unsafe = []\n")
+        self.assertEqual(self.fault("app/plain.crk").code, "E800")
+
+    def test_without_package_table_a_missing_lock_is_e802(self):
+        self.write("app/crank.toml", ROOTS)
+        self.assertEqual(self.fault().code, "E802")
+
+    def test_single_file_without_crank_toml_needs_no_lock(self):
+        (self.app / "crank.toml").unlink()
+        from crank_lang.frontend.modules import set_cli_collections
+        set_cli_collections([f"shared={self.top / 'shared'}"])
+        self.addCleanup(set_cli_collections, [])
+        self.write("shared/raw.crk", RAW)
+        self.write("app/raw_main.crk", 'import "shared:raw"\nfn main() { print(raw.peek()) }\n')
+        compile_path(self.app / "main.crk")
+        compile_path(self.app / "raw_main.crk")
+
+    def test_e805_holds_without_package_table(self):
+        self.write("shared/raw.crk", RAW)
+        self.write("app/raw_main.crk", 'import "shared:raw"\nfn main() { print(raw.peek()) }\n')
+        self.write("app/crank.toml", ROOTS)
+        self.run_lock()
+        self.assertEqual(self.fault("app/raw_main.crk").code, "E805")
+
+    def test_cached_result_depends_on_lock_package_and_unlocked(self):
+        from crank_lang.incremental.semantic_dependencies import _permissions_identity
+        entry = str(self.app / "main.crk")
+        self.run_lock()
+        first = _permissions_identity(entry)
+        self.assertNotEqual(first, "")
+        self.write("shared/new.crk", "pub fn new() {}\n")
+        self.run_lock()
+        second = _permissions_identity(entry)
+        self.assertNotEqual(first, second)
+        self.write("app/crank.toml", PACKAGE + 'allow-unsafe = ["shared"]\n' + ROOTS)
+        third = _permissions_identity(entry)
+        self.assertNotEqual(second, third)
+        lockfile.set_unlocked(True)
+        self.assertNotEqual(third, _permissions_identity(entry))
+        self.write("solo/one.crk", "fn main() {}\n")
+        lockfile.set_unlocked(False)
+        self.assertEqual(_permissions_identity(str(self.top / "solo/one.crk")), "")
+
+    def test_without_package_table_an_existing_lock_is_verified(self):
+        self.write("app/crank.toml", ROOTS)
+        self.run_lock()
+        self.write("shared/text/wrap.crk", WRAP.replace("return 3", "return 4"))
+        self.assertEqual(self.fault().code, "E802")
+
+    def test_check_from_the_cache_verifies_the_lock(self):
+        self.run_lock()
+        crank = Path(__file__).resolve().parents[1] / "crank.py"
+        def check(): return subprocess.run([sys.executable, str(crank), "check", "--cache", "on", "main.crk"], cwd=self.app, capture_output=True, text=True)
+        self.assertEqual(check().returncode, 0)
+        self.write("shared/text/wrap.crk", WRAP.replace("return 3", "return 4"))
+        done = check()
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("E802", done.stdout + done.stderr)
+
+    def test_the_digest_is_of_the_bytes_on_disk(self):
+        (self.top / "shared/text/wrap.crk").write_bytes(WRAP.encode())
+        self.run_lock()
+        compile_path(self.app / "main.crk")
+        (self.top / "shared/text/wrap.crk").write_bytes(WRAP.replace("\n", "\r\n").encode())
+        found = self.fault()
+        self.assertEqual(found.code, "E802")
+        self.assertIn(lockfile.bytes_digest(WRAP.replace("\n", "\r\n").encode()), found.message)
+        self.assertEqual(self.run_lock(check=True)[0], 1)
+
+    def test_a_moved_root_with_the_same_content_keeps_the_session_key(self):
+        from crank_lang.incremental.semantic_dependencies import _permissions_identity
+        import shutil
+        entry = str(self.app / "main.crk")
+        self.run_lock()
+        first = _permissions_identity(entry)
+        shutil.copytree(self.top / "shared", self.top / "moved")
+        self.write("app/crank.toml", (PACKAGE + ROOTS).replace("../shared", "../moved"))
+        self.run_lock()
+        self.assertIn('path = "../moved"', self.lock.read_text())
+        self.assertEqual(_permissions_identity(entry), first)
+
+    def test_unreadable_lock_is_e802(self):
+        self.lock.write_text("not toml =")
+        self.assertEqual(self.fault().code, "E802")
+
+
+class AllowUnsafeTests(LockCase):
+    def setUp(self):
+        super().setUp()
+        self.write("shared/raw.crk", RAW)
+        self.write("shared/foreign.crk", FOREIGN)
+        self.write("app/raw_main.crk", 'import "shared:raw"\nfn main() { print(raw.peek()) }\n')
+        self.write("app/foreign_main.crk", 'import "shared:foreign"\nfn main() { foreign.idle() }\n')
+
+    def allow(self, *names, extra=""):
+        listed = ", ".join(f'"{name}"' for name in names)
+        self.write("app/crank.toml", f'{PACKAGE}allow-unsafe = [{listed}]\n{extra}{ROOTS}')
+        self.run_lock()
+
+    def test_unsafe_in_a_pinned_root_is_e805_at_the_import(self):
+        self.allow()
+        found = self.fault("app/raw_main.crk")
+        self.assertEqual(found.code, "E805")
+        self.assertIn("uses unsafe", found.message)
+        self.assertIn("raw.crk:4", found.message)
+        self.assertEqual((found.token.line, Path(found.token.file).name), (1, "raw_main.crk"))
+
+    def test_extern_in_a_pinned_root_is_e805(self):
+        self.allow()
+        found = self.fault("app/foreign_main.crk")
+        self.assertEqual(found.code, "E805")
+        self.assertIn("uses extern", found.message)
+
+    def test_allowed_root_passes(self):
+        self.allow("shared")
+        compile_path(self.app / "raw_main.crk")
+
+    def test_unsafe_through_a_dependency_is_e805_at_the_import_that_reaches_it(self):
+        via = self.write("other/via.crk", 'import "shared:raw"\npub fn peek() -> i32 { return raw.peek() }\n')
+        self.write("app/via_main.crk", 'import "other:via"\nfn main() { print(via.peek()) }\n')
+        self.allow("other")
+        found = self.fault("app/via_main.crk")
+        self.assertEqual(found.code, "E805")
+        self.assertIn("shared is not in allow-unsafe", found.message)
+        self.assertEqual(Path(found.token.file).resolve(), via)
+        self.allow("shared")
+        compile_path(self.app / "via_main.crk")
+
+    def test_safe_file_of_a_root_with_unsafe_elsewhere_passes(self):
+        self.allow()
+        compile_path(self.app / "main.crk")
+
+    def test_words_in_comments_and_strings_do_not_count(self):
+        self.assertIsNone(lockfile.unsafe_word('// unsafe extern\npub fn f() -> i32 { let s = "unsafe"\nreturn 1 }\n'))
+        self.assertEqual(lockfile.unsafe_word(RAW).line, 4)
+
+    def test_project_itself_needs_no_entry(self):
+        self.write("app/own.crk", RAW.replace("pub fn peek", "fn peek") + "fn main() { print(peek()) }\n")
+        self.allow()
+        compile_path(self.app / "own.crk")
+
+    def test_unlocked_does_not_switch_off_e805(self):
+        self.allow()
+        lockfile.set_unlocked(True)
+        self.assertEqual(self.fault("app/raw_main.crk").code, "E805")
+
+    def test_permissions_still_limit_an_allowed_root(self):
+        self.allow("shared", extra='')
+        self.write("app/crank.toml", f'{PACKAGE}allow-unsafe = ["shared"]\n{ROOTS}[permissions]\nproject = ["output"]\nshared = []\n')
+        crank = Path(__file__).resolve().parents[1] / "crank.py"
+        done = subprocess.run([sys.executable, str(crank), "run", "raw_main.crk"], cwd=self.app, capture_output=True, text=True)
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("E410", done.stdout + done.stderr)
+        self.assertNotIn("E805", done.stdout + done.stderr)
+
+    def test_bad_package_table_is_e800(self):
+        for line, part in (('allow-unsafe = "shared"\n', "must be a list"), ('allow-unsafe = ["nowhere"]\n', "not a named root"),
+                           ('allow-unsafe = ["project"]\n', "lists project"), ('allow-unsafe = ["shared", "shared"]\n', "twice"),
+                           ('version = "1"\n', "unknown key version"), ):
+            with self.subTest(line=line):
+                self.write("app/crank.toml", PACKAGE + line + ROOTS)
+                found = self.fault()
+                self.assertEqual(found.code, "E800")
+                self.assertIn(part, found.message)
+                self.assertEqual(Path(found.token.file).name, "crank.toml")
+        self.write("app/crank.toml", '[package]\nname = 3\n' + ROOTS)
+        self.assertEqual(self.fault().code, "E800")
+
+
+if __name__ == "__main__":
+    unittest.main()

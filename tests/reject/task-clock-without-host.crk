@@ -4,6 +4,6 @@ error Error { Failed }
 
 fn main() -> Error!void {
     let clock = time.monotonic()
-    print(time.now(clock) >= 0)
+    print(time.now(clock) == time.now(clock))
     return
 }

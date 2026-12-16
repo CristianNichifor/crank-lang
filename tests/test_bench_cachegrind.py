@@ -3,6 +3,7 @@ import io
 import json
 from pathlib import Path
 import tempfile
+from fractions import Fraction
 from types import SimpleNamespace
 import unittest
 from unittest import mock
@@ -97,6 +98,37 @@ class GateTests(unittest.TestCase):
         self.assertEqual(len(cg.gate(rows, 0.001)), 1)
 
 
+def builds(workload, crank, c):
+    return {workload: {'unified-release': {'base': metrics(crank), 'candidate': metrics(crank)},
+                       'c': {'base': metrics(c), 'candidate': metrics(c)}}}
+
+
+class AgainstCTests(unittest.TestCase):
+    def test_limit_edges(self):
+        for crank, fails in ((1000000, False), (1250000, False), (1250001, True)):
+            with self.subTest(crank=crank):
+                [row] = cg.against_c(builds('kv', crank, 1000000))
+                self.assertEqual(row[5], fails)
+
+    def test_kv_is_gated_at_the_starter_bar(self):
+        self.assertEqual(cg.MAX_C_RATIO['kv'], Fraction(5, 4))
+        self.assertIn('kv', cg.WORKLOADS)
+
+    def test_a_workload_without_a_limit_is_report_only(self):
+        [row] = cg.against_c(builds('nbody', 10**7, 1000))
+        self.assertEqual((row[4], row[5]), (None, False))
+
+    def test_the_ratio_uses_the_candidate(self):
+        rows = builds('kv', 1000, 1000)
+        rows['kv']['unified-release']['base'] = metrics(10**6)
+        [row] = cg.against_c(rows)
+        self.assertEqual((row[3], row[5]), (1.0, False))
+
+    def test_message_names_the_program_and_limit(self):
+        message = cg.against_c_message(cg.against_c(builds('kv', 1300, 1000)))
+        self.assertIn('kv: 1,300 against 1,000 (1.3000x, limit 1.25x)', message)
+
+
 BASE = 'a' * 40
 ROW = f'0.30% [expressions/unified-release {BASE}] one nop per call'
 
@@ -138,7 +170,7 @@ class AcceptedTests(unittest.TestCase):
     def test_the_committed_file_is_well_formed(self):
         cg.accepted_rises((cg.ROOT / cg.ACCEPTED).read_text(), None)
 
-    def report(self, base_commit, candidate):
+    def report(self, base_commit, candidate, workload='expressions', c_count=1000000):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             file = root / cg.ACCEPTED
@@ -146,10 +178,12 @@ class AcceptedTests(unittest.TestCase):
             file.write_text(ROW + '\n')
             for arm in ('base', 'candidate'):
                 (root / arm).mkdir()
-                (root / arm / 'manifest.json').write_text(json.dumps({'size': 'medium', 'workloads': {'expressions': {}}}))
+                (root / arm / 'manifest.json').write_text(json.dumps({'size': 'medium', 'workloads': {workload: {}}}))
 
             def count(tree, workload, key, expected, out):
-                return out, metrics(candidate if tree.name == 'candidate' and key != 'c' else 1000000)
+                if key == 'c':
+                    return out, metrics(c_count)
+                return out, metrics(candidate if tree.name == 'candidate' else 1000000)
 
             args = SimpleNamespace(base=root / 'base', candidate=root / 'candidate', out=root,
                                    base_commit=base_commit, max_instruction_increase=cg.MAX_INSTRUCTION_INCREASE)
@@ -173,6 +207,17 @@ class AcceptedTests(unittest.TestCase):
         failed, text = self.report('b' * 40, 1002800)
         self.assertTrue(failed)
         self.assertNotIn(ROW, text)
+
+    def test_report_gates_kv_against_its_c_port(self):
+        failed, text = self.report(None, 1000000, 'kv', 800000)
+        self.assertFalse(failed)
+        self.assertIn('| kv | 1,000,000 | 800,000 | 1.2500x | 1.25x |', text)
+        failed, text = self.report(None, 1000000, 'kv', 799999)
+        self.assertTrue(failed)
+        self.assertIn('1.25x **FAILED**', text)
+        failed, text = self.report(None, 1000000, 'expressions', 100)
+        self.assertFalse(failed)
+        self.assertIn('| report only |', text)
 
 
 if __name__ == '__main__':

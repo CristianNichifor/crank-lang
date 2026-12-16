@@ -67,8 +67,8 @@ without a citation is a decision or a plan, not a description of what exists.
 - `native_allocator` needs lexical `unsafe` and a declared descriptor
   (`crank_lang/frontend/frontend.py:1657`).
 - Core library entry points already take the authority as an argument:
-  `core/owned_list.crk:61`, `core/map.crk:268`, `core/key_map.crk:211`,
-  `core/set.crk:47`.
+  `core/owned_list.crk:81`, `core/map.crk:288`, `core/key_map.crk:233`,
+  `core/set.crk:64`.
 - There is no ambient routing: no `using` allocator, no vtable, no user
   deallocator ABI (`docs/reference/allocator-authority.md:25`).
 - The language does have one implicit mechanism: `using C` passes a context

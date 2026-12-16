@@ -128,6 +128,13 @@ cc main.c -Iout out/module.so -Wl,-rpath,"$PWD/out" -o main
 ```
 
 `out/module.h` has `uint32_t checksum(const uint8_t *data, size_t data_len);`.
+`out/module.hpp` wraps it for C++23 with `std::span` and `std::expected`.
+`out/module_ctypes.py` wraps it for Python through `ctypes`: a slice takes `bytes` or a
+`bytearray`, and a failed call raises the class of its error enum (see the guide
+[Calling Crank](../guides/calling-crank.md)). With
+`--target wasm --component` the same exports become a WebAssembly component:
+`module.wit` states the world and `module.component.wasm` holds it (SPEC.md,
+"Component exports"; **E217** for what WIT cannot state).
 `out/module.c` also compiles with Clang or GCC inside another build. To replace a
 C function, pass its old header with `--foreign-header`: the build fails when the
 new definition differs. `tests/test_c_exports.py` calls this library from C, C++,
@@ -271,3 +278,36 @@ that marker is set traps. This catches synchronous reentry through generated
 public entry points; it is not thread synchronization, a malicious-code defense,
 or protection for internal entry points or access after the call returns. Traps,
 process termination and abnormal foreign unwinding have no guest-cleanup guarantee.
+
+## Declarations from a header: `crank bindgen`
+
+`./crank bindgen HEADER [--match PATTERN] [-o FILE.crk]` reads a C header with
+`clang -Xclang -ast-dump=json -fsyntax-only` and prints Crank declarations for
+what the header itself declares (not for what it includes). It runs by hand,
+never during a build; commit the output and review its diff when the header
+changes.
+
+| C | Crank |
+| --- | --- |
+| function | `extern "C" fn name(...) -> R;` |
+| `struct` with fields | `extern "C" type Name { field: T, ... }` |
+| `struct` with no definition, or one from an included header behind a pointer | `extern "C" type Name;` (opaque handle) |
+| `typedef` of a number, pointer or function pointer | `type name = T` |
+| `enum` constant | `const NAME: u32 = value` (`i32` when a value is negative) |
+| `#define NAME` of the header itself that is one integer | `const NAME: i32 = value` (`u32`, `i64` or `u64` by value and suffix); a floating-point one is skipped, since a constant is never a float (E705) |
+| `T *`, `const T *` | `NullableMutPtr(T)`, `NullablePtr(T)`: a header does not say that a pointer is never null |
+| `void *`, `char *` | pointer to `c.Opaque`, `c.Char` |
+| `R (*)(A)` | `CFn(fn(A) -> R)` |
+
+Integer sizes are those of 64-bit Linux (`long` is `i64`); another target is
+refused. What has no Crank form is left out, with a `// skipped NAME: reason`
+line in the output and the same on stderr: unions, bit fields, variable
+arguments, `static` or `inline` functions, `long double`, plain `char` by
+value, arrays with no length, and every function that needs one of these.
+`--match` takes a regular expression on the name; a type that a matched
+function needs comes along. The output starts with the header's path and SHA-256,
+the same for each project header it includes, the Clang version, the target,
+the flags and the pattern. `./crank bindgen --check FILE.crk` regenerates from
+what `FILE.crk` records and exits 1 with **E324** when the text differs. The
+recorded paths are relative to the folder of `FILE.crk`, so the check runs from
+anywhere and on any machine with the same layout.

@@ -8,6 +8,26 @@ pub type List(comptime T: Type) {
     storage: Buffer(T)
 }
 
+/// Example:
+///
+/// ```crk test
+/// import "core:owned_list"
+/// import "base:mem"
+///
+/// fn main() -> mem.Error!void {
+///     mut heap = system_allocator()
+///     mut items = try owned_list.new(i32, mut heap)
+///     try owned_list.push(mut items, 1)
+///     try owned_list.push(mut items, 2)
+///     try owned_list.push(mut items, 3)
+///     print(owned_list.swap_remove(mut items, 0), owned_list.len(mut items))
+///     print(owned_list.as_slice(ref items))
+/// }
+/// ```
+/// ```text
+/// 1 2
+/// [3, 2]
+/// ```
 // The list stays in allocator when it grows; elements keep their own allocators.
 // In an arena also an empty list takes a header, so new can fail there.
 export fn new(comptime T: Type, allocator: mut Allocator) -> mem.Error!List(T) {

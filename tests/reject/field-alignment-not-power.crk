@@ -1,0 +1,6 @@
+// expect: E350
+type Padded {
+    align(48) value: u64
+}
+
+fn main() -> i32 { return 0 }

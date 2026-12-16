@@ -15,6 +15,18 @@ pub error Error {
 // The types value accepts. Implement it for your own type to parse that too.
 pub trait Parse { fn from_text(text: []u8) -> Error!Self }
 
+/// Example:
+///
+/// ```crk test
+/// import "core:parse"
+///
+/// fn main() -> parse.Error!void {
+///     print(try parse.value(i32, "-42"), try parse.value(bool, "true"), try parse.value(f64, "2.5"))
+/// }
+/// ```
+/// ```text
+/// -42 true 2.5
+/// ```
 export fn value(comptime T: Type, text: []u8) -> Error!T where T: Parse {
     return Parse.from_text(T, text)
 }

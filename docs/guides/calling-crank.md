@@ -9,8 +9,8 @@ where the tool is installed.
 
 | Command | Files | Needs |
 | --- | --- | --- |
-| `crank build lib.crk --emit c --release -o out` | `module.c`, `module.h`, `module.d` | no C compiler |
-| `crank build lib.crk --native-artifact static --release -o out` | `libmodule.a`, `module.h`, `module.d` and the reports of a build | Clang |
+| `crank build lib.crk --emit c --release -o out` | `module.c`, `module.h`, `module.hpp`, `module.d` | no C compiler |
+| `crank build lib.crk --native-artifact static --release -o out` | `libmodule.a`, `module.h`, `module.hpp`, `module.d` and the reports of a build | Clang |
 
 - **`module.c` is C11 for GCC 13 or newer and for Clang**, with the GNU extensions that
   both accept under `-std=c11`. It needs no other file and no Crank library. Other
@@ -21,6 +21,27 @@ where the tool is installed.
 - **The exports in `module.h` are the interface.** `export extern "C" fn adler` is
   the C function `adler`. Every other name, the layout of the text and the runtime inside it may change with each
   compiler version: do not call them and do not patch the file.
+- **`module.hpp` is the same interface for C++23**, written beside `module.h` when the library has
+  exports. It includes `module.h` and adds a namespace named after the library: a slice is a
+  `std::span`, an export that can fail returns `std::expected` with an `enum class`, and the size,
+  alignment and field offsets of each record are checked with `static_assert`. Each declaration names
+  its `.crk` line in a comment; `module.h` holds no line numbers, so it changes only when the interface does.
+  An older standard is refused with `#error`. If an export or record has the name of the library, the
+  namespace gets a trailing underscore.
+- **`module_ctypes.py` is the same interface for Python**, written beside `module.so` by a native build
+  of a library with exports; `--emit c` does not write it, since it has no library to load. It needs only
+  the standard library: put its folder on `sys.path` and `import module_ctypes`.
+  - A record is a `ctypes.Structure`; its size, alignment and field offsets are asserted at import.
+    A pointer field is a `ctypes.POINTER` of its type and a C function field a `ctypes.CFUNCTYPE`.
+  - A slice takes `bytes`, a `bytearray`, a `memoryview`, a ctypes array or a sequence of values. A
+    `mut` slice is written in place, so it needs a writable buffer: `bytes` raises `TypeError`.
+  - An export that can fail returns its value or raises the class of its error enum, a subclass of
+    `CrankError` with `code`, `name` and the message as its text.
+  - `on_trap(hook)` gives the report of a failed check to `hook` as text before the process ends;
+    `on_trap(None)` restores stderr.
+  - C keeps types, enums and functions apart and a Python module does not: two of them with one name
+    fail the build with a message that names both. One with a name of the binding itself, such as
+    `ctypes`, or a Python keyword gets a trailing underscore: `ctypes_`.
 - Only the exports are global symbols, so two modules link into one program when
   their exports have different names. Two Crank libraries in one program need
   different library names, set with `--library-name`.
@@ -49,7 +70,7 @@ pointer and a count: `uint32_t adler(const uint8_t *data, size_t data_len);`.
 
 **`checksum.crk`**
 
-```crk
+```crk test
 export extern "C" fn adler(data: []u8) -> u32 {
     mut low: u32 = 1
     mut high: u32 = 0
@@ -96,6 +117,29 @@ out/module.c: checksum.crk
 
 ```sh
 make
+./app
+```
+
+## C++23
+
+**`main.cpp`**
+
+```cpp
+#include "module.hpp"
+#include <cstdio>
+#include <string_view>
+
+int main() {
+    std::string_view text = "Wikipedia";
+    auto bytes = std::span(reinterpret_cast<const uint8_t *>(text.data()), text.size());
+    std::printf("%08x\n", static_cast<unsigned>(checksum::adler(bytes)));
+}
+```
+
+```sh
+crank build checksum.crk --emit c --release -o out
+cc -std=c11 -O2 -c out/module.c -o module.o
+clang++ -std=c++23 -O2 -Iout main.cpp module.o -lm -o app
 ./app
 ```
 

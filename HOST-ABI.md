@@ -154,6 +154,56 @@ A Wasm instance is for one thread. Any number of threads may call a native libra
 at once; memory that one call can write must not be passed to another call that runs
 at the same time.
 
+## Component exports
+
+`crank build --target wasm --component` is a build mode of the same
+`export extern "C" fn`; there is no other syntax. Both Wasm backends then export
+the entry points of the component model's canonical ABI instead of the ones
+of "C exports", never both, and write two files beside `module.wasm`:
+`module.wit`, the exports as one world, `package crank:LIBRARY; world LIBRARY { ... }`,
+and `module.component.wasm`, a component that instantiates the core module and
+lifts each export under the names of `module.wit`. Both files and the entry
+points come from one description of the exports, and both backends write the
+same `module.wit`. The core module must import nothing.
+
+| Crank | WIT | Core values |
+|---|---|---|
+| `i8` to `u32`, `bool` | `s8` to `u32`, `bool` | i32 |
+| `i64`, `u64`, `usize` | `s64`, `u64`, `u64` | i64 |
+| `f32`, `f64` | the same | the same |
+| `[]T` | `list<T>` | i32 address, i32 count |
+| an `extern "C" type` with fields | `record` | its fields, one after another |
+| an error enum | `enum` | i32 case |
+| `E!T`, `E!void` | `result<T, E>`, `result<_, E>` | see below |
+
+Names are in kebab-case: `parse_number` is `parse-number`, `ParseError` is
+`parse-error`, `too_long` is `too-long`.
+
+- A result of more than one core value is written to memory of the guest and
+  its i32 address is the result. This holds for a record of more than one
+  number and for every `E!T`, also `E!void`: the case of the result and the
+  case of the enum are two values. The storage holds until the next call.
+- In a result the case is 0 for the value and 1 for the error, in one byte.
+  The case of the enum is the code of "C exports" minus 1.
+- A record and an enum are exported by the component as types of their own
+  name, and the functions refer to those exports.
+- A module with a list in a signature exports
+  `cabi_realloc: (i32 old, i32 old_size, i32 alignment, i32 size) -> i32` on the
+  allocator behind `crank_alloc`, so `--memory-limit` bounds it. The host asks
+  for the address of an empty list too; the answer is then the alignment, and
+  nothing frees it. `crank_alloc` and `crank_free` are not exported.
+- The entry point frees each list after the call, which keeps the argument
+  borrowed for the call as in "C exports".
+- There are no R012 checks: a component host passes no address but the one
+  that `cabi_realloc` returned, which traps instead of returning null.
+
+**E217**, reported only with `--component` and before anything is written,
+refuses what WIT cannot state: a `mut []T` parameter, an opaque type, a pointer
+or array field, a name with no kebab-case form or two names with the same one,
+more than 16 values in the parameters once records are spread out, and a list
+under `--profile freestanding`, which has no allocator. `--wasi` has no
+component form yet. The `LIBRARY_E_message` functions stay core exports only.
+
 ## JavaScript integration
 
 `instantiate(bytes, write, io)` in `runtime/js/wasm-runtime.mjs` accepts a text callback and
@@ -205,11 +255,13 @@ stack in `memory` still exports `trap_report`, for the one line below. In a Clan
 module the C stack is at the bottom of `memory`, so a stack that runs out traps
 instead of writing over the data, and the host can tell that trap from any other.
 
-An exhausted stack is the trap R011, `error[R011]: Stack overflow`, without a
-position. For the C or Direct Wasm stack in linear memory, `trap_report` returns
-that line. The engine's own call stack has no check in the module: the host maps
-the engine's error (`RangeError` in V8, `TrapCode.STACK_OVERFLOW` in Wasmtime)
-to R011.
+An exhausted stack is the trap R011, `error[R011]: Stack overflow`. For the C or
+Direct Wasm stack in linear memory, `trap_report` returns that line; a Direct
+Wasm module puts the position of the function that overflowed in front, as a
+native debug build does, and a Clang module gives no position. The engine's own
+call stack has no check in the module: the host maps the engine's error
+(`RangeError` in V8, `TrapCode.STACK_OVERFLOW` in Wasmtime) to R011, and places
+it with "Debug data" below when the module has it.
 
 `instantiate` in `runtime/js/wasm-runtime.mjs` does both. A call into the module throws a
 `WebAssembly.RuntimeError` whose `message` and `trapReport` are the line without
@@ -221,6 +273,41 @@ Freestanding modules and `--no-trap` builds have neither the export nor any sour
 path; a release module has no source path, and the export only for its stack. `--wasm-backend direct` accepts `--release` for this:
 it selects no other optimization. A driver that calls `direct_wasm.build` gets
 the reports of a debug module only with `trap_reports=True`.
+
+## Debug data
+
+A hosted Direct Wasm module built without `--release` has the custom sections
+`name` and `crank.places` after its data section, and `crank.lines` as well
+when it is built with `--line-table` (`build(line_table=True)`): the line
+table is opt-in, since it makes emission slower. None of them changes what
+the module does, and a host may ignore them.
+
+- `name`, the standard name section: the source name of each function of the
+  program (subsection 1) and of each parameter (subsection 2). Engines and
+  tools show these in place of `wasm-function[n]`. Other locals have no name:
+  the emitter reuses and merges them.
+- `crank.places`: a vector of `(function index, text)` in index order, the
+  index and the length of the text as unsigned LEB128, the text
+  `file:line:col` of the function's declaration in UTF-8. Functions the
+  compiler adds have no entry.
+
+- `crank.lines`, with `--line-table` only: a vector of file names, then a vector of
+  `(offset step, file, line)`, all unsigned LEB128. An entry is the first
+  instruction of a statement; its offset in the module is the sum of the steps
+  up to it, `file` is one more than the index of its file, and `line` its
+  line. The start of every function body is an entry with file 0, which has no
+  line. The line of an offset is that of the last entry at or before it.
+
+`instantiate` reads `crank.places` when the engine's stack runs out: R011 gets
+the place of the innermost function on the engine's stack trace that has one.
+It reads `crank.lines`, where the module has it, for a trap that has no report, such as a memory fault:
+the engine names the offset of each frame (`wasm-function[n]:0x...`), and the
+`message` becomes `file:line: ` and the engine's own message, with the line of
+the innermost frame that has one. Such a trap still has no `trapReport` and no
+code.
+
+Release, freestanding and `--no-trap` modules have none of the sections and no
+source name. Clang Wasm modules have none.
 
 ## Input ownership and resource limits
 

@@ -1,0 +1,6 @@
+// expect: E103
+// An instant orders with an instant only.
+fn main() -> task.Error!void {
+    let clock = time.test_clock()
+    print(time.now(clock) < time.from_nanos(1))
+}

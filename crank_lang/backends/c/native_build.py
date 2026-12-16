@@ -21,6 +21,7 @@ import shutil
 from subprocess import TimeoutExpired
 from tempfile import NamedTemporaryFile
 import threading
+from crank_lang.backends.shared.build_files import digest_file, write_atomic
 
 
 FORMAT = "unified.native-objects.v1"
@@ -70,28 +71,8 @@ def elf_host():
     return platform.system() not in {"Darwin", "Windows"}
 
 
-def digest_file(path):
-    digest = sha256()
-    with Path(path).open("rb") as stream:
-        for block in iter(lambda: stream.read(1024 * 1024), b""):
-            digest.update(block)
-    return digest.hexdigest()
-
-
 def content_key(value):
     return sha256(json.dumps(value, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-
-
-def write_atomic(path, text):
-    """Publish complete text; readers never observe a partial cache receipt."""
-    with NamedTemporaryFile(dir=path.parent, mode="w", delete=False) as stream:
-        temporary = Path(stream.name)
-        try:
-            stream.write(text)
-            stream.close()
-            temporary.replace(path)
-        finally:
-            temporary.unlink(missing_ok=True)
 
 
 def tool_identity(compiler):
@@ -335,7 +316,7 @@ def build_objects(emitter, output, command, *, cache_output=None, link_options=(
     # The folder of the build stays out of objects, so equal sources give equal files anywhere.
     # A prefix map would also rewrite the source paths that a debug build names for debuggers.
     # The caller chose -fPIE for a build that links only a program (Hardening.compile_options).
-    command = [*command, *([] if "-fPIE" in command else ["-fPIC"]), DEBUG_FOLDER]
+    command = [*command, *([] if "-fPIE" in command or "-fPIC" in command else ["-fPIC"]), DEBUG_FOLDER]
     header_text = ("#ifdef UNI_NATIVE_RUNTIME\n"
                    '#define UNI_RUNTIME_STORAGE __attribute__((visibility("hidden")))\n'
                    '#else\n#define UNI_RUNTIME_STORAGE extern __attribute__((visibility("hidden")))\n'
@@ -359,6 +340,7 @@ def build_objects(emitter, output, command, *, cache_output=None, link_options=(
                                            "binary": digest_file(linker.resolve())}
         with phase("native tool identity"):
             compiler_identity = pending_identity.result()
+    emitter.native_tool = compiler_identity  # build.json names the Clang of this build
     base = {"format": FORMAT, "command": command, "tool": compiler_identity,
             "link": link_identity, "dependencies": dependencies}
     include = f'#include "{header.name}"\n'

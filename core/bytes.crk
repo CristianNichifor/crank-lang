@@ -5,9 +5,6 @@ module core.bytes
 import "base:iter"
 import "core:option"
 
-const LOW_BITS: u64 = 72340172838076673
-const HIGH_BITS: u64 = 9259542123273814144
-
 fn is_digit(value: u8) -> bool {
     return value >= 48 and value <= 57
 }
@@ -34,35 +31,14 @@ export fn inspect(data: []u8) -> Statistics {
     return Statistics { bytes: data.len, lines, digits, checksum }
 }
 
-// The first position of byte at or after from; data.len when there is none.
-fn scan(data: []u8, byte: u8, from: usize) -> usize {
-    let count = data.len
-    mut at = from
-    // Eight bytes at a time: a byte of hits has its high bit set where the word
-    // holds byte. Bits above the first hit may be false, so the lowest counts.
-    if count >= 8 {
-        let last = count - 8
-        let pattern = byte as u64 * LOW_BITS
-        while at <= last {
-            let word = load_le(data, u64, at) ^ pattern
-            let hits = int.wrapping_sub(word, LOW_BITS) & (word ^ int.max_value(u64)) & HIGH_BITS
-            if hits != 0 { return at + (int.trailing_zeros(hits) >> 3) as usize }
-            at += 8
-        }
-    }
-    while at < count {
-        if data[at] == byte { return at }
-        at += 1
-    }
-    return count
-}
-
 // The first position of byte.
 export fn index_of(data: []u8, byte: u8) -> option.Option(usize) { return index_of_from(data, byte, 0) }
 
 // The first position of byte at or after from; none when from is past the end.
+// bytes_find gives data.len when there is none: memchr natively, eight bytes at a
+// time on Wasm.
 export fn index_of_from(data: []u8, byte: u8, from: usize) -> option.Option(usize) {
-    let at = scan(data, byte, from)
+    let at = bytes_find(data, byte, from)
     if at >= data.len { return option.Option(usize).None }
     return option.Option(usize).Some(at)
 }
@@ -99,15 +75,35 @@ export fn write_be(comptime T: Type, data: mut []u8, at: usize, value: T) { stor
 pub type Split { data: []u8, separator: u8 }
 pub type Part { start: usize, end: usize }
 
+/// Example:
+///
+/// ```crk test
+/// import "core:bytes"
+///
+/// fn main() {
+///     let line: []u8 = "left,middle,right"
+///     let fields = bytes.split(line, ',')
+///     for field in fields { print(field.len) }
+///     print(bytes.starts_with(line, "left"), bytes.ends_with(line, "left"))
+///     print(bytes.read_le(u16, [3]u8 {1, 2, 3}, 1))
+/// }
+/// ```
+/// ```text
+/// 4
+/// 6
+/// 5
+/// true false
+/// 770
+/// ```
 export fn split(data: []u8, separator: u8) -> Split { return Split { data, separator } }
 
 impl iter.Iter for Split {
-    fn start(self: ref Split) -> Part { return Part { start: 0, end: scan(self.data, self.separator, 0) } }
+    fn start(self: ref Split) -> Part { return Part { start: 0, end: bytes_find(self.data, self.separator, 0) } }
     fn has_item(self: ref Split, cursor: Part) -> bool { return cursor.start <= self.data.len }
     fn item(self: ref Split, cursor: Part) -> []u8 { return self.data[cursor.start..cursor.end] }
     fn advance(self: ref Split, cursor: Part) -> Part {
         let start = cursor.end + 1
-        return Part { start, end: scan(self.data, self.separator, start) }
+        return Part { start, end: bytes_find(self.data, self.separator, start) }
     }
 }
 

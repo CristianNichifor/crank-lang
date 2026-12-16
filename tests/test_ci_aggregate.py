@@ -243,7 +243,7 @@ class AggregateReceiptTests(unittest.TestCase):
              'from scripts.ci_aggregate import expected_wasmtime_schedule as f; '
              'x=f(); print(len(x)); print(sum(len(v) for v in x.values()))'],
             cwd=worktree, capture_output=True, text=True, check=True)
-        self.assertEqual(probe.stdout.splitlines(), ['48', '298'])
+        self.assertEqual(probe.stdout.splitlines(), ['50', '310'])
 
 
 if __name__ == '__main__':

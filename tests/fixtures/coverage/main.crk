@@ -1,0 +1,18 @@
+import helper.{sign}
+
+fn grade(score: i64) -> i64 {
+    if score > 50 {
+        return 1
+    } else {
+        return 2
+    }
+}
+
+fn main() {
+    print(grade(60))
+}
+
+test "passing grade" {
+    assert(grade(60) == 1)
+    assert(sign(5) == 1)
+}

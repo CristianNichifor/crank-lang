@@ -144,6 +144,7 @@ def compile_text(path, text, *, imported=False):
 
     class Direct(DirectWasmBackend):
         def trap(self, node, code, message): return super().trap(None, code, message)
+        def place(self, fn): return "SITE"  # a debug module says where each function starts, which a rewrite moves
 
     def own(node):
         return not node.token.file or Path(node.token.file).resolve() == path

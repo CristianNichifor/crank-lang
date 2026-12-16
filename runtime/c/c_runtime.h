@@ -1,4 +1,193 @@
 /* The small platform runtime. No allocator is used by fixed-size values. */
+#if defined(_MSC_VER) && !defined(__clang__)
+/* MSVC (/std:c11, which also turns on the conforming preprocessor): the GNU
+   spellings used below and in the emitted C, mapped once here so that GCC and
+   Clang still compile the text they always did. No pthread there yet, so a
+   program runs its tasks on the calling thread. */
+#define UNI_MSVC 1
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <math.h>
+#include <malloc.h>
+#include <intrin.h>
+#undef UNI_THREADS
+#define UNI_THREADS 0
+#define __INT8_TYPE__ int8_t
+#define __UINT8_TYPE__ uint8_t
+#define __INT16_TYPE__ int16_t
+#define __UINT16_TYPE__ uint16_t
+#define __INT32_TYPE__ int32_t
+#define __UINT32_TYPE__ uint32_t
+#define __INT64_TYPE__ int64_t
+#define __UINT64_TYPE__ uint64_t
+#define __SIZE_TYPE__ size_t
+#define _Thread_local __declspec(thread)
+/* Each name of an attribute list becomes its __declspec, where it has one. */
+#define __attribute__(list) UNI_MSVC_ATTRIBUTES list
+#define UNI_MSVC_ATTRIBUTES(...) UNI_MSVC_PICK(__VA_ARGS__, UNI_MSVC_A4, UNI_MSVC_A3, UNI_MSVC_A2, UNI_MSVC_A1, 0)(__VA_ARGS__)
+#define UNI_MSVC_PICK(a, b, c, d, name, ...) name
+#define UNI_MSVC_A1(a) UNI_MSVC_ATTRIBUTE_##a
+#define UNI_MSVC_A2(a, b) UNI_MSVC_ATTRIBUTE_##a UNI_MSVC_ATTRIBUTE_##b
+#define UNI_MSVC_A3(a, b, c) UNI_MSVC_ATTRIBUTE_##a UNI_MSVC_ATTRIBUTE_##b UNI_MSVC_ATTRIBUTE_##c
+#define UNI_MSVC_A4(a, b, c, d) UNI_MSVC_ATTRIBUTE_##a UNI_MSVC_ATTRIBUTE_##b UNI_MSVC_ATTRIBUTE_##c UNI_MSVC_ATTRIBUTE_##d
+#define UNI_MSVC_ATTRIBUTE_unused
+#define UNI_MSVC_ATTRIBUTE_used
+#define UNI_MSVC_ATTRIBUTE_cold
+/* Not __forceinline: beside the inline that is already there it is warning C4141. */
+#define UNI_MSVC_ATTRIBUTE_always_inline
+#define UNI_MSVC_ATTRIBUTE_noinline __declspec(noinline)
+#define UNI_MSVC_ATTRIBUTE_noreturn __declspec(noreturn)
+#define UNI_MSVC_ATTRIBUTE_weak __declspec(selectany)
+#define UNI_MSVC_ATTRIBUTE_aligned(bytes) __declspec(align(bytes))
+#define UNI_MSVC_ATTRIBUTE_visibility(name)
+#define UNI_MSVC_ATTRIBUTE_section(name)
+#define UNI_MSVC_ATTRIBUTE_target(name)
+#define __builtin_memcpy memcpy
+#define __builtin_memmove memmove
+#define __builtin_offsetof offsetof
+#define __builtin_sqrt sqrt
+#define __builtin_sqrtf sqrtf
+#define __builtin_trunc trunc
+#define __builtin_trap() __fastfail(7)
+#define __builtin_unreachable() __assume(0)
+#define __builtin_bswap16 _byteswap_ushort
+#define __builtin_bswap32 _byteswap_ulong
+#define __builtin_bswap64 _byteswap_uint64
+#define __builtin_clz uni_msvc_clz
+#define __builtin_ctz uni_msvc_ctz
+#define __builtin_clzll uni_msvc_clzll
+#define __builtin_ctzll uni_msvc_ctzll
+#define __builtin_popcount uni_msvc_popcount
+#define __builtin_popcountll uni_msvc_popcountll
+#define __builtin_alloca_with_align(size, bits) \
+    ((void *)(((uintptr_t)_alloca((size) + (bits) / 8) + (bits) / 8 - 1) & ~(uintptr_t)((bits) / 8 - 1)))
+/* As the builtins, 0 is not a valid argument of the four scans. */
+static inline int uni_msvc_clz(unsigned int x) { unsigned long at; _BitScanReverse(&at, x); return 31 - (int)at; }
+static inline int uni_msvc_ctz(unsigned int x) { unsigned long at; _BitScanForward(&at, x); return (int)at; }
+static inline int uni_msvc_clzll(unsigned long long x) {
+    unsigned int high = (unsigned int)(x >> 32);
+    return high ? uni_msvc_clz(high) : 32 + uni_msvc_clz((unsigned int)x);
+}
+static inline int uni_msvc_ctzll(unsigned long long x) {
+    unsigned int low = (unsigned int)x;
+    return low ? uni_msvc_ctz(low) : 32 + uni_msvc_ctz((unsigned int)(x >> 32));
+}
+static inline int uni_msvc_popcountll(unsigned long long x) {
+    x -= (x >> 1) & 0x5555555555555555ULL;
+    x = (x & 0x3333333333333333ULL) + ((x >> 2) & 0x3333333333333333ULL);
+    x = (x + (x >> 4)) & 0x0f0f0f0f0f0f0f0fULL;
+    return (int)((x * 0x0101010101010101ULL) >> 56);
+}
+static inline int uni_msvc_popcount(unsigned int x) { return uni_msvc_popcountll(x); }
+/* The high and low halves of a * b, without the 128-bit type. */
+static inline unsigned long long uni_msvc_mul_wide(unsigned long long a, unsigned long long b, unsigned long long *high) {
+    unsigned long long a0 = (unsigned int)a, a1 = a >> 32, b0 = (unsigned int)b, b1 = b >> 32;
+    unsigned long long low = a0 * b0, first = a1 * b0 + (low >> 32), second = a0 * b1 + (unsigned int)first;
+    *high = a1 * b1 + (first >> 32) + (second >> 32);
+    return (second << 32) | (unsigned int)low;
+}
+/* base:atomic cells. Every order is the full barrier of the Interlocked
+   intrinsics; a load is a plain read, which is atomic for an aligned cell. */
+#define __ATOMIC_RELAXED 0
+#define __ATOMIC_CONSUME 1
+#define __ATOMIC_ACQUIRE 2
+#define __ATOMIC_RELEASE 3
+#define __ATOMIC_ACQ_REL 4
+#define __ATOMIC_SEQ_CST 5
+#define UNI_MSVC_ATOMIC(name, type, raw, suffix) \
+    static inline type uni_msvc_swap_##name(type *cell, type value) { \
+        return (type)_InterlockedExchange##suffix((raw volatile *)cell, (raw)value); } \
+    static inline type uni_msvc_fetch_add_##name(type *cell, type value) { \
+        return (type)_InterlockedExchangeAdd##suffix((raw volatile *)cell, (raw)value); } \
+    static inline _Bool uni_msvc_exchange_##name(type *cell, type *expected, type desired) { \
+        type seen = (type)_InterlockedCompareExchange##suffix((raw volatile *)cell, (raw)desired, (raw)*expected); \
+        _Bool same = seen == *expected; *expected = seen; return same; } \
+    static inline type uni_msvc_fetch_and_##name(type *cell, type value) { \
+        return (type)_InterlockedAnd##suffix((raw volatile *)cell, (raw)value); } \
+    static inline type uni_msvc_fetch_or_##name(type *cell, type value) { \
+        return (type)_InterlockedOr##suffix((raw volatile *)cell, (raw)value); }
+UNI_MSVC_ATOMIC(i8, signed char, char, 8)
+UNI_MSVC_ATOMIC(u8, unsigned char, char, 8)
+UNI_MSVC_ATOMIC(i16, short, short, 16)
+UNI_MSVC_ATOMIC(u16, unsigned short, short, 16)
+UNI_MSVC_ATOMIC(i32, int, long, )
+UNI_MSVC_ATOMIC(u32, unsigned int, long, )
+UNI_MSVC_ATOMIC(i64, long long, __int64, 64)
+UNI_MSVC_ATOMIC(u64, unsigned long long, __int64, 64)
+static inline void *uni_msvc_swap_pointer(void *cell, void *value) { return _InterlockedExchangePointer((void *volatile *)cell, value); }
+#define UNI_MSVC_ATOMIC_CHOICE(operation, cell) _Generic(*(cell), \
+    signed char: uni_msvc_##operation##_i8, unsigned char: uni_msvc_##operation##_u8, \
+    short: uni_msvc_##operation##_i16, unsigned short: uni_msvc_##operation##_u16, \
+    int: uni_msvc_##operation##_i32, unsigned int: uni_msvc_##operation##_u32, \
+    long long: uni_msvc_##operation##_i64, unsigned long long: uni_msvc_##operation##_u64
+#define __atomic_load_n(cell, order) (*(cell))
+#define __atomic_exchange_n(cell, value, order) UNI_MSVC_ATOMIC_CHOICE(swap, cell), default: uni_msvc_swap_pointer)((cell), (value))
+#define __atomic_store_n(cell, value, order) ((void)__atomic_exchange_n(cell, value, order))
+#define __atomic_fetch_add(cell, value, order) UNI_MSVC_ATOMIC_CHOICE(fetch_add, cell))((cell), (value))
+#define __atomic_fetch_sub(cell, value, order) __atomic_fetch_add(cell, 0 - (value), order)
+#define __atomic_add_fetch(cell, value, order) (__atomic_fetch_add(cell, value, order) + (value))
+#define __atomic_sub_fetch(cell, value, order) (__atomic_fetch_sub(cell, value, order) - (value))
+#define __atomic_fetch_and(cell, value, order) UNI_MSVC_ATOMIC_CHOICE(fetch_and, cell))((cell), (value))
+#define __atomic_fetch_or(cell, value, order) UNI_MSVC_ATOMIC_CHOICE(fetch_or, cell))((cell), (value))
+/* The flag is one byte, as GCC has it. */
+#define __atomic_test_and_set(flag, order) (_InterlockedExchange8((char volatile *)(flag), 1) != 0)
+#define __atomic_clear(flag, order) ((void)_InterlockedExchange8((char volatile *)(flag), 0))
+#define __atomic_compare_exchange_n(cell, expected, desired, weak, success, failure) \
+    UNI_MSVC_ATOMIC_CHOICE(exchange, cell))((cell), (expected), (desired))
+/* __builtin_add_overflow and the like. As there, the operands may have any
+   integer types: the result is exact, as a sign and a size, and overflows when
+   the type of the result cannot hold it. Each operand is named three times,
+   so it must have no effect of its own; the emitted C passes values. */
+typedef struct { unsigned long long size; _Bool negative, beyond; } uni_msvc_exact;
+static inline uni_msvc_exact uni_msvc_exact_add(_Bool a_negative, unsigned long long a, _Bool b_negative, unsigned long long b) {
+    uni_msvc_exact r = {0, 0, 0};
+    if (a_negative == b_negative) { r.size = a + b; r.beyond = r.size < a; r.negative = a_negative && (r.size || r.beyond); }
+    else if (a >= b) { r.size = a - b; r.negative = a_negative && r.size; }
+    else { r.size = b - a; r.negative = b_negative; }
+    return r;
+}
+static inline uni_msvc_exact uni_msvc_exact_sub(_Bool a_negative, unsigned long long a, _Bool b_negative, unsigned long long b) {
+    return uni_msvc_exact_add(a_negative, a, !b_negative, b);
+}
+static inline uni_msvc_exact uni_msvc_exact_mul(_Bool a_negative, unsigned long long a, _Bool b_negative, unsigned long long b) {
+    uni_msvc_exact r = {0, 0, 0}; unsigned long long high;
+    r.size = uni_msvc_mul_wide(a, b, &high); r.beyond = high != 0;
+    r.negative = a_negative != b_negative && (r.size || r.beyond);
+    return r;
+}
+/* The wrapped result, and whether the exact one is out of the range of bits. */
+#define UNI_MSVC_STORE(name, type, bits, is_signed) \
+    static inline _Bool uni_msvc_store_##name(uni_msvc_exact r, type *out) { \
+        *out = (type)(r.negative ? 0 - r.size : r.size); \
+        if (r.beyond) return 1; \
+        if (is_signed) return r.size > (~0ULL >> (65 - (bits))) + r.negative; \
+        return r.negative || r.size > ~0ULL >> (64 - (bits)); }
+UNI_MSVC_STORE(i8, signed char, 8, 1)
+UNI_MSVC_STORE(u8, unsigned char, 8, 0)
+UNI_MSVC_STORE(i16, short, 16, 1)
+UNI_MSVC_STORE(u16, unsigned short, 16, 0)
+UNI_MSVC_STORE(i32, int, 32, 1)
+UNI_MSVC_STORE(u32, unsigned int, 32, 0)
+/* long is its own type, 32 bits wide on Windows. */
+UNI_MSVC_STORE(long, long, (int)(8 * sizeof(long)), 1)
+UNI_MSVC_STORE(ulong, unsigned long, (int)(8 * sizeof(long)), 0)
+UNI_MSVC_STORE(i64, long long, 64, 1)
+UNI_MSVC_STORE(u64, unsigned long long, 64, 0)
+#define UNI_MSVC_SIZE(x) ((x) < 0 ? 0 - (unsigned long long)(x) : (unsigned long long)(x))
+#define UNI_MSVC_OVERFLOW(operation, a, b, out) _Generic(*(out), \
+    signed char: uni_msvc_store_i8, unsigned char: uni_msvc_store_u8, \
+    short: uni_msvc_store_i16, unsigned short: uni_msvc_store_u16, \
+    int: uni_msvc_store_i32, unsigned int: uni_msvc_store_u32, \
+    long: uni_msvc_store_long, unsigned long: uni_msvc_store_ulong, \
+    long long: uni_msvc_store_i64, unsigned long long: uni_msvc_store_u64)( \
+        uni_msvc_exact_##operation((a) < 0, UNI_MSVC_SIZE(a), (b) < 0, UNI_MSVC_SIZE(b)), (out))
+#define __builtin_add_overflow(a, b, out) UNI_MSVC_OVERFLOW(add, a, b, out)
+#define __builtin_sub_overflow(a, b, out) UNI_MSVC_OVERFLOW(sub, a, b, out)
+#define __builtin_mul_overflow(a, b, out) UNI_MSVC_OVERFLOW(mul, a, b, out)
+#endif
 #ifndef UNI_RUNTIME_STORAGE
 #define UNI_RUNTIME_STORAGE static
 #endif
@@ -82,6 +271,35 @@ __attribute__((weak, visibility("hidden"))) void uni_watch_worker(void *memory, 
 #define UNI_PLACED
 #define UNI_PLACE(name, place)
 #endif
+/* bytes_find: the first position of byte at or after from, or length when there
+   is none. One memchr where a C library is linked; Wasm and a freestanding
+   object link none and search eight bytes at a time, as Direct Wasm does. */
+static __attribute__((unused)) uni_u64 uni_find(const uni_u8 *data, uni_u64 length, uni_u8 byte, uni_u64 from) {
+#if !defined(__wasm__) && !defined(UNI_FREESTANDING)
+    if (from >= length) return length;
+    const uni_u8 *hit = __builtin_memchr(data + from, byte, (__SIZE_TYPE__)(length - from));
+    return hit ? (uni_u64)(hit - data) : length;
+#else
+    uni_u64 at = from;
+    if (length >= 8) {
+        /* A byte of hits has its high bit set where the word holds byte. Bits
+           above the first hit may be false, so the lowest counts. */
+        uni_u64 pattern = byte * 0x0101010101010101ULL;
+        for (uni_u64 last = length - 8; at <= last; at += 8) {
+            uni_u64 word;
+            __builtin_memcpy(&word, data + at, 8);
+            #if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+            word = __builtin_bswap64(word);
+            #endif
+            word ^= pattern;
+            uni_u64 hits = (word - 0x0101010101010101ULL) & ~word & 0x8080808080808080ULL;
+            if (hits) return at + ((uni_u64)__builtin_ctzll(hits) >> 3);
+        }
+    }
+    for (; at < length; ++at) if (data[at] == byte) return at;
+    return length;
+#endif
+}
 #if !defined(UNI_THREADS) || defined(__wasm__)
 #undef UNI_THREADS
 #define UNI_THREADS 0
@@ -287,6 +505,24 @@ typedef struct { uni_u64 value; uni_u64 failed; } uni_ires;
 #define UNI_CPACK(T, x) __extension__ ({ T uni_r = (x); (uni_u64)uni_r.failed << 32 | (uni_u32)uni_r.value; })
 #define UNI_CUNPACK(T, V, x) __extension__ ({ uni_u64 uni_i = (x); \
     (T){.failed = (uni_u32)(uni_i >> 32), .value = (V)uni_i}; })
+#endif
+#ifdef UNI_MSVC
+/* MSVC has neither the empty asm nor statement expressions, so an E!T result
+   with a small value stays the struct it is, as an E!void result does. */
+#undef UNI_FAILURE_PATH
+#define UNI_FAILURE_PATH() ((void)0)
+#undef UNI_LOOP_END
+#define UNI_LOOP_END(n) ((void)0)
+#undef UNI_CRES
+#define UNI_CRES(T) T
+#undef UNI_CPACK
+#define UNI_CPACK(T, x) (x)
+#undef UNI_CUNPACK
+#define UNI_CUNPACK(T, V, x) (x)
+#undef UNI_EJOIN
+#define UNI_EJOIN(r) ((void)0)
+#undef UNI_CJOIN
+#define UNI_CJOIN(r) ((void)0)
 #endif
 
 /* UNI_FLOAT_FORMATTER: the C backend puts c_pow5_tables.h and c_float_ryu.h here when the program prints a float. */

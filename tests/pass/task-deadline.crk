@@ -11,7 +11,7 @@ fn expired_now(clock: time.Clock) -> task.Error!i64 {
     mut total: i64 = 0
     try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
         let cancel = task.cancel_token(tasks)
-        time.cancel_after(tasks, clock, 0)
+        time.cancel_after(tasks, clock, time.from_nanos(0))
         try task.check(cancel)
         total = 99
     }
@@ -20,7 +20,7 @@ fn expired_now(clock: time.Clock) -> task.Error!i64 {
 fn spawn_after_expiry(clock: time.Clock) -> task.Error!i64 {
     mut total: i64 = 0
     try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
-        time.cancel_after(tasks, clock, 0)
+        time.cancel_after(tasks, clock, time.from_nanos(0))
         let a = try spawn tasks, plain(1)
         total = task.join(move a) catch -5
     }
@@ -29,7 +29,7 @@ fn spawn_after_expiry(clock: time.Clock) -> task.Error!i64 {
 fn generous(clock: time.Clock) -> task.Error!i64 {
     mut total: i64 = 0
     try task_scope tasks = task.scope(task.sequential(), task.Policy.fail_fast) {
-        time.cancel_after(tasks, clock, 1000000000000)
+        time.cancel_after(tasks, clock, time.from_nanos(1000000000000))
         let cancel = task.cancel_token(tasks)
         let a = try spawn tasks, work(5, cancel)
         let b = try spawn tasks, plain(2)
@@ -39,7 +39,7 @@ fn generous(clock: time.Clock) -> task.Error!i64 {
 }
 fn main(host: Host) -> task.Error!void {
     let test = time.test_clock()
-    print(time.now(test))
+    print(time.as_nanos(time.now(test) - time.now(test)))
     print(expired_now(test) catch -1)
     print(spawn_after_expiry(test) catch -2)
     print(try generous(test))

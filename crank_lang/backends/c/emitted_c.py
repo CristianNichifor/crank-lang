@@ -209,7 +209,7 @@ class CEmissionSession:
             self.close()
             raise
 
-    def _emit(self, entry, *, profile, snapshot_mode, _allow_parser_replay=False, watch_stack=False):
+    def _emit(self, entry, *, profile, snapshot_mode, _allow_parser_replay=False):
         from crank_lang.backends.c.backend import CBackend
         with self._guard_runtime():
             functions = self._functions
@@ -231,8 +231,6 @@ class CEmissionSession:
                     backend._initialize(stage.ir, profile=profile,
                                         _function_emission_reuse=transaction,
                                         _producer_owned=True)
-                # A hosted native build watches the stack as backend.build does.
-                backend.watch_stack = watch_stack and ("main" in stage.ir.functions or bool(stage.ir.tests))
                 with phase("C emission"):
                     source, manifest = backend.generate()
             except BaseException:
@@ -329,7 +327,7 @@ class CEmissionSession:
                                      _allow_parser_replay=True)
 
     def build(self, entry, output, *, native_artifact, optimize=False,
-              native_lto="none", target_cpu=None):
+              native_lto="none", target_cpu=None, build_facts=None):
         """Build hosted native artifacts while keeping the emitter private.
 
         This entry is intended for repeated builds in one strict-bootstrap
@@ -339,14 +337,16 @@ class CEmissionSession:
         if native_artifact not in {"exe", "shared", "both"}:
             raise ValueError("native_artifact must be exe, shared, or both")
         stage, backend, source, manifest, transaction = self._emit(
-            entry, profile="hosted", snapshot_mode=_SnapshotMode.OMIT, watch_stack=True)
+            entry, profile="hosted", snapshot_mode=_SnapshotMode.OMIT)
         from crank_lang.backends.c.backend import _build_emitted_native
         with self._guard_runtime():
             artifacts, native_objects_reused = _build_emitted_native(
                 backend, source, manifest, output,
                 native_artifact=native_artifact, optimize=optimize,
                 native_lto=native_lto, target_cpu=target_cpu,
+                build_facts=optimize if build_facts is None else build_facts,
                 source_inputs=getattr(stage.ir, "source_inputs", None),
+                input_roots=(getattr(stage.ir, "source_folder", None), getattr(stage.ir, "source_collections", ())),
                 validate_runtime=self._functions._validate)
         self._commit_emission(transaction, stage.entries)
         return CEmissionBuild(tuple(artifacts), manifest,

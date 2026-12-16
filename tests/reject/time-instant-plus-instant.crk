@@ -1,0 +1,7 @@
+// expect: E103
+// Two instants have no sum; only their difference is a span.
+fn main() -> task.Error!void {
+    let clock = time.test_clock()
+    let now = time.now(clock)
+    print(now + now == now)
+}

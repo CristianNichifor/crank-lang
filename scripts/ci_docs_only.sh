@@ -5,7 +5,8 @@
 # and the full workflow runs. Needs a checkout of the pull-request merge commit
 # with at least its first parent (fetch-depth: 2).
 #
-# SPEC.md counts as documentation: no test, benchmark or script reads it.
+# SPEC.md counts as documentation: only its examples are read, and the job that
+# runs this script runs them (crank test --docs).
 set -euo pipefail
 
 docs_only=false

@@ -27,6 +27,23 @@ fn all_ascii(bytes: []u8) -> bool {
     return true
 }
 
+/// Example:
+///
+/// ```crk test
+/// import "core:utf8"
+///
+/// fn valid(bytes: []u8) -> bool {
+///     utf8.validate(bytes) catch |e| { return false }
+///     return true
+/// }
+///
+/// fn main() {
+///     print(valid([2]u8 {195, 169}), valid([1]u8 {255}))
+/// }
+/// ```
+/// ```text
+/// true false
+/// ```
 export fn validate(bytes: []u8) -> Error!void {
     if all_ascii(bytes) { return }
     mut index: usize = 0

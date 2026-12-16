@@ -1,0 +1,93 @@
+enum Op { Add, Sub, Mul, Neg(i32), Halt, Nop }
+
+enum Slot(comptime T: Type) { Empty, Gone, Full(T) }
+
+enum Owned { Blank, Unused, Text(Buffer(u8)) }
+
+fn weight(op: Op) -> i32 {
+    match op {
+        Op.Add, Op.Sub { return 1 }
+        Op.Neg(n) { return n }
+        Op.Mul { return 3 }
+        Op.Halt, Op.Nop { return 9 }
+    }
+}
+
+fn kind(op: Op) -> i32 {
+    match op {
+        Op.Halt, Op.Nop, Op.Mul { return 4 }
+        _ { return 5 }
+    }
+}
+
+fn filled(slot: Slot(i32)) -> i32 {
+    match slot {
+        Slot.Full(value) { return value }
+        Slot.Empty, Slot.Gone { return -1 }
+    }
+}
+
+fn size(owned: Owned) -> usize {
+    match borrow owned {
+        Owned.Blank, Owned.Unused { return 0 }
+        Owned.Text(text) { return text.len }
+    }
+}
+
+fn digit_kind(byte: u8) -> i32 {
+    match byte {
+        '0', '1' { return 1 }
+        '2'..='7', '9' { return 2 }
+        '8' { return 3 }
+        'a'..='f', 'A'..='F' { return 4 }
+        _ { return 0 }
+    }
+}
+
+fn spread(value: i32) -> i32 {
+    match value {
+        -2147483648..=-1, 0 { return 0 }
+        1, 3, 5, 7..=9 { return 1 }
+        _ { return 2 }
+    }
+}
+
+fn either(flag: bool) -> i32 {
+    match flag {
+        true, false { return 6 }
+    }
+}
+
+fn main() {
+    assert_eq(weight(Op.Add), 1)
+    assert_eq(weight(Op.Sub), 1)
+    assert_eq(weight(Op.Mul), 3)
+    assert_eq(weight(Op.Neg(5)), 5)
+    assert_eq(weight(Op.Halt), 9)
+    assert_eq(weight(Op.Nop), 9)
+    assert_eq(kind(Op.Nop), 4)
+    assert_eq(kind(Op.Mul), 4)
+    assert_eq(kind(Op.Add), 5)
+    assert_eq(kind(Op.Neg(1)), 5)
+    assert_eq(filled(Slot.Full(8)), 8)
+    assert_eq(filled(Slot.Empty), -1)
+    assert_eq(filled(Slot.Gone), -1)
+    assert_eq(size(Owned.Blank), 0)
+    assert_eq(size(Owned.Unused), 0)
+    assert_eq(digit_kind('0'), 1)
+    assert_eq(digit_kind('1'), 1)
+    assert_eq(digit_kind('5'), 2)
+    assert_eq(digit_kind('9'), 2)
+    assert_eq(digit_kind('8'), 3)
+    assert_eq(digit_kind('c'), 4)
+    assert_eq(digit_kind('E'), 4)
+    assert_eq(digit_kind('z'), 0)
+    assert_eq(spread(-4), 0)
+    assert_eq(spread(0), 0)
+    assert_eq(spread(3), 1)
+    assert_eq(spread(8), 1)
+    assert_eq(spread(4), 2)
+    assert_eq(spread(10), 2)
+    assert_eq(either(false), 6)
+    print(weight(Op.Nop) + kind(Op.Sub) * 10 + digit_kind('B') * 100 + spread(9) * 1000 + filled(Slot.Gone))
+}

@@ -394,7 +394,8 @@ def _record_layouts(ir):
             if frozen_type is _UNSUPPORTED:
                 invalid = True
                 break
-            fields.append((field.kind, field.value, frozen_type))
+            alignment = field.attrs.get('align')
+            fields.append((field.kind, field.value, frozen_type) + ((('align', alignment),) if alignment else ()))
         if invalid:
             continue
         display = node.attrs.get('display_name')

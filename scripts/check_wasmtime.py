@@ -134,7 +134,8 @@ export extern "C" fn at(i: usize) -> i32 {
 export extern "C" fn ok() -> i32 { return 7 }
 """
 
-GROUPS = ('growable', 'bounded', 'bounded-oom', 'foundation', 'fixed-region', 'readonly', 'trap', 'wasi-files', 'showcase')
+GROUPS = ('growable', 'bounded', 'bounded-oom', 'foundation', 'fixed-region', 'readonly', 'trap', 'wasi-files', 'showcase',
+          'component')
 SAMPLE = b'entries 5 section-bytes 20 key-bytes 27 value-bytes 34 digest 59794\n'
 MALFORMED = b'error duplicate-key bytes 41 45\n'
 CONFIG_FILES = [('sample.cfg', 0, SAMPLE), ('malformed.cfg', 1, MALFORMED)]
@@ -291,13 +292,106 @@ def big_config():
     return b''.join(b'k%06d = "v"\n' % i for i in range(40000))
 
 
-def build(root, source, backend, out, pages=None, profile=None, wasi=False):
+COMPONENT_SOURCE = '''extern "C" type Wide { tag: u8, size: usize, half: f32 }
+error ParseError { Empty = "empty", TooLong = "too long" }
+
+export extern "C" fn checksum(data: []u8) -> u32 {
+    mut low: u32 = 1
+    mut high: u32 = 0
+    for byte in data {
+        low = (low + (byte as u32)) % 65521
+        high = (high + low) % 65521
+    }
+    return high * 65536 + low
+}
+
+export extern "C" fn grow(w: Wide, by: usize) -> Wide { return Wide { tag: w.tag + 1, size: w.size + by, half: w.half / 2.0 } }
+
+export extern "C" fn parse(text: []u8) -> ParseError!u32 {
+    if text.len == 0 { fail ParseError.Empty }
+    if text.len > 4 { fail ParseError.TooLong }
+    return text.len as u32
+}
+'''
+COMPONENT_ERRORS = (('Empty', 'empty'), ('TooLong', 'too-long'))  # in Crank, in the world
+# (export, arguments, result): the one table that the interpreter, native through module.h and both components answer to.
+# A list is bytes, a record a dict, and an E!T ('ok', value) or ('error', case), the case being the code minus 1.
+COMPONENT_CASES = (
+    ('checksum', (b'Wikipedia',), 300286872), ('checksum', (b'',), 1),
+    ('grow', ({'tag': 7, 'size': 1 << 40, 'half': 3.0}, 2), {'tag': 8, 'size': (1 << 40) + 2, 'half': 1.5}),
+    ('parse', (b'abc',), ('ok', 3)), ('parse', (b'',), ('error', 0)), ('parse', (b'toolong',), ('error', 1)))
+
+
+def component_line(value):
+    """One result as the text that every side is compared by."""
+    if isinstance(value, dict): return ' '.join(format(item, 'g') if isinstance(item, float) else str(item) for item in value.values())
+    return ' '.join(map(str, value)) if isinstance(value, tuple) else str(value)
+
+
+def component_crank_tests():
+    """The table as tests of the source, for the interpreter."""
+    tests = []
+    for number, (name, arguments, expected) in enumerate(COMPONENT_CASES):
+        if name == 'checksum': body = f'assert_eq(checksum("{arguments[0].decode()}"), {expected} as u32)'
+        elif name == 'grow':
+            record, by = arguments
+            body = (f'let before: usize = {record["size"]}\n    let after: usize = {expected["size"]}\n'
+                    f'    let w = grow(Wide {{ tag: {record["tag"]}, size: before, half: {record["half"]} }}, {by})\n'
+                    f'    assert_eq(w.tag, {expected["tag"]} as u8)\n    assert_eq(w.size, after)\n'
+                    f'    assert_eq(w.half, {expected["half"]} as f32)')
+        elif expected[0] == 'ok':
+            body = f'assert_eq(parse("{arguments[0].decode()}") catch |e| {{ assert(false) return }}, {expected[1]} as u32)'
+        else:
+            body = (f'let value = parse("{arguments[0].decode()}") catch |e| {{ assert(e == ParseError.{COMPONENT_ERRORS[expected[1]][0]}) return }}\n'
+                    '    assert(false)')
+        tests.append(f'test "case {number}" {{\n    {body}\n}}\n')
+    return '\n'.join(tests)
+
+
+def component_c_host():
+    """The table as a C program over module.h that prints one line per case."""
+    lines = ['#include <inttypes.h>', '#include <stdio.h>', '#include "module.h"', 'int main(void) {']
+    for name, arguments, _ in COMPONENT_CASES:
+        if name == 'grow':
+            record, by = arguments
+            lines.append(f'    {{ struct Wide w = grow((struct Wide){{{record["tag"]}, {record["size"]}u, {record["half"]}f}}, {by}); '
+                         'printf("%u %zu %g\\n", (unsigned)w.tag, w.size, (double)w.half); }')
+            continue
+        text = f'(const uint8_t *)"{arguments[0].decode()}", {len(arguments[0])}'
+        if name == 'checksum': lines.append(f'    printf("%" PRIu32 "\\n", checksum({text}));')
+        else: lines.append(f'    {{ uint32_t value = 0; int32_t code = parse({text}, &value); '
+                           'if (code) printf("error %d\\n", (int)code - 1); else printf("ok %" PRIu32 "\\n", value); }')
+    return '\n'.join([*lines, '    return 0;', '}', ''])
+
+
+class ComponentGuest:
+    """One instance of module.component.wasm; call gives a result in the form of COMPONENT_CASES."""
+    def __init__(self, path):
+        from wasmtime import component
+        engine = wasmtime.Engine()
+        self.store = wasmtime.Store(engine)
+        self.instance = component.Linker(engine).instantiate(self.store, component.Component.from_file(engine, str(path / 'module.component.wasm')))
+
+    def call(self, name, arguments):
+        import types
+        function = self.instance.get_func(self.store, name)
+        try: value = function(self.store, *(types.SimpleNamespace(**a) if isinstance(a, dict) else a for a in arguments))
+        finally: function.post_return(self.store)
+        if name == 'parse':
+            labels = [label for _, label in COMPONENT_ERRORS]
+            return ('error', labels.index(value)) if value in labels else ('ok', value)
+        return value if isinstance(value, int) else dict(vars(value))
+
+
+def build(root, source, backend, out, pages=None, profile=None, wasi=False, component=False):
     command = [sys.executable, str(root / 'crank'), 'build', str(source),
                '--target', 'wasm', '--wasm-backend', backend, '-o', str(out)]
     if profile != 'freestanding':
         command.append('--release')
     if wasi:
         command.append('--wasi')
+    if component:
+        command.append('--component')
     if pages:
         command += ['--wasm-memory-pages', str(pages)]
     if profile:
@@ -512,6 +606,42 @@ def main():
                                      'checked_calls': 3, 'calls': calls,
                                      'trap_code': 'UNREACHABLE'})
         print(f'trap/{backend}: 3 checked calls')
+
+    # The component world: one table of calls answered alike by the interpreter, native through module.h and both components.
+    if 'component' in selected:
+        folder = dest / 'component'
+        folder.mkdir(parents=True, exist_ok=True)
+        component_source = folder / 'component.crk'
+        component_source.write_text(COMPONENT_SOURCE)
+        expected = [component_line(value) for _, _, value in COMPONENT_CASES]
+        tested = folder / 'tested.crk'
+        tested.write_text(COMPONENT_SOURCE + '\n' + component_crank_tests())
+        run = subprocess.run([sys.executable, str(root / 'crank'), 'test', str(tested)], cwd=root, capture_output=True, text=True, timeout=180)
+        check(('component', 'interpreter'), (run.returncode, run.stdout + run.stderr if run.returncode else ''), (0, ''))
+        native = folder / 'native'
+        run = subprocess.run([sys.executable, str(root / 'crank'), 'build', str(component_source), '--target', 'native', '-o', str(native)],
+                             cwd=root, capture_output=True, text=True, timeout=180)
+        if run.returncode: raise RuntimeError('component: the native build failed\n' + run.stdout + run.stderr)
+        (folder / 'host.c').write_text(component_c_host())
+        run = subprocess.run(['clang', '-std=c11', '-Wall', '-Werror', f'-I{native}', str(folder / 'host.c'), str(native / 'module.so'),
+                              f'-Wl,-rpath,{native}', '-o', str(folder / 'host')], capture_output=True, text=True, timeout=180)
+        if run.returncode: raise RuntimeError('component: the C host failed to build\n' + run.stdout + run.stderr)
+        run = subprocess.run([str(folder / 'host')], capture_output=True, text=True, timeout=60)
+        check(('component', 'native'), (run.returncode, run.stdout.splitlines()), (0, expected))
+        evidence['component'] = {'source_sha256': sha(component_source), 'expected': expected, 'interpreter_tests': len(COMPONENT_CASES),
+                                 'native_lines': run.stdout.splitlines()}
+        for backend in ('direct', 'clang'):
+            out = folder / backend
+            command = build(root, component_source, backend, out, component=True)
+            guest, calls = ComponentGuest(out), []
+            for number, (name, arguments, value) in enumerate(COMPONENT_CASES):
+                actual = guest.call(name, arguments)
+                check((backend, 'component', number), actual, value)
+                calls.append({'export': name, 'args': [], 'input_bytes': 0, 'input_sha256': digest(b''), 'round': number,
+                              'value': component_line(value)})
+            evidence['variants'].append({'group': 'component', 'backend': backend, 'source': 'component.crk', 'command': command,
+                                         'sha256': sha(out / 'module.component.wasm'), 'checked_calls': len(calls), 'calls': calls})
+            print(f'component/{backend}: {len(calls)} checked calls')
 
     if pins != {str(p.relative_to(root)): sha(p) for p in sources}:
         raise RuntimeError('compiler or fixture sources changed during validation')

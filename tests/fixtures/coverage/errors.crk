@@ -1,0 +1,38 @@
+error Error { DivisionByZero = "division by zero", Negative = "negative" }
+
+fn divide(a: i64, b: i64) -> Error!i64 {
+    if b == 0 { fail Error.DivisionByZero }
+    return a / b
+}
+
+fn twice(a: i64, b: i64) -> Error!i64 {
+    let first = try divide(a, b)
+    let second = try divide(first, b)
+    return second
+}
+
+fn safe(a: i64, b: i64) -> i64 {
+    return divide(a, b) catch -1
+}
+
+fn never(a: i64) -> i64 {
+    return divide(a, 1) catch 0
+}
+
+fn handled(a: i64, b: i64) -> i64 {
+    let value = divide(a, b) catch |e| {
+        return -2
+    }
+    return value
+}
+
+fn main() {
+    print(safe(1, 0))
+}
+
+test "errors" {
+    assert((twice(8, 2) catch 0) == 2)
+    assert(safe(1, 0) == -1)
+    assert(never(3) == 3)
+    assert(handled(4, 2) == 2)
+}

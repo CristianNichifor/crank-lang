@@ -14,6 +14,21 @@ export fn is_some(comptime T: Type, value: ref Option(T)) -> bool {
 // Takes a value and drops it once.
 fn discard(comptime T: Type, value: T) {}
 
+/// Example:
+///
+/// ```crk test
+/// import "core:bytes"
+/// import "core:option"
+///
+/// fn main() {
+///     print(option.unwrap_or(bytes.index_of("a=b", '='), 99))
+///     print(option.unwrap_or(bytes.index_of("ab", '='), 99))
+/// }
+/// ```
+/// ```text
+/// 1
+/// 99
+/// ```
 // The payload, or fallback when there is none. The one not returned is dropped.
 // fallback is moved on both paths, so T may have a Drop impl.
 export fn unwrap_or(comptime T: Type, value: Option(T), fallback: T) -> T {

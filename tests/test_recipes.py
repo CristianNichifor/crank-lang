@@ -16,7 +16,7 @@ GCC_13 = shutil.which('gcc') and int(subprocess.run(['gcc', '-dumpversion'], cap
 def section(title):
     """(files by name, shell commands) of one section of the page."""
     text = re.search(rf'^## {re.escape(title)}\n(.*?)(?=^## |\Z)', PAGE, re.M | re.S)[1]
-    files = {name: body for name, body in re.findall(r'^\*\*`([^`]+)`\*\*\n\n```\w+\n(.*?)^```$', text, re.M | re.S)}
+    files = {name: body for name, body in re.findall(r'^\*\*`([^`]+)`\*\*\n\n```\w+[^\n]*\n(.*?)^```$', text, re.M | re.S)}
     return files, ''.join(re.findall(r'^```sh\n(.*?)^```$', text, re.M | re.S))
 
 
@@ -69,6 +69,8 @@ class RecipeTests(Workspace):
         self.assertIn('up to date', self.shell('make'))
         self.rebuilds(commands)
 
+    def test_cxx23(self): self.recipe('C++23', 'clang++', 'cc')
+
     def test_cmake(self):
         self.rebuilds(self.recipe('CMake', 'cmake', 'cc', 'make'))
 
@@ -88,10 +90,10 @@ class RecipeTests(Workspace):
 
 
 class EmitCTests(Workspace):
-    def test_emit_c_writes_three_files_without_a_c_compiler(self):
+    def test_emit_c_writes_four_files_without_a_c_compiler(self):
         self.write(section('The library')[0])
         self.shell(f'PATH="{self.path}:/nowhere"; crank build checksum.crk --emit c --release -o out')
-        self.assertEqual(sorted(path.name for path in (self.root / 'out').iterdir()), ['module.c', 'module.d', 'module.h'])
+        self.assertEqual(sorted(path.name for path in (self.root / 'out').iterdir()), ['module.c', 'module.d', 'module.h', 'module.hpp'])
         self.assertNotIn(str(self.root), (self.root / 'out/module.c').read_text())
 
     def test_the_dependency_file_survives_odd_names_and_names_the_config(self):

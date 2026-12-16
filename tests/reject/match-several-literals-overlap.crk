@@ -1,0 +1,8 @@
+// expect: E701
+fn pick(value: i32) -> i32 {
+    match value {
+        1, 4..=6, 5 { return 1 }
+        _ { return 2 }
+    }
+}
+fn main() { print(pick(3)) }

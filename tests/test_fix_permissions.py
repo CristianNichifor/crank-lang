@@ -56,6 +56,8 @@ class FixPermissionsTests(unittest.TestCase):
         one, two = self.root / 'one.crk', self.root / 'two.crk'
         one.write_text('import "lib:lib"\nfn main() { lib.quiet() }\n')
         two.write_text('import "lib:lib"\nfn main() { lib.act() }\n')
+        from crank_lang.frontend.lockfile import lock_command
+        self.assertEqual(lock_command(self.root, out=lambda line: None), 0)  # a program reads lib only under a crank.lock (E802)
         self.fix(one, two)
         self.assertTrue(config.read_text().startswith(head + '\n\n'))
         self.assertEqual(tomllib.loads(config.read_text())['permissions'], {'project': ['output'], 'lib': ['output'], 'idle': []})

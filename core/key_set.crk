@@ -10,6 +10,28 @@ pub type Set(comptime K: Type, comptime P: Type) {
 
 fn duplicate() -> key_map.Error!void { fail key_map.Error.DuplicateKey }
 
+/// Example:
+///
+/// ```crk test
+/// import "core:key_map"
+/// import "core:key_set"
+///
+/// fn hash_key(k: i32) -> u64 { return k as u64 }
+/// fn equal_key(a: i32, b: i32) -> bool { return a == b }
+/// keypolicy IntKey(i32) { hash: hash_key, equal: equal_key }
+///
+/// fn main() -> key_map.Error!void {
+///     mut heap = system_allocator()
+///     mut seen = try key_set.create(i32, IntKey, mut heap, 4)
+///     print(try key_set.insert(mut seen, 7), try key_set.insert(mut seen, 7))
+///     let seven: i32 = 7
+///     print(key_set.has(mut seen, seven), key_set.size(mut seen))
+/// }
+/// ```
+/// ```text
+/// true false
+/// true 1
+/// ```
 export fn create(comptime K: Type, comptime P: Type, allocator: mut Allocator, buckets: usize) -> key_map.Error!Set(K, P) {
     return Set(K, P) { members: try key_map.new(K, bool, P, mut allocator, buckets) }
 }

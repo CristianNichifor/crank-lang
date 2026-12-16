@@ -1,0 +1,8 @@
+// expect: E103
+// An instant takes += and -= of a span only.
+fn main() -> task.Error!void {
+    let clock = time.test_clock()
+    mut now = time.now(clock)
+    now *= 2
+    print(now == now)
+}

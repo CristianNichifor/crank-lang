@@ -24,7 +24,8 @@ COUNTERS = (
 # Only braces outside C comments and string/character literals delimit blocks.
 C_TOKENS = re.compile(r'''/\*[\s\S]*?\*/|//[^\n]*|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[{}]''')
 RETURN = r"^ *return (?:UNI_[IE]PACK\([^,\n]+, )?u_v_\d+\)?;$"
-ENTRY = "int main(void) { return uni_run(); }"
+# A debug build watches the stack from main on (UNI_WATCH_MAIN); the wrapper keeps that.
+ENTRY = r"int main\(void\) \{ ((?:UNI_WATCH_MAIN\(0\); )?)return uni_run\(\); \}"
 # The backend marks private functions and unread parameters unused for -Wunused.
 UNUSED_ATTRIBUTE = r"__attribute__\(\(unused\)\)"
 UNUSED = r"(?:__attribute__\(\(\w+\)\) )*"
@@ -266,7 +267,7 @@ def derive_sources(emitter, source):
     text = next((candidate for candidate in (include_float_formatter(header, False), include_float_formatter(header, True))
                  if candidate in source), header)
     runtime = literal(source, text, "embedded C runtime").span()
-    entry = literal(source, ENTRY, "native main wrapper", (runtime[1], len(source)))
+    entry = matches(source, ENTRY, 1, "native main wrapper", (runtime[1], len(source)))[0]
     parse = function_region(source, function_symbol(emitter, "core/config.crk", "parse"))
     loop, end, key, returns = duplicate_region(source, parse)
     variants = {"baseline": source, "no_duplicates": edits_applied(source, [(loop.start(), end, "")])}
@@ -274,7 +275,7 @@ def derive_sources(emitter, source):
         ("counters", count_edits(source, runtime, loop, key)),
         ("phases", phase_edits(source, emitter, parse, loop, end, returns)),
     ):
-        wrapper = "int main(void) { int status = uni_run(); config_profile_report(); return status; }"
+        wrapper = "int main(void) { " + entry[1] + "int status = uni_run(); config_profile_report(); return status; }"
         variants[mode] = diagnostic_header(mode) + edits_applied(source, [
             *edits, (entry.start(), entry.end(), wrapper),
         ])

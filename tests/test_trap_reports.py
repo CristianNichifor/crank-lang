@@ -140,8 +140,15 @@ class TrapReportTests(unittest.TestCase):
         for backend, directory in self.wasm_modules(source):
             with self.subTest(backend=backend):
                 run = command([*WASM_CALL, directory, "__run"])
+                # Direct Wasm names the function that overflowed, as a native debug build does.
+                place = f"{source}:1:1: ".encode() if backend == "direct" else b""
                 self.assertEqual((run.returncode, run.stdout, run.stderr),
-                                 (1, b"start\n", b"error[R011]: Stack overflow\n"))
+                                 (1, b"start\n", place + b"error[R011]: Stack overflow\n"))
+        # A release module reports R011 too, but names no source.
+        release = self.directory / "deep-release"
+        build_direct(checked(source), release)
+        run = command([*WASM_CALL, release, "__run"])
+        self.assertEqual((run.returncode, run.stdout, run.stderr), (1, b"start\n", b"error[R011]: Stack overflow\n"))
 
     @unittest.skipUnless(shutil.which("node"), "Node required for Wasm")
     def test_both_wasm_backends_share_one_stack_depth_band(self):
@@ -153,7 +160,20 @@ class TrapReportTests(unittest.TestCase):
             for backend, directory in self.wasm_modules(source):
                 with self.subTest(calls=calls, backend=backend):
                     run = command([*WASM_CALL, directory, "__run"])
-                    self.assertEqual((run.returncode, run.stdout, run.stderr), expected)
+                    # Direct Wasm names the function that overflowed.
+                    place = f"{source}:1:1: ".encode() if backend == "direct" and expected[2] else b""
+                    self.assertEqual((run.returncode, run.stdout, run.stderr), (*expected[:2], place + expected[2]))
+
+    @unittest.skipUnless(shutil.which("node"), "Node required for Wasm")
+    def test_release_clang_wasm_stack_overflow_is_r011(self):
+        # Frames of 800 bytes fill the C stack in linear memory long before the engine's.
+        source = self.directory / "wide.crk"
+        source.write_text(WIDE_ARGUMENTS.replace("b[7] = a[7] + n", "b[7] = n % 5")
+                          .replace("+ b[3]", "% 7 + b[3]").replace("deep(a, 20)", "deep(a, 100000000)"))
+        output = self.directory / "release"
+        build(checked(source), output, target="wasm", optimize=True)
+        run = command([*WASM_CALL, output, "__run"])
+        self.assertEqual((run.returncode, run.stdout, run.stderr), (1, b"", b"error[R011]: Stack overflow\n"))
 
     @unittest.skipUnless(shutil.which("node"), "Node required for Wasm")
     def test_engine_stack_exhaustion_is_r011(self):
@@ -167,6 +187,138 @@ class TrapReportTests(unittest.TestCase):
             '{"__run": {"symbol": "uni_run", "params": [], "return": "i32"}}')
         run = command([*WASM_CALL, self.directory, "__run"])
         self.assertEqual((run.returncode, run.stderr), (1, b"error[R011]: Stack overflow\n"))
+        # With places, the host names the innermost function that has one.
+        module = Module()
+        index = module.declare_function((), None, export="uni_run")
+        inner = module.declare_function((), None)
+        module.define_function(index, (), call(inner))
+        module.define_function(inner, (), call(index))
+        module.set_debug_data({index: "spin", inner: "helper"}, places={index: "spin.crk:3:1"})
+        (self.directory / "module.wasm").write_bytes(module.encode())
+        run = command([*WASM_CALL, self.directory, "__run"])
+        self.assertEqual((run.returncode, run.stderr), (1, b"spin.crk:3:1: error[R011]: Stack overflow\n"))
+
+    @unittest.skipUnless(shutil.which("node"), "Node required for Wasm")
+    def test_engine_trap_without_a_check_names_its_line(self):
+        from crank_lang.backends.direct_wasm.wasm_binary import Module, OP, call, const
+        module = Module()
+        index = module.declare_function((), None, export="uni_run")
+        inner = module.declare_function((), None)
+        step = const(1, "i32") + OP["drop"]
+        module.define_function(index, (), step + call(inner), lines=[(0, "top.crk", 2), (len(step), "top.crk", 3)])
+        module.define_function(inner, (), step + step + OP["unreachable"],
+                               lines=[(0, "inner.crk", 7), (len(step), "inner.crk", 8), (2 * len(step), "inner.crk", 9)])
+        (self.directory / "module.wasm").write_bytes(module.encode())
+        (self.directory / "module.json").write_text(
+            '{"__run": {"symbol": "uni_run", "params": [], "return": "i32"}}')
+        run = command([*WASM_CALL, self.directory, "__run"])
+        self.assertEqual(run.returncode, 1)
+        # The engine's own message, at the line of the innermost frame.
+        self.assertRegex(run.stderr.decode(), r"^Wasm execution failed: inner\.crk:9: \S")
+        # A frame without lines gives way to its caller's.
+        module = Module()
+        index = module.declare_function((), None, export="uni_run")
+        inner = module.declare_function((), None)
+        module.define_function(index, (), step + call(inner), lines=[(0, "top.crk", 2), (len(step), "top.crk", 3)])
+        module.define_function(inner, (), OP["unreachable"])
+        (self.directory / "module.wasm").write_bytes(module.encode())
+        run = command([*WASM_CALL, self.directory, "__run"])
+        self.assertRegex(run.stderr.decode(), r"^Wasm execution failed: top\.crk:3: \S")
+
+    @unittest.skipUnless(shutil.which("node"), "Node required for Wasm")
+    def test_memory_fault_in_a_direct_debug_program_names_its_line(self):
+        # A raw read has no check: only the engine's memory bounds stop it.
+        source = self.directory / "fault.crk"
+        source.write_text('import "base:ptr"\n\nfn peek(far: i32) -> i32 {\n    mut cell: i32 = 7\n    unsafe {\n'
+                          "        let first = ptr.of_mut(mut cell)\n"
+                          "        let found = ptr.read(ptr.offset(first, far))\n        return found\n    }\n}\n\n"
+                          'fn main() {\n    print("start")\n    print(peek(0))\n    print(peek(500000000))\n}\n')
+        output = self.directory / "fault"
+        build_direct(checked(source), output, trap_reports=True, line_table=True)
+        run = command([*WASM_CALL, output, "__run"])
+        self.assertEqual((run.returncode, run.stdout), (1, b"start\n7\n"))
+        self.assertRegex(run.stderr.decode(), rf"^Wasm execution failed: {re.escape(str(source))}:7: \S")
+        build_direct(checked(source), output)
+        run = command([*WASM_CALL, output, "__run"])
+        self.assertEqual((run.returncode, run.stdout), (1, b"start\n7\n"))
+        self.assertNotIn(b"fault.crk", run.stderr)
+
+    def test_line_table_flag_adds_crank_lines(self):
+        source = self.directory / "lines.crk"
+        source.write_text("fn main() {\n    mut total = 0\n    total = total + 2\n    print(total)\n}\n")
+        output = self.directory / "lines"
+        build_direct(checked(source), output, trap_reports=True, line_table=True)
+        binary = (output / "module.wasm").read_bytes()
+        self.assertIn(str(source).encode(), binary[binary.index(b"crank.lines"):binary.rindex(b"\x04name")])
+        # The marks that carry a line through the emitter are not in the module.
+        self.assertNotIn(b"LKRC", binary)
+        with self.assertRaises(ValueError):
+            build_direct(checked(source), output, line_table=True)
+
+    def test_lines_are_found_where_a_rewrite_merged_two_statements(self):
+        from crank_lang.backends.direct_wasm.direct_wasm import DirectWasmBackend, LINE_MARK
+        from crank_lang.backends.direct_wasm.wasm_binary import OP, const, local_get, local_set, local_tee
+        from crank_lang.backends.direct_wasm.wasm_code import tee_pairs
+        backend = object.__new__(DirectWasmBackend)
+        backend.line_ids = {("a.crk", 1): 0, ("a.crk", 2): 1, ("a.crk", 3): 2}
+        mark = lambda line: const(LINE_MARK | line, "i64") + OP["drop"]
+        tail = OP["drop"] + mark(2) + OP["unreachable"]
+        # The set and the get of two statements merge across the mark between
+        # them, which goes in front of the tee.
+        marked = tee_pairs(mark(0) + local_set(0) + mark(1) + local_get(0) + tail)
+        self.assertEqual(backend.source_lines(marked),
+                         (local_tee(0) + OP["drop"] + OP["unreachable"],
+                          [(0, "a.crk", 1), (0, "a.crk", 2), (len(local_tee(0)) + 1, "a.crk", 3)]))
+        self.assertEqual(backend.without_line_marks(marked), local_tee(0) + OP["drop"] + OP["unreachable"])
+
+    def test_line_marks_leave_the_code_of_a_debug_module_as_it_was(self):
+        # Marks go through the inlining and the rewrites with the code, and
+        # each pass that looks at neighbouring instructions looks past them:
+        # a debug module has the same code with and without them.
+        from unittest import mock
+        from crank_lang.backends.direct_wasm.direct_wasm import DirectWasmBackend
+        from crank_lang.backends.direct_wasm.wasm_binary import _read_uleb
+
+        def code_section(binary):
+            offset = 8
+            while offset < len(binary):
+                kind = binary[offset]
+                size, offset = _read_uleb(binary, offset + 1)
+                if kind == 10: return binary[offset:offset + size]
+                offset += size
+
+        sources = [*(ROOT / "tests" / "trap").glob("*.crk"), *(ROOT / "benchmarks" / "programs").glob("*/main.crk"),
+                   *(ROOT / "applications").glob("*/main.crk")]
+        for source in sorted(sources):
+            with self.subTest(source=str(source.relative_to(ROOT))):
+                output = self.directory / "marks"
+                build_direct(checked(source), output, trap_reports=True, line_table=True)
+                marked = code_section((output / "module.wasm").read_bytes())
+                with mock.patch.object(DirectWasmBackend, "line_mark", lambda self, n: b""):
+                    build_direct(checked(source), output, trap_reports=True, line_table=True)
+                self.assertEqual(marked, code_section((output / "module.wasm").read_bytes()))
+
+    def test_direct_debug_modules_name_functions_and_parameters(self):
+        source = self.directory / "names.crk"
+        source.write_text("fn scale(amount: i32, factor: i32) -> i32 {\n    return amount * factor\n}\n\n"
+                          "fn main() {\n    mut total = 0\n    mut index = 0\n    while index < 3 {\n"
+                          "        total = total + scale(index, 2)\n        index = index + 1\n    }\n"
+                          "    print(total)\n}\n")
+        output = self.directory / "names"
+        build_direct(checked(source), output, trap_reports=True)
+        binary = (output / "module.wasm").read_bytes()
+        name = binary[binary.rindex(b"\x04name"):]
+        self.assertIn(b"\x04main", name)
+        self.assertIn(f"{source}:5:1".encode(), binary[binary.index(b"crank.places"):])
+        # The line table is opt-in.
+        self.assertNotIn(b"crank.lines", binary)
+        if b"scale" in name:  # unless it was inlined away
+            self.assertIn(b"\x06amount", name)
+            self.assertIn(b"\x06factor", name)
+        build_direct(checked(source), output)
+        binary = (output / "module.wasm").read_bytes()
+        for absent in (b"crank.places", b"crank.lines", b"\x04name", b"names.crk", b"amount"):
+            self.assertNotIn(absent, binary)
 
     @unittest.skipUnless(shutil.which("node"), "Node required for Wasm")
     def test_reports_are_taken_once_and_need_no_import(self):
@@ -239,6 +391,9 @@ console.log(JSON.stringify([lines, exports.at(1), exports.trap_report(), plain.a
                 binary = (output / "module.wasm").read_bytes()
                 self.assertNotIn(b"trap_report", binary)
                 self.assertNotIn(b"quiet.crk", binary)
+                self.assertNotIn(b"crank.places", binary)
+                self.assertNotIn(b"crank.lines", binary)
+                self.assertNotIn(b"\x04name", binary)
 
     def test_output_before_the_trap_comes_out(self):
         output = self.program("fn main() {\n    let values = [3]i32 { 1, 2, 3 }\n    print(\"before\")\n"
@@ -281,6 +436,19 @@ console.log(JSON.stringify([lines, exports.at(1), exports.trap_report(), plain.a
         self.assertEqual((run.stdout, run.stderr), (b"start\n", b"error[R011]: Stack overflow\n"))
         self.assertIn(-run.returncode, (signal.SIGILL, signal.SIGTRAP))
         self.assertNotIn(b"main.crk", (output / "program").read_bytes())
+
+    @unittest.skipUnless(sys.platform == "linux", "The stack watch is Linux only")
+    def test_release_stack_overflow_of_a_huge_frame_is_r011(self):
+        # A frame of 512 KiB steps far past the guard page; its first write still lies above the stack pointer.
+        names = [f"a{index}" for index in range(8)]
+        body = "".join(f"    mut {name} = [8192]u64 {{ repeat 0 }}\n    {name}[n as usize % 8192] = 1\n" for name in names)
+        reads = "".join(f"    total += {name}[total as usize % 8192] as i32\n" for name in names)
+        text = ("fn down(n: i32) -> i32 {\n    if n == 0 { return 0 }\n" + body + "    mut total: i32 = down(n - 1) + 1\n"
+                + reads + "    return total\n}\n\nfn main() {\n    print(\"start\")\n    print(down(100000000))\n}\n")
+        output = self.program(text, optimize=True)
+        run = command([output / "program"])
+        self.assertEqual((run.stdout, run.stderr), (b"start\n", b"error[R011]: Stack overflow\n"))
+        self.assertIn(-run.returncode, (signal.SIGILL, signal.SIGTRAP))
 
     def foreign(self, text):
         source = self.directory / "foreign.c"

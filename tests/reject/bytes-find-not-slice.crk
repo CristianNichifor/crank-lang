@@ -1,0 +1,5 @@
+// expect: E108
+fn main() {
+    let data = [2]u8 { 1, 2 }
+    print(bytes_find(data, 1, 0))
+}

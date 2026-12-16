@@ -28,6 +28,26 @@ pub type Pool(comptime T: Type) {
     private count: usize
 }
 
+/// Example:
+///
+/// ```crk test
+/// import "core:pool"
+/// import "base:mem"
+///
+/// error Error { include mem.Error, include pool.Error }
+///
+/// fn main() -> Error!void {
+///     mut heap = system_allocator()
+///     mut scores = try pool.new(i32, mut heap)
+///     let first = try pool.insert(mut scores, 10)
+///     let second = try pool.insert(mut scores, 20)
+///     let removed = try pool.remove(mut scores, first)
+///     print(removed, pool.len(ref scores), pool.contains(ref scores, first), pool.contains(ref scores, second))
+/// }
+/// ```
+/// ```text
+/// 10 1 false true
+/// ```
 // Both buffers of the pool come from the allocator and grow in it.
 export fn new(comptime T: Type, allocator: mut Allocator) -> mem.Error!Pool(T) {
     return Pool(T) {

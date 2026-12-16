@@ -87,6 +87,7 @@ def fold_all(checker):
         elif ty == BOOL or ty.name in LANGUAGE_INTEGERS and not is_token(ty):
             return _evaluate_constant(node, ty, {}, None)
         elif ty.name == "array" and node.kind == "array":
+            if node.attrs.get("filled"): return (value(node.children[0], ty.elem),) * ty.size
             return tuple(value(item, ty.elem) for item in node.children)
         elif checker.value_declaration(ty) is not None and node.kind == "record":
             return tuple(value(node.attrs["fields"][field.value], held) for field, held in checker.value_fields(ty))

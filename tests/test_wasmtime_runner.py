@@ -47,6 +47,12 @@ class BuiltPrograms(unittest.TestCase):
                 if args == (3,): raise Trap()
                 return 0, b''
 
+        class ComponentGuest:
+            def __init__(self, out):
+                if not (out / 'module.component.wasm').stat().st_size: raise AssertionError(str(out))
+
+            def call(self, name, arguments): return None
+
         kept, checked = script.check, []
 
         def check(label, actual, expected):
@@ -54,6 +60,7 @@ class BuiltPrograms(unittest.TestCase):
             checked.append(label)
 
         with (tempfile.TemporaryDirectory() as folder, patch.object(script, 'Guest', Guest), patch.object(script, 'check', check),
+              patch.object(script, 'ComponentGuest', ComponentGuest),
               patch.object(script, 'wasi_command', lambda *args, **options: [sys.executable, '-c', '']),
               patch.object(script.importlib.metadata, 'version', lambda name: 'none'), patch('builtins.print')):
             for group in script.GROUPS:

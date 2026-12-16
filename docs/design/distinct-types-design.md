@@ -249,9 +249,11 @@ export fn escape_html(space: mut Allocator, t: ref UntrustedText) -> mem.Error!t
 
 ### 8.2 MonotonicInstant, WallInstant, Duration
 
-Today `time.now(clock)` returns monotonic nanoseconds as `i64`
-(SPEC.md:1469), and `time` is a compiler-known name until `core:time` exists
-(SPEC.md:1484-1485). Proposal for that module:
+Built for the monotonic clock as compiler-known types, since `time` is a
+compiler-known name until `core:time` exists: `time.now(clock)` returns a
+`time.Instant` and spans are `time.Duration`, with the operators between
+them in the checker instead of a `since` function (SPEC.md "Clocks and
+deadlines"). Still a proposal: the wall clock, and the module form below.
 
 ```
 pub distinct type MonotonicInstant = i64

@@ -10,6 +10,23 @@ pub type Set {
 
 fn duplicate() -> map.Error!void { fail map.Error.DuplicateKey }
 
+/// Example:
+///
+/// ```crk test
+/// import "core:map"
+/// import "core:set"
+///
+/// fn main() -> map.Error!void {
+///     mut heap = system_allocator()
+///     mut seen = try set.create(mut heap, 4)
+///     print(try set.insert(mut seen, "ada"), try set.insert(mut seen, "ada"))
+///     print(set.has(mut seen, "alan"), set.size(mut seen))
+/// }
+/// ```
+/// ```text
+/// true false
+/// false 1
+/// ```
 // Room in the index for that many keys; more than 1048576 is "map too large".
 // The set stays in allocator for as long as it lives, also when it grows.
 export fn create(allocator: mut Allocator, keys: usize) -> map.Error!Set {

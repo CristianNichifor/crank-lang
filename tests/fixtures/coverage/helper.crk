@@ -1,0 +1,12 @@
+module helper
+
+export fn sign(n: i64) -> i64 {
+    if n < 0 {
+        return -1
+    }
+    return 1
+}
+
+export fn unused() -> i64 {
+    return 7
+}

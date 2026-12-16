@@ -1,0 +1,2 @@
+// expect: E217 the export point_2d has no kebab-case form
+export extern "C" fn point_2d(n: i32) -> i32 { return n }

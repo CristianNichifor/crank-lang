@@ -31,6 +31,7 @@ What the emitter guarantees, and where (checked 2026-12-16):
 """
 from collections import Counter
 
+from crank_lang.backends.direct_wasm.wasm_binary import is_line_mark
 from crank_lang.backends.direct_wasm.wasm_binary import const as _const_code, local_get as _get_code, local_set as _set_code
 
 from crank_lang.backends.direct_wasm.wasm_code import (BLOCK, ELSE, END, GLOBAL_GET, GLOBAL_SET, IF, LOCAL_GET,
@@ -263,6 +264,11 @@ def _forward(instructions, root, offsets, single):
     while index < count:
         instruction = instructions[index]
         op, immediate, raw = instruction
+        if op == 0x42 and index + 1 < count and is_line_mark(raw, instructions[index + 1][2]):
+            # A line mark of a debug build is no code: it changes nothing known.
+            kept += instructions[index:index + 2]
+            index += 2
+            continue
         index += 1
         teed = op == IF and len(kept) >= 2 and kept[-1][0] == LOCAL_TEE and kept[-2][0] == _I32_CONST
         if op == IF and kept and (kept[-1][0] == _I32_CONST or teed):
@@ -301,10 +307,16 @@ def _forward(instructions, root, offsets, single):
                 entry_known, entry_cells, killed = frames.pop()
                 known = entry_known
                 cells = {address: cell for address, cell in entry_cells.items() if address not in killed}
-                if (len(kept) >= 4 and kept[-2][2] == b'\x0c\x00' and kept[-4][0] == BLOCK
-                        and _CONST_BLOCK.get(kept[-3][0], -1) == kept[-4][1]):
-                    constant = kept[-3]
-                    del kept[-4:]
+                # The line marks of a debug build are no code: a block that
+                # holds only marks in front of its constant is that constant.
+                first = len(kept) - 4
+                while first >= 2 and is_line_mark(kept[first - 1][2], kept[first][2]):
+                    first -= 2
+                if (first >= 0 and kept[-2][2] == b'\x0c\x00' and kept[first][0] == BLOCK
+                        and _CONST_BLOCK.get(kept[-3][0], -1) == kept[first][1]):
+                    marks, constant = kept[first + 1:-3], kept[-3]
+                    del kept[first:]
+                    kept.extend(marks)
                     kept.append(constant)
                     changed = True
         elif op in (LOCAL_SET, LOCAL_TEE):
@@ -747,8 +759,13 @@ def _merge(instructions):
         if inner is None:
             continue
         before = start - 1
-        while before >= 0 and ops[before] == BLOCK:
-            before -= 1
+        while before >= 0:
+            if ops[before] == BLOCK:
+                before -= 1
+            elif before >= 1 and is_line_mark(instructions[before - 1][2], instructions[before][2]):
+                before -= 2  # a line mark of a debug build is no code
+            else:
+                break
         outer_start = next((at for at in (before - 14, before - 16, before - 11, before - 13)
                             if (_taken(instructions, ops, at) or (-1,))[0] == before + 1), None)
         if outer_start is None:

@@ -22,6 +22,29 @@ fn empty_bucket(comptime K: Type, comptime V: Type, comptime P: Type, allocator:
     return Bucket(K, V, P) { items: try buffer_reserve(Entry(K, V, P), mut allocator, 0) }
 }
 
+/// Example:
+///
+/// ```crk test
+/// import "core:key_map"
+///
+/// fn hash_key(k: i32) -> u64 { return k as u64 }
+/// fn equal_key(a: i32, b: i32) -> bool { return a == b }
+/// keypolicy IntKey(i32) { hash: hash_key, equal: equal_key }
+///
+/// fn main() -> key_map.Error!void {
+///     mut heap = system_allocator()
+///     mut squares = try key_map.new(i32, i32, IntKey, mut heap, 4)
+///     try key_map.set(mut squares, 3, 9)
+///     try key_map.set(mut squares, 4, 16)
+///     let four: i32 = 4
+///     let five: i32 = 5
+///     let square: i32 = try key_map.get(squares, four)
+///     print(key_map.len(mut squares), square, key_map.contains(mut squares, five))
+/// }
+/// ```
+/// ```text
+/// 2 16 false
+/// ```
 // The map stays in allocator for as long as it lives, also when it grows.
 export fn new(comptime K: Type, comptime V: Type, comptime P: Type, allocator: mut Allocator, buckets: usize) -> Error!Map(K, V, P) {
     key_policy_check(P, K)

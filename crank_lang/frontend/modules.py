@@ -15,7 +15,7 @@ SOURCE_SUFFIX = ".crk"
 _BASE_ATOMIC = (Path(__file__).parents[2] / "base" / "atomic.crk").resolve()
 from crank_lang.frontend.frontend import RAW_POINTER_TYPES, PTR_INTRINSIC_PREFIX, PTR_OPERATIONS
 from crank_lang.frontend.c_interop import C_INTRINSIC_PREFIX, C_MODULE_TYPES, C_OPERATIONS
-from crank_lang.frontend.target_files import TARGETS, compare_interfaces, file_target, has_module, module_stem, other_files, select_file
+from crank_lang.frontend.target_files import PLATFORMS, TARGETS, require_platform_module, compare_interfaces, file_target, has_module, module_stem, other_files, select_file
 from crank_lang.semantics.affine import Affine
 from crank_lang.frontend.frontend import BOOL, Parser, Checker, construct_unit, Node, Ty, Fault, Diagnostic, Token, TYPES, RESERVED_DECLARATIONS, TYPE_OPERAND_POSITIONS, type_operand, FIXED_SYMBOL_COUNT, replace_constant_names, substitute_constant_sizes, NUMERIC_INTRINSICS
 
@@ -393,10 +393,15 @@ def resolve_import(importer, module_name, *, observe=None, named=None, target="n
 
 class ModuleLoader:
     def __init__(self, parse_cache=None, *, stable_identities=False,
-                 _certify_source_node=None, _certify_source_call=None, target=None):
+                 _certify_source_node=None, _certify_source_call=None, target=None, platform=None):
         if type(stable_identities) is not bool:
             raise TypeError("stable_identities must be a boolean")
         if target is not None and target not in TARGETS: raise ValueError(f"Unknown target {target!r}")
+        if platform is not None:
+            if platform not in PLATFORMS: raise ValueError(f"Unknown platform {platform!r}")
+            if target not in (None, PLATFORMS[platform]): raise ValueError(f"Platform {platform} is for target {PLATFORMS[platform]}, not {target}")
+            target = PLATFORMS[platform]
+        self.platform = platform  # None: any platform of the target, so no module is refused
         self.target = target  # None until visit reads it from the name of the entry file
         self.target_files = {}  # file for this target -> {file for another target: its text}
         self.parse_cache = parse_cache
@@ -411,6 +416,7 @@ class ModuleLoader:
         self.exported_constants = {}
         self.exported_aliases = {}
         self.active = []
+        self.followed_imports = []  # (module spelling, token) of the imports that lead to the file being read
         self.units = []
         self.sources = {}
         self.module_identities = {}
@@ -424,6 +430,7 @@ class ModuleLoader:
         self.inline_sources = {}
         self._entry = None
         self._named_collections = None
+        self.byte_digests = {}  # file -> digest of the bytes read, once a named root is in use
         self.permissions = None
         self.library_name = None  # --library-name; the stem of the entry file without it
         self.imports = []  # (importer, module spelling, file, token) of every import of a source file
@@ -441,7 +448,13 @@ class ModuleLoader:
             compare_interfaces(path, self.sources[str(self.real(path))], file, source, self.named_collections)
     def read_source(self, path):
         """Source text for a resolved module path; editors overlay unsaved buffers."""
-        return path.read_text()
+        if self._named_collections is None: return path.read_text()
+        # A build that names roots keeps the digest of the bytes it parses, for crank.lock (E802).
+        import io
+        from crank_lang.frontend.lockfile import bytes_digest
+        raw = path.read_bytes()
+        self.byte_digests[str(path)] = bytes_digest(raw)
+        with io.TextIOWrapper(io.BytesIO(raw)) as stream: return stream.read()
     def named_collections(self):
         """Named roots of this build, read on the first import that needs them."""
         if self._named_collections is None:
@@ -648,6 +661,11 @@ class ModuleLoader:
                 # Compiler-provided module: its members are intrinsics, not source.
                 symbols, package_only, scope = COMPILER_MODULES[module_name], frozenset(), "base: modules"
             else:
+                # Refused inside a bundled module, the error belongs to the program's own import that led here.
+                own = next((at for at in reversed(self.followed_imports) if Path(at[1].file).parent not in _BUNDLED_FOLDERS), None)
+                if own is None or path.parent not in _BUNDLED_FOLDERS: require_platform_module(module_name, self.platform, n.token)
+                else: require_platform_module(module_name, self.platform, own[1],
+                                              [name for name, _ in self.followed_imports[self.followed_imports.index(own):]])
                 target = self.resolve_import(path, module_name, n.token)
                 if module_name.startswith(("core.", "base.")) and not target.is_file():
                     if has_module(Path(__file__).parents[2].joinpath(*module_name.split(".")).with_suffix(SOURCE_SUFFIX)):
@@ -657,7 +675,9 @@ class ModuleLoader:
                 if path in self.inline_sources and not module_name.startswith(("base:", "core:")):
                     self.error("E203", "A program given as text has no folder: it can import only base: and core: modules", n.token)
                 self.imports.append((path, module_name, self.real(target), n.token))
-                symbols = self.visit(target, import_token=n.token)
+                self.followed_imports.append((module_name, n.token))
+                try: symbols = self.visit(target, import_token=n.token)
+                finally: self.followed_imports.pop()
                 if file_target(target): self.check_target_files(target)
                 # Names the target exports only to its package, hidden from this importer.
                 package_only = self.core_only[self.real(target)]
@@ -757,7 +777,12 @@ class ModuleLoader:
                 n.attrs = {"fields": record.attrs["fields"]}
             if n.kind == "record" and "." in n.value:
                 namespace, member = n.value.split(".", 1)
-                n.value = qualified(namespace, member, n.token)
+                written, n.value = n.value, qualified(namespace, member, n.token)
+                target = alias_imports.get(written)
+                if target is not None and target.elem is None and target.size is None and "instance_type" not in n.attrs:
+                    # namespace.Alias { ... } constructs the alias's record; the type pass resolves the arguments.
+                    if target.args: n.attrs["instance_type"] = Ty(written)
+                    n.value = target.name
                 resolved_symbols.add(n.value)
             if n.kind == "arm" and "." in n.attrs["enum"]:
                 namespace, member = n.attrs["enum"].split(".", 1)
@@ -850,6 +875,14 @@ class ModuleLoader:
                 parameters |= set(n.attrs.get("trait_types", ()))
                 strict = not entry or any(param.attrs["comptime"] and param.attrs["type"] == Ty("Type")
                                           for param in n.attrs["params"])
+            if (n.kind == "record" and "instance_type" not in n.attrs and "variant_payload" not in n.attrs
+                    and n.value in alias_imports and n.value not in parameters):
+                # A record literal that names an imported alias constructs the alias's record.
+                target = alias_imports[n.value]
+                if target.elem is None and target.size is None:
+                    # Left as the alias: the type pass below replaces it by the exporter's resolved type.
+                    if target.args: n.attrs["instance_type"] = Ty(n.value)
+                    n.value = target.name
             if strict and n.kind == "record" and "instance_type" not in n.attrs and "variant_payload" not in n.attrs and (
                     n.value not in mapping and n.value != "IO" and n.value not in resolved_symbols):
                 self.error("E102", f"Unknown record {n.value} in this module", n.token)
@@ -1046,6 +1079,11 @@ class ModuleLoader:
         if self.permissions is not None:
             for at, reason, hint in module_owners(self._entry, self.imports, named_collections(self._entry))[1]:
                 raise Fault("E414", f"No library owns this module for certain: {reason}", at, hint)
+        if self._named_collections and self._entry not in self.inline_sources:
+            # Only a program that imported from a named root pays for the lock and [package].
+            from crank_lang.frontend.lockfile import check_pinned
+            try: check_pinned(self._entry, self.imports, self._named_collections, self.sources, self.byte_digests)
+            except ConfigError as error: raise error.fault(token) from None
         program=Node("program",token,children=self.units)
         if any(node.attrs.get("type_params") for node in self.units):
             program.attrs["type_spellings"] = self.type_spellings
@@ -1080,20 +1118,21 @@ class ModuleLoader:
         checker, diagnostics = self.check(program)
         return program,checker,diagnostics,self.sources
 
-def compile_path(path, *, parse_cache=None, target=None):
+def compile_path(path, *, parse_cache=None, target=None, platform=None):
     """target selects among the files of a module that has one per target; without it the target
-    in the name of the entry file, or native."""
-    return ModuleLoader(parse_cache=parse_cache, target=target).load(path)
+    in the name of the entry file, or native. platform (target_files.PLATFORMS) also refuses the
+    modules that its runtime does not have."""
+    return ModuleLoader(parse_cache=parse_cache, target=target, platform=platform).load(path)
 
 
-def _compile_path_owned(path, implicit_modules=(), library_name=None, target=None):
+def _compile_path_owned(path, implicit_modules=(), library_name=None, target=None, platform=None):
     """Check a fresh no-cache parse whose AST the caller never sees.
 
     Generic data expansion may consume the parser's declaration graphs, as
     on the unexposed session path. The caller must lower the checker once
     with owned lowering and then discard it.
     """
-    loader = ModuleLoader(target=target)
+    loader = ModuleLoader(target=target, platform=platform)
     loader.library_name = library_name
     program = loader.discover(path, implicit_modules)
     checker, diagnostics = loader.check(program, _owned_generic_data=True)

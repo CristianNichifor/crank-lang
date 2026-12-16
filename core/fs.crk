@@ -96,6 +96,18 @@ export fn read_all(file: mut host.FileCap, space: mut Allocator) -> Error!Buffer
     return allocator_read_file(mut space, host.file_handle(file), Error.ReadFailed, Error.ReadTooLarge)
 }
 
+/// Example, only checked because it needs a real file:
+///
+/// ```crk test no-run
+/// import "core:fs"
+/// import "core:host"
+///
+/// fn main(system: host.Host) -> fs.Error!void {
+///     mut heap = system_allocator()
+///     let data = try fs.read_path(system.anywhere, mut heap, "notes.txt")
+///     print(data.len)
+/// }
+/// ```
 // Open, read and close: the whole file that a path of the host names.
 export fn read_path(anywhere: ref host.AnywhereCap, space: mut Allocator, name: []u8) -> Error!Buffer(u8) {
     mut file = try open_path(anywhere, name)

@@ -1,0 +1,152 @@
+"""module_ctypes.py: the exports of a native library called from Python through ctypes."""
+import subprocess
+import sys
+import unittest
+
+from tests.test_c_export_errors import SOURCE
+from tests.test_c_exports import BORDER, CLANG, CExportTestCase
+
+BORDER_HOST = '''import sys
+sys.path.insert(0, sys.argv[1])
+import module_ctypes as module
+q = module.flip(module.Point(1.0, 2.0))
+points = (module.Point * 2)(module.Point(1.0, 2.0), module.Point(3.0, 4.0))
+module.scale(points, 2.0)
+data = bytearray(b"abc")
+module.clear(data)
+try: module.clear(b"abc")
+except TypeError as error: refused = str(error)
+print(q.x, q.y, points[1].x, module.small(-3, 4, True, 5, 9), module.total([1, -2, 3], [10]), bytes(data), module.is_even(4), module.total([], []))
+print(refused)
+'''
+
+ERRORS_HOST = '''import sys
+sys.path.insert(0, sys.argv[1])
+import module_ctypes as module
+print(module.parse_number(b"420"), module.verify(bytearray(b"7")), module.even(4))
+span = module.measure(b"hey")
+print(span.count, span.first, span.half)
+for call, argument in ((module.parse_number, b"4x"), (module.parse_number, b""), (module.verify, b"1234567890123"), (module.even, -1)):
+    try: call(argument)
+    except module.CrankError as error: print(type(error).__name__, error.code, error.name, error)
+print(module.ParseError.TooLarge, issubclass(module.DigitError, module.CrankError))
+'''
+POINTERS = '''extern "C" type Node { value: i32, next: NullablePtr(Node), visit: CFn(fn(i32) -> i32), raw: NullableMutPtr(Opaque), last: NullablePtr(Leaf) }
+extern "C" type Leaf { weight: f32 }
+
+export extern "C" fn value_of(n: Node) -> i32 { return n.value }
+export extern "C" fn bump(n: Node) -> Node { return Node { value: n.value + 1, next: n.next, visit: n.visit, raw: n.raw, last: n.last } }
+'''
+
+POINTERS_HOST = '''import ctypes, sys
+sys.path.insert(0, sys.argv[1])
+import module_ctypes as module
+first, leaf = module.Node(value=7), module.Leaf(0.5)
+second = module.Node(3, ctypes.pointer(first), last=ctypes.pointer(leaf))
+second.visit = type(second.visit)(lambda n: n + 1)
+print(module.value_of(second), second.next.contents.value, second.visit(4), second.raw, second.last.contents.weight, bool(first.next))
+third = module.bump(second)
+print(third.value, third.next.contents.value, third.visit(4), third.last.contents.weight, ctypes.addressof(third.next.contents) == ctypes.addressof(first))
+'''
+TEXT = '''import "base:c"
+extern "C" type Row { label: NullablePtr(c.Char), cells: [4]i32, name: Ptr(c.Char) }
+export extern "C" fn third(r: Row) -> i32 { return r.cells[2] }
+export extern "C" fn same(r: Row) -> Row { return r }
+'''
+
+TEXT_HOST = '''import ctypes, sys
+sys.path.insert(0, sys.argv[1])
+import module_ctypes as module
+text = ctypes.create_string_buffer(b"hi")
+row = module.Row(None, (1, 2, 3, 4), ctypes.cast(text, ctypes.POINTER(ctypes.c_char)))
+back = module.same(row)
+print(module.third(row), bool(back.label), back.name[0], ctypes.string_at(back.name), list(back.cells), ctypes.sizeof(module.Row))
+'''
+TRAPS = 'export extern "C" fn pick(data: []u8, index: usize) -> u8 { return data[index] }\n'
+
+TRAPS_HOST = '''import sys
+sys.path.insert(0, sys.argv[1])
+import module_ctypes as module
+module.on_trap(lambda report: print(report.split(": ", 1)[1], flush=True))
+print(module.pick(b"ab", 1), flush=True)
+module.on_trap(None)
+module.on_trap(lambda report: print(report.split(": ", 1)[1], flush=True))
+module.pick(b"ab", 2)
+print("not reached")
+'''
+
+
+def golden(write=False):
+    """module_ctypes.py of the library of tests/test_c_export_errors.py, and the file that holds it.
+
+    After a change to the generator, regenerate the file and read its diff:
+    python -c "from tests.test_python_binding import golden; golden(write=True)"
+    """
+    from crank_lang.frontend.export_surface import python_binding
+    from tests.test_export_surface import FIXTURES, emitter
+    text, path = python_binding(emitter({'lib.crk': SOURCE}, 'lib.crk').surface), FIXTURES / 'errors.module_ctypes.txt'
+    if write: path.write_text(text)
+    return text, path
+
+
+class GoldenText(unittest.TestCase):
+    def test_module_ctypes_py_matches_the_golden_text(self):
+        text, path = golden()
+        self.assertEqual(text, path.read_text())
+
+
+@unittest.skipUnless(CLANG, 'needs clang')
+class PythonBinding(CExportTestCase):
+    def call(self, library, host):
+        self.build(library)
+        self.assertTrue((self.out / 'module_ctypes.py').is_file())
+        done = subprocess.run([sys.executable, self.source(host, 'host.py'), self.out], capture_output=True, text=True)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return done.stdout.splitlines()
+
+    def test_records_slices_and_small_integers_cross_the_border(self):
+        self.assertEqual(self.call(BORDER, BORDER_HOST), [
+            "2.0 1.0 6.0 6 12 b'\\x00\\x00\\x00' True 0", 'a mut slice needs a writable buffer, such as a bytearray'])
+
+    def test_a_failed_call_raises_the_class_of_its_error_enum(self):
+        self.assertEqual(self.call(SOURCE, ERRORS_HOST), [
+            '420 None True', '3 104 0.5',
+            'ParseError 2 BadDigit not a decimal digit', 'ParseError 1 Empty DigitError.Empty',
+            'ParseError 3 TooLarge the number does not fit', 'DigitError 2 BadDigit not a decimal digit',
+            '3 True'])
+
+    def test_pointers_and_c_functions_have_their_types(self):
+        self.assertEqual(self.call(POINTERS, POINTERS_HOST), ['3 7 5 None 0.5 False', '4 7 5 0.5 True'])
+
+    def test_text_pointers_and_array_fields(self):
+        self.assertEqual(self.call(TEXT, TEXT_HOST), ["3 False b'h' b'hi' [1, 2, 3, 4] 32"])
+
+    def test_the_host_takes_the_report_of_a_trap(self):
+        self.build(TRAPS)
+        done = subprocess.run([sys.executable, self.source(TRAPS_HOST, 'host.py'), self.out], capture_output=True, text=True)
+        self.assertNotEqual(done.returncode, 0)
+        self.assertEqual(done.stdout.splitlines(), ['98', 'error[R004]: Index 2 is outside 0..1'], done.stderr)
+
+    def test_a_name_of_the_binding_itself_gives_way(self):
+        host = 'import sys\nsys.path.insert(0, sys.argv[1])\nimport module_ctypes as module\nprint(module.ctypes_(4), module.find(5))\n'
+        library = 'export extern "C" fn ctypes(n: i32) -> i32 { return n }\nexport extern "C" fn find(n: i32) -> i32 { return n + 1 }\n'
+        self.assertEqual(self.call(library, host), ['4 6'])
+
+    def test_the_private_name_of_an_export_gives_way_to_a_type(self):
+        library = 'extern "C" type _get { x: i32 }\nexport extern "C" fn get(p: _get) -> i32 { return p.x }\n'
+        self.assertEqual(self.call(library, 'import sys\nsys.path.insert(0, sys.argv[1])\nimport module_ctypes as module\nprint(module.get(module._get(5)))\n'), ['5'])
+
+    def test_two_names_of_the_library_with_one_python_name_fail_the_build(self):
+        found = self.build('export extern "C" fn ctypes(n: i32) -> i32 { return n }\nexport extern "C" fn ctypes_(n: i32) -> i32 { return n }\n', status=1)
+        self.assertIn('error: main.crk:2: the export ctypes_ and the export ctypes would both be ctypes_ in module_ctypes.py: rename one of them', found)
+
+    def test_a_code_with_the_name_of_a_class_attribute_gives_way(self):
+        library = ('error Bad { names, args = "no arguments", messages }\n'
+                   'export extern "C" fn get(n: i32) -> Bad!i32 {\n    if n == 1 { fail Bad.names }\n    if n == 2 { fail Bad.args }\n    return n\n}\n')
+        host = ('import sys\nsys.path.insert(0, sys.argv[1])\nimport module_ctypes as module\n'
+                'for n in (1, 2):\n    try: module.get(n)\n    except module.Bad as error: print(error.code, error.name, error, error.args)\n'
+                'print(module.get(3), module.Bad.names_, module.Bad.args_, module.Bad.messages_)\n')
+        self.assertEqual(self.call(library, host), ["1 names Bad.names ('Bad.names',)", "2 args no arguments ('no arguments',)", '3 1 2 3'])
+
+
+if __name__ == '__main__': unittest.main()

@@ -92,8 +92,11 @@ class SelectionTests(TargetFileCase):
         (self.root / "crank.toml").write_text('[collections]\nlib = "library"\n')
         main = self.files(main='import "lib:os"\nfn main() { print(os.name()) }\n')
         (library / "os.wasm.crk").write_text(named("w"))
+        from crank_lang.frontend.lockfile import lock_command
+        self.assertEqual(lock_command(self.root, out=lambda line: None), 0)
         self.refused(main, "E297", "os.wasm.crk")
         (library / "os.native.crk").write_text(named("n"))
+        self.assertEqual(lock_command(self.root, out=lambda line: None), 0)
         self.assertEqual(self.chosen(main)[0], {"main.crk", "os.native.crk"})
 
     def test_the_entry_file_names_its_target(self):

@@ -44,7 +44,7 @@ PROGRAM_ACTIONS = {"check", "test", "run"}
 
 
 def evaluate(source, action="run", name="playground.crk", steps=200_000, compiled=None, input_reader=None,
-             memory_limit=None, test_filter=None, program_args=()):
+             memory_limit=None, test_filter=None, program_args=(), coverage=False):
     # The interpreter is only needed to run code; builds skip its import.
     from crank_lang.interpreter.runtime import Interpreter, Result
     start = time.perf_counter()
@@ -128,11 +128,16 @@ def evaluate(source, action="run", name="playground.crk", steps=200_000, compile
                 selected, selection = select(cases(typed.tests, name), test_filter, name)
                 if selection: output.append(selection)
                 failed = result["failed"] = []
+                machine, sites = Interpreter, None
+                if coverage:
+                    from crank_lang.tooling import coverage as line_coverage
+                    machine, sites = line_coverage.CoverageInterpreter, line_coverage.Sites(typed)
                 for case in selected:
                     # Independent runtime state, output and step budget for each test.
                     output_bytes = 0
                     printed, written = len(output), len(chunks)
-                    vm = Interpreter(typed, emit, steps, input_reader, emit_bytes, native_evidence, memory_limit=memory_limit)
+                    vm = machine(typed, emit, steps, input_reader, emit_bytes, native_evidence, memory_limit=memory_limit)
+                    vm.sites = sites
                     outcome, rendered = Outcome(), None
                     try:
                         vm.test(typed.tests[case.index])
@@ -159,6 +164,10 @@ def evaluate(source, action="run", name="playground.crk", steps=200_000, compile
                 output.append(summary(len(selected) - len(failed), len(selected)) if selected
                               else f"no tests: {name} declares no test blocks")
                 result["ok"] = not failed
+                if coverage:
+                    # The lines of the selected tests only: --filter narrows what counts as run.
+                    result["coverage"] = line_coverage.report(sites, name)
+                    output.extend(line_coverage.render(result["coverage"]))
             elif action == "check": output.append("Type and access checks passed.")
             elif action == "ast": output.append(json.dumps(ast.dump(), indent=2))
             elif action == "ir": output.append(json.dumps(typed.dump(), indent=2))
@@ -337,9 +346,52 @@ class DeferredColorHelpFormatter(argparse.HelpFormatter):
 def collection_arguments(parser):
     parser.add_argument("--collection", action="append", default=[], metavar="NAME=DIR",
                         help="Name a collection root for import \"NAME:path\"; overrides crank.toml")
+    parser.add_argument("--unlocked", action="store_true",
+                        help="Skip the crank.lock check of named roots for this one command (E802)")
 
 def main():
-    with ExitStack() as folders: return run_command(folders)
+    try:
+        with ExitStack() as folders: return run_command(folders)
+    except RecursionError:
+        return main_on_deep_stack()
+
+def main_on_deep_stack():
+    """Run the command again from the start on a thread whose stack fits deep nesting.
+
+    The frontend reports nesting past its own limit as E003. A pass after it may need several
+    Python frames for each level of an expression that the frontend accepted, such as a sum of
+    some hundred terms, and so run out on the main thread. A second failure is reported, not raised."""
+    import threading
+    from crank_lang.interpreter.runtime import DEEP_PYTHON_FRAMES, DEEP_STACK_BYTES
+    outcome = []
+    def body():
+        try:
+            with ExitStack() as folders: outcome.append((run_command(folders), None))
+        except RecursionError:
+            print("error[E003]: Type or expression nesting exceeds the prototype limit", file=sys.stderr)
+            outcome.append((1, None))
+        except BaseException as error: outcome.append((None, error))
+    frames, stack = sys.getrecursionlimit(), threading.stack_size()
+    sys.setrecursionlimit(max(frames, DEEP_PYTHON_FRAMES))
+    try:
+        threading.stack_size(DEEP_STACK_BYTES)
+        worker = threading.Thread(target=body, name="crank-deep-nesting", daemon=True)
+        try: worker.start()
+        finally: threading.stack_size(stack)
+        worker.join()
+    finally:
+        sys.setrecursionlimit(frames)
+    code, error = outcome[0]
+    if error is not None: raise error
+    return code
+
+def also_doc_examples(args, status):
+    """The status of crank test FILE with the examples in the /// comments of FILE run as well."""
+    if args.command != "test" or args.filter is not None or not str(args.file).endswith(".crk"): return status
+    from crank_lang.tooling.doc_tests import run as run_doc_tests
+    return max(status, run_doc_tests([args.file], evaluate, compile_path, print, args.steps, backend=args.backend,
+                                     silent_when_none=True))
+
 
 def run_command(folders):
     """Parse and run one command; folders holds the output folder it uses until the end."""
@@ -355,8 +407,9 @@ def run_command(folders):
                        help="Print each call whose comptime arguments were inferred, in its explicit form")
         collection_arguments(s)
         if command in {"check", "ast", "ir", "effects"}:
-            s.add_argument("--target", choices=["native", "wasm"],
-                           help="The target whose files are read of a module that has one per target"
+            s.add_argument("--target", choices=["native", "wasm", "windows-msvc"],
+                           help="The target whose files are read of a module that has one per target; windows-msvc is native, "
+                                "and refuses the modules that its runtime does not have (E208)"
                                 + ("; without it, the program is checked for each" if command == "check" else " (default: native)"))
         if command in {"run","test"}:
             s.add_argument("--memory-limit", type=memory_limit_argument, metavar="BYTES",
@@ -367,14 +420,20 @@ def run_command(folders):
                            help="Check only the modules that an edit can reach, from results in .crank-cache beside the file; "
                                 "verify also runs the ordinary check and compares")
         if command=="test":
-            s.add_argument("--filter", metavar="TEXT", help="Run only the tests whose name contains TEXT")
+            s.add_argument("--filter", metavar="TEXT", help="Run only the tests whose name contains TEXT; with --docs, the examples whose FILE:LINE does")
+            s.add_argument("--coverage", action="store_true",
+                           help="Report which statement lines of your modules the tests ran on the interpreter (--backend interpreter or all)")
+            s.add_argument("--docs", action="store_true",
+                           help="Run the `crk test` examples of FILE instead: a .md document, the /// comments of a "
+                                ".crk file, or every such file in a folder")
             s.add_argument("--foreign-object", action="append", default=[], metavar="PATH",
                            help="Link a trusted native ELF .o or regular .a archive (repeatable, ordered, --backend native only)")
             s.add_argument("--link-library", action="append", default=[], metavar="NAME",
                            help="Link a system library, as -lNAME does; c is libc (repeatable, ordered, --backend native only)")
     s = sub.add_parser("build", help="Compile a complete program and scalar exports through C/Clang", formatter_class=DeferredColorHelpFormatter)
     s.add_argument("file"); s.add_argument("-o", "--output", help="Folder for the result; without it, a folder for this source file in outputs/build")
-    s.add_argument("--target", choices=["both", "native", "wasm"], default="both")
+    s.add_argument("--target", choices=["both", "native", "wasm", "windows-msvc"], default="both",
+                   help="windows-msvc is for --emit c alone: the C is checked for the runtime that MSVC compiles")
     collection_arguments(s)
     s.add_argument("--profile", choices=["hosted", "bounded", "freestanding"], default="hosted",
                    help="Bounded is hosted under a required --memory-limit; freestanding requires "
@@ -403,6 +462,8 @@ def run_command(folders):
     s.add_argument("--foreign-bitcode", action="append", default=[], metavar="PATH",
                    help="Link a trusted LLVM bitcode .bc built by the same Clang (repeatable; needs --native-lto)")
     s.add_argument("--release", action="store_true", help="Optimize: Clang -O3 native, -O2 Wasm, instead of -O0")
+    s.add_argument("--build-facts", action="store_true",
+                   help="Write build.json, the facts of the build, also without --release (which writes it)")
     s.add_argument("--threads", type=int, metavar="N", default=0,
                    help="Native only: the threads of task.parallel(host), the caller's included; without it every task runs on the caller")
     s.add_argument("--target-cpu", metavar="NAME",
@@ -416,8 +477,12 @@ def run_command(folders):
                    help="Immediate try-push fusion; direct Wasm only, default on")
     s.add_argument("--wasi", action="store_true",
                    help="Wasm: emit a WASI preview 1 command module (wasi_snapshot_preview1, _start)")
+    s.add_argument("--component", action="store_true",
+                   help="Wasm: exports follow the component model's canonical ABI; also writes module.wit and module.component.wasm; E217 for what WIT cannot state")
     s.add_argument("--wasm-backend", choices=["clang", "direct"], default="clang",
                    help="Experimental direct emitter requires --target wasm; --release leaves out trap reports")
+    s.add_argument("--line-table", action="store_true",
+                   help="Direct Wasm debug builds: add the crank.lines line table, so a trap without a check names its line")
     s = sub.add_parser("call", help="Call a compiled native export; run this in a separate process", formatter_class=DeferredColorHelpFormatter)
     s.add_argument("directory"); s.add_argument("name"); s.add_argument("args", nargs="*")
     s = sub.add_parser("verify", help="Run interpreter/native/Wasm conformance and rejection tests", formatter_class=DeferredColorHelpFormatter)
@@ -446,6 +511,19 @@ def run_command(folders):
     s.add_argument("--list", action="store_true", help="Print the rules and exit")
     s.add_argument("--check", action="store_true", help="Write nothing; list the places and exit 1 when there are any")
     s.add_argument("--diff", action="store_true", help="Write nothing; print the change")
+    s = sub.add_parser("lock", help="Write crank.lock: the SHA-256 of every source file under each named root", formatter_class=DeferredColorHelpFormatter)
+    s.add_argument("path", nargs="?", default=".", help="The project folder, or a source file in it (default: the current folder)")
+    s.add_argument("--check", action="store_true", help="Write nothing; exit 1 when crank.lock is missing or would change")
+    s.add_argument("--collection", action="append", default=[], metavar="NAME=DIR",
+                   help="Name a collection root; overrides crank.toml")
+    s = sub.add_parser("sbom", help="Print the bill of materials: the package, the roots and files of crank.lock, the compiler and the unsafe places", formatter_class=DeferredColorHelpFormatter)
+    s.add_argument("path", nargs="?", default=".", help="The project folder, or its entry file (default: the current folder)")
+    s.add_argument("--format", choices=["spdx", "cyclonedx"], default="spdx", help="SPDX 2.3 JSON (default) or CycloneDX 1.5 JSON")
+    for option, what in (("--foreign-object", "PATH"), ("--foreign-bitcode", "PATH"), ("--link-library", "NAME")):
+        s.add_argument(option, action="append", default=[], metavar=what, help="A native input of the build, listed as a use of extern by project (repeatable)")
+    s.add_argument("--target", choices=["native", "wasm"],
+                   help="The target whose files are read of a module that has one per target (default: native)")
+    collection_arguments(s)
     sub.add_parser("demo", help="Run all examples, rejection cases, and cross-backend smoke checks", formatter_class=DeferredColorHelpFormatter)
     sub.add_parser("play", help="Interactive terminal explorer", formatter_class=DeferredColorHelpFormatter)
     sub.add_parser("lsp", help="Language server on stdio: diagnostics, navigation, hover, rename, completion and formatting", formatter_class=DeferredColorHelpFormatter)
@@ -463,13 +541,36 @@ def run_command(folders):
     s.add_argument("--target", choices=["native", "wasm"],
                    help="The target whose files are read of a module that has one per target (default: the one in the name of FILE, or native)")
     collection_arguments(s)
+    s = sub.add_parser("bindgen", help="Print Crank declarations for a C header, read through Clang", formatter_class=DeferredColorHelpFormatter)
+    s.add_argument("header", nargs="?", help="The C header; with --check, the one that FILE records unless given")
+    s.add_argument("--match", default=".", metavar="PATTERN", help="Regular expression that the name of a function, type or constant must match (default: all)")
+    s.add_argument("-o", "--output", metavar="FILE", help="Write here instead of printing")
+    s.add_argument("--check", metavar="FILE", help="Print nothing; exit 1 (E324) when FILE differs from what its header and the project headers it includes give now, with the pattern and flags that FILE records")
+    s.add_argument("--clang", default="clang")
+    s.add_argument("--clang-flag", action="append", metavar="FLAG", help="Passed to Clang, for example -I or -D (repeatable)")
+    s = sub.add_parser("report", help="List what a review asks for; unsafe: every unsafe block and extern \"C\" declaration", formatter_class=DeferredColorHelpFormatter)
+    s.add_argument("what", choices=["unsafe"])
+    s.add_argument("file")
+    s.add_argument("--json", action="store_true", help="Print the places with the library and the permission of each")
+    s.add_argument("--check", action="store_true", help="Exit 1 when [permissions] does not allow a place, reached or not")
+    for option, what in (("--foreign-object", "PATH"), ("--foreign-bitcode", "PATH"), ("--link-library", "NAME")):
+        s.add_argument(option, action="append", default=[], metavar=what, help="A native input of the build, listed as a use of extern by project (repeatable)")
+    s.add_argument("--target", choices=["native", "wasm"],
+                   help="The target whose files are read of a module that has one per target (default: native)")
+    collection_arguments(s)
     # What follows "--" belongs to the program, options included.
     words, program_args = sys.argv[1:], []
     if words[:1] == ["run"] and "--" in words:
         program_args = words[words.index("--") + 1:]
         words = words[:words.index("--")]
     args = p.parse_args(words)
+    # A platform (target_files.PLATFORMS) is checked as the target it belongs to.
+    platform = None
+    if getattr(args, "target", None) == "windows-msvc": platform, args.target = args.target, "native"
     try:
+        if args.command == "bindgen":
+            from crank_lang.tooling.bindgen import main as bindgen
+            return bindgen(args)
         if args.command == "fmt":
             from crank_lang.tooling.source_formatter import format_file
             return max(format_file(f, check=args.check, skip_invalid=args.skip_invalid) for f in args.files)
@@ -492,6 +593,9 @@ def run_command(folders):
                 from crank_lang.tooling.fix_permissions import fix_permissions
                 return fix_permissions(args.paths, check=args.check, diff=args.diff)
             return fix(args.rule, args.paths, check=args.check, diff=args.diff)
+        if args.command == "test" and args.docs:
+            from crank_lang.tooling.doc_tests import run as run_doc_tests
+            return run_doc_tests([args.file], evaluate, compile_path, print, args.steps, as_json=args.json, backend=args.backend, text=args.filter)
         if args.command == "demo": return demo()
         if args.command == "play": return play()
         if args.command == "lsp":
@@ -510,6 +614,8 @@ def run_command(folders):
             import gc
             gc.disable()
             from crank_lang.backends.shared.resource_profile import validate_memory_bound, validate_profile, validate_wasm_memory_pages
+            if platform is not None and not args.emit:
+                raise ValueError(f"--target {platform} needs --emit c: this compiler writes the C for it and builds nothing")
             validate_profile(args.profile, args.target)
             validate_memory_bound(args.profile, args.memory_limit, args.wasm_memory_pages)
             validate_wasm_memory_pages(args.wasm_memory_pages, args.target)
@@ -520,13 +626,33 @@ def run_command(folders):
                       file=sys.stderr)
             if args.wasm_fuse_try_push is not None and (args.target != "wasm" or args.wasm_backend != "direct"):
                 raise ValueError("--wasm-fuse-try-push requires --target wasm --wasm-backend direct")
+            if args.line_table and (args.target != "wasm" or args.wasm_backend != "direct" or args.release):
+                raise ValueError("--line-table requires --target wasm --wasm-backend direct without --release")
         if args.collection:
             from crank_lang.frontend.modules import set_cli_collections
             set_cli_collections(args.collection)
+        if args.command == "lock":
+            from crank_lang.frontend.lockfile import lock_command
+            return lock_command(args.path, check=args.check)
+        if getattr(args, "unlocked", False):
+            from crank_lang.frontend.lockfile import set_unlocked
+            set_unlocked(True)
+            if args.command == "build" and args.release:
+                print("warning: --release --unlocked builds from named roots that crank.lock does not pin", file=sys.stderr)
+        if args.command == "sbom":
+            from crank_lang.tooling.sbom import sbom_command
+            linked = [(option, name) for option in ("--foreign-object", "--foreign-bitcode", "--link-library")
+                      for name in getattr(args, option[2:].replace("-", "_"))]
+            return sbom_command(args.path, args.format, args.target, linked)
         source = Path(args.file).read_text()
         if args.command == "api":
             from crank_lang.tooling.module_api import api
             return api(args.file, as_json=args.json, declared=args.declared, check=args.check, target=args.target)
+        if args.command == "report":
+            from crank_lang.tooling.unsafe_report import report_unsafe
+            linked = [(option, name) for option in ("--foreign-object", "--foreign-bitcode", "--link-library")
+                      for name in getattr(args, option[2:].replace("-", "_"))]
+            return report_unsafe(args.file, as_json=args.json, target=args.target, linked=linked, check=args.check)
         if args.command == "tokens":
             _, parser, _, diagnostics = compile_source(source)
             print(json.dumps([vars(t) for t in parser.lossless], indent=2)); return 1 if diagnostics else 0
@@ -538,7 +664,7 @@ def run_command(folders):
                 validate_library_name(args.library_name)
             from crank_lang.frontend.target_files import require_target
             target = None if args.target == "both" else args.target
-            checker, diagnostics, source_inputs = _compile_path_owned(args.file, library_name=args.library_name, target=target)
+            checker, diagnostics, source_inputs = _compile_path_owned(args.file, library_name=args.library_name, target=target, platform=platform)
             checker.include_tests = False
             report_warnings(checker, source, args.file)
             if diagnostics:
@@ -552,6 +678,8 @@ def run_command(folders):
             if args.output is None:
                 from crank_lang.tooling.run_folders import build_folder
                 args.output = folders.enter_context(build_folder(args.file))
+            if args.component and args.target != "wasm":
+                raise ValueError("--component requires --target wasm")
             if args.foreign_header and args.target != "native":
                 raise ValueError("--foreign-header requires --target native")
             if args.foreign_object and (args.target != "native" or args.wasm_backend == "direct"):
@@ -585,7 +713,8 @@ def run_command(folders):
                                      wasm_memory_pages=args.wasm_memory_pages, memory_limit=args.memory_limit,
                                      fuse_try_push=args.wasm_fuse_try_push is not False,
                                      _owned_lowering=True, no_trap=args.no_trap, wasi=args.wasi, recompile=recompile,
-                                     trap_reports=not args.release)
+                                     trap_reports=not args.release, component=args.component, line_table=args.line_table,
+                                     build_facts=args.release or args.build_facts)
             else:
                 from crank_lang.backends.c import backend
                 from crank_lang.backends.c.backend import build
@@ -598,7 +727,8 @@ def run_command(folders):
                                      _owned_lowering=True, target_cpu=args.target_cpu, wasi=args.wasi,
                                      foreign_headers=args.foreign_header, no_trap=args.no_trap,
                                      foreign_bitcode=args.foreign_bitcode, link_libraries=args.link_library, emit=args.emit,
-                                     memory_limit=getattr(args, "memory_limit", None))
+                                     memory_limit=getattr(args, "memory_limit", None), component=args.component,
+                                     build_facts=args.release or args.build_facts)
             for path in artifacts: print(path)
             return 0
         cached = None
@@ -609,9 +739,11 @@ def run_command(folders):
         linked = {"foreign_objects": getattr(args, "foreign_object", ()), "link_libraries": getattr(args, "link_library", ())}
         if any(linked.values()) and selected != "native":
             raise ValueError("--foreign-object and --link-library require --backend native")
+        if getattr(args, "coverage", False) and selected not in {"interpreter", "all"}:
+            raise ValueError("--coverage requires --backend interpreter or all")
         # The interpreter runs the files for native, or for the target in the name of args.file.
         target = {"interpreter": getattr(args, "target", None), "native": "native", "all": "native"}.get(selected, "wasm")
-        ast, checker, diagnostics, _ = compile_path(args.file, target=target)
+        ast, checker, diagnostics, _ = compile_path(args.file, target=target, platform=platform)
         checker.testing = args.command == "test"  # crank test does not limit the project itself
         # Checked for native alone, a program may use C, which the interpreter refuses (E212).
         checker.native_only = target == "native" or checker.target_files is not None and checker.target_files[0] == "native"
@@ -653,13 +785,17 @@ def run_command(folders):
                 status = subprocess.run([*cmd,*program_args],timeout=30,preexec_fn=no_core_dump).returncode
                 # A native trap ends the program by a signal; the command answers 1, as for the interpreter and Wasm.
                 return 1 if status < 0 else status
-            def show(text, end="\n"): print(text, end=end, flush=True)
+            # Under --json the lines of the compiled backends join the interpreter's result instead of the terminal.
+            as_json, heard = selected == "all" and args.json, []
+            def show(text, end="\n"):
+                if as_json: heard.append(text + end)
+                else: print(text, end=end, flush=True)
             def show_error(text, end="\n"): print(text, end=end, file=sys.stderr, flush=True)
             failed, status = [], 0
             if selected=="all":
                 result=evaluate(source,"test",args.file,args.steps,(ast,checker,diagnostics),
-                                memory_limit=args.memory_limit,test_filter=args.filter)
-                status=display(result,failures=False)
+                                memory_limit=args.memory_limit,test_filter=args.filter,coverage=args.coverage)
+                status=result.get("exit_code",0 if result["ok"] else 1) if as_json else display(result,failures=False)
                 failed+=result.get("failed",())
             elif selection: show(selection)
             elif not chosen: show(f"no tests: {args.file} declares no test blocks")
@@ -673,10 +809,16 @@ def run_command(folders):
                     if e.diagnostic.code != "W001": raise
                     show(f"SKIP [direct-wasm] {e.diagnostic.render(source,args.file).splitlines()[0]}")
                 else: failed+=run_compiled("direct-wasm",folder/"direct-wasm",manifest,chosen,show,show_error)
+            if as_json:
+                result["output"] += "".join(heard).splitlines()
+                result["failed"], result["ok"] = failed, not (failed or status)
+                print(json.dumps(result))
+                return 1 if failed or status else 0
             show_failures(failed)
-            return 1 if failed or status else 0
+            return also_doc_examples(args, 1 if failed or status else 0)
         result = evaluate(source, args.command, args.file, args.steps, (ast,checker,diagnostics), sys.stdin.buffer.read,
-                          memory_limit=getattr(args, "memory_limit", None), test_filter=getattr(args, "filter", None), program_args=program_args)
+                          memory_limit=getattr(args, "memory_limit", None), test_filter=getattr(args, "filter", None), program_args=program_args,
+                          coverage=getattr(args, "coverage", False))
         if args.command == "check" and result["ok"] and target is None and checker.target_files:
             result = check_other_targets(args, source, checker, result)
         if cached is not None and any(cached[key] != result[key] for key in ("ok", "output", "diagnostics", "warnings")):
@@ -685,7 +827,7 @@ def run_command(folders):
         if getattr(args, "explain_generics", False):
             result["output"][:0] = [f"{token.file or args.file}:{token.line}: {call}" for token, call in getattr(checker, "inferred_calls", ())]
         if args.json: print(json.dumps(result)); return 0 if result["ok"] else 1
-        return display(result)
+        return also_doc_examples(args, display(result))
     except Fault as e:
         print(e.diagnostic.render(source, args.file), file=sys.stderr); return 1
     except subprocess.CalledProcessError as e:

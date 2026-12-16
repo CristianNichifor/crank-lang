@@ -62,6 +62,7 @@ Decisions and proposals. A design can be ahead of the implementation.
 
 - [Allocation domains: implementation boundary](design/allocation-domains-design.md)
 - [Atomics and the memory model](design/atomics-design.md)
+- [Windows target: core:dir and a target in the checker](design/windows-target-design.md)
 - [Borrowed lookup results: proposed contract](design/borrowed-results-design.md)
 - [Capability effects: enforced OS authority (design)](design/capability-effects-design.md)
 - [Cleanup design: one rule for destruction, defer and drop](design/cleanup-design.md)

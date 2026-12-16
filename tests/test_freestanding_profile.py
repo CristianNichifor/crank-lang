@@ -9,7 +9,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from crank_lang.backends.c.backend import build as clang_build
+from crank_lang.backends.c.backend import build as clang_build, release_source_name
+from crank_lang.backends.c.build_facts import name_files
 from crank_lang.backends.direct_wasm.direct_wasm import build as direct_build
 from crank_lang.frontend.frontend import Fault, compile_source
 from crank_lang.ir.ir import lower
@@ -78,6 +79,14 @@ class FreestandingProfileTests(unittest.TestCase):
         self.assertEqual(diagnostics, [], '\n'.join(d.message for d in diagnostics))
         return lower(checker)
 
+    def named_files(self, ir, dump):
+        """dump with each source file named as module.ir.json names it (build.json, "inputs")."""
+        named = json.loads(json.dumps(dump))
+        folder, collections = getattr(ir, 'source_folder', None), getattr(ir, 'source_collections', ())
+        if folder is not None:
+            name_files(named, lambda file: release_source_name(file, folder, collections))
+        return named
+
     def build(self, engine, ir, out, **options):
         if engine == 'direct':
             return direct_build(ir, out, **options)
@@ -119,6 +128,29 @@ export extern "C" fn probe() -> i32 { return leaf() }
                 build(program('self.id = 0'), out)
                 if name != 'native': self.assertEqual(self.inspect(out, [('probe', [])]), {'imports': [], 'values': [3]})
 
+    def test_byte_search_needs_no_library(self):
+        ir = self.checked("""
+    fn find(data: []u8, byte: u8, from: usize) -> usize { return bytes_find(data, byte, from) }
+    export extern "C" fn probe(byte: i32, from: i32) -> i32 {
+        let data = [19]u8 { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 7 }
+        return find(data, byte as u8, from as usize) as i32
+    }
+""")
+        # In the first word, in the tail after two words, at the end, past it, and absent.
+        calls = [('probe', [7, 0]), ('probe', [7, 7]), ('probe', [16, 0]), ('probe', [7, 19]), ('probe', [7, 40]), ('probe', [99, 0])]
+        for engine in ENGINES:
+            with self.subTest(engine=engine):
+                out = self.directory / engine
+                self.build(engine, ir, out, profile='freestanding')
+                self.assertEqual(self.inspect(out, calls), {'imports': [], 'values': [6, 18, 15, 19, 19, 19]})
+        if CLANG:
+            # The object links no C library, so no memchr may be left in it.
+            out = self.directory / 'native'
+            files, _ = clang_build(ir, out, target='native', profile='freestanding')
+            symbols = subprocess.run(['nm', '-u', *(str(file) for file in files if file.suffix == '.o')],
+                                     capture_output=True, text=True, check=True).stdout
+            self.assertNotIn('memchr', symbols)
+
     def test_pure_entries_and_hosted_rebuild_from_same_ir(self):
         ir = self.checked(PURE)
         before = ir.dump()
@@ -157,7 +189,7 @@ export extern "C" fn probe() -> i32 { return leaf() }
                 self.assertTrue(self.inspect(out)['imports'])
                 written = json.loads((out / 'module.ir.json').read_text())
                 written.pop('c_symbols', None)  # only where the C backend ran
-                self.assertEqual(written, before)
+                self.assertEqual(written, self.named_files(ir, before))
                 explicit_files, explicit = self.build(engine, ir, out, profile='hosted')
                 self.assertEqual((explicit_files, explicit), (hosted_files, hosted_manifest))
 

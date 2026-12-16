@@ -19,7 +19,7 @@ data-params  = "(" "comptime" identifier ":" "Type" {"," "comptime" identifier "
 variant      = identifier ["(" type ")" | "{" named-field { [","] named-field } [","] "}"] ;
 named-field  = identifier ":" type ;
 context      = "context" identifier "{" { field [","] } "}" ;
-field        = identifier ":" ["mut"] type ;
+field        = ["align" "(" integer ")"] identifier ":" ["mut"] type ;
 function     = "fn" identifier "(" [parameters] ")"
                ["->" type] ["using" identifier]
                ["where" constraint {"," constraint}] block ;
@@ -54,8 +54,10 @@ leave        = "fail" expression | "return" [expression]
              | "break" [identifier] | "continue" [identifier] ;
 catch        = expression "catch" ["|" identifier "|"] (leave | expression | block) ;
 match-arm    = identifier "." identifier ["(" (identifier | variant-pattern) ")" | field-pattern] block
-             | match-literal [".." "=" match-literal] block
+             | identifier "." identifier {"," identifier "." identifier} block
+             | literal-range {"," literal-range} block
              | "_" block ;
+literal-range = match-literal [".." "=" match-literal] ;
 match-literal = ["-"] (integer | byte-literal) | "true" | "false" ;
 byte-literal = "'" (printable-ascii | "\n" | "\r" | "\t" | "\0" | "\\" | "\'" | "\x" hex-digit hex-digit) "'" ;
 variant-pattern = identifier "." identifier ["(" identifier ")" | field-pattern] ;
@@ -126,6 +128,12 @@ and ownership/origins are checked after substitution, before backend emission. C
 cannot be shadowed. Integer parameters may also be read as runtime `usize` values;
 concrete IR replaces those reads with constants. They are erased from the call ABI.
 
+A cast may name a comptime type on either side, as in `0.0 as T` or
+`n as T`: it converts like the number `T` is in each instantiation, and an
+instantiation with a type that is not a number is E103. With a distinct type
+it is E404, as for arithmetic: only the type's own operations make its values.
+Cases: `tests/pass/generic-casts.crk`, `tests/reject/generic-cast-*.crk`.
+
 ### Integer types
 
 `i8`, `i16`, `i32` and `i64` are signed, `u8`, `u16`, `u32`, `u64` and `usize`
@@ -166,6 +174,7 @@ of the operands, which must agree (E103), and N its width in bits.
 | `int.count_ones`, `int.leading_zeros`, `int.trailing_zeros(a)` | a count as a `T`; N zeros for `a == 0` | never |
 | `int.byte_swap(a)` | the bytes reversed; E380 for `i8` and `u8` | never |
 | `int.truncate(To, a)` | the low bits of `a` as a `To` | never |
+| `int.convert(To, a)` | `number.Error!To`: `a` itself, failing with `Overflow` where `To` cannot hold it | never |
 | `int.min_value(T)`, `int.max_value(T)` | constants | never |
 | `int.add_carry(a, b, carry)` | `{ value: T, carry: bool }`; `u32` and `u64` only | never |
 | `int.mul_wide(a, b)` | `{ low: T, high: T }`; `u32` and `u64` only | never |
@@ -175,6 +184,17 @@ literal count or divisor that always traps is E382. `int.truncate` is the only
 conversion that drops bits: `int.truncate(u8, word)` of 0x1234 is 0x34, and an
 `i16` -1 truncated to `u16` is 65535. `To` must not be wider than the type of `a`
 (E380), since `as` already widens. Another type is E380.
+
+`int.convert` is the conversion that reports instead of trapping: where `a as To`
+traps (R002) for a value outside `To`, `int.convert(To, a)` fails with
+`number.Error.Overflow`, so `int.convert(u8, 300) catch 255` is 255. `To` and the
+type of `a` are any two integer types, of any width and sign, also the same one;
+a type or a value that is not an integer is E380.
+
+`f64_to_bits(x)` is the IEEE 754 bit pattern of an `f64` as a `u64`, and
+`f64_from_bits(bits)` the `f64` with that pattern; `f32_to_bits` and
+`f32_from_bits` do the same between `f32` and `u32`. Neither direction changes a
+bit or fails, so a NaN keeps its payload.
 
 Array lengths and integer compile-time arguments accept literals, integer comptime
 parameters, addition, subtraction, and multiplication with a constant operand.
@@ -419,8 +439,9 @@ declared `const uint8_t *`.
 
 - `index_of(data, byte)` and `index_of_from(data, byte, from)` give the first
   position as `Option(usize)`; a `from` past the end gives `None`. The search
-  reads eight bytes at a time and agrees with the byte loop at every length and
-  alignment.
+  agrees with the byte loop at every length and alignment. It is the intrinsic
+  `bytes_find`: `memchr` natively and eight bytes at a time on both Wasm
+  backends.
 - `starts_with(data, prefix)` and `ends_with(data, suffix)`; an empty prefix or
   suffix always matches. Trimming ASCII blanks is `trim_ascii` in `core:views`.
 - `split(data, separator)` is a value that `for` walks, bound to a name first:
@@ -450,6 +471,31 @@ declared `const uint8_t *`.
   cannot be returned from the function that owns the data (E171) and the data
   cannot be written while the value is live (E715). Elements that own storage
   are not accepted: a view of them cannot be stored in the record (E120).
+
+### Field alignment
+
+`align(N) name: T` in a record (`type` or `extern "C" type`) starts the field
+at a multiple of N bytes. N is an integer literal, a power of two from 1 to
+4096 (one page); anything else is **E350**, and so is `align` on a context
+field. The record's alignment is the largest of its fields', and its size a
+multiple of it, so `type Padded { align(128) value: u64 }` takes 128 bytes on
+every target, and two `Padded` fields of one record never share a 128-byte
+block: the separation that adjacent-line prefetchers need, not only one cache
+line. N raises alignment and never lowers it: `align(4) x: u64` stays 8-aligned,
+since a misaligned field is the hazard that rules out packed records. A field
+named `align` is still written `align: T`.
+
+- Locals, parameters, fixed arrays and fields of such a type are placed at
+  their alignment on all four backends: the C compiler does it for native and
+  Clang Wasm (`_Alignas`), Direct Wasm aligns the function frame, and the
+  interpreter gives a `ptr.of` place of such a field an address that is a
+  multiple of N.
+- Heap blocks are 16-byte aligned. A type aligned above 16 bytes cannot be an
+  element of a `Buffer` (and so of any collection) or a capture of an escaping
+  closure (**E350**) until the allocators take an alignment.
+- `c.size_of` and `c.align_of` of an `extern "C" type` count the alignment.
+  `module.h` spells it `CRANK_ALIGNAS(N)` (`_Alignas` in C, `alignas` in C++)
+  and asserts the size and alignment of such a struct in both languages.
 
 ## Ownership
 
@@ -721,7 +767,7 @@ variant selection. Generic enums are described under generic data.
 Payloads must have runtime value types: slices, `void`, and `Type` cannot be stored.
 Value-recursive layouts, including cycles through records and arrays, are rejected.
 
-```text
+```crk test
 enum Message { Empty, Count(i32), Bytes(Buffer(u8)) }
 
 fn size(message: Message) -> usize {
@@ -763,12 +809,19 @@ are read as `r.w`, and `Shape.Rect(_)` ignores it.
 `match` is a statement and evaluates its scrutinee exactly once. Every variant of
 that enum must appear exactly once, qualified by its enum name. Missing, duplicate,
 and foreign variants are errors, unless a single final wildcard arm `_ { ... }`
-covers the variants not named (E700 when it is repeated or not last); a match
-without it stays exhaustive, so adding a variant is still an error there. A
+covers the variants not named (E700 when it is repeated or not last, and when
+every variant already has an arm); a match without it stays exhaustive, so
+adding a variant is still an error there. One arm may name several variants
+without payload, each written in full: `Op.Add, Op.Sub { ... }`. They belong to
+the matched enum (E190), none has a payload, a binding or fields (E190), and each
+still appears once in the whole match (E191); such an arm keeps the match
+exhaustive, unlike `_`. A
 match on an integer or `bool` scrutinee takes literal arms and inclusive
-integer ranges (`48..=57`, or `'0'..='9'`), tested in source order. Arms must have the
-scrutinee type, be non-empty, lie inside its range and not overlap (E701), and
-must cover the type unless `_` is present (E702). Other scrutinee types,
+integer ranges (`48..=57`, or `'0'..='9'`), tested in source order; one arm may
+list several of them, as in `'a'..='f', 'A'..='F' { ... }`. Literals and ranges must have the
+scrutinee type, be non-empty, lie inside its range and not overlap, also within
+one arm (E701), and must cover the type unless `_` is present (E702); `_` after
+arms that cover the type is E700. Other scrutinee types,
 including `str`, are rejected (E704). A payload pattern may itself be one
 variant pattern (`Token.Operator(Op.Neg)`); arms sharing an outer variant form
 one inner match, exhaustive over the inner enum unless `_` is present, whose
@@ -1134,6 +1187,24 @@ The json benchmark's digit loop is the motivating case: at most 18 steps of
 `48..57`, end at `10^18 - 1`; a 19th step could reach `10^19 - 1` and
 keeps its checks.
 
+### Monotone offsets
+
+A `-` of an unsigned difference `i - b` is emitted without its underflow
+check when `i` cannot be below `b` (`crank_lang/ir/monotone_offsets.py`):
+
+- `i` is a `mut` local whose every use other than a read is the target of
+  `i += e`. Each such addition is checked, so `i` never decreases; a plain
+  `=`, `-=`, `mut` lending or a borrow of `i` anywhere in the function
+  voids the proof.
+- `b` is an immutable local bound either as a copy of `i` (`let b = i`) or
+  as `i`'s initializer (`mut i = b`). Every read of `b` follows its
+  binding, so `i` is at least `b` there.
+
+The check could never fail, so no result, trap or output changes; the
+interpreter keeps it. All three compiled backends ask the same analysis. The
+scanner shape `let start = pos` ... `pos - start` of the json, sort and
+group-by benchmarks is the motivating case.
+
 ### Proven check elision
 
 A backend may drop a bounds or overflow check only when the check provably
@@ -1297,7 +1368,7 @@ Range proofs (Direct Wasm, `crank_lang/backends/direct_wasm/direct_wasm.py`) com
 is always written: `!T` and `fail` with a string are E316. A program
 declares its own in one line:
 
-```text
+```crk test
 error Bad { Digit = "not a digit" }
 
 fn digit(byte: u8) -> Bad!u8 {
@@ -1829,7 +1900,7 @@ used by two enums, so one error enum may include all of them together with
 `fs.Error`, `io.Error` and `parse.Error`. Fixtures: `tests/pass/*-errors.crk`.
 
 Other built-in functions fail with one of these enums: `closure_in` and `native_allocator` with
-`mem.Error`, `int.checked_add`, `_sub` and `_mul` with `number.Error`
+`mem.Error`, `int.checked_add`, `_sub`, `_mul` and `int.convert` with `number.Error`
 (`core:number`), `os.args` and `os.env` with `host.Error`, `c.non_null` with
 `c.Error` (`Null`). A call of a builtin needs no import; to write the name of its
 enum, import the module.
@@ -1975,6 +2046,12 @@ compilation inside a file.
   `--target wasm` for such a program, and a backend refuses a program that was checked
   with the files of another target.
 - An entry file such as `os.wasm.crk` selects its own target; another one is E297.
+- `--target windows-msvc` on `check`, `ast`, `ir`, `effects` and `build --emit c` names a
+  platform of the native target: the files read are those for native, and the import of
+  a `core:` module whose runtime that platform lacks is **E208**, at the import in the program's own source; reached through other
+  `core:` modules, the message names them in order. Today
+  that is `core:dir`. Without it the C of `--emit c` is not checked for any platform,
+  and such a module stops the C compiler there instead.
 
 Source identifiers beginning with `m` followed by digits and `__` are
 reserved for compiler-generated names (E207); this closes forged private-symbol
@@ -2143,12 +2220,62 @@ interpreter (the default), `native`, `wasm`, `direct-wasm` or `all` four. Under
 `all`, a program that Direct Wasm cannot lower (W001) prints `SKIP [direct-wasm]`
 with the reason and does not fail the run.
 
+`--coverage` (with `--backend interpreter` or `all`, from the interpreter's pass) reports the statement lines of your modules that the
+selected tests ran: a summary line, then each file with its count and the lines that
+did not run, and the same under `coverage` in `--json`. A line counts when it starts
+a statement, a `defer` or a match arm of a function or test of the checked program;
+`base:` and `core:` modules are left out. A `defer` line runs when its block ends and
+an arm line when the arm is chosen. `branches: x/y` counts the two sides of every `if`
+(`then`, and `else` also where none is written), every arm of a `match` with more
+than one, the sides of every loop and of every `and` and `or`; the sides that no test
+took are listed after their line. An arm is `LINE arm`, at the line of the arm itself,
+the wildcard included. A loop has `loop` (its body ran) and, for a `while`, `exit` (its
+condition was false; `while true` has none) or, for a `for`, `skip` (it ran no item).
+An operator at column C has `and@C right` (the right operand was evaluated) and
+`and@C short` (it was not), and likewise for `or`. A `try` and a `catch` at column C
+have `try@C error` (the error left the function, or the fallback or handler ran) and
+`try@C value`, and likewise `catch@C`.
+
 Tests are isolated, so a trap, a hang or a crash fails only its own test: the
 interpreter gives each test a fresh state, step budget and output limit, native
 runs each in a forked process, and Wasm gives each a fresh instance. A compiled
 test has 15 seconds. Standard input is empty on compiled backends. The run ends
 with the number passed per backend and one line per failed test with its
 position, name, backend and reason; the status is nonzero if any test failed.
+
+`crank test FILE` also runs the examples in the `///` comments of FILE after its
+tests, unless `--filter` or `--json` is given. `crank test PATH --docs` runs documentation examples instead: the fenced blocks
+whose info string is `crk test`, in a `.md` document, in the `///` comments of a
+`.crk` file, or in every such file under a folder. An example with a `main` is
+run, one with `test` blocks has them run, and any other is only checked;
+`crk test no-run` is only checked whatever it holds. The output of a run is
+compared with the `text` block that directly follows the example, or else with
+its `// output: ...` comments in order; without either the run only has to
+succeed. An `input` block directly after the example, before the `text` block,
+is what the program reads; without one it reads nothing. A `// file: name.crk` line starts another file of the same block; the last file is
+the program, and the `.crk` files in the folder of the document are beside it,
+so an example can import either. Each example is a root file of its own, run by the interpreter; `--backend`
+runs it on that backend as well, and `all` on the four. A
+diagnostic names the line of the document. A plain `crk` block is not an
+example, since most are fragments. `--filter TEXT` keeps the examples whose `FILE:LINE` contains it.
+`--json` prints one object instead: `ok`,
+`passed`, `total` and, for each example, its `file`, `line`, `actions`, `ok` and
+`reason`. The status is 1 when an example fails, so
+`./crank test docs --docs` is the command for CI.
+
+```crk test
+fn area(width: i32, height: i32) -> i32 { return width * height }
+
+fn main() {
+    print("area:", area(3, 4))
+}
+
+test "area" { assert(area(2, 5) == 10) }
+```
+
+```text
+area: 12
+```
 
 Only the root file's tests exist in a program. A `test` block of an imported
 module is parsed, so a syntax error in it is reported when the module is imported,
@@ -2209,7 +2336,7 @@ codec = []
 - A bad table is **E414**: an unknown permission or library, a line for `base` or
   `core`, a duplicate, a wrong type, or a `crank.toml` that does not parse, is not a
   readable file or is spelled in another case (`Crank.toml`). So is a
-  table other than `[collections]` and `[permissions]`, because a misspelled
+  table other than `[collections]`, `[package]` and `[permissions]`, because a misspelled
   `[permission]` would limit nothing. `process`, `network` and `random` do not
   exist yet, so they are unknown permissions.
 - The check runs once, on the lowered program: the four backends report the same
@@ -2503,13 +2630,36 @@ export extern "C" fn parse(text: []u8) -> ParseError!u32 { ... }
   one call can write must not be passed to another call that runs at the same time:
   that is the host's duty.
 - `module.h` declares the exports and their records for C and C++, also beside
-  the object of a freestanding build.
+  the object of a freestanding build. `module.hpp` beside it is the same
+  interface for C++23: `std::span` for a slice, `std::expected` with an
+  `enum class` for an export that can fail (docs/guides/calling-crank.md).
   `--foreign-header` checks them against an existing header (**E213**).
 - For Crank code it is an ordinary function on every backend: `crank test` runs
   the file, and calls need no `unsafe`.
 - A Wasm host passes a slice as an address and an i32 count and a record as an
   address, with the same checks. [HOST-ABI.md](HOST-ABI.md), "C exports", has the
   signatures and how a host gets memory for them.
+
+### Component exports
+
+`crank build --target wasm --component` builds the same exports as a WebAssembly
+component, `module.component.wasm`, and writes its interface as `module.wit`,
+one world named after the library. This is a build mode, not syntax: the
+source is unchanged, and for Crank code, the interpreter and a native build
+nothing differs. The Wasm module then has the entry points of the canonical ABI
+instead of the ones above.
+
+- Numbers and `bool` keep their type, with `usize` as `u64`. `[]T` is `list<T>`,
+  an `extern "C" type` with fields a `record`, an error enum an `enum`, and
+  `E!T` a `result<T, E>`. Names are in kebab-case.
+- The case of an error in the enum is its code minus 1; a result has no code 0.
+- A list is borrowed for the call, as a slice is.
+- `mut []T`, an opaque type, a pointer or array field, a name without a
+  kebab-case form, two names with the same one, more than 16 flattened
+  parameters and a list under `--profile freestanding` have no component form
+  yet: **E217**, before any file is written.
+
+[HOST-ABI.md](HOST-ABI.md), "Component exports", has the core signatures.
 
 ### base:c types, pointers and callbacks
 
@@ -2529,7 +2679,8 @@ pointer operation below is **E212** on every other target, with or without an
   includes `H` in place of the generated structs, with the generated
   prototypes and an assert for each layout and field type; a differing
   prototype, field type or layout, or a missing struct or field, is **E213**
-  naming it.
+  naming it. A record that the header declares only as
+  `typedef struct { ... } Name;`, with no tag, is compared under that typedef name.
   A `bool` in such a record is one byte. Crank writes 0 or 1 and reads any other
   byte that C left there as `true`, on the native target and both Wasm backends; so
   it reads a `bool` behind a C pointer. Copying or returning the record keeps the
@@ -2598,6 +2749,34 @@ pointer operation below is **E212** on every other target, with or without an
   results.
 - Casting between a pointer and a function or `CFn` is **E377**.
 - `core:` modules declare no `extern "C"` item (**E374**).
+
+### Declarations from a C header: `crank bindgen`
+
+`./crank bindgen HEADER [--match PATTERN] [-o FILE.crk]` reads a C header with
+`clang -Xclang -ast-dump=json -fsyntax-only` and prints the declarations above
+for what the header itself declares: `extern "C" fn` for functions,
+`extern "C" type` with fields for structs (one that has only a typedef name,
+`typedef struct { ... } Name;`, takes that name), an opaque handle for a struct
+with no definition, `type name = T` for typedefs, a capitalised alias
+(`type DemoPoint = demo_point`) for a record whose tag starts in lower case, so
+that a record literal can name it, and `const` for enum
+constants and for the header's own macros that are one integer. Every C pointer
+becomes `NullablePtr` or `NullableMutPtr`. It is a tool run by hand: no build
+runs it, and its output is ordinary source that is committed.
+
+- What has no Crank form is left out and named, in a `// skipped NAME: reason`
+  line and on stderr: unions, bit fields, variable
+  arguments, `static` and `inline` functions, macros that are a floating-point
+  number (a constant is never a float, E705), `long double`, `char` by
+  value, arrays with no length, and each function that needs one of them.
+  Only a 64-bit Linux target is read; another is an error.
+- The output starts with a provenance comment: the header's path, relative to
+  the folder of the generated file, and SHA-256,
+  the same for each project header it includes, the Clang version, the target,
+  the flags and the pattern.
+- `./crank bindgen --check FILE.crk` regenerates from what that comment records
+  and compares the text; a difference is **E324** and exit status 1. A header
+  path given too replaces the recorded one.
 
 ## Function values (slice 1: non-capturing)
 
@@ -2949,6 +3128,40 @@ storage. They have no mutable slice and cannot be held in a local while others
 move, so it exchanges them with `buffer_swap`: none is copied or dropped. It is
 not stable.
 
+## Float sum and dot library
+
+`core:float` adds up `f32` or `f64` slices in one fixed order, so the result has
+the same bits on every backend and Clang may still vectorise the loop without
+reassociating:
+
+```
+float.sum(comptime T: Type, items: []T) -> T
+float.dot(comptime T: Type, left: []T, right: []T) -> T
+```
+
+The order is part of the contract, for `n` elements:
+
+- `n > 128`: split at `half = n / 16 * 8` (half of `n`, rounded down to a
+  multiple of eight). The result is the sum of the first `half` elements plus
+  the sum of the rest, each in this same order.
+- `n <= 128`, a run: eight lanes start at `0.0`; lane `j` adds
+  `items[8k + j]` for each full block `k` of eight, in rising `k`. The lanes
+  are then added as `((a0 + a1) + (a2 + a3)) + ((a4 + a5) + (a6 + a7))`, and
+  the last `n % 8` elements are added to that total from left to right.
+
+The tree over runs is balanced, so the rounding error grows with `log n`
+rather than `n`.
+`dot` uses the same order over the products `left[k] * right[k]`; each
+product is rounded before it is added, never fused. It traps unless the two
+lengths match.
+
+An empty slice gives `0.0`. Because a lane starts at `+0.0`, a sum of only
+`-0.0` elements is `+0.0`. The result generally differs from a left-to-right
+loop in the last bits. Nothing allocates. `T` is `f32` or `f64`, the two
+types that implement `float.Float`; any other is E223 at the call
+(`tests/reject/core-float-not-float.crk`). Cases: `examples/core-float.crk`,
+`tests/test_core_float.py`.
+
 ## Configuration reference library
 
 `core.config.parse(allocator: mut Allocator, input: []u8) -> mem.Error!ParseResult` demonstrates library composition
@@ -3212,9 +3425,9 @@ Capabilities are explicit: reading the host clock is authority, so it
 descends from the `Host` token like `stdio`.
 
 - `time.Clock` is a copyable nominal token. It is not a number, and neither is
-  `task.Cancel`, `task.Executor` or `Id(T)`: a value of these types comes only from
+  `time.Instant`, `time.Duration`, `task.Cancel`, `task.Executor` or `Id(T)`: a value of these types comes only from
   the functions of its own module. A literal, a cast, an operator other than `==`
-  and `!=`, an index (an `Id` indexes its `Slab`), a range bound, a literal `match`
+  and `!=` (the two time types have more, below), an index (an `Id` indexes its `Slab`), a range bound, a literal `match`
   arm, `print` or a builtin for numbers is E103 (E249 for an `Id`), and so are the
   zeros of `buffer(T, ...)`. A constant is E708, an `atomic.Cell` E760, and
   a C import or export that names one E210 or E325.
@@ -3222,12 +3435,31 @@ descends from the `Host` token like `stdio`.
   monotonic clock (`clock_time_get` under `--wasi`). `time.monotonic()` without it, or a program with no
   `Host`, is E309; declare `fn main(host: Host)`.
 - `time.test_clock()` needs no capability; it always reads 0.
-- `time.now(clock)` is monotonic nanoseconds as `i64`.
-- `time.cancel_after(scope, clock, ns)` is a statement at the top level of
+- `time.now(clock)` is a `time.Instant`: a reading of that clock, an
+  `i64` of monotonic nanoseconds at run time. Only `time.now` makes one, and
+  no function reads its number, since the origin of the clock is unspecified.
+- `time.Duration` is the span between two instants, an `i64` of nanoseconds
+  at run time. `time.from_nanos(n)`, `time.from_millis(n)` and
+  `time.from_seconds(n)` make one from an `i64`; `time.as_nanos(span)`,
+  `time.as_millis(span)` and `time.as_seconds(span)` read it as `i64`,
+  truncated toward zero. A span may be negative.
+- The two types have these operators and no others (E103): `Instant - Instant`
+  is a `Duration`; `Instant + Duration`, `Duration + Instant` and
+  `Instant - Duration` are an `Instant`; `Duration + Duration` and
+  `Duration - Duration` are a `Duration`; `Duration * n`, `n * Duration`
+  and `Duration / n` with an `i64` `n` are a `Duration` (the division
+  truncates toward zero and traps on zero; there is no `%`, and a span does
+  not divide a span); `==`, `!=`, `<`, `<=`, `>` and
+  `>=` compare two values of one type. Compound assignment follows them: `+=` and
+  `-=` take a `Duration` on an `Instant` or a `Duration`, `*=` and `/=` an
+  `i64` on a `Duration`. A number is neither: `span + 5` is E103. The arithmetic is the checked
+  `i64` arithmetic, so a result past the range traps, also in
+  `time.from_millis` and `time.from_seconds`.
+- `time.cancel_after(scope, clock, span)` takes a `time.Duration` and is a statement at the top level of
   that scope's block (E309 elsewhere, including a nested block; E300 when
   the name is not a task scope in lexical scope). A scope takes one
   deadline: a second `time.cancel_after` on it is E309. Once
-  `now >= start + ns`, a later spawn fails with `deadline exceeded`
+  `now >= start + span`, a later spawn fails with `deadline exceeded`
   without running and its tokens read the deadline state.
 - A token taken before the deadline passed carries the deadline, so
   `task.check` inside a task already running reads that clock and fails

@@ -1,0 +1,5 @@
+// expect: E380
+fn main() {
+    let set = true
+    print(int.convert(u8, set) catch 0)
+}

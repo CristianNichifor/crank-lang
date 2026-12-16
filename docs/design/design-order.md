@@ -154,7 +154,7 @@ overlap. A design takes new codes only from its own range.
 | E320-E329 | interop: Wasm imports, foreign inputs, vendor packages (D5, `docs/interop-design`) | E320-E325 | new; moved from E310-E319, which typed errors owns. D5 also holds E213-E219 |
 | E330-E339, W330-W339 | cleanup (`docs/cleanup-design`) | E330-E334, W330 | new |
 | E340-E349, W340-W349 | text formatting (`docs/text-format-design`) | E340-E345, W340 | new |
-| E350-E359 | free | none | unassigned |
+| E350-E359 | field layout (SPEC.md "Field alignment") | E350 | new; E350 is an invalid `align(N)` or a value aligned above 16 bytes in a heap block |
 | E360-E369, W360-W369 | generics and function values (`docs/generics-design`) | E360-E364, W360, W361 | new |
 | E370-E379, W370-W379 | unsafe model (`docs/unsafe-model-design`) | E370-E378, W370 | new |
 | E380-E389, W380-W389 | numerics (`docs/numerics-design`) | E380-E388, W380 | new |
@@ -227,7 +227,7 @@ Python source has no row here and falls in no "Assigned" cell above.
 | E184 | key policy does not declare `hash` and `equal` exactly once |
 | E185 | key-policy function has no checked body |
 | E190 | malformed enum declaration (no variants, or parentheses on a payload-free variant), an unknown variant, a variant built with a missing or extra payload, or a match on an enum out of scope |
-| E191 | duplicate `match` arm |
+| E191 | duplicate `match` arm, or a variant named twice in one arm |
 | E192 | non-exhaustive `match` |
 | E193 | value cannot be printed: a field or variant payload is not printable |
 | E199 | unsupported expression |
@@ -238,6 +238,7 @@ Python source has no row here and falls in no "Assigned" cell above.
 | E205 | local name shadows a module symbol |
 | E206 | private enum variant or context field |
 | E207 | identifier reserved for compiler-generated names |
+| E208 | import of a `core:` module whose runtime the target platform does not have |
 | E210 | invalid `extern` ABI, C signature conflict or native allocator descriptor |
 | E211 | foreign call outside a lexical `unsafe` block |
 | E212 | C interop or native allocator on a non-native target |

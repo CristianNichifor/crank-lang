@@ -20,8 +20,8 @@ SHIFTING = ROOT / "examples" / "freestanding-kernel.crk"
 
 # Builtins the C backend may name without a guard: GCC 13 documents each, or it is the __builtin_ form of a C function.
 # A trailing part such as ll or a width is added where the C is emitted.
-GCC_BUILTINS = frozenset("""add_overflow alloca_with_align bswap clz constant_p ctz ctzll frame_address memcpy memmove offsetof popcount sqrt sqrtf
-    trap trunc unreachable""".split())
+GCC_BUILTINS = frozenset("""add_overflow alloca_with_align bswap clz clzll constant_p ctz ctzll frame_address memchr memcpy memmove
+    mul_overflow offsetof popcount popcountll sqrt sqrtf sub_overflow trap trunc unreachable""".split())
 # Named only behind __has_builtin or __wasm__.
 GUARDED_BUILTINS = frozenset("assume elementwise_sqrt rotate wasm_memory_grow wasm_memory_size".split())
 

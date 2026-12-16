@@ -1,0 +1,6 @@
+// expect: E103
+// A span has no remainder operator.
+fn main() -> task.Error!void {
+    let span = time.from_nanos(7)
+    print(span % 2 == span)
+}

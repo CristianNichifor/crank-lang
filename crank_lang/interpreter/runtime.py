@@ -17,6 +17,15 @@ from crank_lang.semantics.ownership import owns
 from crank_lang.integer_types import INTEGER_RANGES, INTEGER_TYPES
 from crank_lang.ir.call_count_sums import call_count_additions, wrap
 
+class F32NaN(float):
+    """An f32 NaN made by f32_from_bits, with its pattern: a Python float is an f64, and
+    narrowing a signalling NaN back to an f32 would quiet it."""
+    def __new__(cls, bits):
+        value = super().__new__(cls, "nan")
+        value.bits = bits
+        return value
+
+
 @dataclass(frozen=True)
 class FunctionValue:
     """A non-capturing function value: only the callee's name."""
@@ -157,7 +166,10 @@ class RegionData:
         start = index * self.stride
         data = self.staged if not self.published else self.arena.backing
         if self.published: start += self.start
-        return struct.unpack('<' + self.format, bytes(data[start:start+self.stride]))[0]
+        value = struct.unpack('<' + self.format, bytes(data[start:start+self.stride]))[0]
+        # A NaN read through a Python float could come back quieted; its four bytes are its pattern.
+        if self.format == 'f' and value != value: return F32NaN(int.from_bytes(data[start:start+4], 'little'))
+        return value
     def __setitem__(self, index, value):
         if self.released or self.arena.released: raise ValueError('Released region storage')
         if not 0 <= index < self.capacity: raise IndexError(index)
@@ -166,7 +178,8 @@ class RegionData:
             start = index * self.stride
             data = self.staged if not self.published else self.arena.backing
             if self.published: start += self.start
-            data[start:start+self.stride] = struct.pack('<' + self.format, 0 if value is None else value)
+            if isinstance(value, F32NaN): data[start:start+4] = value.bits.to_bytes(4, 'little')
+            else: data[start:start+self.stride] = struct.pack('<' + self.format, 0 if value is None else value)
     def publish(self):
         if self.format is not None:
             for index, value in enumerate(self.staged): self.arena.backing[self.start+index] = value
@@ -330,6 +343,7 @@ class Interpreter:
             return Result(self.coerce(value, ty.elem, n))
         if ty.name in NUMBERS:
             if ty.name.startswith("f"):
+                if ty.name == "f32" and isinstance(value, F32NaN): return value
                 value = float(value)
                 if ty.name == "f32":
                     try: value = struct.unpack("f", struct.pack("f", value))[0]
@@ -790,9 +804,11 @@ class Interpreter:
             if n.value == "context": return self.capabilities[-1][1]
             return self.cell(n.value, n).get()
         if k == "array":
-            values = [self.snapshot(c) for c in n.children]
+            # A filled array evaluates its one value for each element, as if it were written out.
+            children = n.children * n.attrs["type"].size if n.attrs.get("filled") else n.children
+            values = [self.snapshot(c) for c in children]
             for value in values: self.consume(value)
-            return [self.adapt(value, c.attrs["resolved"], n.attrs["type"].elem, c) for value, c in zip(values, n.children)]
+            return [self.adapt(value, c.attrs["resolved"], n.attrs["type"].elem, c) for value, c in zip(values, children)]
         if k == "variant":
             declaration = self.checker.records[n.attrs["type"].name]
             payload_type = declaration.children[n.attrs["tag"]-1].attrs["type"]
@@ -936,12 +952,21 @@ class Interpreter:
             return found[0].base
         allocations = self.raw_allocations
         base = allocations[-1].end + RAW_ALLOCATION_GAP if allocations else RAW_FIRST_ADDRESS
-        base += -base % 16
+        base += -base % max(16, self.raw_field_alignment(place_node))
         allocation = RawAllocation(base, size, places, self.raw_root(place_node),
                                    align=n.attrs.get("raw_element_align", size), depth=self.depth)
         allocations.append(allocation)
         memo[key] = (allocation, storage)  # storage keeps the id stable
         return base
+    def raw_field_alignment(self, place):
+        """align(N) of the record field a place names: the compiled backends place it at a multiple of N."""
+        if place.kind != "member": return 1
+        ty = place.children[0].attrs.get("resolved")
+        while ty is not None and ty.name == "ref": ty = ty.elem
+        record = self.layouts.records.get(ty.name) if ty is not None else None
+        if record is None or record.kind != "type": return 1
+        field = next((f for f in record.children if f.value == place.value), None)
+        return field.attrs.get("align", 1) if field is not None else 1
     def end_raw_allocations(self, ended):
         cells = {id(cell) for cell in ended.values()}
         for allocation in self.raw_allocations:
@@ -1635,6 +1660,11 @@ class Interpreter:
                 raise Fault("R004", "Range is outside its backing storage", n.token)
             for index, byte in enumerate([into[at] for at in range(start, end)], to): into[index] = byte
             return None
+        if name == "bytes_find":
+            data, byte, start = [self.expr(arg) for arg in args]
+            for at in range(start, len(data)):
+                if data[at] == byte: return at
+            return len(data)
         if name in {"load_le", "store_le"}:
             data = self.expr(args[0] if name == "load_le" else args[0].children[0])
             at, *value = [self.expr(arg) for arg in args[2:]]
@@ -1645,6 +1675,10 @@ class Interpreter:
             for index, byte in enumerate(value[0].to_bytes(width, "little", signed=row.signed), at): data[index] = byte
             return None
         if name in NUMERIC_INTRINSICS:
+            if name == "int.convert":
+                value = self.expr(args[1])
+                low, high = INTEGER_RANGES[self.resolve(n.attrs["resolved"]).elem.name]
+                return Result(value) if low <= value <= high else Result(error="integer overflow")
             if name == "int.truncate":
                 row = INTEGER_TYPES[self.resolve(n.attrs["resolved"]).name]
                 low = self.expr(args[1]) & ((1 << row.bits) - 1)
@@ -1652,7 +1686,14 @@ class Interpreter:
             return self.numeric_intrinsic(name, [self.expr(arg) for arg in args], args[0].attrs["resolved"].name, n)
         if name in {"f64_to_bits", "f32_to_bits"}:
             fmt = "<d" if name == "f64_to_bits" else "<f"
-            return int.from_bytes(struct.pack(fmt, self.expr(args[0])), "little")
+            value = self.expr(args[0])
+            if isinstance(value, F32NaN): return value.bits
+            return int.from_bytes(struct.pack(fmt, value), "little")
+        if name in {"f64_from_bits", "f32_from_bits"}:
+            fmt, width = ("<d", 8) if name == "f64_from_bits" else ("<f", 4)
+            bits = self.expr(args[0])
+            value = struct.unpack(fmt, bits.to_bytes(width, "little"))[0]
+            return F32NaN(bits) if width == 4 and value != value else value
         if name in {"print", "assert", "assert_eq", "fail", "sqrt"}:
             values = [self.expr(a) for a in args]
             if name == "print":

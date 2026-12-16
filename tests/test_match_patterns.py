@@ -1,4 +1,4 @@
-"""Wildcard, literal, range and nested match arms agree on all four backends."""
+"""Wildcard, literal, range, nested and several-variant match arms agree on all four backends."""
 from pathlib import Path
 import shutil
 import subprocess
@@ -10,7 +10,7 @@ from crank_lang.frontend.frontend import compile_source
 
 ROOT = Path(__file__).resolve().parent.parent
 FIXTURES = ("match-wildcard-literals.crk", "match-wildcard-owner.crk", "match-nested.crk",
-            "match-omitted-arguments.crk")
+            "match-omitted-arguments.crk", "match-several-variants.crk")
 REJECTS = {
     "match-wildcard-not-last.crk": "E700", "match-wildcard-duplicate.crk": "E700",
     "match-literal-overlap.crk": "E701", "match-literal-type.crk": "E701",
@@ -20,6 +20,10 @@ REJECTS = {
     "match-nested-non-exhaustive.crk": "E192",
     "match-omitted-arguments-enum.crk": "E190", "match-omitted-arguments-variant.crk": "E190",
     "match-omitted-arguments-payload.crk": "E103",
+    "match-several-variants-payload.crk": "E190", "match-several-variants-binding.crk": "E190",
+    "match-several-variants-other-enum.crk": "E190", "match-several-variants-duplicate.crk": "E191",
+    "match-several-variants-non-exhaustive.crk": "E192", "match-wildcard-unreachable.crk": "E700",
+    "match-literal-wildcard-unreachable.crk": "E700", "match-several-literals-overlap.crk": "E701",
 }
 
 
@@ -42,6 +46,31 @@ class MatchPatternTests(unittest.TestCase):
         self.assertIsNotNone(scope)
         chain = scope.attrs["body"][-1]
         self.assertEqual(chain.attrs["else"][0].kind, "return")
+
+    def test_one_arm_covering_bool_returns(self):
+        source = "fn pick(flag: bool) -> i32 { match flag { true, false { return 1 } } }\nfn main() {}\n"
+        self.assertEqual(compile_source(source)[3], [])
+
+    def test_wildcard_copied_into_nested_match_may_cover_nothing(self):
+        source = ("enum Op { Neg, Not }\nenum Token { Operator(Op), End }\n"
+                  "fn f(t: Token) -> i32 { match t { Token.Operator(Op.Neg) { return 1 } Token.Operator(Op.Not) { return 2 } _ { return 3 } } }\n"
+                  "fn main() {}\n")
+        self.assertEqual(compile_source(source)[3], [])
+
+    def test_several_variant_arm_tests_each_tag(self):
+        source = ("enum Op { Add, Sub, Halt }\n"
+                  "fn f(op: Op) -> i32 { match op { Op.Add, Op.Sub { return 1 } Op.Halt { return 2 } } }\nfn main() {}\n")
+        ast, _, _, diagnostics = compile_source(source)
+        self.assertEqual(diagnostics, [])
+        arm = ast.children[1].children[0].attrs["arms"][0]
+        self.assertEqual(arm.attrs["tags"], [1, 2])
+
+    def test_formatter_spaces_several_variant_arms(self):
+        from crank_lang.tooling.source_formatter import format_source
+        fixture = (ROOT / "tests/pass/match-several-variants.crk").read_text()
+        self.assertEqual(format_source(fixture), fixture)
+        self.assertEqual(format_source("fn f(x: i32) {\n    match x {\n        1,2..=3{ }\n        _ { }\n    }\n}\n"),
+                         "fn f(x: i32) {\n    match x {\n        1, 2..=3 { }\n        _ { }\n    }\n}\n")
 
     @unittest.skipUnless(shutil.which("clang") and shutil.which("node"), "needs clang and node")
     def test_fixtures_agree_on_four_backends(self):

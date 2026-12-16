@@ -20,6 +20,19 @@ export fn read_all(allocator: mut Allocator) -> Error!Buffer(u8) using IO {
     return allocator_read_stdin(mut allocator, Error.InputFailed, Error.InputTooLarge)
 }
 
+/// Example:
+///
+/// ```crk test
+/// import "core:host"
+/// import "core:io"
+///
+/// fn main(system: host.Host) -> io.Error!void {
+///     with IO = host.stdio(system) { try io.write_all("hello\n") }
+/// }
+/// ```
+/// ```text
+/// hello
+/// ```
 // All of data, to the output of the bound IO.
 export fn write_all(data: []u8) -> Error!void using IO {
     return write_to(host.output_handle(), data)

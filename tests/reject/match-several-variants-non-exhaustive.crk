@@ -1,0 +1,9 @@
+// expect: E192
+enum Op { Add, Sub, Mul, Halt }
+fn weight(op: Op) -> i32 {
+    match op {
+        Op.Add, Op.Sub { return 1 }
+        Op.Halt { return 2 }
+    }
+}
+fn main() { print(weight(Op.Halt)) }

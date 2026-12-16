@@ -58,11 +58,15 @@ branch is in this repository (never from forks), on pushes to `dev` and
 `cachegrind.json`, `timing.md`, `timing.json`, the raw Cachegrind
 outputs and the `cg_annotate` files.
 
-It gates on one number: the job fails when any Crank release build
+It gates on instructions twice. The job fails when any Crank release build
 (`unified-release`) executes more than 0.1% more instructions (`Ir`) than
 base (`candidate > base × 1.001`, compared exactly; exactly +0.1% passes).
 The error and the `cachegrind.md` summary list each offending program with
-its base and candidate counts. The C ports are controls and are never gated.
+its base and candidate counts. It also fails when a candidate release build
+named in `MAX_C_RATIO` executes more than its limit times the instructions of
+the candidate's C port: kv at 1.25x (`crank > c × 1.25`, exactly). The table
+"candidate against its C port" shows that ratio for every program; the others
+are report only. The C ports are never gated against their base.
 D1 and LL misses and branch mispredicts are report only: they come from the
 simulated model, so small moves in them say little about the code. Timing is
 never gated. Override the threshold locally with

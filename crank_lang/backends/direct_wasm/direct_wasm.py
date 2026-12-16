@@ -10,7 +10,8 @@ import json
 import math
 import struct
 from tempfile import TemporaryDirectory
-from crank_lang.frontend.frontend import ALLOCATOR_FORMS, ARENA_FORMS, expression_children, BYTEBUF_INTRINSICS, BUFFER_MUTATION_INTRINSICS, BUFFER_TYPE_OPERANDS, Fault, Ty, VOID, BOOL, NUMERIC_INTRINSICS, INT_CHECKED_INTRINSICS, INT_WIDE_INTRINSICS, entry_result, error_messages
+from crank_lang.frontend.builtin_registry import having
+from crank_lang.frontend.frontend import expression_children, BUFFER_TYPE_OPERANDS, Fault, Ty, VOID, BOOL, NUMERIC_INTRINSICS, INT_CHECKED_INTRINSICS, INT_WIDE_INTRINSICS, entry_result, error_messages
 from crank_lang.ir.ir import lower, _lower_owned_fresh
 from crank_lang.backends.shared.backend_ops import report_path
 from crank_lang.backends.shared.backend_cleanup import join_owners
@@ -37,6 +38,7 @@ from crank_lang.backends.direct_wasm import wasm_inline
 from crank_lang.backends.c.native_freestanding import NO_TRAP_ARTIFACT, literal_count, no_trap_wasm_evidence, proven_operator
 from crank_lang.ir.call_count_sums import module_call_count_additions
 from crank_lang.ir.loop_accumulators import module_bounded_accumulator_operations
+from crank_lang.ir.monotone_offsets import module_monotone_offsets
 
 IO_INTRINSICS = {"print", "read_stdin", "write_stdout", "write_stderr", "host_path_open", "host_file_sync", "host_dir_create", "host_dir_change", "host_dir_rename", "host_dir_mode", "host_file_read", "host_file_read_at", "host_file_write", "host_file_close", "host_stdin_read", "host_dir_open", "host_dir_open_file", "host_dir_list", "__time_monotonic_ns",
                  "allocator_read_stdin", "allocator_read_file",
@@ -79,14 +81,70 @@ class FloatFormatterRequired(Exception):
 # Where a failed check copies its report: the words below STACK_BOTTOM, which
 # nothing else uses. A WASI build puts its iovec in front.
 TRAP_TEXT, TRAP_TEXT_BYTES = 16, 1000
+from crank_lang.backends.direct_wasm.wasm_binary import LINE_MARK, LINE_MARK_BYTES, LINE_MARK_TAIL
+
+
+def _rewritten(code, local_count, function_arity):
+    """(the code of a function after the rewrites every function gets, the
+    locals they add after its local_count parameters and locals)."""
+    code, cells = promote_frame_cells(forward_frame_cells(fold_offsets(code)), local_count, function_arity)
+    return thread_width_chains(reuse_checked_byte_loads(tee_pairs(drop_masked_range_checks(mask_tests(flatten_or(
+        forward_loads(merge_frames(code)))))))), cells
+
+
+def _split_line_marks(code):
+    """(code without its line marks, [(offset in it of the instruction a mark
+    stood in front of, line id)]).
+
+    A mark is found by its bytes rather than by decoding: the tail of its
+    constant and the drop, behind i64.const and four LEB bytes that go on.
+    Inside another instruction those eleven bytes could only be part of an
+    f64 constant, whose bits would have to match 56 of them."""
+    parts, marks, start, removed = [], [], 0, 0
+    find, size = code.find, LINE_MARK_BYTES
+    found = find(LINE_MARK_TAIL)
+    while found >= 0:
+        at = found - 6
+        if (at >= start and code[at] == 0x42 and code[at + 1] & code[at + 2] & code[at + 3] & code[at + 4] & 0x80
+                and code[at + 5] & 0xf0 == 0xc0):
+            parts.append(code[start:at])
+            marks.append((at - removed, (code[at + 1] & 127 | (code[at + 2] & 127) << 7 | (code[at + 3] & 127) << 14
+                                         | (code[at + 4] & 127) << 21 | (code[at + 5] & 15) << 28)))
+            start, removed = at + size, removed + size
+        found = find(LINE_MARK_TAIL, found + 1)
+    if not marks: return code, marks
+    parts.append(code[start:])
+    return b"".join(parts), marks
 
 
 class DirectWasmBackend:
     no_trap = False
+    export_source = (None, ())  # the folder of the root file and the collections, for the file names of the surface
+    _surface = None
+    @property
+    def surface(self):
+        """The exports, described once for the entry points, the manifest and module.wit."""
+        if self._surface is None:
+            from crank_lang.backends.shared.build_files import release_source_name
+            from crank_lang.frontend.export_surface import export_surface
+            self._surface = export_surface(self.ir, checked=not self.no_trap,
+                                           source_name=lambda file: release_source_name(file, *self.export_source))
+        return self._surface
+    component = False  # exports follow the canonical ABI
+    _world = None
+    @property
+    def world(self):
+        """The surface as a component: module.wit, the canonical entry points and module.component.wasm; E217 when it has none."""
+        if self._world is None:
+            from crank_lang.frontend.export_surface import component_world
+            self._world = component_world(self.surface, freestanding=self.profile == "freestanding")
+        return self._world
     c_bools = None  # whether a bool in memory may hold another byte than 0 and 1
     # Debug builds name the code and source line of a failed check (HOST-ABI.md,
     # "Trap reports"); _build() turns this on before generate().
     trap_reports = False
+    # Debug modules with "crank.lines" (build(line_table=True)).
+    line_table = False
     # A hosted release module with a stack: trap_report tells an exhausted stack and nothing else.
     stack_report = False
     def __init__(self, checker, *, profile="hosted", wasm_memory_pages=None, memory_limit=None, fuse_try_push=True,
@@ -168,6 +226,9 @@ class DirectWasmBackend:
         self.trap_texts = {}
         self.trap_pool = bytearray()
         self.trap_function = self.trap_global = None
+        self.line_ids = {}
+        self.line_marks = {}
+        self.report_paths = {}
 
     internal_results = internal_result_ids = frozenset()
     # Source file of the compiled-in core/format_float, once generate() knows it.
@@ -230,7 +291,7 @@ class DirectWasmBackend:
         if not self.trap_reports and not (self.stack_report and code == "R011"): return OP["unreachable"]
         text = f"error[{code}]: {message}\n"
         if node is not None:
-            text = f"{report_path(node.token.file or '<source>')}:{node.token.line}:{node.token.col}: {text}"
+            text = f"{self.report_path(node.token.file)}:{node.token.line}:{node.token.col}: {text}"
         data = text.encode("utf-8", "replace")[:TRAP_TEXT_BYTES - 1] + b"\0"
         if data not in self.trap_texts:
             self.trap_texts[data] = len(self.trap_pool)
@@ -379,14 +440,8 @@ class DirectWasmBackend:
         expressions = {"literal", "name", "function_ref", "binary", "prefix", "cast", "call",
                        "array", "record", "variant", "member", "index", "slice",
                        "enum_is", "enum_take", "enum_borrow", "deref", "static_table"}
-        allocation_calls = {"buffer", "buffer_fill", "buffer_reserve", "clone", "live_allocations",
-                            "arena", "arena_from_slice", "arena_reserve", "arena_remaining", "arena_reset",
-                            "system_allocator", "allocator_of", *ALLOCATOR_FORMS.values(), "allocator_bytebuf_with_capacity",
-                            "allocator_read_stdin", "allocator_read_file",
-                            "slab_reserve", "slab_push", "slab_clear", "os.args", "os.env"}
-        allocation_calls |= BUFFER_MUTATION_INTRINSICS | BYTEBUF_INTRINSICS | set(ARENA_FORMS.values())
-        supported = NUMERIC_INTRINSICS | {"identity_token", "assert", "assert_eq", "sqrt", "bytes_move", "load_le", "store_le", "f64_to_bits", "f32_to_bits", "view", "fail", "buffer_capacity",
-                     "closure_env_address", "closure_env_read"} | allocation_calls
+        allocation_calls = having("wasm_allocates")
+        supported = having("wasm_direct")
         def expression(n):
             if n.kind not in expressions:
                 self.fail(n, f"unsupported expression {n.kind}")
@@ -429,7 +484,7 @@ class DirectWasmBackend:
                     self.intern_string("integer overflow", n)
                 runtime_args = ([args[0], args[2]] if name in {"arena_reserve", "allocator_reserve", "allocator_buffer", "allocator_slab_reserve", "load_le"} else
                                 [args[0], *args[2:]] if name == "store_le" else
-                                args[1:] if name in BUFFER_TYPE_OPERANDS or name == "int.truncate" else
+                                args[1:] if name in BUFFER_TYPE_OPERANDS or name in {"int.truncate", "int.convert"} else
                                 args[:1] if name == "closure_env_read" else args)
                 for arg in runtime_args: expression(arg)
             else:
@@ -468,10 +523,10 @@ class DirectWasmBackend:
                     self.intern_string(message, fn)
         if self.ir.exports and self.profile != "freestanding":
             from crank_lang.backends.direct_wasm.wasm_c_exports import needs_memory
-            self.needs_allocator |= needs_memory(self.ir)  # for crank_alloc
+            self.needs_allocator |= needs_memory(self)  # for crank_alloc
         if self.ir.exports:
-            from crank_lang.backends.direct_wasm.wasm_c_exports import error_texts
-            list(error_texts(self))
+            from crank_lang.backends.direct_wasm.wasm_c_exports import message_addresses
+            list(message_addresses(self))
         if self.needs_allocator:
             self.intern_string("allocation failed", next(iter(self.ir.functions.values())))
         if self.arena_enabled:
@@ -548,7 +603,7 @@ class DirectWasmBackend:
             maximum = None if self.needs_allocator and not self.region_only else pages
             if self.ir.exports and not self.region_only:
                 from crank_lang.backends.direct_wasm.wasm_c_exports import needs_memory
-                if needs_memory(self.ir): maximum = None  # a freestanding module has no crank_alloc: its host grows the memory
+                if needs_memory(self): maximum = None  # a freestanding module has no crank_alloc: its host grows the memory
             if self.wasm_memory_pages is not None:
                 if self.wasm_memory_pages < pages:
                     raise ValueError(f"Wasm memory budget of {self.wasm_memory_pages} pages cannot fit static data "
@@ -625,10 +680,14 @@ class DirectWasmBackend:
             self.inlined = {names[index] for index in inlined}
             self.removed = {names[index] for index in unreferenced}
         for index, function in emitted.items():
-            code, cells = promote_frame_cells(forward_frame_cells(fold_offsets(function.code)),
-                                              len(function.params) + len(function.locals),
-                                              self.module.function_arity)
-            self.module.define_function(index, tuple(function.locals) + cells, thread_width_chains(reuse_checked_byte_loads(tee_pairs(drop_masked_range_checks(mask_tests(flatten_or(forward_loads(merge_frames(code)))))))))
+            code, cells = _rewritten(function.code, len(function.params) + len(function.locals),
+                                     self.module.function_arity)
+            locals_ = tuple(function.locals) + cells
+            if self.line_ids:
+                code, lines = self.source_lines(code)
+                self.module.define_function(index, locals_, code, lines=lines)
+            else:
+                self.module.define_function(index, locals_, code)
         if self.ir.exports:
             from crank_lang.backends.direct_wasm.wasm_c_exports import define_c_exports
             define_c_exports(self)
@@ -667,7 +726,65 @@ class DirectWasmBackend:
         # Every internal result returns an i32 status, nonzero on failure.
         self.module.failure_status_functions = frozenset(
             self.functions[name] for name in self.internal_results if name in self.functions)
+        if self.trap_reports:
+            self.set_debug_data()
         return self.module.encode(), self.manifest
+
+    def report_path(self, file):
+        """report_path() of a source file, once per file."""
+        path = self.report_paths.get(file)
+        if path is None:
+            path = self.report_paths[file] = report_path(file or "<source>")
+        return path
+
+    def line_mark(self, n):
+        """Debug modules with a line table: an instruction pair in front of a statement that does
+        nothing and names its line. It goes through inlining and the rewrites
+        with the code, which look past it, and source_lines() takes it out."""
+        token = getattr(n, "token", None)
+        if not self.line_table or token is None or not token.line: return b""
+        mark = self.line_marks.get((token.file, token.line))
+        if mark is None:
+            key = (self.report_path(token.file), token.line)
+            mark = const(LINE_MARK | self.line_ids.setdefault(key, len(self.line_ids)), "i64") + OP["drop"]
+            self.line_marks[(token.file, token.line)] = mark
+        return mark
+
+    def without_line_marks(self, code):
+        """code without its line marks."""
+        if not self.line_ids: return code
+        return _split_line_marks(code)[0]
+
+    def source_lines(self, marked):
+        """(code, [(offset in code, file, line)]): the code of a function
+        without its line marks, and where each mark stood."""
+        code, marks = _split_line_marks(marked)
+        if not marks: return code, []
+        texts = self.line_texts if len(getattr(self, "line_texts", ())) == len(self.line_ids) else None
+        if texts is None:
+            texts = self.line_texts = list(self.line_ids)
+        return code, [(offset, *texts[line]) for offset, line in marks]
+
+    def place(self, fn):
+        """Where a function is declared, as a trap report names it."""
+        return f"{self.report_path(fn.token.file)}:{fn.token.line}:{fn.token.col}"
+
+    def set_debug_data(self):
+        """Debug modules name their functions and parameters and say where each
+        function is declared, so an engine's stack trace reads as source and
+        the host can place a trap that has no check (HOST-ABI.md, "Debug data")."""
+        names, local_names, places = {}, {}, {}
+        for name, index in self.functions.items():
+            fn = self.ir.functions.get(name)
+            names[index] = name
+            if fn is None: continue
+            places[index] = self.place(fn)
+            # An aggregate result takes the first Wasm parameter; using takes the last.
+            params = fn.attrs["params"]
+            first = len(self.signature(fn)[0]) - len(params) - bool(fn.attrs.get("using"))
+            if first in (0, 1):
+                local_names[index] = {first + i: p.value for i, p in enumerate(params)}
+        self.module.set_debug_data(names, local_names, places)
 
     def function_value(self, name):
         """A function value is its table slot; only referenced functions get one."""
@@ -738,7 +855,8 @@ class DirectWasmBackend:
 
     def accumulator_operations(self):
         if self._accumulator_operations is None:
-            self._accumulator_operations = module_bounded_accumulator_operations(self.ir.functions, self.ir.call_parts)
+            self._accumulator_operations = (module_bounded_accumulator_operations(self.ir.functions, self.ir.call_parts)
+                                            | module_monotone_offsets(self.ir.functions))
         return self._accumulator_operations
 
     def call_count_sums(self):
@@ -918,6 +1036,22 @@ class FunctionEmitter:
         carrier, bits = INTEGER_TYPES[ty.name].wasm_value, INTEGER_TYPES[ty.name].bits
         op = lambda suffix: OP[f"{carrier}.{suffix}"]
         c = lambda value: const(value, carrier)
+        if name == "int.convert":
+            # Every source but u64 and usize is exact as a signed i64, where both bounds of the target compare.
+            source = args[1].attrs["resolved"].name
+            code, (a,) = self.eager_slots([args[1]])
+            wide, r = self.numeric_local("checked", 1, "i64"), self.numeric_local("checked", 0, carrier)
+            widen = b"" if INTEGER_TYPES[source].wasm_value == "i64" else OP["i64.extend_i32_s" if source.startswith("i") else "i64.extend_i32_u"]
+            code += local_get(a) + widen + local_set(wide)
+            code += local_get(wide) + (OP["i32.wrap_i64"] if carrier == "i32" else b"") + local_set(r)
+            low, high = (-(1 << bits - 1), (1 << bits - 1) - 1) if signed else (0, (1 << bits) - 1)
+            if INTEGER_TYPES[source].bits == 64 and not source.startswith("i"):
+                overflow = const(0, "i32") if bits == 64 and not signed else local_get(wide) + const(high, "i64") + OP["i64.gt_u"]
+            elif bits == 64 and not signed: overflow = local_get(wide) + const(0, "i64") + OP["i64.lt_s"]
+            elif bits == 64: overflow = const(0, "i32")
+            else:
+                overflow = local_get(wide) + const(low, "i64") + OP["i64.lt_s"] + local_get(wide) + const(high, "i64") + OP["i64.gt_s"] + OP["i32.or"]
+            return code, r, overflow
         operation = name.removeprefix("int.checked_")
         code, (a, b) = self.eager_slots(args)
         r = self.numeric_local("checked", 0, carrier)
@@ -1233,10 +1367,13 @@ class FunctionEmitter:
                 code += OP["if"] + BLOCK_VOID + self.backend.trap(n, "R004", f"{width}-byte word is outside its bytes") + OP["end"]
                 code += local_get(source) + memory_op("i32.load", offset=layout.offset("data"))
                 return code + local_get(at) + OP["i32.wrap_i64"] + OP["i32.add"] + memory_op(row.wasm_load)
+            if name == "bytes_find": return self.find_byte(args)
             if name in NUMERIC_INTRINSICS: return self.numeric_intrinsic(name, args, ty, n)
             code = self.eager(args)
             if name == "f64_to_bits": return code + OP["i64.reinterpret_f64"]
             if name == "f32_to_bits": return code + OP["i32.reinterpret_f32"]
+            if name == "f64_from_bits": return code + OP["f64.reinterpret_i64"]
+            if name == "f32_from_bits": return code + OP["f32.reinterpret_i32"]
             if name in self.backend.functions: return code + call(self.backend.functions[name])
             if name == "identity_token": return self.backend.emit_identity_token()
             if name == "sqrt":
@@ -1248,6 +1385,40 @@ class FunctionEmitter:
             if name in {"assert", "assert_eq"}:
                 return code + OP["i32.eqz"] + OP["if"] + BLOCK_VOID + self.backend.trap(n, "R010", "Assertion failed") + OP["end"]
         self.backend.fail(n, f"unsupported expression {n.kind}")
+
+    def find_byte(self, args):
+        """bytes_find: the first position of the byte at or after the start, or
+        the length. Eight bytes at a time, then the rest one by one; no trap."""
+        low, high = 0x0101010101010101, 0x8080808080808080
+        layout = self.backend.layouts.layout(args[0].attrs["resolved"], "wasm32")
+        code, (source, byte, at) = self.eager_slots(args)
+        length, pattern, word = (self.local(Ty("u64")) for _ in range(3))
+        data = self.local(Ty("u32"))
+        address = local_get(data) + local_get(at) + OP["i32.wrap_i64"] + OP["i32.add"]
+        def step(count): return local_get(at) + const(count, "i64") + OP["i64.add"] + local_set(at)
+        code += local_get(source) + memory_op("i64.load", offset=layout.offset("len")) + local_set(length)
+        code += local_get(source) + memory_op("i32.load", offset=layout.offset("data")) + local_set(data)
+        code += OP["block"] + BLOCK_VOID
+        code += local_get(length) + const(8, "i64") + OP["i64.ge_u"] + OP["if"] + BLOCK_VOID
+        code += local_get(byte) + OP["i64.extend_i32_u"] + const(low, "i64") + OP["i64.mul"] + local_set(pattern)
+        code += OP["loop"] + BLOCK_VOID
+        # A length is at least 8 here, so length - 8 cannot wrap.
+        code += local_get(at) + local_get(length) + const(8, "i64") + OP["i64.sub"] + OP["i64.le_u"] + OP["if"] + BLOCK_VOID
+        code += address + memory_op("i64.load") + local_get(pattern) + OP["i64.xor"] + local_tee(word)
+        # A byte of hits has its high bit set where the word holds the byte. Bits
+        # above the first hit may be false, so the lowest counts.
+        code += const(low, "i64") + OP["i64.sub"] + local_get(word) + const(-1, "i64") + OP["i64.xor"] + OP["i64.and"]
+        code += const(high, "i64") + OP["i64.and"] + local_tee(word)
+        code += OP["i64.eqz"] + OP["i32.eqz"] + OP["if"] + BLOCK_VOID
+        code += local_get(at) + local_get(word) + OP["i64.ctz"] + const(3, "i64") + OP["i64.shr_u"] + OP["i64.add"] + local_set(at)
+        code += OP["br"] + uleb(4) + OP["end"]
+        code += step(8) + OP["br"] + uleb(1) + OP["end"] + OP["end"] + OP["end"]
+        code += OP["loop"] + BLOCK_VOID
+        code += local_get(at) + local_get(length) + OP["i64.lt_u"] + OP["if"] + BLOCK_VOID
+        code += address + memory_op("i32.load8_u") + local_get(byte) + OP["i32.eq"] + OP["br_if"] + uleb(2)
+        code += step(1) + OP["br"] + uleb(1) + OP["end"] + OP["end"]
+        code += local_get(length) + local_set(at) + OP["end"]
+        return code + local_get(at)
 
     def loop_condition(self, node):
         return self.expr(node)
@@ -1267,7 +1438,7 @@ class FunctionEmitter:
         ranges = dict(self.__dict__.setdefault("slot_ranges", {}))
         code = b""
         for n in body:
-            code += self.statement(n)
+            code += self.backend.line_mark(n) + self.statement(n)
             self.learn_range(n)
         self.env = previous
         self.slot_ranges = ranges
@@ -1444,26 +1615,34 @@ class FunctionEmitter:
 
 
 def build(checker, output, *, profile="hosted", wasm_memory_pages=None, memory_limit=None, fuse_try_push=True,
-          _owned_lowering=False, wasi=False, recompile=None, no_trap=False, trap_reports=False):
+          _owned_lowering=False, wasi=False, recompile=None, no_trap=False, trap_reports=False, component=False,
+          line_table=False, build_facts=False):
     """Build a module; recompile(implicit_modules) returns a fresh checker when
     the program needs a bundled module compiled in (float output under --wasi).
     trap_reports makes a hosted module a debug one whose failed checks name
-    their code and source line."""
+    their code and source line. line_table adds "crank.lines" to a debug
+    module; it is left out by default, since it makes emission slower. build_facts
+    writes build.json, which a release build asks for."""
     try:
         return _build(checker, output, profile=profile, wasm_memory_pages=wasm_memory_pages, memory_limit=memory_limit,
                       fuse_try_push=fuse_try_push, _owned_lowering=_owned_lowering, wasi=wasi,
-                      can_recompile=recompile is not None, no_trap=no_trap, trap_reports=trap_reports)
+                      can_recompile=recompile is not None, no_trap=no_trap, trap_reports=trap_reports, component=component,
+                      line_table=line_table, build_facts=build_facts)
     except FloatFormatterRequired:
         if recompile is None:
             from crank_lang.backends.shared.wasi_target import float_output_error
             raise float_output_error() from None
         return _build(recompile((FLOAT_FORMATTER_MODULE,)), output, profile=profile,
                       wasm_memory_pages=wasm_memory_pages, memory_limit=memory_limit, fuse_try_push=fuse_try_push,
-                      _owned_lowering=_owned_lowering, wasi=wasi, no_trap=no_trap, trap_reports=trap_reports)
+                      _owned_lowering=_owned_lowering, wasi=wasi, no_trap=no_trap, trap_reports=trap_reports, component=component,
+                      line_table=line_table, build_facts=build_facts)
 
 
 def _build(checker, output, *, profile, wasm_memory_pages, fuse_try_push, _owned_lowering, wasi,
-           memory_limit=None, can_recompile=False, no_trap=False, trap_reports=False):
+           memory_limit=None, can_recompile=False, no_trap=False, trap_reports=False, component=False, line_table=False,
+           build_facts=False):
+    if line_table and not trap_reports:
+        raise ValueError("a line table needs a debug build (trap_reports)")
     from crank_lang.frontend.target_files import require_target
     require_target(checker, "wasm")
     validate_profile(profile, "wasm")
@@ -1482,9 +1661,16 @@ def _build(checker, output, *, profile, wasm_memory_pages, fuse_try_push, _owned
     emitter = DirectWasmBackend(checker, profile=profile, wasm_memory_pages=wasm_memory_pages, memory_limit=memory_limit,
                                 fuse_try_push=fuse_try_push, _owned_lowering=_owned_lowering, wasi=wasi)
     emitter.no_trap = no_trap
+    emitter.export_source = (getattr(checker, "source_folder", None), getattr(checker, "source_collections", ()))
+    emitter.component = component
     emitter.trap_reports = trap_reports and profile == "hosted" and not no_trap
+    emitter.line_table = line_table and emitter.trap_reports
     emitter.stack_report = not trap_reports and profile == "hosted" and not no_trap
     emitter.can_recompile = can_recompile
+    if component:
+        # Before the module is emitted: E217 for an export that WIT cannot state.
+        from crank_lang.frontend.export_surface import world_wit
+        wit = world_wit(emitter.world)
     from crank_lang.tooling.compiler_profile import phase
     with phase("Direct Wasm emission"):
         binary, manifest = emitter.generate()
@@ -1498,17 +1684,22 @@ def _build(checker, output, *, profile, wasm_memory_pages, fuse_try_push, _owned
         memory_verified = verify_wasm_memory(binary, wasm_memory_pages)
     output = Path(output).resolve()
     output.mkdir(parents=True, exist_ok=True)
+    roots = (getattr(checker, "source_folder", None), getattr(checker, "source_collections", ()))
     if profile == "freestanding" or wasm_memory_pages is not None or has_wasm_evidence(output):
         with TemporaryDirectory(dir=output, prefix=".wasm-build-") as staging:
             staging = Path(staging)
-            artifacts = _write_artifacts(staging, binary, manifest, emitter.program)
+            artifacts = _write_artifacts(staging, binary, manifest, emitter.program, roots)
             if profile == "freestanding":
                 artifacts.append(write_profile_evidence(staging, "direct", emitter.reachability, binary, profile_verified))
             if wasm_memory_pages is not None:
                 artifacts.append(write_memory_evidence(staging, binary, memory_verified))
             artifacts = [artifact.replace(output / artifact.name) for artifact in artifacts]
     else:
-        artifacts = _write_artifacts(output, binary, manifest, emitter.program)
+        artifacts = _write_artifacts(output, binary, manifest, emitter.program, roots)
+    if component:
+        from crank_lang.backends.shared.wasm_component import encode_component
+        artifacts.append(output / "module.component.wasm")
+        artifacts[-1].write_bytes(encode_component(binary, emitter.world.exports))
     if no_trap:
         artifacts.append(no_trap_wasm_evidence(output, binary))
     else:
@@ -1520,12 +1711,37 @@ def _build(checker, output, *, profile, wasm_memory_pages, fuse_try_push, _owned
         (output / PROFILE_ARTIFACT).unlink(missing_ok=True)
     if wasm_memory_pages is None:
         (output / MEMORY_ARTIFACT).unlink(missing_ok=True)
+    if component:
+        (output / "module.wit").write_text(wit)
+        artifacts.append(output / "module.wit")
+    if build_facts:
+        artifacts.append(_write_build_facts(output, checker, artifacts, roots, {
+            "profile": profile, "bounded": bounded, "memory_pages": wasm_memory_pages, "memory_limit": memory_limit,
+            "wasi": bool(wasi), "no_trap": bool(no_trap), "trap_reports": bool(emitter.trap_reports)}))
+    else:
+        (output / "build.json").unlink(missing_ok=True)  # left by an earlier build that asked
     return artifacts, manifest
 
 
-def _write_artifacts(output, binary, manifest, ir):
+def _write_artifacts(output, binary, manifest, ir, roots=(None, ())):
     artifacts = [output / "module.wasm", output / "module.json", output / "module.ir.json"]
     artifacts[0].write_bytes(binary)
     artifacts[1].write_text(json.dumps(manifest, indent=2) + "\n")
-    artifacts[2].write_text(json.dumps(ir.dump(), indent=2) + "\n")
+    typed = ir.dump()
+    folder, collections = roots
+    if folder is not None:
+        # As the C backend names a file: from the root file's folder, or COLLECTION:path.
+        import functools
+        from crank_lang.backends.shared.build_files import release_source_name
+        from crank_lang.backends.c.build_facts import name_files
+        name_files(typed, functools.cache(lambda file: release_source_name(file, folder, collections)))
+    artifacts[2].write_text(json.dumps(typed, indent=2) + "\n")
     return artifacts
+
+
+def _write_build_facts(output, checker, artifacts, roots, options):
+    """build.json of a Direct Wasm build: no C compiler and no linker, so its options, sources and files."""
+    from crank_lang.backends.c.build_facts import source_inputs, wasm_only_facts, write_build_facts
+    facts = wasm_only_facts({"backend": "direct", "stack_size": STACK_TOP, **options})
+    inputs = source_inputs(getattr(checker, "source_inputs", None) or {}, *roots)
+    return write_build_facts(output, facts, inputs, artifacts)

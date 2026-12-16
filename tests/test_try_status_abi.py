@@ -1,5 +1,6 @@
 """Small fallible leaves inline; internal E!void results are their code."""
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -57,6 +58,54 @@ TYPED = textwrap.dedent('''\
     fn main() { print(high(-1) catch 7) }
 ''')
 
+# word is a fallible leaf that only the item/list cycle calls; spare has the
+# same body but main calls it too.
+PARSER = textwrap.dedent('''\
+    module scratch.parser
+
+    error Error { Bad = "bad" }
+
+    type Cursor { pos: usize, words: u64 }
+
+    fn letter(byte: u8) -> bool { return byte >= 97 and byte <= 122 }
+
+    fn word(data: []u8, c: mut Cursor) -> Error!void {
+        mut pos = c.pos
+        while pos < data.len and letter(data[pos]) { pos += 1 }
+        if pos == c.pos or pos - c.pos > 16 { fail Error.Bad }
+        c.words += 1
+        c.pos = pos
+    }
+    fn spare(data: []u8, c: mut Cursor) -> Error!void {
+        mut pos = c.pos
+        while pos < data.len and letter(data[pos]) { pos += 1 }
+        if pos == c.pos or pos - c.pos > 16 { fail Error.Bad }
+        c.words += 1
+        c.pos = pos
+    }
+    fn item(data: []u8, c: mut Cursor) -> Error!void {
+        if c.pos < data.len and data[c.pos] == 40 {
+            try list(data, mut c)
+        } else {
+            try word(data, mut c)
+            try spare(data, mut c)
+        }
+    }
+    fn list(data: []u8, c: mut Cursor) -> Error!void {
+        c.pos += 1
+        while c.pos < data.len and data[c.pos] != 41 { try item(data, mut c) }
+        c.pos += 1
+    }
+    fn main() -> Error!void {
+        mut c = Cursor {pos: 0, words: 0}
+        let text = [10]u8 { 40, 97, 98, 40, 99, 100, 41, 101, 102, 41 }
+        let data = text[0..10]
+        try item(data, mut c)
+        try spare(data, mut c)
+        print(c.words)
+    }
+''')
+
 
 @unittest.skipUnless(shutil.which('clang'), 'Clang is not installed')
 class TryStatusAbiTests(unittest.TestCase):
@@ -76,6 +125,13 @@ class TryStatusAbiTests(unittest.TestCase):
             run = subprocess.run([str(output / 'program')], capture_output=True, text=True, timeout=30)
             self.assertEqual(run.returncode, 1)
             self.assertEqual(run.stdout.splitlines(), ['caught 1', 'negative step'])
+
+    def test_a_leaf_only_a_call_cycle_calls_inlines(self):
+        with tempfile.TemporaryDirectory() as directory:
+            c = (self.build(directory, '--emit', 'c', source=PARSER) / 'module.c').read_text()
+            forced = 'static inline __attribute__((always_inline)) __attribute__((unused)) UNI_ERES('
+            self.assertRegex(c, re.escape(forced) + r'uni_type_\w+\) u_function_word_')
+            self.assertNotRegex(c, re.escape(forced) + r'uni_type_\w+\) u_function_spare_')
 
     def test_release_build_keeps_failure_messages(self):
         with tempfile.TemporaryDirectory() as directory:

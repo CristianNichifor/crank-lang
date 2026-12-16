@@ -1,0 +1,6 @@
+// expect: E103
+// A number is no span: write time.from_nanos(5).
+fn main() -> task.Error!void {
+    let span = time.from_nanos(1)
+    print(span + 5 == span)
+}

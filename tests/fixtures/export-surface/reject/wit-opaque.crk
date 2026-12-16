@@ -1,0 +1,5 @@
+// expect: E217 the opaque type Handle
+extern "C" type Handle;
+extern "C" type Box { handle: Ptr(Handle), count: i32 }
+
+export extern "C" fn count(box: Box) -> i32 { return box.count }

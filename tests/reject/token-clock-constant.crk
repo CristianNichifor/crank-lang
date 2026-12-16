@@ -3,5 +3,5 @@
 const CLOCK: time.Clock = 1
 
 fn main() {
-    print(time.now(CLOCK) > 0)
+    print(time.now(CLOCK) == time.now(CLOCK))
 }

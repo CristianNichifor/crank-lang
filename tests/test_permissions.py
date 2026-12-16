@@ -41,7 +41,7 @@ NAMES = {
     'args': (IDLE, 'import "base:mem"\nimport "core:host" as core_host\nerror Error { include core_host.Error, include mem.ArenaError }\nfn main(host: Host) -> Error!void {\nmut heap = system_allocator()\nmut space = try arena(mut heap, 4096)\nlet t = try os.args(host, mut space)\n}\n', 'project'),
     'env': (IDLE, 'import "base:mem"\nimport "core:host" as core_host\nerror Error { include core_host.Error, include mem.ArenaError }\nfn main(host: Host) -> Error!void {\nmut heap = system_allocator()\nmut space = try arena(mut heap, 4096)\nlet t = try os.env(host, mut space, "A")\n}\n', 'project'),
     'clock': (IDLE, 'error Error { include task.Error }\nfn act(clock: time.Clock) -> Error!void {\ntry task_scope tasks = task.scope(task.sequential(), task.Policy.fail_fast) {\n'
-                    'time.cancel_after(tasks, clock, 1000)\n}\n}\nfn main(host: Host) -> Error!void { try act(time.monotonic(host)) }\n', 'project'),
+                    'time.cancel_after(tasks, clock, time.from_nanos(1000))\n}\n}\nfn main(host: Host) -> Error!void { try act(time.monotonic(host)) }\n', 'project'),
     'threads': (IDLE, 'error Error { include task.Error }\nfn act(executor: task.Executor) -> Error!void {\ntry task_scope tasks = task.scope(executor, task.Policy.fail_fast) {}\n}\n'
                       'fn main(host: Host) -> Error!void { try act(task.parallel(host)) }\n', 'project'),
     'extern': ('extern "C" fn c_work() -> i32;\npub fn act() {\nunsafe { c_work() }\n}\n', CALL, 'lib'),
@@ -95,13 +95,24 @@ class PermissionsTests(unittest.TestCase):
 
     def table(self, text):
         (self.root / 'app/crank.toml').write_text('[collections]\nlib = "../lib"\n' + text)
+        self.pin()
+
+    def pin(self):
+        """Write crank.lock for what is on disk now: a build reads lib only under it (E802)."""
+        from crank_lang.frontend.lockfile import lock_command
+        if not (self.root / 'app/crank.toml').is_file(): return
+        try: lock_command(self.root / 'app', out=lambda line: None)
+        except Fault: pass
 
     def limit(self, **lists):
-        self.table('[permissions]\n' + ''.join(f'{name} = {json.dumps(list(items))}\n' for name, items in lists.items()))
+        # [package] stands last, so the lines of [permissions] keep their numbers. lib may hold unsafe and extern (E805).
+        self.table('[permissions]\n' + ''.join(f'{name} = {json.dumps(list(items))}\n' for name, items in lists.items())
+                   + '[package]\nallow-unsafe = ["lib"]\n')
 
     def program(self, lib, main):
         (self.root / 'lib/lib.crk').write_text(lib)
         self.entry.write_text('import "lib:lib"\n' + main)
+        self.pin()
 
     def checker(self):
         _, checker, diagnostics, _ = compile_path(self.entry)
@@ -182,6 +193,7 @@ class PermissionsTests(unittest.TestCase):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(text)
         self.entry.write_text(main)
+        self.pin()
         try: lower(self.checker())
         except Fault as fault: return fault.diagnostic
         return None
@@ -190,6 +202,7 @@ class PermissionsTests(unittest.TestCase):
         """crank.toml with the collections of (name, directory) and one line per library."""
         (self.root / 'app/crank.toml').write_text('[collections]\n' + ''.join(f'{name} = "{folder}"\n' for name, folder in roots) +
                                                   '[permissions]\n' + ''.join(f'{name} = {json.dumps(items)}\n' for name, items in lists.items()))
+        self.pin()
 
     def test_the_import_decides_who_owns_a_module(self):
         loud = 'pub fn act() { print(1) }\n'
@@ -248,7 +261,7 @@ class PermissionsTests(unittest.TestCase):
         self.program('pub error Error { include task.Error }\npub fn act(cancel: task.Cancel) -> Error!void { try task.check(cancel) }\n',
                      'error Error { include lib.Error }\nfn main(host: Host) -> Error!void {\nlet clock = time.monotonic(host)\n'
                      'try task_scope tasks = task.scope(task.sequential(), task.Policy.fail_fast) {\n'
-                     'time.cancel_after(tasks, clock, 1000000000)\nlet cancel = task.cancel_token(tasks)\n'
+                     'time.cancel_after(tasks, clock, time.from_nanos(1000000000))\nlet cancel = task.cancel_token(tasks)\n'
                      'let a = try spawn tasks, lib.act(cancel)\n}\n}\n')
         self.limit(project=['clock'], lib=[])
         self.assertIn('lib uses clock', self.fault().message)
@@ -279,7 +292,7 @@ class PermissionsTests(unittest.TestCase):
         self.program('pub fn act() {}\n', CALL)
         for text, part in (('[permission]\nlib = []\n', 'Write [permissions].'), ('[Permissions]\nlib = []\n', 'Write [permissions].'),
                            ('[permisions]\n', 'Write [permissions].'), ('[Collection]\n', 'Write [collections].'),
-                           ('[package]\nname = "x"\n', 'The tables are [collections] and [permissions].')):
+                           ('[build]\nentry = "x"\n', 'The tables are [collections], [package] and [permissions].')):
             with self.subTest(text=text):
                 self.table('\n' + text)
                 with self.assertRaises(Fault) as caught: compile_path(self.entry)

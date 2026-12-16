@@ -331,9 +331,15 @@ def manifest_still_holds(manifest, resolved_entry):
     return True
 
 
-def _permissions_identity(entry):
-    table = load_permissions(entry)
-    return "" if table is None else table.identity
+def _permissions_identity(entry, loaded=False, table=None):
+    """The [permissions] table, [package], crank.lock and --unlocked of entry: a change of any is a miss,
+    so a reused result has passed the lock check (E802, E805) with exactly these."""
+    from crank_lang.frontend.lockfile import config_identity
+    from crank_lang.frontend.modules import ConfigError
+    if not loaded: table = load_permissions(entry)
+    try: extra = config_identity(entry)
+    except ConfigError as error: raise ValueError(str(error)) from None
+    return ("" if table is None else table.identity) + extra
 
 
 def _collection_table(entry):
@@ -389,7 +395,7 @@ def _manifest_for_loader(loader, entry_path, resolved_entry, compiler, *,
     collections = loader.collection_table()
     if collections and _collection_table(entry_path) != collections:
         raise DependencyChanged("Collection roots changed during checking")
-    permissions = "" if loader.permissions is None else loader.permissions.identity
+    permissions = _permissions_identity(resolved_entry, True, loader.permissions)
     if _permissions_identity(resolved_entry) != permissions:
         raise DependencyChanged("The permissions table changed during checking")
     return DependencyManifest(entry_path, resolved_entry, tuple(identities),

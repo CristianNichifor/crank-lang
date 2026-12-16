@@ -102,7 +102,7 @@ fn main(host: core_host.Host) -> i32 {
     mut last = first
     mut reads = 0
     while last == first and reads < 1000000 { last = time.now(clock) reads += 1 }
-    print(first > 0, last > first)
+    print(time.as_nanos(last - first) > 0, last > first)
     return 0
 }
 """
@@ -138,7 +138,11 @@ catch (error) { console.log(error instanceof WebAssembly.RuntimeError ? error.me
         with tempfile.TemporaryDirectory() as scratch:
             source = Path(scratch) / "clock.crk"
             source.write_text("""import "core:host" as core_host
-fn main(host: core_host.Host) -> i32 { return time.now(time.monotonic(host)) as i32 }
+fn main(host: core_host.Host) -> i32 {
+    let clock = time.monotonic(host)
+    let start = time.now(clock)
+    return time.as_nanos(time.now(clock) - start) as i32
+}
 """)
             for backend in ("clang", "direct"):
                 with self.subTest(backend=backend):

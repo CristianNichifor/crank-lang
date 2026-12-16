@@ -74,7 +74,7 @@ overloading; the last is decision D1-1 in docs/design/design-order.md section 5)
 | Type aliases and distinct types exist | `type Name = Existing` is an alias (#141); distinct types are erased before lowering (#144; SPEC.md "Distinct types") | `docs/design/distinct-types-design.md` | met |
 | `usize` is 64 bits on every target | SPEC.md:599; native needs 8-byte pointers (SPEC.md:562) | **NONE** (4.7) | R |
 | Untagged unions, bit fields, packed and aligned layouts | not in grammar (SPEC.md:13-48) | `docs/design-interop` section 1 (`extern "C" type`), C layer only | X5 |
-| No alignment control for Crank-layout records (cache-line isolation between tasks) | C-layout records only, declaration order, never reordered (docs/design/interop-design.md:108-121, E213); no packed form is planned, since a misaligned field is the hazard docs/design/atomics-design.md A2 rules out | **NONE**; with the parallel slices (docs/design/concurrency-design.md C4) | L |
+| Heap blocks aligned above 16 bytes (cache-line isolation between tasks in buffers) | `align(N)` on record fields, any power of two up to 4096, on all four backends (SPEC.md "Field alignment"); a type aligned above 16 bytes cannot be a `Buffer` element or an escaping-closure capture (E350), because every allocator returns 16-byte-aligned blocks; no packed form is planned, since a misaligned field is the hazard docs/design/atomics-design.md A2 rules out | **PARTIAL**: allocators that take an alignment remain | M |
 | One context per function | SPEC.md:516 | X1 in docs/design/design-order.md (reserved E270-E279), no document | L: the module-layout decision passes allocators and capabilities as arguments, so X1 is no longer on any path (question Q1) |
 
 ### 3.2 Generics
@@ -113,7 +113,7 @@ overloading; the last is decision D1-1 in docs/design/design-order.md section 5)
 
 | Gap | Today | Design | Priority |
 | --- | --- | --- | --- |
-| `match` is a statement; no guards or match expression (both refused, 4.1 rules 4-5) | Wildcard arm, integer and `bool` literal arms, inclusive ranges and one level of nested variant patterns landed (SPEC.md "Enums and exhaustive matching": `match-arm`, E700-E704; `tests/pass/match-wildcard-literals.crk`, `tests/pass/match-nested.crk`, `tests/pass/match-wildcard-owner.crk`); #141 qualifies patterns | 4.1 (G1, G2 met) | met |
+| `match` is a statement; no guards or match expression (both refused, 4.1 rules 4-5) | Wildcard arm, integer and `bool` literal arms, inclusive ranges, one level of nested variant patterns and arms naming several payload-free variants or literals landed (SPEC.md "Enums and exhaustive matching": `match-arm`, E700-E704; `tests/pass/match-wildcard-literals.crk`, `tests/pass/match-several-variants.crk`, `tests/pass/match-nested.crk`, `tests/pass/match-wildcard-owner.crk`); #141 qualifies patterns | 4.1 (G1, G2 met) | met |
 | `if` is a statement; no expression form | SPEC.md:39 | **NONE** (4.1) | L |
 | Labelled `break`/`continue` exist | `label: while`/`label: for`, `break label`, `continue label` (SPEC.md "Labelled loops"; E109, E113, E114; `tests/pass/labelled-loops.crk`) | SPEC.md "Labelled loops"; taken as a G-slice per Q2 | met |
 | `for` over built-in sequences, library iterators and integer ranges (`for i in a..b`); no ranges as values | #122 (`feat/generic-for-mut`) added generic and `mut` iteration, mut returns and place functions (`base/iter.crk`, `core/code_points.crk`; docs/reference/iteration.md); #133 binds read-only buffer loops over plain records in place. "Owning-element iteration is limited" (SPEC.md:178) | `docs/reference/iteration.md`; `feat/iteration`, `feat/generic-for-mut` (merged by #122) | X3 (library iterators met) |
@@ -165,8 +165,8 @@ overloading; the last is decision D1-1 in docs/design/design-order.md section 5)
 | Gap | Today | Design | Priority |
 | --- | --- | --- | --- |
 | C imports take every C number type, `bool`, `char`, slices of numbers, `base:c` pointers, records behind them and callbacks; no variadic functions | SPEC.md "Native scalar C imports" and "base:c types, pointers and callbacks"; `--link-library` (#180) | `docs/design/interop-design.md` sections 1-4 | X5 |
-| Exports have a C ABI (slices, records, error enums, a trap hook) and no WIT ABI | SPEC.md "C exports" (#180, #181) | `docs/design/language-direction.md` section 8; `docs/design/interop-design.md` section 6 | X5 for WIT |
-| No WASI sockets or components | `crank build --wasi` emits a WASI preview 1 command module (`_start`) whose stdout, stdin and exit status use `fd_write`, `fd_read` and `proc_exit`, on both Wasm backends (`crank_lang/backends/shared/wasi_target.py`; `tests/test_wasi.py`); `os.args` and `os.env` use `args_get`/`environ_get` (`crank_lang/backends/direct_wasm/wasi_os.py`). `core:dir` works beneath the directory the host gives as `.` or `/`, and `host.anywhere` opens the paths of every given directory (SPEC.md "Files under --wasi"); no Component Model | `docs/design/interop-design.md` (WASI 0.1 / 0.2 choice) | X5 (stdio and files met; components open) |
+| Exports have a C ABI (slices, records, error enums, a trap hook); their WIT has no resources or strings | SPEC.md "C exports" (#180, #181); `--component` writes `module.wit` (SPEC.md, "Component exports") | `docs/design/language-direction.md` section 8; `docs/design/interop-design.md` section 6 | X5 (WIT met for the C exports) |
+| No WASI sockets or WASI 0.2 imports | `crank build --wasi` emits a WASI preview 1 command module (`_start`) whose stdout, stdin and exit status use `fd_write`, `fd_read` and `proc_exit`, on both Wasm backends (`crank_lang/backends/shared/wasi_target.py`; `tests/test_wasi.py`); `os.args` and `os.env` use `args_get`/`environ_get` (`crank_lang/backends/direct_wasm/wasi_os.py`). `core:dir` works beneath the directory the host gives as `.` or `/`, and `host.anywhere` opens the paths of every given directory (SPEC.md "Files under --wasi"). `--component` builds the C exports as one component world (SPEC.md, "Component exports"); it imports nothing, so no WASI 0.2 | `docs/design/interop-design.md` (WASI 0.1 / 0.2 choice) | X5 (stdio, files and one component world met) |
 | `main` takes `()` or `(host: Host)` | `Host` tokens landed in #109 and #116 (SPEC.md:741-790, E141-E144); #126 puts `Host` and `stdio` in the prelude and adapts every root export that takes a `Host`, including Direct Wasm | `docs/design-stdlib` section 3; `feat/host-capabilities`, `feat/host-io` (merged by #109, #116) | X2 (met) |
 | `IO` is bound from `Host` and holds two real streams | `with IO = stdio(host)` or `context_of(input, output)`; the literal `IO {}` is E141 everywhere outside `core.host` (SPEC.md, "Host capability tokens"). There is no `Stream` over memory or a `File` yet | same; `docs/reference/resource-profiles.md` | X2 (met) |
 | No random, network or process capability; clock, arguments and environment exist | Monotonic clock: `time.monotonic(host)` and `time.Clock` (#126, SPEC.md:1450-1475; Wasm imports `env.monotonic_ns`). Arguments and environment: `os.args(host, mut alloc)` and `os.env(host, mut alloc, name)` (#134; `crank_lang/frontend/frontend.py` `os.args`, `crank_lang/backends/c/os_host.py`, WASI `args_get`/`environ_get` in `crank_lang/backends/direct_wasm/wasi_os.py`; `tests/test_os_host.py`). Files: `Host.files` and `Host.anywhere` (SPEC.md, "Directories"). Random, network and `Exec` absent | files, process exit: `docs/design-stdlib`. Random, network, `Exec`: **NONE** (4.5) | X5 for random (WASI worlds), L for network |
@@ -177,7 +177,7 @@ overloading; the last is decision D1-1 in docs/design/design-order.md section 5)
 | --- | --- | --- | --- |
 | Formatter exists | `crank fmt FILES [--check]` rewrites files in the canonical layout (`crank_lang/tooling/source_formatter.py`; `.github/workflows/format.yml` checks the tree; `tests/test_formatter.py`) | `docs/design-tooling` section 2 (merged) | met |
 | Language server exists | `crank lsp` serves LSP on stdio: diagnostics, hover, references, rename, completion, signature help, inlay hints, semantic tokens and formatting (#136; `crank_lang/tooling/lsp_server.py`, `tests/test_lsp_server.py`) | `docs/design-tooling` section 1 (merged) | met |
-| No debug information from Direct Wasm, and none in release C | emitted C is built with `-g`, in a release build with lines only; a debug build names the `.crk` line of a trap (#157, #164); debug builds of native code and Clang Wasm map to `.crk` lines (F12 in docs/status/completeness.md names what is open) | `docs/design/tooling-design.md` section 4 | R |
+| No DWARF from Direct Wasm (debug modules have names and places, and with `--line-table` a line table of their own), and no debug information in release C | emitted C is built with `-g`, in a release build with lines only; a debug build names the `.crk` line of a trap (#157, #164); debug builds of native code and Clang Wasm map to `.crk` lines (F12 in docs/status/completeness.md names what is open) | `docs/design/tooling-design.md` section 4 | R |
 | No documentation generator or doc comments | comments are `//` only (SPEC.md:51) | `docs/design-tooling` section 5 | R |
 | No optimisation pipeline of its own | "no SSA optimization pipeline" (SPEC.md:589) | none; clang and the Direct Wasm peepholes carry it | L |
 | No source-level trap location in release builds, except in native libraries with C exports (#181) | SPEC.md "Trap reports" | **NONE** (4.6) | R |
@@ -192,9 +192,7 @@ overloading; the last is decision D1-1 in docs/design/design-order.md section 5)
 | Test selection and expected-trap tests exist | `crank test --filter TEXT` and `test "name" traps R004 { }` on four backends (SPEC.md "Tests"; E717; `crank_lang/tooling/run_tests.py`, `tests/test_test_runner.py`) | 4.8 rules 1-2 | met |
 | No per-test allocator; the only capability a test receives is `(host: Host)`. The leak check exists: a test that ends with more live allocations than it began with fails on four backends (SPEC.md "Tests") | SPEC.md "Host capability tokens" | 4.8 rule 3 | X3 |
 | No fuzzing or benchmarks for user code | `tools/checks/fuzz_differential.py` fuzzes the compiler, not user programs (tools/checks/fuzz_differential.py:1-9) | **NONE** (4.8) | R |
-| No coverage | none | **NONE** (4.8) | L |
-| No doc tests | none | **NONE** (4.8 rule 8) | L |
-| Interpreter step budget is the only runaway guard | R001 (crank_lang/interpreter/runtime.py:225); `--steps` (crank.py:207) | **NONE** (4.8: per-test budget) | X3 |
+| Line and branch coverage exist on the interpreter; none on the compiled backends | `crank test --coverage` (SPEC.md "Tests"; `crank_lang/tooling/coverage.py`, `tests/test_test_coverage.py`) | 4.8 rule 7 | L || Doc tests exist | `crank test PATH --docs` runs the `crk test` examples of documents and `///` comments on the interpreter (SPEC.md "Tests"; `crank_lang/tooling/doc_tests.py`, `tests/test_doc_tests.py`) | 4.8 rule 8 | met || Interpreter step budget is the only runaway guard | R001 (crank_lang/interpreter/runtime.py:225); `--steps` (crank.py:207) | **NONE** (4.8: per-test budget) | X3 |
 
 ### 3.13 Build and packages
 
@@ -231,7 +229,7 @@ make each link of such a chain a compile error or an explicit capability.
 | Typed interpolation builders (`SqlQuery`, `ShellCmd`, `HtmlTemplate`) | none; strings are the only builder input | **NONE**; needs distinct newtypes and traits (#85) | L |
 | Scoped `unsafe(...)` | `unsafe { }` is one unconditional block (SPEC.md:1019-1021) | extends `docs/design/unsafe-model-design.md` | L |
 | Uninitialised read buffers for I/O | `read_stream` and `read_file` allocate and fill (SPEC.md:661-691); no uninitialised buffer type | **NONE**; with phase 2 I/O | X2 |
-| Separate `MonotonicInstant`, `WallInstant` and `Duration` | monotonic clock exists (#126): `time.Clock` and `time.now(clock)` return `i64` nanoseconds (SPEC.md:1450-1475); no distinct types | **NONE**; with newtypes | E3 |
+| Separate `MonotonicInstant`, `WallInstant` and `Duration` | Met for the monotonic clock: `time.now(clock)` is a `time.Instant` and spans are `time.Duration`, with only the operators between them (SPEC.md "Clocks and deadlines"). Open: a wall clock and its instant | `docs/design/distinct-types-design.md` section 8.2 | E3 (monotonic met) |
 | `core:bench` with keep/clobber | no `core.bench` module; keep and clobber appear only in docs/status/kernel-suitability.md:355 | **NONE** | L |
 | Wasmtime with `--wasm-memory-guard-size=0` | `scripts/check_wasmtime.py` runs Wasmtime through its Python API with default settings; no workflow sets the flag | cheap CI addition | R |
 | CBMC on `runtime/c/c_runtime.h` and `runtime/c/c_arena_runtime.h` | no CBMC anywhere in the repository | research | L |
@@ -265,9 +263,13 @@ section 10.
 
 ### 4.1 Patterns (E700-E704)
 
-1. `match` gains a final wildcard arm `_ { ... }`. It is the only arm
-   allowed to cover more than one variant. An exhaustive match without it
-   stays exhaustive: adding a variant is still a compile error there.
+1. `match` gains a final wildcard arm `_ { ... }`. An exhaustive match
+   without it stays exhaustive: adding a variant is still a compile error
+   there. Besides `_`, one arm may name several variants, but only variants
+   without payload (`Op.Add, Op.Sub { ... }`), or several literals and
+   ranges (`1, 3..=5 { ... }`); the owner decided this on 2026-12-14. Such
+   an arm names each variant, so the match stays exhaustive. A `_` that
+   covers nothing is E700.
 2. `match` accepts integer, `bool` and `u8` byte scrutinees with literal
    arms and inclusive ranges (`48..=57`). Such a match requires `_` unless
    the arms cover the type.
@@ -284,7 +286,8 @@ section 10.
    `text.equal` in an `if` chain or intern first.
 
 Zero cost when unused: a match with no new form lowers exactly as today.
-Codes: E700 wildcard arm not last or duplicated; E701 literal arm type
+Codes: E700 wildcard arm not last, duplicated, unreachable or listed with
+other patterns; E701 literal arm type
 mismatch or overlap; E702 non-exhaustive literal match without `_`;
 E703 pattern nested more than one level; E704 scrutinee type not matchable.
 
