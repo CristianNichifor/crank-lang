@@ -157,6 +157,11 @@ class VerifyOnReadTests(LockCase):
         self.write("app/plain.crk", "fn main() { print(1) }\n")
         compile_path(self.app / "plain.crk")
 
+    def test_bad_package_key_is_e800_without_named_imports(self):
+        self.write("app/plain.crk", "fn main() { print(1) }\n")
+        self.write("app/crank.toml", PACKAGE + "allow_unsafe = []\n")
+        self.assertEqual(self.fault("app/plain.crk").code, "E800")
+
     def test_without_package_table_a_missing_lock_is_allowed(self):
         self.write("app/crank.toml", ROOTS)
         compile_path(self.app / "main.crk")

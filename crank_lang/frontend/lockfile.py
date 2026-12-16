@@ -209,11 +209,13 @@ def read_lock_text(text):
                             "files": dict(map(tuple, entry["files"]))} for entry in tomllib.loads(text).get("root", ())}
 
 
-def read_package(config, roots=None):
-    """The [package] table of config, or None without one. E800 for an unknown key or a value of the wrong type."""
+def read_package(config, roots=None, loaded=None):
+    """The [package] table of config, or None without one. E800 for an unknown key or a value of the wrong type.
+
+    roots, when given, are the named roots that allow-unsafe may list; loaded is (lines, document) already read."""
     from crank_lang.frontend.modules import PROJECT_COLLECTION
     from crank_lang.frontend.permissions import _place, read_config
-    lines, document = read_config(config)
+    lines, document = loaded or read_config(config)
     if PACKAGE not in document: return None
     table = document[PACKAGE]
 

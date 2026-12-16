@@ -75,7 +75,11 @@ def parse_permissions(entry, config, raw=None, token=None):
     for name in document:
         if name not in TABLES:
             near = difflib.get_close_matches(name.lower(), TABLES, 1, 0.75)
-            bad(f"unknown table {name}", f"Write [{near[0]}]." if near else "The tables are " + " and ".join(f"[{t}]" for t in TABLES) + ".", name)
+            bad(f"unknown table {name}", f"Write [{near[0]}]." if near else "The tables are " + ", ".join(f"[{t}]" for t in TABLES[:-1]) + f" and [{TABLES[-1]}].", name)
+    if "package" in document:
+        # Checked on every build, so a misspelled key is E800 also in a program that imports no named root.
+        from crank_lang.frontend.lockfile import read_package
+        read_package(config, loaded=(lines, document))
     if SECTION not in document: return None
     table = document[SECTION]
     if not isinstance(table, dict): bad("[permissions] must map library names to lists", at=SECTION)
