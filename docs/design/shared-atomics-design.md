@@ -135,10 +135,6 @@ with today's `mut` forms; the accepted form replaces `mut c` by `c`.
 | a2-cell-ref-and-mut | one task stores, one loads, same cell | E172 at 11:39, "Cannot use c while task a has it" | compiles; TSan silent |
 | a3-cell-readers-caller-stores | two tasks load, the spawner stores inside the scope | E172 at 11:52, "Cannot change or move c while task a reads it" (the two `ref` lends are accepted) | compiles; prints true; TSan silent |
 | a4-cell-in-record-two-readers-one-writer-field | one task stores to `p.hits`, another reads `ref Pair` (`hits` and `other`) | E172 at 12:39, "Cannot use p.hits while task a has it" | compiles; prints 1; TSan silent; `other` stays read-only |
-
-`crank check` prints these errors and exits 0 for all four, which is a
-separate defect of the command and not part of this design.
-
 Written with `mut c` in two tasks, a1 must keep being refused, with a hint
 that names the `ref` form.
 
