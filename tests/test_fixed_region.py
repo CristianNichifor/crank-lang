@@ -153,7 +153,7 @@ class FixedRegionTests(unittest.TestCase):
                 key+=1
             }}
             assert_eq(map.len(i32,mut table),3)
-            assert_eq(try map.get(i32,mut table,view([1]u8{{99}})),2)
+            assert_eq(try map.get(i32,table,view([1]u8{{99}})),2)
             mut list=try owned_list.with_capacity(Buffer(u8),mut a,0)
             mut heap=system_allocator()
             try owned_list.push(Buffer(u8),mut list,try buffer_fill(mut heap,1,11 as u8))

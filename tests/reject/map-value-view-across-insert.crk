@@ -4,7 +4,7 @@ fn work() -> map.Error!u32 {
     mut heap = system_allocator()
     mut m = try map.new(u32, mut heap, 4)
     try map.add(mut m, "a", 1)
-    let value = try map.get_ref(m, "a")
+    let value = try map.get(m, "a")
     try map.set(mut m, "b", 2)
     return value
 }

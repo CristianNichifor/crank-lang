@@ -22,7 +22,10 @@ MAP = 'import "core:map"\n'
 ERRORS = """
 fn dup() -> map.Error!void { fail map.Error.DuplicateKey }
 fn invalid() -> map.Error!void { fail map.Error.InvalidUtf8 }
-fn missing() -> map.Error!i32 { fail map.Error.KeyNotFound }
+fn absent(m: ref map.Map(i32), k: []u8) -> bool {
+    let found: i32 = map.get(i32, m, k) catch |e| { return e == map.Error.KeyNotFound }
+    return false
+}
 fn too_large() -> map.Error!void { fail map.Error.MapTooLarge }
 fn oom() -> map.Error!void { fail map.Error.OutOfMemory }
 fn ok() -> map.Error!void { return }
@@ -264,7 +267,7 @@ fn main() {}
         absent = congruent_keys(241)[-1]
         decls = ''.join(f'fn k{i}() -> [{len(k)}]u8 {{ return {array(k)} }}\n' for i, k in enumerate(keys))
         adds = ''.join(f'    let a{i} = k{i}()\n    try map.add(i32, mut m, a{i}, {i})\n' for i in range(len(keys)))
-        checks = ''.join(f'    let g{i} = k{i}()\n    if (try map.get(i32, mut m, g{i})) != {i} * mult {{ return {1000 + i} }}\n'
+        checks = ''.join(f'    let g{i} = k{i}()\n    if (try map.get(i32, m, g{i})) != {i} * mult {{ return {1000 + i} }}\n'
                          for i in range(len(keys)))
         sets = ''.join(f'    let s{i} = k{i}()\n    try map.set(i32, mut m, s{i}, {i} * 3)\n' for i in range(len(keys)))
         program = MAP + ERRORS + decls + f"""
@@ -287,7 +290,7 @@ fn run() -> map.Error!i32 {{
     if second != 0 {{ return second }}
     let gone = {array(absent)}
     if map.contains(i32, mut m, gone) {{ return 5 }}
-    if map.get(i32, mut m, gone) != missing() {{ return 6 }}
+    if !absent(m, gone) {{ return 6 }}
     return 0
 }}
 fn main() -> map.Error!void {{
@@ -326,10 +329,10 @@ fn run() -> map.Error!i32 {
     if !map.contains(Buffer(u8), mut m, empty) or map.len(Buffer(u8), mut m) != 2 { return 8 }
     mut c = try map.new(i32, mut heap, 0)
     if map.set(i32, mut c, bad, 1) != invalid() { return 9 }
-    if map.get(i32, mut c, name) != missing() { return 10 }
+    if !absent(c, name) { return 10 }
     try map.set(i32, mut c, name, 4)
     try map.set(i32, mut c, name, 5)
-    if (try map.get(i32, mut c, name)) != 5 or map.len(i32, mut c) != 1 { return 11 }
+    if (try map.get(i32, c, name)) != 5 or map.len(i32, mut c) != 1 { return 11 }
     return 0
 }
 fn main() -> map.Error!void {
@@ -395,7 +398,7 @@ fn check(m: mut map.Map(i32), upto: u32) -> bool {
     mut i: u32 = 0
     while i < upto {
         let k = key(i)
-        let v = map.get(i32, mut m, k) catch -1
+        let v: i32 = map.get(i32, m, k) catch { return false }
         if v != i as i32 { return false }
         i += 1
     }
@@ -482,8 +485,8 @@ fn main() -> Error!void {
             self.assertEqual(got, [{'value': '12'}], engine)
 
     def test_value_admission(self):
-        self.rejected(MAP + 'fn f(m: mut map.Map(Buffer(u8)), k: []u8) -> map.Error!void { let v = try map.get(Buffer(u8), mut m, k) return }\nfn main() {}\n',
-                      ('E122', 'E160'))
+        self.rejected(MAP + 'fn f(m: mut map.Map(Buffer(u8)), k: []u8) -> map.Error!void { let v: Buffer(u8) = try map.get(Buffer(u8), m, k) return }\nfn main() {}\n',
+                      ('E103', 'E122', 'E160'))
         lines, live = self.run_main(MAP + """type Pair { a: i32, b: u8 }
 fn main() -> map.Error!void {
     mut heap = system_allocator()
@@ -492,7 +495,7 @@ fn main() -> map.Error!void {
     let k = [1]u8 {75}
     try map.set(Pair, mut m, k, Pair {a: 3, b: 4})
     try map.add(map.Map(i32), mut nested, k, try map.new(i32, mut heap, 1))
-    let p = try map.get(Pair, mut m, k)
+    let p = try map.get(Pair, m, k)
     try map.set(map.Map(i32), mut nested, k, try map.new(i32, mut heap, 4))
     print(p.a + p.b as i32 + map.len(map.Map(i32), mut nested) as i32)
     return
@@ -574,7 +577,7 @@ fn run() -> map.Error!i32 {{
 {again}    if live_allocations() != before {{ return 2 }}
     if map.len(u32, mut m) != {len(keys)} {{ return 3 }}
     let probe = k7()
-    if (try map.get(u32, mut m, probe)) != 10 {{ return 4 }}
+    if (try map.get(u32, m, probe)) != 10 {{ return 4 }}
     try map.set(u32, mut m, probe, 40)
     if (try map.increment(u32, mut m, probe, 0)) != 40 {{ return 5 }}
     let broken = [2]u8 {{97, 255}}

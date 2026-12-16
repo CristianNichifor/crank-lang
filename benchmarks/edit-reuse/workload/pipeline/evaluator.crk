@@ -20,7 +20,7 @@ export fn evaluate(nodes: []Node) -> EvaluatorError!u64 {
     for node in nodes {
         mut value = node.value as u32
         if node.kind == 2 {
-            let found = try map.get_ref(u32, symbols, text.as_bytes(node.name))
+            let found = try map.get(u32, symbols, text.as_bytes(node.name))
             value = found
         } else if node.kind == 3 {
             let a = values[node.left]

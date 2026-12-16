@@ -9,7 +9,7 @@ fn work() -> key_map.Error!i32 {
     mut table = try key_map.new(i32, i32, IntKey, mut heap, 1)
     mut i: i32 = 0
     while i < 40 { try key_map.add(mut table, i, i * 3) i += 1 }
-    assert(try key_map.get(mut table, 17) == 51)
+    assert(try key_map.get(table, 17) == 51)
     assert(try key_map.update(mut table, 17, 99) == 51)
     assert(try key_map.take(mut table, 17) == 99)
     assert(key_map.remove(mut table, 18))

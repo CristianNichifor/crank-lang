@@ -13,5 +13,5 @@ fn main() -> core_map.Error!void {
     mut total: i32 = 0
     for entry in map { total += entry.value }
     print(total)
-    print(try core_map.get(mut map, word[0..3]))
+    print(try core_map.get(map, word[0..3]))
 }

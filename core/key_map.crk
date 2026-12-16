@@ -58,16 +58,8 @@ export fn contains(comptime K: Type, comptime V: Type, comptime P: Type, map: mu
     return false
 }
 
-export fn get(comptime K: Type, comptime V: Type, comptime P: Type, map: mut Map(K, V, P), key: ref K) -> Error!V {
-    let b = bucket_of(K, P, map.active, key)
-    for mut entry in map.buckets[b].items {
-        if key_equal(P, entry.key, key) { return entry.value }
-    }
-    fail Error.KeyNotFound
-}
-
 // Shared lookup retains the map; the query key is only borrowed for the call.
-export fn get_ref(comptime K: Type, comptime V: Type, comptime P: Type, map: ref Map(K, V, P), key: ref K) -> Error!ref V {
+export fn get(comptime K: Type, comptime V: Type, comptime P: Type, map: ref Map(K, V, P), key: ref K) -> Error!ref V {
     let b = bucket_of(K, P, map.active, key)
     for entry in map.buckets[b].items {
         if key_equal(P, entry.key, key) { return ref entry.value }

@@ -225,7 +225,7 @@ fn work()->Error!i32 {
         try map.add(i32,mut table,view([1]u8{97+key}),key as i32)
         key+=1
     }
-    assert_eq(try map.get(i32,mut table,view([1]u8{99})),2)
+    assert_eq(try map.get(i32,table,view([1]u8{99})),2)
     mut list=try owned_list.with_capacity(Buffer(u8),mut a,0)
     mut child=try buffer_reserve(u8,mut a,1) try buffer_push(mut child,11 as u8)
     try owned_list.push(Buffer(u8),mut list,move child)

@@ -183,7 +183,7 @@ fn work()->ProgramError!i32 {
     assert(map.add(usize,mut index,view(again),8)==duplicate())
     assert(map.add(usize,mut index,view([1]u8 {97}),9)==duplicate())
     assert_eq(map.len(usize,mut index),1)
-    assert_eq(try map.get(usize,mut index,view([1]u8 {97})),7)
+    assert_eq(try map.get(usize,index,view([1]u8 {97})),7)
     return total as i32
 }
 export extern "C" fn probe()->i32 {

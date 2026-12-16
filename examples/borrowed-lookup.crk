@@ -8,7 +8,7 @@ error Error { include map.Error, include text.Error }
 fn missing_error() -> Error!void { fail Error.KeyNotFound }
 
 fn check_missing(table: ref map.Map(text.Text)) -> Error!void {
-    let absent = try map.get_ref(table, [1]u8 {120})
+    let absent = try map.get(table, [1]u8 {120})
     assert(text.as_bytes(absent).len == 1000)
 }
 
@@ -20,9 +20,9 @@ fn work() -> Error!usize {
     let empty = try text.from_slice(mut heap, [0]u8 {})
     try map.add(mut table, [1]u8 {98}, move empty)
     let before = live_allocations()
-    let first = try map.get_ref(text.Text, table, [1]u8 {97})
-    let second = try map.get_ref(text.Text, table, [1]u8 {97})
-    let empty_ref = try map.get_ref(text.Text, table, [1]u8 {98})
+    let first = try map.get(text.Text, table, [1]u8 {97})
+    let second = try map.get(text.Text, table, [1]u8 {97})
+    let empty_ref = try map.get(text.Text, table, [1]u8 {98})
     let stored_key = try map.get_key_ref(text.Text, table, [1]u8 {97})
     assert_eq(live_allocations(), before)
     assert_eq(text.as_bytes(first), text.as_bytes(second))

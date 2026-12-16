@@ -236,7 +236,7 @@ class BorrowedResultTests(unittest.TestCase):
                 let b=try buffer_fill(mut heap,1,2 as u8) let value=try buffer_fill(mut heap,1,9 as u8)
                 try key_map.add(Buffer(u8),Buffer(u8),Bytes,mut map,move b,move value)
                 let query=try buffer_fill(mut heap,1,1 as u8)
-                let found=try key_map.get_ref(Buffer(u8),Buffer(u8),Bytes,map,query)
+                let found=try key_map.get(Buffer(u8),Buffer(u8),Bytes,map,query)
                 let other_query=try buffer_fill(mut heap,1,1 as u8)
                 let key=try key_map.get_key_ref(Buffer(u8),Buffer(u8),Bytes,map,other_query)
                 assert_eq(live_allocations(),5)
@@ -258,11 +258,11 @@ class BorrowedResultTests(unittest.TestCase):
                 mut map=try core_map.new(Buffer(u8),mut heap,8)
                 let empty=try buffer_reserve(u8,mut heap,0)
                 try core_map.add(Buffer(u8),mut map,[1]u8{97},move empty)
-                let found=try core_map.get_ref(Buffer(u8),map,[1]u8{97})
+                let found=try core_map.get(Buffer(u8),map,[1]u8{97})
                 let stored_key=try core_map.get_key_ref(Buffer(u8),map,[1]u8{97})
                 assert_eq(found.len,0) assert_eq(stored_key,[1]u8{97})
-                let missing=core_map.get_ref(Buffer(u8),map,[1]u8{98})
-                let fallback=missing catch try core_map.get_ref(Buffer(u8),map,[1]u8{97})
+                let missing=core_map.get(Buffer(u8),map,[1]u8{98})
+                let fallback=missing catch try core_map.get(Buffer(u8),map,[1]u8{97})
                 assert_eq(fallback.len,0)
                 return 73
             }
@@ -275,7 +275,7 @@ class BorrowedResultTests(unittest.TestCase):
             fn work()->Error!void {
                 mut heap = system_allocator()
                 mut map=try core_map.new(i32,mut heap,1) try core_map.add(i32,mut map,[1]u8{97},7)
-                let pending=core_map.get_ref(i32,map,[1]u8{97})
+                let pending=core_map.get(i32,map,[1]u8{97})
         '''
         for action in ('try core_map.add(i32,mut map,[1]u8{98},9)',
                        'try core_map.set(i32,mut map,[1]u8{97},9)',

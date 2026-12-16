@@ -36,7 +36,7 @@ fn keys(step: i32) -> Failure!u64 {
     let present: u64 = 7
     if step == 2 { try key_map.add(mut table, 7, 1) }
     if step == 3 { return try key_map.take(mut table, absent) }
-    return try key_map.get(mut table, present)
+    return try key_map.get(table, present)
 }
 
 fn if_huge(yes: bool) -> usize {

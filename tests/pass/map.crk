@@ -3,7 +3,10 @@
 import "core:map"
 
 fn dup() -> map.Error!void { fail map.Error.DuplicateKey }
-fn missing() -> map.Error!i32 { fail map.Error.KeyNotFound }
+fn absent(m: ref map.Map(i32), k: []u8) -> bool {
+    let found: i32 = map.get(m, k) catch |e| { return e == map.Error.KeyNotFound }
+    return false
+}
 fn key(i: u32) -> [3]u8 {
     return [3]u8 {107, (48 + i / 10 % 10) as u8, (48 + i % 10) as u8}
 }
@@ -19,7 +22,7 @@ fn main() -> map.Error!void {
     }
     let k3 = key(3)
     try map.set(mut counts, k3, 4)
-    assert(map.get(mut counts, [2]u8 {120, 121}) == missing())
+    assert(absent(counts, [2]u8 {120, 121}))
     mut owned = try map.new(Buffer(u8), mut heap, 2)
     let name = [4]u8 {110, 97, 109, 101}
     try map.add(mut owned, name, try buffer(u8, mut heap, 2))
@@ -27,7 +30,7 @@ fn main() -> map.Error!void {
     let empty = [0]u8 {}
     try map.add(mut owned, empty, try buffer(u8, mut heap, 0))
     assert(map.contains(mut owned, empty))
-    print(map.len(mut counts) as i32 + (try map.get(mut counts, k3)))
+    print(map.len(mut counts) as i32 + (try map.get(counts, k3)))
     print(map.len(mut owned))
     print(live_allocations())
 }

@@ -127,7 +127,7 @@ fn main()->Error!void {
  mut heap = system_allocator()
  mut table=try key_map.new(Box(u8),i32,Bytes,mut heap,1)
  try key_map.add(Box(u8),i32,Bytes,mut table,Box(u8){value:7},42)
- print(try key_map.get(Box(u8),i32,Bytes,mut table,Box(u8){value:7}))
+ print(try key_map.get(Box(u8),i32,Bytes,table,Box(u8){value:7}))
  return
 }
 """)
