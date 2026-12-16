@@ -24,7 +24,7 @@ lists of section 3; it was thrown away. **estimate** means not measured.
 | `int.*` | Only `i32 i64 u32 u64`; `u8` and `usize` are E380. SPEC.md does not mention `int.*` at all | probe; crank_lang/frontend/frontend.py:347 |
 | Constants | `const M: i32 = -2147483648` is E706, because the 2147483648 is checked before the minus; `let` accepts it | probe; crank_lang/frontend/frontend.py:781, 808 |
 | Bytes | `load_u32_le` and `load_u64_le` read; there is no 16-bit read, no write, no big-endian name. `int.byte_swap(load_u32_le(b, 0))` works. A `[]u32` is not a `[]u8` (E103) | probe; crank_lang/frontend/frontend.py:4582-4588 |
-| Library | `core:parse` and `core:sort` have one `impl` per integer type; `core:format` takes `u64` and `i64` | core/parse.crk:22-42; core/sort.crk:8-13; core/format.crk:129-135 |
+| Library | `core:parse` and `core:sort` have one `impl` per integer type; `core:format` takes `u64` and `i64` | core/parse.crk:34-54; core/sort.crk:8-13; core/format.crk:129-135 |
 | C calls | `u8` and `usize` parameters are E210 | probe; crank_lang/frontend/frontend.py:5069; crank_lang/frontend/c_interop.py:84 |
 
 ## 2. What the prototype showed
