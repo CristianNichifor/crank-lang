@@ -99,7 +99,7 @@ export fn contains(comptime T: Type, pool: ref Pool(T), handle: Handle) -> bool 
     return valid(pool, handle)
 }
 
-export fn get_ref(comptime T: Type, pool: ref Pool(T), handle: Handle) -> Error!ref T {
+export fn get(comptime T: Type, pool: ref Pool(T), handle: Handle) -> Error!ref T {
     if !valid(pool, handle) { fail Error.InvalidHandle }
     let dense = pool.slots[handle.slot].dense
     return ref pool.items[dense].value

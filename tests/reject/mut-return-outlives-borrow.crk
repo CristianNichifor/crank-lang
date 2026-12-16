@@ -1,4 +1,4 @@
-// expect: E172
+// expect: E715
 type P { a: i64, b: i64 }
 fn pick(x: mut P) -> mut i64 {
     return mut x.a

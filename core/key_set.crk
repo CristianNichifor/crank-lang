@@ -33,6 +33,6 @@ export fn size(comptime K: Type, comptime P: Type, set: mut Set(K, P)) -> usize 
     return key_map.len(mut set.members)
 }
 
-export fn get_ref(comptime K: Type, comptime P: Type, set: ref Set(K, P), key: ref K) -> key_map.Error!ref K {
+export fn get(comptime K: Type, comptime P: Type, set: ref Set(K, P), key: ref K) -> key_map.Error!ref K {
     return key_map.get_key_ref(set.members, key)
 }

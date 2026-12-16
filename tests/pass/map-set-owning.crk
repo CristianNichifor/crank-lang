@@ -51,8 +51,8 @@ fn buffers() -> Error!i32 {
     }
     assert_eq(map.len(mut table), 12)
     assert_eq(key_map.len(mut keyed), 12)
-    let one = try map.get_ref(Buffer(i32), table, key(100))
-    let two = try key_map.get_ref(i32, Buffer(i32), IntKey, keyed, 4)
+    let one = try map.get(Buffer(i32), table, key(100))
+    let two = try key_map.get(i32, Buffer(i32), IntKey, keyed, 4)
     return one[1] + two[0]
 }
 fn in_arena() -> Error!i32 {
@@ -66,8 +66,8 @@ fn in_arena() -> Error!i32 {
         try key_map.set(mut keyed, 6, try filled(1, round * 10))
         round += 1
     }
-    let one = try map.get_ref(Buffer(i32), table, key(97))
-    let two = try key_map.get_ref(i32, Buffer(i32), IntKey, keyed, 6)
+    let one = try map.get(Buffer(i32), table, key(97))
+    let two = try key_map.get(i32, Buffer(i32), IntKey, keyed, 6)
     return one[0] + two[0]
 }
 fn probe() -> i32 {

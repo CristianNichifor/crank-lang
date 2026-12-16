@@ -65,7 +65,7 @@ fn stored(allocator:mut Allocator)->pool.Error!i32 {
     mut rows=try pool.new(i32,mut allocator)
     let first=try pool.insert(mut rows,20) let second=try pool.insert(mut rows,22) let third=try pool.insert(mut rows,1)
     assert_eq(try pool.remove(mut rows,third),1) assert(!pool.contains(rows,third)) assert_eq(pool.len(rows),2)
-    let sum=(try pool.get_ref(rows,first))+(try pool.get_ref(rows,second))
+    let sum=(try pool.get(rows,first))+(try pool.get(rows,second))
     mut slots=try fixed_buffers.filled(i32,mut allocator,4,sum)
     return fixed_buffers.get(mut slots,3) catch 0
 }
@@ -91,7 +91,7 @@ fn work()->Error!i32 { ''' + region + 'return n }\nexport extern "C" fn probe()-
         self.compare(probe('mut raw=' + backing(256) + ''' mut a=try arena_from_slice(mut raw) mut rows=try pool.new(i64,mut a)
             let first=try pool.insert(mut rows,5) mut held=1 as i64
             while held<100 { let next=pool.insert(mut rows,held) catch { break } held+=1 }
-            assert(held<100) assert_eq(pool.len(rows) as i64,held) return (try pool.get_ref(rows,first)) as i32''',
+            assert(held<100) assert_eq(pool.len(rows) as i64,held) return (try pool.get(rows,first)) as i32''',
             'import "base:pool"\n', ', include pool.Error'), 5)
 
     def test_a_full_arena_refuses_and_keeps_what_it_holds(self):

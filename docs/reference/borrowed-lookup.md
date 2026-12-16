@@ -1,24 +1,37 @@
 # Shared borrowed lookup
 
 Implemented and integration-validated. This slice adds
-single-value read-only lookup results, not slices of owning elements or mutable
-returned references.
+single-value read-only lookup results, not slices of owning elements. The one
+mutable lookup, `get_or_add`, is under "Mutable lookup" below.
 
 ## APIs
 
 | Module | API | Success |
 | --- | --- | --- |
-| core.map | `get_ref(V, map: ref Map(V), key: []u8) -> map.Error!ref V` | Stored value |
+| core.map | `get(V, map: ref Map(V), key: []u8) -> map.Error!ref V` | Stored value |
 | core.map | `get_key_ref(V, map: ref Map(V), key: []u8) -> map.Error![]u8` | Stored key bytes |
-| core.key_map | `get_ref(K,V,P,map: ref Map(K,V,P),key: ref K) -> key_map.Error!ref V` | Stored value |
+| core.key_map | `get(K,V,P,map: ref Map(K,V,P),key: ref K) -> key_map.Error!ref V` | Stored value |
 | core.key_map | `get_key_ref(K,V,P,map: ref Map(K,V,P),key: ref K) -> key_map.Error!ref K` | Stored key |
-| core.set | `get_ref(set: ref Set,key: []u8) -> map.Error![]u8` | Stored key bytes |
-| core.key_set | `get_ref(K,P,set: ref Set(K,P),key: ref K) -> key_map.Error!ref K` | Stored key |
+| core.set | `get(set: ref Set,key: []u8) -> map.Error![]u8` | Stored key bytes |
+| core.key_set | `get(K,P,set: ref Set(K,P),key: ref K) -> key_map.Error!ref K` | Stored key |
+| core.pool | `get(T,pool: ref Pool(T),handle: Handle) -> pool.Error!ref T` | Stored value |
 
 Every missing lookup fails with `KeyNotFound`. Text-keyed lookups keep raw byte
 equality: an invalid UTF-8 query matches no stored key and is missing. A present
-empty Text is successful and distinct from absence. Existing copy-returning
-`get`, consuming `take`, updates and removal keep their behavior.
+empty Text is successful and distinct from absence. A copy is spelled with a
+typed `let` or a value position; consuming `take`, updates and removal keep
+their behavior.
+
+## Mutable lookup
+
+`core.map.get_or_add(V, mut m, key, value) -> map.Error!mut V` and
+`core.key_map.get_or_add(K, V, P, mut m, key, value) -> key_map.Error!mut V`
+return the stored value, inserting `value` first when the key is absent. A
+value (and, for key_map, a key) that is not inserted is dropped once. Bound with
+`let x = mut try map.get_or_add(...)`, the result is written through, also for
+a `Drop` value. While it is live the map is lent to it: reading the map is
+allowed, changing it or lending it `mut` again is E715. A plain `let` or a
+value position reads it without writing.
 
 Lookup allocates nothing and neither copies nor transfers an owning key/value.
 Multiple results may coexist. The query key is borrowed only for the lookup;

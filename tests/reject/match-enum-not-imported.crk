@@ -1,7 +1,7 @@
 // expect: E190
-import "core:map"
-fn look(m: ref map.Map(u64)) -> u64 {
-    match map.find(m, view("a")) {
+import "core:bytes"
+fn look(data: []u8) -> usize {
+    match bytes.index_of(data, 97) {
         Option.Some(v) { return v }
         Option.None { return 0 }
     }

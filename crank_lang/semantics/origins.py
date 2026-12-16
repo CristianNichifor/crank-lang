@@ -50,7 +50,6 @@ class Origins:
         self.waiting = set()
         self.statement = None  # the one being checked
         self.calling = None  # the call or assignment in it that changes a place
-        self.place_call = None  # the call that the place being bound was expanded from (mut_returns.py)
         self.rebinding = False  # in the value of an assigned field that holds views
         self.forced_loans = set()
         self.returned = set()
@@ -63,7 +62,7 @@ class Origins:
         self.iteration_paths = {}
 
     def fail(self, code, message, node, hint=""):
-        raise Fault(code, message, self.place_call or node.token, hint)
+        raise Fault(code, message, node.token, hint)
 
     def view_record(self, ty):
         """A record that holds a []T at any depth (docs/reference/stored-views.md): its origins are its views'."""
@@ -499,8 +498,12 @@ class Origins:
         through = self.place_identity(node)
         # Nothing writes static bytes; a view of what the value itself stores names the value.
         roots = roots - {STATIC} | ({through} if through in self.view_records else set())
-        if self.enforce and any(roots & self.views[r] for r in self.live & self.active & self.view_records
-                                if r != through and not (self.taken and self.beside(r, node))):
+        pins = [r for r in sorted(self.live & self.active & self.view_records)
+                if r != through and roots & self.views[r] and not (self.taken and self.beside(r, node))] if self.enforce else []
+        if pins:
+            if pins[0] in self.mut_results:
+                self.fail("E715", f"Cannot mutate or lend storage while the mut result {self.info[pins[0]]['name']} refers to it", node,
+                          "Reading it is allowed; change it after the last use of the result.")
             self.fail("E715", "Cannot mutate storage borrowed by a live view-carrying record", node)
         if not self.enforce: return
         for identity in sorted(self.live & self.active & self.allocator_owners.keys() - {through}):
@@ -800,6 +803,9 @@ class Origins:
         return place(node)
 
     def returned_parameter(self, root, info):
+        if self.function.attrs.get("mut_result"):
+            # E!mut V projects from the one mut parameter; the caller pins its argument.
+            return info['kind'] == 'parameter' and info['mutable']
         if info['kind'] == 'parameter' and info['mutable'] and info['type'].name == 'slice':
             # A record with a mut view field returns its function's single mut []T
             # parameter (frontend E713); the caller pins that argument while it is live.
@@ -845,11 +851,9 @@ class Origins:
 
     def bind_mutable_alias(self, node):
         place = node.children[0]
-        self.place_call = place.attrs.get("place_call")
         roots = self.expression(place)
         self.require_writable_redirect(place)
         self.check_write(roots, set(), set(), place)
-        self.place_call = None
         self.register_authority(node.attrs["binding"], place, roots)
 
     def register_authority(self, identity, place, roots):
@@ -1026,6 +1030,10 @@ class Origins:
                     self.bind_alias(node, roots)
                 elif node.attrs["resolved"].name == "slice" or borrowed_type(node.attrs["resolved"]):
                     self.bind_origins(node, roots)
+                    # A mut result pins its argument as a view record with a mut view field does.
+                    if node.attrs.get("mut_result"):
+                        self.view_records.add(node.attrs["binding"])
+                        self.mut_results.add(node.attrs["binding"])
                 elif self.view_value(node.attrs["resolved"]) or self.view_result(node.attrs["resolved"]):
                     self.bind_origins(node, roots)
                     self.lend(node.attrs["binding"], node.children[0])
@@ -1161,6 +1169,7 @@ class Origins:
         self.views = {}
         self.live, self.guards, self.pinned, self.given, self.kept_temporaries = set(), set(), set(), set(), set()
         self.view_records = set()
+        self.mut_results = set()
         self.alias_owners = {}
         self.allocator_owners = {}  # allocator_of locals, with the storage of their owner
         self.returned = set()

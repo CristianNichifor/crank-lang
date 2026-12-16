@@ -150,6 +150,34 @@ class CountGateTests(unittest.TestCase):
         self.assertEqual([item['key'] for item in bench_changed.count_regressions(evidence, 1)],
                          ['direct executed total'])
 
+    def test_an_accepted_row_raises_only_its_own_limit(self):
+        evidence = (self.evidence(1000, 1020, 'word-count small direct executed cost')
+                    + self.evidence(1000, 1020, 'word-count small clang executed cost'))
+        allowances = {('direct-wasm', 'word-count small direct'): 1.5}
+        self.assertEqual([item['key'] for item in bench_changed.count_regressions(evidence, 1, allowances)],
+                         ['word-count small clang executed cost'])
+        allowances = {('direct-wasm', 'word-count small direct'): 0.5}
+        self.assertEqual(len(bench_changed.count_regressions(evidence, 1, allowances)), 2)
+
+    def test_only_lines_added_to_the_count_accepted_file_count(self):
+        old = '1% [programs nbody small direct] earlier rise\n'
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / bench_changed.COUNT_ACCEPTED
+            path.parent.mkdir(parents=True)
+            with mock.patch.object(bench_changed, '_git', lambda *args: old):
+                path.write_text(old)
+                self.assertEqual(bench_changed.accepted_counts('base', directory), ({}, []))
+                line = '1.4% [programs word-count small direct] a reason'
+                path.write_text('# comment\n' + old + line + '\n')
+                self.assertEqual(bench_changed.accepted_counts('base', directory),
+                                 ({('programs', 'word-count small direct'): 1.4}, [line]))
+                for bad in ('1% reason\n', '1% [programs] reason\n', '1% [programs nbody small]\n',
+                            '0% [programs nbody small] reason\n', 'x% [programs nbody small] reason\n',
+                            '1% [program nbody small] reason\n'):
+                    path.write_text(old + bad)
+                    with self.assertRaises(SystemExit):
+                        bench_changed.accepted_counts('base', directory)
+
     def test_cost_charges_one_instruction_per_eight_bytes(self):
         self.assertEqual(bench_changed.executed_cost(100, 0, 64, 16), 110)
         self.assertIsNone(bench_changed.executed_cost(100, 0, 64, None))

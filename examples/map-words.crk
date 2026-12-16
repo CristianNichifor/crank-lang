@@ -29,19 +29,16 @@ fn grow() -> ProgramError!i32 {
     assert_eq(map.len(mut m), 16)
     try map.set(mut m, key(7), 1000)
     assert_eq(map.len(mut m), 16)
-    assert_eq(try map.get(mut m, key(7)), 1000)
+    assert_eq(try map.get(m, key(7)), 1000)
     assert(!map.contains(mut m, key(500)))
-    assert(map.get(mut m, key(500)) == missing())
     mut sum: i32 = 0
     id = 0
     while id < 16 {
-        sum += try map.get(mut m, key(id))
+        sum += try map.get(m, key(id))
         id += 1
     }
     return sum
 }
-
-fn missing() -> map.Error!i32 { fail map.Error.KeyNotFound }
 
 fn collisions() -> ProgramError!i32 {
     mut heap = system_allocator()
@@ -60,7 +57,7 @@ fn collisions() -> ProgramError!i32 {
     kept = 0
     while kept < 8 {
         id = collider(id)
-        sum += try map.get(mut m, key(id))
+        sum += try map.get(m, key(id))
         id += 1
         kept += 1
     }

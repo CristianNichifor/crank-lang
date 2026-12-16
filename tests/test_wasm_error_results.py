@@ -54,6 +54,31 @@ class ErrorResultTests(unittest.TestCase):
             vm.test(test)
         self.assertEqual(self.differential(checker, cases), expected)
 
+    def test_reference_result_travels_as_internal_result(self):
+        # E!mut V and E!ref V carry an i32 address: the code returns, the
+        # address goes through the result global, no result slot in memory.
+        from crank_lang.backends.direct_wasm.wasm_abi import internal_result
+        from crank_lang.frontend.frontend import Ty
+        self.assertTrue(internal_result(Ty('error', Ty('ref', Ty('i32')))))
+        checker = self.checked('''
+            error Error { Bad = "bad" }
+            type Pair { a: i32, b: i32 }
+            fn pick(p: mut Pair, second: bool, reject: bool) -> Error!mut i32 {
+                if reject { fail Error.Bad }
+                if second { return mut p.b }
+                return mut p.a
+            }
+            export extern "C" fn bump(second: bool, reject: bool) -> i32 {
+                mut p = Pair { a: 1, b: 10 }
+                let slot = mut pick(mut p, second, reject) catch { return -1 }
+                slot += 5
+                return p.a * 100 + p.b
+            }
+        ''')
+        cases = [('bump', ['0', '0']), ('bump', ['1', '0']), ('bump', ['0', '1']), ('bump', ['1', '0'])]
+        self.assertEqual(self.differential(checker, cases),
+                         [{'value': value, 'output': []} for value in ('610', '115', '-1', '115')])
+
     def test_void_nested_errors_and_deferred_return_capture(self):
         checker = self.checked('''
             error Error { Bad = "bad", Inner = "inner", Outer = "outer" }

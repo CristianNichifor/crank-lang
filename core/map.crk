@@ -2,7 +2,6 @@ module core.map
 
 import "base:mem"
 import "core:key_error"
-import "core:option"
 import "core:text" as core_text
 import "core:utf8"
 
@@ -38,12 +37,20 @@ fn index_size(keys: usize) -> Error!usize {
     return size
 }
 
-// Room in the index for that many keys; more than 1048576 is "map too large".
+// The first growth in append makes room for four, so a smaller slab would only
+// be left behind in an arena.
+fn entry_room(keys: usize) -> usize {
+    if keys < 4 { return 0 }
+    return keys
+}
+
+// Room in the index for that many keys, at least four, and in the entries for
+// four or more; more than 1048576 is "map too large".
 // The map stays in allocator for as long as it lives, also when it grows.
 export fn new(comptime V: Type, allocator: mut Allocator, keys: usize) -> Error!Map(V) {
     let slots = try buffer(u64, mut allocator, try index_size(keys))
     return Map(V) {
-        entries: try buffer_reserve(Entry(V), mut allocator, 0), keys: try buffer_reserve(u8, mut allocator, 0), dead: 0, slots: move slots
+        entries: try buffer_reserve(Entry(V), mut allocator, entry_room(keys)), keys: try buffer_reserve(u8, mut allocator, 0), dead: 0, slots: move slots
     }
 }
 
@@ -93,22 +100,10 @@ export fn contains(comptime V: Type, map: mut Map(V), key: []u8) -> bool {
     return lookup(map, tag_of(key), key) != 0
 }
 
-// Copyable V only: an owning value cannot be copied out.
-export fn get(comptime V: Type, map: mut Map(V), key: []u8) -> Error!V {
-    let slot = lookup(map, tag_of(key), key)
-    if slot == 0 { fail Error.KeyNotFound }
-    return map.entries[position(slot)].value
-}
-
-// Copyable V only, like get, but absence is Option.None instead of an error.
-export fn find(comptime V: Type, map: ref Map(V), key: []u8) -> option.Option(V) {
-    let slot = lookup(map, tag_of(key), key)
-    if slot == 0 { return option.Option(V).None }
-    return option.Option(V).Some(map.entries[position(slot)].value)
-}
-
-// Shared lookup; no value copy or allocation. The result retains this map.
-export fn get_ref(comptime V: Type, map: ref Map(V), key: []u8) -> Error!ref V {
+// Shared lookup; no value copy or allocation, so V may own storage or have a
+// Drop impl. The result retains this map; a copyable value is copied by
+// reading it, as in `let n: i32 = try map.get(m, key)`.
+export fn get(comptime V: Type, map: ref Map(V), key: []u8) -> Error!ref V {
     let slot = lookup(map, tag_of(key), key)
     if slot == 0 { fail Error.KeyNotFound }
     return ref map.entries[position(slot)].value
@@ -230,7 +225,8 @@ fn make_key_room(comptime V: Type, map: mut Map(V), bytes: usize) -> Error!void 
 // lookups: an invalid key equals no stored one, so the error is the same.
 // The call to buffer_grow also keeps this function out of line (a growth path),
 // so that callers inline only the lookup.
-fn append(comptime V: Type, map: mut Map(V), tag: u64, key: []u8, value: V) -> Error!void {
+// Returns the inserted value, so that get_or_add holds nothing across the call.
+fn append(comptime V: Type, map: mut Map(V), tag: u64, key: []u8, value: V) -> Error!mut V {
     try utf8.validate(key)
     let count = map.entries.len
     // Positions and key offsets take 32 bits, and the index twice the entries.
@@ -257,13 +253,14 @@ fn append(comptime V: Type, map: mut Map(V), tag: u64, key: []u8, value: V) -> E
     while map.slots[at] != 0 { at = (at + 1) & mask }
     buffer_push(mut map.entries, Entry(V) { start, len: key.len as u32, tag: tag as u32, value: move value }) catch assert(false)
     map.slots[at] = tag << 32 | map.entries.len as u64
+    return mut map.entries[count].value
 }
 
 // Insert only: an existing key is an error and the value is dropped once.
 export fn add(comptime V: Type, map: mut Map(V), key: []u8, value: V) -> Error!void {
     let tag = tag_of(key)
     if lookup(map, tag, key) != 0 { fail Error.DuplicateKey }
-    return append(mut map, tag, key, move value)
+    let _ = try append(mut map, tag, key, move value)
 }
 
 // Field assignment drops the old value once, after the new one is in hand.
@@ -276,35 +273,23 @@ export fn set(comptime V: Type, map: mut Map(V), key: []u8, value: V) -> Error!v
     let tag = tag_of(key)
     let slot = lookup(map, tag, key)
     if slot == 0 {
-        return append(mut map, tag, key, move value)
+        let _ = try append(mut map, tag, key, move value)
     } else {
         replace_value(mut map.entries[position(slot)], move value)
     }
 }
 
-// Adds `by` to the count under key, inserting the key with `by` when absent,
-// and returns the new count. One hash and one probe; only a new key is
+// The value stored under key, after inserting `value` when the key is absent;
+// a value not inserted is dropped once. The result is the stored value itself:
+// `let count = mut try map.get_or_add(mut m, key, 0)` then `count += 1` counts
+// in place, and V may own storage or have a Drop impl. The map stays lent to
+// the result until its last use. One hash and one probe; only a new key is
 // validated and copied (a stored key is valid, so an equal slice is too).
-export fn increment(comptime V: Type, map: mut Map(V), key: []u8, by: V) -> Error!V {
+export fn get_or_add(comptime V: Type, map: mut Map(V), key: []u8, value: V) -> Error!mut V {
     let tag = tag_of(key)
     let slot = lookup(map, tag, key)
-    if slot == 0 {
-        try append(mut map, tag, key, by)
-        return by
-    }
-    let entry = mut map.entries[position(slot)]
-    entry.value += by
-    return entry.value
-}
-
-// Returns the value under key, inserting `value` when absent, copyable V only.
-// One hash and one probe; only a new key is validated and copied.
-export fn get_or_add(comptime V: Type, map: mut Map(V), key: []u8, value: V) -> Error!V {
-    let tag = tag_of(key)
-    let slot = lookup(map, tag, key)
-    if slot != 0 { return map.entries[position(slot)].value }
-    try append(mut map, tag, key, value)
-    return value
+    if slot != 0 { return mut map.entries[position(slot)].value }
+    return try append(mut map, tag, key, move value)
 }
 
 // Empties a slot of the index and returns its entry. Later slots of the run move back,

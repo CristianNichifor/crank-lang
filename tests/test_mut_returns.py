@@ -1,4 +1,4 @@
-"""Mutable-alias returns expand to the place they name before any backend runs."""
+"""-> mut T results: a reference into the one mut parameter, which stays pinned while it is live."""
 from pathlib import Path
 import shutil
 import sys
@@ -14,12 +14,11 @@ from crank_lang.frontend.modules import compile_path
 ROOT = Path(__file__).resolve().parent
 REJECTS = {
     "mut-return-two-mut-params.crk": "E393", "mut-return-not-rooted.crk": "E393",
-    "mut-return-computes.crk": "E394", "mut-return-plain-call.crk": "E395",
-    "mut-return-computed-argument.crk": "E396", "mut-return-outlives-borrow.crk": "E172",
-    "iteration-for-mut-reads-collection.crk": "E172",
+    "mut-return-outlives-borrow.crk": "E715", "mut-result-catch-fallback.crk": "E111",
+    "iteration-for-mut-writes-collection.crk": "E715",
     "iteration-for-mut-item-not-mut.crk": "E397",
-    "mut-return-value-comptime.crk": "E394", "mut-return-generic-type-mismatch.crk": "E103",
-    "iteration-for-mut-map-reads-map.crk": "E172",
+    "mut-return-generic-type-mismatch.crk": "E103",
+    "iteration-for-mut-map-lends-map.crk": "E715",
     "iteration-for-mut-generic-caller.crk": "E391", "iteration-for-mut-generic-local.crk": "E391",
 }
 

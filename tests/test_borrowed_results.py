@@ -236,7 +236,7 @@ class BorrowedResultTests(unittest.TestCase):
                 let b=try buffer_fill(mut heap,1,2 as u8) let value=try buffer_fill(mut heap,1,9 as u8)
                 try key_map.add(Buffer(u8),Buffer(u8),Bytes,mut map,move b,move value)
                 let query=try buffer_fill(mut heap,1,1 as u8)
-                let found=try key_map.get_ref(Buffer(u8),Buffer(u8),Bytes,map,query)
+                let found=try key_map.get(Buffer(u8),Buffer(u8),Bytes,map,query)
                 let other_query=try buffer_fill(mut heap,1,1 as u8)
                 let key=try key_map.get_key_ref(Buffer(u8),Buffer(u8),Bytes,map,other_query)
                 assert_eq(live_allocations(),5)
@@ -258,11 +258,11 @@ class BorrowedResultTests(unittest.TestCase):
                 mut map=try core_map.new(Buffer(u8),mut heap,8)
                 let empty=try buffer_reserve(u8,mut heap,0)
                 try core_map.add(Buffer(u8),mut map,[1]u8{97},move empty)
-                let found=try core_map.get_ref(Buffer(u8),map,[1]u8{97})
+                let found=try core_map.get(Buffer(u8),map,[1]u8{97})
                 let stored_key=try core_map.get_key_ref(Buffer(u8),map,[1]u8{97})
                 assert_eq(found.len,0) assert_eq(stored_key,[1]u8{97})
-                let missing=core_map.get_ref(Buffer(u8),map,[1]u8{98})
-                let fallback=missing catch try core_map.get_ref(Buffer(u8),map,[1]u8{97})
+                let missing=core_map.get(Buffer(u8),map,[1]u8{98})
+                let fallback=missing catch try core_map.get(Buffer(u8),map,[1]u8{97})
                 assert_eq(fallback.len,0)
                 return 73
             }
@@ -275,7 +275,7 @@ class BorrowedResultTests(unittest.TestCase):
             fn work()->Error!void {
                 mut heap = system_allocator()
                 mut map=try core_map.new(i32,mut heap,1) try core_map.add(i32,mut map,[1]u8{97},7)
-                let pending=core_map.get_ref(i32,map,[1]u8{97})
+                let pending=core_map.get(i32,map,[1]u8{97})
         '''
         for action in ('try core_map.add(i32,mut map,[1]u8{98},9)',
                        'try core_map.set(i32,mut map,[1]u8{97},9)',
@@ -298,7 +298,7 @@ class BorrowedResultTests(unittest.TestCase):
                 let key=try buffer_fill(mut heap,1,7 as u8)
                 assert(try key_set.insert(Buffer(u8),Bytes,mut set,move key))
                 let query=try buffer_fill(mut heap,1,7 as u8)
-                let stored=try key_set.get_ref(Buffer(u8),Bytes,set,query)
+                let stored=try key_set.get(Buffer(u8),Bytes,set,query)
                 assert_eq(live_allocations(),3)
                 assert_eq(stored[0],7 as u8)
                 let again=try buffer_fill(mut heap,1,7 as u8)
@@ -464,3 +464,78 @@ class BorrowedResultTests(unittest.TestCase):
             let reference=try at(u8,items,0) let copied=reference
             arena_reset(mut space) assert_eq(copied,7 as u8) return
         }''')
+
+    def test_mut_result_writes_in_place_and_pins_its_argument_until_last_use(self):
+        self.compare('''
+            type Pair { left: i64, right: i64 }
+            fn slot(comptime T:Type, items: mut Buffer(T), index: usize) -> Error!mut T {
+                if index >= items.len { fail Error.Missing }
+                return mut items[index]
+            }
+            fn work()->Error!i32 {
+                mut heap = system_allocator()
+                mut items = try buffer_reserve(Pair, mut heap, 2)
+                try buffer_push(mut items, Pair { left: 1, right: 2 })
+                try buffer_push(mut items, Pair { left: 3, right: 4 })
+                let p = mut try slot(Pair, mut items, 1)
+                p.left += 10
+                assert_eq(items[0].left, 1)
+                p.right = p.left * 2
+                items[0].right = 5
+                let q = try slot(Pair, mut items, 0)
+                assert_eq(q.right, 5)
+                assert_eq(items[1].left + items[1].right, 39)
+                let missing = slot(Pair, mut items, 5) catch |e| { return 7 }
+                return 0
+            }
+            export extern "C" fn probe()->i32{let n=work() catch -1 assert_eq(live_allocations(),0) return n}
+        ''', 7)
+
+    def test_key_map_get_or_add_grows_a_drop_value_in_place_across_rehash(self):
+        self.compare('''
+            import "core:key_map"
+            fn hash(key:ref Buffer(u8))->u64{return key[0] as u64}
+            fn equal(a:ref Buffer(u8),b:ref Buffer(u8))->bool{return view(a)==view(b)}
+            keypolicy Bytes(Buffer(u8)){hash:hash,equal:equal}
+            fn work()->Error!i32 {
+                mut heap = system_allocator()
+                mut map=try key_map.new(Buffer(u8),Buffer(u8),Bytes,mut heap,1)
+                mut round: u8 = 0
+                while round < 2 {
+                    mut i: u8 = 0
+                    while i < 20 {
+                        let key=try buffer_fill(mut heap,1,i)
+                        let fresh=try buffer_reserve(u8,mut heap,2)
+                        let list = mut try key_map.get_or_add(Buffer(u8),Buffer(u8),Bytes,mut map,move key,move fresh)
+                        try buffer_push(mut list, i + round)
+                        i += 1
+                    }
+                    round += 1
+                }
+                assert_eq(key_map.len(Buffer(u8),Buffer(u8),Bytes,mut map),20)
+                let query=try buffer_fill(mut heap,1,7 as u8)
+                let found=try key_map.get(Buffer(u8),Buffer(u8),Bytes,map,query)
+                assert_eq(found.len,2) assert_eq(found[1],8 as u8)
+                return 73
+            }
+            export extern "C" fn probe()->i32{let n=work() catch -1 assert_eq(live_allocations(),0) return n}
+        ''',73)
+
+    def test_mut_result_caught_by_a_leaving_handler_is_written_through(self):
+        self.compare('''
+            fn slot(items: mut Buffer(i64), index: usize) -> Error!mut i64 {
+                if index >= items.len { fail Error.Missing }
+                return mut items[index]
+            }
+            fn work()->Error!i32 {
+                mut heap = system_allocator()
+                mut items = try buffer_reserve(i64, mut heap, 2)
+                try buffer_push(mut items, 5 as i64)
+                let first = mut slot(mut items, 0) catch { return 1 }
+                first += 10
+                let missing = mut slot(mut items, 3) catch |e| { return (items[0] + 60) as i32 }
+                missing += 1
+                return 2
+            }
+            export extern "C" fn probe()->i32{let n=work() catch -1 assert_eq(live_allocations(),0) return n}
+        ''', 75)

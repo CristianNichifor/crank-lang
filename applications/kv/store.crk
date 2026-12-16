@@ -6,7 +6,6 @@ import "core:dir"
 import "core:fs"
 import "core:host"
 import "core:map"
-import "core:option"
 import "core:path"
 import "core:sort_by"
 import "log:checksum"
@@ -125,25 +124,24 @@ fn read_whole(file: mut host.FileCap, into: mut []u8, at: u64) -> fs.Error!void 
 // Append the value of key to out, and tell whether there is one. A value that is in
 // the file passes through space, which needs record.LONGEST_VALUE bytes and a little.
 pub fn get(store: ref Store, file: mut host.FileCap, space: mut Allocator, key: []u8, out: mut Buffer(u8)) -> Error!bool {
-    match map.find(store.places, key) {
-        option.Option.None { return false }
-        option.Option.Some(place) {
-            let skipped = record.HEADER + key.len
-            let length = place.value as usize
-            if place.at >= store.whole {
-                let start = (place.at - store.whole) as usize + skipped
-                try buffer_append(mut out, store.held[start..start + length])
-                return true
-            }
-            mut value = try buffer_fill(mut space, length, 0 as u8)
-            try read_whole(mut file, mut value, place.at + skipped as u64)
-            try buffer_append(mut out, value)
-            return true
-        }
+    let place = map.get(store.places, key) catch { return false }
+    let skipped = record.HEADER + key.len
+    let length = place.value as usize
+    if place.at >= store.whole {
+        let start = (place.at - store.whole) as usize + skipped
+        try buffer_append(mut out, store.held[start..start + length])
+        return true
     }
+    mut value = try buffer_fill(mut space, length, 0 as u8)
+    try read_whole(mut file, mut value, place.at + skipped as u64)
+    try buffer_append(mut out, value)
+    return true
 }
 
-pub fn has(store: ref Store, key: []u8) -> bool { return option.is_some(map.find(store.places, key)) }
+pub fn has(store: ref Store, key: []u8) -> bool {
+    let place = map.get(store.places, key) catch { return false }
+    return true
+}
 
 // Give key a value. It is in the file only after flush, and on the disk only after
 // fs.sync of end.

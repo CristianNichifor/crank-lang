@@ -45,7 +45,7 @@ fn probe() -> Error!i32 {
     assert_eq(live_allocations(), 1)
     let handle = try core_pool.insert(Buffer(u8), mut pool, try value(19))
     assert_eq(core_pool.len(Buffer(u8), pool), 1)
-    assert_eq((try core_pool.get_ref(Buffer(u8), pool, handle))[0], 19)
+    assert_eq((try core_pool.get(Buffer(u8), pool, handle))[0], 19)
     return 1
 }
 fn main() {}
@@ -97,12 +97,12 @@ fn probe() -> Error!i32 {
     insert_owned(mut pool, try value(22)) catch assert(true)
     assert_eq(core_pool.len(Buffer(u8), pool), 1)
     assert(core_pool.contains(Buffer(u8), pool, first))
-    assert_eq((try core_pool.get_ref(Buffer(u8), pool, first))[0], 11)
+    assert_eq((try core_pool.get(Buffer(u8), pool, first))[0], 11)
     assert_eq(live_allocations(), before)
     let second = try core_pool.insert(Buffer(u8), mut pool, try value(33))
     assert_eq(core_pool.len(Buffer(u8), pool), 2)
-    assert_eq((try core_pool.get_ref(Buffer(u8), pool, first))[0], 11)
-    assert_eq((try core_pool.get_ref(Buffer(u8), pool, second))[0], 33)
+    assert_eq((try core_pool.get(Buffer(u8), pool, first))[0], 11)
+    assert_eq((try core_pool.get(Buffer(u8), pool, second))[0], 33)
     return 1
 }
 fn main() {}
@@ -141,14 +141,14 @@ fn probe() -> Error!i32 {
     mut pool = try core_pool.new(Buffer(u8), mut heap)
     let first = try core_pool.insert(Buffer(u8), mut pool, try buffer(u8, mut heap, 0))
     assert_eq(core_pool.len(Buffer(u8), pool), 1)
-    assert_eq((try core_pool.get_ref(Buffer(u8), pool, first)).len, 0)
+    assert_eq((try core_pool.get(Buffer(u8), pool, first)).len, 0)
     let removed = try core_pool.remove(Buffer(u8), mut pool, first)
     assert_eq(removed.len, 0)
     assert(!core_pool.contains(Buffer(u8), pool, first))
     let second = try core_pool.insert(Buffer(u8), mut pool, try buffer(u8, mut heap, 0))
     assert(core_pool.contains(Buffer(u8), pool, second))
     assert(!core_pool.contains(Buffer(u8), pool, first))
-    assert_eq((try core_pool.get_ref(Buffer(u8), pool, second)).len, 0)
+    assert_eq((try core_pool.get(Buffer(u8), pool, second)).len, 0)
     assert_eq(core_pool.len(Buffer(u8), pool), 1)
     return 2
 }
@@ -161,6 +161,16 @@ fn main() {}
         vm = Interpreter(ir)
         self.assertEqual(vm.run('probe'), Result(2))
         self.assertEqual(vm.live, 0)
+
+    def test_view_record_is_refused_where_the_pool_is_named(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp, 'main.crk')
+            path.write_text('import "core:pool"\ntype Sl { s: []u8 }\n'
+                            'fn count(p: ref pool.Pool(Sl)) -> usize { return pool.len(p) }\nfn main() {}\n')
+            with self.assertRaises(Fault) as caught: checked(path)
+        found = caught.exception.diagnostic
+        self.assertEqual((found.code, found.token.line), ('E713', 3))
+        self.assertIn('field items of Pool(Sl)', found.message)
 
     def test_handle_fields_are_private(self):
         path = ROOT / 'tests/reject/pool-handle-fields-private.crk'
@@ -201,13 +211,13 @@ fn work() -> Error!i32 {
     let old = try core_pool.replace(Buffer(u8), mut pool, handle, try bytes(7))
     assert_eq(old[0], 3)
     assert(core_pool.contains(Buffer(u8), pool, handle))
-    assert_eq((try core_pool.get_ref(Buffer(u8), pool, handle))[0], 7)
+    assert_eq((try core_pool.get(Buffer(u8), pool, handle))[0], 7)
     assert_eq(core_pool.len(Buffer(u8), pool), 1)
     let before_invalid = live_allocations()
     assert(rejected(mut pool, foreign) == missing())
     assert_eq(live_allocations(), before_invalid)
     assert(core_pool.contains(Buffer(u8), pool, handle))
-    assert_eq((try core_pool.get_ref(Buffer(u8), pool, handle))[0], 7)
+    assert_eq((try core_pool.get(Buffer(u8), pool, handle))[0], 7)
     assert_eq(core_pool.len(Buffer(u8), pool), 1)
     return 1
 }

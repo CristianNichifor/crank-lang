@@ -41,6 +41,6 @@ export fn size(set: mut Set) -> usize {
 }
 
 // The stored bytes. Missing/invalid query bytes give "key not found".
-export fn get_ref(set: ref Set, key: []u8) -> map.Error![]u8 {
+export fn get(set: ref Set, key: []u8) -> map.Error![]u8 {
     return map.get_key_ref(set.members, key)
 }

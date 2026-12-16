@@ -15,15 +15,11 @@ type Job { entry: Entry, bytes: Buffer(u8) }
 
 type Held { guard: Guard, entry: Entry }
 
-type Outer { job: Job, n: u64 }
-
 fn job_of(text: []u8) -> mem.Error!Job { mut heap = system_allocator() return Job { entry: Entry { name: "s", count: 1 }, bytes: try clone(mut heap, text) } }
 
 fn each(body: ref fn(u64)) { body(0) }
 
 fn show(job: ref Job) { print(job.bytes[2]) }
-
-fn select(outer: mut Outer) -> mut Job { return mut outer.job }
 
 fn read() -> mem.Error!void {
     mut job = try job_of("abc")
@@ -61,12 +57,6 @@ fn walked() -> mem.Error!void {
     }
 }
 
-fn selected() -> mem.Error!void {
-    mut outer = Outer { job: try job_of("fgh"), n: 1 }
-    let alias = mut select(mut outer)
-    print(alias.bytes[0])
-}
-
 fn beside_a_drop() {
     mut held = Held { guard: Guard { entry: Entry { name: "zz", count: 1 } }, entry: Entry { name: "q", count: 2 } }
     let alias = mut held.entry
@@ -96,7 +86,6 @@ fn main() -> mem.Error!void {
     try viewed()
     try captured()
     try walked()
-    try selected()
     beside_a_drop()
     try looped()
     try deferred()

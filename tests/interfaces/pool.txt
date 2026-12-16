@@ -20,7 +20,7 @@ pub type Pool(comptime T: Type) {
 pub fn new(comptime T: Type, allocator: mut Allocator) -> mem.Error!Pool(T)
 pub fn insert(comptime T: Type, pool: mut Pool(T), value: T) -> Error!Handle
 pub fn contains(comptime T: Type, pool: ref Pool(T), handle: Handle) -> bool
-pub fn get_ref(comptime T: Type, pool: ref Pool(T), handle: Handle) -> Error!ref T
+pub fn get(comptime T: Type, pool: ref Pool(T), handle: Handle) -> Error!ref T
 pub fn remove(comptime T: Type, pool: mut Pool(T), handle: Handle) -> Error!T
 pub fn replace(comptime T: Type, pool: mut Pool(T), handle: Handle, value: T) -> Error!T
 pub fn len(comptime T: Type, pool: ref Pool(T)) -> usize

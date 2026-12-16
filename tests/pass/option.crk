@@ -1,4 +1,4 @@
-// core:option as the result of a map lookup, with copyable and owning payloads.
+// core:option built from a map lookup, with copyable and owning payloads.
 import "core:map"
 import "core:option"
 
@@ -9,18 +9,22 @@ fn describe(value: option.Option(i32)) -> i32 {
         option.Option.Some(v) { return v }
     }
 }
+fn find(table: ref map.Map(i32), name: []u8) -> option.Option(i32) {
+    let value: i32 = map.get(table, name) catch { return option.Option(i32).None }
+    return option.Option(i32).Some(value)
+}
 fn lookups() -> map.Error!i32 {
     mut heap = system_allocator()
     mut table = try map.new(i32, mut heap, 1)
     try map.set(mut table, key(97), 7)
     try map.set(mut table, key(98), 8)
     try map.set(mut table, key(97), 70)
-    assert_eq(describe(map.find(i32, table, key(97))), 70)
-    assert_eq(describe(map.find(i32, table, key(99))), -1)
-    let hit = map.find(i32, table, key(98))
+    assert_eq(describe(find(table, key(97))), 70)
+    assert_eq(describe(find(table, key(99))), -1)
+    let hit = find(table, key(98))
     assert(option.is_some(i32, hit))
-    assert(option.is_some(map.find(i32, table, key(99))) == false)
-    return option.unwrap_or(i32, hit, 1) + option.unwrap_or(map.find(table, key(99)), 1)
+    assert(option.is_some(find(table, key(99))) == false)
+    return option.unwrap_or(i32, hit, 1) + option.unwrap_or(find(table, key(99)), 1)
 }
 fn owned() -> map.Error!usize {
     mut heap = system_allocator()

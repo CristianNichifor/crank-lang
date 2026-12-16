@@ -192,7 +192,8 @@ class AllocatorTests(unittest.TestCase):
             if map.len(mut m)!=keys.len/4 {return false}
             for i in 0..keys.len/4 {
                 let key=keys[i*4..i*4+4]
-                if (map.get(mut m,key) catch -1)!=first+i as i32 {return false}
+                let value:i32=map.get(m,key) catch {return false}
+                if value!=first+i as i32 {return false}
                 if (map.get_key_ref(m,key) catch return false)!=key {return false}
             }
             return true

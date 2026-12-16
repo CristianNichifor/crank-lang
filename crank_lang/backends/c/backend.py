@@ -582,7 +582,7 @@ class CBackend(NativeBoundsFacts):
     LOOKUP_NODES = 96
     def borrowed_lookup(self, fn):
         # A small function returning a reference or view into its arguments
-        # (core.map get_ref, get_key_ref) is always inlined. Clang's budget
+        # (core.map get, get_key_ref) is always inlined. Clang's budget
         # weighs the out-of-line body: one more bounds check on a lookup
         # (a key-buffer slice) tips it, and the caller then loses the key
         # length it knows, so the hash and compare stay generic loops.
@@ -872,6 +872,8 @@ class CBackend(NativeBoundsFacts):
         return self.expr(index)
     def place(self, n):
         if n.kind == "deref":
+            if n.attrs.get("mut_through"):
+                return f"(*({self.ctype(self.ty(n))} *){self.expr(n.children[0])})"
             return f"(*{self.expr(n.children[0])})"
         if n.kind == "static_table":
             # Read-only data: callers only read through this place.

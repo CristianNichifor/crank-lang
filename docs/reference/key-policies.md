@@ -68,9 +68,12 @@ private bytes inside core.text; the table has no permission to mutate them.
 
 ## Shared borrowed lookup
 
-`core.key_map.get_ref` borrows a stored V, and `get_key_ref` borrows a stored K.
-`core.key_set.get_ref` borrows the stored K. They take shared table references
+`core.key_map.get` borrows a stored V, and `get_key_ref` borrows a stored K.
+`core.key_set.get` borrows the stored K. They take shared table references
 and return `key_map.Error!ref` results with `key not found` on absence. Query keys can expire
 after the call because the result is rooted in the stored table. No key/value
 copy, allocation, or ownership transfer occurs. See
 [the borrowed lookup contract](borrowed-lookup.md) for status and restrictions.
+`core.key_map.get_or_add` returns `key_map.Error!mut V`, the stored value after
+inserting the key and value when absent; the table stays lent to it until its
+last use.

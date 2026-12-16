@@ -1001,7 +1001,10 @@ def main(argv=None):
         rows += suite_rows
         evidence += suite_evidence
     allowances, accepted = accepted_increase(base_commit, cand_tree) if 'compiler-throughput' in names else ([], [])
-    report = {'format': FORMAT, 'base': base_commit, 'compiler_accepted': accepted, 'candidate': candidate_commit or str(candidate_dir),
+    count_allowances, count_accepted = (accepted_counts(base_commit, cand_tree)
+                                        if args.max_count_increase is not None else ({}, []))
+    report = {'format': FORMAT, 'base': base_commit, 'compiler_accepted': accepted,
+              'count_accepted': count_accepted, 'candidate': candidate_commit or str(candidate_dir),
               'changed': changed, 'suites': names, 'samples': args.samples, 'cached_base': args.cached_base,
               'loadavg_before': load, 'loadavg_after': os.getloadavg(), 'tools': tools,
               'elapsed_seconds': round(time.monotonic() - started, 1), 'rows': rows, 'evidence': evidence}
@@ -1010,7 +1013,7 @@ def main(argv=None):
     print(render(rows, evidence))
     print(f"\nload average {load[0]:.1f} -> {report['loadavg_after'][0]:.1f}; "
           f"{report['elapsed_seconds']}s; {(CACHE / 'last.json').relative_to(ROOT)}")
-    regressions = count_regressions(evidence, args.max_count_increase)
+    regressions = count_regressions(evidence, args.max_count_increase, count_allowances)
     regressions += compiler_regressions(evidence, args.max_compiler_increase, allowances,
                                         args.max_compiler_total_increase)
     if args.markdown:
@@ -1021,6 +1024,11 @@ def main(argv=None):
         print(f"count regression: {item['suite']} {item['key']} {item['base']} -> {item['candidate']}{rise}")
     if any(item['key'].endswith(compiler_keys) for item in regressions):
         print(f'A justified rise is accepted by adding a line "PERCENT% reason" to {ACCEPTED} in the same pull request.')
+    if any(not item['key'].endswith(compiler_keys) for item in regressions):
+        print(f'An owner-approved rise is accepted by adding a line "PERCENT% [SUITE ROW] reason" to {COUNT_ACCEPTED} '
+              'in the same pull request.')
+    for line in count_accepted:
+        print(f'count rise accepted by this change: {line}')
     # A workload new in the candidate has no base result to differ from.
     wrong = any(not item['same'] for item in evidence if 'result' in item['key'] and item['base'] is not None)
     uncounted = native_gate and uncounted_native(names, evidence)
@@ -1037,6 +1045,25 @@ ACCEPTED = 'benchmarks/compiler-throughput/accepted.txt'
 COMPILER_KEY = ' compiler instructions/line'
 COMPILER_TOTAL_KEY = ' compiler instructions'
 ACCEPTED_SCOPE = re.compile(r'\[([^\]]*)\]')
+COUNT_ACCEPTED = 'benchmarks/count-gate/accepted.txt'
+COUNT_SUFFIXES = (' executed cost', ' executed total')
+
+
+def _added_lines(base_commit, cand_tree, name):
+    """Lines of the file NAME that the candidate adds to the base's copy, without blanks and # comments."""
+    path = Path(cand_tree) / name
+    now = path.read_text().splitlines() if path.exists() else []
+    try:
+        before = collections.Counter(_git('show', f'{base_commit}:{name}').splitlines())
+    except subprocess.CalledProcessError:
+        before = collections.Counter()
+    added = []
+    for line in now:
+        if before[line] > 0:
+            before[line] -= 1
+        elif line.strip() and not line.startswith('#'):
+            added.append(line)
+    return added
 
 
 def accepted_increase(base_commit, cand_tree):
@@ -1049,19 +1076,8 @@ def accepted_increase(base_commit, cand_tree):
     the pull request that causes it.
     """
     words = {*(label for label, _ in THROUGHPUT_SOURCES), *THROUGHPUT_MODES, 'total', 'per-line'}
-    path = Path(cand_tree) / ACCEPTED
-    now = path.read_text().splitlines() if path.exists() else []
-    try:
-        before = collections.Counter(_git('show', f'{base_commit}:{ACCEPTED}').splitlines())
-    except subprocess.CalledProcessError:
-        before = collections.Counter()
     allowances, added = [], []
-    for line in now:
-        if before[line] > 0:
-            before[line] -= 1
-            continue
-        if not line.strip() or line.startswith('#'):
-            continue
+    for line in _added_lines(base_commit, cand_tree, ACCEPTED):
         percent, _, reason = line.partition('%')
         try:
             value = float(percent)
@@ -1136,7 +1152,33 @@ def _number(value):
     return isinstance(value, (int, float)) and not isinstance(value, bool)
 
 
-def count_regressions(evidence, limit):
+def accepted_counts(base_commit, cand_tree):
+    """({(suite, row): percent}, lines) a change accepts by adding lines "PERCENT% [SUITE ROW] reason" to COUNT_ACCEPTED.
+
+    ROW is a gated key without " executed cost" or " executed total", so each
+    line raises the limit of one row by PERCENT. Only lines the candidate adds
+    to the base's file count, as for ACCEPTED, so a rise is argued once.
+    """
+    allowances, added = {}, []
+    for line in _added_lines(base_commit, cand_tree, COUNT_ACCEPTED):
+        percent, _, reason = line.partition('%')
+        try:
+            value = float(percent)
+        except ValueError:
+            value = 0.0
+        found = ACCEPTED_SCOPE.match(reason.strip())
+        words = found[1].split() if found else []
+        if value <= 0 or len(words) < 2 or not reason.strip()[found.end():].strip():
+            raise SystemExit(f'{COUNT_ACCEPTED}: expected "PERCENT% [SUITE ROW] reason" with a positive percent, got: {line!r}')
+        if words[0] not in SUITES:
+            raise SystemExit(f'{COUNT_ACCEPTED}: unknown suite {words[0]!r} ({", ".join(SUITES)}), got: {line!r}')
+        row = (words[0], ' '.join(words[1:]))
+        allowances[row] = allowances.get(row, 0.0) + value
+        added.append(line)
+    return allowances, added
+
+
+def count_regressions(evidence, limit, allowances=None):
     """Executed counts do not depend on machine load, so they can gate a change.
 
     The gated metric is the executed cost (see BYTES_PER_INSTRUCTION and
@@ -1145,7 +1187,8 @@ def count_regressions(evidence, limit):
     like an add. The raw total is reported beside it and gated only where an
     arm has no cost. Per-class counts (stores,
     locals, ...) are reported but not gated: a change may trade one class for
-    another while the total falls.
+    another while the total falls. ALLOWANCES ({(suite, row): percent}, see
+    accepted_counts) raise the limit of single rows.
     """
     if limit is None:
         return []
@@ -1161,7 +1204,9 @@ def count_regressions(evidence, limit):
                 continue
         elif not key.endswith(' executed cost'):
             continue
-        if cand > base * (1 + limit / 100) and cand - base > 0.5:
+        row = (item['suite'], key.removesuffix(COUNT_SUFFIXES[0]).removesuffix(COUNT_SUFFIXES[1]))
+        allowed = limit + (allowances or {}).get(row, 0.0)
+        if cand > base * (1 + allowed / 100) and cand - base > 0.5:
             found.append(item)
     return found
 
@@ -1182,6 +1227,8 @@ def render_markdown(report, regressions):
                      f"{_cell(item['candidate'])[:18]} | {mark} |")
     if report.get('compiler_accepted'):
         lines += ['', f'Compiler throughput rise accepted by this change ({ACCEPTED}):', ''] + [f'- {line}' for line in report['compiler_accepted']]
+    if report.get('count_accepted'):
+        lines += ['', f'Count rise accepted by this change ({COUNT_ACCEPTED}):', ''] + [f'- {line}' for line in report['count_accepted']]
     lines += ['', '### Paired timing (informational: hosted runners are noisy, trust only ratios far from 1)', '',
               '| suite | metric | base | candidate | cand/base | pairs |',
               '| --- | --- | ---: | ---: | ---: | ---: |']

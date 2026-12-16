@@ -6,7 +6,7 @@ from pathlib import Path
 from crank_lang.frontend.modules import compile_path
 
 VARIANTS = 'enum Next { Line { start: usize, end: usize }, Word(i32), End }\nfn main() { let next = NEXT }\n'
-LOOKUP = 'IMPORTfn look(m: ref map.Map(u64)) -> u64 {\n    match map.find(m, view("a")) {\n' \
+LOOKUP = 'IMPORTfn look(data: []u8) -> usize {\n    match bytes.index_of(data, 97) {\n' \
          '        OPTION.Some(v) { return v }\n        OPTION.None { return 0 }\n    }\n}\nfn main() {}\n'
 
 
@@ -40,9 +40,9 @@ class DiagnosticFixes(unittest.TestCase):
                                     'fn main() { let next = P { End: 1 }\n print(next.End) }\n'), [])
 
     def test_a_match_on_an_enum_out_of_scope_names_the_import(self):
-        self.fixed(LOOKUP.replace('IMPORT', 'import "core:map"\n').replace('OPTION', 'Option'), 'E190',
+        self.fixed(LOOKUP.replace('IMPORT', 'import "core:bytes"\n').replace('OPTION', 'Option'), 'E190',
                    'Write import "core:option" and name the variant option.Option.Some.',
-                   LOOKUP.replace('IMPORT', 'import "core:map"\nimport "core:option"\n').replace('OPTION', 'option.Option'))
+                   LOOKUP.replace('IMPORT', 'import "core:bytes"\nimport "core:option"\n').replace('OPTION', 'option.Option'))
 
     def test_buffer_of_a_record_names_the_calls_that_take_one(self):
         program = 'import "base:mem"\nerror Error { include mem.Error }\ntype Item { line: u32 }\nfn f() -> Error!void {\n    mut heap = system_allocator()\n    let items = try CALL\n    return\n}\nfn main() {}\n'

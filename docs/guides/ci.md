@@ -279,6 +279,12 @@ instruction counts gate the check; timings are informational. Native counts
 come from `crank_lang/tooling/native_instruction_profile.py`, which compiles `tools/icount.c` on
 demand and uses `perf_event_open` on the medium input of each program; the C
 ports (-O3) are counted beside them as a native/C ratio, not gated.
+A rise the owner accepts passes when the pull request adds a line
+`PERCENT% [SUITE ROW] reason` to `benchmarks/count-gate/accepted.txt`, where
+ROW is the gated key without ` executed cost` or ` executed total` (for
+example `[programs word-count small direct]`). PERCENT is added to the limit
+of that one row; only lines the pull request adds count, and the report lists
+them.
 
 `perf_event_open` needs a hardware PMU and `kernel.perf_event_paranoid` of 2
 or lower. GitHub-hosted runners are Azure VMs whose PMU exposure is not
