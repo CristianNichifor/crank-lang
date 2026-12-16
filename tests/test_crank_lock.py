@@ -162,9 +162,45 @@ class VerifyOnReadTests(LockCase):
         self.write("app/crank.toml", PACKAGE + "allow_unsafe = []\n")
         self.assertEqual(self.fault("app/plain.crk").code, "E800")
 
-    def test_without_package_table_a_missing_lock_is_allowed(self):
+    def test_without_package_table_a_missing_lock_is_e802(self):
         self.write("app/crank.toml", ROOTS)
+        self.assertEqual(self.fault().code, "E802")
+
+    def test_single_file_without_crank_toml_needs_no_lock(self):
+        (self.app / "crank.toml").unlink()
+        from crank_lang.frontend.modules import set_cli_collections
+        set_cli_collections([f"shared={self.top / 'shared'}"])
+        self.addCleanup(set_cli_collections, [])
+        self.write("shared/raw.crk", RAW)
+        self.write("app/raw_main.crk", 'import "shared:raw"\nfn main() { print(raw.peek()) }\n')
         compile_path(self.app / "main.crk")
+        compile_path(self.app / "raw_main.crk")
+
+    def test_e805_holds_without_package_table(self):
+        self.write("shared/raw.crk", RAW)
+        self.write("app/raw_main.crk", 'import "shared:raw"\nfn main() { print(raw.peek()) }\n')
+        self.write("app/crank.toml", ROOTS)
+        self.run_lock()
+        self.assertEqual(self.fault("app/raw_main.crk").code, "E805")
+
+    def test_cached_result_depends_on_lock_package_and_unlocked(self):
+        from crank_lang.incremental.semantic_dependencies import _permissions_identity
+        entry = str(self.app / "main.crk")
+        self.run_lock()
+        first = _permissions_identity(entry)
+        self.assertNotEqual(first, "")
+        self.write("shared/new.crk", "pub fn new() {}\n")
+        self.run_lock()
+        second = _permissions_identity(entry)
+        self.assertNotEqual(first, second)
+        self.write("app/crank.toml", PACKAGE + 'allow-unsafe = ["shared"]\n' + ROOTS)
+        third = _permissions_identity(entry)
+        self.assertNotEqual(second, third)
+        lockfile.set_unlocked(True)
+        self.assertNotEqual(third, _permissions_identity(entry))
+        self.write("solo/one.crk", "fn main() {}\n")
+        lockfile.set_unlocked(False)
+        self.assertEqual(_permissions_identity(str(self.top / "solo/one.crk")), "")
 
     def test_without_package_table_an_existing_lock_is_verified(self):
         self.write("app/crank.toml", ROOTS)
