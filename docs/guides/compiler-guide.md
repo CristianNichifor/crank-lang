@@ -633,6 +633,12 @@ and add the executable when `main` exists. With `--target both`, Wasm is built a
 The CLI lists the artifacts produced by the current build. Use a fresh output directory
 to exclude artifacts from earlier builds. `--release` enables Clang `-O3` for native and `-O2` for Wasm;
 fast-math and floating-point contraction stay off.
+Hosted native builds are hardened the same way in debug and release, by explicit flags
+rather than the compiler's defaults: `-fstack-protector-strong`, position-independent
+programs (`-pie`; `-fPIE` objects when only `program` is linked, `-fPIC` otherwise),
+`-Wl,-z,relro,-z,now`, `-Wl,-z,noexecstack` and, on aarch64, `-mbranch-protection=standard`.
+The defaults are the `Hardening` record in `crank_lang/backends/c/native_build.py`.
+A freestanding object takes none of them and keeps `-fno-stack-protector`.
 Both modes use Clang; there is no separate fast debug backend. Storage schemas
 drive the C declarations and compile-time layout assertions. Native builds currently
 require 8-byte pointer size/alignment and the modeled scalar alignments; unsupported
