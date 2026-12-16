@@ -28,6 +28,19 @@ where the tool is installed.
   its `.crk` line in a comment; `module.h` holds no line numbers, so it changes only when the interface does.
   An older standard is refused with `#error`. If an export or record has the name of the library, the
   namespace gets a trailing underscore.
+- **`module_ctypes.py` is the same interface for Python**, written beside `module.so` by a native build
+  of a library with exports; `--emit c` does not write it, since it has no library to load. It needs only
+  the standard library: put its folder on `sys.path` and `import module_ctypes`.
+  - A record is a `ctypes.Structure`; its size, alignment and field offsets are asserted at import.
+    A pointer field is a `ctypes.POINTER` of its type and a C function field a `ctypes.CFUNCTYPE`.
+  - A slice takes `bytes`, a `bytearray`, a `memoryview`, a ctypes array or a sequence of values. A
+    `mut` slice is written in place, so it needs a writable buffer: `bytes` raises `TypeError`.
+  - An export that can fail returns its value or raises the class of its error enum, a subclass of
+    `CrankError` with `code`, `name` and the message as its text.
+  - `on_trap(hook)` gives the report of a failed check to `hook` as text before the process ends;
+    `on_trap(None)` restores stderr.
+  - C keeps types, enums and functions apart and a Python module does not: two of them with one name,
+    or one with a name of the binding such as `ctypes`, fail the build with a message that names both.
 - Only the exports are global symbols, so two modules link into one program when
   their exports have different names. Two Crank libraries in one program need
   different library names, set with `--library-name`.
