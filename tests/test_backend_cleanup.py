@@ -311,6 +311,41 @@ class CleanupSchedulerTests(unittest.TestCase):
         self.assertEqual(scope.release_temporaries(start), (second, first))
         self.assertEqual(list(scheduler.unwind(0)), [local])
 
+    def test_a_propagating_try_ends_pending_arguments_before_defers(self):
+        scheduler = CleanupScheduler()
+        outer = scheduler.push()
+        outer_local = outer.add_owner('outer-local', BUFFER)
+        outer_defer = outer.defer('outer-defer', {}, [])
+        outer_pending = outer.add_owner('outer-arg', BUFFER, temporary=True)
+        inner = scheduler.push()
+        local = inner.add_owner('local', BUFFER)
+        deferred = inner.defer('defer', {}, [])
+        first = inner.add_owner('arg1', BUFFER, temporary=True)
+        second = inner.add_owner('arg2', BUFFER, temporary=True)
+        # Rule 7, then rule 3, per scope from inner to outer.
+        self.assertEqual(list(scheduler.unwind(0, pending_first=True)), [second, first, deferred, local, outer_pending, outer_defer, outer_local])
+        # Other exits keep rule 3 alone.
+        self.assertEqual(list(scheduler.unwind(0)), [deferred, second, first, local, outer_defer, outer_pending, outer_local])
+        scheduler.forget(second.value)
+        self.assertEqual(list(scheduler.unwind(1, pending_first=True)), [first, deferred, local])
+
+    def test_pending_arguments_end_before_defers_on_four_backends(self):
+        import shutil
+        import tempfile
+        from pathlib import Path
+        if not (shutil.which('node') and shutil.which('clang')):
+            self.skipTest('Node and Clang are required')
+        from tools.checks import fuzz_differential as fuzz
+        source = (Path(__file__).resolve().parent / 'pass' / 'try-pending-before-defer.crk').read_text()
+        with tempfile.TemporaryDirectory() as folder:
+            results = fuzz.execute(source, folder)
+        self.assertEqual(set(results), {'interpreter', 'native', 'clang-wasm', 'direct-wasm'})
+        self.assertFalse(fuzz.divergence(results), results)
+        self.assertEqual(results['interpreter']['output'].decode().splitlines(), [
+            'drop 2', 'defer sees outer 1', 'drop 1', '-1',           # the pending argument 2, then the defer, then the local
+            'drop 3', 'drop 2', 'defer sees outer 1', 'drop 1', '5',  # no failure: the callee ends its arguments
+            'drop 32', 'drop 31', 'defer nested', 'drop 30', '-1'])   # a literal under construction is pending too
+
     def test_invalid_depths_and_marks(self):
         scheduler = CleanupScheduler()
         scope = scheduler.push()

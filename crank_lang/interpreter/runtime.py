@@ -457,7 +457,12 @@ class Interpreter:
                     deferred.append((n.children[0], [scope.copy() for scope in self.scopes],
                                      self.capabilities.copy()))
                 else: self.stmt(n)
-        except (Return, Propagate, Break, Continue):
+        except Propagate:
+            # SPEC "Destruction order" rule 7: pending arguments end before the defers.
+            self.release_drop_temporaries(exit_mark)
+            cleanup = True
+            raise
+        except (Return, Break, Continue):
             cleanup = True
             raise
         else:

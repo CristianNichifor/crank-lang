@@ -1324,7 +1324,8 @@ class CBackend(NativeBoundsFacts):
                 # Clang must see that a mapped code is still a failure: with a sum that could
                 # wrap to 0, an inlined caller keeps the success value merged with this path.
                 if " + " in error: self.line(f"UNI_ASSUME({ret}.failed != 0);")
-                self.cleanup(0)
+                # SPEC "Destruction order" rule 7: pending arguments end before the defers.
+                self.cleanup(0, pending_first=True)
                 self.leave_function(ret); self.indent -= 1; self.line("}")
                 result = "0" if ty==VOID else self.temporary(ty, f"{v}.value")
                 self.clear(v,self.ty(n.children[0]))
@@ -2318,8 +2319,8 @@ class CBackend(NativeBoundsFacts):
                 self.emit_destruction(f"({value}).f_{action.name}", action.plan)
             else:
                 raise ValueError(f"Unsupported destruction action: {action}")
-    def cleanup(self, depth):
-        for action in self.scopes.unwind(depth):
+    def cleanup(self, depth, pending_first=False):
+        for action in self.scopes.unwind(depth, pending_first):
             if isinstance(action, Deferred):
                 old_env, old_caps, old_proven = self.env, self.caps, self.proven
                 self.env, self.caps = action.environment, action.capabilities

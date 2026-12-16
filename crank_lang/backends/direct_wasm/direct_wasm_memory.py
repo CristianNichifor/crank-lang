@@ -684,10 +684,10 @@ class MemoryEmitter(FunctionEmitter):
         target = self.fn.attrs["return"]
         if self.ires:
             part, tag = self.capture(code, Ty("u32"))
-            return part + self.ires_finish(b"", local_get(tag))
+            return part + self.ires_finish(b"", local_get(tag), pending_first=True)
         if getattr(self, "handed_over", None) is None: part = self.write(local_get(0), self.code_value(target, code), target)
         else: part = local_get(0) + code + store(Ty("u32"), self.layout(target).offset("failed"))
-        return part + self.emit_unwind(0) + self.epilogue() + OP["return"]
+        return part + self.emit_unwind(0, pending_first=True) + self.epilogue() + OP["return"]
 
     def code_value(self, ty, code):
         result = self.slot(ty)
@@ -864,10 +864,10 @@ class MemoryEmitter(FunctionEmitter):
             code += self.compared_operand(right, True)
         return code + call(self.backend.equality(left_type, right_type, node))
 
-    def ires_finish(self, publish, failed):
+    def ires_finish(self, publish, failed, pending_first=False):
         # Cleanup runs before the globals are written: a deferred call may
         # use them for its own results.
-        return self.emit_unwind(0) + self.epilogue() + publish + failed + OP["return"]
+        return self.emit_unwind(0, pending_first) + self.epilogue() + publish + failed + OP["return"]
 
     def ires_return(self, n):
         ty = self.fn.attrs["return"]
@@ -1151,9 +1151,9 @@ class MemoryEmitter(FunctionEmitter):
             self.pending_loop_facts = None
         return code
 
-    def emit_unwind(self, depth):
+    def emit_unwind(self, depth, pending_first=False):
         code = b""
-        for item in self.cleanup.unwind(depth):
+        for item in self.cleanup.unwind(depth, pending_first):
             if isinstance(item, Deferred):
                 previous = self.env, self.capabilities
                 self.env, self.capabilities = item.environment, item.capabilities
@@ -1709,7 +1709,7 @@ class MemoryEmitter(FunctionEmitter):
                 code += local_get(flag) + OP["if"] + BLOCK_VOID
                 if reported: code += self.report_failure(n, local_get(flag))
                 if self.ires:
-                    code += self.emit_unwind(0) + self.epilogue() + self.included_code(n, local_get(flag)) + OP["return"]
+                    code += self.emit_unwind(0, pending_first=True) + self.epilogue() + self.included_code(n, local_get(flag)) + OP["return"]
                 else: code += self.return_code(self.included_code(n, local_get(flag)))
                 return code + OP["end"] + (b"" if ty == VOID else local_get(held.value) if held
                                            else global_get(self.backend.result_globals[value_type(ty)]))

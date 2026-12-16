@@ -980,8 +980,8 @@ stack reset on reentry does not reclaim abandoned owners.
 ### Destruction order
 
 This is the one statement of the order; `tests/test_backend_cleanup.py` checks
-each row and `tests/pass/cleanup-exit-order.crk` checks the exit kinds on the
-four backends.
+each row, `tests/pass/cleanup-exit-order.crk` checks the exit kinds and
+`tests/pass/try-pending-before-defer.crk` rule 7 on the four backends.
 
 1. Within a statement: temporaries, in reverse creation order, at the end of the
    full statement. Those of an operand that may not run (the right side of
