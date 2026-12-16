@@ -8,6 +8,7 @@ run is the `text` block that directly follows the example, or else its
 Plain `crk` blocks stay untested, because most of them are fragments.
 """
 from dataclasses import dataclass
+import io
 import json
 from pathlib import Path
 import re
@@ -30,6 +31,7 @@ class Example:
     source: str
     run: bool
     expected: str | None  # None: any output passes
+    stdin: bytes | None = None  # what the program reads; None is no input
 
     @property
     def actions(self):
@@ -72,16 +74,20 @@ def _examples(file, numbered):
         unknown = [word for word in info[2:] if word != "no-run"]
         if unknown:
             raise ValueError(f"{file}:{numbered[start - 1][0]}: unknown example option {unknown[0]!r} (the only one is no-run)")
-        expected = None
-        following = blocks[position + 1] if position + 1 < len(blocks) else None
-        between = lines[start + len(body) + 1:following[1] - 1] if following else ["x"]
-        if following and following[0] == ["text"] and not any(line.strip() for line in between):
-            expected = "\n".join(_dedent(following[2]))
-        else:
+        expected = stdin = None
+        end = start + len(body)  # the closing fence of the last block that belongs to the example
+        for following in blocks[position + 1:position + 3]:
+            if any(line.strip() for line in lines[end + 1:following[1] - 1]): break
+            if following[0] == ["input"] and stdin is None and expected is None:
+                stdin = "".join(line + "\n" for line in _dedent(following[2])).encode()
+            elif following[0] == ["text"] and expected is None: expected = "\n".join(_dedent(following[2]))
+            else: break
+            end = following[1] + len(following[2])
+        if expected is None:
             comments = [match[1] for match in map(_OUTPUT.search, body) if match]
             if comments: expected = "\n".join(comments)
         line = numbered[start][0] if body else numbered[start - 1][0] + 1
-        found.append(Example(str(file), line, "\n".join(_dedent(body)) + "\n", "no-run" not in info, expected))
+        found.append(Example(str(file), line, "\n".join(_dedent(body)) + "\n", "no-run" not in info, expected, stdin))
     return found
 
 
@@ -128,7 +134,8 @@ def failure(example, evaluate, compile_path, steps=200_000):
             except Fault as fault:
                 return f"{action} failed\n{fault.diagnostic.render(padded, example.file)}".replace(str(path), example.file).rstrip()
             checker.testing = action == "test"
-            result = evaluate(padded, action, str(path), steps, (ast, checker, diagnostics), test_filter=None)
+            result = evaluate(padded, action, str(path), steps, (ast, checker, diagnostics),
+                              io.BytesIO(example.stdin or b"").read, test_filter=None)
             printed = "\n".join(result["output"])
             if not result["ok"] or result.get("failed"):
                 # A failed test's line already holds its diagnostic.

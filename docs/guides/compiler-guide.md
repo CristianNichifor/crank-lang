@@ -542,7 +542,7 @@ by the [owning-slice contract](../reference/owning-slices.md) and
 
 ### Capabilities and I/O
 
-```crk test no-run
+```crk test
 import "core:host"
 import "core:io"
 
@@ -555,6 +555,14 @@ fn echo() -> io.Error!void using IO {
 fn main(system: host.Host) -> io.Error!void {
     with IO = host.stdio(system) { try echo() }
 }
+```
+
+```input
+hello
+```
+
+```text
+hello
 ```
 
 `IO` is a compiler-provided empty capability type. Input/output intrinsics require

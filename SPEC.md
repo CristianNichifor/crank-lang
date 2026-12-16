@@ -2191,7 +2191,8 @@ run, one with `test` blocks has them run, and any other is only checked;
 `crk test no-run` is only checked whatever it holds. The output of a run is
 compared with the `text` block that directly follows the example, or else with
 its `// output: ...` comments in order; without either the run only has to
-succeed. Each example is a root file of its own, run by the interpreter, and a
+succeed. An `input` block directly after the example, before the `text` block,
+is what the program reads; without one it reads nothing. Each example is a root file of its own, run by the interpreter, and a
 diagnostic names the line of the document. A plain `crk` block is not an
 example, since most are fragments. `--json` prints one object instead: `ok`,
 `passed`, `total` and, for each example, its `file`, `line`, `actions`, `ok` and

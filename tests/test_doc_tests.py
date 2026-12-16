@@ -139,6 +139,19 @@ test "wrong" {{ assert(1 == 2) }}
         self.assertIn("output differs", report["examples"][0]["reason"])
         self.assertIsNone(report["examples"][1]["reason"])
 
+    def test_input_block_feeds_the_program(self):
+        program = ('import "core:host"\nimport "core:io"\n\nfn main(system: host.Host) -> io.Error!void {\n'
+                   '    with IO = host.stdio(system) {\n        mut heap = system_allocator()\n'
+                   '        let bytes = try io.read_all(mut heap)\n        try io.write_all(bytes)\n    }\n}\n')
+        path = self.document(f"{FENCE}crk test\n{program}{FENCE}\n\n{FENCE}input\nhello\n{FENCE}\n\n{FENCE}text\nhello\n{FENCE}\n")
+        (example,) = doc_tests.examples(path)
+        self.assertEqual((example.stdin, example.expected), (b"hello\n", "hello"))
+        self.assertEqual(crank_docs(path), (0, "1/1 doc examples passed\n"))
+        path.write_text(path.read_text().replace("input\nhello", "input\nother"))
+        status, output = crank_docs(path)
+        self.assertEqual(status, 1)
+        self.assertIn("--- printed\n  other\n", output)
+
     def test_examples_of_the_repository(self):
         from crank import compile_path, evaluate
         lines = []
