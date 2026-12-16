@@ -88,9 +88,19 @@ class PythonBinding(CExportTestCase):
         self.assertNotEqual(done.returncode, 0)
         self.assertEqual(done.stdout.splitlines(), ['98', 'took str True'], done.stderr)
 
-    def test_two_things_with_one_python_name_fail_the_build(self):
-        found = self.build('export extern "C" fn ctypes(n: i32) -> i32 { return n }\n', status=1)
-        self.assertIn('error: main.crk:1: the export ctypes and the name ctypes of the binding itself would both be ctypes in module_ctypes.py: rename one of them', found)
+    def test_a_name_of_the_binding_itself_gives_way(self):
+        host = 'import sys\nsys.path.insert(0, sys.argv[1])\nimport module_ctypes as module\nprint(module.ctypes_(4), module.find(5))\n'
+        library = 'export extern "C" fn ctypes(n: i32) -> i32 { return n }\nexport extern "C" fn find(n: i32) -> i32 { return n + 1 }\n'
+        self.assertEqual(self.call(library, host), ['4 6'])
+
+    def test_two_names_of_the_library_with_one_python_name_fail(self):
+        from dataclasses import replace
+        from crank_lang.frontend.export_surface import python_binding
+        from tests.test_export_surface import emitter
+        surface = emitter({'lib.crk': BORDER}, 'lib.crk').surface
+        clash = replace(surface, functions=(replace(surface.functions[0], symbol='Point'), *surface.functions[1:]))
+        with self.assertRaisesRegex(ValueError, 'lib.crk:3: the export Point and the type Point would both be Point in module_ctypes.py: rename one of them'):
+            python_binding(clash)
 
 
 if __name__ == '__main__': unittest.main()

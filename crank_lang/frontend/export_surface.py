@@ -288,11 +288,15 @@ def python_binding(surface):
     returns its value or raises the exception class of its error enum.
     """
     from crank_lang.frontend.c_interop import C_CHAR, is_c_function, is_c_pointer
-    taken = {name: f"the name {name} of the binding itself" for name in (
-        "ctypes", "Path", "CrankError", "_find", "_library", "_slice", *(("on_trap", "_TrapHook", "_on_trap", "_trap_hook") if surface.trap_hook else ()))}
+    own = {"ctypes", "Path", "CrankError", "_find", "_library", "_slice", "on_trap", "_TrapHook", "_on_trap", "_trap_hook"}
+    taken = {}
     def claim(name, item, what):
-        """One module holds the records, the error enums and the functions, which C keeps in separate name spaces."""
+        """One module holds the records, the error enums and the functions, which C keeps in separate name spaces.
+
+        A name of the binding itself gives way with a trailing underscore; two names of the library cannot both give way.
+        """
         name = _py_name(name)
+        while name in own: name += "_"
         if name in taken:
             raise ValueError(f"{item.file}:{item.line}: {what} and {taken[name]} would both be {name} in module_ctypes.py: rename one of them")
         taken[name] = what
