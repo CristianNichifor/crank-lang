@@ -22,11 +22,11 @@ fn show(host: ref core_host.Host) -> Error!void using IO {
     mut system = system_allocator()
     let args = try os.args(host, mut system)
     print("args", args.len)
-    try write_stdout(args)
+    try io.write_all(args)
     mut space = try arena(mut system, 256)
     let value = try os.env(host, mut space, "UNI_OS_TEST")
     print("env", value.len)
-    try write_stdout(value)
+    try io.write_all(value)
     print("")
     let key = [3]u8 {85, 78, 73}
     if os.env(host, mut system, key) == unset() { print("missing") }
@@ -82,6 +82,7 @@ process.exitCode = status;
 
 RACE_PROGRAM = """
 import "core:host" as core_host
+import "core:io"
 import "base:mem"
 error Failure { include core_host.Error, include mem.ArenaError }
 fn failed() -> Failure!void { fail Failure.HostQueryFailed }
@@ -89,7 +90,7 @@ fn show(host: ref core_host.Host) -> Failure!void using IO {
     mut heap = system_allocator()
     mut space = try arena(mut heap, 256)
     let value = try os.env(host, mut space, "RACE")
-    write_stdout(value) catch assert(false)
+    io.write_all(value) catch assert(false)
     print("")
     return
 }

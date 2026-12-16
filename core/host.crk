@@ -123,12 +123,28 @@ export fn take_anywhere(host: Host) -> AnywhereCap {
     return AnywhereCap { rights: host.anywhere.rights }
 }
 
-// The IO context descends from a Host; this replaces the IO {} literal.
-// IO's private fields are filled here and nowhere else; the checker erases
-// them, so the context costs nothing at run time.
+// The IO context holds the two streams that core.io reads and writes. Only this
+// module fills and reads its fields, so a program binds it from a Host, or from
+// streams that it got from one.
 export fn stdio(host: ref Host) -> IO {
     return IO {
         input: Stream { handle: host.stdin.handle, rights: host.stdin.rights & 1 },
         output: Stream { handle: host.stdout.handle, rights: host.stdout.rights & 2 }
     }
+}
+
+// The streams are given away and keep the rights they have: writing to an
+// output that may not be written fails in core.io, as it does on the stream.
+export fn context_of(input: Stream, output: Stream) -> IO {
+    return IO { input: move input, output: move output }
+}
+
+// The handle that core.io uses, or -1 when the stream lacks the right.
+pub(package) fn input_handle() -> i32 using IO {
+    if !can_read(context.input) { return -1 }
+    return context.input.handle
+}
+pub(package) fn output_handle() -> i32 using IO {
+    if !can_write(context.output) { return -1 }
+    return context.output.handle
 }

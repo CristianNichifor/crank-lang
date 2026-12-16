@@ -60,7 +60,7 @@ fn max_depth(data: []u8) -> Error!i32 {
 
 fn run() -> Error!i32 using IO {
     mut heap = system_allocator()
-    let input = try read_stdin(mut heap)
+    let input = try io.read_all(mut heap)
     let n = try max_depth(input)
     print("stretch tree of depth", n + 1, "check", try tree_check(n + 1))
     mut long_lived = try slab_reserve(Node, mut heap, ((1 as usize) << ((n + 1) as usize)) - 1)

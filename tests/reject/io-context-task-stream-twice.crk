@@ -1,0 +1,9 @@
+// expect: E160
+// Two tasks cannot both own one stream.
+import "core:host" as caps
+import "core:io"
+error Error { include task.Error, include io.Error }
+fn say() -> io.Error!void using IO { try io.write_all("said\n") }
+fn job(input: caps.Stream, out: caps.Stream) -> Error!void { with IO = caps.context_of(move input, move out) { try say() } }
+fn run(input: caps.Stream, more: caps.Stream, out: caps.Stream) -> Error!void { try task_scope tasks = task.scope(task.sequential(), task.Policy.fail_fast) { let a = try spawn tasks, job(move input, move out) let b = try spawn tasks, job(move more, move out) try task.join(move a) try task.join(move b) } }
+fn main() {}

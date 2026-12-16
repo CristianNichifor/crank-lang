@@ -55,10 +55,10 @@ OS_QUERY_ATTEMPTS = 3
 
 
 def read_key(name, node, args):
-    """What a read-all helper depends on: file or stdin, the result type and, where
-    core.io or core.fs name the errors, their codes for the two failures."""
+    """What a read-all helper depends on: file or stdin, the result type and the codes
+    that core.io or core.fs give the two failures."""
     ty = node.attrs["resolved"]
-    return name == "allocator_read_file", ty, tuple(cause.attrs["tag"] for cause in args[-2:]) if len(args) > 2 else ()
+    return name == "allocator_read_file", ty, tuple(cause.attrs["tag"] for cause in args[-2:])
 
 
 def install_io_imports(backend):
@@ -93,9 +93,6 @@ def install_io_imports(backend):
                 visit(arg.attrs["resolved"], node)
         elif name in {"read_stdin", "allocator_read_stdin"}:
             needed.add("read")
-            if not node.attrs["resolved"].size:
-                backend.intern_string("input read failed", node)
-                backend.intern_string("allocation failed", node)
         elif name == "__time_monotonic_ns":
             needed.add("monotonic_ns")
         elif name in FILE_IMPORTS:
@@ -334,8 +331,6 @@ def install_io_helpers(backend):
 
 def read_error(backend, out, ty, codes, message):
     """Store one of the two read failures in a zeroed result."""
-    if not codes:
-        return set_error(backend, out, ty, message)
     code = codes[("input read failed", "allocation failed").index(message)]
     return out + const(code, "i32") + memory_op("i32.store", offset=backend.layouts.layout(ty, "wasm32").offset("failed"))
 

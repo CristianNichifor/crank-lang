@@ -35,6 +35,7 @@ def affine(ty, records):
     declaration = records.get(ty.name)
     if declaration is None: return False
     if declaration.attrs.get("capability") and any(f.attrs.get("private") for f in declaration.children): return True
+    if declaration.attrs.get("intrinsic"): return bool(declaration.children)  # IO holds two streams
     return declaration.kind in {"type", "enum"} and any(affine(f.attrs["type"], records) for f in declaration.children)
 
 def cleanup_trait(checker, name):

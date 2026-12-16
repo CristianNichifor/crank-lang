@@ -1,0 +1,6 @@
+// expect: E160
+// One IO value binds one context.
+import "core:host" as caps
+import "core:io"
+fn say() -> io.Error!void using IO { try io.write_all("said\n") }
+fn main(system: caps.Host) { let held = caps.stdio(system) with IO = move held { say() catch { return } } with IO = move held { say() catch { return } } }

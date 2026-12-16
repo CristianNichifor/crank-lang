@@ -15,9 +15,9 @@ error Error { include io.Error }
 fn main(host: Host) -> Error!void {
     mut heap = system_allocator()
     with IO = stdio(host) {
-        let data = try read_stdin(mut heap)
-        try write_stdout(data)
-        let rest = try read_stdin(mut heap)
+        let data = try io.read_all(mut heap)
+        try io.write_all(data)
+        let rest = try io.read_all(mut heap)
         assert_eq(rest.len, 0)
     }
     return

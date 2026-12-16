@@ -1,0 +1,9 @@
+// expect: E160
+// The bound IO cannot be given to a task.
+import "core:host" as caps
+import "core:io"
+error Error { include task.Error, include io.Error }
+fn say() -> io.Error!void using IO { try io.write_all("said\n") }
+fn job(held: IO) -> Error!void { with IO = move held { try say() } }
+fn run() -> Error!void using IO { try task_scope tasks = task.scope(task.sequential(), task.Policy.fail_fast) { let a = try spawn tasks, job(context) try task.join(move a) } }
+fn main(system: caps.Host) { with IO = caps.stdio(system) { run() catch { return } } }

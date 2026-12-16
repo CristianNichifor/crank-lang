@@ -3,6 +3,6 @@ import "core:io"
 
 fn main() -> io.Error!void {
     mut heap = system_allocator()
-    let input = try read_stdin(mut heap)
+    let input = try io.read_all(mut heap)
     return
 }

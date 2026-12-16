@@ -1,0 +1,9 @@
+// expect: E140
+// A task does not inherit the IO of the function that started it.
+import "core:host" as caps
+import "core:io"
+error Error { include task.Error, include io.Error }
+fn say() -> io.Error!void using IO { try io.write_all("said\n") }
+fn job(n: i64) -> Error!void { try say() }
+fn run() -> Error!void using IO { try task_scope tasks = task.scope(task.sequential(), task.Policy.fail_fast) { let a = try spawn tasks, job(1) try task.join(move a) } }
+fn main() {}

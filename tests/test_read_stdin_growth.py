@@ -16,7 +16,7 @@ error Error { include io.Error, include mem.ArenaError }
 fn digest() -> Error!u64 using IO {
     mut heap = system_allocator()
     ARENA
-    let input = try read_stdin(mut heap)
+    let input = try io.read_all(mut heap)
     mut sum: u64 = input.len as u64
     for byte in input { sum = int.wrapping_add(int.wrapping_mul(sum, 1099511628211), byte as u64) }
     return sum

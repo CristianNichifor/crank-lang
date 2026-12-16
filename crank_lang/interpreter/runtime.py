@@ -518,7 +518,7 @@ class Interpreter:
         return self.memory_limit is None or (nbytes + 15) & ~15 <= self.memory_limit - self.heap_bytes
 
     def input_slab(self, length):
-        """Replay the compiled read_stdin slab schedule under --memory-limit.
+        """Replay the slab schedule of a compiled read to the end under --memory-limit.
 
         Compiled code reads into a 4096-byte first slab and doubles it whenever
         it fills, holding the old slab while it copies, and keeps the last
@@ -1127,7 +1127,14 @@ class Interpreter:
                 if name == "allocator_read_stdin": break  # one call reads to the end
         except OSError: return Result(error="input read failed")
         if total > limit: return Result(error="allocation failed")
-        return self.read_into(args[0], b"".join(chunks))
+        if isinstance(authority, Arena): return self.read_into(args[0], b"".join(chunks))
+        slab = self.input_slab(total)
+        if slab is None: return Result(error="allocation failed")
+        result = self.read_into(args[0], b"".join(chunks))
+        if total and result.error is None:  # the block keeps the last slab
+            self.heap_return(result.value)
+            self.heap_take(result.value, slab)
+        return result
 
     def read_into(self, target, raw):
         """Host input placed in the caller's allocator as one exact block."""
@@ -1228,22 +1235,9 @@ class Interpreter:
         if name == "view": return view_of(self.expr(args[0]))
         if name in {"allocator_read_stdin", "allocator_read_file"}:
             result = self.read_all(name, args)
-            if result.error is not None and len(args) > 2:
+            if result.error is not None:
                 return Result(error=self.expr(args[-2 if result.error == "input read failed" else -1]))
             return result
-        if name == "read_stdin":
-            if self.input_reader is None: return Result(error="input read failed")
-            try: raw=self.input_reader(64*1024*1024+1)
-            except OSError: return Result(error="input read failed")
-            if len(raw)>64*1024*1024: return Result(error="allocation failed")
-            capacity = self.input_slab(len(raw))
-            if capacity is None: return Result(error="allocation failed")
-            result=Buffer(list(raw))
-            if raw:
-                self.live+=1
-                self.heap_take(result, capacity)
-            self.transfer(result,self.resource_scopes[-1])
-            return Result(result)
         if name in {"os.args", "os.env"}:
             if name == "os.args":
                 raw = b"".join(bytes(arg) + b"\0" for arg in self.program_args)

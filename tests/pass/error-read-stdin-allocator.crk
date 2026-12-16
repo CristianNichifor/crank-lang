@@ -1,4 +1,4 @@
-// read_stdin with an allocator fails with io.Error, like read_stdin without one.
+// io.read_all fails with io.Error, and an enum that includes it keeps the cause.
 import "base:mem"
 import "core:host"
 import "core:io"
@@ -6,14 +6,14 @@ import "core:io"
 error Failure { Odd, include io.Error }
 
 fn stored(p: mut Allocator) -> io.Error!Buffer(u8) using IO {
-    let result = allocator_read_stdin(mut p)
+    let result = io.read_all(mut p)
     return move result
 }
 
-fn tried(p: mut Allocator) -> io.Error!Buffer(u8) using IO { return try read_stdin(mut p) }
+fn tried(p: mut Allocator) -> io.Error!Buffer(u8) using IO { return try io.read_all(mut p) }
 
 fn counted(p: mut Allocator) -> Failure!usize using IO {
-    let data = try read_stdin(mut p)
+    let data = try io.read_all(mut p)
     if data.len % 2 == 1 { fail Failure.Odd }
     return data.len
 }

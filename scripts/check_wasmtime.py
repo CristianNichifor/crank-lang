@@ -192,7 +192,7 @@ fn bytes(value:ref Buffer(u8))->[]u8{return view(value)}
 type Summary{length:usize,digest:u32}
 fn work()->Error!Summary using IO {
     mut heap = system_allocator()
-    let input=try read_stdin(mut heap)
+    let input=try io.read_all(mut heap)
     mut items=try reserve(Buffer(u8),1) try buffer_push(mut items,move input)
     let view=view(items) let first=try forward(view[0..1])
     let borrowed=bytes(first)

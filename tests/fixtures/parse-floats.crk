@@ -20,7 +20,7 @@ fn show(text: []u8) {
 
 fn lines() -> io.Error!void using IO {
     mut heap = system_allocator()
-    let input = try read_stdin(mut heap)
+    let input = try io.read_all(mut heap)
     mut start: usize = 0
     mut at: usize = 0
     while at < input.len {

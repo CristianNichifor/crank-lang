@@ -18,7 +18,7 @@ FAILING = {
     'buffer': ('try buffer(u8, mut s, 3)', 'mem.Error', ''),
     'arena': ('try arena(mut s, 64)', 'mem.ArenaError', ''),
     'checked': ('try int.checked_add(1, 2)', 'number.Error', ''),
-    'input': ('try read_stdin(mut s)', 'io.Error', 'using IO'),
+    'input': ('try io.read_all(mut s)', 'io.Error', 'using IO'),
     'arguments': ('try os.args(host, mut s)', 'host.Error', ''),
     'library': ('try map.new(i32, mut s, 2)', 'map.Error', ''),
     'task': ('try task.check(task.never_cancelled())', 'task.Error', ''),
@@ -64,7 +64,7 @@ class ErrorHelp(unittest.TestCase):
 
     def test_the_include_and_the_handler_of_a_try_compile(self):
         for name, (call, enum, using) in FAILING.items():
-            head = 'import "core:map"\n' if name == 'library' else ''
+            head = {'library': 'import "core:map"\n', 'input': 'import "core:io"\n'}.get(name, '')
             body = lambda call: (f'fn f(host: ref Host) -> Error!void {using} {{\n    mut s = system_allocator()\n'
                                  f'    {"mut" if name == "arena" else "let"} x = {call}\n}}\n' if 'mut s' in call else
                                  f'fn f() -> Error!void {using} {{\n    {"" if name == "task" else "let x = "}{call}\n}}\n')

@@ -3,7 +3,7 @@ import "core:io"
 
 fn main() -> io.Error!void {
     with IO = IO { input: 0, output: 1 } {
-        try write_stdout([1]u8 { 10 })
+        try io.write_all([1]u8 { 10 })
     }
     return
 }

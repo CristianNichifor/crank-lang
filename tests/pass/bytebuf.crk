@@ -107,7 +107,7 @@ fn read_at(i: usize) -> ProgramError!i32 {
 export extern "C" fn read_end(i: usize) -> i32 {return read_at(i) catch -1}
 fn write_finished() -> ProgramError!void using IO {
     let bytes = try finish_dirty()
-    try write_stdout(bytes)
+    try io.write_all(bytes)
 }
 fn main(host: core_host.Host) -> ProgramError!void {
     mut result: ProgramError!void = fail(ProgramError.Unreached)

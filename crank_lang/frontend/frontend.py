@@ -331,7 +331,7 @@ TYPE_OPERAND_POSITIONS = {"buffer": 0, "buffer_reserve": 0, "slab_reserve": 0, "
 ALLOCATOR_FORMS = {"buffer": "allocator_buffer", "buffer_fill": "allocator_buffer_fill", "buffer_reserve": "allocator_reserve",
                    "clone": "allocator_clone", "slab_reserve": "allocator_slab_reserve", "bytebuf_with_capacity": "allocator_bytebuf_with_capacity"}
 ALLOCATOR_NAMES = {**{operation: name for name, operation in ALLOCATOR_FORMS.items()}, "arena_reserve": "buffer_reserve",
-                   "bytebuf_with_capacity_in": "bytebuf_with_capacity", "allocator_read_stdin": "read_stdin"}
+                   "bytebuf_with_capacity_in": "bytebuf_with_capacity"}
 ALLOCATOR_POSITIONS = {"buffer": 1, "buffer_fill": 0, "buffer_reserve": 1, "clone": 0, "slab_reserve": 1, "bytebuf_with_capacity": 0}
 _ALLOCATING_CALLS = {"buffer": "buffer(T, mut allocator, length)", "buffer_fill": "buffer_fill(mut allocator, length, value)",
                      "buffer_reserve": "buffer_reserve(T, mut allocator, capacity)", "clone": "clone(mut allocator, value)",
@@ -2444,28 +2444,23 @@ class Checker(ViewTypes):
             while ty.name in {"ref", "slice", "buffer", "array", "error"} and ty.elem is not None:
                 ty = ty.elem
             declaration = self.records.get(ty.name)
-            if declaration is None or declaration.kind != "type" or ty.name in seen: continue
+            if declaration is None or declaration.kind != "type" and not declaration.attrs.get("intrinsic") or ty.name in seen: continue
             if declaration.attrs.get("capability") and any(f.attrs.get("private") for f in declaration.children):
                 return True
             seen.add(ty.name)
             pending.extend(f.attrs["type"] for f in declaration.children)
         return False
-    def io_literal(self, n, ty):
-        """IO's private Stream fields, which only core.host can fill.
+    def io_context(self):
+        """The context IO: two private Stream fields, which only core.host fills and reads.
 
-        The fields are checked and then erased: stream I/O still goes through
-        the fixed host imports, so IO keeps its empty runtime representation.
+        A program that does not load core.host cannot bind it, so there it has no fields.
         """
-        stream = next((d for d in self.records.values()
-                       if d.attrs.get("capability") and self.display(d) == "Stream"), None)
-        fields = n.attrs.get("capability_fields", n.attrs["fields"])
-        if stream is None or set(fields) != {"input", "output"}:
-            self.fail("E103", "Expected fields input, output", n)
-        for name in ("input", "output"):
-            self.expect_type(Ty(stream.value), self.expr(fields[name]), fields[name])
-        n.attrs["capability_fields"] = fields
-        n.attrs["fields"] = {}
-        return ty
+        token = self.program.token
+        stream = next((d for d in self.program.children
+                       if d.kind == "type" and d.attrs.get("capability") and self.display(d) == "Stream"), None)
+        fields = [Node("field", token, name, attrs={"type": Ty(stream.value), "mutable": False, "private": True})
+                  for name in ("input", "output")] if stream else []
+        return Node("context", token, "IO", fields, {"intrinsic": True, "module_id": stream.attrs.get("module_id", 0) if stream else 0})
     def in_capability_module(self):
         return self.current is not None and bool(self.current.attrs.get("capability_module"))
     def check_private_construction(self, declaration, node):
@@ -2475,7 +2470,7 @@ class Checker(ViewTypes):
                       "Capabilities descend from the Host argument of main.")
         if declaration.kind == "context" and declaration.attrs.get("intrinsic") and not self.in_capability_module():
             self.fail("E141", "IO is bound only from a Host: IO = stdio(host)", node,
-                      "Take using IO, or declare fn main(host: Host) and bind with IO = stdio(host).")
+                      "Take using IO, or declare fn main(host: Host) and bind with IO = stdio(host), or with context_of of two streams.")
         if declaration.kind == "type" and any(f.attrs.get("private") for f in declaration.children) \
                 and not self.same_module(declaration):
             self.fail(self.private_code(declaration), f"{self.display(declaration)} has private fields and cannot be constructed here", node,
@@ -3046,8 +3041,7 @@ class Checker(ViewTypes):
         except RecursionError:
             self.diagnostics.append(Diagnostic("E183", "Generic data specialization exceeds the nesting limit", self.program.token))
             return self.diagnostics
-        io = Node("context",self.program.token,"IO",attrs={"intrinsic":True})
-        self.records["IO"]=io; self.contexts["IO"]=io
+        self.records["IO"] = self.contexts["IO"] = self.io_context()
         names = set()
         for n in self.program.children:
             if n.kind in {"fn", "foreign_allocator", "type", "context", "enum"}:
@@ -3899,6 +3893,9 @@ class Checker(ViewTypes):
     def expr(self, n, projection_base=False, readonly_slice=False):
         ty = self._expr(n)
         n.attrs["resolved"] = ty
+        if ty.name == "IO" and not projection_base and n.kind == "name" and n.value == "context":
+            self.fail("E160", "The bound IO is lent to this function: it cannot be copied, moved or kept", n,
+                      "Call a function that declares using IO, or take the two streams as parameters.")
         if self.index_sink is not None and n.kind == "member":
             self.index_sink.reference(n.token, n.value, None, ty)
         if not projection_base:
@@ -4006,8 +4003,6 @@ class Checker(ViewTypes):
             self.check_private_construction(decl, n)
             if self.index_sink is not None:
                 self.index_sink.reference(n.token, n.value, decl, None)
-            if decl.kind == "context" and decl.attrs.get("intrinsic") and self.in_capability_module():
-                return self.io_literal(n, ty)
             fields = n.attrs["fields"]
             expected = {f.value for f in decl.children}
             if set(fields) != expected: self.fail("E103", f"Expected fields {', '.join(sorted(expected))}", n)
@@ -4649,10 +4644,7 @@ class Checker(ViewTypes):
             declaration = self.nominal_declaration(owner.attrs.get("applied_type", Ty(owner.value)), n) if owner.kind == "name" else None
             if declaration is None or declaration.kind != "enum": self.fail("E190", f"{owner.token.text} is not an enum", owner)
         if callee.kind == "name" and callee.value == "read_stdin":
-            # The IR's read_stdin is the one on the system heap (ir/allocator_lowering.py).
-            if len(n.children) != 2:
-                self.fail("E108", "read_stdin expects an allocator", n, "Write read_stdin(mut allocator), with mut heap = system_allocator() or the caller's allocator: mut Allocator.")
-            callee.value = "allocator_read_stdin"
+            self.fail("E204", "read_stdin is not a function", n, "Write io.read_all(mut allocator), from core:io.")
         if (callee.kind == "member" and callee.value in OS_INTRINSIC_MEMBERS and callee.children[0].kind == "name"
                 and callee.children[0].value == "os" and not any("os" in scope for scope in self.scopes)):
             # os.args / os.env are qualified host intrinsics.
@@ -4747,16 +4739,14 @@ class Checker(ViewTypes):
             if name == "allocator_of": return self.owner_allocator(args, n)
             in_core = self.current is not None and bool(self.current.attrs.get("core_module"))
             # core.io and core.fs name the errors for a failed read and for input that does not fit.
-            causes = args[-2:] if name == "allocator_read_file" or (name == "allocator_read_stdin" and in_core and len(args) > 1) else []
-            arity = (1 if name == "allocator_read_stdin" else 2) + len(causes)
-            if name == "allocator_read_file" and not in_core:
-                self.fail("E204", f"{name} is reserved to core.* modules", n, "Use core.fs with the host.files capability.")
-            if name == "allocator_read_stdin" and "IO" not in self.caps and not in_core:
-                self.fail("E140", "read_stdin requires using IO or a with IO block", n)
+            arity = 3 if name == "allocator_read_stdin" else 4
+            if not in_core:
+                self.fail("E204", f"{name} is reserved to core.* modules", n,
+                          "Use io.read_all or io.read_stream from core:io." if name == "allocator_read_stdin" else "Use core.fs with the host.files capability.")
+            causes = args[-2:]
             if len(args) != arity: self.fail("E108", f"{name} expects {arity} arguments", n)
             self.allocation_authority(args[0])
             if name == "allocator_read_file": self.check_as(Ty("i32"), args[1])
-            if not causes: return Ty("error", Ty("buffer", Ty("u8")))
             error = self.expr(causes[0])
             self.check_as(error, causes[1])
             if not all(cause.kind == "variant" or "enum_constructor" in cause.attrs for cause in causes) or not self.records[error.name].attrs.get("error_enum"):
@@ -4816,9 +4806,9 @@ class Checker(ViewTypes):
             return self.host_file_call(name, args, n)
         if name in {"write_stdout","write_stderr"}:
             in_core = self.current is not None and bool(self.current.attrs.get("core_module"))
-            if name == "write_stderr" and not in_core:
-                self.fail("E204", "write_stderr is reserved to core.* modules", n, "Use io.write_stream with the host.stderr Stream.")
-            if "IO" not in self.caps and not in_core: self.fail("E140",f"{name} requires using IO or a with IO block",n)
+            if not in_core:
+                self.fail("E204", f"{name} is reserved to core.* modules", n,
+                          "Use io.write_all from core:io, or io.write_stream with the host.stdout Stream." if name == "write_stdout" else "Use io.write_stream with the host.stderr Stream.")
             if len(args)!=1: self.fail("E108",f"{name} expects one byte array, slice, or buffer",n)
             self.expect_type(Ty("slice",Ty("u8")),self.expr(args[0], readonly_slice=True),args[0])
             return Ty("error",VOID)

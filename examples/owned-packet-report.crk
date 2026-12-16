@@ -102,7 +102,7 @@ fn summarize(batch: owned_list.List(Frame)) -> Error!PacketReport {
 
 fn read_report() -> Error!PacketReport using IO {
     mut heap = system_allocator()
-    let input = try read_stdin(mut heap)
+    let input = try io.read_all(mut heap)
     let frames = try parse(input)
     return summarize(move frames)
 }

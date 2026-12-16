@@ -26,7 +26,7 @@ fn probe(host: core_host.Host) -> i32 {
 fn main(host: core_host.Host) -> io_errors.Error!void {
     print("rw", bit(core_host.can_read(host.stdin)), bit(core_host.can_write(host.stdin)), bit(core_host.can_read(host.stdout)), bit(core_host.can_write(host.stdout)))
     with IO = core_host.stdio(host) {
-        try write_stdout([8]u8 { 104, 111, 115, 116, 32, 105, 111, 10 })
+        try io_errors.write_all([8]u8 { 104, 111, 115, 116, 32, 105, 111, 10 })
     }
     assert_eq(probe(move host), 10100)
     return

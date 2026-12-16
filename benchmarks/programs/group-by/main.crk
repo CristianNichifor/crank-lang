@@ -58,7 +58,7 @@ fn group(data: []u8) -> Error!void {
 
 fn run() -> Error!i32 using IO {
     mut heap = system_allocator()
-    let input = try read_stdin(mut heap)
+    let input = try io.read_all(mut heap)
     try group(input)
     return 0
 }

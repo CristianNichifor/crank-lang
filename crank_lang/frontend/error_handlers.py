@@ -378,8 +378,6 @@ BUILTIN_FAILURES = {
                     ("core.mem", "ArenaError", {"allocation failed": "OutOfMemory", "invalid arena size": "InvalidArenaSize"})),
     "arena_from_address": ("core.mem", "ArenaError", {"allocation failed": "OutOfMemory"}),
     "native_allocator": ("core.mem", "Error", {"allocation failed": "OutOfMemory"}),
-    **dict.fromkeys(("read_stdin", "allocator_read_stdin"),
-                    ("core.io", "Error", {"allocation failed": "InputTooLarge", "input read failed": "InputFailed"})),
     **dict.fromkeys(("write_stdout", "write_stderr"), ("core.io", "Error", {"output write failed": "OutputFailed"})),
     **dict.fromkeys(("int.checked_add", "int.checked_sub", "int.checked_mul"),
                     ("core.number", "Error", {"integer overflow": "Overflow"})),
