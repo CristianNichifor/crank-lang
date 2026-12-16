@@ -258,8 +258,11 @@ class TrapReportTests(unittest.TestCase):
                 if kind == 10: return binary[offset:offset + size]
                 offset += size
 
-        for source in sorted((ROOT / "tests" / "trap").glob("*.crk")):
-            with self.subTest(source=source.name):
+        # The benchmark programs inline more: a function that returns a constant
+        # is a block of marks and that constant where it is expanded.
+        sources = [*(ROOT / "tests" / "trap").glob("*.crk"), *(ROOT / "benchmarks" / "programs").glob("*/main.crk")]
+        for source in sorted(sources):
+            with self.subTest(source=str(source.relative_to(ROOT))):
                 output = self.directory / "marks"
                 build_direct(checked(source), output, trap_reports=True)
                 marked = code_section((output / "module.wasm").read_bytes())

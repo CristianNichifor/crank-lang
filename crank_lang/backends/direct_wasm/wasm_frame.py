@@ -30,6 +30,7 @@ What the emitter guarantees, and where (checked 2026-12-16):
   right before a return or the end of the code.
 """
 from collections import Counter
+from crank_lang.backends.direct_wasm.wasm_binary import is_line_mark
 
 from crank_lang.backends.direct_wasm.wasm_binary import const as _const_code, local_get as _get_code, local_set as _set_code
 
@@ -301,10 +302,16 @@ def _forward(instructions, root, offsets, single):
                 entry_known, entry_cells, killed = frames.pop()
                 known = entry_known
                 cells = {address: cell for address, cell in entry_cells.items() if address not in killed}
-                if (len(kept) >= 4 and kept[-2][2] == b'\x0c\x00' and kept[-4][0] == BLOCK
-                        and _CONST_BLOCK.get(kept[-3][0], -1) == kept[-4][1]):
-                    constant = kept[-3]
-                    del kept[-4:]
+                # The line marks of a debug build are no code: a block that
+                # holds only marks in front of its constant is that constant.
+                first = len(kept) - 4
+                while first >= 2 and is_line_mark(kept[first - 1][2], kept[first][2]):
+                    first -= 2
+                if (first >= 0 and kept[-2][2] == b'\x0c\x00' and kept[first][0] == BLOCK
+                        and _CONST_BLOCK.get(kept[-3][0], -1) == kept[first][1]):
+                    marks, constant = kept[first + 1:-3], kept[-3]
+                    del kept[first:]
+                    kept.extend(marks)
                     kept.append(constant)
                     changed = True
         elif op in (LOCAL_SET, LOCAL_TEE):
