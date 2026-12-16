@@ -42,7 +42,7 @@ fn group(data: []u8) -> Error!void {
         if digits == 0 or value > 4294967295 { fail Error.Failed }
         if pos < data.len { pos += 1 }
         let fresh = groups.storage.len
-        let at = try map.get_or_add(mut slots, key, fresh)
+        let at: usize = try map.get_or_add(mut slots, key, fresh)
         if at == fresh { try owned_list.push(mut groups, Group {count: 0, sum: 0}) }
         groups.storage[at].count += 1
         groups.storage[at].sum += value

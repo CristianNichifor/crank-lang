@@ -21,7 +21,8 @@ fn fill(t: mut Table, name: []u8, n: u64) -> Failure!u64 {
     if !try set.insert(mut t.names, text.as_bytes(owned)) and n == 0 { fail Failure.Other }
     try map.add(mut t.slots, name, n)
     try map.set(mut t.slots, name, n + 1)
-    let total = try map.increment(mut t.slots, name, 2)
+    let total = mut try map.get_or_add(mut t.slots, name, 0)
+    total += 2
     assert_eq(try map.get(t.slots, name), total)
     return try map.take(mut t.slots, "key")
 }

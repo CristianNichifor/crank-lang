@@ -490,3 +490,33 @@ class BorrowedResultTests(unittest.TestCase):
             }
             export extern "C" fn probe()->i32{let n=work() catch -1 assert_eq(live_allocations(),0) return n}
         ''', 7)
+
+    def test_key_map_get_or_add_grows_a_drop_value_in_place_across_rehash(self):
+        self.compare('''
+            import "core:key_map"
+            fn hash(key:ref Buffer(u8))->u64{return key[0] as u64}
+            fn equal(a:ref Buffer(u8),b:ref Buffer(u8))->bool{return view(a)==view(b)}
+            keypolicy Bytes(Buffer(u8)){hash:hash,equal:equal}
+            fn work()->Error!i32 {
+                mut heap = system_allocator()
+                mut map=try key_map.new(Buffer(u8),Buffer(u8),Bytes,mut heap,1)
+                mut round: u8 = 0
+                while round < 2 {
+                    mut i: u8 = 0
+                    while i < 20 {
+                        let key=try buffer_fill(mut heap,1,i)
+                        let fresh=try buffer_reserve(u8,mut heap,2)
+                        let list = mut try key_map.get_or_add(Buffer(u8),Buffer(u8),Bytes,mut map,move key,move fresh)
+                        try buffer_push(mut list, i + round)
+                        i += 1
+                    }
+                    round += 1
+                }
+                assert_eq(key_map.len(Buffer(u8),Buffer(u8),Bytes,mut map),20)
+                let query=try buffer_fill(mut heap,1,7 as u8)
+                let found=try key_map.get(Buffer(u8),Buffer(u8),Bytes,map,query)
+                assert_eq(found.len,2) assert_eq(found[1],8 as u8)
+                return 73
+            }
+            export extern "C" fn probe()->i32{let n=work() catch -1 assert_eq(live_allocations(),0) return n}
+        ''',73)

@@ -269,30 +269,19 @@ export fn set(comptime V: Type, map: mut Map(V), key: []u8, value: V) -> Error!v
     }
 }
 
-// Adds `by` to the count under key, inserting the key with `by` when absent,
-// and returns the new count. One hash and one probe; only a new key is
+// The value stored under key, after inserting `value` when the key is absent;
+// a value not inserted is dropped once. The result is the stored value itself:
+// `let count = mut try map.get_or_add(mut m, key, 0)` then `count += 1` counts
+// in place, and V may own storage or have a Drop impl. The map stays lent to
+// the result until its last use. One hash and one probe; only a new key is
 // validated and copied (a stored key is valid, so an equal slice is too).
-export fn increment(comptime V: Type, map: mut Map(V), key: []u8, by: V) -> Error!V {
+export fn get_or_add(comptime V: Type, map: mut Map(V), key: []u8, value: V) -> Error!mut V {
     let tag = tag_of(key)
     let slot = lookup(map, tag, key)
-    if slot == 0 {
-        try append(mut map, tag, key, by)
-        return by
-    }
-    let entry = mut map.entries[position(slot)]
-    entry.value += by
-    return entry.value
-}
-
-// Returns the value under key, inserting `value` when absent, copyable V only:
-// a mut map cannot hand out a ref. For any other V, use contains, add, get.
-// One hash and one probe; only a new key is validated and copied.
-export fn get_or_add(comptime V: Type, map: mut Map(V), key: []u8, value: V) -> Error!V {
-    let tag = tag_of(key)
-    let slot = lookup(map, tag, key)
-    if slot != 0 { return map.entries[position(slot)].value }
-    try append(mut map, tag, key, value)
-    return value
+    if slot != 0 { return mut map.entries[position(slot)].value }
+    let at = map.entries.len
+    try append(mut map, tag, key, move value)
+    return mut map.entries[at].value
 }
 
 // Empties a slot of the index and returns its entry. Later slots of the run move back,

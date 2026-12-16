@@ -560,15 +560,20 @@ fn main() -> Error!void {{
                 self.assertEqual(vm.live, 0)
                 self.assertEqual(vm.calls['core.utf8.validate'], 9)
 
-    def test_increment_counts_in_one_lookup(self):
+    def test_get_or_add_counts_in_one_lookup(self):
         keys = congruent_keys(40)
         decls = ''.join(f'fn k{i}() -> [{len(k)}]u8 {{ return {array(k)} }}\n' for i, k in enumerate(keys))
-        first = ''.join(f'    let a{i} = k{i}()\n    if (try map.increment(u32, mut m, a{i}, {i + 1})) != {i + 1} {{ return {100 + i} }}\n'
+        first = ''.join(f'    let a{i} = k{i}()\n    if (try count(mut m, a{i}, {i + 1})) != {i + 1} {{ return {100 + i} }}\n'
                         for i in range(len(keys)))
-        again = ''.join(f'    let b{i} = k{i}()\n    if (try map.increment(u32, mut m, b{i}, 2)) != {i + 3} {{ return {200 + i} }}\n'
+        again = ''.join(f'    let b{i} = k{i}()\n    if (try count(mut m, b{i}, 2)) != {i + 3} {{ return {200 + i} }}\n'
                         for i in range(len(keys)))
         program = 'import "core:map"\n' + ERRORS + decls + f"""
 fn bad() -> map.Error!u32 {{ fail map.Error.InvalidUtf8 }}
+fn count(m: mut map.Map(u32), key: []u8, by: u32) -> map.Error!u32 {{
+    let stored = mut try map.get_or_add(u32, mut m, key, 0)
+    stored += by
+    return stored
+}}
 fn run() -> map.Error!i32 {{
     mut heap = system_allocator()
     mut m = try map.new(u32, mut heap, 1)
@@ -579,9 +584,9 @@ fn run() -> map.Error!i32 {{
     let probe = k7()
     if (try map.get(u32, m, probe)) != 10 {{ return 4 }}
     try map.set(u32, mut m, probe, 40)
-    if (try map.increment(u32, mut m, probe, 0)) != 40 {{ return 5 }}
+    if (try count(mut m, probe, 0)) != 40 {{ return 5 }}
     let broken = [2]u8 {{97, 255}}
-    if map.increment(u32, mut m, broken, 1) != bad() {{ return 6 }}
+    if count(mut m, broken, 1) != bad() {{ return 6 }}
     if map.len(u32, mut m) != {len(keys)} {{ return 7 }}
     return 0
 }}
@@ -591,24 +596,27 @@ fn main() -> map.Error!void {{
     return
 }}
 """
-        lines, live = self.run_main(program, 'increment.crk', limit=200000000)
+        lines, live = self.run_main(program, 'counts.crk', limit=200000000)
         self.assertEqual((lines, live), (['0', '0'], 0))
-        run = subprocess.run([sys.executable, ROOT / 'crank', 'run', self.folder / 'increment.crk', '--steps', '200000000'],
+        run = subprocess.run([sys.executable, ROOT / 'crank', 'run', self.folder / 'counts.crk', '--steps', '200000000'],
                              capture_output=True, timeout=300)
         self.assertEqual((run.returncode, run.stdout.splitlines()[:2]), (0, [b'0', b'0']), run.stderr.decode()[-500:])
 
     def test_get_or_add_returns_stored_value_in_one_lookup(self):
         program = """import "core:map"
+fn added(m: mut map.Map(u64), key: []u8, value: u64) -> map.Error!u64 {
+    return try map.get_or_add(u64, mut m, key, value)
+}
 fn run() -> map.Error!u64 {
     mut heap = system_allocator()
     mut m = try map.new(u64, mut heap, 1)
     let ab = [2]u8 {97, 98}
     let cd = [2]u8 {99, 100}
     let broken = [2]u8 {97, 255}
-    let a = try map.get_or_add(u64, mut m, ab, 7)
-    let b = try map.get_or_add(u64, mut m, ab, 9)
-    let c = try map.get_or_add(u64, mut m, cd, 3)
-    let d = map.get_or_add(u64, mut m, broken, 5) catch 1
+    let a: u64 = try map.get_or_add(u64, mut m, ab, 7)
+    let b: u64 = try map.get_or_add(u64, mut m, ab, 9)
+    let c: u64 = try map.get_or_add(u64, mut m, cd, 3)
+    let d = added(mut m, broken, 5) catch 1
     return a * 10000 + b * 100 + c + d * 10 + (map.len(u64, mut m) as u64) * 1000000
 }
 fn main() -> map.Error!void {
@@ -662,8 +670,11 @@ fn main() {{ assert_eq(go() catch 9, 0) }}
         source = MAP + """fn run() -> map.Error!u32 {
     mut heap = system_allocator()
     mut counts = try map.new(u32, mut heap, 0)
-    let _ = try map.increment(mut counts, "a", 1)
-    return try map.increment(mut counts, "a", 1)
+    let first = mut try map.get_or_add(mut counts, "a", 0)
+    first += 1
+    let second = mut try map.get_or_add(mut counts, "a", 0)
+    second += 1
+    return second
 }
 fn main() { print(run() catch 0) }
 """

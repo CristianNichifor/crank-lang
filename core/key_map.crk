@@ -177,6 +177,21 @@ export fn set(comptime K: Type, comptime V: Type, comptime P: Type, map: mut Map
     }
 }
 
+// The value stored under key, after inserting key and `value` when the key is
+// absent; a key or value not inserted is dropped once. The result is the
+// stored value itself, so V may own storage or have a Drop impl; the map stays
+// lent to the result until its last use.
+export fn get_or_add(comptime K: Type, comptime V: Type, comptime P: Type, map: mut Map(K, V, P), key: K, value: V) -> Error!mut V {
+    let h = key_hash(P, key)
+    let b = slot(map.active, h)
+    let at = find(mut map, b, h, key)
+    if at < map.buckets[b].items.len { return mut map.buckets[b].items[at].value }
+    try append(mut map, h, move key, move value)
+    // append may have rehashed: the entry is the last of the key's bucket now.
+    let now = slot(map.active, h)
+    return mut map.buckets[now].items[map.buckets[now].items.len - 1].value
+}
+
 export fn take(comptime K: Type, comptime V: Type, comptime P: Type, map: mut Map(K, V, P), key: ref K) -> Error!V {
     let h = key_hash(P, key)
     let b = slot(map.active, h)
