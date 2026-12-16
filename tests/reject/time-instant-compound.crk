@@ -1,8 +1,8 @@
 // expect: E103
-// Compound assignment is not one of the operators of an instant.
+// An instant takes += and -= of a span only.
 fn main() -> task.Error!void {
     let clock = time.test_clock()
     mut now = time.now(clock)
-    now += time.from_nanos(1)
+    now *= 2
     print(now == now)
 }

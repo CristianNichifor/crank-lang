@@ -265,13 +265,24 @@ TOKEN_NUMBERS = {
     "time.Duration": ("E103", "time.Duration is not a number: make one with time.from_nanos, time.from_millis or time.from_seconds and read it with time.as_nanos"),
 }
 _TIME_ORDERING = frozenset({"<", "<=", ">", ">="})
+_TIME_COUNT = Ty("i64")  # what scales a time.Duration
+
+
+def time_assignment(operator, place):
+    """The type of the right side of place operator= value for a time.Instant or time.Duration place, else None."""
+    if operator in {"+=", "-="} and place in (TIME_INSTANT, TIME_DURATION): return TIME_DURATION
+    if operator in {"*=", "/="} and place == TIME_DURATION: return _TIME_COUNT
+    return None
 
 
 def time_arithmetic(operator, left, right):
     """The type of left operator right when the operator is one that time.Instant and time.Duration have, else None.
 
-    Instant - Instant = Duration, Instant +/- Duration = Instant, Duration + Instant = Instant, Duration +/- Duration = Duration.
+    Instant - Instant = Duration, Instant +/- Duration = Instant, Duration + Instant = Instant, Duration +/- Duration = Duration,
+    Duration * i64 = i64 * Duration = Duration / i64 = Duration.
     """
+    if operator == "*" and (left, right) in ((TIME_DURATION, _TIME_COUNT), (_TIME_COUNT, TIME_DURATION)): return TIME_DURATION
+    if operator == "/" and (left, right) == (TIME_DURATION, _TIME_COUNT): return TIME_DURATION
     if operator == "-":
         if left == TIME_INSTANT: return TIME_DURATION if right == TIME_INSTANT else TIME_INSTANT if right == TIME_DURATION else None
         return TIME_DURATION if left == right == TIME_DURATION else None
@@ -3796,7 +3807,8 @@ class Checker(ViewTypes):
             # Ownership admits only field places; every engine destroys the old owner first.
             if owns(ty, self.records): n.attrs["replaces_owner"] = True
             self.expect_data(ty, right)
-            self.check_as(ty, right)
+            timed = time_assignment(n.value, ty)
+            self.check_as(timed or ty, right)
             if left.kind == "name" and self.view_record(ty):
                 # Checking the value is what records the storage its views borrow.
                 binding = self.lookup(left.value, left)
@@ -3806,7 +3818,7 @@ class Checker(ViewTypes):
             if self.raw_derived_slice(right):
                 self.fail("E371", "A slice from c.slice_from cannot be stored: it borrows from its unsafe block", right,
                           "Copy the elements into owned storage inside the unsafe block.")
-            if n.value != "=": self.number_operand(ty, n, n.value)
+            if n.value != "=" and timed is None: self.number_operand(ty, n, n.value)
             if n.value != "=" and ty.name not in NUMBERS and ty.name not in self.generics: self.fail("E103", "Compound assignment requires numeric operands", n)
             if n.value[:-1] in {"&", "|", "^", "<<", ">>", "%"} and ty.name.startswith("f"): self.fail("E103", "Operator requires integer operands", n)
         elif n.kind == "return":
@@ -4320,6 +4332,9 @@ class Checker(ViewTypes):
                 bt = n.value not in {"catch", "and", "or"} and not literal_arithmetic(a) and self.typed_constant(b, at.elem if at.name == "ref" else at) or self.expr(b)
             if n.value != "catch":
                 at = self.read_through(a, at); bt = self.read_through(b, bt)
+                # A literal beside a span counts in i64: span * 2, span / 2, 2 * span.
+                if at == TIME_DURATION and n.value in {"*", "/"} and not is_token(bt): self.expect_type(_TIME_COUNT, bt, b); bt = _TIME_COUNT
+                elif bt == TIME_DURATION and n.value == "*" and not is_token(at): self.expect_type(_TIME_COUNT, at, a); at = _TIME_COUNT
                 timed = time_arithmetic(n.value, at, bt)
                 if timed is not None: return timed
                 if n.value in {"==", "!="} or n.value in _TIME_ORDERING and at == bt and at in (TIME_INSTANT, TIME_DURATION):

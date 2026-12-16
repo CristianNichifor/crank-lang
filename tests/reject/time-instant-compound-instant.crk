@@ -1,0 +1,8 @@
+// expect: E103
+// Adding an instant to an instant is no time.
+fn main() -> task.Error!void {
+    let clock = time.test_clock()
+    mut now = time.now(clock)
+    now += time.now(clock)
+    print(now == now)
+}

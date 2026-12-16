@@ -1,0 +1,6 @@
+// expect: E103
+// A span does not divide a span: read both with time.as_nanos.
+fn main() -> task.Error!void {
+    let span = time.from_nanos(7)
+    print(span / span == span)
+}

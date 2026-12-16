@@ -3233,9 +3233,13 @@ descends from the `Host` token like `stdio`.
 - The two types have these operators and no others (E103): `Instant - Instant`
   is a `Duration`; `Instant + Duration`, `Duration + Instant` and
   `Instant - Duration` are an `Instant`; `Duration + Duration` and
-  `Duration - Duration` are a `Duration`; `==`, `!=`, `<`, `<=`, `>` and
-  `>=` compare two values of one type. There is no compound assignment, and
-  a number is neither: `span + 5` is E103. The arithmetic is the checked
+  `Duration - Duration` are a `Duration`; `Duration * n`, `n * Duration`
+  and `Duration / n` with an `i64` `n` are a `Duration` (the division
+  truncates toward zero and traps on zero; there is no `%`, and a span does
+  not divide a span); `==`, `!=`, `<`, `<=`, `>` and
+  `>=` compare two values of one type. Compound assignment follows them: `+=` and
+  `-=` take a `Duration` on an `Instant` or a `Duration`, `*=` and `/=` an
+  `i64` on a `Duration`. A number is neither: `span + 5` is E103. The arithmetic is the checked
   `i64` arithmetic, so a result past the range traps, also in
   `time.from_millis` and `time.from_seconds`.
 - `time.cancel_after(scope, clock, span)` takes a `time.Duration` and is a statement at the top level of

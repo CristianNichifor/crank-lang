@@ -7,10 +7,11 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from crank_lang.frontend.frontend import TIME_CLOCK, TIME_DURATION, TIME_INSTANT, Ty, is_token, time_arithmetic
+from crank_lang.frontend.frontend import TIME_CLOCK, TIME_DURATION, TIME_INSTANT, Ty, is_token, time_arithmetic, time_assignment
 
 FIXTURE = ROOT / "tests" / "pass" / "time-types.crk"
-EXPECTED = ["0", "2002999500", "2002", "2", "-1", "true true false false true true", "2002999500", "0", "true false true", "true", "true"]
+EXPECTED = ["0", "2002999500", "2002", "2", "-1", "true true false false true true", "2002999500", "0", "true false true", "true", "true",
+            "6000 6000 1500 -1", "7", "4", "12", "3", "true"]
 REJECTS = sorted((ROOT / "tests" / "reject").glob("time-*.crk"))
 
 
@@ -25,12 +26,21 @@ def crank(*arguments, check=True):
 class OperatorTable(unittest.TestCase):
     def test_every_pair_of_operands(self):
         I, D, N = TIME_INSTANT, TIME_DURATION, Ty("i64")
-        table = {("-", I, I): D, ("-", I, D): I, ("-", D, D): D, ("+", I, D): I, ("+", D, I): I, ("+", D, D): D}
+        table = {("-", I, I): D, ("-", I, D): I, ("-", D, D): D, ("+", I, D): I, ("+", D, I): I, ("+", D, D): D,
+                 ("*", D, N): D, ("*", N, D): D, ("/", D, N): D}
         for operator in ("+", "-", "*", "/", "%", "<", "==", "&", "<<"):
             for left in (I, D, N, TIME_CLOCK):
                 for right in (I, D, N, TIME_CLOCK):
                     with self.subTest(operator=operator, left=str(left), right=str(right)):
                         self.assertEqual(time_arithmetic(operator, left, right), table.get((operator, left, right)))
+
+    def test_compound_assignment(self):
+        I, D, N = TIME_INSTANT, TIME_DURATION, Ty("i64")
+        table = {("+=", I): D, ("-=", I): D, ("+=", D): D, ("-=", D): D, ("*=", D): N, ("/=", D): N}
+        for operator in ("=", "+=", "-=", "*=", "/=", "%=", "&=", "<<="):
+            for place in (I, D, N, TIME_CLOCK):
+                with self.subTest(operator=operator, place=str(place)):
+                    self.assertEqual(time_assignment(operator, place), table.get((operator, place)))
 
     def test_both_are_made_only_by_their_module(self):
         self.assertTrue(is_token(TIME_INSTANT) and is_token(TIME_DURATION))
@@ -55,7 +65,7 @@ class Programs(unittest.TestCase):
                     self.assertEqual(run("node", ROOT / "runtime/js/wasm-call.mjs", out, "__run").stdout.splitlines()[:len(EXPECTED)], EXPECTED, backend)
 
     def test_rejections(self):
-        self.assertGreaterEqual(len(REJECTS), 11)
+        self.assertGreaterEqual(len(REJECTS), 15)
         for source in REJECTS:
             with self.subTest(source=source.name):
                 code = source.read_text().splitlines()[0].removeprefix("// expect: ")
@@ -65,6 +75,23 @@ class Programs(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             source = Path(folder) / "overflow.crk"
             source.write_text("fn main() { print(time.as_seconds(time.from_seconds(9300000000)) > 0) }\n")
+            self.assertNotEqual(crank("run", source, check=False).returncode, 0)
+
+    def test_a_duration_divided_by_zero_traps(self):
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder) / "zero.crk"
+            source.write_text("fn parts(span: time.Duration, count: i64) -> time.Duration { return span / count }\n"
+                              "fn main() { print(time.as_nanos(parts(time.from_nanos(8), 0))) }\n")
+            self.assertNotEqual(crank("run", source, check=False).returncode, 0)
+            native = Path(folder) / "native"
+            crank("build", source, "-o", native, "--target", "native")
+            self.assertNotEqual(run(native / "program", check=False).returncode, 0)
+
+    def test_a_scaled_duration_past_the_range_traps(self):
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder) / "scale.crk"
+            source.write_text("fn scale(span: time.Duration, count: i64) -> time.Duration { return span * count }\n"
+                              "fn main() { print(time.as_nanos(scale(time.from_seconds(9000000000), 2))) }\n")
             self.assertNotEqual(crank("run", source, check=False).returncode, 0)
 
     def test_the_types_cross_a_function_and_a_record(self):
