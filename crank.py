@@ -385,6 +385,14 @@ def main_on_deep_stack():
     if error is not None: raise error
     return code
 
+def also_doc_examples(args, status):
+    """The status of crank test FILE with the examples in the /// comments of FILE run as well."""
+    if args.command != "test" or args.filter is not None or not str(args.file).endswith(".crk"): return status
+    from crank_lang.tooling.doc_tests import run as run_doc_tests
+    return max(status, run_doc_tests([args.file], evaluate, compile_path, print, args.steps, backend=args.backend,
+                                     silent_when_none=True))
+
+
 def run_command(folders):
     """Parse and run one command; folders holds the output folder it uses until the end."""
     p = argparse.ArgumentParser(prog="crank", description=__doc__, formatter_class=DeferredColorHelpFormatter)
@@ -786,8 +794,9 @@ def run_command(folders):
                 result["output"] += "".join(heard).splitlines()
                 result["failed"], result["ok"] = failed, not (failed or status)
                 print(json.dumps(result))
-            else: show_failures(failed)
-            return 1 if failed or status else 0
+                return 1 if failed or status else 0
+            show_failures(failed)
+            return also_doc_examples(args, 1 if failed or status else 0)
         result = evaluate(source, args.command, args.file, args.steps, (ast,checker,diagnostics), sys.stdin.buffer.read,
                           memory_limit=getattr(args, "memory_limit", None), test_filter=getattr(args, "filter", None), program_args=program_args,
                           coverage=getattr(args, "coverage", False))
@@ -799,7 +808,7 @@ def run_command(folders):
         if getattr(args, "explain_generics", False):
             result["output"][:0] = [f"{token.file or args.file}:{token.line}: {call}" for token, call in getattr(checker, "inferred_calls", ())]
         if args.json: print(json.dumps(result)); return 0 if result["ok"] else 1
-        return display(result)
+        return also_doc_examples(args, display(result))
     except Fault as e:
         print(e.diagnostic.render(source, args.file), file=sys.stderr); return 1
     except subprocess.CalledProcessError as e:

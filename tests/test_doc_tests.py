@@ -189,6 +189,19 @@ test "wrong" {{ assert(1 == 2) }}
         self.assertEqual(status, 1)
         self.assertIn(f"{path}:10:", output)
 
+    def test_crank_test_of_a_module_runs_its_doc_examples(self):
+        path = self.document(f"/// {FENCE}crk test\n/// fn main() {{ print(1) }} // output: 1\n/// {FENCE}\nfn one() -> i32 {{ return 1 }}\n\n"
+                             'test "one" { assert(one() == 1) }\n', "module.crk")
+        run = subprocess.run([sys.executable, ROOT / "crank", "test", path], capture_output=True, text=True, timeout=120)
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        self.assertIn("1/1 tests passed", run.stdout)
+        self.assertTrue(run.stdout.endswith("1/1 doc examples passed\n"), run.stdout)
+        path.write_text(path.read_text().replace("output: 1", "output: 2"))
+        run = subprocess.run([sys.executable, ROOT / "crank", "test", path], capture_output=True, text=True, timeout=120)
+        self.assertEqual(run.returncode, 1)
+        self.assertIn("1/1 tests passed", run.stdout)
+        self.assertIn(f"FAIL {path}:2: output differs", run.stdout)
+
     def test_examples_of_the_repository(self):
         from crank import compile_path, evaluate
         lines = []

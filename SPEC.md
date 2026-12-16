@@ -2184,7 +2184,8 @@ test has 15 seconds. Standard input is empty on compiled backends. The run ends
 with the number passed per backend and one line per failed test with its
 position, name, backend and reason; the status is nonzero if any test failed.
 
-`crank test PATH --docs` runs documentation examples instead: the fenced blocks
+`crank test FILE` also runs the examples in the `///` comments of FILE after its
+tests, unless `--filter` or `--json` is given. `crank test PATH --docs` runs documentation examples instead: the fenced blocks
 whose info string is `crk test`, in a `.md` document, in the `///` comments of a
 `.crk` file, or in every such file under a folder. An example with a `main` is
 run, one with `test` blocks has them run, and any other is only checked;
