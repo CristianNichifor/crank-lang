@@ -407,15 +407,33 @@ Consequences for Crank:
 - Crank picks UTF-8 as its canonical string encoding, so a UTF-8 peer costs a
   copy and no transcode.
 - The receiver's `cabi_realloc` is an allocation Crank did not write at the
-  call line. To keep allocators explicit, an exported function that takes a
-  `string` or `list` declares the arena its arguments are lowered into
-  (`export "wit" fn f(text: []u8 in request_arena)`); the generated
-  `cabi_realloc` allocates from that arena and traps past its bound, which is
-  the same bound `--memory-limit` enforces. A WIT construct with no mapping is
-  **E217**.
+  call line. There is no arena syntax until a result can own memory (v1
+  results hold no lists). For an `export extern "C" fn` built with
+  `--component` (section 2.5) the generated `cabi_realloc` traps past its
+  bound, which is the same bound `--memory-limit` enforces. A WIT construct
+  with no mapping is **E217**.
 - To move bulk data across a component boundary without the copy, pass a
   resource handle and stream through it. That is an API choice the wrapper
   author makes visible; the ABI cannot hide it.
+
+### 2.5 One export description, four outputs (F15)
+
+Decided 2026-12-16. There is no new syntax and no `export "wit"`: the component
+is a `--component` build mode of `export extern "C" fn`. The compiler builds
+one export description of those functions, and it feeds every output:
+
+| Output | Notes |
+| --- | --- |
+| C header `module.h` | no source-location comments |
+| C++ header `module.hpp` | needs C++23. RAII wrappers over owned handles (the destructor calls the export's free), `std::span` for slices, `std::expected` for `E!T`, `static_assert` of size and alignment from the same build. No public aggregate layout promise. A `// file.crk:line` comment per declaration, here only |
+| WIT | the component's world |
+| manifest | the existing module manifest |
+
+The C++ header is not `crank bindgen --lang=cpp`: bindgen means C header to
+Crank. The compiler has its own component encoder; `wasm-tools` is an optional
+validator in CI and no build step. The preview 1 adapter of section 2.3 wraps a
+0.1 module and does not close F15. Not built: wrappers for Rust, Go, Python or
+TypeScript beyond the C header and WIT, C++ exceptions, and C++ import.
 
 ## 3. `vendor:` packages
 
