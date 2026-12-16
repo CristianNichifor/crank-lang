@@ -1,0 +1,6 @@
+// expect: E103
+fn main() {
+    mut x = 1.5
+    x <<= 1.0
+    print(x)
+}

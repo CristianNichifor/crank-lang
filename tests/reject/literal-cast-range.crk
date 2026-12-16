@@ -1,0 +1,4 @@
+// expect: E103
+fn main() {
+    print(300 as u8)
+}

@@ -1,0 +1,7 @@
+// expect: R002
+fn source() -> u8 { print("left") return 128 }
+fn main() {
+    mut bits = source()
+    bits <<= 1
+    print(bits)
+}

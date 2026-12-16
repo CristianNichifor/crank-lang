@@ -97,10 +97,11 @@ A bare return ends at a newline. Imports occupy a source line and use
 `import module.path.{public_name,another_name}`.
 
 Precedence, low to high: `catch`; `or`; `and`; `== !=`; `< <= > >=`; `|`; `^`; `&`;
-`<< >>`; `+ -`; `* / %`; numeric `as`; prefix `- ! try mut move`;
+`<< >>`; `+ -`; `* / %`; numeric `as`; prefix `- ! ~ try mut move`;
 call/member/index/range postfix. Binary operators associate left. `flags & mask != 0`
 is therefore `(flags & mask) != 0`, unlike in C. Assignment is a
-statement. Boolean operators and `catch` short-circuit. Prefix `mut` is permitted
+statement; `+ - * / % & | ^ << >>` have a form with `=`, and `x <<= n` is `x = x << n` that
+evaluates the place `x` once. Boolean operators and `catch` short-circuit. Prefix `mut` is permitted
 only in a mutable call argument; `move` only in ownership-transfer positions.
 
 ## Static rules
@@ -133,8 +134,14 @@ unsigned; `usize` has 64 bits on every target. All follow the same rules:
 - Arithmetic has the width of its operands. Nothing is promoted: both operands
   have one type (E103 otherwise), also across widths and signs, and a result
   outside that type traps R002, as 100 + 100 does in `i8` and `-128 / -1`.
-- A literal takes the type it meets, and one outside its range is E103.
-- `x as T` keeps the value or traps R002.
+- A literal takes the type it meets, and one outside its range is E103. Arithmetic on
+  literals alone does the same as a whole: `(1 << 40) as u64`, `let x: u64 = 1 << 40` and
+  `y | 1 << 40` beside a `u64` compute in `u64`. Every step of it must fit that type, else
+  E382. A literal that meets no type is an `i32`.
+- `x as T` keeps the value or traps R002; on a literal it names the type, so
+  `0xCBF43926 as u32` is that number and `300 as u8` is E103.
+- `~x` flips every bit of an integer: `~x` is `-1 - x` for a signed type and the highest
+  value minus `x` for an unsigned one, so `~0 as u32` is 4294967295.
 - A shift count has the type of the value and must be below its width (R005).
   `<<` traps R002 when the result does not fit; `>>` keeps the sign of a signed value.
 - Constants compute in the same width (E706), `match` is complete when its arms

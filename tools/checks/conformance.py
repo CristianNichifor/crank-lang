@@ -37,6 +37,7 @@ DIRECT_REQUIRED = {
     "tests/pass/open-constructors.crk", "tests/pass/many-copies.crk",
     "tests/pass/catch-block.crk", "tests/trap/catch-block-overflow.crk",
     "tests/pass/return-void-call.crk", "tests/pass/closure-short-forms.crk",
+    "tests/pass/literal-context.crk", "tests/trap/shift-assign-overflow.crk",
     "tests/pass/small-integers-in-values.crk", "tests/pass/small-integers-in-nested-views.crk",
     "tests/pass/constant-tables-widths.crk", "tests/pass/c-bool-fields.crk", "tests/pass/constant-table-views.crk", "tests/pass/slab-str-elements.crk",
     "tests/pass/string-trigraphs.crk", "tests/pass/view-static-rebind.crk", "tests/pass/view-drop-handler-match.crk",

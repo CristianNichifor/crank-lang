@@ -5,17 +5,17 @@ rewrites whitespace, so it cannot change what the parser sees: lines are
 kept (the parser reads some line breaks), each line is indented four spaces
 per open bracket, runs of spaces collapse to one, a space follows `,` and
 `:` and surrounds `->`, assignments and binary operators (found in the
-syntax tree, so unary `-` is told from binary), none follows unary `-`
-or `!`, trailing whitespace goes, blank lines collapse to at most one and
+syntax tree, so unary `-` is told from binary), none follows unary `-`,
+`!` or `~`, trailing whitespace goes, blank lines collapse to at most one and
 the file ends with one newline.
 """
-from crank_lang.frontend.frontend import Fault, Node, Parser, lex
+from crank_lang.frontend.frontend import ASSIGNMENTS, Fault, Node, Parser, lex
 
 INDENT = "    "
 OPENERS = {"{": "}", "(": ")", "[": "]"}
 CLOSERS = {"}", ")", "]"}
 # Operators that get one space on each side.
-SPACED = {"->", "=", "+=", "-=", "*=", "/=", "==", "!="}
+SPACED = {"->", "==", "!=", *ASSIGNMENTS}
 
 
 def _significant_lines(tokens):
@@ -44,7 +44,7 @@ def _operator_roles(root):
             # A match range arm lowers to comparisons that carry the arm's
             # literal token, not an operator token; those are not spaced.
             if v.kind == "binary" and v.token.text == v.value: binary.add(v.token.start)
-            elif v.kind == "prefix" and v.token.text in {"-", "!"}: prefix.add(v.token.start)
+            elif v.kind == "prefix" and v.token.text in {"-", "!", "~"}: prefix.add(v.token.start)
             elif v.kind == "closure": closures.add(v.token.start)
             stack.extend(v.children)
             stack.extend(v.attrs.values())

@@ -671,7 +671,7 @@ class Interpreter:
         elif n.kind == "assign":
             dest = self.place(n.children[0]); before = copy.deepcopy(dest.get())
             value = self.expr(n.children[1])
-            if n.value != "=": value = self.binary(n.value[0], before, value, n)
+            if n.value != "=": value = self.binary(n.value[:-1], before, value, n)
             dest.set(copy.deepcopy(self.adapt(value, n.children[1].attrs["resolved"], n.children[0].attrs["resolved"], n)))
         elif n.kind == "return":
             value = self.expr(n.children[0]) if n.children else None

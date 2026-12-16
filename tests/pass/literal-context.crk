@@ -1,0 +1,65 @@
+// Arithmetic on literals takes the type of its context, ~ flips the bits of any width, and
+// every binary operator has an assignment form.
+const ALL: u64 = ~0
+const HIGH_NIBBLE: u8 = ~0x0F
+const STEP: i32 = 5
+
+type Sizes { wide: u64, low: u8 }
+
+fn same(x: u64) -> u64 { return x }
+fn flipped(comptime T: Type, x: T) -> T { return ~x }
+
+test "a literal takes the type of a cast, a field, an argument and an element" {
+    assert_eq(0xCBF43926 as u32, 3421780262)
+    assert_eq((1 << 40) as u64, 1099511627776)
+    assert_eq(-1 as i8 as i64, -1)
+    let made = Sizes { wide: 1 << 33, low: 0xF0 | 3 }
+    assert_eq(made.wide, 8589934592)
+    assert_eq(made.low, 243)
+    assert_eq(same((1 << 40) - 1), 1099511627775)
+    let row = [2]u64 { 1 << 50, 9 * 1000000000 }
+    assert_eq(row[0] + row[1], 1125908906842624)
+    let shifted: i64 = -5 / 2 - (1 << 35) % 7
+    assert_eq(shifted, -6)
+}
+
+test "a literal takes the type of the other side" {
+    let wide: u64 = 1 << 40
+    assert(wide > 1 << 39)
+    assert((1 << 41) + wide == 3298534883328)
+    assert_eq(1 << 4 | wide, 1099511627792)
+    assert_eq(wide >> STEP as u64, 34359738368)
+    assert_eq('a' + (1 + 2), 'd')
+}
+
+test "~ flips the bits of every width" {
+    assert_eq(ALL, 18446744073709551615)
+    assert_eq(HIGH_NIBBLE, 240)
+    assert_eq(~0 as u32, 4294967295)
+    assert_eq(~STEP, -6)
+    assert_eq(~-8, 7)
+    assert_eq(flipped(u16, 3), 65532)
+    assert_eq(flipped(i8, 127), -128)
+    let wide: u64 = 1 << 40 | 7
+    assert_eq(wide & ~(1 << 40), 7)
+}
+
+test "operators assign" {
+    mut bits: u32 = 0xF0
+    bits |= 1 << 9
+    bits &= ~0x30
+    bits ^= 0xFF
+    bits <<= 4
+    bits >>= 1
+    assert_eq(bits, 4600)
+    bits %= 1000
+    assert_eq(bits, 600)
+    mut row = [2]i16 { -8, 1 }
+    row[0] >>= 1
+    row[0] |= 1
+    row[1] <<= 14
+    assert_eq(row[0], -3)
+    assert_eq(row[1], 16384)
+}
+
+fn main() { print(0xCBF43926 as u32, same(1 << 40), ~STEP, HIGH_NIBBLE) }

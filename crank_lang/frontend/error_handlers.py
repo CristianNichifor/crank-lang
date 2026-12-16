@@ -104,7 +104,7 @@ def operands(node):
     """Operands node always evaluates, in order; [] when it evaluates none up front."""
     kind = node.kind
     if kind == "binary": return node.children[:1] if node.value in {"and", "or", "catch"} else node.children
-    if kind == "prefix": return node.children if node.value in {"try", "-", "!"} else []
+    if kind == "prefix": return node.children if node.value in {"try", "-", "!", "~"} else []
     if kind in {"cast", "member", "index", "slice", "array"}: return node.children
     if kind == "record": return list(node.attrs["fields"].values())
     if kind == "call":

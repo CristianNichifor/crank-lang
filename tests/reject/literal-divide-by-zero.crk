@@ -1,0 +1,4 @@
+// expect: E382
+fn main() {
+    print(1 / 0)
+}

@@ -1,0 +1,5 @@
+// expect: E382
+fn main() {
+    let x = 1 << 40
+    print(x)
+}

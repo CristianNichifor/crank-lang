@@ -150,7 +150,7 @@ def plan_call(source_types, parameters, records) -> tuple[Step, ...]:
 def plan_assignment(source_type: Ty, target_type: Ty,
                     operator: str = "=") -> tuple[Step, ...]:
     """Indices 0/1 mean destination/RHS; snapshot precedes any RHS effects."""
-    if operator not in {"=", "+=", "-=", "*=", "/=", "%="}:
+    if operator not in {"=", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<=", ">>="}:
         raise ValueError(f"Unsupported assignment operator: {operator!r}")
     steps = [Step(StepKind.MUTABLE_PLACE, 0, target_type, target_type),
              Step(StepKind.CAPTURE_ADDRESS, 0, target_type, target_type)]

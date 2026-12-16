@@ -364,17 +364,35 @@ BYTEBUF_INTRINSICS = BYTEBUF_MUTATION_INTRINSICS | BYTEBUF_INSPECTION_INTRINSICS
 INT_BINARY_INTRINSICS = frozenset({"int.wrapping_add", "int.wrapping_sub", "int.wrapping_mul", "int.rotate_left", "int.rotate_right",
                                    "int.wrapping_shift_left", "int.saturating_add", "int.saturating_sub", "int.saturating_mul",
                                    "int.floor_div", "int.floor_rem", "int.checked_add", "int.checked_sub", "int.checked_mul"})
+CONSTANT_OPERATORS = frozenset({"+", "-", "*", "/", "%", "&", "|", "^", "<<", ">>"})
+def combine_constants(op, a, b):
+    """The exact value of a op b, or None where the operation traps in every type."""
+    if op == "+": return a + b
+    if op == "-": return a - b
+    if op == "*": return a * b
+    if op == "&": return a & b
+    if op == "|": return a | b
+    if op == "^": return a ^ b
+    if op in {"<<", ">>"}: return None if not 0 <= b < 64 else a << b if op == "<<" else a >> b
+    if b == 0: return None
+    quotient = abs(a) // abs(b) * (1 if (a < 0) == (b < 0) else -1)
+    return quotient if op == "/" else a - b * quotient
 def constant_integer(n):
-    """The exact value of an integer literal expression built from + - * and negation, else None."""
+    """The exact value of an integer literal expression that has one in every type (so without ~), else None."""
     if n.kind == "literal": return n.value if type(n.value) is int else None
     if n.kind == "prefix" and n.value == "-":
         value = constant_integer(n.children[0])
         return None if value is None else -value
-    if n.kind == "binary" and n.value in {"+", "-", "*"}:
+    if n.kind == "binary" and n.value in CONSTANT_OPERATORS:
         a, b = (constant_integer(child) for child in n.children)
-        if a is None or b is None: return None
-        return a + b if n.value == "+" else a - b if n.value == "-" else a * b
+        return None if a is None or b is None else combine_constants(n.value, a, b)
     return None
+def literal_arithmetic(n, ty=None):
+    """Whether n is arithmetic on integer literals alone, which takes its type from where it stands.
+    A named constant has a type of its own and counts only where that is ty."""
+    if n.kind == "literal": return type(n.value) is int and n.attrs.get("constant_type") in (None, ty)
+    if n.kind == "prefix": return n.value in {"-", "~"} and literal_arithmetic(n.children[0], ty)
+    return n.kind == "binary" and n.value in CONSTANT_OPERATORS and all(literal_arithmetic(child, ty) for child in n.children)
 # Return number.Error!T, failing with Overflow where the exact result leaves the type.
 INT_CHECKED_INTRINSICS = frozenset({"int.checked_add", "int.checked_sub", "int.checked_mul"})
 # Return a checker-owned record per unsigned type: int.Carry(T) {value, carry}, int.Wide(T) {low, high}.
@@ -702,15 +720,15 @@ def expression_children(node):
     yield from node.attrs.get("fields", {}).values()
 
 
-_PATTERN = re.compile(r'''(?P<space>[ \t\r]+)|(?P<comment>//[^\n]*)|(?P<nl>\n)|(?P<number>0[xXbB]\w*|\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|'(?:[ -&(-\[\]-~]|\\[nrt0\\']|\\x[0-9A-Fa-f]{2})')|(?P<string>"(?:\\.|[^"\\\n])*")|(?P<id>[A-Za-z_][A-Za-z_0-9]*)|(?P<op>->|==|!=|<=|>=|\+=|-=|\*=|/=|<<|>>|\.\.|[{}()\[\],:;.+=*/%<>!&|^\-])|(?P<bad>'(?:\\.|[^'\\\n])*'|.)''')
+_PATTERN = re.compile(r'''(?P<space>[ \t\r]+)|(?P<comment>//[^\n]*)|(?P<nl>\n)|(?P<number>0[xXbB]\w*|\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|'(?:[ -&(-\[\]-~]|\\[nrt0\\']|\\x[0-9A-Fa-f]{2})')|(?P<string>"(?:\\.|[^"\\\n])*")|(?P<id>[A-Za-z_][A-Za-z_0-9]*)|(?P<op>->|==|!=|<=|>=|\+=|-=|\*=|/=|%=|&=|\|=|\^=|<<=|>>=|<<|>>|\.\.|[{}()\[\],:;.+=*/%<>!&|^~\-])|(?P<bad>'(?:\\.|[^'\\\n])*'|.)''')
 
 # Spellings the parser matches by SymbolId. Every symbol table starts with
 # them in this order, so their ids are the same in every parse. Each must lex
 # as exactly one "id" or "op" token; other token kinds carry NO_SYMBOL.
 _FIXED_SPELLINGS = (
-    "->", "==", "!=", "<=", ">=", "+=", "-=", "*=", "/=", "<<", ">>", "..",
+    "->", "==", "!=", "<=", ">=", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<=", ">>=", "<<", ">>", "..",
     "{", "}", "(", ")", "[", "]", ",", ":", ";", ".", "+", "=", "*", "/", "%",
-    "<", ">", "!", "&", "|", "^", "-",
+    "<", ">", "!", "&", "|", "^", "~", "-",
     "and", "as", "borrow", "break", "catch", "comptime", "context", "continue",
     "else", "enum", "export", "extern", "false", "fn", "for", "if", "import",
     "in", "keypolicy", "let", "module", "move", "mut", "or", "private", "ref",
@@ -726,7 +744,7 @@ _KIND_BY_FIRST = dict.fromkeys(" \t\r", "space")
 _KIND_BY_FIRST["\n"] = "nl"
 _KIND_BY_FIRST.update(dict.fromkeys("0123456789", "number"))
 _KIND_BY_FIRST.update(dict.fromkeys("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_", "id"))
-_KIND_BY_FIRST.update(dict.fromkeys("{}()[],:;.+=*%<>!&|^-", "op"))
+_KIND_BY_FIRST.update(dict.fromkeys("{}()[],:;.+=*%<>!&|^~-", "op"))
 
 
 _BYTE_ESCAPES = {"n": 10, "r": 13, "t": 9, "0": 0, "\\": 92, "'": 39}
@@ -877,6 +895,8 @@ def _evaluate_constant(node, ty, values, evaluate):
         # A minus and its literal are one number: the lowest value of a type has no positive counterpart.
         value = -(operand.value if operand.kind == "literal" and type(operand.value) is int
                   else _evaluate_constant(operand, ty, values, evaluate))
+    elif kind == "prefix" and node.value == "~" and ty.name in INTEGER_RANGES:
+        value = sum(INTEGER_RANGES[ty.name]) - _evaluate_constant(node.children[0], ty, values, evaluate)
     elif kind == "binary" and len(node.children) == 2:
         left = _evaluate_constant(node.children[0], ty, values, evaluate)
         right = _evaluate_constant(node.children[1], ty, values, evaluate)
@@ -1065,7 +1085,7 @@ WRITTEN_OUT_LIMIT = 64
 def repeatable(node):
     """True when evaluating node again gives the same value and does nothing else, as far as syntax tells."""
     if node.kind in {"literal", "name"}: return True
-    if node.kind == "prefix" and node.value not in {"-", "!"} or node.kind == "binary" and node.value == "catch": return False
+    if node.kind == "prefix" and node.value not in {"-", "!", "~"} or node.kind == "binary" and node.value == "catch": return False
     # The checker decides which calls only build a value.
     if node.kind not in {"prefix", "binary", "cast", "member", "index", "record", "array", "call"}: return False
     return all(map(repeatable, node.children)) and all(map(repeatable, node.attrs.get("fields", {}).values()))
@@ -1304,6 +1324,10 @@ def internal_name_token(source, tokens):
 
 # Words that start a statement leaving a block; each may follow catch directly.
 LEAVING = frozenset({"fail", "return", "break", "continue"})
+
+
+# An assignment operator is one of these or the operator in front of its =.
+ASSIGNMENTS = frozenset({"=", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<=", ">>="})
 
 
 class Parser:
@@ -1827,7 +1851,7 @@ class Parser:
             n = Node("defer", t, children=[self.expr()])
         else:
             lhs = self.expr()
-            if self.t.text in {"=", "+=", "-=", "*=", "/="}:
+            if self.t.text in ASSIGNMENTS:
                 op = self.take()
                 n = Node("assign", op, op.text, [lhs, self.expr()])
             else: n = Node("expr", t, children=[lhs])
@@ -2029,7 +2053,7 @@ class Parser:
             if any(0xd800 <= ord(c) <= 0xdfff for c in value): raise Fault("E001","Strings must contain valid Unicode scalar values",t)
             n = Node("literal", t, value)
         elif text == "true" or text == "false": n = Node("literal", t, text == "true")
-        elif text in {"-", "!", "try", "mut", "move"} or (text == "ref" and self.t.kind == "id" and self.t.text not in {"and", "or", "catch", "as"}):
+        elif text in {"-", "!", "~", "try", "mut", "move"} or (text == "ref" and self.t.kind == "id" and self.t.text not in {"and", "or", "catch", "as"}):
             n = Node("prefix", t, text, [self.expr(13, record)])
         elif text == "(":
             n = self.expr(); self.expect(")")
@@ -2851,31 +2875,62 @@ class Checker(ViewTypes):
                    or self.printable(field.attrs["type"], visiting)
                    for field in declaration.children)
     def typed_constant(self, n, want):
-        """Type a + - * expression over integer literals by its context, else None.
-
-        Without this the literals default to i32, so an i64 or u64 constant
-        expression fails as an i32 literal range error instead of E382."""
-        if (want is None or want.name not in INTEGER_RANGES or is_token(want) or want.elem is not None
-                or n.kind != "binary" or n.value not in {"+", "-", "*"}):
-            return None
-        exact = constant_integer(n)
-        if exact is None: return None
-        low, high = INTEGER_RANGES[want.name]
-        if not low <= exact <= high:
-            self.fail("E382", f"Constant {n.value} overflows {want} and always traps", n,
-                      f"The exact result {exact} is outside {low}..{high}; use int.wrapping_{ {'+': 'add', '-': 'sub', '*': 'mul'}[n.value]} for modular arithmetic.")
-        def resolve(node):
-            if node.kind == "prefix" and node.children[0].kind == "literal":
-                node.attrs["resolved"] = node.children[0].attrs["resolved"] = want
-                return
-            # Every intermediate is a sub-range of the checked operands only if it fits too.
-            value = constant_integer(node)
-            if not low <= value <= high:
-                self.fail("E382", f"Constant {node.value} overflows {want} and always traps", node)
-            node.attrs["resolved"] = want
-            for child in node.children: resolve(child)
-        resolve(n)
+        """Type arithmetic on integer literals by its context, else None. A literal alone is left to expect_type."""
+        if n.kind not in {"binary", "prefix"} or want is None: return None
+        return self.constant_as(n, want)
+    def constant_as(self, n, want):
+        """Give a literal, or arithmetic on literals, the integer type want and check its range, else None."""
+        if want.name not in INTEGER_RANGES or is_token(want) or want.elem is not None or want.size is not None or not literal_arithmetic(n, want): return None
+        self.constant_value(n, want)
         return want
+    def constant_value(self, n, ty):
+        """The exact value of literal arithmetic whose every step is done in ty; E382 for a step that would trap."""
+        low, high = INTEGER_RANGES[ty.name]
+        n.attrs["resolved"] = ty
+        if n.kind == "literal":
+            if not low <= n.value <= high: self.fail("E103", f"Literal {n.value} is outside the range of {ty}", n)
+            return n.value
+        if n.kind == "prefix":
+            operand = n.children[0]
+            if n.value == "~":
+                self.constant_value(operand, ty)
+                return self.complement(n, ty)
+            # A minus and its literal are one number: the lowest value of a type has no positive counterpart.
+            if operand.kind == "literal":
+                operand.attrs["resolved"], exact = ty, -operand.value
+                if not low <= exact <= high: self.fail("E103", f"Literal {exact} is outside the range of {ty}", n)
+                return exact
+            exact = -self.constant_value(operand, ty)
+        else:
+            a, b = (self.constant_value(child, ty) for child in n.children)
+            if n.value in {"<<", ">>"} and not 0 <= b < INTEGER_TYPES[ty.name].bits:
+                self.fail("E382", f"A shift of {ty} by {b} always traps", n, f"The count must be in 0..{INTEGER_TYPES[ty.name].bits - 1}."
+                          + (" A literal that meets no other type is an i32; write 1 as u64 for a wider one." if ty == INT else ""))
+            if n.value in {"/", "%"} and b == 0: self.fail("E382", f"{n.value} by zero always traps", n)
+            exact = combine_constants(n.value, a, b)
+        if not low <= exact <= high:
+            wrapping = {"+": "add", "-": "sub", "*": "mul", "<<": "shift_left"}.get(n.value if n.kind == "binary" else None)
+            self.fail("E382", f"Constant {n.value} overflows {ty} and always traps", n,
+                      f"The exact result {exact} is outside {low}..{high}; "
+                      + (f"use int.wrapping_{wrapping} for modular arithmetic." if wrapping else "use a wider type."))
+        return exact
+    def complement(self, n, ty):
+        """Rewrite ~x to x ^ m, where m has every bit set, or to the number that it is; no later pass knows ~."""
+        operand = n.children[0]
+        low, high = INTEGER_RANGES[ty.name]
+        mask = high if low == 0 else -1
+        value = constant_integer(operand)
+        if value is not None and value ^ mask >= 0:
+            n.kind, n.value, n.children = "literal", value ^ mask, []
+            n.attrs["constant_type"] = ty
+            return n.value
+        bits = Node("literal", n.token, abs(mask), attrs={"resolved": ty, "constant_type": ty})
+        if mask < 0: bits = Node("prefix", n.token, "-", [bits], {"resolved": ty})
+        n.kind, n.value, n.children = "binary", "^", [operand, bits]
+        return None if value is None else value ^ mask
+    def check_as(self, want, node):
+        """Check an expression that has to be a want."""
+        self.expect_type(want, self.typed_constant(node, want) or self.expr(node), node)
     def literal_view(self, node):
         """Rewrite a string literal to view("..."), where a []u8 is expected."""
         node.children = [Node("name", node.token, "view"), Node("literal", node.token, node.value)]
@@ -3607,7 +3662,7 @@ class Checker(ViewTypes):
             # Ownership admits only field places; every engine destroys the old owner first.
             if owns(ty, self.records): n.attrs["replaces_owner"] = True
             self.expect_data(ty, right)
-            self.expect_type(ty, self.typed_constant(right, ty) or self.expr(right), right)
+            self.check_as(ty, right)
             if left.kind == "name" and self.view_record(ty):
                 # Checking the value is what records the storage its views borrow.
                 binding = self.lookup(left.value, left)
@@ -3619,6 +3674,7 @@ class Checker(ViewTypes):
                           "Copy the elements into owned storage inside the unsafe block.")
             if n.value != "=": self.number_operand(ty, n, n.value)
             if n.value != "=" and ty.name not in NUMBERS and ty.name not in self.generics: self.fail("E103", "Compound assignment requires numeric operands", n)
+            if n.value[:-1] in {"&", "|", "^", "<<", ">>", "%"} and ty.name.startswith("f"): self.fail("E103", "Operator requires integer operands", n)
         elif n.kind == "return":
             if n.children: self.expect_data(self.ret, n.children[0])
             got = (self.typed_constant(n.children[0], self.ret.elem if self.ret.name == "error" else self.ret)
@@ -3784,7 +3840,7 @@ class Checker(ViewTypes):
                                                 "Remove the unsafe marker so it never overstates what the block does."))
         elif n.kind == "with":
             if n.value not in self.contexts: self.fail("E140", f"Unknown context {n.value}", n)
-            self.expect_type(Ty(n.value), self.expr(n.children[0]), n.children[0])
+            self.check_as(Ty(n.value), n.children[0])
             self.caps.append(n.value); self.block(n.attrs["body"]); self.caps.pop()
         elif n.kind in {"break", "continue"}:
             if not self.loop: self.fail("E106", f"{n.kind} outside a loop", n)
@@ -3917,7 +3973,7 @@ class Checker(ViewTypes):
                           f"Found {len(n.children)} values for {ty}; {{ repeat value }} fills the whole array with one value." if n.children else "")
             for item in n.children:
                 self.expect_data(ty.elem, item)
-                self.expect_type(ty.elem, self.expr(item), item)
+                self.check_as(ty.elem, item)
             if repeated and n.children:
                 if self.owns_value(ty.elem): self.fail("E160", f"repeat copies its value, but {self.type_display(ty.elem)} owns storage", n.children[0])
                 self.check_repeated(n.children[0])
@@ -3926,7 +3982,7 @@ class Checker(ViewTypes):
         if k == "variant":
             ty = n.attrs["type"]; declaration = self.records[ty.name]
             payload = declaration.children[n.attrs["tag"]-1].attrs["type"]
-            if payload != VOID: self.expect_type(payload,self.expr(n.children[0]),n.children[0])
+            if payload != VOID: self.check_as(payload, n.children[0])
             return ty
         if k == "record":
             if "open_data" in n.attrs: self.refuse_open(n)
@@ -3947,7 +4003,7 @@ class Checker(ViewTypes):
             if set(fields) != expected: self.fail("E103", f"Expected fields {', '.join(sorted(expected))}", n)
             for f in decl.children:
                 self.expect_data(f.attrs["type"], fields[f.value])
-                self.expect_type(f.attrs["type"], self.expr(fields[f.value]), fields[f.value])
+                self.check_as(f.attrs["type"], fields[f.value])
             if self.index_sink is not None:
                 for f in decl.children: self.index_sink.initializer(n.token, f.value, f, f.attrs["type"], fields[f.value].token)
             sources = set()
@@ -4056,7 +4112,7 @@ class Checker(ViewTypes):
                 self.pointer_operand += 1
                 try: source = self.value_expr(n.children[0])
                 finally: self.pointer_operand -= 1
-            else: source = self.value_expr(n.children[0])
+            else: source = self.constant_as(n.children[0], target) or self.value_expr(n.children[0])
             if pointer_like(source) and pointer_like(target) and (
                     (source.name in RAW_POINTER_TYPES) != (target.name in RAW_POINTER_TYPES)):
                 self.fail("E377", f"Cannot cast {source} to {target}: pointers and functions do not convert", n,
@@ -4106,12 +4162,19 @@ class Checker(ViewTypes):
             self.number_operand(ty, n, n.value)
             if n.value == "!": self.expect_type(BOOL, ty, n); return BOOL
             if ty.name not in NUMBERS and ty.name not in self.generics: self.fail("E103", "Negation requires a number", n)
+            if n.value == "~":
+                if ty.name.startswith("f"): self.fail("E103", "Operator requires integer operands", n)
+                if ty.name in INTEGER_RANGES: self.complement(n, ty)
             return ty
         if k == "binary":
             a, b = n.children
-            at = self.expr(a)
-            if n.value == "catch" or n.value in {"==", "!="} and "open_data" in b.attrs: self.expect_data(at, b)
-            bt = self.expr(b)
+            # Arithmetic on literals takes the type of the other side.
+            waiting = n.value not in {"catch", "and", "or"} and a.kind in {"binary", "prefix"} and literal_arithmetic(a) and not literal_arithmetic(b)
+            if waiting: bt = self.expr(b); at = self.typed_constant(a, bt.elem if bt.name == "ref" else bt) or self.expr(a)
+            else:
+                at = self.expr(a)
+                if n.value == "catch" or n.value in {"==", "!="} and "open_data" in b.attrs: self.expect_data(at, b)
+                bt = n.value not in {"catch", "and", "or"} and not literal_arithmetic(a) and self.typed_constant(b, at.elem if at.name == "ref" else at) or self.expr(b)
             if n.value != "catch":
                 at = self.read_through(a, at); bt = self.read_through(b, bt)
                 if n.value in {"==", "!="}:
@@ -4153,12 +4216,7 @@ class Checker(ViewTypes):
             if at.name not in NUMBERS and at.name not in self.generics: self.fail("E103", "Arithmetic requires numeric operands", n)
             if n.value in {"&", "|", "^", "<<", ">>", "%"} and at.name.startswith("f"):
                 self.fail("E103", "Operator requires integer operands", n)
-            if n.value in {"+", "-", "*"} and at.name in FIXED_WIDTH_INTEGERS:
-                exact = constant_integer(n)
-                low, high = INTEGER_TYPES[at.name].low, INTEGER_TYPES[at.name].high
-                if exact is not None and not low <= exact <= high:
-                    self.fail("E382", f"Constant {n.value} overflows {at} and always traps", n,
-                              f"The exact result {exact} is outside {low}..{high}; use int.wrapping_{ {'+': 'add', '-': 'sub', '*': 'mul'}[n.value]} for modular arithmetic.")
+            if at.name in INTEGER_RANGES and literal_arithmetic(n, at): self.constant_value(n, at)
             return at
         self.fail("E199", f"Unsupported expression {k}", n)
     def check_ptr_operation(self, n, operation, args):
@@ -4241,7 +4299,7 @@ class Checker(ViewTypes):
         if len(args) != len(ty.args): self.fail("E108", f"{n.children[0].value} expects {len(ty.args)} arguments, found {len(args)}", n)
         for want, arg in zip(ty.args, args):
             self.expect_data(want, arg)
-            self.expect_type(want, self.expr(arg), arg)
+            self.check_as(want, arg)
         n.attrs["indirect"] = True
         return ty.elem
     def check_ptr_offset(self, n, args):
@@ -4341,7 +4399,7 @@ class Checker(ViewTypes):
         if not plain_pointee(ty):
             self.fail("E370", f"ptr.from_address cannot address {ty}", args[0],
                       "A raw pointer addresses Opaque or plain data: integers, floats, bool, fixed arrays of plain data, or another pointer.")
-        self.expect_type(Ty("usize"), self.expr(args[1]), args[1])
+        self.check_as(Ty("usize"), args[1])
         n.kind, n.value, n.children = "cast", None, [args[1]]
         n.attrs = {"type": Ty("MutPtr", args=(ty,)), "raw_address": True, "device_address": True}
         return self.expr(n)
@@ -4376,7 +4434,7 @@ class Checker(ViewTypes):
         zero = Node("cast", token, None, [Node("literal", token, 0)], {"type": usize})
         divisor = Node("binary", token, "-", [address(), address()], {})
         if write:
-            self.expect_type(pointee, self.expr(args[1]), args[1])
+            self.check_as(pointee, args[1])
             value = Node("cast", token, None, [args[1]], {"type": usize})
             ignored = Node("binary", token, "*", [value, Node("cast", token, None, [Node("literal", token, 0)], {"type": usize})], {})
             divisor = Node("binary", token, "+", [divisor, ignored], {})
@@ -4409,7 +4467,7 @@ class Checker(ViewTypes):
             self.fail("E370", f"ptr.{operation} cannot access {pointee}", n,
                       "Reads and writes access plain scalars; Opaque has no size.")
         if operation == "write":
-            self.expect_type(pointee, self.expr(args[1]), args[1])
+            self.check_as(pointee, args[1])
         token = n.token
         address = Node("cast", token, None, [args[0]], {"type": Ty("usize"), "raw_address": True})
         one = Node("cast", token, None, [Node("literal", token, 1)], {"type": Ty("usize")})
@@ -4537,7 +4595,7 @@ class Checker(ViewTypes):
                 self.fail("E122", "clone requires a buffer of copyable elements", args[1])
             return Ty("error", ty)
         count = args[at + 1]
-        self.expect_type(Ty("usize"), self.expr(count), count)
+        self.check_as(Ty("usize"), count)
         if name == "bytebuf_with_capacity": return Ty("error", BYTEBUF)
         if name == "buffer_fill":
             element = self.expr(args[2])
@@ -4687,10 +4745,10 @@ class Checker(ViewTypes):
                 self.fail("E140", "read_stdin requires using IO or a with IO block", n)
             if len(args) != arity: self.fail("E108", f"{name} expects {arity} arguments", n)
             self.allocation_authority(args[0])
-            if name == "allocator_read_file": self.expect_type(Ty("i32"), self.expr(args[1]), args[1])
+            if name == "allocator_read_file": self.check_as(Ty("i32"), args[1])
             if not causes: return Ty("error", Ty("buffer", Ty("u8")))
             error = self.expr(causes[0])
-            self.expect_type(error, self.expr(causes[1]), causes[1])
+            self.check_as(error, causes[1])
             if not all(cause.kind == "variant" or "enum_constructor" in cause.attrs for cause in causes) or not self.records[error.name].attrs.get("error_enum"):
                 self.fail("E103", f"{name} expects two error enum constructors", causes[0])
             return Ty("error", Ty("buffer", Ty("u8")), error)
@@ -4701,7 +4759,7 @@ class Checker(ViewTypes):
                 self.allocation_authority(args[0])
                 if args[0].attrs["allocator_provider_type"].name != "SystemAllocator":
                     self.fail("E172", "An arena takes its block from the system allocator", args[0], form)
-                self.expect_type(Ty("usize"), self.expr(args[1]), args[1])
+                self.check_as(Ty("usize"), args[1])
                 return Ty("error", Ty("Arena"))
             if name in ARENA_FORMS.values():
                 self.fail("E204", f"{name} is not a function", n, f"Write {_ALLOCATING_CALLS[ALLOCATOR_NAMES[name]]}.")
@@ -4713,7 +4771,7 @@ class Checker(ViewTypes):
                     self.fail("E375", "arena_from_address requires lexical unsafe", n)
                 self.unsafe_operations += 1
                 if len(args) != 2: self.fail("E108", "arena_from_address expects a base address and a byte count", n)
-                for arg in args: self.expect_type(Ty("usize"), self.expr(arg), arg)
+                for arg in args: self.check_as(Ty("usize"), arg)
                 return Ty("error", Ty("Arena"))
             if name == "arena_from_slice":
                 if len(args) != 1: self.fail("E108", "arena_from_slice expects one mutable fixed byte array", n)
@@ -4779,7 +4837,7 @@ class Checker(ViewTypes):
             if name == "slab_clear":
                 return VOID
             self.expect_data(ty.elem, args[1])
-            self.expect_type(ty.elem, self.expr(args[1]), args[1])
+            self.check_as(ty.elem, args[1])
             return Ty("error", id_type(ty.elem))
         if name == "id_index":
             if len(args) != 1:
@@ -4832,16 +4890,16 @@ class Checker(ViewTypes):
                 return Ty("error", VOID)
             expected = ty.elem if name == "buffer_push" else Ty("usize")
             self.expect_data(expected, argument)
-            self.expect_type(expected, self.expr(argument), argument)
+            self.check_as(expected, argument)
             self.mark_settled_read(argument, expected, self.shared_roots(place))
             if name == "buffer_swap":
-                self.expect_type(Ty("usize"), self.expr(args[2]), args[2])
+                self.check_as(Ty("usize"), args[2])
                 self.mark_settled_read(args[2], Ty("usize"), self.shared_roots(place))
                 return VOID
             if name in BUFFER_INDEXED_MUTATION_INTRINSICS:
                 if name == "buffer_replace":
                     self.expect_data(ty.elem, args[2])
-                    self.expect_type(ty.elem, self.expr(args[2]), args[2])
+                    self.check_as(ty.elem, args[2])
                     self.mark_settled_read(args[2], ty.elem, self.shared_roots(place))
                 return ty.elem
             return Ty("error", VOID)
@@ -4850,7 +4908,7 @@ class Checker(ViewTypes):
             self.read_into_view(name, args[0])
             lent = self.shared_roots(args[0].children[0])
             for position in args[1:]:
-                self.expect_type(Ty("usize"), self.expr(position), position)
+                self.check_as(Ty("usize"), position)
                 self.mark_settled_read(position, Ty("usize"), lent)
             return VOID
         if name == "identity_token":
@@ -4910,7 +4968,7 @@ class Checker(ViewTypes):
             ty = self.value_expr(args[0])
             if ty.name not in {"u32", "u64"}:
                 self.fail("E380", f"{name} is not defined for {ty}", args[0], "It accepts u32, u64.")
-            self.expect_type(ty, self.value_expr(args[1]), args[1])
+            self.check_as(ty, args[1])
             if name == "int.add_carry": self.expect_type(BOOL, self.value_expr(args[2]), args[2])
             return self.wide_record("Carry" if name == "int.add_carry" else "Wide", ty)
         if name in NUMERIC_INTRINSICS:
@@ -4920,7 +4978,7 @@ class Checker(ViewTypes):
             self.number_operand(ty, args[0], name)
             if ty.name in self.generics and name not in FLOAT_INTRINSICS:
                 # Checked again for each concrete type.
-                for arg in args[1:]: self.expect_type(ty, self.value_expr(arg), arg)
+                for arg in args[1:]: self.check_as(ty, arg)
                 return Ty("error", ty) if name in INT_CHECKED_INTRINSICS else ty
             domain = {"f32", "f64"} if name in FLOAT_INTRINSICS else LANGUAGE_INTEGERS
             if ty.name not in domain:
@@ -4928,7 +4986,7 @@ class Checker(ViewTypes):
                           f"It accepts {', '.join(sorted(domain))}.")
             if name == "int.byte_swap" and INTEGER_TYPES[ty.name].bits == 8:
                 self.fail("E380", f"{name} of {ty} would do nothing", args[0], "It swaps the bytes of a type of 16 bits or more.")
-            for arg in args[1:]: self.expect_type(ty, self.value_expr(arg), arg)
+            for arg in args[1:]: self.check_as(ty, arg)
             if name in TRAPPING_NUMERIC_INTRINSICS:
                 operand = args[1]
                 constant = operand.value if operand.kind == "literal" and type(operand.value) is int else (
@@ -4945,7 +5003,7 @@ class Checker(ViewTypes):
             # The IEEE 754 bit pattern, unchanged; NaN payloads are kept.
             source, bits = ("f64", "u64") if name == "f64_to_bits" else ("f32", "u32")
             if len(args) != 1: self.fail("E108", f"{name} expects one {source} operand", n)
-            self.expect_type(Ty(source), self.value_expr(args[0]), args[0])
+            self.check_as(Ty(source), args[0])
             return Ty(bits)
         if name in {"load_le", "store_le"}:
             # The primitives of core:bytes read and write: the bytes, the type, the offset, and the value to write.
@@ -4963,7 +5021,7 @@ class Checker(ViewTypes):
             elif self.value_expr(args[0]) != Ty("slice", Ty("u8")):
                 self.fail("E108", f"{name} expects a []u8 slice", args[0])
             for arg, want in zip(args[2:], (Ty("usize"), Ty(target))):
-                self.expect_type(want, self.value_expr(arg), arg)
+                self.check_as(want, arg)
                 if lent is not None: self.mark_settled_read(arg, want, lent)
             return VOID if name == "store_le" else Ty(target)
         if name in {"print", "assert", "assert_eq", "fail", "sqrt"}:
@@ -5177,14 +5235,14 @@ class Checker(ViewTypes):
         if len(args) != arity: self.fail("E108", f"{name} expects {arity} argument{'s' if arity != 1 else ''}", n)
         if name == "host_stdin_read": return self.read_into_view(name, args[0])
         if name in {"host_file_read", "host_file_read_at", "host_dir_list"}:
-            self.expect_type(Ty("i32"), self.expr(args[0]), args[0])
-            if name == "host_file_read_at": self.expect_type(Ty("u64"), self.expr(args[2]), args[2])
+            self.check_as(Ty("i32"), args[0])
+            if name == "host_file_read_at": self.check_as(Ty("u64"), args[2])
             return self.read_into_view(name, args[1])
         # The places of the []u8 arguments; the others are i32.
         texts = {"host_path_open": {0}, "host_dir_rename": {1, 2}}.get(name, {1})
         for index, arg in enumerate(args):
             if index in texts: self.expect_type(Ty("slice", Ty("u8")), self.expr(arg, readonly_slice=True), arg)
-            else: self.expect_type(Ty("i32"), self.expr(arg), arg)
+            else: self.check_as(Ty("i32"), arg)
         return Ty("i32")
     def read_into_view(self, name, target):
         if target.kind != "prefix" or target.value != "mut":
@@ -5330,7 +5388,7 @@ class Checker(ViewTypes):
             if name == "bytebuf_append_slice":
                 self.expect_type(Ty("slice", Ty("u8")), self.expr(argument, readonly_slice=True), argument)
             else:
-                self.expect_type(usize, self.expr(argument), argument)
+                self.check_as(usize, argument)
                 self.mark_settled_read(argument, usize, self.shared_roots(place))
             return Ty("error", VOID)
         readonly = name in BYTEBUF_INSPECTION_INTRINSICS
