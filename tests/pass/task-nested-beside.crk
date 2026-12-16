@@ -1,0 +1,28 @@
+// A lone task that opens a scope of its own runs beside the code after its spawn, which reads the same values.
+error Error { include task.Error }
+
+fn spun(values: []i64, rounds: i64) -> i64 {
+    mut sum: i64 = 0
+    for i in 0..rounds { sum = (sum * 31 + values[(i % 4) as usize] + i) % 1000003 }
+    return sum
+}
+
+fn halves(values: []i64, rounds: i64, executor: task.Executor) -> Error!i64 {
+    mut total: i64 = 0
+    try task_scope inner = task.scope(executor, task.Policy.join_all) {
+        let a = try spawn inner, spun(values, rounds)
+        let b = try spawn inner, spun(values, rounds + 1)
+        total = try task.join(move a) + try task.join(move b)
+    }
+    return total
+}
+
+fn main(host: Host) -> Error!void {
+    let executor = task.parallel(host)
+    let values = [4]i64 { 3, 1, 4, 1 }
+    try task_scope outer = task.scope(executor, task.Policy.join_all) {
+        let a = try spawn outer, halves(values[0..], 2000, executor)
+        let side = spun(values[0..], 3000)
+        print(try task.join(move a), side)
+    }
+}

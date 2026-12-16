@@ -61,8 +61,7 @@ class TaskFacts:
 
     def of(self, function):
         from crank_lang.frontend.task_forms import TASK_SUBMIT_COST
-        return {"safe": self._tasks.task_safe(function, set()),
-                "cost": min(self._tasks.static_cost(function), TASK_SUBMIT_COST)}
+        return {"cost": min(self._tasks.static_cost(function), TASK_SUBMIT_COST)}
 
 
 class ModuleFacts:
@@ -133,8 +132,7 @@ class ModuleFacts:
                 "host": sorted(uses), "host_through_arguments": sorted(every - uses)}
 
     def _task(self, name):
-        facts = self.tasks[name]
-        return {**facts, "safe": facts["safe"] and why_on_caller((name,), self.drops, {}) is None}
+        return {"safe": why_on_caller((name,), self.drops, {}) is None, **self.tasks[name]}
 
     def _emit(self, name):
         from crank_lang.backends.c.backend import CBackend

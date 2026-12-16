@@ -1,0 +1,76 @@
+// Tasks that open scopes of their own, build the buffer they return, or add to a place of the caller.
+import "base:mem"
+error Error { include task.Error, include mem.Error, Unsorted = "unsorted" }
+
+fn merge(values: mut []i64, middle: usize) -> Error!void {
+    mut heap = system_allocator()
+    mut sorted = try buffer_reserve(i64, mut heap, values.len)
+    mut left: usize = 0
+    mut right = middle
+    while left < middle or right < values.len {
+        if right >= values.len or (left < middle and values[left] <= values[right]) {
+            try buffer_push(mut sorted, values[left])
+            left += 1
+        } else {
+            try buffer_push(mut sorted, values[right])
+            right += 1
+        }
+    }
+    for i in 0..values.len { values[i] = sorted[i] }
+}
+
+fn sort_halves(low: mut []i64, high: mut []i64, depth: i64, executor: task.Executor) -> Error!void {
+    try task_scope halves = task.scope(executor, task.Policy.join_all) {
+        let a = try spawn halves, sort(mut low, depth, executor)
+        let b = try spawn halves, sort(mut high, depth, executor)
+    }
+}
+
+fn sort(values: mut []i64, depth: i64, executor: task.Executor) -> Error!void {
+    if values.len < 2 { return }
+    let middle = values.len / 2
+    if depth == 0 {
+        try sort(mut values[0..middle], 0, executor)
+        try sort(mut values[middle..values.len], 0, executor)
+    } else { try sort_halves(mut values[0..middle], mut values[middle..values.len], depth - 1, executor) }
+    try merge(mut values, middle)
+}
+
+fn built(size: usize, value: u8) -> Error!Buffer(u8) {
+    mut heap = system_allocator()
+    mut bytes = try buffer_reserve(u8, mut heap, size)
+    for i in 0..size { try buffer_push(mut bytes, value) }
+    return move bytes
+}
+
+fn add(bytes: []u8, sum: mut u64) {
+    for byte in bytes { sum += byte as u64 }
+}
+
+fn work(host: ref Host) -> Error!void {
+    mut heap = system_allocator()
+    let executor = task.parallel(host)
+    mut values = try buffer_fill(mut heap, 300, 0 as i64)
+    for i in 0..values.len { values[i] = ((i * 7919) % 1009) as i64 }
+    try sort(mut values[0..300], 3, executor)
+    for i in 1..values.len { if values[i - 1] > values[i] { fail Error.Unsorted } }
+    print(values[0], values[299])
+    try task_scope tasks = task.scope(executor, task.Policy.join_all) {
+        let a = try spawn tasks, built(100, 1)
+        let b = try spawn tasks, built(200, 2)
+        let first = try task.join(move a)
+        let second = try task.join(move b)
+        mut low: u64 = 0
+        mut high: u64 = 0
+        let c = try spawn tasks, add(first[0..], mut low)
+        let d = try spawn tasks, add(second[0..], mut high)
+        try task.join(move c)
+        try task.join(move d)
+        print(first.len, second.len, low, high)
+    }
+}
+
+fn main(host: Host) {
+    work(ref host) catch |e| print(error_message(e))
+    print("live", live_allocations())
+}

@@ -3070,7 +3070,8 @@ try task_scope tasks = task.scope(task.sequential(), task.Policy.fail_fast) {
   pending ones. A task runs beside others only when the compiler knows everything that
   it reaches: computation, and storage from the system heap or an allocator it was
   given. A task stays on the caller, at its spawn, when it may print, use the host, open
-  an arena or a scope of its own, or have another effect a second task can see. That
+  an arena of its own, or have another effect a second task can see. A task may open
+  scopes of its own, and their tasks use the same threads. That
   counts also when the source does not show the call: a trait method, the methods of a
   `for` loop, a generic function, a closure or a `Drop` body. A call of a function that only
   the running program knows keeps the task on the caller too. So does `fail_fast` when it

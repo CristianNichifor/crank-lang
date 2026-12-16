@@ -2387,7 +2387,7 @@ class CBackend(NativeBoundsFacts):
     def task_spawn(self, n):
         """A spawn a threaded native build (UNI_THREADS) submits to the pool; elsewhere a direct call.
 
-        Its callee makes no observable effect (task_forms.parallel_safe): it may allocate from the
+        Its callee makes no observable effect (semantics/drop_calls.why_on_caller): it may allocate from the
         system heap and return an owned value, so the result is the same on any thread. A read-only
         or mut parameter, such as a capture of a closure specialisation, travels as a pointer into
         the caller's frame, which outlives the task. The frame lives in the caller's block, which waits for

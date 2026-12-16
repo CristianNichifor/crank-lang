@@ -31,6 +31,8 @@ ELEMENTS = ROOT / "tests" / "pass" / "task-elements.crk"
 ARENA_RACE = ROOT / "tests" / "reject" / "spawn-release-block.crk"
 OWNER_RESULTS = ROOT / "tests" / "pass" / "task-owner-results.crk"
 HIDDEN = ROOT / "tests" / "pass" / "task-hidden-calls.crk"
+NESTED = ROOT / "tests" / "pass" / "task-nested.crk"
+NESTED_BESIDE = ROOT / "tests" / "pass" / "task-nested-beside.crk"
 DROP_OUTPUT = ROOT / "tests" / "pass" / "task-drop-output.crk"
 SPAWN_ERRORS = {"spawn-argument-type.crk": ("E103", ":13:40:"), "spawn-argument-count.crk": ("E108", ":13:39:")}
 REJECTS = sorted((ROOT / "tests" / "reject").glob("task-*.crk"))
@@ -87,7 +89,7 @@ class TaskScopeTest(unittest.TestCase):
         self.agree(OWNER_RESULTS, ["26 0 0", "0"])
 
     def test_storage_shared_under_the_rules_is_free_of_data_races(self):
-        for fixture in (SHARING, SHARED, VIEWS, EXECUTOR, LENT, CONSTANTS, ELEMENTS):
+        for fixture in (SHARING, SHARED, VIEWS, EXECUTOR, LENT, CONSTANTS, ELEMENTS, NESTED):
             with self.subTest(fixture.name): self.race_free(fixture)
 
     def test_views_of_constants_agree(self):
@@ -110,6 +112,12 @@ class TaskScopeTest(unittest.TestCase):
             tasks, report = self.beside(Path(folder) / "race")
             self.assertEqual(tasks, 1)
             self.assertIn("data race", report)
+
+    def test_a_task_with_its_own_scope_runs_beside_the_caller(self):
+        self.agree(NESTED_BESIDE, ["576841 447239"])
+        with tempfile.TemporaryDirectory() as folder:
+            uni("build", "-o", Path(folder) / "nested", "--target", "native", "--threads", "4", NESTED_BESIDE)
+            self.assertEqual(self.beside(Path(folder) / "nested"), (1, ""))
 
     def beside(self, native):
         """Runs each lone task of a build on a thread of its own until its result is read, under ThreadSanitizer.
@@ -224,6 +232,9 @@ fn main(host: Host) {
             text = "".join(p.read_text() for p in (native / ".native-cache").glob("*.c"))
             return sorted(int(size) for size in re.findall(r"uni_task_group\(u_task_group\w*, (\d+), u_\w+\)", text))
 
+    def test_tasks_with_scopes_and_buffers_of_their_own_go_to_the_pool(self):
+        self.assertEqual(self.batches(NESTED), [2, 2, 2])
+
     def test_tasks_that_only_read_the_same_storage_stay_together(self):
         self.assertEqual(self.batches(VIEWS), [1] * 8 + [2, 3, 4])
 
@@ -236,10 +247,10 @@ fn main(host: Host) {
         self.batches(SHARED, "--memory-limit", "1MiB")
 
     def test_the_executor_decides_who_runs_the_tasks(self):
-        self.assertEqual(self.batches(EXECUTOR), [1, 1, 1, 2, 4])
+        self.assertEqual(self.batches(EXECUTOR), [1, 1, 2, 2, 4])
 
     def test_lent_places_change_on_the_pool(self):
-        self.assertEqual(self.batches(LENT), [2, 8])
+        self.assertEqual(self.batches(LENT), [2, 9])
 
     def test_observable_effects_stay_on_the_caller(self):
         source = """error Error { include task.Error }
@@ -372,6 +383,12 @@ fn main(host: Host) {
             done = self.sanitized(native)
             self.assertNotIn("ThreadSanitizer", done.stderr)
             self.assertEqual(done.stdout.splitlines(), expected)
+
+    def test_the_body_of_a_trait_method_decides(self):
+        fixture = ROOT / "tests" / "pass" / "task-trait-methods.crk"
+        self.assertEqual(self.batches(fixture), [2])
+        with tempfile.TemporaryDirectory() as folder:
+            self.assertNotIn("ThreadSanitizer", self.sanitized(build(fixture, Path(folder) / "threaded", "--target", "native", "--threads", "4")).stderr)
 
     def test_two_tasks_never_share_an_arena_slot(self):
         """The second line of defence: with the decision switched off, the same tasks open arenas
