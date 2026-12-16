@@ -41,6 +41,8 @@ def portable_command(command, output):
     for word in command[1:]:
         if word.startswith("-Wl,--thinlto-jobs="): continue  # the processors of this machine; no output depends on it
         word = word.replace(folder + os.sep, "").replace(folder, ".")
+        # A staged build names the objects it reused by the folder they came from.
+        if os.sep + ".native-cache" + os.sep in word: word = word[word.index(".native-cache" + os.sep):]
         if word.startswith("-fuse-ld=") and os.sep in word:
             word = "-fuse-ld=" + Path(word.split("=", 1)[1]).name
         words.append(word)
@@ -123,6 +125,11 @@ def name_files(value, name):
         if isinstance(item, dict):
             file = item.get("file")
             if file and isinstance(file, (str, os.PathLike)): item["file"] = name(os.fspath(file))
+            # Declaration identities start with the file of the declaration.
+            for key in ("source_declaration_id", "function_instance_id"):
+                identity = item.get(key)
+                while isinstance(identity, list) and identity and isinstance(identity[0], list): identity = identity[0]
+                if isinstance(identity, list) and identity and isinstance(identity[0], str): identity[0] = name(identity[0])
             pending.extend(child for child in item.values() if isinstance(child, (dict, list)))
         elif isinstance(item, list):
             pending.extend(child for child in item if isinstance(child, (dict, list)))
