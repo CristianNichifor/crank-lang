@@ -48,6 +48,20 @@ print(module.value_of(second), second.next.contents.value, second.visit(4), seco
 third = module.bump(second)
 print(third.value, third.next.contents.value, third.visit(4), third.last.contents.weight, ctypes.addressof(third.next.contents) == ctypes.addressof(first))
 '''
+TEXT = '''import "base:c"
+extern "C" type Row { label: NullablePtr(c.Char), cells: [4]i32, name: Ptr(c.Char) }
+export extern "C" fn third(r: Row) -> i32 { return r.cells[2] }
+export extern "C" fn same(r: Row) -> Row { return r }
+'''
+
+TEXT_HOST = '''import ctypes, sys
+sys.path.insert(0, sys.argv[1])
+import module_ctypes as module
+text = ctypes.create_string_buffer(b"hi")
+row = module.Row(None, (1, 2, 3, 4), ctypes.cast(text, ctypes.POINTER(ctypes.c_char)))
+back = module.same(row)
+print(module.third(row), bool(back.label), back.name[0], ctypes.string_at(back.name), list(back.cells), ctypes.sizeof(module.Row))
+'''
 TRAPS = 'export extern "C" fn pick(data: []u8, index: usize) -> u8 { return data[index] }\n'
 
 TRAPS_HOST = '''import sys
@@ -84,6 +98,9 @@ class PythonBinding(CExportTestCase):
 
     def test_pointers_and_c_functions_have_their_types(self):
         self.assertEqual(self.call(POINTERS, POINTERS_HOST), ['3 7 5 None 0.5 False', '4 7 5 0.5 True'])
+
+    def test_text_pointers_and_array_fields(self):
+        self.assertEqual(self.call(TEXT, TEXT_HOST), ["3 False b'h' b'hi' [1, 2, 3, 4] 32"])
 
     def test_the_host_takes_the_report_of_a_trap(self):
         self.build(TRAPS)
