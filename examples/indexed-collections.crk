@@ -23,7 +23,7 @@ fn map_changes() -> Error!void {
     try map.add(mut values, key, try buffer_fill(mut heap, 1, 7 as u8))
     let old = try map.update(mut values, key, try buffer_fill(mut heap, 1, 8 as u8))
     let taken = try map.take(mut values, key)
-    print("map old", old[0], "taken", taken[0], "size", map.len(mut values))
+    print("map old", old[0], "taken", taken[0], "size", map.len(values))
 }
 
 fn set_changes() -> Error!void {
@@ -33,7 +33,7 @@ fn set_changes() -> Error!void {
     assert(try set.insert(mut members, key))
     let removed = set.remove(mut members, key)
     let again = set.remove(mut members, key)
-    print("set removed", removed, "again", again, "size", set.size(mut members))
+    print("set removed", removed, "again", again, "size", set.size(members))
 }
 
 fn main() -> Error!void {

@@ -506,7 +506,7 @@ Additions to the design above:
 | `repeat` | an array literal of three or more equal literals to `{ repeat v }` |
 | `range-loops` | `mut i = a` directly before `while i < b { ... i += 1 }` to `for i in a..b { ... }` |
 | `syntax` | all of the above, in this order |
-| `type-arguments` | `map.len(i32, mut m)` to `map.len(mut m)` where the arguments give the types |
+| `type-arguments` | `map.len(i32, m)` to `map.len(m)` where the arguments give the types |
 | `closure-types` | `fn [](a: i32) -> bool { ... }` to `fn (a) { ... }` where the callee's function type gives the types |
 
 These rules tie to no warning: what they rewrite stays valid. A spelling that the

@@ -358,7 +358,7 @@ land in these places later:
 
 | Enum | Home | Variants (message kept equal to today's string) |
 | --- | --- | --- |
-| `mem.Error` | `base:mem` | shipped: `OutOfMemory = "allocation failed"`, `BufferFull = "buffer full"` |
+| `mem.Error` | `base:mem` | shipped: `OutOfMemory = "allocation failed"` |
 | `mem.PopError`, `mem.SlabError`, `mem.ArenaError` | `base:mem` | shipped: what `buffer_pop`, `slab_push` and the arena constructors fail with. An empty pop is an error of one variant, not an `Option`: section 10 gives every builtin that fails a `base:` enum |
 | `host.Error` | `core:host` | shipped: `os.args` and `os.env` |
 | `number.Error` | `core:number` | shipped: `Overflow`, for `int.checked_*`. `parse.Error.OutOfRange` does not fit: including it would bring the causes of a bad text |

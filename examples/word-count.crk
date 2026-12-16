@@ -33,7 +33,7 @@ fn count(data: []u8) -> Error!void {
             if seen > most { most = seen }
         }
     }
-    print("words", words, "distinct", map.len(mut counts), "max", most, "squares", squares)
+    print("words", words, "distinct", map.len(counts), "max", most, "squares", squares)
 }
 
 fn run() -> Error!i32 using IO {

@@ -442,6 +442,8 @@ declared `const uint8_t *`.
   agrees with the byte loop at every length and alignment. It is the intrinsic
   `bytes_find`: `memchr` natively and eight bytes at a time on both Wasm
   backends.
+- `less(left, right)`: whether `left` comes before `right` in the order of their
+  bytes. A prefix of the other comes first.
 - `starts_with(data, prefix)` and `ends_with(data, suffix)`; an empty prefix or
   suffix always matches. Trimming ASCII blanks is `trim_ascii` in `core:views`.
 - `split(data, separator)` is a value that `for` walks, bound to a name first:
@@ -575,8 +577,15 @@ at length zero; zero capacity does not allocate on the system heap. The same str
 limit checks apply. `buffer_push(mut items, item) -> mem.Error!void` captures the destination
 place before evaluating the item once, retaining exclusive access across that
 evaluation. Named owning items require `move`; copyable items copy. Success transfers the complete item and
-increments length. A full push destroys the offered item and fails with `BufferFull`,
-leaving the committed prefix unchanged. Argument propagation occurs before push.
+increments length. Argument propagation occurs before push.
+
+`buffer_push`, `buffer_append` and `buffer_extend` grow a full buffer by one rule. The new
+capacity is double the old one, at most the 64 MiB limit, or what is needed if that is more.
+When the allocator refuses that much, exactly what is needed is tried once. When that is refused
+too, the call fails with `OutOfMemory`, the buffer is unchanged and a push destroys the offered
+item. In an arena the old storage stays in use until the arena is reset, so reserve what you
+need there. A program that must not grow a buffer tests `items.len < buffer_capacity(items)` first.
+
 Cleanup destroys committed elements in ascending order, then releases backing.
 Owning-element projections support scalar reads and explicit call-scoped mutable
 arguments, including fields and inner buffers. Direct move or assignment of an owning projection, owning-element views and
@@ -597,6 +606,14 @@ or below capacity are no-ops. Larger requests allocate a new slab while the old
 one is live, relocate only the committed prefix, publish the descriptor and
 raw-release the old slab without destroying children. Failed allocation preserves
 the entire collection. These operations apply to all admitted buffer elements, retain existing borrow rules and are unavailable in freestanding builds.
+
+For copyable elements three operations change many at once, each with its operands evaluated once
+from left to right. `buffer_append(mut items, source) -> mem.Error!void` adds the elements of a slice.
+`buffer_extend(mut items, count: usize, value) -> mem.Error!void` adds `count` elements, each `value`.
+`buffer_truncate(mut items, length: usize)` keeps the first `length` elements and all the storage;
+a length above `items.len` traps (R004). So `buffer_truncate(mut items, 0)` empties a buffer for the
+next round, and reading into a buffer is extend, read into `mut items[start..items.len]`, truncate to
+what arrived. A buffer of owning elements is emptied with `buffer_pop` (E122 otherwise).
 
 `buffer_replace(mut items, index: usize, item: Item) -> Item` captures the
 exclusive destination, evaluates the index and offered item once from left to
@@ -1107,7 +1124,7 @@ impl, or binding its payload in a consuming match (it is destroyed whole, so
 use `match borrow`). So at every scope exit each such local is
 statically either live or moved, and no backend keeps a drop flag. A type with
 a `Drop` impl owns, even with no owning field, so `buffer_fill`,
-`buffer_append` and `clone` reject it as an element (E122).
+`buffer_append`, `buffer_extend` and `clone` reject it as an element (E122).
 
 The impl runs exactly once per value, on every backend, wherever the
 destruction order above destroys it: at its last use, at the exit that leaves
@@ -1871,8 +1888,7 @@ Running out of storage is one error, `mem.Error` of `base:mem`:
 
 | Variant | Message | Fails with it |
 | --- | --- | --- |
-| `OutOfMemory` | `allocation failed` | `buffer`, `buffer_fill`, `buffer_reserve`, `buffer_grow`, `buffer_append`, `clone`, `slab_reserve` and the `bytebuf_*` builtins |
-| `BufferFull` | `buffer full` | `buffer_push` |
+| `OutOfMemory` | `allocation failed` | `buffer`, `buffer_fill`, `buffer_reserve`, `buffer_grow`, `buffer_push`, `buffer_append`, `buffer_extend`, `clone`, `slab_reserve` and the `bytebuf_*` builtins |
 
 A builtin that fails in a way of its own has an enum of its own:
 
@@ -1895,7 +1911,7 @@ The bundled modules that allocate or write into given space fail with few enums:
 
 | Enum | Variants | Fails with it |
 | --- | --- | --- |
-| `mem.Error` | `OutOfMemory`, `BufferFull` | `core:owned_list`, `core:bytebuf`, `core:text_builder`, `core:config`, `format.drain_to_bytebuf`, `path.join`, `pool.new` |
+| `mem.Error` | `OutOfMemory` | `core:owned_list`, `core:bytebuf`, `core:text_builder`, `core:config`, `format.drain_to_bytebuf`, `path.join`, `pool.new` |
 | `mem.PopError` | `BufferEmpty` | `owned_list.pop` |
 | `utf8.Error` | `InvalidUtf8` | `utf8.validate`, `text.from_bytes`, `text_builder.finish` |
 | `text.Error` | `mem.Error`, `utf8.Error`, `IndexOutOfRange` | the rest of `core:text` |

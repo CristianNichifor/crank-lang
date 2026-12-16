@@ -16,9 +16,9 @@ fn scalars() -> Error!i32 {
         try owned_list.push(mut list, i * i)
         i += 1
     }
-    assert_eq(owned_list.len(mut list), 5)
+    assert_eq(owned_list.len(list), 5)
     mut total: i32 = 0
-    while owned_list.len(mut list) > 0 { total += try owned_list.pop(mut list) }
+    while owned_list.len(list) > 0 { total += try owned_list.pop(mut list) }
     return total
 }
 

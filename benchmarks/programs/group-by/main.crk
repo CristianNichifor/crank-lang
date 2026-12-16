@@ -49,7 +49,7 @@ fn group(data: []u8) -> Error!void {
         squares += 2 * seen - 1
         if sum > top { top = sum }
     }
-    print("rows", rows, "groups", map.len(mut slots), "total", total, "top", top, "squares", squares)
+    print("rows", rows, "groups", map.len(slots), "total", total, "top", top, "squares", squares)
 }
 
 fn run() -> Error!i32 using IO {

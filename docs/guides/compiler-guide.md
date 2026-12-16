@@ -388,8 +388,8 @@ Try the [record-buffer byte histogram](../../examples/record-buffer.crk).
 For admitted copyable elements and finite nested owning records, enums, arrays and buffers,
 `buffer_reserve(Item, mut allocator, capacity)` creates a valid
 empty collection and `buffer_push(mut items, move item)` transfers one item into
-it. Push never grows implicitly; a full push consumes and destroys the offered item, returns
-`buffer full`, and preserves the existing prefix. Cleanup visits only committed
+it. A full buffer grows; when there is no memory for that, the push destroys the offered item, returns
+`allocation failed` and preserves the existing elements. Cleanup visits only committed
 elements. Scalar projections and call-scoped mutable field/inner-buffer arguments
 are supported. Cloning owning elements remains excluded. Read-only
 iteration and owning-element slices use aliases; their backing storage remains

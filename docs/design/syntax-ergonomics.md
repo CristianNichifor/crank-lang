@@ -42,7 +42,7 @@ backends. Except for range loops that contain `continue`
 Effort is an estimate. Counts are measured as described in section 1.
 
 **Two gains that need no new syntax.** 515 of 815 written type arguments are
-already optional: `map.len(i32, mut m)` can be `map.len(mut m)` today. A
+already optional: `map.len(i32, m)` can be `map.len(m)` today. A
 `crank fix` rule would remove 1,631 tokens, as much as a good syntax change. And
 11 of the log summariser's error handlers exist only because `core` still
 fails with strings. That is the planned typed-error migration, not a syntax

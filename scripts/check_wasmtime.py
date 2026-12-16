@@ -145,7 +145,7 @@ ALLOCATION_FAILED = (1, b'allocation failed\n')
 GROWABLE = [
     ('examples/storage-collections.crk', b'123\n'),
     ('examples/owning-rows.crk',
-     b'rows 3 capacity 4 live 4\npass 1 score 40\npass 2 score 40\nfull, live 0\n'
+     b'rows 3 capacity 4 live 4\npass 1 score 40\npass 2 score 40\nrefused, live 0\n'
      b'popped live 4\npopped group cells 3 name 7\nremaining rows 1 capacity 4\n'),
     ('examples/record-destructure.crk',
      b'bytes 4 live 1\nsplit 17 live 0\nfailed, live 0\npair 3 4 99 live 0\n'),

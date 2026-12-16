@@ -46,12 +46,12 @@ Each owning slot is in exactly one state: **Uninit** (no value, no obligation), 
 | Transition | Ordering requirement | Status |
 | --- | --- | --- |
 | reserve | Check stride against 64 MiB before multiplying. Publish `len = 0`. A positive capacity owns one allocation. | existing |
-| push | Capture the destination, then evaluate the item once. When full, destroy the offered item once and return `buffer full`. Otherwise transfer the item into slot `len`, disarm it, then increment `len`, with no fallible step in between. | existing |
+| push | Capture the destination, then evaluate the item once. When full, grow first; when that is refused, destroy the offered item once and return `allocation failed`. Otherwise transfer the item into slot `len`, disarm it, then increment `len`, with no fallible step in between. | existing |
 | pop | When empty, return `buffer empty` and keep the reservation. Otherwise transfer slot `len-1` out, disarm it, then decrement `len`. Never allocate or release. | existing |
 | grow | Allocate the new slab while the old slab is live. Relocate only `[0, len)` bytewise, publish the new data and capacity, then release the old slab raw, without its children's destruction plans. On failure, change nothing. | existing |
 | `List.push` | Keep the item until the push succeeds. On growth failure, preserve the list and destroy the item once. | existing |
 | replace, extract, swap-remove | Not in slice 1. | next |
-| copyable element reserve, push, pop, grow | The same prefix rules apply with no destruction plan. A full push returns `buffer full`. Popping a copyable element copies it out. | slice 1 |
+| copyable element reserve, push, pop, grow | The same prefix rules apply with no destruction plan. Popping a copyable element copies it out. | slice 1 |
 | filled constructors (`buffer`, `buffer_fill`, `clone`, a read to the end) | Publish `capacity = len`. Zero length on the system heap publishes a null pointer with capacity 0; in an arena it owns a header. | slice 1 |
 | `bytebuf_into_bytes` | Zero-copy pointer handoff, with no shrink and no copy. The published capacity is `len`, as for every legacy constructor. Release is by pointer only, so the builder's larger physical block is still freed correctly. | slice 1 |
 
@@ -90,7 +90,7 @@ Destruction order is only indirectly observable from source. Tests can watch `li
 
 ## 4. Errors, traps and instances
 
-- **Language errors** (`fail`, `buffer full`, `buffer empty`, `allocation failed`, and host I/O errors in Wasm) are ordinary values. `try` propagation runs every defer and owner cleanup between the failure and the handler. The four engines must agree on output and live-allocation counts. [existing]
+- **Language errors** (`fail`, `buffer empty`, `allocation failed`, and host I/O errors in Wasm) are ordinary values. `try` propagation runs every defer and owner cleanup between the failure and the handler. The four engines must agree on output and live-allocation counts. [existing]
 - **Traps** (bounds, overflow, division, cast, shift, stack exhaustion, an uninitialized index) and **host aborts** (exceptions, invalid callback results, reentry) bypass guest cleanup. Native terminates the process. A Wasm public entry resets the stack on the next call but does not reclaim heap blocks abandoned by the trapped invocation. Only a fresh instance guarantees complete reclamation. [existing]
 - **Repeated instances.** A Wasm instance has one implicit allocator domain with process or instance lifetime. Repeated calls on one instance after *language errors* must return to the same live count and must be able to reuse freed blocks. After a *trap*, the next call may proceed, but a leak-free state is not promised. Allocation success depends on fragmentation, not on total free bytes. [existing]
 - **Slice 1.** No new operation may trap where an equivalent error exists: running out of memory and hitting a capacity limit remain errors. An out-of-range mutable projection traps, as indexing does, including at deferred cleanup. After a trap there is no promise about the container. [slice 1]
@@ -108,8 +108,8 @@ The new `.crk` fixtures and `examples/storage-collections.crk` are listed in `DI
 
 | # | Kind | Evidence | Trace |
 | --- | --- | --- | --- |
-| C1 | + | `tests/pass/storage-copyable-elements.crk` | Reserve, push to `buffer full`, grow, LIFO pop, `buffer empty`, and capacity that never shrinks. Covers u8, i64 (pop values, a scalar regression), bool, a copyable record with a `[2]u32` field, and a copyable enum with unit, scalar and record payloads. Copy independence holds after push and pop. |
-| C2 | + | `tests/pass/storage-legacy-capacity.crk` | `buffer`, `buffer_fill`, `clone`, zero-length `buffer` and zero-count fill give `capacity == len`. Zero length adds no live allocation. A full legacy buffer rejects push with `buffer full`, grows, then accepts push. A view, a range and a `mut []u8` argument work after relocation. |
+| C1 | + | `tests/pass/storage-copyable-elements.crk` | Reserve, push past the capacity, grow, LIFO pop, `buffer empty`, and capacity that never shrinks. Covers u8, i64 (pop values, a scalar regression), bool, a copyable record with a `[2]u32` field, and a copyable enum with unit, scalar and record payloads. Copy independence holds after push and pop. |
+| C2 | + | `tests/pass/storage-legacy-capacity.crk` | `buffer`, `buffer_fill`, `clone`, zero-length `buffer` and zero-count fill give `capacity == len`. Zero length adds no live allocation. A full legacy buffer grows at a push. A view, a range and a `mut []u8` argument work after relocation. |
 | C3 | + | `tests/pass/copyable-move.crk` | `move` of a scalar, record, fixed array or enum, and of a unit enum through `match move`, leaves the source live. Deep independence holds after mutating either side. Covered as an argument, a field initializer and a return. |
 | C4 | + | `tests/pass/owned-list-copyable.crk`, `examples/storage-collections.crk` | `core.owned_list` over u8, i32, copyable records and copyable enums: growth from zero and from one, LIFO pop, and `buffer empty`. The caller's value survives a copy-in. The example's exact stdout (`123`) and zero live allocations are checked in `tests/test_storage_slice.py`. |
 | C5 | E | C1 | A grow to an oversized request returns `allocation failed` and preserves `len`, capacity and values. |
