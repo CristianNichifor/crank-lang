@@ -3290,7 +3290,7 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
           profile="hosted", wasm_memory_pages=None, native_lto="none",
           foreign_objects=(), source_inputs=None, _owned_lowering=False, target_cpu=None,
           foreign_headers=(), foreign_bitcode=(), no_trap=False, memory_limit=None, wasi=False,
-          trap_reports=None, link_libraries=(), emit=None):
+          trap_reports=None, link_libraries=(), emit=None, hardening=None):
     """Compile a checked program into output; returns the files written and the export manifest.
 
     emit="c" writes module.c, module.h and the dependency file module.d, and runs no C
@@ -3463,7 +3463,8 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
                                       native_lto=native_lto, foreign_objects=staged_inputs,
                                       foreign_inputs=foreign_inputs, target_cpu=target_cpu,
                                       foreign_headers=foreign_headers,
-                                      foreign_bitcode=bitcode_inputs, bitcode_pin=bitcode_pin, libraries=libraries)
+                                      foreign_bitcode=bitcode_inputs, bitcode_pin=bitcode_pin, libraries=libraries,
+                                      hardening=hardening)
             verify_foreign_inputs([*foreign_inputs, *bitcode_inputs, *libraries])
             for path, digest in snapshots.items():
                 if digest_file(path) != digest:
@@ -3484,14 +3485,15 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
             staged = _build_artifacts(emitter, source, manifest, compiler, Path(staging),
                                       target, optimize, native_artifact, debug_dir=output,
                                       wasm_memory_pages=wasm_memory_pages, native_lto=native_lto,
-                                      target_cpu=target_cpu, memory_limit=wasm_limit, wasi=wasi)
+                                      target_cpu=target_cpu, memory_limit=wasm_limit, wasi=wasi,
+                                      hardening=hardening)
             from crank_lang.backends.c.native_build import publish_cache
             publish_cache(staging, output)
             artifacts = [artifact.replace(output / artifact.name) for artifact in staged]
     else:
         artifacts = _build_artifacts(emitter, source, manifest, compiler, output,
                                      target, optimize, native_artifact, native_lto=native_lto,
-                                     target_cpu=target_cpu, wasi=wasi)
+                                     target_cpu=target_cpu, wasi=wasi, hardening=hardening)
     if bounded:
         artifacts.append(write_bounded_evidence(output, target=target, memory_limit=memory_limit,
                                                 artifacts=artifacts,
@@ -3572,11 +3574,12 @@ def _build_emitted_native(emitter, source, manifest, output, *, native_artifact,
 
 def _build_native(emitter, source, manifest, compiler, output, target, optimize, common, native_artifact,
                   debug_dir, native_lto, foreign_objects, foreign_inputs, target_cpu,
-                  foreign_bitcode, bitcode_pin, libraries=()):
+                  foreign_bitcode, bitcode_pin, libraries=(), hardening=None):
     """Compile, cache and link the native objects; returns the native artifacts."""
     artifacts = []
     cfile = output/"module.c"
-    from crank_lang.backends.c.native_build import build_objects, lto_link_options
+    from crank_lang.backends.c.native_build import Hardening, build_objects, lto_link_options
+    if hardening is None: hardening = Hardening()
     native_common = common.copy()
     native_common.remove(str(cfile))
     if optimize:
@@ -3586,6 +3589,7 @@ def _build_native(emitter, source, manifest, compiler, output, target, optimize,
     # The flag is part of every object's compile command, so it is part of
     # every object cache key; the default stays a portable build.
     native_common += target_cpu_option(target_cpu, target, optimize)
+    native_common += hardening.compile_options(program_only=native_artifact == "exe")
     if NATIVE_ALLOC_PROFILE: native_common.append("-DUNI_ALLOC_PROFILE")
     if NATIVE_THREADS: native_common += [f"-DUNI_THREADS={NATIVE_THREADS}", "-pthread"]
     link_options = lto_link_options(native_lto)
@@ -3639,11 +3643,11 @@ def _build_native(emitter, source, manifest, compiler, output, target, optimize,
         dest=output/"module.so"
         # The pool's workers never end, so dlclose must not unmap their code.
         resident = ["-Wl,-z,nodelete"] if NATIVE_THREADS and platform.system() not in {"Darwin", "Windows"} else []
-        links.append([*native_common,*link_options,*map(str,objects),"-shared","-fPIC",*resident,*library_options,*(["-Wl,--no-undefined"] if foreign_inputs or foreign_bitcode or libraries else []),"-lm","-o",str(dest)])
+        links.append([*native_common,*link_options,*map(str,objects),"-shared","-fPIC",*hardening.link_options(program=False),*resident,*library_options,*(["-Wl,--no-undefined"] if foreign_inputs or foreign_bitcode or libraries else []),"-lm","-o",str(dest)])
         artifacts.append(dest)
     if native_artifact != "shared" and "__run" in manifest:
         dest=output/"program"
-        links.append([*native_common,*link_options,*map(str,objects),*library_options,"-lm","-o",str(dest)])
+        links.append([*native_common,*link_options,*map(str,objects),*hardening.link_options(program=True),*library_options,"-lm","-o",str(dest)])
         artifacts.append(dest)
     # The shared and executable links read the same objects and write
     # distinct files, so they run concurrently; errors surface in order.
@@ -3875,7 +3879,8 @@ def module_header(emitter):
 def _build_artifacts(emitter, source, manifest, compiler, output, target, optimize,
                      native_artifact, *, debug_dir=None, wasm_memory_pages=None, native_lto="none",
                      foreign_objects=(), foreign_inputs=(), target_cpu=None, foreign_headers=(),
-                     foreign_bitcode=(), bitcode_pin=None, memory_limit=None, wasi=False, libraries=()):
+                     foreign_bitcode=(), bitcode_pin=None, memory_limit=None, wasi=False, libraries=(),
+                     hardening=None):
     cfile=output/"module.c"; cfile.write_text(source)
     (output/"module.json").write_text(json.dumps(manifest,indent=2)+"\n")
     (output/"module.ir.json").write_text(json.dumps({**emitter.program.dump(), "c_symbols": emitter.function_symbols},indent=2)+"\n")
@@ -3938,7 +3943,7 @@ def _build_artifacts(emitter, source, manifest, compiler, output, target, optimi
         if target in {"native","both"}:
             artifacts.extend(_build_native(emitter, source, manifest, compiler, output, target, optimize,
                                            common, native_artifact, debug_dir, native_lto, foreign_objects,
-                                           foreign_inputs, target_cpu, foreign_bitcode, bitcode_pin, libraries))
+                                           foreign_inputs, target_cpu, foreign_bitcode, bitcode_pin, libraries, hardening))
     except BaseException as error:
         if isinstance(error, KeyboardInterrupt): compiler_process.stop_all()
         if wasm_build is not None:

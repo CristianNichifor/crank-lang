@@ -8,11 +8,13 @@ from crank_lang.backends.c.compiler_process import run, stop_all
 from crank_lang.tooling.compiler_profile import phase
 from concurrent.futures import Future, ThreadPoolExecutor, wait
 from contextlib import ExitStack, contextmanager
+from dataclasses import dataclass
 import functools
 from hashlib import sha256
 import json
 import os
 from pathlib import Path
+import platform
 import re
 import shlex
 import shutil
@@ -27,6 +29,45 @@ DEBUG_FOLDER = "-fdebug-compilation-dir=."
 TOOL_ENV = ("PATH", "CPATH", "C_INCLUDE_PATH", "CPLUS_INCLUDE_PATH", "OBJC_INCLUDE_PATH",
             "COMPILER_PATH", "GCC_EXEC_PREFIX", "SDKROOT", "MACOSX_DEPLOYMENT_TARGET",
             "SOURCE_DATE_EPOCH")
+
+
+@dataclass(frozen=True)
+class Hardening:
+    """Exploit mitigations of a hosted native build, the same in debug and release.
+
+    Each is passed explicitly, so a build does not depend on what the installed
+    compiler happens to default to. A freestanding object takes none of them: it
+    has no libc to supply __stack_chk_fail and is linked by its own kernel or loader.
+    """
+    stack_protector: bool = True         # canary in every function with an array or an address-taken local
+    position_independent: bool = True    # programs load at a random address (ET_DYN)
+    read_only_relocations: bool = True   # relocations resolved at load, then the GOT is read-only
+    non_executable_stack: bool = True
+    branch_protection: bool = True       # aarch64 only: return-address signing and landing pads
+
+    def compile_options(self, *, program_only):
+        """Options of every object. Only a build that links no library may use -fPIE:
+        module.so links the same objects, and those must be -fPIC."""
+        options = ["-fstack-protector-strong"] if self.stack_protector else ["-fno-stack-protector"]
+        options.append("-fPIE" if self.position_independent and program_only else "-fPIC")
+        if self.branch_protection and platform.machine().lower() in {"aarch64", "arm64"} and elf_host():
+            options.append("-mbranch-protection=standard")
+        return options
+
+    def link_options(self, *, program):
+        """Options of one link; the -z options belong to ELF linkers."""
+        options = []
+        if program and elf_host():
+            options.append("-pie" if self.position_independent else "-no-pie")
+        if not elf_host():
+            return options
+        if self.read_only_relocations: options.append("-Wl,-z,relro,-z,now")
+        if self.non_executable_stack: options.append("-Wl,-z,noexecstack")
+        return options
+
+
+def elf_host():
+    return platform.system() not in {"Darwin", "Windows"}
 
 
 def digest_file(path):
@@ -293,7 +334,8 @@ def build_objects(emitter, output, command, *, cache_output=None, link_options=(
     if os.sep in command[0]: command = [str(Path(command[0]).absolute()), *command[1:]]
     # The folder of the build stays out of objects, so equal sources give equal files anywhere.
     # A prefix map would also rewrite the source paths that a debug build names for debuggers.
-    command = [*command, "-fPIC", DEBUG_FOLDER]
+    # The caller chose -fPIE for a build that links only a program (Hardening.compile_options).
+    command = [*command, *([] if "-fPIE" in command else ["-fPIC"]), DEBUG_FOLDER]
     header_text = ("#ifdef UNI_NATIVE_RUNTIME\n"
                    '#define UNI_RUNTIME_STORAGE __attribute__((visibility("hidden")))\n'
                    '#else\n#define UNI_RUNTIME_STORAGE extern __attribute__((visibility("hidden")))\n'
