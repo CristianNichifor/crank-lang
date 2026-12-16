@@ -620,6 +620,12 @@ measure different costs.
 `--native-artifact static` writes `libmodule.a`, for the build system of another
 program: see [calling Crank](calling-crank.md).
 
+`tools/checks/compiler_explorer.py FILE` is an optional check, run by hand and never in
+CI: it sends one emitted `module.c` (or a `.crk` file, emitted first) to GCC, Clang, MSVC,
+ARM64 and RISC-V compilers on the public Compiler Explorer service and reports pass or
+fail with the first errors. It sends the code to an outside service, so use it only on
+code that may be shared; `--list-compilers` lists the ids and `--delay` spaces requests.
+
 `--target native|wasm|both` selects targets. For example, `--target native --native-artifact exe`
 links only `program`. Use `shared` for `module.so` or `both` for both native binaries.
 Explicit `exe` and `both` require `main`. By default, native builds link the shared library
