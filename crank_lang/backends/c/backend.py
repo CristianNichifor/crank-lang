@@ -262,6 +262,7 @@ class CBackend(NativeBoundsFacts):
         self.counter += 1
         return f"u_{prefix.replace('@', '_')}_{self.counter}"
     no_trap = False
+    component = False  # a Wasm build whose exports follow the canonical ABI
     trap_site = None
     def site_expr(self, n):
         """expr() for a no-trap build: an emitted check is charged to the
@@ -2901,13 +2902,16 @@ class CBackend(NativeBoundsFacts):
 
     def c_export_wrappers(self):
         """The entry points of export extern "C" fn: C symbols natively, exports of the same name in a Wasm module."""
-        from crank_lang.frontend.c_interop import (WASM_EXPORT_ALLOCATOR, c_error_function, c_export_wrapper, c_trap_hook_prototype,
+        from crank_lang.frontend.c_interop import (COMPONENT_REALLOC, WASM_EXPORT_ALLOCATOR, component_export_wrapper, c_error_function, c_export_wrapper,
+                                                   c_trap_hook_prototype,
                                                    wasm_export_uses_memory, wasm_export_wrapper)
+        from crank_lang.backends.shared.wasm_component import component_exports, needs_realloc
+        component = component_exports(self.ir) if self.component else None
         silent_guard = ("uni_provider_entry_guard(&uni_native_provider_runtime);" if self.provider_enabled else
                         "if (uni_foreign_depth) uni_trap();" if self.foreign_functions else "")
         functions = self.surface.functions
         native, wasm = [], []
-        for function in functions:
+        for position, function in enumerate(functions):
             self.trap_site = self.ir.functions[function.name]
             reentry = self.trap("R013", "A C export was called during a foreign call of the same thread")
             guard = ((f"if (uni_foreign_depth) {reentry}; " if self.foreign_functions else "")
@@ -2918,9 +2922,12 @@ class CBackend(NativeBoundsFacts):
             def call(arguments, name=function.name): return self.internal_call(name, f"{self.function_symbols[name]}({arguments})")
             native.append(c_export_wrapper(function, call, self.ctype, guard, trap))
             # Pointers, and so C imports, are native-only.
-            if not self.foreign_functions: wasm.append(wasm_export_wrapper(function, call, self.ctype, trap))
+            if component: wasm.append(component_export_wrapper(self.ir.functions[function.name], call, self.ctype, component[position], self.ir.records))
+            elif not self.foreign_functions: wasm.append(wasm_export_wrapper(function, call, self.ctype, trap))
             self.trap_site = None
-        if self.profile != "freestanding" and any(map(wasm_export_uses_memory, functions)): wasm.append(WASM_EXPORT_ALLOCATOR)
+        if component:
+            if needs_realloc(component): wasm.append(COMPONENT_REALLOC)
+        elif self.profile != "freestanding" and any(map(wasm_export_uses_memory, functions)): wasm.append(WASM_EXPORT_ALLOCATOR)
         includes = [FREESTANDING_C_TYPES] if self.profile == "freestanding" else ["#include <stddef.h>", "#include <stdint.h>"]
         if self.trap_hook:
             native.append(f"{c_trap_hook_prototype(self.ir.c_library)} {{ __atomic_store_n(&uni_trap_hook, hook, __ATOMIC_RELEASE); }}")
@@ -3461,6 +3468,8 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
     emitter=CBackend(checker, profile=profile, _owned_lowering=_owned_lowering)
     emitter.input_roots = (getattr(checker, "source_folder", None), getattr(checker, "source_collections", ()))
     emitter.no_trap = no_trap
+    if component and target != "wasm": raise ValueError("--component requires --target wasm")
+    emitter.component = component
     if no_trap:
         emitter.expr = emitter.site_expr
         if emitter.ir is not emitter.program: reject_trapping_operations(emitter.program, profile)
@@ -4105,6 +4114,10 @@ def _build_artifacts(emitter, source, manifest, compiler, output, target, optimi
             from crank_lang.backends.shared.wasi_target import verify_wasi_imports
             verify_wasi_imports(dest.read_bytes())
         artifacts.append(dest)
+        if emitter.component:
+            from crank_lang.backends.shared.wasm_component import component_exports, encode_component
+            artifacts.append(output / "module.component.wasm")
+            artifacts[-1].write_bytes(encode_component(dest.read_bytes(), component_exports(emitter.ir)))
         if emitter.profile == "freestanding" or wasm_memory_pages is not None:
             binary = dest.read_bytes()
         if emitter.profile == "freestanding":

@@ -95,6 +95,7 @@ class DirectWasmBackend:
             self._surface = export_surface(self.ir, checked=not self.no_trap,
                                            source_name=lambda file: release_source_name(file, *self.export_source))
         return self._surface
+    component = False  # exports follow the canonical ABI
     c_bools = None  # whether a bool in memory may hold another byte than 0 and 1
     # Debug builds name the code and source line of a failed check (HOST-ABI.md,
     # "Trap reports"); _build() turns this on before generate().
@@ -1507,6 +1508,7 @@ def _build(checker, output, *, profile, wasm_memory_pages, fuse_try_push, _owned
                                 fuse_try_push=fuse_try_push, _owned_lowering=_owned_lowering, wasi=wasi)
     emitter.no_trap = no_trap
     emitter.export_source = (getattr(checker, "source_folder", None), getattr(checker, "source_collections", ()))
+    emitter.component = component
     emitter.trap_reports = trap_reports and profile == "hosted" and not no_trap
     emitter.stack_report = not trap_reports and profile == "hosted" and not no_trap
     emitter.can_recompile = can_recompile
@@ -1539,6 +1541,10 @@ def _build(checker, output, *, profile, wasm_memory_pages, fuse_try_push, _owned
             artifacts = [artifact.replace(output / artifact.name) for artifact in artifacts]
     else:
         artifacts = _write_artifacts(output, binary, manifest, emitter.program, roots)
+    if component:
+        from crank_lang.backends.shared.wasm_component import component_exports, encode_component
+        artifacts.append(output / "module.component.wasm")
+        artifacts[-1].write_bytes(encode_component(binary, component_exports(emitter.ir)))
     if no_trap:
         artifacts.append(no_trap_wasm_evidence(output, binary))
     else:

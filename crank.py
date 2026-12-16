@@ -476,7 +476,7 @@ def run_command(folders):
     s.add_argument("--wasi", action="store_true",
                    help="Wasm: emit a WASI preview 1 command module (wasi_snapshot_preview1, _start)")
     s.add_argument("--component", action="store_true",
-                   help="Wasm: also write module.wit, the exports as a WebAssembly component world; E217 for what WIT cannot state")
+                   help="Wasm: exports follow the component model's canonical ABI; also writes module.wit and module.component.wasm; E217 for what WIT cannot state")
     s.add_argument("--wasm-backend", choices=["clang", "direct"], default="clang",
                    help="Experimental direct emitter requires --target wasm; --release leaves out trap reports")
     s = sub.add_parser("call", help="Call a compiled native export; run this in a separate process", formatter_class=DeferredColorHelpFormatter)

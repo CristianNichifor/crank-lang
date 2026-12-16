@@ -633,6 +633,71 @@ def wasm_export_wrapper(function, call, slice_type, trap):
                       f"{spelling(result)} uni_export_{function.symbol}({', '.join(parameters) or 'void'}) {{", *checks, *body, "}"])
 
 
+def component_export_wrapper(fn, call, c_type, export, records):
+    """The entry point of a --component build (backends/shared/wasm_component.py has the rules of the canonical ABI).
+
+    A record arrives as its fields. A list is the caller's allocation from
+    cabi_realloc, released after the call. A result of more than one core
+    value is written to static storage, whose address is the result.
+    """
+    from crank_lang.backends.shared.wasm_component import discriminant_size, result_in_memory
+    def spelling(ty): return "uint64_t" if ty.name == "usize" else c_type_name(ty, None)
+    parameters, releases = [], []
+    def flat(ty, name):
+        if ty.name == "slice":
+            parameters.extend([f"{spelling(ty.elem)} *{name}", f"uint32_t {name}n"])
+            releases.append(f"    if ({name}n) uni_release((void *){name});")
+            return f"({c_type(ty)}){{(void *){name}, {name}n}}"
+        if ty.name in C_SCALAR_TYPES:
+            parameters.append(f"{spelling(ty)} {name}")
+            return name
+        fields = [flat(field.attrs["type"], f"{name}_{i}") for i, field in enumerate(records[ty.name].children)]
+        return f"({spelling(ty)}){{{', '.join(fields)}}}"
+    def only_number(ty, path="result"):
+        """The one number of a record that is returned as a value."""
+        while ty.name not in C_SCALAR_TYPES:
+            field, = records[ty.name].children
+            ty, path = field.attrs["type"], f"{path}.f_{field.value}"
+        return ty, path
+    arguments = [flat(param.attrs["type"], f"a{i}") for i, param in enumerate(fn.attrs["params"])]
+    result, called = fn.attrs["return"], call(", ".join(arguments))
+    if result.name == "error":
+        code = f"uint{8 * discriminant_size(len(export.result.error.labels))}_t"
+        value = [] if result.elem == VOID else [f"{spelling(result.elem)} ok;"]
+        # The case of a result is 0 for the value and 1 for the error, whose own case is the code minus 1.
+        returns, body = "void *", [
+            f"    static struct {{ uint8_t failed; union {{ {' '.join([*value, f'{code} error;'])} }} payload; }} area;",
+            f"    {c_type(result)} result = {called};", *releases, "    area.failed = result.failed != 0;",
+            f"    if (result.failed) area.payload.error = ({code})(result.failed - 1);",
+            *(["    else area.payload.ok = result.value;"] if value else []), "    return &area;"]
+    elif result == VOID: returns, body = "void", [f"    {called};", *releases]
+    elif result.name in C_SCALAR_TYPES:
+        returns, body = spelling(result), [f"    {spelling(result)} result = {called};", *releases, "    return result;"]
+    elif result_in_memory(export):
+        returns, body = "void *", [f"    static {spelling(result)} area;", f"    area = {called};", *releases, "    return &area;"]
+    else:
+        number, path = only_number(result)
+        returns, body = spelling(number), [f"    {spelling(result)} result = {called};", *releases, f"    return {path};"]
+    symbol = fn.attrs["c_export"]
+    return "\n".join([f'__attribute__((export_name("{symbol}")))',
+                      f"{returns} uni_component_{symbol}({', '.join(parameters) or 'void'}) {{", *body, "}"])
+
+
+# What the host of a component calls to place a list. The address of no bytes
+# is any aligned one, and nothing frees it.
+COMPONENT_REALLOC = """__attribute__((export_name("cabi_realloc")))
+void *uni_component_realloc(void *old, uint32_t old_size, uint32_t alignment, uint32_t size) {
+    if (!size) return (void *)(uintptr_t)alignment;
+    unsigned char *address = uni_allocate(size);
+    if (!address || ((uintptr_t)address & (alignment - 1))) __builtin_trap();
+    if (old_size) {
+        for (uint32_t i = 0; i < old_size && i < size; i++) address[i] = ((unsigned char *)old)[i];
+        uni_release(old);
+    }
+    return address;
+}"""
+
+
 # The host's way to place arguments: the guest allocator owns the memory, so a
 # host that grew the memory itself would meet the next guest allocation there.
 WASM_EXPORT_ALLOCATOR = """__attribute__((export_name("crank_alloc"))) void *uni_export_alloc(uint32_t size) { return uni_allocate(size); }
