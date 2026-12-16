@@ -4,7 +4,7 @@ export_surface reads the checked program; every interface file (module.h,
 module.hpp, module_ctypes.py, module.wit, the export rows of module.json) and every entry point
 of a backend is a function of the records here, never of the syntax tree again.
 """
-from dataclasses import dataclass
+from collections import namedtuple
 
 from crank_lang.frontend.c_interop import (_c_and_cxx, _in_definition_order, c_error_enums, c_field_type, c_header_definition,
                                            c_ordered_records, c_record_layout, c_records_of, c_trap_hook_prototype, c_type_name, declared_c_name,
@@ -12,24 +12,26 @@ from crank_lang.frontend.c_interop import (_c_and_cxx, _in_definition_order, c_e
 from crank_lang.frontend.frontend import VOID
 
 
-@dataclass(frozen=True)
-class ExportParam:
-    name: str
-    type: object
-    mutable: bool
-    c_type: object = None  # a C spelling that the type alone does not give
+class ExportParam(namedtuple("ExportParam", (
+    "name",
+    "type",
+    "mutable",
+    "c_type",   # a C spelling that the type alone does not give
+), defaults=(None,))):
+    __slots__ = ()
 
 
-@dataclass(frozen=True)
-class ExportFunction:
-    name: str  # in the program
-    symbol: str  # for the other language
-    params: tuple
-    returns: object  # as declared: E!T when it can fail
-    error: object  # the C name of its error enum, or None
-    c_result: object
-    file: str
-    line: int
+class ExportFunction(namedtuple("ExportFunction", (
+    "name",      # in the program
+    "symbol",    # for the other language
+    "params",
+    "returns",   # as declared: E!T when it can fail
+    "error",     # the C name of its error enum, or None
+    "c_result",
+    "file",
+    "line",
+))):
+    __slots__ = ()
 
     @property
     def value(self):
@@ -40,42 +42,46 @@ class ExportFunction:
     def fallible(self): return self.returns.name == "error"
 
 
-@dataclass(frozen=True)
-class ExportField:
-    name: str
-    type: object
-    c_type: object  # as declared: lowering may make a pointer an address word
+class ExportField(namedtuple("ExportField", (
+    "name",
+    "type",
+    "c_type",  # as declared: lowering may make a pointer an address word
+))):
+    __slots__ = ()
 
 
-@dataclass(frozen=True)
-class ExportRecord:
-    tag: str  # the struct tag in generated C
-    name: str  # as its module declares it
-    fields: tuple
-    opaque: bool
-    size: object  # None when opaque
-    alignment: object
-    offsets: tuple
-    c_lines: tuple  # its declaration in a C header, after the declarations it needs
-    file: str
-    line: int
+class ExportRecord(namedtuple("ExportRecord", (
+    "tag",        # the struct tag in generated C
+    "name",       # as its module declares it
+    "fields",
+    "opaque",
+    "size",       # None when opaque
+    "alignment",
+    "offsets",
+    "c_lines",    # its declaration in a C header, after the declarations it needs
+    "file",
+    "line",
+))):
+    __slots__ = ()
 
 
-@dataclass(frozen=True)
-class ExportVariant:
-    name: str
-    code: int  # from 1; 0 is success
-    message: str
+class ExportVariant(namedtuple("ExportVariant", (
+    "name",
+    "code",     # from 1; 0 is success
+    "message",
+))):
+    __slots__ = ()
 
 
-@dataclass(frozen=True)
-class ExportError:
-    c_name: str  # LIBRARY_Enum
-    tag: str  # its name among the records of the program
-    name: str
-    variants: tuple
-    file: str
-    line: int
+class ExportError(namedtuple("ExportError", (
+    "c_name",    # LIBRARY_Enum
+    "tag",       # its name among the records of the program
+    "name",
+    "variants",
+    "file",
+    "line",
+))):
+    __slots__ = ()
 
     @property
     def messages(self):
@@ -83,14 +89,15 @@ class ExportError:
         return ["success", *(variant.message for variant in self.variants)]
 
 
-@dataclass(frozen=True)
-class ExportSurface:
-    library: str
-    functions: tuple
-    records: tuple
-    errors: tuple
-    checked: bool  # false under --no-trap: null addresses are the caller's precondition
-    trap_hook: bool  # the host may take trap reports through LIBRARY_on_trap
+class ExportSurface(namedtuple("ExportSurface", (
+    "library",
+    "functions",
+    "records",
+    "errors",
+    "checked",    # false under --no-trap: null addresses are the caller's precondition
+    "trap_hook",  # the host may take trap reports through LIBRARY_on_trap
+))):
+    __slots__ = ()
 
 
 def export_surface(ir, *, checked=True, trap_hook=False, source_name=None):
@@ -405,16 +412,17 @@ def wit_name(name):
     return "-".join(words)
 
 
-@dataclass(frozen=True)
-class ComponentWorld:
+class ComponentWorld(namedtuple("ComponentWorld", (
+    "package",  # also the name of the world
+    "types",    # each Record and Enum, in the order of module.wit
+    "exports",  # one Export per function, in the order of the surface
+))):
     """The exports as a component sees them, in the value types of backends/shared/wasm_component.py.
 
     module.wit, the canonical entry points of both Wasm backends and the type
     section of module.component.wasm are all read from this.
     """
-    package: str  # also the name of the world
-    types: tuple  # each Record and Enum, in the order of module.wit
-    exports: tuple  # one Export per function, in the order of the surface
+    __slots__ = ()
 
 
 def component_world(surface, *, freestanding=False):
