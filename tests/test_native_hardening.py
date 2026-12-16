@@ -76,14 +76,17 @@ class HardenedBinaryTests(unittest.TestCase):
         objects = sorted(output.rglob("*.o"))
         self.assertTrue(objects, "the build kept no objects to inspect")
         for item in objects:
-            self.assertIn("BTI", readelf("-n", str(item)), item.name)
+            notes = readelf("-n", str(item))
+            self.assertIn("BTI", notes, item.name)
+            self.assertIn("PAC", notes, item.name)
         # The linker marks the program only when every input is marked, and the
         # C library's start files on some systems (Ubuntu 24.04 arm64) are not.
         start_files = [subprocess.run(["clang", f"-print-file-name={name}"], check=True, capture_output=True,
                                       text=True, timeout=30).stdout.strip() for name in ("Scrt1.o", "crti.o", "crtn.o")]
         if all(Path(item).is_file() and "BTI" in readelf("-n", item) for item in start_files):
-            self.assertIn("BTI", readelf("-n", str(output / "program")))
-        self.assertIn("PAC", notes)
+            notes = readelf("-n", str(output / "program"))
+            self.assertIn("BTI", notes)
+            self.assertIn("PAC", notes)
 
 
 if __name__ == "__main__":
