@@ -51,6 +51,18 @@ static const char *uni_stack_place_of(unsigned long code) {
 }
 
 static long uni_stack_call(long number, long first, long second, long third, long fourth);
+/* A return address a frame saved. With return-address signing (-mbranch-protection) an
+   AArch64 frame holds it with an authentication code in the high bits; XPACLRI removes
+   the code, and is a hint, so a processor without pointer authentication skips it. */
+static inline __attribute__((always_inline)) unsigned long uni_stack_return(unsigned long saved) {
+#ifdef __aarch64__
+    register unsigned long link __asm__("x30") = saved;
+    __asm__("hint #7" : "+r"(link)); /* xpaclri */
+    return link;
+#else
+    return saved;
+#endif
+}
 /* The kernel's struct sigaction, which differs from libc's in the size of the mask. */
 struct uni_stack_action { void (*handler)(int, siginfo_t *, void *); unsigned long flags; void (*restorer)(void); unsigned long mask; };
 
@@ -87,7 +99,7 @@ static void uni_stack_fault(int number, siginfo_t *info, void *context) {
         for (int depth = 0; !found && __start_crank_places && depth < 64; depth++) {
             if (frame < stack || frame + 16 > thread->start || frame % 8) break;
             const unsigned long *link = (const unsigned long *)frame;
-            found = uni_stack_place_of(link[1] - 1);
+            found = uni_stack_place_of(uni_stack_return(link[1]) - 1);
             if (link[0] <= frame) break;
             frame = link[0];
         }
