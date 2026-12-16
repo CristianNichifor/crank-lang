@@ -9,6 +9,22 @@ from pathlib import Path
 from crank_lang.frontend.frontend import Fault, Parser
 
 TARGETS = ("native", "wasm")
+# A platform is a place the C of the native target is compiled for by another build
+# system (crank build --emit c). --target takes its name; the files read are those of
+# the target it belongs to.
+PLATFORMS = {"windows-msvc": "native"}
+# The core: modules that need more of the host than every platform's runtime has, each
+# with the platforms that have it. posix is every native build of this compiler. A
+# module that is not listed runs on every platform.
+HOST_MODULE_PLATFORMS = {"core:dir": ("posix",)}
+
+
+def require_platform_module(module_name, platform, token):
+    """E208 for an import of a module that the runtime of platform does not have."""
+    supported = HOST_MODULE_PLATFORMS.get(module_name)
+    if platform is None or supported is None or platform in supported: return
+    raise Fault("E208", f'{module_name} is not available for target {platform}', token,
+                f"Its runtime exists for {', '.join(supported)}. Check without --target {platform}, or leave the module out of this program.")
 
 
 def file_target(path):

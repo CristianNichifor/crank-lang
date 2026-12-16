@@ -15,7 +15,7 @@ SOURCE_SUFFIX = ".crk"
 _BASE_ATOMIC = (Path(__file__).parents[2] / "base" / "atomic.crk").resolve()
 from crank_lang.frontend.frontend import RAW_POINTER_TYPES, PTR_INTRINSIC_PREFIX, PTR_OPERATIONS
 from crank_lang.frontend.c_interop import C_INTRINSIC_PREFIX, C_MODULE_TYPES, C_OPERATIONS
-from crank_lang.frontend.target_files import TARGETS, compare_interfaces, file_target, has_module, module_stem, other_files, select_file
+from crank_lang.frontend.target_files import PLATFORMS, TARGETS, require_platform_module, compare_interfaces, file_target, has_module, module_stem, other_files, select_file
 from crank_lang.semantics.affine import Affine
 from crank_lang.frontend.frontend import BOOL, Parser, Checker, construct_unit, Node, Ty, Fault, Diagnostic, Token, TYPES, RESERVED_DECLARATIONS, TYPE_OPERAND_POSITIONS, type_operand, FIXED_SYMBOL_COUNT, replace_constant_names, substitute_constant_sizes, NUMERIC_INTRINSICS
 
@@ -393,10 +393,15 @@ def resolve_import(importer, module_name, *, observe=None, named=None, target="n
 
 class ModuleLoader:
     def __init__(self, parse_cache=None, *, stable_identities=False,
-                 _certify_source_node=None, _certify_source_call=None, target=None):
+                 _certify_source_node=None, _certify_source_call=None, target=None, platform=None):
         if type(stable_identities) is not bool:
             raise TypeError("stable_identities must be a boolean")
         if target is not None and target not in TARGETS: raise ValueError(f"Unknown target {target!r}")
+        if platform is not None:
+            if platform not in PLATFORMS: raise ValueError(f"Unknown platform {platform!r}")
+            if target not in (None, PLATFORMS[platform]): raise ValueError(f"Platform {platform} is for target {PLATFORMS[platform]}, not {target}")
+            target = PLATFORMS[platform]
+        self.platform = platform  # None: any platform of the target, so no module is refused
         self.target = target  # None until visit reads it from the name of the entry file
         self.target_files = {}  # file for this target -> {file for another target: its text}
         self.parse_cache = parse_cache
@@ -655,6 +660,7 @@ class ModuleLoader:
                 # Compiler-provided module: its members are intrinsics, not source.
                 symbols, package_only, scope = COMPILER_MODULES[module_name], frozenset(), "base: modules"
             else:
+                require_platform_module(module_name, self.platform, n.token)
                 target = self.resolve_import(path, module_name, n.token)
                 if module_name.startswith(("core.", "base.")) and not target.is_file():
                     if has_module(Path(__file__).parents[2].joinpath(*module_name.split(".")).with_suffix(SOURCE_SUFFIX)):
@@ -1105,20 +1111,21 @@ class ModuleLoader:
         checker, diagnostics = self.check(program)
         return program,checker,diagnostics,self.sources
 
-def compile_path(path, *, parse_cache=None, target=None):
+def compile_path(path, *, parse_cache=None, target=None, platform=None):
     """target selects among the files of a module that has one per target; without it the target
-    in the name of the entry file, or native."""
-    return ModuleLoader(parse_cache=parse_cache, target=target).load(path)
+    in the name of the entry file, or native. platform (target_files.PLATFORMS) also refuses the
+    modules that its runtime does not have."""
+    return ModuleLoader(parse_cache=parse_cache, target=target, platform=platform).load(path)
 
 
-def _compile_path_owned(path, implicit_modules=(), library_name=None, target=None):
+def _compile_path_owned(path, implicit_modules=(), library_name=None, target=None, platform=None):
     """Check a fresh no-cache parse whose AST the caller never sees.
 
     Generic data expansion may consume the parser's declaration graphs, as
     on the unexposed session path. The caller must lower the checker once
     with owned lowering and then discard it.
     """
-    loader = ModuleLoader(target=target)
+    loader = ModuleLoader(target=target, platform=platform)
     loader.library_name = library_name
     program = loader.discover(path, implicit_modules)
     checker, diagnostics = loader.check(program, _owned_generic_data=True)
