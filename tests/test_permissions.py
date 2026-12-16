@@ -95,6 +95,14 @@ class PermissionsTests(unittest.TestCase):
 
     def table(self, text):
         (self.root / 'app/crank.toml').write_text('[collections]\nlib = "../lib"\n' + text)
+        self.pin()
+
+    def pin(self):
+        """Write crank.lock for what is on disk now: a build reads lib only under it (E802)."""
+        from crank_lang.frontend.lockfile import lock_command
+        if not (self.root / 'app/crank.toml').is_file(): return
+        try: lock_command(self.root / 'app', out=lambda line: None)
+        except Fault: pass
 
     def limit(self, **lists):
         self.table('[permissions]\n' + ''.join(f'{name} = {json.dumps(list(items))}\n' for name, items in lists.items()))
@@ -102,6 +110,7 @@ class PermissionsTests(unittest.TestCase):
     def program(self, lib, main):
         (self.root / 'lib/lib.crk').write_text(lib)
         self.entry.write_text('import "lib:lib"\n' + main)
+        self.pin()
 
     def checker(self):
         _, checker, diagnostics, _ = compile_path(self.entry)
@@ -190,6 +199,7 @@ class PermissionsTests(unittest.TestCase):
         """crank.toml with the collections of (name, directory) and one line per library."""
         (self.root / 'app/crank.toml').write_text('[collections]\n' + ''.join(f'{name} = "{folder}"\n' for name, folder in roots) +
                                                   '[permissions]\n' + ''.join(f'{name} = {json.dumps(items)}\n' for name, items in lists.items()))
+        self.pin()
 
     def test_the_import_decides_who_owns_a_module(self):
         loud = 'pub fn act() { print(1) }\n'
