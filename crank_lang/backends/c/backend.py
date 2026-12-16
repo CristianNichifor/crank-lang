@@ -90,6 +90,16 @@ SINGLE_CALL_INLINE_NODES = 120
 NATIVE_HEADER_INLINE_LINES = 200
 def wasm_stack_report():
     return (Path(__file__).parents[3] / "runtime/c/c_wasm_stack_report.h").read_text()
+# The C stack of a Clang Wasm module. wasm-ld would give 64 KiB.
+CLANG_WASM_STACK_BYTES = 1 << 20
+def watches_stack(emitter, *, profile, target, native_artifact, no_trap=False, emit=None):
+    """Whether the program carries the stack overflow watch (c_stack_watch.h).
+
+    One rule for build() and the session build, whose output must match it."""
+    if profile != "hosted" or target == "wasm" or native_artifact == "static" or no_trap: return False
+    # In C for another build system, the POSIX headers of the watch would meet the names of C imports.
+    return ("main" in emitter.ir.functions or bool(emitter.ir.tests)) and not (
+        emit and (emitter.foreign_functions or emitter.c_records))
 C_IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 # What C exports and records need of stddef.h and stdint.h: a freestanding unit includes no header (E721).
 FREESTANDING_C_TYPES = "\n".join([
@@ -3445,10 +3455,8 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
         emitter.report_traps()
         # C for another build system and release code name no place for a debugger.
         emitter.debug_lines = not optimize and not emit
-    if profile == "hosted" and target != "wasm" and native_artifact != "static" and not no_trap:
-        # In C for another build system, the POSIX headers of the watch would meet the names of C imports.
-        emitter.watch_stack = ("main" in emitter.ir.functions or bool(emitter.ir.tests)) and not (
-            emit and (emitter.foreign_functions or emitter.c_records))
+    emitter.watch_stack = watches_stack(emitter, profile=profile, target=target, native_artifact=native_artifact,
+                                        no_trap=no_trap, emit=emit)
     with phase("emission"):
         source,manifest=emitter.generate()
     if emit and emitter.watch_stack: source = stack_watch_source() + source
