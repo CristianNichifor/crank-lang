@@ -13,7 +13,7 @@ from crank_lang.backends.c.backend import build
 from tools.checks.conformance import checked
 from crank_lang.backends.direct_wasm.direct_wasm import build as build_direct
 from crank_lang.frontend.frontend import Fault
-from crank_lang.interpreter.runtime import Cell, Interpreter
+from crank_lang.interpreter.runtime import Cell, Interpreter, Result
 from test_utf8 import accepted, scalar_vectors
 import test_direct_wasm as scalar
 
@@ -447,6 +447,62 @@ fn main() {}
             values = [int(r['value']) for r in got]
             self.assertGreaterEqual(values[0], 20, (engine, values))
             self.assertTrue(all(v >= 0 for v in values), (engine, values))
+
+    def refusing(self, source, expected, names, turns):
+        """Runs probe once for each turn, refusing that turn's call of the named builtins."""
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'refused.crk'
+            path.write_text(source)
+            ir = checked(path)
+        for turn in range(1, turns + 1):
+            vm = Interpreter(ir)
+            real_call, seen = vm.call, 0
+
+            def refuse(node):
+                nonlocal seen
+                if vm.checker.call_parts(node)[0] in names:
+                    seen += 1
+                    if seen == turn:
+                        return Result(error='allocation failed')
+                return real_call(node)
+
+            vm.call = refuse
+            with self.subTest(turn=turn):
+                self.assertEqual(vm.run('probe'), expected)
+                self.assertGreaterEqual(seen, turn)
+                self.assertEqual(vm.live, 0)
+
+    def test_refused_entry_takes_its_key_bytes_back(self):
+        self.refusing(MAP + '''
+            fn added(m: mut map.Map(i32), key: []u8, value: i32) -> bool {
+                map.add(mut m, key, value) catch { return false }
+                return true
+            }
+            fn work() -> map.Error!i32 {
+                mut heap = system_allocator()
+                mut m = try map.new(i32, mut heap, 1)
+                mut i: u8 = 0
+                while i < 6 {
+                    let key = [3]u8 { 107, 48 + i, 33 }
+                    let before = map.len(m)
+                    if !added(mut m, key, i as i32) {
+                        assert_eq(map.len(m), before)
+                        assert(!map.contains(mut m, key))
+                        try map.add(mut m, key, i as i32)
+                    }
+                    assert_eq(map.len(m), before + 1)
+                    i += 1
+                }
+                i = 0
+                while i < 6 {
+                    assert_eq(try map.get(m, [3]u8 { 107, 48 + i, 33 }), i as i32)
+                    i += 1
+                }
+                return map.len(m) as i32
+            }
+            export extern "C" fn probe() -> i32 { return work() catch -1 }
+            fn main() {}
+        ''', 6, {'buffer_push'}, 6)
 
     def test_pop_never_shrinks_capacity(self):
         # The rehash move-phase proof relies on this on every engine.

@@ -56,20 +56,22 @@ fn main() {}
             ir = checked(path)
         vm = Interpreter(ir)
         real_call = vm.call
-        grows = 0
+        pushes = 0
 
-        def fail_second_growth(node):
-            nonlocal grows
+        # The slot goes in first, so the second push is the item's: its
+        # refusal has to take the slot back.
+        def fail_second_push(node):
+            nonlocal pushes
             name, _ = vm.checker.call_parts(node)
-            if name == 'buffer_grow':
-                grows += 1
-                if grows == 2:
+            if name == 'buffer_push':
+                pushes += 1
+                if pushes == 2:
                     return Result(error='allocation failed')
             return real_call(node)
 
-        vm.call = fail_second_growth
+        vm.call = fail_second_push
         self.assertEqual(vm.run('probe'), Result(1))
-        self.assertEqual(grows, 3)
+        self.assertEqual(pushes, 4)
         self.assertEqual(vm.live, 0)
 
     def test_failed_insert_preserves_existing_entries_and_drops_offered_owner(self):
@@ -113,20 +115,20 @@ fn main() {}
             ir = checked(path)
         vm = Interpreter(ir)
         real_call = vm.call
-        grows = 0
+        pushes = 0
 
-        def fail_fourth_growth(node):
-            nonlocal grows
+        def fail_fourth_push(node):
+            nonlocal pushes
             name, _ = vm.checker.call_parts(node)
-            if name == 'buffer_grow':
-                grows += 1
-                if grows == 4:
+            if name == 'buffer_push':
+                pushes += 1
+                if pushes == 4:
                     return Result(error='allocation failed')
             return real_call(node)
 
-        vm.call = fail_fourth_growth
+        vm.call = fail_fourth_push
         self.assertEqual(vm.run('probe'), Result(1))
-        self.assertEqual(grows, 5)
+        self.assertEqual(pushes, 6)
         self.assertEqual(vm.live, 0)
 
     def test_empty_buffer_owner_survives_insert_remove_and_reuse(self):
