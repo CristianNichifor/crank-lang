@@ -140,8 +140,15 @@ class TrapReportTests(unittest.TestCase):
         for backend, directory in self.wasm_modules(source):
             with self.subTest(backend=backend):
                 run = command([*WASM_CALL, directory, "__run"])
+                # Direct Wasm names the function that overflowed, as a native debug build does.
+                place = f"{source}:1:1: ".encode() if backend == "direct" else b""
                 self.assertEqual((run.returncode, run.stdout, run.stderr),
-                                 (1, b"start\n", b"error[R011]: Stack overflow\n"))
+                                 (1, b"start\n", place + b"error[R011]: Stack overflow\n"))
+        # A release module reports R011 too, but names no source.
+        release = self.directory / "deep-release"
+        build_direct(checked(source), release)
+        run = command([*WASM_CALL, release, "__run"])
+        self.assertEqual((run.returncode, run.stdout, run.stderr), (1, b"start\n", b"error[R011]: Stack overflow\n"))
 
     @unittest.skipUnless(shutil.which("node"), "Node required for Wasm")
     def test_both_wasm_backends_share_one_stack_depth_band(self):
@@ -153,7 +160,9 @@ class TrapReportTests(unittest.TestCase):
             for backend, directory in self.wasm_modules(source):
                 with self.subTest(calls=calls, backend=backend):
                     run = command([*WASM_CALL, directory, "__run"])
-                    self.assertEqual((run.returncode, run.stdout, run.stderr), expected)
+                    # Direct Wasm names the function that overflowed.
+                    place = f"{source}:1:1: ".encode() if backend == "direct" and expected[2] else b""
+                    self.assertEqual((run.returncode, run.stdout, run.stderr), (*expected[:2], place + expected[2]))
 
     @unittest.skipUnless(shutil.which("node"), "Node required for Wasm")
     def test_release_clang_wasm_stack_overflow_is_r011(self):
@@ -178,6 +187,36 @@ class TrapReportTests(unittest.TestCase):
             '{"__run": {"symbol": "uni_run", "params": [], "return": "i32"}}')
         run = command([*WASM_CALL, self.directory, "__run"])
         self.assertEqual((run.returncode, run.stderr), (1, b"error[R011]: Stack overflow\n"))
+        # With places, the host names the innermost function that has one.
+        module = Module()
+        index = module.declare_function((), None, export="uni_run")
+        inner = module.declare_function((), None)
+        module.define_function(index, (), call(inner))
+        module.define_function(inner, (), call(index))
+        module.set_debug_data({index: "spin", inner: "helper"}, places={index: "spin.crk:3:1"})
+        (self.directory / "module.wasm").write_bytes(module.encode())
+        run = command([*WASM_CALL, self.directory, "__run"])
+        self.assertEqual((run.returncode, run.stderr), (1, b"spin.crk:3:1: error[R011]: Stack overflow\n"))
+
+    def test_direct_debug_modules_name_functions_and_parameters(self):
+        source = self.directory / "names.crk"
+        source.write_text("fn scale(amount: i32, factor: i32) -> i32 {\n    return amount * factor\n}\n\n"
+                          "fn main() {\n    mut total = 0\n    mut index = 0\n    while index < 3 {\n"
+                          "        total = total + scale(index, 2)\n        index = index + 1\n    }\n"
+                          "    print(total)\n}\n")
+        output = self.directory / "names"
+        build_direct(checked(source), output, trap_reports=True)
+        binary = (output / "module.wasm").read_bytes()
+        name = binary[binary.rindex(b"\x04name"):]
+        self.assertIn(b"\x04main", name)
+        self.assertIn(f"{source}:5:1".encode(), binary[binary.index(b"crank.places"):])
+        if b"scale" in name:  # unless it was inlined away
+            self.assertIn(b"\x06amount", name)
+            self.assertIn(b"\x06factor", name)
+        build_direct(checked(source), output)
+        binary = (output / "module.wasm").read_bytes()
+        for absent in (b"crank.places", b"\x04name", b"names.crk", b"amount"):
+            self.assertNotIn(absent, binary)
 
     @unittest.skipUnless(shutil.which("node"), "Node required for Wasm")
     def test_reports_are_taken_once_and_need_no_import(self):
@@ -250,6 +289,8 @@ console.log(JSON.stringify([lines, exports.at(1), exports.trap_report(), plain.a
                 binary = (output / "module.wasm").read_bytes()
                 self.assertNotIn(b"trap_report", binary)
                 self.assertNotIn(b"quiet.crk", binary)
+                self.assertNotIn(b"crank.places", binary)
+                self.assertNotIn(b"\x04name", binary)
 
     def test_output_before_the_trap_comes_out(self):
         output = self.program("fn main() {\n    let values = [3]i32 { 1, 2, 3 }\n    print(\"before\")\n"

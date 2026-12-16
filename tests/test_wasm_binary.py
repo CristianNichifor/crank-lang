@@ -409,6 +409,59 @@ assert.deepEqual(WebAssembly.Module.imports(new WebAssembly.Module(bytes)).map(x
     def test_empty_module(self):
         self.run_module(Module(), 'assert.deepEqual(Object.keys(e), []);')
 
+    def debug_module(self):
+        module = Module()
+        first = module.declare_function(("i32",), "i32")
+        second = module.declare_function(("i32", "i64"), "i32", export="second")
+        module.define_function(first, (), local_get(0))
+        module.define_function(second, (), local_get(0))
+        return module, first, second
+
+    def custom_sections(self, binary):
+        """[(name, payload)] of the custom sections, in file order, and the ids of all sections."""
+        found, kinds, offset = [], [], 8
+        while offset < len(binary):
+            kind = binary[offset]
+            size, offset = read_uleb(binary, offset + 1)
+            kinds.append(kind)
+            if kind == 0:
+                length, start = read_uleb(binary, offset)
+                found.append((binary[start:start + length].decode(), binary[start + length:offset + size]))
+            offset += size
+        return found, kinds
+
+    def test_a_module_without_debug_data_has_no_custom_section(self):
+        module, _, _ = self.debug_module()
+        self.assertEqual(self.custom_sections(module.encode())[0], [])
+
+    def test_debug_data_is_a_name_section_and_places(self):
+        module, first, second = self.debug_module()
+        module.set_debug_data({second: "second", first: "first"}, {second: {1: "wide", 0: "count"}, first: {}},
+                              {second: "a.crk:7:1"})
+        found, kinds = self.custom_sections(module.encode())
+        self.assertEqual([name for name, _ in found], ["crank.places", "name"])
+        # The name section is the last one, after code and data.
+        self.assertEqual(kinds[-1], 0)
+        self.assertEqual(dict(found)["crank.places"], b"\x01\x01\x09a.crk:7:1")
+        functions = b"\x02\x00\x05first\x01\x06second"
+        locals_ = b"\x01\x01\x02\x00\x05count\x01\x04wide"
+        self.assertEqual(dict(found)["name"], b"\x01" + bytes([len(functions)]) + functions
+                         + b"\x02" + bytes([len(locals_)]) + locals_)
+        # The engine validates the module with its custom sections.
+        self.run_module(module, "assert.equal(e.second(5, 1n), 5);")
+        with self.assertRaises(ValueError):
+            module.set_debug_data({9: "missing"})
+
+    def test_debug_data_follows_removed_functions(self):
+        module, first, second = self.debug_module()
+        module.set_debug_data({first: "first", second: "second"}, {first: {0: "n"}, second: {0: "count"}},
+                              {first: "a.crk:1:1", second: "a.crk:7:1"})
+        module.remove_functions({first})
+        found, _ = self.custom_sections(module.encode())
+        self.assertEqual(dict(found)["crank.places"], b"\x01\x00\x09a.crk:7:1")
+        self.assertNotIn(b"first", dict(found)["name"])
+        self.assertIn(b"\x00\x06second", dict(found)["name"])
+
 
 if __name__ == '__main__':
     unittest.main()
