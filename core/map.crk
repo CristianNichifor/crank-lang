@@ -208,32 +208,26 @@ fn compact(comptime V: Type, map: mut Map(V)) {
     rebuild_index(mut map, map.slots.len) catch assert(false)
 }
 
-// Room for one more key of that many bytes, from removed keys or a larger slab.
-// Compaction walks the keys, the entries and the whole index, so the removed
-// bytes must pay for all three: a large index with few keys grows its slab.
-fn make_key_room(comptime V: Type, map: mut Map(V), bytes: usize) -> Error!void {
-    if map.dead * 2 >= map.keys.len and map.dead >= map.slots.len or bytes > 4294967295 - map.keys.len { compact(mut map) }
-    let needed = map.keys.len + bytes
-    mut room = buffer_capacity(map.keys) * 2
-    if room < 16 { room = 16 }
-    if needed > room { room = needed }
-    if needed > buffer_capacity(map.keys) {
-        buffer_grow(mut map.keys, room) catch |_wide| {
-            buffer_grow(mut map.keys, needed) catch |_exact| {
-                // The last resort: the removed bytes may be enough.
-                if map.dead == 0 { fail Error.OutOfMemory }
-                compact(mut map)
-                if bytes > buffer_capacity(map.keys) - map.keys.len { fail Error.OutOfMemory }
-            }
-        }
+// Appends a key that the slab has no room for, after removed keys made room or
+// in a larger slab. Compaction walks the keys, the entries and the whole index,
+// so the removed bytes must pay for all three: a large index with few keys
+// grows its slab.
+fn append_key(comptime V: Type, map: mut Map(V), key: []u8) -> Error!void {
+    if map.dead * 2 >= map.keys.len and map.dead >= map.slots.len or key.len > 4294967295 - map.keys.len { compact(mut map) }
+    buffer_append(mut map.keys, key) catch |_refused| {
+        // The last resort: the removed bytes may be enough.
+        if map.dead == 0 { fail Error.OutOfMemory }
+        compact(mut map)
+        if key.len > buffer_capacity(map.keys) - map.keys.len { fail Error.OutOfMemory }
+        buffer_append(mut map.keys, key) catch assert(false)
     }
 }
 
 // Inserts a key known to be absent. Every error leaves the logical map
 // unchanged and drops the value once. Validation lives here, out of the
 // lookups: an invalid key equals no stored one, so the error is the same.
-// The call to buffer_grow also keeps this function out of line (a growth path),
-// so that callers inline only the lookup.
+// It rebuilds the index, which keeps it out of line (a growth path), so that
+// callers inline only the lookup.
 // Returns the inserted value, so that get_or_add holds nothing across the call.
 fn append(comptime V: Type, map: mut Map(V), tag: u64, key: []u8, value: V) -> Error!mut V {
     try utf8.validate(key)
@@ -244,23 +238,22 @@ fn append(comptime V: Type, map: mut Map(V), tag: u64, key: []u8, value: V) -> E
         // A fuller index still works while one slot stays empty.
         rebuild_index(mut map, map.slots.len * 2) catch |e| { if count + 1 >= map.slots.len { fail e } }
     }
-    if count == buffer_capacity(map.entries) {
-        // Geometric growth, then one exact retry.
-        mut room: usize = 4
-        if count > 2 { room = count * 2 }
-        buffer_grow(mut map.entries, room) catch try buffer_grow(mut map.entries, count + 1)
-    }
     if key.len > buffer_capacity(map.keys) - map.keys.len or key.len > 4294967295 - map.keys.len {
-        try make_key_room(mut map, key.len)
+        try append_key(mut map, key)
+    } else {
+        buffer_append(mut map.keys, key) catch assert(false)
     }
     // Compaction moves no empty key, so its place must hold in any slab.
     mut start: u32 = 0
-    if key.len > 0 { start = map.keys.len as u32 }
-    buffer_append(mut map.keys, key) catch assert(false)
+    if key.len > 0 { start = (map.keys.len - key.len) as u32 }
+    // A refused entry takes its key bytes back.
+    buffer_push(mut map.entries, Entry(V) { start, len: key.len as u32, tag: tag as u32, value: move value }) catch |_refused| {
+        buffer_truncate(mut map.keys, map.keys.len - key.len)
+        fail Error.OutOfMemory
+    }
     let mask = map.slots.len - 1
     mut at = tag as usize & mask
     while map.slots[at] != 0 { at = (at + 1) & mask }
-    buffer_push(mut map.entries, Entry(V) { start, len: key.len as u32, tag: tag as u32, value: move value }) catch assert(false)
     map.slots[at] = tag << 32 | map.entries.len as u64
     return mut map.entries[count].value
 }
