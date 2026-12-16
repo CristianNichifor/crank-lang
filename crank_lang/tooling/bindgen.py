@@ -10,6 +10,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+from crank_lang.frontend.frontend import RESERVED_DECLARATIONS, _FIXED_SPELLINGS
+
 CLANG_FLAGS = ["-Xclang", "-ast-dump=json", "-fsyntax-only"]
 
 # LP64 (x86-64 and AArch64 Linux): long is 64 bits.
@@ -19,12 +21,8 @@ SCALARS = {
     "float": "f32", "double": "f64", "_Bool": "bool",
 }
 LONG_LONG = {"long long": ("c.LongLong", "i64"), "unsigned long long": ("c.UnsignedLongLong", "u64")}
-RESERVED = {
-    "fn", "let", "mut", "ref", "type", "const", "if", "else", "match", "for", "while", "in", "return", "import", "export",
-    "extern", "unsafe", "try", "catch", "defer", "using", "trait", "impl", "true", "false", "comptime", "take", "give",
-    "break", "continue", "and", "or", "not", "pub", "test", "spawn", "enum", "struct", "void", "bool", "usize",
-    "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "f32", "f64",
-}
+# What a C name may not be spelled as in Crank: the lexer's words and the names no declaration may take.
+RESERVED = frozenset(word for word in _FIXED_SPELLINGS if word[0].isalpha()) | RESERVED_DECLARATIONS
 
 
 class Unmapped(Exception):
