@@ -186,7 +186,7 @@ backends and still vectorise. Measured first (B6) before they are added.
 backends agree bit for bit: `float.sqrt`, `float.abs`, `float.floor`,
 `float.ceil`, `float.truncate`, `float.round_ties_even`, `float.copy_sign`,
 `float.min`, `float.max`, `float.is_nan`, `float.is_finite`,
-`float.to_bits`, `float.from_bits`.
+`f64_to_bits`, `f32_to_bits`, `f64_from_bits`, `f32_from_bits`.
 
 - `float.sqrt` of a negative number is NaN and does not trap. This removes
   the inconsistency in section 2 and removes a branch that can block
@@ -205,7 +205,7 @@ so calling the host's would break parity. One Crank implementation compiled
 by all four backends is identical by construction.
 
 **F5. NaN.** Operations produce a quiet NaN; payload and sign bits are
-unspecified (SPEC.md:712) and `float.to_bits` of a computed NaN is the one
+unspecified (SPEC.md:712) and `f32_to_bits` of a computed NaN is the one
 place a program can observe that. Differential tests compare NaN class only.
 
 ## 6. Conversions
@@ -228,7 +228,7 @@ width change. The check on a widening `as` is already proven away.
 | `try int.checked_cast(T, x)` | `number.Error!T`; error where `as` would trap |
 | `float.to_int_saturating(T, x)` | truncate toward zero, clamp, NaN gives 0 |
 | `try float.checked_to_int(T, x)` | `number.Error!T`; error on NaN, infinity or out of range |
-| `float.to_bits`, `float.from_bits` | bit reinterpretation, f32 with u32 and f64 with u64 |
+| `f64_to_bits`, `f32_to_bits`, `f64_from_bits`, `f32_from_bits` | bit reinterpretation, f32 with u32 and f64 with u64 |
 
 **C4. Literals.** Add `0x`, `0o`, `0b` integer literals and `_` digit
 separators. No type suffixes: the type comes from context or an annotation. A
