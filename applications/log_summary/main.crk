@@ -6,7 +6,6 @@ import "core:fs"
 import "core:host" as core_host
 import "core:io"
 import "core:map"
-import "core:option"
 import "core:owned_list"
 import "core:sort"
 import "core:text" as texts
@@ -63,16 +62,14 @@ fn new_summary() -> Failure!Summary {
 
 fn slot_of(summary: mut Summary, name: []u8) -> Failure!usize {
     mut heap = system_allocator()
-    match map.find(summary.slots, name) {
-        option.Option.Some(slot) { return slot }
-        option.Option.None {
-            let slot = owned_list.len_readonly(summary.services)
-            try map.add(mut summary.slots, name, slot)
-            let service = Service { name: try texts.from_slice(mut heap, name), count: 0, errors: 0, total: 0, longest: 0 }
-            try owned_list.push(mut summary.services, move service)
-            return slot
-        }
+    let known: usize = map.get(summary.slots, name) catch {
+        let slot = owned_list.len_readonly(summary.services)
+        try map.add(mut summary.slots, name, slot)
+        let service = Service { name: try texts.from_slice(mut heap, name), count: 0, errors: 0, total: 0, longest: 0 }
+        try owned_list.push(mut summary.services, move service)
+        return slot
     }
+    return known
 }
 
 fn service_at(summary: mut Summary, slot: usize) -> mut Service { return mut summary.services.storage[slot] }

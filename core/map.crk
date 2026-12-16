@@ -2,7 +2,6 @@ module core.map
 
 import "base:mem"
 import "core:key_error"
-import "core:option"
 import "core:text" as core_text
 import "core:utf8"
 
@@ -91,14 +90,6 @@ export fn key_of(comptime V: Type, map: ref Map(V), entry: ref Entry(V)) -> []u8
 // Lookups never validate: an invalid slice equals no stored (valid) key.
 export fn contains(comptime V: Type, map: mut Map(V), key: []u8) -> bool {
     return lookup(map, tag_of(key), key) != 0
-}
-
-// Copyable V only, like get, but absence is Option.None instead of an error.
-// An Option cannot hold a ref: for any other V, use get.
-export fn find(comptime V: Type, map: ref Map(V), key: []u8) -> option.Option(V) {
-    let slot = lookup(map, tag_of(key), key)
-    if slot == 0 { return option.Option(V).None }
-    return option.Option(V).Some(map.entries[position(slot)].value)
 }
 
 // Shared lookup; no value copy or allocation, so V may own storage or have a
