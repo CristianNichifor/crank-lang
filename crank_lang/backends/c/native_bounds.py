@@ -83,11 +83,12 @@ class NativeBoundsFacts:
         # A mutable slice parameter used only for its elements, .len and as an
         # argument of a function of the program keeps its descriptor for the whole call.
         # A mut lend to a call is no lasting address: the callee gets the descriptor by value.
-        lasting = memory.address_taken_bindings(fn, self.ir, persistent=True) if address_taken else address_taken
-        untouched = [p.attrs["binding"] for p in fn.attrs["params"]
-                     if p.attrs["type"].name == "slice" and p.attrs["mutable"] and not p.attrs.get("readonly")
-                     and p.attrs["binding"] not in lasting
-                     and facts_rules.descriptor_untouched(fn, p.attrs["binding"], self.ir.functions)]
+        candidates = [p.attrs["binding"] for p in fn.attrs["params"]
+                      if p.attrs["type"].name == "slice" and p.attrs["mutable"] and not p.attrs.get("readonly")]
+        # Only a function with such a parameter pays for the walk that finds lasting addresses.
+        lasting = memory.address_taken_bindings(fn, self.ir, persistent=True) if candidates and address_taken else address_taken
+        untouched = [binding for binding in candidates if binding not in lasting
+                     and facts_rules.descriptor_untouched(fn, binding, self.ir.functions)]
         if untouched:
             self.stable_views = {**self.stable_views, **{binding: None for binding in untouched}}
         self.proven = frozenset()
