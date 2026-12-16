@@ -1318,12 +1318,13 @@ borrowing cannot insert an error tag or change element stride.
 `using C` gives access to the matching scoped context as `context`; compiled calls
 pass a hidden pointer. `with C = value` creates a scoped value. Each function has
 one declared context; different contexts may be nested. User contexts cannot own
-buffers yet. Mutable fields require `mut`. `IO` is bound from the `Host` that `main` takes,
-with `with IO = stdio(host)`; the literal `IO {}` is E141 outside `core.host` (#126). Its
-fields are still erased at run time: `read_stdin` and `write_stdout` use the fixed host
-imports and no backend reads a handle.
+buffers yet. Mutable fields require `mut`. `IO` is the context of the standard streams. It
+is bound from the `Host` that `main` takes, with `with IO = stdio(host)`, or from two of its
+streams, with `with IO = host.context_of(move input, move output)`; the literal `IO {}` is E141
+outside `core.host` ("Host capability tokens").
 
-`read_stdin(mut allocator) -> io.Error!Buffer(u8)` and `write_stdout([]u8) -> io.Error!void` require `IO`.
+`core.io.read_all(mut allocator) -> io.Error!Buffer(u8)` reads the input of the bound `IO` to
+its end and `core.io.write_all([]u8) -> io.Error!void` writes to its output; both declare `using IO`.
 `core.io.read_stream(ref Stream, space: mut Allocator) -> io.Error!Buffer(u8)` and
 `core.io.write_stream(ref Stream, []u8) -> io.Error!void` need no context: the Stream
 token is the authority. `core.io.read(ref Stream, into: mut []u8) -> io.Error!usize`
@@ -1582,8 +1583,7 @@ Reading into an allocator. `read_stream` and `read_all` are
 `allocator_read_file(mut space, handle, failed, too_large)`: the host writes
 straight into storage owned by `space`, with no temporary buffer and no second
 copy. The last two arguments, reserved to `core.*` modules, are constructors of
-one error enum and name the two ways a read can fail; `read_stdin(mut alloc)`
-has neither and fails with `io.Error`. Growth follows the allocator:
+one error enum and name the two ways a read can fail. Growth follows the allocator:
 
 - Arena: an arena is a fixed bump region and nothing else allocates during
   the read, so the input is read into the arena's free tail and only the
@@ -1621,7 +1621,7 @@ Direct Wasm. The value is an integer with an optional unit: `B`, `KiB`, `MiB`,
 - Accounting: each live heap block is charged its request rounded up to a
   multiple of 16 bytes, from allocation until release; a reused larger free
   block is still charged its request. Heap-backed arena budgets count the same
-  way. `read_stdin` reads into a 4096-byte first slab that doubles whenever it
+  way. Reading standard input to its end goes into a 4096-byte first slab that doubles whenever it
   fills, so it is charged its slab schedule, including the old and new slab
   while it copies, and keeps the last slab.
 - Failure: an allocation that would pass the bound fails with
@@ -1703,14 +1703,20 @@ rights: u32 }`, and `Host { stdin, stdout, stderr: Stream }`.
   nothing.
 - **`IO` migration.** `IO` has two private fields, `input: Stream` and
   `output: Stream` (the design's `in` and `out`; `in` is a keyword). Only
-  `core.host` can fill them, and `stdio(host)` does so from the read right
-  of `host.stdin` and the write right of `host.stdout`, so
-  `with IO = stdio(host)` is the only way to bind `IO`. The checker type-checks the fields and then erases
-  them: `read_stdin` and `write_stdout` still use the fixed host imports
-  in this slice, so `IO` keeps its empty runtime representation and no
-  backend reads a handle. The literal `IO {}` is E141 everywhere outside
-  `core.host`, including `main`, tests and root exports; a test that needs
-  `IO` calls the code through `main` or an export that takes `Host`.
+  `core.host` can fill or read them (E141, E206). `stdio(host)` fills them from the
+  read right of `host.stdin` and the write right of `host.stdout`;
+  `context_of(input: Stream, output: Stream)` takes two streams for good and keeps
+  the rights they have. `io.read_all` and `io.write_all` use the handles of the bound
+  `IO`: `with IO = host.context_of(move stdin, move stderr)` sends the output to standard
+  error, and a stream without the right, as after `read_only(move stdout)`, fails with
+  `io.Error.NoOutputRight` or `NoInputRight` before any host call. The compiled `IO`
+  is an ordinary 16-byte record behind the hidden pointer of `using`.
+  An `IO` value is moved like a token and binds one context. A function that declares
+  `using IO` has it on loan: `context` cannot be copied, moved, passed or kept (E160).
+  A task inherits no `IO` (E140, E302); it may bind one from streams moved into it.
+  The literal `IO {}` is E141 everywhere outside `core.host`, including `main`, tests
+  and root exports; a test that needs `IO` calls the code through `main` or an export
+  that takes `Host`. There is no stream over memory yet, so a test cannot capture output.
   `print` stays capability-free as a diagnostic channel. One `print` comes out
   whole, also when several threads print at once.
 - **Cost.** This slice adds no benchmark program: tokens are plain 8-byte
@@ -1816,8 +1822,7 @@ Their messages are the strings these modules failed with before, and no name is
 used by two enums, so one error enum may include all of them together with
 `fs.Error`, `io.Error` and `parse.Error`. Fixtures: `tests/pass/*-errors.crk`.
 
-Other built-in functions fail with one of these enums: `read_stdin` and
-`write_stdout` with `io.Error`, `closure_in` and `native_allocator` with
+Other built-in functions fail with one of these enums: `closure_in` and `native_allocator` with
 `mem.Error`, `int.checked_add`, `_sub` and `_mul` with `number.Error`
 (`core:number`), `os.args` and `os.env` with `host.Error`, `c.non_null` with
 `c.Error` (`Null`). A call of a builtin needs no import; to write the name of its
@@ -2275,8 +2280,8 @@ reentry does not reclaim allocations abandoned by a trapped invocation; use a fr
 instance when complete reclamation after a trap is required.
 
 Stage 5 lowers synchronous lexical contexts and the existing print and byte I/O
-intrinsics. `read_stdin` builds a guest-owned byte buffer, handles chunked input and
-EOF, and releases partial storage on language-level failures. `write_stdout` uses
+intrinsics. `io.read_all` builds a guest-owned byte buffer, handles chunked input and
+EOF, and releases partial storage on language-level failures. A byte write uses
 a success/error status rather than a partial-write count. Host callbacks borrow
 memory only during a call and must not suspend or reenter the same instance. The
 supplied JavaScript adapter rejects reentry and resets its invocation guard even
@@ -2982,7 +2987,6 @@ storage comes from, and it is the first argument after the types:
 | `clone(mut allocator, value)` | a copy of a buffer or a slice |
 | `slab_reserve(T, mut allocator, capacity)` | an empty slab |
 | `bytebuf_with_capacity(mut allocator, capacity)` | an empty builder |
-| `read_stdin(mut allocator)` | all of standard input, in an `IO` context |
 | `arena(mut heap, bytes)` | an arena; `heap` is a system allocator |
 
 No call falls back to the system heap: one that names no allocator is E108. The

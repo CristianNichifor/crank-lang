@@ -195,7 +195,7 @@ buffers, independent clones, explicit moves, recursive owner
 destruction, and deferred calls on normal and early exits. Freed blocks are reused;
 allocation failures return language errors. Traps do not run cleanup.
 Stage 5 adds lexical `using`/`with` contexts, formatted `print`, and synchronous
-`read_stdin`/`write_stdout` host I/O. Internal calls pass a hidden context pointer.
+byte I/O through `core:io`. Internal calls pass a hidden context pointer.
 Unsupported lowering produces `W001`. Every concrete function is checked,
 including unused functions and dead branches; uninstantiated generic templates
 remain outside concrete IR. Direct builds do not accept `--release`.
@@ -504,8 +504,8 @@ import "core:io"
 
 fn echo() -> io.Error!void using IO {
     mut heap = system_allocator()
-    let bytes = try read_stdin(mut heap)
-    try write_stdout(bytes)
+    let bytes = try io.read_all(mut heap)
+    try io.write_all(bytes)
 }
 
 fn main(system: host.Host) -> io.Error!void {

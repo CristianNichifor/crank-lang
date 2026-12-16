@@ -77,10 +77,10 @@ effect polymorphism beyond what section 6 needs, async effects.
   SPEC.md:673-674, :685-687). User code reaches files only through
   `core.fs.read_file`/`write_file`, which take `ref Files`
   (SPEC.md:675-688; core/fs.crk:9-17).
-- `read_stdin` and `write_stdout` require `IO`, bound only by
-  `with IO = stdio(host)`; `IO {}` is E141 (SPEC.md:660-666, :781-790;
-  core/host.crk:65-73). The fields are erased; no backend reads a handle
-  (SPEC.md:785-788).
+- `io.read_all` and `io.write_all` require `IO`, bound only by
+  `with IO = stdio(host)` or `with IO = context_of(input, output)`; `IO {}` is
+  E141. Its two streams are real handles with rights (SPEC.md, "Host
+  capability tokens").
 - The clock descends from `Host`: `time.monotonic(host)` borrows the whole
   `Host`; without it the call is E309 (SPEC.md:1461-1467).
 - No runtime compilation exists (SPEC.md:804-805).
@@ -322,8 +322,7 @@ start. Existing tests in `tests/reject/host-*.crk` keep their codes
   already has (crank_lang/semantics/function_effects.py:148-178, linear in the call graph);
   estimate below 2% of check time on the compiler workload, to be measured
   in slice 1.
-- **Run time.** Tokens stay 8-byte records or are erased like `IO`
-  (SPEC.md:785-788). `path.parse` is a single pass over the bytes. Opening
+- **Run time.** Tokens stay 8-byte records; `IO` holds two of them. `path.parse` is a single pass over the bytes. Opening
   a path of n segments costs n `openat` calls natively where `openat2` is
   missing, against one `open` today (estimate; the stdlib design states the
   same trade-off).

@@ -84,7 +84,7 @@ handles.
 capability of `main` and an explicit allocator (`SystemAllocator`, `Arena` or a
 borrowed `Allocator`), and return `host.Error!Buffer(u8)` owned by that allocator. The
 `Host` argument is checked and erased; it has no run-time representation.
-`read_stdin(mut alloc)` likewise reads into the caller's allocator, and the
+`io.read_all(mut alloc)` likewise reads into the caller's allocator, and the
 `read_host_file` intrinsic is gone: use `dir.read_file` or `fs.read_path`. The guest asks for the
 length with capacity zero, allocates exactly that many bytes and fills them with a
 second call; when the length changes between the calls the block is released and
@@ -101,7 +101,7 @@ interpreter sees its process environment.
 APIs must complete the write or report failure. Binary output must not pass through
 a UTF-8 decoder before delivery. Formatted output and byte output preserve their
 program order. `print` retains its existing capability-free diagnostic behavior;
-`read_stdin` and `write_stdout` require the language's `IO` context.
+`io.read_all` and `io.write_all` require the language's `IO` context.
 
 ## C exports
 
@@ -221,7 +221,7 @@ reports only with `trap_reports=True`.
 
 ## Input ownership and resource limits
 
-`read_stdin` accumulates input in guest-owned storage, growing capacity from 4096
+A read of standard input to its end accumulates input in guest-owned storage, growing capacity from 4096
 bytes up to the existing 64 MiB limit. It probes for EOF at the limit: exactly
 64 MiB succeeds, additional input produces `allocation failed`. Read failures and
 allocation failures release partial storage. Empty input returns an empty buffer
@@ -244,8 +244,8 @@ limits, not language-level memory quotas or async semantics.
 `crank build FILE --target wasm --wasi` (either `--wasm-backend`) emits a WASI
 0.1 command module instead of a module for the private `env` host above. The
 hosted intrinsics map onto `wasi_snapshot_preview1` with no copy: `print` and
-`write_stdout` call `fd_write(1, ...)` until every byte is accepted, a write to the
-`stderr` Stream does the same on `fd_write(2, ...)`, `read_stdin`
+a write to the `stdout` Stream call `fd_write(1, ...)` until every byte is accepted, a write to the
+`stderr` Stream does the same on `fd_write(2, ...)`, a read of `stdin`
 calls `fd_read(0, ...)`, and the exported `_start` calls `uni_run` and passes its
 status to `proc_exit`. The module exports `memory`. A debug module writes trap
 reports to `fd_write(2, ...)` ("Trap reports"). Builds without `--wasi` are
@@ -308,7 +308,7 @@ its WASI is no sandbox; use Wasmtime where another program can write to the dire
 
 ## Scope and future adapters
 
-`using` passes a lexical context pointer; `IO` has no runtime fields: its private `Stream` fields are checked and erased (SPEC.md, Host capability tokens).
+`using` passes a lexical context pointer; `IO` is a 16-byte record of two `Stream` fields, input and output (SPEC.md, Host capability tokens).
 It does not select an arbitrary runtime, grant an unforgeable permission, or choose
 an allocator. Authority comes from the embedding application's supplied imports.
 No filesystem or network access is exposed by this contract.
