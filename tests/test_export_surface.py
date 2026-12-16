@@ -70,6 +70,20 @@ HOSTS = {'errors': 'int main() { auto n = lib::parse_number({}); return n ? int(
          'border': 'int main() { ::Point p{1, 2}; lib::scale(std::span(&p, 1), 2); return lib::flip(p).x == 2 ? 0 : 1; }\n'}
 
 
+def cxx_compiler():
+    """clang++ beside the clang of the build, else on PATH, when its C++ library has std::expected.
+
+    Clang before 19 hides the <expected> of libstdc++ 13 (it checks __cpp_concepts), so an
+    older clang++ first on PATH cannot compile any C++23 caller."""
+    found = shutil.which('clang')
+    for candidate in ([str(Path(found).resolve().with_name('clang++'))] if found else []) + [shutil.which('clang++')]:
+        if not candidate or not Path(candidate).exists(): continue
+        probe = subprocess.run([candidate, '-std=c++23', '-fsyntax-only', '-x', 'c++', '-'], capture_output=True, text=True,
+                               input='#include <expected>\nstd::expected<int, int> value = 1;\n')
+        if probe.returncode == 0: return candidate
+    return None
+
+
 class CxxHeader(unittest.TestCase):
     def header(self, name):
         from crank_lang.frontend.export_surface import cxx_header
@@ -84,8 +98,9 @@ class CxxHeader(unittest.TestCase):
         self.assertIn('// lib.crk:10\n', self.header('errors'))
         self.assertNotIn('lib.crk', module_header(built))
 
-    @unittest.skipUnless(shutil.which('clang++'), 'clang++ required')
     def test_clang_compiles_a_caller_as_cxx23_and_refuses_an_older_standard(self):
+        clang = cxx_compiler()
+        if clang is None: self.skipTest('clang++ with std::expected (C++23) required')
         for name, host in HOSTS.items():
             with self.subTest(name), tempfile.TemporaryDirectory() as folder:
                 built = emitter(*library(*LIBRARIES[name]))
@@ -93,7 +108,7 @@ class CxxHeader(unittest.TestCase):
                 Path(folder, 'module.hpp').write_text(self.header(name))
                 Path(folder, 'main.cpp').write_text('#include "module.hpp"\n' + host)
                 def compile_as(standard):
-                    return subprocess.run(['clang++', f'-std={standard}', '-fsyntax-only', '-Wall', '-Wextra', '-Werror', 'main.cpp'],
+                    return subprocess.run([clang, f'-std={standard}', '-fsyntax-only', '-Wall', '-Wextra', '-Werror', 'main.cpp'],
                                           cwd=folder, capture_output=True, text=True)
                 done = compile_as('c++23')
                 self.assertEqual(done.returncode, 0, done.stderr)
