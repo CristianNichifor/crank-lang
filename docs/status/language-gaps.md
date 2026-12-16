@@ -421,14 +421,23 @@ parameter type the runner cannot supply.
    and a unit test fails if a code in the tree is missing from it.
 2. `deprecated("use core:fs.read_file") export fn ...` is the one
    deprecation form. A use is warning W700; it never changes behaviour.
+   Open before 1.0: no message string; the body is a call to the new function,
+   checked by the compiler, and `crank fix` inlines it where safe. That needs
+   its own proof, as `crank fix` demands identical emitted code today.
 3. SPEC.md gains a conformance index: each normative paragraph names the
    test files that pin it. A paragraph without a test is marked
    "unpinned"; the 1.0 gate is zero unpinned paragraphs.
 4. Source files carry no edition marker before 1.0. At 1.0 the manifest
    (packages design) names the language version; the compiler accepts
-   exactly the versions it lists.
+   exactly the versions it lists. A new version may refuse unsafe code an
+   older one accepted (the safety exception). A change to accepted code ships
+   with a `crank fix` rewrite where one can be proven, else a clear error and
+   a migration note.
 5. The C ABI, module artifacts and layouts stay explicitly unstable
    (docs/guides/versioning.md:27-30, SPEC.md:563-564) until stated otherwise.
+   The language-neutral interface is the component interface (F15).
+6. `core:` is frozen right before 1.0: editions cannot version a library that
+   every package shares. `crank api --check` is the base for API comparison.
 
 Code: E719 malformed `deprecated` attribute.
 

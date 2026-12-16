@@ -28,6 +28,34 @@ release notes, known limitations, and an explicit compatibility statement.
   syntax/semantics, library APIs, CLI and supported targets. State separately
   whether C ABI, module artifacts and package formats are stable.
 
+### The 1.0 policy
+
+Nothing below is built before 1.0, and before launch old forms are deleted
+without a warning period. At 1.0 the policy states:
+
+- **Language version per package.** `crank.toml` names it; the compiler accepts
+  exactly the versions it lists. Source files carry no marker.
+- **Safety exception.** A new edition may refuse unsafe code that an older one
+  accepted, so a safety fix never waits for compatibility.
+- **Migration rule.** A change to accepted code ships with an automatic
+  `crank fix` rewrite where one can be proven; otherwise a clear error and a
+  migration note.
+- **`deprecated`.** No message template. The deprecated function's body is a
+  call to its replacement, which the compiler checks, and `crank fix` puts that
+  body in place of old calls where safe. Open: `crank fix` demands identical
+  emitted code today, so this rule needs its own proof first.
+- **The standard library is shared by all packages**, so editions cannot version
+  it. `core:` is frozen right before 1.0, after its names and shapes are right.
+- **API comparison.** `crank api --check` is the base. Enforcing version numbers
+  waits for packages and a registry.
+- **Binary interface.** Layout inside a build stays free (SPEC.md: no public
+  aggregate ABI). The language-neutral description is the WebAssembly component
+  interface, not a Crank-only ABI file. Keep owned opaque handles, and an
+  "open" enum for exported enums that may gain variants.
+
+Rejected: a symbol versioning attribute (two exported functions do it) and a
+built-in `@extensible` record (a library can do it).
+
 Feature count, competitor version numbers, benchmark wins and self-hosting do
 not determine release numbers. Self-hosting is a separate engineering milestone;
 a Python bootstrap compiler can still have an intentional release contract.
