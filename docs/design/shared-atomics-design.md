@@ -156,7 +156,7 @@ that names the `ref` form.
 | a later read-only or `noalias` fact on a `ref` parameter miscompiles silently | none is emitted today (section 5.1); the rule there binds the optimizer-facts work, with a rejection test in slice 2 |
 | users expect a lock: two cells updated "together" | documented in section 4; no API suggests it |
 | `compare_exchange` loops and ABA | `T` is scalar and there are no pointers in safe cells, so ABA cannot free memory; documented |
-| false sharing of cells in one record | not solved here; a later `align` attribute can |
+| false sharing of cells in one record | `align(N)` on the fields (SPEC.md "Field alignment") |
 | direct Wasm silently non-atomic under threads | refused until the atomic instructions are emitted (section 5) |
 | 64-bit cells on 32-bit targets | alignment rule or E760 (section 5) |
 

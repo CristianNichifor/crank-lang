@@ -74,7 +74,7 @@ overloading; the last is decision D1-1 in docs/design/design-order.md section 5)
 | Type aliases and distinct types exist | `type Name = Existing` is an alias (#141); distinct types are erased before lowering (#144; SPEC.md "Distinct types") | `docs/design/distinct-types-design.md` | met |
 | `usize` is 64 bits on every target | SPEC.md:599; native needs 8-byte pointers (SPEC.md:562) | **NONE** (4.7) | R |
 | Untagged unions, bit fields, packed and aligned layouts | not in grammar (SPEC.md:13-48) | `docs/design-interop` section 1 (`extern "C" type`), C layer only | X5 |
-| No alignment control for Crank-layout records (cache-line isolation between tasks) | C-layout records only, declaration order, never reordered (docs/design/interop-design.md:108-121, E213); no packed form is planned, since a misaligned field is the hazard docs/design/atomics-design.md A2 rules out | **NONE**; with the parallel slices (docs/design/concurrency-design.md C4) | L |
+| Heap blocks aligned above 16 bytes (cache-line isolation between tasks in buffers) | `align(N)` on record fields, any power of two up to 4096, on all four backends (SPEC.md "Field alignment"); a type aligned above 16 bytes cannot be a `Buffer` element or an escaping-closure capture (E350), because every allocator returns 16-byte-aligned blocks; no packed form is planned, since a misaligned field is the hazard docs/design/atomics-design.md A2 rules out | **PARTIAL**: allocators that take an alignment remain | M |
 | One context per function | SPEC.md:516 | X1 in docs/design/design-order.md (reserved E270-E279), no document | L: the module-layout decision passes allocators and capabilities as arguments, so X1 is no longer on any path (question Q1) |
 
 ### 3.2 Generics

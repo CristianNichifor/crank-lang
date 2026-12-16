@@ -554,9 +554,10 @@ thread count is `--threads`. The nested-scope slice adds one benchmark, many tin
 tasks on all cores. If time per task grows steeply with cores, the central queue
 is the bottleneck, and a signal-tree executor may be offered as a second
 executor behind the same `task_scope` interface. Nothing is built before that
-number. A cache-line padded type later needs a field alignment attribute; it
-takes any power of two, not a fixed 64, because adjacent-line prefetchers need
-128 bytes of separation.
+number. A cache-line padded type uses the field alignment attribute
+`align(N)` (SPEC.md "Field alignment"), which takes any power of two, not a
+fixed 64, because adjacent-line prefetchers need 128 bytes of separation. Heap
+blocks stay 16-byte aligned, so such a type cannot yet be a `Buffer` element.
 
 Not built, and open: tasks that print or do I/O on threads, the million-task and
 `par-checksum` measurements of the C4 row, and everything for Wasm (C6), where
