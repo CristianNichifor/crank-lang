@@ -150,6 +150,10 @@ class CollectionRootTests(unittest.TestCase):
             folder = Path(__file__).parent
             entry = folder / 'app/src/main.crk'
             session = SemanticSession(max_entries=4)
+            # Named roots are read only under a crank.lock (E802); the session key holds its digests, not its paths.
+            from crank_lang.frontend.lockfile import lock_command
+            lock = lambda: lock_command(folder / 'app', out=lambda line: None)
+            lock()
             first = canonical_ir_sha256(session.compile(entry))
             assert canonical_ir_sha256(session.compile(entry)) == first
             assert (session.hits, session.misses) == (1, 1), (session.hits, session.misses)
@@ -157,6 +161,7 @@ class CollectionRootTests(unittest.TestCase):
             from tools.checks.conformance import checked
             spelled = lambda ir: json.dumps(ir.dump(), sort_keys=True, default=str)
             (folder / 'app/crank.toml').write_text('[collections]\\ngeo = "../moved"\\n')
+            lock()
             moved = session.compile(entry)
             assert (session.hits, session.misses) == (2, 1), (session.hits, session.misses)
             assert str(folder / 'moved') in spelled(moved) and str(folder / 'packages') not in spelled(moved)
@@ -164,6 +169,7 @@ class CollectionRootTests(unittest.TestCase):
             assert spelled(session.compile(entry)) == spelled(moved)
             assert (session.hits, session.misses) == (3, 1), (session.hits, session.misses)
             (folder / 'moved/shapes.crk').write_text((folder / 'moved/shapes.crk').read_text() + '\\n')
+            lock()
             session.compile(entry)
             assert (session.hits, session.misses) == (3, 2), (session.hits, session.misses)
             # A source that spells the path of a module under a named root pins the snapshot.
@@ -176,6 +182,7 @@ class CollectionRootTests(unittest.TestCase):
             session.compile(pinned)
             assert (session.hits, session.misses) == (4, 3), (session.hits, session.misses)
             (folder / 'app/crank.toml').write_text('[collections]\\ngeo = "../third"\\n')
+            lock()
             session.compile(pinned)
             assert (session.hits, session.misses) == (4, 4), (session.hits, session.misses)
             session.compile(entry)
