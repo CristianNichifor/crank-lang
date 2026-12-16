@@ -205,8 +205,9 @@ so calling the host's would break parity. One Crank implementation compiled
 by all four backends is identical by construction.
 
 **F5. NaN.** Operations produce a quiet NaN; payload and sign bits are
-unspecified (SPEC.md:712) and `f32_to_bits` of a computed NaN is the one
-place a program can observe that. Differential tests compare NaN class only.
+unspecified (SPEC.md:712); `f64_to_bits` or `f32_to_bits` of a computed NaN is
+the one place a program can observe that. A pattern made by `f64_from_bits` or
+`f32_from_bits` is kept bit for bit, signalling NaNs included. Differential tests compare NaN class only.
 
 ## 6. Conversions
 
