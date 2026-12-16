@@ -891,16 +891,41 @@ def _volatile(facts, node, stable, address_taken):
     return frozenset(found)
 
 
+def _names_volatile_view(condition, stable, address_taken):
+    """Whether `condition` reads `v.len` or indexes a name `v` with `v` a view outside `stable`.
+
+    Only such a condition gives _volatile a fact, so the others skip bound_facts over every view."""
+    pending = [condition]
+    while pending:
+        item = pending.pop()
+        key = None
+        if item.kind == "member" and item.value == "len" and item.children:
+            key = view_key(item.children[0])
+        elif item.kind == "index" and item.children and item.children[0].kind == "name":
+            key = item.children[0].attrs.get("binding")
+        if key is not None and key not in stable and key_binding(key) not in address_taken:
+            return True
+        pending.extend(expression_children(item))
+    return False
+
+
 def volatile_guard_facts(condition, stable, address_taken, holds=True):
     """bound_facts over views whose length may change: names and record fields outside `stable`.
 
     The condition must use the view only for its elements and `.len`, so
     the length it compared is the length where it has just held."""
+    if not _names_volatile_view(condition, stable, address_taken):
+        return frozenset()
     return _volatile(bound_facts(condition, EVERY_VIEW, None, holds), condition, stable, address_taken)
 
 
 def volatile_facts_after_statement(n, stable, address_taken, may_write_index):
     """facts_after_statement over views whose length may change, for a statement that leaves the view alone."""
+    # facts_after_statement learns only from the condition of a while, an if or an assert.
+    if n.kind not in {"while", "if", "expr"} or not n.children:
+        return frozenset()
+    if not _names_volatile_view(n.children[0], stable, address_taken):
+        return frozenset()
     return _volatile(facts_after_statement(n, frozenset(), EVERY_VIEW, {}, may_write_index), n, stable, address_taken)
 
 
