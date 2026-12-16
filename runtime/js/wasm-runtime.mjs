@@ -191,10 +191,46 @@ export function decodeOutput(bytes) {
   return '\uFEFF'.repeat(start / 3) + utf8.decode(bytes.subarray(start));
 }
 
+// Where each function of a Direct Wasm debug module is declared: the custom
+// section "crank.places", a vector of (function index, text). Other modules
+// have none (HOST-ABI.md, "Debug data").
+function declaredPlaces(module) {
+  const places = new Map();
+  try {
+    for (const section of WebAssembly.Module.customSections(module, 'crank.places')) {
+      const bytes = new Uint8Array(section);
+      let at = 0;
+      const number = () => {
+        let value = 0, shift = 0, byte;
+        do { byte = bytes[at++]; value |= (byte & 127) << shift; shift += 7; } while (byte & 128);
+        return value >>> 0;
+      };
+      for (let left = number(); left > 0; left--) {
+        const index = number(), length = number();
+        places.set(index, utf8.decode(bytes.subarray(at, at + length)));
+        at += length;
+      }
+    }
+  } catch { /* a module without places reports none */ }
+  return places;
+}
+
+// The innermost function on an engine stack trace that the module places.
+// V8, SpiderMonkey and JavaScriptCore all write frames as wasm-function[index].
+function placeOf(error, module) {
+  if (!module || typeof error?.stack !== 'string') return '';
+  const places = declaredPlaces(module);
+  if (!places.size) return '';
+  for (const [, index] of error.stack.matchAll(/wasm-function\[(\d+)\]/g))
+    if (places.has(Number(index))) return places.get(Number(index)) + ': ';
+  return '';
+}
+
 // What a trap reports (HOST-ABI.md, "Trap reports"). A debug module leaves the
 // line for a failed check in its memory; running out of engine stack has no
-// check, so its engine error becomes the trap R011. Other errors pass through.
-function reportedTrap(error, exports) {
+// check, so its engine error becomes the trap R011, placed at the function
+// that overflowed when the module says where it is. Other errors pass through.
+function reportedTrap(error, exports, module) {
   if (error instanceof WebAssembly.RuntimeError) {
     let report = '';
     try {
@@ -209,7 +245,7 @@ function reportedTrap(error, exports) {
   }
   // V8 and JavaScriptCore throw a RangeError, SpiderMonkey an InternalError.
   if (!/call stack size exceeded|too much recursion/i.test(error?.message)) return error;
-  const trap = new WebAssembly.RuntimeError('error[R011]: Stack overflow', {cause: error});
+  const trap = new WebAssembly.RuntimeError(placeOf(error, module) + 'error[R011]: Stack overflow', {cause: error});
   trap.trapReport = trap.message;
   return trap;
 }
@@ -305,6 +341,7 @@ export async function instantiate(bytes, write = text => console.log(text), io =
   }};
   const result = await WebAssembly.instantiate(bytes, imports);
   const instance = result.instance ?? result;
+  const module = result.module ?? (bytes instanceof WebAssembly.Module ? bytes : null);
   memory = instance.exports.memory;
 
   // A nested public entry could reset the guest stack under an active caller.
@@ -316,7 +353,7 @@ export async function instantiate(bytes, write = text => console.log(text), io =
       if (active) throw new WebAssembly.RuntimeError('Reentrant Wasm invocation');
       active = true;
       try { return value(...args); }
-      catch (error) { throw reportedTrap(error, instance.exports); }
+      catch (error) { throw reportedTrap(error, instance.exports, module); }
       finally { active = false; }
     };
   }

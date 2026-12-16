@@ -682,7 +682,30 @@ class DirectWasmBackend:
         # Every internal result returns an i32 status, nonzero on failure.
         self.module.failure_status_functions = frozenset(
             self.functions[name] for name in self.internal_results if name in self.functions)
+        if self.trap_reports:
+            self.set_debug_data()
         return self.module.encode(), self.manifest
+
+    def place(self, fn):
+        """Where a function is declared, as a trap report names it."""
+        return f"{report_path(fn.token.file or '<source>')}:{fn.token.line}:{fn.token.col}"
+
+    def set_debug_data(self):
+        """Debug modules name their functions and parameters and say where each
+        function is declared, so an engine's stack trace reads as source and
+        the host can place a trap that has no check (HOST-ABI.md, "Debug data")."""
+        names, local_names, places = {}, {}, {}
+        for name, index in self.functions.items():
+            fn = self.ir.functions.get(name)
+            names[index] = name
+            if fn is None: continue
+            places[index] = self.place(fn)
+            # An aggregate result takes the first Wasm parameter; using takes the last.
+            params = fn.attrs["params"]
+            first = len(self.signature(fn)[0]) - len(params) - bool(fn.attrs.get("using"))
+            if first in (0, 1):
+                local_names[index] = {first + i: p.value for i, p in enumerate(params)}
+        self.module.set_debug_data(names, local_names, places)
 
     def function_value(self, name):
         """A function value is its table slot; only referenced functions get one."""

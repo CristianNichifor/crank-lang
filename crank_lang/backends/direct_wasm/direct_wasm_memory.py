@@ -943,7 +943,8 @@ class MemoryEmitter(FunctionEmitter):
         if size >= 1 << 32:
             self.backend.fail(self.fn, "aligned function frame exceeds wasm32 address space")
         prologue = global_get(self.backend.stack_global) + local_tee(self.saved_sp)
-        overflow = self.backend.trap(None, "R011", "Stack overflow")
+        # Release reports R011 too, but names no source (SPEC.md, "Trap reports").
+        overflow = self.backend.trap(self.fn if self.backend.trap_reports else None, "R011", "Stack overflow")
         if size <= STACK_TOP - STACK_BOTTOM:
             # Every writer of the stack pointer keeps it in
             # [STACK_BOTTOM, STACK_TOP]: entries reset it to STACK_TOP, a frame

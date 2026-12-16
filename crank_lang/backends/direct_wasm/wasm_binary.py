@@ -238,6 +238,48 @@ class Module:
         # Functions whose nonzero i32 result reports a failure: an if that
         # tests a call to one of them right away is hinted as not taken.
         self.failure_status_functions = frozenset()
+        # Debug data, all keyed by function index: names, local names and
+        # the source place of each declaration. None of it is in a module
+        # until set_debug_data() is called, so a release module names no source.
+        self._function_names = {}
+        self._local_names = {}
+        self._places = {}
+
+    def set_debug_data(self, function_names, local_names=None, places=None):
+        """Names for the "name" section and places for "crank.places".
+
+        function_names is {function: name}, local_names {function: {local: name}}
+        and places {function: "file:line:col"}. encode() writes "name" as the
+        standard custom section engines and tools read, and "crank.places" as
+        a vector of (function index, text) in index order."""
+        for index in (*function_names, *(local_names or {}), *(places or {})):
+            self._index(index)
+        self._function_names = dict(function_names)
+        self._local_names = {index: dict(names) for index, names in (local_names or {}).items() if names}
+        self._places = dict(places or {})
+
+    def _debug_sections(self):
+        def text(value):
+            raw = value.encode('utf-8', 'replace')
+            return _u32(len(raw)) + raw
+        def custom(name, payload):
+            return _section(0, text(name) + payload)
+        def name_map(names):
+            return _vector([_u32(index) + text(names[index]) for index in sorted(names)])
+        data = b''
+        if self._places:
+            data += custom('crank.places', name_map(self._places))
+        payload = b''
+        if self._function_names:
+            body = name_map(self._function_names)
+            payload += b'\x01' + _u32(len(body)) + body
+        if self._local_names:
+            body = _vector([_u32(index) + name_map(self._local_names[index]) for index in sorted(self._local_names)])
+            payload += b'\x02' + _u32(len(body)) + body
+        if payload:
+            # The name section comes after the data section.
+            data += custom('name', payload)
+        return data
 
     def _index(self, index):
         _u32(index)
@@ -398,6 +440,9 @@ class Module:
                 parts.append(raw)
             bodies[mapping[index]] = b''.join(parts) + OP['end']
         self._functions, self._bodies = kept, bodies
+        for attribute in ('_function_names', '_local_names', '_places'):
+            setattr(self, attribute, {mapping[index]: value for index, value in getattr(self, attribute).items()
+                                      if index in mapping})
         return mapping
 
     def export_function(self, name: str, index: int):
@@ -514,4 +559,4 @@ class Module:
             if self._passive is not None:
                 segments.append(b'\x01' + _u32(len(self._passive)) + self._passive)
             data += _section(11, _vector(segments))
-        return data
+        return data + self._debug_sections()
