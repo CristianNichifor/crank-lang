@@ -1,0 +1,19 @@
+// expect: E172
+// One part of a split goes to two tasks.
+import "core:views"
+
+fn fill(part: mut []i64, value: i64) { for i in 0..part.len { part[i] = part[i] + value } }
+
+fn twice(executor: task.Executor, pair: mut views.Split(i64)) -> task.Error!void {
+    try task_scope tasks = task.scope(executor, task.Policy.join_all) {
+        let a = try spawn tasks, fill(mut pair.left, 1)
+        let b = try spawn tasks, fill(mut pair.left, 2)
+    }
+}
+
+fn main(host: Host) -> task.Error!void {
+    mut values = [8]i64 { repeat 0 }
+    mut parts = views.split_mut(i64, mut values[0..], 4)
+    try twice(task.parallel(host), mut parts)
+    print(values)
+}

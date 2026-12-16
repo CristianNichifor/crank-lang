@@ -1,0 +1,19 @@
+// expect: E172
+// A part is used while the parts it was split into are lent to tasks.
+import "core:views"
+
+fn fill(part: mut []i64, value: i64) { for i in 0..part.len { part[i] = part[i] + value } }
+
+fn quarters(executor: task.Executor, part: mut []i64) -> task.Error!void {
+    mut halves = views.split_mut(i64, mut part, part.len / 2)
+    try task_scope tasks = task.scope(executor, task.Policy.join_all) {
+        let a = try spawn tasks, fill(mut halves.left, 1)
+        let b = try spawn tasks, fill(mut part, 2)
+    }
+}
+
+fn main(host: Host) -> task.Error!void {
+    mut values = [8]i64 { repeat 0 }
+    try quarters(task.parallel(host), mut values[0..])
+    print(values)
+}

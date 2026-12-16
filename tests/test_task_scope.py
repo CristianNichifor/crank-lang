@@ -33,6 +33,7 @@ OWNER_RESULTS = ROOT / "tests" / "pass" / "task-owner-results.crk"
 HIDDEN = ROOT / "tests" / "pass" / "task-hidden-calls.crk"
 NESTED = ROOT / "tests" / "pass" / "task-nested.crk"
 NESTED_BESIDE = ROOT / "tests" / "pass" / "task-nested-beside.crk"
+SPLIT = ROOT / "tests" / "pass" / "views-split-mut.crk"
 DROP_OUTPUT = ROOT / "tests" / "pass" / "task-drop-output.crk"
 SPAWN_ERRORS = {"spawn-argument-type.crk": ("E103", ":13:40:"), "spawn-argument-count.crk": ("E108", ":13:39:")}
 REJECTS = sorted((ROOT / "tests" / "reject").glob("task-*.crk"))
@@ -234,6 +235,11 @@ fn main(host: Host) {
 
     def test_tasks_with_scopes_and_buffers_of_their_own_go_to_the_pool(self):
         self.assertEqual(self.batches(NESTED), [2, 2, 2])
+
+    def test_the_parts_of_split_mut_go_to_the_pool(self):
+        self.agree(SPLIT, ["[1, 1, 2, 2, 3, 3, 4, 4]"])
+        self.assertEqual(self.batches(SPLIT), [2, 2])
+        self.race_free(SPLIT)
 
     def test_tasks_that_only_read_the_same_storage_stay_together(self):
         self.assertEqual(self.batches(VIEWS), [1] * 8 + [2, 3, 4])
