@@ -411,7 +411,7 @@ def run_command(folders):
                            help="Check only the modules that an edit can reach, from results in .crank-cache beside the file; "
                                 "verify also runs the ordinary check and compares")
         if command=="test":
-            s.add_argument("--filter", metavar="TEXT", help="Run only the tests whose name contains TEXT")
+            s.add_argument("--filter", metavar="TEXT", help="Run only the tests whose name contains TEXT; with --docs, the examples whose FILE:LINE does")
             s.add_argument("--coverage", action="store_true",
                            help="Report which statement lines of your modules the tests ran on the interpreter (--backend interpreter or all)")
             s.add_argument("--docs", action="store_true",
@@ -576,7 +576,7 @@ def run_command(folders):
             return fix(args.rule, args.paths, check=args.check, diff=args.diff)
         if args.command == "test" and args.docs:
             from crank_lang.tooling.doc_tests import run as run_doc_tests
-            return run_doc_tests([args.file], evaluate, compile_path, print, args.steps, as_json=args.json, backend=args.backend)
+            return run_doc_tests([args.file], evaluate, compile_path, print, args.steps, as_json=args.json, backend=args.backend, text=args.filter)
         if args.command == "demo": return demo()
         if args.command == "play": return play()
         if args.command == "lsp":

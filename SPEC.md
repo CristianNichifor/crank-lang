@@ -2195,7 +2195,8 @@ succeed. An `input` block directly after the example, before the `text` block,
 is what the program reads; without one it reads nothing. Each example is a root file of its own, run by the interpreter; `--backend`
 runs it on that backend as well, and `all` on the four. A
 diagnostic names the line of the document. A plain `crk` block is not an
-example, since most are fragments. `--json` prints one object instead: `ok`,
+example, since most are fragments. `--filter TEXT` keeps the examples whose `FILE:LINE` contains it.
+`--json` prints one object instead: `ok`,
 `passed`, `total` and, for each example, its `file`, `line`, `actions`, `ok` and
 `reason`. The status is 1 when an example fails, so
 `./crank test docs --docs` is the command for CI.

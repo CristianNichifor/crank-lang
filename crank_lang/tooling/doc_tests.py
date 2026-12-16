@@ -170,11 +170,15 @@ def failure(example, evaluate, compile_path, steps=200_000, backend="interpreter
     return None
 
 
-def run(paths, evaluate, compile_path, show, steps=200_000, as_json=False, backend="interpreter"):
+def run(paths, evaluate, compile_path, show, steps=200_000, as_json=False, backend="interpreter", text=None):
     """Run every example under the paths; the exit status. as_json shows one object instead of lines."""
     records = []
-    for file in files(paths):
-        for example in examples(file):
+    found = [example for file in files(paths) for example in examples(file)]
+    selected = [example for example in found if text is None or text in f"{example.file}:{example.line}"]
+    if found and not selected:
+        raise ValueError(f"--filter {text!r} matches none of the {len(found)} doc examples (it is compared with FILE:LINE)")
+    for example in selected:
+        if True:
             reason = failure(example, evaluate, compile_path, steps, backend)
             records.append({"file": example.file, "line": example.line, "actions": list(example.actions),
                             "ok": reason is None, "reason": reason})

@@ -169,6 +169,14 @@ test "wrong" {{ assert(1 == 2) }}
         with patch.object(doc_tests, "_compiled", return_value=(False, "boom")):
             self.assertEqual(doc_tests.failure(example, evaluate, compile_path, backend="wasm"), "run failed [wasm]\nboom")
 
+    def test_filter_selects_by_file_and_line(self):
+        path = self.document(f"{FENCE}crk test\nfn main() {{ print(1) }}\n{FENCE}\n\n{FENCE}crk test\nfn main() {{ print(2) }}\n{FENCE}\n{FENCE}text\n3\n{FENCE}\n")
+        self.assertEqual(crank_docs(path, "--filter", "doc.md:2"), (0, "1/1 doc examples passed\n"))
+        self.assertEqual(crank_docs(path, "--filter", "doc.md:6")[0], 1)
+        status, output = crank_docs(path, "--filter", "nowhere")
+        self.assertEqual(status, 1)
+        self.assertIn("--filter 'nowhere' matches none of the 2 doc examples", output)
+
     def test_examples_of_the_repository(self):
         from crank import compile_path, evaluate
         lines = []
