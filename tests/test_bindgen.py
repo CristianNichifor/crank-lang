@@ -106,6 +106,26 @@ class BindgenTest(unittest.TestCase):
     def test_header_path_is_relative_to_the_project(self):
         self.assertIn('// header: tests/fixtures/bindgen/demo.h sha256 ', crank('bindgen', str(HEADER)).stdout)
 
+    def test_output_builds_against_the_header_and_calls_c(self):
+        # --foreign-header compares every generated prototype and layout with the real header (E213).
+        with tempfile.TemporaryDirectory() as folder:
+            folder = Path(folder)
+            subprocess.run(['clang', '-c', '-O2', str(HEADER.with_suffix('.c')), '-o', str(folder / 'demo.o')], check=True)
+            bound = crank('bindgen', str(HEADER))
+            (folder / 'main.crk').write_text(bound.stdout + '''
+fn main() -> i32 {
+    unsafe {
+        print(demo_wide(DEMO_SMALL as u64) + 38)
+    }
+    return 0
+}
+''')
+            built = crank('build', str(folder / 'main.crk'), '--target', 'native', '--foreign-object', str(folder / 'demo.o'),
+                          '--foreign-header', str(HEADER), '-o', str(folder / 'out'))
+            self.assertEqual(built.returncode, 0, built.stdout + built.stderr)
+            ran = subprocess.run([str(folder / 'out/program')], capture_output=True, text=True)
+            self.assertEqual((ran.returncode, ran.stdout), (0, '42\n'))
+
     def test_unreadable_header(self):
         with tempfile.TemporaryDirectory() as folder:
             header = Path(folder) / 'broken.h'
