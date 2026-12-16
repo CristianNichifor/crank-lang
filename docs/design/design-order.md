@@ -257,9 +257,7 @@ Python source has no row here and falls in no "Assigned" cell above.
 | E391 | `for mut` without `IterMut` in scope, or over a type parameter |
 | E392 | type has no such associated type |
 | E393 | `mut` return without exactly one `mut` parameter to borrow from, or place not rooted there |
-| E394 | `mut` return with extra parameters or a body that is not one `return mut PLACE` |
-| E395 | call returning a mutable alias not bound with `let x = mut f(...)` |
-| E396 | arguments beside the borrowed one in a `mut` return call are not names or literals |
+| E394-E396 | retired: `mut` results follow the E715 pin rule, not place expansion |
 | E397 | trait impl disagrees with its trait about returning `mut` |
 | E400 | type mismatch involving a distinct type |
 | E401 | distinct type member private to its declaring module |

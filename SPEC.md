@@ -898,11 +898,9 @@ through when bound with `let x = mut try f(mut c, ...)`, or with
 argument is pinned as a view record pins a mut view: reads are allowed, a write or
 a second `mut` lend is E715, and the pin ends at the result's last use. It cannot
 be returned from a function that does not itself return `mut` (E171). A plain
-mutable result is a place function, `fn f(c: mut C, i: usize) -> mut T { return mut PLACE }`,
-rooted at its one `mut` parameter and used only as `let x = mut f(mut c, i)`
-(E393-E397, docs/reference/iteration.md). It may take compile-time type parameters, as a
-generic impl's methods do; each call binds them from the borrowed argument's
-type, and an explicit type argument that differs is E103. The sole borrowed error payload is one `E!ref T` wrapper.
+`-> mut T` follows the same rule, bound as `let x = mut f(mut c, i)`
+(docs/reference/iteration.md); an impl method returns `mut` exactly when its
+trait method does (E397). The sole borrowed error payload is one `E!ref T` wrapper.
 A bare reference extraction with no possible successful backing is conservatively
 E171, even if a failure-only helper would always propagate an error.
 

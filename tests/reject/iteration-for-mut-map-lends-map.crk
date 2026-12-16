@@ -1,4 +1,4 @@
-// expect: E172
+// expect: E715
 module main
 import "base:iter"
 import "core:map" as core_map

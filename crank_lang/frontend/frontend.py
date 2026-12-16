@@ -2293,7 +2293,6 @@ class Checker(ViewTypes):
         self._source_body_reuse = _source_body_reuse
         self._owned_generic_data = _owned_generic_data
         self.functions, self.records, self.contexts = {}, {}, {}
-        self.place_functions = {}
         # Locals bound with let x = mut to a mut-result call, by id of their Binding.
         self.writable_results = set()
         self.native_providers = {}
@@ -3105,20 +3104,17 @@ class Checker(ViewTypes):
             distinct_types.index(self)
         from crank_lang.frontend.traits import index
         index(self)
-        from crank_lang.frontend.mut_returns import place_function
         for fn in self.functions.values():
             tag = fn.attrs.get("trait_impl")
             dispatcher = self.trait_dispatch.get((tag[0], tag[1])) if tag else None
             if dispatcher is not None and bool(dispatcher.attrs.get("mut_return")) != bool(fn.attrs.get("mut_return")):
                 self.diagnostics.append(Diagnostic("E397", f"{tag[1]} must {'' if dispatcher.attrs.get('mut_return') else 'not '}return mut as its trait declares", fn.token, ""))
         for fn in self.functions.values():
+            if fn.attrs.get("mut_return") and fn.children and not fn.attrs.get("mut_result"):
+                # -> mut T is a reference its caller writes through, as E!mut T is.
+                fn.attrs.update({"return": Ty("ref", fn.attrs["return"]), "mut_result": True})
             if fn.attrs.get("mut_result") and sum(1 for p in fn.attrs["params"] if p.attrs.get("mutable")) != 1:
                 self.diagnostics.append(Diagnostic("E393", f"{fn.value} returns mut and needs exactly one mut parameter to borrow from", fn.token, ""))
-        for fn in [fn for fn in self.functions.values() if fn.attrs.get("mut_return") and fn.children]:
-            try: self.place_functions[fn.value] = place_function(self, fn)
-            except Fault as error: self.diagnostics.append(error.diagnostic)
-            del self.functions[fn.value]
-            if fn in self.program.children: self.program.children.remove(fn)
         foreign_symbols = {}
         from crank_lang.frontend.c_interop import resolve_long_long
         for fn in self.functions.values():
@@ -3702,6 +3698,10 @@ class Checker(ViewTypes):
             if n.value in self.integer_params or n.value in self.generics: self.fail("E180", "Cannot shadow a compile-time parameter", n)
             declared = n.attrs["type"]
             init = n.children[0]
+            if (init.kind == "prefix" and init.value == "mut" and init.children[0].kind == "call"
+                    and init.children[0].children[0].kind == "member" and self.trait_dispatch):
+                from crank_lang.frontend.traits import resolve_call
+                resolve_call(self, init.children[0])  # IterMut.item(mut c, cursor) of a for mut
             if n.attrs.get("writable_result") or init.kind == "prefix" and init.value == "mut" and self.mut_result_call(init.children[0]):
                 # let x = mut try f(mut m, ...): a writable reference into m.
                 if n.attrs["mutable"] or declared is not None:
@@ -3725,17 +3725,7 @@ class Checker(ViewTypes):
                 if self.index_sink is not None: self.index_declaration(n.value, bound, n)
                 return
             if (init.kind == "prefix" and init.value == "mut") or n.attrs.get("alias_mutable"):
-                returned = None
-                call = init.children[0] if init.kind == "prefix" else None
-                if call is not None and call.kind == "call" and call.children[0].kind == "member" and self.trait_dispatch:
-                    from crank_lang.frontend.traits import resolve_call
-                    resolve_call(self, call)
-                if (call is not None and call.kind == "call" and call.children[0].kind == "name"
-                        and call.children[0].value in self.place_functions):
-                    from crank_lang.frontend.mut_returns import expand
-                    returned = expand(self, n, init)
                 self.check_alias_bind(n, init)
-                if returned is not None: self.expect_type(returned, n.attrs["resolved"], init)
                 return
             if init.kind == "call" and init.children[0].value == "allocator_of": self.bound_allocator = init
             self.expect_data(declared, init)
@@ -4178,8 +4168,7 @@ class Checker(ViewTypes):
                 if declaration.kind == "enum": self.fail("E190", "Access enum payloads through an exhaustive match",n)
                 f = next((f for f in declaration.children if f.value == n.value), None)
                 if f:
-                    if (f.attrs.get("private") and not self.same_module(declaration)
-                            and n.attrs.get("place_module") != declaration.attrs.get("module_id", 0)):
+                    if f.attrs.get("private") and not self.same_module(declaration):
                         self.fail(self.private_code(declaration), f"Field {n.value} of {self.display(declaration)} is private to its module", n,
                                   "Use the module's exported functions instead.")
                     if self.index_sink is not None:
@@ -4834,8 +4823,6 @@ class Checker(ViewTypes):
                 callee.attrs["resolved"] = binding.ty
                 return self.indirect_call(n, binding.ty)
         name, args = self.call_parts(n)
-        if name in self.place_functions:
-            self.fail("E395", f"{name} returns a mutable alias; bind it with let x = mut {name}(...)", n)
         n.attrs["callee"] = name
         if name == "error_message" or name == "error_name":
             from crank_lang.frontend.error_handlers import check_text_call

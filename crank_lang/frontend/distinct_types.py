@@ -253,7 +253,7 @@ def erase(checker):
         # IR lowering re-checks generic data and its recorded arguments.
         for name, value in vars(data).items():
             if name != "program" and type(value) in _CONTAINERS: setattr(data, name, walk(value))
-    for table in (checker.records, checker.functions, checker.contexts, checker.place_functions):
+    for table in (checker.records, checker.functions, checker.contexts):
         for name in list(table):
             if name in bases and table is checker.records: del table[name]
             elif type(table[name]) is Node: walk(table[name])

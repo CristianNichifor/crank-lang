@@ -50,7 +50,6 @@ class Origins:
         self.waiting = set()
         self.statement = None  # the one being checked
         self.calling = None  # the call or assignment in it that changes a place
-        self.place_call = None  # the call that the place being bound was expanded from (mut_returns.py)
         self.rebinding = False  # in the value of an assigned field that holds views
         self.forced_loans = set()
         self.returned = set()
@@ -63,7 +62,7 @@ class Origins:
         self.iteration_paths = {}
 
     def fail(self, code, message, node, hint=""):
-        raise Fault(code, message, self.place_call or node.token, hint)
+        raise Fault(code, message, node.token, hint)
 
     def view_record(self, ty):
         """A record that holds a []T at any depth (docs/reference/stored-views.md): its origins are its views'."""
@@ -852,11 +851,9 @@ class Origins:
 
     def bind_mutable_alias(self, node):
         place = node.children[0]
-        self.place_call = place.attrs.get("place_call")
         roots = self.expression(place)
         self.require_writable_redirect(place)
         self.check_write(roots, set(), set(), place)
-        self.place_call = None
         self.register_authority(node.attrs["binding"], place, roots)
 
     def register_authority(self, identity, place, roots):

@@ -94,48 +94,35 @@ name or a field path, read at every step, never copied; a temporary
   Scalar elements are still copied.
 - Mutable iteration (`for mut x in c`): a second trait `IterMut` with the same
   four methods, whose `item` takes `self: mut Self` and returns `mut Item`
-  (see Mutable-alias returns). The loop lowers to
-  `let x__next = IterMut.advance(PLACE, c)`, `let x = mut IterMut.item(mut PLACE, c)`,
-  `c = x__next`, then BODY. The alias borrows PLACE exclusively for the rest
-  of the body, so any other use of PLACE there is E172. Without an `IterMut`
+  (see Mutable results). The loop lowers to
+  `let x = mut IterMut.item(mut PLACE, c)`, `c = IterMut.advance(PLACE, c)`,
+  then BODY. While `x` is live the body may read PLACE; writing it or lending
+  it `mut` is E715. Without an `IterMut`
   impl in scope, `for mut` over a non-built-in type is E391. Built-in arrays,
   slices and buffers keep their existing mutable iteration.
 
-## Mutable-alias returns
+## Mutable results
 
-`IterMut.item` must hand the body a mutable alias into the collection. A
+`IterMut.item` must hand the body a writable place in the collection. A
 function may return one:
 
     fn at(store: mut Store, index: usize) -> mut i64 {
         return mut store.items[index]
     }
 
-Rules (codes E393-E397):
+`-> mut T` and `-> E!mut T` follow one rule (SPEC, "Borrowed results"):
 
-- Exactly one `mut` parameter backs the result; the returned place is rooted
-  at it (E393). Locals, by-value parameters and `ref` parameters cannot back
-  it, the same lifetime rule as `ref` returns and stored views.
-- Compile-time parameters are types only (E394), so a generic impl's
-  `item` is a place function. Each call binds them by unifying the borrowed
-  parameter's type with its argument's; an explicit type argument that
-  names another type is E103. Fields of the place are read with the
-  privacy of the function's own module, so `core.map` can expose
-  `Map(V)` values without exporting its buckets.
-- The body is one `return mut PLACE` (E394). The function is a place
-  projection, not a computation, so a call costs exactly what the hand-written
-  place costs: index bounds checks and nothing else.
-- A call is valid only as the initializer of a mutable alias,
-  `let x = mut at(mut s, i)` (E395). The alias follows the existing
-  `let x = mut PLACE` rules: the root `s` is exclusively borrowed until the
-  alias's scope ends, so the result never outlives its parameter.
-- Arguments other than the `mut` one are names or literals (E396), so
-  expanding the place evaluates each exactly once.
+- Exactly one `mut` parameter backs the result, and every return is
+  `return mut PLACE` rooted at it (E393). Locals, by-value parameters and
+  `ref` parameters cannot back it. The body may compute anything first.
+- The result is a reference. `let x = mut at(mut s, i)` writes through it;
+  a plain call or `let` reads it.
+- While the result is live, `s` is pinned: reading it is allowed, writing it
+  or lending it `mut` again is E715. The pin ends at the result's last use.
+- A result cannot be returned by a function that does not return `mut`
+  (E171), and its pointee must be a storable type: a record that holds views
+  is refused (E172).
 - An impl method returns `mut` exactly when its trait method does (E397).
-
-The checker expands the call to the place with parameters substituted, so no
-backend sees a mutable-alias return and all four engines inherit the existing
-alias lowering. `for mut x in c` over `IterMut` lowers like `for x in c`
-with `let x = mut IterMut.item(mut c, cursor)`.
 
 ## Invalidation safety
 
