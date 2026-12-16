@@ -9,7 +9,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from crank_lang.backends.shared import resource_profile
 from crank_lang.frontend import frontend, key_policies, task_forms
-from crank_lang.frontend.builtin_registry import BUILTINS, having
+from crank_lang.frontend.builtin_registry import BUILTINS, FIELDS, having
 from crank_lang.frontend.frontend import (FLOAT_BITS_INTRINSICS, NUMERIC_INTRINSICS, PURE_SCALAR_INTRINSICS,
                                           RESERVED_DECLARATIONS, SETTLED_READ_INTRINSICS)
 from crank_lang.semantics import arena_provenance, function_effects, native_callback_effects
@@ -65,10 +65,13 @@ class BuiltinRegistryTests(unittest.TestCase):
             with self.subTest(kind=kind):
                 names = getattr(frontend, kind)
                 self.assertEqual(sorted(set(names) - set(BUILTINS)), [])
-                self.assertEqual(sorted(name for name in names if '.' not in name and not BUILTINS[name].reserved), [])
+                self.assertEqual(sorted(name for name in names if '.' not in name and 'reserved' not in BUILTINS[name]), [])
 
     def test_every_row_says_something(self):
         self.assertEqual(sorted(name for name, row in BUILTINS.items() if not any(row)), [])
+
+    def test_every_row_names_known_fields(self):
+        self.assertEqual(sorted((name, field) for name, row in BUILTINS.items() for field in row if field not in FIELDS), [])
 
     def test_every_builtin_has_a_function_effect_summary(self):
         # A caller of a builtin without one gets every effect; these are checker forms, not calls a pass sees.

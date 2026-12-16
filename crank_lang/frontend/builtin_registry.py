@@ -3,10 +3,9 @@
 The passes derive their sets from this table (having), so a builtin is added in one
 place and no pass can lack it. This module imports nothing from the compiler.
 """
-from collections import namedtuple
-
-# Not typing.NamedTuple: importing typing costs every compiler run more than this table.
-Builtin = namedtuple('Builtin', (
+# What a row may say of its builtin. A row is the frozenset of what holds: building
+# a record per row cost every compiler run more than the passes that read the table.
+FIELDS = (
     'pure_scalar',         # computes a scalar from scalar arguments alone (frontend.PURE_SCALAR_INTRINSICS)
     'reserved',            # a name no declaration may take
     'settled_read',        # may build a scalar argument beside a mut argument of the same variable
@@ -26,11 +25,11 @@ Builtin = namedtuple('Builtin', (
     'profile_host',        # the resource profile counts a host call
     'wasm_direct',         # the direct Wasm backend emits it
     'wasm_allocates',      # needs the direct Wasm allocator
-), defaults=(False,) * 19)
+)
 
 
 def _row(fields):
-    return Builtin(**dict.fromkeys(fields.split(), True))
+    return frozenset(fields.split())
 
 
 BUILTINS = {
@@ -157,5 +156,5 @@ BUILTINS = {
 
 def having(field):
     """The names of the builtins with this field set."""
-    if field not in Builtin._fields: raise KeyError(field)
-    return frozenset(name for name, row in BUILTINS.items() if getattr(row, field))
+    if field not in FIELDS: raise KeyError(field)
+    return frozenset(name for name, row in BUILTINS.items() if field in row)
