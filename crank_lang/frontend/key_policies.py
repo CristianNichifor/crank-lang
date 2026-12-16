@@ -2,7 +2,7 @@
 from crank_lang.frontend.frontend import BOOL, VOID, Fault, Node, Ty, expression_children, type_operand, NUMERIC_INTRINSICS
 
 INTRINSICS = frozenset({'key_hash', 'key_equal', 'key_policy_check'})
-PURE_INTRINSICS = frozenset({'assert', 'assert_eq', 'fail', 'sqrt', 'load_le', 'f64_to_bits', 'f32_to_bits', 'view'}) | NUMERIC_INTRINSICS
+PURE_INTRINSICS = frozenset({'assert', 'assert_eq', 'fail', 'sqrt', 'load_le', 'f64_to_bits', 'f32_to_bits', 'f64_from_bits', 'f32_from_bits', 'view'}) | NUMERIC_INTRINSICS
 
 
 def parse_declaration(parser, token):

@@ -1655,6 +1655,9 @@ class Interpreter:
         if name in {"f64_to_bits", "f32_to_bits"}:
             fmt = "<d" if name == "f64_to_bits" else "<f"
             return int.from_bytes(struct.pack(fmt, self.expr(args[0])), "little")
+        if name in {"f64_from_bits", "f32_from_bits"}:
+            fmt, width = ("<d", 8) if name == "f64_from_bits" else ("<f", 4)
+            return struct.unpack(fmt, self.expr(args[0]).to_bytes(width, "little"))[0]
         if name in {"print", "assert", "assert_eq", "fail", "sqrt"}:
             values = [self.expr(a) for a in args]
             if name == "print":

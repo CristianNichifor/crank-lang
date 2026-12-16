@@ -444,10 +444,10 @@ NUMERIC_INTRINSICS = INT_BINARY_INTRINSICS | INT_UNARY_INTRINSICS | INT_TYPE_INT
 # What a scalar argument beside a mut argument of the same variable may be built from (Checker.mark_settled_read).
 SETTLED_READ_KINDS = frozenset({"literal", "name", "member", "index", "slice", "deref", "binary", "prefix", "cast", "call"})
 SETTLED_READ_INTRINSICS = NUMERIC_INTRINSICS | BYTEBUF_INSPECTION_INTRINSICS | {
-    "buffer_capacity", "view", "sqrt", "load_le", "f64_to_bits", "f32_to_bits",
+    "buffer_capacity", "view", "sqrt", "load_le", "f64_to_bits", "f32_to_bits", "f64_from_bits", "f32_from_bits",
 }
 RESERVED_DECLARATIONS = TYPES | {"closure_in", "key_hash", "key_equal", "key_policy_check","print", "assert", "assert_eq", "fail", "error_message", "error_name", "sqrt", "context",
-                                 "bytes_move", "load_le", "store_le", "f64_to_bits", "f32_to_bits",
+                                 "bytes_move", "load_le", "store_le", "f64_to_bits", "f32_to_bits", "f64_from_bits", "f32_from_bits",
                                  "buffer", "buffer_fill", "buffer_reserve", "clone", "live_allocations", "identity_token",
                                  "buffer_capacity", "Buffer", "[]", "read_stdin", "write_stdout", "write_stderr", "read_host_file", "write_host_file", "closure_env_address", "closure_env_read", "__time_monotonic_ns",
                                  "view", "IO", "Slab", "Id"} | HOST_FILE_INTRINSICS | SLAB_INTRINSICS | BUFFER_MUTATION_INTRINSICS | BYTEBUF_INTRINSICS | ARENA_INTRINSICS | ALLOCATOR_INTRINSICS
@@ -5189,6 +5189,12 @@ class Checker(ViewTypes):
             if len(args) != 1: self.fail("E108", f"{name} expects one {source} operand", n)
             self.check_as(Ty(source), args[0])
             return Ty(bits)
+        if name in {"f64_from_bits", "f32_from_bits"}:
+            # The float with this IEEE 754 bit pattern; every pattern is a value, so it never fails.
+            bits, target = ("u64", "f64") if name == "f64_from_bits" else ("u32", "f32")
+            if len(args) != 1: self.fail("E108", f"{name} expects one {bits} operand", n)
+            self.check_as(Ty(bits), args[0])
+            return Ty(target)
         if name in {"load_le", "store_le"}:
             # The primitives of core:bytes read and write: the bytes, the type, the offset, and the value to write.
             count = 3 if name == "load_le" else 4

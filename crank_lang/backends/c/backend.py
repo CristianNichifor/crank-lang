@@ -1990,7 +1990,7 @@ class CBackend(NativeBoundsFacts):
         if name == "int.truncate":
             return self.temporary(ty, f"({self.ctype(ty)})(uni_u{INTEGER_TYPES[ty.name].bits})({self.expr(args[1])})")
         if name in NUMERIC_INTRINSICS: return self.numeric_intrinsic(name, self.eager(args), ty, args)
-        if name in {"f64_to_bits", "f32_to_bits"}:
+        if name in {"f64_to_bits", "f32_to_bits", "f64_from_bits", "f32_from_bits"}:
             (value,) = self.eager(args)
             source = self.ctype(self.ty(args[0]))
             word = self.temporary(ty, "0")

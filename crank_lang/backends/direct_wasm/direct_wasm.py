@@ -385,7 +385,7 @@ class DirectWasmBackend:
                             "allocator_read_stdin", "allocator_read_file",
                             "slab_reserve", "slab_push", "slab_clear", "os.args", "os.env"}
         allocation_calls |= BUFFER_MUTATION_INTRINSICS | BYTEBUF_INTRINSICS | set(ARENA_FORMS.values())
-        supported = NUMERIC_INTRINSICS | {"identity_token", "assert", "assert_eq", "sqrt", "bytes_move", "load_le", "store_le", "f64_to_bits", "f32_to_bits", "view", "fail", "buffer_capacity",
+        supported = NUMERIC_INTRINSICS | {"identity_token", "assert", "assert_eq", "sqrt", "bytes_move", "load_le", "store_le", "f64_to_bits", "f32_to_bits", "f64_from_bits", "f32_from_bits", "view", "fail", "buffer_capacity",
                      "closure_env_address", "closure_env_read"} | allocation_calls
         def expression(n):
             if n.kind not in expressions:
@@ -1237,6 +1237,8 @@ class FunctionEmitter:
             code = self.eager(args)
             if name == "f64_to_bits": return code + OP["i64.reinterpret_f64"]
             if name == "f32_to_bits": return code + OP["i32.reinterpret_f32"]
+            if name == "f64_from_bits": return code + OP["f64.reinterpret_i64"]
+            if name == "f32_from_bits": return code + OP["f32.reinterpret_i32"]
             if name in self.backend.functions: return code + call(self.backend.functions[name])
             if name == "identity_token": return self.backend.emit_identity_token()
             if name == "sqrt":

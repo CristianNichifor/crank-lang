@@ -11,7 +11,7 @@ from crank_lang.semantics.drop_calls import DropCalls
 
 
 PROFILES = ("hosted", "bounded", "freestanding")
-_PURE_INTRINSICS = {"assert", "assert_eq", "fail", "sqrt", "bytes_move", "load_le", "store_le", "f64_to_bits", "f32_to_bits", "view",
+_PURE_INTRINSICS = {"assert", "assert_eq", "fail", "sqrt", "bytes_move", "load_le", "store_le", "f64_to_bits", "f32_to_bits", "f64_from_bits", "f32_from_bits", "view",
                     "closure_env_address", "closure_env_read"} | NUMERIC_INTRINSICS
 _ALLOCATION_INTRINSICS = {
     "buffer", "buffer_fill", "buffer_reserve", "clone", "live_allocations",
