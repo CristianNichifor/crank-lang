@@ -725,6 +725,46 @@ def guarded_step_facts(n, proven, views, remaining, address_taken):
     return frozenset(result)
 
 
+def transitive_facts(condition, proven):
+    """Facts on `i` when a true `condition` compares it with a usize name `j` that `proven` bounds.
+
+    `i + k < j` and `j + m < view.len` give `i + (k + m + 1) < view.len`
+    (`<=` gives one less). `proven` must hold where the comparison is
+    evaluated. The new fact rests on `i` alone: both held at one moment, and
+    the length of a stable view does not change. A condition that uses `i`
+    or `j` as anything but a plain read proves nothing."""
+    if not proven:
+        return frozenset()
+    facts = set()
+    pending = [condition]
+    while pending:
+        item = pending.pop()
+        if item.kind != "binary":
+            continue
+        if item.value == "and":
+            pending.extend(item.children)
+            continue
+        if item.value in {"<", "<="}:
+            low, high = item.children
+        elif item.value in {">", ">="}:
+            high, low = item.children
+        else:
+            continue
+        slack = 0 if item.value in {"<", ">"} else 1
+        upper = index_key(high) if high.kind == "name" else None
+        parsed = offset_name(low)
+        if upper is None or isinstance(upper, tuple) or parsed is None or parsed[2] == upper:
+            continue
+        if may_write(condition, upper) or may_write(condition, parsed[2]):
+            continue
+        for fact in proven:
+            if len(fact) == 3 and not isinstance(fact[0], tuple) and fact[1] == upper:
+                bound = parsed[1] + fact[2] + 1 - slack
+                if bound >= -1:
+                    facts.add((fact[0], parsed[2], bound))
+    return frozenset(facts)
+
+
 def branch_facts(statement, views, remaining, holds):
     """Facts for the then-branch (holds) or else-branch of the if `statement`."""
     condition = statement.children[0]

@@ -1228,6 +1228,8 @@ A usize set to a literal L >= 1 has the floor `i >= L`, which survives every
 checked `i += x`; `s.len != 0`, or a false `s.len == 0`, gives a length of at least 1.
 Past `if c { i += k }` with no else, a fact `i + b < s.len` from before it and a
 guard `i + g < s.len` in `c` leave `i + min(b, max(b, g) - k) < s.len`.
+A true `i + k < j` between usize names, where `j + m < s.len` holds, gives
+`i + (k + m + 1) < s.len` (`<=` gives one less); the new fact rests on `i` alone.
 
 - Dominating length tests (`bound_facts`): a condition `i < s.len`,
   `i + k < s.len`, `i + k <= s.len` (with `k >= 1`), or `k < s.len - i`

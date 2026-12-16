@@ -5,7 +5,7 @@ import sys
 from tempfile import TemporaryDirectory
 import unittest
 
-from test_bounds_report import COPIES, FLOORS
+from test_bounds_report import BELOW, COPIES, FLOORS
 from test_native_bounds_facts import SOURCE
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -99,7 +99,8 @@ fn main(host: Host) -> Error!i32 {
                                    str(source)], capture_output=True, timeout=120, cwd=tmp)
 
     def test_copied_indexes_floors_and_guarded_steps_read_what_the_interpreter_reads(self):
-        for text, expected in ((COPIES, b'32 49 84 49\n'), (FLOORS, b'2 49 99 50 51 32\n')):
+        for text, expected in ((COPIES, b'32 49 84 49\n'), (FLOORS, b'2 49 99 50 51 32\n'),
+                               (BELOW, b'4 0 9\n')):
             with self.subTest(expected=expected):
                 run = self.run_direct(text)
                 self.assertTrue(run.stdout.startswith(expected), run.stdout + run.stderr)
@@ -160,6 +161,26 @@ fn read(s: []u8, root: usize, deeper: bool) -> u8 {
     return s[child]
 }
 fn probe(s: []u8) -> u8 { return read(s[0..2], 0, true) }
+""",
+            "an index below one that the loop raises": """
+fn read(s: []u8) -> u8 {
+    mut i: usize = 0
+    mut j = s.len
+    while i < j and s[i] < 9 {
+        i += 1
+        j += 1
+    }
+    return 0
+}
+fn probe(s: []u8) -> u8 { return read(s) }
+""",
+            "an index that may equal the bounded one": """
+fn read(s: []u8, at: usize) -> u8 {
+    mut j = s.len
+    if at <= j { return s[at] }
+    return 0
+}
+fn probe(s: []u8) -> u8 { return read(s, s.len) }
 """,
             "a step of two under a guard for one": """
 fn read(s: []u8, root: usize) -> u8 {

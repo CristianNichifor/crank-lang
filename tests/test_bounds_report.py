@@ -167,6 +167,43 @@ fn main() {
 }
 """
 
+BELOW = """module tests.bounds_report
+
+fn below(items: []u8, pivot: u8) -> usize {
+    mut i: usize = 0
+    mut j = items.len
+    while true {
+        while i < j and items[i] < pivot { i += 1 }
+        while i < j and items[j - 1] >= pivot { j -= 1 }
+        if i >= j { break }
+        i += 1
+        j -= 1
+    }
+    return i
+}
+
+fn raised(items: []u8, pivot: u8) -> usize {
+    mut i: usize = 0
+    mut j = items.len
+    while i < j and items[i] < pivot {
+        i += 1
+        j += 1
+    }
+    return i
+}
+
+fn under_branch(items: []u8, at: usize) -> u8 {
+    mut j = items.len
+    if at <= j { return items[at] }
+    return 0
+}
+
+fn main() {
+    let text = [6]u8 {1, 2, 9, 3, 9, 4}
+    print(below(text, 5), raised(text[0..2], 0), under_branch(text, 2))
+}
+"""
+
 
 class BoundsReportTests(unittest.TestCase):
     def report(self, *options, source=SOURCE):
@@ -244,6 +281,15 @@ class BoundsReportTests(unittest.TestCase):
                     ran = subprocess.run([sys.executable, str(ROOT / "crank.py"), "run", str(path), "--backend", backend],
                                          capture_output=True, text=True, cwd=folder)
                     self.assertEqual(ran.stdout.splitlines()[:1], ["2 49 99 50 51 32"], ran.stdout + ran.stderr)
+
+    def test_an_index_below_a_bounded_index_is_below_the_length(self):
+        done = self.report("--json", source=BELOW)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        report = json.loads(done.stdout)
+        # Removed: items[i] and items[j - 1] under `i < j` with j from the length downwards.
+        # Kept: the same read when the loop raises j, and a read under `at <= j`.
+        self.assertEqual([(row["line"], row["column"]) for row in report["checks"]], [(19, 26), (28, 30)])
+        self.assertEqual((report["kept"], report["proven"]), (2, 2))
 
     def test_a_program_with_a_fault_reports_it_and_no_checks(self):
         done = self.report(source="module tests.bounds_report\nfn main() { missing() }\n")

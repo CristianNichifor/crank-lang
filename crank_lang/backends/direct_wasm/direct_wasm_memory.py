@@ -15,7 +15,7 @@ from crank_lang.ir.bounds_facts import (bound_facts, remaining_alias, sure_index
                           may_write_index, view_index_proven, array_index_proven, exact_step,
                           stepped_facts, branch_facts, facts_after_statement,
                           call_result_facts, callee_result_bounds, call_index_proven, fact_survives, fact_written,
-                          length_fact, sum_fact, copy_facts, floor_fact, guarded_step_facts, descriptor_untouched, loop_invariant_facts)
+                          length_fact, sum_fact, copy_facts, floor_fact, guarded_step_facts, transitive_facts, descriptor_untouched, loop_invariant_facts)
 from crank_lang.backends.shared.backend_sequence import plan_call, Parameter, StepKind
 from crank_lang.integer_types import INTEGER_TYPES, UNSIGNED_INTEGERS
 from crank_lang.backends.direct_wasm.wasm_abi import SCALARS, is_aggregate, value_type, signature, align, STACK_BOTTOM, STACK_TOP, ALIGNMENT
@@ -1455,6 +1455,7 @@ class MemoryEmitter(FunctionEmitter):
             self.labels.append(None)
             saved = self.proven
             self.proven = saved | {fact for fact in bound_facts(left, self.slice_fields, self.remaining)
+                                           | transitive_facts(left, saved)
                                    if not fact_written(fact, right, may_write)}
             # Its temporaries exist only when the left was true, so they end here.
             self.cleanup.push()
@@ -2735,6 +2736,7 @@ class MemoryEmitter(FunctionEmitter):
         saved = self.proven
         if not n.attrs.get("match_scope"):
             self.proven = saved | branch_facts(n, self.slice_fields, self.remaining, holds)
+            if holds: self.proven = self.proven | transitive_facts(n.children[0], saved)
         return saved
 
     def leave_branch(self, saved):
@@ -2765,7 +2767,8 @@ class MemoryEmitter(FunctionEmitter):
         # Facts found inside a nested body never outlive it.
         saved, saved_addresses = self.proven, self.element_addresses
         if n.kind == "while":
-            self.pending_loop_facts = (n.children[0], bound_facts(n.children[0], self.slice_fields, self.remaining))
+            self.pending_loop_facts = (n.children[0], bound_facts(n.children[0], self.slice_fields, self.remaining)
+                                       | transitive_facts(n.children[0], self.proven))
         code += self.statement_body(n)
         # An index that was checked on every path through the statement stays
         # below the length until something may write it. A nested statement

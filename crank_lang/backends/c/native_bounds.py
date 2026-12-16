@@ -158,7 +158,11 @@ class NativeBoundsFacts:
 
     def guard_facts(self, condition, holds=True):
         """Facts that hold while `condition` is true (or false, with holds off)."""
-        return frozenset(facts_rules.bound_facts(condition, self.stable_views, self.remaining_views, holds=holds))
+        facts = frozenset(facts_rules.bound_facts(condition, self.stable_views, self.remaining_views, holds=holds))
+        if holds and self.proven:
+            # Called where the condition has just held, so what is proven here held beside it.
+            facts = facts | facts_rules.transitive_facts(condition, self.proven)
+        return facts
 
     def refuted_facts(self, condition, statement):
         """Facts from index reads every disjunct of a false `condition` ran."""
