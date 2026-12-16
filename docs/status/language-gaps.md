@@ -192,7 +192,7 @@ overloading; the last is decision D1-1 in docs/design/design-order.md section 5)
 | Test selection and expected-trap tests exist | `crank test --filter TEXT` and `test "name" traps R004 { }` on four backends (SPEC.md "Tests"; E717; `crank_lang/tooling/run_tests.py`, `tests/test_test_runner.py`) | 4.8 rules 1-2 | met |
 | No per-test allocator; the only capability a test receives is `(host: Host)`. The leak check exists: a test that ends with more live allocations than it began with fails on four backends (SPEC.md "Tests") | SPEC.md "Host capability tokens" | 4.8 rule 3 | X3 |
 | No fuzzing or benchmarks for user code | `tools/checks/fuzz_differential.py` fuzzes the compiler, not user programs (tools/checks/fuzz_differential.py:1-9) | **NONE** (4.8) | R |
-| Line coverage exists on the interpreter; none for branches or the compiled backends | `crank test --coverage` (SPEC.md "Tests"; `crank_lang/tooling/coverage.py`, `tests/test_test_coverage.py`) | 4.8 rule 7 | L |
+| Line and branch coverage exist on the interpreter; none on the compiled backends | `crank test --coverage` (SPEC.md "Tests"; `crank_lang/tooling/coverage.py`, `tests/test_test_coverage.py`) | 4.8 rule 7 | L |
 | No doc tests | none | **NONE** (4.8 rule 8) | L |
 | Interpreter step budget is the only runaway guard | R001 (crank_lang/interpreter/runtime.py:225); `--steps` (crank.py:207) | **NONE** (4.8: per-test budget) | X3 |
 

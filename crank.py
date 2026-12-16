@@ -128,16 +128,16 @@ def evaluate(source, action="run", name="playground.crk", steps=200_000, compile
                 selected, selection = select(cases(typed.tests, name), test_filter, name)
                 if selection: output.append(selection)
                 failed = result["failed"] = []
-                machine, executed = Interpreter, set()
+                machine, sites = Interpreter, None
                 if coverage:
                     from crank_lang.tooling import coverage as line_coverage
-                    machine = line_coverage.CoverageInterpreter
+                    machine, sites = line_coverage.CoverageInterpreter, line_coverage.Sites(typed)
                 for case in selected:
                     # Independent runtime state, output and step budget for each test.
                     output_bytes = 0
                     printed, written = len(output), len(chunks)
                     vm = machine(typed, emit, steps, input_reader, emit_bytes, native_evidence, memory_limit=memory_limit)
-                    vm.executed = executed
+                    vm.sites = sites
                     outcome, rendered = Outcome(), None
                     try:
                         vm.test(typed.tests[case.index])
@@ -166,7 +166,7 @@ def evaluate(source, action="run", name="playground.crk", steps=200_000, compile
                 result["ok"] = not failed
                 if coverage:
                     # The lines of the selected tests only: --filter narrows what counts as run.
-                    result["coverage"] = line_coverage.report(typed, executed, name)
+                    result["coverage"] = line_coverage.report(sites, name)
                     output.extend(line_coverage.render(result["coverage"]))
             elif action == "check": output.append("Type and access checks passed.")
             elif action == "ast": output.append(json.dumps(ast.dump(), indent=2))

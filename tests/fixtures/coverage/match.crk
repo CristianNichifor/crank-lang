@@ -1,0 +1,23 @@
+enum Shape { Dot, Line(i64), Box(i64) }
+
+fn size(s: Shape) -> i64 {
+    defer print("done")
+    match s {
+        Shape.Dot { return 0 }
+        Shape.Line(n) {
+            return n
+        }
+        Shape.Box(n) {
+            return n * n
+        }
+    }
+}
+
+fn main() {
+    print(size(Shape.Dot))
+}
+
+test "sizes" {
+    assert(size(Shape.Dot) == 0)
+    assert(size(Shape.Line(3)) == 3)
+}

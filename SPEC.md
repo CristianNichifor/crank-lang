@@ -2164,8 +2164,12 @@ with the reason and does not fail the run.
 `--coverage` (with `--backend interpreter` or `all`, from the interpreter's pass) reports the statement lines of your modules that the
 selected tests ran: a summary line, then each file with its count and the lines that
 did not run, and the same under `coverage` in `--json`. A line counts when it starts
-a statement of a function or test of the checked program; `base:` and `core:`
-modules are left out. It measures lines, not branches or conditions.
+a statement, a `defer` or a match arm of a function or test of the checked program;
+`base:` and `core:` modules are left out. A `defer` line runs when its block ends and
+an arm line when the arm is chosen. `branches: x/y` counts the two sides of every `if`
+(`then`, and `else` also where none is written) and every arm of a `match` with more
+than one; the sides that no test took are listed as `LINE then`, `LINE else` or
+`LINE arm`. Conditions inside `and`/`or` and loops are not branches.
 
 Tests are isolated, so a trap, a hang or a crash fails only its own test: the
 interpreter gives each test a fresh state, step budget and output limit, native
