@@ -3548,8 +3548,8 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
         if emitter.c_exports:
             (output / "module.h").write_text(module_header(emitter))
             (output / "module.hpp").write_text(cxx_module_header(emitter))
-            (output / "module.py").write_text(python_module(emitter))
-            artifacts += [output / "module.h", output / "module.hpp", output / "module.py"]
+            (output / "module_ctypes.py").write_text(python_module(emitter))
+            artifacts += [output / "module.h", output / "module.hpp", output / "module_ctypes.py"]
         return artifacts, manifest
     if (foreign and not outside) or foreign_inputs or bitcode_inputs or libraries or foreign_headers:
         staging_parent = output.parent
@@ -4010,7 +4010,7 @@ def cxx_module_header(emitter):
 
 
 def python_module(emitter):
-    """module.py, beside the module.so of a native library: the same functions for Python through ctypes."""
+    """module_ctypes.py, beside the module.so of a native library: the same functions for Python through ctypes."""
     from crank_lang.frontend.export_surface import python_binding
     return python_binding(emitter.surface)
 
@@ -4054,8 +4054,8 @@ def _build_artifacts(emitter, source, manifest, compiler, output, target, optimi
     artifacts=[cfile,output/"module.h",output/"module.json",output/"module.ir.json",output/"module.layouts.json"]
     if emitter.c_exports: artifacts.insert(2, output / "module.hpp")
     if emitter.c_exports and target == "native":
-        (output / "module.py").write_text(python_module(emitter))
-        artifacts.insert(3, output / "module.py")
+        (output / "module_ctypes.py").write_text(python_module(emitter))
+        artifacts.insert(3, output / "module_ctypes.py")
     if emitter.component:
         (output / "module.wit").write_text(wit)
         artifacts.append(output / "module.wit")

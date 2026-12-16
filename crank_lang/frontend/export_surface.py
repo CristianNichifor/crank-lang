@@ -1,7 +1,7 @@
 """What a library gives to other languages, described once.
 
 export_surface reads the checked program; every interface file (module.h,
-module.hpp, module.py, module.wit, the export rows of module.json) and every entry point
+module.hpp, module_ctypes.py, module.wit, the export rows of module.json) and every entry point
 of a backend is a function of the records here, never of the syntax tree again.
 """
 from dataclasses import dataclass
@@ -280,10 +280,9 @@ def _py_name(name):
 
 
 def python_binding(surface):
-    """module.py: the exports for Python through ctypes, loading the module.so beside it.
+    """module_ctypes.py: the exports for Python through ctypes, loading the module.so beside it.
 
-    Load it by path (importlib.util.spec_from_file_location) or under another
-    name: in its own folder, import module finds module.so first and takes it
+    It is not module.py: beside module.so, import module would take the library
     for an extension module. A record is a Structure whose layout is asserted at import, a slice takes
     bytes, a bytearray, a ctypes array or a sequence, and a fallible export
     returns its value or raises the exception class of its error enum.

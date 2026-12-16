@@ -1,4 +1,4 @@
-"""module.py: the exports of a native library called from Python through ctypes."""
+"""module_ctypes.py: the exports of a native library called from Python through ctypes."""
 import subprocess
 import sys
 import unittest
@@ -6,10 +6,9 @@ import unittest
 from tests.test_c_export_errors import SOURCE
 from tests.test_c_exports import BORDER, CLANG, CExportTestCase
 
-BORDER_HOST = '''import importlib.util, sys
-spec = importlib.util.spec_from_file_location("binding", sys.argv[1] + "/module.py")  # import module would take module.so as an extension
-module = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(module)
+BORDER_HOST = '''import sys
+sys.path.insert(0, sys.argv[1])
+import module_ctypes as module
 q = module.flip(module.Point(1.0, 2.0))
 points = (module.Point * 2)(module.Point(1.0, 2.0), module.Point(3.0, 4.0))
 module.scale(points, 2.0)
@@ -21,10 +20,9 @@ print(q.x, q.y, points[1].x, module.small(-3, 4, True, 5, 9), module.total([1, -
 print(refused)
 '''
 
-ERRORS_HOST = '''import importlib.util, sys
-spec = importlib.util.spec_from_file_location("binding", sys.argv[1] + "/module.py")  # import module would take module.so as an extension
-module = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(module)
+ERRORS_HOST = '''import sys
+sys.path.insert(0, sys.argv[1])
+import module_ctypes as module
 print(module.parse_number(b"420"), module.verify(bytearray(b"7")), module.even(4))
 span = module.measure(b"hey")
 print(span.count, span.first, span.half)
@@ -39,7 +37,7 @@ print(module.ParseError.TooLarge, issubclass(module.DigitError, module.CrankErro
 class PythonBinding(CExportTestCase):
     def call(self, library, host):
         self.build(library)
-        self.assertTrue((self.out / 'module.py').is_file())
+        self.assertTrue((self.out / 'module_ctypes.py').is_file())
         done = subprocess.run([sys.executable, self.source(host, 'host.py'), self.out], capture_output=True, text=True)
         self.assertEqual(done.returncode, 0, done.stderr)
         return done.stdout.splitlines()
