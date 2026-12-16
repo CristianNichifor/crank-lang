@@ -1993,6 +1993,11 @@ compilation inside a file.
   `--target wasm` for such a program, and a backend refuses a program that was checked
   with the files of another target.
 - An entry file such as `os.wasm.crk` selects its own target; another one is E297.
+- `--target windows-msvc` on `check`, `ast`, `ir`, `effects` and `build --emit c` names a
+  platform of the native target: the files read are those for native, and the import of
+  a `core:` module whose runtime that platform lacks is **E208**, at the import. Today
+  that is `core:dir`. Without it the C of `--emit c` is not checked for any platform,
+  and such a module stops the C compiler there instead.
 
 Source identifiers beginning with `m` followed by digits and `__` are
 reserved for compiler-generated names (E207); this closes forged private-symbol

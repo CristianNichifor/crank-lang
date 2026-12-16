@@ -1,6 +1,7 @@
 # Windows target: core:dir and a target in the checker
 
-Status: **proposal, nothing implemented.** Written 2026-12-16 on branch
+Status: **proposal; step 1 of "Order" is built** (`--target windows-msvc`, E208
+for `core:dir`, `HOST_MODULE_PLATFORMS` in `crank_lang/frontend/target_files.py`). Written 2026-12-16 on branch
 `fix/msvc-emitted-c`. The Win32 mapping below is a plan from the API
 documentation; none of it has been compiled or run on Windows.
 

@@ -407,8 +407,9 @@ def run_command(folders):
                        help="Print each call whose comptime arguments were inferred, in its explicit form")
         collection_arguments(s)
         if command in {"check", "ast", "ir", "effects"}:
-            s.add_argument("--target", choices=["native", "wasm"],
-                           help="The target whose files are read of a module that has one per target"
+            s.add_argument("--target", choices=["native", "wasm", "windows-msvc"],
+                           help="The target whose files are read of a module that has one per target; windows-msvc is native, "
+                                "and refuses the modules that its runtime does not have (E208)"
                                 + ("; without it, the program is checked for each" if command == "check" else " (default: native)"))
         if command in {"run","test"}:
             s.add_argument("--memory-limit", type=memory_limit_argument, metavar="BYTES",
@@ -431,7 +432,8 @@ def run_command(folders):
                            help="Link a system library, as -lNAME does; c is libc (repeatable, ordered, --backend native only)")
     s = sub.add_parser("build", help="Compile a complete program and scalar exports through C/Clang", formatter_class=DeferredColorHelpFormatter)
     s.add_argument("file"); s.add_argument("-o", "--output", help="Folder for the result; without it, a folder for this source file in outputs/build")
-    s.add_argument("--target", choices=["both", "native", "wasm"], default="both")
+    s.add_argument("--target", choices=["both", "native", "wasm", "windows-msvc"], default="both",
+                   help="windows-msvc is for --emit c alone: the C is checked for the runtime that MSVC compiles")
     collection_arguments(s)
     s.add_argument("--profile", choices=["hosted", "bounded", "freestanding"], default="hosted",
                    help="Bounded is hosted under a required --memory-limit; freestanding requires "
@@ -556,6 +558,9 @@ def run_command(folders):
         program_args = words[words.index("--") + 1:]
         words = words[:words.index("--")]
     args = p.parse_args(words)
+    # A platform (target_files.PLATFORMS) is checked as the target it belongs to.
+    platform = None
+    if getattr(args, "target", None) == "windows-msvc": platform, args.target = args.target, "native"
     try:
         if args.command == "bindgen":
             from crank_lang.tooling.bindgen import main as bindgen
@@ -603,6 +608,8 @@ def run_command(folders):
             import gc
             gc.disable()
             from crank_lang.backends.shared.resource_profile import validate_memory_bound, validate_profile, validate_wasm_memory_pages
+            if platform is not None and not args.emit:
+                raise ValueError(f"--target {platform} needs --emit c: this compiler writes the C for it and builds nothing")
             validate_profile(args.profile, args.target)
             validate_memory_bound(args.profile, args.memory_limit, args.wasm_memory_pages)
             validate_wasm_memory_pages(args.wasm_memory_pages, args.target)
@@ -649,7 +656,7 @@ def run_command(folders):
                 validate_library_name(args.library_name)
             from crank_lang.frontend.target_files import require_target
             target = None if args.target == "both" else args.target
-            checker, diagnostics, source_inputs = _compile_path_owned(args.file, library_name=args.library_name, target=target)
+            checker, diagnostics, source_inputs = _compile_path_owned(args.file, library_name=args.library_name, target=target, platform=platform)
             checker.include_tests = False
             report_warnings(checker, source, args.file)
             if diagnostics:
@@ -724,7 +731,7 @@ def run_command(folders):
             raise ValueError("--coverage requires --backend interpreter or all")
         # The interpreter runs the files for native, or for the target in the name of args.file.
         target = {"interpreter": getattr(args, "target", None), "native": "native", "all": "native"}.get(selected, "wasm")
-        ast, checker, diagnostics, _ = compile_path(args.file, target=target)
+        ast, checker, diagnostics, _ = compile_path(args.file, target=target, platform=platform)
         checker.testing = args.command == "test"  # crank test does not limit the project itself
         # Checked for native alone, a program may use C, which the interpreter refuses (E212).
         checker.native_only = target == "native" or checker.target_files is not None and checker.target_files[0] == "native"

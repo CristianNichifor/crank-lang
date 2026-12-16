@@ -61,5 +61,35 @@ class HostModuleTests(PlatformCase):
         with self.assertRaises(ValueError): ModuleLoader(platform="plan9")
 
 
+class CommandLineTests(PlatformCase):
+    def test_check_refuses_core_dir_for_windows_msvc_and_accepts_it_otherwise(self):
+        path = self.source(USES_DIR)
+        refused = crank("check", path, "--target", "windows-msvc")
+        self.assertEqual(refused.returncode, 1, refused.stdout + refused.stderr)
+        self.assertIn("E208", refused.stdout + refused.stderr)
+        self.assertIn("core:dir is not available for target windows-msvc", refused.stdout + refused.stderr)
+        for arguments in ((), ("--target", "native")):
+            accepted = crank("check", path, *arguments)
+            self.assertEqual(accepted.returncode, 0, accepted.stdout + accepted.stderr)
+
+    def test_check_accepts_another_program_for_windows_msvc(self):
+        accepted = crank("check", self.source(PLAIN), "--target", "windows-msvc")
+        self.assertEqual(accepted.returncode, 0, accepted.stdout + accepted.stderr)
+
+    def test_emitted_c_is_checked_for_windows_msvc(self):
+        refused = crank("build", self.source(USES_DIR), "--emit", "c", "--target", "windows-msvc", "-o", self.root / "refused")
+        self.assertEqual(refused.returncode, 1, refused.stdout + refused.stderr)
+        self.assertIn("E208", refused.stdout + refused.stderr)
+        self.assertFalse((self.root / "refused" / "module.c").exists())
+        written = crank("build", self.source(PLAIN), "--emit", "c", "--target", "windows-msvc", "-o", self.root / "written")
+        self.assertEqual(written.returncode, 0, written.stdout + written.stderr)
+        self.assertIn("_MSC_VER", (self.root / "written" / "module.c").read_text())
+
+    def test_a_build_for_windows_msvc_needs_emit_c(self):
+        refused = crank("build", self.source(PLAIN), "--target", "windows-msvc", "-o", self.root / "out")
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("--target windows-msvc needs --emit c", refused.stdout + refused.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()
