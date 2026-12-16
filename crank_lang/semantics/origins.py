@@ -237,15 +237,22 @@ class Origins:
         bindings of those places again in this function, so the places name that storage for good."""
         while value.kind == "prefix": value = value.children[0]
         function = self.ir.functions.get(self.ir.call_parts(value)[0]) if value.kind == "call" and "indirect" not in value.attrs else None
-        if function is None or identity in self.rebound: return None
+        if function is None or identity in self.rebound_bindings(): return None
         places = set()
         for argument, parameter in zip(self.ir.call_parts(value)[1], function.attrs["params"]):
             ty = parameter.attrs["type"]
             if ty == BOOL or ty.name in NUMBERS: continue
             place = self.access_path(argument)
-            if place is None or place[1] in self.rebound: return None
+            if place is None or place[1] in self.rebound: return None  # rebound_bindings() ran above
             places.add(place[1:])
         return frozenset(places) or None
+
+    def rebound_bindings(self):
+        """The bindings an assignment in this function sets again, found once and only when asked."""
+        if self.rebound is None:
+            self.rebound = {node.children[0].attrs.get("binding") for node in every_node(self.rebound_roots)
+                            if node.kind == "assign" and node.children[0].kind == "name"}
+        return self.rebound
 
     def iteration_permissions(self, node):
         return self.iteration_places.get(self.place_identity(node), set())
@@ -1173,8 +1180,8 @@ class Origins:
         self.locks = {}
         self.lent_by = {}  # a binding -> ({field, or None: the place that its mut slice was taken from}, apart)
         self.taken = {}  # a view record -> the places that hold all it reaches (taken_places)
-        self.rebound = {node.children[0].attrs.get("binding") for node in every_node(function.children)
-                        if node.kind == "assign" and node.children[0].kind == "name"}
+        # Bindings that an assignment sets again; walked only when a view record is made (rebound_bindings).
+        self.rebound, self.rebound_roots = None, function.children
         self.field_writes, self.writes = {}, {}  # a record literal -> {mut field: roots}, a binding -> all of them
         self.scopes = []
         self.loop_exits = []
