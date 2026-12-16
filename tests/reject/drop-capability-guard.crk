@@ -1,0 +1,11 @@
+// expect: E172
+// A Drop type cannot keep the directory that its drop needs: a ref is no field of
+// a record. applications/kv therefore ends its lock by defer.
+import "base:drop"
+import "core:host"
+
+type Lock { folder: ref host.DirCap }
+
+impl drop.Drop for Lock { fn drop(self: mut Self) {} }
+
+fn main(h: host.Host) -> i32 { return 0 }
