@@ -117,6 +117,7 @@ What is complete, what is missing and how Crank compares.
 - [Kernel suitability: what Crank needs to be a foundation for a project like Linux](status/kernel-suitability.md)
 - [Language gaps: what Crank lacks to be a production systems language](status/language-gaps.md)
 - [Parity audit: Crank against C, Rust, Go and Zig](status/parity-audit.md)
+- [Safety review: what was attacked and what is left](status/safety-review.md)
 
 ## Benchmarks and reports
 
