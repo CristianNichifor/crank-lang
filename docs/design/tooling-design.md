@@ -598,6 +598,27 @@ separate frontend from rustc (https://rust-analyzer.github.io/, unverified).
 clangd links the Clang libraries (https://clangd.llvm.org/, unverified).
 Crank follows Go and Odin: parser in the standard library, one checker.
 
+### Hardening flags
+
+The native and Clang Wasm builds set these explicitly, in debug and release
+alike, as one default record, and do not rely on the system Clang defaults:
+stack protector, PIE, non-executable stack, full RELRO, and BTI/PAC on arm64.
+`build.json` records them. The cost is measured on the paired timing before
+the defaults land.
+
+## Compliance order
+
+What a user can show about a build, in this order, each step on the one before:
+
+1. `crank.lock` and the build facts in `build.json`, hardening flags included.
+2. An SBOM, plus a report of every `unsafe` and `extern` use across the
+   dependency graph, built on `[permissions]`, `allow-unsafe` and E805.
+3. Reproducible builds that are checked (`--reproduce-check`, E817).
+
+There are no outside proof files: a proof counts only if the compiler checks
+it or a named person reviewed it. Crank makes no claim of meeting procurement,
+certification or safety-standard rules.
+
 ## Interaction with other designs
 
 | Design | Interaction |
