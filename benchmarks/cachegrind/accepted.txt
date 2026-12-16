@@ -4,3 +4,5 @@
 # line counts only against that commit, so it has no effect once dev moves on.
 # Blank lines and lines starting with # are ignored. See docs/guides/ci.md.
 0.30% [expressions/unified-release 162d93bff1bbabf0050c5087a72d0f569a93d19c] one alignment nop before the first whitespace loop, run once per call
+0.14% [expressions/unified-release 1129fc5d2e2ae43119071795f15601ef181e627b] full RELRO (-z now) binds every symbol at start-up, plus the stack watch set-up; owner-approved
+0.11% [packets/unified-release 1129fc5d2e2ae43119071795f15601ef181e627b] full RELRO (-z now) binds every symbol at start-up, plus the stack watch set-up; owner-approved
