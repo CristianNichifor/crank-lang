@@ -128,7 +128,10 @@ cc main.c -Iout out/module.so -Wl,-rpath,"$PWD/out" -o main
 ```
 
 `out/module.h` has `uint32_t checksum(const uint8_t *data, size_t data_len);`.
-`out/module.hpp` wraps it for C++23 with `std::span` and `std::expected`. With
+`out/module.hpp` wraps it for C++23 with `std::span` and `std::expected`.
+`out/module_ctypes.py` wraps it for Python through `ctypes`: a slice takes `bytes` or a
+`bytearray`, and a failed call raises the class of its error enum (see the guide
+[Calling Crank](../guides/calling-crank.md)). With
 `--target wasm --component` the same exports become a WebAssembly component:
 `module.wit` states the world and `module.component.wasm` holds it (SPEC.md,
 "Component exports"; **E217** for what WIT cannot state).

@@ -39,8 +39,9 @@ where the tool is installed.
     `CrankError` with `code`, `name` and the message as its text.
   - `on_trap(hook)` gives the report of a failed check to `hook` as text before the process ends;
     `on_trap(None)` restores stderr.
-  - C keeps types, enums and functions apart and a Python module does not: two of them with one name,
-    or one with a name of the binding such as `ctypes`, fail the build with a message that names both.
+  - C keeps types, enums and functions apart and a Python module does not: two of them with one name
+    fail the build with a message that names both. One with a name of the binding itself, such as
+    `ctypes`, or a Python keyword gets a trailing underscore: `ctypes_`.
 - Only the exports are global symbols, so two modules link into one program when
   their exports have different names. Two Crank libraries in one program need
   different library names, set with `--library-name`.
