@@ -4264,6 +4264,9 @@ class Checker(ViewTypes):
                 self.check_projection(source, ty)
                 return ty
             ty = self.expr(source)
+            if n.value == "mut" and self.mut_result_call(source):
+                self.fail("E111", "A fallback value cannot stand in for a mut result: it is not a place to write through", n,
+                          "Write let x = mut try f(...), or catch with a block that returns or fails, as in catch { return }.")
             if n.value == "mut": self.fail("E111", "mut access is only allowed directly in call arguments", n)
             if n.value == "try":
                 if ty.name != "error": self.fail("E151", "try requires an error union", n)

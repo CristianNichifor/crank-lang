@@ -14,7 +14,7 @@ from crank_lang.frontend.modules import compile_path
 ROOT = Path(__file__).resolve().parent
 REJECTS = {
     "mut-return-two-mut-params.crk": "E393", "mut-return-not-rooted.crk": "E393",
-    "mut-return-outlives-borrow.crk": "E715",
+    "mut-return-outlives-borrow.crk": "E715", "mut-result-catch-fallback.crk": "E111",
     "iteration-for-mut-writes-collection.crk": "E715",
     "iteration-for-mut-item-not-mut.crk": "E397",
     "mut-return-generic-type-mismatch.crk": "E103",
