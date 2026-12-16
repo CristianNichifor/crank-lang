@@ -893,7 +893,8 @@ type arguments. Nested reference wrappers and public reference exports are exclu
 function with exactly one `mut` parameter may return `E!mut T`: each return is
 `return mut PLACE` rooted at that parameter (E393 otherwise, also for a second
 `mut` parameter), and the result is a reference that its caller may write
-through when bound with `let x = mut try f(mut c, ...)`. While it is live the
+through when bound with `let x = mut try f(mut c, ...)`, or with
+`let x = mut f(mut c, ...) catch { ... }` whose handler leaves. While it is live the
 argument is pinned as a view record pins a mut view: reads are allowed, a write or
 a second `mut` lend is E715, and the pin ends at the result's last use. It cannot
 be returned from a function that does not itself return `mut` (E171). A plain

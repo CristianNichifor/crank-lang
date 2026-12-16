@@ -1,0 +1,13 @@
+// expect: E715
+error Error { Missing = "missing" }
+fn first(items: mut [4]i64, index: usize) -> Error!mut i64 {
+    if index >= 4 { fail Error.Missing }
+    return mut items[index]
+}
+fn other(items: mut [4]i64) -> Error!mut i64 { return mut items[0] }
+fn main() {
+    mut a = [4]i64 {1, 2, 3, 4}
+    let x = mut first(mut a, 2) catch { return }
+    a[1] = 5
+    x += 1
+}

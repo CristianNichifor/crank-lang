@@ -3708,6 +3708,14 @@ class Checker(ViewTypes):
                     self.fail("E111", "A mutable alias is declared as an untyped let binding", n)
                 if init.kind == "prefix" and init.value == "mut": init = init.children[0]
                 ty = self.expr(init)
+                if ty.name == "error" and n.attrs.get("catch_held"):
+                    # let x = mut f(...) catch { ... }: the result held for the handler; x takes its value.
+                    if n.value in self.scopes[-1]: self.fail("E104", f"Duplicate local binding {n.value}", n)
+                    n.children[0] = init
+                    held = self.scopes[-1][n.value] = Binding(ty, False)
+                    self.writable_results.add(id(held))
+                    n.attrs.update({"resolved": ty, "writable_result": True})
+                    return
                 if ty.name != "ref": self.fail("E151", "Handle the error of a mut result with try or catch first", init)
                 if n.value in self.scopes[-1]: self.fail("E104", f"Duplicate local binding {n.value}", n)
                 n.children[0] = init
@@ -3749,6 +3757,11 @@ class Checker(ViewTypes):
             if self.raw_derived_slice(n.children[0]): self.raw_slice_bindings[id(self.scopes[-1][n.value])] = self.scopes[-1][n.value]
             n.attrs["resolved"] = want
             if want.name == "ref" and self.mut_result_call(init): n.attrs["mut_result"] = True
+            if want.name == "ref" and (n.attrs.get("writable_take") or init.kind == "enum_take" and init.attrs.get("tag") == "value"
+                                       and self.writable_result(init.children[0])):
+                # The value of a mut result whose catch handler leaves: written through like let x = mut try.
+                self.writable_results.add(id(bound))
+                n.attrs.update({"mut_result": True, "writable_take": True})
         elif n.kind == "destructure":
             self.check_destructure(n)
         elif n.kind == "assign":

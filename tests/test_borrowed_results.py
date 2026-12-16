@@ -520,3 +520,22 @@ class BorrowedResultTests(unittest.TestCase):
             }
             export extern "C" fn probe()->i32{let n=work() catch -1 assert_eq(live_allocations(),0) return n}
         ''',73)
+
+    def test_mut_result_caught_by_a_leaving_handler_is_written_through(self):
+        self.compare('''
+            fn slot(items: mut Buffer(i64), index: usize) -> Error!mut i64 {
+                if index >= items.len { fail Error.Missing }
+                return mut items[index]
+            }
+            fn work()->Error!i32 {
+                mut heap = system_allocator()
+                mut items = try buffer_reserve(i64, mut heap, 2)
+                try buffer_push(mut items, 5 as i64)
+                let first = mut slot(mut items, 0) catch { return 1 }
+                first += 10
+                let missing = mut slot(mut items, 3) catch |e| { return (items[0] + 60) as i32 }
+                missing += 1
+                return 2
+            }
+            export extern "C" fn probe()->i32{let n=work() catch -1 assert_eq(live_allocations(),0) return n}
+        ''', 75)
