@@ -615,6 +615,12 @@ measure different costs.
 - `module.ir.json`: checked, concrete typed IR with source locations.
 - `module.layouts.json`: internal native64/wasm32 sizes, alignments, and field offsets.
 - `module.c`: inspectable generated C.
+- `build.json`: the facts of a hosted native build: the compiler (`git describe`), the Clang
+  version, host and target, the compile command and each link command with the hardening
+  record, and the SHA-256 of every source module read (`core:` and `base:` included) and
+  of every file written. Keys are sorted and it holds no time and no folder, so the same
+  compiler, Clang, sources and options write the same bytes anywhere. `module.ir.json` has no
+  digest there, because it names source files by their folder.
 
 `--emit c` writes only `module.c`, `module.h` and the dependency file `module.d`, and
 `--native-artifact static` writes `libmodule.a`, for the build system of another

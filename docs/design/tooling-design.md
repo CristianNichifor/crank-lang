@@ -2,6 +2,8 @@
 
 Status: design, 2026-12-10. Branch `docs/tooling-design`, from `origin/dev` at 3db5a65.
 Docs only; nothing here is implemented unless a file:line says so.
+Built from T-8: `build.json` for hosted native builds (`crank_lang/backends/c/build_facts.py`,
+`tests/test_build_facts.py`). Not built: the lock digest and `locked`, `--reproduce-check`, E817.
 
 It supersedes sections 1 to 3 of `docs/TOOLING-SELFHOST-PLAN.md` (branch
 `docs/design-tooling`) where they conflict with the owner decisions of
@@ -270,6 +272,15 @@ identity, Clang version, flags, lock digest, `locked`, and the digest of every
 input and output. `crank build --reproduce-check` builds twice into separate
 directories and compares; a difference is E817 naming the first differing
 artifact.
+
+State: a hosted native build writes `build.json` (`crank_lang/backends/c/build_facts.py`) with
+the compiler's `git describe`, the Clang version, host and target, the compile command and each
+link command, the hardening record, and the SHA-256 of every module read and file written. It
+has sorted keys, no time and no folder of the machine, so two release builds in two folders
+write the same bytes (`tests/test_build_facts.py`). It leaves out `module.ir.json`, which names
+source files by their folder, and the linker's job count. Still open: the lock digest and
+`locked` (T-7), a digest of the compiler's own sources for an edited checkout (today only
+`-dirty`), Wasm and freestanding builds, `--reproduce-check` and E817.
 
 Compared:
 
