@@ -271,3 +271,33 @@ that marker is set traps. This catches synchronous reentry through generated
 public entry points; it is not thread synchronization, a malicious-code defense,
 or protection for internal entry points or access after the call returns. Traps,
 process termination and abnormal foreign unwinding have no guest-cleanup guarantee.
+
+## Declarations from a header: `crank bindgen`
+
+`./crank bindgen HEADER [--match PATTERN] [-o FILE.crk]` reads a C header with
+`clang -Xclang -ast-dump=json -fsyntax-only` and prints Crank declarations for
+what the header itself declares (not for what it includes). It runs by hand,
+never during a build; commit the output and review its diff when the header
+changes.
+
+| C | Crank |
+| --- | --- |
+| function | `extern "C" fn name(...) -> R;` |
+| `struct` with fields | `extern "C" type Name { field: T, ... }` |
+| `struct` with no definition, or one from an included header behind a pointer | `extern "C" type Name;` (opaque handle) |
+| `typedef` of a number, pointer or function pointer | `type name = T` |
+| `enum` constant | `const NAME: u32 = value` (`i32` when a value is negative) |
+| `T *`, `const T *` | `NullableMutPtr(T)`, `NullablePtr(T)`: a header does not say that a pointer is never null |
+| `void *`, `char *` | pointer to `c.Opaque`, `c.Char` |
+| `R (*)(A)` | `CFn(fn(A) -> R)` |
+
+Integer sizes are those of 64-bit Linux (`long` is `i64`); another target is
+refused. What has no Crank form is left out, with a `// skipped NAME: reason`
+line in the output and the same on stderr: unions, bit fields, variable
+arguments, `static` or `inline` functions, `long double`, plain `char` by
+value, arrays with no length, and every function that needs one of these.
+`--match` takes a regular expression on the name; a type that a matched
+function needs comes along. The output starts with the header's SHA-256, the
+Clang version, the target, the flags and the pattern.
+`./crank bindgen HEADER --check FILE.crk` regenerates with the pattern and
+flags that `FILE.crk` records and exits 1 with **E324** when the text differs.

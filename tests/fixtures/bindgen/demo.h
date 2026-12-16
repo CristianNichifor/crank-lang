@@ -1,0 +1,29 @@
+#include <stdint.h>
+#include <stddef.h>
+#include <stdio.h>
+
+typedef uint32_t demo_flags;
+typedef double demo_real;
+enum demo_mode { DEMO_FAST, DEMO_SMALL = 4, DEMO_LAST };
+enum demo_sign { DEMO_NEG = -1, DEMO_POS = 1 };
+struct demo_point { int32_t x; int32_t y; };
+typedef struct { struct demo_point origin; float scale[3]; _Bool visible; const char *label; } demo_shape;
+struct demo_stream;
+typedef struct demo_stream demo_stream;
+struct demo_node { struct demo_node *next; uint64_t value; };
+struct demo_bits { unsigned a : 3; unsigned b : 5; };
+union demo_either { int i; float f; };
+typedef int (*demo_compare)(const void *, const void *);
+
+demo_stream *demo_open(const char *path, demo_flags flags);
+void demo_close(demo_stream *stream);
+size_t demo_read(demo_stream *stream, uint8_t *bytes, size_t count);
+struct demo_point demo_move(struct demo_point p, int dx, long dy);
+double demo_area(const demo_shape *shape);
+long long demo_wide(unsigned long long v);
+int demo_log(const char *format, ...);
+void demo_sort(void *base, size_t count, size_t size, demo_compare compare);
+int demo_dump(FILE *out, enum demo_mode mode);
+int demo_bits_get(struct demo_bits b);
+long double demo_precise(void);
+static inline int demo_twice(int x) { return 2 * x; }

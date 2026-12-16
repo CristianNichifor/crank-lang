@@ -1,0 +1,310 @@
+"""crank bindgen: Crank declarations from a C header, read through Clang's JSON syntax tree.
+
+Runs by hand, never during a build (docs/design/interop-design.md section 1.7).
+What has no Crank form is left out and named, in the output and on stderr.
+"""
+import hashlib
+import json
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+CLANG_FLAGS = ["-Xclang", "-ast-dump=json", "-fsyntax-only"]
+
+# LP64 (x86-64 and AArch64 Linux): long is 64 bits.
+SCALARS = {
+    "signed char": "i8", "short": "i16", "int": "i32", "long": "i64",
+    "unsigned char": "u8", "unsigned short": "u16", "unsigned int": "u32", "unsigned long": "u64",
+    "float": "f32", "double": "f64", "_Bool": "bool",
+}
+LONG_LONG = {"long long": ("c.LongLong", "i64"), "unsigned long long": ("c.UnsignedLongLong", "u64")}
+RESERVED = {
+    "fn", "let", "mut", "ref", "type", "const", "if", "else", "match", "for", "while", "in", "return", "import", "export",
+    "extern", "unsafe", "try", "catch", "defer", "using", "trait", "impl", "true", "false", "comptime", "take", "give",
+    "break", "continue", "and", "or", "not", "pub", "test", "spawn", "enum", "struct", "void", "bool", "usize",
+    "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "f32", "f64",
+}
+
+
+class Unmapped(Exception):
+    """A C declaration or type that has no Crank form; the text says which and why."""
+
+
+def _name(word):
+    return word + "_" if word in RESERVED else word
+
+
+class Header:
+    def __init__(self, tree, main_file):
+        self.records, self.typedefs, self.enums, self.order = {}, {}, {}, []
+        self.emitted, self.lines, self.skipped, self.pending = {}, [], [], []
+        current = [None]
+
+        def locate(value):
+            # Clang names the file of a location only where it differs from the one before, in print order.
+            if isinstance(value, dict):
+                if "file" in value and ("line" in value or "offset" in value): current[0] = value["file"]
+                for item in value.values(): locate(item)
+            elif isinstance(value, list):
+                for item in value: locate(item)
+
+        for decl in tree.get("inner", []):
+            locate(decl.get("loc"))
+            decl["_main"] = current[0] == main_file
+            locate({key: item for key, item in decl.items() if key != "loc"})
+            kind, name = decl.get("kind"), decl.get("name")
+            if kind == "RecordDecl":
+                key = name or decl["id"]
+                # A later definition replaces a forward declaration; a later forward declaration changes nothing.
+                if key not in self.records or decl.get("completeDefinition"):
+                    decl["_main"] = decl["_main"] or self.records.get(key, {}).get("_main", False)
+                    self.records[key] = decl
+            elif kind == "TypedefDecl" and name:
+                self.typedefs[name] = decl
+            elif kind == "EnumDecl":
+                self.enums[name or decl["id"]] = decl
+            self.order.append(decl)
+        # typedef struct { ... } Name; gives the unnamed record the typedef's name.
+        self.anonymous = {}
+        for name, decl in self.typedefs.items():
+            for owned in self.tags(decl.get("inner", [])):
+                if not owned.get("name"): self.anonymous.setdefault(owned["id"], name)
+
+    @classmethod
+    def tags(cls, nodes):
+        # The record or enum that a typedef names directly, wherever this Clang version puts it.
+        for node in nodes:
+            if node.get("kind") == "PointerType": continue
+            for key in ("ownedTagDecl", "decl"):
+                if node.get(key, {}).get("kind") in ("RecordDecl", "EnumDecl"): yield node[key]
+            yield from cls.tags(node.get("inner", []))
+
+    # C type text to a Crank type.
+    def type(self, text, position, by_pointer=False):
+        text = text.strip()
+        function = re.fullmatch(r"(.*?)\(\*(?:const)?\)\((.*)\)", text)
+        if function:
+            if "(" in function[2]: raise Unmapped(f"function pointer '{text}' takes a function pointer")
+            result = self.result(function[1])
+            if function[2].endswith("..."): raise Unmapped(f"function pointer '{text}' has variable arguments")
+            arguments = [] if function[2].strip() in ("", "void") else [self.type(a, "parameter") for a in function[2].split(",")]
+            return f"CFn(fn({', '.join(arguments)}) -> {result})"
+        array = re.fullmatch(r"(.*?)\[(\d*)\]((?:\[\d+\])*)", text)
+        if array:
+            if not array[2]: raise Unmapped(f"array '{text}' has no length")
+            return f"[{array[2]}]{self.type(array[1] + array[3], 'field')}"
+        if text.endswith("*") or re.search(r"\*\s*(const|restrict|volatile|\s)+$", text):
+            pointee = re.sub(r"\*\s*(const|restrict|volatile|\s)*$", "", text).strip()
+            words = pointee.split()
+            read_only = not pointee.endswith("*") and "const" in words and not re.search(r"\*\s*$", pointee)
+            if "*" in pointee: read_only = bool(re.search(r"\*\s*const$", pointee))
+            return f"{'NullablePtr' if read_only else 'NullableMutPtr'}({self.type(pointee, position, by_pointer=True)})"
+        words = [w for w in text.split() if w not in ("const", "volatile", "restrict")]
+        text = " ".join(words)
+        if text == "void":
+            if by_pointer: return "c.Opaque"
+            raise Unmapped("void is not a value")
+        if text == "char":
+            if by_pointer: return "c.Char"
+            raise Unmapped("plain char is neither i8 nor u8; only a pointer to it maps")
+        normal = self.normal(text)
+        if normal in SCALARS: return SCALARS[normal]
+        if normal in LONG_LONG: return LONG_LONG[normal][0 if position in ("parameter", "result") and not by_pointer else 1]
+        if words[0] in ("struct", "union"):
+            if words[0] == "union": raise Unmapped(f"'{text}' is a union")
+            return self.record(words[1], by_pointer)
+        if words[0] == "enum": return self.enum(words[1])
+        if text in self.typedefs:
+            decl = self.typedefs[text]
+            if text in self.anonymous.values():
+                tag = next(i for i, n in self.anonymous.items() if n == text)
+                record = next((r for r in self.records.values() if r["id"] == tag), None)
+                if record is None:
+                    enum = next((e for e in self.enums.values() if e["id"] == tag), None)
+                    if enum is not None: return self.enum_type(enum)
+                    raise Unmapped(f"'{text}' is an unnamed union or type that has no Crank form")
+                return self.record(text, by_pointer, record)
+            if text == "size_t": return "usize"
+            crank = self.type(decl["type"]["qualType"], position, by_pointer)
+            if not decl["_main"] or not self.aliased(text, crank): return crank
+            if text not in self.emitted:
+                self.emitted[text] = "alias"
+                self.pending.append(f"type {_name(text)} = {crank}")
+            return _name(text)
+        if normal in ("long double", "__int128", "unsigned __int128") or "_Complex" in text:
+            raise Unmapped(f"'{text}' has no Crank type")
+        raise Unmapped(f"type '{text}' is not known")
+
+    @staticmethod
+    def aliased(name, crank):
+        # A typedef gets a Crank alias unless it only repeats a tag name or its meaning depends on where it stands.
+        return crank != _name(name) and not crank.startswith("c.")
+
+    @staticmethod
+    def normal(text):
+        words = [w for w in text.split() if w != "int" or text == "int"]
+        if words == ["unsigned"] or words == ["unsigned", "int"]: return "unsigned int"
+        if "signed" in words and "char" not in words: words = [w for w in words if w != "signed"] or ["int"]
+        if words and words[0] == "unsigned" and len(words) > 1: return "unsigned " + " ".join(sorted(words[1:], key=("long".__ne__)))
+        return " ".join(words) if words != ["int"] and words else ("int" if words else text)
+
+    def result(self, text):
+        return "void" if text.strip() == "void" else self.type(text, "result")
+
+    def record(self, name, by_pointer, decl=None):
+        decl = decl or self.records.get(name)
+        if decl is None: raise Unmapped(f"struct {name} is not declared")
+        if decl.get("tagUsed") == "union": raise Unmapped(f"'{name}' is a union")
+        name = _name(name)
+        if name in self.emitted:
+            if isinstance(self.emitted[name], Unmapped): raise self.emitted[name]
+            if self.emitted[name] == "opaque" and not by_pointer and decl.get("completeDefinition"): pass
+            else: return name
+        if not decl.get("completeDefinition") or (by_pointer and not decl["_main"]):
+            if not by_pointer: raise Unmapped(f"struct {name} is incomplete and passed by value")
+            self.emitted[name] = "opaque"
+            self.pending.append(f'extern "C" type {name};')
+            return name
+        self.emitted[name] = "record"  # set first: a record may point to itself
+        try:
+            fields = []
+            for field in decl.get("inner", []):
+                if field.get("kind") != "FieldDecl":
+                    if field.get("kind") in ("RecordDecl", "IndirectFieldDecl"): raise Unmapped(f"struct {name} has an unnamed member")
+                    continue
+                if field.get("isBitfield"): raise Unmapped(f"struct {name} has the bit field '{field.get('name')}'")
+                if not field.get("name"): raise Unmapped(f"struct {name} has an unnamed member")
+                fields.append(f"    {_name(field['name'])}: {self.type(field['type']['qualType'], 'field')},")
+            if not fields: raise Unmapped(f"struct {name} has no fields")
+        except Unmapped as failure:
+            self.emitted[name] = failure
+            raise
+        self.pending.append(f'extern "C" type {name} {{\n' + "\n".join(fields) + "\n}")
+        return name
+
+    def enum_type(self, decl):
+        fixed = decl.get("fixedUnderlyingType", {}).get("qualType")
+        if fixed: return self.type(fixed, "field")
+        return "i32" if any(v < 0 for _, v in self.constants(decl)) else "u32"
+
+    def enum(self, name):
+        if name not in self.enums: raise Unmapped(f"enum {name} is not declared")
+        return self.enum_type(self.enums[name])
+
+    @staticmethod
+    def constants(decl):
+        value, found = -1, []
+        for item in decl.get("inner", []):
+            if item.get("kind") != "EnumConstantDecl": continue
+            given = next((i["value"] for i in item.get("inner", []) if "value" in i), None)
+            if given is None and item.get("inner"):
+                raise Unmapped(f"the value of enum constant {item['name']} is not in Clang's tree")
+            value = int(given) if given is not None else value + 1
+            found.append((item["name"], value))
+        return found
+
+    def function(self, decl):
+        name = decl["name"]
+        if decl.get("variadic"): raise Unmapped("variable arguments (E210)")
+        if decl.get("storageClass") == "static" or decl.get("inline"): raise Unmapped("a static or inline function has no symbol to link")
+        text = decl["type"]["qualType"]
+        depth, split = 0, None
+        for index in range(len(text) - 1, -1, -1):  # the parameter list is the last balanced group
+            depth += text[index] == ")"; depth -= text[index] == "("
+            if depth == 0: split = index; break
+        result = self.result(text[:split])
+        parameters = [p for p in decl.get("inner", []) if p.get("kind") == "ParmVarDecl"]
+        spelled = [f"{_name(p.get('name') or f'a{i}')}: {self.type(p['type']['qualType'], 'parameter')}" for i, p in enumerate(parameters)]
+        return f'extern "C" fn {name}({", ".join(spelled)})' + ("" if result == "void" else f" -> {result}") + ";"
+
+    def generate(self, pattern):
+        wanted = re.compile(pattern)
+        for decl in self.order:
+            kind, name = decl.get("kind"), decl.get("name")
+            if not decl["_main"] or decl.get("isImplicit"): continue
+            self.pending = []
+            try:
+                if kind == "FunctionDecl":
+                    if not wanted.search(name) or name in self.emitted: continue
+                    line = self.function(decl)
+                    self.emitted[name] = "fn"
+                    self.lines += self.pending + [line]
+                elif kind == "RecordDecl":
+                    label = name or self.anonymous.get(decl["id"])
+                    if not label or not wanted.search(label) or self.records.get(name or decl["id"]) is not decl: continue
+                    if decl.get("tagUsed") == "union": raise Unmapped("a union")
+                    if _name(label) in self.emitted and not isinstance(self.emitted[_name(label)], Unmapped): continue
+                    self.record(label, not decl.get("completeDefinition"), decl)
+                    self.lines += self.pending
+                elif kind == "TypedefDecl":
+                    if not wanted.search(name) or name in self.anonymous.values() or name in self.emitted: continue
+                    target = decl["type"]["qualType"]
+                    words = target.split()
+                    if words[0] in ("struct", "enum", "union") and len(words) == 2 and words[1] == name: continue  # typedef struct X X;
+                    if words[0] == "struct" and len(words) == 2: self.type(target, "field", by_pointer=True)
+                    else: self.type(name, "field")
+                    self.lines += self.pending
+                elif kind == "EnumDecl":
+                    label = name or self.anonymous.get(decl["id"]) or ""
+                    constants = [(n, v) for n, v in self.constants(decl) if wanted.search(n) or (label and wanted.search(label))]
+                    crank = self.enum_type(decl)
+                    self.lines += [f"const {_name(n)}: {crank} = {v}" for n, v in constants]
+            except Unmapped as failure:
+                label = name or self.anonymous.get(decl.get("id"), "(unnamed)")
+                self.skipped.append(f"{label}: {failure}")
+                self.lines.append(f"// skipped {label}: {failure}")
+        return self.lines
+
+
+def clang_tree(header, clang, flags):
+    command = [clang, *CLANG_FLAGS, *flags, "-x", "c", str(header)]
+    done = subprocess.run(command, capture_output=True, text=True)
+    if done.returncode != 0:
+        raise Unmapped(f"clang cannot read {header}:\n{done.stderr.strip()}")
+    return json.loads(done.stdout)
+
+
+def generate(header, pattern=".", clang="clang", flags=()):
+    """The text of the binding file and the list of what was left out."""
+    header = Path(header)
+    version = subprocess.run([clang, "--version"], capture_output=True, text=True).stdout.splitlines()
+    triple = subprocess.run([clang, "-print-target-triple"], capture_output=True, text=True).stdout.strip()
+    if not re.match(r"(x86_64|aarch64)-.*linux", triple):
+        raise Unmapped(f"target {triple} is not a 64-bit Linux target; the integer sizes are known only there")
+    bindings = Header(clang_tree(header, clang, list(flags)), str(header))
+    lines = bindings.generate(pattern)
+    provenance = [
+        "// Generated by crank bindgen. Do not edit; regenerate and review the difference.",
+        f"// header: {header.name} sha256 {hashlib.sha256(header.read_bytes()).hexdigest()}",
+        f"// clang: {version[0] if version else 'unknown'}",
+        f"// target: {triple}",
+        f"// flags: {' '.join([*CLANG_FLAGS, *flags])}",
+        f"// match: {pattern}",
+    ]
+    uses_c = any("c." in line for line in lines if not line.startswith("//"))
+    body = (['import "base:c"', ""] if uses_c else []) + lines
+    return "\n".join(provenance + [""] + body) + "\n", bindings.skipped
+
+
+def main(args):
+    try:
+        if args.check:
+            # The saved file says how it was made; only the header's place is given again.
+            saved = dict(re.findall(r"^// (match|flags): (.*)$", Path(args.check).read_text(), re.M))
+            if "match" not in saved: raise Unmapped(f"{args.check} has no bindgen provenance comment")
+            args.match = saved["match"]
+            args.clang_flag = saved.get("flags", "").split()[len(CLANG_FLAGS):]
+        re.compile(args.match)
+        text, skipped = generate(args.header, args.match, args.clang, args.clang_flag or [])
+    except (Unmapped, OSError, re.error) as failure:
+        print(f"bindgen: {failure}", file=sys.stderr)
+        return 1
+    if args.check:
+        if Path(args.check).read_text() == text: return 0
+        print(f"error[E324]: {args.check} differs from what {args.header} gives now; regenerate it and review the difference", file=sys.stderr)
+        return 1
+    for line in skipped: print(f"bindgen: skipped {line}", file=sys.stderr)
+    if args.output: Path(args.output).write_text(text)
+    else: sys.stdout.write(text)
+    return 0

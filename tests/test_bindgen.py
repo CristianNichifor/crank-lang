@@ -1,0 +1,94 @@
+"""crank bindgen: a C header read through Clang becomes Crank declarations that type-check."""
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+HEADER = ROOT / 'tests/fixtures/bindgen/demo.h'
+
+
+def crank(*words):
+    return subprocess.run([sys.executable, str(ROOT / 'crank.py'), *words], capture_output=True, text=True, cwd=ROOT)
+
+
+@unittest.skipUnless(shutil.which('clang'), 'needs clang')
+class BindgenTest(unittest.TestCase):
+    def test_declarations(self):
+        done = crank('bindgen', str(HEADER))
+        self.assertEqual(done.returncode, 0, done.stderr)
+        for line in (
+            'import "base:c"',
+            'type demo_flags = u32',
+            'type demo_real = f64',
+            'const DEMO_SMALL: u32 = 4',
+            'const DEMO_LAST: u32 = 5',
+            'const DEMO_NEG: i32 = -1',
+            'extern "C" type demo_point {\n    x: i32,\n    y: i32,\n}',
+            '    scale: [3]f32,\n    visible: bool,\n    label: NullablePtr(c.Char),',
+            'extern "C" type demo_stream;',
+            '    next: NullableMutPtr(demo_node),',
+            'type demo_compare = CFn(fn(NullablePtr(c.Opaque), NullablePtr(c.Opaque)) -> i32)',
+            'extern "C" fn demo_open(path: NullablePtr(c.Char), flags: demo_flags) -> NullableMutPtr(demo_stream);',
+            'extern "C" fn demo_close(stream: NullableMutPtr(demo_stream));',
+            'extern "C" fn demo_read(stream: NullableMutPtr(demo_stream), bytes: NullableMutPtr(u8), count: usize) -> usize;',
+            'extern "C" fn demo_move(p: demo_point, dx: i32, dy: i64) -> demo_point;',
+            'extern "C" fn demo_wide(v: c.UnsignedLongLong) -> c.LongLong;',
+            'extern "C" type _IO_FILE;',
+            'extern "C" fn demo_dump(out: NullableMutPtr(_IO_FILE), mode: u32) -> i32;',
+        ):
+            self.assertIn(line, done.stdout)
+
+    def test_refusals_name_the_reason(self):
+        done = crank('bindgen', str(HEADER))
+        for reason in (
+            "skipped demo_bits: struct demo_bits has the bit field 'a'",
+            'skipped demo_either: a union',
+            'skipped demo_log: variable arguments (E210)',
+            "skipped demo_bits_get: struct demo_bits has the bit field 'a'",
+            "skipped demo_precise: 'long double' has no Crank type",
+            'skipped demo_twice: a static or inline function has no symbol to link',
+        ):
+            self.assertIn('bindgen: ' + reason, done.stderr)
+            self.assertIn('// ' + reason, done.stdout)
+        for name in ('demo_log', 'demo_precise', 'demo_twice', 'demo_bits_get'):
+            self.assertNotIn(f'fn {name}(', done.stdout)
+
+    def test_match_keeps_what_the_match_needs(self):
+        done = crank('bindgen', str(HEADER), '--match', '^demo_(open|move)$')
+        self.assertEqual(done.returncode, 0, done.stderr)
+        declared = [line for line in done.stdout.splitlines() if line.startswith(('extern', 'type', 'const'))]
+        self.assertEqual(declared, [
+            'extern "C" type demo_stream;',
+            'type demo_flags = u32',
+            'extern "C" fn demo_open(path: NullablePtr(c.Char), flags: demo_flags) -> NullableMutPtr(demo_stream);',
+            'extern "C" type demo_point {',
+            'extern "C" fn demo_move(p: demo_point, dx: i32, dy: i64) -> demo_point;',
+        ])
+
+    def test_output_type_checks_and_check_finds_a_changed_header(self):
+        with tempfile.TemporaryDirectory() as folder:
+            header, out = Path(folder) / 'demo.h', Path(folder) / 'demo.crk'
+            header.write_text(HEADER.read_text())
+            self.assertEqual(crank('bindgen', str(header), '--match', 'demo_', '-o', str(out)).returncode, 0)
+            checked = crank('check', '--target', 'native', str(out))
+            self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr)
+            self.assertEqual(crank('bindgen', str(header), '--check', str(out)).returncode, 0)
+            header.write_text(HEADER.read_text() + 'int demo_added(int x);\n')
+            changed = crank('bindgen', str(header), '--check', str(out))
+            self.assertEqual(changed.returncode, 1)
+            self.assertIn('error[E324]', changed.stderr)
+
+    def test_unreadable_header(self):
+        with tempfile.TemporaryDirectory() as folder:
+            header = Path(folder) / 'broken.h'
+            header.write_text('struct {;\n')
+            done = crank('bindgen', str(header))
+            self.assertEqual(done.returncode, 1)
+            self.assertIn('bindgen: clang cannot read', done.stderr)
+
+
+if __name__ == '__main__':
+    unittest.main()
