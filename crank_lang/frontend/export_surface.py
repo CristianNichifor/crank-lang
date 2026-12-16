@@ -301,7 +301,12 @@ def python_binding(surface):
             raise ValueError(f"{item.file}:{item.line}: {what} and {taken[name]} would both be {name} in module_ctypes.py: rename one of them")
         taken[name] = what
         return name
-    classes = {record.tag: claim(record.name, record, f"the type {record.name}") for record in surface.records}
+    by_name, classes, records = {}, {}, []
+    for record in surface.records:  # module.h has one struct of a name, so records of one C name are one class
+        if record.name not in by_name:
+            by_name[record.name] = claim(record.name, record, f"the type {record.name}")
+            records.append(record)
+        classes[record.tag] = by_name[record.name]
     def typed(ty):
         if ty.name in _PY_SCALARS and not ty.args and ty.elem is None: return "ctypes." + _PY_SCALARS[ty.name]
         if ty.name == "array": return f"({typed(ty.elem)} * {ty.size})"
@@ -315,9 +320,9 @@ def python_binding(surface):
         if ty.name in classes: return classes[ty.name]
         raise ValueError(f"{ty} has no ctypes spelling")
     lines = [_PY_PRELUDE.format(library=surface.library)]
-    for record in surface.records:  # every class before any field: a pointer may name a record that comes later
+    for record in records:  # every class before any field: a pointer may name a record that comes later
         lines += ["", f"class {classes[record.tag]}(ctypes.Structure):", f"    # {record.file}:{record.line}", "    pass", ""]
-    for record in surface.records:
+    for record in records:
         name = classes[record.tag]
         if record.opaque or record.size is None: continue
         fields = ", ".join(f'("{field.name}", {typed(field.c_type)})' for field in record.fields)
