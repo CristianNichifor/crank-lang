@@ -57,10 +57,19 @@ uses that its list does not allow, each with the help line of E410. The report i
 printed and the exit status is 0 in that case too; `crank check` is the command
 that fails.
 
+## Tasks
+
+`tasks` has one entry for each `spawn`, with its function, line and handle. `"runs":
+"pool"` comes with `beside`, the tasks that a native build with `--threads N` runs
+at the same time. `"runs": "caller"` comes with `because`, for example `it calls
+print on line 8` or `line 22 waits for it, and no other task is spawned before
+that`. The result of the program is the same in both cases (SPEC.md, "Structured
+tasks").
+
 ## Command
 
 Run `python crank effects FILE` to print a deterministic JSON report with
-schema `uni.function_effects` and version `2`. The command parses, checks, and
+schema `uni.function_effects` and version `3`. The command parses, checks, and
 lowers the source before analysis. It does not create an interpreter or invoke
 the program, native foreign functions, or allocator callbacks. The report is
 informational and does not authorize optimization or rejection decisions.
