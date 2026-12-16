@@ -72,7 +72,8 @@ class SbomTests(unittest.TestCase):
             {'type': 'file', 'bom-ref': 'project:main.crk', 'name': 'main.crk', 'properties': [{'name': 'crank:locked', 'value': 'false'}],
              'hashes': [{'alg': 'SHA-1', 'content': sha1(MAIN)}, {'alg': 'SHA-256', 'content': bytes_digest(MAIN.encode('utf-8')).removeprefix('sha256:')}]}])
         self.assertEqual(document['metadata']['properties'], [{'name': 'crank:compiler', 'value': compiler_identity()}])
-        (lib,) = document['components']
+        compiler, lib = document['components']
+        self.assertEqual((compiler['name'], compiler['components']), ('crank', []))
         self.assertEqual((lib['name'], lib['hashes'][0]['content']), ('lib', lock['lib']['tree'].removeprefix('sha256:')))
         self.assertEqual([(file['name'], file['hashes']) for file in lib['components']],
                          [('lib.crk', [{'alg': 'SHA-1', 'content': sha1(LIB)}, {'alg': 'SHA-256', 'content': bytes_digest(LIB.encode('utf-8')).removeprefix('sha256:')}])])
@@ -104,6 +105,25 @@ class SbomTests(unittest.TestCase):
                  for file in json.loads(sbom_text(self.root / 'app'))['files']}
         self.assertEqual(files['./lib/lib.crk'], {'SHA1': hashlib.sha1(crlf).hexdigest(), 'SHA256': hashlib.sha256(crlf).hexdigest()})
         self.assertEqual(files['./lib/marked.crk'], {'SHA1': hashlib.sha1(marked).hexdigest(), 'SHA256': hashlib.sha256(marked).hexdigest()})
+
+    def test_bundled_files_the_program_reads_belong_to_the_compiler(self):
+        from crank_lang.frontend.modules import BUNDLED_CORE
+        self.entry.write_text('import "core:option"\n' + MAIN)
+        self.lock()
+        data = (BUNDLED_CORE / 'option.crk').read_bytes()
+        document = json.loads(sbom_text(self.root / 'app'))
+        files = {file['fileName']: file for file in document['files']}
+        self.assertEqual(files['./core/option.crk']['checksums'], [{'algorithm': 'SHA1', 'checksumValue': hashlib.sha1(data).hexdigest()},
+                                                                   {'algorithm': 'SHA256', 'checksumValue': hashlib.sha256(data).hexdigest()}])
+        compiler = next(package for package in document['packages'] if package['name'] == 'crank')
+        bundled = sorted(c['checksumValue'] for name, file in files.items() if name.startswith(('./core/', './base/'))
+                         for c in file['checksums'] if c['algorithm'] == 'SHA1')
+        self.assertTrue(compiler['filesAnalyzed'])
+        self.assertEqual(compiler['packageVerificationCode'], {'packageVerificationCodeValue': sha1(''.join(bundled))})
+        self.assertIn({'spdxElementId': 'SPDXRef-Compiler', 'relationshipType': 'CONTAINS', 'relatedSpdxElement': files['./core/option.crk']['SPDXID']},
+                      document['relationships'])
+        names = [file['name'] for file in json.loads(sbom_text(self.root / 'app', 'cyclonedx'))['components'][0]['components']]
+        self.assertIn('core/option.crk', names)
 
     def test_linked_inputs_are_places(self):
         self.lock()
