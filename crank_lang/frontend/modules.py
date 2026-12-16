@@ -757,7 +757,12 @@ class ModuleLoader:
                 n.attrs = {"fields": record.attrs["fields"]}
             if n.kind == "record" and "." in n.value:
                 namespace, member = n.value.split(".", 1)
-                n.value = qualified(namespace, member, n.token)
+                written, n.value = n.value, qualified(namespace, member, n.token)
+                target = alias_imports.get(written)
+                if target is not None and target.elem is None and target.size is None and "instance_type" not in n.attrs:
+                    # namespace.Alias { ... } constructs the alias's record; the type pass resolves the arguments.
+                    if target.args: n.attrs["instance_type"] = Ty(written)
+                    n.value = target.name
                 resolved_symbols.add(n.value)
             if n.kind == "arm" and "." in n.attrs["enum"]:
                 namespace, member = n.attrs["enum"].split(".", 1)

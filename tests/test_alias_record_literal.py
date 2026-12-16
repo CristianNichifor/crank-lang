@@ -73,6 +73,15 @@ fn main() -> i32 {
 ''')
             done = crank('run', str(folder / 'main.crk'))
             self.assertEqual((done.returncode, done.stdout.splitlines()[:1]), (0, ['42']), done.stdout + done.stderr)
+            (folder / 'main.crk').write_text('''import "project:shapes"
+fn main() -> i32 {
+    let p = shapes.P { a: 40, b: 2 }
+    print(shapes.sum(shapes.Place { x: p.a, y: p.b }))
+    return 0
+}
+''')
+            done = crank('run', str(folder / 'main.crk'))
+            self.assertEqual((done.returncode, done.stdout.splitlines()[:1]), (0, ['42']), done.stdout + done.stderr)
 
     def test_alias_of_a_number_is_still_no_record(self):
         done = self.source('''type Wide = i64
