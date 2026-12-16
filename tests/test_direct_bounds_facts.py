@@ -5,6 +5,7 @@ import sys
 from tempfile import TemporaryDirectory
 import unittest
 
+from test_bounds_report import COPIES, FLOORS
 from test_native_bounds_facts import SOURCE
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -89,6 +90,97 @@ fn main(host: Host) -> Error!i32 {
                     self.assertTrue(run.stdout.startswith(b'3\n'), run.stdout + run.stderr)
                     self.assertNotIn(b'3\n3', run.stdout)
                     self.assertNotEqual(run.returncode, 0)
+
+    def run_direct(self, text):
+        with TemporaryDirectory() as tmp:
+            source = Path(tmp, 'facts.crk')
+            source.write_text(text)
+            return subprocess.run([sys.executable, str(ROOT / 'crank'), 'run', '--backend', 'direct-wasm',
+                                   str(source)], capture_output=True, timeout=120, cwd=tmp)
+
+    def test_copied_indexes_floors_and_guarded_steps_read_what_the_interpreter_reads(self):
+        for text, expected in ((COPIES, b'32 49 84 49\n'), (FLOORS, b'2 49 99 50 51 32\n')):
+            with self.subTest(expected=expected):
+                run = self.run_direct(text)
+                self.assertTrue(run.stdout.startswith(expected), run.stdout + run.stderr)
+
+    def test_facts_of_copies_floors_lengths_and_steps_end_where_they_stop_holding(self):
+        # Each read is outside its slice, so a fact kept too long would read past it instead of trapping.
+        bodies = {
+            "a copy stepped after it was made": """
+fn read(s: []u8, at: usize) -> u8 {
+    if at < s.len {
+        mut j = at
+        j += 1
+        return s[j]
+    }
+    return 0
+}
+fn probe(s: []u8) -> u8 { return read(s, s.len - 1) }
+""",
+            "a copy made in a branch that did not run": """
+fn read(s: []u8, at: usize) -> u8 {
+    mut j: usize = 7
+    if at < s.len { j = at }
+    return s[j]
+}
+fn probe(s: []u8) -> u8 { return read(s, 3) }
+""",
+            "a floor after a step down": """
+fn read(s: []u8) -> u8 {
+    mut i: usize = 1
+    i -= 1
+    if i < s.len { return s[i - 1] }
+    return 0
+}
+fn probe(s: []u8) -> u8 { return read(s) }
+""",
+            "a floor after a plain assignment": """
+fn read(s: []u8, to: usize) -> u8 {
+    mut i: usize = 1
+    i = to
+    if i < s.len { return s[i - 1] }
+    return 0
+}
+fn probe(s: []u8) -> u8 { return read(s, 0) }
+""",
+            "a length test that did not return": """
+fn read(s: []u8) -> u8 {
+    mut seen: u8 = 0
+    if s.len != 0 { seen = 1 }
+    return s[0] + seen
+}
+fn probe(s: []u8) -> u8 { return read(s[0..0]) }
+""",
+            "a step under a guard that says nothing of the index": """
+fn read(s: []u8, root: usize, deeper: bool) -> u8 {
+    mut child = 2 * root + 1
+    if child >= s.len { return 0 }
+    if deeper { child += 1 }
+    return s[child]
+}
+fn probe(s: []u8) -> u8 { return read(s[0..2], 0, true) }
+""",
+            "a step of two under a guard for one": """
+fn read(s: []u8, root: usize) -> u8 {
+    mut child = 2 * root + 1
+    if child >= s.len { return 0 }
+    if child + 1 < s.len { child += 2 }
+    return s[child]
+}
+fn probe(s: []u8) -> u8 { return read(s, 0) }
+""",
+        }
+        for name, body in bodies.items():
+            with self.subTest(name):
+                run = self.run_direct("module tests.fact_ends\n" + body + """
+fn main() {
+    let text = [4]u8 {1, 2, 3, 4}
+    print(probe(text[0..3]))
+}
+""")
+                self.assertNotEqual(run.returncode, 0, run.stdout + run.stderr)
+                self.assertIn(b'error[R00', run.stdout + run.stderr)
 
 
 if __name__ == '__main__':
