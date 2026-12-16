@@ -1,7 +1,7 @@
 """crank sbom: the bill of materials of a project, as SPDX 2.3 or CycloneDX 1.5 JSON.
 
-It lists the package, each named root of crank.lock with the SHA-256 of every
-file, the compiler identity that pins base: and core:, and the places of
+It lists the package with its own source files, which no lock pins, each named
+root of crank.lock with the SHA-1 and SHA-256 of every file, the compiler identity that pins base: and core:, and the places of
 "crank report unsafe". Nothing in it depends on the clock or the machine, so
 the same sources give the same bytes; SOURCE_DATE_EPOCH sets the SPDX date.
 """
@@ -19,8 +19,9 @@ TOOL = "crank"
 
 
 def gather(path, target=None, linked=()):
-    """What both formats print: (name, compiler identity, {root: lock entry}, places with files below the project)."""
-    from crank_lang.frontend.lockfile import LockError, compiler_identity, lock_place, read_lock, read_package
+    """What both formats print: (name, compiler identity, {root: lock entry}, places with files below the project,
+    {path: (SHA-1, SHA-256)} of the source files of the project, which no lock pins)."""
+    from crank_lang.frontend.lockfile import LockError, compiler_identity, lock_place, read_lock, read_package, root_files
     from crank_lang.frontend.modules import compile_path
     from crank_lang.tooling.unsafe_report import collect
     path = Path(path)
@@ -33,13 +34,20 @@ def gather(path, target=None, linked=()):
     roots = read_lock(lock)
     # SPDX wants a SHA-1 of each file, which the lock does not hold.
     for root, locked in roots.items(): locked["sha1"] = _sha1_files(project / (locked["path"] or "."), locked["files"], f"{root}:")
+    # A root below the project folder is listed under its own name.
+    inside = [(project / locked["path"]).resolve() for locked in roots.values() if locked["path"] not in (None, ".")]
+    own = {}
+    for relative, digest in root_files(project).items():
+        file = project / relative
+        if any(folder == file.parent or folder in file.parents for folder in inside): continue
+        own[relative] = hashlib.sha1(file.read_text().encode("utf-8")).hexdigest(), digest
     _, checker, diagnostics, _ = compile_path(str(entry), target=target)
     if diagnostics: raise LockError("\n".join(d.render(entry.read_text(), str(entry)) for d in diagnostics))
     places = []
     for place in collect(checker, linked)["places"]:
         file = Path(os.path.relpath(place["file"], project)).as_posix() if place["line"] else place["file"]
         places.append({**place, "file": file})
-    return name, compiler_identity(), roots, places
+    return name, compiler_identity(), roots, places, own
 
 
 def _sha1_files(folder, files, label):
@@ -76,9 +84,10 @@ def _hex(digest):
     return (digest or "").removeprefix("sha256:").removeprefix("crank sha256:")
 
 
-def _identity(name, compiler, roots):
+def _identity(name, compiler, roots, own):
     """A digest of everything the document lists, for its namespace or serial number."""
-    lines = [name, compiler, *(f"{root}\t{entry['tree']}" for root, entry in sorted(roots.items()))]
+    lines = [name, compiler, *(f"{root}\t{entry['tree']}" for root, entry in sorted(roots.items())),
+             *(f"{path}\t{digests[1]}" for path, digests in sorted(own.items()))]
     return hashlib.sha256("\n".join(lines).encode("utf-8")).hexdigest()
 
 
@@ -90,16 +99,24 @@ def _ref(*parts):
     return "SPDXRef-" + re.sub(r"[^A-Za-z0-9.-]+", "-", "-".join(parts))
 
 
-def spdx(name, compiler, roots, places):
-    identity, date = _identity(name, compiler, roots), _date()
+NOT_LOCKED = "not locked: crank.lock does not pin the project; hashed when this document was written"
+
+
+def spdx(name, compiler, roots, places, own):
+    identity, date = _identity(name, compiler, roots, own), _date()
     main, tool = _ref("Package", name), _ref("Compiler")
-    packages = [{"SPDXID": main, "name": name, "downloadLocation": "NOASSERTION", "filesAnalyzed": False,
+    packages = [{"SPDXID": main, "name": name, "downloadLocation": "NOASSERTION", "filesAnalyzed": True,
+                 "packageVerificationCode": {"packageVerificationCodeValue": verification_code(sha1 for sha1, _ in own.values())},
                  "primaryPackagePurpose": "APPLICATION"},
                 {"SPDXID": tool, "name": TOOL, "downloadLocation": "NOASSERTION", "filesAnalyzed": False,
                  "comment": "The compiler with base: and core:; the checksum is over their sources.",
                  "checksums": [{"algorithm": "SHA256", "checksumValue": _hex(compiler)}]}]
     files, relationships = [], [{"spdxElementId": "SPDXRef-DOCUMENT", "relationshipType": "DESCRIBES", "relatedSpdxElement": main},
                                 {"spdxElementId": tool, "relationshipType": "BUILD_TOOL_OF", "relatedSpdxElement": main}]
+    for path, (sha1, digest) in sorted(own.items()):
+        file = _ref("File", "project", path)
+        files.append({"SPDXID": file, "fileName": f"./project/{path}", "checksums": _checksums(sha1, digest), "comment": NOT_LOCKED})
+        relationships.append({"spdxElementId": main, "relationshipType": "CONTAINS", "relatedSpdxElement": file})
     for root, entry in sorted(roots.items()):
         package = _ref("Root", root)
         packages.append({"SPDXID": package, "name": root, "downloadLocation": entry["origin"] or "NOASSERTION", "filesAnalyzed": True,
@@ -119,7 +136,7 @@ def spdx(name, compiler, roots, places):
                              "comment": "crank:unsafe " + place_text(place)} for place in places]}
 
 
-def cyclonedx(name, compiler, roots, places):
+def cyclonedx(name, compiler, roots, places, own):
     main = f"package:{name}"
     components = []
     for root, entry in sorted(roots.items()):
@@ -132,9 +149,13 @@ def cyclonedx(name, compiler, roots, places):
         if entry["origin"]: component["externalReferences"] = [{"type": "distribution", "url": entry["origin"]}]
         components.append(component)
     return {"bomFormat": "CycloneDX", "specVersion": "1.5", "version": 1,
-            "serialNumber": "urn:uuid:" + str(uuid.UUID(_identity(name, compiler, roots)[:32])),
+            "serialNumber": "urn:uuid:" + str(uuid.UUID(_identity(name, compiler, roots, own)[:32])),
             "metadata": {"tools": [{"name": TOOL, "hashes": [{"alg": "SHA-256", "content": _hex(compiler)}]}],
-                         "component": {"type": "application", "bom-ref": main, "name": name},
+                         "component": {"type": "application", "bom-ref": main, "name": name, "components": [
+                             {"type": "file", "bom-ref": f"project:{path}", "name": path,
+                              "hashes": [{"alg": "SHA-1", "content": sha1}, {"alg": "SHA-256", "content": _hex(digest)}],
+                              "properties": [{"name": "crank:locked", "value": "false"}]}
+                             for path, (sha1, digest) in sorted(own.items())]},
                          "properties": [{"name": "crank:compiler", "value": compiler}]},
             "components": components,
             "dependencies": [{"ref": main, "dependsOn": [f"root:{root}" for root in sorted(roots)]}],

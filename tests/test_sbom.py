@@ -6,11 +6,12 @@ import tempfile
 import unittest
 
 from crank_lang.frontend.lockfile import compiler_identity, lock_command, read_lock, bytes_digest
-from crank_lang.tooling.sbom import sbom_command, sbom_text
+from crank_lang.tooling.sbom import NOT_LOCKED, sbom_command, sbom_text
 
 def sha1(text): return hashlib.sha1(text.encode()).hexdigest()
 
 
+MAIN = 'import "lib:lib"\nfn main() { lib.act() }\n'
 LIB = ('extern "C" fn c_work() -> i32;\n'
        'pub fn act() {}\n'
        'pub fn never_called() {\n'
@@ -27,7 +28,7 @@ class SbomTests(unittest.TestCase):
         (self.root / 'app').mkdir()
         (self.root / 'lib/lib.crk').write_text(LIB)
         self.entry = self.root / 'app/main.crk'
-        self.entry.write_text('import "lib:lib"\nfn main() { lib.act() }\n')
+        self.entry.write_text(MAIN)
         (self.root / 'app/crank.toml').write_text('[package]\nname = "demo"\nallow-unsafe = ["lib"]\n[collections]\nlib = "../lib"\n')
 
     def lock(self):
@@ -46,9 +47,14 @@ class SbomTests(unittest.TestCase):
         self.assertEqual(packages['lib']['checksums'], [{'algorithm': 'SHA256', 'checksumValue': lock['lib']['tree'].removeprefix('sha256:')}])
         self.assertEqual(packages['crank']['checksums'][0]['checksumValue'], compiler_identity().removeprefix('crank sha256:'))
         self.assertEqual(document['creationInfo']['comment'], compiler_identity())
-        self.assertEqual(document['files'], [{'SPDXID': 'SPDXRef-File-lib-lib.crk', 'fileName': './lib/lib.crk',
-                                              'checksums': [{'algorithm': 'SHA1', 'checksumValue': sha1(LIB)},
-                                                            {'algorithm': 'SHA256', 'checksumValue': bytes_digest(LIB.encode('utf-8')).removeprefix('sha256:')}]}])
+        self.assertEqual(document['files'], [
+            {'SPDXID': 'SPDXRef-File-project-main.crk', 'fileName': './project/main.crk', 'comment': NOT_LOCKED,
+             'checksums': [{'algorithm': 'SHA1', 'checksumValue': sha1(MAIN)},
+                           {'algorithm': 'SHA256', 'checksumValue': bytes_digest(MAIN.encode('utf-8')).removeprefix('sha256:')}]},
+            {'SPDXID': 'SPDXRef-File-lib-lib.crk', 'fileName': './lib/lib.crk',
+             'checksums': [{'algorithm': 'SHA1', 'checksumValue': sha1(LIB)},
+                           {'algorithm': 'SHA256', 'checksumValue': bytes_digest(LIB.encode('utf-8')).removeprefix('sha256:')}]}])
+        self.assertEqual(packages['demo']['packageVerificationCode'], {'packageVerificationCodeValue': sha1(sha1(MAIN))})
         self.assertTrue(packages['lib']['filesAnalyzed'])
         self.assertEqual(packages['lib']['packageVerificationCode'], {'packageVerificationCodeValue': sha1(sha1(LIB))})
         self.assertIn({'spdxElementId': 'SPDXRef-Root-lib', 'relationshipType': 'CONTAINS', 'relatedSpdxElement': 'SPDXRef-File-lib-lib.crk'},
@@ -62,6 +68,9 @@ class SbomTests(unittest.TestCase):
         document = json.loads(sbom_text(self.root / 'app', 'cyclonedx'))
         self.assertEqual((document['bomFormat'], document['specVersion']), ('CycloneDX', '1.5'))
         self.assertEqual(document['metadata']['component']['name'], 'demo')
+        self.assertEqual(document['metadata']['component']['components'], [
+            {'type': 'file', 'bom-ref': 'project:main.crk', 'name': 'main.crk', 'properties': [{'name': 'crank:locked', 'value': 'false'}],
+             'hashes': [{'alg': 'SHA-1', 'content': sha1(MAIN)}, {'alg': 'SHA-256', 'content': bytes_digest(MAIN.encode('utf-8')).removeprefix('sha256:')}]}])
         self.assertEqual(document['metadata']['properties'], [{'name': 'crank:compiler', 'value': compiler_identity()}])
         (lib,) = document['components']
         self.assertEqual((lib['name'], lib['hashes'][0]['content']), ('lib', lock['lib']['tree'].removeprefix('sha256:')))
