@@ -416,6 +416,7 @@ class ModuleLoader:
         self.exported_constants = {}
         self.exported_aliases = {}
         self.active = []
+        self.followed_imports = []  # (module spelling, token) of the imports that lead to the file being read
         self.units = []
         self.sources = {}
         self.module_identities = {}
@@ -660,7 +661,11 @@ class ModuleLoader:
                 # Compiler-provided module: its members are intrinsics, not source.
                 symbols, package_only, scope = COMPILER_MODULES[module_name], frozenset(), "base: modules"
             else:
-                require_platform_module(module_name, self.platform, n.token)
+                # Refused inside a bundled module, the error belongs to the program's own import that led here.
+                own = next((at for at in reversed(self.followed_imports) if Path(at[1].file).parent not in _BUNDLED_FOLDERS), None)
+                if own is None or path.parent not in _BUNDLED_FOLDERS: require_platform_module(module_name, self.platform, n.token)
+                else: require_platform_module(module_name, self.platform, own[1],
+                                              [name for name, _ in self.followed_imports[self.followed_imports.index(own):]])
                 target = self.resolve_import(path, module_name, n.token)
                 if module_name.startswith(("core.", "base.")) and not target.is_file():
                     if has_module(Path(__file__).parents[2].joinpath(*module_name.split(".")).with_suffix(SOURCE_SUFFIX)):
@@ -670,7 +675,9 @@ class ModuleLoader:
                 if path in self.inline_sources and not module_name.startswith(("base:", "core:")):
                     self.error("E203", "A program given as text has no folder: it can import only base: and core: modules", n.token)
                 self.imports.append((path, module_name, self.real(target), n.token))
-                symbols = self.visit(target, import_token=n.token)
+                self.followed_imports.append((module_name, n.token))
+                try: symbols = self.visit(target, import_token=n.token)
+                finally: self.followed_imports.pop()
                 if file_target(target): self.check_target_files(target)
                 # Names the target exports only to its package, hidden from this importer.
                 package_only = self.core_only[self.real(target)]

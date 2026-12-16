@@ -6,7 +6,7 @@ import tempfile
 import unittest
 
 from crank_lang.frontend.frontend import Fault
-from crank_lang.frontend.modules import ModuleLoader, compile_path
+from crank_lang.frontend.modules import BUNDLED_CORE, ModuleLoader, compile_path
 from crank_lang.frontend.target_files import HOST_MODULE_PLATFORMS, PLATFORMS, TARGETS
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -51,6 +51,19 @@ class HostModuleTests(PlatformCase):
     def test_core_dir_is_checked_as_before_without_a_platform(self):
         self.assertEqual(self.codes(USES_DIR), [])
         self.assertEqual(self.codes(USES_DIR, target="native"), [])
+
+    def test_an_indirect_import_is_refused_at_the_program_s_own_import(self):
+        # Two bundled modules that exist only here: core:msvc_outer imports core:msvc_inner, which imports core:dir.
+        loader = ModuleLoader(platform="windows-msvc")
+        loader.inline_sources[BUNDLED_CORE / "msvc_inner.crk"] = 'module core.msvc_inner\n\nimport "core:dir"\n'
+        loader.inline_sources[BUNDLED_CORE / "msvc_outer.crk"] = 'module core.msvc_outer\n\nimport "core:msvc_inner"\n'
+        path = self.source('import "core:text"\nimport "core:msvc_outer"\n\nfn main() {\n}\n')
+        with self.assertRaises(Fault) as caught: loader.load(path)
+        diagnostic = caught.exception.diagnostic
+        self.assertEqual(diagnostic.code, "E208")
+        self.assertEqual((diagnostic.token.file, diagnostic.token.line, diagnostic.token.text), (str(path), 2, "import"))
+        self.assertEqual(diagnostic.message, "core:dir is not available for target windows-msvc: "
+                                             "core:msvc_outer imports core:msvc_inner imports core:dir")
 
     def test_other_modules_are_checked_for_windows_msvc(self):
         self.assertEqual(self.codes(PLAIN, platform="windows-msvc"), [])

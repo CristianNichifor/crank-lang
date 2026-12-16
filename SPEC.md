@@ -1995,7 +1995,8 @@ compilation inside a file.
 - An entry file such as `os.wasm.crk` selects its own target; another one is E297.
 - `--target windows-msvc` on `check`, `ast`, `ir`, `effects` and `build --emit c` names a
   platform of the native target: the files read are those for native, and the import of
-  a `core:` module whose runtime that platform lacks is **E208**, at the import. Today
+  a `core:` module whose runtime that platform lacks is **E208**, at the import in the program's own source; reached through other
+  `core:` modules, the message names them in order. Today
   that is `core:dir`. Without it the C of `--emit c` is not checked for any platform,
   and such a module stops the C compiler there instead.
 

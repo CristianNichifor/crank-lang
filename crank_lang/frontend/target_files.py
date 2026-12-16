@@ -19,11 +19,15 @@ PLATFORMS = {"windows-msvc": "native"}
 HOST_MODULE_PLATFORMS = {"core:dir": ("posix",)}
 
 
-def require_platform_module(module_name, platform, token):
-    """E208 for an import of a module that the runtime of platform does not have."""
+def require_platform_module(module_name, platform, token, through=()):
+    """E208 for an import of a module that the runtime of platform does not have.
+
+    through is the modules that led there from token, the import in the program's own
+    source, when a bundled module imports module_name."""
     supported = HOST_MODULE_PLATFORMS.get(module_name)
     if platform is None or supported is None or platform in supported: return
-    raise Fault("E208", f'{module_name} is not available for target {platform}', token,
+    chain = ": " + " imports ".join([*through, module_name]) if through else ""
+    raise Fault("E208", f'{module_name} is not available for target {platform}{chain}', token,
                 f"Its runtime exists for {', '.join(supported)}. Check without --target {platform}, or leave the module out of this program.")
 
 
