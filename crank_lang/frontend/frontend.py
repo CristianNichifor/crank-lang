@@ -4650,7 +4650,9 @@ class Checker(ViewTypes):
         if target.kind != "prefix" or target.value != "mut":
             self.fail("E111", "allocator_of requires an explicit mut owner", target, form)
         place = base = target.children[0]
-        while base.kind in {"member", "index"}: base = base.children[0]
+        # A local bound to a mut result is read through once lowered: deref(rows).
+        while base.kind in {"member", "index"} or base.kind == "deref" and base.attrs.get("mut_through"):
+            base = base.children[0]
         if base.kind != "name" or base.value == "context":
             self.fail("E122", "allocator_of requires a stable local, parameter, or alias place", place,
                       "Bind the place first, as in let rows = mut rows_of(mut table, 0), then write allocator_of(mut rows).")
