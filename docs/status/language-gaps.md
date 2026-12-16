@@ -231,7 +231,7 @@ make each link of such a chain a compile error or an explicit capability.
 | Typed interpolation builders (`SqlQuery`, `ShellCmd`, `HtmlTemplate`) | none; strings are the only builder input | **NONE**; needs distinct newtypes and traits (#85) | L |
 | Scoped `unsafe(...)` | `unsafe { }` is one unconditional block (SPEC.md:1019-1021) | extends `docs/design/unsafe-model-design.md` | L |
 | Uninitialised read buffers for I/O | `read_stream` and `read_file` allocate and fill (SPEC.md:661-691); no uninitialised buffer type | **NONE**; with phase 2 I/O | X2 |
-| Separate `MonotonicInstant`, `WallInstant` and `Duration` | monotonic clock exists (#126): `time.Clock` and `time.now(clock)` return `i64` nanoseconds (SPEC.md:1450-1475); no distinct types | **NONE**; with newtypes | E3 |
+| Separate `MonotonicInstant`, `WallInstant` and `Duration` | Met for the monotonic clock: `time.now(clock)` is a `time.Instant` and spans are `time.Duration`, with only the operators between them (SPEC.md "Clocks and deadlines"). Open: a wall clock and its instant | `docs/design/distinct-types-design.md` section 8.2 | E3 (monotonic met) |
 | `core:bench` with keep/clobber | no `core.bench` module; keep and clobber appear only in docs/status/kernel-suitability.md:355 | **NONE** | L |
 | Wasmtime with `--wasm-memory-guard-size=0` | `scripts/check_wasmtime.py` runs Wasmtime through its Python API with default settings; no workflow sets the flag | cheap CI addition | R |
 | CBMC on `runtime/c/c_runtime.h` and `runtime/c/c_arena_runtime.h` | no CBMC anywhere in the repository | research | L |

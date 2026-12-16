@@ -434,7 +434,7 @@ Consequences for tasks:
   line, under B and C no later than the closing brace, lowest spawn index
   first.
 - Deadlines are cancellation requests made by a clock capability:
-  `time.cancel_after(scope, clock, nanoseconds)`. No deadline exists without
+  `time.cancel_after(scope, clock, span)` with a `time.Duration`. No deadline exists without
   a clock argument.
 - **A deadline is distinguished from an explicit cancel** (P13). Deadline
   expiry has its own reserved error, `deadline exceeded`, tested with

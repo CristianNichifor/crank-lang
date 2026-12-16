@@ -3212,9 +3212,9 @@ Capabilities are explicit: reading the host clock is authority, so it
 descends from the `Host` token like `stdio`.
 
 - `time.Clock` is a copyable nominal token. It is not a number, and neither is
-  `task.Cancel`, `task.Executor` or `Id(T)`: a value of these types comes only from
+  `time.Instant`, `time.Duration`, `task.Cancel`, `task.Executor` or `Id(T)`: a value of these types comes only from
   the functions of its own module. A literal, a cast, an operator other than `==`
-  and `!=`, an index (an `Id` indexes its `Slab`), a range bound, a literal `match`
+  and `!=` (the two time types have more, below), an index (an `Id` indexes its `Slab`), a range bound, a literal `match`
   arm, `print` or a builtin for numbers is E103 (E249 for an `Id`), and so are the
   zeros of `buffer(T, ...)`. A constant is E708, an `atomic.Cell` E760, and
   a C import or export that names one E210 or E325.
@@ -3222,12 +3222,27 @@ descends from the `Host` token like `stdio`.
   monotonic clock (`clock_time_get` under `--wasi`). `time.monotonic()` without it, or a program with no
   `Host`, is E309; declare `fn main(host: Host)`.
 - `time.test_clock()` needs no capability; it always reads 0.
-- `time.now(clock)` is monotonic nanoseconds as `i64`.
-- `time.cancel_after(scope, clock, ns)` is a statement at the top level of
+- `time.now(clock)` is a `time.Instant`: a reading of that clock, an
+  `i64` of monotonic nanoseconds at run time. Only `time.now` makes one, and
+  no function reads its number, since the origin of the clock is unspecified.
+- `time.Duration` is the span between two instants, an `i64` of nanoseconds
+  at run time. `time.from_nanos(n)`, `time.from_millis(n)` and
+  `time.from_seconds(n)` make one from an `i64`; `time.as_nanos(span)`,
+  `time.as_millis(span)` and `time.as_seconds(span)` read it as `i64`,
+  truncated toward zero. A span may be negative.
+- The two types have these operators and no others (E103): `Instant - Instant`
+  is a `Duration`; `Instant + Duration`, `Duration + Instant` and
+  `Instant - Duration` are an `Instant`; `Duration + Duration` and
+  `Duration - Duration` are a `Duration`; `==`, `!=`, `<`, `<=`, `>` and
+  `>=` compare two values of one type. There is no compound assignment, and
+  a number is neither: `span + 5` is E103. The arithmetic is the checked
+  `i64` arithmetic, so a result past the range traps, also in
+  `time.from_millis` and `time.from_seconds`.
+- `time.cancel_after(scope, clock, span)` takes a `time.Duration` and is a statement at the top level of
   that scope's block (E309 elsewhere, including a nested block; E300 when
   the name is not a task scope in lexical scope). A scope takes one
   deadline: a second `time.cancel_after` on it is E309. Once
-  `now >= start + ns`, a later spawn fails with `deadline exceeded`
+  `now >= start + span`, a later spawn fails with `deadline exceeded`
   without running and its tokens read the deadline state.
 - A token taken before the deadline passed carries the deadline, so
   `task.check` inside a task already running reads that clock and fails
