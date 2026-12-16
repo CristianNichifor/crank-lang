@@ -276,7 +276,7 @@ the reports of a debug module only with `trap_reports=True`.
 
 ## Debug data
 
-A hosted Direct Wasm module built without `--release` has two custom sections
+A hosted Direct Wasm module built without `--release` has three custom sections
 after its data section. Neither changes what the module does, and a host may
 ignore both.
 
@@ -289,11 +289,23 @@ ignore both.
   `file:line:col` of the function's declaration in UTF-8. Functions the
   compiler adds have no entry.
 
+- `crank.lines`: a vector of file names, then a vector of
+  `(offset step, file, line)`, all unsigned LEB128. An entry is the first
+  instruction of a statement; its offset in the module is the sum of the steps
+  up to it, `file` is one more than the index of its file, and `line` its
+  line. The start of every function body is an entry with file 0, which has no
+  line. The line of an offset is that of the last entry at or before it.
+
 `instantiate` reads `crank.places` when the engine's stack runs out: R011 gets
 the place of the innermost function on the engine's stack trace that has one.
+It reads `crank.lines` for a trap that has no report, such as a memory fault:
+the engine names the offset of each frame (`wasm-function[n]:0x...`), and the
+`message` becomes `file:line: ` and the engine's own message, with the line of
+the innermost frame that has one. Such a trap still has no `trapReport` and no
+code.
 
-Release, freestanding and `--no-trap` modules have neither section and no
-source name. Clang Wasm modules have neither.
+Release, freestanding and `--no-trap` modules have none of the sections and no
+source name. Clang Wasm modules have none.
 
 ## Input ownership and resource limits
 
