@@ -6,7 +6,7 @@ of a backend is a function of the records here, never of the syntax tree again.
 """
 from dataclasses import dataclass
 
-from crank_lang.frontend.c_interop import (_c_and_cxx, _define_once, _in_definition_order, c_declarator, c_error_enums, c_field_type,
+from crank_lang.frontend.c_interop import (_c_and_cxx, _in_definition_order, c_error_enums, c_field_type, c_header_definition,
                                            c_ordered_records, c_record_layout, c_records_of, c_trap_hook_prototype, c_type_name, declared_c_name,
                                            export_parameter_names, export_prototype)
 from crank_lang.frontend.frontend import VOID
@@ -114,9 +114,7 @@ def export_surface(ir, *, checked=True, trap_hook=False, source_name=None):
         opaque = bool(record.attrs.get("c_opaque"))
         lines = [_c_and_cxx(f"struct {other};") for other in forward]
         if opaque: lines.append(_c_and_cxx(f"struct {tag};"))
-        else:
-            body = " ".join(c_declarator(c_field_type(field), field.value, needed) + ";" for field in record.children)
-            lines.append(_define_once(_c_and_cxx(f"struct {tag} {{ {body} }};")))
+        else: lines += c_header_definition(tag, record, needed, c_records)
         size, alignment, offsets = (None if opaque else c_record_layout(record, c_records)) or (None, None, ())
         records.append(ExportRecord(tag, declared_c_name(tag), tuple(ExportField(f.value, f.attrs["type"], c_field_type(f)) for f in record.children),
                                     opaque, size, alignment, tuple(offsets), tuple(lines), *place(record)))

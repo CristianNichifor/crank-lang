@@ -733,22 +733,26 @@ def c_header_records(c_records):
     lines = []
     for name, record, forward in _in_definition_order(c_records):
         lines += [_c_and_cxx(f"struct {other};") for other in forward]
-        aligned = [_alignas(f, c_records) for f in record.children]
-        body = " ".join(a.replace("_Alignas", "CRANK_ALIGNAS") + c_declarator(c_field_type(f), f.value, c_records) + ";"
-                        for a, f in zip(aligned, record.children))
-        definition = _c_and_cxx(f"struct {name} {{ {body} }};")
-        if any(aligned):
-            # A raised alignment is the one layout fact a hand-written mirror easily
-            # misses, so the header checks it in both languages.
-            lines.append(_ALIGNAS_MACRO)
-            size, alignment, _ = c_record_layout(record, c_records)
-            definition += ("\n#ifdef __cplusplus\n"
-                           f"static_assert(sizeof(struct {name}) == {size} && alignof(struct {name}) == {alignment}, \"{name} layout\");"
-                           "\n#else\n"
-                           f"_Static_assert(sizeof(struct {name}) == {size} && _Alignof(struct {name}) == {alignment}, \"{name} layout\");"
-                           "\n#endif")
-        lines.append(_c_and_cxx(f"struct {name};") if record.attrs.get("c_opaque") else _define_once(definition))
+        lines += [_c_and_cxx(f"struct {name};")] if record.attrs.get("c_opaque") else c_header_definition(name, record, c_records, c_records)
     return list(dict.fromkeys(lines))
+
+
+def c_header_definition(name, record, declared, c_records):
+    """The lines that define one struct in a header for C and C++; declared holds the records its fields may name."""
+    aligned = [_alignas(f, c_records) for f in record.children]
+    body = " ".join(a.replace("_Alignas", "CRANK_ALIGNAS") + c_declarator(c_field_type(f), f.value, declared) + ";"
+                    for a, f in zip(aligned, record.children))
+    definition = _c_and_cxx(f"struct {name} {{ {body} }};")
+    if not any(aligned): return [_define_once(definition)]
+    # A raised alignment is the one layout fact a hand-written mirror easily
+    # misses, so the header checks it in both languages.
+    size, alignment, _ = c_record_layout(record, c_records)
+    definition += ("\n#ifdef __cplusplus\n"
+                   f"static_assert(sizeof(struct {name}) == {size} && alignof(struct {name}) == {alignment}, \"{name} layout\");"
+                   "\n#else\n"
+                   f"_Static_assert(sizeof(struct {name}) == {size} && _Alignof(struct {name}) == {alignment}, \"{name} layout\");"
+                   "\n#endif")
+    return [_ALIGNAS_MACRO, _define_once(definition)]
 
 
 # align(N) in a header that C and C++ both read.
