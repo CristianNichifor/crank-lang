@@ -1106,6 +1106,8 @@ def _evaluate_table(declaration, ty, values, evaluate):
         raise Fault("E705", f"A constant array needs an array initialiser such as {ty} {{ ... }}", init.token)
     if init.attrs["type"] != ty:
         raise Fault("E103", f"Array initialiser of type {init.attrs['type']} does not match {ty}", init.token)
+    if init.attrs.get("filled"):
+        return StaticTable(declaration.value, ty, [_evaluate_constant(init.children[0], ty.elem, values, evaluate)] * ty.size)
     if len(init.children) != ty.size:
         raise Fault("E103", "Array initializer length does not match its type", init.token)
     return StaticTable(declaration.value, ty, [_evaluate_constant(item, ty.elem, values, evaluate) for item in init.children])
@@ -1126,8 +1128,9 @@ def variant_record_name(enum, variant): return f"{enum}@{variant}"
 # An array { repeat value } is written out element by element, as if the source did it. Clang takes
 # time quadratic in such an initialiser for Wasm (17 s at 8192 bytes), so the number of values is bounded.
 REPEAT_LIMIT = 8192
-# Above this many values a backend fills the array from one value (attrs["filled"]). Written out, each
-# value is a C variable, and Clang takes the array apart into that many registers.
+# Above this many values the array keeps its one value as its only child (attrs["filled"]) and a backend
+# fills it from that value, so no pass walks a node for each element. Written out, each value is a C
+# variable, and Clang takes the array apart into that many registers.
 WRITTEN_OUT_LIMIT = 64
 
 
@@ -1145,20 +1148,21 @@ def written_values(node):
     if node.kind == "array" and node.attrs.get("repeat") is False: return None
     parts = [*node.children[1 if node.kind == "call" else 0:], *node.attrs.get("fields", {}).values()]
     counts = [written_values(part) for part in parts]
-    return None if None in counts else sum(counts) or 1
+    if None in counts: return None
+    return (sum(counts) or 1) * (node.attrs["type"].size if node.attrs.get("filled") else 1)
 
 
 def expand_repeat(node):
-    """Write [N]T { repeat value } out as N elements once N is a number; attrs["repeat"] records that it happened."""
+    """Settle [N]T { repeat value } once N is a number: N elements written out, or the one value of a filled array.
+
+    attrs["repeat"] records that it happened."""
     size = node.attrs["type"].size
     if node.attrs.get("repeat") is not False or type(size) is not int or size < 0: return
     value = node.children[0]
     count = written_values(value)
     if count is None or size * count > REPEAT_LIMIT: return
-    # A literal is never rewritten in place, so one node stands for every element: a pass that copies
-    # the tree copies it once. Any other value gets a node for each element.
-    shared = value.kind == "literal" and not value.children and not value.attrs.get("fields")
-    node.children = [value] * size if shared else [value, *(clone_ast(value) for _ in range(size - 1))] if size else []
+    if size * count > WRITTEN_OUT_LIMIT: node.attrs["filled"] = True
+    else: node.children = [value, *(clone_ast(value) for _ in range(size - 1))] if size else []
     node.attrs["repeat"] = True
 
 
@@ -4126,7 +4130,8 @@ class Checker(ViewTypes):
                     self.fail("E181", f"repeat writes out at most {REPEAT_LIMIT} values, found {ty.size * count}", n, "Use a Buffer and buffer_fill.")
                 self.fail("E180", f"repeat needs a literal or constant length, found {ty}", n,
                           "Use a Buffer and buffer_fill for a length known only to the caller.")
-            if ty.name != "array" or affine.Affine(len(n.children)) != affine.as_affine(ty.size):
+            filled = n.attrs.get("filled")  # one child stands for ty.size values
+            if ty.name != "array" or not filled and affine.Affine(len(n.children)) != affine.as_affine(ty.size):
                 self.fail("E103", "Array initializer length does not match its type", n,
                           f"Found {len(n.children)} values for {ty}; {{ repeat value }} fills the whole array with one value." if n.children else "")
             for item in n.children:
@@ -4135,7 +4140,6 @@ class Checker(ViewTypes):
             if repeated and n.children:
                 if self.owns_value(ty.elem): self.fail("E160", f"repeat copies its value, but {self.type_display(ty.elem)} owns storage", n.children[0])
                 self.check_repeated(n.children[0])
-                if written_values(n) > WRITTEN_OUT_LIMIT: n.attrs["filled"] = True
             return ty
         if k == "variant":
             ty = n.attrs["type"]; declaration = self.records[ty.name]

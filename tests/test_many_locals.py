@@ -37,15 +37,14 @@ class ManyLocalsTests(unittest.TestCase):
             run = subprocess.run([Path(temporary) / "native" / "program"], capture_output=True, timeout=60)
             self.assertEqual((run.returncode, run.stdout), (0, f"{3 * LOCALS}\n".encode()))
 
-    def test_filled_array_shares_its_literal(self):
+    def test_filled_array_keeps_one_value(self):
         ast = compile_source("fn main() {\n    let a = [4096]u8 { repeat 7 }\n    print(a[1])\n}\n")[0]
         arrays, pending = [], [ast]
         while pending:
             node = pending.pop()
             if node.kind == "array": arrays.append(node)
             pending += node.children
-        self.assertEqual([len(array.children) for array in arrays], [4096])
-        self.assertEqual({id(child) for child in arrays[0].children}, {id(arrays[0].children[0])})
+        self.assertEqual([(len(array.children), array.attrs.get("filled")) for array in arrays], [(1, True)])
 
 
 if __name__ == "__main__":

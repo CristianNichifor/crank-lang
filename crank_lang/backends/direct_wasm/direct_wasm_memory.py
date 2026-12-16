@@ -1522,10 +1522,15 @@ class MemoryEmitter(FunctionEmitter):
     def fill_array(self, destination, n, ty):
         """Code storing the one value of a large { repeat value } in every element at `destination`."""
         value, size, done = n.children[0], self.layout(ty).size, self.layout(ty.elem).size
-        if value.kind == "literal" and not value.value and ty.elem != Ty("str"): return self.zero(destination, ty)
-        if done == 1 and not is_aggregate(ty.elem):
+        source = value.attrs["resolved"]
+        if source != ty.elem:
+            # The value is adapted once, in the first element; the copies below take it from there.
+            code, slot = self.capture(self.expr(value), source)
+            code += self.write(destination, self.adapt(local_get(slot), source, ty.elem), ty.elem)
+        elif value.kind == "literal" and not value.value and ty.elem != Ty("str"): return self.zero(destination, ty)
+        elif done == 1 and not is_aggregate(ty.elem):
             return destination + self.expr(value) + const(size, "i32") + memory_fill()
-        code = self.write(destination, self.expr(value), ty.elem)
+        else: code = self.write(destination, self.expr(value), ty.elem)
         while done < size:  # each copy doubles the part that is filled
             part = min(done, size - done)
             code += add_offset(destination, done) + destination + const(part, "i32") + memory_copy()
@@ -1543,8 +1548,7 @@ class MemoryEmitter(FunctionEmitter):
         k = n.kind
         if k not in {"array", "record", "variant"} or n.attrs["resolved"] != ty or self.owns(ty):
             return None
-        if n.attrs.get("filled") and n.children[0].attrs["resolved"] == ty.elem:
-            return self.fill_array(destination, n, ty)
+        if n.attrs.get("filled"): return self.fill_array(destination, n, ty)
         layout = self.layout(ty)
         written = []
         if k == "variant":
@@ -1789,7 +1793,7 @@ class MemoryEmitter(FunctionEmitter):
                 # already is a valid snapshot; consumers only read or copy it.
                 return storage
             return self.read(storage, ty)
-        if k == "array" and n.attrs.get("filled") and n.children[0].attrs["resolved"] == ty.elem:
+        if k == "array" and n.attrs.get("filled"):
             destination = self.slot(ty)
             return self.fill_array(destination, n, ty) + destination
         if k in {"array", "record", "variant"}:

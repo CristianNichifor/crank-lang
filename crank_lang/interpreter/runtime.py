@@ -790,9 +790,11 @@ class Interpreter:
             if n.value == "context": return self.capabilities[-1][1]
             return self.cell(n.value, n).get()
         if k == "array":
-            values = [self.snapshot(c) for c in n.children]
+            # A filled array evaluates its one value for each element, as if it were written out.
+            children = n.children * n.attrs["type"].size if n.attrs.get("filled") else n.children
+            values = [self.snapshot(c) for c in children]
             for value in values: self.consume(value)
-            return [self.adapt(value, c.attrs["resolved"], n.attrs["type"].elem, c) for value, c in zip(values, n.children)]
+            return [self.adapt(value, c.attrs["resolved"], n.attrs["type"].elem, c) for value, c in zip(values, children)]
         if k == "variant":
             declaration = self.checker.records[n.attrs["type"].name]
             payload_type = declaration.children[n.attrs["tag"]-1].attrs["type"]
