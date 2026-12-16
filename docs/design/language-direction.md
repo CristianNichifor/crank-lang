@@ -226,7 +226,7 @@ uint32_t checksum(const uint8_t *data, size_t length) {
 
 The logic is ordinary Crank, and its test runs without any C:
 
-```text
+```crk test
 // checksum.crk
 export fn checksum(data: []u8) -> u32 {
     mut low: u32 = 1

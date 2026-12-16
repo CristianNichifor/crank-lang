@@ -2,7 +2,7 @@
 
 `core.key_map.Map(K,V,P)` and `core.key_set.Set(K,P)` use a nominal, compile-time policy. Existing `core.map` and `core.set` retain their UTF-8 Text-key contracts.
 
-```
+```crk test
 fn hash_id(key: u32) -> u64 { return key as u64 }
 fn same_id(a: u32, b: u32) -> bool { return a == b }
 keypolicy IdPolicy(u32) { hash: hash_id, equal: same_id }

@@ -32,7 +32,7 @@ view, with no missing-value interpretation.
 Helpers may forward these views, including from copyable-element fields of an
 owning record:
 
-```text
+```crk test
 type Entry { bytes: Buffer(u8) }
 fn payload(entry: ref Entry) -> []u8 { return view(entry.bytes) }
 ```

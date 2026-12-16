@@ -488,7 +488,7 @@ test "a good line gives its level and duration" {
 
 ### Proposed (68 code lines, 508 tokens)
 
-```text
+```crk test
 import "core:io"
 import "core:parse"
 
