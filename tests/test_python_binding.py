@@ -88,5 +88,9 @@ class PythonBinding(CExportTestCase):
         self.assertNotEqual(done.returncode, 0)
         self.assertEqual(done.stdout.splitlines(), ['98', 'took str True'], done.stderr)
 
+    def test_two_things_with_one_python_name_fail_the_build(self):
+        found = self.build('export extern "C" fn ctypes(n: i32) -> i32 { return n }\n', status=1)
+        self.assertIn('error: main.crk:1: the export ctypes and the name ctypes of the binding itself would both be ctypes in module_ctypes.py: rename one of them', found)
+
 
 if __name__ == '__main__': unittest.main()

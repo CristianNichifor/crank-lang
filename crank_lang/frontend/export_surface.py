@@ -276,7 +276,7 @@ def _slice(element, value, mutable):
 def _py_name(name):
     """A name that Python can bind: a keyword gets a trailing underscore."""
     from keyword import iskeyword
-    return name + "_" if iskeyword(name) or name in ("ctypes", "Path", "CrankError") or name.startswith("_") and name in ("_library", "_slice", "_find") else name
+    return name + "_" if iskeyword(name) else name
 
 
 def python_binding(surface):
@@ -288,7 +288,16 @@ def python_binding(surface):
     returns its value or raises the exception class of its error enum.
     """
     from crank_lang.frontend.c_interop import C_CHAR, is_c_function, is_c_pointer
-    classes = {record.tag: _py_name(record.name) for record in surface.records}
+    taken = {name: f"the name {name} of the binding itself" for name in (
+        "ctypes", "Path", "CrankError", "_find", "_library", "_slice", *(("on_trap", "_TrapHook", "_on_trap", "_trap_hook") if surface.trap_hook else ()))}
+    def claim(name, item, what):
+        """One module holds the records, the error enums and the functions, which C keeps in separate name spaces."""
+        name = _py_name(name)
+        if name in taken:
+            raise ValueError(f"{item.file}:{item.line}: {what} and {taken[name]} would both be {name} in module_ctypes.py: rename one of them")
+        taken[name] = what
+        return name
+    classes = {record.tag: claim(record.name, record, f"the type {record.name}") for record in surface.records}
     def typed(ty):
         if ty.name in _PY_SCALARS and not ty.args and ty.elem is None: return "ctypes." + _PY_SCALARS[ty.name]
         if ty.name == "array": return f"({typed(ty.elem)} * {ty.size})"
@@ -315,19 +324,20 @@ def python_binding(surface):
                     for field, offset in zip(record.fields, record.offsets)), ""]
     enums = {}
     for error in surface.errors:
-        enums[error.c_name] = name = _py_name(error.name)
+        enums[error.c_name] = name = claim(error.name, error, f"the error enum {error.name}")
         lines += ["", f"class {name}(CrankError):", f"    # {error.file}:{error.line}",
                   f"    names = {{{', '.join(f'{variant.code}: {variant.name!r}' for variant in error.variants)}}}",
                   f"    messages = {{{', '.join(f'{variant.code}: {variant.message!r}' for variant in error.variants)}}}",
                   *(f"    {_py_name(variant.name)} = {variant.code}" for variant in error.variants), ""]
     for function in surface.functions:
-        raw, value = f"_{function.symbol}", None if function.value == VOID else typed(function.value)
+        public = claim(function.symbol, function, f"the export {function.symbol}")
+        raw, value = claim(f"_{function.symbol}", function, f"the C function of the export {function.symbol}"), None if function.value == VOID else typed(function.value)
         argtypes, parameters, prepare, arguments = [], [], [], []
-        taken = {"out", "code"}
+        local = {"out", "code"}
         for param in function.params:
             name = _py_name(param.name)
-            while name in taken: name += "_"
-            taken.add(name)
+            while name in local: name += "_"
+            local.add(name)
             parameters.append(name)
             if param.type.name == "slice":
                 element = typed(param.type.elem)
@@ -340,7 +350,7 @@ def python_binding(surface):
         if function.fallible and value: argtypes.append(f"ctypes.POINTER({value})")
         restype = "ctypes.c_int32" if function.fallible else value
         lines += ["", f'{raw} = getattr(_library, "{function.symbol}")', f"{raw}.argtypes = [{', '.join(argtypes)}]", f"{raw}.restype = {restype}",
-                  "", "", f"def {_py_name(function.symbol)}({', '.join(parameters)}):", f"    # {function.file}:{function.line}", *prepare]
+                  "", "", f"def {public}({', '.join(parameters)}):", f"    # {function.file}:{function.line}", *prepare]
         if not function.fallible: lines.append(f"    return {raw}({', '.join(arguments)})")
         else:
             if value:
