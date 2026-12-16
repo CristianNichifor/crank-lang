@@ -67,6 +67,34 @@ class NativeLoweringTest(unittest.TestCase):
 ORDERINGS = ROOT / "tests" / "pass" / "atomic-orderings.crk"
 
 
+WIDE_CELLS = """import "base:atomic"
+type Slot { tag: u8, hits: atomic.Cell(i64), more: u8, count: atomic.Cell(u64) }
+fn main() {
+    let s = Slot { tag: 1, hits: atomic.cell(i64, 2), more: 3, count: atomic.cell(u64, 4) }
+    print(atomic.wrapping_add(i64, s.hits, 1, atomic.Order.seq_cst) + atomic.load(i64, s.hits, atomic.Order.relaxed))
+}
+"""
+
+
+class Wasm32LayoutTest(unittest.TestCase):
+    def test_64_bit_cells_keep_8_byte_alignment_on_wasm32(self):
+        """The 64-bit builtins stay lock-free only on 8-byte aligned storage (shared-atomics-design.md section 5)."""
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder) / "wide.crk"
+            source.write_text(WIDE_CELLS)
+            subprocess.run([sys.executable, str(ROOT / "crank"), "build", "-o", str(Path(folder) / "out"), "--target", "wasm",
+                            "--wasm-backend", "clang", str(source)], check=True, capture_output=True, cwd=ROOT, timeout=120)
+            layouts = json.loads((Path(folder) / "out" / "module.layouts.json").read_text())["targets"]["wasm32"]
+        cells = [layout for layout in layouts.values()
+                 if layout["kind"] == "struct" and [f["name"] for f in layout.get("fields", [])] == ["f_value"]
+                 and layout["fields"][0]["layout"]["size"] == 8]
+        self.assertEqual(len(cells), 2)
+        for cell in cells: self.assertEqual((cell["size"], cell["alignment"]), (8, 8))
+        slot = next(layout for name, layout in layouts.items() if name.endswith("Slot"))
+        self.assertEqual(slot["alignment"], 8)
+        self.assertEqual({f["name"]: f["offset"] for f in slot["fields"]}, {"f_tag": 0, "f_hits": 8, "f_more": 16, "f_count": 24})
+
+
 class OrderingLoweringTest(unittest.TestCase):
     def test_unsafe_orderings_keep_their_own_memory_order(self):
         source = emitted_c(ORDERINGS)
@@ -126,7 +154,7 @@ class OrderingCheckTest(unittest.TestCase):
         return diagnostic_code(PRELUDE + "fn main() -> i32 {\n" + body + "\n}\n")
 
     def test_safe_orderings_pass(self):
-        self.assertIsNone(self.check("mut c = atomic.cell(u32, 1)\natomic.store(u32, mut c, 2, atomic.Order.relaxed)\n"
+        self.assertIsNone(self.check("let c = atomic.cell(u32, 1)\natomic.store(u32, c, 2, atomic.Order.relaxed)\n"
                                      "return atomic.load(u32, c, atomic.Order.seq_cst) as i32"))
 
     def test_cell_of_float_is_e760(self):
@@ -171,12 +199,12 @@ class OrderingCheckTest(unittest.TestCase):
                                      "return atomic.load(u32, c, atomic.Order.acquire) as i32\n}"))
 
     def test_store_acquire_is_e763(self):
-        self.assertEqual(self.check("mut c = atomic.cell(u32, 1)\nunsafe {\n"
-                                    "atomic.store(u32, mut c, 2, atomic.Order.acquire)\n}\nreturn 0"), "E763")
+        self.assertEqual(self.check("let c = atomic.cell(u32, 1)\nunsafe {\n"
+                                    "atomic.store(u32, c, 2, atomic.Order.acquire)\n}\nreturn 0"), "E763")
 
     def test_compare_exchange_release_failure_is_e763(self):
-        self.assertEqual(self.check("mut c = atomic.cell(u32, 1)\nunsafe {\n"
-                                    "let r = atomic.compare_exchange(u32, mut c, 1, 2, atomic.Order.seq_cst, atomic.Order.release)\n}\n"
+        self.assertEqual(self.check("let c = atomic.cell(u32, 1)\nunsafe {\n"
+                                    "let r = atomic.compare_exchange(u32, c, 1, 2, atomic.Order.seq_cst, atomic.Order.release)\n}\n"
                                     "return 0"), "E763")
 
 

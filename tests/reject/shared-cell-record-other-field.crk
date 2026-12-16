@@ -1,0 +1,13 @@
+// expect: E110
+// A ref to a record that holds a cell lets only the cell change; its other fields stay read-only.
+import "base:atomic"
+type Pair { hits: atomic.Cell(i64), other: i64 }
+fn poke(p: ref Pair) {
+    atomic.store(i64, p.hits, 3, atomic.Order.relaxed)
+    p.other = 2
+}
+fn main() {
+    let p = Pair { hits: atomic.cell(i64, 0), other: 1 }
+    poke(p)
+    print(p.other)
+}

@@ -3133,7 +3133,13 @@ not run, so it ends no loan.
 | `mut`, a `mut` capture, a `mut []T`, a record that can write through a view | nothing: any use is E172 |
 | a `core:host` token with a position, such as `Stream`, or a value that holds one | nothing: any use is E172, also when it is lent by `ref` |
 | `host.DirCap` or `host.AnywhereCap`, which only start a path (`impl Shareable` in `core/host.crk`) | use it too |
+| `ref atomic.Cell(T)`, or a `ref` to a record that holds one | load, store, swap, compare-exchange and add to the cell too; every other field stays read-only |
 
+- A `base:atomic` cell is the one type whose `ref` allows a change: every
+  operation of `base:atomic` takes `ref Cell(T)`, so any number of tasks and
+  the spawner may hold one cell at once, and each access is one atomic
+  operation. A `mut` lend of a cell is still exclusive (E172). `Order.acquire`,
+  `release` and `acq_rel` still need `unsafe` (E763).
 - A loan covers the place that is named: after `mut pair.left` the caller still
   has `pair.right`, and after `mut sums[0]` it still has `sums[1]`, if both
   indices are constants. The element of a `for mut` loop is such a place. An

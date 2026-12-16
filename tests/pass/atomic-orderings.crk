@@ -4,9 +4,9 @@ import "base:atomic"
 // runs on every backend; only C interop is native only (E212).
 // Single-threaded, every ordering reads and writes the same values; the
 // instructions emitted natively differ (tests/test_atomics.py).
-fn publish(flag: mut atomic.Cell(u32), value: u32) {
+fn publish(flag: ref atomic.Cell(u32), value: u32) {
     unsafe {
-        atomic.store(u32, mut flag, value, atomic.Order.release)
+        atomic.store(u32, flag, value, atomic.Order.release)
     }
 }
 
@@ -16,31 +16,31 @@ fn observe(flag: ref atomic.Cell(u32)) -> u32 {
     }
 }
 
-fn bump(count: mut atomic.Cell(u64)) -> u64 {
+fn bump(count: ref atomic.Cell(u64)) -> u64 {
     unsafe {
-        return atomic.wrapping_add(u64, mut count, 1, atomic.Order.acq_rel)
+        return atomic.wrapping_add(u64, count, 1, atomic.Order.acq_rel)
     }
 }
 
-fn claim(owner: mut atomic.Cell(i32), expected: i32, desired: i32) -> bool {
+fn claim(owner: ref atomic.Cell(i32), expected: i32, desired: i32) -> bool {
     unsafe {
-        return atomic.compare_exchange(i32, mut owner, expected, desired, atomic.Order.acq_rel, atomic.Order.acquire).swapped
+        return atomic.compare_exchange(i32, owner, expected, desired, atomic.Order.acq_rel, atomic.Order.acquire).swapped
     }
 }
 
 fn main() -> i32 {
-    mut flag = atomic.cell(u32, 0)
-    publish(mut flag, 7)
+    let flag = atomic.cell(u32, 0)
+    publish(flag, 7)
     assert_eq(observe(flag), 7)
-    mut count = atomic.cell(u64, 41)
-    assert_eq(bump(mut count), 41)
+    let count = atomic.cell(u64, 41)
+    assert_eq(bump(count), 41)
     assert_eq(atomic.load(u64, count, atomic.Order.seq_cst), 42)
-    mut owner = atomic.cell(i32, 0)
-    assert(claim(mut owner, 0, 3))
-    assert(!claim(mut owner, 0, 4))
-    mut slot = atomic.cell(u8, 1)
+    let owner = atomic.cell(i32, 0)
+    assert(claim(owner, 0, 3))
+    assert(!claim(owner, 0, 4))
+    let slot = atomic.cell(u8, 1)
     unsafe {
-        assert_eq(atomic.swap(u8, mut slot, 2, atomic.Order.release), 1)
+        assert_eq(atomic.swap(u8, slot, 2, atomic.Order.release), 1)
     }
     assert_eq(atomic.load(i32, owner, atomic.Order.relaxed), 3)
     return 0

@@ -1,6 +1,7 @@
 """Slice C1 of docs/design/concurrency-design.md on the four backends."""
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -38,6 +39,28 @@ SCALAR_REF = ROOT / "tests" / "pass" / "task-closure-scalar-ref.crk"
 SPLIT_LOCAL = ROOT / "tests" / "pass" / "views-split-mut-local.crk"
 SPLIT_AGAIN = ROOT / "tests" / "pass" / "views-split-mut-local-again.crk"
 SPLIT_REJECTS = sorted((ROOT / "tests" / "reject").glob("views-split-mut-*.crk"))
+# docs/design/shared-atomics-design.md section 7: each fixture and its output at ROUNDS = 100000.
+SHARED_CELLS = {"shared-cell-two-writers": "200000", "shared-cell-writer-and-reader": "99999",
+                "shared-cell-readers-spawner-stores": "true", "shared-cell-in-record": "1"}
+PLAIN_COUNTER = """
+import "base:mem"
+import "base:ptr"
+error Error { include task.Error, include mem.Error, include mem.ArenaError }
+fn bump(at: usize, n: i64) { for i in 0..n { unsafe { let p = ptr.from_address(i64, at) ptr.write(p, ptr.read(p) + 1) } } }
+fn run(ex: task.Executor) -> Error!void {
+    mut c: i64 = 0
+    mut at: usize = 0
+    unsafe { at = ptr.address(ptr.of_mut(mut c)) }
+    try task_scope tasks = task.scope(ex, task.Policy.join_all) {
+        let a = try spawn tasks, bump(at, 100000)
+        let b = try spawn tasks, bump(at, 100000)
+    }
+    print(c > 0)
+}
+fn main(host: Host) { run(task.parallel(host)) catch |e| print(error_message(e)) }
+"""
+SWITCHED_OFF = ("import sys, crank; from crank_lang.semantics import drop_calls; "
+                "drop_calls.why_on_caller = lambda *_: None; crank.main()")
 DROP_OUTPUT = ROOT / "tests" / "pass" / "task-drop-output.crk"
 SPAWN_ERRORS = {"spawn-argument-type.crk": ("E103", ":13:40:"), "spawn-argument-count.crk": ("E108", ":13:39:")}
 REJECTS = sorted((ROOT / "tests" / "reject").glob("task-*.crk"))
@@ -382,6 +405,54 @@ fn main(host: Host) {
             self.assertIn("uni_task_group(u_task_group", text)
             self.assertEqual(text.count("typedef struct { uni_task task;"), 1, "only the looping closure gets a task frame")
             self.assertEqual(run(native / "program").stdout, "fan 862\n")
+
+    def test_shared_cells_agree_on_four_backends(self):
+        for name, _ in SHARED_CELLS.items():
+            with self.subTest(name):
+                fixture = ROOT / "tests" / "pass" / f"{name}.crk"
+                self.agree(fixture, [fixture.read_text().splitlines()[0].removeprefix("// expect: ")])
+
+    def test_shared_cells_are_free_of_data_races(self):
+        """Tasks that share a cell by ref run on the pool and ThreadSanitizer stays silent."""
+        for name, expected in SHARED_CELLS.items():
+            with self.subTest(name), tempfile.TemporaryDirectory() as folder:
+                source = Path(folder) / f"{name}.crk"
+                source.write_text((ROOT / "tests" / "pass" / f"{name}.crk").read_text()
+                                  .replace("const ROUNDS: i64 = 1000\n", "const ROUNDS: i64 = 100000\n"))
+                native = build(source, Path(folder) / "threaded", "--target", "native", "--threads", "4")
+                text = "".join(p.read_text() for p in (native / ".native-cache").glob("*.c"))
+                self.assertIn("uni_task_group(u_task_group", text)
+                done = self.sanitized(native)
+                self.assertNotIn("ThreadSanitizer", done.stderr)
+                self.assertEqual(done.stdout.splitlines(), [expected])
+
+    def test_a_spin_on_a_shared_cell_ends(self):
+        """A release build may not hoist the load out of the loop of a task that waits for another's store:
+        a ref to a cell is no promise that it does not change. A hoisted load spins until the timeout.
+        Link-time optimization inlines the load into the loop; a plain read there hangs, checked by hand."""
+        fixture = ROOT / "tests" / "pass" / "shared-cell-spin.crk"
+        self.agree(fixture, ["true"])
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder) / "spin.crk"
+            source.write_text(fixture.read_text().replace("const ROUNDS: i64 = 1000\n", "const ROUNDS: i64 = 50000000\n"))
+            if shutil.which("ld.lld") is None: self.skipTest("no ld.lld for thin LTO")
+            native = build(source, Path(folder) / "threaded", "--target", "native", "--release", "--native-lto", "thin",
+                           "--threads", "4")
+            text = "".join(p.read_text() for p in (native / ".native-cache").glob("*.c"))
+            self.assertIn("uni_task_group(u_task_group", text)
+            done = subprocess.run([str(native / "program")], capture_output=True, text=True, timeout=30)
+            self.assertEqual(done.stdout.splitlines(), ["true"])
+
+    def test_a_plain_counter_on_two_threads_is_reported(self):
+        """The control of the test above: without it a silent ThreadSanitizer proves nothing.
+        Unsafe code stays on the caller, so the decision is switched off to put the tasks on the pool."""
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder) / "plain-counter.crk"
+            source.write_text(PLAIN_COUNTER)
+            run(sys.executable, "-c", SWITCHED_OFF, "build", "-o", Path(folder) / "threaded", "--target", "native",
+                "--threads", "4", source)
+            done = self.sanitized(Path(folder) / "threaded")
+            self.assertIn("WARNING: ThreadSanitizer: data race", done.stderr)
 
     def test_threaded_allocation_is_free_of_data_races(self):
         self.race_free(ALLOCATING)

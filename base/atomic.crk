@@ -26,17 +26,17 @@ export fn load(comptime T: Type, target: ref Cell(T), order: Order) -> T {
     return target.value
 }
 
-export fn store(comptime T: Type, target: mut Cell(T), value: T, order: Order) {
+export fn store(comptime T: Type, target: ref Cell(T), value: T, order: Order) {
     target.value = value
 }
 
-export fn swap(comptime T: Type, target: mut Cell(T), value: T, order: Order) -> T {
+export fn swap(comptime T: Type, target: ref Cell(T), value: T, order: Order) -> T {
     let previous = target.value
     target.value = value
     return previous
 }
 
-export fn compare_exchange(comptime T: Type, target: mut Cell(T), expected: T, desired: T,
+export fn compare_exchange(comptime T: Type, target: ref Cell(T), expected: T, desired: T,
     success: Order, failure: Order) -> Exchanged(T) {
     let observed = target.value
     if observed == expected {
@@ -46,7 +46,7 @@ export fn compare_exchange(comptime T: Type, target: mut Cell(T), expected: T, d
     return Exchanged(T) { swapped: false, observed }
 }
 
-export fn wrapping_add(comptime T: Type, target: mut Cell(T), value: T, order: Order) -> T {
+export fn wrapping_add(comptime T: Type, target: ref Cell(T), value: T, order: Order) -> T {
     let previous = target.value
     target.value = int.wrapping_add(previous, value)
     return previous

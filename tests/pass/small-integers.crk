@@ -81,10 +81,10 @@ fn main() {
         Sample.Level(level) { print(level) }
         Sample.Port(port) { print(port) }
     }
-    mut shared = atomic.cell(i16, 32767)
-    assert_eq(atomic.wrapping_add(mut shared, 1, atomic.Order.relaxed), 32767)
-    assert_eq(atomic.swap(mut shared, -2, atomic.Order.seq_cst), -32768)
-    let hit = atomic.compare_exchange(mut shared, -2, 9, atomic.Order.seq_cst, atomic.Order.relaxed)
+    let shared = atomic.cell(i16, 32767)
+    assert_eq(atomic.wrapping_add(shared, 1, atomic.Order.relaxed), 32767)
+    assert_eq(atomic.swap(shared, -2, atomic.Order.seq_cst), -32768)
+    let hit = atomic.compare_exchange(shared, -2, 9, atomic.Order.seq_cst, atomic.Order.relaxed)
     assert(hit.swapped)
     assert_eq(atomic.load(i16, shared, atomic.Order.relaxed), 9)
 }
