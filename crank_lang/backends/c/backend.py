@@ -1430,6 +1430,11 @@ class CBackend(NativeBoundsFacts):
                 # A bounded loop keeps the result inside its type (SPEC
                 # "Bounded-loop accumulators"), so the check cannot fail.
                 result = self.unchecked(n.value, a, b, ty)
+            elif id(n) in self.monotone_differences:
+                # SPEC "Monotone offsets". The assumption keeps what the check
+                # told Clang: without it sort's digit loop lost its trip bound.
+                self.line(f"UNI_ASSUME({a} >= {b});")
+                result = self.unchecked(n.value, a, b, ty)
             elif self.no_trap and proven_operator(n, ty.name): result = f"({a} {n.value} {b})"
             else: result = self.arithmetic(n.value, a, b, ty)
             return self.temporary(ty, result)
@@ -1629,6 +1634,7 @@ class CBackend(NativeBoundsFacts):
                 if (name[1] if isinstance(name, tuple) else name) not in spoiled}
     call_count_sums = frozenset()
     accumulator_operations = frozenset()
+    monotone_differences = frozenset()
     def unchecked(self, op, a, b, ty):
         """a op b whose check a proof removed, for +, - and *.
 
@@ -3040,8 +3046,8 @@ class CBackend(NativeBoundsFacts):
                                       if p.attrs["type"].name == "slice" and not p.attrs["mutable"]
                                       and not p.attrs.get("readonly") and p.attrs["binding"] not in self.address_taken}
                 self.call_count_sums = call_count_additions(fn, self.ir.functions, self.ir.call_parts)
-                self.accumulator_operations = (bounded_accumulator_operations(fn, self.ir.functions, self.ir.call_parts)
-                                               | monotone_offsets(fn))
+                self.accumulator_operations = bounded_accumulator_operations(fn, self.ir.functions, self.ir.call_parts)
+                self.monotone_differences = monotone_offsets(fn)
                 self.internal_result = (fn.value in self.typed_void_results
                                         or fn.value in self.typed_word_results)
                 self.owned_params=[(f"arg_{p.value}",p.attrs["type"]) for p in fn.attrs["params"] if not p.attrs["mutable"] and not p.attrs.get("readonly") and owns(p.attrs["type"],self.ir.records)]

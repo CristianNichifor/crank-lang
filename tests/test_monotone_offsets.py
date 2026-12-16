@@ -142,8 +142,11 @@ class MonotoneOffsetBackendTests(unittest.TestCase):
             out = Path(tmp, 'native')
             subprocess.run([sys.executable, str(ROOT / 'crank'), 'build', str(source), '--target', 'native',
                             '--release', '-o', str(out)], check=True, capture_output=True, timeout=180)
+            emitted = (out / 'module.c').read_text()
             # reset, backward (and its -=), lent and reversed keep theirs.
-            self.assertEqual(len(CHECKED_SUB.findall((out / 'module.c').read_text())), 5)
+            self.assertEqual(len(CHECKED_SUB.findall(emitted)), 5)
+            # Each proven difference tells Clang what its check did.
+            self.assertEqual(len(re.findall(r'UNI_ASSUME\(u_v_\d+ >= u_v_\d+\);', emitted)), 3)
 
     def test_direct_wasm_emits_the_proven_differences_unchecked(self):
         from crank_lang.backends.direct_wasm.direct_wasm import build
