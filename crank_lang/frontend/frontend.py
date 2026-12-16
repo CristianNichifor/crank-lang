@@ -2070,7 +2070,8 @@ class Parser:
             if key not in inner_matches:
                 payload = f"@nested_{arm.token.start}"
                 inner = Node("match", arm.token, children=[Node("name", arm.token, payload)], attrs={"arms": []})
-                if wildcard is not None: inner.attrs.update({"wildcard": True, "else": copy.deepcopy(wildcard)})
+                # The copied wildcard serves the outer arms too, so it may cover no inner variant.
+                if wildcard is not None: inner.attrs.update({"wildcard": True, "else": copy.deepcopy(wildcard), "inherited_wildcard": True})
                 if borrowed: inner.attrs["borrowed"] = True
                 inner_matches[key] = inner
                 arm.attrs["payload_name"] = payload; arm.children = [inner]
@@ -3472,6 +3473,8 @@ class Checker(ViewTypes):
                     if low != expected: break
                     expected = high + 1
                 exhaustive = expected == high_bound + 1
+                if exhaustive and info["wildcard"]:
+                    self.fail("E700", f"The wildcard arm _ is unreachable: the arms cover {ty}", n, "Remove the _ arm.")
                 if not exhaustive and not info["wildcard"]:
                     self.fail("E702", f"Non-exhaustive match on {ty}; add a wildcard arm _", n)
                 if exhaustive and not info["wildcard"] and not info.get("final_arm_untested"):
@@ -3926,7 +3929,11 @@ class Checker(ViewTypes):
                         view_sources=self.view_sources(n.children[0]) if self.view_value(payload) else None)
                     if self.index_sink is not None: self.index_declaration(binding, declared, arm)
                 self.scopes.append(scope); self.block(arm.children); self.scopes.pop()
-            if n.attrs.get("wildcard"): self.block(n.attrs["else"])
+            if n.attrs.get("wildcard"):
+                if not set(variants) - seen and not n.attrs.get("inherited_wildcard"):
+                    self.fail("E700", f"The wildcard arm _ is unreachable: every variant of {self.type_display(ty)} has an arm", n,
+                              "Remove the _ arm.")
+                self.block(n.attrs["else"])
             missing = set() if n.attrs.get("wildcard") else set(variants)-seen
             if missing: self.fail("E192", "Non-exhaustive match; missing " + ", ".join(sorted(missing)),n)
         elif n.kind == "if" and n.attrs.get("literal_match"):

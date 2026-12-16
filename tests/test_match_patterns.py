@@ -20,6 +20,7 @@ REJECTS = {
     "match-nested-non-exhaustive.crk": "E192",
     "match-omitted-arguments-enum.crk": "E190", "match-omitted-arguments-variant.crk": "E190",
     "match-omitted-arguments-payload.crk": "E103",
+    "match-wildcard-unreachable.crk": "E700", "match-literal-wildcard-unreachable.crk": "E700",
 }
 
 
@@ -42,6 +43,12 @@ class MatchPatternTests(unittest.TestCase):
         self.assertIsNotNone(scope)
         chain = scope.attrs["body"][-1]
         self.assertEqual(chain.attrs["else"][0].kind, "return")
+
+    def test_wildcard_copied_into_nested_match_may_cover_nothing(self):
+        source = ("enum Op { Neg, Not }\nenum Token { Operator(Op), End }\n"
+                  "fn f(t: Token) -> i32 { match t { Token.Operator(Op.Neg) { return 1 } Token.Operator(Op.Not) { return 2 } _ { return 3 } } }\n"
+                  "fn main() {}\n")
+        self.assertEqual(compile_source(source)[3], [])
 
     @unittest.skipUnless(shutil.which("clang") and shutil.which("node"), "needs clang and node")
     def test_fixtures_agree_on_four_backends(self):

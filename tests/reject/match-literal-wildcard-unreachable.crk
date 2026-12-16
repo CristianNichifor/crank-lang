@@ -1,0 +1,9 @@
+// expect: E700
+fn pick(flag: bool) -> i32 {
+    match flag {
+        true { return 1 }
+        false { return 1 }
+        _ { return 2 }
+    }
+}
+fn main() { print(pick(true)) }
