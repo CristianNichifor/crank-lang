@@ -2563,6 +2563,15 @@ class Checker(ViewTypes):
         if ty.name in self.generics:
             return None
         return self.records.get(ty.name)
+    def atomic_cell_value(self, place):
+        """The value of a base:atomic cell, written inside base:atomic: the one storage a ref may change."""
+        if place.kind != "member" or place.value != "value": return False
+        ty = place.children[0].attrs.get("resolved")
+        while ty is not None and ty.name == "ref" and ty.elem is not None: ty = ty.elem
+        if ty is None: return False
+        declaration = self.records.get(ty.name) if ty.name in self.records else (
+            self.nominal_declaration(ty) if ty.args and ty.name in self.data.templates else None)
+        return declaration is not None and bool(declaration.attrs.get("base_atomic")) and self.same_module(declaration)
     def holds_atomic_cell(self, ty):
         """True when ty is a base:atomic cell or storage containing one."""
         try:
@@ -3542,7 +3551,7 @@ class Checker(ViewTypes):
         b = self.lookup(root, n)
         if b.loop_index and "loop_step" not in n.attrs:
             self.fail("E110", f"The index {root} of a range loop cannot be changed", n, "Use a while loop when the body moves its index.")
-        if not b.mutable:
+        if not b.mutable and not self.atomic_cell_value(n):
             self.fail("E110", f"Cannot mutate immutable binding {root!r}", n,
                       "It is a read-only view; change the storage it borrows, or a copy of it." if b.ty.name == "slice"
                       else f"Declare '{root}' with mut instead of let.")
@@ -5153,7 +5162,8 @@ class Checker(ViewTypes):
             explicit = arg.kind == "prefix" and arg.value == "mut"
             actual = arg.children[0] if explicit else arg
             if p.attrs["mutable"] != explicit:
-                self.fail("E111", f"Parameter {p.value} {'requires' if p.attrs['mutable'] else 'does not accept'} an explicit mut argument", arg)
+                self.fail("E111", f"Parameter {p.value} {'requires' if p.attrs['mutable'] else 'does not accept'} an explicit mut argument", arg,
+                          "Every atomic operation takes the cell by ref; drop the mut." if fn.attrs.get("base_atomic") and explicit else "")
             generic = unbound is not None and self.mentions_unbound(p.attrs["type"], comptime_names)
             pending = generic and self.mentions_unbound(p.attrs["type"], unbound)
             want = p.attrs["type"] if pending else self.substitute(p.attrs["type"], mapping)

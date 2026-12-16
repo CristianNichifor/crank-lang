@@ -211,6 +211,10 @@ def check(origins, roots, node, write):
         root, path = loan.place or (loan.root, ())
         name = origins.info[root]["name"] + "".join(f".{part}" if isinstance(part, str) else f"[{part}]" for part in path)
         task = loan.task[0]
+        held = node.attrs.get("resolved")
+        record = origins.ir.records.get(held.name) if held is not None else None
+        shared = (f"An atomic cell is shared by ref: give the function of task {task} a ref atomic.Cell parameter "
+                  f"and pass {name} without mut." if loan.exclusive and record is not None and record.attrs.get("base_atomic") else "")
         raise Fault("E172", f"Cannot {'use' if loan.exclusive else 'change or move'} {name} while task {task} "
                     f"{'has it' if loan.exclusive else 'reads it'}", node.token,
-                    f"Join the task first with task.join(move {task}), or use {name} after the task_scope block.")
+                    shared or f"Join the task first with task.join(move {task}), or use {name} after the task_scope block.")

@@ -438,9 +438,9 @@ the single-thread reference semantics of `cell`, `load`, `store`, `swap`,
 interpreter, native, Clang Wasm and Direct Wasm (exit 9). It is imported
 as `import "base:atomic"`.
 Differences from section 3 that the rest of S1 removes:
-mutating operations take `mut` cells (not read-only borrows), unit
-variants are written `Order.relaxed`, and `load` takes `ref Cell(T)`
-(the existing read-only borrow). Native C lowers
+unit variants are written `Order.relaxed`, and every operation, the
+writers included, takes `ref Cell(T)`: a cell is the one type whose `ref`
+allows a change, so tasks share it (docs/design/shared-atomics-design.md). Native C lowers
 each operation to a compiler `__atomic_*` builtin on the cell's storage
 (originally C11 `stdatomic.h`; the builtins need no header, so native
 freestanding objects pass E721); Clang Wasm keeps

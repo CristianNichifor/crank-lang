@@ -55,7 +55,7 @@ test "a variant without payload needs no parentheses" {
 
 test "a qualified enum and an atomic ordering take the short form" {
     mut flag = atomic.cell(u64, 4)
-    atomic.store(mut flag, 9, atomic.Order.relaxed)
+    atomic.store(flag, 9, atomic.Order.relaxed)
     assert_eq(atomic.load(flag, atomic.Order.seq_cst), 9)
     assert_eq(POW5.len, 4)
 }

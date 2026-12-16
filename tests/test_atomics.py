@@ -126,7 +126,7 @@ class OrderingCheckTest(unittest.TestCase):
         return diagnostic_code(PRELUDE + "fn main() -> i32 {\n" + body + "\n}\n")
 
     def test_safe_orderings_pass(self):
-        self.assertIsNone(self.check("mut c = atomic.cell(u32, 1)\natomic.store(u32, mut c, 2, atomic.Order.relaxed)\n"
+        self.assertIsNone(self.check("mut c = atomic.cell(u32, 1)\natomic.store(u32, c, 2, atomic.Order.relaxed)\n"
                                      "return atomic.load(u32, c, atomic.Order.seq_cst) as i32"))
 
     def test_cell_of_float_is_e760(self):
@@ -172,11 +172,11 @@ class OrderingCheckTest(unittest.TestCase):
 
     def test_store_acquire_is_e763(self):
         self.assertEqual(self.check("mut c = atomic.cell(u32, 1)\nunsafe {\n"
-                                    "atomic.store(u32, mut c, 2, atomic.Order.acquire)\n}\nreturn 0"), "E763")
+                                    "atomic.store(u32, c, 2, atomic.Order.acquire)\n}\nreturn 0"), "E763")
 
     def test_compare_exchange_release_failure_is_e763(self):
         self.assertEqual(self.check("mut c = atomic.cell(u32, 1)\nunsafe {\n"
-                                    "let r = atomic.compare_exchange(u32, mut c, 1, 2, atomic.Order.seq_cst, atomic.Order.release)\n}\n"
+                                    "let r = atomic.compare_exchange(u32, c, 1, 2, atomic.Order.seq_cst, atomic.Order.release)\n}\n"
                                     "return 0"), "E763")
 
 

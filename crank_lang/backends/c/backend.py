@@ -652,8 +652,10 @@ class CBackend(NativeBoundsFacts):
         storage = "&arg_target->f_value" if by_pointer else "&arg_target.f_value"
         # GCC/Clang __atomic builtins need no header, so a native freestanding
         # object can hold an atomic cell too (E721 checks every header).
-        cell = f"({'const ' if target.attrs.get('readonly') else ''}{value_type} *){storage}"
         operation = match.group(1)
+        # Only load may keep the const of a ref: the writing builtins refuse a pointer to const,
+        # and the cell is never defined const, so writing through the cast is defined.
+        cell = f"({'const ' if target.attrs.get('readonly') and operation == 'load' else ''}{value_type} *){storage}"
         def order(name):
             """Each Order member by name, so the C mapping never depends on declaration order."""
             invalid = _C_INVALID_ORDERS.get("failure" if name == "failure" else operation, frozenset())
@@ -674,11 +676,18 @@ class CBackend(NativeBoundsFacts):
                 f"uni_u8 swapped = __atomic_compare_exchange_n({cell}, &observed, arg_desired, 0, "
                 f"{order('success')}, {order('failure')}); "
                 f"return ({result}){{.f_swapped=swapped, .f_observed=observed}};")
-    def lower_atomic(self, signature, body, atomic):
+    def lower_atomic(self, fn, body, atomic):
         """Compiler __atomic builtins on native; Wasm memory is not shared, so it keeps the plain body."""
         # mark_unused_names may have annotated the signature line, so split the body itself.
         signature, _, plain = body.partition("\n")
-        return f"{signature}\n#ifndef __wasm__\n{{ {atomic} }}\n#else\n{plain.lstrip(chr(10))}\n#endif"
+        plain = plain.lstrip(chr(10))
+        target = next(p for p in fn.attrs["params"] if p.value == "target")
+        if target.attrs.get("readonly") and _ATOMIC_OPERATION.search(fn.value).group(1) != "load":
+            # A writer takes the cell by ref, so its parameter is const; the cell itself never is.
+            cell = self.ctype(target.attrs["type"])
+            writable = re.sub(r"\barg_target\b", "uni_cell", plain)
+            plain = f"{{ {cell} *uni_cell = ({cell} *)arg_target;\n{writable}\n}}"
+        return f"{signature}\n#ifndef __wasm__\n{{ {atomic} }}\n#else\n{plain}\n#endif"
     def reaches_itself(self, fn):
         # GCC rejects always_inline on any call cycle, mutual recursion included.
         from crank_lang.semantics.arena_provenance import walk
@@ -2975,7 +2984,7 @@ class CBackend(NativeBoundsFacts):
                 self.helpers = helper_accumulator | emitted_helpers
             atomic = self.atomic_body(fn, signature)
             if atomic is not None:
-                body = self.lower_atomic(signature, body, atomic)
+                body = self.lower_atomic(fn, body, atomic)
             bodies.append(body)
             module = str(fn.token.file or "<memory>")
             native_modules.setdefault(module, []).append((fn, body, signature))

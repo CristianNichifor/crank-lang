@@ -1,7 +1,10 @@
 # Shared atomic cells (design)
 
-Status: proposed 2026-12-16, not built. It extends docs/design/atomics-design.md
-(the single-threaded S1 surface in base/atomic.crk) and section 2.4 of
+Status: built 2026-12-16 except the `crank fix` rule of section 2. Wasm
+needs no refusal: `--threads` is native only, so every Wasm build runs its
+tasks on one thread and keeps the plain body.
+
+It extends docs/design/atomics-design.md (the single-threaded S1 surface in base/atomic.crk) and section 2.4 of
 docs/design/concurrency-design.md, "What may cross a spawn (E300-E307)",
 whose table gives the `mut` and `ref` loan rows and E172.
 
