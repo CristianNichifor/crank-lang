@@ -660,3 +660,92 @@ def _promotion(instructions, ops, writes, start, first_local, arity):
     except Unsupported:
         return None
     return edits
+
+
+def merge_frames(code):
+    """code with each frame that is taken right after another, with nothing
+    but block starts between, taken together with it: the first lowers the
+    stack pointer by both sizes behind one guard for both, and the second is
+    an address below the first.
+
+    Nothing runs between the two, so the pointer the second one read was the
+    first frame's address, and it trapped exactly when the pointer at entry
+    was below the common floor plus both sizes, which the one guard tests.
+    The second frame's bytes stay reserved until the first is given back, so
+    nothing taken later can lie over them. Each frame must hold the emitter's
+    guard with the same floor, and the pointer the second saved may only be
+    used to give its frame back; anything else keeps both.
+    """
+    try:
+        instructions, merged = decode(code), False
+        for _ in range(_ROUNDS * 4):
+            if not _merge(instructions):
+                break
+            merged = True
+    except Unsupported:
+        return code
+    return b''.join(item[2] for item in instructions) if merged else code
+
+
+def _taken(instructions, ops, start):
+    """(end, pointer, saved, root, size, bytes lowered below the root, limit)
+    of the frame taken at start, or None."""
+    if start < 0 or tuple(ops[start:start + 14]) != _TAKE[:14]:
+        return None
+    pointer, saved, root = instructions[start][1], instructions[start + 1][1], instructions[start + 13][1]
+    end, below = start + 14, 0
+    if ops[end:end + 2] == [_I32_CONST, _I32_SUB]:
+        below, end = _signed_leb(instructions[end][2]), end + 2
+    if (end >= len(ops) or ops[end] != GLOBAL_SET or instructions[end][1] != pointer
+            or instructions[start + 10][1] != saved or instructions[start + 4][1] != 0x40 or saved == root):
+        return None
+    size, limit = _signed_leb(instructions[start + 11][2]), _signed_leb(instructions[start + 2][2])
+    if size <= 0 or below < 0 or limit < size + below:
+        return None
+    return end + 1, pointer, saved, root, size, below, limit
+
+
+def _merge(instructions):
+    """Merge the last frame that allows it into the one before it, in place.
+    True when one was merged."""
+    ops = [item[0] for item in instructions]
+    writes = Counter(item[1] for item in instructions if item[0] in (LOCAL_SET, LOCAL_TEE))
+    count = len(ops)
+    for start in range(count - 15, 0, -1):
+        inner = _taken(instructions, ops, start)
+        if inner is None:
+            continue
+        before = start - 1
+        while before >= 0 and ops[before] == BLOCK:
+            before -= 1
+        outer_start = next((at for at in (before - 14, before - 16)
+                            if (_taken(instructions, ops, at) or (-1,))[0] == before + 1), None)
+        if outer_start is None:
+            continue
+        outer_end, pointer, outer_saved, outer_root, outer_size, outer_below, outer_limit = _taken(
+            instructions, ops, outer_start)
+        end, inner_pointer, saved, root, size, below, limit = inner
+        if (inner_pointer != pointer or len({outer_saved, outer_root, saved, root}) != 4
+                or writes[outer_root] != 1 or writes[saved] != 1 or writes[root] != 1
+                or limit - size - below != outer_limit - outer_size - outer_below):
+            continue
+        edits = {at: () for at in range(start, end)}
+        gives_back = True
+        for at in range(count):
+            if ops[at] == LOCAL_GET and instructions[at][1] == saved and at != start + 10:
+                if at + 1 >= count or ops[at + 1] != GLOBAL_SET or instructions[at + 1][1] != pointer:
+                    gives_back = False
+                    break
+                edits[at] = edits[at + 1] = ()
+        if not gives_back:
+            continue
+        added, subtract = size + below, [_I32_SUB, None, bytes([_I32_SUB])]
+        edits[start] = decode(_get_code(outer_root)) + [_const(outer_below + size), subtract] + decode(_set_code(root))
+        edits[outer_start + 2] = (_const(outer_limit + added),)
+        if outer_below:
+            edits[outer_end - 3] = (_const(outer_below + added),)
+        else:
+            edits[outer_end - 1] = (_const(added), subtract, instructions[outer_end - 1])
+        instructions[:] = [item for at, old in enumerate(instructions) for item in edits.get(at, (old,))]
+        return True
+    return False

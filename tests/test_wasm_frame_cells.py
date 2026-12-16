@@ -1,7 +1,7 @@
 import unittest
 
 from crank_lang.backends.direct_wasm.wasm_binary import OP, const, global_get, global_set, local_get, local_set, local_tee, memory_op, uleb
-from crank_lang.backends.direct_wasm.wasm_frame import forward_frame_cells, promote_frame_cells
+from crank_lang.backends.direct_wasm.wasm_frame import forward_frame_cells, merge_frames, promote_frame_cells
 
 VOID = b"\x40"
 I32 = b"\x7f"
@@ -226,6 +226,59 @@ class PromoteFrameCells(unittest.TestCase):
         self.assertEqual(promote_frame_cells(code, 5), (code, ()))
         arms = local_get(2) + OP["if"] + VOID + TAKE + LEAVE + b"\x05" + load(0, kind="i64") + SINK + OP["end"]
         self.assertEqual(promote_frame_cells(arms, 5), (arms, ()))
+
+
+FLOOR = 1024
+
+
+def take(saved, root, size, below=0, floor=FLOOR, pointer=0):
+    lower = const(below, "i32") + OP["i32.sub"] if below else b""
+    return (global_get(pointer) + local_tee(saved) + const(floor + size + below, "i32") + b"\x49" + OP["if"] + VOID
+            + const(0, "i32") + const(0, "i32") + OP["call"] + uleb(0) + b"\x00" + OP["end"] + local_get(saved)
+            + const(size, "i32") + OP["i32.sub"] + local_tee(root) + lower + global_set(pointer))
+
+
+def below(outer, distance, root):
+    return local_get(outer) + const(distance, "i32") + OP["i32.sub"] + local_set(root)
+
+
+class MergeFrames(unittest.TestCase):
+    def test_frame_taken_right_after_another_is_part_of_it(self):
+        body = store(4, 7, base=3) + local_get(3) + OP["call"] + uleb(0)
+        code = (take(0, 1, 32) + OP["block"] + VOID + take(2, 3, 16) + body + local_get(2) + global_set(0)
+                + OP["br"] + uleb(0) + OP["end"] + LEAVE)
+        merged = (take(0, 1, 32, below=16) + OP["block"] + VOID + below(1, 16, 3) + body + OP["br"] + uleb(0)
+                  + OP["end"] + LEAVE)
+        self.assertEqual(merge_frames(code), merged)
+
+    def test_three_frames_become_one_with_one_guard(self):
+        code = (take(0, 1, 64) + OP["block"] + I32 + take(2, 3, 64) + OP["block"] + VOID + take(4, 5, 48)
+                + local_get(4) + global_set(0) + OP["end"] + local_get(2) + global_set(0) + const(1, "i32")
+                + OP["end"] + SINK + LEAVE)
+        merged = (take(0, 1, 64, below=112) + OP["block"] + I32 + below(1, 64, 3) + OP["block"] + VOID
+                  + below(3, 48, 5) + OP["end"] + const(1, "i32") + OP["end"] + SINK + LEAVE)
+        self.assertEqual(merge_frames(code), merged)
+
+    def test_frames_that_do_not_follow_each_other_are_kept(self):
+        inner = take(2, 3, 16) + local_get(2) + global_set(0)
+        between = (OP["call"] + uleb(0), local_get(6) + OP["if"] + VOID, OP["loop"] + VOID,
+                   OP["block"] + VOID + OP["end"] + OP["block"] + VOID)
+        for other in between:
+            code = take(0, 1, 32) + other + inner + OP["end"] + LEAVE
+            self.assertEqual(merge_frames(code), code)
+
+    def test_unproven_frames_are_kept(self):
+        give_back = local_get(2) + global_set(0)
+        codes = (take(0, 1, 32) + take(2, 3, 16, floor=FLOOR + 8) + give_back + LEAVE,
+                 take(0, 1, 32) + take(2, 3, 16, pointer=1) + local_get(2) + global_set(1) + LEAVE,
+                 take(0, 1, 32) + take(2, 3, 16) + local_get(2) + SINK + give_back + LEAVE,
+                 take(0, 1, 32) + take(2, 3, 16) + give_back + local_get(6) + local_set(3) + LEAVE,
+                 take(0, 1, 32) + take(2, 3, 16) + give_back + local_get(6) + local_set(1) + LEAVE,
+                 take(0, 1, 32) + take(0, 3, 16) + LEAVE,
+                 take(2, 3, 16) + give_back,
+                 OP["block"] + VOID + take(2, 3, 16) + give_back + OP["end"])
+        for code in codes:
+            self.assertEqual(merge_frames(code), code)
 
 
 if __name__ == "__main__":
