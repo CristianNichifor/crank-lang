@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 from crank_lang.frontend.modules import compile_path
 from crank_lang.semantics.host_uses import Libraries
-from crank_lang.tooling.unsafe_report import BUNDLED, collect, render, report_unsafe
+from crank_lang.tooling.unsafe_report import BUNDLED, NO_PERMISSION, collect, render, report_unsafe
 
 LIB = ('import "base:ptr"\n'
        'extern "C" fn c_work() -> i32;\n'
@@ -59,7 +59,7 @@ class UnsafeReportTests(unittest.TestCase):
         text = render(report, self.root).splitlines()
         self.assertEqual(text[0], 'lib  lib/lib.crk:2  extern c_work  not allowed: lib = ["unsafe"]')
         self.assertEqual(text[1], 'lib  lib/lib.crk:5  unsafe  allowed by lib = ["unsafe"]')
-        self.assertEqual(text[-1], f'2 unsafe, 1 extern, 1 not allowed; [permissions]: {self.config}')
+        self.assertEqual(text[-1], f'2 unsafe, 1 extern, 0 export, 1 not allowed; [permissions]: {self.config}')
 
     def test_a_library_without_a_line_is_allowed_nothing(self):
         self.table('[permissions]\nproject = []\n')
@@ -72,7 +72,7 @@ class UnsafeReportTests(unittest.TestCase):
         report = self.report()
         self.assertIsNone(report['permissions'])
         self.assertEqual({(p['allowed'], p['permission']) for p in report['places']}, {(True, None)})
-        self.assertTrue(render(report, self.root).endswith('2 unsafe, 1 extern, 0 not allowed; [permissions]: none'))
+        self.assertTrue(render(report, self.root).endswith('2 unsafe, 1 extern, 0 export, 0 not allowed; [permissions]: none'))
 
     def test_command_prints_json_and_text(self):
         self.table('[permissions]\nproject = []\nlib = ["extern", "unsafe"]\n')
@@ -93,6 +93,23 @@ class UnsafeReportTests(unittest.TestCase):
         self.assertEqual(self.places(report), [('lib', 'lib.crk', line, kind, True, BUNDLED)
                                                for line, kind in ((2, 'extern'), (5, 'unsafe'), (8, 'unsafe'))])
         self.assertIn('lib  lib/lib.crk:5  unsafe  allowed by ' + BUNDLED, render(report, self.root))
+
+    def test_exports_callbacks_and_linked_inputs(self):
+        self.table('[permissions]\nproject = []\nlib = ["unsafe"]\n')
+        self.entry.write_text(MAIN + 'export extern "C" fn twice(n: i32) -> i32 { return n + n }\n'
+                                     'extern "C" fn on_item(n: i32) -> i32 { return n }\n')
+        _, checker, diagnostics, _ = compile_path(self.entry)
+        self.assertEqual([d.message for d in diagnostics], [])
+        report = collect(checker, [('--foreign-object', 'work.o'), ('--link-library', 'c')])
+        found = {(p['kind'], p.get('symbol') or p['file']): (p['package'], p['line'], p['allowed'], p['permission']) for p in report['places']}
+        self.assertEqual(found['export', 'twice'], ('project', 3, True, NO_PERMISSION))
+        self.assertEqual(found['callback', 'on_item'], ('project', 4, False, 'project = []'))
+        self.assertEqual(found['foreign-object', 'work.o'], ('project', 0, False, 'project = []'))
+        self.assertEqual(found['link-library', 'c'], ('project', 0, False, 'project = []'))
+        text = render(report, self.root)
+        self.assertIn('project  --link-library c  linked  not allowed: project = []', text)
+        self.assertIn('project  app/main.crk:3  export twice  needs no permission', text)
+        self.assertTrue(text.endswith(f'2 unsafe, 4 extern, 1 export, 4 not allowed; [permissions]: {self.config}'))
 
 
 if __name__ == '__main__':
