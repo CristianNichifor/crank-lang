@@ -91,6 +91,9 @@ def alone(path):
     return "ok"
 
 
+from crank_lang.frontend.lockfile import lock_command
+
+
 class ModuleStoreTests(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
@@ -263,6 +266,7 @@ class ModuleStoreTests(unittest.TestCase):
         self.write("crank.toml", "[collections]\nlib = \"lib\"\n[permissions]\nproject = [\"clock\"]\nlib = []\n")
         (self.folder / "lib").mkdir()
         self.write("lib/work.crk", "pub error Error { include task.Error }\npub fn work(cancel: task.Cancel) -> Error!void { try task.check(cancel) }\n")
+        self.assertEqual(lock_command(self.folder, out=lambda line: None), 0)  # lib is read only under a crank.lock (E802)
         deadline = "time.cancel_after(tasks, time.monotonic(host), time.from_nanos(1000))"
         for line in (deadline, ""):
             self.write("main.crk", "import \"lib:work\"\nfn main(host: Host) -> work.Error!void {\n"
@@ -277,6 +281,7 @@ class ModuleStoreTests(unittest.TestCase):
         self.write("crank.toml", "[collections]\nlib = \"lib\"\n[permissions]\nproject = [\"clock\"]\nlib = []\n")
         (self.folder / "lib").mkdir()
         self.write("lib/work.crk", "pub error Error { include task.Error }\npub fn work() -> Error!void {}\n")
+        self.assertEqual(lock_command(self.folder, out=lambda line: None), 0)  # lib is read only under a crank.lock (E802)
         self.write("main.crk", "import \"lib:work\"\nfn main(host: Host) -> work.Error!void {\n"
                    "    try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {\n"
                    "        time.cancel_after(tasks, time.monotonic(host), time.from_nanos(1000))\n        let cancel = task.cancel_token(tasks)\n"
@@ -343,6 +348,7 @@ class ModuleStoreTests(unittest.TestCase):
         self.write("crank.toml", '[collections]\nlib = "lib"\n[permissions]\nproject = []\n')
         (self.folder / "lib").mkdir()
         self.write("lib/loud.crk", "pub fn act() { print(1) }\n")
+        self.assertEqual(lock_command(self.folder, out=lambda line: None), 0)  # lib is read only under a crank.lock (E802)
         for body, code in (("fn main() { }\ntest \"loud\" { loud.act() }\n", "E410"), ("fn main() { }\nfn idle() { loud.act() }\n", None),
                            ("fn main() { }\ntest \"mine\" { print(1) }\n", None)):
             with self.subTest(body):
