@@ -99,6 +99,26 @@ export fn write_be(comptime T: Type, data: mut []u8, at: usize, value: T) { stor
 pub type Split { data: []u8, separator: u8 }
 pub type Part { start: usize, end: usize }
 
+/// Example:
+///
+/// ```crk test
+/// import "core:bytes"
+///
+/// fn main() {
+///     let line: []u8 = "left,middle,right"
+///     let fields = bytes.split(line, ',')
+///     for field in fields { print(field.len) }
+///     print(bytes.starts_with(line, "left"), bytes.ends_with(line, "left"))
+///     print(bytes.read_le(u16, [3]u8 {1, 2, 3}, 1))
+/// }
+/// ```
+/// ```text
+/// 4
+/// 6
+/// 5
+/// true false
+/// 770
+/// ```
 export fn split(data: []u8, separator: u8) -> Split { return Split { data, separator } }
 
 impl iter.Iter for Split {
