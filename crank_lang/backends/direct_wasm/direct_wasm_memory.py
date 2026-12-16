@@ -329,6 +329,10 @@ def try_only_bindings(fn):
         walk(statement, False)
     return seen - other
 
+# The reads that build a whole Error!Buffer(u8) at the address they are given.
+READ_ALL_INTRINSICS = {"read_stdin", "allocator_read_stdin", "allocator_read_file"}
+
+
 class MemoryEmitter(FunctionEmitter):
     def __init__(self, backend, fn):
         self.backend, self.fn = backend, fn
@@ -882,6 +886,11 @@ class MemoryEmitter(FunctionEmitter):
             if name == "fail":
                 code, tag = self.capture(self.error_code(node), Ty("u32"))
                 return code + self.ires_finish(b"", local_get(tag))
+            if (ty.elem == VOID and node.attrs["resolved"] == ty and not node.attrs.get("indirect")
+                    and name in self.backend.internal_results):
+                # The flag of the callee is the flag of this function: no result is built to read it from.
+                code, failed = self.capture(self.raw_result(node), Ty("i32"))
+                return code + self.ires_finish(b"", local_get(failed))
         layout = self.layout(ty)
         code, result = self.capture(self.expression_as(node, ty), Ty("u32"))
         part, failed = self.capture(local_get(result) + load(Ty("i32"), layout.offset("failed")), Ty("i32"))
@@ -1647,6 +1656,11 @@ class MemoryEmitter(FunctionEmitter):
         if ty.name != "slice" and node.attrs["resolved"] == ty and not self.owns(ty):
             # The caller's fresh result slot is not reachable from this frame.
             return self.write_into(destination, node, ty)
+        if node.kind == "call" and node.attrs["resolved"] == ty and not node.attrs.get("indirect"):
+            if self.backend.ir.call_parts(node)[0] in READ_ALL_INTRINSICS:
+                # The read builds its result where it is told to, so nothing is copied or cleared.
+                from crank_lang.backends.direct_wasm.direct_wasm_io import emit_io
+                return emit_io(self, node, into=destination) + OP["drop"]
         return self.transfer(destination, node, ty)
 
     def emit_expr(self, n):

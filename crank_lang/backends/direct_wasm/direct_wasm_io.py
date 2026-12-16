@@ -522,7 +522,8 @@ def emit_read_all(emitter, name, node, args, result, ty):
     return code + OP["end"] + result
 
 
-def emit_io(emitter, node):
+def emit_io(emitter, node, into=None):
+    """into: where a read of READ_ALL_INTRINSICS builds its result, instead of a slot of this frame."""
     backend = emitter.backend
     name, args = backend.ir.call_parts(node)
     if name == "__time_monotonic_ns":
@@ -538,7 +539,7 @@ def emit_io(emitter, node):
     if name in HOST_FILE_INTRINSICS:
         return emit_file(emitter, name, args)
     ty = node.attrs["resolved"]
-    result = emitter.slot(ty)
+    result = emitter.slot(ty) if into is None else into
     if name == "read_stdin":
         return emitter.zero(result, ty) + result + emitter.slot(Ty("u8")) + call(backend.read_all[read_key(name, node, args)]) + result
     if name in {"allocator_read_stdin", "allocator_read_file"}:
