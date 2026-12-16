@@ -89,6 +89,8 @@ SINGLE_CALL_INLINE_NODES = 120
 NATIVE_HEADER_INLINE_LINES = 200
 # The C stack of a Clang Wasm module. wasm-ld would give 64 KiB.
 CLANG_WASM_STACK_BYTES = 1 << 20
+def wasm_stack_report():
+    return (Path(__file__).parents[3] / "runtime/c/c_wasm_stack_report.h").read_text()
 C_IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 # What C exports and records need of stddef.h and stdint.h: a freestanding unit includes no header (E721).
 FREESTANDING_C_TYPES = "\n".join([
@@ -300,6 +302,8 @@ class CBackend(NativeBoundsFacts):
     trap_reports = False
     # A native library with C exports: it reports in --release too, and its host may take the report.
     trap_hook = release_reports = False
+    # A hosted release Clang Wasm module: trap_report tells an exhausted stack and nothing else.
+    wasm_stack_report = False
     source_folder, source_collections = None, ()
     # A hosted Linux executable, or a test, names a stack overflow (c_stack_watch.h), also in --release.
     watch_stack = False
@@ -3040,6 +3044,12 @@ class CBackend(NativeBoundsFacts):
             marker = "/* Runtime identity namespace;"
             if marker not in header: raise ValueError("c_runtime.h has no place for c_trap_report.h")
             report = (Path(__file__).parents[3] / "runtime/c/c_trap_report.h").read_text()
+            report = report.replace("/* c_wasm_stack_report.h */\n", wasm_stack_report(), 1)
+            header = header.replace(marker, report + marker, 1)
+        elif self.wasm_stack_report:
+            marker = "/* Runtime identity namespace;"
+            if marker not in header: raise ValueError("c_runtime.h has no place for c_wasm_stack_report.h")
+            report = f"#ifdef __wasm__\n#define UNI_WASM_STACK_REPORT_ONLY 1\n{wasm_stack_report()}#endif\n"
             header = header.replace(marker, report + marker, 1)
         if self.watch_stack: header = "#define UNI_WATCH_STACK 1\n" + header
         if self.arena_enabled:
@@ -3410,6 +3420,8 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
     # freestanding object has no stderr.
     if trap_reports is None:
         trap_reports = (not optimize or emitter.release_reports) and profile == "hosted" and not no_trap
+    emitter.wasm_stack_report = (optimize and not trap_reports and profile == "hosted" and not no_trap
+                                 and not emit and target in {"wasm", "both"})
     if trap_reports:
         emitter.report_traps()
         # C for another build system and release code name no place for a debugger.
@@ -3926,8 +3938,9 @@ def _build_artifacts(emitter, source, manifest, compiler, output, target, optimi
         # An exact page count (--wasm-memory-pages) keeps the default: 2 pages must still link.
         stack_bytes = CLANG_WASM_STACK_BYTES if wasm_memory_pages is None else WASM_PAGE_BYTES
         wasm_command.extend([f"-Wl,-z,stack-size={stack_bytes}", f"-DUNI_WASM_STACK_BYTES={stack_bytes}"])
-        if emitter.trap_reports and not emitter.release_reports:
-            # crank_trap_report tells an exhausted stack by its place at address 0.
+        if emitter.wasm_stack_report or emitter.trap_reports and not emitter.release_reports:
+            # crank_trap_report tells an exhausted stack by its place at address 0. Behind
+            # the data, where wasm-ld puts it, a deep stack would first overwrite the data.
             wasm_command.append("-Wl,--stack-first")
         if emitter.region_only and wasm_memory_pages is None:
             wasm_command.append("-Wl,--no-growable-memory")

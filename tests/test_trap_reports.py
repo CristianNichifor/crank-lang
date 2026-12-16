@@ -158,6 +158,17 @@ class TrapReportTests(unittest.TestCase):
                 self.assertEqual((run.returncode, run.stdout, run.stderr), (0, b"231\n", b""))
 
     @unittest.skipUnless(shutil.which("node"), "Node required for Wasm")
+    def test_release_clang_wasm_stack_overflow_is_r011(self):
+        # Frames of 800 bytes fill the C stack in linear memory long before the engine's.
+        source = self.directory / "wide.crk"
+        source.write_text(WIDE_ARGUMENTS.replace("b[7] = a[7] + n", "b[7] = n % 5")
+                          .replace("+ b[3]", "% 7 + b[3]").replace("deep(a, 20)", "deep(a, 100000000)"))
+        output = self.directory / "release"
+        build(checked(source), output, target="wasm", optimize=True)
+        run = command([*WASM_CALL, output, "__run"])
+        self.assertEqual((run.returncode, run.stdout, run.stderr), (1, b"", b"error[R011]: Stack overflow\n"))
+
+    @unittest.skipUnless(shutil.which("node"), "Node required for Wasm")
     def test_engine_stack_exhaustion_is_r011(self):
         # No frame in linear memory: only the engine's own stack can run out.
         from crank_lang.backends.direct_wasm.wasm_binary import Module, call
@@ -226,10 +237,15 @@ console.log(JSON.stringify([lines, exports.at(1), exports.trap_report(), plain.a
         source = self.directory / "quiet.crk"
         source.write_text("export extern \"C\" fn half(n: i32) -> i32 { return 8 / n }\n")
         output = self.directory / "quiet"
-        for options in ({"optimize": True}, {"profile": "freestanding"}):
+        for options in ({"profile": "freestanding"}, {"profile": "freestanding", "optimize": True}):
             with self.subTest(backend="clang", **options):
                 build(checked(source), output, target="wasm", **options)
                 self.assertNotIn(b"trap_report", (output / "module.wasm").read_bytes())
+        # A hosted release module reports an exhausted stack and names no source.
+        build(checked(source), output, target="wasm", optimize=True)
+        binary = (output / "module.wasm").read_bytes()
+        self.assertIn(b"trap_report", binary)
+        self.assertNotIn(b"quiet.crk", binary)
         for options in ({}, {"profile": "freestanding", "trap_reports": True}):
             with self.subTest(backend="direct", **options):
                 build_direct(checked(source), output, **options)
