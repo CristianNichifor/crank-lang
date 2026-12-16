@@ -101,7 +101,12 @@ class NativeBoundsFacts:
 
     def stepped_facts(self, n):
         """Facts that still hold after `n` when it is `i += k` or `i -= k`."""
-        return facts_rules.stepped_facts(n, self.proven, getattr(self, "address_taken", ()))
+        address_taken = getattr(self, "address_taken", ())
+        stepped = facts_rules.stepped_facts(n, self.proven, address_taken)
+        if self.stable_views and self.proven:
+            stepped = stepped | facts_rules.guarded_step_facts(n, self.proven, self.stable_views, self.remaining_views,
+                                                               address_taken)
+        return stepped
 
     def drop_written_facts(self, n):
         """Forget facts whose index `n` may write; returns the facts kept."""

@@ -692,6 +692,39 @@ def stepped_facts(n, proven, address_taken):
     return frozenset(facts)
 
 
+def guarded_step_facts(n, proven, views, remaining, address_taken):
+    """Facts on `i` after `if c { i += k }`: no else, the step the only statement, `c` only reading `i`.
+
+    Before it `i + b < len`. When `c` is false `i` is as it was. When it is
+    true its guard may give `i + g < len`, so after the checked step
+    `i + (max(b, g) - k) < len`. Either way `i + min(b, max(b, g) - k) < len`."""
+    body = n.attrs.get("body") or ()
+    if n.kind != "if" or n.attrs.get("match_scope") or n.attrs.get("else") or len(body) != 1 or not proven:
+        return frozenset()
+    step = body[0]
+    if not (step.kind == "assign" and step.value == "+=" and step.children[0].kind == "name"):
+        return frozenset()
+    target, amount = step.children
+    key = index_key(target)
+    if (key is None or isinstance(key, tuple) or key in address_taken or amount.kind != "literal"
+            or type(amount.value) is not int or amount.value < 0):
+        return frozenset()
+    condition = n.children[0]
+    if may_write_wide(condition, key):
+        return frozenset()
+    guard = bound_facts(condition, views, remaining)
+    result = set()
+    for fact in proven:
+        if len(fact) != 3 or isinstance(fact[0], tuple) or fact[1] != key:
+            continue
+        inside = max([fact[2]] + [found[2] for found in guard
+                                  if len(found) == 3 and found[0] == fact[0] and found[1] == key])
+        after = min(fact[2], inside - amount.value)
+        if after >= -1:
+            result.add((fact[0], key, after))
+    return frozenset(result)
+
+
 def branch_facts(statement, views, remaining, holds):
     """Facts for the then-branch (holds) or else-branch of the if `statement`."""
     condition = statement.children[0]

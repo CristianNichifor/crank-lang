@@ -15,7 +15,7 @@ from crank_lang.ir.bounds_facts import (bound_facts, remaining_alias, sure_index
                           may_write_index, view_index_proven, array_index_proven, exact_step,
                           stepped_facts, branch_facts, facts_after_statement,
                           call_result_facts, callee_result_bounds, call_index_proven, fact_survives, fact_written,
-                          length_fact, sum_fact, copy_facts, floor_fact, descriptor_untouched, loop_invariant_facts)
+                          length_fact, sum_fact, copy_facts, floor_fact, guarded_step_facts, descriptor_untouched, loop_invariant_facts)
 from crank_lang.backends.shared.backend_sequence import plan_call, Parameter, StepKind
 from crank_lang.integer_types import INTEGER_TYPES, UNSIGNED_INTEGERS
 from crank_lang.backends.direct_wasm.wasm_abi import SCALARS, is_aggregate, value_type, signature, align, STACK_BOTTOM, STACK_TOP, ALIGNMENT
@@ -2750,6 +2750,8 @@ class MemoryEmitter(FunctionEmitter):
         self.exact_step = n if n.attrs.get("range_step") or exact_step(n, self.proven) else None
         entry = self.proven
         stepped = stepped_facts(n, self.proven, self.fact_blockers)
+        if self.slice_fields and self.proven:
+            stepped = stepped | guarded_step_facts(n, self.proven, self.slice_fields, self.remaining, self.fact_blockers)
         outer_sure, outer_learned = self.__dict__.get("sure_indexes", set()), self.__dict__.get("learned", set())
         self.sure_indexes = sure_indexes(n)
         self.learned = set()
