@@ -162,6 +162,16 @@ fn main() {}
         self.assertEqual(vm.run('probe'), Result(2))
         self.assertEqual(vm.live, 0)
 
+    def test_view_record_is_refused_where_the_pool_is_named(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp, 'main.crk')
+            path.write_text('import "core:pool"\ntype Sl { s: []u8 }\n'
+                            'fn count(p: ref pool.Pool(Sl)) -> usize { return pool.len(p) }\nfn main() {}\n')
+            with self.assertRaises(Fault) as caught: checked(path)
+        found = caught.exception.diagnostic
+        self.assertEqual((found.code, found.token.line), ('E713', 3))
+        self.assertIn('field items of Pool(Sl)', found.message)
+
     def test_handle_fields_are_private(self):
         path = ROOT / 'tests/reject/pool-handle-fields-private.crk'
         with self.assertRaises(Fault) as caught:

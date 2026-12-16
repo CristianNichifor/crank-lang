@@ -3172,7 +3172,15 @@ class Checker(ViewTypes):
                     if f.attrs["type"].name in ALLOCATOR_TYPES:
                         self.fail("E172", "Arena cannot be stored in a record, enum or context", f)
                     if f.attrs["type"].name in {"void","Type"}: self.fail("E103", "Fields must have runtime value types", f)
-                except Fault as e: self.diagnostics.append(e.diagnostic)
+                except Fault as e:
+                    # A field of a generic type from another file went wrong for these arguments:
+                    # the mistake is where the type was applied, not in that file.
+                    site = self.data.sites.get(n.value)
+                    found = e.diagnostic
+                    if site is not None and site.token.file != found.token.file:
+                        found = Diagnostic(found.code, f"{found.message} (field {f.value} of {n.attrs.get('display_name', n.value)})",
+                                           site.token, found.hint)
+                    self.diagnostics.append(found)
         visited, visiting = set(), set()
         def record_children(name):
             for f in self.records[name].children:
