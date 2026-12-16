@@ -73,7 +73,7 @@ class BuildFactsTests(unittest.TestCase):
                 (folder / "source" / file).write_text(text)
             _, checker, diagnostics, _ = compile_path(folder / "source" / "main.crk")
             self.assertEqual(diagnostics, [])
-            artifacts, _ = build_direct(checker, folder / "out")
+            artifacts, _ = build_direct(checker, folder / "out", build_facts=True)
             self.assertIn(folder / "out" / BUILD_FACTS, artifacts)
             found.append(folder / "out")
         first, second = found
@@ -87,6 +87,19 @@ class BuildFactsTests(unittest.TestCase):
         self.assertFalse([name for name in facts["inputs"] if name.startswith("runtime:")])
         self.assertEqual(set(facts["outputs"]), {"module.wasm", "module.json", "module.ir.json"})
         self.assertEqual(facts["outputs"]["module.wasm"], digest_file(first / "module.wasm"))
+
+    def test_a_build_writes_facts_only_when_asked(self):
+        from crank_lang.backends.direct_wasm.direct_wasm import build as build_direct
+        (self.root / "main.crk").write_text(FILES["main.crk"])
+        (self.root / "part.crk").write_text(FILES["part.crk"])
+        _, checker, diagnostics, _ = compile_path(self.root / "main.crk")
+        self.assertEqual(diagnostics, [])
+        output = self.root / "out"
+        build_direct(checker, output, build_facts=True)
+        self.assertTrue((output / BUILD_FACTS).is_file())
+        artifacts, _ = build_direct(checker, output)
+        self.assertNotIn(output / BUILD_FACTS, artifacts)
+        self.assertFalse((output / BUILD_FACTS).exists())  # a stale record of another build is gone
 
     def test_a_static_library_writes_the_same_bytes_in_two_folders(self):
         library = {"main.crk": 'export extern "C" fn four(n: i32) -> i32 { return n + n + n + n }\n'}

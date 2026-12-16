@@ -3461,8 +3461,11 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
           profile="hosted", wasm_memory_pages=None, native_lto="none",
           foreign_objects=(), source_inputs=None, _owned_lowering=False, target_cpu=None,
           foreign_headers=(), foreign_bitcode=(), no_trap=False, memory_limit=None, wasi=False,
-          trap_reports=None, link_libraries=(), emit=None, hardening=None, component=False):
+          trap_reports=None, link_libraries=(), emit=None, hardening=None, component=False, build_facts=None):
     """Compile a checked program into output; returns the files written and the export manifest.
+
+    build_facts writes build.json; by default a release (optimize) build writes it and
+    a debug build does not, since its evidence is for the program that is shipped.
 
     emit="c" writes module.c, module.h and the dependency file module.d, and runs no C
     compiler: the build system that asked compiles them (docs/guides/calling-crank.md).
@@ -3615,7 +3618,11 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
         dependencies = dependency_file(output, ["module.c", "module.h"] if emit else [STATIC_LIBRARY],
                                        source_inputs or token_paths)
     output = Path(output).resolve()
+    if build_facts is None: build_facts = optimize
     def with_build_facts(artifacts):
+        if not build_facts:
+            (output / "build.json").unlink(missing_ok=True)  # left by an earlier build that asked
+            return artifacts
         read = source_inputs or {path: None for path in sorted(token_paths) if Path(path).is_file()}
         return _with_build_facts(emitter, output, artifacts, read)
     if emit:
@@ -3714,7 +3721,7 @@ def _with_build_facts(emitter, output, artifacts, sources):
 
 def _build_emitted_native(emitter, source, manifest, output, *, native_artifact,
                           optimize, native_lto, source_inputs, validate_runtime,
-                          target_cpu=None, input_roots=(None, ())):
+                          target_cpu=None, input_roots=(None, ()), build_facts=False):
     """Publish a session-produced C emission through a staged hosted-native build.
 
     This private path is called only by CEmissionSession while it still owns the
@@ -3773,6 +3780,9 @@ def _build_emitted_native(emitter, source, manifest, output, *, native_artifact,
         # publication. Compilation/link failures leave the destination intact.
         publish_cache(staging, output)
         artifacts = [artifact.replace(output / artifact.name) for artifact in staged]
+    if not build_facts:
+        (output / "build.json").unlink(missing_ok=True)
+        return artifacts, native_objects_reused
     return _with_build_facts(emitter, output, artifacts, source_inputs), native_objects_reused
 
 

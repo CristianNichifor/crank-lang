@@ -669,7 +669,7 @@ measure different costs.
   the folder of the root file, or as `core:bytes.crk`.
 - `module.layouts.json`: internal native64/wasm32 sizes, alignments, and field offsets.
 - `module.c`: inspectable generated C.
-- `build.json`: the facts of a build. A Wasm build records, under `wasm`, the Clang command
+- `build.json`: the facts of a build, written by `--release` or `--build-facts`. A Wasm build records, under `wasm`, the Clang command
   with its wasm-ld options, or the options of the Direct backend. A hosted native build records the compiler (`git describe`), the Clang
   version, host and target, the compile command and each link command with the hardening
   record, and the SHA-256 of every source module read (`core:` and `base:` included) and

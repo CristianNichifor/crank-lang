@@ -104,9 +104,11 @@ class SessionNativeBuildTests(unittest.TestCase):
                 assert str(root) not in (output / 'module.ir.json').read_text()
                 return found
 
-            first = facts(session.build(source, output, native_artifact='exe'))
+            first = facts(session.build(source, output, native_artifact='exe', build_facts=True))
             source.write_text('fn main()->i32 { return 8 }')
-            second = facts(session.build(source, output, native_artifact='exe'))
+            second = facts(session.build(source, output, native_artifact='exe', build_facts=True))
+            session.build(source, output, native_artifact='exe')
+            assert not (output / 'build.json').exists()  # a debug build asks for none
             assert first['inputs']['main.crk'] != second['inputs']['main.crk']
             assert first['outputs']['program'] != second['outputs']['program']
             assert first['compile'] == second['compile']

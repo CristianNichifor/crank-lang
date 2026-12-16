@@ -462,6 +462,8 @@ def run_command(folders):
     s.add_argument("--foreign-bitcode", action="append", default=[], metavar="PATH",
                    help="Link a trusted LLVM bitcode .bc built by the same Clang (repeatable; needs --native-lto)")
     s.add_argument("--release", action="store_true", help="Optimize: Clang -O3 native, -O2 Wasm, instead of -O0")
+    s.add_argument("--build-facts", action="store_true",
+                   help="Write build.json, the facts of the build, also without --release (which writes it)")
     s.add_argument("--threads", type=int, metavar="N", default=0,
                    help="Native only: the threads of task.parallel(host), the caller's included; without it every task runs on the caller")
     s.add_argument("--target-cpu", metavar="NAME",
@@ -711,7 +713,8 @@ def run_command(folders):
                                      wasm_memory_pages=args.wasm_memory_pages, memory_limit=args.memory_limit,
                                      fuse_try_push=args.wasm_fuse_try_push is not False,
                                      _owned_lowering=True, no_trap=args.no_trap, wasi=args.wasi, recompile=recompile,
-                                     trap_reports=not args.release, component=args.component, line_table=args.line_table)
+                                     trap_reports=not args.release, component=args.component, line_table=args.line_table,
+                                     build_facts=args.release or args.build_facts)
             else:
                 from crank_lang.backends.c import backend
                 from crank_lang.backends.c.backend import build
@@ -724,7 +727,8 @@ def run_command(folders):
                                      _owned_lowering=True, target_cpu=args.target_cpu, wasi=args.wasi,
                                      foreign_headers=args.foreign_header, no_trap=args.no_trap,
                                      foreign_bitcode=args.foreign_bitcode, link_libraries=args.link_library, emit=args.emit,
-                                     memory_limit=getattr(args, "memory_limit", None), component=args.component)
+                                     memory_limit=getattr(args, "memory_limit", None), component=args.component,
+                                     build_facts=args.release or args.build_facts)
             for path in artifacts: print(path)
             return 0
         cached = None
