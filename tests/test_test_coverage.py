@@ -104,6 +104,14 @@ class CoverageTests(unittest.TestCase):
         self.assertEqual(sum(line.startswith("coverage: ") for line in out.splitlines()), 1)
         self.assertIn("coverage: 6/10 lines (60.0%)", out)
 
+    @unittest.skipUnless(shutil.which("clang") and shutil.which("node"), "Clang and Node required")
+    def test_all_backends_json_carries_the_report_and_every_backend(self):
+        status, out, _ = crank_test("--coverage", "--backend", "all", "--json")
+        result = json.loads(out)
+        self.assertEqual((status, result["ok"], result["failed"]), (0, True, []))
+        self.assertEqual((result["coverage"]["covered"], result["coverage"]["lines"]), (6, 10))
+        self.assertTrue(any("native" in line for line in result["output"]), result["output"])
+
     def test_ranges_join_runs(self):
         self.assertEqual(ranges([3, 4, 5, 9]), "3-5, 9")
 

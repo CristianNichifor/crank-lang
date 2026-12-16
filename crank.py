@@ -752,13 +752,17 @@ def run_command(folders):
                 status = subprocess.run([*cmd,*program_args],timeout=30,preexec_fn=no_core_dump).returncode
                 # A native trap ends the program by a signal; the command answers 1, as for the interpreter and Wasm.
                 return 1 if status < 0 else status
-            def show(text, end="\n"): print(text, end=end, flush=True)
+            # Under --json the lines of the compiled backends join the interpreter's result instead of the terminal.
+            as_json, heard = selected == "all" and args.json, []
+            def show(text, end="\n"):
+                if as_json: heard.append(text + end)
+                else: print(text, end=end, flush=True)
             def show_error(text, end="\n"): print(text, end=end, file=sys.stderr, flush=True)
             failed, status = [], 0
             if selected=="all":
                 result=evaluate(source,"test",args.file,args.steps,(ast,checker,diagnostics),
                                 memory_limit=args.memory_limit,test_filter=args.filter,coverage=args.coverage)
-                status=display(result,failures=False)
+                status=result.get("exit_code",0 if result["ok"] else 1) if as_json else display(result,failures=False)
                 failed+=result.get("failed",())
             elif selection: show(selection)
             elif not chosen: show(f"no tests: {args.file} declares no test blocks")
@@ -772,7 +776,11 @@ def run_command(folders):
                     if e.diagnostic.code != "W001": raise
                     show(f"SKIP [direct-wasm] {e.diagnostic.render(source,args.file).splitlines()[0]}")
                 else: failed+=run_compiled("direct-wasm",folder/"direct-wasm",manifest,chosen,show,show_error)
-            show_failures(failed)
+            if as_json:
+                result["output"] += "".join(heard).splitlines()
+                result["failed"], result["ok"] = failed, not (failed or status)
+                print(json.dumps(result))
+            else: show_failures(failed)
             return 1 if failed or status else 0
         result = evaluate(source, args.command, args.file, args.steps, (ast,checker,diagnostics), sys.stdin.buffer.read,
                           memory_limit=getattr(args, "memory_limit", None), test_filter=getattr(args, "filter", None), program_args=program_args,
