@@ -188,6 +188,11 @@ test "wrong" {{ assert(1 == 2) }}
         status, output = crank_docs(path)
         self.assertEqual(status, 1)
         self.assertIn(f"{path}:10:", output)
+        path.write_text(path.read_text().replace("twice(true)", "twice(21)").replace("return x * 2", "return x * true"))
+        status, output = crank_docs(path)
+        self.assertEqual(status, 1)
+        self.assertIn(f"{path}:5:", output)
+        self.assertNotIn("math.crk:", output)
 
     def test_crank_test_of_a_module_runs_its_doc_examples(self):
         path = self.document(f"/// {FENCE}crk test\n/// fn main() {{ print(1) }} // output: 1\n/// {FENCE}\nfn one() -> i32 {{ return 1 }}\n\n"

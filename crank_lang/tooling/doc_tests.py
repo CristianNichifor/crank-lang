@@ -103,7 +103,8 @@ def _examples(file, numbered):
                 parts.append([header[1], offset + 1, []])
             else: parts[-1][2].append(text)
         name, offset, root = parts[-1]
-        others = tuple((other, "\n".join(lines) + "\n") for other, _, lines in parts[:-1])
+        # Every file keeps its line numbers from the document.
+        others = tuple((other, "\n" * (numbered[start - 1][0] + at) + "\n".join(lines) + "\n") for other, at, lines in parts[:-1])
         found.append(Example(str(file), numbered[start - 1][0] + 1 + offset, "\n".join(root) + "\n",
                              "no-run" not in info, expected, stdin, name, others))
     return found
@@ -136,6 +137,13 @@ def files(paths):
     return found
 
 
+def _in_document(text, example, folder):
+    """The text with the files of the example named as the document."""
+    for name in (example.name, *(name for name, _ in example.others)):
+        text = text.replace(str(folder / Path(name).name), example.file)
+    return text
+
+
 def _same(printed, expected):
     clean = lambda text: [line.rstrip() for line in text.strip("\n").splitlines()]
     return clean(printed) == clean(expected)
@@ -166,7 +174,7 @@ def failure(example, evaluate, compile_path, steps=200_000, backend="interpreter
         for action in example.actions:
             try: ast, checker, diagnostics, _ = compile_path(path)
             except Fault as fault:
-                return f"{action} failed\n{fault.diagnostic.render(padded, example.file)}".replace(str(path), example.file).rstrip()
+                return _in_document(f"{action} failed\n{fault.diagnostic.render(padded, example.file)}", example, path.parent).rstrip()
             checker.testing = action == "test"
             result = evaluate(padded, action, str(path), steps, (ast, checker, diagnostics),
                               io.BytesIO(example.stdin or b"").read, test_filter=None)
@@ -175,14 +183,14 @@ def failure(example, evaluate, compile_path, steps=200_000, backend="interpreter
                 # A failed test's line already holds its diagnostic.
                 reasons = [line.strip() for line in result.get("failed", ())] or result["diagnostics"]
                 detail = "\n".join([*reasons, *([printed] if printed and action == "run" else [])])
-                return f"{action} failed\n{detail}".replace(str(path), example.file).rstrip()
+                return _in_document(f"{action} failed\n{detail}", example, path.parent).rstrip()
             if action == "run" and example.expected is not None and not _same(printed, example.expected):
                 return f"output differs\n--- expected\n{example.expected.strip()}\n--- printed\n{printed.strip()}"
         for action in example.actions:
             if action == "check" or backend == "interpreter": continue
             for compiled in (BACKENDS[1:] if backend == "all" and action == "run" else [backend]):
                 ok, printed = _compiled(example, action, path, compiled)
-                if not ok: return f"{action} failed [{compiled}]\n{printed}".replace(str(path), example.file).rstrip()
+                if not ok: return _in_document(f"{action} failed [{compiled}]\n{printed}", example, path.parent).rstrip()
                 if action == "run" and example.expected is not None and not _same(printed, example.expected):
                     return f"output differs [{compiled}]\n--- expected\n{example.expected.strip()}\n--- printed\n{printed.strip()}"
     return None
