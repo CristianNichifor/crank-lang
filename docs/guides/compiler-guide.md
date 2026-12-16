@@ -404,16 +404,17 @@ fn describe(message: Message) -> i32 {
 ```
 
 Construct values with `Message.Empty`, `Message.Count(42)`, or
-`Message.Bytes(move buffer_value)`. Every variant needs exactly one match arm.
-Unit patterns omit parentheses; payload patterns bind an immutable local, or use
-`Message.Bytes(_)` to discard the payload with automatic cleanup.
+`Message.Bytes(move buffer_value)`. Every variant is named in exactly one match
+arm. Unit patterns omit parentheses, and one arm may name several of them:
+`Message.Empty, Message.Done { ... }`. Payload patterns bind an immutable local,
+or use `Message.Bytes(_)` to discard the payload with automatic cleanup.
 
 Enums copy when all their payload types are plain values. If any variant contains
 an owner, the entire enum is move-only, including its unit variants. `match move`
 consumes a named owning enum and transfers its active payload into the arm. Nested
 matches handle nested enums. Equality compares the variant and its active payload.
-`match borrow place` inspects a stable enum without consuming it. Wildcard arms,
-guards and match expressions remain unsupported.
+`match borrow place` inspects a stable enum without consuming it. A final `_`
+arm covers the variants not named; guards and match expressions remain unsupported.
 `print` rejects enums and other aggregates containing an error union (`E193`),
 regardless of the active variant. Match and handle the error before printing its
 supported payload. Structural equality has no general constant-cost guarantee.
