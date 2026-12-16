@@ -1,0 +1,22 @@
+// Tasks read a scalar through ref captures while the caller reads it; the caller writes it once they are joined.
+import "base:mem"
+
+error Error { include task.Error, include mem.Error }
+
+fn apply(f: ref fn(i64) -> i64, n: i64) -> i64 { mut s: i64 = 0 for i in 0..n { s += f(i) % 7 } return s }
+
+fn work(executor: task.Executor) -> Error!void {
+    mut n: i64 = 1
+    try task_scope tasks = task.scope(executor, task.Policy.join_all) {
+        let a = try spawn tasks, apply(fn [ref n](x) { return n }, 1000)
+        let b = try spawn tasks, apply(fn [ref n](x) { return n + 1 }, 1000)
+        print(n)
+        let first = try task.join(move a)
+        let second = try task.join(move b)
+        n = 3
+        print("joined", first, second, n)
+    }
+    n += 1
+    print(n)
+}
+fn main(host: Host) { work(task.parallel(host)) catch |e| print(error_message(e)) }

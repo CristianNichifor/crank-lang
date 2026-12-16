@@ -34,6 +34,7 @@ HIDDEN = ROOT / "tests" / "pass" / "task-hidden-calls.crk"
 NESTED = ROOT / "tests" / "pass" / "task-nested.crk"
 NESTED_BESIDE = ROOT / "tests" / "pass" / "task-nested-beside.crk"
 SPLIT = ROOT / "tests" / "pass" / "views-split-mut.crk"
+SCALAR_REF = ROOT / "tests" / "pass" / "task-closure-scalar-ref.crk"
 DROP_OUTPUT = ROOT / "tests" / "pass" / "task-drop-output.crk"
 SPAWN_ERRORS = {"spawn-argument-type.crk": ("E103", ":13:40:"), "spawn-argument-count.crk": ("E108", ":13:39:")}
 REJECTS = sorted((ROOT / "tests" / "reject").glob("task-*.crk"))
@@ -240,6 +241,10 @@ fn main(host: Host) {
         self.agree(SPLIT, ["[1, 1, 2, 2, 3, 3, 4, 4]"])
         self.assertEqual(self.batches(SPLIT), [2, 2])
         self.race_free(SPLIT)
+
+    def test_a_scalar_read_through_ref_captures_is_free_again_after_the_joins(self):
+        self.agree(SCALAR_REF, ["1", "joined 1000 2000 3", "4"])
+        self.race_free(SCALAR_REF)
 
     def test_tasks_that_only_read_the_same_storage_stay_together(self):
         self.assertEqual(self.batches(VIEWS), [1] * 8 + [2, 3, 4])
