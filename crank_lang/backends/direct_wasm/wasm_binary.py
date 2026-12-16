@@ -244,6 +244,8 @@ class Module:
         self._function_names = {}
         self._local_names = {}
         self._places = {}
+        # {function: [(offset in its body, file, line)]}, from define_function().
+        self._lines = {}
 
     def set_debug_data(self, function_names, local_names=None, places=None):
         """Names for the "name" section and places for "crank.places".
@@ -258,7 +260,8 @@ class Module:
         self._local_names = {index: dict(names) for index, names in (local_names or {}).items() if names}
         self._places = dict(places or {})
 
-    def _debug_sections(self):
+    def _debug_sections(self, starts):
+        """starts is {function: offset of its body in the module}."""
         def text(value):
             raw = value.encode('utf-8', 'replace')
             return _u32(len(raw)) + raw
@@ -269,6 +272,22 @@ class Module:
         data = b''
         if self._places:
             data += custom('crank.places', name_map(self._places))
+        if self._lines:
+            # Engines report a trap as an offset in the module. Each entry is
+            # (offset minus the previous one, file + 1, line), in offset order;
+            # the start of every body is an entry with file 0, "no line", so a
+            # function without lines does not take those of the one before.
+            files, entries = {}, {}
+            for index in sorted(starts):
+                entries[starts[index]] = (0, 0)
+                for offset, file, line in self._lines.get(index, ()):
+                    entries[starts[index] + offset] = (files.setdefault(file, len(files)) + 1, line)
+            rows, previous = [], 0
+            for offset in sorted(entries):
+                file, line = entries[offset]
+                rows.append(_u32(offset - previous) + _u32(file) + _u32(line))
+                previous = offset
+            data += custom('crank.lines', _vector([text(file) for file in files]) + _vector(rows))
         payload = b''
         if self._function_names:
             body = name_map(self._function_names)
@@ -374,7 +393,9 @@ class Module:
         params, result = self._signatures[self._functions[self._index(index) or index]]
         return len(params), int(result is not None)
 
-    def define_function(self, index: int, locals: tuple[str, ...], code: bytes):
+    def define_function(self, index: int, locals: tuple[str, ...], code: bytes, lines=()):
+        """lines is [(offset in code, file, line)]: the source line of the
+        statement whose code starts at each offset, for "crank.lines"."""
         self._index(index)
         if index < len(self._imports):
             raise ValueError(f'Cannot define imported function {index}')
@@ -396,6 +417,8 @@ class Module:
                 groups.append((1, ty))
         declarations = _vector([_u32(count) + _type(ty) for count, ty in groups])
         self._bodies[index] = declarations + code + OP['end']
+        if lines:
+            self._lines[index] = [(len(declarations) + offset, file, line) for offset, file, line in lines]
 
     def remove_functions(self, dead) -> dict[int, int]:
         """Drop defined functions no remaining code calls; return {old: new} for the rest.
@@ -410,7 +433,7 @@ class Module:
                 raise ValueError(f'Cannot remove function {index}')
         if not dead:
             return {index: index for index in range(len(self._functions))}
-        mapping, kept = {}, []
+        mapping, kept, lines = {}, [], {}
         for index, signature in enumerate(self._functions):
             if index not in dead:
                 mapping[index] = len(kept)
@@ -432,14 +455,23 @@ class Module:
             for _ in range(_read_uleb(body, 0)[0] * 2 + 1):
                 position = _read_uleb(body, position)[1]
             parts = [body[:position]]
+            # A renumbered call may change size, which moves the lines after it.
+            starts, moved, old, new = {}, [], position, position
+            for offset, file, line in self._lines.get(index, ()):
+                starts.setdefault(offset, []).append((file, line))
             for op, immediate, raw in decode(body[position:-1]):
+                moved.extend((new, file, line) for file, line in starts.get(old, ()))
+                old += len(raw)
                 if op == CALL:
                     if immediate in dead:
                         raise ValueError(f'Function {index} calls removed function {immediate}')
                     raw = OP['call'] + _u32(mapping[immediate])
                 parts.append(raw)
+                new += len(raw)
             bodies[mapping[index]] = b''.join(parts) + OP['end']
-        self._functions, self._bodies = kept, bodies
+            if moved:
+                lines[mapping[index]] = moved
+        self._functions, self._bodies, self._lines = kept, bodies, lines
         for attribute in ('_function_names', '_local_names', '_places'):
             setattr(self, attribute, {mapping[index]: value for index, value in getattr(self, attribute).items()
                                       if index in mapping})
@@ -550,13 +582,20 @@ class Module:
         if self._passive is not None:
             # memory.init needs the segment count before the code section.
             data += _section(12, _u32(len(self._data) + 1))
+        starts = {}
         if len(self._functions) > first_defined:
-            data += _section(10, _vector([_u32(len(self._bodies[i])) + self._bodies[i]
-                                         for i in range(first_defined, len(self._functions))]))
+            bodies = [self._bodies[i] for i in range(first_defined, len(self._functions))]
+            payload = _vector([_u32(len(body)) + body for body in bodies])
+            at = len(data) + 1 + len(_u32(len(payload))) + len(_u32(len(bodies)))
+            for index, body in enumerate(bodies, first_defined):
+                at += len(_u32(len(body)))
+                starts[index] = at
+                at += len(body)
+            data += _section(10, payload)
         if self._data or self._passive is not None:
             segments = [b'\x00' + const(offset, 'i32') + OP['end']
                         + _u32(len(contents)) + contents for offset, contents in self._data]
             if self._passive is not None:
                 segments.append(b'\x01' + _u32(len(self._passive)) + self._passive)
             data += _section(11, _vector(segments))
-        return data + self._debug_sections()
+        return data + self._debug_sections(starts)

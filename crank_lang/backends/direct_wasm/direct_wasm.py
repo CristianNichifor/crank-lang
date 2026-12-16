@@ -80,6 +80,8 @@ class FloatFormatterRequired(Exception):
 # Where a failed check copies its report: the words below STACK_BOTTOM, which
 # nothing else uses. A WASI build puts its iovec in front.
 TRAP_TEXT, TRAP_TEXT_BYTES = 16, 1000
+# The high half of the i64 constant that marks a source line (line_mark()).
+LINE_MARK = 0x43524B4C << 32
 
 
 class DirectWasmBackend:
@@ -189,6 +191,7 @@ class DirectWasmBackend:
         self.trap_texts = {}
         self.trap_pool = bytearray()
         self.trap_function = self.trap_global = None
+        self.line_ids = {}
 
     internal_results = internal_result_ids = frozenset()
     # Source file of the compiled-in core/format_float, once generate() knows it.
@@ -643,7 +646,7 @@ class DirectWasmBackend:
             code, cells = promote_frame_cells(forward_frame_cells(fold_offsets(function.code)),
                                               len(function.params) + len(function.locals),
                                               self.module.function_arity)
-            self.module.define_function(index, tuple(function.locals) + cells, thread_width_chains(reuse_checked_byte_loads(tee_pairs(drop_masked_range_checks(mask_tests(flatten_or(forward_loads(merge_frames(code)))))))))
+            self.define_language_function(index, tuple(function.locals) + cells, thread_width_chains(reuse_checked_byte_loads(tee_pairs(drop_masked_range_checks(mask_tests(flatten_or(forward_loads(merge_frames(code)))))))))
         if self.ir.exports:
             from crank_lang.backends.direct_wasm.wasm_c_exports import define_c_exports
             define_c_exports(self)
@@ -685,6 +688,38 @@ class DirectWasmBackend:
         if self.trap_reports:
             self.set_debug_data()
         return self.module.encode(), self.manifest
+
+    def line_mark(self, n):
+        """Debug modules: an instruction pair in front of a statement that does
+        nothing and names its line. It passes through inlining and the
+        rewrites of the code, and define_language_function() takes it out."""
+        token = getattr(n, "token", None)
+        if not self.trap_reports or token is None or not token.line: return b""
+        key = (report_path(token.file or "<source>"), token.line)
+        return const(LINE_MARK | self.line_ids.setdefault(key, len(self.line_ids)), "i64") + OP["drop"]
+
+    def define_language_function(self, index, locals_, code):
+        if not self.line_ids:
+            return self.module.define_function(index, locals_, code)
+        from crank_lang.backends.direct_wasm.wasm_code import decode
+        texts = list(self.line_ids)
+        instructions = decode(code)
+        parts, lines, position, i = [], [], 0, 0
+        while i < len(instructions):
+            op, _, raw = instructions[i]
+            if op == 0x42 and i + 1 < len(instructions) and instructions[i + 1][2] == OP["drop"]:
+                value, shift = 0, 0
+                for byte in raw[1:]:
+                    value |= (byte & 127) << shift
+                    shift += 7
+                if value >> 32 == LINE_MARK >> 32 and value & 0xffffffff < len(texts):
+                    lines.append((position, *texts[value & 0xffffffff]))
+                    i += 2
+                    continue
+            parts.append(raw)
+            position += len(raw)
+            i += 1
+        self.module.define_function(index, locals_, b"".join(parts), lines=lines)
 
     def place(self, fn):
         """Where a function is declared, as a trap report names it."""
@@ -1358,7 +1393,7 @@ class FunctionEmitter:
         ranges = dict(self.__dict__.setdefault("slot_ranges", {}))
         code = b""
         for n in body:
-            code += self.statement(n)
+            code += self.backend.line_mark(n) + self.statement(n)
             self.learn_range(n)
         self.env = previous
         self.slot_ranges = ranges
