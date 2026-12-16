@@ -2606,13 +2606,14 @@ pointer operation below is **E212** on every other target, with or without an
 for what the header itself declares: `extern "C" fn` for functions,
 `extern "C" type` with fields for tagged structs, an opaque handle for a struct
 with no definition, `type name = T` for typedefs, and `const` for enum
-constants and for the header's own macros that are one number. Every C pointer
+constants and for the header's own macros that are one integer. Every C pointer
 becomes `NullablePtr` or `NullableMutPtr`. It is a tool run by hand: no build
 runs it, and its output is ordinary source that is committed.
 
 - What has no Crank form is left out and named, in a `// skipped NAME: reason`
   line and on stderr: unions, bit fields, structs with no tag, variable
-  arguments, `static` and `inline` functions, `long double`, `char` by
+  arguments, `static` and `inline` functions, macros that are a floating-point
+  number (a constant is never a float, E705), `long double`, `char` by
   value, arrays with no length, and each function that needs one of them.
   Only a 64-bit Linux target is read; another is an error.
 - The output starts with a provenance comment: the header's path and SHA-256,

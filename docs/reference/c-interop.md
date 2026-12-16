@@ -287,7 +287,7 @@ changes.
 | `struct` with no definition, or one from an included header behind a pointer | `extern "C" type Name;` (opaque handle) |
 | `typedef` of a number, pointer or function pointer | `type name = T` |
 | `enum` constant | `const NAME: u32 = value` (`i32` when a value is negative) |
-| `#define NAME` of the header itself that is one number | `const NAME: i32 = value` (`u32`, `i64`, `u64`, `f64` or `f32` by value and suffix) |
+| `#define NAME` of the header itself that is one integer | `const NAME: i32 = value` (`u32`, `i64` or `u64` by value and suffix); a floating-point one is skipped, since a constant is never a float (E705) |
 | `T *`, `const T *` | `NullableMutPtr(T)`, `NullablePtr(T)`: a header does not say that a pointer is never null |
 | `void *`, `char *` | pointer to `c.Opaque`, `c.Char` |
 | `R (*)(A)` | `CFn(fn(A) -> R)` |
