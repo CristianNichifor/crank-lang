@@ -531,7 +531,7 @@ class CBackend(NativeBoundsFacts):
         if cap: params.append(f"{self.ctype(Ty(cap))} *u_context __attribute__((unused))")
         linkage = "" if fn.value in self.external_functions else "static inline __attribute__((unused)) "
         if linkage and self.grows_storage(fn): linkage += "__attribute__((noinline)) "
-        elif linkage and self.small_fallible_leaf(fn):
+        elif linkage and (self.small_fallible_leaf(fn) or self.recursion_leaf(fn)):
             # Inlined, the caller's try tests the callee's own failure
             # condition, and no status word or error slot is written.
             linkage = ALWAYS_INLINE + "__attribute__((unused)) "
@@ -793,6 +793,41 @@ class CBackend(NativeBoundsFacts):
     def calls_growth(ir, fn):
         from crank_lang.semantics.arena_provenance import walk
         return any(n.kind == "call" and ir.call_parts(n)[0] == "buffer_grow" for n in walk(fn))
+    RECURSION_LEAF_NODES = 96
+    def recursion_leaf(self, fn):
+        """A fallible leaf that only functions in a call cycle call, with a mid-sized body.
+
+        Clang leaves such a callee out of line in a recursive descent parser, so
+        each json string and literal paid a call, a frame and a reload of the
+        caller's registers: 3% of json's cycles (ThinLTO, aligned jumps). A
+        leaf may call loop-free functions that call nothing (byte tests)."""
+        from crank_lang.semantics.arena_provenance import walk
+        if fn.attrs["return"].name != "error": return False
+        nodes = list(walk(fn))
+        if len(nodes) > self.RECURSION_LEAF_NODES: return False
+        for n in nodes:
+            if n.kind != "call" or self.ir.call_parts(n)[0] not in self.ir.functions: continue
+            callee = self.ir.functions[self.ir.call_parts(n)[0]]
+            if any(item.kind in {"while", "for"} or item.kind == "call" and self.ir.call_parts(item)[0] in self.ir.functions
+                   for item in walk(callee)):
+                return False
+        callers = self.function_callers().get(fn.value)
+        return bool(callers) and all(self.cycle_member(name) for name in callers)
+    def function_callers(self):
+        """Callee name -> names of the functions whose bodies call it."""
+        if "_function_callers" not in self.__dict__:
+            from crank_lang.semantics.arena_provenance import walk
+            found = {}
+            for caller in self.ir.functions.values():
+                for n in walk(caller):
+                    if n.kind == "call" and self.ir.call_parts(n)[0] in self.ir.functions:
+                        found.setdefault(self.ir.call_parts(n)[0], set()).add(caller.value)
+            self._function_callers = found
+        return self._function_callers
+    def cycle_member(self, name):
+        cache = self.__dict__.setdefault("_cycle_member", {})
+        if name not in cache: cache[name] = self.reaches_itself(self.ir.functions[name])
+        return cache[name]
     SMALL_LEAF_NODES = 32
     def small_fallible_leaf(self, fn):
         """A fallible function calling no program function, with a small body."""
