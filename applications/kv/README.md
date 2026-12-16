@@ -101,6 +101,18 @@ Cachegrind job counts the instructions of both on a batch of 100,000 lines
 (`scripts/bench_cachegrind.py`); the write and the sync are calls of the system, which
 it does not count.
 
+A first count on one laptop, one run each on that batch (10,000 keys in the store): 83,054,798
+user-space instructions for the Crank release build and 67,437,961 for the C port, 1.23
+times as many. Both gave the same output and left the same store. The counter of the
+processor gave it, through `tools/icount.c`, not Cachegrind:
+
+```sh
+python3 scripts/bench_cachegrind.py build --tree . --out OUT --workloads kv
+clang -O2 tools/icount.c -o icount
+mkdir run && cp OUT/kv/files/s.kv run && cd run
+../icount count.txt ../OUT/kv/unified-release/program s.kv batch < ../OUT/kv/input > /dev/null
+```
+
 ## What it may do
 
 | Guard | What it stops |
