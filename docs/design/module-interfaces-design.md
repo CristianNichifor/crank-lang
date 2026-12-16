@@ -1,6 +1,6 @@
 # Module interfaces: check a module against its imports' interfaces (design)
 
-Status: proposal, 2026-12-13; slices A, B, C and the first part of D are built. The direction is approved (language direction plan, item 8);
+Status: proposal, 2026-12-13; slices A, B, C, E and most of D are built. The direction is approved (language direction plan, item 8);
 section 11 is open. Line numbers and measurements are for commit 624983f1.
 
 **Recommendation.** Write one interface per module: the checked declarations plus the
@@ -163,7 +163,7 @@ written under a temporary name, then renamed. Deleting the directory is always s
 | Every question to an interface goes through one function that records it | a forgotten dependency |
 | Keys hold content, never times or sizes | a stale file with a fresh date |
 | A failed module writes nothing | an error hidden by an older success |
-| `--verify-cache` recomputes every hit and compares; a difference is a compiler error naming the module and the fact | a wrong key that the first guards missed |
+| `--cache verify` recomputes every hit and compares; a difference is a compiler error naming the module and the fact | a wrong key that the first guards missed |
 
 This makes a wrong reuse impossible only as far as the recording is complete, so it is also tested:
 
@@ -173,7 +173,7 @@ This makes a wrong reuse impossible only as far as the recording is complete, so
 | One edit per fact | for every row of section 3, an edit that changes only that fact. An importer that uses it must be rechecked; one that does not must be skipped |
 | Removed-guard test | drop one fact group from the hash; the random test must fail. This shows that the test can find the fault |
 | Damage | cut, altered and swapped cache files, two builds at once: a miss, never a wrong result |
-| Whole corpus | tests/pass and tests/reject: module by module equals whole program; one CI job per batch with `--verify-cache` |
+| Whole corpus | tests/pass and tests/reject: module by module equals whole program; one CI job per batch with `--cache verify` |
 
 ## 7. Passes that need the whole program
 
@@ -221,7 +221,7 @@ Sizes are estimates in lines of Python, without tests.
 | B (done) | Names from module paths, and the common C header split per unit (below) | a new import in main compiles only main's C unit and the new module; counts in the programs gate do not rise. All emitted C changes once | 150 to 250 |
 | C | Interface writer and `crank api`, no reuse | golden text for five core modules; the one-edit-per-fact tests on hashes; hash stable under reordering and comments. Report how often past commits to core/ changed inferred facts | 500 to 700 |
 | D (first part done) | Check a module against interfaces, in one process | same diagnostics as today on tests/pass and tests/reject; the checker cannot reach a foreign tree | 900 to 1,300 |
-| E | Store on disk for `crank check` | body edit in the 42-module project: 1 module parsed and checked; signature edit: 2; random edit test; `--verify-cache` | 300 to 450 |
+| E (done) | Store on disk for `crank check` | body edit in the 42-module project: 1 module parsed and checked; signature edit: 2; random edit test; `--cache verify` | 300 to 450 |
 | F | Lowering and analyses per module, instances stored | same IR as a clean build; body edit lowers 1 module | 800 to 1,200 |
 | G | C per module, program step | same C as a clean build; body edit emits 1 module; remove the three sessions | 500 to 700 |
 | H | Direct Wasm bodies; language server on the store | same Wasm; an edit in the editor checks one module and stale users | 400 to 600 |
@@ -288,15 +288,16 @@ The sample is small and recent: the language changed too much to read more. Most
 `core:` is generic, so its edits count as changed bodies.
 
 **What slice D has so far.** `crank_lang/incremental/module_store.py` checks one module at a time
-in one process. No command uses it yet; slice E puts it on disk and behind `crank check`.
+in one process. Slice E puts it on disk and behind `crank check`.
 
 - A unit is the module's own tree and the declarations it can reach in the interfaces of its
   imports. A function of another module has no body there, only facts: `ProgramIR.imported`.
 - The store answers only "no fault", with the warnings of each module. After any fault it runs the
   ordinary check, so the message of a fault never comes from the new path. The tests compare the
   first fault all the same.
-- A module keeps its number for the life of the store. That is enough for one process; on
-  disk, slice E must write the stable names.
+- A module keeps its number for the life of the store.
+- A module with a file per target is checked whole: its files are compared with each other, and
+  `crank check` checks such a program for each target.
 - A module makes its digests only when a module that it used has been checked again. The first check
   therefore makes none. It took 5% more instructions than the ordinary check for `log_summary` (22
   modules) and for the generated program of 42 modules; with eager digests and second runs of the
@@ -316,6 +317,36 @@ in one process. No command uses it yet; slice E puts it on disk and behind `cran
   `[permissions]` table in which one module has `time.cancel_after` and another `task.check`, which then
   reads the clock.
 - These programs are still checked whole: C declarations and `own fn`. They are the rest of slice D.
+
+**What slice E found.** `crank check --cache on` keeps the checked modules of a program in
+`.crank-cache/` beside its entry file (`crank_lang/incremental/module_cache.py`).
+
+- One option is the only switch. `off` is the default and the ordinary check. `on` uses the files.
+  `verify` does both and fails if the answers differ, or if a stored fact is not the one that a
+  fresh check finds; it names the module and the fact group.
+- There is one folder for each entry file, not one set of files for each module and key. The numbers
+  of modules belong to the folder, so the files need no stable names. Two programs share nothing.
+- Each module is one JSON file named by the digest of its content, and `index.json` starts with its
+  own digest. A file that is missing, cut, altered or written by another compiler is a miss, and
+  everything is checked again. Files are read in parts, only when a check asks for them.
+- Nothing is stored for a program with a fault or one that is checked whole, so these cost a little more
+  than without the cache.
+- With `--json`, `--explain-generics` or `--target` the option has no effect.
+
+In the generated program of 42 modules a body edit parses and checks 1 module, and an edit of a
+signature and its caller 2.
+
+User instructions of the command, in millions, with the bytecode of the compiler already cached
+(measured on `feat/check-cache` before the port to dev, not measured again):
+
+| Check | `log_summary`, 22 modules | generated program, 42 modules |
+| --- | ---: | ---: |
+| `--cache off` | 4,050 | 7,570 |
+| `on`, first check | 4,460 | 8,065 |
+| `on`, nothing changed | 467 | 504 |
+| `on`, body edit in the main file | 1,890 | 606 |
+| `on`, body edit in one import | 600 | 705 |
+| `on`, edit of a generic body that 40 modules copy | | 7,988 |
 
 Each slice lands alone. D is the risky one: if it cannot match today's diagnostics, stop after C.
 
@@ -337,4 +368,4 @@ A limit: unattributed work, native dependencies and link took about 0.9 s here. 
 | Q2 | May an inferred fact change break an importer without a warning at the function itself? | Yes inside a project, with the note of section 4. Libraries guard themselves with `crank api --check`. Written origins stay a later option |
 | Q3 | May slice B change every emitted C name once? | Yes, as one commit with instruction counts. Exported symbols do not change |
 | Q4 | Keep the in-memory sessions after slice G? | No. Two reuse systems double the risk; remove them when the store passes their tests |
-| Q5 | Is the cache on by default? | For `crank check` after E, when the random test and `--verify-cache` have passed in CI for two batches. `--no-cache` stays |
+| Q5 | Is the cache on by default? | For `crank check` after E, when the random test and `--cache verify` have passed in CI for two batches. Until then the default is `--cache off`, which stays afterwards |
