@@ -450,10 +450,13 @@ fn main() {}
 
     def refusing(self, source, expected, names, turns):
         """Runs probe once for each turn, refusing that turn's call of the named builtins."""
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / 'refused.crk'
-            path.write_text(source)
-            ir = checked(path)
+        if isinstance(source, Path):
+            ir = checked(source)
+        else:
+            with tempfile.TemporaryDirectory() as directory:
+                path = Path(directory) / 'refused.crk'
+                path.write_text(source)
+                ir = checked(path)
         for turn in range(1, turns + 1):
             vm = Interpreter(ir)
             real_call, seen = vm.call, 0
@@ -503,6 +506,10 @@ fn main() {}
             export extern "C" fn probe() -> i32 { return work() catch -1 }
             fn main() {}
         ''', 6, {'buffer_push'}, 6)
+
+    def test_graph_model_refused_push_keeps_index_and_arrays_equal(self):
+        # The probe sits beside a link to applications/, which its import is relative to.
+        self.refusing(ROOT / 'tests/fixtures/graph-model-refused/probe.crk', 43, {'buffer_push'}, 18)
 
     def test_pop_never_shrinks_capacity(self):
         # The rehash move-phase proof relies on this on every engine.
