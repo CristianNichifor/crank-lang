@@ -50,6 +50,36 @@ class IntConvertTests(unittest.TestCase):
                                             capture_output=True, text=True, check=True, timeout=600)
                     self.assertEqual(result.stdout.splitlines()[:len(expected)], expected)
 
+    def test_a_type_parameter_is_a_target_or_a_source(self):
+        text = '''import "core:number"
+fn narrow(comptime T: Type, x: i64) -> number.Error!T { return try int.convert(T, x) }
+fn show(comptime T: Type, x: i64) {
+    let v = int.convert(T, x) catch |e| { print(error_name(e)) return }
+    print(v)
+}
+fn widen(comptime S: Type, x: S) -> number.Error!u16 { return int.convert(u16, x) }
+fn main() {
+    show(u8, 255)
+    show(u8, 256)
+    show(i16, -32769)
+    show(u64, -1)
+    show(usize, 7)
+    print(narrow(i8, -128) catch 1, narrow(i8, 128) catch 1)
+    let small: i8 = -1
+    let big: u64 = 65535
+    print(widen(i8, small) catch 9, widen(u64, big) catch 9, widen(u64, big + 1) catch 9)
+}
+'''
+        expected = ['255', 'Error.Overflow', 'Error.Overflow', 'Error.Overflow', '7', '-128 1', '9 65535 9']
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / 'generic.crk'
+            source.write_text(text)
+            for backend in ('interpreter', 'native', 'wasm', 'direct-wasm'):
+                with self.subTest(backend=backend):
+                    result = subprocess.run([sys.executable, str(ROOT / 'crank'), 'run', '--backend', backend, str(source)],
+                                            capture_output=True, text=True, check=True, timeout=300)
+                    self.assertEqual(result.stdout.splitlines()[:len(expected)], expected)
+
     def test_rejects_what_is_not_an_integer(self):
         cases = {'int.convert(f64, 1)': 'E380', 'int.convert(u8, 1.5)': 'E380', 'int.convert(bool, 1)': 'E380',
                  'int.convert(u8, true)': 'E380', 'int.convert(1, 1)': 'E380', 'int.convert(u8)': 'E108'}
