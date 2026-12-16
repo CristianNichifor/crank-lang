@@ -1,0 +1,5 @@
+// expect: E382
+fn main() {
+    let x: u8 = ~0 + 1
+    print(x)
+}

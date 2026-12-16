@@ -191,7 +191,7 @@ fn value(data: []u8, s: mut Stats, depth: u64) -> Error!void {
 
 fn run() -> Error!i32 using IO {
     mut heap = system_allocator()
-    let data = try read_stdin(mut heap)
+    let data = try io.read_all(mut heap)
     mut s = Stats {pos: 0, objects: 0, arrays: 0, strings: 0, chars: 0, numbers: 0, sum: 0,
         literals: 0, depth: 0}
     skip(data, mut s)

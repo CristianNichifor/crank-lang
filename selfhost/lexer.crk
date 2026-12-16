@@ -100,17 +100,22 @@ export fn lex(source: []u8) -> LexerError!owned_list.List(Token) {
             kind = 5
             while pos < source.len and ident_continue(source[pos]) { pos += 1 }
         } else {
-            // Longest two-character operators precede their one-byte forms.
-            if has(source, pos, 45, 62) or has(source, pos, 61, 61) or
+            // Longer operators precede their one-byte forms.
+            if (has(source, pos, 60, 60) or has(source, pos, 62, 62)) and pos + 2 < source.len and source[pos + 2] == 61 {
+                kind = 6
+                pos += 3
+            } else if has(source, pos, 45, 62) or has(source, pos, 61, 61) or
             has(source, pos, 33, 61) or has(source, pos, 60, 61) or
             has(source, pos, 62, 61) or has(source, pos, 43, 61) or
             has(source, pos, 45, 61) or has(source, pos, 42, 61) or
-            has(source, pos, 47, 61) or has(source, pos, 60, 60) or
+            has(source, pos, 47, 61) or has(source, pos, 37, 61) or
+            has(source, pos, 38, 61) or has(source, pos, 124, 61) or
+            has(source, pos, 94, 61) or has(source, pos, 60, 60) or
             has(source, pos, 62, 62) or has(source, pos, 46, 46) {
                 kind = 6
                 pos += 2
             } else {
-                // One-byte operators: ! % & ( ) * + , - . / : ; < = > [ ] ^ { | }
+                // One-byte operators: ! % & ( ) * + , - . / : ; < = > [ ] ^ { | } ~
                 match byte {
                     33 { kind = 6 }
                     37..=38 { kind = 6 }
@@ -118,7 +123,7 @@ export fn lex(source: []u8) -> LexerError!owned_list.List(Token) {
                     58..=62 { kind = 6 }
                     91 { kind = 6 }
                     93..=94 { kind = 6 }
-                    123..=125 { kind = 6 }
+                    123..=126 { kind = 6 }
                     _ {}
                 }
                 pos += 1

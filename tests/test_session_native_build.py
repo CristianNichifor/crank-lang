@@ -228,7 +228,9 @@ class SessionNativeBuildTests(unittest.TestCase):
                 assert warm.body_hits == 1 and warm.eligible_bodies_emitted == 0
                 emitted = session.emit(source)
                 assert emitted.body_hits == 1 and emitted.eligible_bodies_emitted == 0
-                assert emitted.source == (output / 'module.c').read_text()
+                # Only the build watches the stack (backend.build does the same).
+                built = (output / 'module.c').read_text()
+                assert emitted.source == built.replace('#define UNI_WATCH_STACK 1\\n', '', 1).replace('UNI_WATCH_MAIN(0); ', '', 1)
                 captures.assert_not_called()
 
             previous_entries = session._functions._entries

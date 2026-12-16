@@ -11,6 +11,7 @@ import "core:map"
 import "core:option"
 import "core:path"
 import "log:checksum"
+import "log:record"
 import "project:commands"
 import "project:store" as stores
 
@@ -31,6 +32,8 @@ error Failure {
 }
 
 const OUTPUT_BYTES: usize = 65536
+// One value on its way from the file to the output, and what the arena takes for it.
+const SCRATCH_BYTES: usize = record.LONGEST_VALUE + 4096
 
 type Output { held: Buffer(u8) }
 
@@ -61,7 +64,9 @@ fn complain(host: ref core_host.Host, line: u64, why: str) -> Failure!void {
     return try io.write_stream(host.stderr, "\n")
 }
 
-// The name of the lock file of a store.
+// The name of the lock file of a store. The lock ends by defer and not by a Drop
+// type: a record cannot hold the ref DirCap that deleting needs (E172,
+// tests/reject/capability-drop-guard.crk), and drop gets nothing but the value.
 fn lock_name(name: []u8) -> Failure!path.Path {
     mut space = system_allocator()
     mut text = try buffer_reserve(u8, mut space, name.len + 5)
@@ -83,14 +88,19 @@ fn read_store(host: ref core_host.Host, at: ref path.Path, command: ref commands
     let tables = checksum.new_tables()
     mut file = try dir.open_read(host.files, at)
     defer fs.discard(move file)
-    let store = try stores.scan(tables, mut file)
+    mut store = try stores.scan(tables, mut file)
     if store.damaged { fail Failure.Damaged }
     mut heap = system_allocator()
     mut output = Output { held: try buffer_reserve(u8, mut heap, 0) }
     match borrow command {
-        commands.Command.Get { key } { try say_value(store, mut file, key, mut output) }
+        commands.Command.Get { key } {
+            mut scratch = try arena(mut heap, SCRATCH_BYTES)
+            try say_value(store, mut file, mut scratch, key, mut output)
+        }
         _ {
-            let all = try stores.keys(move store)
+            let room = stores.key_room(mut store)
+            mut space = try arena(mut heap, stores.room_bytes(room))
+            let all = try stores.keys(move store, room, mut space)
             for number in 0..stores.count(all) {
                 try buffer_append(mut output.held, stores.name(all, number))
                 try buffer_append(mut output.held, "\n")
@@ -101,8 +111,8 @@ fn read_store(host: ref core_host.Host, at: ref path.Path, command: ref commands
     return flush(host, mut output)
 }
 
-fn say_value(store: ref stores.Store, file: mut core_host.FileCap, key: []u8, output: mut Output) -> Failure!void {
-    if !try stores.get(store, mut file, key, mut output.held) { fail Failure.NoSuchKey }
+fn say_value(store: ref stores.Store, file: mut core_host.FileCap, space: mut Allocator, key: []u8, output: mut Output) -> Failure!void {
+    if !try stores.get(store, mut file, mut space, key, mut output.held) { fail Failure.NoSuchKey }
     try buffer_append(mut output.held, "\n")
 }
 
@@ -142,7 +152,13 @@ fn write_once(host: ref core_host.Host, at: ref path.Path, command: ref commands
     }
     mut missing: u64 = 0
     match borrow command {
-        commands.Command.Compact { try stores.compact(move store, mut file, host.files, at) }
+        commands.Command.Compact {
+            let room = stores.key_room(mut store)
+            mut heap = system_allocator()
+            mut space = try arena(mut heap, stores.room_bytes(room))
+            let all = try stores.keys(move store, room, mut space)
+            try stores.compact(all, mut file, host.files, at)
+        }
         commands.Command.Batch { missing = try batch(host, at, mut store, mut file, tables) }
         commands.Command.Set { key, value } {
             mut end = try dir.append(host.files, at)
@@ -183,13 +199,15 @@ fn batch(host: ref core_host.Host, at: ref path.Path, store: mut stores.Store, f
     mut end = try dir.append(host.files, at)
     defer fs.discard(move end)
     mut output = Output { held: try buffer_reserve(u8, mut space, OUTPUT_BYTES) }
+    // Each get reads its value into scratch, which is empty again after the line.
+    mut scratch = try arena(mut space, SCRATCH_BYTES)
     mut missing: u64 = 0
     mut number: u64 = 0
     mut start: usize = 0
     while start < input.len {
         let stop = option.unwrap_or(bytes.index_of_from(input, 10, start), input.len)
         number += 1
-        let found = run_line(input[start..stop], mut store, mut file, mut end, tables, mut output) catch |why| {
+        let found = run_line(input[start..stop], mut store, mut file, mut end, tables, mut scratch, mut output) catch |why| {
             try finish(mut store, mut end)
             try flush(host, mut output)
             try complain(host, number, error_message(why))
@@ -200,6 +218,7 @@ fn batch(host: ref core_host.Host, at: ref path.Path, store: mut stores.Store, f
             try complain(host, number, error_message(Failure.NoSuchKey))
         }
         if output.held.len >= OUTPUT_BYTES { try flush(host, mut output) }
+        arena_reset(mut scratch)
         start = stop + 1
     }
     try finish(mut store, mut end)
@@ -208,10 +227,10 @@ fn batch(host: ref core_host.Host, at: ref path.Path, store: mut stores.Store, f
 }
 
 fn run_line(line: []u8, store: mut stores.Store, file: mut core_host.FileCap, end: mut core_host.FileCap, tables: ref checksum.Tables,
-    output: mut Output) -> Failure!bool {
+    space: mut Allocator, output: mut Output) -> Failure!bool {
     match try commands.from_line(line) {
         commands.Command.Get { key } {
-            if !try stores.get(store, mut file, key, mut output.held) { return false }
+            if !try stores.get(store, mut file, mut space, key, mut output.held) { return false }
             try buffer_append(mut output.held, "\n")
         }
         commands.Command.Set { key, value } { try stores.set(mut store, tables, mut end, key, value) }

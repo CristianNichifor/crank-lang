@@ -7,6 +7,8 @@ E!T local, an explicit join moves it, and the closing brace tries the
 unjoined handles in spawn order. A program that uses none of the forms never
 reaches this module.
 """
+from copy import deepcopy
+
 from crank_lang.frontend.closures import is_ref_fn_param
 from crank_lang.frontend.error_handlers import _bundled_module
 from crank_lang.frontend.frontend import BOOL, NUMBERS, NUMERIC_INTRINSICS, TASK_CANCEL, TASK_EXECUTOR, TIME_CLOCK, Fault, Node, Ty, is_host
@@ -195,6 +197,7 @@ class _Scope:
         self.observed = False  # a cancel token reads the flag, so the last spawn updates it too
         self.parallel = []  # handles a native threaded build may run on a pool worker, not yet waited for
         self.last_parallel = False
+        self.on_caller = None  # why the last spawn does not go to the pool
         self.executor = None  # the local that holds the executor; None for task.sequential(), which never uses the pool
         self.batch_estimate = 1  # pooled spawns expected in the current run of consecutive spawns
         self.requests = False  # the body calls task.request_cancel(this scope), so the flag exists from the first line
@@ -219,10 +222,24 @@ class _Scope:
         return name == self.name or name in self.handles or (self.outer is not None and self.outer.owns(name))
 
 
+def _opens_scope(function):
+    pending = list(function.children)
+    while pending:
+        node = pending.pop()
+        if node.kind == "task_scope": return True
+        pending.extend(node.children)
+        for inner in _nested(node): pending.extend(inner)
+    return False
+
+
 class _Rewriter:
     def __init__(self, program):
         self.program = program
         self.functions = {n.value: n for n in program.children if n.kind == "fn"}
+        self.methods = {}  # name of a trait method -> its bodies: the type that picks one is not known yet
+        for name, function in self.functions.items():
+            if "trait_impl" in function.attrs: self.methods.setdefault(name.rsplit("__", 1)[-1], []).append(function)
+        self.written = {}  # a function with a scope, as it was before this pass rewrote it
         self.wrappers = {}
         self.count = 0
         self.tasks = 0
@@ -233,6 +250,8 @@ class _Rewriter:
         self.live_deadlines = _sets_deadline(program)  # task.check reads the clock only when some scope can arm a deadline
 
     def run(self):
+        for declaration in self.functions.values():
+            if _opens_scope(declaration): self.written[declaration.value] = deepcopy(declaration)
         for declaration in list(self.program.children):
             if declaration.kind in {"fn", "test"} and declaration.children:
                 self.statements(declaration.children, None, True)
@@ -308,6 +327,7 @@ class _Rewriter:
                 self.tasks += 1
                 scope.numbers[statement.value] = self.tasks
                 statement.children[0].attrs["task_spawn"] = (statement.value, self.tasks)  # semantics/task_loans.py
+                if scope.on_caller is not None: statement.attrs["on_caller"] = scope.on_caller  # semantics/task_report.py
                 if scope.parallel and any(_can_fail(argument) for argument in call.children[1:]):
                     statement.attrs["task_wait"] = scope.parallel  # an argument that fails leaves the block before they ran
                     scope.parallel = []
@@ -754,8 +774,13 @@ class _Rewriter:
         elif probed: mode = "checked" if checked else "plain"
         else: mode = ("tracked_checked" if checked else "tracked") if updates else "checked" if checked else "plain"
         token = call.token
-        scope.last_parallel = (scope.executor is not None and mode == "plain" and not updates and self.parallel_safe(callee, call)
-                               and not self.small(callee, call, scope.batch_estimate))
+        if scope.executor is None: reason = "the scope has the executor task.sequential()"
+        elif checked: reason = "a task before it can fail or cancel the scope, and then it does not run"
+        elif mode != "plain" or updates: reason = "when it fails, a later task does not run"
+        else: reason = self.why_on_caller(callee, call)
+        if reason is None and self.small(callee, call, scope.batch_estimate): reason = "it is so short that the pool costs more than it"
+        scope.last_parallel = reason is None
+        scope.on_caller = reason
         if mode == "plain" and fallible: target = call
         else:
             error = self.task_error(callee.attrs["return"], callee.value, token, checked)
@@ -768,69 +793,20 @@ class _Rewriter:
         if not probed: return target, None
         return target, (False, True) if value_type.name == "bool" or signalled else (0, 1)
 
-    def parallel_safe(self, callee, call):
-        """Whether this spawn may run on a pool worker with the result the sequential executor gives.
+    def why_on_caller(self, callee, call):
+        """Why this spawn may not run on a pool worker, or None when a worker gives the result of the sequential executor.
 
         An argument is copied into the task frame: a scalar, a read-only view or ref, an owned
         value given as `move name` (the frame becomes its only owner), the address of a mut
         argument or capture (semantics/task_loans.py gives it to one task), or a ref fn argument.
         Every such task runs, also after another one failed, so what it writes is the same on
-        every schedule. The callee and every function it reaches makes no
-        observable effect (task_safe_body); it may allocate from the system heap and return any
-        value, which moves out of the frame when the batch is waited for."""
-        if callee.attrs.get("using"): return False
+        every schedule. A result of any type moves out of the frame when the batch is waited for.
+        What the task does is decided on the lowered program (semantics/drop_calls.py)."""
         for param, argument in zip(callee.attrs["params"], call.children[1:]):
-            if param.attrs["comptime"]: return False
             if param.attrs["mutable"]: continue
-            if is_ref_fn_param(param):
-                if not self.closure_safe(argument): return False
-            elif _owned(param.attrs["type"]) and not param.attrs.get("readonly") and not _moved_name(argument):
-                return False
-        return self.task_safe(callee, set())
-
-    def closure_safe(self, argument):
-        """A ref fn argument a pool task may call: a named task-safe function, or a closure literal
-        whose body is task-safe."""
-        if argument.kind == "name":
-            function = self.functions.get(argument.value)
-            return function is not None and self.task_safe(function, set())
-        if argument.kind != "closure": return False
-        return self.task_safe_body(argument.children, set(), set())
-
-    def task_safe(self, function, seen):
-        if function.value in seen: return True
-        seen.add(function.value)
-        if function.attrs.get("using") or function.attrs.get("foreign"): return False
-        callable_params = {p.value for p in function.attrs["params"] if is_ref_fn_param(p)}
-        return self.task_safe_body(function.children, callable_params, seen)
-
-    def task_safe_body(self, roots, callable_params, seen):
-        """No output, no shared runtime state: a call reaches a user function that is task-safe in
-        turn, a ref fn parameter (checked at its spawn), or TASK_SAFE_INTRINSICS."""
-        pending = list(roots)
-        while pending:
-            node = pending.pop()
-            if not isinstance(node, Node): continue
-            if node.kind in {"spawn", "task_scope", "with", "unsafe"}: return False
-            if node.kind == "call":
-                target = node.children[0]
-                if target.kind == "name":
-                    if target.value not in TASK_SAFE_INTRINSICS and target.value not in callable_params:
-                        callee = self.functions.get(target.value)
-                        if callee is None or not self.task_safe(callee, seen): return False
-                elif target.kind == "member":
-                    # a qualified call x.name(...) checks like name(x, ...): a builtin first, then a user function
-                    if target.value not in TASK_SAFE_INTRINSICS:
-                        callee = self.functions.get(target.value)
-                        if callee is None or not self.task_safe(callee, seen): return False
-                else:
-                    return False
-            pending.extend(node.children)
-            for key in ("body", "else"):
-                pending.extend(node.attrs.get(key) or [])
-            for arm in node.attrs.get("arms") or []: pending.extend(arm.children)
-            pending.extend((node.attrs.get("fields") or {}).values())
-        return True
+            if not is_ref_fn_param(param) and _owned(param.attrs["type"]) and not param.attrs.get("readonly") and not _moved_name(argument):
+                return f"{param.value} is given a new value, not move of a local"
+        return None
 
     def batch_estimate(self, body, start):
         """How many spawns of the run of consecutive spawns starting at start are expected on the
@@ -845,7 +821,7 @@ class _Rewriter:
             if call is None: break
             callee = self.functions.get(call.children[0].value) if call.kind == "call" and call.children[0].kind == "name" else None
             if callee is None or len(call.children) - 1 != len(callee.attrs["params"]): continue
-            if any(p.attrs["comptime"] for p in callee.attrs["params"]) or not self.parallel_safe(callee, call): continue
+            if any(p.attrs["comptime"] for p in callee.attrs["params"]) or self.why_on_caller(callee, call): continue
             costs.append(self.spawn_cost(callee, call))
         count = len(costs)
         while True:
@@ -879,12 +855,14 @@ class _Rewriter:
             if node.kind == "fn":
                 if node.value in seen: return UNBOUNDED_COST  # recursion: the depth is not static
                 seen.add(node.value)
+                node = self.written.get(node.value, node)
             if node.kind in _LOOPS: return UNBOUNDED_COST
             cost += _node_cost(node)
             if cost >= limit: return cost
             if (node.kind == "call" and node.children[0].kind in {"name", "member"} and node.children[0].value in self.functions
                     and node.children[0].value not in TASK_SAFE_INTRINSICS):
                 pending.append(self.functions[node.children[0].value])  # x.name(...) reaches name like name(x, ...)
+            elif node.kind == "call" and node.children[0].kind == "member": pending.extend(self.methods.get(node.children[0].value, ()))
             pending.extend(node.children)
             for key in ("body", "else"):
                 pending.extend(node.attrs.get(key) or [])

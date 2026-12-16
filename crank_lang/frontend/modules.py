@@ -121,8 +121,8 @@ BUNDLED_CORE = Path(__file__).resolve().parents[2] / "core"
 
 
 def bundled_core(path):
-    """Whether a resolved module path is one of the bundled core.* modules."""
-    return Path(path).parent == BUNDLED_CORE
+    """Whether a resolved module path is one of the bundled core.* modules, at any depth under core/."""
+    return BUNDLED_CORE in Path(path).parents
 
 
 # Collection roots (docs/reference/collections.md). base: admits only the freestanding
@@ -131,6 +131,11 @@ COLLECTION_ROOTS = {"base": BUNDLED_CORE, "core": BUNDLED_CORE}
 _BUNDLED_FOLDERS = frozenset({BUNDLED_CORE, BUNDLED_CORE.parent / "base"})
 BASE_DIRECTORY_MODULES = frozenset({"atomic", "drop", "iter"})
 BASE_MODULES = frozenset({"fixed_buffers", "mem", "pool", "views"}) | BASE_DIRECTORY_MODULES
+
+
+def in_bundled_folder(path):
+    """Whether a module file is shipped with the compiler: in base/ or core/, at any depth."""
+    return not _BUNDLED_FOLDERS.isdisjoint(path.parents)
 
 
 def bundled_root(collection, module_path):
@@ -277,7 +282,7 @@ def module_owners(entry, imports, roots):
         return None if root is None or project in path.parents and root in (project, *project.parents) else name
     owners, unclear = {entry: place(entry) or PROJECT_COLLECTION}, []
     for importer, spelling, path, token in imports:
-        if path.parent in _BUNDLED_FOLDERS: continue
+        if in_bundled_folder(path): continue
         library = spelling.split(":", 1)[0] if ":" in spelling else owners.get(importer, UNOWNED)
         found = place(path)
         if found is not None and found != library:
@@ -1063,7 +1068,10 @@ class ModuleLoader:
         # What the backends compare with the target they emit for (target_files.require_target).
         checker.target_files = (self.target, tuple(sorted({module_stem(path) for path in self.target_files}))) if self.target_files else None
         with phase("checking"):
-            diagnostics=checker.check()
+            try:
+                diagnostics=checker.check()
+            except RecursionError:
+                raise Fault("E003", "Type or expression nesting exceeds the frontend limit", program.token) from None
         checker.module_imports = self._entry, tuple(self.imports)
         checker.permissions = self.permissions  # set last: checking own fn values replaces the state of the checker
         return checker, diagnostics

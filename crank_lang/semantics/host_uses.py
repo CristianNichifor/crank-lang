@@ -167,12 +167,13 @@ def library_roots(ir):
 class Libraries:
     """Which library owns a source file (frontend/modules.module_owners)."""
     def __init__(self, owners, bundled):
-        self.owners, self.bundled = owners, {str(folder) for folder in bundled}
+        self.owners, self.bundled = owners, tuple(sorted(str(folder) + "/" for folder in bundled))
 
     def owner(self, file):
         """The library name; None for base: and core:, whose uses count for the code that calls them;
         UNOWNED, which no table can allow anything, for a file that no import explains."""
-        return self.owners.get(file) or (None if file and file.rpartition("/")[0] in self.bundled else UNOWNED)
+        # A bundled folder owns every file below it: import "core:a/b" reads core/a/b.crk.
+        return self.owners.get(file) or (None if file and file.startswith(self.bundled) else UNOWNED)
 
 
 def readable(name):

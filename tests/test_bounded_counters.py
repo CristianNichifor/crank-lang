@@ -31,7 +31,7 @@ fn parity(data: []u8, start: u32) -> u32 {
 fn main(host: Host) -> Error!void {
     mut heap = system_allocator()
     with IO = stdio(host) {
-        let input = try read_stdin(mut heap)
+        let input = try io.read_all(mut heap)
         print(lines(input, 7), parity(input, 7))
         print(lines(input, 4294967294))
         print(parity(input, 4294967294))

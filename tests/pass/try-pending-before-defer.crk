@@ -1,0 +1,30 @@
+// SPEC.md "Destruction order" rule 7: a try that propagates destroys the pending
+// arguments first, then the defers and the remaining owners (rule 3).
+import "base:drop"
+error Error { Bad = "bad" }
+type T { id: i32 }
+impl drop.Drop for T { fn drop(self: mut Self) { print("drop", self.id) } }
+type Pair { a: T, b: T }
+fn mk(id: i32) -> Error!T { if id < 0 { fail Error.Bad } return T { id } }
+fn call2(a: T, b: T) -> i32 { return a.id + b.id }
+fn call3(a: T, b: T, c: T) -> i32 { return a.id + b.id + c.id }
+fn argument(n: i32) -> Error!i32 {
+    let outer = T { id: 1 }
+    defer print("defer sees outer", outer.id)
+    return call2(T { id: 2 }, try mk(n))
+}
+fn nested(n: i32) -> Error!i32 {
+    let outer = T { id: 30 }
+    defer print("defer nested")
+    let p = Pair { a: try mk(31), b: T { id: call3(T { id: 32 }, try mk(n), T { id: 33 }) } }
+    return p.b.id + outer.id
+}
+fn main() {
+    print(argument(-1) catch -1)
+    print(argument(3) catch -1)
+    print(nested(-1) catch -1)
+}
+test "a failed argument gives the error" {
+    assert_eq(argument(-1) catch -1, -1)
+    assert_eq(nested(-1) catch -1, -1)
+}

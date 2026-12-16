@@ -482,8 +482,8 @@ would fall back to `seq_cst`. E760 now also covers written types: a field,
 local or parameter typed `Cell(f32)` or `Cell(Point)` is rejected wherever
 the concrete cell type is formed (`atomic-cell-field-float.crk`,
 `atomic-cell-param-record.crk`); a generic `Cell(T)` waits for its
-argument. `tests/native-atomics/orderings.crk` (native only, since `unsafe`
-is E212 elsewhere) cross-compiles with `clang --target=aarch64-linux-gnu
+argument. `tests/pass/atomic-orderings.crk` (in the four-backend corpus: `unsafe`
+runs on every backend) cross-compiles with `clang --target=aarch64-linux-gnu
 -O2 -fno-inline` and disassembles with `llvm-objdump -d` to `ldar`/`stlr`
 for the acquire load and release store, `ldaxr`/`stlxr` for the `acq_rel`
 `wrapping_add` and `compare_exchange`, and `ldxrb`/`stlxrb` for the

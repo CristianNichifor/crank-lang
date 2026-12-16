@@ -1,0 +1,15 @@
+// expect: E715
+// A part of a local split is written while the split that was made of it is still used.
+import "core:views"
+
+fn fill(part: mut []i64, value: i64) { for i in 0..part.len { part[i] = part[i] + value } }
+
+fn main() {
+    mut values = [8]i64 { repeat 0 }
+    mut halves = views.split_mut(i64, mut values[0..], 4)
+    mut quarters = views.split_mut(i64, mut halves.left, 2)
+    fill(mut quarters.left, 1)
+    fill(mut halves.left, 2)
+    fill(mut quarters.right, 3)
+    print(values)
+}

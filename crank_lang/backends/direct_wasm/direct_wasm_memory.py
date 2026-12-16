@@ -329,62 +329,9 @@ def try_only_bindings(fn):
         walk(statement, False)
     return seen - other
 
+# The reads that build a whole Error!Buffer(u8) at the address they are given.
+READ_ALL_INTRINSICS = {"read_stdin", "allocator_read_stdin", "allocator_read_file"}
 
-def _all_nodes(root):
-    """Every node under root: children plus nodes held in attrs (with/for bodies)."""
-    seen, pending = set(), [root]
-    while pending:
-        item = pending.pop()
-        if id(item) in seen:
-            continue
-        seen.add(id(item))
-        yield item
-        pending.extend(item.children)
-        for value in item.attrs.values():
-            if isinstance(value, list):
-                pending.extend(v for v in value if hasattr(v, "kind") and hasattr(v, "children"))
-            elif hasattr(value, "kind") and hasattr(value, "children"):
-                pending.append(value)
-
-
-def erased_capability_call(ir, node, context):
-    """Whether node is a core.host call building an erased context.
-
-    stdio(host) fills only IO's private capability fields, which the checker
-    erases, so the snapshot holds no bytes and no callee reads its address.
-    Its arguments are plain names, so skipping the call drops no effect."""
-    if node.kind != "call" or not node.children or node.children[0].kind != "name":
-        return False
-    callee = ir.functions.get(node.children[0].value)
-    if callee is None or not callee.attrs.get("capability_module"):
-        return False
-    record = ir.records.get(context)
-    if record is None or record.kind != "context" or not record.attrs.get("intrinsic"):
-        return False
-    return (callee.attrs["return"] == Ty(context)
-            and all(arg.kind == "name" for arg in node.children[1:]))
-
-
-def erased_host_bindings(ir, fn):
-    """Bindings of a minted Host read only by erased capability calls.
-
-    The entry adapter binds host = mint(); when every read feeds an erased
-    stdio(host), the Host record is never observed and its stores are dead,
-    as Clang finds for the native unit."""
-    candidates, reads, erased_args = set(), {}, set()
-    for node in _all_nodes(fn):
-        if node.kind == "with" and node.children and erased_capability_call(ir, node.children[0], node.value):
-            erased_args.update(id(arg) for arg in node.children[0].children[1:])
-        if (node.kind == "bind" and node.children and node.children[0].kind == "call"
-                and len(node.children[0].children) == 1 and node.children[0].children[0].kind == "name"
-                and "binding" in node.attrs):
-            callee = ir.functions.get(node.children[0].children[0].value)
-            if callee is not None and callee.attrs.get("capability_module"):
-                candidates.add(node.attrs["binding"])
-        if node.kind in {"name", "drop"} and "binding" in node.attrs:
-            reads.setdefault(node.attrs["binding"], []).append(node)
-    return {binding for binding in candidates
-            if all(node.kind == "name" and id(node) in erased_args for node in reads.get(binding, ()))}
 
 class MemoryEmitter(FunctionEmitter):
     def __init__(self, backend, fn):
@@ -699,11 +646,13 @@ class MemoryEmitter(FunctionEmitter):
         part, tag = self.capture(code, Ty("u32"))
         return part + self.zero(result, ty, stores=True) + result + local_get(tag) + store(Ty("u32"), self.layout(ty).offset("failed"))
 
-    def error_code(self, node):
-        """The u32 code of an error enum value; a constant for a variant constructor."""
-        if node.kind == "variant":
-            return const(node.attrs["tag"], "i32")
-        return self.expr(node) + load(Ty("u32"))
+    def error_code(self, call):
+        """The u32 code that a fail leaves with; a constant for a variant constructor."""
+        value = self.backend.ir.call_parts(call)[1][0]
+        if value.kind == "variant":
+            from crank_lang.frontend.error_handlers import mapped_code
+            return const(mapped_code(call.attrs.get("error_runs", ((1, 0),)), value.attrs["tag"]), "i32")
+        return self.included_code(call, self.expr(value) + load(Ty("u32")))
 
     def included_code(self, node, code):
         """The propagated code: the operand's, plus the offset of its run in an including enum,
@@ -735,10 +684,10 @@ class MemoryEmitter(FunctionEmitter):
         target = self.fn.attrs["return"]
         if self.ires:
             part, tag = self.capture(code, Ty("u32"))
-            return part + self.ires_finish(b"", local_get(tag))
+            return part + self.ires_finish(b"", local_get(tag), pending_first=True)
         if getattr(self, "handed_over", None) is None: part = self.write(local_get(0), self.code_value(target, code), target)
         else: part = local_get(0) + code + store(Ty("u32"), self.layout(target).offset("failed"))
-        return part + self.emit_unwind(0) + self.epilogue() + OP["return"]
+        return part + self.emit_unwind(0, pending_first=True) + self.epilogue() + OP["return"]
 
     def code_value(self, ty, code):
         result = self.slot(ty)
@@ -915,10 +864,10 @@ class MemoryEmitter(FunctionEmitter):
             code += self.compared_operand(right, True)
         return code + call(self.backend.equality(left_type, right_type, node))
 
-    def ires_finish(self, publish, failed):
+    def ires_finish(self, publish, failed, pending_first=False):
         # Cleanup runs before the globals are written: a deferred call may
         # use them for its own results.
-        return self.emit_unwind(0) + self.epilogue() + publish + failed + OP["return"]
+        return self.emit_unwind(0, pending_first) + self.epilogue() + publish + failed + OP["return"]
 
     def ires_return(self, n):
         ty = self.fn.attrs["return"]
@@ -935,8 +884,13 @@ class MemoryEmitter(FunctionEmitter):
         if node.kind == "call":
             name, args = self.backend.ir.call_parts(node)
             if name == "fail":
-                code, tag = self.capture(self.error_code(args[0]), Ty("u32"))
+                code, tag = self.capture(self.error_code(node), Ty("u32"))
                 return code + self.ires_finish(b"", local_get(tag))
+            if (ty.elem == VOID and node.attrs["resolved"] == ty and not node.attrs.get("indirect")
+                    and name in self.backend.internal_results):
+                # The flag of the callee is the flag of this function: no result is built to read it from.
+                code, failed = self.capture(self.raw_result(node), Ty("i32"))
+                return code + self.ires_finish(b"", local_get(failed))
         layout = self.layout(ty)
         code, result = self.capture(self.expression_as(node, ty), Ty("u32"))
         part, failed = self.capture(local_get(result) + load(Ty("i32"), layout.offset("failed")), Ty("i32"))
@@ -972,7 +926,6 @@ class MemoryEmitter(FunctionEmitter):
                         for cache in caches)
 
     def generate(self):
-        self.erased_hosts = erased_host_bindings(self.backend.ir, self.fn)
         self.saved_sp = self.local(Ty("u32"))
         body = super().block(self.fn.children)
         body += self.emit_unwind(0)
@@ -1198,9 +1151,9 @@ class MemoryEmitter(FunctionEmitter):
             self.pending_loop_facts = None
         return code
 
-    def emit_unwind(self, depth):
+    def emit_unwind(self, depth, pending_first=False):
         code = b""
-        for item in self.cleanup.unwind(depth):
+        for item in self.cleanup.unwind(depth, pending_first):
             if isinstance(item, Deferred):
                 previous = self.env, self.capabilities
                 self.env, self.capabilities = item.environment, item.capabilities
@@ -1684,7 +1637,7 @@ class MemoryEmitter(FunctionEmitter):
             if node.kind == "call":
                 name, args = self.backend.ir.call_parts(node)
                 if name == "fail":
-                    return self.write_code(destination, ty, self.error_code(args[0]))
+                    return self.write_code(destination, ty, self.error_code(node))
         if ty.name == "error" and is_aggregate(ty.elem) and node.attrs["resolved"] == ty.elem:
             # Success with an aggregate value: write the value field of the
             # caller's slot directly instead of building a whole result to copy.
@@ -1703,6 +1656,11 @@ class MemoryEmitter(FunctionEmitter):
         if ty.name != "slice" and node.attrs["resolved"] == ty and not self.owns(ty):
             # The caller's fresh result slot is not reachable from this frame.
             return self.write_into(destination, node, ty)
+        if node.kind == "call" and node.attrs["resolved"] == ty and not node.attrs.get("indirect"):
+            if self.backend.ir.call_parts(node)[0] in READ_ALL_INTRINSICS:
+                # The read builds its result where it is told to, so nothing is copied or cleared.
+                from crank_lang.backends.direct_wasm.direct_wasm_io import emit_io
+                return emit_io(self, node, into=destination) + OP["drop"]
         return self.transfer(destination, node, ty)
 
     def emit_expr(self, n):
@@ -1751,7 +1709,7 @@ class MemoryEmitter(FunctionEmitter):
                 code += local_get(flag) + OP["if"] + BLOCK_VOID
                 if reported: code += self.report_failure(n, local_get(flag))
                 if self.ires:
-                    code += self.emit_unwind(0) + self.epilogue() + self.included_code(n, local_get(flag)) + OP["return"]
+                    code += self.emit_unwind(0, pending_first=True) + self.epilogue() + self.included_code(n, local_get(flag)) + OP["return"]
                 else: code += self.return_code(self.included_code(n, local_get(flag)))
                 return code + OP["end"] + (b"" if ty == VOID else local_get(held.value) if held
                                            else global_get(self.backend.result_globals[value_type(ty)]))
@@ -2470,7 +2428,7 @@ class MemoryEmitter(FunctionEmitter):
             code += result + local_get(value) + store(ty.elem, self.layout(ty).offset("value"))
             return code + OP["end"] + result
         if name == "fail":
-            return self.code_value(ty, self.error_code(args[0]))
+            return self.code_value(ty, self.error_code(n))
         if name == "arena":
             code, budget = self.capture(self.expr(args[0]), Ty("usize"))
             result = self.slot(ty)
@@ -2916,13 +2874,6 @@ class MemoryEmitter(FunctionEmitter):
             self.loop_depths.pop()
             return code
         if k == "with":
-            if erased_capability_call(self.backend.ir, n.children[0], n.value):
-                # An erased context has no bytes: callees get a null address
-                # they never read, and no snapshot is built.
-                self.capabilities.append((n.value, const(0, "i32")))
-                code = self.block(n.attrs["body"])
-                self.capabilities.pop()
-                return code
             # The initializer produces an aggregate snapshot in this frame, even
             # for "with C = context". Calls borrow that snapshot for the block.
             code, address = self.capture(self.expr(n.children[0]), Ty(n.value))
@@ -2962,10 +2913,6 @@ class MemoryEmitter(FunctionEmitter):
                 # An immutable `let b = (x & K) as usize` stays at most K, so
                 # it indexes a fixed array of more than K elements unchecked.
                 self.masked_bindings = {**self.masked_bindings, n.attrs["binding"]: mask}
-            if n.attrs.get("binding") in self.erased_hosts:
-                # Read only by erased stdio(host) calls: nothing observes it.
-                self.env[n.value] = const(0, "i32")
-                return b""
             if n.attrs.get("borrow_alias"):
                 code, pointer = self.capture(self.place(n.children[0]), Ty("u32"))
                 self.env[n.value] = local_get(pointer)

@@ -32,7 +32,25 @@ def _leb(code, position):
             raise Unsupported('Overlong LEB128')
 
 
+# The passes over a function's code each decode it, and most return it
+# unchanged, so the next pass would decode the same bytes again.
+_DECODED = {}
+
+
 def decode(code):
+    """Return [opcode, immediate, raw bytes] per instruction: a new list each
+    call, whose items callers share and must replace, never change."""
+    code = bytes(code)
+    cached = _DECODED.get(code)
+    if cached is None:
+        cached = tuple(_decode(code))
+        if len(_DECODED) >= 8:
+            _DECODED.pop(next(iter(_DECODED)))
+        _DECODED[code] = cached
+    return list(cached)
+
+
+def _decode(code):
     """Return [opcode, immediate, raw bytes] per instruction.
 
     0xfc-prefixed opcodes are reported as 0xfc00 | subopcode. The immediate is

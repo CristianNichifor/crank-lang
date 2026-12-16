@@ -26,8 +26,8 @@ export extern "C" fn counters(start: i32) -> i32 {
 
 fn echo() -> Error!usize using IO {
     mut heap = system_allocator()
-    let bytes = try read_stdin(mut heap)
-    try write_stdout(bytes)
+    let bytes = try io.read_all(mut heap)
+    try io.write_all(bytes)
     return bytes.len
 }
 fn main(host: core_host.Host) -> Error!void {

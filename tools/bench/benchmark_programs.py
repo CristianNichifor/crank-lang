@@ -15,10 +15,12 @@ import shutil
 import statistics
 import subprocess
 import sys
+import tempfile
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from applications.config_check import oracle as config_oracle
+from applications.kv import oracle as kv_oracle
 from applications.log_summary import oracle as log_oracle
 from crank_lang.backends.direct_wasm.direct_wasm import DirectWasmBackend, build as build_direct
 from crank_lang.ir.ir import lower
@@ -36,7 +38,7 @@ WORKLOADS = {**SOURCES, **STANDARD}
 # Rust, Go or Zig port, so the competitor run leaves them out.
 LIBRARY = {'identifier-intern': 'identifier-intern'}
 # Applications measured here, with a C port only, by their directory.
-APPLICATIONS = {'log-summary': 'log_summary', 'config-check': 'config_check'}
+APPLICATIONS = {'log-summary': 'log_summary', 'config-check': 'config_check', 'kv': 'kv'}
 # Workloads that reject empty stdin live beside their ports, outside the
 # examples corpus, which runs every example without input.
 PORT_SOURCES = {'nbody', 'binary-trees', 'hash-mix', 'read-input', 'json', 'sort', 'group-by', 'fmt-ints', 'fmt-mixed', 'typed-errors'}
@@ -63,10 +65,17 @@ class Case:
     data: bytes
     stdout: bytes
     status: int = 0
+    # Arguments after the program, and (name, bytes) of the files in its working
+    # directory. A case with either runs in a new folder of its own.
+    args: tuple = ()
+    files: tuple = ()
 
     def metadata(self):
-        return {'bytes': len(self.data), 'sha256': digest(self.data),
-                'expected_stdout': self.stdout.decode('ascii'), 'expected_status': self.status}
+        found = {'bytes': len(self.data), 'sha256': digest(self.data),
+                 'expected_stdout': self.stdout.decode('ascii'), 'expected_status': self.status}
+        if self.args: found['args'] = list(self.args)
+        if self.files: found['files'] = {name: digest(content) for name, content in self.files}
+        return found
 
 
 def digest(data):
@@ -684,12 +693,72 @@ def config_check():
     sized = [config_case(name, pad(n)) for name, n in zip(SIZES, (3, 20000, 600000))]
     return sized + cases
 
+KV_STORE = 's.kv'
+# Values are parts of this text, so a large input costs no time to make.
+KV_TEXT = bytes(random.Random(SEED).choices(b'abcdefghijklmnopqrstuvwxyz 0123456789,.', k=4096))
+
+
+def kv_value(rng):
+    start = rng.randrange(len(KV_TEXT) - 64)
+    return KV_TEXT[start:start + rng.randrange(65)]
+
+
+def kv_case(name, held, script, verb='batch'):
+    """The store of held before the command, and what the model answers."""
+    files = ((KV_STORE, kv_oracle.store(held)),)
+    if verb == 'list':
+        return Case(name, b'', b''.join(key + b'\n' for key in sorted(held)), 0, (KV_STORE, verb), files)
+    status, stdout = kv_oracle.batch(dict(held), script)
+    return Case(name, script, stdout, status, (KV_STORE, verb), files)
+
+
+def kv_script(rng, held, lines):
+    """Half gets, four sets in ten and one delete in ten, all of keys that are there."""
+    live, there, script = list(held), set(held), []
+    for _ in range(lines):
+        roll = rng.random()
+        if roll < 0.5 and live:
+            script.append(b'get ' + live[rng.randrange(len(live))])
+        elif roll < 0.9 or not live:
+            key = b'k%06d' % rng.randrange(2 * len(held) + 16)
+            if key not in there:
+                there.add(key)
+                live.append(key)
+            script.append(b'set ' + key + b' ' + kv_value(rng))
+        else:
+            at = rng.randrange(len(live))
+            live[at], live[-1] = live[-1], live[at]
+            there.discard(live[-1])
+            script.append(b'delete ' + live.pop())
+    return b'\n'.join(script) + b'\n'
+
+
+def kv():
+    cases = []
+    for i, (name, keys, lines) in enumerate(zip(SIZES, (200, 10_000, 100_000), (2_000, 100_000, 1_000_000))):
+        rng = random.Random(SEED + i)
+        held = {b'k%06d' % n: kv_value(rng) for n in rng.sample(range(2 * keys), keys)}
+        cases.append(kv_case(name, held, kv_script(rng, held, lines)))
+    rng = random.Random(SEED + 10)
+    held = {b'k%06d' % n: kv_value(rng) for n in rng.sample(range(4000), 2000)}
+    cases += [kv_case('list', held, b'', 'list'),
+              kv_case('empty', {}, b''),
+              kv_case('no-final-newline', {}, b'set a 1\nset b two words\nget a\nget b'),
+              kv_case('missing', {b'a': b'1'}, b'get a\nget b\ndelete b\ndelete a\nget a\nset a  2 \nget a\n'),
+              kv_case('longest-value', {b'v': b'x' * 1048576}, b'get v\nset w 1\nget v\nget w\n'),
+              Case('bad-line', b'set a 1\nget a\nlist\nget a\n', b'1\n', 2, (KV_STORE, 'batch'), ((KV_STORE, kv_oracle.MAGIC),)),
+              Case('bad-key', b'get a\tb\n', b'', 2, (KV_STORE, 'batch'), ((KV_STORE, kv_oracle.MAGIC),)),
+              Case('no-store', b'', b'', 2, (KV_STORE, 'list')),
+              Case('usage', b'', b'', 2, (KV_STORE, 'drop'))]
+    return cases
+
+
 GENERATORS = {'expressions': expressions, 'packets': packets, 'nbody': nbody,
               'binary-trees': binary_trees, 'word-count': word_count,
               'identifier-intern': identifier_intern, 'read-input': read_input, 'hash-mix': hash_mix,
               'json': json_workload, 'sort': sort_workload, 'group-by': group_by,
               'fmt-ints': fmt_ints, 'fmt-mixed': fmt_mixed,
-              'log-summary': log_summary, 'config-check': config_check,
+              'log-summary': log_summary, 'config-check': config_check, 'kv': kv,
               'typed-errors': typed_errors}
 
 
@@ -709,6 +778,16 @@ def command(args, *, data=None, env=None, check=True, timeout=120):
     if check and result.returncode:
         raise RuntimeError(f'{args} exited {result.returncode}: {result.stderr.decode(errors="replace")}')
     return result
+
+
+def run_case(args, case, *, timeout=120):
+    """One run of a program on a case; with arguments or files, in a new folder that holds the files."""
+    if not case.args and not case.files:
+        return command(args, data=case.data, check=False, timeout=timeout)
+    with tempfile.TemporaryDirectory() as folder:
+        for name, content in case.files:
+            (Path(folder) / name).write_bytes(content)
+        return subprocess.run([*args, *case.args], cwd=folder, input=case.data, capture_output=True, timeout=timeout)
 
 
 def frontend(source):
@@ -764,8 +843,10 @@ def execute(dest, key, case, tools):
     is_wasm = key in WASM
     args = ([tools['node'], *NODE_FLAGS, ROOT / 'tools/bench/benchmark_programs_wasm.mjs', path]
             if is_wasm else [path])
+    if is_wasm and (case.args or case.files):
+        raise ValueError(f'{key}/{case.name}: the Wasm driver gives a program no arguments and no files')
     start = time.perf_counter_ns()
-    run = command(args, data=case.data, check=False, timeout=30)
+    run = run_case(args, case, timeout=30)
     elapsed = (time.perf_counter_ns() - start) / 1e6
     times = {'process_ms': elapsed}
     if is_wasm:

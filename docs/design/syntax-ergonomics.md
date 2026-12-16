@@ -375,8 +375,7 @@ What follows is judgement:
 | Guards in `match`, tuples | Decided in docs/status/language-gaps.md 4.1 and 4.3 |
 | A local with the same name as a module | Would remove most `import ... as`, but `text.len` would have two meanings |
 
-Two small gaps are worth closing but are not ranked: `|=`, `&=`, `^=`, `<<=`, `>>=` and `%=` are missing (17 sites),
-and `0x` and `_` in numbers are already designed (docs/design/numerics-design.md C4).
+One small gap is worth closing but is not ranked: `_` in numbers is already designed (docs/design/numerics-design.md C4).
 
 **Already good; do not change:** `and` and `or`; `try` in front of the call; `E!T`; `let` and `mut`; `match` that must cover
 every case; `_` as the only catch-all; `defer`; qualified names; one formatter without options; no semicolons; `test "name"`; `traps R005`.

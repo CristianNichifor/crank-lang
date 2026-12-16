@@ -1,0 +1,7 @@
+// expect: E160
+// A function that uses IO cannot keep it after the call.
+import "core:host" as caps
+import "core:io"
+fn say() -> io.Error!void using IO { try io.write_all("said\n") }
+fn leak() -> IO using IO { return context }
+fn main() {}

@@ -27,9 +27,9 @@ fn join_chunks(data: []u8) -> Error!Buffer(u8) {
 
 fn write_joined() -> Error!void using IO {
     mut heap = system_allocator()
-    let input = try read_stdin(mut heap)
+    let input = try io.read_all(mut heap)
     let output = try join_chunks(input)
-    try write_stdout(output)
+    try io.write_all(output)
 }
 
 fn main(host: core_host.Host) -> Error!void {

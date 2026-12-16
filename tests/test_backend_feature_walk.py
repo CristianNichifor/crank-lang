@@ -188,8 +188,10 @@ class ReachedRuntimeTests(unittest.TestCase):
 
     def test_a_program_without_a_root_keeps_every_function(self):
         for backend in self.backends(NAMES_ERROR):
-            self.assertTrue(backend.arena_enabled)
+            # io.read_stream is kept, and reads into the system heap while nothing makes an arena.
+            self.assertFalse(backend.arena_enabled)
             self.assertIn("twice", backend.ir.functions)
+            self.assertTrue([name for name in backend.ir.functions if name.endswith("read_stream")])
 
     @unittest.skipUnless(shutil.which("clang") and shutil.which("node"), "needs clang and node")
     def test_dropped_functions_change_no_result(self):

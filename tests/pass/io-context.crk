@@ -1,0 +1,31 @@
+// A program may choose the streams of IO; each keeps the rights it has.
+import "core:dir"
+import "core:host" as caps
+import "core:io"
+
+fn greet(name: []u8) -> io.Error!void using IO {
+    try io.write_all("hello ")
+    try io.write_all(name)
+    try io.write_all("\n")
+}
+
+fn count() -> io.Error!usize using IO {
+    mut heap = system_allocator()
+    let bytes = try io.read_all(mut heap)
+    return bytes.len
+}
+
+fn main(system: caps.Host) {
+    with IO = caps.stdio(system) { greet("host") catch |e| { print(e) } }
+    let caps.Host { stdin, stdout, stderr, files, anywhere } = move system
+    dir.discard(move files)
+    // Neither stream has the right that it is given for here.
+    with IO = caps.context_of(move stdout, move stdin) {
+        greet("nobody") catch |e| { print(e) }
+        let n = count() catch |e| {
+            print(e)
+            return
+        }
+        print(n)
+    }
+}

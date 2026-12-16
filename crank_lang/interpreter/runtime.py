@@ -292,6 +292,9 @@ class Interpreter:
         self.resource_scopes = []
         self.drop_owners = []
         self.drop_temporaries = []
+        # One count over Drop temporaries and unbound buffers and arenas: a try that propagates ends them newest first.
+        self.registered = 0
+        self.temporary_sequence = {}
         # Only programs with a Drop impl pay for tracking Drop owners.
         from crank_lang.backends.shared.backend_cleanup import DestructionPlans
         self.drop_plans = (DestructionPlans(self.checker.records)
@@ -418,12 +421,27 @@ class Interpreter:
         if isinstance(value, (Buffer, Arena)):
             value.owner = owner
             if owner is not None: owner.add(value)
-            if not value.bound: self.temporaries[id(value)] = value
+            if not value.bound: self.add_temporary(value)
         elif isinstance(value, (Result, EnumValue)): self.transfer(value.value, owner)
         elif isinstance(value, dict):
             for v in value.values(): self.transfer(v,owner)
         elif isinstance(value, list):
             for v in value: self.transfer(v,owner)
+    def add_temporary(self, value):
+        if id(value) not in self.temporaries:
+            self.registered += 1
+            self.temporary_sequence[id(value)] = self.registered
+        self.temporaries[id(value)] = value
+
+    def release_pending(self, mark, resources):
+        """SPEC "Destruction order" rule 7: what a propagating try leaves pending in this block, in reverse registration order."""
+        pending = [(sequence, value, ty) for value, ty, sequence in self.drop_temporaries[mark:]]
+        del self.drop_temporaries[mark:]
+        pending += [(self.temporary_sequence[id(value)], value, None) for value in self.temporaries.values()
+                    if value.owner is resources and not value.bound]
+        for _, value, ty in sorted(pending, key=lambda held: -held[0]):
+            if ty is not None or not value.released: self.release(value, ty)
+
     def consume(self, value):
         """An operand whose owner is now a binding, a container or a callee is no temporary any more."""
         for index in range(len(self.drop_temporaries) - 1, -1, -1):
@@ -433,7 +451,7 @@ class Interpreter:
 
     def release_drop_temporaries(self, mark):
         while len(self.drop_temporaries) > mark:
-            value, ty = self.drop_temporaries.pop()
+            value, ty, _ = self.drop_temporaries.pop()
             self.release(value, ty)
 
     def calls_drop(self, ty):
@@ -457,7 +475,12 @@ class Interpreter:
                     deferred.append((n.children[0], [scope.copy() for scope in self.scopes],
                                      self.capabilities.copy()))
                 else: self.stmt(n)
-        except (Return, Propagate, Break, Continue):
+        except Propagate:
+            # SPEC "Destruction order" rule 7: pending arguments end before the defers.
+            self.release_pending(exit_mark, resources)
+            cleanup = True
+            raise
+        except (Return, Break, Continue):
             cleanup = True
             raise
         else:
@@ -476,7 +499,7 @@ class Interpreter:
                             self.release_drop_temporaries(mark)
                         finally:
                             self.scopes, self.capabilities = previous_scopes, previous_capabilities
-                    # Temporaries of a return or try that left from this block end after its defers.
+                    # Temporaries of a return that left from this block end after its defers (a try ended them before).
                     self.release_drop_temporaries(exit_mark)
                     # Drop owners still live here (not moved, not dropped at last use) end now.
                     for cell, ty in reversed(self.drop_owners[-1]):
@@ -498,7 +521,7 @@ class Interpreter:
         if isinstance(value, (Buffer, Arena)):
             value.bound = bound
             if bound: self.temporaries.pop(id(value), None)
-            elif not value.released: self.temporaries[id(value)] = value
+            elif not value.released: self.add_temporary(value)
         elif isinstance(value, (Result, EnumValue)): self.mark_bound(value.value,bound)
         elif isinstance(value, dict):
             for child in value.values(): self.mark_bound(child,bound)
@@ -518,7 +541,7 @@ class Interpreter:
         return self.memory_limit is None or (nbytes + 15) & ~15 <= self.memory_limit - self.heap_bytes
 
     def input_slab(self, length):
-        """Replay the compiled read_stdin slab schedule under --memory-limit.
+        """Replay the slab schedule of a compiled read to the end under --memory-limit.
 
         Compiled code reads into a 4096-byte first slab and doubles it whenever
         it fills, holding the old slab while it copies, and keeps the last
@@ -603,7 +626,7 @@ class Interpreter:
         else:
             mark = len(self.drop_temporaries)
             # Any exit leaves its temporaries to the enclosing block, which ends
-            # them after its defers, as on the compiled backends.
+            # them before its defers for a try and after them for a return, as on the compiled backends.
             self.execute_statement(n)
             self.release_drop_temporaries(mark)
         # Control-flow exits unwind through block(), whose defers must execute
@@ -617,8 +640,8 @@ class Interpreter:
         mark = len(self.drop_temporaries)
         result = self.expr(n)
         self.release_drop_temporaries(mark)
-        # Propagation skips this boundary and leaves cleanup to block() so defers
-        # still run before pending owners. Normal false evaluations clean here too.
+        # Propagation skips this boundary and leaves cleanup to block(), which ends
+        # the pending owners before its defers. Normal false evaluations clean here too.
         for identity, value in list(self.temporaries.items()):
             if identity not in pending and value.owner is scope and not value.bound:
                 self.release(value)
@@ -671,7 +694,7 @@ class Interpreter:
         elif n.kind == "assign":
             dest = self.place(n.children[0]); before = copy.deepcopy(dest.get())
             value = self.expr(n.children[1])
-            if n.value != "=": value = self.binary(n.value[0], before, value, n)
+            if n.value != "=": value = self.binary(n.value[:-1], before, value, n)
             dest.set(copy.deepcopy(self.adapt(value, n.children[1].attrs["resolved"], n.children[0].attrs["resolved"], n)))
         elif n.kind == "return":
             value = self.expr(n.children[0]) if n.children else None
@@ -735,7 +758,8 @@ class Interpreter:
                 or n.kind == "prefix" and n.value in {"move", "try"} or n.kind == "binary" and n.value == "catch") \
                 and self.calls_drop(ty):
             # A Drop value in flight ends with its statement unless consume() says who took it.
-            self.drop_temporaries.append((value, ty))
+            self.registered += 1
+            self.drop_temporaries.append((value, ty, self.registered))
         # Do not copy borrowed aggregates while traversing paths.
         if ty and self.resolve(ty).name in NUMBERS: return self.coerce(value, ty, n)
         return value
@@ -1127,7 +1151,14 @@ class Interpreter:
                 if name == "allocator_read_stdin": break  # one call reads to the end
         except OSError: return Result(error="input read failed")
         if total > limit: return Result(error="allocation failed")
-        return self.read_into(args[0], b"".join(chunks))
+        if isinstance(authority, Arena): return self.read_into(args[0], b"".join(chunks))
+        slab = self.input_slab(total)
+        if slab is None: return Result(error="allocation failed")
+        result = self.read_into(args[0], b"".join(chunks))
+        if total and result.error is None:  # the block keeps the last slab
+            self.heap_return(result.value)
+            self.heap_take(result.value, slab)
+        return result
 
     def read_into(self, target, raw):
         """Host input placed in the caller's allocator as one exact block."""
@@ -1228,22 +1259,9 @@ class Interpreter:
         if name == "view": return view_of(self.expr(args[0]))
         if name in {"allocator_read_stdin", "allocator_read_file"}:
             result = self.read_all(name, args)
-            if result.error is not None and len(args) > 2:
+            if result.error is not None:
                 return Result(error=self.expr(args[-2 if result.error == "input read failed" else -1]))
             return result
-        if name == "read_stdin":
-            if self.input_reader is None: return Result(error="input read failed")
-            try: raw=self.input_reader(64*1024*1024+1)
-            except OSError: return Result(error="input read failed")
-            if len(raw)>64*1024*1024: return Result(error="allocation failed")
-            capacity = self.input_slab(len(raw))
-            if capacity is None: return Result(error="allocation failed")
-            result=Buffer(list(raw))
-            if raw:
-                self.live+=1
-                self.heap_take(result, capacity)
-            self.transfer(result,self.resource_scopes[-1])
-            return Result(result)
         if name in {"os.args", "os.env"}:
             if name == "os.args":
                 raw = b"".join(bytes(arg) + b"\0" for arg in self.program_args)
@@ -1643,7 +1661,10 @@ class Interpreter:
                 if not self.equal_values(values[0], args[0].attrs["resolved"], values[1], args[1].attrs["resolved"], n):
                     raise Fault("R010", f"Assertion failed: {values[0]!r} != {values[1]!r}", n.token)
                 return None
-            if name == "fail": return Result(error=values[0])
+            if name == "fail":
+                if "error_runs" not in n.attrs: return Result(error=values[0])
+                from crank_lang.frontend.error_handlers import mapped_code
+                return Result(error=EnumValue(mapped_code(n.attrs["error_runs"], values[0].tag)))
             if name == "sqrt":
                 if values[0] < 0: raise Fault("R005", "sqrt requires a nonnegative argument", n.token)
                 return math.sqrt(values[0])

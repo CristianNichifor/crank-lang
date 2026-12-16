@@ -1,0 +1,57 @@
+// SPEC.md "Destruction order" rule 7 on each way a try is lowered: a scalar
+// result, a checked sum, a full slab, the right side of catch, a nested block.
+import "base:drop"
+import "base:mem"
+import "core:number"
+error Error { include mem.Error, include mem.SlabError, include mem.ArenaError, include number.Error, Bad = "bad" }
+type T { id: i32 }
+impl drop.Drop for T { fn drop(self: mut Self) { print("drop", self.id) } }
+type Node { left: i32, right: i32 }
+fn bad() -> Error!i32 { fail Error.Bad }
+fn take_t(t: T, value: i32) -> i32 { return t.id + value }
+fn take_u(t: T, value: u32) -> i32 { return t.id }
+fn take_id(t: T, id: Id(Node)) -> i32 { return t.id }
+fn scalar_result() -> Error!i32 {
+    defer print("defer scalar")
+    return take_t(T { id: 1 }, try bad())
+}
+fn checked(a: u32) -> Error!i32 {
+    defer print("defer checked")
+    return take_u(T { id: 2 }, try int.checked_add(a, 1))
+}
+fn full(items: mut Slab(Node)) -> Error!i32 {
+    defer print("defer slab")
+    return take_id(T { id: 3 }, try slab_push(mut items, Node { left: 1, right: 2 }))
+}
+fn in_catch() -> Error!i32 {
+    defer print("defer catch")
+    return take_t(T { id: 4 }, bad() catch try bad())
+}
+fn in_block(flag: bool) -> Error!i32 {
+    defer print("defer outer")
+    if flag {
+        let inner = T { id: 5 }
+        defer print("defer inner", inner.id)
+        return take_t(T { id: 6 }, try bad())
+    }
+    return 0
+}
+fn slabs() -> Error!void {
+    mut heap = system_allocator()
+    mut items = try slab_reserve(Node, mut heap, 1)
+    print(full(mut items) catch -1)
+    print(full(mut items) catch -1)
+}
+fn main() {
+    print(scalar_result() catch -1)
+    print(checked(4294967295) catch -1)
+    slabs() catch print("slabs failed")
+    print(in_catch() catch -1)
+    print(in_block(true) catch -1)
+}
+test "each failed argument gives the error" {
+    assert_eq(scalar_result() catch -1, -1)
+    assert_eq(checked(4294967295) catch -1, -1)
+    assert_eq(in_catch() catch -1, -1)
+    assert_eq(in_block(true) catch -1, -1)
+}

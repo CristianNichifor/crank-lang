@@ -1102,6 +1102,8 @@ class TaskAllocators:
 
     def run(self):
         for name in sorted(self.ir.task_functions):
+            # Without an allocator in this program nothing asks, but a caller in another module may have one.
+            if not self.received and self.ir.functions[name].attrs['params']: self.ir.arena_parameters.add(name)
             self.function = name
             self.held(self.ir.functions[name].children, {}, set())
             self.block(self.ir.functions[name].children)
@@ -1260,6 +1262,7 @@ class TaskAllocators:
                 if atom.kind == 'local':
                     found.add('provider' if self.info[atom.index].get('arena_kind') == 'native' else atom.index)
                 elif atom.kind != 'system':
+                    self.ir.arena_parameters.add(name)
                     sources = self.received.get((name, atom.index), set()) - seen
                     seen |= sources; pending.extend(sources)
             self.resolved[source] = found

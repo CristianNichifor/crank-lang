@@ -8,7 +8,7 @@ error Error { include mem.Error, include io.Error }
 
 fn render() -> Error!void using IO {
     mut heap = system_allocator()
-    let input = try read_stdin(mut heap)
+    let input = try io.read_all(mut heap)
     mut out = try buffer_reserve(u8, mut heap, input.len / 8 * 32 + 64)
     mut at: usize = 0
     while at + 8 <= input.len {
@@ -16,7 +16,7 @@ fn render() -> Error!void using IO {
         try buffer_push(mut out, 10 as u8)
         at += 8
     }
-    try write_stdout(out)
+    try io.write_all(out)
 }
 
 fn main(host: Host) -> Error!void {

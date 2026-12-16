@@ -1,0 +1,7 @@
+// expect: E206
+// The streams of the bound IO cannot be taken out and bound again.
+import "core:host" as caps
+import "core:io"
+fn say() -> io.Error!void using IO { try io.write_all("said\n") }
+fn f() using IO { with IO = caps.context_of(context.input, context.output) { say() catch { return } } }
+fn main() {}

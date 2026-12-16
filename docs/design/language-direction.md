@@ -139,6 +139,16 @@ Two more small gaps, from writing `config_check`: string escapes such as `\xNN` 
 | User-written `noalias` | quick wins | an unchecked promise. The checker already knows |
 | A shared library ABI for Crank types | plug-ins | freezes layout before 1.0. The C border is the stable one |
 
+### Design rules for new surface
+
+- **Options are plain records with defaults** (a thread name, a stack size).
+  No builder types and no type-level tricks to encode them.
+- **One type per concept** (`Option(T)`, `E!T`). A new type must show why an
+  existing one does not fit; a queue or channel type waits for a real program
+  that needs it.
+- **Old forms are deleted, not layered.** Before 1.0 there is no shim and no
+  warning period (see docs/guides/versioning.md for what changes at 1.0).
+
 ## 5. Replacing code step by step
 
 ### 5.1 The rule: the C header stays the truth
@@ -318,7 +328,7 @@ never a call per element, because each crossing costs more than a plain call (me
 | Use for | speed, step-by-step rewriting | plug-ins, code you do not trust, surviving a trap |
 
 The guide now names WASI 0.3.2 as the stable release, with native async [22]. Our design weighs only 0.1 against 0.2. Keep
-"0.1 first, then an adapter", and read 0.3 before any native component work starts.
+"0.1 first"; the adapter only wraps a 0.1 module and does not close F15. Read 0.3 before any native component work starts.
 
 ## 6. "Beat them", honestly
 
@@ -370,7 +380,7 @@ such references, and it needs the overlap reject fixtures first.
 
 | Current plan | Change |
 | --- | --- |
-| F15, "C records in `extern`; one component world" | split. Library exports (F21) and C types come first. The component moves to the end of the list; the adapter route is enough for the exit test |
+| F15, "C records in `extern`; one component world" | split. Library exports (F21) and C types come first. The component moves to the end of the list. Decided 2026-12-16: the preview 1 adapter route does not close F15; it is a `--component` build mode of `export extern "C" fn` (interop-design.md section 2.5) |
 | interop-design.md C6 and V1 before any export work | put items 1 to 3 in front |
 | V1 package manifest in JSON (D5-7) | drop it. `crank.toml` exists now and will hold permissions; one file, one format |
 | `base:simd` as the next numeric step | after item 4. First make ordinary loops fast |

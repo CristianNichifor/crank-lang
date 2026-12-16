@@ -113,47 +113,54 @@ def _unmark(body, drops, verdicts):
             else: del node.attrs["task_wait"]
         if node.attrs.get("task_parallel"):
             inline.discard(node.value)
-            if not _spawn_pool_safe(node.children[0], drops, verdicts):
+            reason = _spawn_on_caller(node.children[0], drops, verdicts)
+            if reason is not None:
                 del node.attrs["task_parallel"]
+                node.attrs["on_caller"] = reason  # task_report.py
                 inline.add(node.value)
         for key in ("body", "else"): _unmark(node.attrs.get(key, ()), drops, verdicts)
 
 
-def _spawn_pool_safe(call, drops, verdicts):
+def _spawn_on_caller(call, drops, verdicts):
     # The caller evaluates the arguments; a function among them may be called by the task.
-    if call.kind != "call" or call.attrs.get("indirect"): return False
+    if call.kind != "call" or call.attrs.get("indirect"): return "it calls a function value"
     roots = {drops.ir.call_parts(call)[0]}
     roots.update(node.value for node in _nodes(call) if node.kind == "function_ref")
-    return pool_safe(tuple(sorted(roots)), drops, verdicts)
+    return why_on_caller(tuple(sorted(roots)), drops, verdicts)
 
 
-def pool_safe(roots, drops, verdicts):
-    """Whether these functions, and all that they reach, only do what a pool task may do."""
+def why_on_caller(roots, drops, verdicts):
+    """What these functions, or one that they reach, may do that a pool task may not, or None."""
     if roots not in verdicts:
-        pending, seen, safe = list(roots), set(roots), True
-        while pending and safe:
-            function = drops.ir.functions.get(pending.pop())
-            if function is None or function.attrs.get("using"): safe = False; break
-            reached = list(drops.of_function(function))
+        pending, seen, reason = [(name, None) for name in roots], set(roots), None
+        while pending and reason is None:
+            name, destroyed = pending.pop()
+            function = drops.ir.functions.get(name)
+            if function is None or function.attrs.get("using"): reason = "it calls a function that is not known here"; break
+            reached = [(drop, node.token.line) for drop, node in drops.of_function(function).items()]
             for node in _nodes(function):
-                if not _pool_node(node, drops.ir, reached): safe = False; break
-            for name in reached:
-                if name not in seen: seen.add(name); pending.append(name)
-        verdicts[roots] = safe
+                reason = _node_on_caller(node, drops.ir, reached)
+                if reason is not None: break
+            if reason is not None and destroyed is not None:
+                reason = f"it may destroy a value on line {destroyed}, and {reason} in its Drop body"
+            for name, line in reached:
+                if name not in seen: seen.add(name); pending.append((name, line if line is not None else destroyed))
+        verdicts[roots] = reason
     return verdicts[roots]
 
 
-def _pool_node(node, ir, reached):
-    """Whether a pool task may run this node; adds the function it names to reached."""
+def _node_on_caller(node, ir, reached):
+    """Why a pool task may not run this node, or None; adds the function it names to reached."""
     from crank_lang.frontend.task_forms import TASK_SAFE_INTRINSICS
-    if node.kind not in _POOL_NODES: return False
+    at = f"on line {node.token.line}"
+    if node.kind not in _POOL_NODES: return f"it has {node.kind} {at}"
     for key, part in node.attrs.items():
         if key not in _POOL_PARTS and (isinstance(part, Node) or isinstance(part, (list, tuple)) and part and isinstance(part[0], Node)):
-            return False
-    if node.kind == "function_ref": reached.append(node.value)
+            return f"it has {node.kind} {at}"
+    if node.kind == "function_ref": reached.append((node.value, None))
     elif node.kind == "call":
-        if node.attrs.get("indirect"): return False  # the function is a value of run time
+        if node.attrs.get("indirect"): return f"it calls a function value {at}"
         target = ir.call_parts(node)[0]
-        if target in ir.functions: reached.append(target)
-        else: return target in TASK_SAFE_INTRINSICS or target in _ALLOCATOR_OPERATIONS
-    return True
+        if target in ir.functions: reached.append((target, None))
+        elif target not in TASK_SAFE_INTRINSICS and target not in _ALLOCATOR_OPERATIONS: return f"it calls {target} {at}"
+    return None

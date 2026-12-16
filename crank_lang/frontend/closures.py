@@ -121,8 +121,9 @@ def _in_scope(checker, name):
 
 
 def _by_address(mode, ty):
-    """A ref capture of a scalar passes its value: the borrow already forbids
-    any write to the place while the call runs, so the copy cannot go stale."""
+    """A ref capture of a scalar passes its value: nothing writes the place while a
+    plain call runs, and a task holds it until its join (ref_capture, read by
+    task_loans.lend), so the copy cannot go stale."""
     return mode == "ref" and not (ty.elem is None and ty.name in FUNCTION_VALUE_SCALARS)
 
 
@@ -424,6 +425,8 @@ def specialise_call(checker, n):
                 hidden = f"{p.value}__{capture.value}"
                 mutable = capture.attrs["mode"] == "mut"
                 extra_params.append(_param(capture.token, hidden, ty, _by_address(capture.attrs["mode"], ty), mutable))
+                # A scalar ref capture passes a copy, yet a task that has it still reads the variable (task_loans.lend).
+                if capture.attrs["mode"] == "ref": extra_params[-1].attrs["ref_capture"] = True
                 extra_args.append(_argument(capture.token, capture.value, mutable))
                 mode = "mut" if mutable else "ref" if _by_address(capture.attrs["mode"], ty) else "copy"
                 names.append((hidden, mode))

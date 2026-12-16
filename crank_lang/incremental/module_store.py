@@ -15,24 +15,19 @@ from hashlib import sha256
 from pathlib import Path
 import re
 
-from crank_lang.frontend.frontend import Fault, in_source_order
+from crank_lang.frontend.frontend import Fault, in_source_order, _TASK_FORMS_PARSED
 from crank_lang.frontend.modules import ModuleLoader, builtin_module_name, module_owners, parse_import, COMPILER_MODULES, _BUNDLED_FOLDERS, _parse_module
 from crank_lang.frontend.target_files import file_target
-from crank_lang.incremental.module_unit import CheckedModule, ModuleUnit
+from crank_lang.incremental.module_unit import CheckedModule, ModuleUnit, WholeProgram
 from crank_lang.ir.ir import lower
 from crank_lang.ir.stable_names import module_names
 from crank_lang.semantics.host_uses import Libraries, join_library_uses
 
 _COMMENT = re.compile(r"//[^\n]*")
-# own fn: which closures a call reaches follows from the whole program. spawn: the batches read the
-# bodies of callees.
-_WHOLE = re.compile(r"\b(own\s+fn|closure_in|spawn)\b")
+# own fn: which closures a call reaches follows from the whole program.
+_WHOLE = re.compile(r"\b(own\s+fn|closure_in)\b")
 # C: symbols must agree across modules, and a pointer has another form in the whole program.
 _FOREIGN = {"foreign", "c_export", "c_layout", "callback"}
-
-
-class WholeProgram(Exception):
-    """Why this program cannot be checked one module at a time."""
 
 
 @dataclass
@@ -48,7 +43,9 @@ class ModuleStore:
         self.entry = Path(entry).resolve()
         self.numbers, self.files = {self.entry: 0}, [self.entry]
         self.modules, self.named, self.permissions = {}, None, None
-        self._names = None
+        self.tasks = set()  # files parsed here that use a form of task.* or time.*
+        self.keeps_calls = False  # whether the modules were checked under a table of permissions
+        self._names, self.checked_names = None, ()  # now, and those that the modules were checked with
 
     def number(self, path):
         """A module keeps its number, so the names in an interface stay the same when imports change."""
@@ -64,6 +61,11 @@ class ModuleStore:
 
     def check(self):
         """Check the program as its files are now."""
+        try: return self.check_modules()
+        except WholeProgram as reason: return self._check_whole(str(reason))
+
+    def check_modules(self):
+        """The same without the ordinary check: WholeProgram with a reason when only that one can answer."""
         self.sources, self.done, self.active, self.rechecked = {}, set(), [], []
         self.parsed, self.imports, self.texts, self.targets = {}, [], {}, {}
         try:
@@ -72,9 +74,8 @@ class ModuleStore:
             self._whole_program_rules()
             warnings = [found for path in (*self.modules[self.entry].reach, self.entry) for found in self.modules[path].warnings]
             return Checked([], in_source_order(warnings), self.rechecked, None)
-        except WholeProgram as reason: return self._check_whole(str(reason))
-        except Fault as fault: return self._check_whole(fault.diagnostic.code)
-        except RecursionError: return self._check_whole("nesting")
+        except Fault as fault: raise WholeProgram(fault.diagnostic.code) from fault
+        except RecursionError: raise WholeProgram("nesting") from None
 
     def _check_whole(self, reason):
         loader = ModuleLoader()
@@ -92,10 +93,9 @@ class ModuleStore:
         if not self.entry.is_file(): raise WholeProgram("no entry")
         permissions = loader.load_permissions(None)
         # Only a check under a table keeps who calls what.
-        if permissions is not None and self.permissions is None: self.modules.clear()
-        self.permissions = permissions
+        if permissions is not None and not self.keeps_calls: self.modules.clear()
+        self.permissions, self.keeps_calls = permissions, permissions is not None
         self.named = loader.named_collections()
-        before = self._names
         pending, seen = [self.entry], set()
         while pending:
             path = pending.pop()
@@ -105,7 +105,8 @@ class ModuleStore:
             self.number(path)
         self._names = None
         # An interface holds the names of modules, so a new name makes it another one.
-        if before is not None and self.names()[:len(before)] != before: self.modules.clear()
+        if self.names()[:len(self.checked_names)] != self.checked_names: self.modules.clear()
+        self.checked_names = self.names()
 
     def _read(self, path, loader):
         if not path.is_file(): raise WholeProgram("missing module")
@@ -117,13 +118,22 @@ class ModuleStore:
         if known is not None and known.source == text: spellings = known.spellings
         else:
             if _WHOLE.search(source) and (found := _WHOLE.search(_COMMENT.sub("", source))): raise WholeProgram(found[1])
-            program = self.parsed[path] = _parse_module(path, source)
+            program = self.parsed[path] = self._parse(path)
             if any(_FOREIGN & node.attrs.keys() for node in program.children): raise WholeProgram("C interface")
             spellings = [(parse_import(node, loader.named_collections)[0], node.token) for node in program.children if node.kind == "import"]
         targets = {name: loader.resolve_import(path, name).resolve() for name, _ in spellings if name not in COMPILER_MODULES}
         self.targets[path] = spellings, targets
         self.imports += [(path, name, targets[name], token) for name, token in spellings if name in targets]
         return targets.values()
+
+    def _parse(self, path):
+        self.tasks.discard(path)
+        before, _TASK_FORMS_PARSED[0] = _TASK_FORMS_PARSED[0], False
+        try:
+            program = _parse_module(path, self.sources[path])
+            if _TASK_FORMS_PARSED[0]: self.tasks.add(path)
+        finally: _TASK_FORMS_PARSED[0] = _TASK_FORMS_PARSED[0] or before
+        return program
 
     def module(self, path):
         """The checked module of a file, from before if nothing it used has changed."""
@@ -157,21 +167,30 @@ class ModuleStore:
         return reach == known.reach and all(known.reads_the_same(path, self.modules[path]) for path in reach)
 
     def _check(self, path):
-        program = self.parsed.pop(path, None) or _parse_module(path, self.sources[path])
+        program = self.parsed.pop(path, None) or self._parse(path)
         self.modules.pop(path, None)
         module = CheckedModule(path, self.texts[path], *self.targets[path])
+        module.tasks = path in self.tasks
         module.check(ModuleUnit(self, path, program), self.permissions is not None)
         module.warned = {held: self.texts[held] for held in (path, *module.reach) if any(found.token.file == str(held) for found in module.warnings)}
         self.modules[path] = module
         self.rechecked.append(str(path))
 
     def _whole_program_rules(self):
-        """What no single module can see. Modules without a C symbol, a spawn or an own fn leave one such rule.
+        """What no single module can see. Modules without a C symbol or an own fn leave two such rules.
 
         A chain of copies without end (E183) is not one: it starts in an ordinary function, and the unit
         of that function compiles every generic body of the chain."""
         modules = [self.modules[path] for path in (*self.modules[self.entry].reach, self.entry)]
-        if self.permissions is not None: self._enforce({module.path: module.calls for module in modules})
+        # A task holds the arenas that callers pass to the function around it (E172), so which function
+        # passes which arena matters. Without an arena in the program there is nothing to hold.
+        if any(module.asks_arenas for module in modules) and any(module.makes_arenas for module in modules): raise WholeProgram("arena of a task")
+        if self.permissions is not None:
+            # One time.cancel_after makes every task.check of the program read the clock.
+            arms = [bool(re.search(r"\bcancel_after\b", self.sources[module.path])) for module in modules]
+            if any(arms) and any(not armed and re.search(r"\btask\s*\.\s*check\b", self.sources[module.path]) for armed, module in zip(arms, modules)):
+                raise WholeProgram("deadline under permissions")
+            self._enforce({module.path: module.calls for module in modules})
 
     def _enforce(self, calls):
         """The rules of [permissions]: what the reachable code of each library answers for must be on its line."""

@@ -8,6 +8,11 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import unittest
+from unittest import mock
+
+from crank_lang.backends.c.backend import build
+from crank_lang.frontend.error_handlers import nodes_of
+from crank_lang.frontend.frontend import compile_source
 
 ROOT = Path(__file__).resolve().parents[1]
 BUILDS = {'native': ('--target', 'native'), 'native-release': ('--target', 'native', '--release'),
@@ -104,6 +109,31 @@ fn main() {
             with self.subTest(limit=name):
                 self.stops(loop.replace('TYPE', kind).replace('START', start).replace('LIMIT', limit)
                            .replace('BODY', body).replace('LARGE', large))
+
+    @unittest.skipUnless(shutil.which('clang'), 'needs clang')
+    def test_a_wrong_proof_never_makes_c_undefined(self):
+        """With the checks of a loop dropped by force, the tests of its result still run."""
+        source = '''fn f(n: i32, steps: usize) -> i32 {
+    mut i: usize = 0
+    mut v: i32 = 0
+    while i < steps {
+        v = v + n
+        i += 1
+    }
+    if v < 0 { return -1 }
+    return v
+}
+fn main() { print(f(2000000000, 2)) print(f(1, 2)) }
+'''
+
+        def every_sum(fn, *_):
+            return {id(n) for n in nodes_of(fn.children) if n.kind == 'binary' and n.value == '+'}
+
+        with TemporaryDirectory() as directory, \
+                mock.patch('crank_lang.backends.c.backend.bounded_accumulator_operations', every_sum):
+            build(compile_source(source)[2], Path(directory), target='native', optimize=True)
+            ran = subprocess.run([Path(directory) / 'program'], capture_output=True, timeout=120)
+            self.assertEqual((ran.returncode, ran.stdout), (0, b'-1\n2\n'), ran.stderr)
 
 
 if __name__ == '__main__':

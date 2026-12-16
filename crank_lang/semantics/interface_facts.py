@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from crank_lang.frontend.frontend import TYPES, Ty
 from crank_lang.frontend.key_policies import allowed_calls
 from crank_lang.semantics.arena_provenance import ArenaProvenance, describe, walk
-from crank_lang.semantics.drop_calls import DropCalls, pool_safe
+from crank_lang.semantics.drop_calls import DropCalls, why_on_caller
 from crank_lang.semantics.function_effects import _FLAGS, compute_function_effects
 from crank_lang.semantics.host_uses import HostUses
 from crank_lang.semantics.origins import STATIC
@@ -61,8 +61,7 @@ class TaskFacts:
 
     def of(self, function):
         from crank_lang.frontend.task_forms import TASK_SUBMIT_COST
-        return {"safe": self._tasks.task_safe(function, set()),
-                "cost": min(self._tasks.static_cost(function), TASK_SUBMIT_COST)}
+        return {"cost": min(self._tasks.static_cost(function), TASK_SUBMIT_COST)}
 
 
 class ModuleFacts:
@@ -133,8 +132,7 @@ class ModuleFacts:
                 "host": sorted(uses), "host_through_arguments": sorted(every - uses)}
 
     def _task(self, name):
-        facts = self.tasks[name]
-        return {**facts, "safe": facts["safe"] and pool_safe((name,), self.drops, {})}
+        return {"safe": why_on_caller((name,), self.drops, {}) is None, **self.tasks[name]}
 
     def _emit(self, name):
         from crank_lang.backends.c.backend import CBackend

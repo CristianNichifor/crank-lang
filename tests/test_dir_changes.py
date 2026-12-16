@@ -305,7 +305,7 @@ fn main(host: core_host.Host) -> Failure!void {
     def test_an_error_of_another_set_comes_with_the_way_to_turn_it(self):
         with tempfile.TemporaryDirectory() as folder:
             program = Path(folder) / 'program.crk'
-            program.write_text(self.HEAD + '''error Failure { include fs.Error }
+            program.write_text(self.HEAD + '''error Failure { Other }
 fn go(host: ref core_host.Host) -> Failure!void {
     let found = dir.open_path(host.anywhere, "x") catch |why| { fail why }
     dir.discard(move found)
@@ -315,7 +315,17 @@ fn main(host: core_host.Host) -> Failure!void { try go(host) }
             with self.assertRaises(Fault) as caught: checked(program)
         found = caught.exception.diagnostic
         self.assertEqual(found.code, 'E312')
-        self.assertIn('returns Failure!T with try in front of it', found.hint)
+        self.assertEqual(found.hint, 'Add include fs.Error to error Failure, or fail with a variant of Failure.')
+
+    def test_two_enums_of_one_name_show_their_modules(self):
+        with tempfile.TemporaryDirectory() as folder:
+            program = Path(folder) / 'program.crk'
+            program.write_text(self.HEAD + '''error Error { include fs.Error }
+fn go(file: mut core_host.FileCap) -> Error!void { return fs.sync(mut file) }
+fn main() {}
+''')
+            with self.assertRaises(Fault) as caught: checked(program)
+        self.assertEqual(caught.exception.diagnostic.message, 'Expected Error!void, found fs.Error!void')
 
 
 if __name__ == '__main__':

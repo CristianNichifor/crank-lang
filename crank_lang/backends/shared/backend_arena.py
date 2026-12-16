@@ -171,7 +171,8 @@ def _arena_type(ty):
 
 def _other_storage(callee, call):
     """Whether the call takes storage elsewhere, or has no form without an allocator."""
-    if callee == 'allocator_read_stdin': return len(call.children) != 2
+    # allocator, read failure, too large: system_heap_only keeps the two causes.
+    if callee == 'allocator_read_stdin': return len(call.children) != 4
     # The check of an index must stay.
     if callee == 'allocator_of': return any(part.kind == 'index' for part in nodes_of(call.children[1]))
     return callee in _OTHER_STORAGE

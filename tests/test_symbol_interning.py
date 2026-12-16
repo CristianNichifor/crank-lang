@@ -171,7 +171,7 @@ class SymbolTableTests(unittest.TestCase):
         self.assertEqual(matched - set(frontend._FIXED_SYMBOLS), set())
         operators = [text for text in frontend._FIXED_SPELLINGS if not text[0].isalpha()]
         every_op = set(token.text for token in legacy_lex(
-            "-> == != <= >= += -= *= /= << >> .. { } ( ) [ ] , : ; . + = * / % < > ! & | ^ -")[0]
+            "-> == != <= >= += -= *= /= %= &= |= ^= <<= >>= << >> .. { } ( ) [ ] , : ; . + = * / % < > ! & | ^ ~ -")[0]
             if token.kind == "op")
         self.assertEqual(set(operators), every_op)
 

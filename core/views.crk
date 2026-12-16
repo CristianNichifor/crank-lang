@@ -48,3 +48,15 @@ impl(comptime T: Type) iter.Iter for Chunks(T) {
         return cursor + self.size
     }
 }
+// The two parts of items before and after middle. They never reach the same
+// element, so two calls or two tasks may each change one of them; the parts
+// are views of items, so items cannot be used while they are. Traps (R010) at
+// the call when middle is past the end.
+//     mut halves = views.split_mut(mut data, data.len / 2)
+//     let a = try spawn tasks, fill(mut halves.left)
+//     let b = try spawn tasks, fill(mut halves.right)
+pub type Split(comptime T: Type) { left: mut []T, right: mut []T }
+
+export fn split_mut(comptime T: Type, items: mut []T, middle: usize) -> Split(T) {
+    return Split(T) { left: items[0..middle], right: items[middle..] }
+}

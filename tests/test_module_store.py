@@ -84,12 +84,10 @@ def whole(path, warnings=None):
 def alone(path):
     """What the store finds by itself: the first fault of a module, "ok", or why it needs the whole program."""
     store = ModuleStore(path)
-    with patch.object(store, "_check_whole", side_effect=WholeProgram) as needed:
-        try: store.check()
-        except WholeProgram as reason:
-            fault = reason.__context__
-            return shown([fault.diagnostic])[0] if isinstance(fault, Fault) else str(reason)
-    needed.assert_not_called()
+    try: store.check_modules()
+    except WholeProgram as reason:
+        fault = reason.__cause__
+        return shown([fault.diagnostic])[0] if isinstance(fault, Fault) else str(reason)
     return "ok"
 
 
@@ -192,7 +190,7 @@ class ModuleStoreTests(unittest.TestCase):
         for group in ("declared", "borrow", "key_policy"):
             with self.subTest(group), patch.object(CheckedModule, "facts_of", lambda module, name: {**real(module, name), group: None}):
                 result = unittest.TestResult()
-                case = ModuleStoreTests("test_every_edit_and_its_return_agree_with_the_whole_program")
+                case = type(self)("test_every_edit_and_its_return_agree_with_the_whole_program")
                 case.run(result)
                 self.assertTrue(result.failures)
 
@@ -235,6 +233,58 @@ class ModuleStoreTests(unittest.TestCase):
             found = ModuleStore(self.folder / entry).check()
             self.assertEqual([d.code for d in found.diagnostics], ["E299"], entry)
 
+    def spawning(self, second="right", made="mut space = try arena(mut heap, 64)", of="space"):
+        """main lends two buffers to a function of both.crk, which gives each to a task."""
+        self.write("both.crk", "import \"base:mem\"\npub error Error { include task.Error, include mem.Error, include mem.ArenaError }\n"
+                   "fn add(bytes: mut Buffer(u8)) -> mem.Error!void { try buffer_grow(mut bytes, 100) }\n"
+                   "pub fn both(left: mut Buffer(u8), right: mut Buffer(u8)) -> Error!void {\n"
+                   "    try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {\n"
+                   f"        let a = try spawn tasks, add(mut left)\n        let b = try spawn tasks, add(mut {second})\n    }}\n}}\n")
+        self.write("main.crk", "import both.{Error, both}\nfn main() -> Error!void {\n    mut heap = system_allocator()\n"
+                   f"    {made}\n    mut left = try buffer_reserve(u8, mut {of}, 4)\n    mut right = try buffer_reserve(u8, mut {of}, 4)\n    try both(mut left, mut right)\n}}\n")
+        return self.store.check()
+
+    def test_tasks_need_no_whole_program(self):
+        found = self.spawning(made="", of="heap")
+        self.assertEqual((found.whole, found.diagnostics), (None, []))
+        self.assertEqual(whole(self.folder / "main.crk"), [])
+        # Two tasks with one buffer is a fault of both.crk, whoever calls it.
+        found = self.spawning(second="left", made="", of="heap")
+        self.assertEqual([d.code for d in found.diagnostics], ["E172"])
+        self.assertEqual(shown(found.diagnostics), whole(self.folder / "main.crk"))
+
+    def test_the_arena_of_a_task_comes_from_the_callers(self):
+        # The two buffers lie in one arena, which only main knows. The fault is in both.crk.
+        found = self.spawning()
+        self.assertEqual((found.whole, [d.code for d in found.diagnostics]), ("arena of a task", ["E172"]))
+        self.assertEqual(shown(found.diagnostics), whole(self.folder / "main.crk"))
+
+    def test_a_deadline_gives_the_clock_to_every_check(self):
+        self.write("crank.toml", "[collections]\nlib = \"lib\"\n[permissions]\nproject = [\"clock\"]\nlib = []\n")
+        (self.folder / "lib").mkdir()
+        self.write("lib/work.crk", "pub error Error { include task.Error }\npub fn work(cancel: task.Cancel) -> Error!void { try task.check(cancel) }\n")
+        deadline = "time.cancel_after(tasks, time.monotonic(host), 1000)"
+        for line in (deadline, ""):
+            self.write("main.crk", "import \"lib:work\"\nfn main(host: Host) -> work.Error!void {\n"
+                       "    try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {\n"
+                       f"        {line}\n        let cancel = task.cancel_token(tasks)\n        let a = try spawn tasks, work.work(cancel)\n    }}\n}}\n")
+            found = self.store.check()
+            self.assertEqual(shown(found.diagnostics), whole(self.folder / "main.crk"))
+            self.assertEqual(found.whole, "deadline under permissions" if line else None)
+
+    def test_a_deadline_beside_its_checks_is_checked_alone(self):
+        # The module that arms the deadline is the only one that reads the clock, so no split.
+        self.write("crank.toml", "[collections]\nlib = \"lib\"\n[permissions]\nproject = [\"clock\"]\nlib = []\n")
+        (self.folder / "lib").mkdir()
+        self.write("lib/work.crk", "pub error Error { include task.Error }\npub fn work() -> Error!void {}\n")
+        self.write("main.crk", "import \"lib:work\"\nfn main(host: Host) -> work.Error!void {\n"
+                   "    try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {\n"
+                   "        time.cancel_after(tasks, time.monotonic(host), 1000)\n        let cancel = task.cancel_token(tasks)\n"
+                   "        try task.check(cancel)\n        let a = try spawn tasks, work.work()\n    }\n}\n")
+        found = self.store.check()
+        self.assertEqual(shown(found.diagnostics), whole(self.folder / "main.crk"))
+        self.assertEqual((found.whole, found.diagnostics), (None, []))
+
     def test_a_unit_holds_no_body_of_another_module(self):
         seen = []
         real = ModuleUnit.check
@@ -275,7 +325,7 @@ class ModuleStoreTests(unittest.TestCase):
             store = stores.setdefault(path, ModuleStore(path))
             found, expected = store.check(), whole(path)
             self.assertEqual(shown(found.diagnostics), expected, found.whole)
-            if found.whole not in {"spawn", "closure_in", "own fn", "C interface"}:
+            if found.whole not in {"closure_in", "own fn", "C interface"}:
                 self.assertEqual(found.whole is not None, bool(expected), found.whole)
                 verdicts.append(expected[0][0] if expected else "ok")
             return compile_path(path)

@@ -82,6 +82,7 @@ pub fn scan(tables: ref checksum.Tables, file: mut host.FileCap) -> Error!Store 
     let magic = view(record.MAGIC)
     if !try reach(mut window, mut file, magic.len) or window.room[0..magic.len] != magic { fail Error.NotAStore }
     window.start = magic.len
+    // The map and held are on the heap: both grow, and an arena gives no room back.
     mut store = Store {
         places: try map.new(Place, mut heap, 64), whole: magic.len as u64, unfinished: false, damaged: false, held: try buffer_reserve(u8, mut heap, 0),
         broken: false
@@ -121,8 +122,9 @@ fn read_whole(file: mut host.FileCap, into: mut []u8, at: u64) -> fs.Error!void 
     }
 }
 
-// Append the value of key to out, and tell whether there is one.
-pub fn get(store: ref Store, file: mut host.FileCap, key: []u8, out: mut Buffer(u8)) -> Error!bool {
+// Append the value of key to out, and tell whether there is one. A value that is in
+// the file passes through space, which needs record.LONGEST_VALUE bytes and a little.
+pub fn get(store: ref Store, file: mut host.FileCap, space: mut Allocator, key: []u8, out: mut Buffer(u8)) -> Error!bool {
     match map.find(store.places, key) {
         option.Option.None { return false }
         option.Option.Some(place) {
@@ -133,8 +135,7 @@ pub fn get(store: ref Store, file: mut host.FileCap, key: []u8, out: mut Buffer(
                 try buffer_append(mut out, store.held[start..start + length])
                 return true
             }
-            mut heap = system_allocator()
-            mut value = try buffer_fill(mut heap, length, 0 as u8)
+            mut value = try buffer_fill(mut space, length, 0 as u8)
             try read_whole(mut file, mut value, place.at + skipped as u64)
             try buffer_append(mut out, value)
             return true
@@ -172,6 +173,7 @@ pub fn flush(store: mut Store, end: mut host.FileCap) -> Error!void {
     try fs.write(mut end, store.held)
     store.broken = false
     store.whole += store.held.len as u64
+    // On the heap: it grows with the longest record, and an arena gives no room back.
     mut heap = system_allocator()
     store.held = try buffer_reserve(u8, mut heap, HELD * 2)
 }
@@ -189,14 +191,33 @@ fn precedes(a: []u8, b: []u8) -> bool {
     return a.len < b.len
 }
 
-// All keys in the order of their bytes. Takes the store, because for refuses a
-// borrowed map (E122).
-pub fn keys(store: Store) -> Error!Keys {
-    mut total: usize = 0
-    for _entry in store.places { total += 1 }
-    mut heap = system_allocator()
-    mut names = try buffer_reserve(u8, mut heap, 0)
-    mut rows = try buffer_reserve(Row, mut heap, total)
+// How many keys there are and the bytes of all their names.
+pub type Room { private keys: usize, private names: usize }
+
+// A Row in memory, where usize has eight bytes; four make it smaller.
+const ROW: usize = 32
+// What an arena takes for each block and rounds its size up to.
+const CARVE: usize = 16
+
+pub fn key_room(store: mut Store) -> Room {
+    mut found = Room { keys: 0, names: 0 }
+    for entry in store.places {
+        found.keys += 1
+        found.names += map.key_of(store.places, entry).len
+    }
+    return found
+}
+
+// The bytes of an arena that holds keys(store, room, ...) and nothing more.
+pub fn room_bytes(room: ref Room) -> usize {
+    return 2 * CARVE + (room.names + CARVE - 1) / CARVE * CARVE + room.keys * ROW
+}
+
+// All keys in the order of their bytes, in two blocks of space. Takes the store,
+// because for refuses a borrowed map (E122).
+pub fn keys(store: Store, room: ref Room, space: mut Allocator) -> Error!Keys {
+    mut names = try buffer_reserve(u8, mut space, room.names)
+    mut rows = try buffer_reserve(Row, mut space, room.keys)
     for entry in store.places {
         let start = names.len
         try buffer_append(mut names, map.key_of(store.places, entry))
@@ -210,11 +231,11 @@ pub fn count(all: ref Keys) -> usize { return all.rows.len }
 pub fn name(all: ref Keys, at: usize) -> []u8 { return all.names[all.rows[at].start..all.rows[at].end] }
 
 // Write the store again with one record for each key, sorted by key.
-pub fn compact(store: Store, file: mut host.FileCap, folder: ref host.DirCap, at: ref path.Path) -> Error!void {
-    let all = try keys(move store)
+pub fn compact(all: ref Keys, file: mut host.FileCap, folder: ref host.DirCap, at: ref path.Path) -> Error!void {
     let magic = view(record.MAGIC)
     mut size = magic.len
     for row in all.rows { size += record_size(row) }
+    // On the heap: up to 64 MiB that replace_file wants in one block.
     mut heap = system_allocator()
     mut whole = try buffer_fill(mut heap, size, 0 as u8)
     for place in 0..magic.len { whole[place] = magic[place] }

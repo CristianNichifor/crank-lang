@@ -189,7 +189,7 @@ def phase_edits(source, emitter, parse, duplicate_loop, duplicate_end, duplicate
 
     read_report = function_region(source, symbol("examples/config-report.crk", "read_report"))
     push = function_region(source, symbol("core/owned_list.crk", "push", specialized=True))
-    input_call, = call_lines(source, "uni_read_all", 1, read_report)
+    input_call, = call_lines(source, symbol("core/io.crk", "read_all"), 1, read_report)
     utf8_call, = call_lines(source, symbol("core/utf8.crk", "validate"), 1, parse)
     fields = [
         *call_lines(source, symbol("core/config.crk", "copy_name"), 2, parse),

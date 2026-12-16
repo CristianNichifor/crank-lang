@@ -26,7 +26,7 @@ fn histogram(bytes: []u8) -> Error!Buffer(Bucket) {
 
 fn report() -> Error!void using IO {
     mut heap = system_allocator()
-    let bytes = try read_stdin(mut heap)
+    let bytes = try io.read_all(mut heap)
     let buckets = try histogram(bytes)
     mut group: usize = 0
     for bucket in buckets {

@@ -1,0 +1,9 @@
+// expect: E160
+// Each stream is given to one context only.
+import "core:dir"
+import "core:host" as caps
+import "core:io"
+fn say() -> io.Error!void using IO { try io.write_all("said\n") }
+fn main(system: caps.Host) { let caps.Host { stdin, stdout, stderr, files, anywhere } = move system
+    dir.discard(move files)
+    with IO = caps.context_of(move stdin, move stdout) { say() catch { return } } with IO = caps.context_of(move stderr, move stdout) { say() catch { return } } }

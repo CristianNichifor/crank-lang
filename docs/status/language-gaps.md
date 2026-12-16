@@ -96,7 +96,7 @@ overloading; the last is decision D1-1 in docs/design/design-order.md section 5)
 | Allocator is implicit for some builtins | Closed: every builtin and library function that makes storage takes the caller's allocator (completeness F6); the `bounded` profile caps the total (#152) | `docs/memory-design` D3 (explicit allocator arguments) | X2 (met) |
 | Fixed 64 MiB per-allocation ceiling | SPEC.md:522 | `docs/memory-design` (bound comes from the profile) | X2 |
 | Arena cannot be returned, transferred or contained | SPEC.md:817-818 | `docs/memory-design`; `docs/design-handles` section 4 | X3 |
-| No stack-depth bound | Stack overflow is reported as R011 in debug builds (#157, #164; SPEC.md "Call depth"); release builds, programs with C imports and worker threads end with a plain fault | 4.6 | R |
+| No stack-depth bound | Stack overflow is reported as R011 in hosted Linux executables, debug and release, with C imports and on pool worker threads (#157, #164; SPEC.md "Call depth"); static, `--no-trap` and AddressSanitizer builds end with a plain fault | 4.6 | R |
 | No specified memory model for `unsafe` (aliasing, provenance, uninitialised memory) | Partly implemented by #122: `base:c` pointers, nullable pointers, C-layout records and callbacks (SPEC.md:1045-1110, E371-E377), raw-pointer lowering, `ptr.from_address` and volatile access for freestanding builds. SPEC.md has no written memory model for aliasing or provenance of those pointers | `docs/design/unsafe-model-design.md`, `docs/status/kernel-suitability.md`; `feat/unsafe-u5`, `feat/unsafe-extern-2`, `feat/kernel-k4` (merged by #122); `docs/design-interop` section 2 | E5 (model text still open) |
 | No reference counting, no shared ownership | lock 1 forbids counts | decided: none | not a gap |
 
@@ -168,7 +168,7 @@ overloading; the last is decision D1-1 in docs/design/design-order.md section 5)
 | Exports have a C ABI (slices, records, error enums, a trap hook) and no WIT ABI | SPEC.md "C exports" (#180, #181) | `docs/design/language-direction.md` section 8; `docs/design/interop-design.md` section 6 | X5 for WIT |
 | No WASI sockets or components | `crank build --wasi` emits a WASI preview 1 command module (`_start`) whose stdout, stdin and exit status use `fd_write`, `fd_read` and `proc_exit`, on both Wasm backends (`crank_lang/backends/shared/wasi_target.py`; `tests/test_wasi.py`); `os.args` and `os.env` use `args_get`/`environ_get` (`crank_lang/backends/direct_wasm/wasi_os.py`). `core:dir` works beneath the directory the host gives as `.` or `/`, and `host.anywhere` opens the paths of every given directory (SPEC.md "Files under --wasi"); no Component Model | `docs/design/interop-design.md` (WASI 0.1 / 0.2 choice) | X5 (stdio and files met; components open) |
 | `main` takes `()` or `(host: Host)` | `Host` tokens landed in #109 and #116 (SPEC.md:741-790, E141-E144); #126 puts `Host` and `stdio` in the prelude and adapts every root export that takes a `Host`, including Direct Wasm | `docs/design-stdlib` section 3; `feat/host-capabilities`, `feat/host-io` (merged by #109, #116) | X2 (met) |
-| `IO` is bound from `Host`; its fields are still erased at run time | #126: `with IO = stdio(host)` is the only way to bind `IO`; the literal `IO {}` is E141 everywhere outside `core.host` (SPEC.md:780-785). `IO` is typed from the `Host` stream rights, but `read_stdin` and `write_stdout` still use the fixed host imports and no backend reads a handle (SPEC.md:778-782). SPEC.md:658 still calls `IO` an empty context | same; `docs/reference/resource-profiles.md` | X2 (typed capability met; runtime handle open) |
+| `IO` is bound from `Host` and holds two real streams | `with IO = stdio(host)` or `context_of(input, output)`; the literal `IO {}` is E141 everywhere outside `core.host` (SPEC.md, "Host capability tokens"). There is no `Stream` over memory or a `File` yet | same; `docs/reference/resource-profiles.md` | X2 (met) |
 | No random, network or process capability; clock, arguments and environment exist | Monotonic clock: `time.monotonic(host)` and `time.Clock` (#126, SPEC.md:1450-1475; Wasm imports `env.monotonic_ns`). Arguments and environment: `os.args(host, mut alloc)` and `os.env(host, mut alloc, name)` (#134; `crank_lang/frontend/frontend.py` `os.args`, `crank_lang/backends/c/os_host.py`, WASI `args_get`/`environ_get` in `crank_lang/backends/direct_wasm/wasi_os.py`; `tests/test_os_host.py`). Files: `Host.files` and `Host.anywhere` (SPEC.md, "Directories"). Random, network and `Exec` absent | files, process exit: `docs/design-stdlib`. Random, network, `Exec`: **NONE** (4.5) | X5 for random (WASI worlds), L for network |
 
 ### 3.11 Tooling
@@ -193,6 +193,7 @@ overloading; the last is decision D1-1 in docs/design/design-order.md section 5)
 | No per-test allocator; the only capability a test receives is `(host: Host)`. The leak check exists: a test that ends with more live allocations than it began with fails on four backends (SPEC.md "Tests") | SPEC.md "Host capability tokens" | 4.8 rule 3 | X3 |
 | No fuzzing or benchmarks for user code | `tools/checks/fuzz_differential.py` fuzzes the compiler, not user programs (tools/checks/fuzz_differential.py:1-9) | **NONE** (4.8) | R |
 | No coverage | none | **NONE** (4.8) | L |
+| No doc tests | none | **NONE** (4.8 rule 8) | L |
 | Interpreter step budget is the only runaway guard | R001 (crank_lang/interpreter/runtime.py:225); `--steps` (crank.py:207) | **NONE** (4.8: per-test budget) | X3 |
 
 ### 3.13 Build and packages
@@ -411,6 +412,8 @@ free E range and needs a registry line.
 7. Coverage is derived from the existing instruction profiles
    (`tools/profiling/wasm_instruction_profile.py`, `crank_lang/tooling/native_instruction_profile.py`); no
    instrumentation mode is added.
+8. Doc tests: examples in documentation comments and docs are run by
+   `crank test`, so an example that stops compiling fails a build.
 
 Codes: E717 malformed test declaration or unknown trap code; E718 test
 parameter type the runner cannot supply.
@@ -421,14 +424,23 @@ parameter type the runner cannot supply.
    and a unit test fails if a code in the tree is missing from it.
 2. `deprecated("use core:fs.read_file") export fn ...` is the one
    deprecation form. A use is warning W700; it never changes behaviour.
+   Open before 1.0: no message string; the body is a call to the new function,
+   checked by the compiler, and `crank fix` inlines it where safe. That needs
+   its own proof, as `crank fix` demands identical emitted code today.
 3. SPEC.md gains a conformance index: each normative paragraph names the
    test files that pin it. A paragraph without a test is marked
    "unpinned"; the 1.0 gate is zero unpinned paragraphs.
 4. Source files carry no edition marker before 1.0. At 1.0 the manifest
    (packages design) names the language version; the compiler accepts
-   exactly the versions it lists.
+   exactly the versions it lists. A new version may refuse unsafe code an
+   older one accepted (the safety exception). A change to accepted code ships
+   with a `crank fix` rewrite where one can be proven, else a clear error and
+   a migration note.
 5. The C ABI, module artifacts and layouts stay explicitly unstable
    (docs/guides/versioning.md:27-30, SPEC.md:563-564) until stated otherwise.
+   The language-neutral interface is the component interface (F15).
+6. `core:` is frozen right before 1.0: editions cannot version a library that
+   every package shares. `crank api --check` is the base for API comparison.
 
 Code: E719 malformed `deprecated` attribute.
 

@@ -30,6 +30,7 @@ from crank_lang.backends.shared.resource_profile import (MEMORY_ARTIFACT, PROFIL
                               verify_freestanding_wasm, verify_wasm_memory, write_memory_evidence,
                               write_profile_evidence)
 from crank_lang.backends.direct_wasm import wasm_numeric
+from crank_lang.backends.direct_wasm.wasm_frame import forward_frame_cells, merge_frames, promote_frame_cells
 from crank_lang.backends.direct_wasm.wasm_code import (drop_masked_range_checks, flatten_or, fold_offsets, forward_loads, mask_tests,
                        reuse_checked_byte_loads, tee_pairs, thread_width_chains)
 from crank_lang.backends.direct_wasm import wasm_inline
@@ -86,6 +87,8 @@ class DirectWasmBackend:
     # Debug builds name the code and source line of a failed check (HOST-ABI.md,
     # "Trap reports"); _build() turns this on before generate().
     trap_reports = False
+    # A hosted release module with a stack: trap_report tells an exhausted stack and nothing else.
+    stack_report = False
     def __init__(self, checker, *, profile="hosted", wasm_memory_pages=None, memory_limit=None, fuse_try_push=True,
                  inline_numeric=True, elide_frames=True, inline_calls=True, _owned_lowering=False,
                  wasi=False, whole=False):
@@ -224,7 +227,7 @@ class DirectWasmBackend:
 
     def trap(self, node, code, message):
         """Code for a failed check; without a node the report has no position."""
-        if not self.trap_reports: return OP["unreachable"]
+        if not self.trap_reports and not (self.stack_report and code == "R011"): return OP["unreachable"]
         text = f"error[{code}]: {message}\n"
         if node is not None:
             text = f"{report_path(node.token.file or '<source>')}:{node.token.line}:{node.token.col}: {text}"
@@ -552,7 +555,8 @@ class DirectWasmBackend:
                                      f"and the reserved stack (needs {pages} pages)")
                 pages = maximum = self.wasm_memory_pages
             self.module.declare_memory(pages, max_pages=maximum, export="memory")
-        if self.trap_reports:
+        self.stack_report = self.stack_report and self.memory
+        if self.trap_reports or self.stack_report:
             self.declare_trap_report()
         if self.memory:
             self.stack_global = self.module.declare_global("i32", STACK_TOP)
@@ -621,7 +625,10 @@ class DirectWasmBackend:
             self.inlined = {names[index] for index in inlined}
             self.removed = {names[index] for index in unreferenced}
         for index, function in emitted.items():
-            self.module.define_function(index, tuple(function.locals), thread_width_chains(reuse_checked_byte_loads(tee_pairs(drop_masked_range_checks(mask_tests(flatten_or(forward_loads(fold_offsets(function.code)))))))))
+            code, cells = promote_frame_cells(forward_frame_cells(fold_offsets(function.code)),
+                                              len(function.params) + len(function.locals),
+                                              self.module.function_arity)
+            self.module.define_function(index, tuple(function.locals) + cells, thread_width_chains(reuse_checked_byte_loads(tee_pairs(drop_masked_range_checks(mask_tests(flatten_or(forward_loads(merge_frames(code)))))))))
         if self.ir.exports:
             from crank_lang.backends.direct_wasm.wasm_c_exports import define_c_exports
             define_c_exports(self)
@@ -653,7 +660,7 @@ class DirectWasmBackend:
             if self.wasi:
                 from crank_lang.backends.shared.wasi_target import define_wasi_start
                 define_wasi_start(self, index)
-        if self.trap_reports:
+        if self.trap_reports or self.stack_report:
             self.define_trap_report()
         if unreferenced:
             self.drop_functions(unreferenced)
@@ -1476,6 +1483,7 @@ def _build(checker, output, *, profile, wasm_memory_pages, fuse_try_push, _owned
                                 fuse_try_push=fuse_try_push, _owned_lowering=_owned_lowering, wasi=wasi)
     emitter.no_trap = no_trap
     emitter.trap_reports = trap_reports and profile == "hosted" and not no_trap
+    emitter.stack_report = not trap_reports and profile == "hosted" and not no_trap
     emitter.can_recompile = can_recompile
     from crank_lang.tooling.compiler_profile import phase
     with phase("Direct Wasm emission"):

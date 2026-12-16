@@ -2,6 +2,7 @@
 from __future__ import annotations
 from dataclasses import dataclass, field, asdict
 import copy
+import functools
 import re
 from crank_lang.semantics import affine
 from array import array
@@ -331,7 +332,7 @@ TYPE_OPERAND_POSITIONS = {"buffer": 0, "buffer_reserve": 0, "slab_reserve": 0, "
 ALLOCATOR_FORMS = {"buffer": "allocator_buffer", "buffer_fill": "allocator_buffer_fill", "buffer_reserve": "allocator_reserve",
                    "clone": "allocator_clone", "slab_reserve": "allocator_slab_reserve", "bytebuf_with_capacity": "allocator_bytebuf_with_capacity"}
 ALLOCATOR_NAMES = {**{operation: name for name, operation in ALLOCATOR_FORMS.items()}, "arena_reserve": "buffer_reserve",
-                   "bytebuf_with_capacity_in": "bytebuf_with_capacity", "allocator_read_stdin": "read_stdin"}
+                   "bytebuf_with_capacity_in": "bytebuf_with_capacity"}
 ALLOCATOR_POSITIONS = {"buffer": 1, "buffer_fill": 0, "buffer_reserve": 1, "clone": 0, "slab_reserve": 1, "bytebuf_with_capacity": 0}
 _ALLOCATING_CALLS = {"buffer": "buffer(T, mut allocator, length)", "buffer_fill": "buffer_fill(mut allocator, length, value)",
                      "buffer_reserve": "buffer_reserve(T, mut allocator, capacity)", "clone": "clone(mut allocator, value)",
@@ -364,17 +365,35 @@ BYTEBUF_INTRINSICS = BYTEBUF_MUTATION_INTRINSICS | BYTEBUF_INSPECTION_INTRINSICS
 INT_BINARY_INTRINSICS = frozenset({"int.wrapping_add", "int.wrapping_sub", "int.wrapping_mul", "int.rotate_left", "int.rotate_right",
                                    "int.wrapping_shift_left", "int.saturating_add", "int.saturating_sub", "int.saturating_mul",
                                    "int.floor_div", "int.floor_rem", "int.checked_add", "int.checked_sub", "int.checked_mul"})
+CONSTANT_OPERATORS = frozenset({"+", "-", "*", "/", "%", "&", "|", "^", "<<", ">>"})
+def combine_constants(op, a, b):
+    """The exact value of a op b, or None where the operation traps in every type."""
+    if op == "+": return a + b
+    if op == "-": return a - b
+    if op == "*": return a * b
+    if op == "&": return a & b
+    if op == "|": return a | b
+    if op == "^": return a ^ b
+    if op in {"<<", ">>"}: return None if not 0 <= b < 64 else a << b if op == "<<" else a >> b
+    if b == 0: return None
+    quotient = abs(a) // abs(b) * (1 if (a < 0) == (b < 0) else -1)
+    return quotient if op == "/" else a - b * quotient
 def constant_integer(n):
-    """The exact value of an integer literal expression built from + - * and negation, else None."""
+    """The exact value of an integer literal expression that has one in every type (so without ~), else None."""
     if n.kind == "literal": return n.value if type(n.value) is int else None
     if n.kind == "prefix" and n.value == "-":
         value = constant_integer(n.children[0])
         return None if value is None else -value
-    if n.kind == "binary" and n.value in {"+", "-", "*"}:
+    if n.kind == "binary" and n.value in CONSTANT_OPERATORS:
         a, b = (constant_integer(child) for child in n.children)
-        if a is None or b is None: return None
-        return a + b if n.value == "+" else a - b if n.value == "-" else a * b
+        return None if a is None or b is None else combine_constants(n.value, a, b)
     return None
+def literal_arithmetic(n, ty=None):
+    """Whether n is arithmetic on integer literals alone, which takes its type from where it stands.
+    A named constant has a type of its own and counts only where that is ty."""
+    if n.kind == "literal": return type(n.value) is int and n.attrs.get("constant_type") in (None, ty)
+    if n.kind == "prefix": return n.value in {"-", "~"} and literal_arithmetic(n.children[0], ty)
+    return n.kind == "binary" and n.value in CONSTANT_OPERATORS and all(literal_arithmetic(child, ty) for child in n.children)
 # Return number.Error!T, failing with Overflow where the exact result leaves the type.
 INT_CHECKED_INTRINSICS = frozenset({"int.checked_add", "int.checked_sub", "int.checked_mul"})
 # Return a checker-owned record per unsigned type: int.Carry(T) {value, carry}, int.Wide(T) {low, high}.
@@ -538,14 +557,30 @@ def plain_pointee(ty):
 
 
 def in_core_collection(token):
-    """True for a source file inside the compiler's core: collection root."""
+    """True for a source file anywhere under the compiler's core: collection root.
+
+    import "core:a/b" reads core/a/b.crk, so a nested file is as much core: as a direct one.
+    """
     path = getattr(token, "file", None)
-    if not path: return False
+    return bool(path) and _under_core(str(path))
+
+
+@functools.lru_cache(maxsize=None)
+def _under_core(path):
+    """in_core_collection for one file path; a compile asks it for every checked node of a file."""
     from pathlib import Path
     try:
-        return Path(path).resolve().parent == Path(__file__).resolve().parents[2] / "core"
+        return Path(__file__).resolve().parents[2] / "core" in Path(path).resolve().parents
     except OSError:
         return False
+
+
+def core_module_path(token):
+    """The a/b of import "core:a/b" for a source file under the core: root, else None."""
+    if not in_core_collection(token): return None
+    from pathlib import Path
+    relative = Path(token.file).resolve().relative_to(Path(__file__).resolve().parents[2] / "core")
+    return "/".join([*relative.parts[:-1], relative.stem])
 
 
 def qualified_name(node):
@@ -702,15 +737,15 @@ def expression_children(node):
     yield from node.attrs.get("fields", {}).values()
 
 
-_PATTERN = re.compile(r'''(?P<space>[ \t\r]+)|(?P<comment>//[^\n]*)|(?P<nl>\n)|(?P<number>0[xXbB]\w*|\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|'(?:[ -&(-\[\]-~]|\\[nrt0\\']|\\x[0-9A-Fa-f]{2})')|(?P<string>"(?:\\.|[^"\\\n])*")|(?P<id>[A-Za-z_][A-Za-z_0-9]*)|(?P<op>->|==|!=|<=|>=|\+=|-=|\*=|/=|<<|>>|\.\.|[{}()\[\],:;.+=*/%<>!&|^\-])|(?P<bad>'(?:\\.|[^'\\\n])*'|.)''')
+_PATTERN = re.compile(r'''(?P<space>[ \t\r]+)|(?P<comment>//[^\n]*)|(?P<nl>\n)|(?P<number>0[xXbB]\w*|\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|'(?:[ -&(-\[\]-~]|\\[nrt0\\']|\\x[0-9A-Fa-f]{2})')|(?P<string>"(?:\\.|[^"\\\n])*")|(?P<id>[A-Za-z_][A-Za-z_0-9]*)|(?P<op>->|==|!=|<=|>=|\+=|-=|\*=|/=|%=|&=|\|=|\^=|<<=|>>=|<<|>>|\.\.|[{}()\[\],:;.+=*/%<>!&|^~\-])|(?P<bad>'(?:\\.|[^'\\\n])*'|.)''')
 
 # Spellings the parser matches by SymbolId. Every symbol table starts with
 # them in this order, so their ids are the same in every parse. Each must lex
 # as exactly one "id" or "op" token; other token kinds carry NO_SYMBOL.
 _FIXED_SPELLINGS = (
-    "->", "==", "!=", "<=", ">=", "+=", "-=", "*=", "/=", "<<", ">>", "..",
+    "->", "==", "!=", "<=", ">=", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<=", ">>=", "<<", ">>", "..",
     "{", "}", "(", ")", "[", "]", ",", ":", ";", ".", "+", "=", "*", "/", "%",
-    "<", ">", "!", "&", "|", "^", "-",
+    "<", ">", "!", "&", "|", "^", "~", "-",
     "and", "as", "borrow", "break", "catch", "comptime", "context", "continue",
     "else", "enum", "export", "extern", "false", "fn", "for", "if", "import",
     "in", "keypolicy", "let", "module", "move", "mut", "or", "private", "ref",
@@ -726,7 +761,7 @@ _KIND_BY_FIRST = dict.fromkeys(" \t\r", "space")
 _KIND_BY_FIRST["\n"] = "nl"
 _KIND_BY_FIRST.update(dict.fromkeys("0123456789", "number"))
 _KIND_BY_FIRST.update(dict.fromkeys("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_", "id"))
-_KIND_BY_FIRST.update(dict.fromkeys("{}()[],:;.+=*%<>!&|^-", "op"))
+_KIND_BY_FIRST.update(dict.fromkeys("{}()[],:;.+=*%<>!&|^~-", "op"))
 
 
 _BYTE_ESCAPES = {"n": 10, "r": 13, "t": 9, "0": 0, "\\": 92, "'": 39}
@@ -877,6 +912,8 @@ def _evaluate_constant(node, ty, values, evaluate):
         # A minus and its literal are one number: the lowest value of a type has no positive counterpart.
         value = -(operand.value if operand.kind == "literal" and type(operand.value) is int
                   else _evaluate_constant(operand, ty, values, evaluate))
+    elif kind == "prefix" and node.value == "~" and ty.name in INTEGER_RANGES:
+        value = sum(INTEGER_RANGES[ty.name]) - _evaluate_constant(node.children[0], ty, values, evaluate)
     elif kind == "binary" and len(node.children) == 2:
         left = _evaluate_constant(node.children[0], ty, values, evaluate)
         right = _evaluate_constant(node.children[1], ty, values, evaluate)
@@ -1065,7 +1102,7 @@ WRITTEN_OUT_LIMIT = 64
 def repeatable(node):
     """True when evaluating node again gives the same value and does nothing else, as far as syntax tells."""
     if node.kind in {"literal", "name"}: return True
-    if node.kind == "prefix" and node.value not in {"-", "!"} or node.kind == "binary" and node.value == "catch": return False
+    if node.kind == "prefix" and node.value not in {"-", "!", "~"} or node.kind == "binary" and node.value == "catch": return False
     # The checker decides which calls only build a value.
     if node.kind not in {"prefix", "binary", "cast", "member", "index", "record", "array", "call"}: return False
     return all(map(repeatable, node.children)) and all(map(repeatable, node.attrs.get("fields", {}).values()))
@@ -1304,6 +1341,10 @@ def internal_name_token(source, tokens):
 
 # Words that start a statement leaving a block; each may follow catch directly.
 LEAVING = frozenset({"fail", "return", "break", "continue"})
+
+
+# An assignment operator is one of these or the operator in front of its =.
+ASSIGNMENTS = frozenset({"=", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<=", ">>="})
 
 
 class Parser:
@@ -1827,7 +1868,7 @@ class Parser:
             n = Node("defer", t, children=[self.expr()])
         else:
             lhs = self.expr()
-            if self.t.text in {"=", "+=", "-=", "*=", "/="}:
+            if self.t.text in ASSIGNMENTS:
                 op = self.take()
                 n = Node("assign", op, op.text, [lhs, self.expr()])
             else: n = Node("expr", t, children=[lhs])
@@ -2029,7 +2070,7 @@ class Parser:
             if any(0xd800 <= ord(c) <= 0xdfff for c in value): raise Fault("E001","Strings must contain valid Unicode scalar values",t)
             n = Node("literal", t, value)
         elif text == "true" or text == "false": n = Node("literal", t, text == "true")
-        elif text in {"-", "!", "try", "mut", "move"} or (text == "ref" and self.t.kind == "id" and self.t.text not in {"and", "or", "catch", "as"}):
+        elif text in {"-", "!", "~", "try", "mut", "move"} or (text == "ref" and self.t.kind == "id" and self.t.text not in {"and", "or", "catch", "as"}):
             n = Node("prefix", t, text, [self.expr(13, record)])
         elif text == "(":
             n = self.expr(); self.expect(")")
@@ -2338,7 +2379,8 @@ class Checker(ViewTypes):
         spelled = self.type_display(arm_type)
         if arm.value in variants and arm_type.name not in self.records and arm_type.name not in self.data.templates and spelled == owner:
             module = Path(declaration.token.file).stem if declaration.token.file else "module"
-            place = f'import "core:{module}"' if in_core_collection(declaration.token) else f"import {module}.crk, which declares it,"
+            core_path = core_module_path(declaration.token)
+            place = f'import "core:{core_path}"' if core_path else f"import {module}.crk, which declares it,"
             self.fail("E190", f"Enum {spelled} is not in scope; the matched value has type {self.type_display(ty)}", arm,
                       f"Write {place} and name the variant {module}.{spelled}.{arm.value}.")
         self.fail("E190", f"Unknown variant {spelled}.{arm.value} for {self.type_display(ty)}", arm)
@@ -2380,6 +2422,8 @@ class Checker(ViewTypes):
             # view never comes from a mut argument (origins.returned_parameter).
             readonly = not self.mut_view_record(n.attrs.get("resolved"))
             def lends(a):
+                # A comptime type argument such as i64 names a type, not storage.
+                if "comptime_type" in a.attrs: return False
                 ty = a.attrs.get("resolved")
                 return not (ty is not None and (ty.name in NUMBERS or ty == BOOL) or readonly and a.kind == "prefix" and a.value == "mut")
             return frozenset().union(*(self.shared_roots(a) for a in n.children[1:] if lends(a)))
@@ -2420,28 +2464,23 @@ class Checker(ViewTypes):
             while ty.name in {"ref", "slice", "buffer", "array", "error"} and ty.elem is not None:
                 ty = ty.elem
             declaration = self.records.get(ty.name)
-            if declaration is None or declaration.kind != "type" or ty.name in seen: continue
+            if declaration is None or declaration.kind != "type" and not declaration.attrs.get("intrinsic") or ty.name in seen: continue
             if declaration.attrs.get("capability") and any(f.attrs.get("private") for f in declaration.children):
                 return True
             seen.add(ty.name)
             pending.extend(f.attrs["type"] for f in declaration.children)
         return False
-    def io_literal(self, n, ty):
-        """IO's private Stream fields, which only core.host can fill.
+    def io_context(self):
+        """The context IO: two private Stream fields, which only core.host fills and reads.
 
-        The fields are checked and then erased: stream I/O still goes through
-        the fixed host imports, so IO keeps its empty runtime representation.
+        A program that does not load core.host cannot bind it, so there it has no fields.
         """
-        stream = next((d for d in self.records.values()
-                       if d.attrs.get("capability") and self.display(d) == "Stream"), None)
-        fields = n.attrs.get("capability_fields", n.attrs["fields"])
-        if stream is None or set(fields) != {"input", "output"}:
-            self.fail("E103", "Expected fields input, output", n)
-        for name in ("input", "output"):
-            self.expect_type(Ty(stream.value), self.expr(fields[name]), fields[name])
-        n.attrs["capability_fields"] = fields
-        n.attrs["fields"] = {}
-        return ty
+        token = self.program.token
+        stream = next((d for d in self.program.children
+                       if d.kind == "type" and d.attrs.get("capability") and self.display(d) == "Stream"), None)
+        fields = [Node("field", token, name, attrs={"type": Ty(stream.value), "mutable": False, "private": True})
+                  for name in ("input", "output")] if stream else []
+        return Node("context", token, "IO", fields, {"intrinsic": True, "module_id": stream.attrs.get("module_id", 0) if stream else 0})
     def in_capability_module(self):
         return self.current is not None and bool(self.current.attrs.get("capability_module"))
     def check_private_construction(self, declaration, node):
@@ -2451,7 +2490,7 @@ class Checker(ViewTypes):
                       "Capabilities descend from the Host argument of main.")
         if declaration.kind == "context" and declaration.attrs.get("intrinsic") and not self.in_capability_module():
             self.fail("E141", "IO is bound only from a Host: IO = stdio(host)", node,
-                      "Take using IO, or declare fn main(host: Host) and bind with IO = stdio(host).")
+                      "Take using IO, or declare fn main(host: Host) and bind with IO = stdio(host), or with context_of of two streams.")
         if declaration.kind == "type" and any(f.attrs.get("private") for f in declaration.children) \
                 and not self.same_module(declaration):
             self.fail(self.private_code(declaration), f"{self.display(declaration)} has private fields and cannot be constructed here", node,
@@ -2490,8 +2529,10 @@ class Checker(ViewTypes):
                 self.fail("E762", "An ordering must be written as a constant Order member, such as Order.seq_cst()", arg)
             order = member.value
             if order not in ATOMIC_ORDERS: continue  # the enum check reports an unknown member
-            if order not in ATOMIC_SAFE_ORDERS and not self.unsafe_depth:
-                self.fail("E763", f"Order.{order} requires unsafe; safe code uses Order.relaxed() or Order.seq_cst()", arg)
+            if order not in ATOMIC_SAFE_ORDERS:
+                if not self.unsafe_depth:
+                    self.fail("E763", f"Order.{order} requires unsafe; safe code uses Order.relaxed() or Order.seq_cst()", arg)
+                self.unsafe_operations += 1
             invalid = {"load": {"release", "acq_rel"}, "store": {"acquire", "acq_rel"}}.get(operation and operation.group(1), set())
             if operation and operation.group(1) == "compare_exchange" and p.value == "failure": invalid = {"release", "acq_rel"}
             if order in invalid:
@@ -2851,31 +2892,62 @@ class Checker(ViewTypes):
                    or self.printable(field.attrs["type"], visiting)
                    for field in declaration.children)
     def typed_constant(self, n, want):
-        """Type a + - * expression over integer literals by its context, else None.
-
-        Without this the literals default to i32, so an i64 or u64 constant
-        expression fails as an i32 literal range error instead of E382."""
-        if (want is None or want.name not in INTEGER_RANGES or is_token(want) or want.elem is not None
-                or n.kind != "binary" or n.value not in {"+", "-", "*"}):
-            return None
-        exact = constant_integer(n)
-        if exact is None: return None
-        low, high = INTEGER_RANGES[want.name]
-        if not low <= exact <= high:
-            self.fail("E382", f"Constant {n.value} overflows {want} and always traps", n,
-                      f"The exact result {exact} is outside {low}..{high}; use int.wrapping_{ {'+': 'add', '-': 'sub', '*': 'mul'}[n.value]} for modular arithmetic.")
-        def resolve(node):
-            if node.kind == "prefix" and node.children[0].kind == "literal":
-                node.attrs["resolved"] = node.children[0].attrs["resolved"] = want
-                return
-            # Every intermediate is a sub-range of the checked operands only if it fits too.
-            value = constant_integer(node)
-            if not low <= value <= high:
-                self.fail("E382", f"Constant {node.value} overflows {want} and always traps", node)
-            node.attrs["resolved"] = want
-            for child in node.children: resolve(child)
-        resolve(n)
+        """Type arithmetic on integer literals by its context, else None. A literal alone is left to expect_type."""
+        if n.kind not in {"binary", "prefix"} or want is None: return None
+        return self.constant_as(n, want)
+    def constant_as(self, n, want):
+        """Give a literal, or arithmetic on literals, the integer type want and check its range, else None."""
+        if want.name not in INTEGER_RANGES or is_token(want) or want.elem is not None or want.size is not None or not literal_arithmetic(n, want): return None
+        self.constant_value(n, want)
         return want
+    def constant_value(self, n, ty):
+        """The exact value of literal arithmetic whose every step is done in ty; E382 for a step that would trap."""
+        low, high = INTEGER_RANGES[ty.name]
+        n.attrs["resolved"] = ty
+        if n.kind == "literal":
+            if not low <= n.value <= high: self.fail("E103", f"Literal {n.value} is outside the range of {ty}", n)
+            return n.value
+        if n.kind == "prefix":
+            operand = n.children[0]
+            if n.value == "~":
+                self.constant_value(operand, ty)
+                return self.complement(n, ty)
+            # A minus and its literal are one number: the lowest value of a type has no positive counterpart.
+            if operand.kind == "literal":
+                operand.attrs["resolved"], exact = ty, -operand.value
+                if not low <= exact <= high: self.fail("E103", f"Literal {exact} is outside the range of {ty}", n)
+                return exact
+            exact = -self.constant_value(operand, ty)
+        else:
+            a, b = (self.constant_value(child, ty) for child in n.children)
+            if n.value in {"<<", ">>"} and not 0 <= b < INTEGER_TYPES[ty.name].bits:
+                self.fail("E382", f"A shift of {ty} by {b} always traps", n, f"The count must be in 0..{INTEGER_TYPES[ty.name].bits - 1}."
+                          + (" A literal that meets no other type is an i32; write 1 as u64 for a wider one." if ty == INT else ""))
+            if n.value in {"/", "%"} and b == 0: self.fail("E382", f"{n.value} by zero always traps", n)
+            exact = combine_constants(n.value, a, b)
+        if not low <= exact <= high:
+            wrapping = {"+": "add", "-": "sub", "*": "mul", "<<": "shift_left"}.get(n.value if n.kind == "binary" else None)
+            self.fail("E382", f"Constant {n.value} overflows {ty} and always traps", n,
+                      f"The exact result {exact} is outside {low}..{high}; "
+                      + (f"use int.wrapping_{wrapping} for modular arithmetic." if wrapping else "use a wider type."))
+        return exact
+    def complement(self, n, ty):
+        """Rewrite ~x to x ^ m, where m has every bit set, or to the number that it is; no later pass knows ~."""
+        operand = n.children[0]
+        low, high = INTEGER_RANGES[ty.name]
+        mask = high if low == 0 else -1
+        value = constant_integer(operand)
+        if value is not None and value ^ mask >= 0:
+            n.kind, n.value, n.children = "literal", value ^ mask, []
+            n.attrs["constant_type"] = ty
+            return n.value
+        bits = Node("literal", n.token, abs(mask), attrs={"resolved": ty, "constant_type": ty})
+        if mask < 0: bits = Node("prefix", n.token, "-", [bits], {"resolved": ty})
+        n.kind, n.value, n.children = "binary", "^", [operand, bits]
+        return None if value is None else value ^ mask
+    def check_as(self, want, node):
+        """Check an expression that has to be a want."""
+        self.expect_type(want, self.typed_constant(node, want) or self.expr(node), node)
     def literal_view(self, node):
         """Rewrite a string literal to view("..."), where a []u8 is expected."""
         node.children = [Node("name", node.token, "view"), Node("literal", node.token, node.value)]
@@ -2947,7 +3019,17 @@ class Checker(ViewTypes):
                 if start is not None:
                     hint = f"Two literals count in usize. Write {start} as {want} in the range of {node.value} to count in {want}."
             nominal = lambda ty: ty.size if ty in {TASK_CANCEL, TASK_EXECUTOR, TIME_CLOCK} else ty
-            self.fail("E103", f"Expected {nominal(want)}, found {nominal(got)}", node, hint)
+            expected, found = self.distinct_names(nominal(want), nominal(got))
+            self.fail("E103", f"Expected {expected}, found {found}", node, hint)
+    def distinct_names(self, *types):
+        """The types as a message shows them; with the module of each name where they would read the same."""
+        shown = [self.type_name(ty) for ty in types]
+        if len(set(shown)) == len(shown): return shown
+        from pathlib import Path
+        def with_module(match):
+            declaration = self.records.get(match[0])
+            return f"{Path(declaration.token.file).stem}.{match[1]}" if declaration is not None else match[1]
+        return [re.sub(r"\bm\d+__(\w+)", with_module, str(ty)) for ty in types]
     def check(self):
         found = self.check_program()
         for diagnostic in [*found, *self.warnings] if getattr(self, "data", None) is not None else ():
@@ -2981,8 +3063,7 @@ class Checker(ViewTypes):
         except RecursionError:
             self.diagnostics.append(Diagnostic("E183", "Generic data specialization exceeds the nesting limit", self.program.token))
             return self.diagnostics
-        io = Node("context",self.program.token,"IO",attrs={"intrinsic":True})
-        self.records["IO"]=io; self.contexts["IO"]=io
+        self.records["IO"] = self.contexts["IO"] = self.io_context()
         names = set()
         for n in self.program.children:
             if n.kind in {"fn", "foreign_allocator", "type", "context", "enum"}:
@@ -3607,7 +3688,7 @@ class Checker(ViewTypes):
             # Ownership admits only field places; every engine destroys the old owner first.
             if owns(ty, self.records): n.attrs["replaces_owner"] = True
             self.expect_data(ty, right)
-            self.expect_type(ty, self.typed_constant(right, ty) or self.expr(right), right)
+            self.check_as(ty, right)
             if left.kind == "name" and self.view_record(ty):
                 # Checking the value is what records the storage its views borrow.
                 binding = self.lookup(left.value, left)
@@ -3619,6 +3700,7 @@ class Checker(ViewTypes):
                           "Copy the elements into owned storage inside the unsafe block.")
             if n.value != "=": self.number_operand(ty, n, n.value)
             if n.value != "=" and ty.name not in NUMBERS and ty.name not in self.generics: self.fail("E103", "Compound assignment requires numeric operands", n)
+            if n.value[:-1] in {"&", "|", "^", "<<", ">>", "%"} and ty.name.startswith("f"): self.fail("E103", "Operator requires integer operands", n)
         elif n.kind == "return":
             if n.children: self.expect_data(self.ret, n.children[0])
             got = (self.typed_constant(n.children[0], self.ret.elem if self.ret.name == "error" else self.ret)
@@ -3784,7 +3866,7 @@ class Checker(ViewTypes):
                                                 "Remove the unsafe marker so it never overstates what the block does."))
         elif n.kind == "with":
             if n.value not in self.contexts: self.fail("E140", f"Unknown context {n.value}", n)
-            self.expect_type(Ty(n.value), self.expr(n.children[0]), n.children[0])
+            self.check_as(Ty(n.value), n.children[0])
             self.caps.append(n.value); self.block(n.attrs["body"]); self.caps.pop()
         elif n.kind in {"break", "continue"}:
             if not self.loop: self.fail("E106", f"{n.kind} outside a loop", n)
@@ -3833,6 +3915,9 @@ class Checker(ViewTypes):
     def expr(self, n, projection_base=False, readonly_slice=False):
         ty = self._expr(n)
         n.attrs["resolved"] = ty
+        if ty.name == "IO" and not projection_base and n.kind == "name" and n.value == "context":
+            self.fail("E160", "The bound IO is lent to this function: it cannot be copied, moved or kept", n,
+                      "Call a function that declares using IO, or take the two streams as parameters.")
         if self.index_sink is not None and n.kind == "member":
             self.index_sink.reference(n.token, n.value, None, ty)
         if not projection_base:
@@ -3917,7 +4002,7 @@ class Checker(ViewTypes):
                           f"Found {len(n.children)} values for {ty}; {{ repeat value }} fills the whole array with one value." if n.children else "")
             for item in n.children:
                 self.expect_data(ty.elem, item)
-                self.expect_type(ty.elem, self.expr(item), item)
+                self.check_as(ty.elem, item)
             if repeated and n.children:
                 if self.owns_value(ty.elem): self.fail("E160", f"repeat copies its value, but {self.type_display(ty.elem)} owns storage", n.children[0])
                 self.check_repeated(n.children[0])
@@ -3926,7 +4011,7 @@ class Checker(ViewTypes):
         if k == "variant":
             ty = n.attrs["type"]; declaration = self.records[ty.name]
             payload = declaration.children[n.attrs["tag"]-1].attrs["type"]
-            if payload != VOID: self.expect_type(payload,self.expr(n.children[0]),n.children[0])
+            if payload != VOID: self.check_as(payload, n.children[0])
             return ty
         if k == "record":
             if "open_data" in n.attrs: self.refuse_open(n)
@@ -3940,14 +4025,12 @@ class Checker(ViewTypes):
             self.check_private_construction(decl, n)
             if self.index_sink is not None:
                 self.index_sink.reference(n.token, n.value, decl, None)
-            if decl.kind == "context" and decl.attrs.get("intrinsic") and self.in_capability_module():
-                return self.io_literal(n, ty)
             fields = n.attrs["fields"]
             expected = {f.value for f in decl.children}
             if set(fields) != expected: self.fail("E103", f"Expected fields {', '.join(sorted(expected))}", n)
             for f in decl.children:
                 self.expect_data(f.attrs["type"], fields[f.value])
-                self.expect_type(f.attrs["type"], self.expr(fields[f.value]), fields[f.value])
+                self.check_as(f.attrs["type"], fields[f.value])
             if self.index_sink is not None:
                 for f in decl.children: self.index_sink.initializer(n.token, f.value, f, f.attrs["type"], fields[f.value].token)
             sources = set()
@@ -4056,7 +4139,7 @@ class Checker(ViewTypes):
                 self.pointer_operand += 1
                 try: source = self.value_expr(n.children[0])
                 finally: self.pointer_operand -= 1
-            else: source = self.value_expr(n.children[0])
+            else: source = self.constant_as(n.children[0], target) or self.value_expr(n.children[0])
             if pointer_like(source) and pointer_like(target) and (
                     (source.name in RAW_POINTER_TYPES) != (target.name in RAW_POINTER_TYPES)):
                 self.fail("E377", f"Cannot cast {source} to {target}: pointers and functions do not convert", n,
@@ -4106,12 +4189,19 @@ class Checker(ViewTypes):
             self.number_operand(ty, n, n.value)
             if n.value == "!": self.expect_type(BOOL, ty, n); return BOOL
             if ty.name not in NUMBERS and ty.name not in self.generics: self.fail("E103", "Negation requires a number", n)
+            if n.value == "~":
+                if ty.name.startswith("f"): self.fail("E103", "Operator requires integer operands", n)
+                if ty.name in INTEGER_RANGES: self.complement(n, ty)
             return ty
         if k == "binary":
             a, b = n.children
-            at = self.expr(a)
-            if n.value == "catch" or n.value in {"==", "!="} and "open_data" in b.attrs: self.expect_data(at, b)
-            bt = self.expr(b)
+            # Arithmetic on literals takes the type of the other side.
+            waiting = n.value not in {"catch", "and", "or"} and a.kind in {"binary", "prefix"} and literal_arithmetic(a) and not literal_arithmetic(b)
+            if waiting: bt = self.expr(b); at = self.typed_constant(a, bt.elem if bt.name == "ref" else bt) or self.expr(a)
+            else:
+                at = self.expr(a)
+                if n.value == "catch" or n.value in {"==", "!="} and "open_data" in b.attrs: self.expect_data(at, b)
+                bt = n.value not in {"catch", "and", "or"} and not literal_arithmetic(a) and self.typed_constant(b, at.elem if at.name == "ref" else at) or self.expr(b)
             if n.value != "catch":
                 at = self.read_through(a, at); bt = self.read_through(b, bt)
                 if n.value in {"==", "!="}:
@@ -4153,12 +4243,7 @@ class Checker(ViewTypes):
             if at.name not in NUMBERS and at.name not in self.generics: self.fail("E103", "Arithmetic requires numeric operands", n)
             if n.value in {"&", "|", "^", "<<", ">>", "%"} and at.name.startswith("f"):
                 self.fail("E103", "Operator requires integer operands", n)
-            if n.value in {"+", "-", "*"} and at.name in FIXED_WIDTH_INTEGERS:
-                exact = constant_integer(n)
-                low, high = INTEGER_TYPES[at.name].low, INTEGER_TYPES[at.name].high
-                if exact is not None and not low <= exact <= high:
-                    self.fail("E382", f"Constant {n.value} overflows {at} and always traps", n,
-                              f"The exact result {exact} is outside {low}..{high}; use int.wrapping_{ {'+': 'add', '-': 'sub', '*': 'mul'}[n.value]} for modular arithmetic.")
+            if at.name in INTEGER_RANGES and literal_arithmetic(n, at): self.constant_value(n, at)
             return at
         self.fail("E199", f"Unsupported expression {k}", n)
     def check_ptr_operation(self, n, operation, args):
@@ -4241,7 +4326,7 @@ class Checker(ViewTypes):
         if len(args) != len(ty.args): self.fail("E108", f"{n.children[0].value} expects {len(ty.args)} arguments, found {len(args)}", n)
         for want, arg in zip(ty.args, args):
             self.expect_data(want, arg)
-            self.expect_type(want, self.expr(arg), arg)
+            self.check_as(want, arg)
         n.attrs["indirect"] = True
         return ty.elem
     def check_ptr_offset(self, n, args):
@@ -4341,7 +4426,7 @@ class Checker(ViewTypes):
         if not plain_pointee(ty):
             self.fail("E370", f"ptr.from_address cannot address {ty}", args[0],
                       "A raw pointer addresses Opaque or plain data: integers, floats, bool, fixed arrays of plain data, or another pointer.")
-        self.expect_type(Ty("usize"), self.expr(args[1]), args[1])
+        self.check_as(Ty("usize"), args[1])
         n.kind, n.value, n.children = "cast", None, [args[1]]
         n.attrs = {"type": Ty("MutPtr", args=(ty,)), "raw_address": True, "device_address": True}
         return self.expr(n)
@@ -4376,7 +4461,7 @@ class Checker(ViewTypes):
         zero = Node("cast", token, None, [Node("literal", token, 0)], {"type": usize})
         divisor = Node("binary", token, "-", [address(), address()], {})
         if write:
-            self.expect_type(pointee, self.expr(args[1]), args[1])
+            self.check_as(pointee, args[1])
             value = Node("cast", token, None, [args[1]], {"type": usize})
             ignored = Node("binary", token, "*", [value, Node("cast", token, None, [Node("literal", token, 0)], {"type": usize})], {})
             divisor = Node("binary", token, "+", [divisor, ignored], {})
@@ -4409,7 +4494,7 @@ class Checker(ViewTypes):
             self.fail("E370", f"ptr.{operation} cannot access {pointee}", n,
                       "Reads and writes access plain scalars; Opaque has no size.")
         if operation == "write":
-            self.expect_type(pointee, self.expr(args[1]), args[1])
+            self.check_as(pointee, args[1])
         token = n.token
         address = Node("cast", token, None, [args[0]], {"type": Ty("usize"), "raw_address": True})
         one = Node("cast", token, None, [Node("literal", token, 1)], {"type": Ty("usize")})
@@ -4537,7 +4622,7 @@ class Checker(ViewTypes):
                 self.fail("E122", "clone requires a buffer of copyable elements", args[1])
             return Ty("error", ty)
         count = args[at + 1]
-        self.expect_type(Ty("usize"), self.expr(count), count)
+        self.check_as(Ty("usize"), count)
         if name == "bytebuf_with_capacity": return Ty("error", BYTEBUF)
         if name == "buffer_fill":
             element = self.expr(args[2])
@@ -4581,10 +4666,7 @@ class Checker(ViewTypes):
             declaration = self.nominal_declaration(owner.attrs.get("applied_type", Ty(owner.value)), n) if owner.kind == "name" else None
             if declaration is None or declaration.kind != "enum": self.fail("E190", f"{owner.token.text} is not an enum", owner)
         if callee.kind == "name" and callee.value == "read_stdin":
-            # The IR's read_stdin is the one on the system heap (ir/allocator_lowering.py).
-            if len(n.children) != 2:
-                self.fail("E108", "read_stdin expects an allocator", n, "Write read_stdin(mut allocator), with mut heap = system_allocator() or the caller's allocator: mut Allocator.")
-            callee.value = "allocator_read_stdin"
+            self.fail("E204", "read_stdin is not a function", n, "Write io.read_all(mut allocator), from core:io.")
         if (callee.kind == "member" and callee.value in OS_INTRINSIC_MEMBERS and callee.children[0].kind == "name"
                 and callee.children[0].value == "os" and not any("os" in scope for scope in self.scopes)):
             # os.args / os.env are qualified host intrinsics.
@@ -4679,18 +4761,16 @@ class Checker(ViewTypes):
             if name == "allocator_of": return self.owner_allocator(args, n)
             in_core = self.current is not None and bool(self.current.attrs.get("core_module"))
             # core.io and core.fs name the errors for a failed read and for input that does not fit.
-            causes = args[-2:] if name == "allocator_read_file" or (name == "allocator_read_stdin" and in_core and len(args) > 1) else []
-            arity = (1 if name == "allocator_read_stdin" else 2) + len(causes)
-            if name == "allocator_read_file" and not in_core:
-                self.fail("E204", f"{name} is reserved to core.* modules", n, "Use core.fs with the host.files capability.")
-            if name == "allocator_read_stdin" and "IO" not in self.caps and not in_core:
-                self.fail("E140", "read_stdin requires using IO or a with IO block", n)
+            arity = 3 if name == "allocator_read_stdin" else 4
+            if not in_core:
+                self.fail("E204", f"{name} is reserved to core.* modules", n,
+                          "Use io.read_all or io.read_stream from core:io." if name == "allocator_read_stdin" else "Use core.fs with the host.files capability.")
+            causes = args[-2:]
             if len(args) != arity: self.fail("E108", f"{name} expects {arity} arguments", n)
             self.allocation_authority(args[0])
-            if name == "allocator_read_file": self.expect_type(Ty("i32"), self.expr(args[1]), args[1])
-            if not causes: return Ty("error", Ty("buffer", Ty("u8")))
+            if name == "allocator_read_file": self.check_as(Ty("i32"), args[1])
             error = self.expr(causes[0])
-            self.expect_type(error, self.expr(causes[1]), causes[1])
+            self.check_as(error, causes[1])
             if not all(cause.kind == "variant" or "enum_constructor" in cause.attrs for cause in causes) or not self.records[error.name].attrs.get("error_enum"):
                 self.fail("E103", f"{name} expects two error enum constructors", causes[0])
             return Ty("error", Ty("buffer", Ty("u8")), error)
@@ -4701,7 +4781,7 @@ class Checker(ViewTypes):
                 self.allocation_authority(args[0])
                 if args[0].attrs["allocator_provider_type"].name != "SystemAllocator":
                     self.fail("E172", "An arena takes its block from the system allocator", args[0], form)
-                self.expect_type(Ty("usize"), self.expr(args[1]), args[1])
+                self.check_as(Ty("usize"), args[1])
                 return Ty("error", Ty("Arena"))
             if name in ARENA_FORMS.values():
                 self.fail("E204", f"{name} is not a function", n, f"Write {_ALLOCATING_CALLS[ALLOCATOR_NAMES[name]]}.")
@@ -4713,7 +4793,7 @@ class Checker(ViewTypes):
                     self.fail("E375", "arena_from_address requires lexical unsafe", n)
                 self.unsafe_operations += 1
                 if len(args) != 2: self.fail("E108", "arena_from_address expects a base address and a byte count", n)
-                for arg in args: self.expect_type(Ty("usize"), self.expr(arg), arg)
+                for arg in args: self.check_as(Ty("usize"), arg)
                 return Ty("error", Ty("Arena"))
             if name == "arena_from_slice":
                 if len(args) != 1: self.fail("E108", "arena_from_slice expects one mutable fixed byte array", n)
@@ -4748,9 +4828,9 @@ class Checker(ViewTypes):
             return self.host_file_call(name, args, n)
         if name in {"write_stdout","write_stderr"}:
             in_core = self.current is not None and bool(self.current.attrs.get("core_module"))
-            if name == "write_stderr" and not in_core:
-                self.fail("E204", "write_stderr is reserved to core.* modules", n, "Use io.write_stream with the host.stderr Stream.")
-            if "IO" not in self.caps and not in_core: self.fail("E140",f"{name} requires using IO or a with IO block",n)
+            if not in_core:
+                self.fail("E204", f"{name} is reserved to core.* modules", n,
+                          "Use io.write_all from core:io, or io.write_stream with the host.stdout Stream." if name == "write_stdout" else "Use io.write_stream with the host.stderr Stream.")
             if len(args)!=1: self.fail("E108",f"{name} expects one byte array, slice, or buffer",n)
             self.expect_type(Ty("slice",Ty("u8")),self.expr(args[0], readonly_slice=True),args[0])
             return Ty("error",VOID)
@@ -4779,7 +4859,7 @@ class Checker(ViewTypes):
             if name == "slab_clear":
                 return VOID
             self.expect_data(ty.elem, args[1])
-            self.expect_type(ty.elem, self.expr(args[1]), args[1])
+            self.check_as(ty.elem, args[1])
             return Ty("error", id_type(ty.elem))
         if name == "id_index":
             if len(args) != 1:
@@ -4832,16 +4912,16 @@ class Checker(ViewTypes):
                 return Ty("error", VOID)
             expected = ty.elem if name == "buffer_push" else Ty("usize")
             self.expect_data(expected, argument)
-            self.expect_type(expected, self.expr(argument), argument)
+            self.check_as(expected, argument)
             self.mark_settled_read(argument, expected, self.shared_roots(place))
             if name == "buffer_swap":
-                self.expect_type(Ty("usize"), self.expr(args[2]), args[2])
+                self.check_as(Ty("usize"), args[2])
                 self.mark_settled_read(args[2], Ty("usize"), self.shared_roots(place))
                 return VOID
             if name in BUFFER_INDEXED_MUTATION_INTRINSICS:
                 if name == "buffer_replace":
                     self.expect_data(ty.elem, args[2])
-                    self.expect_type(ty.elem, self.expr(args[2]), args[2])
+                    self.check_as(ty.elem, args[2])
                     self.mark_settled_read(args[2], ty.elem, self.shared_roots(place))
                 return ty.elem
             return Ty("error", VOID)
@@ -4850,7 +4930,7 @@ class Checker(ViewTypes):
             self.read_into_view(name, args[0])
             lent = self.shared_roots(args[0].children[0])
             for position in args[1:]:
-                self.expect_type(Ty("usize"), self.expr(position), position)
+                self.check_as(Ty("usize"), position)
                 self.mark_settled_read(position, Ty("usize"), lent)
             return VOID
         if name == "identity_token":
@@ -4910,7 +4990,7 @@ class Checker(ViewTypes):
             ty = self.value_expr(args[0])
             if ty.name not in {"u32", "u64"}:
                 self.fail("E380", f"{name} is not defined for {ty}", args[0], "It accepts u32, u64.")
-            self.expect_type(ty, self.value_expr(args[1]), args[1])
+            self.check_as(ty, args[1])
             if name == "int.add_carry": self.expect_type(BOOL, self.value_expr(args[2]), args[2])
             return self.wide_record("Carry" if name == "int.add_carry" else "Wide", ty)
         if name in NUMERIC_INTRINSICS:
@@ -4920,7 +5000,7 @@ class Checker(ViewTypes):
             self.number_operand(ty, args[0], name)
             if ty.name in self.generics and name not in FLOAT_INTRINSICS:
                 # Checked again for each concrete type.
-                for arg in args[1:]: self.expect_type(ty, self.value_expr(arg), arg)
+                for arg in args[1:]: self.check_as(ty, arg)
                 return Ty("error", ty) if name in INT_CHECKED_INTRINSICS else ty
             domain = {"f32", "f64"} if name in FLOAT_INTRINSICS else LANGUAGE_INTEGERS
             if ty.name not in domain:
@@ -4928,7 +5008,7 @@ class Checker(ViewTypes):
                           f"It accepts {', '.join(sorted(domain))}.")
             if name == "int.byte_swap" and INTEGER_TYPES[ty.name].bits == 8:
                 self.fail("E380", f"{name} of {ty} would do nothing", args[0], "It swaps the bytes of a type of 16 bits or more.")
-            for arg in args[1:]: self.expect_type(ty, self.value_expr(arg), arg)
+            for arg in args[1:]: self.check_as(ty, arg)
             if name in TRAPPING_NUMERIC_INTRINSICS:
                 operand = args[1]
                 constant = operand.value if operand.kind == "literal" and type(operand.value) is int else (
@@ -4945,7 +5025,7 @@ class Checker(ViewTypes):
             # The IEEE 754 bit pattern, unchanged; NaN payloads are kept.
             source, bits = ("f64", "u64") if name == "f64_to_bits" else ("f32", "u32")
             if len(args) != 1: self.fail("E108", f"{name} expects one {source} operand", n)
-            self.expect_type(Ty(source), self.value_expr(args[0]), args[0])
+            self.check_as(Ty(source), args[0])
             return Ty(bits)
         if name in {"load_le", "store_le"}:
             # The primitives of core:bytes read and write: the bytes, the type, the offset, and the value to write.
@@ -4963,7 +5043,7 @@ class Checker(ViewTypes):
             elif self.value_expr(args[0]) != Ty("slice", Ty("u8")):
                 self.fail("E108", f"{name} expects a []u8 slice", args[0])
             for arg, want in zip(args[2:], (Ty("usize"), Ty(target))):
-                self.expect_type(want, self.value_expr(arg), arg)
+                self.check_as(want, arg)
                 if lent is not None: self.mark_settled_read(arg, want, lent)
             return VOID if name == "store_le" else Ty(target)
         if name in {"print", "assert", "assert_eq", "fail", "sqrt"}:
@@ -5002,14 +5082,8 @@ class Checker(ViewTypes):
                 if self.ret.name != "error" or self.in_fallible_test():
                     self.fail("E151", "fail requires an error-returning function", n, "In a test, use assert or a try that fails." if self.current.kind == "test" else "")
                 if types[0] != self.ret.size:
-                    from crank_lang.frontend.error_handlers import enum_name
-                    expected = enum_name(self, self.ret.size, n)
-                    if types[0] == STRING:
-                        self.fail("E316", f"An error is a value of an enum, not a string: fail with a variant of {expected}", args[0], NAME_THE_ERROR)
-                    found = enum_name(self, types[0], n)
-                    self.fail("E312", f"fail expects a value of {expected}, found {found}", args[0],
-                              f"Only try turns one error into another: {expected} must include {found}. Move the call into a function "
-                              f"that returns {expected}!T with try in front of it, and catch the error of that function here.")
+                    from crank_lang.frontend.error_handlers import convert_fail
+                    convert_fail(self, n, args[0], types[0])
                 return self.ret
             if name == "sqrt" and len(args) == 1:
                 self.expect_type(FLOAT, types[0], args[0]); return FLOAT
@@ -5137,7 +5211,7 @@ class Checker(ViewTypes):
             path = self.argument_field_path(actual)
             if path: actual.attrs["field_place"] = True
             bounds = self.subslice_bounds(actual)
-            for r in roots:
+            for r in self.report_order(actual, roots):
                 here = bounds if bounds and r == bounds[0] else None
                 own = path if r == root else ()
                 for old, old_path, was_mut, span in accesses:
@@ -5177,14 +5251,14 @@ class Checker(ViewTypes):
         if len(args) != arity: self.fail("E108", f"{name} expects {arity} argument{'s' if arity != 1 else ''}", n)
         if name == "host_stdin_read": return self.read_into_view(name, args[0])
         if name in {"host_file_read", "host_file_read_at", "host_dir_list"}:
-            self.expect_type(Ty("i32"), self.expr(args[0]), args[0])
-            if name == "host_file_read_at": self.expect_type(Ty("u64"), self.expr(args[2]), args[2])
+            self.check_as(Ty("i32"), args[0])
+            if name == "host_file_read_at": self.check_as(Ty("u64"), args[2])
             return self.read_into_view(name, args[1])
         # The places of the []u8 arguments; the others are i32.
         texts = {"host_path_open": {0}, "host_dir_rename": {1, 2}}.get(name, {1})
         for index, arg in enumerate(args):
             if index in texts: self.expect_type(Ty("slice", Ty("u8")), self.expr(arg, readonly_slice=True), arg)
-            else: self.expect_type(Ty("i32"), self.expr(arg), arg)
+            else: self.check_as(Ty("i32"), arg)
         return Ty("i32")
     def read_into_view(self, name, target):
         if target.kind != "prefix" or target.value != "mut":
@@ -5330,7 +5404,7 @@ class Checker(ViewTypes):
             if name == "bytebuf_append_slice":
                 self.expect_type(Ty("slice", Ty("u8")), self.expr(argument, readonly_slice=True), argument)
             else:
-                self.expect_type(usize, self.expr(argument), argument)
+                self.check_as(usize, argument)
                 self.mark_settled_read(argument, usize, self.shared_roots(place))
             return Ty("error", VOID)
         readonly = name in BYTEBUF_INSPECTION_INTRINSICS
@@ -5399,6 +5473,22 @@ class Checker(ViewTypes):
             if item.kind == "name": roots |= self.shared_roots(item)
             pending.extend(item.children)
         return roots
+    def report_order(self, n, roots):
+        """roots in a stable order for diagnostics: the names written in n, in
+        source order, then the roots they borrow from, in declaration order."""
+        if len(roots) < 2: return roots
+        written = []
+        pending = [n]
+        while pending:
+            node = pending.pop()
+            root = self.root(node)
+            if root:
+                if root not in written: written.append(root)
+                continue
+            pending.extend(reversed(node.children))
+        declared = {name: i for i, name in enumerate(name for scope in self.scopes for name in scope)}
+        rank = {r: i for i, r in enumerate(written)}
+        return sorted(roots, key=lambda r: (rank.get(r, len(rank)), declared.get(r, len(declared)), r))
     def read_roots(self, n):
         root = self.root(n)
         if root: return {root}
@@ -5494,10 +5584,11 @@ def native_only_feature_token(program):
     # Every hit reports node.token, so attribute order within a node is free;
     # the push order below fixes which node is found first. Most nodes carry
     # only "resolved", so one pass over attrs replaces seven lookups.
-    type_keys, nested_keys = _NATIVE_TYPE_KEYS, _NATIVE_NESTED_KEYS
+    type_keys, nested_keys, c_operation_keys = _NATIVE_TYPE_KEYS, _NATIVE_NESTED_KEYS, _C_OPERATION_KEYS
     while pending:
         node = pop()
         attrs = node.attrs
+        if node.kind == "cast" and not c_operation_keys.isdisjoint(attrs): return node.token
         nested = False
         for key, value in attrs.items():
             if key in type_keys:
@@ -5515,6 +5606,10 @@ def native_only_feature_token(program):
 
 
 _NATIVE_TYPE_KEYS = frozenset(("type", "resolved", "return"))
+# The marks check_unsafe_c_operation leaves on a base:c pointer operation. The
+# C layer is native only (SPEC "base:c types, pointers and callbacks") even
+# when no extern is declared: other engines have no C object to point into.
+_C_OPERATION_KEYS = frozenset(("c_pointer_of", "c_cast", "c_offset", "c_read", "c_write", "c_slice_from", "c_non_null"))
 _NATIVE_NESTED_KEYS = frozenset(("body", "else", "arms", "params"))
 
 

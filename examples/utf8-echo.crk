@@ -8,9 +8,9 @@ error Error { include utf8.Error, include io.Error }
 
 fn validate_and_echo() -> Error!void using IO {
     mut heap = system_allocator()
-    let input = try read_stdin(mut heap)
+    let input = try io.read_all(mut heap)
     try utf8.validate(input)
-    try write_stdout(input)
+    try io.write_all(input)
 }
 
 fn main(host: core_host.Host) -> Error!void {

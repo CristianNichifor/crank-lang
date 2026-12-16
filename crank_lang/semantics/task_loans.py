@@ -146,6 +146,17 @@ def place_of(origins, node):
     return (node.attrs["binding"], tuple(path)) if node.kind == "name" and node.attrs.get("binding") is not None else None
 
 
+def view_field(origins, place):
+    """Whether place is inside one view field of a local record. No two fields of a record reach storage
+    that one of them can write (check_fields in origins.py), so each field may go to a task of its own;
+    the loan holds the record too, so nothing sets it or its field again before the join."""
+    binding, path = place
+    if binding not in origins.view_records or binding in origins.iteration_paths: return False
+    record = origins.ir.records.get(origins.info[binding]["type"].name)
+    field = next((field for field in record.children if field.value == path[0]), None) if record is not None else None
+    return field is not None and (field.attrs["type"].name == "slice" or origins.view_value(field.attrs["type"]))
+
+
 def lend(origins, node, function, arguments, roots):
     """Check the arguments of a spawned call and hold what they reach for the task."""
     from crank_lang.frontend.task_forms import FLAG
@@ -155,7 +166,7 @@ def lend(origins, node, function, arguments, roots):
         if parameter.value.startswith(FLAG): continue  # of the scope itself
         ty = parameter.attrs["type"]
         lent = parameter.attrs["mutable"]
-        by_address = lent or bool(parameter.attrs.get("readonly")) or borrowed_type(ty)
+        by_address = lent or bool(parameter.attrs.get("readonly") or parameter.attrs.get("ref_capture")) or borrowed_type(ty)
         if not (by_address or ty.name in {"slice", "str"} or origins.view_value(ty)): continue
         actual = argument
         while actual.kind == "prefix" and actual.value in {"mut", "ref", "move"}: actual = actual.children[0]
@@ -175,7 +186,8 @@ def lend(origins, node, function, arguments, roots):
         for root in held:
             known = place is not None and place[1] and (  # an element alias of a loop names one element for the whole scope
                 place[0] in origins.iterations and root in {place[0], *origins.views.get(place[0], ())}
-                or place[0] == root and root not in origins.views or root in origins.reached_roots(place))
+                or place[0] == root and root not in origins.views or root in origins.reached_roots(place)
+                or view_field(origins, place))
             loans.append(Loan(root, place if known else None, exclusive, task))
         # An allocator_of local: its owner stays as it is, but others may read it.
         loans += [Loan(root, None, False, task) for root in origins.allocator_owners.get(owner, ()) if root >= 0]
@@ -195,7 +207,7 @@ def check(origins, roots, node, write):
     place = place_of(origins, node)
     for loan in sorted(origins.task_loans, key=lambda loan: loan.root != identity):  # names the place itself if it can
         if loan.root not in roots or not (write or loan.exclusive): continue
-        if place is not None and loan.place is not None and origins.places_disjoint(place, loan.place): continue
+        if place is not None and loan.place is not None and origins.places_apart(place, loan.place): continue
         root, path = loan.place or (loan.root, ())
         name = origins.info[root]["name"] + "".join(f".{part}" if isinstance(part, str) else f"[{part}]" for part in path)
         task = loan.task[0]

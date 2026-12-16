@@ -7,9 +7,9 @@ from copy import deepcopy
 from functools import cached_property
 import re
 
-from crank_lang.frontend.frontend import Fault, Node, StaticTable, Token, Ty
+from crank_lang.frontend.frontend import Fault, Node, StaticTable, Token, Ty, is_host, _TASK_FORMS_PARSED
 from crank_lang.frontend.modules import ModuleLoader, trait_module, _BUNDLED_FOLDERS
-from crank_lang.frontend.traits import impl_self_type
+from crank_lang.frontend.traits import impl_self_type, source_name
 from crank_lang.ir.ir import lower
 from crank_lang.ir.stable_names import StableNames
 from crank_lang.semantics.affine import Affine
@@ -17,6 +17,11 @@ from crank_lang.semantics.arena_provenance import summaries_without_allocators
 from crank_lang.semantics.host_uses import HostUses, module_calls
 from crank_lang.semantics.interface_facts import ImportedFunction, borrow_facts
 from crank_lang.semantics.module_interface import DECLARATIONS, PlainData, compiled_by_importers, digest, without_body
+
+
+class WholeProgram(Exception):
+    """Why this program cannot be checked one module at a time."""
+
 
 _NUMBERED = re.compile(r"@\w+|m\d+__\w+")
 
@@ -72,12 +77,16 @@ class CheckedModule(PlainData):
         # For importers: declarations as they go into a program, names in them, facts of functions.
         self.forms, self.mentions, self.imported = {}, {}, {}
         self.constant_names = {}                # key of a constant -> its name
+        # Methods of traits -> (the trait, for an implementation the names in the type that has it). Enums that name errors.
+        self.implementations, self.error_enums, self.hosts = {}, [], []  # hosts: the Host record, in its module
         self.tables = {}                        # what ModuleLoader.visit leaves for importers
         self.reach = self.direct = ()           # every module below this one, dependencies first; those it asked for itself
         self.named = frozenset()                # those that an import names, as against read for one enum
         self.used, self.items = {}, {}          # module below -> itself as it was; the declarations taken from it
         self.warnings, self.warned = [], {}     # file with a warning -> its source digest
         self.calls = {}                         # host_uses.module_calls, under a table of permissions
+        self.tasks = False                      # whether it uses a form of task.* or time.*
+        self.makes_arenas = self.asks_arenas = False  # for the arenas of tasks, module_store._whole_program_rules
         self._digests = {}
 
     def check(self, unit, permissions):
@@ -97,6 +106,9 @@ class CheckedModule(PlainData):
         ir = lower(checker, _observe=self._observe)
         self._infer(ir, permissions)
         self.warnings = checker.warnings
+        # The interpreter, which crank check asks last, refuses these programs by their whole tree.
+        if ir.source_native_only_token is not None: raise WholeProgram("native only")
+        self.asks_arenas = bool(unit.number) and not ir.arena_parameters.isdisjoint(self.nodes)
         self._keep(unit)
         del self.nodes, self.analysed, self.memory, self.brands
 
@@ -116,14 +128,22 @@ class CheckedModule(PlainData):
             form = self.forms[name] = copy_form(node if compiled_by_importers(node) else without_body(node))
             # without_body shares the attributes, but a clone has its own.
             for key in ("declaration_id", "export", "export_core"): form.attrs.pop(key, None)
-            pending += self._mention(name)
+            self.mentions[name] = names_in(form)
+            pending += self.mentions[name]
+            attrs = form.attrs
+            if "constant" in attrs: self.constant_names[attrs["constant"].key] = name
+            if "trait_impl" in attrs: self.implementations[name] = attrs["trait_impl"][0], sorted(names_in(impl_self_type(form)))
+            elif "trait_dispatch" in attrs: self.implementations[name] = attrs["trait_dispatch"][0], None
+            if attrs.get("error_enum"): self.error_enums.append(name)
+            if is_host(form): self.hosts.append(name)
 
-    def _mention(self, name):
-        found = self.mentions[name] = names_in(self.forms[name])
-        return found
+    def take(self, name):
+        """A declaration for a checker to write into."""
+        return copy_form(self.forms[name])
 
     def _observe(self, ir, provenance, brands):
         self.brands = brands
+        self.makes_arenas = provenance is not None and any(summary.constructs - {"system"} for summary in provenance.summaries.values())
         self.memory = provenance.summaries if provenance is not None else summaries_without_allocators(ir, [name for name in self.analysed if name in ir.functions])
 
     def _infer(self, ir, permissions):
@@ -149,7 +169,6 @@ class CheckedModule(PlainData):
                                  for trait in mine(unit.trait_table, "trait_table")}
         for name in ("enums", "distinct_types"): tables[name] = getattr(unit, name).difference(*(held[name] for held in below))
         tables["host_symbols"] = unit.host_symbols if hasattr(unit, "host_symbols") and not any(held["host_symbols"] is not None for held in below) else None
-        self.constant_names = {form.attrs["constant"].key: name for name, form in self.forms.items() if "constant" in form.attrs}
         self.mentions |= {key: {name} for key, name in self.constant_names.items()}
         self.reach, self.named = tuple(unit.adopted), frozenset(unit.named)
         self.direct = tuple(dict.fromkeys(held for held in unit.asked if held != path))
@@ -178,7 +197,7 @@ class CheckedModule(PlainData):
     @cached_property
     def traits(self):
         """The digest of the traits and implementations."""
-        return digest(sorted([self.stable(name), self.digest_of(name)] for name, form in self.forms.items() if "trait_impl" in form.attrs or "trait_dispatch" in form.attrs))
+        return digest(sorted([self.stable(name), self.digest_of(name)] for name in self.implementations))
 
     def reads_the_same(self, path, new):
         """Whether the module that now stands at path is for this one what it used before."""
@@ -233,7 +252,7 @@ class ModuleUnit(ModuleLoader):
         direct = [*(file for _, _, file, _ in self.imports), *self.unnamed_imports]
         for file in direct: self.named |= {file, *self.store.modules[file].named}
         self.taken = self._reached(own)
-        units = [copy_form(form) for module in self.adopted.values() for name, form in module.forms.items() if name in self.taken]
+        units = [module.take(name) for module in self.adopted.values() for name in module.forms if name in self.taken]
         program = Node("program", own[0].token if own else self.program.token, children=[*units, *own])
         if any(node.attrs.get("type_params") for node in program.children): program.attrs["type_spellings"] = self.type_spellings
         program.attrs["module_names"] = self.store.names()
@@ -242,15 +261,16 @@ class ModuleUnit(ModuleLoader):
     def _reached(self, own):
         """The declarations of other modules that this one can reach, by name or through an implementation."""
         owner, waiting = {}, []
+        # A module from the cache was not parsed, so it did not tell the checker of its tasks.
+        tasks = self.path in self.store.tasks or any(module.tasks for module in self.adopted.values())
+        if tasks: _TASK_FORMS_PARSED[0] = True
         found, pending = set(), [*names_in(own)]
         for module in self.adopted.values():
-            for name, form in module.forms.items():
-                owner[name] = module
-                attrs = form.attrs
-                if "constant" in attrs: owner[attrs["constant"].key] = module
-                if ("trait_impl" in attrs or "trait_dispatch" in attrs) and module.path in self.named: waiting.append((name, form))
-                # The compiler looks these up by itself, for the faults of builtins.
-                if attrs.get("error_enum"): pending.append(name)
+            for name in (*module.forms, *module.constant_names): owner[name] = module
+            if module.path in self.named: waiting += module.implementations.items()
+            # The compiler looks these up by itself, for the faults of builtins.
+            pending += module.error_enums
+            if tasks: pending += module.hosts  # for task.parallel(host) and time.monotonic(host)
         def close():
             while pending:
                 name = pending.pop()
@@ -260,23 +280,21 @@ class ModuleUnit(ModuleLoader):
         close()
         while True:
             left = []
-            for name, form in waiting:
-                tag = form.attrs.get("trait_impl") or form.attrs["trait_dispatch"]
+            for name, (trait, holder) in waiting:
                 # A trait of base: may be meant by an operator, a loop or the end of a scope, without its name.
-                wanted = tag[0] in found or self._shipped(tag[0])
-                if "trait_impl" in form.attrs and wanted:
-                    wanted = all(held in found for held in names_in(impl_self_type(form)) if held in owner)
+                wanted = trait in found or self._shipped(trait)
+                if wanted and holder is not None: wanted = all(held in found for held in holder if held in owner)
                 if wanted: pending.append(name)
-                else: left.append((name, form))
+                else: left.append((name, (trait, holder)))
             if not pending: break
             waiting = left
             close()
         return {owner[name].constant_names.get(name, name) for name in found if name in owner}
 
     def _shipped(self, trait):
-        return trait in self.trait_table and trait_module(self.trait_table[trait]) is not None
+        return trait in self.trait_table and (trait_module(self.trait_table[trait]) is not None or source_name(trait) == "Shareable")  # task_loans.py
 
     def check(self, program, **options):
         # Only what has facts stands without a body.
-        imported = {name: facts for module in self.adopted.values() for name, facts in module.imported.items() if name in self.taken}
+        imported = {name: module.imported[name] for module in self.adopted.values() for name in module.imported if name in self.taken}
         return super().check(program, imported=imported, **options)

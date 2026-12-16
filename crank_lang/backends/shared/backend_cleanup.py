@@ -272,15 +272,18 @@ class CleanupScheduler:
         for scope, owners in zip(self.scopes, saved):
             scope.owners = list(owners)
 
-    def unwind(self, depth: int):
+    def unwind(self, depth: int, pending_first: bool = False):
         """Yield inner-to-outer cleanup, without popping scopes or consuming entries.
 
         Owners are read after each scope's defers execute, allowing the caller to
         register and release deferred-expression temporaries between yielded items.
-        Do not change the scope stack while iterating.
+        Do not change the scope stack while iterating. With pending_first (a try
+        that propagates) the pending arguments of each scope end before its defers.
         """
         if type(depth) is not int or not 0 <= depth <= len(self.scopes):
             raise ValueError(f'Invalid cleanup depth: {depth}')
         for scope in reversed(self.scopes[depth:]):
+            pending = [owner for owner in reversed(scope.owners) if owner.temporary and not owner.forgotten] if pending_first else []
+            yield from pending
             yield from reversed(scope.defers)
-            yield from (owner for owner in reversed(scope.owners) if not owner.forgotten)
+            yield from (owner for owner in reversed(scope.owners) if not owner.forgotten and not any(owner is ended for ended in pending))

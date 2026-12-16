@@ -37,6 +37,8 @@ DIRECT_REQUIRED = {
     "tests/pass/open-constructors.crk", "tests/pass/many-copies.crk",
     "tests/pass/catch-block.crk", "tests/trap/catch-block-overflow.crk",
     "tests/pass/return-void-call.crk", "tests/pass/closure-short-forms.crk",
+    "tests/pass/literal-context.crk", "tests/trap/shift-assign-overflow.crk",
+    "tests/pass/fail-widens.crk",
     "tests/pass/small-integers-in-values.crk", "tests/pass/small-integers-in-nested-views.crk",
     "tests/pass/constant-tables-widths.crk", "tests/pass/c-bool-fields.crk", "tests/pass/constant-table-views.crk", "tests/pass/slab-str-elements.crk",
     "tests/pass/string-trigraphs.crk", "tests/pass/view-static-rebind.crk", "tests/pass/view-drop-handler-match.crk",
@@ -104,7 +106,7 @@ DIRECT_REQUIRED = {
     "examples/generic-data.crk", "tests/pass/generic-data-ownership.crk",
     "tests/pass/generic-data-values.crk",
     "tests/pass/generic-function-specialization.crk",
-    "tests/pass/atomic-cell.crk", "tests/pass/wrapping-add-widths.crk",
+    "tests/pass/atomic-cell.crk", "tests/pass/atomic-orderings.crk", "tests/pass/wrapping-add-widths.crk",
     "examples/generic-functions.crk",
     "examples/borrowed-visitor.crk",
     "tests/pass/borrowed-access-exits.crk",
@@ -413,6 +415,7 @@ def verify(phase="all", shard_index=None, shard_count=None, output_dir=None):
         if selected_operations is None or key in selected_operations:
             completed_operations.append(key)
     def record(label,okay,detail=""):
+        if isinstance(detail,bytes): detail=detail.decode(errors="replace")
         results.append({"case":label,"passed":bool(okay),"detail":detail})
         print(f"{'PASS' if okay else 'FAIL'} {label}"+(f": {detail}" if detail else ""),flush=True)
     def direct_artifact(ir, folder, label):
@@ -597,6 +600,8 @@ def verify(phase="all", shard_index=None, shard_count=None, output_dir=None):
                       and (expected_output is None or run.stdout==expected_output))
                 record(label+" address/undefined/leak sanitizers",okay,run.stderr.decode())
             complete_operation(sanitizer_key)
+        except subprocess.TimeoutExpired as e:
+            record(label,False,f"timed out after {e.timeout}s: {' '.join(map(str,e.cmd))}")
         except Exception as e:
             detail=e.stderr.decode() if isinstance(e,subprocess.CalledProcessError) and isinstance(e.stderr,bytes) else getattr(e,"stderr",None) or repr(e)
             record(label,False,detail)

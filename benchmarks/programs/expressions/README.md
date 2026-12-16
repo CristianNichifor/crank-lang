@@ -39,7 +39,7 @@ pending product and a running additive total. Unary chains and binary operators
 use loops. Only parentheses recurse. Arithmetic widens to signed 64 bits before
 checking and narrowing to signed 32 bits. Parsing takes linear time and at most
 33 expression frames. Each program reads stdin before parsing. Unified uses
-`read_stdin(mut heap)`, whose runtime ceiling is 64 MiB, then enforces the 1 MiB
+`io.read_all(mut heap)`, whose runtime ceiling is 64 MiB, then enforces the 1 MiB
 workload limit. The standalone ports stop reading after 1 MiB plus one byte.
 
 ## Run

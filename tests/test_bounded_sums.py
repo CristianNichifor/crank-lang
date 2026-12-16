@@ -33,7 +33,7 @@ fn watched(data: []u8) -> u32 {
 fn main(host: core_host.Host) -> Error!void {
     mut heap = system_allocator()
     with IO = core_host.stdio(host) {
-        let input = try read_stdin(mut heap)
+        let input = try io.read_all(mut heap)
         print(total(input, 7), watched(input))
         print(total(input, 4294966995))
     }

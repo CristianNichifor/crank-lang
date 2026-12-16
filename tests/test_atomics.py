@@ -64,7 +64,7 @@ class NativeLoweringTest(unittest.TestCase):
         self.assertNotIn("_Atomic", source)
 
 
-ORDERINGS = ROOT / "tests" / "native-atomics" / "orderings.crk"
+ORDERINGS = ROOT / "tests" / "pass" / "atomic-orderings.crk"
 
 
 class OrderingLoweringTest(unittest.TestCase):

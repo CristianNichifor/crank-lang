@@ -229,7 +229,7 @@ class HostCapabilityTests(unittest.TestCase):
         self.assertEqual(run.stdout, b'before\nraw\nafter\n')
 
     def test_io_fields_are_private_to_core_host(self):
-        # stdio fills IO's Stream fields; the checker erases them after checking.
+        # stdio and context_of fill IO's Stream fields, and nothing else does.
         _, checker, diagnostics, _ = compile_path(FIXTURE)
         self.assertEqual(diagnostics, [])
         literals = []
@@ -238,8 +238,9 @@ class HostCapabilityTests(unittest.TestCase):
             for child in [*expression_children(node), *node.children, *node.attrs.get('body', [])]: walk(child)
         for fn in checker.functions.values(): walk(fn)
         literals = list({id(n): n for n in literals}.values())
-        self.assertEqual([sorted(n.attrs['capability_fields']) for n in literals], [['input', 'output']])
-        self.assertEqual([n.attrs['fields'] for n in literals], [{}])
+        self.assertEqual({(n.token.file or '').rsplit('/', 1)[-1] for n in literals}, {'host.crk'})
+        self.assertEqual([sorted(n.attrs['fields']) for n in literals], [['input', 'output']] * len(literals))
+        self.assertIn(len(literals), (1, 2))
 
     def test_native_units_inline_host_functions(self):
         # Each unit that calls a core.host function holds it as static inline, so

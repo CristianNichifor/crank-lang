@@ -78,6 +78,41 @@ stops with status 2. A killed writer leaves it behind, and then it must be delet
 Readers need no lock: they see the store as it was at some moment, because the file only grows
 and `compact` puts a new one in its place.
 
+## Memory
+
+| What | Where | Why |
+| --- | --- | --- |
+| the value of a `get` on its way from the file | a scratch arena of the longest value, emptied after each line of a batch | one block for all lines |
+| the sorted keys of `list` and `compact` | an arena of the exact size, from a count of the keys and their bytes | two blocks, gone at once |
+| the index, the records that wait for a write, the new file of `compact` | the heap | they grow, or have no honest fixed bound below 64 MiB; an arena gives no room back |
+
+Files end by `defer fs.discard`, because `FileCap` is `MustConsume`. The lock ends by
+`defer` too and not by a `Drop` type: deleting it needs `ref DirCap`, a record cannot
+hold a `ref` (E172, `tests/reject/capability-drop-guard.crk`), and `drop` gets nothing but
+the value.
+
+## Against C
+
+`benchmarks/programs/kv/main.c` is the same program in C: the same file, messages, status
+and plan for memory; its first comment lists what differs. `tests/test_kv_benchmark.py`
+runs both on the cases of `kv()` in `tools/bench/benchmark_programs.py`, whose answers
+come from the model in `oracle.py`, and compares the stores that they leave. The
+Cachegrind job counts the instructions of both on a batch of 100,000 lines
+(`scripts/bench_cachegrind.py`); the write and the sync are calls of the system, which
+it does not count.
+
+A first count on one laptop, one run each on that batch (10,000 keys in the store): 83,054,798
+user-space instructions for the Crank release build and 67,437,961 for the C port, 1.23
+times as many. Both gave the same output and left the same store. The counter of the
+processor gave it, through `tools/icount.c`, not Cachegrind:
+
+```sh
+python3 scripts/bench_cachegrind.py build --tree . --out OUT --workloads kv
+clang -O2 tools/icount.c -o icount
+mkdir run && cp OUT/kv/files/s.kv run && cd run
+../icount count.txt ../OUT/kv/unified-release/program s.kv batch < ../OUT/kv/input > /dev/null
+```
+
 ## What it may do
 
 | Guard | What it stops |

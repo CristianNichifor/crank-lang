@@ -1,10 +1,10 @@
-// read_stdin charges its input buffer like any heap block.
+// io.read_all charges its input buffer like any heap block.
 import "core:host" as core_host
 import "core:io"
 
 fn read_length() -> io.Error!i32 using IO {
     mut heap = system_allocator()
-    let input = try read_stdin(mut heap)
+    let input = try io.read_all(mut heap)
     return input.len as i32
 }
 

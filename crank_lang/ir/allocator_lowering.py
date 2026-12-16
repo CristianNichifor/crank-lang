@@ -16,7 +16,7 @@ from crank_lang.frontend.frontend import ALLOCATOR_FORMS, ALLOCATOR_NAMES, ALLOC
 
 
 # The calls that name an allocator in the source and can lose it here.
-_NAMING = {*ALLOCATOR_FORMS, "arena", "allocator_read_stdin"}
+_NAMING = {*ALLOCATOR_FORMS, "arena"}
 
 
 def _heap_handle(node):
@@ -35,9 +35,6 @@ def lower_allocators(ir, allocating):
             at = ALLOCATOR_POSITIONS.get(callee.value, 0) + 1
             provider = node.children[at].attrs.get("allocator_provider_type") if at < len(node.children) else None
             if provider is None: continue  # lowered before, when its function was first compiled
-            if callee.value == "allocator_read_stdin":
-                if provider.name != "SystemAllocator" or len(node.children) != 2: continue  # the IR's form already
-                callee.value = node.attrs["callee"] = "read_stdin"
             allocator = node.children.pop(at)
             if provider.name == "SystemAllocator":
                 released.add(allocator.children[0].value)
@@ -84,8 +81,8 @@ def system_heap_only(ir, holders):
                 for index, parameter in enumerate(ir.functions[callee.value].attrs["params"], 1):
                     if parameter.attrs["type"].name in BORROWED:
                         node.children[index] = Node("literal", node.children[index].token, 0, attrs={"resolved": Ty("usize")})
-            elif callee.value in ALLOCATOR_NAMES:
-                callee.value = node.attrs["callee"] = ALLOCATOR_NAMES[callee.value]
+            elif callee.value in ALLOCATOR_NAMES or callee.value == "allocator_read_stdin":
+                callee.value = node.attrs["callee"] = ALLOCATOR_NAMES.get(callee.value, "read_stdin")
                 del node.children[1]
     return replace(ir, functions=functions)
 

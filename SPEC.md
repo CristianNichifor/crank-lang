@@ -97,10 +97,11 @@ A bare return ends at a newline. Imports occupy a source line and use
 `import module.path.{public_name,another_name}`.
 
 Precedence, low to high: `catch`; `or`; `and`; `== !=`; `< <= > >=`; `|`; `^`; `&`;
-`<< >>`; `+ -`; `* / %`; numeric `as`; prefix `- ! try mut move`;
+`<< >>`; `+ -`; `* / %`; numeric `as`; prefix `- ! ~ try mut move`;
 call/member/index/range postfix. Binary operators associate left. `flags & mask != 0`
 is therefore `(flags & mask) != 0`, unlike in C. Assignment is a
-statement. Boolean operators and `catch` short-circuit. Prefix `mut` is permitted
+statement; `+ - * / % & | ^ << >>` have a form with `=`, and `x <<= n` is `x = x << n` that
+evaluates the place `x` once. Boolean operators and `catch` short-circuit. Prefix `mut` is permitted
 only in a mutable call argument; `move` only in ownership-transfer positions.
 
 ## Static rules
@@ -133,8 +134,14 @@ unsigned; `usize` has 64 bits on every target. All follow the same rules:
 - Arithmetic has the width of its operands. Nothing is promoted: both operands
   have one type (E103 otherwise), also across widths and signs, and a result
   outside that type traps R002, as 100 + 100 does in `i8` and `-128 / -1`.
-- A literal takes the type it meets, and one outside its range is E103.
-- `x as T` keeps the value or traps R002.
+- A literal takes the type it meets, and one outside its range is E103. Arithmetic on
+  literals alone does the same as a whole: `(1 << 40) as u64`, `let x: u64 = 1 << 40` and
+  `y | 1 << 40` beside a `u64` compute in `u64`. Every step of it must fit that type, else
+  E382. A literal that meets no type is an `i32`.
+- `x as T` keeps the value or traps R002; on a literal it names the type, so
+  `0xCBF43926 as u32` is that number and `300 as u8` is E103.
+- `~x` flips every bit of an integer: `~x` is `-1 - x` for a signed type and the highest
+  value minus `x` for an unsigned one, so `~0 as u32` is 4294967295.
 - A shift count has the type of the value and must be below its width (R005).
   `<<` traps R002 when the result does not fit; `>>` keeps the sign of a signed value.
 - Constants compute in the same width (E706), `match` is complete when its arms
@@ -973,8 +980,8 @@ stack reset on reentry does not reclaim abandoned owners.
 ### Destruction order
 
 This is the one statement of the order; `tests/test_backend_cleanup.py` checks
-each row and `tests/pass/cleanup-exit-order.crk` checks the exit kinds on the
-four backends.
+each row, `tests/pass/cleanup-exit-order.crk` checks the exit kinds and
+`tests/pass/try-pending-before-defer.crk` rule 7 on the four backends.
 
 1. Within a statement: temporaries, in reverse creation order, at the end of the
    full statement. Those of an operand that may not run (the right side of
@@ -1311,12 +1318,13 @@ borrowing cannot insert an error tag or change element stride.
 `using C` gives access to the matching scoped context as `context`; compiled calls
 pass a hidden pointer. `with C = value` creates a scoped value. Each function has
 one declared context; different contexts may be nested. User contexts cannot own
-buffers yet. Mutable fields require `mut`. `IO` is bound from the `Host` that `main` takes,
-with `with IO = stdio(host)`; the literal `IO {}` is E141 outside `core.host` (#126). Its
-fields are still erased at run time: `read_stdin` and `write_stdout` use the fixed host
-imports and no backend reads a handle.
+buffers yet. Mutable fields require `mut`. `IO` is the context of the standard streams. It
+is bound from the `Host` that `main` takes, with `with IO = stdio(host)`, or from two of its
+streams, with `with IO = host.context_of(move input, move output)`; the literal `IO {}` is E141
+outside `core.host` ("Host capability tokens").
 
-`read_stdin(mut allocator) -> io.Error!Buffer(u8)` and `write_stdout([]u8) -> io.Error!void` require `IO`.
+`core.io.read_all(mut allocator) -> io.Error!Buffer(u8)` reads the input of the bound `IO` to
+its end and `core.io.write_all([]u8) -> io.Error!void` writes to its output; both declare `using IO`.
 `core.io.read_stream(ref Stream, space: mut Allocator) -> io.Error!Buffer(u8)` and
 `core.io.write_stream(ref Stream, []u8) -> io.Error!void` need no context: the Stream
 token is the authority. `core.io.read(ref Stream, into: mut []u8) -> io.Error!usize`
@@ -1575,8 +1583,7 @@ Reading into an allocator. `read_stream` and `read_all` are
 `allocator_read_file(mut space, handle, failed, too_large)`: the host writes
 straight into storage owned by `space`, with no temporary buffer and no second
 copy. The last two arguments, reserved to `core.*` modules, are constructors of
-one error enum and name the two ways a read can fail; `read_stdin(mut alloc)`
-has neither and fails with `io.Error`. Growth follows the allocator:
+one error enum and name the two ways a read can fail. Growth follows the allocator:
 
 - Arena: an arena is a fixed bump region and nothing else allocates during
   the read, so the input is read into the arena's free tail and only the
@@ -1614,7 +1621,7 @@ Direct Wasm. The value is an integer with an optional unit: `B`, `KiB`, `MiB`,
 - Accounting: each live heap block is charged its request rounded up to a
   multiple of 16 bytes, from allocation until release; a reused larger free
   block is still charged its request. Heap-backed arena budgets count the same
-  way. `read_stdin` reads into a 4096-byte first slab that doubles whenever it
+  way. Reading standard input to its end goes into a 4096-byte first slab that doubles whenever it
   fills, so it is charged its slab schedule, including the old and new slab
   while it copies, and keeps the last slab.
 - Failure: an allocation that would pass the bound fails with
@@ -1625,8 +1632,8 @@ Direct Wasm. The value is an integer with an optional unit: `B`, `KiB`, `MiB`,
   to `static_pages + ceil(2 * limit / 65536)` pages, at most 65536.
   `static_pages` is the module's own stack and static data as built, everything
   below its heap base rounded up to whole pages (Direct Wasm: the 64 KiB stack
-  plus its data pool; Clang Wasm: the initial memory wasm-ld lays out for stack
-  and data). The heap reserve doubles the limit because every live block also
+  plus its data pool; Clang Wasm: the initial memory wasm-ld lays out for its
+  64 KiB stack and data). The heap reserve doubles the limit because every live block also
   carries a 16-byte allocator header. The page count is recorded in
   `module.memory.json`.
 - `--wasm-memory-pages N` is deprecated: it keeps its meaning (fix memory to N
@@ -1696,14 +1703,20 @@ rights: u32 }`, and `Host { stdin, stdout, stderr: Stream }`.
   nothing.
 - **`IO` migration.** `IO` has two private fields, `input: Stream` and
   `output: Stream` (the design's `in` and `out`; `in` is a keyword). Only
-  `core.host` can fill them, and `stdio(host)` does so from the read right
-  of `host.stdin` and the write right of `host.stdout`, so
-  `with IO = stdio(host)` is the only way to bind `IO`. The checker type-checks the fields and then erases
-  them: `read_stdin` and `write_stdout` still use the fixed host imports
-  in this slice, so `IO` keeps its empty runtime representation and no
-  backend reads a handle. The literal `IO {}` is E141 everywhere outside
-  `core.host`, including `main`, tests and root exports; a test that needs
-  `IO` calls the code through `main` or an export that takes `Host`.
+  `core.host` can fill or read them (E141, E206). `stdio(host)` fills them from the
+  read right of `host.stdin` and the write right of `host.stdout`;
+  `context_of(input: Stream, output: Stream)` takes two streams for good and keeps
+  the rights they have. `io.read_all` and `io.write_all` use the handles of the bound
+  `IO`: `with IO = host.context_of(move stdin, move stderr)` sends the output to standard
+  error, and a stream without the right, as after `read_only(move stdout)`, fails with
+  `io.Error.NoOutputRight` or `NoInputRight` before any host call. The compiled `IO`
+  is an ordinary 16-byte record behind the hidden pointer of `using`.
+  An `IO` value is moved like a token and binds one context. A function that declares
+  `using IO` has it on loan: `context` cannot be copied, moved, passed or kept (E160).
+  A task inherits no `IO` (E140, E302); it may bind one from streams moved into it.
+  The literal `IO {}` is E141 everywhere outside `core.host`, including `main`, tests
+  and root exports; a test that needs `IO` calls the code through `main` or an export
+  that takes `Host`. There is no stream over memory yet, so a test cannot capture output.
   `print` stays capability-free as a diagnostic channel. One `print` comes out
   whole, also when several threads print at once.
 - **Cost.** This slice adds no benchmark program: tokens are plain 8-byte
@@ -1722,8 +1735,10 @@ Fixtures: `tests/exit/host-capabilities.crk` (the corpus checks its
 variants, each with an optional static message (default `Name.Variant`); 1 to
 65535 variants, no duplicate variant or message (E310). `E!T` is "a T or an E"
 and E must be an error enum (E313). In a function returning `E!T`,
-`fail` takes a value of E, a variant constructor or any other expression of
-that type; a string is E316 and anything else is E312. `try` requires the
+`fail` takes a value of E or of an error enum that E includes, a variant
+constructor or any other expression of that type; a string is E316 and anything
+else is E312. So `f() catch |why| { clean() fail why }` leaves with the error of
+`f` whenever `try f()` could. `try` requires the
 operand's error type to be the enclosing function's error type or one that its
 enum includes. Anything else is E311. `error` is a reserved word.
 
@@ -1807,8 +1822,7 @@ Their messages are the strings these modules failed with before, and no name is
 used by two enums, so one error enum may include all of them together with
 `fs.Error`, `io.Error` and `parse.Error`. Fixtures: `tests/pass/*-errors.crk`.
 
-Other built-in functions fail with one of these enums: `read_stdin` and
-`write_stdout` with `io.Error`, `closure_in` and `native_allocator` with
+Other built-in functions fail with one of these enums: `closure_in` and `native_allocator` with
 `mem.Error`, `int.checked_add`, `_sub` and `_mul` with `number.Error`
 (`core:number`), `os.args` and `os.env` with `host.Error`, `c.non_null` with
 `c.Error` (`Null`). A call of a builtin needs no import; to write the name of its
@@ -2023,6 +2037,13 @@ become exit status; returned errors print a message and exit 1. Wasm exposes an
 adapter named `uni_run`. Primitive widths and overflow semantics match both
 backends; `usize` is fixed at 64 bits. Runtime traps fail the process/guest.
 
+Exit status of a trap: `crank run` exits 1 after a trap on every backend (interpreter,
+native, Wasm, Direct Wasm), with the trap report on stderr. A native executable started
+directly has no such wrapper: it ends by the signal of its trap instruction (`SIGILL` on
+x86-64 and AArch64, so a shell shows 132), and a Wasm module traps with `unreachable`,
+which its host turns into a status. A status of 1 alone therefore does not tell a trap
+from a returned error; the report on stderr does.
+
 ### Trap reports
 
 A hosted build without `--release` names a failed check before it traps, on every
@@ -2035,7 +2056,8 @@ is evaluated before it is checked, so `s[i - 6]` with `i < 6` and an
 overflowing `s[a..a + n]` report R002 at the arithmetic, not R004. Standard output printed before the trap is
 flushed first, except in a native library with C exports ("C exports"). The process still ends by the trap signal, the module by a Wasm
 trap. Release, freestanding
-and `--no-trap` builds contain no report and no source path, except that a native
+and `--no-trap` builds contain no report and no source path, apart from the line
+without a position of a stack overflow ("Call depth"), and except that a native
 library with C exports reports in `--release` too: there a path starts at the
 directory of the root file ("C exports"). Checks inside the
 runtime itself carry no code (a C callback entered outside
@@ -2047,12 +2069,19 @@ also carry none: a reused function body may have moved to other lines.
 The interpreter traps with R011 when a call would be the 1001st one active, counting
 `main`. Compiled backends have no counter: they reach that depth on functions
 with small frames, and how far they go beyond it depends on frame size and on
-the host's stack. In a hosted Linux debug executable, running out of stack on
-the main thread writes `error[R011]: Stack overflow`, without a position, and
-aborts like any other trap. Both Wasm backends give the same line when their
-stack in linear memory or the engine's call stack runs out; a release Clang Wasm
-module is told apart only in the second case. A program with C imports, a release build and a pool
-worker thread still end with the plain segmentation fault. A program that recurses deeper than 1000 calls is therefore
+the host's stack. In a hosted Linux executable on x86-64 or AArch64, debug or
+release, and in a test that `crank test` runs natively, running out of stack on
+the main thread or on a pool worker writes `error[R011]: Stack overflow` and
+aborts like any other trap. A debug build puts the place of the function that
+overflowed in front (`main.crk:1:1: error[R011]: Stack overflow`); a release
+build names no source. Programs with C imports report it too, except in C for
+another build system (`--emit c`). A `SIGSEGV` handler that a C library
+installed before `main` is kept, and then the program has no watch. Static,
+`--no-trap` and AddressSanitizer builds end with the plain segmentation fault,
+as does a frame large enough to step past the guard below its stack. Both Wasm
+backends give the same line when their stack in linear memory or the engine's
+call stack runs out; a release Clang Wasm module is told apart only in the
+second case. A program that recurses deeper than 1000 calls is therefore
 not portable across backends.
 
 A function that calls itself on every path is E712 at the function, on every
@@ -2266,8 +2295,8 @@ reentry does not reclaim allocations abandoned by a trapped invocation; use a fr
 instance when complete reclamation after a trap is required.
 
 Stage 5 lowers synchronous lexical contexts and the existing print and byte I/O
-intrinsics. `read_stdin` builds a guest-owned byte buffer, handles chunked input and
-EOF, and releases partial storage on language-level failures. `write_stdout` uses
+intrinsics. `io.read_all` builds a guest-owned byte buffer, handles chunked input and
+EOF, and releases partial storage on language-level failures. A byte write uses
 a success/error status rather than a partial-write count. Host callbacks borrow
 memory only during a call and must not suspend or reenter the same instance. The
 supplied JavaScript adapter rejects reentry and resets its invocation guard even
@@ -2479,7 +2508,9 @@ export extern "C" fn parse(text: []u8) -> ParseError!u32 { ... }
 ### base:c types, pointers and callbacks
 
 `import "base:c"` binds `c` (docs/design/interop-design.md section 1). Native only,
-like every C form; the types keep the bare spellings already in the tree.
+like every C form; the types keep the bare spellings already in the tree. A
+pointer operation below is **E212** on every other target, with or without an
+`extern` declaration in the program.
 
 - `extern "C" type Name { field: T, ... }` is a record with C layout: fields in
   declaration order, C padding, never reordered. Fields are C scalars,
@@ -2973,7 +3004,6 @@ storage comes from, and it is the first argument after the types:
 | `clone(mut allocator, value)` | a copy of a buffer or a slice |
 | `slab_reserve(T, mut allocator, capacity)` | an empty slab |
 | `bytebuf_with_capacity(mut allocator, capacity)` | an empty builder |
-| `read_stdin(mut allocator)` | all of standard input, in an `IO` context |
 | `arena(mut heap, bytes)` | an arena; `heap` is a system allocator |
 
 No call falls back to the system heap: one that names no allocator is E108. The
@@ -3057,7 +3087,10 @@ try task_scope tasks = task.scope(task.sequential(), task.Policy.fail_fast) {
   pending ones. A task runs beside others only when the compiler knows everything that
   it reaches: computation, and storage from the system heap or an allocator it was
   given. A task stays on the caller, at its spawn, when it may print, use the host, open
-  an arena or a scope of its own, or have another effect a second task can see. That
+  an arena of its own, or have another effect a second task can see. A task may open
+  scopes of its own, and their tasks use the same threads. `crank effects FILE` lists
+  every spawn under `tasks`, with the tasks it runs beside or the reason that the caller
+  runs it. That
   counts also when the source does not show the call: a trait method, the methods of a
   `for` loop, a generic function, a closure or a `Drop` body. A call of a function that only
   the running program knows keeps the task on the caller too. So does `fail_fast` when it

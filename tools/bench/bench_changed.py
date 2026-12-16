@@ -101,7 +101,7 @@ CONFIG = ('tools/bench/benchmark_config_arena*.py', 'tools/bench/config_arena_co
           'examples/config-arena*')
 PROGRAMS = ('crank_lang/backends/direct_wasm/direct_wasm*.py', 'crank_lang/backends/c/backend.py',
             'crank_lang/backends/shared/backend_*.py', 'core/*', 'examples/*', 'benchmarks/programs/*',
-            'applications/log_summary/*.crk', 'applications/config_check/*.crk',
+            'applications/log_summary/*.crk', 'applications/config_check/*.crk', 'applications/kv/*',
             'tools/bench/benchmark_programs*', 'tools/profiling/wasm_instruction_profile.py',
             'crank_lang/tooling/native_instruction_profile.py', 'tools/icount.c', 'tools/isample.c')
 
@@ -302,7 +302,7 @@ def probe_clang_wasm(tree, work):
 
 
 PROGRAM_WORKLOADS = ('expressions', 'packets', 'nbody', 'binary-trees', 'word-count', 'identifier-intern', 'read-input', 'json', 'sort', 'group-by', 'fmt-ints', 'fmt-mixed',
-                     'typed-errors', 'log-summary', 'config-check')
+                     'typed-errors', 'log-summary', 'config-check', 'kv')
 PROGRAM_SIZES = ('small', 'medium')
 PROGRAM_ENGINES = {'direct': ('--wasm-backend', 'direct', '--release'), 'clang': ('--release',)}
 
@@ -367,7 +367,9 @@ for workload in sys.argv[5].split(','):
         for size in sizes:
             case = cases[size]
             try:
-                run = profile.run_main(binary, case.data, runtime=tree_runtime(tree))
+                # A case of a tree from before arguments and files has neither.
+                hosted = {'args': getattr(case, 'args', ()), 'files': getattr(case, 'files', ())}
+                run = profile.run_main(binary, case.data, runtime=tree_runtime(tree), **{k: v for k, v in hosted.items() if v})
             except RuntimeError as error:
                 raise SystemExit(f'{workload}/{size}/{engine}: {str(error)[-2000:]}')
             if (run['status'], run['stdout']) != (case.status, case.stdout) or run['consumed'] != len(case.data):
@@ -430,7 +432,7 @@ NATIVE_PROGRAM_SIZES = ('medium',)
 # native_instruction_profile (perf_event_open), run inside the measured tree.
 NATIVE_PROFILER = ROOT / 'crank_lang/tooling/native_instruction_profile.py'
 NATIVE_HELPER = r'''
-import importlib.util, json, shutil, subprocess, sys
+import importlib.util, json, shutil, subprocess, sys, tempfile
 from pathlib import Path
 tree, work, sizes = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3].split(',')
 sys.path.insert(0, str(tree))
@@ -442,8 +444,21 @@ clang = shutil.which('clang')
 result = {}
 
 
+def count_case(program, case):
+    """One counted run; a case with arguments or files runs in a new folder that holds the files."""
+    args, files = getattr(case, 'args', ()), getattr(case, 'files', ())
+    if not args and not files:
+        return profile.count(program, case.data)
+    with tempfile.TemporaryDirectory() as folder:
+        for name, content in files:
+            (Path(folder) / name).write_bytes(content)
+        return profile.count(program, case.data, args=args, cwd=folder)
+
+
 def gap(workload, size, case, out, c_program):
     """Per-function estimates of the native run against the C port; report only."""
+    if getattr(case, 'args', ()) or getattr(case, 'files', ()):
+        return {f'{workload} {size} gap': 'unavailable: the sampler gives a program no arguments and no files'}
     try:
         sides, methods = [], []
         for program in (out / 'program', c_program):
@@ -486,7 +501,7 @@ for workload in sys.argv[4].split(','):
         case = cases[size]
         arms = [('native', out / 'program')] + ([('c-port', c_program)] if c_program.exists() else [])
         for arm, program in arms:
-            counted = profile.count(program, case.data)
+            counted = count_case(program, case)
             if (counted['status'], counted['stdout']) != (case.status, case.stdout):
                 raise SystemExit(f'{workload}/{size}/{arm}: output differs from the oracle')
             if arm == 'native':

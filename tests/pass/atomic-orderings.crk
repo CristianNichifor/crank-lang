@@ -1,9 +1,9 @@
 import "base:atomic"
 
-// acquire, release and acq_rel are unsafe orderings (E763), and unsafe is
-// native only (E212), so this program is not in the four-backend corpus.
+// acquire, release and acq_rel are unsafe orderings (E763). An unsafe block
+// runs on every backend; only C interop is native only (E212).
 // Single-threaded, every ordering reads and writes the same values; the
-// emitted instructions differ (tests/test_atomics.py).
+// instructions emitted natively differ (tests/test_atomics.py).
 fn publish(flag: mut atomic.Cell(u32), value: u32) {
     unsafe {
         atomic.store(u32, mut flag, value, atomic.Order.release)
@@ -42,5 +42,6 @@ fn main() -> i32 {
     unsafe {
         assert_eq(atomic.swap(u8, mut slot, 2, atomic.Order.release), 1)
     }
-    return atomic.load(i32, owner, atomic.Order.relaxed)
+    assert_eq(atomic.load(i32, owner, atomic.Order.relaxed), 3)
+    return 0
 }

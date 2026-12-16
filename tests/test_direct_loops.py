@@ -1,12 +1,11 @@
-"""Direct Wasm erases the minted Host, for mut steps its cursor in place and
-code point loops reuse the checked lead byte load."""
+"""In Direct Wasm for mut steps its cursor in place and code point loops reuse the
+checked lead byte load."""
 from pathlib import Path
 import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from crank_lang.backends.direct_wasm.direct_wasm_memory import erased_host_bindings
 from crank_lang.backends.direct_wasm.wasm_binary import OP, const, local_get, local_set, local_tee, memory_op
 from crank_lang.backends.direct_wasm.wasm_code import decode, reuse_checked_byte_loads, LOCAL_GET
 from tests.test_iteration import compile_file, kinds
@@ -64,10 +63,6 @@ class LoweringTests(unittest.TestCase):
         walk(ir.functions["scale"])
         self.assertFalse(any(name.endswith("_next") for name in names), names)
         self.assertNotIn("for", kinds(ir.functions["scale"], set()))
-
-    def test_host_read_only_by_stdio_is_erased(self):
-        ir = compile_file(ROOT / "pass" / "io-order.crk")
-        self.assertEqual(len(erased_host_bindings(ir, ir.functions["main"])), 1)
 
 
 if __name__ == "__main__":

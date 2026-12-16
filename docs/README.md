@@ -67,6 +67,7 @@ Decisions and proposals. A design can be ahead of the implementation.
 - [Cleanup design: one rule for destruction, defer and drop](design/cleanup-design.md)
 - [Closures design](design/closures-design.md)
 - [Concurrency: structured tasks and cancellation (phase 4 design)](design/concurrency-design.md)
+- [Parts of one slice for several tasks](design/parallel-parts-design.md)
 - [Concurrency lessons from Erlang/OTP and Go](design/concurrency-lessons.md)
 - [Design order, interface locks and diagnostic registry](design/design-order.md)
 - [Distinct types: zero-cost nominal wrappers (design)](design/distinct-types-design.md)
@@ -117,6 +118,8 @@ What is complete, what is missing and how Crank compares.
 - [Kernel suitability: what Crank needs to be a foundation for a project like Linux](status/kernel-suitability.md)
 - [Language gaps: what Crank lacks to be a production systems language](status/language-gaps.md)
 - [Parity audit: Crank against C, Rust, Go and Zig](status/parity-audit.md)
+- [Safety review: what was attacked and what is left](status/safety-review.md)
+- [Safety review package for an outside reviewer](review/README.md)
 
 ## Benchmarks and reports
 

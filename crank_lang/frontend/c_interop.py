@@ -913,7 +913,7 @@ def check_unsafe_c_operation(checker, n, operation, args, c_records):
     pointee = pointer.args[0]
     if operation == "offset":
         # Unchecked element arithmetic: in bounds or one past is the author's contract (U4).
-        checker.expect_type(Ty("i64"), checker.expr(args[1]), args[1])
+        checker.check_as(Ty("i64"), args[1])
         n.kind, n.value, n.children = "cast", None, [args[0], args[1]]
         n.attrs = {"type": pointer, "c_offset": True}
         return pointer
@@ -944,7 +944,7 @@ def check_c_slice_from(checker, n, operation, args, pointer):
     """
     if operation == "mut_slice_from" and pointer.name not in WRITABLE_POINTER_TYPES:
         checker.fail("E103", f"c.mut_slice_from needs a MutPtr, found {pointer}", args[0])
-    checker.expect_type(Ty("u64"), checker.expr(args[1]), args[1])
+    checker.check_as(Ty("u64"), args[1])
     result = Ty("slice", pointer.args[0])
     n.kind, n.value, n.children = "cast", None, [args[0], args[1]]
     n.attrs = {"type": result, "c_slice_from": True, "raw_slice": True,

@@ -195,7 +195,7 @@ buffers, independent clones, explicit moves, recursive owner
 destruction, and deferred calls on normal and early exits. Freed blocks are reused;
 allocation failures return language errors. Traps do not run cleanup.
 Stage 5 adds lexical `using`/`with` contexts, formatted `print`, and synchronous
-`read_stdin`/`write_stdout` host I/O. Internal calls pass a hidden context pointer.
+byte I/O through `core:io`. Internal calls pass a hidden context pointer.
 Unsupported lowering produces `W001`. Every concrete function is checked,
 including unused functions and dead branches; uninstantiated generic templates
 remain outside concrete IR. Direct builds do not accept `--release`.
@@ -504,8 +504,8 @@ import "core:io"
 
 fn echo() -> io.Error!void using IO {
     mut heap = system_allocator()
-    let bytes = try read_stdin(mut heap)
-    try write_stdout(bytes)
+    let bytes = try io.read_all(mut heap)
+    try io.write_all(bytes)
 }
 
 fn main(system: host.Host) -> io.Error!void {
@@ -620,6 +620,12 @@ measure different costs.
 `--native-artifact static` writes `libmodule.a`, for the build system of another
 program: see [calling Crank](calling-crank.md).
 
+`tools/checks/compiler_explorer.py FILE` is an optional check, run by hand and never in
+CI: it sends one emitted `module.c` (or a `.crk` file, emitted first) to GCC, Clang, MSVC,
+ARM64 and RISC-V compilers on the public Compiler Explorer service and reports pass or
+fail with the first errors. It sends the code to an outside service, so use it only on
+code that may be shared; `--list-compilers` lists the ids and `--delay` spaces requests.
+
 `--target native|wasm|both` selects targets. For example, `--target native --native-artifact exe`
 links only `program`. Use `shared` for `module.so` or `both` for both native binaries.
 Explicit `exe` and `both` require `main`. By default, native builds link the shared library
@@ -627,6 +633,12 @@ and add the executable when `main` exists. With `--target both`, Wasm is built a
 The CLI lists the artifacts produced by the current build. Use a fresh output directory
 to exclude artifacts from earlier builds. `--release` enables Clang `-O3` for native and `-O2` for Wasm;
 fast-math and floating-point contraction stay off.
+Hosted native builds are hardened the same way in debug and release, by explicit flags
+rather than the compiler's defaults: `-fstack-protector-strong`, position-independent
+programs (`-pie`; `-fPIE` objects when only `program` is linked, `-fPIC` otherwise),
+`-Wl,-z,relro,-z,now`, `-Wl,-z,noexecstack` and, on aarch64, `-mbranch-protection=standard`.
+The defaults are the `Hardening` record in `crank_lang/backends/c/native_build.py`.
+A freestanding object takes none of them and keeps `-fno-stack-protector`.
 Both modes use Clang; there is no separate fast debug backend. Storage schemas
 drive the C declarations and compile-time layout assertions. Native builds currently
 require 8-byte pointer size/alignment and the modeled scalar alignments; unsupported

@@ -196,7 +196,7 @@ exported operations and the functions of its module that call `wrap`.
 ## 7. Layout and lowering (proposal)
 
 The checker erases every distinct type to its base after type checking and
-before IR lowering, as it already erases the private fields of `IO`
+before IR lowering, as it once erased the private fields of `IO`
 (SPEC.md:785-788). `wrap`, `unwrap`, `base` and `base_mut` lower to their
 operand: a move, a copy or a borrow of the same storage.
 

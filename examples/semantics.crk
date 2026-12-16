@@ -58,8 +58,9 @@ test "loop control and short circuit" {
         sum += n
     }
     assert(sum == 8)
-    assert(true or (1 / 0 == 0))
-    assert(!(false and (1 / 0 == 0)))
+    let zero = sum - 8
+    assert(true or 1 / zero == 0)
+    assert(!(false and 1 / zero == 0))
 }
 
 test "integer division truncates toward zero" {

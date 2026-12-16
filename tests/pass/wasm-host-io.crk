@@ -9,7 +9,7 @@ enum Item { Empty, Value(Entry) }
 
 fn read_len() -> Error!usize using IO {
     mut heap = system_allocator()
-    let bytes = try read_stdin(mut heap)
+    let bytes = try io.read_all(mut heap)
     return bytes.len
 }
 fn expected_input_error() -> Error!usize { fail Error.InputFailed }
@@ -25,16 +25,16 @@ export extern "C" fn length(host: core_host.Host) -> i64 {
 }
 export extern "C" fn probe() -> i32 { return 73 }
 export extern "C" fn text() { print("ready") }
-fn write_result() -> Error!void using IO { return try write_stdout([1]u8 {42}) }
+fn write_result() -> Error!void using IO { return try io.write_all([1]u8 {42}) }
 fn expected_write_error() -> Error!void { fail Error.OutputFailed }
 export extern "C" fn write_failed(host: core_host.Host) -> bool {
     with IO = core_host.stdio(host) { return write_result() == expected_write_error() }
 }
 fn echo() -> Error!void using IO {
     mut heap = system_allocator()
-    let bytes = try read_stdin(mut heap)
+    let bytes = try io.read_all(mut heap)
     print("before", bytes.len)
-    try write_stdout(bytes)
+    try io.write_all(bytes)
     print("after")
 }
 fn formatted() -> Error!void {
@@ -59,9 +59,9 @@ fn main(host: core_host.Host) -> Error!void {
 test "format numeric and aggregate values in evaluation order" { format_values() }
 export extern "C" fn split_text(host: core_host.Host) {
     with IO = core_host.stdio(host) {
-        write_stdout([2]u8 {239, 187}) catch assert(false)
-        write_stdout([2]u8 {191, 240}) catch assert(false)
-        write_stdout([3]u8 {159, 153, 130}) catch assert(false)
+        io.write_all([2]u8 {239, 187}) catch assert(false)
+        io.write_all([2]u8 {191, 240}) catch assert(false)
+        io.write_all([3]u8 {159, 153, 130}) catch assert(false)
         print("!")
     }
 }

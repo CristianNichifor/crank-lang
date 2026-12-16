@@ -327,6 +327,11 @@ class Module:
         """Index of the passive segment; every active segment must be added by now."""
         return len(self._data)
 
+    def function_arity(self, index: int) -> tuple[int, int]:
+        """(values a call to the function pops, values it pushes)."""
+        params, result = self._signatures[self._functions[self._index(index) or index]]
+        return len(params), int(result is not None)
+
     def define_function(self, index: int, locals: tuple[str, ...], code: bytes):
         self._index(index)
         if index < len(self._imports):

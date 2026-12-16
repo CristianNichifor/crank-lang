@@ -106,7 +106,7 @@ fn seeded(data: []u8, seed: i64) -> i64 {
 fn main(host: Host) -> Error!void {
     mut heap = system_allocator()
     with IO = stdio(host) {
-        let input = try read_stdin(mut heap)
+        let input = try io.read_all(mut heap)
         print(bytes(input), skipping(input), rewritten(input), seeded(input, 0))
         print(try nineteen(input))
         print(try digits(input))

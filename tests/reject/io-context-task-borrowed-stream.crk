@@ -1,0 +1,9 @@
+// expect: E160
+// A task that borrows streams cannot bind IO from them.
+import "core:host" as caps
+import "core:io"
+error Error { include task.Error, include io.Error }
+fn say() -> io.Error!void using IO { try io.write_all("said\n") }
+fn job(input: ref caps.Stream, out: ref caps.Stream) -> Error!void { with IO = caps.context_of(input, out) { try say() } }
+fn run(input: ref caps.Stream, out: ref caps.Stream) -> Error!void { try task_scope tasks = task.scope(task.sequential(), task.Policy.fail_fast) { let a = try spawn tasks, job(ref input, ref out) try task.join(move a) } }
+fn main() {}

@@ -46,7 +46,7 @@ fn summarize(entries: owned_list.List(config_arena.Entry)) -> Summary {
 
 fn read_report() -> Error!ReportResult using IO {
     mut heap = system_allocator()
-    let input = try read_stdin(mut heap)
+    let input = try io.read_all(mut heap)
     mut space = try arena(mut heap, 67108864)
     let parsed = try config_arena.parse(mut space, input)
     match move parsed {

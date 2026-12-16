@@ -3,6 +3,7 @@ from pathlib import Path
 import re
 import shutil
 import signal
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -16,6 +17,18 @@ from crank_lang.backends.direct_wasm.direct_wasm import build as build_direct
 from crank_lang.frontend.frontend import Fault
 from crank_lang.interpreter.runtime import CALL_DEPTH, Interpreter
 
+WIDE_ARGUMENTS = """fn deep(a: [200]i32, n: i32) -> i32 {
+    if n == 0 { return a[7] }
+    mut b = a
+    b[7] = a[7] + n
+    return deep(b, n - 1) + b[3]
+}
+
+fn main() {
+    let a = [200]i32 { repeat 1 }
+    print(deep(a, 20))
+}
+"""
 WASM_CALL = ["node", ROOT / "runtime/js/wasm-call.mjs"]
 REPORT = re.compile(r"^(.*:\d+:\d+): error\[(R\d+)\]: (.*)$", re.M)
 
@@ -27,6 +40,28 @@ RECURSION = """fn down(n: i32) -> i32 {
 fn main() {
     print("start")
     print(down(DEPTH))
+}
+"""
+
+WORKER_RECURSION = """import "base:mem"
+error Error { include task.Error, include mem.Error }
+
+fn down(n: i32) -> i32 {
+    if n == 0 { return 0 }
+    return down(n - 1) + 1
+}
+fn long(total: mut i64) { for i in 0..400000000 { total += (i % 7) as i64 } }
+fn deep(total: mut i64) { total += down(100000000) as i64 }
+
+fn main(host: Host) -> Error!void {
+    print("start")
+    mut first: i64 = 0
+    mut second: i64 = 0
+    try task_scope tasks = task.scope(task.parallel(host), task.Policy.join_all) {
+        let a = try spawn tasks, long(mut first)
+        let b = try spawn tasks, deep(mut second)
+    }
+    print(first + second)
 }
 """
 
@@ -109,6 +144,18 @@ class TrapReportTests(unittest.TestCase):
                                  (1, b"start\n", b"error[R011]: Stack overflow\n"))
 
     @unittest.skipUnless(shutil.which("node"), "Node required for Wasm")
+    def test_both_wasm_backends_share_one_stack_depth_band(self):
+        # Both stacks are 64 KiB: a few calls passing [200]i32 by value fit on each,
+        # and enough of them end with R011 on each (safety review, finding 5).
+        for calls, expected in ((5, (0, b"21\n", b"")), (200, (1, b"", b"error[R011]: Stack overflow\n"))):
+            source = self.directory / f"wide{calls}.crk"
+            source.write_text(WIDE_ARGUMENTS.replace("deep(a, 20)", f"deep(a, {calls})"))
+            for backend, directory in self.wasm_modules(source):
+                with self.subTest(calls=calls, backend=backend):
+                    run = command([*WASM_CALL, directory, "__run"])
+                    self.assertEqual((run.returncode, run.stdout, run.stderr), expected)
+
+    @unittest.skipUnless(shutil.which("node"), "Node required for Wasm")
     def test_engine_stack_exhaustion_is_r011(self):
         # No frame in linear memory: only the engine's own stack can run out.
         from crank_lang.backends.direct_wasm.wasm_binary import Module, call
@@ -177,10 +224,15 @@ console.log(JSON.stringify([lines, exports.at(1), exports.trap_report(), plain.a
         source = self.directory / "quiet.crk"
         source.write_text("export extern \"C\" fn half(n: i32) -> i32 { return 8 / n }\n")
         output = self.directory / "quiet"
-        for options in ({"optimize": True}, {"profile": "freestanding"}):
+        for options in ({"profile": "freestanding"}, {"profile": "freestanding", "optimize": True}):
             with self.subTest(backend="clang", **options):
                 build(checked(source), output, target="wasm", **options)
                 self.assertNotIn(b"trap_report", (output / "module.wasm").read_bytes())
+        # A hosted release module reports an exhausted stack and names no source.
+        build(checked(source), output, target="wasm", optimize=True)
+        binary = (output / "module.wasm").read_bytes()
+        self.assertIn(b"trap_report", binary)
+        self.assertNotIn(b"quiet.crk", binary)
         for options in ({}, {"profile": "freestanding", "trap_reports": True}):
             with self.subTest(backend="direct", **options):
                 build_direct(checked(source), output, **options)
@@ -209,7 +261,9 @@ console.log(JSON.stringify([lines, exports.at(1), exports.trap_report(), plain.a
     def test_stack_overflow_is_r011(self):
         output = self.program(RECURSION.replace("DEPTH", "100000000"))
         run = command([output / "program"])
-        self.assertEqual((run.stdout, run.stderr), (b"start\n", b"error[R011]: Stack overflow\n"))
+        # A debug build names the function that overflowed.
+        self.assertEqual((run.stdout, run.stderr),
+                         (b"start\n", f"{self.directory / 'main.crk'}:1:1: error[R011]: Stack overflow\n".encode()))
         # The trap instruction raises SIGILL on x86-64 and SIGTRAP on AArch64.
         self.assertIn(-run.returncode, (signal.SIGILL, signal.SIGTRAP))
 
@@ -217,6 +271,65 @@ console.log(JSON.stringify([lines, exports.at(1), exports.trap_report(), plain.a
     def test_other_faults_keep_their_signal(self):
         output = self.program("import \"base:ptr\"\nfn main() {\n    unsafe {\n"
                               "        let p = ptr.from_address(i32, 4096)\n        print(ptr.read(p))\n    }\n}\n")
+        run = command([output / "program"])
+        self.assertEqual((run.returncode, run.stderr), (-signal.SIGSEGV, b""))
+
+    @unittest.skipUnless(sys.platform == "linux", "The stack watch is Linux only")
+    def test_release_stack_overflow_is_r011_without_a_place(self):
+        output = self.program(RECURSION.replace("DEPTH", "100000000"), optimize=True)
+        run = command([output / "program"])
+        self.assertEqual((run.stdout, run.stderr), (b"start\n", b"error[R011]: Stack overflow\n"))
+        self.assertIn(-run.returncode, (signal.SIGILL, signal.SIGTRAP))
+        self.assertNotIn(b"main.crk", (output / "program").read_bytes())
+
+    def foreign(self, text):
+        source = self.directory / "foreign.c"
+        source.write_text(text)
+        subprocess.run(["clang", "-c", "-fPIC", source, "-o", self.directory / "foreign.o"], check=True)
+        return [self.directory / "foreign.o"]
+
+    @unittest.skipUnless(sys.platform == "linux", "The stack watch is Linux only")
+    def test_stack_overflow_with_a_c_import_is_r011(self):
+        objects = self.foreign("int foreign_value(int x) { return x; }\n")
+        text = ('extern "C" fn foreign_value(x: i32) -> i32;\n' + RECURSION).replace(
+            "return down(n - 1) + 1", "unsafe { return down(n - 1) + foreign_value(1) }")
+        for optimize in (False, True):
+            with self.subTest(optimize=optimize):
+                run = command([self.program(text.replace("DEPTH", "100000000"), optimize=optimize,
+                                            foreign_objects=objects) / "program"])
+                self.assertEqual(run.stdout, b"start\n")
+                self.assertTrue(run.stderr.endswith(b"error[R011]: Stack overflow\n"), run.stderr)
+
+    @unittest.skipUnless(sys.platform == "linux", "The stack watch is Linux only")
+    def test_a_c_library_keeps_its_own_fault_handler(self):
+        objects = self.foreign(
+            "#include <signal.h>\n#include <unistd.h>\n"
+            "static void own(int number) { (void)number; write(2, \"own\\n\", 4); _exit(7); }\n"
+            "__attribute__((constructor)) static void install(void) { signal(SIGSEGV, own); }\n"
+            "int foreign_value(int x) { return x ? *(volatile int *)4096 : 0; }\n")
+        output = self.program('extern "C" fn foreign_value(x: i32) -> i32;\nfn main() {\n'
+                              '    unsafe {\n        print(foreign_value(0))\n        print(foreign_value(1))\n    }\n}\n',
+                              foreign_objects=objects)
+        run = command([output / "program"])
+        # The handler ends the process with _exit, so buffered output is lost.
+        self.assertEqual((run.returncode, run.stderr), (7, b"own\n"))
+
+    @unittest.skipUnless(sys.platform == "linux", "The stack watch is Linux only")
+    def test_worker_stack_overflow_is_r011(self):
+        # The caller runs the first task, a long one, so a worker takes the deep one.
+        source = self.directory / "main.crk"
+        source.write_text(WORKER_RECURSION)
+        output = self.directory / "threaded"
+        subprocess.run([sys.executable, ROOT / "crank.py", "build", source, "-o", output, "--target", "native", "--threads", "4"],
+                       check=True, capture_output=True)
+        run = command([output / "program"])
+        self.assertEqual((run.stdout, run.stderr), (b"start\n", f"{source}:4:1: error[R011]: Stack overflow\n".encode()))
+
+    @unittest.skipUnless(sys.platform == "linux", "The stack watch is Linux only")
+    def test_release_other_faults_keep_their_signal(self):
+        output = self.program("import \"base:ptr\"\nfn main() {\n    unsafe {\n"
+                              "        let p = ptr.from_address(i32, 4096)\n        print(ptr.read(p))\n    }\n}\n",
+                              optimize=True)
         run = command([output / "program"])
         self.assertEqual((run.returncode, run.stderr), (-signal.SIGSEGV, b""))
 

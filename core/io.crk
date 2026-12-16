@@ -14,13 +14,27 @@ pub error Error {
     OutputFailed = "output write failed",
 }
 
-// All of standard input, in the allocator given.
+// All that is left of the input of the bound IO, in the allocator given.
 export fn read_all(allocator: mut Allocator) -> Error!Buffer(u8) using IO {
+    if host.input_handle() != 0 { fail Error.NoInputRight }
     return allocator_read_stdin(mut allocator, Error.InputFailed, Error.InputTooLarge)
 }
 
+// All of data, to the output of the bound IO.
 export fn write_all(data: []u8) -> Error!void using IO {
-    write_stdout(data) catch fail Error.OutputFailed
+    return write_to(host.output_handle(), data)
+}
+
+fn write_to(handle: i32, data: []u8) -> Error!void {
+    if handle == 1 {
+        write_stdout(data) catch fail Error.OutputFailed
+        return
+    }
+    if handle == 2 {
+        write_stderr(data) catch fail Error.OutputFailed
+        return
+    }
+    fail Error.NoOutputRight
 }
 
 // Stream I/O: the Stream token is the authority, so no IO context is needed.
@@ -42,14 +56,5 @@ export fn read(input: ref host.Stream, into: mut []u8) -> Error!usize {
 
 export fn write_stream(output: ref host.Stream, data: []u8) -> Error!void {
     if !host.can_write(output) { fail Error.NoOutputRight }
-    let handle = host.stream_handle(output)
-    if handle == 1 {
-        write_stdout(data) catch fail Error.OutputFailed
-        return
-    }
-    if handle == 2 {
-        write_stderr(data) catch fail Error.OutputFailed
-        return
-    }
-    fail Error.NoOutputRight
+    return write_to(host.stream_handle(output), data)
 }

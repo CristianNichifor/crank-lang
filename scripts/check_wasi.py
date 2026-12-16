@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Compare WASI preview 1 builds (--wasi) of examples/*.crk with native output.
 
-Each example whose main uses only the hosted intrinsics (print, read_stdin,
-write_stdout, exit status) is built natively and with --wasi for Clang Wasm and
+Each example whose main uses only the hosted intrinsics (print, standard
+input and output, exit status) is built natively and with --wasi for Clang Wasm and
 Direct Wasm, then run under Wasmtime (or Node's node:wasi when Wasmtime is not
 installed) with the same stdin. An example a backend rejects with a documented
 code (an existing backend limit) is reported as
