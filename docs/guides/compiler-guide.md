@@ -139,6 +139,21 @@ code that calls it. Without a `[permissions]` table every place is allowed.
 `--json` prints the same places under the schema `crank.unsafe_report`
 (version 1), and `--check` exits 1 when a place is not allowed.
 
+`sbom` prints the bill of materials of a project that has a `crank.lock`:
+
+```sh
+./crank sbom app > app.spdx.json
+./crank sbom app --format cyclonedx > app.cdx.json
+```
+
+The default is SPDX 2.3 JSON; `--format cyclonedx` gives CycloneDX 1.5 JSON.
+Both list the package, each named root of `crank.lock` with the SHA-256 of
+its tree and of every file, the compiler identity that pins `base:` and
+`core:`, and the places of `report unsafe` (SPDX annotations and CycloneDX
+properties that start with `crank:unsafe`). The same sources give the same
+bytes; `SOURCE_DATE_EPOCH` sets the SPDX creation date, which is otherwise
+the epoch. Without a `crank.lock` the command exits 2.
+
 `demo` is a quicker smoke demonstration. `--steps` controls the interpreter's
 execution budget. Compiled CLI executions have a 30-second launcher timeout;
 directly executing a generated binary has no language-level instruction budget.
