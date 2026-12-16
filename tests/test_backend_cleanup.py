@@ -346,6 +346,20 @@ class CleanupSchedulerTests(unittest.TestCase):
             'drop 3', 'drop 2', 'defer sees outer 1', 'drop 1', '5',  # no failure: the callee ends its arguments
             'drop 32', 'drop 31', 'defer nested', 'drop 30', '-1'])   # a literal under construction is pending too
 
+    def test_a_pending_buffer_is_released_before_defers_on_four_backends(self):
+        import shutil
+        import tempfile
+        from pathlib import Path
+        if not (shutil.which('node') and shutil.which('clang')):
+            self.skipTest('Node and Clang are required')
+        from tools.checks import fuzz_differential as fuzz
+        source = (Path(__file__).resolve().parent / 'pass' / 'try-pending-buffer.crk').read_text()
+        with tempfile.TemporaryDirectory() as folder:
+            results = fuzz.execute(source, folder)
+        self.assertEqual(set(results), {'interpreter', 'native', 'clang-wasm', 'direct-wasm'})
+        self.assertFalse(fuzz.divergence(results), results)
+        self.assertEqual(results['interpreter']['output'].decode().splitlines(), ['defer live 0', 'caught', '0'])
+
     def test_invalid_depths_and_marks(self):
         scheduler = CleanupScheduler()
         scope = scheduler.push()

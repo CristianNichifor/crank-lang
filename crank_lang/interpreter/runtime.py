@@ -460,6 +460,8 @@ class Interpreter:
         except Propagate:
             # SPEC "Destruction order" rule 7: pending arguments end before the defers.
             self.release_drop_temporaries(exit_mark)
+            for value in reversed(list(self.temporaries.values())):
+                if value.owner is resources and not value.bound: self.release(value)
             cleanup = True
             raise
         except (Return, Break, Continue):
