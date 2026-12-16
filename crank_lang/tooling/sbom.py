@@ -31,6 +31,8 @@ def gather(path, target=None):
     name = package.name if package is not None and package.name else project.name
     if not lock.is_file(): raise LockError(f"{lock} is missing; run crank lock")
     roots = read_lock(lock)
+    # SPDX wants a SHA-1 of each file, which the lock does not hold.
+    for root, locked in roots.items(): locked["sha1"] = _sha1_files(project / (locked["path"] or "."), locked["files"], f"{root}:")
     _, checker, diagnostics, _ = compile_path(str(entry), target=target)
     if diagnostics: raise LockError("\n".join(d.render(entry.read_text(), str(entry)) for d in diagnostics))
     places = []
@@ -38,6 +40,27 @@ def gather(path, target=None):
         file = Path(os.path.relpath(place["file"], project)).as_posix() if place["line"] else place["file"]
         places.append({**place, "file": file})
     return name, compiler_identity(), roots, places
+
+
+def _sha1_files(folder, files, label):
+    """{path: SHA-1} of the files of one root, read from disk and checked against their SHA-256."""
+    from crank_lang.frontend.lockfile import LockError, bytes_digest
+    found = {}
+    for path, digest in sorted(files.items()):
+        try: text = (folder / path).read_text()
+        except (OSError, UnicodeDecodeError): raise LockError(f"{label}{path} is in crank.lock and cannot be read; run crank lock") from None
+        if bytes_digest(text.encode('utf-8')) != digest: raise LockError(f"{label}{path} differs from crank.lock; run crank lock")
+        found[path] = hashlib.sha1(text.encode("utf-8")).hexdigest()
+    return found
+
+
+def verification_code(sha1s):
+    """The SPDX package verification code: the SHA-1 of the sorted SHA-1 values of the files."""
+    return hashlib.sha1("".join(sorted(sha1s)).encode("ascii")).hexdigest()
+
+
+def _checksums(sha1, sha256):
+    return [{"algorithm": "SHA1", "checksumValue": sha1}, {"algorithm": "SHA256", "checksumValue": _hex(sha256)}]
 
 
 def place_text(place):
@@ -77,13 +100,14 @@ def spdx(name, compiler, roots, places):
                                 {"spdxElementId": tool, "relationshipType": "BUILD_TOOL_OF", "relatedSpdxElement": main}]
     for root, entry in sorted(roots.items()):
         package = _ref("Root", root)
-        packages.append({"SPDXID": package, "name": root, "downloadLocation": entry["origin"] or "NOASSERTION", "filesAnalyzed": False,
+        packages.append({"SPDXID": package, "name": root, "downloadLocation": entry["origin"] or "NOASSERTION", "filesAnalyzed": True,
+                         "packageVerificationCode": {"packageVerificationCodeValue": verification_code(entry["sha1"].values())},
                          "sourceInfo": f"named root {root} at {entry['path']}",
                          "checksums": [{"algorithm": "SHA256", "checksumValue": _hex(entry["tree"])}]})
         relationships.append({"spdxElementId": main, "relationshipType": "DEPENDS_ON", "relatedSpdxElement": package})
         for path, digest in sorted(entry["files"].items()):
             file = _ref("File", root, path)
-            files.append({"SPDXID": file, "fileName": f"./{root}/{path}", "checksums": [{"algorithm": "SHA256", "checksumValue": _hex(digest)}]})
+            files.append({"SPDXID": file, "fileName": f"./{root}/{path}", "checksums": _checksums(entry["sha1"][path], digest)})
             relationships.append({"spdxElementId": package, "relationshipType": "CONTAINS", "relatedSpdxElement": file})
     return {"spdxVersion": "SPDX-2.3", "dataLicense": "CC0-1.0", "SPDXID": "SPDXRef-DOCUMENT", "name": name,
             "documentNamespace": f"https://spdx.org/spdxdocs/{TOOL}-{name}-{identity}",
@@ -101,7 +125,7 @@ def cyclonedx(name, compiler, roots, places):
                      "hashes": [{"alg": "SHA-256", "content": _hex(entry["tree"])}],
                      "properties": [{"name": "crank:root:path", "value": entry["path"] or ""}],
                      "components": [{"type": "file", "bom-ref": f"root:{root}/{path}", "name": path,
-                                     "hashes": [{"alg": "SHA-256", "content": _hex(digest)}]}
+                                     "hashes": [{"alg": "SHA-1", "content": entry["sha1"][path]}, {"alg": "SHA-256", "content": _hex(digest)}]}
                                     for path, digest in sorted(entry["files"].items())]}
         if entry["origin"]: component["externalReferences"] = [{"type": "distribution", "url": entry["origin"]}]
         components.append(component)

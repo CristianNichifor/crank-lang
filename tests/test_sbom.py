@@ -1,4 +1,5 @@
 """crank sbom: SPDX 2.3 and CycloneDX 1.5 documents from crank.lock and the unsafe report."""
+import hashlib
 import json
 from pathlib import Path
 import tempfile
@@ -6,6 +7,9 @@ import unittest
 
 from crank_lang.frontend.lockfile import compiler_identity, lock_command, read_lock, bytes_digest
 from crank_lang.tooling.sbom import sbom_command, sbom_text
+
+def sha1(text): return hashlib.sha1(text.encode()).hexdigest()
+
 
 LIB = ('extern "C" fn c_work() -> i32;\n'
        'pub fn act() {}\n'
@@ -43,7 +47,10 @@ class SbomTests(unittest.TestCase):
         self.assertEqual(packages['crank']['checksums'][0]['checksumValue'], compiler_identity().removeprefix('crank sha256:'))
         self.assertEqual(document['creationInfo']['comment'], compiler_identity())
         self.assertEqual(document['files'], [{'SPDXID': 'SPDXRef-File-lib-lib.crk', 'fileName': './lib/lib.crk',
-                                              'checksums': [{'algorithm': 'SHA256', 'checksumValue': bytes_digest(LIB.encode('utf-8')).removeprefix('sha256:')}]}])
+                                              'checksums': [{'algorithm': 'SHA1', 'checksumValue': sha1(LIB)},
+                                                            {'algorithm': 'SHA256', 'checksumValue': bytes_digest(LIB.encode('utf-8')).removeprefix('sha256:')}]}])
+        self.assertTrue(packages['lib']['filesAnalyzed'])
+        self.assertEqual(packages['lib']['packageVerificationCode'], {'packageVerificationCodeValue': sha1(sha1(LIB))})
         self.assertIn({'spdxElementId': 'SPDXRef-Root-lib', 'relationshipType': 'CONTAINS', 'relatedSpdxElement': 'SPDXRef-File-lib-lib.crk'},
                       document['relationships'])
         self.assertEqual([note['comment'] for note in document['annotations']],
@@ -58,8 +65,8 @@ class SbomTests(unittest.TestCase):
         self.assertEqual(document['metadata']['properties'], [{'name': 'crank:compiler', 'value': compiler_identity()}])
         (lib,) = document['components']
         self.assertEqual((lib['name'], lib['hashes'][0]['content']), ('lib', lock['lib']['tree'].removeprefix('sha256:')))
-        self.assertEqual([(file['name'], file['hashes'][0]['content']) for file in lib['components']],
-                         [('lib.crk', bytes_digest(LIB.encode('utf-8')).removeprefix('sha256:'))])
+        self.assertEqual([(file['name'], file['hashes']) for file in lib['components']],
+                         [('lib.crk', [{'alg': 'SHA-1', 'content': sha1(LIB)}, {'alg': 'SHA-256', 'content': bytes_digest(LIB.encode('utf-8')).removeprefix('sha256:')}])])
         self.assertEqual([p['name'] for p in document['properties']], ['crank:unsafe', 'crank:unsafe'])
         self.assertEqual(document['dependencies'], [{'ref': 'package:demo', 'dependsOn': ['root:lib']}])
 
@@ -67,6 +74,13 @@ class SbomTests(unittest.TestCase):
         self.lock()
         for format in ('spdx', 'cyclonedx'):
             self.assertEqual(sbom_text(self.root / 'app', format), sbom_text(self.root / 'app', format))
+
+    def test_a_file_that_left_the_lock_is_refused(self):
+        self.lock()
+        (self.root / 'lib/unused.crk').write_text('pub fn idle() {}\n')
+        self.lock()
+        (self.root / 'lib/unused.crk').write_text('pub fn idle() { print(1) }\n')
+        with self.assertRaisesRegex(ValueError, 'lib:unused.crk differs from crank.lock'): sbom_text(self.root / 'app')
 
     def test_a_project_without_a_lock_is_refused(self):
         self.assertEqual(sbom_command(self.root / 'app'), 2)
