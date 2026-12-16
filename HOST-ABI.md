@@ -276,9 +276,11 @@ the reports of a debug module only with `trap_reports=True`.
 
 ## Debug data
 
-A hosted Direct Wasm module built without `--release` has three custom sections
-after its data section. Neither changes what the module does, and a host may
-ignore both.
+A hosted Direct Wasm module built without `--release` has the custom sections
+`name` and `crank.places` after its data section, and `crank.lines` as well
+when it is built with `--line-table` (`build(line_table=True)`): the line
+table is opt-in, since it makes emission slower. None of them changes what
+the module does, and a host may ignore them.
 
 - `name`, the standard name section: the source name of each function of the
   program (subsection 1) and of each parameter (subsection 2). Engines and
@@ -289,7 +291,7 @@ ignore both.
   `file:line:col` of the function's declaration in UTF-8. Functions the
   compiler adds have no entry.
 
-- `crank.lines`: a vector of file names, then a vector of
+- `crank.lines`, with `--line-table` only: a vector of file names, then a vector of
   `(offset step, file, line)`, all unsigned LEB128. An entry is the first
   instruction of a statement; its offset in the module is the sum of the steps
   up to it, `file` is one more than the index of its file, and `line` its
@@ -298,7 +300,7 @@ ignore both.
 
 `instantiate` reads `crank.places` when the engine's stack runs out: R011 gets
 the place of the innermost function on the engine's stack trace that has one.
-It reads `crank.lines` for a trap that has no report, such as a memory fault:
+It reads `crank.lines`, where the module has it, for a trap that has no report, such as a memory fault:
 the engine names the offset of each frame (`wasm-function[n]:0x...`), and the
 `message` becomes `file:line: ` and the engine's own message, with the line of
 the innermost frame that has one. Such a trap still has no `trapReport` and no
