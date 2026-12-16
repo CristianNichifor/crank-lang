@@ -117,7 +117,18 @@ static __attribute__((unused, noinline, cold)) int uni_enlarge(void *buffer, uni
     void *fresh = wider > needed ? ALLOCATE(wider * width) : 0;
     if (!fresh) { wider = needed; fresh = ALLOCATE(needed * width); }
     if (!fresh) return 0;
+#ifdef __wasm__
+    /* The Wasm runtime's memcpy goes byte by byte; elements are whole words often enough. */
+    uni_u64 bytes = now.len * width, at = 0;
+    for (; at + 8 <= bytes; at += 8) {
+        uni_u64 word;
+        __builtin_memcpy(&word, (const unsigned char *)now.data + at, 8);
+        __builtin_memcpy((unsigned char *)fresh + at, &word, 8);
+    }
+    for (; at < bytes; ++at) ((unsigned char *)fresh)[at] = ((const unsigned char *)now.data)[at];
+#else
     if (now.len) memcpy(fresh, now.data, now.len * width);
+#endif
     uni_release(now.data);
     now.data = fresh; now.capacity = wider;
     memcpy(buffer, &now, sizeof now);
