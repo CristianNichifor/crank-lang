@@ -2061,7 +2061,10 @@ class MemoryEmitter(FunctionEmitter):
         result = None if error_code is not None else self.slot(ty)
         if result is not None and not status_only:
             code += self.zero(result, ty)
-        if full != "slab full": code += OP["block"] + BLOCK_VOID
+        # A failed growth that writes a result skips the store by leaving this block; one that
+        # returns its code needs none, so a propagated push runs what a push without growth ran.
+        skips = full != "slab full" and error_code is None
+        if skips: code += OP["block"] + BLOCK_VOID
         code += length + capacity + OP["i64.eq"] + OP["if"] + BLOCK_VOID
         if full != "slab full":
             code += buffer + length + const(1, "i64") + OP["i64.add"] + const(self.layout(buffer_ty.elem).size, "i64")
@@ -2093,7 +2096,7 @@ class MemoryEmitter(FunctionEmitter):
         if result is None and ty.elem != VOID:
             # A propagated slab push yields the new id, the old length.
             return code + OP["end"] + length + OP["i32.wrap_i64"]
-        return code + OP["end"] + (b"" if result is None else result)
+        return code + (OP["end"] if skips or full == "slab full" else b"") + (b"" if result is None else result)
 
     def scalar_record_fields(self, n):
         """(operand, offset, type) per field of a record literal of scalars that tile it, else None."""
