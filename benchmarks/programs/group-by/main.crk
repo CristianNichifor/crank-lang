@@ -1,15 +1,14 @@
 module benchmarks.programs.group_by
 import "core:map"
-import "core:owned_list"
 import "base:mem"
 import "core:io"
 
 error Error { include map.Error, include mem.Error, include io.Error, Failed = "error" }
 
-// Groups "key,value" rows: one core.map lookup per row maps the key to its
-// group's index in a core.owned_list, and the group's count and sum are
-// updated in place there. Prints rows, distinct keys, the value total, the
-// largest per-key sum and the sum of squared counts (kept incrementally).
+// Groups "key,value" rows: one core.map lookup per row gives the key's group,
+// inserted empty when absent, and its count and sum are updated in place.
+// Prints rows, distinct keys, the value total, the largest per-key sum and the
+// sum of squared counts (kept incrementally).
 type Group { count: u64, sum: u64 }
 
 fn key_byte(byte: u8) -> bool {
@@ -18,8 +17,7 @@ fn key_byte(byte: u8) -> bool {
 
 fn group(data: []u8) -> Error!void {
     mut heap = system_allocator()
-    mut slots = try map.new(usize, mut heap, 1024)
-    mut groups = try owned_list.with_capacity(Group, mut heap, 1024)
+    mut slots = try map.new(Group, mut heap, 1024)
     mut rows: u64 = 0
     mut total: u64 = 0
     mut top: u64 = 0
@@ -41,13 +39,11 @@ fn group(data: []u8) -> Error!void {
         }
         if digits == 0 or value > 4294967295 { fail Error.Failed }
         if pos < data.len { pos += 1 }
-        let fresh = groups.storage.len
-        let at: usize = try map.get_or_add(mut slots, key, fresh)
-        if at == fresh { try owned_list.push(mut groups, Group {count: 0, sum: 0}) }
-        groups.storage[at].count += 1
-        groups.storage[at].sum += value
-        let seen = groups.storage[at].count
-        let sum = groups.storage[at].sum
+        let entry = mut try map.get_or_add(mut slots, key, Group {count: 0, sum: 0})
+        entry.count += 1
+        entry.sum += value
+        let seen = entry.count
+        let sum = entry.sum
         rows += 1
         total += value
         squares += 2 * seen - 1
