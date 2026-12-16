@@ -2049,7 +2049,8 @@ is evaluated before it is checked, so `s[i - 6]` with `i < 6` and an
 overflowing `s[a..a + n]` report R002 at the arithmetic, not R004. Standard output printed before the trap is
 flushed first, except in a native library with C exports ("C exports"). The process still ends by the trap signal, the module by a Wasm
 trap. Release, freestanding
-and `--no-trap` builds contain no report and no source path, except that a native
+and `--no-trap` builds contain no report and no source path, apart from the line
+without a position of a stack overflow ("Call depth"), and except that a native
 library with C exports reports in `--release` too: there a path starts at the
 directory of the root file ("C exports"). Checks inside the
 runtime itself carry no code (a C callback entered outside
@@ -2061,12 +2062,19 @@ also carry none: a reused function body may have moved to other lines.
 The interpreter traps with R011 when a call would be the 1001st one active, counting
 `main`. Compiled backends have no counter: they reach that depth on functions
 with small frames, and how far they go beyond it depends on frame size and on
-the host's stack. In a hosted Linux debug executable, running out of stack on
-the main thread writes `error[R011]: Stack overflow`, without a position, and
-aborts like any other trap. Both Wasm backends give the same line when their
-stack in linear memory or the engine's call stack runs out; a release Clang Wasm
-module is told apart only in the second case. A program with C imports, a release build and a pool
-worker thread still end with the plain segmentation fault. A program that recurses deeper than 1000 calls is therefore
+the host's stack. In a hosted Linux executable on x86-64 or AArch64, debug or
+release, and in a test that `crank test` runs natively, running out of stack on
+the main thread or on a pool worker writes `error[R011]: Stack overflow` and
+aborts like any other trap. A debug build puts the place of the function that
+overflowed in front (`main.crk:1:1: error[R011]: Stack overflow`); a release
+build names no source. Programs with C imports report it too, except in C for
+another build system (`--emit c`). A `SIGSEGV` handler that a C library
+installed before `main` is kept, and then the program has no watch. Static,
+`--no-trap` and AddressSanitizer builds end with the plain segmentation fault,
+as does a frame large enough to step past the guard below its stack. Both Wasm
+backends give the same line when their stack in linear memory or the engine's
+call stack runs out; a release Clang Wasm module is told apart only in the
+second case. A program that recurses deeper than 1000 calls is therefore
 not portable across backends.
 
 A function that calls itself on every path is E712 at the function, on every

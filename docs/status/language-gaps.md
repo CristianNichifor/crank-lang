@@ -96,7 +96,7 @@ overloading; the last is decision D1-1 in docs/design/design-order.md section 5)
 | Allocator is implicit for some builtins | Closed: every builtin and library function that makes storage takes the caller's allocator (completeness F6); the `bounded` profile caps the total (#152) | `docs/memory-design` D3 (explicit allocator arguments) | X2 (met) |
 | Fixed 64 MiB per-allocation ceiling | SPEC.md:522 | `docs/memory-design` (bound comes from the profile) | X2 |
 | Arena cannot be returned, transferred or contained | SPEC.md:817-818 | `docs/memory-design`; `docs/design-handles` section 4 | X3 |
-| No stack-depth bound | Stack overflow is reported as R011 in debug builds (#157, #164; SPEC.md "Call depth"); release builds, programs with C imports and worker threads end with a plain fault | 4.6 | R |
+| No stack-depth bound | Stack overflow is reported as R011 in hosted Linux executables, debug and release, with C imports and on pool worker threads (#157, #164; SPEC.md "Call depth"); static, `--no-trap` and AddressSanitizer builds end with a plain fault | 4.6 | R |
 | No specified memory model for `unsafe` (aliasing, provenance, uninitialised memory) | Partly implemented by #122: `base:c` pointers, nullable pointers, C-layout records and callbacks (SPEC.md:1045-1110, E371-E377), raw-pointer lowering, `ptr.from_address` and volatile access for freestanding builds. SPEC.md has no written memory model for aliasing or provenance of those pointers | `docs/design/unsafe-model-design.md`, `docs/status/kernel-suitability.md`; `feat/unsafe-u5`, `feat/unsafe-extern-2`, `feat/kernel-k4` (merged by #122); `docs/design-interop` section 2 | E5 (model text still open) |
 | No reference counting, no shared ownership | lock 1 forbids counts | decided: none | not a gap |
 
