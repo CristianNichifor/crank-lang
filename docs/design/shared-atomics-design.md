@@ -1,7 +1,6 @@
 # Shared atomic cells (design)
 
-Status: built 2026-12-16 except the `crank fix` rule of section 2. Wasm
-needs no refusal: `--threads` is native only, so every Wasm build runs its
+Status: built 2026-12-16. Wasm needs no refusal: `--threads` is native only, so every Wasm build runs its
 tasks on one thread and keeps the plain body.
 
 It extends docs/design/atomics-design.md (the single-threaded S1 surface in base/atomic.crk) and section 2.4 of
@@ -40,8 +39,7 @@ progress count all need two holders.
 | `wrapping_add(T, target, value, order)` | `mut Cell(T)` | `ref Cell(T)` |
 
 The `mut` forms are deleted, with no period in which both exist (the project
-breaks old forms before launch). `crank fix` gets a rule that rewrites
-`mut c` to `c` in these five calls.
+breaks old forms before launch) and no migration aid.
 
 ## 3. Borrow rules
 
@@ -144,7 +142,7 @@ that names the `ref` form.
 ## 8. Slices
 
 1. TSan job and the control of section 6, on a program that is legal today.
-2. The five signatures, the fix rule, and the cast of line 652 (section
+2. The five signatures and the cast of line 652 (section
    5.1). a1 to a4 pass natively.
 3. Wasm with threads through C; refusal for direct Wasm with a parallel
    executor.
