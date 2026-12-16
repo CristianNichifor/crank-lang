@@ -33,7 +33,8 @@ class Sites:
     """What the lowered program could run, and what its tests did run.
 
     lines and branches hold every (file, line) and (file, line, side); executed and taken hold the
-    ones that ran. side is "then" or "else" of an if, or "arm" of a match."""
+    ones that ran. side is "then" or "else" of an if, "arm" of a match, "loop" with "exit" or "skip"
+    of a loop, or "and@COLUMN right" and "and@COLUMN short" (or likewise) of a short-circuit operator."""
     def __init__(self, typed):
         self.lines, self.branches, self.executed, self.taken = set(), set(), set(), set()
         # A body list by identity names the branch that enters it; the lowered program keeps each alive.
@@ -41,6 +42,13 @@ class Sites:
         # The expression of a defer names its line: it runs when its block ends, not as a statement.
         self.deferred = {}
         self.arm_tests = set()
+        # A while by identity names the side its false condition takes; a for, the side of no item.
+        self.exits, self.skips = {}, {}
+        # The right operand of an and/or names the side that evaluates it; the operator, the other side.
+        self.rights, self.shorts = {}, {}
+        self.right_runs = {}
+        # Written by a lowering, not by the source: the test of a range arm, the loop of a range for.
+        self.synthetic, self.range_loops = set(), set()
         seen = set()
         pending = [*typed.functions.values(), *typed.tests]
         while pending:
@@ -59,7 +67,15 @@ class Sites:
         if node.kind == "defer" and node.children:
             self.lines.add(place(node.token))
             self.deferred[id(node.children[0])] = place(node.token)
+        if node.kind == "if" and node.attrs.get("range_scope"):
+            self.range_loops.update(id(inner) for inner in node.attrs["body"] if inner.kind == "while")
+        if node.kind == "while" or node.kind == "for": self.loop(node)
+        if node.kind == "binary" and node.value in {"and", "or"} and id(node) not in self.synthetic and len(node.children) == 2:
+            at = f"{node.value}@{node.token.col}"
+            self.rights[id(node.children[1])] = self.side(node.token, f"{at} right")
+            self.shorts[id(node)] = (id(node.children[1]), self.side(node.token, f"{at} short"))
         if is_arm_test(node):
+            if node.attrs.get("literal_arm"): self.synthetic.add(id(node.children[0]))
             # The line of an arm runs when the arm is chosen, not when its tag is tested.
             self.arm_tests.add(id(node))
             self.branch(node.attrs["body"], node.token, "arm")
@@ -69,9 +85,21 @@ class Sites:
             self.branch(node.attrs["body"], node.token, "then")
             self.branch(node.attrs["else"], node.token, "else")
 
-    def branch(self, body, token, side):
-        key = (*place(token), side)
+    def loop(self, node):
+        """loop: the body ran. exit: the condition of a while was false. skip: a for ran no item."""
+        self.branch(node.attrs["body"], node.token, "loop")
+        if node.kind == "for" or id(node) in self.range_loops: self.skips[id(node)] = self.side(node.token, "skip")
+        # while true leaves only by break or return: it has no false side to take.
+        elif not (node.children[0].kind == "literal" and node.children[0].value is True):
+            self.exits[id(node.children[0])] = self.side(node.token, "exit")
+
+    def side(self, token, name):
+        key = (*place(token), name)
         self.branches.add(key)
+        return key
+
+    def branch(self, body, token, side):
+        key = self.side(token, side)
         self.entered[id(body)] = key
         if side == "arm": self.lines.add(place(token))
 
@@ -80,21 +108,45 @@ class CoverageInterpreter(Interpreter):
     """An interpreter that marks in self.sites each statement, defer and branch that it runs."""
     sites = None
 
+    loop_runs = 0
+
     def execute_statement(self, n):
-        if n.kind in STATEMENT_KINDS and id(n) not in self.sites.arm_tests: self.sites.executed.add(place(n.token))
-        return super().execute_statement(n)
+        sites = self.sites
+        if n.kind in STATEMENT_KINDS and id(n) not in sites.arm_tests: sites.executed.add(place(n.token))
+        skip = sites.skips.get(id(n))
+        if skip is None: return super().execute_statement(n)
+        before = self.loop_runs
+        super().execute_statement(n)
+        # A return or a fault in the body does not come here, and neither means that no item ran.
+        if self.loop_runs == before: sites.taken.add(skip)
+
+    def loop_condition(self, n):
+        result = super().loop_condition(n)
+        if not result and id(n) in self.sites.exits: self.sites.taken.add(self.sites.exits[id(n)])
+        return result
 
     def block(self, body, *args, **kwargs):
         key = self.sites.entered.get(id(body))
         if key is not None:
             self.sites.taken.add(key)
             if key[2] == "arm": self.sites.executed.add(key[:2])
+            elif key[2] == "loop": self.loop_runs += 1
         return super().block(body, *args, **kwargs)
 
     def expr(self, n):
-        line = self.sites.deferred.get(id(n))
-        if line is not None: self.sites.executed.add(line)
-        return super().expr(n)
+        sites = self.sites
+        line = sites.deferred.get(id(n))
+        if line is not None: sites.executed.add(line)
+        right = sites.rights.get(id(n))
+        if right is not None:
+            sites.taken.add(right)
+            sites.right_runs[id(n)] = sites.right_runs.get(id(n), 0) + 1
+        short = sites.shorts.get(id(n))
+        if short is None: return super().expr(n)
+        before = sites.right_runs.get(short[0], 0)
+        value = super().expr(n)
+        if sites.right_runs.get(short[0], 0) == before: sites.taken.add(short[1])
+        return value
 
 
 def is_user_file(path):

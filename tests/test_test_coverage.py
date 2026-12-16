@@ -14,6 +14,7 @@ from crank_lang.tooling.coverage import ranges
 MAIN = "tests/fixtures/coverage/main.crk"
 MATCH = "tests/fixtures/coverage/match.crk"
 ARMS = "tests/fixtures/coverage/arms.crk"
+LOOPS = "tests/fixtures/coverage/loops.crk"
 HELPER = "tests/fixtures/coverage/helper.crk"
 
 
@@ -53,6 +54,17 @@ class CoverageTests(unittest.TestCase):
             "coverage: 14/23 lines (60.9%), branches: 5/12",
             f"  {ARMS}: 14/23 (60.9%); not run: 6-7, 13, 15-17, 25, 33, 38; branches: 5/12; "
             "not taken: 6 arm, 7 arm, 13 arm, 15 arm, 16 arm, 25 arm, 33 arm",
+        ])
+
+    def test_loops_and_short_circuits_have_two_sides(self):
+        status, out, _ = crank_test("--coverage", file=LOOPS)
+        self.assertEqual(status, 0)
+        # The for on line 13 never ran without an item and the one on line 16 never ran with one;
+        # while true (line 23) has no exit side; a was false, so and stopped short and or went on.
+        self.assertEqual(out.splitlines()[-2:], [
+            "coverage: 18/21 lines (85.7%), branches: 7/11",
+            f"  {LOOPS}: 18/21 (85.7%); not run: 17, 26, 34; branches: 7/11; "
+            "not taken: 13 skip, 16 loop, 30 and@14 right, 30 or@20 short",
         ])
 
     def test_json_carries_the_report(self):

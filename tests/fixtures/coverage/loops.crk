@@ -1,0 +1,42 @@
+fn count(limit: i64) -> i64 {
+    mut total: i64 = 0
+    mut i: i64 = 0
+    while i < limit {
+        total += 1
+        i += 1
+    }
+    return total
+}
+
+fn sum(items: [3]i64) -> i64 {
+    mut total: i64 = 0
+    for item in items {
+        total += item
+    }
+    for i in 0..0 {
+        total += 1
+    }
+    return total
+}
+
+fn first() -> i64 {
+    while true {
+        return 1
+    }
+    return 0
+}
+
+fn both(a: bool, b: bool) -> bool {
+    return a and b or a
+}
+
+fn main() {
+    print(count(2))
+}
+
+test "loops" {
+    assert(count(2) == 2)
+    assert(sum([3]i64 { 1, 2, 3 }) == 6)
+    assert(first() == 1)
+    assert(both(false, true) == false)
+}

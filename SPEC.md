@@ -2167,9 +2167,13 @@ did not run, and the same under `coverage` in `--json`. A line counts when it st
 a statement, a `defer` or a match arm of a function or test of the checked program;
 `base:` and `core:` modules are left out. A `defer` line runs when its block ends and
 an arm line when the arm is chosen. `branches: x/y` counts the two sides of every `if`
-(`then`, and `else` also where none is written) and every arm of a `match` with more
-than one; the sides that no test took are listed as `LINE then`, `LINE else` or
-`LINE arm`. Conditions inside `and`/`or` and loops are not branches.
+(`then`, and `else` also where none is written), every arm of a `match` with more
+than one, the sides of every loop and of every `and` and `or`; the sides that no test
+took are listed after their line. An arm is `LINE arm`, at the line of the arm itself,
+the wildcard included. A loop has `loop` (its body ran) and, for a `while`, `exit` (its
+condition was false; `while true` has none) or, for a `for`, `skip` (it ran no item).
+An operator at column C has `and@C right` (the right operand was evaluated) and
+`and@C short` (it was not), and likewise for `or`.
 
 Tests are isolated, so a trap, a hang or a crash fails only its own test: the
 interpreter gives each test a fresh state, step budget and output limit, native
