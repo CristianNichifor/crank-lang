@@ -29,6 +29,9 @@ class BindgenTest(unittest.TestCase):
             'extern "C" type demo_point {\n    x: i32,\n    y: i32,\n}\ntype DemoPoint = demo_point',
             'extern "C" type demo_shape {\n    origin: demo_point,\n    scale: [3]f32,\n    visible: bool,\n    label: NullablePtr(c.Char),\n}',
             'extern "C" type demo_stream;',
+            'extern "C" type demo_tagless {\n    only: i32,\n}\ntype DemoTagless = demo_tagless',
+            'extern "C" fn demo_tagless_get(value: NullablePtr(demo_tagless)) -> i32;',
+            'extern "C" fn demo_tagless_twice(value: demo_tagless) -> i32;',
             '    next: NullableMutPtr(demo_node),',
             'type demo_compare = CFn(fn(NullablePtr(c.Opaque), NullablePtr(c.Opaque)) -> i32)',
             'extern "C" fn demo_open(path: NullablePtr(c.Char), flags: demo_flags) -> NullableMutPtr(demo_stream);',
@@ -46,8 +49,6 @@ class BindgenTest(unittest.TestCase):
         for reason in (
             "skipped demo_bits: struct demo_bits has the bit field 'a'",
             'skipped demo_either: a union',
-            "skipped demo_tagless: the struct behind typedef demo_tagless has no tag, and a Crank record is always 'struct demo_tagless' in C",
-            "skipped demo_tagless_get: the struct behind typedef demo_tagless has no tag, and a Crank record is always 'struct demo_tagless' in C",
             'skipped demo_log: variable arguments (E210)',
             "skipped demo_bits_get: struct demo_bits has the bit field 'a'",
             "skipped demo_precise: 'long double' has no Crank type",
@@ -128,6 +129,7 @@ fn main() -> i32 {
         print(demo_wide(DEMO_SMALL as u64) + 38)
         let moved = demo_move(DemoPoint { x: 1, y: 2 }, DEMO_MINUS, 30)
         print(moved.x + moved.y)
+        print(demo_tagless_twice(DemoTagless { only: 21 }))  // typedef struct { ... } demo_tagless: no tag in C
     }
     return 0
 }
@@ -136,7 +138,28 @@ fn main() -> i32 {
                           '--foreign-header', str(HEADER), '-o', str(folder / 'out'))
             self.assertEqual(built.returncode, 0, built.stdout + built.stderr)
             ran = subprocess.run([str(folder / 'out/program')], capture_output=True, text=True)
-            self.assertEqual((ran.returncode, ran.stdout), (0, '42\n26\n'))
+            self.assertEqual((ran.returncode, ran.stdout), (0, '42\n26\n42\n'))
+
+    def test_struct_with_no_tag_is_compared_under_its_typedef_name(self):
+        with tempfile.TemporaryDirectory() as folder:
+            folder = Path(folder)
+            (folder / 'pair.h').write_text('typedef struct { int a; long b; } Pair;\nlong pair_sum(Pair p);\n')
+            (folder / 'pair.c').write_text('#include "pair.h"\nlong pair_sum(Pair p) { return p.a + p.b; }\n')
+            subprocess.run(['clang', '-c', str(folder / 'pair.c'), '-o', str(folder / 'pair.o')], check=True)
+            main = 'fn main() -> i32 {\n    unsafe { print(pair_sum(Pair { a: 40, b: 2 })) }\n    return 0\n}\n'
+            for field, problem in (('i64', None), ('i32', 'Pair.b type differs from the header'), (None, 'struct Other is not defined in the header')):
+                record = f'extern "C" type Pair {{ a: i32, b: {field or "i64"} }}\n' + ('extern "C" type Other { a: i32 }\nextern "C" fn other(o: Other);\n' if field is None else '')
+                (folder / 'main.crk').write_text(record + 'extern "C" fn pair_sum(p: Pair) -> i64;\n' + main)
+                built = crank('build', str(folder / 'main.crk'), '--target', 'native', '--foreign-object', str(folder / 'pair.o'),
+                              '--foreign-header', str(folder / 'pair.h'), '-o', str(folder / 'out'))
+                with self.subTest(field=field):
+                    if problem is None:
+                        self.assertEqual(built.returncode, 0, built.stdout + built.stderr)
+                        self.assertEqual(subprocess.run([str(folder / 'out/program')], capture_output=True, text=True).stdout, '42\n')
+                    else:
+                        self.assertNotEqual(built.returncode, 0)
+                        self.assertIn('E213', built.stdout + built.stderr)
+                        self.assertIn(problem, built.stdout + built.stderr)
 
     def test_unreadable_header(self):
         with tempfile.TemporaryDirectory() as folder:

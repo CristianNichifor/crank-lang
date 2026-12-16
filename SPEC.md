@@ -2529,7 +2529,8 @@ pointer operation below is **E212** on every other target, with or without an
   includes `H` in place of the generated structs, with the generated
   prototypes and an assert for each layout and field type; a differing
   prototype, field type or layout, or a missing struct or field, is **E213**
-  naming it.
+  naming it. A record that the header declares only as
+  `typedef struct { ... } Name;`, with no tag, is compared under that typedef name.
   A `bool` in such a record is one byte. Crank writes 0 or 1 and reads any other
   byte that C left there as `true`, on the native target and both Wasm backends; so
   it reads a `bool` behind a C pointer. Copying or returning the record keeps the
@@ -2604,7 +2605,8 @@ pointer operation below is **E212** on every other target, with or without an
 `./crank bindgen HEADER [--match PATTERN] [-o FILE.crk]` reads a C header with
 `clang -Xclang -ast-dump=json -fsyntax-only` and prints the declarations above
 for what the header itself declares: `extern "C" fn` for functions,
-`extern "C" type` with fields for tagged structs, an opaque handle for a struct
+`extern "C" type` with fields for structs (one that has only a typedef name,
+`typedef struct { ... } Name;`, takes that name), an opaque handle for a struct
 with no definition, `type name = T` for typedefs, a capitalised alias
 (`type DemoPoint = demo_point`) for a record whose tag starts in lower case, so
 that a record literal can name it, and `const` for enum
@@ -2613,7 +2615,7 @@ becomes `NullablePtr` or `NullableMutPtr`. It is a tool run by hand: no build
 runs it, and its output is ordinary source that is committed.
 
 - What has no Crank form is left out and named, in a `// skipped NAME: reason`
-  line and on stderr: unions, bit fields, structs with no tag, variable
+  line and on stderr: unions, bit fields, variable
   arguments, `static` and `inline` functions, macros that are a floating-point
   number (a constant is never a float, E705), `long double`, `char` by
   value, arrays with no length, and each function that needs one of them.

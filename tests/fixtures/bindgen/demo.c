@@ -8,3 +8,5 @@ double demo_area(const demo_shape *s) { return s->scale[0]; }
 long long demo_wide(unsigned long long v) { return (long long)v; }
 void demo_sort(void *b, size_t c, size_t s, demo_compare k) { (void)b; (void)c; (void)s; (void)k; }
 int demo_dump(FILE *o, enum demo_mode m) { (void)o; return (int)m; }
+int demo_tagless_get(const demo_tagless *v) { return v->only; }
+int demo_tagless_twice(demo_tagless v) { return 2 * v.only; }

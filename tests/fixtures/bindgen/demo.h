@@ -39,5 +39,6 @@ int demo_dump(FILE *out, enum demo_mode mode);
 int demo_bits_get(struct demo_bits b);
 long double demo_precise(void);
 int demo_tagless_get(const demo_tagless *value);
+int demo_tagless_twice(demo_tagless value);
 static inline int demo_twice(int x) { return 2 * x; }
 #endif
