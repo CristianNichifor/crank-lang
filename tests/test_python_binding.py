@@ -35,6 +35,7 @@ POINTERS = '''extern "C" type Node { value: i32, next: NullablePtr(Node), visit:
 extern "C" type Leaf { weight: f32 }
 
 export extern "C" fn value_of(n: Node) -> i32 { return n.value }
+export extern "C" fn bump(n: Node) -> Node { return Node { value: n.value + 1, next: n.next, visit: n.visit, raw: n.raw, last: n.last } }
 '''
 
 POINTERS_HOST = '''import ctypes, sys
@@ -44,6 +45,8 @@ first, leaf = module.Node(value=7), module.Leaf(0.5)
 second = module.Node(3, ctypes.pointer(first), last=ctypes.pointer(leaf))
 second.visit = type(second.visit)(lambda n: n + 1)
 print(module.value_of(second), second.next.contents.value, second.visit(4), second.raw, second.last.contents.weight, bool(first.next))
+third = module.bump(second)
+print(third.value, third.next.contents.value, third.visit(4), third.last.contents.weight, ctypes.addressof(third.next.contents) == ctypes.addressof(first))
 '''
 TRAPS = 'export extern "C" fn pick(data: []u8, index: usize) -> u8 { return data[index] }\n'
 
@@ -80,7 +83,7 @@ class PythonBinding(CExportTestCase):
             '3 True'])
 
     def test_pointers_and_c_functions_have_their_types(self):
-        self.assertEqual(self.call(POINTERS, POINTERS_HOST), ['3 7 5 None 0.5 False'])
+        self.assertEqual(self.call(POINTERS, POINTERS_HOST), ['3 7 5 None 0.5 False', '4 7 5 0.5 True'])
 
     def test_the_host_takes_the_report_of_a_trap(self):
         self.build(TRAPS)
