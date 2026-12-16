@@ -92,6 +92,8 @@ int main(void) {
     if (!__atomic_compare_exchange_n(&cell, &seen, 1, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST) || __atomic_load_n(&cell, __ATOMIC_ACQUIRE) != 1) return 11;
     __atomic_store_n(&small, 4, __ATOMIC_RELEASE); __atomic_store_n(&place, &cell, __ATOMIC_RELEASE);
     if (__atomic_fetch_add(&small, 1, __ATOMIC_SEQ_CST) != 4 || small != 5 || place != &cell) return 12;
+    if (__atomic_add_fetch(&cell, 4, __ATOMIC_RELAXED) != 5 || __atomic_sub_fetch(&cell, 2, __ATOMIC_RELAXED) != 3) return 13;
+    if (__atomic_fetch_sub(&cell, 3, __ATOMIC_RELAXED) != 3 || cell != 0) return 14;
     unsigned char *aligned = __builtin_alloca_with_align(48, 128);
     if ((uintptr_t)aligned % 16) return 7;
     memset(aligned, 1, 48);

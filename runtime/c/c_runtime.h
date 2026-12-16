@@ -123,6 +123,9 @@ static inline void *uni_msvc_swap_pointer(void *cell, void *value) { return _Int
 #define __atomic_exchange_n(cell, value, order) UNI_MSVC_ATOMIC_CHOICE(swap, cell), default: uni_msvc_swap_pointer)((cell), (value))
 #define __atomic_store_n(cell, value, order) ((void)__atomic_exchange_n(cell, value, order))
 #define __atomic_fetch_add(cell, value, order) UNI_MSVC_ATOMIC_CHOICE(fetch_add, cell))((cell), (value))
+#define __atomic_fetch_sub(cell, value, order) __atomic_fetch_add(cell, 0 - (value), order)
+#define __atomic_add_fetch(cell, value, order) (__atomic_fetch_add(cell, value, order) + (value))
+#define __atomic_sub_fetch(cell, value, order) (__atomic_fetch_sub(cell, value, order) - (value))
 #define __atomic_compare_exchange_n(cell, expected, desired, weak, success, failure) \
     UNI_MSVC_ATOMIC_CHOICE(exchange, cell))((cell), (expected), (desired))
 /* __builtin_add_overflow and the like, chosen by the type of the result. Both
