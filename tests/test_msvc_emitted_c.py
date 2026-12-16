@@ -7,9 +7,9 @@ fallbacks agree with the GCC builtins they replace.
 import shutil
 import subprocess
 import sys
+import tempfile
+import unittest
 from pathlib import Path
-
-import pytest
 
 RUNTIME = Path(__file__).parents[1] / "runtime/c/c_runtime.h"
 START = "#if defined(_MSC_VER) && !defined(__clang__)\n"
@@ -127,53 +127,61 @@ def msvc_block():
     return text[start:text.index(END, start) + len(END)]
 
 
-def test_runtime_starts_with_the_msvc_block_and_keeps_the_gnu_text():
-    text = RUNTIME.read_text()
-    assert text.count(START) == 1 and text.index(START) < text.index("typedef __INT64_TYPE__ uni_i64;")
-    rest = text.replace(msvc_block(), "")
-    # One more place: the macros that use asm or a statement expression, redefined after them.
-    assert rest.count("UNI_MSVC") == 1 and "_MSC_VER" not in rest
-    assert '\n#define UNI_FAILURE_PATH() __asm__ volatile("")\n' in rest
-    assert "\ntypedef __INT64_TYPE__ uni_i64;\ntypedef __UINT64_TYPE__ uni_u64;\n" in rest
+class MsvcBlockTests(unittest.TestCase):
+    def test_runtime_starts_with_the_msvc_block_and_keeps_the_gnu_text(self):
+        text = RUNTIME.read_text()
+        self.assertEqual(text.count(START), 1)
+        self.assertLess(text.index(START), text.index("typedef __INT64_TYPE__ uni_i64;"))
+        rest = text.replace(msvc_block(), "")
+        # One more place: the macros that use asm or a statement expression, redefined after them.
+        self.assertEqual(rest.count("UNI_MSVC"), 1)
+        self.assertNotIn("_MSC_VER", rest)
+        self.assertIn('\n#define UNI_FAILURE_PATH() __asm__ volatile("")\n', rest)
+        self.assertIn("\ntypedef __INT64_TYPE__ uni_i64;\ntypedef __UINT64_TYPE__ uni_u64;\n", rest)
+
+    def test_every_runtime_attribute_has_an_msvc_mapping(self):
+        import re
+        block, names = msvc_block(), set()
+        for header in RUNTIME.parent.glob("*.h"):
+            for line in header.read_text().splitlines():
+                # Wasm imports and exports never reach MSVC.
+                if "import_module" in line or "export_name" in line: continue
+                for group in re.findall(r"__attribute__\(\((.*?)\)\)(?!\))", line):
+                    names.update(re.findall(r"(?:^|,\s*)([a-z_]+)", group))
+        self.assertTrue(names)
+        self.assertEqual({name for name in names if f"#define UNI_MSVC_ATTRIBUTE_{name}" not in block}, set())
+
+    @unittest.skipIf(shutil.which("gcc") is None, "needs gcc")
+    def test_msvc_fallbacks_agree_with_the_gcc_builtins(self):
+        with tempfile.TemporaryDirectory() as folder:
+            tmp_path = Path(folder)
+            (tmp_path / "intrin.h").write_text(INTRIN)
+            source = tmp_path / "check.c"
+            source.write_text(PROGRAM_HEAD + msvc_block() + PROGRAM_TAIL)
+            binary = tmp_path / "check"
+            subprocess.run(["gcc", "-std=c11", "-O1", "-w", "-D_MSC_VER=1940",
+                            f"-I{tmp_path}", str(source), "-o", str(binary), "-lm"], check=True)
+            self.assertEqual(subprocess.run([str(binary)], capture_output=True, text=True, check=True).stdout, "ok\n")
+
+    @unittest.skipIf(shutil.which("gcc") is None, "needs gcc")
+    def test_emitted_c_runs_the_same_through_the_msvc_block(self):
+        """GCC as MSVC: no __linux__, the block on, and the intrinsics from the stand-in header."""
+        root = RUNTIME.parents[2]
+        for example in ("arena-buffers", "buffers", "borrowed-lookup"):
+            with self.subTest(example=example), tempfile.TemporaryDirectory() as folder:
+                tmp_path = Path(folder)
+                out = tmp_path / "out"
+                subprocess.run([sys.executable, str(root / "crank.py"), "build", "--emit", "c", str(root / f"examples/{example}.crk"),
+                                "-o", str(out)], check=True, capture_output=True)
+                (tmp_path / "intrin.h").write_text(INTRIN)
+                outputs = []
+                for name, flags in (("gnu", []), ("msvc", ["-D_MSC_VER=1940", "-D_GNU_SOURCE", "-U__linux__", f"-I{tmp_path}", "-include", "time.h"])):
+                    binary = tmp_path / name
+                    subprocess.run(["gcc", "-std=c11", "-O1", "-w", *flags, str(out / "module.c"), "-o", str(binary), "-lm"], check=True)
+                    outputs.append(subprocess.run([str(binary)], capture_output=True, text=True).stdout)
+                self.assertTrue(outputs[0])
+                self.assertEqual(outputs[0], outputs[1])
 
 
-def test_every_runtime_attribute_has_an_msvc_mapping():
-    import re
-    block, names = msvc_block(), set()
-    for header in RUNTIME.parent.glob("*.h"):
-        for line in header.read_text().splitlines():
-            # Wasm imports and exports never reach MSVC.
-            if "import_module" in line or "export_name" in line: continue
-            for group in re.findall(r"__attribute__\(\((.*?)\)\)(?!\))", line):
-                names.update(re.findall(r"(?:^|,\s*)([a-z_]+)", group))
-    assert names
-    assert not {name for name in names if f"#define UNI_MSVC_ATTRIBUTE_{name}" not in block}
-
-
-@pytest.mark.skipif(shutil.which("gcc") is None, reason="needs gcc")
-def test_msvc_fallbacks_agree_with_the_gcc_builtins(tmp_path):
-    (tmp_path / "intrin.h").write_text(INTRIN)
-    source = tmp_path / "check.c"
-    source.write_text(PROGRAM_HEAD + msvc_block() + PROGRAM_TAIL)
-    binary = tmp_path / "check"
-    subprocess.run(["gcc", "-std=c11", "-O1", "-w", "-D_MSC_VER=1940",
-                    f"-I{tmp_path}", str(source), "-o", str(binary), "-lm"], check=True)
-    assert subprocess.run([str(binary)], capture_output=True, text=True, check=True).stdout == "ok\n"
-
-
-@pytest.mark.skipif(shutil.which("gcc") is None, reason="needs gcc")
-@pytest.mark.parametrize("example", ["arena-buffers", "buffers", "borrowed-lookup"])
-def test_emitted_c_runs_the_same_through_the_msvc_block(tmp_path, example):
-    """GCC as MSVC: no __linux__, the block on, and the intrinsics from the stand-in header."""
-    root = RUNTIME.parents[2]
-    out = tmp_path / "out"
-    subprocess.run([sys.executable, str(root / "crank.py"), "build", "--emit", "c", str(root / f"examples/{example}.crk"),
-                    "-o", str(out)], check=True, capture_output=True)
-    (tmp_path / "intrin.h").write_text(INTRIN)
-    outputs = []
-    for name, flags in (("gnu", []), ("msvc", ["-D_MSC_VER=1940", "-D_GNU_SOURCE", "-U__linux__", f"-I{tmp_path}", "-include", "time.h"])):
-        binary = tmp_path / name
-        subprocess.run(["gcc", "-std=c11", "-O1", "-w", *flags, str(out / "module.c"), "-o", str(binary), "-lm"], check=True)
-        outputs.append(subprocess.run([str(binary)], capture_output=True, text=True).stdout)
-    assert outputs[0] and outputs[0] == outputs[1]
-
+if __name__ == "__main__":
+    unittest.main()
