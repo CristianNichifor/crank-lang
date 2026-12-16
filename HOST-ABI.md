@@ -200,10 +200,10 @@ not in `module.json`. `trap_report` is refused as the name of a C export, so the
 names cannot meet.
 
 A `--release` module names no failed check, also when it has C exports; only native
-libraries report there (SPEC.md, "C exports"). A hosted `--release` module of the
-Clang backend still exports `trap_report`, for the one line below: its C stack is at
-the bottom of `memory`, so a stack that runs out traps instead of writing over the
-data, and the host can tell that trap from any other.
+libraries report there (SPEC.md, "C exports"). A hosted `--release` module with a
+stack in `memory` still exports `trap_report`, for the one line below. In a Clang
+module the C stack is at the bottom of `memory`, so a stack that runs out traps
+instead of writing over the data, and the host can tell that trap from any other.
 
 An exhausted stack is the trap R011, `error[R011]: Stack overflow`, without a
 position. For the C or Direct Wasm stack in linear memory, `trap_report` returns
@@ -217,10 +217,10 @@ its newline; a trap with no report keeps the engine's message and has no
 `trapReport`. A `--wasi` module also writes the line to file descriptor 2 before
 it traps, so any WASI host shows it.
 
-Freestanding modules, `--no-trap` builds and Direct Wasm release modules have neither
-the export nor any source path; a Clang release module has the export and no source path. `--wasm-backend direct` accepts `--release` for this:
+Freestanding modules and `--no-trap` builds have neither the export nor any source
+path; a release module has no source path, and the export only for its stack. `--wasm-backend direct` accepts `--release` for this:
 it selects no other optimization. A driver that calls `direct_wasm.build` gets
-reports only with `trap_reports=True`.
+the reports of a debug module only with `trap_reports=True`.
 
 ## Input ownership and resource limits
 
