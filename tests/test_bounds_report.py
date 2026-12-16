@@ -36,6 +36,34 @@ fn main() {
 }
 """
 
+LENT = """module tests.bounds_report
+
+fn swap(items: mut []u8, a: usize, b: usize) {
+    let held = items[a]
+    items[a] = items[b]
+    items[b] = held
+}
+
+fn sort3(items: mut []u8, a: usize, b: usize, c: usize) {
+    if items[b] < items[a] { swap(mut items, a, b) }
+    if items[c] < items[b] { swap(mut items, b, c) }
+    if items[b] < items[a] { swap(mut items, a, b) }
+}
+
+fn shrinks(items: mut []u8, a: usize) -> u8 {
+    if items[a] == 0 { swap(mut items, a, a) }
+    items = items[0..1]
+    return items[a]
+}
+
+fn main() {
+    mut small = [4]u8 {3, 2, 1, 0}
+    sort3(mut small, 0, 1, 2)
+    let last = shrinks(mut small, 0)
+    print(small[0], last)
+}
+"""
+
 
 class BoundsReportTests(unittest.TestCase):
     def report(self, *options, source=SOURCE):
@@ -64,6 +92,15 @@ class BoundsReportTests(unittest.TestCase):
         self.assertEqual(lines[0], "program.crk:14:18: slice read: no guard gives `at + 1 < source.len`"
                                    " on every path here, unwritten since")
         self.assertEqual(lines[-1], "2 bounds checks kept (2 in the emitted C), 2 removed")
+
+    def test_a_mutable_slice_lent_to_calls_keeps_its_facts(self):
+        done = self.report("--json", source=LENT)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        kept = [(row["line"], row["column"]) for row in json.loads(done.stdout)["checks"]]
+        # sort3 checks b, a and c once each: the callee cannot change the length its caller sees.
+        self.assertEqual([site for site in kept if 9 <= site[0] <= 13], [(10, 13), (10, 24), (11, 13)])
+        # A slice the function rebinds has a length that changes: both of its reads stay checked.
+        self.assertEqual([site for site in kept if site[0] >= 15], [(16, 13), (18, 17)])
 
     def test_a_program_with_a_fault_reports_it_and_no_checks(self):
         done = self.report(source="module tests.bounds_report\nfn main() { missing() }\n")

@@ -1220,7 +1220,8 @@ local `i` and a cached stable view whose length cannot change in the
 function; `(("limit", L), i, 0)`, meaning `i < L`; or
 `(("lower", L), i, 0)`, meaning `i >= L`. A mutable slice parameter used
 only for element access and `.len` is a stable view: its elements may
-change, its descriptor cannot.
+change, its descriptor cannot. In the native build it may also be an
+argument of calls of the program's functions, which get a descriptor of their own.
 
 - Dominating length tests (`bound_facts`): a condition `i < s.len`,
   `i + k < s.len`, `i + k <= s.len` (with `k >= 1`), or `k < s.len - i`

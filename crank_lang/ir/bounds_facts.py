@@ -304,21 +304,28 @@ def may_write_wide(node, binding):
     return _writes(node, binding, may_write_wide_use)
 
 
-def descriptor_untouched(fn, binding):
+def descriptor_untouched(fn, binding, functions=None):
     """Whether every use of the slice `binding` in `fn` is an element access or `.len`.
 
     Then its descriptor never changes during the call, even for a mutable
-    parameter, whose elements alone may be written."""
-    pending = [(node, None) for node in fn.children]
+    parameter, whose elements alone may be written. With `functions`, the
+    slice may also be an argument of a call of one of them: the callee has a
+    descriptor of its own, and rebinding it leaves this one as it was
+    (SPEC "Rebinding a mutable slice parameter")."""
+    pending = [(node, None, None) for node in fn.children]
     while pending:
-        item, parent = pending.pop()
+        item, parent, outer = pending.pop()
         if item.kind == "name" and item.attrs.get("binding") == binding:
-            if not (parent is not None and parent.children and parent.children[0] is item
-                    and (parent.kind == "index" or (parent.kind == "member" and parent.value == "len"))):
+            lent = parent is not None and parent.kind == "prefix" and parent.value == "mut" and len(parent.children) == 1
+            call = outer if lent else parent
+            passed = (functions is not None and call is not None and call.kind == "call" and call.attrs.get("callee") in functions
+                      and any(child is (parent if lent else item) for child in call.children[1:]))
+            if not passed and not (parent is not None and parent.children and parent.children[0] is item
+                                   and (parent.kind == "index" or (parent.kind == "member" and parent.value == "len"))):
                 return False
-        pending.extend((child, item) for child in expression_children(item))
-        pending.extend((child, item) for child in item.attrs.get("body", ()))
-        pending.extend((child, item) for child in item.attrs.get("else", ()))
+        pending.extend((child, item, parent) for child in expression_children(item))
+        pending.extend((child, item, parent) for child in item.attrs.get("body", ()))
+        pending.extend((child, item, parent) for child in item.attrs.get("else", ()))
     return True
 
 

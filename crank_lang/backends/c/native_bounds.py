@@ -74,12 +74,14 @@ class NativeBoundsFacts:
         memory = _analysis()
         address_taken = getattr(self, "address_taken", set())
         self.stable_views = memory.stable_view_bindings(fn, address_taken)
-        # A mutable slice parameter used only for its elements and .len keeps
-        # its descriptor for the whole call.
+        # A mutable slice parameter used only for its elements, .len and as an
+        # argument of a function of the program keeps its descriptor for the whole call.
+        # A mut lend to a call is no lasting address: the callee gets the descriptor by value.
+        lasting = memory.address_taken_bindings(fn, self.ir, persistent=True) if address_taken else address_taken
         untouched = [p.attrs["binding"] for p in fn.attrs["params"]
                      if p.attrs["type"].name == "slice" and p.attrs["mutable"] and not p.attrs.get("readonly")
-                     and p.attrs["binding"] not in address_taken
-                     and facts_rules.descriptor_untouched(fn, p.attrs["binding"])]
+                     and p.attrs["binding"] not in lasting
+                     and facts_rules.descriptor_untouched(fn, p.attrs["binding"], self.ir.functions)]
         if untouched:
             self.stable_views = {**self.stable_views, **{binding: None for binding in untouched}}
         self.proven = frozenset()
