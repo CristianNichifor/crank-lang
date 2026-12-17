@@ -47,21 +47,25 @@ import "base:mem"
 import "base:ptr"
 import "base:atomic"
 error Error { include task.Error, include mem.Error, include mem.ArenaError }
-// Both tasks wait at a relaxed barrier, which orders nothing for ThreadSanitizer: the caller
-// cannot run them one after the other before a worker wakes, so the plain writes always overlap.
-fn bump(arrived: ref atomic.Cell(i64), at: usize, n: i64) {
-    atomic.wrapping_add(i64, arrived, 1, atomic.Order.relaxed)
+// Both tasks wait at a relaxed barrier, so the caller cannot run them one after the other: they
+// run on two threads. The second to arrive then writes only after the first has written, so
+// ThreadSanitizer sees the two plain writes apart in time; relaxed atomics order nothing for it.
+fn bump(arrived: ref atomic.Cell(i64), wrote: ref atomic.Cell(i64), at: usize, n: i64) {
+    let turn = atomic.wrapping_add(i64, arrived, 1, atomic.Order.relaxed)
     while atomic.load(i64, arrived, atomic.Order.relaxed) < 2 {}
+    if turn == 1 { while atomic.load(i64, wrote, atomic.Order.relaxed) < 1 {} }
     for i in 0..n { unsafe { let p = ptr.from_address(i64, at) ptr.write(p, ptr.read(p) + 1) } }
+    atomic.store(i64, wrote, 1, atomic.Order.relaxed)
 }
 fn run(ex: task.Executor) -> Error!void {
     mut c: i64 = 0
     mut at: usize = 0
     unsafe { at = ptr.address(ptr.of_mut(mut c)) }
     let arrived = atomic.cell(i64, 0)
+    let wrote = atomic.cell(i64, 0)
     try task_scope tasks = task.scope(ex, task.Policy.join_all) {
-        let a = try spawn tasks, bump(arrived, at, 100000)
-        let b = try spawn tasks, bump(arrived, at, 100000)
+        let a = try spawn tasks, bump(arrived, wrote, at, 100000)
+        let b = try spawn tasks, bump(arrived, wrote, at, 100000)
     }
     print(c > 0)
 }
