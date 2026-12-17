@@ -798,6 +798,13 @@ static __attribute__((unused)) int uni_error_output(const uni_u8 *data, uni_u32 
 __attribute__((import_module("env"), import_name("monotonic_ns")))
 extern uni_i64 uni_host_monotonic_ns(void);
 static inline uni_i64 uni_monotonic_ns(void) { return uni_host_monotonic_ns(); }
+/* time.since_epoch and time.sleep. */
+__attribute__((import_module("env"), import_name("wall_ns")))
+extern uni_i64 uni_host_wall_ns(void);
+__attribute__((import_module("env"), import_name("sleep_ns")))
+extern void uni_host_sleep_ns(uni_i64);
+static inline uni_i64 uni_wall_ns(void) { return uni_host_wall_ns(); }
+static inline void uni_sleep_ns(uni_i64 nanos) { if (nanos > 0) uni_host_sleep_ns(nanos); }
 #elif defined(_WIN32) && !defined(UNI_FREESTANDING)
 /* Declared by hand so the runtime does not pull in windows.h; a LARGE_INTEGER
    is a 64-bit integer in memory. */
@@ -836,6 +843,29 @@ static inline uni_i64 uni_monotonic_ns(void) {
 #endif
     return (uni_i64)ts.tv_sec * 1000000000 + (uni_i64)ts.tv_nsec;
 }
+#endif
+#if !defined(__wasm__) && !defined(UNI_FREESTANDING)
+#include <time.h>
+/* time.since_epoch: the wall clock, nanoseconds since 1970-01-01 UTC. */
+static inline uni_i64 uni_wall_ns(void) {
+    struct timespec ts;
+    timespec_get(&ts, TIME_UTC);
+    return (uni_i64)ts.tv_sec * 1000000000 + (uni_i64)ts.tv_nsec;
+}
+/* time.sleep: at least nanos; a signal that wakes it early resumes the rest. */
+#ifdef _WIN32
+__declspec(dllimport) void __stdcall Sleep(unsigned long milliseconds);
+static inline void uni_sleep_ns(uni_i64 nanos) {
+    if (nanos > 0) Sleep((unsigned long)((nanos + 999999) / 1000000));
+}
+#else
+extern int nanosleep(const struct timespec *, struct timespec *);
+static inline void uni_sleep_ns(uni_i64 nanos) {
+    if (nanos <= 0) return;
+    struct timespec wait = { (time_t)(nanos / 1000000000), (long)(nanos % 1000000000) }, rest;
+    while (nanosleep(&wait, &rest)) wait = rest;
+}
+#endif
 #endif
 /* Native first slab covers typical inputs in one lazily mapped block, so
    growth neither copies nor faults in pages the input never reaches. Wasm

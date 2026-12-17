@@ -398,6 +398,13 @@ export async function instantiate(bytes, write = text => console.log(text), io =
         : typeof process !== 'undefined' ? BigInt.asIntN(64, process.hrtime.bigint())
         : BigInt(Math.floor(performance.now() * 1e6));
     },
+    wall_ns() {
+      return io.wall_ns ? BigInt.asIntN(64, BigInt(io.wall_ns())) : BigInt(Date.now()) * 1000000n;
+    },
+    sleep_ns(nanos) {
+      const milliseconds = Math.ceil(Number(nanos) / 1e6);
+      if (milliseconds > 0) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, milliseconds);
+    },
   }};
   const result = await WebAssembly.instantiate(bytes, imports);
   const instance = result.instance ?? result;

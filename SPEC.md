@@ -3517,6 +3517,18 @@ descends from the `Host` token like `stdio`.
 - `time.now(clock)` is a `time.Instant`: a reading of that clock, an
   `i64` of monotonic nanoseconds at run time. Only `time.now` makes one, and
   no function reads its number, since the origin of the clock is unspecified.
+- `time.since_epoch(clock)` is a `time.Duration`: the wall clock of the host,
+  the span since 1970-01-01 00:00 UTC (`clock_gettime`'s realtime clock natively,
+  `clock_time_get` clock 0 under `--wasi`, `env.wall_ns` otherwise). It can
+  step backward when the host sets its clock; measure spans with `time.now`.
+  Its seconds are `time.as_seconds`, its nanoseconds past them
+  `time.as_nanos(span) - time.as_seconds(span) * 1000000000`. The test clock
+  reads 0.
+- `time.sleep(clock, span)` waits at least `span` (`nanosleep` natively,
+  a relative `poll_oneoff` clock subscription under `--wasi`, `env.sleep_ns`
+  otherwise), sleeping again when the host wakes it early; a span of zero or less returns at once,
+  and the test clock never waits. A host that refuses either call traps, as
+  `time.now` does.
 - `time.Duration` is the span between two instants, an `i64` of nanoseconds
   at run time. `time.from_nanos(n)`, `time.from_millis(n)` and
   `time.from_seconds(n)` make one from an `i64`; `time.as_nanos(span)`,

@@ -1,0 +1,30 @@
+// time.since_epoch and time.sleep: the wall clock and a wait on the host clock.
+// Only relations are checked, never exact readings.
+
+fn main(host: Host) -> task.Error!void {
+    let clock = time.monotonic(host)
+    let wall = time.since_epoch(clock)
+    // After 2020-01-01 and before 2200-01-01 UTC.
+    print(time.as_seconds(wall) > 1577836800, time.as_seconds(wall) < 7258118400)
+    let nanos = time.as_nanos(wall) - time.as_seconds(wall) * 1000000000
+    print(nanos >= 0 and nanos < 1000000000)
+    let start = time.now(clock)
+    time.sleep(clock, time.from_millis(2))
+    let end = time.now(clock)
+    print(end >= start, time.as_nanos(end - start) >= 2000000)
+    time.sleep(clock, time.from_nanos(-5))
+    time.sleep(clock, time.from_nanos(0))
+    let later = time.since_epoch(clock)
+    print(later >= wall)
+    let test = time.test_clock()
+    time.sleep(test, time.from_seconds(1000))
+    print(time.as_nanos(time.since_epoch(test)))
+}
+
+test "the test clock reads 0 and never waits" {
+    let clock = time.test_clock()
+    time.sleep(clock, time.from_seconds(1000))
+    assert_equal(time.as_nanos(time.since_epoch(clock)), 0)
+    let start = time.now(clock)
+    assert(time.now(clock) >= start)
+}

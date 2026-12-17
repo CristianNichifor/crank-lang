@@ -39,6 +39,8 @@ BUILTINS = {
     'Slab': _row('reserved'),
     '[]': _row('reserved'),
     '__time_monotonic_ns': _row('reserved effect_summary observes_state no_native_callback no_owner_effect profile_host'),
+    '__time_sleep_ns': _row('reserved effect_summary io no_native_callback no_owner_effect profile_host'),
+    '__time_wall_ns': _row('reserved effect_summary observes_state no_native_callback no_owner_effect profile_host'),
     'allocator_buffer': _row('reserved effect_summary allocates mutates_allocator wasm_direct wasm_allocates'),
     'allocator_buffer_fill': _row('reserved effect_summary allocates mutates_allocator wasm_direct wasm_allocates'),
     'allocator_byte_builder_with_capacity': _row('reserved effect_summary allocates mutates_allocator task_safe task_allocates wasm_direct wasm_allocates'),
