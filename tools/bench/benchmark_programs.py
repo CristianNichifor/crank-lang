@@ -41,7 +41,7 @@ LIBRARY = {'identifier-intern': 'identifier-intern'}
 APPLICATIONS = {'log-summary': 'log_summary', 'config-check': 'config_check', 'kv': 'kv'}
 # Workloads that reject empty stdin live beside their ports, outside the
 # examples corpus, which runs every example without input.
-PORT_SOURCES = {'nbody', 'binary-trees', 'hash-mix', 'read-input', 'json', 'sort', 'group-by', 'fmt-ints', 'fmt-mixed', 'typed-errors'}
+PORT_SOURCES = {'nbody', 'binary-trees', 'hash-mix', 'read-input', 'json', 'sort', 'group-by', 'fmt-ints', 'fmt-mixed', 'typed-errors', 'random'}
 
 
 def source_path(workload: str) -> Path:
@@ -358,6 +358,54 @@ def identifier_intern():
               identifier_intern_case('digits', b'123 4a5 a_1_ _'),
               identifier_intern_case('non-ascii', b'ok \xc3\xa9'), identifier_intern_case('control', b'a\x00b')]
     return cases
+
+
+def random_output(n):
+    """The core:random oracle: xoshiro256** seeded 2024 through splitmix64."""
+    m64 = (1 << 64) - 1
+    seed, state = 2024, []
+    for _ in range(4):
+        seed = (seed + 0x9E3779B97F4A7C15) & m64
+        z = ((seed ^ (seed >> 30)) * 0xBF58476D1CE4E5B9) & m64
+        z = ((z ^ (z >> 27)) * 0x94D049BB133111EB) & m64
+        state.append(z ^ (z >> 31))
+
+    def rotl(x, k):
+        return ((x << k) | (x >> (64 - k))) & m64
+
+    def next_u64():
+        s = state
+        result = (rotl((s[1] * 5) & m64, 7) * 9) & m64
+        t = (s[1] << 17) & m64
+        s[2] ^= s[0]; s[3] ^= s[1]; s[1] ^= s[2]; s[0] ^= s[3]; s[2] ^= t; s[3] = rotl(s[3], 45)
+        return result
+
+    def below(bound):
+        product = next_u64() * bound
+        if product & m64 < bound:
+            threshold = (-bound & m64) % bound
+            while product & m64 < threshold:
+                product = next_u64() * bound
+        return product >> 64
+
+    deck = list(range(64))
+    bits = bounded = fractions = cards = 0
+    for i in range(n):
+        bits ^= next_u64()
+        bounded = (bounded + below(1000003)) & m64
+        fractions = (fractions + int((next_u64() >> 11) * 2.0 ** -53 * 1048576.0)) & m64
+        if i % 1024 == 1023:
+            for k in range(64, 1, -1):
+                j = below(k)
+                deck[k - 1], deck[j] = deck[j], deck[k - 1]
+            cards = (cards * 31 + deck[0]) & m64
+    return f'{bits} {bounded} {fractions} {cards}\n'.encode()
+
+
+def random_workload():
+    cases = [Case(name, f'{n}\n'.encode(), random_output(n))
+             for name, n in [*zip(SIZES, (10000, 200000, 2000000)), ('tiny', 3), ('zero', 0)]]
+    return cases + count_failures(9, b'100000001')
 
 
 def read_input():
@@ -759,7 +807,7 @@ GENERATORS = {'expressions': expressions, 'packets': packets, 'nbody': nbody,
               'json': json_workload, 'sort': sort_workload, 'group-by': group_by,
               'fmt-ints': fmt_ints, 'fmt-mixed': fmt_mixed,
               'log-summary': log_summary, 'config-check': config_check, 'kv': kv,
-              'typed-errors': typed_errors}
+              'typed-errors': typed_errors, 'random': random_workload}
 
 
 # Two Crank frames per JSON level exhaust the tree-walking interpreter's

@@ -1,0 +1,52 @@
+module benchmarks.programs.random
+import "core:io"
+import "core:random"
+
+error Error { include io.Error, Failed = "error" }
+
+// core:random workload: xoshiro256** draws, unbiased bounded draws, floats in
+// [0, 1) and a 64-card shuffle every 1024 rounds. The round count arrives on stdin.
+fn rounds(data: []u8) -> Error!i64 {
+    mut end = data.len
+    if end > 0 and data[end - 1] == 10 { end -= 1 }
+    if end == 0 or end > 9 { fail Error.Failed }
+    mut n: i64 = 0
+    for byte in data[0..end] {
+        if byte < 48 or byte > 57 { fail Error.Failed }
+        n = n * 10 + ((byte - 48) as i64)
+    }
+    if n > 100000000 { fail Error.Failed }
+    return n
+}
+
+fn draw() -> Error!i32 using IO {
+    mut heap = system_allocator()
+    let input = try io.read_all(mut heap)
+    let n = try rounds(input)
+    mut rng = random.from_seed(2024)
+    mut deck = [64]u32 { repeat 0 }
+    for i in 0..64 { deck[i] = i as u32 }
+    mut bits: u64 = 0
+    mut bounded: u64 = 0
+    mut fractions: u64 = 0
+    mut cards: u64 = 0
+    for i in 0..n {
+        bits = bits ^ random.next_u64(mut rng)
+        bounded = int.wrapping_add(bounded, random.below(mut rng, 1000003))
+        fractions = int.wrapping_add(fractions, (random.next_f64(mut rng) * 1048576.0) as u64)
+        if i % 1024 == 1023 {
+            random.shuffle(u32, mut rng, mut deck)
+            cards = int.wrapping_add(int.wrapping_mul(cards, 31), deck[0] as u64)
+        }
+    }
+    print(bits, bounded, fractions, cards)
+    return 0
+}
+
+fn main(host: Host) -> Error!i32 {
+    with IO = stdio(host) {
+        let status = draw() catch 1
+        if status != 0 { fail Error.Failed }
+    }
+    return 0
+}
