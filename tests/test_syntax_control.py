@@ -223,8 +223,9 @@ fn main() {}
 """
         c = emitted(source)[0]
         checks = [line for line in c.split("\n") if "uni_index(" in line and "static" not in line]
-        # values[j] is read under j < i only; values[i + 1] may end outside.
-        self.assertEqual(len(checks), 2, checks)
+        # values[j] is read under j < i < values.len; only values[i + 1] may end outside.
+        self.assertEqual(len(checks), 1, checks)
+        self.assertIn("uni_checked_usize_add", c[:c.index(checks[0])].rsplit("\n", 3)[-2], checks)
 
     def test_a_statement_after_a_jump_is_named_as_its_label(self):
         for jump in ("continue", "break"):
