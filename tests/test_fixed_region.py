@@ -126,9 +126,9 @@ class FixedRegionTests(unittest.TestCase):
             let child=try detached() assert_equal(child[0],9 as u8)
             mut raw={backing(128)}
             mut a=try arena_from_slice(mut raw)
-            mut bytes=try byte_builder_with_capacity(mut a,1)
-            try byte_builder_append_slice(mut bytes,view([3]u8{{65,66,67}}))
-            let result=byte_builder_into_bytes(move bytes)
+            mut bytes=try byte_builder.with_capacity(mut a,1)
+            try byte_builder.append_slice(mut bytes,view([3]u8{{65,66,67}}))
+            let result=byte_builder.into_bytes(move bytes)
             assert_equal(result[2],67 as u8)
             arena_reset(mut a)
             assert_equal(arena_remaining(mut a),128)
@@ -279,11 +279,11 @@ class FixedRegionTests(unittest.TestCase):
         for byte_builder in (False,True):
             with self.subTest(byte_builder=byte_builder):
                 if byte_builder:
-                    setup='''mut b=try byte_builder_with_capacity(mut a,2)
-                        try byte_builder_append_slice(mut b,view([2]u8{7,8}))
-                        assert(byte_builder_append_slice(mut b,view([1]u8{9}))==oom())
-                        assert_equal(byte_builder_len(b),2)
-                        let bytes=byte_builder_into_bytes(move b)
+                    setup='''mut b=try byte_builder.with_capacity(mut a,2)
+                        try byte_builder.append_slice(mut b,view([2]u8{7,8}))
+                        assert(byte_builder.append_slice(mut b,view([1]u8{9}))==oom())
+                        assert_equal(byte_builder.len(b),2)
+                        let bytes=byte_builder.into_bytes(move b)
                         assert_equal(bytes[0],7 as u8) assert_equal(bytes[1],8 as u8)'''
                 else:
                     setup='''mut b=try buffer.reserve(u8,mut a,2)

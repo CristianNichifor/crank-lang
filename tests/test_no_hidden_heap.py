@@ -24,14 +24,14 @@ NAMED = {
     'buffer.reserve': ('buffer.reserve(u8, mut heap, 2)', 'buffer.reserve(u8, 2)'),
     'clone': ('clone(mut heap, bytes)', 'clone(bytes)'),
     'slab_reserve': ('slab_reserve(i32, mut heap, 2)', 'slab_reserve(i32, 2)'),
-    'byte_builder_with_capacity': ('byte_builder_with_capacity(mut heap, 2)', 'byte_builder_with_capacity(2)'),
+    'byte_builder.with_capacity': ('byte_builder.with_capacity(mut heap, 2)', 'byte_builder.with_capacity(2)'),
     'arena': ('arena(mut heap, 64)', 'arena(64)'),
     'os.args': ('os.args(system, mut heap)', 'os.args(system)'),
     'os.env': ('os.env(system, mut heap, bytes)', 'os.env(system, bytes)'),
 }
 # These grow or fill storage that the caller passes, in the allocator it already has.
 OWNER = {'buffer.push', 'buffer.grow', 'buffer.append', 'buffer.extend', 'buffer.replace', 'buffer.swap_remove', 'slab_push',
-         'byte_builder_reserve', 'byte_builder_append_slice'}
+         'byte_builder.reserve', 'byte_builder.append_slice'}
 # These are the allocators themselves; none of them takes heap storage.
 PROVIDERS = {'system_allocator', 'allocator_of', 'native_allocator', 'arena_from_slice', 'arena_from_address'}
 # Operations of the IR, and the two reads that core:io and core:fs call with their allocator.

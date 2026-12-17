@@ -363,14 +363,14 @@ TYPE_OPERAND_POSITIONS = {"buffer": 0, "buffer.reserve": 0, "slab_reserve": 0, "
 # type, before the values. The operation beside each name is the IR's, for any provider but the
 # system heap (ir/allocator_lowering.py).
 ALLOCATOR_FORMS = {"buffer": "allocator_buffer", "buffer.fill": "allocator_buffer_fill", "buffer.reserve": "allocator_reserve",
-                   "clone": "allocator_clone", "slab_reserve": "allocator_slab_reserve", "byte_builder_with_capacity": "allocator_byte_builder_with_capacity"}
+                   "clone": "allocator_clone", "slab_reserve": "allocator_slab_reserve", "byte_builder.with_capacity": "allocator_byte_builder_with_capacity"}
 ALLOCATOR_NAMES = {**{operation: name for name, operation in ALLOCATOR_FORMS.items()}, "arena_reserve": "buffer.reserve",
-                   "byte_builder_with_capacity_in": "byte_builder_with_capacity"}
-ALLOCATOR_POSITIONS = {"buffer": 1, "buffer.fill": 0, "buffer.reserve": 1, "clone": 0, "slab_reserve": 1, "byte_builder_with_capacity": 0}
+                   "byte_builder.with_capacity_in": "byte_builder.with_capacity"}
+ALLOCATOR_POSITIONS = {"buffer": 1, "buffer.fill": 0, "buffer.reserve": 1, "clone": 0, "slab_reserve": 1, "byte_builder.with_capacity": 0}
 _ALLOCATING_CALLS = {"buffer": "buffer(T, mut allocator, length)", "buffer.fill": "buffer.fill(mut allocator, length, value)",
                      "buffer.reserve": "buffer.reserve(T, mut allocator, capacity)", "clone": "clone(mut allocator, value)",
                      "slab_reserve": "slab_reserve(T, mut allocator, capacity)",
-                     "byte_builder_with_capacity": "byte_builder_with_capacity(mut allocator, capacity)"}
+                     "byte_builder.with_capacity": "byte_builder.with_capacity(mut allocator, capacity)"}
 ALLOCATOR_TYPES = {"Arena", "NativeAllocator", "Allocator", "SystemAllocator"}
 # Traps that all four backends report, by the name a test expects them with
 # (test "..." traps index_out_of_bounds); reports keep the code. The others are
@@ -389,16 +389,16 @@ def is_host(declaration):
     return (declaration.kind == "type" and bool(declaration.attrs.get("capability"))
             and {f.value for f in declaration.children} == HOST_LEAVES)
 # For a local of type Arena the IR has direct operations: buffer.reserve is arena_reserve there.
-ARENA_FORMS = {"buffer.reserve": "arena_reserve", "byte_builder_with_capacity": "byte_builder_with_capacity_in"}
+ARENA_FORMS = {"buffer.reserve": "arena_reserve", "byte_builder.with_capacity": "byte_builder.with_capacity_in"}
 ARENA_INTRINSICS = {"arena", "arena_from_slice", "arena_from_address", "arena_remaining", "arena_reset"} | set(ARENA_FORMS.values())
 BUFFER_INDEXED_MUTATION_INTRINSICS = {"buffer.replace", "buffer.swap_remove", "buffer.swap"}
 BUFFER_MUTATION_INTRINSICS = {"buffer.push", "buffer.pop", "buffer.grow", "buffer.append", "buffer.extend", "buffer.truncate"} | BUFFER_INDEXED_MUTATION_INTRINSICS
-# buffer.f operations, spelled qualified at the call site like int.f.
+# buffer.f and byte_builder.f operations, spelled qualified at the call site like int.f.
 BUFFER_INTRINSICS = frozenset(BUFFER_MUTATION_INTRINSICS | {"buffer.capacity", "buffer.fill", "buffer.reserve"})
-BYTE_BUILDER_MUTATION_INTRINSICS = {"byte_builder_reserve", "byte_builder_append_slice", "byte_builder_clear"}
-BYTE_BUILDER_INSPECTION_INTRINSICS = {"byte_builder_len", "byte_builder_capacity"}
+BYTE_BUILDER_MUTATION_INTRINSICS = {"byte_builder.reserve", "byte_builder.append_slice", "byte_builder.clear"}
+BYTE_BUILDER_INSPECTION_INTRINSICS = {"byte_builder.len", "byte_builder.capacity"}
 BYTE_BUILDER_INTRINSICS = BYTE_BUILDER_MUTATION_INTRINSICS | BYTE_BUILDER_INSPECTION_INTRINSICS | {
-    "byte_builder_with_capacity", "byte_builder_into_bytes",
+    "byte_builder.with_capacity", "byte_builder.into_bytes",
 }
 # base:int and base:float operations, spelled qualified at the call site.
 INT_BINARY_INTRINSICS = frozenset({"int.wrapping_add", "int.wrapping_sub", "int.wrapping_mul", "int.rotate_left", "int.rotate_right",
@@ -2256,7 +2256,8 @@ class Parser:
             if text == "." and 14 >= minimum:
                 self.take(); name = self.ident()
                 qualified = f"{n.value}.{name.text}" if n.kind == "name" else ""
-                if (qualified in NUMERIC_INTRINSICS or qualified in BUFFER_INTRINSICS) and tokens[self.pos].text == "(":
+                if ((qualified in NUMERIC_INTRINSICS or qualified in BUFFER_INTRINSICS or qualified in BYTE_BUILDER_INTRINSICS)
+                        and tokens[self.pos].text == "("):
                     n = Node("name", name, qualified); continue
                 if tokens[self.pos].text == "{" and record and name.text[:1].isupper() and enum_path(n):
                     # Enum.Variant { ... }: a constructor call on the variant's record,
@@ -4837,7 +4838,7 @@ class Checker(ViewTypes):
     def allocating_call(self, name, args, n):
         """The calls of ALLOCATOR_FORMS: fresh storage from a named allocator."""
         form, at = _ALLOCATING_CALLS[name], ALLOCATOR_POSITIONS[name]
-        arity = 2 if name in {"clone", "byte_builder_with_capacity"} else 3
+        arity = 2 if name in {"clone", "byte_builder.with_capacity"} else 3
         if len(args) != arity:
             named = any(arg.kind == "prefix" and arg.value == "mut" for arg in args)
             self.fail("E108", f"{name} expects {arity} arguments" if named else f"{name} names no allocator", n,
@@ -4866,7 +4867,7 @@ class Checker(ViewTypes):
             return Ty("error", ty)
         count = args[at + 1]
         self.check_as(Ty("usize"), count)
-        if name == "byte_builder_with_capacity": return Ty("error", BYTE_BUILDER)
+        if name == "byte_builder.with_capacity": return Ty("error", BYTE_BUILDER)
         if name == "buffer.fill":
             element = self.expr(args[2])
             if self.buffer_element_kind(element, site=args[2]) not in {"copy", "dependent"}:
@@ -5668,7 +5669,7 @@ class Checker(ViewTypes):
         shown = ", ".join(self.type_display(v) if isinstance(v, Ty) else str(v) for v in (mapping[p.value] for p in params if p.attrs["comptime"]))
         self.inferred_calls.append((n.token, f"{self.function_display(name)}({shown}, ...)"))
     def byte_builder_call(self, name, args, node):
-        arity = 2 if name in {"byte_builder_reserve", "byte_builder_append_slice"} else 1
+        arity = 2 if name in {"byte_builder.reserve", "byte_builder.append_slice"} else 1
         if len(args) != arity:
             self.fail("E108", f"{name} expects {arity} argument{'s' if arity != 1 else ''}", node)
         usize = Ty("usize")
@@ -5677,18 +5678,35 @@ class Checker(ViewTypes):
             if target.kind != "prefix" or target.value != "mut":
                 self.fail("E111", f"{name} requires an explicit mut ByteBuilder argument", target)
             place = target.children[0]
-            self.expect_type(BYTE_BUILDER, self.expr(place), place)
-            self.mutable(place)
-            if name == "byte_builder_clear":
+            ty = self.expr(place, projection_base=True)
+            self.check_projection(place, ty, owning_ok=True)
+            self.expect_type(BYTE_BUILDER, ty, place)
+            self.mutable(place, owning_ok=True)
+            if self.argument_field_path(place): place.attrs["field_place"] = True
+            if name == "byte_builder.clear":
                 return VOID
             argument = args[1]
-            if name == "byte_builder_append_slice":
+            if name == "byte_builder.append_slice":
                 self.expect_type(Ty("slice", Ty("u8")), self.expr(argument, readonly_slice=True), argument)
+                # As for any call: the slice may not read the place the builder is lent from.
+                root, path = self.root(place), self.argument_field_path(place)
+                for r in self.report_order(argument, self.shared_roots(argument)):
+                    own = self.argument_field_path(argument) if r == self.root(argument) else ()
+                    if r == root and not self.paths_disjoint(own, path):
+                        self.fail("E112", f"Overlapping access to {r!r} in call to {name}", argument,
+                                  "Make an explicit value copy before the call.")
             else:
                 self.check_as(usize, argument)
                 self.mark_settled_read(argument, usize, self.shared_roots(place))
             return Ty("error", VOID)
         readonly = name in BYTE_BUILDER_INSPECTION_INTRINSICS
+        if readonly and target.kind == "prefix" and target.value == "mut":
+            # len(mut b) and capacity(mut b) read through a mutable place; the read needs no more.
+            place = target.children[0]
+            self.expect_type(BYTE_BUILDER, self.expr(place, projection_base=True), place)
+            self.mutable(place, owning_ok=True)
+            node.children[node.children.index(target)] = place
+            return usize
         self.expect_type(BYTE_BUILDER, self.expr(target, projection_base=readonly), target)
         return usize if readonly else Ty("buffer", Ty("u8"))
 

@@ -276,7 +276,7 @@ class Ownership:
                 self.protected |= self.roots(place)
                 for index, operand in enumerate(args[1:], 1):
                     self.expr(operand, consume=(name, index) in {("buffer.push", 1), ("buffer.replace", 2)})
-            elif name == "byte_builder_into_bytes":
+            elif name == "byte_builder.into_bytes":
                 self.expr(args[0], consume=True)
             else:
                 for a in expression_children(n):

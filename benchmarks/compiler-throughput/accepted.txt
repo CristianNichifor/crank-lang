@@ -5,3 +5,5 @@
 # adds here, and prints them in its report. Blank lines and lines starting with
 # # are ignored.
 # Add lines in the pull request that needs them; clear them after it merges.
+3% [imports check] fewer core lines: byte_builder wrappers removed, total instructions fall 2.2-3.0%
+3% [imports emit-c] fewer core lines: byte_builder wrappers removed, total instructions fall 2.2-3.0%
