@@ -45,14 +45,14 @@ Chosen: `impl Equal for Point from fields`, one impl per line: still an
 `impl` (same grep, coherence rules); `from` is contextual, not a keyword.
 
 **Trait names in full words (owner: "What is Eq?").** `Eq` becomes
-`Equal` (`Equal.equal(a, b)`), `Ord` becomes `Order` (`Order.less(a, b)`,
+`Equal` (`Equal.equal(a, b)`), `Ord` becomes `Ordered` (`Ordered.less(a, b)`,
 today `Ord` in core/sort.crk), `Hash` stays (already a word; `Hashable`
 read no better), `Debug` becomes `Describe`. `Iter`/`IterMut`
 (base/iter.crk) follow the same rule; candidate `Iterate`/`IterateMut`,
 read-tested before the rename. No compatibility before 1.0: old names deleted.
 
 - **Derivable set (closed), all in declaration order:** `Equal`, `Hash`
-  (hasher of docs/design/keyed-hash.md), `Order` (lexicographic; requires
+  (hasher of docs/design/keyed-hash.md), `Ordered` (lexicographic; requires
   `Equal`, E229), `Describe` (docs/design/text-format-design.md 4.3).
   `Display` is **not** derivable: it is stable output a person writes. Enums derive by tag first, then payload.
 - **Not a macro.** The compiler builds the body as ordinary IR from the
@@ -68,7 +68,7 @@ read-tested before the rename. No compatibility before 1.0: old names deleted.
   missing impl is a compile error naming the type. Scalars, slices of
   scalars and text keep their built-in `==`. This gives `from fields` its
   first users (map keys, sorting, every existing record comparison).
-- **Placement.** `Equal`, `Hash`, `Order` (from `core:sort`) in `base:`;
+- **Placement.** `Equal`, `Hash`, `Ordered` (from `core:sort`) in `base:`;
   `Describe` in `core:format`.
 
 **Cost.** Zero when unused. A derived `Equal` emits the same instructions
@@ -80,7 +80,7 @@ by a three-field record against its hand-written twin, equal counts.
 gives better errors and can open later without breaking anything.
 
 **Open questions for the owner.**
-1. Closed list `Equal, Hash, Order, Describe`? *Recommended: yes; `Default`
+1. Closed list `Equal, Hash, Ordered, Describe`? *Recommended: yes; `Default`
    added only when a program needs it.*
 2. `Describe` or keep `Debug`? Readers named neither's purpose (read test).
    *Recommended: `Describe`, the word for what it does.*
@@ -231,7 +231,7 @@ each with differential tests against native `--threads` results.
 
 ## Order
 
-1. Full-word trait names, then `from fields` impls (Equal, Hash, Order, Describe)
+1. Full-word trait names, then `from fields` impls (Equal, Hash, Ordered, Describe)
    with the one `==` rule: needed by `core:` maps and sorting.
 2. Unsafe contract P1-P5 into SPEC.md: text and fixtures, no codegen change.
 3. `ref dyn`, once a `core:` user is chosen.
