@@ -1,0 +1,9 @@
+// expect: E223
+// A record that holds a host stream, which has a position, does not meet a task.Shareable bound.
+import "core:host"
+import "base:task"
+
+type Log { out: host.Stream, n: i32 }
+fn share(comptime T: Type, value: ref T) -> i32 where T: task.Shareable { return 1 }
+fn go(log: ref Log) -> i32 { return share(log) }
+fn main() { print(1) }
