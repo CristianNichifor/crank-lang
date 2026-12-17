@@ -790,7 +790,8 @@ def run_command(folders):
                 wasm_manifest = build(wasm_checker,wasm_folder,target="wasm",memory_limit=args.memory_limit)[1] if separate else manifest
             if args.command=="run":
                 cmd=[str(folder/"program")] if selected=="native" else ["node",str(ROOT/"runtime/js/wasm-call.mjs"),str(folder),"__run"]
-                status = subprocess.run([*cmd,*program_args],timeout=30,preexec_fn=no_core_dump).returncode
+                status = subprocess.run([*cmd,*program_args],timeout=30,
+                                        preexec_fn=no_core_dump if os.name == "posix" else None).returncode
                 # A native trap ends the program by a signal; the command answers 1, as for the interpreter and Wasm.
                 return 1 if status < 0 else status
             # Under --json the lines of the compiled backends join the interpreter's result instead of the terminal.

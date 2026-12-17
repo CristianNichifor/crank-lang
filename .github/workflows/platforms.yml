@@ -1,0 +1,70 @@
+name: platforms
+# Builds and tests Crank on macOS and Windows, beside the Linux correctness
+# jobs. Not a required check: docs/guides/ci.md lists what cannot run there yet.
+on:
+  push: { branches: [dev] }
+  pull_request:
+  workflow_dispatch:
+permissions: { contents: read }
+concurrency:
+  group: platforms-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  platform:
+    name: ${{ matrix.part }} (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+        part: [units, corpus]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    env:
+      PYTHONUNBUFFERED: '1'
+      PYTHONDONTWRITEBYTECODE: '1'
+      PYTHONUTF8: '1'
+      UNI_UNIT_TEST_TIMEOUT_SECONDS: '1800'
+      HOMEBREW_NO_INSTALL_CLEANUP: '1'
+      HOMEBREW_NO_ENV_HINTS: '1'
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@83679a892e2d95755f2dac6acb0bfd1e9ac5d548 # v6.1.0
+        with:
+          python-version: '3.14.0'
+      - uses: actions/setup-node@395ad3262231945c25e8478fd5baf05154b1d79f # v6.1.0
+        with:
+          node-version: '24.11.1'
+          package-manager-cache: false
+      # Apple Clang has no wasm32 target or wasm-ld; Homebrew LLVM has both.
+      - name: Install LLVM (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          brew install --quiet llvm lld
+          echo "$(brew --prefix llvm)/bin" >> "$GITHUB_PATH"
+          echo "$(brew --prefix lld)/bin" >> "$GITHUB_PATH"
+      # The Windows image ships LLVM with clang, wasm-ld and lld-link.
+      - name: Use the preinstalled LLVM (Windows)
+        if: runner.os == 'Windows'
+        run: echo 'C:\Program Files\LLVM\bin' >> "$GITHUB_PATH"
+      - name: Show the tools
+        run: |
+          clang --version
+          wasm-ld --version
+          node --version
+          python --version
+      - name: Install the test runner
+        if: matrix.part == 'units'
+        run: >-
+          python -m pip install --require-hashes --only-binary=:all: -r scripts/ci_platform_requirements.txt
+      # -rs prints every skip with its reason; platform gaps are listed at the end.
+      - name: Unit tests
+        if: matrix.part == 'units'
+        run: python -m pytest -n auto -q -rs -p no:cacheprovider tests
+      - name: crank test over the pass corpus
+        if: matrix.part == 'corpus'
+        run: python scripts/ci_platform_corpus.py

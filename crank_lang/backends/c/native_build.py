@@ -200,9 +200,10 @@ def release_thinlto_linker():
 
     Detected once per process: every release build asks, and the answer does
     not change while the compiler runs. Tests that patch PATH call
-    `release_thinlto_linker.cache_clear()`.
+    `release_thinlto_linker.cache_clear()`. ld.lld links ELF only, so a
+    macOS or Windows build keeps its own linker.
     """
-    return shutil.which("ld.lld")
+    return shutil.which("ld.lld") if elf_host() else None
 
 
 def resolve_native_lto(mode, *, optimize, target):

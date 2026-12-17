@@ -119,6 +119,41 @@ Wasmtime 51.0.0 is installed using the two Linux wheel SHA-256 hashes in
 `scripts/ci_requirements.txt`; pip must refuse source builds or unmatched wheels.
 [Wasmtime release metadata](https://pypi.org/pypi/wasmtime/51.0.0/json)
 
+## macOS and Windows
+
+`.github/workflows/platforms.yml` builds and tests Crank on the free
+GitHub-hosted `macos-latest` and `windows-latest` runners, on every pull
+request and push to `dev`. It is four jobs, two per OS, well inside the free
+job limits (macOS allows five at once):
+
+- `units (OS)`: the unit suite through pytest-xdist on all runner cores
+  (`python -m pytest -n auto -rs tests`); pytest and its plugins come from
+  `scripts/ci_platform_requirements.txt`, hash-pinned.
+- `corpus (OS)`: `scripts/ci_platform_corpus.py` runs `crank test FILE` over
+  every `tests/pass` file that has tests, with `--backend all` and
+  `--backend direct-wasm` (Linux: 350 runs, about 4 minutes on 14 cores).
+
+Both use bash on Windows too. macOS takes LLVM and lld from Homebrew, since
+Apple Clang has no wasm32 target or wasm-ld; Windows uses the LLVM the image
+ships in `C:\Program Files\LLVM\bin`, whose Clang targets MSVC. These jobs
+are not required checks.
+
+What cannot run there yet is skipped by name, with its reason, and counted at
+the end of the run: `PLATFORM_GAPS` in `tests/conftest.py` for the unit
+suite and `GAPS` in `scripts/ci_platform_corpus.py` for the corpus. Known
+gaps on Windows:
+
+- `crank test --backend native` runs each test in a forked child
+  (`crank_lang/tooling/run_tests.py` `run_native`) and loads `module.so`
+  with `ctypes.CDLL(None)`: no fork on Windows. The corpus skips native there.
+- Five test files import the POSIX `resource` module, one forks
+  (`test_checked_mul64_differential.py`) and one test sets `preexec_fn`.
+- The C runtime has no Windows forms of `core:process` (`posix_spawn`,
+  `runtime/c/c_process_runtime.h`), the stack watch (Linux only) or the
+  native thread pool (pthreads, off by default).
+
+Remove an entry in the same change that makes it pass.
+
 ## Local checks
 
 The full serial command remains:
