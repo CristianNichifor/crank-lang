@@ -1,0 +1,258 @@
+# Quick reference for coding agents
+
+A short, tested sheet of current Crank syntax for coding agents and outside
+tools. [SPEC.md](../../SPEC.md) is the authority; this page only collects the
+forms that are most often guessed wrong. Every `crk test` block below runs
+in CI through `./crank test docs --docs`.
+
+## Files, modules and calls
+
+- Source files end in `.crk`. Comments are `//`; `///` comments are docs.
+- A bundled module is imported whole and used through its namespace:
+  `import "core:text"` then `text.from_bytes(b)` and the type `text.Text`.
+  `import "base:mem"` gives `mem.Error`. Selecting from a bundled module is E203.
+- A project file is imported by selection: `import shapes.{area, Point}`.
+- `pub` makes a declaration importable; `export` is for functions (entry points,
+  C exports) and allocator descriptors.
+- Every call is a plain or qualified function call, `f(x)` or `module.f(x)`.
+  There are no methods: `x.f(y)` is E295 and a trait method is called as
+  `Trait.method(x, y)` (E228).
+- Records are `type Name { field: T }`, values `Name { field: value }`; a
+  record field that owns storage is moved in with `field: move value`.
+- Assignment is a statement. `let` binds an immutable value, `mut` a mutable one.
+  `if` and `match` are statements, never values.
+
+## Functions, errors, `fail`, `try` and `catch`
+
+An error type is always a declared `error` enum: `E!T` is a `T` or an `E`.
+A bare `!T` and `fail "text"` are E316.
+
+```crk test
+error ParseError { Empty = "empty input", Digit = "not a digit" }
+
+fn digit(byte: u8) -> ParseError!u32 {
+    if byte < '0' or byte > '9' { fail ParseError.Digit }
+    return (byte - '0') as u32
+}
+
+fn parse(bytes: []u8) -> ParseError!u32 {
+    if bytes.len == 0 { fail ParseError.Empty }
+    mut total: u32 = 0
+    for byte in bytes { total = total * 10 + try digit(byte) }
+    return total
+}
+
+fn checked(bytes: []u8) -> ParseError!u32 {
+    let value = parse(bytes) catch |why| {
+        print("failed:", error_name(why))
+        fail why
+    }
+    return value
+}
+
+test "typed errors" {
+    assert_eq(try parse(view("42")), 42)
+    assert_eq(parse(view("4x")) catch 0, 0)
+    assert_eq(checked(view("")) catch 7, 7)
+}
+```
+
+- `fail E.Variant` leaves the function with that error after the same cleanup
+  as `return`. `try` propagates; `expr catch fallback` and
+  `expr catch |e| { ... }` handle. An ignored error value is rejected.
+- A function returning `E!void` succeeds at its closing brace.
+- `error Load { include mem.Error, include fs.Error, BadHeader = "bad header" }`
+  combines enums, so `try` of either kind is accepted in a `Load!T` function.
+- Running out of memory is `mem.Error.OutOfMemory` of `base:mem`; every
+  allocating call is fallible and needs `try`.
+
+## Generics and `comptime`
+
+Generic data takes `comptime` type parameters in parentheses, and is applied
+the same way: `Pool(T)`, `Buffer(u8)`, `Pair(i32)`. A call passes every
+`comptime` argument or none; with none they are inferred from the other arguments.
+
+```crk test
+type Pair(comptime T: Type) { left: T, right: T }
+
+fn swapped(comptime T: Type, pair: Pair(T)) -> Pair(T) {
+    return Pair(T) { left: pair.right, right: pair.left }
+}
+
+test "comptime arguments" {
+    let pair = Pair(i32) { left: 1, right: 2 }
+    assert_eq(swapped(i32, pair).left, 2)
+    assert_eq(swapped(pair).right, 1)
+}
+```
+
+Bounds use `where`: `fn f(comptime T: Type, x: T) where T: Eq`. Traits are
+`trait Name { fn m(self: ref Self) -> R }` and `impl Name for Type { ... }`;
+dispatch is static.
+
+## Parameters: `ref`, `mut`, `move`
+
+The mode is written on the parameter and again at the call site.
+
+```crk test
+type Counter { hits: i32 }
+
+fn bump(counter: mut Counter, by: i32) { counter.hits += by }
+fn hits(counter: ref Counter) -> i32 { return counter.hits }
+
+test "modes at the call site" {
+    mut counter = Counter { hits: 0 }
+    bump(mut counter, 2)
+    assert_eq(hits(ref counter), 2)
+}
+```
+
+An owner (a `Buffer`, a record that holds one, a token) is moved with
+`move value`; a second use after a move is E160. A function may return a
+borrow of a `ref` parameter, such as `fn payload(e: ref Entry) -> []u8`.
+
+## Closures and `ref fn`
+
+A closure literal is `fn [captures](params) -> R { body }`, captures being
+`copy x`, `ref x` or `mut x`. It is only an argument to a `ref fn` parameter,
+which borrows the callable for the call; types it leaves out come from that
+parameter. `own fn` values escape and are made with `try closure_in(mut arena, literal)`.
+
+```crk test
+fn count_if(items: []i32, keep: ref fn(i32) -> bool) -> i32 {
+    mut count = 0
+    for x in items {
+        if keep(x) { count += 1 }
+    }
+    return count
+}
+
+test "ref fn" {
+    let values = [4]i32 { 1, 5, 2, 8 }
+    let limit = 3
+    assert_eq(count_if(view(values), fn [copy limit](x) { return x > limit }), 2)
+}
+```
+
+## Buffers, arenas and explicit allocators
+
+There is no implicit allocator. Allocating calls take one as `mut`:
+`system_allocator()`, an `Arena` or a forwarded `Allocator`.
+
+```crk test
+import "base:mem"
+
+error Error { include mem.ArenaError, include mem.Error }
+
+fn squares(space: mut Arena, n: u32) -> Error!Buffer(u32) {
+    mut out = try buffer_reserve(u32, mut space, n as usize)
+    for i in 0..n { try buffer_push(mut out, i * i) }
+    return move out
+}
+
+test "arena buffer" {
+    mut heap = system_allocator()
+    mut space = try arena(mut heap, 256)
+    let values = try squares(mut space, 4)
+    assert_eq(values[3], 9)
+    let part: []u32 = view(values)[1..3]
+    assert_eq(part.len, 2)
+}
+```
+
+A test fails when it ends with more live allocations than it began with.
+
+## Cleanup: `defer`, `Drop`, `MustConsume`
+
+- `defer call(...)` runs at block exit, error exits included.
+- `impl drop.Drop for T { fn drop(self: mut Self) { ... } }` (after
+  `import "base:drop"`) runs once when the value is destroyed; it cannot fail.
+- `impl drop.MustConsume for T {}` makes leaving a value unconsumed E331. It
+  is ended by a consuming function: `try close(move f)`.
+
+## Capabilities and `main`
+
+`main` takes `()` or `(host: Host)`. The `Host` is the only authority to the
+OS: `with IO = stdio(host) { ... }` binds the standard streams for functions
+declared `using IO`. `host.files` is a `DirCap` for the working directory;
+files opened through `core:dir` are `FileCap`s, which are `MustConsume`
+(`defer fs.discard(move file)` right after opening, or `try fs.close(move file)`).
+
+```crk test
+import "core:io"
+
+fn main(host: Host) -> io.Error!void {
+    with IO = stdio(host) {
+        try io.write_all(view("hello\n"))
+    }
+}
+```
+
+```text
+hello
+```
+
+## Tasks
+
+```crk test
+fn double(n: i32) -> i32 { return 2 * n }
+
+fn total() -> task.Error!i32 {
+    mut sum = 0
+    try task_scope tasks = task.scope(task.sequential(), task.Policy.fail_fast) {
+        let a = try spawn tasks, double(2)
+        let b = try spawn tasks, double(3)
+        sum = try task.join(move a) + try task.join(move b)
+    }
+    return sum
+}
+
+test "structured tasks" { assert_eq(try total(), 10) }
+```
+
+`task.parallel(host)` borrows the `Host` and runs tasks on threads in a native
+build with `--threads N`.
+
+## Tests and traps
+
+```crk test
+fn at(values: []i32, index: usize) -> i32 { return values[index] }
+
+test "plain test" { assert(1 + 1 == 2) }
+
+test "out of bounds traps" traps R004 {
+    let values = [2]i32 { 1, 2 }
+    print(at(view(values), 5))
+}
+```
+
+`crank test FILE` runs the `test` blocks; `--backend all` runs the
+interpreter, native C, Clang Wasm and Direct Wasm. In a test, use `assert`,
+not `fail`.
+
+## `unsafe` and C
+
+Raw pointers (`base:ptr`) and calls to `extern "C" fn` declarations need a
+lexical `unsafe { ... }` block. Where `crank.toml` has a `[permissions]` table,
+the library needs `unsafe` and `extern` there. See [c-interop.md](c-interop.md).
+
+## Not Crank
+
+| Wrong guess | Crank |
+| --- | --- |
+| `Vec<T>`, `Name[T]`, `Name<T>` | `Buffer(T)`, `Pool(T)`, `Name(T)` |
+| `Result<T, E>`, `!T`, `anyerror!T` | `E!T` with a declared `error E { ... }` |
+| `return Err(x)`, `throw`, `fail "text"` | `fail E.Variant` |
+| `x?`, `try!(x)` | `try x` |
+| `x.method(y)`, `impl T { fn m(&self) }` | `module.f(x, y)`, `Trait.m(x, y)` |
+| `&x`, `&mut x` | `ref x`, `mut x` at both ends |
+| `let mut x`, `var x` | `mut x = ...` |
+| `@attribute`, `#[derive]`, `@import` | none; `import "core:text"` |
+| `use std::...`, `import { a } from` | `import "core:name"`, `import file.{a}` |
+| `\|x\| x + 1` closures | `fn [copy y](x) { return x + y }` to a `ref fn` |
+| `String`, `&str` for bytes | `[]u8`, `text.Text`, `Buffer(u8)` |
+| global allocator, `new`, `Box::new` | an explicit `mut` allocator argument |
+| `async`/`await`, `go f()` | `try task_scope`, `spawn`, `task.join` |
+| `let y = if c { a } else { b }` | assign in each branch |
+| `panic!`, `unreachable!` | `assert(...)`, a trap |
+| "Crank uses LLVM" | Crank emits C (built by Clang), Clang Wasm and Direct Wasm, plus an interpreter |
