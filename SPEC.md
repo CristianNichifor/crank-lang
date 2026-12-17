@@ -150,7 +150,7 @@ unsigned; `usize` has 64 bits on every target. All follow the same rules:
   `0xCBF43926 as u32` is that number and `300 as u8` is E103.
 - `~x` flips every bit of an integer: `~x` is `-1 - x` for a signed type and the highest
   value minus `x` for an unsigned one, so `~0 as u32` is 4294967295.
-- A shift count has the type of the value and must be below its width (R005).
+- A shift count has the type of the value and must be below its width (R007).
   `<<` traps integer_overflow when the result does not fit; `>>` keeps the sign of a signed value.
 - Constants compute in the same width (E706), `match` is complete when its arms
   cover the range of the type, and any integer type may index (a negative index
@@ -166,11 +166,11 @@ of the operands, which must agree (E103), and N its width in bits.
 | Function | Result | Trap |
 | --- | --- | --- |
 | `int.wrapping_add`, `_sub`, `_mul(a, b)` | the low N bits of the exact result | never |
-| `int.wrapping_shift_left(a, count)` | `a << count`, dropping the bits shifted out | R005 unless `0 <= count < N` |
+| `int.wrapping_shift_left(a, count)` | `a << count`, dropping the bits shifted out | R007 unless `0 <= count < N` |
 | `int.saturating_add`, `_sub`, `_mul(a, b)` | the exact result, clamped to the range of `T` | never |
 | `int.checked_add`, `_sub`, `_mul(a, b)` | `number.Error!T`, failing with `Overflow` | never |
 | `int.floor_div`, `int.floor_rem(a, b)` | rounds down; the remainder has the sign of `b` | R005 for `b == 0`; R002 for the lowest value `floor_div` -1 |
-| `int.rotate_left`, `int.rotate_right(a, count)` | rotation of the N bits | R005 unless `0 <= count < N` |
+| `int.rotate_left`, `int.rotate_right(a, count)` | rotation of the N bits | R007 unless `0 <= count < N` |
 | `int.count_ones`, `int.leading_zeros`, `int.trailing_zeros(a)` | a count as a `T`; N zeros for `a == 0` | never |
 | `int.byte_swap(a)` | the bytes reversed; E380 for `i8` and `u8` | never |
 | `int.truncate(To, a)` | the low bits of `a` as a `To` | never |
@@ -2237,8 +2237,9 @@ every backend reports:
 |---|---|---|
 | `integer_overflow` | R002 | an integer result or conversion outside its type |
 | `index_out_of_bounds` | R004 | an index or range outside its storage |
-| `invalid_operand` | R005 | division by zero or a shift count outside the width |
+| `division_by_zero` | R005 | an integer division or remainder by zero |
 | `wrong_variant` | R006 | an enum payload read under another variant |
+| `invalid_shift` | R007 | a shift or rotate count outside the width |
 | `assertion_failed` | R010 | a failed `assert` or `assert_equal` |
 | `stack_overflow` | R011 | the call stack is exhausted |
 | `invalid_pointer` | R030 | an access through a pointer with no allocation |

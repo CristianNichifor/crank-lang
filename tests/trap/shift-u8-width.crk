@@ -1,2 +1,2 @@
-// expect: R005
+// expect: R007
 fn main() { let value: u8 = 0 print(value << 8) }

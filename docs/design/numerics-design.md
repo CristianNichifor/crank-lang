@@ -495,7 +495,7 @@ records it. The block is full: an eleventh error needs a new assignment.
 | E389 | vector in an `extern` or export signature |
 | W380 | not used: the bare spellings went without a warning |
 
-Runtime faults reuse R002 (range) and R005 (division, shift); none are added.
+Runtime faults reuse R002 (range) and R005 (division); shifts report R007.
 
 ## 14. Open questions for the owner
 

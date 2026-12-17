@@ -283,6 +283,6 @@ test "the mean is rounded to tenths" {
     assert_equal(mean_tenths(200, 3), 667)
 }
 
-test "there is no mean of nothing" traps invalid_operand {
+test "there is no mean of nothing" traps division_by_zero {
     let mean = mean_tenths(0, 0)
 }

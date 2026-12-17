@@ -33,7 +33,7 @@ def values(ty, bits, count):
 def expected(ty, op, x, count):
     bits = TYPES[ty]
     if not 0 <= count < bits:
-        return 'R005'
+        return 'R007'
     value = x >> count if op == '>>' else x * (1 << count)
     signed = ty.startswith('i')
     if not (-(1 << (bits - 1)) if signed else 0) <= value < (1 << (bits - int(signed))):
@@ -111,8 +111,8 @@ class LiteralShiftTests(unittest.TestCase):
                 return lanes[1] << 7
             }
         """
-        vectors = [('checked', [-1], 42), ('checked', [0], 'R005'),
-                   ('negative', [0], 'R005'), ('negative', [-1], 21),
+        vectors = [('checked', [-1], 42), ('checked', [0], 'R007'),
+                   ('negative', [0], 'R007'), ('negative', [-1], 21),
                    ('effects', [-3], -11), ('effects', [0], 0), ('effects', [4], 14),
                    ('narrow', [1], 128), ('narrow', [2], 'R002')]
         self.compare(self.checked(source), vectors * 2)

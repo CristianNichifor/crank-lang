@@ -162,7 +162,7 @@ class NumericIntrinsicTests(unittest.TestCase):
                 value = vm.invoke(fn, {p.value: Cell(a) for p, a in zip(fn.attrs['params'], args, strict=True)})
                 cls.wanted.append(value)
             except Fault as fault:
-                assert fault.diagnostic.code in {'R002', 'R005'}, fault.diagnostic.code
+                assert fault.diagnostic.code in {'R002', 'R005', 'R007'}, fault.diagnostic.code
                 cls.wanted.append('trap')
 
     def test_interpreter_matches_the_reference_model(self):

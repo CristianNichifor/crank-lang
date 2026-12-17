@@ -119,7 +119,7 @@ for (const [name, values, second] of plan) {
     try { out.push(call(a, b)); }
     catch (error) {
       // A stack overflow or a wild access is also a RuntimeError, but not a right answer.
-      if (!/error\[R00[235]\]|^(unreachable|divide by zero|remainder by zero)$/.test(error.message)) throw error;
+      if (!/error\[R00[2357]\]|^(unreachable|divide by zero|remainder by zero)$/.test(error.message)) throw error;
       out.push(1 << 30);
       // A trap does not unwind the shadow stack: start again long before it is used up.
       if (++traps % 256 === 0) { ({exports} = await instantiate(module, () => {})); call = exports[manifest[name].symbol]; }
@@ -197,7 +197,7 @@ class SmallIntegerTests(unittest.TestCase):
         def run(step, *operands):
             try: return int(step(*operands))
             except Fault as fault:
-                if fault.diagnostic.code not in ("R002", "R005"): raise
+                if fault.diagnostic.code not in ("R002", "R005", "R007"): raise
                 return TRAP
         for name, (values, others, rows) in self.plan.items():
             fn = typed.functions[name]

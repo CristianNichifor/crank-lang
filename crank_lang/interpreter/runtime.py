@@ -1103,7 +1103,7 @@ class Interpreter:
             if not 0 <= b < bits:
                 if "raw_access_trap" in n.attrs:
                     raise Fault(n.attrs["raw_access_trap"], RAW_ACCESS_TRAPS[n.attrs["raw_access_trap"]], n.token)
-                raise Fault("R005", f"Shift amount must be in 0..{bits - 1}", n.token)
+                raise Fault("R007", f"Shift amount must be in 0..{bits - 1}", n.token)
         if op == "+": return a + b
         if op == "-": return a - b
         if op == "*": return a * b
@@ -1281,11 +1281,11 @@ class Interpreter:
         else:
             b = values[1]
             if name in {"int.rotate_left", "int.rotate_right"}:
-                if not 0 <= b < bits: raise Fault("R005", f"Rotate count {b} is outside 0..{bits - 1}", n.token)
+                if not 0 <= b < bits: raise Fault("R007", f"Rotate count {b} is outside 0..{bits - 1}", n.token)
                 count = b if name == "int.rotate_left" else (bits - b) % bits
                 result = ((raw << count) | (raw >> (bits - count))) & mask
             elif name == "int.wrapping_shift_left":
-                if not 0 <= b < bits: raise Fault("R005", f"Shift amount must be in 0..{bits - 1}", n.token)
+                if not 0 <= b < bits: raise Fault("R007", f"Shift amount must be in 0..{bits - 1}", n.token)
                 result = (raw << b) & mask
             else:
                 a = values[0]

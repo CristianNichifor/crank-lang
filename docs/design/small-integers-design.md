@@ -18,7 +18,7 @@ lists of section 3; it was thrown away. **estimate** means not measured.
 | C records | A `u16` field of an `extern "C" type` can be declared but not used: `len: 513` is E103, `513 as u16` is E102, `p.len as i32` is E103 | probe; crank_lang/frontend/c_interop.py:23 |
 | **Bug** | `p.len == q.len` on such a field passes the checker, then stops with the internal error I001 | probe |
 | Width | `u8` 200 + 100 traps integer_overflow. There is no promotion to `i32`, and `u8 + i32` is E103 | probe; crank_lang/backends/shared/backend_ops.py:122-143 |
-| Shifts | The count has the type of the left side and must be in 0..7 for `u8` (R005) | probe; crank_lang/backends/shared/backend_ops.py:140 |
+| Shifts | The count has the type of the left side and must be in 0..7 for `u8` (R007) | probe; crank_lang/backends/shared/backend_ops.py:140 |
 | Casts | `as` keeps the value or traps integer_overflow; `-1 as u64` traps | probe; crank_lang/backends/shared/backend_ops.py:147-165 |
 | Wrapping | Bare `wrapping_add` takes every integer, bare `wrapping_mul` only `u64`; `base:wrapping` has only `sum` | probe; crank_lang/frontend/frontend.py:259, 4563-4575; base/wrapping.crk |
 | `int.*` | Only `i32 i64 u32 u64`; `u8` and `usize` are E380. SPEC.md does not mention `int.*` at all | probe; crank_lang/frontend/frontend.py:347 |
@@ -112,7 +112,7 @@ let bits = int.truncate(u16, sample)    // i16 -1 gives 65535
 ```
 
 **S4. Shifts.** The count has the type of the value and must be in 0..7 or
-0..15, else R005. `<<` traps when a bit is lost; `>>` keeps the sign for `i8` and
+0..15, else R007. `<<` traps when a bit is lost; `>>` keeps the sign for `i8` and
 `i16`. Constants use the same width (E706).
 
 **S5. Comparison** needs equal types, signed for `i8` and `i16`.
