@@ -720,9 +720,9 @@ class TaskPropertyTest(unittest.TestCase):
         done = uni("test", ROOT / "tests" / "pass" / "task-property-bounds.crk", "--backend", "all")
         self.assertEqual(done.stdout.count("1/1 tests passed"), 4, done.stdout)
         reject = ROOT / "tests" / "reject"
-        expected = {"task-givable-bound": "E223]: Handle is not task.Givable: field p is a C pointer",
-                    "task-shareable-bound": "E223]: Log is not task.Shareable: field out is Stream, which has a position",
-                    "task-givable-hand-written": "E237]: task.Givable is derived by the compiler from the fields of Handle",
+        expected = {"givable-bound": "E223]: Handle is not task.Givable: field p is a C pointer",
+                    "shareable-bound": "E223]: Log is not task.Shareable: field out is Stream, which has a position",
+                    "givable-hand-written": "E237]: task.Givable is derived by the compiler from the fields of Handle",
                     "spawn-context-lent": "E304]: A context value is not task.Givable",
                     "spawn-view-of-temporary": "E304]: This value is not task.Givable",
                     "spawn-c-slice": "E304]: A slice from c.slice_from is not task.Givable"}
