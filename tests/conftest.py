@@ -1,6 +1,8 @@
 """pytest loads this before the tests. Other entry points start them through conformance.command."""
+import os
 from pathlib import Path
 import sys
+import tempfile
 
 import pytest
 
@@ -9,6 +11,12 @@ sys.path.insert(0, str(ROOT))
 from tools.checks.conformance import no_core_dump
 
 no_core_dump()
+
+# The macOS temporary folder /var/folders is reached through the symlink /var ->
+# /private/var. The compiler reports resolved source paths, so tests that expect
+# a path under a temporary folder start from the resolved one, as on Linux.
+if sys.platform == "darwin":
+    tempfile.tempdir = os.environ["TMPDIR"] = os.path.realpath(tempfile.gettempdir())
 
 # What cannot run on a platform yet, and why (docs/guides/ci.md, "macOS and
 # Windows"). A whole file is left out when it cannot even be imported there; a
