@@ -2296,7 +2296,7 @@ class CBackend(NativeBoundsFacts):
         self.indent += 1
         self.line(f"if ({growing} && {buffer}.len) memcpy({data}, {old}, {buffer}.len);")
         if append:
-            self.line(f"memcpy({data} + {buffer}.len, {source}.data, {additional});")
+            self.copy_bytes(f"{data} + {buffer}.len", f"{source}.data", additional)
         self.line(f"if ({growing}) {{ {buffer}.data = {data}; {buffer}.capacity = {capacity}; }}")
         if append:
             self.line(f"{buffer}.len = {needed};")
@@ -2517,6 +2517,22 @@ class CBackend(NativeBoundsFacts):
         if self.arena_enabled: allocation = f"uni_allocate_like({self.block_of(f'{buffer}.data', alignment)}, {size})"
         else: allocation = f"uni_allocate({size})"
         return self.aligned_block(allocation, alignment)
+    def copy_bytes(self, destination, source, count):
+        """Copy count bytes; a short run moves as two overlapping words inline.
+
+        Appended keys are mostly a few bytes, where a memcpy call costs more
+        than the copy. Wasm keeps memcpy; the inline form was not measured there.
+        """
+        self.line("#ifdef __wasm__")
+        self.line(f"memcpy({destination}, {source}, {count});")
+        self.line("#else")
+        self.line(f"{{ unsigned char *uni_cd = (unsigned char *)({destination}); const unsigned char *uni_cs = (const unsigned char *)({source}); __SIZE_TYPE__ uni_cn = (__SIZE_TYPE__)({count});")
+        self.line("    if (uni_cn > 16) memcpy(uni_cd, uni_cs, uni_cn);")
+        for width, word in ((8, "__UINT64_TYPE__"), (4, "__UINT32_TYPE__"), (2, "__UINT16_TYPE__")):
+            self.line(f"    else if (uni_cn >= {width}) {{ {word} uni_a, uni_b; __builtin_memcpy(&uni_a, uni_cs, {width}); __builtin_memcpy(&uni_b, uni_cs + uni_cn - {width}, {width}); __builtin_memcpy(uni_cd, &uni_a, {width}); __builtin_memcpy(uni_cd + uni_cn - {width}, &uni_b, {width}); }}")
+        self.line("    else if (uni_cn) uni_cd[0] = uni_cs[0];")
+        self.line("}")
+        self.line("#endif")
     def append_buffer(self, ty, destination, operand):
         buffer_type = self.ty(destination)
         buffer = self.capture_place(self.place(destination), buffer_type, "buffer")
@@ -2537,7 +2553,12 @@ class CBackend(NativeBoundsFacts):
         self.line("}")
         self.indent -= 1
         self.line("}")
-        self.line(f"if (!{result}.failed) {{ memcpy({buffer}.data + {buffer}.len, {source}.data, {count} * sizeof({element})); {buffer}.len = {needed}; }}")
+        self.line(f"if (!{result}.failed) {{")
+        self.indent += 1
+        self.copy_bytes(f"{buffer}.data + {buffer}.len", f"{source}.data", f"{count} * sizeof({element})")
+        self.line(f"{buffer}.len = {needed};")
+        self.indent -= 1
+        self.line("}")
         self.indent -= 1
         self.line("}")
         return result

@@ -151,8 +151,13 @@ def count_edits(source, runtime, loop, key):
                          "input growth byte copy", runtime)
     growth = literal(source, "#if defined(__wasm__) || defined(UNI_MEMORY_LIMIT) || defined(UNI_ALLOC_PROFILE)\n"
                      "static __attribute__((unused)) uni_u8 *uni_grow_input(", "input growth by a copy", runtime)
-    copies = matches(source, r"\bmemcpy(?=\()", 4, "explicit generated memcpy calls",
+    # Each copy_bytes site emits a wasm memcpy and a native long-run memcpy; the other
+    # copies are explicit memcpy calls.
+    copies = matches(source, r"\bmemcpy(?=\()", 6, "explicit generated memcpy calls",
                      (runtime[1], len(source)))
+    # A short run is copied inline; route it through the counter too so requested bytes stay complete.
+    short_runs = matches(source, r"if \(uni_cn > 16\) (?=memcpy\()", 2, "short run copy guards",
+                         (runtime[1], len(source)))
     # uni_enlarge relocates the elements of a full buffer; its header moves copy no elements.
     relocation = literal(source, "if (now.len) __builtin_memcpy(", "buffer growth relocation", (runtime[1], len(source)))
     visit_at = line_after(source, source.index("{", loop.start(), loop.end()))
@@ -173,6 +178,7 @@ def count_edits(source, runtime, loop, key):
         (visit_at, visit_at, loop["indent"] + "    ++config_profile_prior_entry_visits;\n"),
         add_before(source, key, "++config_profile_key_comparisons;"),
         *((copy.start(), copy.end(), "config_profile_memcpy") for copy in copies),
+        *((run.start(), run.end(), "if (1) ") for run in short_runs),
         (relocation.start(), relocation.end(), "if (now.len) config_profile_memcpy("),
     ]
 

@@ -251,16 +251,18 @@ fn append(comptime V: Type, map: mut Map(V), tag: u64, key: []u8, value: V) -> E
         if buffer_capacity(map.entries) == 0 { buffer_grow(mut map.entries, 4) catch {} }
         if buffer_capacity(map.keys) == 0 and key.len < 16 { buffer_grow(mut map.keys, 16) catch {} }
     }
-    if key.len > buffer_capacity(map.keys) - map.keys.len or key.len > 4294967295 - map.keys.len {
-        try append_key(mut map, key)
-    } else {
-        buffer_append(mut map.keys, key) catch assert(false)
-    }
     // Compaction moves no empty key, so its place must hold in any slab.
     mut start: u32 = 0
-    if key.len > 0 { start = (map.keys.len - key.len) as u32 }
+    if key.len > buffer_capacity(map.keys) - map.keys.len or key.len > 4294967295 - map.keys.len {
+        try append_key(mut map, key)
+        if key.len > 0 { start = (map.keys.len - key.len) as u32 }
+    } else {
+        // The test above keeps the key's end, so its start, within 32 bits.
+        if key.len > 0 { start = int.truncate(u32, map.keys.len) }
+        buffer_append(mut map.keys, key) catch assert(false)
+    }
     // A refused entry takes its key bytes back.
-    buffer_push(mut map.entries, Entry(V) { start, len: key.len as u32, tag: tag as u32, value: move value }) catch |_refused| {
+    buffer_push(mut map.entries, Entry(V) { start, len: key.len as u32, tag: int.truncate(u32, tag), value: move value }) catch |_refused| {
         buffer_truncate(mut map.keys, map.keys.len - key.len)
         fail Error.OutOfMemory
     }
