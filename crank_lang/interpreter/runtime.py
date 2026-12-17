@@ -1525,7 +1525,7 @@ class Interpreter:
             return EnvPointer(Ref(self.expr(args[0]).data, 0))
         if name == "closure_env_read":
             return ReadonlyReference(self.expr(args[0]).place)
-        if name == "buffer_capacity":
+        if name == "buffer.capacity":
             buffer = self.expr(args[0])
             # Legacy constructors reserve exactly their logical length.
             return buffer.logical_capacity() if buffer.element_type is not None else len(buffer)
@@ -1541,7 +1541,7 @@ class Interpreter:
             destination.data[slot] = item
             destination.initialized += 1
             return Result(slot)
-        if name in {"buffer_reserve", "slab_reserve"}:
+        if name in {"buffer.reserve", "slab_reserve"}:
             element = self.resolve(n.attrs["resolved"].elem.elem)
             capacity = self.expr(args[1])
             stride = self.layouts.layout(element, "native64").size
@@ -1563,10 +1563,10 @@ class Interpreter:
             element = place.attrs["resolved"].elem
             if name in BUFFER_INDEXED_MUTATION_INTRINSICS:
                 index = self.expr(args[1])
-                if name == "buffer_replace":
+                if name == "buffer.replace":
                     incoming = self.snapshot(args[2])
                     self.consume(incoming)
-                other = self.expr(args[2]) if name == "buffer_swap" else index
+                other = self.expr(args[2]) if name == "buffer.swap" else index
                 length = len(destination)
                 for position in (index, other):
                     if not 0 <= position < length:
@@ -1574,11 +1574,11 @@ class Interpreter:
                 # Normalize legacy descriptors only after validation. The slot
                 # transfers below cannot fail in the guest or call its code.
                 self.adopt(destination, element)
-                if name == "buffer_swap":
+                if name == "buffer.swap":
                     destination.data[index], destination.data[other] = destination.data[other], destination.data[index]
                     return None
                 old = destination.data[index]
-                if name == "buffer_replace":
+                if name == "buffer.replace":
                     destination.data[index] = incoming
                     self.mark_bound(incoming, True)
                     self.transfer(incoming, None)
@@ -1592,7 +1592,7 @@ class Interpreter:
                 self.mark_bound(old, False)
                 return old
             self.adopt(destination, element)
-        if name == "buffer_push":
+        if name == "buffer.push":
             item = self.expr(args[1])
             self.consume(item)
             if not owns(destination.element_type, self.checker.records): item = copy.deepcopy(item)
@@ -1606,7 +1606,7 @@ class Interpreter:
             self.transfer(item, None)
             destination.initialized += 1
             return Result()
-        if name == "buffer_pop":
+        if name == "buffer.pop":
             if not destination.initialized:
                 return Result(error="buffer empty")
             index = destination.initialized - 1
@@ -1618,9 +1618,9 @@ class Interpreter:
             destination.data[index] = 0 if isinstance(destination.data, bytearray) else None
             destination.initialized = index
             return result
-        if name == "buffer_grow":
+        if name == "buffer.grow":
             return Result() if self.resize(destination, self.expr(args[1])) else Result(error="allocation failed")
-        if name == "buffer_append":
+        if name == "buffer.append":
             source = view_of(self.expr(args[1]))
             items = list(source) if destination.element_type.name in NUMBERS | {"bool"} else copy.deepcopy(list(source))
             length = destination.initialized
@@ -1629,7 +1629,7 @@ class Interpreter:
                 destination.data[index] = item
             destination.initialized = length + len(items)
             return Result()
-        if name == "buffer_extend":
+        if name == "buffer.extend":
             count, value = self.expr(args[1]), self.expr(args[2])
             length = destination.initialized
             if not self.enlarge(destination, length + count): return Result(error="allocation failed")
@@ -1637,18 +1637,18 @@ class Interpreter:
                 destination.data[index] = copy.deepcopy(value)
             destination.initialized = length + count
             return Result()
-        if name == "buffer_truncate":
+        if name == "buffer.truncate":
             length = self.expr(args[1])
             if length > destination.initialized:
                 raise Fault("R004", f"Length {length} is outside 0..{destination.initialized}", n.token)
             destination.initialized = length
             return None
-        if name in {"buffer", "buffer_fill", "clone"}:
+        if name in {"buffer", "buffer.fill", "clone"}:
             element = self.resolve(n.attrs["resolved"].elem.elem)
             if name == "clone":
                 original = self.expr(args[0])
                 length = len(original)
-            elif name == "buffer_fill":
+            elif name == "buffer.fill":
                 length = self.expr(args[0])
                 seed = self.expr(args[1])
             else:

@@ -17,8 +17,8 @@ fn fill(comptime C: Type, c: C, z: C.Item) where C: iter.IterMut {
 }
 fn main() -> mem.Error!void {
     mut heap = system_allocator()
-    mut items = try buffer_reserve(i64, mut heap, 1)
-    try buffer_push(mut items, 1)
+    mut items = try buffer.reserve(i64, mut heap, 1)
+    try buffer.push(mut items, 1)
     let stack = Stack(i64) { items: move items, len: 1 }
     fill(Stack(i64), move stack, 0)
     return

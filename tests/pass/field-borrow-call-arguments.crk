@@ -12,22 +12,22 @@ fn swap_add(a: mut i32, b: mut i32) { a += b
 
 fn main() -> mem.Error!void {
     mut heap = system_allocator()
-    mut left = try buffer_reserve(i32, mut heap, 8)
-    mut right = try buffer_reserve(i32, mut heap, 8)
+    mut left = try buffer.reserve(i32, mut heap, 8)
+    mut right = try buffer.reserve(i32, mut heap, 8)
     mut i = 0
     while i < 3 {
-        try buffer_push(mut left, 1)
+        try buffer.push(mut left, 1)
         i += 1
     }
-    try buffer_push(mut right, 2)
+    try buffer.push(mut right, 2)
     mut p = Pair { left: move left, right: move right, count: 0 }
     for mut item in p.left {
         item += 1
-        try buffer_push(mut p.right, item)
+        try buffer.push(mut p.right, item)
         add(mut p.count, item)
     }
     add(mut p.count, p.right[0])
-    try buffer_push(mut p.left, p.right[1])
+    try buffer.push(mut p.left, p.right[1])
     sum_into(p.left, mut p.count)
     for mut item in p.left {
         swap_add(mut item, mut p.count)

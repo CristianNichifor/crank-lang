@@ -9,7 +9,7 @@ fn pushed(s: mut Slab(Plain)) -> i32 { return 3 }
 
 fn work() -> Error!void {
     mut heap = system_allocator()
-    mut xs = try buffer_fill(mut heap, 3, 'a')
+    mut xs = try buffer.fill(mut heap, 3, 'a')
     mut s = try slab_reserve(Plain, mut heap, 4)
     let id = try slab_push(mut s, Plain { n: 1, m: 2 })
     s[id].n = pushed(mut s)

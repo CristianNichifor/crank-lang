@@ -17,7 +17,7 @@ fn main() -> Error!void {
     let scalar = Choice(Box(i32)).Value(Box(i32) { value: 7 })
     print(scalar)
 
-    let bytes = try buffer_fill(mut heap, 3, 5 as u8)
+    let bytes = try buffer.fill(mut heap, 3, 5 as u8)
     let owned = Choice(Box(Buffer(u8))).Value(Box(Buffer(u8)) { value: move bytes })
     match borrow owned {
         Choice(Box(Buffer(u8))).Empty {}

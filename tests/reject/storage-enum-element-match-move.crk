@@ -4,8 +4,8 @@ import "base:mem"
 enum Packet { Empty, Bytes(Buffer(u8)) }
 fn main() -> mem.Error!void {
     mut heap = system_allocator()
-    mut rows = try buffer_reserve(Packet, mut heap, 1)
-    try buffer_push(mut rows, Packet.Empty)
+    mut rows = try buffer.reserve(Packet, mut heap, 1)
+    try buffer.push(mut rows, Packet.Empty)
     match move rows[0] { Packet.Empty {} Packet.Bytes(_) {} }
     return
 }

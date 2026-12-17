@@ -8,7 +8,7 @@ type Batch { items: Buffer(u8), n: usize }
 
 fn extend(items: Buffer(u8), rounds: usize) -> Error!Buffer(u8) {
     mut grown = move items
-    for i in 0..rounds { try buffer_grow(mut grown, 16 * (i + 1)) try buffer_push(mut grown, (i % 200) as u8) }
+    for i in 0..rounds { try buffer.grow(mut grown, 16 * (i + 1)) try buffer.push(mut grown, (i % 200) as u8) }
     return move grown
 }
 fn extended(items: Buffer(u8), rounds: usize) -> Error!usize {
@@ -35,7 +35,7 @@ fn churn(rounds: usize) -> Error!usize {
     return sum
 }
 fn passed(items: Buffer(u8)) -> Buffer(u8) { return move items }
-fn taken(space: mut Arena, size: usize) -> mem.Error!Buffer(u8) { return buffer_reserve(u8, mut space, size) }
+fn taken(space: mut Arena, size: usize) -> mem.Error!Buffer(u8) { return buffer.reserve(u8, mut space, size) }
 fn counted(base: usize) -> usize { return live_allocations() - base }
 
 fn both(executor: task.Executor, left: Buffer(u8), right: Buffer(u8)) -> Error!void {
@@ -51,9 +51,9 @@ fn both(executor: task.Executor, left: Buffer(u8), right: Buffer(u8)) -> Error!v
 fn shared_arena(executor: task.Executor) -> Error!void {
     mut heap = system_allocator()
     mut space = try arena(mut heap, 1000000)
-    let first = try buffer_reserve(u8, mut space, 4)
-    let second = passed(try buffer_reserve(u8, mut space, 4))
-    let third = Batch { items: try buffer_reserve(u8, mut space, 4), n: 1 }
+    let first = try buffer.reserve(u8, mut space, 4)
+    let second = passed(try buffer.reserve(u8, mut space, 4))
+    let third = Batch { items: try buffer.reserve(u8, mut space, 4), n: 1 }
     try task_scope tasks = task.scope(executor, task.Policy.join_all) {
         let a = try spawn tasks, extend(move first, 50)
         let x = try task.join(move a)
@@ -63,7 +63,7 @@ fn shared_arena(executor: task.Executor) -> Error!void {
         let z = try task.join(move c)
         let d = try spawn tasks, taken(mut space, 100)
         let w = try task.join(move d)
-        print("shared", x.len, y.len, z.items.len, z.n, buffer_capacity(w))
+        print("shared", x.len, y.len, z.items.len, z.n, buffer.capacity(w))
     }
 }
 
@@ -71,8 +71,8 @@ fn shared_arena(executor: task.Executor) -> Error!void {
 fn full_arena(executor: task.Executor) -> Error!void {
     mut heap = system_allocator()
     mut space = try arena(mut heap, 700)
-    let first = try buffer_reserve(u8, mut space, 4)
-    let second = try buffer_reserve(u8, mut space, 4)
+    let first = try buffer.reserve(u8, mut space, 4)
+    let second = try buffer.reserve(u8, mut space, 4)
     try task_scope tasks = task.scope(executor, task.Policy.join_all) {
         let a = try spawn tasks, extended(move first, 6)
         let x = task.join(move a) catch 0
@@ -87,11 +87,11 @@ fn through_parameters(executor: task.Executor) -> Error!void {
     mut heap = system_allocator()
     mut one = try arena(mut heap, 100000)
     mut two = try arena(mut heap, 100000)
-    let a = try buffer_reserve(u8, mut one, 4)
-    let b = try buffer_reserve(u8, mut two, 4)
+    let a = try buffer.reserve(u8, mut one, 4)
+    let b = try buffer.reserve(u8, mut two, 4)
     try both(executor, move a, move b)
-    let c = try buffer_reserve(u8, mut one, 4)
-    let d = try buffer_reserve(u8, mut two, 4)
+    let c = try buffer.reserve(u8, mut one, 4)
+    let d = try buffer.reserve(u8, mut two, 4)
     try both(executor, move c, move d)
 }
 
@@ -99,8 +99,8 @@ fn own_arenas(executor: task.Executor) -> Error!void {
     mut heap = system_allocator()
     mut one = try arena(mut heap, 100000)
     mut two = try arena(mut heap, 100000)
-    let left = try buffer_reserve(u8, mut one, 4)
-    let right = try buffer_reserve(u8, mut two, 4)
+    let left = try buffer.reserve(u8, mut one, 4)
+    let right = try buffer.reserve(u8, mut two, 4)
     try task_scope tasks = task.scope(executor, task.Policy.join_all) {
         let a = try spawn tasks, extend(move left, 40)
         let b = try spawn tasks, extend(move right, 40)

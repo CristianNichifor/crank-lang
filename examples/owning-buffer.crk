@@ -21,10 +21,10 @@ fn copy_chunk(offset: usize, source: []u8) -> Error!Chunk {
 
 fn chunk_pair(source: []u8, split: usize) -> Error!Buffer(Chunk) {
     mut heap = system_allocator()
-    mut chunks = try buffer_reserve(Chunk, mut heap, 2)
+    mut chunks = try buffer.reserve(Chunk, mut heap, 2)
     let first = try copy_chunk(0, source[0..split])
-    try buffer_push(mut chunks, move first)
-    try buffer_push(mut chunks, try copy_chunk(split, source[split..source.len]))
+    try buffer.push(mut chunks, move first)
+    try buffer.push(mut chunks, try copy_chunk(split, source[split..source.len]))
     return move chunks
 }
 

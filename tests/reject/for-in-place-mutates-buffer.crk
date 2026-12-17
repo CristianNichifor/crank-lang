@@ -4,12 +4,12 @@ import "base:mem"
 type Pair { key: u32, value: u32 }
 fn main() -> mem.Error!i32 {
     mut heap = system_allocator()
-    mut rows = try buffer_reserve(Pair, mut heap, 4)
-    try buffer_push(mut rows, Pair { key: 1, value: 10 })
+    mut rows = try buffer.reserve(Pair, mut heap, 4)
+    try buffer.push(mut rows, Pair { key: 1, value: 10 })
     mut total: u32 = 0
     for row in rows {
         total += row.value
-        try buffer_push(mut rows, Pair { key: 2, value: 20 })
+        try buffer.push(mut rows, Pair { key: 2, value: 20 })
     }
     return total as i32
 }

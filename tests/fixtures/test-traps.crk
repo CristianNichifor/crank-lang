@@ -13,22 +13,22 @@ fn deep(n: u64) -> u64 {
     return deep(n - 1) + 1
 }
 
-test "index past the end" traps R004 {
+test "index past the end" traps index_out_of_bounds {
     print("before the trap")
     assert_eq(at(2), 0)
 }
 
 test "index in range" { assert_eq(at(1), 2) }
 
-test "division by zero" traps R005 { assert_eq(divide(0), 0) }
+test "division by zero" traps invalid_operand { assert_eq(divide(0), 0) }
 
-test "overflow" traps R002 { assert_eq(half(1), 0) }
+test "overflow" traps integer_overflow { assert_eq(half(1), 0) }
 
-test "assertion" traps R010 { assert(at(0) == 2) }
+test "assertion" traps assertion_failed { assert(at(0) == 2) }
 
-test "stack overflow" traps R011 { assert(deep(100000000) > 0) }
+test "stack overflow" traps stack_overflow { assert(deep(100000000) > 0) }
 
-test "host and trap" (host: Host) traps R005 {
+test "host and trap" (host: Host) traps invalid_operand {
     with IO = stdio(host) { assert_eq(divide(0), 0) }
 }
 

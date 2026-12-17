@@ -3,12 +3,12 @@
 import "base:mem"
 
 type Own { text: []u8, data: Buffer(u8), arr: [4]u8 }
-fn own(t: []u8) -> mem.Error!Own { mut heap = system_allocator() return Own { text: t, data: try buffer_fill(mut heap, 50, 4 as u8), arr: [4]u8 { 1, 2, 3, 4 } } }
+fn own(t: []u8) -> mem.Error!Own { mut heap = system_allocator() return Own { text: t, data: try buffer.fill(mut heap, 50, 4 as u8), arr: [4]u8 { 1, 2, 3, 4 } } }
 fn data_of(t: []u8) -> mem.Error![]u8 { return view((try own(t)).data) }
 
 fn work() -> mem.Error!void {
     mut heap = system_allocator()
-    mut xs = try buffer_fill(mut heap, 3, 'a')
+    mut xs = try buffer.fill(mut heap, 3, 'a')
     print(try data_of("ab"))
 }
 

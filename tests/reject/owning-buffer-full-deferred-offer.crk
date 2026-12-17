@@ -6,9 +6,9 @@ type Size { count: usize }
 fn observe(size: Size) { print(size.count) }
 fn main() -> mem.Error!void {
     mut heap = system_allocator()
-    mut rows = try buffer_reserve(Item, mut heap, 0)
+    mut rows = try buffer.reserve(Item, mut heap, 0)
     let offer = Item {bytes: try buffer(u8, mut heap, 2)}
     defer observe(Size {count: offer.bytes.len})
-    buffer_push(mut rows, move offer) catch print("full")
+    buffer.push(mut rows, move offer) catch print("full")
     return
 }

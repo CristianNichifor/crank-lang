@@ -33,8 +33,8 @@ import "base:mem"
 pub error Error { include mem.Error }
 export fn make(seed:i32)->Error!Row {
     mut heap = system_allocator()
-    mut bytes=try buffer_reserve(u8,mut heap,2)
-    try buffer_push(mut bytes,3 as u8)
+    mut bytes=try buffer.reserve(u8,mut heap,2)
+    try buffer.push(mut bytes,3 as u8)
     return Row{id:identity(i32,seed),bytes:move bytes,state:State.Ready(seed)}
 }
 export fn score(row:mut Row)->i32 {

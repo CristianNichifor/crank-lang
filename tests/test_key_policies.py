@@ -169,7 +169,7 @@ fn main(){}""")
             vm=Interpreter(ir); real_call=vm.call; seen=0
             def refuse(node):
                 nonlocal seen
-                if vm.checker.call_parts(node)[0]=='buffer_push':
+                if vm.checker.call_parts(node)[0]=='buffer.push':
                     seen+=1
                     if seen==turn: return Result(error='allocation failed')
                 return real_call(node)

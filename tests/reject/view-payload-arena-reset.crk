@@ -20,8 +20,8 @@ fn next(text: []u8) -> Next {
 fn work() -> mem.ArenaError!void {
     mut heap = system_allocator()
     mut space = try arena(mut heap, 128)
-    mut data = try buffer_reserve(u8, mut space, 1)
-    try buffer_push(mut data, 7 as u8)
+    mut data = try buffer.reserve(u8, mut space, 1)
+    try buffer.push(mut data, 7 as u8)
     let found = next(view(data))
     arena_reset(mut space)
     match found {

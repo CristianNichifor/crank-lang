@@ -10,7 +10,7 @@ pub error ModelError { include map.Error, include core_text.Error, include mem.E
 pub type Graph { names: Buffer(core_text.Text), heads: Buffer(usize), targets: Buffer(usize), next_edge: Buffer(usize), index: map.Map(usize) }
 fn none() -> usize { return 18446744073709551615 }
 
-export fn empty() -> ModelError!Graph { mut heap = system_allocator() return Graph { names: try buffer_reserve(core_text.Text, mut heap, 0), heads: try buffer_reserve(usize, mut heap, 0), targets: try buffer_reserve(usize, mut heap, 0), next_edge: try buffer_reserve(usize, mut heap, 0), index: try map.new(usize, mut heap, 0) } }
+export fn empty() -> ModelError!Graph { mut heap = system_allocator() return Graph { names: try buffer.reserve(core_text.Text, mut heap, 0), heads: try buffer.reserve(usize, mut heap, 0), targets: try buffer.reserve(usize, mut heap, 0), next_edge: try buffer.reserve(usize, mut heap, 0), index: try map.new(usize, mut heap, 0) } }
 export fn node_count(graph: ref Graph) -> usize { return graph.names.len }
 export fn edge_count(graph: ref Graph) -> usize { return graph.targets.len }
 export fn intern(graph: mut Graph, name: []u8) -> ModelError!usize {
@@ -22,12 +22,12 @@ export fn intern(graph: mut Graph, name: []u8) -> ModelError!usize {
     try map.add(mut graph.index, name, id)
     // A refused push takes back the key and the head before it, so the index
     // and both arrays keep one length.
-    buffer_push(mut graph.heads, none()) catch |_refused| {
+    buffer.push(mut graph.heads, none()) catch |_refused| {
         let gone = map.remove(mut graph.index, name)
         fail ModelError.OutOfMemory
     }
-    buffer_push(mut graph.names, move text) catch |_refused| {
-        buffer_truncate(mut graph.heads, id)
+    buffer.push(mut graph.names, move text) catch |_refused| {
+        buffer.truncate(mut graph.heads, id)
         let gone = map.remove(mut graph.index, name)
         fail ModelError.OutOfMemory
     }
@@ -43,9 +43,9 @@ export fn add_edge(graph: mut Graph, from: usize, to: usize) -> ModelError!void 
     let id = graph.targets.len
     let previous = graph.heads[from]
     // A refused second push takes the first back, so the edge arrays stay equal.
-    try buffer_push(mut graph.targets, to)
-    buffer_push(mut graph.next_edge, previous) catch |_refused| {
-        buffer_truncate(mut graph.targets, id)
+    try buffer.push(mut graph.targets, to)
+    buffer.push(mut graph.next_edge, previous) catch |_refused| {
+        buffer.truncate(mut graph.targets, id)
         fail ModelError.OutOfMemory
     }
     graph.heads[from] = id

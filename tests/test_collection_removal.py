@@ -86,7 +86,7 @@ fn oom() -> Error!void { fail Error.OutOfMemory }
 fn grab(hogs: mut Buffer(Hog), count: usize) -> Error!void {
     mut heap = system_allocator()
     let chunk = try buffer(u8, mut heap, count)
-    try buffer_push(mut hogs, Hog {bytes: move chunk})
+    try buffer.push(mut hogs, Hog {bytes: move chunk})
     return
 }
 fn exhaust(hogs: mut Buffer(Hog)) -> Error!void {
@@ -99,15 +99,15 @@ fn exhaust(hogs: mut Buffer(Hog)) -> Error!void {
 }
 fn run() -> Error!i32 {
     mut heap = system_allocator()
-    mut hogs = try buffer_reserve(Hog, mut heap, 1024)
+    mut hogs = try buffer.reserve(Hog, mut heap, 1024)
     mut table = try map.new(Buffer(u8), mut heap, 1)
-    try map.add(Buffer(u8), mut table, view([1]u8 {97}), try buffer_fill(mut heap, 2, 7 as u8))
-    try map.add(Buffer(u8), mut table, view([1]u8 {98}), try buffer_fill(mut heap, 2, 8 as u8))
-    try map.add(Buffer(u8), mut table, view([1]u8 {99}), try buffer_fill(mut heap, 2, 9 as u8))
+    try map.add(Buffer(u8), mut table, view([1]u8 {97}), try buffer.fill(mut heap, 2, 7 as u8))
+    try map.add(Buffer(u8), mut table, view([1]u8 {98}), try buffer.fill(mut heap, 2, 8 as u8))
+    try map.add(Buffer(u8), mut table, view([1]u8 {99}), try buffer.fill(mut heap, 2, 9 as u8))
     mut words = try set.create(mut heap, 1)
     assert(try set.insert(mut words, view([1]u8 {97})))
     assert(try set.insert(mut words, view([1]u8 {98})))
-    let offered = try buffer_fill(mut heap, 2, 42 as u8)
+    let offered = try buffer.fill(mut heap, 2, 42 as u8)
     while hogs.len < 256 {
         let result = grab(mut hogs, 1024)
         if result == oom() { break }
@@ -183,11 +183,11 @@ error Error { include map.Error, include mem.Error }
 fn make() -> Error!map.Map(Buffer(u8)) {
     mut heap = system_allocator()
     mut table = try map.new(Buffer(u8), mut heap, 1)
-    try map.add(Buffer(u8), mut table, view([1]u8 {97}), try buffer_fill(mut heap, 2, 7 as u8))
-    try map.add(Buffer(u8), mut table, view([1]u8 {98}), try buffer_fill(mut heap, 2, 8 as u8))
+    try map.add(Buffer(u8), mut table, view([1]u8 {97}), try buffer.fill(mut heap, 2, 7 as u8))
+    try map.add(Buffer(u8), mut table, view([1]u8 {98}), try buffer.fill(mut heap, 2, 8 as u8))
     return move table
 }
-fn offer() -> Error!Buffer(u8) { mut heap = system_allocator() return try buffer_fill(mut heap, 2, 9 as u8) }
+fn offer() -> Error!Buffer(u8) { mut heap = system_allocator() return try buffer.fill(mut heap, 2, 9 as u8) }
 fn edit(table:mut map.Map(Buffer(u8)), value:Buffer(u8)) -> Error!i32 {
     let old = try map.update(Buffer(u8), mut table, view([1]u8 {97}), move value)
     assert_eq(old[0], 7)
@@ -208,7 +208,7 @@ fn main() {}
             table = vm.run('make').value
             value = vm.run('offer').value
             original = vm.expr
-            allocating = {'buffer', 'buffer_fill', 'buffer_reserve', 'buffer_grow', 'clone',
+            allocating = {'buffer', 'buffer.fill', 'buffer.reserve', 'buffer.grow', 'clone',
                           'bytebuf_with_capacity', 'bytebuf_reserve', 'bytebuf_append_slice'}
             def guarded(node):
                 if node.kind == 'call' and node.children[0].value in allocating:

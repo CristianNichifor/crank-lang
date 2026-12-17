@@ -41,17 +41,17 @@ class ExpectedTrapSyntaxTests(unittest.TestCase):
     def codes(self, source):
         return [d.code for d in compile_source(source)[3]]
 
-    def test_only_portable_codes_are_accepted(self):
-        for code in ("R404", "R001", "R099", "E101", "nothing", "", "4"):
+    def test_only_portable_trap_names_are_accepted(self):
+        for code in ("R404", "R001", "R099", "R004", "E101", "nothing", "", "4"):
             with self.subTest(code=code):
                 self.assertEqual(self.codes(f'test "t" traps {code} {{ assert(true) }}\nfn main() {{}}'), ["E717"])
-        self.assertEqual(self.codes('test "t" traps R004 { assert(true) }\nfn main() {}'), [])
+        self.assertEqual(self.codes('test "t" traps index_out_of_bounds { assert(true) }\nfn main() {}'), [])
 
     def test_traps_is_not_reserved(self):
         self.assertEqual(self.codes('fn main() { let traps = 1 print(traps) }'), [])
 
     def test_formatter_keeps_the_clause(self):
-        self.assertEqual(format_source('test "t"   traps  R004{assert(true)}\n'), 'test "t" traps R004 {assert(true)}\n')
+        self.assertEqual(format_source('test "t"   traps  index_out_of_bounds{assert(true)}\n'), 'test "t" traps index_out_of_bounds {assert(true)}\n')
 
 
 class InterpreterRunnerTests(unittest.TestCase):
@@ -119,7 +119,7 @@ class CompiledRunnerTests(unittest.TestCase):
                         ("9:1", "plain trap", f"{FAILURES}:4:18: error[R004]: Index"),
                         ("11:1", "plain assertion", f"{FAILURES}:13:14: error[R010]: Assertion failed"),
                         ("16:1", "no trap", "expected trap R004, but the test finished without a trap"),
-                        ("18:1", "other trap", f"expected trap R004, got {FAILURES}:18:41: error[R010]: Assertion")):
+                        ("18:1", "other trap", f"expected trap R004, got {FAILURES}:18:56: error[R010]: Assertion")):
                     self.assertIn(f"  {FAILURES}:{position}: {name} [{backend}]: {reason}", listed)
 
     def test_a_failed_try_names_its_error_and_line(self):
@@ -239,19 +239,19 @@ test "kept" { mut heap = system_allocator() let a = Kept { data: try buffer(u8, 
 test "lost" { let a = try lost() print("heard") }
 test "lost in a container" {
     mut heap = system_allocator()
-    mut rows = try buffer_reserve(Lost, mut heap, 2)
-    try buffer_push(mut rows, try lost())
-    try buffer_push(mut rows, try lost())
+    mut rows = try buffer.reserve(Lost, mut heap, 2)
+    try buffer.push(mut rows, try lost())
+    try buffer.push(mut rows, try lost())
 }
 test "lost in an arena" {
     mut system_heap = system_allocator()
     mut space = try arena(mut system_heap, 256)
-    let carve = try buffer_reserve(u8, mut space, 8)
+    let carve = try buffer.reserve(u8, mut space, 8)
     let a = try lost()
     assert_eq(carve.len, 0)
 }
 test "lost before an error" { let a = try lost() try refused() }
-test "lost before a trap" traps R010 { let a = try lost() assert(a.data.len == 0) }
+test "lost before a trap" traps assertion_failed { let a = try lost() assert(a.data.len == 0) }
 test "kept again" { mut heap = system_allocator() let a = Kept { data: try buffer(u8, mut heap, 8) } }
 fn main() {}
 '''

@@ -84,10 +84,10 @@ test "payloads and ranges" {
 
 test "elements" {
     mut heap = system_allocator()
-    mut items = try buffer_reserve(option.Option(i16), mut heap, 3)
-    try buffer_push(mut items, option.Option.Some(-5))
-    try buffer_push(mut items, option.Option.None)
-    try buffer_push(mut items, option.Option.Some(COLDEST))
+    mut items = try buffer.reserve(option.Option(i16), mut heap, 3)
+    try buffer.push(mut items, option.Option.Some(-5))
+    try buffer.push(mut items, option.Option.None)
+    try buffer.push(mut items, option.Option.Some(COLDEST))
     mut total: i32 = 0
     for index in 0..items.len { total += option.unwrap_or(i16, items[index], 1) as i32 }
     assert_eq(total, -32772)

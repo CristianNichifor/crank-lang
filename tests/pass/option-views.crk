@@ -87,7 +87,7 @@ test "generic functions hand a view on" {
 
 fn owned() -> Error!usize {
     mut heap = system_allocator()
-    mut data = try buffer_fill(mut heap, 3, ' ')
+    mut data = try buffer.fill(mut heap, 3, ' ')
     data[0] = 'q'
     let size = option.unwrap_or([]u8, word(view(data)), "none").len
     data[0] = ' '

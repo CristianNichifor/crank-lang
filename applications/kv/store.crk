@@ -77,13 +77,13 @@ fn blank(window: mut Window, file: mut host.FileCap) -> fs.Error!bool {
 // Read the whole log and check every record.
 pub fn scan(tables: ref checksum.Tables, file: mut host.FileCap) -> Error!Store {
     mut heap = system_allocator()
-    mut window = Window { room: try buffer_fill(mut heap, WINDOW, 0 as u8), start: 0, end: 0 }
+    mut window = Window { room: try buffer.fill(mut heap, WINDOW, 0 as u8), start: 0, end: 0 }
     let magic = view(record.MAGIC)
     if !try reach(mut window, mut file, magic.len) or window.room[0..magic.len] != magic { fail Error.NotAStore }
     window.start = magic.len
     // The map and held are on the heap: both grow, and an arena gives no room back.
     mut store = Store {
-        places: try map.new(Place, mut heap, 64), whole: magic.len as u64, unfinished: false, damaged: false, held: try buffer_reserve(u8, mut heap, 0),
+        places: try map.new(Place, mut heap, 64), whole: magic.len as u64, unfinished: false, damaged: false, held: try buffer.reserve(u8, mut heap, 0),
         broken: false
     }
     while true {
@@ -129,12 +129,12 @@ pub fn get(store: ref Store, file: mut host.FileCap, space: mut Allocator, key: 
     let length = place.value as usize
     if place.at >= store.whole {
         let start = (place.at - store.whole) as usize + skipped
-        try buffer_append(mut out, store.held[start..start + length])
+        try buffer.append(mut out, store.held[start..start + length])
         return true
     }
-    mut value = try buffer_fill(mut space, length, 0 as u8)
+    mut value = try buffer.fill(mut space, length, 0 as u8)
     try read_whole(mut file, mut value, place.at + skipped as u64)
-    try buffer_append(mut out, value)
+    try buffer.append(mut out, value)
     return true
 }
 
@@ -173,7 +173,7 @@ pub fn flush(store: mut Store, end: mut host.FileCap) -> Error!void {
     store.whole += store.held.len as u64
     // On the heap: it grows with the longest record, and an arena gives no room back.
     mut heap = system_allocator()
-    store.held = try buffer_reserve(u8, mut heap, HELD * 2)
+    store.held = try buffer.reserve(u8, mut heap, HELD * 2)
 }
 
 // One key in names[start..end] and where its record is.
@@ -214,12 +214,12 @@ pub fn room_bytes(room: ref Room) -> usize {
 // All keys in the order of their bytes, in two blocks of space. Takes the store,
 // because for refuses a borrowed map (E122).
 pub fn keys(store: Store, room: ref Room, space: mut Allocator) -> Error!Keys {
-    mut names = try buffer_reserve(u8, mut space, room.names)
-    mut rows = try buffer_reserve(Row, mut space, room.keys)
+    mut names = try buffer.reserve(u8, mut space, room.names)
+    mut rows = try buffer.reserve(Row, mut space, room.keys)
     for entry in store.places {
         let start = names.len
-        try buffer_append(mut names, map.key_of(store.places, entry))
-        try buffer_push(mut rows, Row { start, end: names.len, place: entry.value })
+        try buffer.append(mut names, map.key_of(store.places, entry))
+        try buffer.push(mut rows, Row { start, end: names.len, place: entry.value })
     }
     sort_by.unstable(Row, mut rows, fn [ref names](a, b) { return precedes(names[a.start..a.end], names[b.start..b.end]) })
     return Keys { names: move names, rows: move rows }
@@ -235,7 +235,7 @@ pub fn compact(all: ref Keys, file: mut host.FileCap, folder: ref host.DirCap, a
     for row in all.rows { size += record_size(row) }
     // On the heap: up to 64 MiB that replace_file wants in one block.
     mut heap = system_allocator()
-    mut whole = try buffer_fill(mut heap, size, 0 as u8)
+    mut whole = try buffer.fill(mut heap, size, 0 as u8)
     for place in 0..magic.len { whole[place] = magic[place] }
     mut to = magic.len
     for row in all.rows {
@@ -252,7 +252,7 @@ fn record_size(row: ref Row) -> usize { return record.HEADER + (row.end - row.st
 // Write the store again without the unfinished record at its end.
 pub fn repair(store: ref Store, file: mut host.FileCap, folder: ref host.DirCap, at: ref path.Path) -> Error!void {
     mut heap = system_allocator()
-    mut whole = try buffer_fill(mut heap, store.whole as usize, 0 as u8)
+    mut whole = try buffer.fill(mut heap, store.whole as usize, 0 as u8)
     try read_whole(mut file, mut whole, 0)
     return try dir.replace_file(folder, at, whole)
 }

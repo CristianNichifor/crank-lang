@@ -490,13 +490,13 @@ class DirectWasmBackend:
                 if name in allocation_calls:
                     self.needs_allocator = True
                     self.memory = True
-                if name in {"buffer_push", "buffer_append", "buffer_extend"}:
+                if name in {"buffer.push", "buffer.append", "buffer.extend"}:
                     self.needs_enlarge = True
                     target = args[0].children[0] if args[0].kind == "prefix" else args[0]
                     self.enlarge_alignments.add(self.heap_alignment(target.attrs.get("resolved")))
                 if name == "slab_push":
                     self.intern_string("slab full", n)
-                elif name == "buffer_pop":
+                elif name == "buffer.pop":
                     self.intern_string("buffer empty", n)
                 elif name in INT_CHECKED_INTRINSICS:
                     self.intern_string("integer overflow", n)

@@ -51,8 +51,8 @@ pub error Error { include mem.ArenaError, include mem.Error }
 
 error E { Arena }
 fn fill(space: mut Arena, n: i32) -> Error!i64 {
-    mut b = try buffer_reserve(i32, mut space, 64)
-    for i in 0 as i32..64 { try buffer_push(mut b, n + i) }
+    mut b = try buffer.reserve(i32, mut space, 64)
+    for i in 0 as i32..64 { try buffer.push(mut b, n + i) }
     mut s: i64 = 0
     for x in b { s += x as i64 }
     return s

@@ -288,7 +288,7 @@ class NativeLTOTests(unittest.TestCase):
                     ci_verify.metadata()
 
     def test_thin_lto_objects_preserve_sanitized_owner_cleanup(self):
-        self.dep.write_text('import "base:mem"\npub error StorageError { include mem.Error }\nexport fn make()->StorageError!Buffer(u8){ mut heap = system_allocator() return try buffer_fill(mut heap,3,7 as u8)}')
+        self.dep.write_text('import "base:mem"\npub error StorageError { include mem.Error }\nexport fn make()->StorageError!Buffer(u8){ mut heap = system_allocator() return try buffer.fill(mut heap,3,7 as u8)}')
         self.main.write_text('''import dep.{make,StorageError}
             error Error { include StorageError }
             fn work()->Error!i32 {let p=try make() return p[2] as i32}

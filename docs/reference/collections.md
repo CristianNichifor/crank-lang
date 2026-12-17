@@ -212,7 +212,7 @@ live in `base/` and have no `core:` spelling: `base:atomic`, `base:drop`,
 | `shapes.crk` | core for now | moves to `examples/` | a sample, not library code |
 
 Arena, slice, buffer and result primitives are compiler builtins today
-(`arena`, `buffer_reserve`, `E!T`). When they gain source modules they are
+(`arena`, `buffer.reserve`, `E!T`). When they gain source modules they are
 `base:arena`, `base:slice` and `base:result`. A base module importing a core
 module is rejected once the files move; today none of the three does.
 

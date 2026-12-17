@@ -378,7 +378,7 @@ What follows is judgement:
 One small gap is worth closing but is not ranked: `_` in numbers is already designed (docs/design/numerics-design.md C4).
 
 **Already good; do not change:** `and` and `or`; `try` in front of the call; `E!T`; `let` and `mut`; `match` that must cover
-every case; `_` as the only catch-all; `defer`; qualified names; one formatter without options; no semicolons; `test "name"`; `traps R005`.
+every case; `_` as the only catch-all; `defer`; qualified names; one formatter without options; no semicolons; `test "name"`; `traps invalid_operand`.
 
 ## 6. One program, today and proposed
 

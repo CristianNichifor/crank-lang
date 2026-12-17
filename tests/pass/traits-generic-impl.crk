@@ -26,7 +26,7 @@ fn main() -> mem.Error!void {
     print(same(a, b))
     print(same(c, c))
     print(wrapped_same(a, a))
-    let rows: Buffer(i32) = try buffer_fill(mut heap, 3, 9)
+    let rows: Buffer(i32) = try buffer.fill(mut heap, 3, 9)
     print(Verify.verify(rows))
     print(checked(rows))
 }

@@ -9,10 +9,10 @@ fn count(comptime C: Type, c: ref C) -> u64 where C: iter.Iter {
 }
 fn main() -> mem.Error!void {
     mut heap = system_allocator()
-    mut items = try buffer_reserve(i32, mut heap, 3)
-    try buffer_push(mut items, 4)
-    try buffer_push(mut items, 5)
-    try buffer_push(mut items, 6)
+    mut items = try buffer.reserve(i32, mut heap, 3)
+    try buffer.push(mut items, 4)
+    try buffer.push(mut items, 5)
+    try buffer.push(mut items, 6)
     print(count(items))
     mut sum: i32 = 0
     for x in items { sum += x }

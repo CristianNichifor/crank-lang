@@ -22,21 +22,21 @@ fn parcel(id: i32) -> Error!Parcel {
     return Parcel {id, parts: [2]Buffer(u8) {move first, move second}}
 }
 fn exchange(comptime T: Type, rows: mut Buffer(T), i: usize, value: T) -> T {
-    return buffer_replace(mut rows, i, move value)
+    return buffer.replace(mut rows, i, move value)
 }
 fn extract(comptime T: Type, rows: mut Buffer(T), i: usize) -> T {
-    return buffer_swap_remove(mut rows, i)
+    return buffer.swap_remove(mut rows, i)
 }
 fn owning() -> Error!i32 {
     mut heap = system_allocator()
-    mut rows = try buffer_reserve(Parcel, mut heap, 3)
-    try buffer_push(mut rows, try parcel(1))
-    try buffer_push(mut rows, try parcel(2))
-    try buffer_push(mut rows, try parcel(3))
+    mut rows = try buffer.reserve(Parcel, mut heap, 3)
+    try buffer.push(mut rows, try parcel(1))
+    try buffer.push(mut rows, try parcel(2))
+    try buffer.push(mut rows, try parcel(3))
     let old = exchange(mut rows, 1, try parcel(9))
     let removed = extract(mut rows, 0)
     assert_eq(rows.len, 2)
-    assert_eq(buffer_capacity(rows), 3)
+    assert_eq(buffer.capacity(rows), 3)
     assert_eq(rows[0].id, 3)
     assert_eq(rows[1].id, 9)
     assert_eq(old.parts[1][0], 3)
@@ -45,80 +45,80 @@ fn owning() -> Error!i32 {
 }
 fn scalars() -> Error!i64 {
     mut heap = system_allocator()
-    mut rows = try buffer_reserve(i64, mut heap, 3)
-    try buffer_push(mut rows, 40)
-    try buffer_push(mut rows, 50)
-    try buffer_push(mut rows, 60)
-    let old = buffer_replace(mut rows, 1, 500)
-    let first = buffer_swap_remove(mut rows, 0)
+    mut rows = try buffer.reserve(i64, mut heap, 3)
+    try buffer.push(mut rows, 40)
+    try buffer.push(mut rows, 50)
+    try buffer.push(mut rows, 60)
+    let old = buffer.replace(mut rows, 1, 500)
+    let first = buffer.swap_remove(mut rows, 0)
     assert_eq(rows[0], 60)
-    let last = buffer_swap_remove(mut rows, 1)
-    let single = buffer_swap_remove(mut rows, 0)
+    let last = buffer.swap_remove(mut rows, 1)
+    let single = buffer.swap_remove(mut rows, 0)
     assert_eq(rows.len, 0)
-    assert_eq(buffer_capacity(rows), 3)
-    try buffer_push(mut rows, 7)
-    assert_eq(try buffer_pop(mut rows), 7)
+    assert_eq(buffer.capacity(rows), 3)
+    try buffer.push(mut rows, 7)
+    assert_eq(try buffer.pop(mut rows), 7)
     return old + first + last + single
 }
 fn copies() -> Error!void {
     mut heap = system_allocator()
-    mut rows = try buffer_fill(mut heap, 2, Pair {values: [2]i32 {1, 2}})
+    mut rows = try buffer.fill(mut heap, 2, Pair {values: [2]i32 {1, 2}})
     mut replacement = Pair {values: [2]i32 {3, 4}}
-    let old = buffer_replace(mut rows, 0, replacement)
+    let old = buffer.replace(mut rows, 0, replacement)
     replacement.values[0] = 99
     assert_eq(rows[0].values[0], 3)
     assert_eq(old.values[0], 1)
-    let removed = buffer_swap_remove(mut rows, 0)
+    let removed = buffer.swap_remove(mut rows, 0)
     assert_eq(removed.values[1], 4)
     assert_eq(rows[0].values[0], 1)
-    mut flags = try buffer_fill(mut heap, 2, true)
-    assert(buffer_replace(mut flags, 0, false))
-    assert(!buffer_swap_remove(mut flags, 0))
+    mut flags = try buffer.fill(mut heap, 2, true)
+    assert(buffer.replace(mut flags, 0, false))
+    assert(!buffer.swap_remove(mut flags, 0))
     assert(flags[0])
-    mut choices = try buffer_fill(mut heap, 2, Choice.None)
-    assert(buffer_replace(mut choices, 1, Choice.Number(71)) == Choice.None)
-    assert(buffer_swap_remove(mut choices, 0) == Choice.None)
-    assert(buffer_swap_remove(mut choices, 0) == Choice.Number(71))
+    mut choices = try buffer.fill(mut heap, 2, Choice.None)
+    assert(buffer.replace(mut choices, 1, Choice.Number(71)) == Choice.None)
+    assert(buffer.swap_remove(mut choices, 0) == Choice.None)
+    assert(buffer.swap_remove(mut choices, 0) == Choice.Number(71))
 }
 fn missing() -> Error!usize { fail Error.LateOperand }
 fn consume(item: Parcel, count: usize) -> usize { return (item.id as usize) + count }
 fn replace_late(rows: mut Buffer(Parcel)) -> Error!usize {
-    return consume(buffer_replace(mut rows, 0, try parcel(7)), try missing())
+    return consume(buffer.replace(mut rows, 0, try parcel(7)), try missing())
 }
 fn remove_late(rows: mut Buffer(Parcel)) -> Error!usize {
-    return consume(buffer_swap_remove(mut rows, 0), try missing())
+    return consume(buffer.swap_remove(mut rows, 0), try missing())
 }
 fn unwind() -> Error!void {
     mut heap = system_allocator()
-    mut rows = try buffer_reserve(Parcel, mut heap, 2)
-    try buffer_push(mut rows, try parcel(4))
-    try buffer_push(mut rows, try parcel(5))
+    mut rows = try buffer.reserve(Parcel, mut heap, 2)
+    try buffer.push(mut rows, try parcel(4))
+    try buffer.push(mut rows, try parcel(5))
     assert(replace_late(mut rows) == missing())
     assert_eq(rows.len, 2)
     assert_eq(rows[0].id, 7)
     assert(remove_late(mut rows) == missing())
     assert_eq(rows.len, 1)
     assert_eq(rows[0].id, 5)
-    buffer_replace(mut rows, 0, try parcel(8))
-    buffer_swap_remove(mut rows, 0)
+    buffer.replace(mut rows, 0, try parcel(8))
+    buffer.swap_remove(mut rows, 0)
     assert_eq(rows.len, 0)
-    try buffer_push(mut rows, try parcel(9))
-    assert_eq((try buffer_pop(mut rows)).id, 9)
+    try buffer.push(mut rows, try parcel(9))
+    assert_eq((try buffer.pop(mut rows)).id, 9)
 }
 fn owning_enum() -> Error!void {
     mut heap = system_allocator()
-    mut rows = try buffer_reserve(Owned, mut heap, 2)
-    try buffer_push(mut rows, Owned.Value(try parcel(12)))
-    try buffer_push(mut rows, Owned.None)
-    let prior = buffer_replace(mut rows, 1, Owned.Value(try parcel(13)))
+    mut rows = try buffer.reserve(Owned, mut heap, 2)
+    try buffer.push(mut rows, Owned.Value(try parcel(12)))
+    try buffer.push(mut rows, Owned.None)
+    let prior = buffer.replace(mut rows, 1, Owned.Value(try parcel(13)))
     match move prior { Owned.None {} Owned.Value(p) { assert(false) } }
-    let gone = buffer_swap_remove(mut rows, 0)
+    let gone = buffer.swap_remove(mut rows, 0)
     match move gone {
         Owned.None { assert(false) }
         Owned.Value(p) { assert_eq(p.id, 12) }
     }
-    buffer_replace(mut rows, 0, Owned.None)
-    buffer_swap_remove(mut rows, 0)
+    buffer.replace(mut rows, 0, Owned.None)
+    buffer.swap_remove(mut rows, 0)
     assert_eq(rows.len, 0)
 }
 fn destination(trace: mut i32) -> usize { trace = trace * 10 + 1 return 1 }
@@ -136,12 +136,12 @@ fn offered(trace: mut i32, bad: bool) -> Error!Parcel {
 fn index_error() -> Error!void { fail Error.IndexOperand }
 fn item_error() -> Error!void { fail Error.ItemOperand }
 fn attempt(slots: mut [2]Buffer(Parcel), trace: mut i32, bad_index: bool, bad_item: bool) -> Error!void {
-    buffer_replace(mut slots[destination(mut trace)], try position(mut trace, bad_index), try offered(mut trace, bad_item))
+    buffer.replace(mut slots[destination(mut trace)], try position(mut trace, bad_index), try offered(mut trace, bad_item))
 }
 fn operand_order() -> Error!void {
     mut heap = system_allocator()
-    mut slots = [2]Buffer(Parcel) {try buffer_reserve(Parcel, mut heap, 0), try buffer_reserve(Parcel, mut heap, 1)}
-    try buffer_push(mut slots[1], try parcel(4))
+    mut slots = [2]Buffer(Parcel) {try buffer.reserve(Parcel, mut heap, 0), try buffer.reserve(Parcel, mut heap, 1)}
+    try buffer.push(mut slots[1], try parcel(4))
     mut trace = 0
     assert(attempt(mut slots, mut trace, true, false) == index_error())
     assert_eq(trace, 12)
@@ -158,11 +158,11 @@ fn operand_order() -> Error!void {
     assert_eq(live_allocations(), 3)
     assert_eq(slots[1][0].id, 8)
     trace = 0
-    buffer_swap_remove(mut slots[destination(mut trace)], try position(mut trace, false))
+    buffer.swap_remove(mut slots[destination(mut trace)], try position(mut trace, false))
     assert_eq(trace, 12)
     assert_eq(live_allocations(), 1)
     assert_eq(slots[1].len, 0)
-    assert_eq(buffer_capacity(slots[1]), 1)
+    assert_eq(buffer.capacity(slots[1]), 1)
 }
 fn work() -> Error!i32 {
     assert_eq(try owning(), 249)

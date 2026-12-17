@@ -12,6 +12,6 @@ The compiler shares repeated instances. The number of distinct data instances ha
 
 ## Values and storage
 
-A concrete record or enum uses ordinary layout, variant tags, ownership, borrow origins, destruction, and export rules. The same template can have copyable and owning instances. A buffer of copyable concrete records can use fill and clone. A supported owning record instance can be the explicit element type in `buffer_reserve`. Full push destroys the offered owner once and preserves the committed prefix. A borrowed match can inspect an owning payload until arm cleanup. A consuming match can subsequently take that payload. Views into local owners cannot escape.
+A concrete record or enum uses ordinary layout, variant tags, ownership, borrow origins, destruction, and export rules. The same template can have copyable and owning instances. A buffer of copyable concrete records can use fill and clone. A supported owning record instance can be the explicit element type in `buffer.reserve`. Full push destroys the offered owner once and preserves the committed prefix. A borrowed match can inspect an owning payload until arm cleanup. A consuming match can subsequently take that payload. Views into local owners cannot escape.
 
 Printing uses source type names recursively, for example `Choice(Box(i32)).Value(Box(i32) {value: 7})`. Display spelling is for people. The compiler uses nominal identity for type checking, layout and cleanup. Public exports continue to use the existing scalar ABI.

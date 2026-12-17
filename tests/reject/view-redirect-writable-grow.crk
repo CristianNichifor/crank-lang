@@ -1,13 +1,13 @@
 // expect: E172
 // The slice points to the storage that the buffer had before it grew.
 
-fn filled(n: usize) -> Buffer(u8) { mut heap = system_allocator() return buffer_fill(mut heap, n, 1 as u8) catch { return filled(n) } }
-fn grow(own: mut Buffer(u8)) { buffer_grow(mut own, 5000) catch { return } }
+fn filled(n: usize) -> Buffer(u8) { mut heap = system_allocator() return buffer.fill(mut heap, n, 1 as u8) catch { return filled(n) } }
+fn grow(own: mut Buffer(u8)) { buffer.grow(mut own, 5000) catch { return } }
 
 fn rest(out: mut []u8) {
     mut own = filled(4)
     out = own[0..]
-    buffer_grow(mut own, 5000) catch { return }
+    buffer.grow(mut own, 5000) catch { return }
     out[0] = 9
 }
 

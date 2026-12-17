@@ -43,14 +43,14 @@ fn total(items: []Padded) -> u64 {
 }
 
 fn grown(space: mut Allocator) -> mem.Error!u64 {
-    mut items = try buffer_reserve(Padded, mut space, 1)
+    mut items = try buffer.reserve(Padded, mut space, 1)
     for i in 0..5 {
-        if items.len == buffer_capacity(items) { try buffer_grow(mut items, buffer_capacity(items) * 2) }
-        try buffer_push(mut items, Padded { value: i as u64 })
+        if items.len == buffer.capacity(items) { try buffer.grow(mut items, buffer.capacity(items) * 2) }
+        try buffer.push(mut items, Padded { value: i as u64 })
         assert(aligned(items))
     }
     let more = [3]Padded { Padded { value: 10 }, Padded { value: 20 }, Padded { value: 30 } }
-    try buffer_append(mut items, more)
+    try buffer.append(mut items, more)
     assert(aligned(items))
     mut copy = try clone(mut space, items)
     copy[0].value = 100
@@ -64,13 +64,13 @@ fn closure_value(space: mut Arena, p: Padded) -> mem.ArenaError!own fn() -> u64 
 
 fn work() -> Fail!u64 {
     mut heap = system_allocator()
-    mut filled = try buffer_fill(mut heap, 4, Padded { value: 7 })
+    mut filled = try buffer.fill(mut heap, 4, Padded { value: 7 })
     assert(aligned(filled))
-    mut wide = try buffer_fill(mut heap, 3, Wide { tag: 1, word: 2 })
+    mut wide = try buffer.fill(mut heap, 3, Wide { tag: 1, word: 2 })
     for i in 0..3 { assert(wide_at(wide[i]) % 256 == 0) }
-    mut pages = try buffer_reserve(Page, mut heap, 2)
-    try buffer_push(mut pages, Page { bytes: [8]u8 { repeat 3 } })
-    try buffer_push(mut pages, Page { bytes: [8]u8 { repeat 4 } })
+    mut pages = try buffer.reserve(Page, mut heap, 2)
+    try buffer.push(mut pages, Page { bytes: [8]u8 { repeat 3 } })
+    try buffer.push(mut pages, Page { bytes: [8]u8 { repeat 4 } })
     for i in 0..2 {
         mut address: usize = 1
         unsafe { address = ptr.address(ptr.of(ref pages[i].bytes)) }
@@ -80,8 +80,8 @@ fn work() -> Fail!u64 {
     mut space = try arena(mut heap, 8192)
     let before = arena_remaining(mut space)
     let in_arena = try grown(mut space)
-    mut kept = try buffer_reserve(Padded, mut space, 2)
-    try buffer_push(mut kept, Padded { value: 5 })
+    mut kept = try buffer.reserve(Padded, mut space, 2)
+    try buffer.push(mut kept, Padded { value: 5 })
     assert(aligned(kept))
     mut from = allocator_of(mut kept)
     let reused = try grown(mut from)

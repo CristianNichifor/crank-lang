@@ -138,7 +138,7 @@ test "wider elements" {
 
 fn owned() -> mem.Error!u64 {
     mut heap = system_allocator()
-    mut data = try buffer_fill(mut heap, 3, 7 as u8)
+    mut data = try buffer.fill(mut heap, 3, 7 as u8)
     mut score: u64 = 0
     match next(view(data)) {
         Next.Full(entry) { score = entry.service[1] as u64 + entry.number }

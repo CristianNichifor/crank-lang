@@ -71,7 +71,7 @@ error Error { include mem.Error }
             extern "C" fn observed_calls()->u32;
             fn use_owner()->Error!void {
                 mut heap = system_allocator()
-                let bytes=try buffer_fill(mut heap,3,2 as u8)
+                let bytes=try buffer.fill(mut heap,3,2 as u8)
                 unsafe { assert_eq(byte_sum(bytes,1),7) }
                 return
             }

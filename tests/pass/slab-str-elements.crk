@@ -13,7 +13,7 @@ impl drop.Drop for Guard {
     fn drop(self: mut Self) { print("drop", self.name) }
 }
 
-fn fill(comptime T: Type, value: T, count: usize) -> mem.Error!Buffer(T) { mut heap = system_allocator() return buffer_fill(mut heap, count, value) }
+fn fill(comptime T: Type, value: T, count: usize) -> mem.Error!Buffer(T) { mut heap = system_allocator() return buffer.fill(mut heap, count, value) }
 
 fn named(which: bool) -> str {
     if which { return "left" }
@@ -94,7 +94,7 @@ fn message() -> Error!str {
 // Takes and writes the storage that the calls before it released.
 fn reuse() -> Error!void {
     mut heap = system_allocator()
-    mut blocks = try buffer_fill(mut heap, 64, 255 as u8)
+    mut blocks = try buffer.fill(mut heap, 64, 255 as u8)
     blocks[0] = 0
     print(blocks.len)
 }

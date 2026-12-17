@@ -52,7 +52,7 @@ Each owning slot is in exactly one state: **Uninit** (no value, no obligation), 
 | `List.push` | Keep the item until the push succeeds. On growth failure, preserve the list and destroy the item once. | existing |
 | replace, extract, swap-remove | Not in slice 1. | next |
 | copyable element reserve, push, pop, grow | The same prefix rules apply with no destruction plan. Popping a copyable element copies it out. | slice 1 |
-| filled constructors (`buffer`, `buffer_fill`, `clone`, a read to the end) | Publish `capacity = len`. Zero length on the system heap publishes a null pointer with capacity 0; in an arena it owns a header. | slice 1 |
+| filled constructors (`buffer`, `buffer.fill`, `clone`, a read to the end) | Publish `capacity = len`. Zero length on the system heap publishes a null pointer with capacity 0; in an arena it owns a header. | slice 1 |
 | `bytebuf_into_bytes` | Zero-copy pointer handoff, with no shrink and no copy. The published capacity is `len`, as for every legacy constructor. Release is by pointer only, so the builder's larger physical block is still freed correctly. | slice 1 |
 
 ### Partial initialization and rollback
@@ -109,7 +109,7 @@ The new `.crk` fixtures and `examples/storage-collections.crk` are listed in `DI
 | # | Kind | Evidence | Trace |
 | --- | --- | --- | --- |
 | C1 | + | `tests/pass/storage-copyable-elements.crk` | Reserve, push past the capacity, grow, LIFO pop, `buffer empty`, and capacity that never shrinks. Covers u8, i64 (pop values, a scalar regression), bool, a copyable record with a `[2]u32` field, and a copyable enum with unit, scalar and record payloads. Copy independence holds after push and pop. |
-| C2 | + | `tests/pass/storage-legacy-capacity.crk` | `buffer`, `buffer_fill`, `clone`, zero-length `buffer` and zero-count fill give `capacity == len`. Zero length adds no live allocation. A full legacy buffer grows at a push. A view, a range and a `mut []u8` argument work after relocation. |
+| C2 | + | `tests/pass/storage-legacy-capacity.crk` | `buffer`, `buffer.fill`, `clone`, zero-length `buffer` and zero-count fill give `capacity == len`. Zero length adds no live allocation. A full legacy buffer grows at a push. A view, a range and a `mut []u8` argument work after relocation. |
 | C3 | + | `tests/pass/copyable-move.crk` | `move` of a scalar, record, fixed array or enum, and of a unit enum through `match move`, leaves the source live. Deep independence holds after mutating either side. Covered as an argument, a field initializer and a return. |
 | C4 | + | `tests/pass/owned-list-copyable.crk`, `examples/storage-collections.crk` | `core.owned_list` over u8, i32, copyable records and copyable enums: growth from zero and from one, LIFO pop, and `buffer empty`. The caller's value survives a copy-in. The example's exact stdout (`123`) and zero live allocations are checked in `tests/test_storage_slice.py`. |
 | C5 | E | C1 | A grow to an oversized request returns `allocation failed` and preserves `len`, capacity and values. |
@@ -174,13 +174,13 @@ sanitizers or performance measurements were run.
 
 ## 8. Nested storage admission
 
-A storage element, the `T` of a queried `Buffer(T)`, is a finite composition of numeric scalars, bool, `str`, concrete fixed arrays, ordinary records, enums and `Buffer` of storage elements. Views, error unions, contexts, `ByteBuf` and recursive nominal types are excluded (E122). `buffer_fill` and `clone` stay copy-only, and `buffer(T, n)` stays numeric-only.
+A storage element, the `T` of a queried `Buffer(T)`, is a finite composition of numeric scalars, bool, `str`, concrete fixed arrays, ordinary records, enums and `Buffer` of storage elements. Views, error unions, contexts, `ByteBuf` and recursive nominal types are excluded (E122). `buffer.fill` and `clone` stay copy-only, and `buffer(T, n)` stays numeric-only.
 
 **Height.** Every child edge counts: a record field, an enum payload, an array element (including zero-length arrays) or a `Buffer` element. Scalars, bool, empty records and unit variants have height 0. A composite's height is one plus the maximum of its children's heights. The element's intrinsic height must be at most 64. The outer queried `Buffer` is not counted. For example, `L0 { bytes: Buffer(u8) }` has height 2, `Lk { rows: Buffer(L(k-1)) }` has height `2k + 2`, `L31` is accepted and `L32` is rejected.
 
 **Overflow.** Exceeding the limit is a deterministic E183 at the element use, reported once per related overflow group; disconnected invalid graphs may each report an error. The verdict depends only on the type graph, not on declaration order, query order or cached state. Storage classification and nominal cycle traversal use explicit stacks. Tests cover 3,000-level chains without a host recursion error.
 
-**Two limits.** The pre-existing generic-data guard independently limits a whole instantiated layout to 64 levels, and the two are counted differently. `core.owned_list.List(T)` adds its own record and `Buffer` levels to that guard. So `buffer_reserve(L31, n)` is accepted, but `new(L31)` from `core.owned_list` is rejected with E183. Not every maximally deep element fits inside `List`. Evidence: `tests/test_nested_storage.py`.
+**Two limits.** The pre-existing generic-data guard independently limits a whole instantiated layout to 64 levels, and the two are counted differently. `core.owned_list.List(T)` adds its own record and `Buffer` levels to that guard. So `buffer.reserve(L31, n)` is accepted, but `new(L31)` from `core.owned_list` is rejected with E183. Not every maximally deep element fits inside `List`. Evidence: `tests/test_nested_storage.py`.
 
 
 The [owning rows example](../../examples/owning-rows.crk) retains a popped Group and
@@ -369,7 +369,7 @@ The library contracts are `docs/reference/map.md` and `docs/reference/text.md`, 
   - Inserting still continues, because a failed index growth is not an error while a slot stays empty, for at least 20 further keys. It ends with a genuine allocation failure, all keys are still readable, and nothing leaks.
   - Repeated calls on one instance stay consistent and leak-free.
   - Exact live counts after a failed growth are deliberately not asserted.
-- **Capacity.** `buffer_pop` never shrinks capacity, for owning and copyable elements, on the interpreter and both guests.
+- **Capacity.** `buffer.pop` never shrinks capacity, for owning and copyable elements, on the interpreter and both guests.
 - **Admission and privacy.**
   - `set` and `get` with owning V are rejected (E122).
   - Copyable records and nested `Map(Map(i32))` work.
@@ -420,8 +420,8 @@ pA owns the library contract (`docs/reference/set.md`). `core.set` wraps a priva
 
 ## 17. Indexed transfers and collection removal
 
-`buffer_replace(mut items, index, item) -> Item` and
-`buffer_swap_remove(mut items, index) -> Item` return a transferred value without
+`buffer.replace(mut items, index, item) -> Item` and
+`buffer.swap_remove(mut items, index) -> Item` return a transferred value without
 an error-union wrapper. The destination and all operands are evaluated once, left
 to right, before checking index against length. Ordinary operand errors leave the
 collection unchanged; bad indices trap. Success performs no allocation or guest

@@ -30,8 +30,8 @@ fn work() -> WorkError!i32 {
     assert(same(mut b, mut c))
     // Two buffers plus the stored account's buffer and the list slab.
     mut held = Holder {account: move c, note: 3}
-    mut rows = try buffer_reserve(Account, mut heap, 1)
-    try buffer_push(mut rows, try open(3, 1))
+    mut rows = try buffer.reserve(Account, mut heap, 1)
+    try buffer.push(mut rows, try open(3, 1))
     mut list = try owned_list.new(Account, mut heap)
     try owned_list.push(mut list, move b)
     assert_eq(live_allocations(), 5)

@@ -42,7 +42,7 @@ fn check(m: mut map.Map(usize), live: []bool) -> map.Error!bool {
 fn churn(keys: usize, steps: usize) -> map.Error!bool {
     mut heap = system_allocator()
     mut m = try map.new(usize, mut heap, 0)
-    mut live = try buffer_fill(mut heap, keys, false)
+    mut live = try buffer.fill(mut heap, keys, false)
     mut state: u64 = 7
     for step in 0..steps {
         state = (state * 1103515245 + 12345) % 2147483648

@@ -24,9 +24,9 @@ fn gate(n: i64) -> Error!i64 {
 
 fn spawned(start: i64) -> Error!i64 {
     mut heap = system_allocator()
-    mut owned = try buffer_fill(mut heap, 2, 3 as u8)
+    mut owned = try buffer.fill(mut heap, 2, 3 as u8)
     owned[1] = 4 as u8
-    let viewed = try buffer_fill(mut heap, 1, 5 as u8)
+    let viewed = try buffer.fill(mut heap, 1, 5 as u8)
     let point = Point {x: 6, y: 7}
     mut total: i64 = 0
     try task_scope tasks = task.scope(task.sequential(), task.Policy.fail_fast) {

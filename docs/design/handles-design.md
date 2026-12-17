@@ -102,7 +102,7 @@ fn check(nodes: ref Slab(Node), id: Id(Node)) -> i64 {
 }
 ```
 
-`tree_check` and `run` change only `buffer_reserve` to `slab_reserve`. `Node`
+`tree_check` and `run` change only `buffer.reserve` to `slab_reserve`. `Node`
 mentions itself only through the fixed-size `Id(Node)`, so E121 does not apply.
 
 ### Checking rules
@@ -166,7 +166,7 @@ reasoning is involved, which matches the stance in SPEC "Static rules".
 
 `Slab(T)` uses the `Buffer(T)` descriptor and allocator paths unchanged
 (crank_lang/backends/shared/backend_layouts.py, crank_lang/backends/shared/backend_sequence.py, crank_lang/backends/direct_wasm/wasm_allocator.py). `Id(T)` is a
-`u32`. `slab_push` is `buffer_push` plus a length test against 2^32 - 1.
+`u32`. `slab_push` is `buffer.push` plus a length test against 2^32 - 1.
 
 | Backend | `s[id]` |
 | --- | --- |
@@ -216,7 +216,7 @@ type Pair { left: Box(Expr), right: Box(Expr) }
 ```
 
 - `box(value: T) -> mem.Error!Box(T)` allocates in the default domain and
-  `arena_box(mut arena, value)` in an arena, under the `buffer_reserve`
+  `arena_box(mut arena, value)` in an arena, under the `buffer.reserve`
   provenance rules. `unbox(move b) -> T` moves out and frees.
 - A `Box(T)` is never null, has one owner, and is move-only. It converts to
   `ref T` or `mut T` where a parameter expects one, and field access goes

@@ -45,11 +45,11 @@ fn say_file(output: mut Output, folder: []u8, file: []u8) -> Failure!void {
 fn flush(host: ref core_host.Host, output: mut Output) -> Failure!void {
     if output.held.len == 0 { return }
     try io.write_stream(host.stdout, output.held)
-    buffer_truncate(mut output.held, 0)
+    buffer.truncate(mut output.held, 0)
 }
 
 fn add(output: mut Output, text: []u8) -> mem.Error!void {
-    return try buffer_append(mut output.held, text)
+    return try buffer.append(mut output.held, text)
 }
 
 fn say_number(output: mut Output, value: u64) -> Failure!void {
@@ -80,7 +80,7 @@ fn say_unread(host: ref core_host.Host, output: mut Output, place: []u8, name: [
     try flush(host, mut output)
     try io.write_stream(host.stderr, "search: ")
     mut space = system_allocator()
-    mut line = Output { held: try buffer_reserve(u8, mut space, 256) }
+    mut line = Output { held: try buffer.reserve(u8, mut space, 256) }
     try say_file(mut line, place, name)
     try io.write_stream(host.stderr, line.held)
     try io.write_stream(host.stderr, ": ")
@@ -138,7 +138,7 @@ type Totals { lines: u64, unread: u64 }
 
 fn search_folder(host: ref core_host.Host, root: ref core_host.DirCap, place: []u8, wanted: options.Options) -> Failure!Totals {
     mut space = system_allocator()
-    mut output = Output { held: try buffer_reserve(u8, mut space, HELD_BYTES) }
+    mut output = Output { held: try buffer.reserve(u8, mut space, HELD_BYTES) }
     mut totals = Totals { lines: 0, unread: 0 }
     mut walk = try dir.walk(mut space, dir.Hidden.Skip)
     while true {
@@ -166,7 +166,7 @@ fn search_folder(host: ref core_host.Host, root: ref core_host.DirCap, place: []
 // What the user names cannot be read.
 fn unopened(host: ref core_host.Host, wanted: options.Options, why: str) -> Failure!Totals {
     mut space = system_allocator()
-    mut output = Output { held: try buffer_reserve(u8, mut space, 0) }
+    mut output = Output { held: try buffer.reserve(u8, mut space, 0) }
     try say_unread(host, mut output, "", wanted.place, why)
     return Totals { lines: 0, unread: 1 }
 }
@@ -175,7 +175,7 @@ fn unopened(host: ref core_host.Host, wanted: options.Options, why: str) -> Fail
 fn search_file(host: ref core_host.Host, wanted: options.Options) -> Failure!Totals {
     mut space = system_allocator()
     let text = fs.read_path(host.anywhere, mut space, wanted.place) catch |why| { return unopened(host, wanted, error_message(why)) }
-    mut output = Output { held: try buffer_reserve(u8, mut space, HELD_BYTES) }
+    mut output = Output { held: try buffer.reserve(u8, mut space, HELD_BYTES) }
     let lines = try search_text(host, mut output, wanted, "", wanted.place, text)
     try flush(host, mut output)
     return Totals { lines, unread: 0 }

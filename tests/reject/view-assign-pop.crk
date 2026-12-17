@@ -6,8 +6,8 @@ error Error { include mem.Error, include mem.PopError }
 
 fn work() -> Error!void {
     mut heap = system_allocator()
-    mut xs = try buffer_fill(mut heap, 3, 'a')
-    xs[0] = try buffer_pop(mut xs)
+    mut xs = try buffer.fill(mut heap, 3, 'a')
+    xs[0] = try buffer.pop(mut xs)
     print(xs.len)
 }
 

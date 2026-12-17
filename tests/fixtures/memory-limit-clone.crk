@@ -4,7 +4,7 @@ import "base:mem"
 
 fn duplicate() -> mem.Error!i32 {
     mut heap = system_allocator()
-    let original = try buffer_fill(mut heap, 3000, 5 as u8)
+    let original = try buffer.fill(mut heap, 3000, 5 as u8)
     let copy = try clone(mut heap, original)
     return (original[0] + copy[2999]) as i32
 }

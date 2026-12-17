@@ -29,7 +29,7 @@ fn state(tables: ref checksum.Tables, data: []u8) -> usize {
 test "a record comes back, and every cut and every changed byte shows" {
     let tables = checksum.new_tables()
     mut heap = system_allocator()
-    mut log = try buffer_reserve(u8, mut heap, 0)
+    mut log = try buffer.reserve(u8, mut heap, 0)
     try record.write(tables, mut log, "tulip", "red, 40 cm", false)
     assert_eq(log.len, 31)
     match record.read(tables, log) {
@@ -55,7 +55,7 @@ test "a record comes back, and every cut and every changed byte shows" {
 test "a delete has a key and no value" {
     let tables = checksum.new_tables()
     mut heap = system_allocator()
-    mut log = try buffer_reserve(u8, mut heap, 0)
+    mut log = try buffer.reserve(u8, mut heap, 0)
     try record.write(tables, mut log, "tulip", "", true)
     match record.read(tables, log) {
         record.Found.Record(found) { assert(found.deleted and found.key == 5 and found.value == 0) }

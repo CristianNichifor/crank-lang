@@ -111,12 +111,12 @@ type Report { line: u64, column: u64, problem: Problem }
 fn record(c: mut syntax.Cursor, found: mut Buffer(Report), at: usize, problem: Problem) -> syntax.Error!void {
     if found.len == MAX_PROBLEMS {
         let report = Report { line: c.line, column: syntax.column(c, at), problem: Problem.TooManyProblems }
-        try buffer_push(mut found, report)
+        try buffer.push(mut found, report)
         c.stopped = true
         fail syntax.Error.Stopped
     }
     let report = Report { line: c.line, column: syntax.column(c, at), problem }
-    try buffer_push(mut found, report)
+    try buffer.push(mut found, report)
 }
 
 fn wrong(c: mut syntax.Cursor, found: mut Buffer(Report), at: usize, field: Field) -> syntax.Error!void {
@@ -358,12 +358,12 @@ fn whole_document(c: mut syntax.Cursor, found: mut Buffer(Report)) -> syntax.Err
 fn check(data: []u8) -> syntax.Error!Buffer(Report) {
     mut heap = system_allocator()
     mut c = try syntax.cursor(data)
-    mut found = try buffer_reserve(Report, mut heap, MAX_PROBLEMS + 2)
+    mut found = try buffer.reserve(Report, mut heap, MAX_PROBLEMS + 2)
     whole_document(mut c, mut found) catch |why| {
         if !c.stopped {
             if c.fault == syntax.NO_FAULT { fail why }
             let report = Report { line: c.line, column: syntax.column(c, c.fault), problem: Problem.Broken { why } }
-            try buffer_push(mut found, report)
+            try buffer.push(mut found, report)
         }
     }
     return move found
@@ -457,7 +457,7 @@ fn row_of(row: mut []u8, data: []u8, report: Report) -> format.Error!usize {
 
 fn print_reports(output: ref core_host.Stream, data: []u8, reports: ref Buffer(Report)) -> Failure!void {
     mut heap = system_allocator()
-    mut row = try buffer_fill(mut heap, ROW_BYTES, 0 as u8)
+    mut row = try buffer.fill(mut heap, ROW_BYTES, 0 as u8)
     for report in reports {
         let used = try row_of(mut row, data, report)
         try io.write_stream(output, row[0..used])
@@ -480,7 +480,7 @@ impl Source for core_host.FileCap {
 fn read_all(comptime S: Type, source: mut S) -> Failure!ByteBuf where S: Source {
     mut heap = system_allocator()
     mut all = try bytebuf.new(mut heap)
-    mut chunk = try buffer_fill(mut heap, CHUNK_BYTES, 0 as u8)
+    mut chunk = try buffer.fill(mut heap, CHUNK_BYTES, 0 as u8)
     while true {
         let got = try Source.fill(mut source, mut chunk[0..chunk.len])
         if got == 0 { break }

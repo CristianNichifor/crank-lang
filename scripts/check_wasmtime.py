@@ -183,7 +183,7 @@ READONLY_INPUT_OUTPUT = b'readonly input 768 32399\n'
 READONLY_INPUT_SOURCE = '''import "base:mem"
 import "core:io"
 error Error { include mem.Error, include io.Error, Empty = "empty" }
-fn reserve(comptime T:Type,n:usize)->mem.Error!Buffer(T){ mut heap = system_allocator() return buffer_reserve(T,mut heap,n)}
+fn reserve(comptime T:Type,n:usize)->mem.Error!Buffer(T){ mut heap = system_allocator() return buffer.reserve(T,mut heap,n)}
 fn head(values:[]Buffer(u8))->Error!ref Buffer(u8){
     if values.len==0 {fail Error.Empty}
     return ref values[0]
@@ -194,7 +194,7 @@ type Summary{length:usize,digest:u32}
 fn work()->Error!Summary using IO {
     mut heap = system_allocator()
     let input=try io.read_all(mut heap)
-    mut items=try reserve(Buffer(u8),1) try buffer_push(mut items,move input)
+    mut items=try reserve(Buffer(u8),1) try buffer.push(mut items,move input)
     let view=view(items) let first=try forward(view[0..1])
     let borrowed=bytes(first)
     mut sum:u32=0
@@ -228,7 +228,7 @@ fn work()->Error!i32 {
     }
     assert_eq(try map.get(i32,table,view([1]u8{99})),2)
     mut list=try owned_list.with_capacity(Buffer(u8),mut a,0)
-    mut child=try buffer_reserve(u8,mut a,1) try buffer_push(mut child,11 as u8)
+    mut child=try buffer.reserve(u8,mut a,1) try buffer.push(mut child,11 as u8)
     try owned_list.push(Buffer(u8),mut list,move child)
     let item=try owned_list.pop(Buffer(u8),mut list) assert_eq(item[0],11 as u8)
     mut words=try set.create(mut a,1)

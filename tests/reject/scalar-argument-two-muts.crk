@@ -4,7 +4,7 @@ import "base:mem"
 fn both(a: mut Buffer(i32), n: usize, b: mut Buffer(i32)) {}
 fn main() -> mem.Error!void {
     mut heap = system_allocator()
-    mut xs = try buffer_fill(mut heap, 3, 1)
+    mut xs = try buffer.fill(mut heap, 3, 1)
     both(mut xs, xs.len, mut xs)
     return
 }

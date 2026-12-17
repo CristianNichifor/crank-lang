@@ -77,7 +77,7 @@ Started: B4, C1, C8, D4, D6. The other steps are open. Section 1 has the evidenc
 | --- | --- | --- | --- | --- |
 | B1 | `Drop`, `MustConsume`, one destruction order | none | `feat/cleanup-s1` | e |
 | B2 | `bounded` profile, E740 | none | `feat/profiles` | |
-| B3 | Explicit allocator arguments for `buffer`, `buffer_fill`, `clone`: done | B1 | none | e |
+| B3 | Explicit allocator arguments for `buffer`, `buffer.fill`, `clone`: done | B1 | none | e |
 | B4 | Debug line mapping; then R011 and trap locations (G5) | none | `feat/debug-lines` | d |
 | B5 | Returnable and containable arenas; `Box` | B1, B3 | `feat/slab-niche` (layout evidence) | e |
 | B6 | Thread-safe allocator variant | B3 | none | |

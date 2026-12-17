@@ -4,6 +4,6 @@ import "base:mem"
 context C { x: i32 }
 fn main() -> mem.Error!void {
     mut heap = system_allocator()
-    let rows = try buffer_reserve(C, mut heap, 1)
+    let rows = try buffer.reserve(C, mut heap, 1)
     return
 }

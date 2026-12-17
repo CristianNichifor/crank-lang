@@ -61,11 +61,11 @@ class FixedRegionTests(unittest.TestCase):
             mut raw={backing(128)}
             mut a=try arena_from_slice(mut raw)
             assert_eq(live_allocations(),0)
-            mut b=try buffer_reserve(i32,mut a,1)
-            try buffer_push(mut b,42)
-            try buffer_grow(mut b,2)
+            mut b=try buffer.reserve(i32,mut a,1)
+            try buffer.push(mut b,42)
+            try buffer.grow(mut b,2)
             assert_eq(live_allocations(),1)
-            let answer=try buffer_pop(mut b)
+            let answer=try buffer.pop(mut b)
             assert_eq(live_allocations(),0)
             assert_eq(arena_remaining(mut a),64)
             {canaries(128,64)}
@@ -79,7 +79,7 @@ class FixedRegionTests(unittest.TestCase):
         """
         self.compare(probe(f"""
             mut raw={backing(64)} mut a=try arena_from_slice(mut raw)
-            let b=try buffer_reserve(u8,mut a,1) assert_eq(b.len,0)
+            let b=try buffer.reserve(u8,mut a,1) assert_eq(b.len,0)
             assert_eq(arena_remaining(mut a),32)
             let copy=raw assert_eq(first(copy),0 as u8)
             if true {{
@@ -93,7 +93,7 @@ class FixedRegionTests(unittest.TestCase):
     def test_boundary_budgets_zero_headers_and_empty_constructor(self):
         source = 'fn oom()->Error!void {fail Error.OutOfMemory}\n'
         source += 'fn invalid()->Error!void {fail Error.InvalidArenaSize}\n'
-        source += 'fn attempt(a:mut Arena,n:usize)->Error!void {let b=try buffer_reserve(u8,mut a,n) return}\n'
+        source += 'fn attempt(a:mut Arena,n:usize)->Error!void {let b=try buffer.reserve(u8,mut a,n) return}\n'
         source += 'fn empty()->Error!void {mut raw=[0]u8{} mut a=try arena_from_slice(mut raw) return}\n'
         names = []
         for size, requested, used in [(1,0,0), (15,0,0), (16,0,16), (31,1,0), (32,1,32)]:
@@ -116,9 +116,9 @@ class FixedRegionTests(unittest.TestCase):
                 mut heap = system_allocator()
                 mut raw=BACKING
                 mut a=try arena_from_slice(mut raw)
-                mut rows=try buffer_reserve(Box,mut a,1)
-                try buffer_push(mut rows,Box{bytes:try buffer_fill(mut heap,1,9 as u8)})
-                let Box{bytes:child}=try buffer_pop(mut rows)
+                mut rows=try buffer.reserve(Box,mut a,1)
+                try buffer.push(mut rows,Box{bytes:try buffer.fill(mut heap,1,9 as u8)})
+                let Box{bytes:child}=try buffer.pop(mut rows)
                 return move child
             }
         '''.replace('BACKING',backing(128))
@@ -132,8 +132,8 @@ class FixedRegionTests(unittest.TestCase):
             assert_eq(result[2],67 as u8)
             arena_reset(mut a)
             assert_eq(arena_remaining(mut a),128)
-            let empty=try buffer_reserve(u8,mut a,0)
-            assert_eq(buffer_capacity(empty),0)
+            let empty=try buffer.reserve(u8,mut a,0)
+            assert_eq(buffer.capacity(empty),0)
             assert_eq(arena_remaining(mut a),112)
             {canaries(128,64)}
             return 29
@@ -156,7 +156,7 @@ class FixedRegionTests(unittest.TestCase):
             assert_eq(try map.get(i32,table,view([1]u8{{99}})),2)
             mut list=try owned_list.with_capacity(Buffer(u8),mut a,0)
             mut heap=system_allocator()
-            try owned_list.push(Buffer(u8),mut list,try buffer_fill(mut heap,1,11 as u8))
+            try owned_list.push(Buffer(u8),mut list,try buffer.fill(mut heap,1,11 as u8))
             let item=try owned_list.pop(Buffer(u8),mut list) assert_eq(item[0],11 as u8)
             mut words=try set.create(mut a,1)
             assert(try set.insert(mut words,view([1]u8{{120}})))
@@ -178,15 +178,15 @@ class FixedRegionTests(unittest.TestCase):
             f'mut raw={raw} mut a=try arena_from_slice(mut raw) let v=view(raw) print(v[0]) print(arena_remaining(mut a))',
             f'mut raw={raw} let v=view(raw) mut a=try arena_from_slice(mut raw) print(v[0]) print(arena_remaining(mut a))',
             f'mut raw={raw} mut a=try arena_from_slice(mut raw) mut b=try arena_from_slice(mut raw) print(arena_remaining(mut a)) print(arena_remaining(mut b))',
-            f'mut raw={raw} defer print(raw[0]) mut a=try arena_from_slice(mut raw) let b=try buffer_reserve(u8,mut a,1) print(b.len)',
-            f'mut raw={raw} defer print(view(raw)) mut a=try arena_from_slice(mut raw) if true {{let b=try buffer_reserve(u8,mut a,1) print(b.len)}}',
+            f'mut raw={raw} defer print(raw[0]) mut a=try arena_from_slice(mut raw) let b=try buffer.reserve(u8,mut a,1) print(b.len)',
+            f'mut raw={raw} defer print(view(raw)) mut a=try arena_from_slice(mut raw) if true {{let b=try buffer.reserve(u8,mut a,1) print(b.len)}}',
             f'mut raw={raw} mut a=try arena_from_slice(mut raw) if true {{defer print(raw[0]) print(arena_remaining(mut a))}}',
         ]
         for body in bodies:
             with self.subTest(body=body[-100:]): self.reject(probe(body+'\nreturn 0'))
         for source in [
             'import "base:mem"\nerror Error { include mem.ArenaError }\nfn leak(raw:mut [64]u8)->Error!void {mut a=try arena_from_slice(mut raw) return}',
-            'import "base:mem"\nerror Error { include mem.ArenaError, include mem.Error }\nfn leak()->Error!Buffer(u8) {mut raw='+raw+' mut a=try arena_from_slice(mut raw) return try buffer_reserve(u8,mut a,1)}',
+            'import "base:mem"\nerror Error { include mem.ArenaError, include mem.Error }\nfn leak()->Error!Buffer(u8) {mut raw='+raw+' mut a=try arena_from_slice(mut raw) return try buffer.reserve(u8,mut a,1)}',
             'error Error { Failed }\nfn bad()->Error!void {let raw='+raw+' mut a=try arena_from_slice(mut raw) return}',
             'error Error { Failed }\nfn bad()->Error!void {mut raw='+raw+' let v=view(raw) mut a=try arena_from_slice(mut v) return}',
         ]:
@@ -199,7 +199,7 @@ class FixedRegionTests(unittest.TestCase):
             mut a=try arena_from_slice(mut raw)
             // The callee consumes either variant, so no propagation edge executes
             // the caller's defer while the backing loan is still active.
-            discard(buffer_reserve(u8,mut a,1))
+            discard(buffer.reserve(u8,mut a,1))
             try later()
             return 0'''
         # The error is expected and all cleanup must precede the adapter's live0.
@@ -212,8 +212,8 @@ class FixedRegionTests(unittest.TestCase):
             mut i:i32=0
             while i<2 {{
                 mut a=try arena_from_slice(mut raw)
-                let b=try buffer_reserve(u8,mut a,0)
-                assert_eq(buffer_capacity(b),0)
+                let b=try buffer.reserve(u8,mut a,0)
+                assert_eq(buffer.capacity(b),0)
                 i+=1
                 if i==1 {{continue}}
                 break
@@ -226,8 +226,8 @@ class FixedRegionTests(unittest.TestCase):
     def test_freestanding_both_wasm_emitters_have_fixed_memory_and_no_host_allocator(self):
         source=probe(f"""
             mut raw={backing(128)} mut a=try arena_from_slice(mut raw)
-            mut b=try buffer_reserve(i32,mut a,1) try buffer_push(mut b,43)
-            try buffer_grow(mut b,2) let value=try buffer_pop(mut b)
+            mut b=try buffer.reserve(i32,mut a,1) try buffer.push(mut b,43)
+            try buffer.grow(mut b,2) let value=try buffer.pop(mut b)
             assert_eq(arena_remaining(mut a),64)
             {canaries(128,64)}
             return value
@@ -265,9 +265,9 @@ class FixedRegionTests(unittest.TestCase):
     def test_freestanding_rejects_hosted_default_and_unproved_storage(self):
         prefix=f'mut raw={backing(256)} mut a=try arena_from_slice(mut raw) '
         cases=[
-            probe(prefix+'mut heap=system_allocator() let b=try buffer_reserve(u8,mut heap,1) print(b.len) return 0'),
+            probe(prefix+'mut heap=system_allocator() let b=try buffer.reserve(u8,mut heap,1) print(b.len) return 0'),
             probe(prefix+'mut heap=system_allocator() mut b=try arena(mut heap,64) return arena_remaining(mut b) as i32'),
-            probe(prefix+'mut heap=system_allocator() let b=try buffer_reserve(u8,mut a,1) let c=try clone(mut heap,b) return c.len as i32'),
+            probe(prefix+'mut heap=system_allocator() let b=try buffer.reserve(u8,mut a,1) let c=try clone(mut heap,b) return c.len as i32'),
         ]
         for source in cases:
             with self.subTest(source=source[-130:]):
@@ -286,10 +286,10 @@ class FixedRegionTests(unittest.TestCase):
                         let bytes=bytebuf_into_bytes(move b)
                         assert_eq(bytes[0],7 as u8) assert_eq(bytes[1],8 as u8)'''
                 else:
-                    setup='''mut b=try buffer_reserve(u8,mut a,2)
-                        try buffer_push(mut b,7 as u8) try buffer_push(mut b,8 as u8)
-                        assert(buffer_grow(mut b,4)==oom())
-                        assert_eq(buffer_capacity(b),2)
+                    setup='''mut b=try buffer.reserve(u8,mut a,2)
+                        try buffer.push(mut b,7 as u8) try buffer.push(mut b,8 as u8)
+                        assert(buffer.grow(mut b,4)==oom())
+                        assert_eq(buffer.capacity(b),2)
                         assert_eq(b[0],7 as u8) assert_eq(b[1],8 as u8)'''
                 source=probe(f'''mut raw={backing(128)} mut a=try arena_from_slice(mut raw)
                     {setup}

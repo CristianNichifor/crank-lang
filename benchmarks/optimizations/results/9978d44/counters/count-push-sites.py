@@ -16,7 +16,7 @@ class Recording(wasm.Module):
  def define_function(self,i,locals_,code):recorded[i]=(tuple(locals_),code);super().define_function(i,locals_,code)
 def emit(self,node):
  code=old_emit(self,node)
- if node.kind=='prefix' and node.value=='try' and node.attrs['resolved'].name=='void' and node.children[0].kind=='call' and self.backend.ir.call_parts(node.children[0])[0]=='buffer_push':
+ if node.kind=='prefix' and node.value=='try' and node.attrs['resolved'].name=='void' and node.children[0].kind=='call' and self.backend.ir.call_parts(node.children[0])[0]=='buffer.push':
   name=self.fn.value
   if name not in candidate:candidate[name]=self.backend.module.declare_global('i64',0,export='profile.trypush.'+name)
   index=candidate[name]

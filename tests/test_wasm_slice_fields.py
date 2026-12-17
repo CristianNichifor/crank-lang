@@ -256,7 +256,7 @@ class SliceFieldTests(unittest.TestCase):
             self.compile('''
                 import "base:mem"
                 error Error { include mem.Error }
-                fn grow(bytes:mut Buffer(u8))->Error!i32 {try buffer_push(mut bytes,9 as u8) return 0}
+                fn grow(bytes:mut Buffer(u8))->Error!i32 {try buffer.push(mut bytes,9 as u8) return 0}
                 fn observe(bytes:[]u8,ignored:i32)->i32 {
                     mut i:usize=0 mut total:i32=0
                     while i<bytes.len {total+=bytes[i] as i32 i+=1}
@@ -265,7 +265,7 @@ class SliceFieldTests(unittest.TestCase):
                 export fn probe()->Error!i32 {
                     mut heap = system_allocator()
                     mut owner=try buffer(u8,mut heap,2)
-                    try buffer_push(mut owner,3 as u8)
+                    try buffer.push(mut owner,3 as u8)
                     return observe(view(owner),try grow(mut owner))
                 }
             ''')
@@ -283,8 +283,8 @@ class SliceFieldTests(unittest.TestCase):
             }
             fn work()->Error!i32 {
                 mut raw=BACKING mut a=try arena_from_slice(mut raw)
-                mut bytes=try buffer_reserve(u8,mut a,1)
-                try buffer_push(mut bytes,9 as u8)
+                mut bytes=try buffer.reserve(u8,mut a,1)
+                try buffer.push(mut bytes,9 as u8)
                 assert_eq(sum(view(bytes)),9)
                 arena_reset(mut a)
                 assert_eq(live_allocations(),0)

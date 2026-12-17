@@ -287,7 +287,7 @@ fn sink_owned(comptime T: Type, items: mut Buffer(T), lo: usize, count: usize, s
         mut child = 2 * root + 1
         if child + 1 < count and before(ref items[lo + child], ref items[lo + child + 1]) { child += 1 }
         if !before(ref items[lo + root], ref items[lo + child]) { return }
-        buffer_swap(mut items, lo + root, lo + child)
+        buffer.swap(mut items, lo + root, lo + child)
         root = child
     }
 }
@@ -302,7 +302,7 @@ fn heap_sort_owned(comptime T: Type, items: mut Buffer(T), lo: usize, hi: usize,
     mut end = count
     while end > 1 {
         end -= 1
-        buffer_swap(mut items, lo, lo + end)
+        buffer.swap(mut items, lo, lo + end)
         sink_owned(T, mut items, lo, end, 0, before)
     }
 }
@@ -312,7 +312,7 @@ fn insertion_sort_owned(comptime T: Type, items: mut Buffer(T), lo: usize, hi: u
     while i < hi {
         mut j = i
         while j > lo and before(ref items[j], ref items[j - 1]) {
-            buffer_swap(mut items, j, j - 1)
+            buffer.swap(mut items, j, j - 1)
             j -= 1
         }
         i += 1
@@ -324,10 +324,10 @@ fn insertion_sort_owned(comptime T: Type, items: mut Buffer(T), lo: usize, hi: u
 // scans, so many equal elements still split evenly.
 fn partition_owned(comptime T: Type, items: mut Buffer(T), lo: usize, hi: usize, before: ref fn(ref T, ref T) -> bool) -> usize {
     let mid = lo + (hi - lo) / 2
-    if before(ref items[mid], ref items[lo]) { buffer_swap(mut items, mid, lo) }
-    if before(ref items[hi - 1], ref items[mid]) { buffer_swap(mut items, hi - 1, mid) }
-    if before(ref items[mid], ref items[lo]) { buffer_swap(mut items, mid, lo) }
-    buffer_swap(mut items, lo, mid)
+    if before(ref items[mid], ref items[lo]) { buffer.swap(mut items, mid, lo) }
+    if before(ref items[hi - 1], ref items[mid]) { buffer.swap(mut items, hi - 1, mid) }
+    if before(ref items[mid], ref items[lo]) { buffer.swap(mut items, mid, lo) }
+    buffer.swap(mut items, lo, mid)
     mut i = lo + 1
     mut j = hi
     while true {
@@ -335,10 +335,10 @@ fn partition_owned(comptime T: Type, items: mut Buffer(T), lo: usize, hi: usize,
         while i < j and before(ref items[lo], ref items[j - 1]) { j -= 1 }
         if i >= j { break }
         j -= 1
-        buffer_swap(mut items, i, j)
+        buffer.swap(mut items, i, j)
         i += 1
     }
-    buffer_swap(mut items, lo, i - 1)
+    buffer.swap(mut items, lo, i - 1)
     return i - 1
 }
 

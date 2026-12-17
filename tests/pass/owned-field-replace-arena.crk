@@ -2,8 +2,8 @@ import "base:mem"
 
 type Holder { id: i32, bytes: Buffer(u8) }
 fn fill(a: mut Arena, n: usize) -> mem.ArenaError!Buffer(u8) {
-    mut b = try buffer_reserve(u8, mut a, n)
-    for i in 0..n { try buffer_push(mut b, 7 as u8) }
+    mut b = try buffer.reserve(u8, mut a, n)
+    for i in 0..n { try buffer.push(mut b, 7 as u8) }
     return move b
 }
 fn regrow(h: mut Holder, a: mut Arena, n: usize) -> mem.ArenaError!void { h.bytes = try fill(mut a, n) }
@@ -18,13 +18,13 @@ fn run() -> mem.ArenaError!usize {
         assert_eq(live_allocations(), start)
         total += h.bytes.len
     }
-    h.bytes = try buffer_reserve(u8, mut heap, 5)
+    h.bytes = try buffer.reserve(u8, mut heap, 5)
     assert_eq(live_allocations(), start)
     h.bytes = try fill(mut a, 1)
     try regrow(mut h, mut a, 4)
     assert_eq(live_allocations(), start)
-    mut rows = try buffer_reserve(Holder, mut heap, 1)
-    try buffer_push(mut rows, Holder {id: 2, bytes: try fill(mut a, 2)})
+    mut rows = try buffer.reserve(Holder, mut heap, 1)
+    try buffer.push(mut rows, Holder {id: 2, bytes: try fill(mut a, 2)})
     rows[0].bytes = try fill(mut a, 6)
     try regrow(mut rows[0], mut a, 3)
     return total * 1000 + h.bytes.len * 100 + rows[0].bytes.len * 10

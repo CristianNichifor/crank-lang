@@ -59,11 +59,11 @@ enum Allocation { Absent, Items(Buffer(Item)) }
 fn reservation(calls: mut usize, n: usize) -> mem.Error!Buffer(Item) {
     mut heap = system_allocator()
     calls += 1
-    return buffer_reserve(Item, mut heap, n)
+    return buffer.reserve(Item, mut heap, n)
 }
 fn inspect() -> Error!usize {
     mut calls: usize = 0
-    assert_eq(buffer_capacity(try reservation(mut calls, 7)), 7)
+    assert_eq(buffer.capacity(try reservation(mut calls, 7)), 7)
     assert_eq(calls, 1)
     assert_eq(live_allocations(), 0)
     let cached = Allocation.Items(try reservation(mut calls, 5))
@@ -71,7 +71,7 @@ fn inspect() -> Error!usize {
         Allocation.Absent { return 0 }
         Allocation.Items(items) {
             assert_eq(items.len, 0)
-            assert_eq(buffer_capacity(items), 5)
+            assert_eq(buffer.capacity(items), 5)
             assert_eq(live_allocations(), 1)
         }
     }
@@ -80,31 +80,31 @@ fn inspect() -> Error!usize {
 fn capacities() -> Error!i32 {
     mut heap = system_allocator()
     mut list = try owned_list.new(Item, mut heap)
-    assert_eq(buffer_capacity(list.storage), 0)
+    assert_eq(buffer.capacity(list.storage), 0)
     try owned_list.push(mut list, try item(1))
-    assert_eq(buffer_capacity(list.storage), 1)
+    assert_eq(buffer.capacity(list.storage), 1)
     try owned_list.push(mut list, try item(2))
-    assert_eq(buffer_capacity(list.storage), 2)
+    assert_eq(buffer.capacity(list.storage), 2)
     try owned_list.push(mut list, try item(3))
-    assert_eq(buffer_capacity(list.storage), 4)
+    assert_eq(buffer.capacity(list.storage), 4)
     try owned_list.push(mut list, try item(4))
-    assert_eq(buffer_capacity(list.storage), 4)
+    assert_eq(buffer.capacity(list.storage), 4)
     try owned_list.push(mut list, try item(5))
-    assert_eq(buffer_capacity(list.storage), 8)
+    assert_eq(buffer.capacity(list.storage), 8)
     // The library must observe growth made directly through the public field.
-    try buffer_grow(mut list.storage, 9)
+    try buffer.grow(mut list.storage, 9)
     try owned_list.push(mut list, try item(6))
-    assert_eq(buffer_capacity(list.storage), 9)
+    assert_eq(buffer.capacity(list.storage), 9)
     // A structurally constructed list uses the capacity of the supplied slab.
-    mut structural = owned_list.List(Item) {storage: try buffer_reserve(Item, mut heap, 3)}
+    mut structural = owned_list.List(Item) {storage: try buffer.reserve(Item, mut heap, 3)}
     mut i: u8 = 0
     while i < 4 { try owned_list.push(mut structural, try item(i)) i += 1 }
     mut moved = try handoff(move structural)
-    assert_eq(buffer_capacity(moved.storage), 6)
+    assert_eq(buffer.capacity(moved.storage), 6)
     while moved.storage.len != 0 {
         assert_eq(try take(mut moved), (moved.storage.len as u8))
     }
-    assert_eq(buffer_capacity(moved.storage), 6)
+    assert_eq(buffer.capacity(moved.storage), 6)
     return 17
 }
 test "read logical capacity through temporaries and borrowed bindings" {

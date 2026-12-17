@@ -19,7 +19,7 @@ pub type Map(comptime K: Type, comptime V: Type, comptime P: Type) {
 }
 
 fn empty_bucket(comptime K: Type, comptime V: Type, comptime P: Type, allocator: mut Allocator) -> mem.Error!Bucket(K, V, P) {
-    return Bucket(K, V, P) { items: try buffer_reserve(Entry(K, V, P), mut allocator, 0) }
+    return Bucket(K, V, P) { items: try buffer.reserve(Entry(K, V, P), mut allocator, 0) }
 }
 
 /// Example:
@@ -51,10 +51,10 @@ export fn new(comptime K: Type, comptime V: Type, comptime P: Type, allocator: m
     if buckets > 1048576 { fail Error.MapTooLarge }
     mut size: usize = 1
     while size < buckets { size *= 2 }
-    mut outer = try buffer_reserve(Bucket(K, V, P), mut allocator, size)
+    mut outer = try buffer.reserve(Bucket(K, V, P), mut allocator, size)
     mut i: usize = 0
     while i < size {
-        try buffer_push(mut outer, try empty_bucket(K, V, P, mut allocator))
+        try buffer.push(mut outer, try empty_bucket(K, V, P, mut allocator))
         i += 1
     }
     return Map(K, V, P) { buckets: move outer, active: size, count: 0 }
@@ -103,11 +103,11 @@ fn rehash(comptime K: Type, comptime V: Type, comptime P: Type, map: mut Map(K, 
     if n >= 1048576 { fail Error.MapTooLarge }
     let doubled = n * 2
     if map.buckets.len < doubled {
-        try buffer_grow(mut map.buckets, doubled)
+        try buffer.grow(mut map.buckets, doubled)
         while map.buckets.len < doubled {
             mut space = allocator_of(mut map.buckets)
             let bucket = try empty_bucket(K, V, P, mut space)
-            try buffer_push(mut map.buckets, move bucket)
+            try buffer.push(mut map.buckets, move bucket)
         }
     }
     mut longest: usize = 0
@@ -117,27 +117,27 @@ fn rehash(comptime K: Type, comptime V: Type, comptime P: Type, map: mut Map(K, 
         for mut entry in map.buckets[i].items {
             if (entry.hash & (n as u64)) != 0 { moving += 1 }
         }
-        try buffer_grow(mut map.buckets[i + n].items, moving)
+        try buffer.grow(mut map.buckets[i + n].items, moving)
         if map.buckets[i].items.len > longest { longest = map.buckets[i].items.len }
         i += 1
     }
     mut space = allocator_of(mut map.buckets)
-    mut scratch = try buffer_reserve(Entry(K, V, P), mut space, longest)
+    mut scratch = try buffer.reserve(Entry(K, V, P), mut space, longest)
     i = 0
     while i < n {
         while map.buckets[i].items.len > 0 {
             assert(map.buckets[i].items.len > 0)
             let last = map.buckets[i].items.len - 1
-            let moved = buffer_swap_remove(mut map.buckets[i].items, last)
-            buffer_push(mut scratch, move moved) catch assert(false)
+            let moved = buffer.swap_remove(mut map.buckets[i].items, last)
+            buffer.push(mut scratch, move moved) catch assert(false)
         }
         while scratch.len > 0 {
             assert(scratch.len > 0)
             let last = scratch.len - 1
-            mut entry = buffer_swap_remove(mut scratch, last)
+            mut entry = buffer.swap_remove(mut scratch, last)
             let to = (entry.hash & ((doubled - 1) as u64)) as usize
             assert(to == i or to == i + n)
-            buffer_push(mut map.buckets[to].items, move entry) catch assert(false)
+            buffer.push(mut map.buckets[to].items, move entry) catch assert(false)
         }
         i += 1
     }
@@ -159,7 +159,7 @@ fn append(comptime K: Type, comptime V: Type, comptime P: Type, map: mut Map(K, 
         rehash(mut map) catch assert(true)
     }
     let b = slot(map.active, h)
-    try buffer_push(mut map.buckets[b].items, Entry(K, V, P) { key: move key, hash: h, value: move value })
+    try buffer.push(mut map.buckets[b].items, Entry(K, V, P) { key: move key, hash: h, value: move value })
     map.count += 1
 }
 
@@ -207,7 +207,7 @@ export fn take(comptime K: Type, comptime V: Type, comptime P: Type, map: mut Ma
     let b = slot(map.active, h)
     let at = find(mut map, b, h, key)
     if at == map.buckets[b].items.len { fail Error.KeyNotFound }
-    let removed = buffer_swap_remove(mut map.buckets[b].items, at)
+    let removed = buffer.swap_remove(mut map.buckets[b].items, at)
     map.count -= 1
     let Entry(K, V, P) { key: stored_key, hash: stored_hash, value: taken } = move removed
     return move taken
@@ -218,8 +218,8 @@ export fn update(comptime K: Type, comptime V: Type, comptime P: Type, map: mut 
     let b = slot(map.active, h)
     let at = find(mut map, b, h, key)
     if at == map.buckets[b].items.len { fail Error.KeyNotFound }
-    let Entry(K, V, P) { key: stored_key, hash: stored_hash, value: previous } = buffer_swap_remove(mut map.buckets[b].items, at)
-    buffer_push(mut map.buckets[b].items, Entry(K, V, P) { key: move stored_key, hash: stored_hash, value: move value }) catch assert(false)
+    let Entry(K, V, P) { key: stored_key, hash: stored_hash, value: previous } = buffer.swap_remove(mut map.buckets[b].items, at)
+    buffer.push(mut map.buckets[b].items, Entry(K, V, P) { key: move stored_key, hash: stored_hash, value: move value }) catch assert(false)
     return move previous
 }
 
@@ -228,7 +228,7 @@ export fn remove(comptime K: Type, comptime V: Type, comptime P: Type, map: mut 
     let b = slot(map.active, h)
     let at = find(mut map, b, h, key)
     if at == map.buckets[b].items.len { return false }
-    buffer_swap_remove(mut map.buckets[b].items, at)
+    buffer.swap_remove(mut map.buckets[b].items, at)
     map.count -= 1
     return true
 }

@@ -11,9 +11,9 @@ impl(comptime T: Type) iter.Iter for Stack(T) {
 }
 fn main() -> mem.Error!void {
     mut heap = system_allocator()
-    mut items = try buffer_reserve(u32, mut heap, 2)
-    try buffer_push(mut items, 7)
+    mut items = try buffer.reserve(u32, mut heap, 2)
+    try buffer.push(mut items, 7)
     mut s = Stack(u32) { items: move items }
-    for v in s { try buffer_push(mut s.items, v) }
+    for v in s { try buffer.push(mut s.items, v) }
     return
 }

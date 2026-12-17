@@ -13,8 +13,8 @@ fn first(source: []u8) -> Failure!u8 {
     try utf8.validate(source)
     mut name = try text.from_slice(mut heap, source)
     if source.len == 1 { return try text.byte_at(mut name, 1) }
-    mut copy = try buffer_reserve(u8, mut heap, source.len)
-    try buffer_append(mut copy, text.as_bytes(name))
+    mut copy = try buffer.reserve(u8, mut heap, source.len)
+    try buffer.append(mut copy, text.as_bytes(name))
     mut again = try text.from_bytes(move copy)
     return try text.byte_at(mut again, 0)
 }

@@ -7,7 +7,7 @@ impl drop.Drop for Lock { fn drop(self: mut Self) { print(self.id) } }
 fn main() -> mem.Error!void {
     mut heap = system_allocator()
     // A fill would copy one value into three elements and unlock it three times.
-    let locks = try buffer_fill(mut heap, 3, Lock { id: 1 })
+    let locks = try buffer.fill(mut heap, 3, Lock { id: 1 })
     print(locks.len)
     return
 }

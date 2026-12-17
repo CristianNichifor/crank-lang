@@ -125,7 +125,7 @@ decision.
   Native builds find `clang` on the path (crank_lang/backends/c/backend.py:1612, :1700), compile
   with `-std=c11` (crank_lang/backends/c/backend.py:1740), and the runtime header includes libc
   and calls `malloc` (runtime/c/c_runtime.h:59-62, :158, :171; runtime/c/c_arena_runtime.h:53).
-  `buffer`, `buffer_fill`, `buffer_reserve` and `clone` name their allocator; the
+  `buffer`, `buffer.fill`, `buffer.reserve` and `clone` name their allocator; the
   native one is `malloc`.
 - **In flight.** `base:` is the freestanding runtime with no OS
   (docs/design/memory-design.md:17); the system heap moves to `core:mem`

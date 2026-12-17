@@ -5,7 +5,7 @@ type Pair { left: Buffer(i32), right: Buffer(i32), count: i32 }
 fn add(total: mut i32, by: ref i32) { total += by }
 fn main() -> mem.Error!void {
     mut heap = system_allocator()
-    mut p = Pair { left: try buffer_fill(mut heap, 2, 1), right: try buffer_fill(mut heap, 2, 2), count: 0 }
+    mut p = Pair { left: try buffer.fill(mut heap, 2, 1), right: try buffer.fill(mut heap, 2, 2), count: 0 }
     add(mut p.count, p.count)
     return
 }

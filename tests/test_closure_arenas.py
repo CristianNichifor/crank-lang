@@ -35,7 +35,7 @@ fn tried(f: OWN, k: RET) -> Error!OWN {
 }
 fn put(h: mut Holder, f: OWN) { h.f = move f }
 fn held(h: ref Holder) -> ref OWN { return ref h.f }
-fn add(all: mut Buffer(Holder), f: OWN) -> Error!void { try buffer_push(mut all, Holder { f: move f }) }
+fn add(all: mut Buffer(Holder), f: OWN) -> Error!void { try buffer.push(mut all, Holder { f: move f }) }
 fn through(f: OWN, g: ref fn(OWN) -> OWN) -> OWN { return g(move f) }
 '''
 
@@ -47,7 +47,7 @@ CARRIERS = {
     'generic function': ('let h = keep_any(Holder { f: MAKE })\n    let f = ref h.f', 'f'),
     'pattern': ('let f = unpack(Holder { f: MAKE })', 'f'),
     'array': ('let all = row(MAKE)\n    let f = ref all[0]', 'f'),
-    'buffer': ('mut all = try buffer_reserve(Holder, mut heap, 1)\n    try add(mut all, MAKE)\n    let f = ref all[0].f', 'f'),
+    'buffer': ('mut all = try buffer.reserve(Holder, mut heap, 1)\n    try add(mut all, MAKE)\n    let f = ref all[0].f', 'f'),
     'try': ('let f = try tried(MAKE, k)', 'f'),
     'catch': ('let f = MAKE_FALLIBLE catch return', 'f'),
     'fallback': ('mut other = try arena(mut heap, 64)\n    let g = MAKE\n    let f = closure_in(mut other, LITERAL) catch move g', 'f'),
@@ -138,10 +138,10 @@ ENDINGS = {
     'end of a block, in a buffer': '''fn main() -> Error!void {
     mut heap = system_allocator()
     let k: RET = 3
-    mut all = try buffer_reserve(Holder, mut heap, 2)
+    mut all = try buffer.reserve(Holder, mut heap, 2)
     if k > 1 {
         mut space = try arena(mut heap, 64)
-        try buffer_push(mut all, Holder { f: MAKE }) //!
+        try buffer.push(mut all, Holder { f: MAKE }) //!
     }
     print(peek(ref all[0].f))
 }''',

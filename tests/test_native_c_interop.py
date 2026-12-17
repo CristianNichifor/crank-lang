@@ -118,7 +118,7 @@ fn consume(b:Buffer(u8)) {} fn main()->Error!void {
 error Error { include mem.Error }
 fn visit(s:mut []u8)->Error!void {
             mut heap = system_allocator()
-            unsafe {let local=try buffer_fill(mut heap,2,3 as u8) s=local}
+            unsafe {let local=try buffer.fill(mut heap,2,3 as u8) s=local}
             assert_eq(s[0],3) return
         }''', '[Ll]ifetime|[Oo]utlive|[Ee]xpir|[Bb]orrow|[Ss]torage')
         self.reject('''fn main() {
@@ -199,7 +199,7 @@ fn visit(s:mut []u8)->Error!void {
             unsafe {
                 defer print(raw[0])
                 mut a=try arena_from_slice(mut raw)
-                let b=try buffer_reserve(u8,mut a,1)
+                let b=try buffer.reserve(u8,mut a,1)
                 print(b.len)
             }
             return
@@ -371,15 +371,15 @@ fn fail_now()->Error!void {fail Error.Expected}
         raw = '[96]u8{' + ','.join(['0'] * 96) + '}'
         self.native('import "base:mem"\nerror Error { include mem.ArenaError, include mem.Error }\nfn main()->Error!i32 {mut raw=' + raw + '''
             mut heap=system_allocator()
-            let outer=try buffer_fill(mut heap,3,7 as u8)
+            let outer=try buffer.fill(mut heap,3,7 as u8)
             let view=view(outer)
             unsafe {
                 let shadow=2
                 unsafe {let shadow=3 assert_eq(shadow,3)}
                 assert_eq(shadow,2)
                 mut a=try arena_from_slice(mut raw)
-                mut b=try buffer_reserve(u8,mut a,1)
-                try buffer_push(mut b,9 as u8)
+                mut b=try buffer.reserve(u8,mut a,1)
+                try buffer.push(mut b,9 as u8)
                 assert_eq(b[0],9 as u8)
                 defer print("first")
                 assert_eq(view[2],7 as u8)
