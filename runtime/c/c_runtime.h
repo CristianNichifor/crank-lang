@@ -623,12 +623,10 @@ static __attribute__((unused)) void uni_trap(void) { __builtin_trap(); }
 static __attribute__((unused)) void uni_trap(void) { fflush(stdout); __builtin_trap(); }
 #endif
 /* Runtime identity namespace; tokens never recycle. A threaded build counts
-   atomically, and the wrap to 0 is the exhaustion trap. */
+   atomically; a wrap to 0 is the exhaustion its caller traps on (R009). */
 UNI_RUNTIME_STORAGE uni_u64 uni_identity_counter UNI_RUNTIME_INIT(= 0);
 static __attribute__((unused)) uni_u64 uni_identity_token(void) {
-    uni_u64 token = UNI_COUNT_UP(uni_identity_counter);
-    if (!token) uni_trap();
-    return token;
+    return UNI_COUNT_UP(uni_identity_counter);
 }
 static __attribute__((unused)) int uni_str_eq(uni_str a, uni_str b) {
     if (a.len != b.len) return 0;

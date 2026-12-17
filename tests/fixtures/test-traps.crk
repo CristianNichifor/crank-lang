@@ -6,6 +6,8 @@ fn at(index: usize) -> i32 {
 
 fn divide(n: i32) -> i32 { return 8 / n }
 
+fn shift(count: i32) -> i32 { return 1 << count }
+
 fn half(n: i32) -> i32 { return n + 2147483647 }
 
 fn deep(n: u64) -> u64 {
@@ -33,5 +35,7 @@ test "host and trap" (host: Host) traps division_by_zero {
 }
 
 test "division" { assert_equal(divide(2), 4) }
+
+test "shift past the width" traps invalid_shift { assert_equal(shift(32), 0) }
 
 fn main() {}

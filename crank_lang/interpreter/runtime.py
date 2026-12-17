@@ -1466,7 +1466,7 @@ class Interpreter:
             return Result(buffer)
         if name == "identity_token":
             if self.identity_counter == (1 << 64) - 1:
-                raise Fault("R005", "Identity token space exhausted", n.token)
+                raise Fault("R009", "Identity token space exhausted", n.token)
             self.identity_counter += 1
             return self.identity_counter
         if name == "live_allocations": return self.live
@@ -1741,7 +1741,7 @@ class Interpreter:
                 from crank_lang.frontend.error_handlers import mapped_code
                 return Result(error=EnumValue(mapped_code(n.attrs["error_runs"], values[0].tag)))
             if name == "sqrt":
-                if values[0] < 0: raise Fault("R005", "sqrt requires a nonnegative argument", n.token)
+                if values[0] < 0: raise Fault("R008", "sqrt requires a nonnegative argument", n.token)
                 return math.sqrt(values[0])
         fn = self.checker.functions[name]
         bindings, mapping = {}, {}

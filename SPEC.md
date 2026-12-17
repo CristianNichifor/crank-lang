@@ -2240,6 +2240,8 @@ every backend reports:
 | `division_by_zero` | R005 | an integer division or remainder by zero |
 | `wrong_variant` | R006 | an enum payload read under another variant |
 | `invalid_shift` | R007 | a shift or rotate count outside the width |
+| `negative_square_root` | R008 | `sqrt` of a value below zero |
+| `identities_exhausted` | R009 | `identity_token` has no unused token left |
 | `assertion_failed` | R010 | a failed `assert` or `assert_equal` |
 | `stack_overflow` | R011 | the call stack is exhausted |
 | `invalid_pointer` | R030 | an access through a pointer with no allocation |

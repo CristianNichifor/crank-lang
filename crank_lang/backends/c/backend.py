@@ -2036,7 +2036,9 @@ class CBackend(NativeBoundsFacts):
             self.line(f"else {{ {result}.value.capacity={capacity}; }}")
             return result
         if name == "identity_token":
-            return self.temporary(ty, "uni_identity_token()")
+            token = self.temporary(ty, "uni_identity_token()")
+            self.line(f"if (!{token}) {self.trap('R009', 'Identity token space exhausted')};")
+            return token
         if name == "__time_monotonic_ns":
             return self.temporary(ty, "uni_monotonic_ns()")
         if name == "live_allocations":
@@ -2201,7 +2203,7 @@ class CBackend(NativeBoundsFacts):
                 if " + " in code: self.line(f"UNI_ASSUME({result}.failed != 0);")  # as a try maps it
                 return result
             if not never_negative(args[0], self.nonnegative_bindings):
-                self.line(f"if ({values[0]} < 0) {self.trap('R005', 'sqrt requires a nonnegative argument')};")
+                self.line(f"if ({values[0]} < 0) {self.trap('R008', 'sqrt requires a nonnegative argument')};")
             return self.temporary(ty, f"__builtin_sqrt({values[0]})")
         foreign = name in self.foreign_functions
         fn = self.foreign_functions[name] if foreign else self.ir.functions[name]

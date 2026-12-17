@@ -89,5 +89,5 @@ fn main() {}
             vm.identity_counter = (1 << 64) - 1
             with self.assertRaises(Fault) as caught:
                 vm.invoke(ir.functions[ir.exports['token']])
-            self.assertEqual(caught.exception.diagnostic.code, 'R005')
+            self.assertEqual(caught.exception.diagnostic.code, 'R009')
             self.assertEqual(vm.identity_counter, (1 << 64) - 1)
