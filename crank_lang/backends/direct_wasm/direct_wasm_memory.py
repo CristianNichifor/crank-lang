@@ -2586,7 +2586,7 @@ class MemoryEmitter(FunctionEmitter):
             return self.backend.emit_identity_token(n)
         if name == "live_allocations":
             return global_get(self.backend.allocator.live)
-        if name in {"byte_builder_with_capacity_in", "allocator_byte_builder_with_capacity"}:
+        if name in {"byte_builder.with_capacity_in", "allocator_byte_builder_with_capacity"}:
             code, token = self.capture(self.place(args[0].children[0]) + load(Ty("u64")), Ty("u64"))
             part, count = self.capture(self.expr(args[1]), Ty("usize"))
             code += part
@@ -2608,18 +2608,18 @@ class MemoryEmitter(FunctionEmitter):
             code += OP["else"] + (b"" if clear is None else self.zero(result, ty))
             code += self.write_static_failure(result, ty, "allocation failed", n) + OP["end"]
             return code + result
-        if name == "byte_builder_with_capacity":
+        if name == "byte_builder.with_capacity":
             return self.make_byte_builder(n, args[0])
-        if name in {"byte_builder_reserve", "byte_builder_append_slice"}:
+        if name in {"byte_builder.reserve", "byte_builder.append_slice"}:
             return self.extend_byte_builder(n, args[0].children[0], args[1],
-                                       append=name == "byte_builder_append_slice")
-        if name == "byte_builder_clear":
+                                       append=name == "byte_builder.append_slice")
+        if name == "byte_builder.clear":
             value = args[0].children[0]
             return self.place(value) + const(0, "i64") + store(Ty("usize"), self.layout(value.attrs["resolved"]).offset("len"))
-        if name == "byte_builder_into_bytes":
+        if name == "byte_builder.into_bytes":
             return self.finish_byte_builder(n, args[0])
-        if name in {"byte_builder_len", "byte_builder_capacity"}:
-            field = "len" if name == "byte_builder_len" else "capacity"
+        if name in {"byte_builder.len", "byte_builder.capacity"}:
+            field = "len" if name == "byte_builder.len" else "capacity"
             return self.base_place(args[0]) + load(ty, self.layout(args[0].attrs["resolved"]).offset(field))
         if name == "buffer.capacity":
             buffer_type = args[0].attrs["resolved"]

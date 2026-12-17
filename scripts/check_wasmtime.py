@@ -236,9 +236,9 @@ fn work()->Error!i32 {
     assert(set.has(mut words,view([1]u8{120})))
     let word=try text.from_slice(mut a,view([2]u8{65,66}))
     let bytes=core_text.into_bytes(move word) assert_equal(bytes[1],66 as u8)
-    mut bb=try byte_builder_with_capacity(mut a,0)
-    try byte_builder_append_slice(mut bb,view([1]u8{42}))
-    let out=byte_builder_into_bytes(move bb) let answer=out[0] as i32
+    mut bb=try byte_builder.with_capacity(mut a,0)
+    try byte_builder.append_slice(mut bb,view([1]u8{42}))
+    let out=byte_builder.into_bytes(move bb) let answer=out[0] as i32
     arena_reset(mut a) return answer
 }
 export extern "C" fn probe()->i32 {let n=work() catch -1 assert_equal(live_allocations(),0) return n}

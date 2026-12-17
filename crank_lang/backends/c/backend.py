@@ -2069,7 +2069,7 @@ class CBackend(NativeBoundsFacts):
             return self.temporary(ty, "uni_monotonic_ns()")
         if name == "live_allocations":
             return self.temporary(ty, self.live_count())
-        if name in {"byte_builder_with_capacity_in", "allocator_byte_builder_with_capacity"}:
+        if name in {"byte_builder.with_capacity_in", "allocator_byte_builder_with_capacity"}:
             arena = self.place(args[0].children[0])
             capacity = self.expr(args[1])
             result = self.temporary(ty, f"({self.ctype(ty)}){{0}}")
@@ -2079,20 +2079,20 @@ class CBackend(NativeBoundsFacts):
             self.line(f"if (!({result}.value.data{empty})) {{ {self.failure(result, ty, 'allocation failed')} }}")
             self.line(f"else {{ {result}.value.capacity={capacity}; }}")
             return result
-        if name == "byte_builder_with_capacity":
+        if name == "byte_builder.with_capacity":
             return self.make_byte_builder(ty, args[0])
-        if name in {"byte_builder_reserve", "byte_builder_append_slice"}:
+        if name in {"byte_builder.reserve", "byte_builder.append_slice"}:
             return self.extend_byte_builder(ty, args[0].children[0], args[1],
-                                       append=name == "byte_builder_append_slice")
-        if name == "byte_builder_clear":
+                                       append=name == "byte_builder.append_slice")
+        if name == "byte_builder.clear":
             value = self.place(args[0].children[0])
             self.line(f"({value}).len = 0;")
             return "0"
-        if name == "byte_builder_into_bytes":
+        if name == "byte_builder.into_bytes":
             return self.finish_byte_builder(ty, args[0])
-        if name in {"byte_builder_len", "byte_builder_capacity"}:
+        if name in {"byte_builder.len", "byte_builder.capacity"}:
             value = self.base_place(args[0])
-            field = "len" if name == "byte_builder_len" else "capacity"
+            field = "len" if name == "byte_builder.len" else "capacity"
             return self.temporary(ty, f"({value}).{field}")
         if name == "buffer.capacity":
             buffer = self.base_place(args[0])

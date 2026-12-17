@@ -3309,7 +3309,7 @@ storage comes from, and it is the first argument after the types:
 | `buffer.reserve(T, mut allocator, capacity)` | an empty buffer |
 | `clone(mut allocator, value)` | a copy of a buffer or a slice |
 | `slab_reserve(T, mut allocator, capacity)` | an empty slab |
-| `byte_builder_with_capacity(mut allocator, capacity)` | an empty builder |
+| `byte_builder.with_capacity(mut allocator, capacity)` | an empty builder |
 | `arena(mut heap, bytes)` | an arena; `heap` is a system allocator |
 
 No call falls back to the system heap: one that names no allocator is E108. The
