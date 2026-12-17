@@ -211,7 +211,10 @@ test "structured tasks" { assert_equal(try total(), 10) }
 ```
 
 `task.parallel(host)` borrows the `Host` and runs tasks on threads in a native
-build with `--threads N`.
+build with `--threads N`. What a spawn passes must be `task.Givable` (no C pointer
+or `CFn` in any field, E304); what two tasks hold by `ref` at once must be
+`task.Shareable` (no host token with a position, E172). The compiler derives both
+from the fields; you never write `impl` for them.
 
 ## Tests and traps
 

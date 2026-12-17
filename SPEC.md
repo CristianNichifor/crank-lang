@@ -3431,8 +3431,23 @@ not run, so it ends no loan.
 | a view, `ref`, a `ref` capture, a record or enum that holds a view | read the same storage; changing or moving it is E172 |
 | `mut`, a `mut` capture, a `mut []T`, a record that can write through a view | nothing: any use is E172 |
 | a `core:host` token with a position, such as `Stream`, or a value that holds one | nothing: any use is E172, also when it is lent by `ref` |
-| `host.DirectoryAccess` or `host.AnywhereAccess`, which only start a path (`impl Shareable` in `core/host.crk`) | use it too |
+| `host.DirectoryAccess` or `host.AnywhereAccess`, which only start a path (`impl task.Shareable` in `core/host.crk`) | use it too |
 | `ref atomic.AtomicCell(T)`, or a `ref` to a record that holds one | load, store, swap, compare-exchange and add to the cell too; every other field stays read-only |
+
+Two properties of a type name these rules. Both live in `base:task`, and the compiler
+derives both from the fields; a program does not write `impl` for them:
+
+- `task.Givable`: a value of the type may be moved or copied into a task. Every type
+  is, unless a field, element, variant payload, type argument or closure capture at
+  any depth is a C pointer or a `CFn`. A spawn argument that is not is E304, and the
+  message names the field: "Box is not task.Givable: field p is a C pointer".
+  Context values and views of temporaries are E304 too, by the rows below.
+- `task.Shareable`: several tasks may hold a `ref` to it at once. Plain data under
+  `ref` (read-only), `atomic.AtomicCell(T)`, constants, and the host tokens that
+  `core/host.crk` marks with `impl task.Shareable`: `DirectoryAccess` and
+  `AnywhereAccess`. A type that holds a token with a position is not; a second use
+  while a task holds it is E172, and the message names the field:
+  "Log is not task.Shareable, field out is Stream, which has a position".
 
 - A `base:atomic` cell is the one type whose `ref` allows a change: every
   operation of `base:atomic` takes `ref AtomicCell(T)`, so any number of tasks and

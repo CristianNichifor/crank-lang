@@ -695,5 +695,32 @@ export fn fan(executor: task.Executor, base: i64) -> Error!i64 {
         self.assertEqual(run(sys.executable, "-c", probe, FIXTURE).stdout.splitlines()[-1], "True")
 
 
+
+class TaskPropertyTest(unittest.TestCase):
+    """task.Givable and task.Shareable (T-5 of docs/design/threads-and-task-io.md)."""
+    def test_derived_from_fields_on_four_backends(self):
+        done = uni("test", ROOT / "tests" / "pass" / "task-givable.crk", "--backend", "all")
+        self.assertEqual(done.stdout.count("1/1 tests passed"), 4, done.stdout)
+
+    def test_rejections_name_the_property_and_field(self):
+        reject = ROOT / "tests" / "reject"
+        expected = {"spawn-c-pointer-nested-field": "E304]: Outer is not task.Givable: field inner.p is a C pointer",
+                    "spawn-c-pointer-in-record": "E304]: Box is not task.Givable: field p is a C pointer",
+                    "spawn-c-pointer-in-enum": "E304]: Maybe is not task.Givable: variant Some is a C pointer",
+                    "spawn-c-function": "E304]: CFn(fn(i32) -> i32) is not task.Givable: it is a C function",
+                    "spawn-stream-in-record": "E172]: Cannot use log while task a has it: Log is not task.Shareable, "
+                                              "field out is Stream, which has a position",
+                    "spawn-stream-twice": "E172]: Cannot use out while task a has it: Stream is not task.Shareable, it has a position"}
+        for name, message in expected.items():
+            with self.subTest(name):
+                done = uni("check", reject / f"{name}.crk", check=False)
+                self.assertIn(message, done.stdout + done.stderr)
+
+    def test_host_marks_its_shareable_tokens_in_base_task(self):
+        host = (ROOT / "core" / "host.crk").read_text()
+        self.assertIn("impl task.Shareable for DirectoryAccess {}", host)
+        self.assertNotIn("trait Shareable", host)
+
+
 if __name__ == "__main__":
     unittest.main()

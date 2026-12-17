@@ -1,0 +1,32 @@
+// task.Givable and task.Shareable are derived from the fields: records of scalars,
+// slices of scalars and nested records of them cross into tasks without an impl.
+error Error { include task.Error }
+
+type Point { x: i32, y: i32 }
+type Segment { from: Point, to: Point }
+
+fn length(s: Segment) -> i32 { return (s.to.x - s.from.x) + (s.to.y - s.from.y) }
+fn total(values: []i32) -> i32 {
+    mut sum = 0
+    for value in values { sum = sum + value }
+    return sum
+}
+
+fn run(values: []i32) -> Error!i32 {
+    let segment = Segment { from: Point { x: 1, y: 2 }, to: Point { x: 4, y: 6 } }
+    mut result = 0
+    try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
+        let a = try spawn tasks, length(segment)
+        let b = try spawn tasks, total(values)
+        let c = try spawn tasks, total(values)
+        result = try task.join(move a) + try task.join(move b) + try task.join(move c)
+    }
+    return result
+}
+
+test "givable records and shareable slices" {
+    let values = [3]i32 { 1, 2, 3 }
+    assert_equal(try run(values[0..]), 19)
+}
+
+fn main() { print(1) }
