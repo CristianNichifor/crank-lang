@@ -79,11 +79,12 @@ unused.
 | Phase | Scope |
 | --- | --- |
 | A. Performance | 1.0x C on every workload, instructions and wall time (native instructions today: kv 1.068x, word-count 1.042x, log-summary 1.019x, group-by 0.94x, json 0.98x); win back perf-debt rows; Direct Wasm against Clang Wasm lane; competitor run; SIMD measurement |
-| B. Language core depth | generics and traits (`derive`, `dyn`); pattern matching limits only if the owner reopens them; `unsafe` aliasing and provenance rules; parallel tasks on Wasm |
+| A2. SIMD | Explicit vector types, placed right after A, so the speed work shows what vectors gain; tested on all four backends (Wasm vectors need a decision on the Direct Wasm side) |
+| B. Language core depth | generics and traits (`derive`, `dyn`); pattern matching limits only if the owner reopens them; `unsafe` aliasing and provenance rules; parallel tasks on Wasm; threads beyond `task.parallel`, with a written decision and plan for Wasm threads; file and network I/O inside tasks |
 | C. Library breadth | process, net, random, JSON and regex modules; fs truncate, locks and metadata; small helpers |
 | D. Interop and tooling | WASI 0.2, lockfile, debugger variables and Direct Wasm DWARF, `crank fuzz`, ctypes generator, PGO measurement |
-| E. Portability | macOS, then Windows and cross targets |
-| F. Self-hosting | only once confident it is possible; the switch is incremental; CrankOS after (kernel step K5, [kernel suitability](docs/status/kernel-suitability.md)) |
+| E. Portability | Linux, macOS and Windows, built and tested in CI on the free GitHub-hosted runners (`macos-latest`, `windows-latest`); then cross targets |
+| F. Self-hosting | starts only after concurrency, threads, SIMD and the three platforms are done and tested on all four backends (owner, 2026-12-17), and only once we are confident it benefits the language: adding features is easier in the Python compiler now; the switch is incremental; CrankOS after (kernel step K5, [kernel suitability](docs/status/kernel-suitability.md)) |
 
 A runs in parallel with B and C. These phases (owner-approved 2026-12-17)
 replace the order of phases 3-6 above: phase F is phase 6.

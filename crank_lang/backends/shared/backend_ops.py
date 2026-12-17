@@ -16,7 +16,9 @@ traps, so division by either signed zero gives an infinity or NaN. Only integer
 division and remainder check the divisor. Casts to floats have no trap checks.
 
 For float-to-integer casts, truncate toward zero before FLOAT_CAST_RANGE, using
-ordered comparisons so NaN and infinities fail. Bounds remain exact integers;
+ordered comparisons so NaN and infinities fail; natively the C backend instead
+tests the untruncated value against the equivalent open lower bound (no libm
+trunc call). Bounds remain exact integers;
 their power-of-two endpoints are exactly representable in f64. Widen f32 to f64
 before truncation/comparison, as the reference backend does. Integer CAST_RANGE
 must be checked without first narrowing or changing the source signedness.
