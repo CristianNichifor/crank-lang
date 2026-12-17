@@ -164,7 +164,7 @@ RUNS_ONCE_FALLIBLE = {
         ['101', '1', '3', '2', '12', '101', '1', '2', '60']),
     'owned_parameter': ('fn run() -> Error!void {\n    let a = try made(1)\n    let b = try pass(try pass(move a))\n    print(b.fd + 10)\n    return\n}\nfn main() { run() catch print(99) }\n',
         ['11', '1']),
-    'moved_into_containers': ('fn fill() -> Error!Buffer(Owner) {\n    mut heap = system_allocator()\n    mut xs = try buffer_reserve(Owner, mut heap, 2)\n    let a = try owner(1)\n    try buffer_push(mut xs, move a)\n    try buffer_push(mut xs, try owner(2))\n    return move xs\n}\nfn pair() -> Error![2]Handle {\n    let a = try made(3)\n    let xs = [2]Handle {move a, try made(4)}\n    return move xs\n}\nfn run() -> Error!void {\n    let xs = try fill()\n    print(xs.len)\n    let ys = try pair()\n    print(ys.len)\n    return\n}\nfn main() { run() catch print(99) }\n',
+    'moved_into_containers': ('fn fill() -> Error!Buffer(Owner) {\n    mut heap = system_allocator()\n    mut xs = try buffer.reserve(Owner, mut heap, 2)\n    let a = try owner(1)\n    try buffer.push(mut xs, move a)\n    try buffer.push(mut xs, try owner(2))\n    return move xs\n}\nfn pair() -> Error![2]Handle {\n    let a = try made(3)\n    let xs = [2]Handle {move a, try made(4)}\n    return move xs\n}\nfn run() -> Error!void {\n    let xs = try fill()\n    print(xs.len)\n    let ys = try pair()\n    print(ys.len)\n    return\n}\nfn main() { run() catch print(99) }\n',
         ['2', '1', '2', '2', '3', '4']),
     'replaced_field': ('fn run() -> Error!void {\n    mut b = Box { o: try owner(1), n: 10 }\n    b.o = try owner(2)\n    let c = try owner(3)\n    b.o = move c\n    print(b.n)\n    return\n}\nfn main() { run() catch print(99) }\n',
         ['1', '2', '10', '3']),

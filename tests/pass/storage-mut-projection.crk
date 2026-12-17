@@ -18,9 +18,9 @@ fn item(n: i32) -> Error!Item { mut heap = system_allocator() return Item {n, by
 
 fn owning() -> Error!i32 {
     mut heap = system_allocator()
-    mut items = try buffer_reserve(Item, mut heap, 3)
-    try buffer_push(mut items, try item(1))
-    try buffer_push(mut items, try item(2))
+    mut items = try buffer.reserve(Item, mut heap, 3)
+    try buffer.push(mut items, try item(1))
+    try buffer.push(mut items, try item(2))
     mut calls = 0
     bump(mut items[index(mut calls, 1)].n)
     assert_eq(calls, 1)
@@ -41,8 +41,8 @@ fn bad_void() -> Error!void { fail Error.LateArgument }
 
 fn copyable() -> Error!i32 {
     mut heap = system_allocator()
-    mut rows = try buffer_reserve(Plain, mut heap, 2)
-    try buffer_push(mut rows, Plain {n: 4, pair: [2]u8 {0, 0}})
+    mut rows = try buffer.reserve(Plain, mut heap, 2)
+    try buffer.push(mut rows, Plain {n: 4, pair: [2]u8 {0, 0}})
     mut i: usize = 0
     bump(mut rows[i].n)
     i = 1

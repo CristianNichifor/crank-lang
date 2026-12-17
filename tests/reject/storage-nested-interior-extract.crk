@@ -5,8 +5,8 @@ type Item { n: i32, bytes: Buffer(u8) }
 type Row { id: i32, items: Buffer(Item) }
 fn main() -> mem.Error!void {
     mut heap = system_allocator()
-    mut rows = try buffer_reserve(Row, mut heap, 1)
-    try buffer_push(mut rows, Row {id: 1, items: try buffer_reserve(Item, mut heap, 0)})
+    mut rows = try buffer.reserve(Row, mut heap, 1)
+    try buffer.push(mut rows, Row {id: 1, items: try buffer.reserve(Item, mut heap, 0)})
     let inner = rows[0].items
     return
 }

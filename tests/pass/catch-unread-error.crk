@@ -12,8 +12,8 @@ impl drop.Drop for Guard { fn drop(self: mut Self) { print("drop", self.id) } }
 fn filled(n: i32) -> Refused!Buffer(i32) {
     mut heap = system_allocator()
     if n == 0 { fail Refused.Zero }
-    mut items = buffer_reserve(i32, mut heap, 1) catch |_e| { fail Refused.Full }
-    buffer_push(mut items, n) catch |_e| { fail Refused.Full }
+    mut items = buffer.reserve(i32, mut heap, 1) catch |_e| { fail Refused.Full }
+    buffer.push(mut items, n) catch |_e| { fail Refused.Full }
     return move items
 }
 

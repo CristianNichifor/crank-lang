@@ -13,12 +13,12 @@ error StackError {
 type Owner { bytes: Buffer(u8) }
 type Node { left: u64, right: u64 }
 
-fn last(items: mut Buffer(u8)) -> mem.PopError!u8 { return try buffer_pop(mut items) }
+fn last(items: mut Buffer(u8)) -> mem.PopError!u8 { return try buffer.pop(mut items) }
 
 fn last_owner(items: mut Buffer(Owner)) -> StackError!Owner {
     mut heap = system_allocator()
     mut held = try buffer(u8, mut heap, 2)
-    let item = try buffer_pop(mut items)
+    let item = try buffer.pop(mut items)
     held[0] = 1
     return move item
 }
@@ -27,7 +27,7 @@ fn last_owner(items: mut Buffer(Owner)) -> StackError!Owner {
 fn budget(bytes: usize) -> StackError!usize {
     mut heap = system_allocator()
     mut space = try arena(mut heap, bytes)
-    let items = try buffer_reserve(u8, mut space, 8)
+    let items = try buffer.reserve(u8, mut space, 8)
     return arena_remaining(mut space)
 }
 
@@ -40,7 +40,7 @@ fn wide(bytes: usize) -> mem.ArenaError!Node {
 fn region() -> StackError!usize {
     mut bytes = [64]u8 { repeat 0 }
     mut space = try arena_from_slice(mut bytes)
-    let items = try buffer_reserve(u8, mut space, 64)
+    let items = try buffer.reserve(u8, mut space, 64)
     return items.len
 }
 
@@ -106,11 +106,11 @@ fn show_add(items: mut Slab(Node)) {
 
 fn run() -> StackError!void {
     mut heap = system_allocator()
-    mut items = try buffer_fill(mut heap, 1, 'a')
+    mut items = try buffer.fill(mut heap, 1, 'a')
     show_last(mut items)
     show_last(mut items)
-    mut owners = try buffer_reserve(Owner, mut heap, 1)
-    try buffer_push(mut owners, Owner { bytes: try buffer(u8, mut heap, 3) })
+    mut owners = try buffer.reserve(Owner, mut heap, 1)
+    try buffer.push(mut owners, Owner { bytes: try buffer(u8, mut heap, 3) })
     show_owner(mut owners)
     show_owner(mut owners)
     show_size(budget(0))

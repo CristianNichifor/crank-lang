@@ -7,40 +7,40 @@ type Cell { at: u8, weight: i32 }
 type Group { name: Buffer(u8), cells: Buffer(Cell) }
 enum Row { Empty, Text(Buffer(u8)), Group(Group) }
 
-fn text(n: usize, fill: u8) -> mem.Error!Buffer(u8) { mut heap = system_allocator() return buffer_fill(mut heap, n, fill) }
+fn text(n: usize, fill: u8) -> mem.Error!Buffer(u8) { mut heap = system_allocator() return buffer.fill(mut heap, n, fill) }
 
 fn group(count: usize) -> Error!Group {
     mut heap = system_allocator()
-    mut cells = try buffer_reserve(Cell, mut heap, count)
+    mut cells = try buffer.reserve(Cell, mut heap, count)
     for i in 0..count {
-        try buffer_push(mut cells, Cell { at: i as u8, weight: (i as i32) * 10 })
+        try buffer.push(mut cells, Cell { at: i as u8, weight: (i as i32) * 10 })
     }
     return Group { name: try text(2, 7), cells: move cells }
 }
 
 fn build() -> Error!Buffer(Row) {
     mut heap = system_allocator()
-    mut rows = try buffer_reserve(Row, mut heap, 1)
-    try buffer_push(mut rows, Row.Text(try text(3, 1)))
-    try buffer_grow(mut rows, 4)
-    try buffer_push(mut rows, Row.Group(try group(3)))
-    try buffer_push(mut rows, Row.Empty)
+    mut rows = try buffer.reserve(Row, mut heap, 1)
+    try buffer.push(mut rows, Row.Text(try text(3, 1)))
+    try buffer.grow(mut rows, 4)
+    try buffer.push(mut rows, Row.Group(try group(3)))
+    try buffer.push(mut rows, Row.Empty)
     return move rows
 }
 
 fn failing() -> Error!void {
     mut heap = system_allocator()
-    mut rows = try buffer_reserve(Row, mut heap, 3)
-    try buffer_push(mut rows, Row.Group(try group(2)))
-    try buffer_push(mut rows, Row.Text(try text(1, 1)))
-    try buffer_push(mut rows, Row.Text(try text(1, 2)))
+    mut rows = try buffer.reserve(Row, mut heap, 3)
+    try buffer.push(mut rows, Row.Group(try group(2)))
+    try buffer.push(mut rows, Row.Text(try text(1, 1)))
+    try buffer.push(mut rows, Row.Text(try text(1, 2)))
     // No allocator has this much, so the rows are destroyed on the way out.
-    try buffer_grow(mut rows, 18446744073709551615)
+    try buffer.grow(mut rows, 18446744073709551615)
 }
 
 fn main() -> Error!void {
     let rows = try build()
-    print("rows", rows.len, "capacity", buffer_capacity(rows), "live", live_allocations())
+    print("rows", rows.len, "capacity", buffer.capacity(rows), "live", live_allocations())
     mut pass = 0
     while pass < 2 {
         mut total = 0
@@ -59,14 +59,14 @@ fn main() -> Error!void {
     }
     failing() catch print("refused, live", live_allocations())
     mut more = try build()
-    let top = try buffer_pop(mut more)
+    let top = try buffer.pop(mut more)
     assert(top == Row.Empty)
-    let group_row = try buffer_pop(mut more)
+    let group_row = try buffer.pop(mut more)
     print("popped live", live_allocations())
     match borrow group_row {
         Row.Empty {}
         Row.Text(bytes) {}
         Row.Group(g) { print("popped group cells", g.cells.len, "name", g.name[1]) }
     }
-    print("remaining rows", more.len, "capacity", buffer_capacity(more))
+    print("remaining rows", more.len, "capacity", buffer.capacity(more))
 }

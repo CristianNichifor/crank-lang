@@ -33,9 +33,9 @@ fn main() -> mem.Error!void {
     print(length(r))
     print(last(r, -1))
     print(twice(r))
-    mut items = try buffer_reserve(u32, mut heap, 2)
-    try buffer_push(mut items, 7)
-    try buffer_push(mut items, 9)
+    mut items = try buffer.reserve(u32, mut heap, 2)
+    try buffer.push(mut items, 7)
+    try buffer.push(mut items, 9)
     let s = Stack(u32) { items: move items }
     print(length(s))
     mut sum: u32 = 0

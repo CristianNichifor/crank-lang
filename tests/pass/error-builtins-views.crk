@@ -16,13 +16,13 @@ error Failure {
 
 // One message: buffer empty.
 fn rest(text: []u8, stack: mut Buffer(u64)) -> Failure![]u8 {
-    let at = try buffer_pop(mut stack)
+    let at = try buffer.pop(mut stack)
     if at as usize > text.len { fail Failure.Short }
     return text[at as usize..]
 }
 
 fn entry(text: []u8, stack: mut Buffer(u64)) -> Failure!Entry {
-    try buffer_push(mut stack, 1)
+    try buffer.push(mut stack, 1)
     let tail = try rest(text, mut stack)
     return Entry { text: tail, number: stack.len as u64 }
 }
@@ -32,8 +32,8 @@ fn next(text: []u8, size: usize) -> Failure!Next {
     mut heap = system_allocator()
     if text.len == 0 { return Next.End }
     mut space = try arena(mut heap, size)
-    let copy = try buffer_reserve(u8, mut space, 32)
-    return Next.Full(Entry { text: text[1..], number: buffer_capacity(copy) as u64 })
+    let copy = try buffer.reserve(u8, mut space, 32)
+    return Next.Full(Entry { text: text[1..], number: buffer.capacity(copy) as u64 })
 }
 
 fn maybe(text: []u8, stack: mut Buffer(u64)) -> Failure!option.Option([]u8) {
@@ -73,13 +73,13 @@ fn show_again(text: []u8, stack: mut Buffer(u64)) {
 
 fn run() -> mem.Error!void {
     mut heap = system_allocator()
-    mut stack = try buffer_reserve(u64, mut heap, 1)
+    mut stack = try buffer.reserve(u64, mut heap, 1)
     show_maybe("abc", mut stack)
     show_again("abc", mut stack)
     for at in [4]u64 { 2, 3, 9, 1 } {
-        try buffer_push(mut stack, at)
+        try buffer.push(mut stack, at)
         show_maybe("abc", mut stack)
-        try buffer_push(mut stack, at)
+        try buffer.push(mut stack, at)
         show_again("abcd", mut stack)
     }
     let first = entry("abcd", mut stack) catch |e| {
@@ -87,7 +87,7 @@ fn run() -> mem.Error!void {
         return
     }
     print(first.text.len, first.number)
-    try buffer_push(mut stack, 0)
+    try buffer.push(mut stack, 0)
     let full = entry("abcd", mut stack) catch |e| {
         print(error_name(e), error_message(e))
         show_next("", 64)

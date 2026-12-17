@@ -16,7 +16,7 @@ class ReadonlyOwnerTests(unittest.TestCase):
             fn length(comptime T:Type,bytes:ref Buffer(T))->usize {return bytes.len}
             fn work()->Error!i32 {
                 mut heap = system_allocator()
-                let bytes=try buffer_fill(mut heap,2,7 as u8)
+                let bytes=try buffer.fill(mut heap,2,7 as u8)
                 assert_eq(first(bytes),7 as u8)
                 assert_eq(bytes[0],7 as u8)
                 assert_eq(length(u8,bytes),2)
@@ -39,7 +39,7 @@ class ReadonlyOwnerTests(unittest.TestCase):
             keypolicy Bytes(Buffer(u8)){hash:hash,equal:equal}
             fn work()->Error!i32 {
                 mut heap = system_allocator()
-                let a=try buffer_fill(mut heap,2,9 as u8) let b=try buffer_fill(mut heap,2,9 as u8)
+                let a=try buffer.fill(mut heap,2,9 as u8) let b=try buffer.fill(mut heap,2,9 as u8)
                 assert(key_equal(Bytes,a,b))
                 assert(key_equal(Bytes,a,a))
                 assert_eq(key_hash(Bytes,a),key_hash(Bytes,b))
@@ -56,10 +56,10 @@ class ReadonlyOwnerTests(unittest.TestCase):
             'fn bad(p:ref Buffer(u8))->Buffer(u8){return move p}',
             'fn bad(p:Buffer(u8))->[]u8{return view(p)}',
             'import "base:mem"\nerror Error { include mem.Error }\nfn bad(comptime T:Type,p:ref T)->T{return move p} '
-            'fn main()->Error!void { mut heap = system_allocator() let p=try buffer_fill(mut heap,1,1 as u8) let q=bad(Buffer(u8),p) return}',
+            'fn main()->Error!void { mut heap = system_allocator() let p=try buffer.fill(mut heap,1,1 as u8) let q=bad(Buffer(u8),p) return}',
             'import "base:mem"\nerror Error { include mem.Error }\nfn use(p:ref Buffer(u8),n:usize)->u8{return p[0]} '
-            'fn change(p:mut Buffer(u8))->usize {buffer_grow(mut p,2) catch assert(true) return p.len} '
-            'fn main()->Error!void { mut heap = system_allocator() mut p=try buffer_fill(mut heap,1,1 as u8) print(use(p,change(mut p))) return}',
+            'fn change(p:mut Buffer(u8))->usize {buffer.grow(mut p,2) catch assert(true) return p.len} '
+            'fn main()->Error!void { mut heap = system_allocator() mut p=try buffer.fill(mut heap,1,1 as u8) print(use(p,change(mut p))) return}',
         ]
         for source in sources:
             with self.subTest(source=source[:60]):self.reject(source,('E110','E122','E160','E171','E172','E112'))
@@ -71,7 +71,7 @@ fn length(p:ref Buffer(u8))->usize {return p.len}
             fn forward(p:ref Buffer(u8))->usize {return length(p)}
             fn work()->Error!i32 {
                 mut heap = system_allocator()
-                mut a=try arena(mut heap, 128) let b=try buffer_reserve(u8,mut a,1)
+                mut a=try arena(mut heap, 128) let b=try buffer.reserve(u8,mut a,1)
                 assert_eq(forward(b),0)
                 assert_eq(live_allocations(),2)
                 assert_eq(forward(b),0)
@@ -107,7 +107,7 @@ fn length(p:ref Buffer(u8))->usize {return p.len}
         self.reject('''import "base:mem"
 error Error { include mem.Error }
 fn read(p:ref Buffer(u8))->usize{return p.len}
-            fn main()->Error!void { mut heap = system_allocator() print(read(try buffer_fill(mut heap,1,1 as u8))) return}''',('E122','E160'))
+            fn main()->Error!void { mut heap = system_allocator() print(read(try buffer.fill(mut heap,1,1 as u8))) return}''',('E122','E160'))
         self.reject('fn write(p:ref i32){p=2}',('E110',))
 
     def test_owning_policy_requires_consistent_readonly_operands(self):
@@ -135,7 +135,7 @@ fn read(p:ref Buffer(u8))->usize{return p.len}
             }
             fn work()->Error!i32 {
                 mut raw=BACKING mut a=try arena_from_slice(mut raw)
-                let b=try buffer_reserve(u8,mut a,1) assert_eq(b.len,0)
+                let b=try buffer.reserve(u8,mut a,1) assert_eq(b.len,0)
                 assert_eq(arena_remaining(mut a),32)
                 return inspect(raw)
             }
@@ -149,8 +149,8 @@ fn read(p:ref Buffer(u8))->usize{return p.len}
             fn read(n:ref usize)->usize {return n}
             fn work()->Error!i32 {
                 mut heap = system_allocator()
-                let bytes=try buffer_reserve(u8,mut heap,5)
-                let filled=try buffer_fill(mut heap,3,7 as u8)
+                let bytes=try buffer.reserve(u8,mut heap,5)
+                let filled=try buffer.fill(mut heap,3,7 as u8)
                 let raw=[2]u8{1,2} let view=view(raw)
                 let text="abcd"
                 assert_eq(read(bytes.len),0)
@@ -158,7 +158,7 @@ fn read(p:ref Buffer(u8))->usize{return p.len}
                 assert_eq(read(raw.len),2)
                 assert_eq(read(view.len),2)
                 assert_eq(read(text.len),4)
-                assert_eq(read(buffer_capacity(bytes)),5)
+                assert_eq(read(buffer.capacity(bytes)),5)
                 return 53
             }
             export extern "C" fn probe()->i32 {let n=work() catch -1 assert_eq(live_allocations(),0) return n}

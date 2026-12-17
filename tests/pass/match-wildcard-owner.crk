@@ -17,7 +17,7 @@ fn only_rest(value: i32) -> i32 {
 
 fn owned() -> mem.Error!i32 {
     mut heap = system_allocator()
-    let bytes = try buffer_fill(mut heap, 2, 7 as u8)
+    let bytes = try buffer.fill(mut heap, 2, 7 as u8)
     return size(Packet.Bytes(move bytes))
 }
 

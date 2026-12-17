@@ -4,7 +4,7 @@ import "base:mem"
 
 fn work() -> mem.Error!void {
     mut heap = system_allocator()
-    let found = option.Option([]u8).Some(view(try buffer_fill(mut heap, 1, 7 as u8)))
+    let found = option.Option([]u8).Some(view(try buffer.fill(mut heap, 1, 7 as u8)))
     print(option.is_some([]u8, found))
     return
 }

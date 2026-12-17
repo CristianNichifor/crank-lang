@@ -13,7 +13,7 @@ export extern "C" fn fill(base: usize, bytes: usize) -> usize {
 fn remaining_after_reserve(base: usize, bytes: usize) -> Error!usize {
     unsafe {
         mut region = try arena_from_address(base, bytes)
-        let values = try buffer_reserve(u8, mut region, 16)
+        let values = try buffer.reserve(u8, mut region, 16)
         return arena_remaining(mut region)
     }
 }

@@ -13,8 +13,8 @@ test "plain assertion" {
     assert_eq(at(1), 1)
 }
 
-test "no trap" traps R004 { assert_eq(at(1), 2) }
+test "no trap" traps index_out_of_bounds { assert_eq(at(1), 2) }
 
-test "other trap" traps R004 { assert_eq(at(1), 1) }
+test "other trap" traps index_out_of_bounds { assert_eq(at(1), 1) }
 
-test "last passes" traps R004 { assert_eq(at(9), 0) }
+test "last passes" traps index_out_of_bounds { assert_eq(at(9), 0) }

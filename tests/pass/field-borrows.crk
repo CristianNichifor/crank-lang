@@ -10,22 +10,22 @@ fn bump(total: mut i32, by: i32) { total += by }
 
 fn make() -> mem.Error!Map {
     mut heap = system_allocator()
-    mut buckets = try buffer_reserve(Bucket, mut heap, 2)
+    mut buckets = try buffer.reserve(Bucket, mut heap, 2)
     mut b = 0
     while b < 2 {
-        mut items = try buffer_reserve(Entry, mut heap, 8)
+        mut items = try buffer.reserve(Entry, mut heap, 8)
         mut i = 0
         while i < 3 {
-            try buffer_push(mut items, Entry { key: b * 10 + i, hits: 0 })
+            try buffer.push(mut items, Entry { key: b * 10 + i, hits: 0 })
             i += 1
         }
-        try buffer_push(mut buckets, Bucket { items: move items, seen: 0 })
+        try buffer.push(mut buckets, Bucket { items: move items, seen: 0 })
         b += 1
     }
-    mut keys = try buffer_reserve(i32, mut heap, 4)
-    try buffer_push(mut keys, 1)
-    try buffer_push(mut keys, 11)
-    try buffer_push(mut keys, 12)
+    mut keys = try buffer.reserve(i32, mut heap, 4)
+    try buffer.push(mut keys, 1)
+    try buffer.push(mut keys, 11)
+    try buffer.push(mut keys, 12)
     return Map { buckets: move buckets, keys: move keys, total: 0 }
 }
 
@@ -45,7 +45,7 @@ fn main() -> mem.Error!void {
     for mut key in map.keys {
         key += map.total
         let copied = key
-        try buffer_push(mut map.buckets[0].items, Entry { key: copied, hits: 0 })
+        try buffer.push(mut map.buckets[0].items, Entry { key: copied, hits: 0 })
     }
     print(map.total)
     print(map.keys[2])

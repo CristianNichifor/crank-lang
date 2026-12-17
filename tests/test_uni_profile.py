@@ -24,10 +24,10 @@ class AllocationProfileTests(unittest.TestCase):
                                             "peak_live_bytes": 58, "live_allocations_at_exit": 0})
         self.assertEqual(report["domains"]["arena"]["allocations"], 0)
         sites = {(row["line"], row["function"], row["callee"]): row for row in report["sites"]}
-        reserve = sites[(6, "main", "buffer_reserve")]
+        reserve = sites[(6, "main", "buffer.reserve")]
         self.assertEqual((reserve["allocations"], reserve["bytes_allocated"], reserve["reallocs"],
                           reserve["peak_live_bytes"]), (1, 48, 1, 48))
-        fill = sites[(8, "main", "buffer_fill")]
+        fill = sites[(8, "main", "buffer.fill")]
         self.assertEqual((fill["allocations"], fill["bytes_allocated"], fill["frees"]), (1, 10, 1))
         self.assertTrue(all(row["file"].endswith("alloc-profile.crk") for row in report["sites"]))
 
@@ -77,7 +77,7 @@ class ProfileCommandTests(unittest.TestCase):
         self.assertEqual(set(report["domains"]), {"system", "arena"})
         self.assertEqual(set(report["sites"][0]), {"file", "line", "function", "callee", "domain", "allocations",
                                                    "bytes_allocated", "frees", "reallocs", "peak_live_bytes"})
-        self.assertIn("buffer_reserve", self.run_cli("--alloc", str(PROGRAM)))
+        self.assertIn("buffer.reserve", self.run_cli("--alloc", str(PROGRAM)))
 
     def test_functions_json_schema(self):
         report = json.loads(self.run_cli("--functions", "--json", str(PROGRAM)))

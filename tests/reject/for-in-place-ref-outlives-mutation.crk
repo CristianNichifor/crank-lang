@@ -12,10 +12,10 @@ fn value_ref(rows: ref Buffer(Pair), key: u32) -> Error!ref u32 {
 }
 fn main() -> Error!i32 {
     mut heap = system_allocator()
-    mut rows = try buffer_reserve(Pair, mut heap, 4)
-    try buffer_push(mut rows, Pair { key: 1, value: 10 })
+    mut rows = try buffer.reserve(Pair, mut heap, 4)
+    try buffer.push(mut rows, Pair { key: 1, value: 10 })
     let found = try value_ref(rows, 1)
-    try buffer_push(mut rows, Pair { key: 2, value: 20 })
+    try buffer.push(mut rows, Pair { key: 2, value: 20 })
     print(found)
     return 0
 }

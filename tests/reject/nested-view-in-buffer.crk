@@ -10,6 +10,6 @@ fn wrap(text: []u8) -> Out { return Out { entry: Entry { name: text, count: 1 },
 
 fn main() -> mem.Error!void {
     mut heap = system_allocator()
-    mut outs = try buffer_reserve(Out, mut heap, 2)
+    mut outs = try buffer.reserve(Out, mut heap, 2)
     print(outs.len)
 }

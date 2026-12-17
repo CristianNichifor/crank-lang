@@ -7,10 +7,10 @@ fn peek(f: ref own fn([]u8) -> usize) -> usize { return f("ab") }
 fn main() -> mem.ArenaError!void {
     mut heap = system_allocator()
     let k: usize = 3
-    mut all = try buffer_reserve(Holder, mut heap, 2)
+    mut all = try buffer.reserve(Holder, mut heap, 2)
     if k > 1 {
         mut space = try arena(mut heap, 64)
-        try buffer_push(mut all, Holder { f: try closure_in(mut space, fn [copy k](x: []u8) -> usize { return x.len * k }) })
+        try buffer.push(mut all, Holder { f: try closure_in(mut space, fn [copy k](x: []u8) -> usize { return x.len * k }) })
     }
     print(peek(ref all[0].f))
 }

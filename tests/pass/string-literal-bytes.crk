@@ -42,7 +42,7 @@ fn pick(long: bool, other: []u8) -> []u8 {
 }
 
 fn append(data: mut Buffer(u8), bytes: []u8) -> Error!void {
-    for byte in bytes { try buffer_push(mut data, byte) }
+    for byte in bytes { try buffer.push(mut data, byte) }
 }
 
 type Word { text: []u8 }
@@ -57,7 +57,7 @@ fn mark() -> u8 { return '!' }
 fn main() -> Error!i32 {
     mut heap = system_allocator()
     let line: []u8 = "let x = 1"
-    mut data = try buffer_reserve(u8, mut heap, 32)
+    mut data = try buffer.reserve(u8, mut heap, 32)
     try append(mut data, "# ")
     try append(mut data, line)
     print(data.len, count(line, ' '), count("a,b,c", ','), name(try level_of("WARN")))

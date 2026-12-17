@@ -149,12 +149,12 @@ fn pick(value: i32, seen: mut i32) -> Error!void {
     RETURN
 }
 fn keep(comptime T: Type, space: mut Buffer(T), value: T) -> Error!void {
-    try buffer_push(mut space, value)
+    try buffer.push(mut space, value)
     RETURN
 }
 fn all(value: i32, seen: mut i32) -> Error!void {
     mut heap = system_allocator()
-    mut items = try buffer_reserve(i32, mut heap, 1)
+    mut items = try buffer.reserve(i32, mut heap, 1)
     try keep(i32, mut items, value)
     try nothing()
     check(value, mut seen) catch |_| { fail Error.Negative }

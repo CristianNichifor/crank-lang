@@ -53,9 +53,9 @@ class PrivateFieldTests(unittest.TestCase):
             'print(a.history.len)', 'look(a.history[0..1])', 'look(view(a.history))',
             'bump(mut a.balance)', 'for v in a.history { peek(v) }',
             'match borrow a.kind { Kind.Open {} Kind.Frozen(_) {} }',
-            'print(buffer_capacity(a.history))', 'try buffer_push(mut a.history, 1)',
+            'print(buffer.capacity(a.history))', 'try buffer.push(mut a.history, 1)',
             'defer print(a.balance)', 'let h = a.history',
-            'mut heap = system_allocator() mut rows = try buffer_reserve(Account, mut heap, 1) try buffer_push(mut rows, move b) bump(mut rows[0].balance)',
+            'mut heap = system_allocator() mut rows = try buffer.reserve(Account, mut heap, 1) try buffer.push(mut rows, move b) bump(mut rows[0].balance)',
         ]:
             with self.subTest(statement=statement):
                 self.rejected(self.body(statement))
@@ -87,7 +87,7 @@ class PrivateFieldTests(unittest.TestCase):
         self.compile(PREFIX + 'type Wrap { a: Account }\n'
                      'fn pass(a: Account) -> Account { return move a }\n'
                      'fn main() -> Error!void { let a = try open(1) let w = Wrap {a: pass(move a)} '
-                     'mut heap = system_allocator() mut rows = try buffer_reserve(Wrap, mut heap, 1) try buffer_push(mut rows, move w) '
+                     'mut heap = system_allocator() mut rows = try buffer.reserve(Wrap, mut heap, 1) try buffer.push(mut rows, move w) '
                      'print(reveal()) return }\n')
 
     def test_forged_flattened_names_are_rejected(self):
@@ -105,7 +105,7 @@ class PrivateFieldTests(unittest.TestCase):
         for body in ['export extern "C" fn probe() -> i32 { return entry_secret() }\n',
                      'export extern "C" fn probe() -> i32 { let p = EntryHidden {x: 5} return p.x }\n',
                      'fn take(h: EntryHidden) -> i32 { return 1 }\nexport extern "C" fn probe() -> i32 { return 1 }\n',
-                     'export extern "C" fn probe() -> i32 { mut heap = system_allocator() let r = buffer_reserve(EntryHidden, mut heap, 0) catch return 0 return 1 }\n',
+                     'export extern "C" fn probe() -> i32 { mut heap = system_allocator() let r = buffer.reserve(EntryHidden, mut heap, 0) catch return 0 return 1 }\n',
                      'fn arm(k: EntryKind) -> i32 { match k { EntryKind.A { return 1 } EntryKind.B { return 2 } } }\nexport extern "C" fn probe() -> i32 { return 1 }\n',
                      'fn ctx() -> i32 using EntryCtx { return context.n }\nexport extern "C" fn probe() -> i32 { return 1 }\n']:
             with self.subTest(body=body):

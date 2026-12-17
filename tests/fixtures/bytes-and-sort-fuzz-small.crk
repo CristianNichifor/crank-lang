@@ -107,10 +107,10 @@ test "every overlapping move agrees with a copy" {
 
 fn owned(keys: []u64) -> mem.Error!Buffer(Owned) {
     mut heap = system_allocator()
-    mut items = try buffer_reserve(Owned, mut heap, keys.len)
+    mut items = try buffer.reserve(Owned, mut heap, keys.len)
     for key in keys {
         let digits = [1]u8 { (key % 251) as u8 }
-        try buffer_push(mut items, Owned { data: try clone(mut heap, view(digits)), key: key })
+        try buffer.push(mut items, Owned { data: try clone(mut heap, view(digits)), key: key })
     }
     return move items
 }

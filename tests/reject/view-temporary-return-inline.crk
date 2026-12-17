@@ -8,7 +8,7 @@ fn array_of(t: []u8) -> []u8 { return view(pair(t).arr) }
 
 fn work() -> mem.Error!void {
     mut heap = system_allocator()
-    mut xs = try buffer_fill(mut heap, 3, 'a')
+    mut xs = try buffer.fill(mut heap, 3, 'a')
     print(array_of("ab"))
 }
 

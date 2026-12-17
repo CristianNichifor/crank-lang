@@ -34,12 +34,12 @@ PRE='''import "base:mem"
 import "core:option"
 type W { rows: Buffer(u8), arr: [8]u8 }
 type Cur { text: []u8, at: usize }
-fn mk(n: usize, v: i32) -> Buffer(u8) { mut h = system_allocator() return buffer_fill(mut h, n, v as u8) catch { return mk(n, v) } }
+fn mk(n: usize, v: i32) -> Buffer(u8) { mut h = system_allocator() return buffer.fill(mut h, n, v as u8) catch { return mk(n, v) } }
 fn mkw(v: i32) -> W { let b = (v + 1) as u8 return W { rows: mk(8, v), arr: [8]u8 { b, b, b, b, b, b, b, b } } }
 fn sum(b: []u8) -> i32 { mut n: i32 = 0 mut k: i32 = 1 for x in b { n += x as i32 * k k += 1 } return n }
 fn put(b: mut []u8, v: i32) { b[0] = v as u8 b[b.len - 1] = (v + 1) as u8 }
-fn grow(b: mut Buffer(u8)) { buffer_grow(mut b, b.len * 2 + 60) catch { return } }
-fn push(b: mut Buffer(u8), v: i32) { buffer_push(mut b, v as u8) catch { return } }
+fn grow(b: mut Buffer(u8)) { buffer.grow(mut b, b.len * 2 + 60) catch { return } }
+fn push(b: mut Buffer(u8), v: i32) { buffer.push(mut b, v as u8) catch { return } }
 fn tail(a: []u8) -> []u8 { return a[1..] }
 fn turn(b: mut []u8, v: i32) { mut z = [4]u8 { 1, 2, 3, 4 } if v % 2 == 0 { b = z[0..] } b[0] = v as u8 b = b[1..] b[0] = (v + 2) as u8 }
 type Wr { out: mut []u8, n: i32 }

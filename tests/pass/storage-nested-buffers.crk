@@ -17,10 +17,10 @@ fn cell(mark: u8, size: usize) -> Error!Buffer(u8) {
 }
 fn group(n: i32, fail_second: bool) -> Error!Buffer(Item) {
     mut heap = system_allocator()
-    mut items = try buffer_reserve(Item, mut heap, 2)
-    try buffer_push(mut items, Item {n, bytes: try cell(1, 1)})
+    mut items = try buffer.reserve(Item, mut heap, 2)
+    try buffer.push(mut items, Item {n, bytes: try cell(1, 1)})
     if fail_second { fail Error.SecondItem }
-    try buffer_push(mut items, Item {n: n + 1, bytes: try cell(2, 2)})
+    try buffer.push(mut items, Item {n: n + 1, bytes: try cell(2, 2)})
     return move items
 }
 
@@ -33,17 +33,17 @@ fn work() -> Error!i32 {
     // List slab plus two cells.
     assert_eq(live_allocations(), 3)
     let before = live_allocations()
-    let skipped = group(10, true) catch try buffer_reserve(Item, mut heap, 0)
+    let skipped = group(10, true) catch try buffer.reserve(Item, mut heap, 0)
     assert_eq(live_allocations(), before)
     assert_eq(skipped.len, 0)
-    try buffer_grow(mut grid.groups.storage, 1)
-    try buffer_push(mut grid.groups.storage, try group(20, false))
+    try buffer.grow(mut grid.groups.storage, 1)
+    try buffer.push(mut grid.groups.storage, try group(20, false))
     // Groups slab, inner item slab and two item buffers.
     assert_eq(live_allocations(), 7)
-    try buffer_push(mut grid.groups.storage, try group(30, false))
-    try buffer_pop(mut grid.groups.storage)
+    try buffer.push(mut grid.groups.storage, try group(30, false))
+    try buffer.pop(mut grid.groups.storage)
     assert_eq(live_allocations(), 7)
-    assert(buffer_grow(mut grid.groups.storage, 18446744073709551615) == oom())
+    assert(buffer.grow(mut grid.groups.storage, 18446744073709551615) == oom())
     assert_eq(grid.groups.storage.len, 1)
     assert_eq(live_allocations(), 7)
     let popped_cell = try owned_list.pop(mut grid.cells)

@@ -134,8 +134,8 @@ class ResourceProfiles(unittest.TestCase):
             check_base_modules(ir, leak)
         diagnostic = caught.exception.diagnostic
         self.assertEqual(diagnostic.code, "E740")
-        self.assertIn("base:leak must stay freestanding but reaches hosted intrinsic buffer_fill", diagnostic.message)
-        self.assertRegex(diagnostic.message, r"call chain: main -> \S*padded -> \S*reserve -> buffer_fill$")
+        self.assertIn("base:leak must stay freestanding but reaches hosted intrinsic buffer.fill", diagnostic.message)
+        self.assertRegex(diagnostic.message, r"call chain: main -> \S*padded -> \S*reserve -> buffer.fill$")
         self.assertEqual(Path(diagnostic.token.file).resolve(), PROFILES / "base_leak.crk")
         # Every build runs the check, under every profile.
         original = resource_profile.CHECKED_BASE_MODULES

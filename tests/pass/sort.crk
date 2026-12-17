@@ -94,14 +94,14 @@ fn check_all(n: usize) -> bool {
 
 fn stable_keeps_order(n: usize) -> mem.Error!bool {
     mut heap = system_allocator()
-    mut entries = try buffer_reserve(Entry, mut heap, n)
-    mut scratch = try buffer_reserve(Entry, mut heap, n)
+    mut entries = try buffer.reserve(Entry, mut heap, n)
+    mut scratch = try buffer.reserve(Entry, mut heap, n)
     mut state: u64 = 99
     mut i: usize = 0
     while i < n {
         state = (state * 1103515245 + 12345) % 2147483648
-        try buffer_push(mut entries, Entry { key: (state % 5) as i32, order: i as i32 })
-        try buffer_push(mut scratch, Entry { key: 0, order: 0 })
+        try buffer.push(mut entries, Entry { key: (state % 5) as i32, order: i as i32 })
+        try buffer.push(mut scratch, Entry { key: 0, order: 0 })
         i += 1
     }
     sort.stable(Entry, mut entries, mut scratch)

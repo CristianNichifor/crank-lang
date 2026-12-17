@@ -40,7 +40,7 @@ impl Show for Pair { fn show(self: ref Pair) -> i32 { return self.a } }
 pub fn pick(a: []u8, b: []u8) -> []u8 { return a }
 pub fn note(x: i32) -> i32 { return x }
 pub fn same(comptime T: Type, value: T) -> T { return value }
-pub fn made(space: mut Arena) -> mem.Error!Buffer(u8) { mut heap = system_allocator() return buffer_reserve(u8, mut heap, 4) }
+pub fn made(space: mut Arena) -> mem.Error!Buffer(u8) { mut heap = system_allocator() return buffer.reserve(u8, mut heap, 4) }
 pub fn hashed(x: i32) -> u64 { return 7 as u64 }
 pub fn agrees(a: i32, b: i32) -> bool { return a == b }
 '''
@@ -239,12 +239,12 @@ class ModuleStoreTests(unittest.TestCase):
     def spawning(self, second="right", made="mut space = try arena(mut heap, 64)", of="space"):
         """main lends two buffers to a function of both.crk, which gives each to a task."""
         self.write("both.crk", "import \"base:mem\"\npub error Error { include task.Error, include mem.Error, include mem.ArenaError }\n"
-                   "fn add(bytes: mut Buffer(u8)) -> mem.Error!void { try buffer_grow(mut bytes, 100) }\n"
+                   "fn add(bytes: mut Buffer(u8)) -> mem.Error!void { try buffer.grow(mut bytes, 100) }\n"
                    "pub fn both(left: mut Buffer(u8), right: mut Buffer(u8)) -> Error!void {\n"
                    "    try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {\n"
                    f"        let a = try spawn tasks, add(mut left)\n        let b = try spawn tasks, add(mut {second})\n    }}\n}}\n")
         self.write("main.crk", "import both.{Error, both}\nfn main() -> Error!void {\n    mut heap = system_allocator()\n"
-                   f"    {made}\n    mut left = try buffer_reserve(u8, mut {of}, 4)\n    mut right = try buffer_reserve(u8, mut {of}, 4)\n    try both(mut left, mut right)\n}}\n")
+                   f"    {made}\n    mut left = try buffer.reserve(u8, mut {of}, 4)\n    mut right = try buffer.reserve(u8, mut {of}, 4)\n    try both(mut left, mut right)\n}}\n")
         return self.store.check()
 
     def test_tasks_need_no_whole_program(self):

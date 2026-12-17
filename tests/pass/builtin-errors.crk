@@ -33,9 +33,9 @@ fn pushed_in_arena(n: usize) -> mem.ArenaError!str {
 }
 
 fn pushed_into(space: mut Allocator, n: usize) -> str {
-    mut b = buffer_reserve(u8, mut space, 1) catch |e| { return error_message(e) }
+    mut b = buffer.reserve(u8, mut space, 1) catch |e| { return error_message(e) }
     for i in 0..n {
-        buffer_push(mut b, i as u8) catch |e| {
+        buffer.push(mut b, i as u8) catch |e| {
             match e {
                 mem.Error.OutOfMemory { return "memory" }
             }
@@ -46,8 +46,8 @@ fn pushed_into(space: mut Allocator, n: usize) -> str {
 
 fn popped() -> str {
     mut heap = system_allocator()
-    mut b = buffer_reserve(u8, mut heap, 1) catch |_e| { return "memory" }
-    let last = buffer_pop(mut b) catch |e| { return error_name(e) }
+    mut b = buffer.reserve(u8, mut heap, 1) catch |_e| { return "memory" }
+    let last = buffer.pop(mut b) catch |e| { return error_name(e) }
     return "popped"
 }
 

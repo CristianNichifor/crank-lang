@@ -46,9 +46,9 @@ class ProviderProfileIntegrationTests(unittest.TestCase):
             error Error { include mem.Error }
             fn work()->Error!i32 {unsafe {
                 mut p=try native_allocator(custom_storage)
-                mut bytes=try buffer_reserve(u8,mut p,0)
-                try buffer_grow(mut bytes,1)
-                try buffer_push(mut bytes,42 as u8)
+                mut bytes=try buffer.reserve(u8,mut p,0)
+                try buffer.grow(mut bytes,1)
+                try buffer.push(mut bytes,42 as u8)
                 return bytes[0] as i32
             }}
             fn main() {

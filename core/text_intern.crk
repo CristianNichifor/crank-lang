@@ -31,7 +31,7 @@ pub type Interner {
 }
 
 fn fill_empty(slots: mut Buffer(u32), target: usize) -> mem.Error!void {
-    try buffer_extend(mut slots, target - slots.len, 0)
+    try buffer.extend(mut slots, target - slots.len, 0)
 }
 
 // expected_symbols and expected_bytes size the first allocations only; the
@@ -40,10 +40,10 @@ export fn new(space: mut Allocator, expected_symbols: usize, expected_bytes: usi
     if expected_symbols > 1073741824 { fail Error.InternerTooLarge }
     mut size: usize = 8
     while size < expected_symbols * 2 { size *= 2 }
-    let bytes = try buffer_reserve(u8, mut space, expected_bytes)
-    let ends = try buffer_reserve(usize, mut space, expected_symbols)
-    let hashes = try buffer_reserve(u64, mut space, expected_symbols)
-    mut slots = try buffer_reserve(u32, mut space, size)
+    let bytes = try buffer.reserve(u8, mut space, expected_bytes)
+    let ends = try buffer.reserve(usize, mut space, expected_symbols)
+    let hashes = try buffer.reserve(u64, mut space, expected_symbols)
+    mut slots = try buffer.reserve(u32, mut space, size)
     try fill_empty(mut slots, size)
     return Interner { bytes: move bytes, ends: move ends, hashes: move hashes, slots: move slots }
 }
@@ -106,15 +106,15 @@ export fn intern(table: mut Interner, name: []u8) -> Error!u32 {
     if id >= 4294967294 { fail Error.InternerTooLarge }
     // A refused buffer takes back what the ones before it got, so the three stay equal.
     let start = table.bytes.len
-    try buffer_append(mut table.bytes, name)
-    buffer_push(mut table.hashes, h) catch |_refused| {
-        buffer_truncate(mut table.bytes, start)
+    try buffer.append(mut table.bytes, name)
+    buffer.push(mut table.hashes, h) catch |_refused| {
+        buffer.truncate(mut table.bytes, start)
         fail Error.OutOfMemory
     }
     let end = table.bytes.len
-    buffer_push(mut table.ends, end) catch |_refused| {
-        buffer_truncate(mut table.bytes, start)
-        buffer_truncate(mut table.hashes, id)
+    buffer.push(mut table.ends, end) catch |_refused| {
+        buffer.truncate(mut table.bytes, start)
+        buffer.truncate(mut table.hashes, id)
         fail Error.OutOfMemory
     }
     table.slots[at] = (id + 1) as u32
@@ -122,9 +122,9 @@ export fn intern(table: mut Interner, name: []u8) -> Error!u32 {
         // A refused index leaves its slots as they were, so the symbol goes again.
         grow(mut table) catch |_refused| {
             table.slots[at] = 0
-            buffer_truncate(mut table.bytes, start)
-            buffer_truncate(mut table.hashes, id)
-            buffer_truncate(mut table.ends, id)
+            buffer.truncate(mut table.bytes, start)
+            buffer.truncate(mut table.hashes, id)
+            buffer.truncate(mut table.ends, id)
             fail Error.OutOfMemory
         }
     }

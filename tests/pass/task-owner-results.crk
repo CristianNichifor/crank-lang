@@ -8,7 +8,7 @@ type Named { bytes: Buffer(u8), number: i64 }
 fn made(value: u8) -> Error!Buffer(u8) {
     mut heap = system_allocator()
     if value == 9 { fail Error.Refused }
-    return try buffer_fill(mut heap, 8, value)
+    return try buffer.fill(mut heap, 8, value)
 }
 fn named(value: u8) -> Error!Named { return Named { bytes: try made(value), number: value as i64 } }
 

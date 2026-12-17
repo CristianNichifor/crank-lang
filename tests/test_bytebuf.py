@@ -117,7 +117,7 @@ class ByteBufTests(unittest.TestCase):
             fn work()->ProgramError!i32 {
                 mut heap = system_allocator()
                 mut b=try bytebuf.with_capacity(mut heap, 24000)
-                let chunk=try buffer_fill(mut heap,1000,7 as u8)
+                let chunk=try buffer.fill(mut heap,1000,7 as u8)
                 mut n=0
                 while n<24 { try bytebuf.append_slice(mut b,chunk) n+=1 }
                 // A 48000-byte slab cannot coexist with the current 24000.
@@ -142,7 +142,7 @@ class ByteBufTests(unittest.TestCase):
             fn finish_full()->ProgramError!i32 {
                 mut heap = system_allocator()
                 mut b=try bytebuf.with_capacity(mut heap, 40000)
-                let chunk=try buffer_fill(mut heap,1000,19 as u8)
+                let chunk=try buffer.fill(mut heap,1000,19 as u8)
                 mut n=0
                 while n<30 {try bytebuf.append_slice(mut b,chunk) n+=1}
                 // There is no room in this guest for a copy-to-fit allocation.

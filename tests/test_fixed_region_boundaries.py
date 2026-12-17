@@ -19,7 +19,7 @@ def source(size, body, used, answer):
 error Error { include mem.ArenaError, include mem.PopError }
 fn allocation_error()->Error!void {fail Error.OutOfMemory}
 fn reserve(a:mut Allocator,n:usize)->Error!void {
-    let b=try buffer_reserve(u8,mut a,n) assert_eq(b.len,0) return
+    let b=try buffer.reserve(u8,mut a,n) assert_eq(b.len,0) return
 }
 fn work()->Error!i32 {
     mut raw=BACKING
@@ -71,11 +71,11 @@ class FixedRegionBoundaryTests(unittest.TestCase):
         # 96 - (16-byte header + 16-byte rounded payload) = 64.
         # A 48-byte payload then consumes exactly the remaining 64 bytes.
         self.compare_fixed(source(96,'''
-            mut first=try buffer_reserve(u8,mut a,1)
-            try buffer_push(mut first,73 as u8)
+            mut first=try buffer.reserve(u8,mut a,1)
+            try buffer.push(mut first,73 as u8)
             assert_eq(arena_remaining(mut a),64)
-            mut last=try buffer_reserve(u8,mut a,48)
-            try buffer_push(mut last,74 as u8)
+            mut last=try buffer.reserve(u8,mut a,48)
+            try buffer.push(mut last,74 as u8)
             assert_eq(arena_remaining(mut a),0)
             assert(reserve(mut a,0)==allocation_error())
             assert_eq(arena_remaining(mut a),0)
@@ -87,8 +87,8 @@ class FixedRegionBoundaryTests(unittest.TestCase):
         # 63 - 32 = 31 remains; the next one-byte payload needs 32,
         # exactly one byte more than this Arena's remaining budget.
         self.compare_fixed(source(63,'''
-            mut first=try buffer_reserve(u8,mut a,1)
-            try buffer_push(mut first,91 as u8)
+            mut first=try buffer.reserve(u8,mut a,1)
+            try buffer.push(mut first,91 as u8)
             assert_eq(arena_remaining(mut a),31)
             assert(reserve(mut a,1)==allocation_error())
             assert_eq(arena_remaining(mut a),31)

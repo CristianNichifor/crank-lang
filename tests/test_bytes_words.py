@@ -34,7 +34,7 @@ def refused(ty, width):
     for length, at in cases:
         for call in (f"let word = bytes.read_le({ty}, data, at)", f"let word = bytes.read_be({ty}, data, at)",
                      f"bytes.write_le({ty}, mut data, at, 1)", f"bytes.write_be({ty}, mut data, at, 1)"):
-            yield (f'test "{call} {length} {at}" traps R004 {{\n    mut data = [{length}]u8 {{ repeat 1 }}\n'
+            yield (f'test "{call} {length} {at}" traps index_out_of_bounds {{\n    mut data = [{length}]u8 {{ repeat 1 }}\n'
                    f"    let at: usize = {at}\n    {call}\n}}\n")
 
 

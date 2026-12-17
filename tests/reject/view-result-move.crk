@@ -20,7 +20,7 @@ fn word(line: []u8) -> Error![]u8 {
 
 fn work() -> Error!void {
     mut heap = system_allocator()
-    let data = try buffer_fill(mut heap, 2, 7 as u8)
+    let data = try buffer.fill(mut heap, 2, 7 as u8)
     let found = try entry(view(data))
     let other = move data
     print(found.service[0], other.len)

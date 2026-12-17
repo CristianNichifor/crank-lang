@@ -3,12 +3,12 @@
 import "base:mem"
 
 type Plain { n: i32, m: i32 }
-fn plain(ps: mut Buffer(Plain)) -> Plain { buffer_grow(mut ps, 1000) catch print("full") return Plain { n: 5, m: 6 } }
+fn plain(ps: mut Buffer(Plain)) -> Plain { buffer.grow(mut ps, 1000) catch print("full") return Plain { n: 5, m: 6 } }
 
 fn work() -> mem.Error!void {
     mut heap = system_allocator()
-    mut xs = try buffer_fill(mut heap, 3, 'a')
-    mut ps = try buffer_fill(mut heap, 2, Plain { n: 1, m: 2 })
+    mut xs = try buffer.fill(mut heap, 3, 'a')
+    mut ps = try buffer.fill(mut heap, 2, Plain { n: 1, m: 2 })
     ps[0] = plain(mut ps)
     print(ps[0].n)
 }

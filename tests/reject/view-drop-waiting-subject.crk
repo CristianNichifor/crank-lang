@@ -20,7 +20,7 @@ fn number(good: bool) -> Error!u64 {
     fail Error.No
 }
 
-fn grow(bytes: mut Buffer(u8)) { buffer_grow(mut bytes, 4096) catch |_e| {} }
+fn grow(bytes: mut Buffer(u8)) { buffer.grow(mut bytes, 4096) catch |_e| {} }
 
 enum Kind { A(u64), B }
 

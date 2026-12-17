@@ -32,7 +32,7 @@ foreign-scalar = "i8" | "i16" | "i32" | "i64" | "u8" | "u16" | "u32" | "u64" | "
                | "f32" | "f64" | "bool" ;
 foreign-result = foreign-scalar | type | "void" ;
 parameter    = ["comptime"] identifier ":" ["mut"] type ;
-test         = "test" string ["(" parameters ")"] ["traps" trap-code] block ;
+test         = "test" string ["(" parameters ")"] ["traps" trap-name] block ;
 type         = identifier | "[" affine-integer "]" type | "[]" type | "!" type
              | "Buffer" "(" type ")" | identifier "(" type {"," type} ")"
              | ["own"] "fn" "(" [type {"," type}] ")" ["->" type] ;
@@ -141,20 +141,20 @@ unsigned; `usize` has 64 bits on every target. All follow the same rules:
 
 - Arithmetic has the width of its operands. Nothing is promoted: both operands
   have one type (E103 otherwise), also across widths and signs, and a result
-  outside that type traps R002, as 100 + 100 does in `i8` and `-128 / -1`.
+  outside that type traps integer_overflow, as 100 + 100 does in `i8` and `-128 / -1`.
 - A literal takes the type it meets, and one outside its range is E103. Arithmetic on
   literals alone does the same as a whole: `(1 << 40) as u64`, `let x: u64 = 1 << 40` and
   `y | 1 << 40` beside a `u64` compute in `u64`. Every step of it must fit that type, else
   E382. A literal that meets no type is an `i32`.
-- `x as T` keeps the value or traps R002; on a literal it names the type, so
+- `x as T` keeps the value or traps integer_overflow; on a literal it names the type, so
   `0xCBF43926 as u32` is that number and `300 as u8` is E103.
 - `~x` flips every bit of an integer: `~x` is `-1 - x` for a signed type and the highest
   value minus `x` for an unsigned one, so `~0 as u32` is 4294967295.
 - A shift count has the type of the value and must be below its width (R005).
-  `<<` traps R002 when the result does not fit; `>>` keeps the sign of a signed value.
+  `<<` traps integer_overflow when the result does not fit; `>>` keeps the sign of a signed value.
 - Constants compute in the same width (E706), `match` is complete when its arms
   cover the range of the type, and any integer type may index (a negative index
-  traps R004) or count a range loop.
+  traps index_out_of_bounds) or count a range loop.
 - A value is stored in its width, aligned to its width, in records, arrays,
   buffers and enum payloads: `{ i8, i16, u8, u16, i32 }` takes 12 bytes.
 
@@ -299,7 +299,7 @@ A `mut` argument is only an address until the callee starts. Arguments are
 evaluated left to right, so the place, its index operands and its bounds check
 come first, and then every later argument still sees the old value. A later
 argument may therefore read the lent root when it is a settled read:
-`buffer_push(mut xs, xs.len)`, `take(mut r, r.end)`,
+`buffer.push(mut xs, xs.len)`, `take(mut r, r.end)`,
 `add(mut xs[1], sum(view(xs)))`. All of these must hold:
 
 - its value and its parameter are a plain number or `bool`, passed by value.
@@ -552,7 +552,7 @@ and returns `mem.Error!Buffer(T)`. The source is a `Buffer(T)` or a `[]T`, so
 storage (E122).
 
 `buffer(T, mut allocator, count)` is a numeric-only zero constructor.
-`buffer_fill(mut allocator, count: usize, value: T) -> mem.Error!Buffer(T)` infers `T`
+`buffer.fill(mut allocator, count: usize, value: T) -> mem.Error!Buffer(T)` infers `T`
 from its initializer.
 It evaluates and captures count before evaluating value exactly once, including
 for zero or oversized counts. Error propagation from count skips value; an error
@@ -571,23 +571,23 @@ array element and Buffer element adds one edge. Zero-length arrays still validat
 and count their element. The outer queried Buffer is not counted. Exceeding this
 bound reports E183 independently of declaration or query order. The existing
 64-level whole-layout limit for generic data also applies: a maximally deep element
-accepted by `buffer_reserve` may not fit inside the additional `List(T)` wrapper.
+accepted by `buffer.reserve` may not fit inside the additional `List(T)` wrapper.
 See [nested storage admission](docs/reference/operational-contract.md#8-nested-storage-admission).
 
-`buffer_reserve(Item, mut allocator, capacity: usize) -> mem.Error!Buffer(Item)`
+`buffer.reserve(Item, mut allocator, capacity: usize) -> mem.Error!Buffer(Item)`
 creates an empty buffer of any admitted storage element with explicitly reserved capacity. Positive capacity owns backing storage even
 at length zero; zero capacity does not allocate on the system heap. The same stride and allocation
-limit checks apply. `buffer_push(mut items, item) -> mem.Error!void` captures the destination
+limit checks apply. `buffer.push(mut items, item) -> mem.Error!void` captures the destination
 place before evaluating the item once, retaining exclusive access across that
 evaluation. Named owning items require `move`; copyable items copy. Success transfers the complete item and
 increments length. Argument propagation occurs before push.
 
-`buffer_push`, `buffer_append` and `buffer_extend` grow a full buffer by one rule. The new
+`buffer.push`, `buffer.append` and `buffer.extend` grow a full buffer by one rule. The new
 capacity is double the old one, at most the 64 MiB limit, or what is needed if that is more.
 When the allocator refuses that much, exactly what is needed is tried once. When that is refused
 too, the call fails with `OutOfMemory`, the buffer is unchanged and a push destroys the offered
 item. In an arena the old storage stays in use until the arena is reset, so reserve what you
-need there. A program that must not grow a buffer tests `items.len < buffer_capacity(items)` first.
+need there. A program that must not grow a buffer tests `items.len < buffer.capacity(items)` first.
 
 Cleanup destroys committed elements in ascending order, then releases backing.
 Owning-element projections support scalar reads and explicit call-scoped mutable
@@ -601,9 +601,9 @@ ByteBuf finish still transfers its allocation without copying. This is an intern
 layout migration; the public scalar ABI is unchanged. See the
 [owning-buffer contract](docs/reference/owning-buffer-test-contract.md).
 
-`buffer_pop(mut items) -> mem.PopError!Item` returns the last initialized element, disarms its
+`buffer.pop(mut items) -> mem.PopError!Item` returns the last initialized element, disarms its
 slot and shrinks length without releasing backing; empty fails with `BufferEmpty`
-and retains the reservation. `buffer_grow(mut items, min_capacity) -> mem.Error!void`
+and retains the reservation. `buffer.grow(mut items, min_capacity) -> mem.Error!void`
 captures the exclusive destination before evaluating capacity once. Requests at
 or below capacity are no-ops. Larger requests allocate a new slab while the old
 one is live, relocate only the committed prefix, publish the descriptor and
@@ -611,14 +611,14 @@ raw-release the old slab without destroying children. Failed allocation preserve
 the entire collection. These operations apply to all admitted buffer elements, retain existing borrow rules and are unavailable in freestanding builds.
 
 For copyable elements three operations change many at once, each with its operands evaluated once
-from left to right. `buffer_append(mut items, source) -> mem.Error!void` adds the elements of a slice.
-`buffer_extend(mut items, count: usize, value) -> mem.Error!void` adds `count` elements, each `value`.
-`buffer_truncate(mut items, length: usize)` keeps the first `length` elements and all the storage;
-a length above `items.len` traps (R004). So `buffer_truncate(mut items, 0)` empties a buffer for the
+from left to right. `buffer.append(mut items, source) -> mem.Error!void` adds the elements of a slice.
+`buffer.extend(mut items, count: usize, value) -> mem.Error!void` adds `count` elements, each `value`.
+`buffer.truncate(mut items, length: usize)` keeps the first `length` elements and all the storage;
+a length above `items.len` traps (R004). So `buffer.truncate(mut items, 0)` empties a buffer for the
 next round, and reading into a buffer is extend, read into `mut items[start..items.len]`, truncate to
-what arrived. A buffer of owning elements is emptied with `buffer_pop` (E122 otherwise).
+what arrived. A buffer of owning elements is emptied with `buffer.pop` (E122 otherwise).
 
-`buffer_replace(mut items, index: usize, item: Item) -> Item` captures the
+`buffer.replace(mut items, index: usize, item: Item) -> Item` captures the
 exclusive destination, evaluates the index and offered item once from left to
 right, then checks the index against the initialized length. A later operand's
 language error propagates before this bounds check. An out-of-range index traps
@@ -628,7 +628,7 @@ installs the offered value without destroying the transferred old value, and
 leaves length and capacity unchanged. Named owning items require `move`;
 copyable values copy. The commit does not allocate or call guest code.
 
-`buffer_swap_remove(mut items, index: usize) -> Item` captures the destination
+`buffer.swap_remove(mut items, index: usize) -> Item` captures the destination
 and index once, checks the same bounds, then returns the selected element. If it
 is not the last element, the last element fills its slot. The vacated tail is
 disarmed and length decreases by one; capacity is retained. It does not preserve
@@ -636,16 +636,16 @@ order. Both results follow ordinary owner cleanup, including ignored results,
 argument errors and returns. Neither operation creates a hole in the live prefix.
 They use the existing trap mechanism; they do not introduce trap unwinding.
 
-`buffer_swap(mut items, a: usize, b: usize)` exchanges two elements in place.
+`buffer.swap(mut items, a: usize, b: usize)` exchanges two elements in place.
 It captures the destination, evaluates `a` then `b`, checks both against the
 initialized length (R004) and changes nothing when either is outside. Equal
 indices are allowed. No element is copied, dropped or allocated, so it also
 reorders elements that own storage, which a mutable slice cannot reach (E172).
-An index may be a settled read of the buffer: `buffer_swap(mut items, 0, items.len - 1)`.
+An index may be a settled read of the buffer: `buffer.swap(mut items, 0, items.len - 1)`.
 
-`buffer_pop` remains the recoverable empty-buffer operation.
+`buffer.pop` remains the recoverable empty-buffer operation.
 
-`buffer_capacity(items) -> usize` reads the reserved element count of an
+`buffer.capacity(items) -> usize` reads the reserved element count of an
 supported buffer. It evaluates its operand once, borrows it for
 the read, and follows existing alias and temporary cleanup rules. This count
 includes initialized slots and spare slots. Allocator rounding does not change
@@ -1126,8 +1126,8 @@ to a join is E332, as is destructuring a value whose own type has a `Drop`
 impl, or binding its payload in a consuming match (it is destroyed whole, so
 use `match borrow`). So at every scope exit each such local is
 statically either live or moved, and no backend keeps a drop flag. A type with
-a `Drop` impl owns, even with no owning field, so `buffer_fill`,
-`buffer_append`, `buffer_extend` and `clone` reject it as an element (E122).
+a `Drop` impl owns, even with no owning field, so `buffer.fill`,
+`buffer.append`, `buffer.extend` and `clone` reject it as an element (E122).
 
 The impl runs exactly once per value, on every backend, wherever the
 destruction order above destroys it: at its last use, at the exit that leaves
@@ -1710,7 +1710,7 @@ one error enum and name the two ways a read can fail. Growth follows the allocat
 - Arena: an arena is a fixed bump region and nothing else allocates during
   the read, so the input is read into the arena's free tail and only the
   bytes read are committed. A read of `n` bytes charges `16 + n` rounded up
-  to 16, the same as `buffer_reserve(u8, mut space, n)`; an empty input
+  to 16, the same as `buffer.reserve(u8, mut space, n)`; an empty input
   charges the 16-byte header. Nothing is copied and no block is abandoned:
   the waste is at most 15 padding bytes. If the tail fills before the input
   ends the read fails because the input is too large, the arena's remaining
@@ -1727,7 +1727,7 @@ one error enum and name the two ways a read can fail. Growth follows the allocat
 On Wasm, `core.fs` imports each of `env.path_open`, `file_read`, `file_write`,
 `file_sync` and `file_close` (HOST-ABI.md) only when a program reaches the function that
 uses it.
-`buffer`, `buffer_fill`, `buffer_reserve`, `clone` and `slab_reserve` allocate from
+`buffer`, `buffer.fill`, `buffer.reserve`, `clone` and `slab_reserve` allocate from
 the allocator they name. The system allocator has process/Wasm-instance
 lifetime. A per-allocation 64 MiB ceiling provides predictable failure. Native
 uses malloc/free; Wasm reuses released blocks of linear memory by size.
@@ -1901,13 +1901,13 @@ Running out of storage is one error, `mem.Error` of `base:mem`:
 
 | Variant | Message | Fails with it |
 | --- | --- | --- |
-| `OutOfMemory` | `allocation failed` | `buffer`, `buffer_fill`, `buffer_reserve`, `buffer_grow`, `buffer_push`, `buffer_append`, `buffer_extend`, `clone`, `slab_reserve` and the `bytebuf_*` builtins |
+| `OutOfMemory` | `allocation failed` | `buffer`, `buffer.fill`, `buffer.reserve`, `buffer.grow`, `buffer.push`, `buffer.append`, `buffer.extend`, `clone`, `slab_reserve` and the `bytebuf_*` builtins |
 
 A builtin that fails in a way of its own has an enum of its own:
 
 | Enum | Variants and messages | Fails with it |
 | --- | --- | --- |
-| `mem.PopError` | `BufferEmpty` `buffer empty` | `buffer_pop` |
+| `mem.PopError` | `BufferEmpty` `buffer empty` | `buffer.pop` |
 | `mem.SlabError` | `SlabFull` `slab full` | `slab_push` |
 | `mem.ArenaError` | `mem.Error`, `InvalidArenaSize` `invalid arena size` | `arena`, `arena_from_slice`, `arena_from_address` |
 | `host.Error` of `core:host` | `mem.Error`, `HostQueryFailed` `host query failed`, `VariableNotSet` `environment variable not set` | `os.args`, `os.env` |
@@ -2222,14 +2222,27 @@ may not run and an endless loop without the call all keep the function legal.
 ### Tests
 
 `crank test FILE` runs the root file's `test "name" { ... }` blocks in order.
-A test passes when its body returns. `test "name" traps R004 { ... }` passes only
-when its body traps with that code; another trap, any other end or a normal return
-fails it and the report says which. The code must be one that every backend
-reports: R002, R004, R005, R006, R010, R011, R030 or R031. Any other is E717, as
-the rest are interpreter limits and interpreter-only checks. `traps` follows the
+A test passes when its body returns. `test "name" traps index_out_of_bounds { ... }` passes only
+when its body traps with that trap; another trap, any other end or a normal return
+fails it and the report says which, by code. The name must be one of a trap that
+every backend reports:
+
+| Name | Code | Trap |
+|---|---|---|
+| `integer_overflow` | R002 | an integer result or conversion outside its type |
+| `index_out_of_bounds` | R004 | an index or range outside its storage |
+| `invalid_operand` | R005 | division by zero or a shift count outside the width |
+| `wrong_variant` | R006 | an enum payload read under another variant |
+| `assertion_failed` | R010 | a failed `assert` or `assert_eq` |
+| `stack_overflow` | R011 | the call stack is exhausted |
+| `invalid_pointer` | R030 | an access through a pointer with no allocation |
+| `pointer_out_of_bounds` | R031 | a pointer offset outside its allocation |
+
+Any other name, and a code such as `R004`, is E717, as the other traps are
+interpreter limits and interpreter-only checks. `traps` follows the
 `(host: Host)` parameter when there is one and is not a reserved word. A stack
 overflow has no code in a native program with C imports (Call depth), so
-`traps R011` fails there.
+`traps stack_overflow` fails there.
 
 Tests of a program that calls C run with `--backend native` and the options
 `--foreign-object PATH` and `--link-library NAME` of `crank build`. The tests are
@@ -2957,7 +2970,7 @@ or `own fn`; other programs are checked once and compile unchanged.
 - `closure_in` may stand wherever a value may: a record field, also of a nested
   record, a variant's payload, an array element, a record pushed into a buffer,
   or an argument. A function type is not a generic argument, a field of generic
-  data or the element type of `buffer_reserve` (E130); a record with an `own fn`
+  data or the element type of `buffer.reserve` (E130); a record with an `own fn`
   field is.
 - Origin: a closure depends on the arena of its `closure_in`. Arena provenance
   follows it like any storage in an arena: through calls, records, payloads,
@@ -3021,7 +3034,7 @@ the `Buffer(T)` layout and an id the `u32` layout on every backend.
 - A slab is indexed only by an `Id` of its element type, and an id indexes
   only a slab (E240). A type may mention itself through `Id`: the id is
   fixed-size, so E121 does not apply.
-- A slab is not a buffer: buffer mutation intrinsics and `buffer_capacity`
+- A slab is not a buffer: buffer mutation intrinsics and `buffer.capacity`
   reject it (E247). It has no ranges and no `clone` (E243): a view or a
   copy would let ids reach elements outside the slab that minted them.
 
@@ -3169,7 +3182,7 @@ sort, so its calls are direct.
 
 `sort_by.unstable_owned(mut items, before)` sorts a `Buffer(T)` whose elements own
 storage. They have no mutable slice and cannot be held in a local while others
-move, so it exchanges them with `buffer_swap`: none is copied or dropped. It is
+move, so it exchanges them with `buffer.swap`: none is copied or dropped. It is
 not stable.
 
 ## Float sum and dot library
@@ -3221,7 +3234,7 @@ this is not a TOML implementation or a persistent validated Text abstraction.
 
 `Arena` is an opaque local owner. `mut a = try arena(mut heap, bytes)` creates a positive
 hosted budget with a block of the system allocator `heap`; another allocator there is E172.
-`buffer_reserve(T, mut a, capacity)` returns an empty-prefix
+`buffer.reserve(T, mut a, capacity)` returns an empty-prefix
 `mem.Error!Buffer(T)` for a supported finite storage element type, and `arena_remaining(mut a)` reports
 unused bytes. Each carve charges a 16-byte header plus 16-byte-rounded payload;
 zero-capacity reserves still own a header and retain their originating domain.
@@ -3263,8 +3276,8 @@ storage comes from, and it is the first argument after the types:
 | Call | Result |
 | --- | --- |
 | `buffer(T, mut allocator, length)` | `length` zeros of a numeric `T` |
-| `buffer_fill(mut allocator, length, value)` | `length` copies of `value` |
-| `buffer_reserve(T, mut allocator, capacity)` | an empty buffer |
+| `buffer.fill(mut allocator, length, value)` | `length` copies of `value` |
+| `buffer.reserve(T, mut allocator, capacity)` | an empty buffer |
 | `clone(mut allocator, value)` | a copy of a buffer or a slice |
 | `slab_reserve(T, mut allocator, capacity)` | an empty slab |
 | `bytebuf_with_capacity(mut allocator, capacity)` | an empty builder |
@@ -3286,7 +3299,7 @@ the new blocks beside the old ones without another parameter:
 ```
 fn add_name(names: mut Buffer(Buffer(u8)), name: []u8) -> Error!void {
     mut space = allocator_of(mut names)
-    try buffer_push(mut names, try clone(mut space, name))
+    try buffer.push(mut names, try clone(mut space, name))
 }
 ```
 

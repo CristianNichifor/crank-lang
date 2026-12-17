@@ -10,13 +10,13 @@ type Handler {
 fn exercise() -> Error!i32 {
     mut heap = system_allocator()
     mut space = try arena(mut heap, 256)
-    mut handlers = try buffer_reserve(Handler, mut heap, 2)
+    mut handlers = try buffer.reserve(Handler, mut heap, 2)
     let a: i32 = 10
     let b: i32 = 20
     let f = try closure_in(mut space, fn [copy a](x: i32) -> i32 { return x + a })
     let g = try closure_in(mut space, fn [copy b](x: i32) -> i32 { return x * b })
-    try buffer_push(mut handlers, Handler {run: move f})
-    try buffer_push(mut handlers, Handler {run: move g})
+    try buffer.push(mut handlers, Handler {run: move f})
+    try buffer.push(mut handlers, Handler {run: move g})
     mut total = 0
     for h in handlers {
         let run = ref h.run

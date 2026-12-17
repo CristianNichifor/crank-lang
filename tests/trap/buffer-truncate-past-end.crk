@@ -1,12 +1,12 @@
 // expect: R004
 import "base:mem"
 
-fn shorten(items: mut Buffer(u8), length: usize) { buffer_truncate(mut items, length) }
+fn shorten(items: mut Buffer(u8), length: usize) { buffer.truncate(mut items, length) }
 
 fn main() -> mem.Error!void {
     mut heap = system_allocator()
-    mut items = try buffer_reserve(u8, mut heap, 8)
-    try buffer_append(mut items, "abc")
+    mut items = try buffer.reserve(u8, mut heap, 8)
+    try buffer.append(mut items, "abc")
     shorten(mut items, 3)
     print(items.len)
     shorten(mut items, 4)

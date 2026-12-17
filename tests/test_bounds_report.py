@@ -238,12 +238,12 @@ fn named(data: ref Buffer(u8), at: usize) -> u8 {
 
 fn popped(box: mut Box, at: usize) -> Error!u8 {
     if at >= box.bytes.len { return 0 }
-    let dropped = try buffer_pop(mut box.bytes)
+    let dropped = try buffer.pop(mut box.bytes)
     return box.bytes[at] + dropped
 }
 
 fn shrink(box: mut Box) -> Error!void {
-    let dropped = try buffer_pop(mut box.bytes)
+    let dropped = try buffer.pop(mut box.bytes)
     box.spare += dropped as usize
 }
 
@@ -257,7 +257,7 @@ fn drained(box: mut Box) -> Error!u32 {
     mut total: u32 = 0
     mut at: usize = 0
     while at < box.bytes.len {
-        let dropped = try buffer_pop(mut box.bytes)
+        let dropped = try buffer.pop(mut box.bytes)
         total += box.bytes[at] as u32 + dropped as u32
         at += 1
     }
@@ -266,7 +266,7 @@ fn drained(box: mut Box) -> Error!u32 {
 
 fn named_popped(data: mut Buffer(u8), at: usize) -> Error!u8 {
     if at < data.len {
-        let dropped = try buffer_pop(mut data)
+        let dropped = try buffer.pop(mut data)
         return data[at] + dropped
     }
     return 0

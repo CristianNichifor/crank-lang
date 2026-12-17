@@ -2,12 +2,12 @@
 // An outer defer reads found after the inner one ran.
 import "base:mem"
 
-fn enlarge(xs: mut Buffer(u8)) { buffer_grow(mut xs, 1000) catch print("full") }
+fn enlarge(xs: mut Buffer(u8)) { buffer.grow(mut xs, 1000) catch print("full") }
 fn show(t: []u8) { print(t) }
 
 fn work() -> mem.Error!void {
     mut heap = system_allocator()
-    mut xs = try buffer_fill(mut heap, 3, 'a')
+    mut xs = try buffer.fill(mut heap, 3, 'a')
     defer show(view(xs))
     let found = view(xs)
     defer print(found[0])

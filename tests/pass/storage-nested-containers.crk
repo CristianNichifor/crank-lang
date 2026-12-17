@@ -16,17 +16,17 @@ fn item(n: i32) -> Error!Item {
 }
 fn row(id: i32, count: usize) -> Error!Row {
     mut heap = system_allocator()
-    mut items = try buffer_reserve(Item, mut heap, count)
+    mut items = try buffer.reserve(Item, mut heap, count)
     for i in 0..count {
-        try buffer_push(mut items, try item(id * 10 + (i as i32)))
+        try buffer.push(mut items, try item(id * 10 + (i as i32)))
     }
     return Row {id, items: move items}
 }
 fn failing_row(id: i32) -> Error!Row {
     mut heap = system_allocator()
-    mut items = try buffer_reserve(Item, mut heap, 3)
-    try buffer_push(mut items, try item(id))
-    try buffer_push(mut items, try missing())
+    mut items = try buffer.reserve(Item, mut heap, 3)
+    try buffer.push(mut items, try item(id))
+    try buffer.push(mut items, try missing())
     return Row {id, items: move items}
 }
 fn sum(rows: mut Buffer(Row)) -> i32 {
@@ -46,37 +46,37 @@ fn find(rows: mut Buffer(Row), n: i32) -> bool {
 }
 fn build(fail_late: bool) -> Error!i32 {
     mut heap = system_allocator()
-    mut table = Table {rows: try buffer_reserve(Row, mut heap, 1), tags: [2]Buffer(u8) {try buffer(u8, mut heap, 0), try buffer(u8, mut heap, 1)}}
+    mut table = Table {rows: try buffer.reserve(Row, mut heap, 1), tags: [2]Buffer(u8) {try buffer(u8, mut heap, 0), try buffer(u8, mut heap, 1)}}
     defer print(table.rows.len)
-    try buffer_push(mut table.rows, try row(1, 2))
-    if fail_late { try buffer_push(mut table.rows, try failing_row(5)) }
+    try buffer.push(mut table.rows, try row(1, 2))
+    if fail_late { try buffer.push(mut table.rows, try failing_row(5)) }
     return table.rows[0].items[1].n
 }
 
 fn work() -> Error!i32 {
     mut heap = system_allocator()
-    mut table = Table {rows: try buffer_reserve(Row, mut heap, 1), tags: [2]Buffer(u8) {try buffer(u8, mut heap, 0), try buffer(u8, mut heap, 1)}}
-    try buffer_push(mut table.rows, try row(1, 2))
+    mut table = Table {rows: try buffer.reserve(Row, mut heap, 1), tags: [2]Buffer(u8) {try buffer(u8, mut heap, 0), try buffer(u8, mut heap, 1)}}
+    try buffer.push(mut table.rows, try row(1, 2))
     // Outer slab, tag, inner slab and two item buffers.
     assert_eq(live_allocations(), 5)
     let skipped = failing_row(2) catch try row(9, 0)
     assert_eq(live_allocations(), 5)
-    try buffer_push(mut table.rows, move skipped)
-    try buffer_pop(mut table.rows)
+    try buffer.push(mut table.rows, move skipped)
+    try buffer.pop(mut table.rows)
     assert_eq(live_allocations(), 5)
-    try buffer_grow(mut table.rows, 3)
-    try buffer_push(mut table.rows, try row(3, 1))
-    try buffer_grow(mut table.rows[1].items, 2)
-    try buffer_push(mut table.rows[1].items, try item(99))
+    try buffer.grow(mut table.rows, 3)
+    try buffer.push(mut table.rows, try row(3, 1))
+    try buffer.grow(mut table.rows[1].items, 2)
+    try buffer.push(mut table.rows[1].items, try item(99))
     assert_eq(live_allocations(), 8)
     assert_eq(sum(mut table.rows), 2 * (10 + 11 + 30 + 99))
     assert(find(mut table.rows, 30))
     assert(!find(mut table.rows, 31))
-    let popped = try buffer_pop(mut table.rows)
+    let popped = try buffer.pop(mut table.rows)
     assert_eq(popped.items.len, 2)
     assert_eq(popped.items[1].bytes[0], 99)
     assert_eq(live_allocations(), 8)
-    let inner = try buffer_pop(mut table.rows[0].items)
+    let inner = try buffer.pop(mut table.rows[0].items)
     assert_eq(inner.n, 11)
     assert_eq(table.rows[0].items.len, 1)
     return popped.id + inner.n + (table.rows.len as i32)

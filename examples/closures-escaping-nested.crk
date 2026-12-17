@@ -12,7 +12,7 @@ fn checked(space: mut Arena, limit: i32) -> Error!own fn(i32) -> Error!i32 {
 
 fn checked_double(x: i32, limit: i32) -> Error!i32 {
     mut heap = system_allocator()
-    let scratch = try buffer_reserve(i32, mut heap, limit as usize)
+    let scratch = try buffer.reserve(i32, mut heap, limit as usize)
     return x * 2
 }
 

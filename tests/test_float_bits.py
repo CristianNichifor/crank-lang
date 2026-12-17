@@ -42,8 +42,8 @@ fn main() {
     print(f32_to_bits(cells[0]))
     print(f32_to_bits(first(cells[0..2])))
     mut heap = system_allocator()
-    mut values = buffer_reserve(f32, mut heap, 2) catch { return }
-    buffer_push(mut values, signalling) catch { return }
+    mut values = buffer.reserve(f32, mut heap, 2) catch { return }
+    buffer.push(mut values, signalling) catch { return }
     print(f32_to_bits(values[0]))
     print(f32_to_bits(first(values[0..1])))
     let copy = pair

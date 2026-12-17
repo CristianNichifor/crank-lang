@@ -4,15 +4,15 @@ error Error { include task.Error, include mem.Error, Unsorted = "unsorted" }
 
 fn merge(values: mut []i64, middle: usize) -> Error!void {
     mut heap = system_allocator()
-    mut sorted = try buffer_reserve(i64, mut heap, values.len)
+    mut sorted = try buffer.reserve(i64, mut heap, values.len)
     mut left: usize = 0
     mut right = middle
     while left < middle or right < values.len {
         if right >= values.len or (left < middle and values[left] <= values[right]) {
-            try buffer_push(mut sorted, values[left])
+            try buffer.push(mut sorted, values[left])
             left += 1
         } else {
-            try buffer_push(mut sorted, values[right])
+            try buffer.push(mut sorted, values[right])
             right += 1
         }
     }
@@ -38,8 +38,8 @@ fn sort(values: mut []i64, depth: i64, executor: task.Executor) -> Error!void {
 
 fn built(size: usize, value: u8) -> Error!Buffer(u8) {
     mut heap = system_allocator()
-    mut bytes = try buffer_reserve(u8, mut heap, size)
-    for i in 0..size { try buffer_push(mut bytes, value) }
+    mut bytes = try buffer.reserve(u8, mut heap, size)
+    for i in 0..size { try buffer.push(mut bytes, value) }
     return move bytes
 }
 
@@ -50,7 +50,7 @@ fn add(bytes: []u8, sum: mut u64) {
 fn work(host: ref Host) -> Error!void {
     mut heap = system_allocator()
     let executor = task.parallel(host)
-    mut values = try buffer_fill(mut heap, 300, 0 as i64)
+    mut values = try buffer.fill(mut heap, 300, 0 as i64)
     for i in 0..values.len { values[i] = ((i * 7919) % 1009) as i64 }
     try sort(mut values[0..300], 3, executor)
     for i in 1..values.len { if values[i - 1] > values[i] { fail Error.Unsorted } }

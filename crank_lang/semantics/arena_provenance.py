@@ -654,15 +654,15 @@ class ArenaProvenance:
             current = project(self.values.get(location.binding, Value()).pv, location.path) if location else {}
             operands = [self.expr(arg) for arg in args[1:]]
             old = project(current, ELEMENT)
-            if name in {'buffer_grow', 'buffer_push', 'buffer_append', 'buffer_extend'}:
+            if name in {'buffer.grow', 'buffer.push', 'buffer.append', 'buffer.extend'}:
                 self.found.allocates_from |= frozenset(current.get(SLAB, ())) or frozenset({Atom('system', 0)})
-            if name in {'buffer_push', 'buffer_replace'}:
-                incoming = operands[0] if name == 'buffer_push' else operands[1]
-                offered = args[1] if name == 'buffer_push' else args[2]
+            if name in {'buffer.push', 'buffer.replace'}:
+                incoming = operands[0] if name == 'buffer.push' else operands[1]
+                offered = args[1] if name == 'buffer.push' else args[2]
                 incoming = self.adapt(incoming, offered.attrs['resolved'], target.attrs['resolved'].elem)
                 self.store(Place(location.binding, location.path + ELEMENT, location.backing) if location else None, incoming.pv, node, offered.attrs['resolved'])
-            if name == 'buffer_pop': return Value(prefix(old, SUCCESS))
-            if name in {'buffer_replace', 'buffer_swap_remove'}: return Value(old)
+            if name == 'buffer.pop': return Value(prefix(old, SUCCESS))
+            if name in {'buffer.replace', 'buffer.swap_remove'}: return Value(old)
             return Value()
         fn = self.ir.functions.get(name)
         if fn:
@@ -721,7 +721,7 @@ class ArenaProvenance:
             return Value(self.substitute_pv(summary.returned, actuals), backing)
         # Intrinsic summaries. These calls never store owning arguments into
         # unknown destinations; constructors allocate in the default domain.
-        if name in {'buffer', 'buffer_reserve', 'slab_reserve', 'buffer_fill', 'clone', 'read_stdin', 'bytebuf_with_capacity'}:
+        if name in {'buffer', 'buffer.reserve', 'slab_reserve', 'buffer.fill', 'clone', 'read_stdin', 'bytebuf_with_capacity'}:
             self.found.allocates_from |= frozenset({Atom('system', 0)})
         values = [self.expr(arg) for arg in expression_children(node)]
         if name in {'bytebuf_reserve', 'bytebuf_append_slice'}:
@@ -1220,7 +1220,7 @@ class TaskAllocators:
         found = set()
         for source in self.calls.get(id(item), ()): found |= self.resolve(source)
         if item.kind == 'call' and 'indirect' not in item.attrs and item.children[0].value not in self.ir.functions:
-            # A builtin changes its first operand, as buffer_push(mut items, x) does.
+            # A builtin changes its first operand, as buffer.push(mut items, x) does.
             for index, operand in enumerate(self.ir.call_parts(item)[1]):
                 if index and not (operand.kind == 'prefix' and operand.value == 'mut'): continue
                 if self.changes(item) and self.root(operand) is not None: found |= self.behind(self.root(operand))

@@ -338,7 +338,7 @@ class Origins:
 
     def allocated_before(self, identity):
         """Whether the calls through this allocator_of local all end before the call or assignment being
-        checked changes anything: its operands make them, as in buffer_push(mut rows, try clone(mut space,
+        checked changes anything: its operands make them, as in buffer.push(mut rows, try clone(mut space,
         row)), in any order of evaluation, and nothing after it uses the local."""
         call, statement = self.calling, self.statement
         if call is None or "body" in statement.attrs: return False

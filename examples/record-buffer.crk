@@ -13,7 +13,7 @@ type Bucket {
 // Group bytes by their high nibble and remember where each group first appeared.
 fn histogram(bytes: []u8) -> Error!Buffer(Bucket) {
     mut heap = system_allocator()
-    mut buckets = try buffer_fill(mut heap, 16, Bucket { count: 0, first_offset: 0 })
+    mut buckets = try buffer.fill(mut heap, 16, Bucket { count: 0, first_offset: 0 })
     mut offset: usize = 0
     for byte in bytes {
         let group = (byte as usize) / 16

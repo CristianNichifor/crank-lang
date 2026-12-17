@@ -89,7 +89,7 @@ class ParseTest(unittest.TestCase):
         self.assertTrue(checker.records["P"].children[1].attrs["private"])
 
     def test_heap_blocks_take_any_alignment(self):
-        heap = "fn main() -> i32 {{ mut heap = system_allocator() let b = buffer_reserve({}, mut heap, 1) catch {{ return 1 }} return 0 }}\n"
+        heap = "fn main() -> i32 {{ mut heap = system_allocator() let b = buffer.reserve({}, mut heap, 1) catch {{ return 1 }} return 0 }}\n"
         self.assertEqual(codes("type P { align(4096) value: u64 }\ntype Q { p: P }\n" + heap.format("Q")), [])
         self.assertEqual(codes("type P { align(16) value: u64 }\n" + heap.format("P")), [])
 

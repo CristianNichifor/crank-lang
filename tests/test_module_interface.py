@@ -79,8 +79,8 @@ pub distinct type Path = Buffer(u8)
 pub fn first(a: []u8, b: []u8) -> []u8 { return a }
 pub fn title() -> []u8 { return "x" }
 pub fn window(text: []u8) -> Window { return Window { text: text } }
-pub fn add(names: mut Names, item: Buffer(u8)) -> mem.Error!void { try buffer_push(mut names.rows, move item) }
-pub fn fill(space: mut Allocator, other: mut Allocator) -> mem.Error!Buffer(u8) { return buffer_reserve(u8, mut space, 8) }
+pub fn add(names: mut Names, item: Buffer(u8)) -> mem.Error!void { try buffer.push(mut names.rows, move item) }
+pub fn fill(space: mut Allocator, other: mut Allocator) -> mem.Error!Buffer(u8) { return buffer.reserve(u8, mut space, 8) }
 pub fn insert(rows: mut Slab(Row), more: mut Slab(Row)) -> mem.SlabError!Id(Row) { return try slab_push(mut rows, Row { left: 1 }) }
 pub fn left(rows: ref Slab(Row), more: ref Slab(Row), at: Id(Row)) -> i32 { return rows[at].left }
 pub fn reset(rows: mut Slab(Row), more: mut Slab(Row)) { slab_clear(mut rows) }
@@ -88,7 +88,7 @@ pub fn say() { print("x") }
 pub fn end(loud: Loud) {}
 pub fn half(x: i32) -> i32 { return twice(helper(x)) / 2 }
 pub fn below_ten(x: i32) -> bool { return x > 0 and x < 10 }
-pub fn room(names: mut Names) -> mem.Error!void { try buffer_grow(mut names.rows, 8) }
+pub fn room(names: mut Names) -> mem.Error!void { try buffer.grow(mut names.rows, 8) }
 pub fn call(act: own fn(i32) -> i32) -> i32 { return act(1) }
 pub fn make(space: mut Arena, k: i32) -> mem.ArenaError!own fn(i32) -> i32 {
     return try closure_in(mut space, fn[copy k](n: i32) -> i32 { return n + k })
@@ -148,7 +148,7 @@ INFERRED = [
     ('{ return a }', '{ return b }', {'first borrow'}),
     ('{ return "x" }', '{ return "y" }', set()),
     ('{ text: text }', '{ text: "x" }', {'window borrow', 'window effects'}),
-    ('{ try buffer_push(mut names.rows, move item) }', '{ }', {'add borrow', 'add effects', 'add task'}),
+    ('{ try buffer.push(mut names.rows, move item) }', '{ }', {'add borrow', 'add effects', 'add task'}),
     ('u8, mut space, 8)', 'u8, mut other, 8)', {'fill borrow', 'fill effects'}),
     ('u8, mut space, 8)', 'u8, mut space, 9)', set()),
     ('slab_push(mut rows', 'slab_push(mut more', {'insert borrow'}),
@@ -161,7 +161,7 @@ INFERRED = [
     ('return x * 3', 'return x * 3 * 3', {'half task'}),
     ('return x * 3', 'mut i = x\n    while i > 9 { i -= 1 }\n    return i', {'half effects', 'half task'}),
     ('x < 10', 'x < 20', {'below_ten emit'}),
-    ('{ try buffer_grow(mut names.rows, 8) }', '{ mut heap = system_allocator() try buffer_push(mut names.rows, try buffer(u8, mut heap, 1)) }', {'room borrow', 'room effects', 'room emit', 'room task'}),
+    ('{ try buffer.grow(mut names.rows, 8) }', '{ mut heap = system_allocator() try buffer.push(mut names.rows, try buffer(u8, mut heap, 1)) }', {'room borrow', 'room effects', 'room emit', 'room task'}),
     ('n + k', 'n - k', set()),
 ]
 # An edit of MODULE, and the items whose declared hash it changes.

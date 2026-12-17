@@ -11,7 +11,7 @@ fourth config-arena call on the medium workload executes 7,373,772 -> 7,010,149
 Wasm instructions and 64,545 -> 36,574 `memory.fill` calls, and 40 alternating
 fourth-call timings were level (median 3.85 ms against 3.86 ms).
 
-When enabled, the Direct emitter specializes exactly `try buffer_push(mut buffer, item)` when
+When enabled, the Direct emitter specializes exactly `try buffer.push(mut buffer, item)` when
 the call returns `mem.Error!void` and the enclosing function returns an error union.
 It shares the existing push implementation; no general error-union or zeroing
 rule changes.

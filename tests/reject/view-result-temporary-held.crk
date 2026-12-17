@@ -20,7 +20,7 @@ fn word(line: []u8) -> Error![]u8 {
 
 fn work() -> Error!void {
     mut heap = system_allocator()
-    print((entry(view(try buffer_fill(mut heap, 2, 7 as u8))) catch |_e| { return }).service[0])
+    print((entry(view(try buffer.fill(mut heap, 2, 7 as u8))) catch |_e| { return }).service[0])
     return
 }
 

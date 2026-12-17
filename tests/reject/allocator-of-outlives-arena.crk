@@ -7,7 +7,7 @@ error Error { include mem.ArenaError }
 type Pair(comptime T: Type) { left: Buffer(T), right: Buffer(T) }
 fn beside(comptime T: Type, items: mut Buffer(T)) -> mem.Error!Pair(T) {
     mut space = allocator_of(mut items)
-    return Pair(T) { left: try buffer_reserve(T, mut space, 1), right: try buffer_reserve(T, mut space, 1) }
+    return Pair(T) { left: try buffer.reserve(T, mut space, 1), right: try buffer.reserve(T, mut space, 1) }
 }
 fn leak() -> Error!Pair(u8) {
     mut heap = system_allocator()

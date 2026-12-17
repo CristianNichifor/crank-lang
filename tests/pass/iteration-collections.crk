@@ -15,10 +15,10 @@ impl(comptime T: Type) iter.Iter for Stack(T) {
 fn main() -> Error!void {
     mut heap = system_allocator()
     let word = [5]u8 {104, 101, 108, 108, 111}
-    mut items = try buffer_reserve(core_text.Text, mut heap, 3)
-    try buffer_push(mut items, try core_text.from_slice(mut heap, view(word)))
-    try buffer_push(mut items, try core_text.from_slice(mut heap, word[0..2]))
-    try buffer_push(mut items, try core_text.from_slice(mut heap, word[0..0]))
+    mut items = try buffer.reserve(core_text.Text, mut heap, 3)
+    try buffer.push(mut items, try core_text.from_slice(mut heap, view(word)))
+    try buffer.push(mut items, try core_text.from_slice(mut heap, word[0..2]))
+    try buffer.push(mut items, try core_text.from_slice(mut heap, word[0..0]))
     let stack = Stack(core_text.Text) { items: move items }
     mut bytes: usize = 0
     for text in stack {

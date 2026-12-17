@@ -3,12 +3,12 @@
 import "base:mem"
 
 type Plain { n: i32, m: i32 }
-fn count(ps: mut Buffer(Plain)) -> i32 { buffer_grow(mut ps, 1000) catch print("full") return 5 }
+fn count(ps: mut Buffer(Plain)) -> i32 { buffer.grow(mut ps, 1000) catch print("full") return 5 }
 
 fn work() -> mem.Error!void {
     mut heap = system_allocator()
-    mut xs = try buffer_fill(mut heap, 3, 'a')
-    mut ps = try buffer_fill(mut heap, 2, Plain { n: 1, m: 2 })
+    mut xs = try buffer.fill(mut heap, 3, 'a')
+    mut ps = try buffer.fill(mut heap, 2, Plain { n: 1, m: 2 })
     ps[0].n = count(mut ps)
     print(ps[0].n)
 }

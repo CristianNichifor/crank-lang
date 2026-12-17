@@ -56,17 +56,17 @@ fn slotted(id: i64, work: i64) -> i64 {
 
 fn listed(id: i64, work: i64) -> Error!i64 {
     mut heap = system_allocator()
-    mut list = try buffer_reserve(Noisy, mut heap, 2)
-    try buffer_push(mut list, Noisy { id: id })
-    try buffer_push(mut list, Noisy { id: id + 1 })
+    mut list = try buffer.reserve(Noisy, mut heap, 2)
+    try buffer.push(mut list, Noisy { id: id })
+    try buffer.push(mut list, Noisy { id: id + 1 })
     return spin(work)
 }
 
 fn carved(id: i64, work: i64) -> Error!i64 {
     mut heap = system_allocator()
     mut space = try arena(mut heap, 256)
-    mut list = try buffer_reserve(Noisy, mut space, 1)
-    try buffer_push(mut list, Noisy { id: id })
+    mut list = try buffer.reserve(Noisy, mut space, 1)
+    try buffer.push(mut list, Noisy { id: id })
     return spin(work)
 }
 

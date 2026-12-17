@@ -13,8 +13,8 @@ type Empty {}
 
 fn row(id: i32) -> Error!Row {
     mut heap = system_allocator()
-    mut cells = try buffer_reserve(u8, mut heap, 2)
-    try buffer_push(mut cells, 1)
+    mut cells = try buffer.reserve(u8, mut heap, 2)
+    try buffer.push(mut cells, 1)
     return Row {cells: move cells, id, tags: try buffer(u8, mut heap, 3)}
 }
 fn fresh(calls: mut i32) -> Pair {
@@ -66,8 +66,8 @@ fn main() -> Error!void {
         seen += c.len as i32
     }
     assert_eq(live_allocations(), 0)
-    mut rows = try buffer_reserve(Row, mut heap, 1)
-    try buffer_push(mut rows, try row(7))
+    mut rows = try buffer.reserve(Row, mut heap, 1)
+    try buffer.push(mut rows, try row(7))
     let Frame {rows: kept, packet: pk} = Frame {packet: Packet.Bytes(try buffer(u8, mut heap, 2)), rows: move rows}
     assert_eq(live_allocations(), 3)
     assert_eq(kept.len, 1)

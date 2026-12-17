@@ -39,8 +39,8 @@ class RefReturnViewTests(unittest.TestCase):
             }
             fn work()->Error!i32 {
                 mut heap = system_allocator()
-                let a0=try buffer_fill(mut heap,2,7 as u8) let a=make(move a0)
-                let b0=try buffer_fill(mut heap,3,9 as u8) let b=make(move b0)
+                let a0=try buffer.fill(mut heap,2,7 as u8) let a=make(move a0)
+                let b0=try buffer.fill(mut heap,3,9 as u8) let b=make(move b0)
                 let first=relay(a) let second=bytes(a)
                 let left=choose(a,b,true) let right=choose(a,b,false)
                 assert_eq(live_allocations(),2)
@@ -59,8 +59,8 @@ class RefReturnViewTests(unittest.TestCase):
             fn work()->Error!i32 {
                 mut heap = system_allocator()
                 mut space=try arena(mut heap, 96)
-                mut storage=try buffer_reserve(u8,mut space,2)
-                try buffer_push(mut storage,7 as u8) try buffer_push(mut storage,8 as u8)
+                mut storage=try buffer.reserve(u8,mut space,2)
+                try buffer.push(mut storage,7 as u8) try buffer.push(mut storage,8 as u8)
                 let packet=make(move storage)
                 let view=bytes(packet)
                 assert_eq(live_allocations(),2)
@@ -87,9 +87,9 @@ class RefReturnViewTests(unittest.TestCase):
             }
             fn work()->Error!i32 {
                 mut heap = system_allocator()
-                mut packets=try buffer_reserve(Packet,mut heap,1)
-                let data=try buffer_fill(mut heap,1,6 as u8) let packet=make(move data)
-                try buffer_push(mut packets,move packet)
+                mut packets=try buffer.reserve(Packet,mut heap,1)
+                let data=try buffer.fill(mut heap,1,6 as u8) let packet=make(move data)
+                try buffer.push(mut packets,move packet)
                 mut trace=0
                 for item in packets {visit(item,mut trace) catch assert(true)}
                 assert_eq(trace,1) assert_eq(packets.len,1)
@@ -105,10 +105,10 @@ fn lend(bytes:ref Buffer(u8))->[]u8 {return view(bytes)}
             fn consume(bytes:Buffer(u8)){}
             fn work()->Error!void {
                 mut heap = system_allocator()
-                mut space=try arena(mut heap, 128) mut bytes=try buffer_reserve(u8,mut space,2)
-                try buffer_push(mut bytes,7 as u8) let borrowed=lend(bytes)
+                mut space=try arena(mut heap, 128) mut bytes=try buffer.reserve(u8,mut space,2)
+                try buffer.push(mut bytes,7 as u8) let borrowed=lend(bytes)
         '''
-        for action in ('try buffer_grow(mut bytes,4)','bytes[0]=1 as u8','consume(move bytes)','arena_reset(mut space)'):
+        for action in ('try buffer.grow(mut bytes,4)','bytes[0]=1 as u8','consume(move bytes)','arena_reset(mut space)'):
             with self.subTest(action=action):
                 self.reject(prefix+action+' assert_eq(borrowed[0],7 as u8) return}')
 
@@ -120,17 +120,17 @@ fn choose(a:ref Buffer(u8),b:ref Buffer(u8),left:bool)->[]u8 {
             }
             fn work()->Error!void {
                 mut heap = system_allocator()
-                mut a=try buffer_fill(mut heap,1,7 as u8) mut b=try buffer_fill(mut heap,1,9 as u8)
+                mut a=try buffer.fill(mut heap,1,7 as u8) mut b=try buffer.fill(mut heap,1,9 as u8)
                 let borrowed=choose(a,b,true)
         '''
         for owner in ('a','b'):
             with self.subTest(owner=owner):
-                self.reject(prefix+'try buffer_grow(mut '+owner+',2) assert_eq(borrowed[0],7 as u8) return}')
+                self.reject(prefix+'try buffer.grow(mut '+owner+',2) assert_eq(borrowed[0],7 as u8) return}')
 
     def test_owned_local_fresh_mutable_by_value_and_temporary_backing_cannot_escape(self):
         for source in (
             'fn bad()->[]u8 {let b=[1]u8{7} return view(b)}',
-            'import "base:mem"\nerror Error { include mem.Error }\nfn bad()->Error![]u8 { mut heap = system_allocator() let b=try buffer_fill(mut heap,1,7 as u8) return view(b)}',
+            'import "base:mem"\nerror Error { include mem.Error }\nfn bad()->Error![]u8 { mut heap = system_allocator() let b=try buffer.fill(mut heap,1,7 as u8) return view(b)}',
             'fn bad(b:Buffer(u8))->[]u8 {return view(b)}',
             'fn bad(b:mut Buffer(u8))->[]u8 {return view(b)}',
             'fn bad(b:ref [1]u8)->[]u8 {let local=b return view(local)}',
@@ -168,8 +168,8 @@ error Error { include mem.ArenaError, include mem.Error }
 fn lend(bytes:ref Buffer(u8))->[]u8{return view(bytes)}
             fn work()->Error!void {
                 mut raw=BACKING mut space=try arena_from_slice(mut raw)
-                mut bytes=try buffer_reserve(u8,mut space,1)
-                try buffer_push(mut bytes,7 as u8)
+                mut bytes=try buffer.reserve(u8,mut space,1)
+                try buffer.push(mut bytes,7 as u8)
                 let view=lend(bytes)
         '''.replace('BACKING',raw)
         for action in ('arena_reset(mut space)','raw[63]=0 as u8'):
@@ -178,14 +178,14 @@ fn lend(bytes:ref Buffer(u8))->[]u8{return view(bytes)}
 
     def test_conflicting_later_call_operand_and_deferred_view_keep_loan(self):
         for middle in ('observe(lend(bytes),change(mut bytes))',
-                       'let saved=lend(bytes) defer inspect(saved) try buffer_grow(mut bytes,2)'):
+                       'let saved=lend(bytes) defer inspect(saved) try buffer.grow(mut bytes,2)'):
             self.reject('''import "base:mem"
 error Error { include mem.Error }
 fn lend(bytes:ref Buffer(u8))->[]u8{return view(bytes)}
                 fn inspect(view:[]u8){assert_eq(view[0],7 as u8)}
                 fn observe(view:[]u8,n:usize){assert_eq(view.len,n)}
                 fn change(bytes:mut Buffer(u8))->usize {bytes[0]=1 as u8 return bytes.len}
-                fn work()->Error!void { mut heap = system_allocator() mut bytes=try buffer_fill(mut heap,1,7 as u8)
+                fn work()->Error!void { mut heap = system_allocator() mut bytes=try buffer.fill(mut heap,1,7 as u8)
             '''+middle+' return}')
 
     def test_returned_view_cannot_borrow_implicit_adaptation_storage(self):
@@ -223,8 +223,8 @@ type Plain{data:[2]u8}
             fn work()->Error!i32 {
                 mut heap = system_allocator()
                 mut space=try arena(mut heap, 96)
-                mut storage=try buffer_reserve(Plain,mut space,1)
-                try buffer_push(mut storage,Plain{data:[2]u8{7,8}})
+                mut storage=try buffer.reserve(Plain,mut space,1)
+                try buffer.push(mut storage,Plain{data:[2]u8{7,8}})
                 let view=data(storage[0])
                 assert_eq(live_allocations(),2) assert_eq(view[1],8 as u8)
                 arena_reset(mut space)
@@ -239,8 +239,8 @@ type Plain{data:[2]u8}
             fn data(record:ref Plain)->[]u8 {return view(record.data)}
             fn work()->Error!void {
                 mut heap = system_allocator()
-                mut space=try arena(mut heap, 96) mut storage=try buffer_reserve(Plain,mut space,1)
-                try buffer_push(mut storage,Plain{data:[2]u8{7,8}})
+                mut space=try arena(mut heap, 96) mut storage=try buffer.reserve(Plain,mut space,1)
+                try buffer.push(mut storage,Plain{data:[2]u8{7,8}})
                 let view=data(storage[0])
                 arena_reset(mut space) assert_eq(view[1],8 as u8) return
             }
@@ -254,8 +254,8 @@ type Plain{data:[2]u8}
             error Error { include mem.ArenaError }
             fn work()->Error!i32 {
                 mut raw=BACKING mut space=try arena_from_slice(mut raw)
-                mut storage=try buffer_reserve(u8,mut space,1)
-                try buffer_push(mut storage,7 as u8)
+                mut storage=try buffer.reserve(u8,mut space,1)
+                try buffer.push(mut storage,7 as u8)
                 let packet=make(move storage) let view=bytes(packet)
                 assert_eq(view[0],7 as u8)
                 arena_reset(mut space) assert_eq(arena_remaining(mut space),64)
@@ -269,16 +269,16 @@ type Plain{data:[2]u8}
         self.reject('''import "base:mem"
 error Error { include mem.Error }
 fn lend(data:ref Buffer(u8))->[]u8{return view(data)}
-            fn work()->Error!void { mut heap = system_allocator() let data=try buffer_fill(mut heap,1,7 as u8)
+            fn work()->Error!void { mut heap = system_allocator() let data=try buffer.fill(mut heap,1,7 as u8)
                 let view=lend(data) view[0]=0 as u8 return}
         ''',('E110','E172'))
         self.reject('type Stored{view:[2][]u8}',('E120',))
-        self.reject('import "base:mem"\nerror Error { include mem.Error }\nfn bad()->Error![]u8 { mut heap = system_allocator() let b=try buffer_fill(mut heap,1,7 as u8) return view(b)}',('E171',))
+        self.reject('import "base:mem"\nerror Error { include mem.Error }\nfn bad()->Error![]u8 { mut heap = system_allocator() let b=try buffer.fill(mut heap,1,7 as u8) return view(b)}',('E171',))
         self.reject('''import "base:mem"
 error Error { include mem.Error }
 fn lend(data:ref Buffer(u8))->Error![]u8{return view(data)}
-            fn work()->Error!void { mut heap = system_allocator() mut data=try buffer_fill(mut heap,1,7 as u8) let view=try lend(data)
-                try buffer_push(mut data,1 as u8) assert_eq(view[0],7 as u8) return}
+            fn work()->Error!void { mut heap = system_allocator() mut data=try buffer.fill(mut heap,1,7 as u8) let view=try lend(data)
+                try buffer.push(mut data,1 as u8) assert_eq(view[0],7 as u8) return}
         ''',('E172',))
 
     def test_fallible_view_result_keeps_its_parameter_origin(self):
@@ -291,7 +291,7 @@ fn lend(data:ref Buffer(u8))->Error![]u8{return view(data)}
             }
             fn work()->Error!i32 {
                 mut heap = system_allocator()
-                let data=try buffer_fill(mut heap,2,7 as u8)
+                let data=try buffer.fill(mut heap,2,7 as u8)
                 let view=try lend(data,false)
                 let fallback=lend(data,true) catch view(data)[1..2]
                 assert_eq(fallback.len,1)

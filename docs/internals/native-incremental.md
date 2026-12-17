@@ -31,7 +31,7 @@ complete program once; it gives up object reuse, which matters for edit-build
 loops that use debug builds. There is no header-inline rule: copying small
 cross-unit functions into the shared header as `static inline` helps only
 optimizing per-module builds, which no longer exist without LTO, and `-O0`
-does not inline them. Functions that grow a buffer (they call `buffer_grow`)
+does not inline them. Functions that grow a buffer (they call `buffer.grow`)
 are `noinline` so an inlined slow path does not push its caller's hit path
 over Clang's inline budget.
 

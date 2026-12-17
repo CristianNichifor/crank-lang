@@ -2,12 +2,12 @@
 // The closure in the value captures the buffer with mut.
 import "base:mem"
 
-fn byte(xs: mut Buffer(u8)) -> u8 { buffer_grow(mut xs, 1000) catch print("full") return 9 }
+fn byte(xs: mut Buffer(u8)) -> u8 { buffer.grow(mut xs, 1000) catch print("full") return 9 }
 fn apply(f: ref fn() -> u8) -> u8 { return f() }
 
 fn work() -> mem.Error!void {
     mut heap = system_allocator()
-    mut xs = try buffer_fill(mut heap, 3, 'a')
+    mut xs = try buffer.fill(mut heap, 3, 'a')
     xs[0] = apply(fn [mut xs]() -> u8 { return byte(mut xs) })
     print(xs[0])
 }

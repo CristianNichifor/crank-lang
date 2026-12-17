@@ -5,8 +5,8 @@ fn first(xs: []u8) -> u8 { return xs[0] }
 fn main() -> mem.ArenaError!void {
     mut heap = system_allocator()
     mut space = try arena(mut heap, 64)
-    mut bytes = try buffer_reserve(u8, mut space, 2)
-    try buffer_push(mut bytes, 7 as u8)
+    mut bytes = try buffer.reserve(u8, mut space, 2)
+    try buffer.push(mut bytes, 7 as u8)
     let f = first
     print(f(view(bytes)))
     return

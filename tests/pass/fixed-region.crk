@@ -3,8 +3,8 @@ import "base:mem"
 fn work() -> mem.ArenaError!i32 {
     mut raw = [64]u8 { repeat 85 }
     mut a = try arena_from_slice(mut raw)
-    mut b = try buffer_reserve(u8, mut a, 1)
-    try buffer_push(mut b, 47 as u8)
+    mut b = try buffer.reserve(u8, mut a, 1)
+    try buffer.push(mut b, 47 as u8)
     let answer = b[0] as i32
     assert_eq(arena_remaining(mut a), 32)
     for i in 0..64 {

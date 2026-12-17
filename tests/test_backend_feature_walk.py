@@ -105,7 +105,7 @@ fn size(input: ref core_host.Stream) -> Error!usize {
     return data.len
 }
 fn reserved(space: mut Allocator) -> usize {
-    let data = buffer_reserve(u8, mut space, 4) catch return 0
+    let data = buffer.reserve(u8, mut space, 4) catch return 0
     return data.len
 }
 fn tried(n: i32) -> Error!i32 {

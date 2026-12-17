@@ -2,11 +2,11 @@
 // A value with a fallback is computed after the place too.
 import "base:mem"
 
-fn bytes(xs: mut Buffer(u8)) -> mem.Error!u8 { try buffer_grow(mut xs, 1000) return 9 }
+fn bytes(xs: mut Buffer(u8)) -> mem.Error!u8 { try buffer.grow(mut xs, 1000) return 9 }
 
 fn work() -> mem.Error!void {
     mut heap = system_allocator()
-    mut xs = try buffer_fill(mut heap, 3, 'a')
+    mut xs = try buffer.fill(mut heap, 3, 'a')
     xs[0] = bytes(mut xs) catch 4
     print(xs[0])
 }

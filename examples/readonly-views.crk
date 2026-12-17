@@ -24,20 +24,20 @@ fn payload(entry: ref Entry) -> []u8 {
 
 fn work() -> Error!i32 {
     mut heap = system_allocator()
-    let text = try core_text.from_bytes(try buffer_fill(mut heap, 3, 65 as u8))
+    let text = try core_text.from_bytes(try buffer.fill(mut heap, 3, 65 as u8))
     let first = core_text.as_bytes(text)
     let second = text_bytes(text)
     assert_eq(first, second)
     assert_eq(first.len, 3)
 
-    let entry = Entry {bytes: try buffer_fill(mut heap, 2, 7 as u8)}
+    let entry = Entry {bytes: try buffer.fill(mut heap, 2, 7 as u8)}
     let a = payload(entry)
     let b = payload(entry)
     assert_eq(a, b)
     assert_eq(a[0], 7 as u8)
 
     mut entries = try owned_list.with_capacity(Entry, mut heap, 1)
-    try owned_list.push(mut entries, Entry {bytes: try buffer_fill(mut heap, 1, 9 as u8)})
+    try owned_list.push(mut entries, Entry {bytes: try buffer.fill(mut heap, 1, 9 as u8)})
     assert_eq(owned_list.len(Entry, entries), 1)
     assert_eq(owned_list.len(Entry, entries), 1)
 

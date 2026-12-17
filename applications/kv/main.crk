@@ -41,7 +41,7 @@ fn flush(host: ref core_host.Host, output: mut Output) -> Failure!void {
     if output.held.len == 0 { return }
     try io.write_stream(host.stdout, output.held)
     mut heap = system_allocator()
-    output.held = try buffer_reserve(u8, mut heap, OUTPUT_BYTES)
+    output.held = try buffer.reserve(u8, mut heap, OUTPUT_BYTES)
     return
 }
 
@@ -69,9 +69,9 @@ fn complain(host: ref core_host.Host, line: u64, why: str) -> Failure!void {
 // tests/reject/capability-drop-guard.crk), and drop gets nothing but the value.
 fn lock_name(name: []u8) -> Failure!path.Path {
     mut space = system_allocator()
-    mut text = try buffer_reserve(u8, mut space, name.len + 5)
-    try buffer_append(mut text, name)
-    try buffer_append(mut text, ".lock")
+    mut text = try buffer.reserve(u8, mut space, name.len + 5)
+    try buffer.append(mut text, name)
+    try buffer.append(mut text, ".lock")
     return try path.parse(mut space, text)
 }
 
@@ -91,7 +91,7 @@ fn read_store(host: ref core_host.Host, at: ref path.Path, command: ref commands
     mut store = try stores.scan(tables, mut file)
     if store.damaged { fail Failure.Damaged }
     mut heap = system_allocator()
-    mut output = Output { held: try buffer_reserve(u8, mut heap, 0) }
+    mut output = Output { held: try buffer.reserve(u8, mut heap, 0) }
     match borrow command {
         commands.Command.Get { key } {
             mut scratch = try arena(mut heap, SCRATCH_BYTES)
@@ -102,8 +102,8 @@ fn read_store(host: ref core_host.Host, at: ref path.Path, command: ref commands
             mut space = try arena(mut heap, stores.room_bytes(room))
             let all = try stores.keys(move store, room, mut space)
             for number in 0..stores.count(all) {
-                try buffer_append(mut output.held, stores.name(all, number))
-                try buffer_append(mut output.held, "\n")
+                try buffer.append(mut output.held, stores.name(all, number))
+                try buffer.append(mut output.held, "\n")
                 if output.held.len >= OUTPUT_BYTES { try flush(host, mut output) }
             }
         }
@@ -113,7 +113,7 @@ fn read_store(host: ref core_host.Host, at: ref path.Path, command: ref commands
 
 fn say_value(store: ref stores.Store, file: mut core_host.FileCap, space: mut Allocator, key: []u8, output: mut Output) -> Failure!void {
     if !try stores.get(store, mut file, mut space, key, mut output.held) { fail Failure.NoSuchKey }
-    try buffer_append(mut output.held, "\n")
+    try buffer.append(mut output.held, "\n")
 }
 
 fn write_store(host: ref core_host.Host, name: []u8, at: ref path.Path, command: ref commands.Command) -> Failure!u64 {
@@ -198,7 +198,7 @@ fn batch(host: ref core_host.Host, at: ref path.Path, store: mut stores.Store, f
     let input = try io.read_stream(host.stdin, mut space)
     mut end = try dir.append(host.files, at)
     defer fs.discard(move end)
-    mut output = Output { held: try buffer_reserve(u8, mut space, OUTPUT_BYTES) }
+    mut output = Output { held: try buffer.reserve(u8, mut space, OUTPUT_BYTES) }
     // Each get reads its value into scratch, which is empty again after the line.
     mut scratch = try arena(mut space, SCRATCH_BYTES)
     mut missing: u64 = 0
@@ -231,7 +231,7 @@ fn run_line(line: []u8, store: mut stores.Store, file: mut core_host.FileCap, en
     match try commands.from_line(line) {
         commands.Command.Get { key } {
             if !try stores.get(store, mut file, mut space, key, mut output.held) { return false }
-            try buffer_append(mut output.held, "\n")
+            try buffer.append(mut output.held, "\n")
         }
         commands.Command.Set { key, value } { try stores.set(mut store, tables, mut end, key, value) }
         commands.Command.Delete { key } {

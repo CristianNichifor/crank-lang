@@ -49,10 +49,10 @@ pub fn read(tables: ref checksum.Tables, data: []u8) -> Found {
 pub fn write(tables: ref checksum.Tables, out: mut Buffer(u8), key: []u8, value: []u8, deleted: bool) -> mem.Error!void {
     let size = HEADER + key.len + value.len
     let start = out.len
-    if buffer_capacity(out) - start < size { try buffer_grow(mut out, (start + size) * 2) }
-    try buffer_append(mut out, [HEADER]u8 { repeat 0 })
-    try buffer_append(mut out, key)
-    try buffer_append(mut out, value)
+    if buffer.capacity(out) - start < size { try buffer.grow(mut out, (start + size) * 2) }
+    try buffer.append(mut out, [HEADER]u8 { repeat 0 })
+    try buffer.append(mut out, key)
+    try buffer.append(mut out, value)
     mut first = key.len as u32
     if deleted { first = first | DELETED }
     fill_header(tables, mut out[start..start + size], first, value.len as u32)

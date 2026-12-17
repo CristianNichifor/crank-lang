@@ -8,7 +8,7 @@ fn fill(xs: mut []u8, v: u8) -> u64 { for i in 0..xs.len { xs[i] = v } return 1 
 
 fn work() -> Error!void {
     mut heap = system_allocator()
-    mut xs = try buffer_fill(mut heap, 8, 1 as u8)
+    mut xs = try buffer.fill(mut heap, 8, 1 as u8)
     mut n: i64 = 1
 
     try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
