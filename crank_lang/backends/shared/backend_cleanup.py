@@ -115,7 +115,7 @@ class DestructionPlans:
             return DestructionPlan(ty, True, (ReleaseNativeProvider(),))
         if ty.name == 'Arena':
             return DestructionPlan(ty, True, (ReleaseArena(),))
-        if ty.name == 'ByteBuf':
+        if ty.name == 'ByteBuilder':
             return DestructionPlan(ty, True, (ReleaseBuffer(),))
         if ty.name == 'buffer':
             if ty.elem is None:

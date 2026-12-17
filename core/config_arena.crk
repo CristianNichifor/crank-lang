@@ -1,6 +1,7 @@
 module core.config_arena
 
 import "base:mem"
+import "core:bytes"
 import "core:map"
 import "core:owned_list"
 import "core:utf8"
@@ -24,17 +25,15 @@ pub enum ParseResult {
     Invalid(Diagnostic)
 }
 
-type Span { start: usize, end: usize }
-
 type Assignment {
-    name: Span,
-    contents: Span,
+    name: bytes.ByteRange,
+    contents: bytes.ByteRange,
     decoded_length: usize
 }
 
 enum Line {
     Ignored,
-    Section(Span),
+    Section(bytes.ByteRange),
     Pair(Assignment),
     Invalid(Diagnostic)
 }
@@ -76,7 +75,7 @@ fn unescape(byte: u8) -> u8 {
     return 0
 }
 
-fn scan_assignment(input: []u8, name: Span, start: usize, end: usize) -> Line {
+fn scan_assignment(input: []u8, name: bytes.ByteRange, start: usize, end: usize) -> Line {
     mut cursor = start
     mut length: usize = 0
     while cursor < end {
@@ -86,7 +85,7 @@ fn scan_assignment(input: []u8, name: Span, start: usize, end: usize) -> Line {
             if trailing < end { return Line.Invalid(syntax(trailing, end)) }
             return Line.Pair(Assignment {
                     name,
-                    contents: Span {start, end: cursor},
+                    contents: bytes.ByteRange {start, end: cursor},
                     decoded_length: length
             })
         }
@@ -116,7 +115,7 @@ fn scan_line(input: []u8, start: usize, end: usize) -> Line {
     if section_header { name_at = skip_space(input, first + 1, end) }
     if name_at == end or !name_start(input[name_at]) { return Line.Invalid(syntax(name_at, end)) }
     let after_name = name_end(input, name_at + 1, end)
-    let name = Span {start: name_at, end: after_name}
+    let name = bytes.ByteRange {start: name_at, end: after_name}
     let separator = skip_space(input, after_name, end)
     if section_header {
         if separator == end or input[separator] != 93 { return Line.Invalid(syntax(separator, end)) }
@@ -201,7 +200,7 @@ export fn parse(space: mut Allocator, input: []u8) -> map.Error!ParseResult {
     let expected = index_keys(pair_candidates(input))
     mut index = map.new(usize, mut space, expected) catch try map.new(usize, mut space, 8)
     mut joined = try buffer.reserve(u8, mut space, 64)
-    mut section = Span {start: 0, end: 0}
+    mut section = bytes.ByteRange {start: 0, end: 0}
     mut offset: usize = 0
     while offset < input.len {
         let start = offset

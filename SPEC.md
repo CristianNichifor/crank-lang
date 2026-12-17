@@ -459,8 +459,8 @@ declared `const uint8_t *`.
   first; `write_le(T, mut data, at, value)` and `write_be` store it. `at` may
   have any alignment. Each has one bounds check and traps (R004) unless all its
   bytes are inside `data`, and then no byte has changed. `i8` and `u8` are
-  E380: one byte is `data[at]`. They are the intrinsics `load_le(data, T, at)`
-  and `store_le(mut data, T, at, value)`, with `int.byte_swap` for `be`.
+  E380: one byte is `data[at]`. They are the intrinsics `load_little_endian(data, T, at)`
+  and `store_little_endian(mut data, T, at, value)`, with `int.byte_swap` for `be`.
 
 ### Views (`core:views`)
 
@@ -511,7 +511,7 @@ Slices, errors, contexts, unresolved generic types and owning
 elements are excluded from this copyable subset, including inside zero-length arrays.
 Reserved buffers admit finite compositions of these scalar types, fixed arrays,
 ordinary records, enums and nested `Buffer` elements, including owning enum payloads
-and buffers of buffers. Views, error unions, contexts, ByteBuf and recursive
+and buffers of buffers. Views, error unions, contexts, ByteBuilder and recursive
 nominal types remain excluded from element storage. Fixed arrays, records and enums
 containing buffers are owners too. Plain values copy; owners move. A transfer of a named
 owner requires `move name`; freshly constructed owning values transfer directly.
@@ -596,8 +596,8 @@ owning-element clone remain rejected. Indexed ownership transfer is provided
 only by the checked primitives below.
 Scoped read-only iteration is supported as described below. Every buffer descriptor
 stores data, length and capacity; slice descriptors remain data and length. Legacy
-constructors, clone, input reads and ByteBuf finish publish capacity equal to length.
-ByteBuf finish still transfers its allocation without copying. This is an internal
+constructors, clone, input reads and ByteBuilder finish publish capacity equal to length.
+ByteBuilder finish still transfers its allocation without copying. This is an internal
 layout migration; the public scalar ABI is unchanged. See the
 [owning-buffer contract](docs/reference/owning-buffer-test-contract.md).
 
@@ -983,7 +983,7 @@ local, a place projected from one (`r.field`, `r[i]`, `r[id]` for a
 classifier (`buffer_element_kind`) gives it kind copy and the ownership
 predicate (`owns_value`) is false: a numeric scalar, bool, `str`, `Id(T)`, or a fixed
 array, record or enum built only from plain types. The definition is closed, so
-a plain value reaches no `Buffer`, `Slab`, `ByteBuf`, arena or allocator, no
+a plain value reaches no `Buffer`, `Slab`, `ByteBuilder`, arena or allocator, no
 view or reference, no error union or context. The copy is sound for two
 reasons. No ownership is duplicated: a plain value holds no owner, so the copy
 acquires no destruction obligation and the borrowed place keeps every one it
@@ -1076,7 +1076,7 @@ each row, `tests/pass/cleanup-exit-order.crk` checks the exit kinds and
 7. Error union: the payload, only on success. A `try` that propagates destroys
    pending arguments first, then applies rule 3.
 8. Return: the value is captured first, then rule 3.
-9. `Arena`, `ByteBuf` and `NativeAllocator` are one release action. `ref`,
+9. `Arena`, `ByteBuilder` and `NativeAllocator` are one release action. `ref`,
    slices, scalars, `str` and `Allocator` own nothing and emit nothing.
 10. Traps: nothing runs.
 
@@ -1907,7 +1907,7 @@ Running out of storage is one error, `mem.Error` of `base:mem`:
 
 | Variant | Message | Fails with it |
 | --- | --- | --- |
-| `OutOfMemory` | `allocation failed` | `buffer`, `buffer.fill`, `buffer.reserve`, `buffer.grow`, `buffer.push`, `buffer.append`, `buffer.extend`, `clone`, `slab_reserve` and the `bytebuf_*` builtins |
+| `OutOfMemory` | `allocation failed` | `buffer`, `buffer.fill`, `buffer.reserve`, `buffer.grow`, `buffer.push`, `buffer.append`, `buffer.extend`, `clone`, `slab_reserve` and the `byte_builder_*` builtins |
 
 A builtin that fails in a way of its own has an enum of its own:
 
@@ -1930,7 +1930,7 @@ The bundled modules that allocate or write into given space fail with few enums:
 
 | Enum | Variants | Fails with it |
 | --- | --- | --- |
-| `mem.Error` | `OutOfMemory` | `core:owned_list`, `core:bytebuf`, `core:text_builder`, `core:config`, `format.drain_to_bytebuf`, `path.join`, `pool.new` |
+| `mem.Error` | `OutOfMemory` | `core:owned_list`, `core:byte_builder`, `core:text_builder`, `core:config`, `format.drain_to_byte_builder`, `path.join`, `pool.new` |
 | `mem.PopError` | `BufferEmpty` | `owned_list.pop` |
 | `utf8.Error` | `InvalidUtf8` | `utf8.validate`, `text.from_bytes`, `text_builder.finish` |
 | `text.Error` | `mem.Error`, `utf8.Error`, `IndexOutOfRange` | the rest of `core:text` |
@@ -3085,10 +3085,10 @@ a trap.
 
 ## Owned byte builder
 
-`ByteBuf` is an opaque move-only owning type, with ordinary aggregate/error-result
+`ByteBuilder` is an opaque move-only owning type, with ordinary aggregate/error-result
 cleanup but no direct fields, indexing, views, equality or printing. It is excluded
 from generic Type arguments and Buffer element admission in this slice. The
-[ByteBuf contract](docs/reference/bytebuf.md) specifies its library and intrinsic operations.
+[ByteBuilder contract](docs/reference/byte-builder.md) specifies its library and intrinsic operations.
 Reserve and append use checked additional length, geometric allocation with one
 distinct exact fallback, and unchanged initialized contents on allocation failure.
 Exclusive destination/source overlap is rejected even for empty append. Clear
@@ -3132,8 +3132,8 @@ unchanged, and the writer keeps no error state. `scalar` fails with
 `Padding {width, align, fill}` counts width in Unicode scalar values (bytes that
 are not `10xxxxxx`), aligns `Left`, `Right` or `Center` (extra fill on the
 right), writes wider values whole, and fails with `FillNotAscii`
-(`format: fill is not ASCII`) for a fill byte of 128 or above. `drain_to_bytebuf` appends the accepted bytes
-to a `ByteBuf` and empties the scratch; growth fails with `mem.Error`
+(`format: fill is not ASCII`) for a fill byte of 128 or above. `drain_to_byte_builder` appends the accepted bytes
+to a `ByteBuilder` and empties the scratch; growth fails with `mem.Error`
 and leaves the scratch unchanged. A program that does not import the
 module emits no code from it.
 
@@ -3286,7 +3286,7 @@ storage comes from, and it is the first argument after the types:
 | `buffer.reserve(T, mut allocator, capacity)` | an empty buffer |
 | `clone(mut allocator, value)` | a copy of a buffer or a slice |
 | `slab_reserve(T, mut allocator, capacity)` | an empty slab |
-| `bytebuf_with_capacity(mut allocator, capacity)` | an empty builder |
+| `byte_builder_with_capacity(mut allocator, capacity)` | an empty builder |
 | `arena(mut heap, bytes)` | an arena; `heap` is a system allocator |
 
 No call falls back to the system heap: one that names no allocator is E108. The
@@ -3299,7 +3299,7 @@ costs nothing at run time. Existing owners continue to grow and release through 
 Authorities cannot be copied, returned, cast, compared, stored or deferred.
 
 `mut space = allocator_of(mut owner)` names the allocator that holds the storage
-of a Buffer, a ByteBuf or a Slab, so a function that adds to a container can put
+of a Buffer, a ByteBuilder or a Slab, so a function that adds to a container can put
 the new blocks beside the old ones without another parameter:
 
 ```
@@ -3416,13 +3416,13 @@ not run, so it ends no loan.
 | `mut`, a `mut` capture, a `mut []T`, a record that can write through a view | nothing: any use is E172 |
 | a `core:host` token with a position, such as `Stream`, or a value that holds one | nothing: any use is E172, also when it is lent by `ref` |
 | `host.DirCap` or `host.AnywhereCap`, which only start a path (`impl Shareable` in `core/host.crk`) | use it too |
-| `ref atomic.Cell(T)`, or a `ref` to a record that holds one | load, store, swap, compare-exchange and add to the cell too; every other field stays read-only |
+| `ref atomic.AtomicCell(T)`, or a `ref` to a record that holds one | load, store, swap, compare-exchange and add to the cell too; every other field stays read-only |
 
 - A `base:atomic` cell is the one type whose `ref` allows a change: every
-  operation of `base:atomic` takes `ref Cell(T)`, so any number of tasks and
+  operation of `base:atomic` takes `ref AtomicCell(T)`, so any number of tasks and
   the spawner may hold one cell at once, and each access is one atomic
-  operation. A `mut` lend of a cell is still exclusive (E172). `Order.acquire`,
-  `release` and `acq_rel` still need `unsafe` (E763).
+  operation. A `mut` lend of a cell is still exclusive (E172). `MemoryOrder.acquire`,
+  `release` and `acquire_release` still need `unsafe` (E763).
 - A loan covers the place that is named: after `mut pair.left` the caller still
   has `pair.right`, and after `mut sums[0]` it still has `sums[1]`, if both
   indices are constants. The element of a `for mut` loop is such a place. An
@@ -3492,7 +3492,7 @@ descends from the `Host` token like `stdio`.
   the functions of its own module. A literal, a cast, an operator other than `==`
   and `!=` (the two time types have more, below), an index (an `Id` indexes its `Slab`), a range bound, a literal `match`
   arm, `print` or a builtin for numbers is E103 (E249 for an `Id`), and so are the
-  zeros of `buffer(T, ...)`. A constant is E708, an `atomic.Cell` E760, and
+  zeros of `buffer(T, ...)`. A constant is E708, an `atomic.AtomicCell` E760, and
   a C import or export that names one E210 or E325.
 - `time.monotonic(host)` borrows the `Host` and returns the host
   monotonic clock (`clock_time_get` under `--wasi`). `time.monotonic()` without it, or a program with no

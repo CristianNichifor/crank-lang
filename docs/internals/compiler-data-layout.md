@@ -157,7 +157,7 @@ migration should end so the self-hosted compiler can port it directly.
   block exit) rather than per-scope dictionaries. The current scope
   implementation has not been measured.
 - **Emission** writes into one growable byte buffer (`bytearray` now,
-  `ByteBuf` later). Size prefixes use reserved padded LEB128 slots or a
+  `ByteBuilder` later). Size prefixes use reserved padded LEB128 slots or a
   measure-then-write pass.
 - **Incremental reuse** uses per-declaration fingerprints (own hash plus
   dependency hashes). Flat arrays serialize directly and can be memory-mapped,

@@ -1,6 +1,6 @@
 // expect: E765
 import "base:atomic"
-fn first(target: Ptr(atomic.Cell(u32))) -> i32 {
+fn first(target: Ptr(atomic.AtomicCell(u32))) -> i32 {
     return 0
 }
 

@@ -32,7 +32,7 @@ REFUSED = {
     "range": ("", 'let a = "abc" let s = a[0..1]', "E103"),
     "element": ("", 'mut s = "abc" s[0] = 1', "E103"),
     "length": ("", 'mut s = "abc" s.len = 9', "E110"),
-    "load": ("", "let a = [16]u8 { repeat 0 } let s = load_le(str, a, 0)", "E380"),
+    "load": ("", "let a = [16]u8 { repeat 0 } let s = load_little_endian(str, a, 0)", "E380"),
 }
 
 # The expressions that have the type str. None makes one: they name, read or hand on a value that exists.

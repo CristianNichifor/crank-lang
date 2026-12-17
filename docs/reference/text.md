@@ -72,9 +72,9 @@ constructor and out-of-range read, then at the one returned buffer after
 `hash_unstable(text: mut Text) -> u64` and `hash_bytes_unstable(bytes: []u8) -> u64`
 exist so library tables (see [docs/reference/map.md](map.md)) can hash keys they cannot read.
 They use a seeded multiply-mix built on the wrapping `u64` intrinsics: a key
-under eight bytes takes no loop (two four-byte `load_le` reads that may overlap for
+under eight bytes takes no loop (two four-byte `load_little_endian` reads that may overlap for
 four to seven bytes, the first, middle and last byte below that), a longer key takes
-eight bytes per step with `load_le` and ends on its last eight bytes. The seed is a fixed default; a host-provided seed is a follow-up
+eight bytes per step with `load_little_endian` and ends on its last eight bytes. The seed is a fixed default; a host-provided seed is a follow-up
 ([docs/design/keyed-hash.md](../design/keyed-hash.md)). A `Text` and an equal byte slice
 hash alike. The result is **unstable**: no compatibility, distribution, ordering
 or security guarantee, not part of any ABI or serialization format; do not

@@ -1,7 +1,7 @@
 module applications.config_check.main
 
 import "base:mem"
-import "core:bytebuf"
+import "core:byte_builder"
 import "core:format"
 import "core:fs"
 import "core:host" as core_host
@@ -477,20 +477,20 @@ impl Source for core_host.FileCap {
     fn fill(self: mut core_host.FileCap, into: mut []u8) -> Failure!usize { return try fs.read(mut self, mut into) }
 }
 
-fn read_all(comptime S: Type, source: mut S) -> Failure!ByteBuf where S: Source {
+fn read_all(comptime S: Type, source: mut S) -> Failure!ByteBuilder where S: Source {
     mut heap = system_allocator()
-    mut all = try bytebuf.new(mut heap)
+    mut all = try byte_builder.new(mut heap)
     mut chunk = try buffer.fill(mut heap, CHUNK_BYTES, 0 as u8)
     while true {
         let got = try Source.fill(mut source, mut chunk[0..chunk.len])
         if got == 0 { break }
-        if bytebuf.len(mut all) + got > INPUT_LIMIT { fail Failure.TooLarge }
-        try bytebuf.append_slice(mut all, chunk[0..got])
+        if byte_builder.len(mut all) + got > INPUT_LIMIT { fail Failure.TooLarge }
+        try byte_builder.append_slice(mut all, chunk[0..got])
     }
     return move all
 }
 
-fn read_file(anywhere: ref core_host.AnywhereCap, path: []u8) -> Failure!ByteBuf {
+fn read_file(anywhere: ref core_host.AnywhereCap, path: []u8) -> Failure!ByteBuilder {
     mut file = try fs.open_path(anywhere, path)
     defer fs.discard(move file)
     return read_all(mut file)
@@ -505,8 +505,8 @@ fn path_length(arguments: []u8) -> Failure!usize {
     return at
 }
 
-fn finish(host: mut core_host.Host, all: ByteBuf) -> Failure!i32 {
-    let bytes = bytebuf.into_bytes(move all)
+fn finish(host: mut core_host.Host, all: ByteBuilder) -> Failure!i32 {
+    let bytes = byte_builder.into_bytes(move all)
     let data = view(bytes)
     let checked = try check(data)
     try print_reports(host.stdout, data, checked)

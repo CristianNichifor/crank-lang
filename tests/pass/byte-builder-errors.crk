@@ -1,18 +1,18 @@
 import "base:mem"
-import "core:bytebuf"
+import "core:byte_builder"
 
 error Failure { First, include mem.Error }
 
 fn join(extra: usize) -> Failure!usize {
     mut heap = system_allocator()
     if extra == 1 { fail Failure.First }
-    mut out = try bytebuf.with_capacity(mut heap, 2)
-    try bytebuf.append_slice(mut out, "abc")
-    try bytebuf.append_byte(mut out, 'd')
-    try bytebuf.reserve(mut out, extra)
+    mut out = try byte_builder.with_capacity(mut heap, 2)
+    try byte_builder.append_slice(mut out, "abc")
+    try byte_builder.append_byte(mut out, 'd')
+    try byte_builder.reserve(mut out, extra)
     // The builtins under them convert too.
-    try bytebuf_append_slice(mut out, "ef")
-    return bytebuf.into_bytes(move out).len
+    try byte_builder_append_slice(mut out, "ef")
+    return byte_builder.into_bytes(move out).len
 }
 
 fn show(extra: usize) {
@@ -26,9 +26,9 @@ fn show(extra: usize) {
 fn in_arena() -> mem.ArenaError!void {
     mut heap = system_allocator()
     mut space = try arena(mut heap, 64)
-    mut out = try bytebuf.new(mut space)
+    mut out = try byte_builder.new(mut space)
     for n in 0..100 {
-        bytebuf.append_byte(mut out, 'x') catch |e| {
+        byte_builder.append_byte(mut out, 'x') catch |e| {
             print(error_name(e), n > 0)
             return
         }

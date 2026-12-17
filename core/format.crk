@@ -9,11 +9,11 @@ module core.format
 // Every write is Error!void and is tried at its call; the writer keeps no sticky
 // error. A write that does not fit fails with "format: buffer full" and
 // leaves used and the accepted bytes unchanged. Nothing here allocates;
-// drain_to_bytebuf is the only call that can grow memory, and it grows the
-// caller's ByteBuf.
+// drain_to_byte_builder is the only call that can grow memory, and it grows the
+// caller's ByteBuilder.
 import "base:mem"
 import "core:format_digits"
-import "core:bytebuf"
+import "core:byte_builder"
 import "core:text" as texts
 
 // NoRoom and InvalidScalar come from core:format_digits.
@@ -237,8 +237,8 @@ export fn zero_padded_i64(w: mut Writer, value: i64, digits: usize) -> Error!voi
 }
 
 // Appends the accepted bytes to target and empties the scratch. Growth fails
-// with the ByteBuf's own error, and then the scratch is left as it was.
-export fn drain_to_bytebuf(w: mut Writer, target: mut ByteBuf) -> mem.Error!void {
-    try bytebuf.append_slice(mut target, w.out[0..w.used])
+// with the ByteBuilder's own error, and then the scratch is left as it was.
+export fn drain_to_byte_builder(w: mut Writer, target: mut ByteBuilder) -> mem.Error!void {
+    try byte_builder.append_slice(mut target, w.out[0..w.used])
     w.used = 0
 }

@@ -60,7 +60,7 @@ class BuiltinRegistryTests(unittest.TestCase):
 
     def test_every_frontend_builtin_has_a_row(self):
         # The checker keeps these sets for its own typing rules; a name added to one needs a row.
-        for kind in ('NUMERIC_INTRINSICS', 'BYTEBUF_INTRINSICS', 'BUFFER_MUTATION_INTRINSICS', 'ARENA_INTRINSICS',
+        for kind in ('NUMERIC_INTRINSICS', 'BYTE_BUILDER_INTRINSICS', 'BUFFER_MUTATION_INTRINSICS', 'ARENA_INTRINSICS',
                      'ALLOCATOR_INTRINSICS', 'HOST_FILE_INTRINSICS', 'SLAB_INTRINSICS', 'OS_INTRINSICS'):
             with self.subTest(kind=kind):
                 names = getattr(frontend, kind)

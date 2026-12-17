@@ -4,9 +4,9 @@ import "base:mem"
 import "base:atomic"
 error Error { include task.Error, include mem.Error, include mem.ArenaError }
 const ROUNDS: i64 = 1000
-type Pair { hits: atomic.Cell(i64), other: i64 }
-fn bump(c: ref atomic.Cell(i64), n: i64) { for i in 0..n { atomic.store(i64, c, i, atomic.Order.relaxed) } }
-fn read(p: ref Pair, n: i64) -> i64 { mut s: i64 = 0 for i in 0..n { s += atomic.load(i64, p.hits, atomic.Order.relaxed) + p.other } return s }
+type Pair { hits: atomic.AtomicCell(i64), other: i64 }
+fn bump(c: ref atomic.AtomicCell(i64), n: i64) { for i in 0..n { atomic.store(i64, c, i, atomic.MemoryOrder.relaxed) } }
+fn read(p: ref Pair, n: i64) -> i64 { mut s: i64 = 0 for i in 0..n { s += atomic.load(i64, p.hits, atomic.MemoryOrder.relaxed) + p.other } return s }
 fn run(ex: task.Executor) -> Error!void {
     let p = Pair { hits: atomic.cell(i64, 0), other: 1 }
     try task_scope tasks = task.scope(ex, task.Policy.join_all) {

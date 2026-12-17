@@ -15,9 +15,9 @@ pub type Options { text: []u8, name: []u8, place: []u8, count: bool }
 // Each argument ends with a NUL.
 pub fn parse(arguments: []u8) -> Error!Options {
     // Where the text and the name are: a local view cannot change.
-    mut text = bytes.Part { start: 0, end: 0 }
-    mut name = bytes.Part { start: 0, end: 0 }
-    mut where = bytes.Part { start: 0, end: 0 }
+    mut text = bytes.ByteRange { start: 0, end: 0 }
+    mut name = bytes.ByteRange { start: 0, end: 0 }
+    mut where = bytes.ByteRange { start: 0, end: 0 }
     mut count = false
     mut found = false
     mut wants_name = false
@@ -27,7 +27,7 @@ pub fn parse(arguments: []u8) -> Error!Options {
         mut end = start
         while arguments[end] != 0 { end += 1 }
         let word = arguments[start..end]
-        let place = bytes.Part { start, end }
+        let place = bytes.ByteRange { start, end }
         start = end + 1
         if wants_name {
             if word.len == 0 { fail Error.Usage }

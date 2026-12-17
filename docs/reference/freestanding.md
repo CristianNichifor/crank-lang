@@ -20,7 +20,7 @@ that happens not to execute. The entire input must still pass ordinary language
 checking before this emission filter runs.
 
 Default-heap or hosted-arena allocation and host I/O are prohibited. Fixed-region
-allocation and rooted nested Buffer/ByteBuf ownership are admitted when the
+allocation and rooted nested Buffer/ByteBuilder ownership are admitted when the
 reachable call graph proves every allocation comes from a fixed local region.
 Explicit borrowed Allocator helpers must resolve only to fixed providers. This includes capability-free diagnostic `print`. Pure lexical
 contexts, fixed arrays, records, enums, borrowed views, checked arithmetic and
@@ -110,7 +110,7 @@ one workload; they do not establish MCU support or broad language performance.
 The fixed-region slice borrows a direct local byte array, accounting for headers,
 alignment, simultaneous owners and retired growth slabs. Allocation exhaustion
 is an ordinary error with no fallback heap. Both backends emit fixed memory
-minimum=maximum for region-only modules. Nested List, Text, Map, Set and ByteBuf
+minimum=maximum for region-only modules. Nested List, Text, Map, Set and ByteBuilder
 are admitted only through the checked fixed provider. See docs/reference/fixed-regions.md.
 
 Lexically switchable allocators require a further lifetime and provenance design.

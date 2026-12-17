@@ -1,6 +1,6 @@
 // Legacy-constructed buffers expose capacity == len, then follow the same
 // pop/push/grow transitions as reserved storage.
-import "core:bytebuf"
+import "core:byte_builder"
 import "base:mem"
 
 error Error { include mem.Error, include mem.PopError }
@@ -17,11 +17,11 @@ fn sum(values: []u8) -> i32 {
 fn finished() -> Error!i32 {
     mut heap = system_allocator()
     // The builder reserves spare capacity; the finished buffer exposes only len.
-    mut builder = try bytebuf.with_capacity(mut heap, 8)
-    try bytebuf.append_byte(mut builder, 1)
-    try bytebuf.append_byte(mut builder, 2)
-    try bytebuf.append_byte(mut builder, 3)
-    mut bytes = bytebuf.into_bytes(move builder)
+    mut builder = try byte_builder.with_capacity(mut heap, 8)
+    try byte_builder.append_byte(mut builder, 1)
+    try byte_builder.append_byte(mut builder, 2)
+    try byte_builder.append_byte(mut builder, 3)
+    mut bytes = byte_builder.into_bytes(move builder)
     assert_eq(live_allocations(), 1)
     assert_eq(buffer.capacity(bytes), 3)
     assert_eq(try buffer.pop(mut bytes), 3)

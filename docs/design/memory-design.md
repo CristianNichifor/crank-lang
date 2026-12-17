@@ -28,7 +28,7 @@ without a citation is a decision or a plan, not a description of what exists.
 ### Providers and the system heap
 
 - `buffer`, `buffer.fill`, `buffer.reserve`, `clone`, `slab_reserve`,
-  `bytebuf_with_capacity`, `read_stdin` and `arena` name their allocator (D3), as do
+  `byte_builder_with_capacity`, `read_stdin` and `arena` name their allocator (D3), as do
   all library constructors; none falls back to the system heap. The system heap has process
   or Wasm-instance lifetime.
 - Native C calls `malloc` (`runtime/c/c_runtime.h:171`). Clang Wasm keeps a free list
@@ -125,9 +125,9 @@ the freestanding profile.**
 | Primitive | Collection | Reason |
 | --- | --- | --- |
 | `Allocator` (borrowed authority) | `base:` | A type and a calling rule; no storage of its own |
-| `buffer`, `buffer.fill`, `buffer.reserve`, `clone`, `slab_reserve`, `bytebuf_with_capacity` | `base:` | Work with any provider, including a fixed region |
+| `buffer`, `buffer.fill`, `buffer.reserve`, `clone`, `slab_reserve`, `byte_builder_with_capacity` | `base:` | Work with any provider, including a fixed region |
 | `Arena`, `arena_from_slice`, `arena_remaining`, `arena_reset` | `base:` | Fixed backing needs no heap (`docs/reference/fixed-regions.md:5`) |
-| `Buffer`, `ByteBuf`, slices, `E!T`, `Slab`/`Id` when merged | `base:` | Storage shapes; their fresh storage comes from the authority passed in |
+| `Buffer`, `ByteBuilder`, slices, `E!T`, `Slab`/`Id` when merged | `base:` | Storage shapes; their fresh storage comes from the authority passed in |
 | Pool, FixedBuffer | `base:pool`, `base:fixed_buffers` | Their storage comes from the allocator passed in |
 | `allocator_of(mut owner)` | `base:` | The allocator of an existing block; it opens no new source of storage |
 | `system_allocator()`, `SystemAllocator` | `core:mem` | `malloc` on native, `memory.grow` on Wasm |
@@ -176,7 +176,7 @@ Mapping of today's files, for planning only:
 | `core/pool.crk` | `base:pool`; rule 1 holds |
 | `core/owned_list.crk`, `core/map.crk`, `core/key_map.crk`, `core/set.crk`, `core/key_set.crk` | `core:collections/<name>`, for example `core:collections/map`; their `_in` functions already satisfy rule 2 |
 | `core/text.crk`, `core/utf8.crk` | `core:text` |
-| `core/bytes.crk`, `core/bytebuf.crk` | `core:bytes` |
+| `core/bytes.crk`, `core/byte_builder.crk` | `core:bytes` |
 | `core/io.crk` | `core:io` |
 
 ## D3: explicit allocator arguments
@@ -265,7 +265,7 @@ fail.
 | Operation | Form |
 | --- | --- |
 | Create storage: `arena`, `arena_from_slice`, `buffer`, `buffer.reserve`, `buffer.fill`, `clone`, `slab_reserve`, every library constructor | `E!T`, `try` at the call |
-| Append to an existing container: `buffer.push`, ByteBuf appends, `slab_push`, map and set insert | `E!T`, `try` at the call |
+| Append to an existing container: `buffer.push`, ByteBuilder appends, `slab_push`, map and set insert | `E!T`, `try` at the call |
 | Trap (bounds, overflow, stale arena token) | no unwinding; the instance is not reused, unchanged (`docs/reference/arenas.md:77`) |
 
 - Allocation failure is an ordinary error value. It never traps and never

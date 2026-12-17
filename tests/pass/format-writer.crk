@@ -1,5 +1,5 @@
 import "core:format"
-import "core:bytebuf"
+import "core:byte_builder"
 import "core:text"
 
 error Error { include format.Error, include text.Error }
@@ -126,26 +126,26 @@ fn overflow_keeps_accepted() -> Error!i32 {
     return 5
 }
 
-fn fill_and_drain(scratch: mut []u8, target: mut ByteBuf, round: u64) -> Error!void {
+fn fill_and_drain(scratch: mut []u8, target: mut ByteBuilder, round: u64) -> Error!void {
     mut w = format.Writer {out: scratch, used: 0}
     try format.decimal_u64(mut w, round)
     try format.byte(mut w, 10)
-    try format.drain_to_bytebuf(mut w, mut target)
+    try format.drain_to_byte_builder(mut w, mut target)
     assert_eq(w.used, 0)
 }
 
 // "0\n1\n...\n11\n" through an 8-byte scratch drained after each line.
 fn drained_total() -> Error!usize {
     mut heap = system_allocator()
-    mut target = try bytebuf.new(mut heap)
+    mut target = try byte_builder.new(mut heap)
     mut scratch = [8]u8 { repeat 0 }
     mut round: u64 = 0
     while round < 12 {
         try fill_and_drain(mut scratch, mut target, round)
         round += 1
     }
-    let total = bytebuf.len(mut target)
-    let data = bytebuf.into_bytes(move target)
+    let total = byte_builder.len(mut target)
+    let data = byte_builder.into_bytes(move target)
     assert_eq(data[18], 57)
     assert_eq(data[19], 10)
     assert_eq(data[20], 49)
@@ -163,4 +163,4 @@ fn main() {
 test "every writer call writes its exact bytes" { assert_eq(mixed_matches() catch 0, 72) }
 test "padding counts scalars and aligns" { assert_eq(padding_matches() catch 0, 47) }
 test "a failed write leaves the accepted bytes" { assert_eq(overflow_keeps_accepted() catch 0, 5) }
-test "drain appends the scratch to a ByteBuf" { assert_eq(drained_total() catch 0, 26) }
+test "drain appends the scratch to a ByteBuilder" { assert_eq(drained_total() catch 0, 26) }

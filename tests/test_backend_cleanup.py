@@ -149,7 +149,7 @@ class DestructionOrderTableTests(unittest.TestCase):
     """One assertion per row of the typed order table (SPEC.md, Destruction order)."""
     def setUp(self):
         self.plans = DestructionPlans({
-            'Pair': record('record', ('first', BUFFER), ('scalar', Ty('i32')), ('last', Ty('ByteBuf'))),
+            'Pair': record('record', ('first', BUFFER), ('scalar', Ty('i32')), ('last', Ty('ByteBuilder'))),
             'Choice': record('enum', ('none', VOID), ('pair', Ty('Pair')), ('plain', Ty('u8')), ('bytes', BUFFER)),
         })
 
@@ -185,9 +185,9 @@ class DestructionOrderTableTests(unittest.TestCase):
         execute(self.plans.plan(Ty('error', BUFFER)), {'failed': True, 'value': buffer('lost')}, events)
         self.assertEqual(events, [])
 
-    def test_arena_bytebuf_and_native_allocator_are_one_release_action(self):
+    def test_arena_byte_builder_and_native_allocator_are_one_release_action(self):
         self.assertEqual(self.actions(Ty('Arena')), (ReleaseArena(),))
-        self.assertEqual(self.actions(Ty('ByteBuf')), (ReleaseBuffer(),))
+        self.assertEqual(self.actions(Ty('ByteBuilder')), (ReleaseBuffer(),))
         self.assertEqual(self.actions(Ty('NativeAllocator')), (ReleaseNativeProvider(),))
 
     def test_types_that_own_nothing_have_no_action(self):

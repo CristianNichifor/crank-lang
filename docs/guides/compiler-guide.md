@@ -502,9 +502,9 @@ visits their owned payloads and consumes them in reverse frame order. Failed app
 preserves existing entries and destroys the offered owner once. This library uses
 the existing compiler primitives without new syntax or code-generation changes.
 
-[ByteBuf](../reference/bytebuf.md) builds owned bytes with reserve, append and clear/reuse.
+[ByteBuilder](../reference/byte-builder.md) builds owned bytes with reserve, append and clear/reuse.
 Finishing transfers the initialized bytes into `Buffer(u8)` without copying;
-reserved-empty finish releases its backing. The [binary chunk joiner](../../examples/bytebuf-join.crk)
+reserved-empty finish releases its backing. The [binary chunk joiner](../../examples/byte-builder-join.crk)
 exercises embedded NUL/non-UTF-8 bytes and failure cleanup.
 [core.utf8.validate](../reference/utf8.md) checks an existing read-only byte slice without
 allocation. The [UTF-8 echo example](../../examples/utf8-echo.crk) preserves valid bytes
@@ -512,7 +512,7 @@ exactly and rejects malformed input before echoing it. Validation does not creat
 an immutable Text type or protect bytes from later mutation.
 
 The [configuration parser](../reports/config-format.md) combines UTF-8 validation,
-ByteBuf decoding and an owned List into a source-library application. It supports
+ByteBuilder decoding and an owned List into a source-library application. It supports
 sections and quoted values, reports typed original-byte spans, and rejects duplicate
 section/key pairs. Run `./crank run examples/config-report.crk < examples/config/sample.cfg`.
 This deliberately small format is not TOML. Duplicate detection currently scans

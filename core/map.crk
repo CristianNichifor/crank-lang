@@ -194,7 +194,7 @@ fn bury_key(comptime V: Type, map: mut Map(V), start: usize, bytes: usize) {
         for i in start..start + bytes { map.keys[i] = 255 }
     } else {
         map.keys[start] = 254
-        store_le(mut map.keys, u32, start + 1, bytes as u32)
+        store_little_endian(mut map.keys, u32, start + 1, bytes as u32)
     }
 }
 
@@ -219,7 +219,7 @@ fn compact(comptime V: Type, map: mut Map(V)) {
         if first == 255 {
             read += 1
         } else if first == 254 {
-            read += load_le(map.keys[0..], u32, read + 1) as usize
+            read += load_little_endian(map.keys[0..], u32, read + 1) as usize
         } else {
             mut at = read & mask
             while map.slots[at] >> 32 != read as u64 or map.slots[at] == 0 { at = (at + 1) & mask }
