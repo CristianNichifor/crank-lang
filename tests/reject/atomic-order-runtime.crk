@@ -1,7 +1,7 @@
 // expect: E762
 import "base:atomic"
 fn main() -> i32 {
-    let order = atomic.Order.relaxed
+    let order = atomic.MemoryOrder.relaxed
     let c = atomic.cell(u64, 1)
     return atomic.load(u64, c, order) as i32
 }

@@ -153,7 +153,7 @@ byte order would depend on the machine.
 of `extern "C"`, as `uint8_t` to `int16_t` and `size_t`. Narrow record fields can
 be given and read. `bool` stays a record field only.
 
-**S12. Atomics: in.** `atomic.Cell(i16)` gave the same result on all four
+**S12. Atomics: in.** `atomic.AtomicCell(i16)` gave the same result on all four
 backends (prototype); it costs one entry in crank_lang/frontend/frontend.py:259.
 
 **S13. Map keys.** A `keypolicy` over a narrow type works with no change. There
@@ -237,7 +237,7 @@ bits silently, which is why cutting has its own name here.
 2. **`int.truncate` is part of this work**, in slice 2. Without it every cut to
    16 bits is a mask, a cast and, on Direct Wasm, a dead check.
 3. **Byte access is generic (S9)**, not one name per type. Four names cover six
-   types instead of 24 names. `load_u32_le` and `load_u64_le` are gone: `load_le(data, u32, at)`.
+   types instead of 24 names. `load_u32_le` and `load_u64_le` are gone: `load_little_endian(data, u32, at)`.
 4. **No range check on narrow results coming back from C**, unlike W5 of
    docs/design/numerics-design.md. Calls go through a C prototype, and Clang extends
    the result itself (probe, x86-64: `movzwl %ax, %eax` after the call), so a check

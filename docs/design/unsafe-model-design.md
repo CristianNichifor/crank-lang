@@ -103,7 +103,7 @@ arithmetic operators, user-visible `restrict`/`noalias` annotations.
   establishes safety" (`SPEC.md:826-827`).
 - **Layouts** are modelled per target and asserted in emitted C, including
   8-byte native pointers (`SPEC.md:559-563`, `crank_lang/backends/c/backend.py:162-166`).
-- **Unaligned reads** already exist for bytes: `load_le` reads "at any
+- **Unaligned reads** already exist for bytes: `load_little_endian` reads "at any
   alignment" and traps unless in bounds (`SPEC.md:125-126`).
 - **Uninitialised storage is unreachable**: indexing spare buffer capacity
   traps (`SPEC.md:210`, `tests/trap/owning-buffer-uninitialized-index.crk`

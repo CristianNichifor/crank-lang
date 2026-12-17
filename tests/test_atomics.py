@@ -68,10 +68,10 @@ ORDERINGS = ROOT / "tests" / "pass" / "atomic-orderings.crk"
 
 
 WIDE_CELLS = """import "base:atomic"
-type Slot { tag: u8, hits: atomic.Cell(i64), more: u8, count: atomic.Cell(u64) }
+type Slot { tag: u8, hits: atomic.AtomicCell(i64), more: u8, count: atomic.AtomicCell(u64) }
 fn main() {
     let s = Slot { tag: 1, hits: atomic.cell(i64, 2), more: 3, count: atomic.cell(u64, 4) }
-    print(atomic.wrapping_add(i64, s.hits, 1, atomic.Order.seq_cst) + atomic.load(i64, s.hits, atomic.Order.relaxed))
+    print(atomic.wrapping_add(i64, s.hits, 1, atomic.MemoryOrder.sequentially_consistent) + atomic.load(i64, s.hits, atomic.MemoryOrder.relaxed))
 }
 """
 
@@ -98,12 +98,12 @@ class Wasm32LayoutTest(unittest.TestCase):
 class OrderingLoweringTest(unittest.TestCase):
     def test_unsafe_orderings_keep_their_own_memory_order(self):
         source = emitted_c(ORDERINGS)
-        for order in ("relaxed", "acquire", "release", "acq_rel", "seq_cst"):
-            self.assertIn(f"__ATOMIC_{order.upper()}", source)
+        for order in ("RELAXED", "ACQUIRE", "RELEASE", "ACQ_REL", "SEQ_CST"):
+            self.assertIn(f"__ATOMIC_{order}", source)
 
     def test_orderings_map_by_member_name_not_position(self):
         source = emitted_c(ORDERINGS)
-        # Order is { relaxed, seq_cst, acquire, release, acq_rel }: tags 1..5.
+        # Order is { relaxed, sequentially_consistent, acquire, release, acquire_release }: tags 1..5.
         self.assertIn(".tag == 1 ? __ATOMIC_RELAXED", source)
         self.assertIn(".tag == 3 ? __ATOMIC_ACQUIRE", source)
         self.assertIn(".tag == 4 ? __ATOMIC_RELEASE", source)
@@ -137,15 +137,15 @@ class AArch64LoweringTest(unittest.TestCase):
         text = aarch64_disassembly(emitted_c(ORDERINGS), "armv8-a")
         self.assertIn("ldar\tw", text)     # acquire load of Cell(u32)
         self.assertIn("stlr\tw", text)     # release store of Cell(u32)
-        self.assertIn("ldaxr\t", text)     # acq_rel read-modify-write
+        self.assertIn("ldaxr\t", text)     # acquire_release read-modify-write
         self.assertIn("stlxr\t", text)
         self.assertIn("ldxrb\t", text)     # release swap: no acquire half
         self.assertIn("stlxrb\t", text)
 
     def test_armv8_1_uses_lse_with_the_requested_ordering(self):
         text = aarch64_disassembly(emitted_c(ORDERINGS), "armv8.1-a")
-        self.assertIn("ldaddal\t", text)   # acq_rel wrapping_add
-        self.assertIn("casal\t", text)     # acq_rel compare_exchange
+        self.assertIn("ldaddal\t", text)   # acquire_release wrapping_add
+        self.assertIn("casal\t", text)     # acquire_release compare_exchange
         self.assertIn("swplb\t", text)     # release swap of Cell(u8)
 
 
@@ -154,57 +154,57 @@ class OrderingCheckTest(unittest.TestCase):
         return diagnostic_code(PRELUDE + "fn main() -> i32 {\n" + body + "\n}\n")
 
     def test_safe_orderings_pass(self):
-        self.assertIsNone(self.check("let c = atomic.cell(u32, 1)\natomic.store(u32, c, 2, atomic.Order.relaxed)\n"
-                                     "return atomic.load(u32, c, atomic.Order.seq_cst) as i32"))
+        self.assertIsNone(self.check("let c = atomic.cell(u32, 1)\natomic.store(u32, c, 2, atomic.MemoryOrder.relaxed)\n"
+                                     "return atomic.load(u32, c, atomic.MemoryOrder.sequentially_consistent) as i32"))
 
     def test_cell_of_float_is_e760(self):
         self.assertEqual(self.check("let c = atomic.cell(f32, 1.0)\nreturn 0"), "E760")
 
     def test_field_annotation_of_float_cell_is_e760(self):
-        self.assertEqual(diagnostic_code(PRELUDE + "type Gauge { level: atomic.Cell(f32) }\nfn main() -> i32 { return 0 }\n"),
+        self.assertEqual(diagnostic_code(PRELUDE + "type Gauge { level: atomic.AtomicCell(f32) }\nfn main() -> i32 { return 0 }\n"),
                          "E760")
 
     def test_local_annotation_of_record_cell_is_e760(self):
         self.assertEqual(diagnostic_code(PRELUDE + "type Point { x: i32 }\nfn main() -> i32 {\n"
-                                         "let c: atomic.Cell(Point) = atomic.cell(Point, Point { x: 1 })\nreturn 0\n}\n"), "E760")
+                                         "let c: atomic.AtomicCell(Point) = atomic.cell(Point, Point { x: 1 })\nreturn 0\n}\n"), "E760")
 
     def test_annotated_float_cell_reports_e760_once(self):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "main.crk"
-            path.write_text(PRELUDE + "fn main() -> i32 {\nlet c: atomic.Cell(f64) = atomic.cell(f64, 1.0)\nreturn 0\n}\n")
+            path.write_text(PRELUDE + "fn main() -> i32 {\nlet c: atomic.AtomicCell(f64) = atomic.cell(f64, 1.0)\nreturn 0\n}\n")
             _, _, diagnostics, _ = compile_path(path)
         self.assertEqual([d.code for d in diagnostics], ["E760"])
 
     def test_parameter_annotation_of_float_cell_is_e760(self):
-        self.assertEqual(diagnostic_code(PRELUDE + "fn read(c: ref atomic.Cell(f64)) -> i32 { return 0 }\n"
+        self.assertEqual(diagnostic_code(PRELUDE + "fn read(c: ref atomic.AtomicCell(f64)) -> i32 { return 0 }\n"
                                          "fn main() -> i32 { return 0 }\n"), "E760")
 
     def test_generic_field_cell_waits_for_its_argument(self):
-        self.assertIsNone(diagnostic_code(PRELUDE + "type Holder(comptime T: Type) { c: atomic.Cell(T) }\n"
+        self.assertIsNone(diagnostic_code(PRELUDE + "type Holder(comptime T: Type) { c: atomic.AtomicCell(T) }\n"
                                           "fn main() -> i32 { return 0 }\n"))
 
     def test_integer_cell_annotations_pass(self):
-        self.assertIsNone(diagnostic_code(PRELUDE + "type Gauge { level: atomic.Cell(u64) }\n"
-                                          "fn read(c: ref atomic.Cell(i64)) -> i32 { return 0 }\nfn main() -> i32 { return 0 }\n"))
+        self.assertIsNone(diagnostic_code(PRELUDE + "type Gauge { level: atomic.AtomicCell(u64) }\n"
+                                          "fn read(c: ref atomic.AtomicCell(i64)) -> i32 { return 0 }\nfn main() -> i32 { return 0 }\n"))
 
     def test_ordering_from_a_binding_is_e762(self):
-        self.assertEqual(self.check("let o = atomic.Order.seq_cst\nlet c = atomic.cell(u32, 1)\n"
+        self.assertEqual(self.check("let o = atomic.MemoryOrder.sequentially_consistent\nlet c = atomic.cell(u32, 1)\n"
                                     "return atomic.load(u32, c, o) as i32"), "E762")
 
     def test_acquire_outside_unsafe_is_e763(self):
-        self.assertEqual(self.check("let c = atomic.cell(u32, 1)\nreturn atomic.load(u32, c, atomic.Order.acquire) as i32"), "E763")
+        self.assertEqual(self.check("let c = atomic.cell(u32, 1)\nreturn atomic.load(u32, c, atomic.MemoryOrder.acquire) as i32"), "E763")
 
     def test_acquire_load_inside_unsafe_passes(self):
         self.assertIsNone(self.check("let c = atomic.cell(u32, 1)\nunsafe {\n"
-                                     "return atomic.load(u32, c, atomic.Order.acquire) as i32\n}"))
+                                     "return atomic.load(u32, c, atomic.MemoryOrder.acquire) as i32\n}"))
 
     def test_store_acquire_is_e763(self):
         self.assertEqual(self.check("let c = atomic.cell(u32, 1)\nunsafe {\n"
-                                    "atomic.store(u32, c, 2, atomic.Order.acquire)\n}\nreturn 0"), "E763")
+                                    "atomic.store(u32, c, 2, atomic.MemoryOrder.acquire)\n}\nreturn 0"), "E763")
 
     def test_compare_exchange_release_failure_is_e763(self):
         self.assertEqual(self.check("let c = atomic.cell(u32, 1)\nunsafe {\n"
-                                    "let r = atomic.compare_exchange(u32, c, 1, 2, atomic.Order.seq_cst, atomic.Order.release)\n}\n"
+                                    "let r = atomic.compare_exchange(u32, c, 1, 2, atomic.MemoryOrder.sequentially_consistent, atomic.MemoryOrder.release)\n}\n"
                                     "return 0"), "E763")
 
 

@@ -156,12 +156,12 @@ _HALF_WORD_RESULTS = frozenset(row.name for row in INTEGER_TYPES.values() if row
 _ATOMIC_OPERATION = re.compile(r"__(load|store|swap|compare_exchange|wrapping_add)__ct_\d+$")
 # base:atomic Order members by name; the variant tags are never assumed.
 _C_MEMORY_ORDERS = {"relaxed": "__ATOMIC_RELAXED", "acquire": "__ATOMIC_ACQUIRE",
-                    "release": "__ATOMIC_RELEASE", "acq_rel": "__ATOMIC_ACQ_REL",
-                    "seq_cst": "__ATOMIC_SEQ_CST"}
+                    "release": "__ATOMIC_RELEASE", "acquire_release": "__ATOMIC_ACQ_REL",
+                    "sequentially_consistent": "__ATOMIC_SEQ_CST"}
 # Orderings C11 forbids for an operation. The checker rejects them (E763); if
-# one still arrives, seq_cst is valid everywhere and at least as strong.
-_C_INVALID_ORDERS = {"load": frozenset({"release", "acq_rel"}), "store": frozenset({"acquire", "acq_rel"}),
-                     "failure": frozenset({"release", "acq_rel"})}
+# one still arrives, sequentially_consistent is valid everywhere and at least as strong.
+_C_INVALID_ORDERS = {"load": frozenset({"release", "acquire_release"}), "store": frozenset({"acquire", "acquire_release"}),
+                     "failure": frozenset({"release", "acquire_release"})}
 
 UNUSED_LOCAL = re.compile(r"^(\s+)(?=[A-Za-z_][\w ]*\**\s*\b(u_\w+) = )", re.M)
 UNUSED_PARAMETER = re.compile(r"\b(arg_\w+)(?=[,)])")
@@ -733,7 +733,7 @@ class CBackend(NativeBoundsFacts):
             choices = []
             for tag, variant in enumerate(declaration.children, 1):
                 if variant.value not in _C_MEMORY_ORDERS:
-                    raise ValueError(f"base:atomic Order.{variant.value} has no C11 memory order")
+                    raise ValueError(f"base:atomic MemoryOrder.{variant.value} has no C11 memory order")
                 memory_order = "__ATOMIC_SEQ_CST" if variant.value in invalid else _C_MEMORY_ORDERS[variant.value]
                 if memory_order != "__ATOMIC_SEQ_CST": choices.append(f"arg_{name}.tag == {tag} ? {memory_order} : ")
             return f"({''.join(choices)}__ATOMIC_SEQ_CST)"
@@ -2039,30 +2039,30 @@ class CBackend(NativeBoundsFacts):
             return self.temporary(ty, "uni_monotonic_ns()")
         if name == "live_allocations":
             return self.temporary(ty, self.live_count())
-        if name in {"bytebuf_with_capacity_in", "allocator_bytebuf_with_capacity"}:
+        if name in {"byte_builder_with_capacity_in", "allocator_byte_builder_with_capacity"}:
             arena = self.place(args[0].children[0])
             capacity = self.expr(args[1])
             result = self.temporary(ty, f"({self.ctype(ty)}){{0}}")
-            allocate = "uni_allocate_from" if name == "allocator_bytebuf_with_capacity" else "uni_arena_allocate"
+            allocate = "uni_allocate_from" if name == "allocator_byte_builder_with_capacity" else "uni_arena_allocate"
             self.line(f"if ({capacity} <= UNI_ALLOCATION_LIMIT) {result}.value.data={allocate}({arena}, {capacity});")
             empty = f" || (!{arena} && !{capacity})" if name.startswith("allocator_") else ""
             self.line(f"if (!({result}.value.data{empty})) {{ {self.failure(result, ty, 'allocation failed')} }}")
             self.line(f"else {{ {result}.value.capacity={capacity}; }}")
             return result
-        if name == "bytebuf_with_capacity":
-            return self.make_bytebuf(ty, args[0])
-        if name in {"bytebuf_reserve", "bytebuf_append_slice"}:
-            return self.extend_bytebuf(ty, args[0].children[0], args[1],
-                                       append=name == "bytebuf_append_slice")
-        if name == "bytebuf_clear":
+        if name == "byte_builder_with_capacity":
+            return self.make_byte_builder(ty, args[0])
+        if name in {"byte_builder_reserve", "byte_builder_append_slice"}:
+            return self.extend_byte_builder(ty, args[0].children[0], args[1],
+                                       append=name == "byte_builder_append_slice")
+        if name == "byte_builder_clear":
             value = self.place(args[0].children[0])
             self.line(f"({value}).len = 0;")
             return "0"
-        if name == "bytebuf_into_bytes":
-            return self.finish_bytebuf(ty, args[0])
-        if name in {"bytebuf_len", "bytebuf_capacity"}:
+        if name == "byte_builder_into_bytes":
+            return self.finish_byte_builder(ty, args[0])
+        if name in {"byte_builder_len", "byte_builder_capacity"}:
             value = self.base_place(args[0])
-            field = "len" if name == "bytebuf_len" else "capacity"
+            field = "len" if name == "byte_builder_len" else "capacity"
             return self.temporary(ty, f"({value}).{field}")
         if name == "buffer_capacity":
             buffer = self.base_place(args[0])
@@ -2097,7 +2097,7 @@ class CBackend(NativeBoundsFacts):
             self.line(f"if ({end} > {into}.len || {start} > {end} || {to} > {into}.len - ({end} - {start})) {self.trap('R004', 'Range is outside its backing storage')};")
             self.line(f"uni_move({into}.data + {to}, {into}.data + {start}, {end} - {start});")
             return "0"
-        if name == "store_le":
+        if name == "store_little_endian":
             into = self.temporary(Ty("slice", Ty("u8")), self.borrow(args[0].children[0]))
             element = self.ty(args[3])
             at, value = self.eager(args[2:])
@@ -2168,7 +2168,7 @@ class CBackend(NativeBoundsFacts):
             source, byte, start = self.eager(args)
             source = self.temporary(self.ty(args[0]), source)
             return self.temporary(ty, f"uni_find(({source}).data, ({source}).len, {byte}, {start})")
-        if name == "load_le":
+        if name == "load_little_endian":
             width = INTEGER_TYPES[ty.name].bits // 8
             source, at = self.eager([args[0], args[2]])
             source, at = self.temporary(self.ty(args[0]), source), self.temporary(Ty("u64"), f"(uni_u64)({at})")
@@ -2246,7 +2246,7 @@ class CBackend(NativeBoundsFacts):
             if cap: values.append(next(v for c,v in reversed(self.caps) if c == cap))
             return self.temporary(ty, self.internal_call(name, f"{self.function_symbols[name]}({', '.join(values)})"))
         return self.sequence(steps, actuals, invoke=invoke)[0]
-    def make_bytebuf(self, ty, count):
+    def make_byte_builder(self, ty, count):
         capacity = self.expr(count)
         result = self.temporary(ty, f"({self.ctype(ty)}){{0}}")
         self.line(f"if ({capacity}) {{")
@@ -2257,8 +2257,8 @@ class CBackend(NativeBoundsFacts):
         self.indent -= 1
         self.line("}")
         return result
-    def extend_bytebuf(self, ty, destination, operand, *, append):
-        buffer = self.capture_place(self.place(destination), self.ty(destination), "bytebuf")
+    def extend_byte_builder(self, ty, destination, operand, *, append):
+        buffer = self.capture_place(self.place(destination), self.ty(destination), "byte_builder")
         if append:
             source = self.borrow(operand)
             additional = f"{source}.len"
@@ -2306,7 +2306,7 @@ class CBackend(NativeBoundsFacts):
         self.indent -= 1
         self.line("}")
         return result
-    def finish_bytebuf(self, ty, operand):
+    def finish_byte_builder(self, ty, operand):
         source = self.expr(operand)
         result = self.temporary(ty, f"({self.ctype(ty)}){{0}}")
         domain = "uni_allocation_authority" if self.provider_enabled else "uni_allocation_domain"

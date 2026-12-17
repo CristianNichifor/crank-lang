@@ -1,5 +1,5 @@
 // expect: E120
-type Holder { b: ByteBuf }
+type Holder { b: ByteBuilder }
 type Cursor(comptime T: Type) {
     items: []T,
     at: usize,

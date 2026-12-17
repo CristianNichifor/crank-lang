@@ -2372,7 +2372,7 @@ class MemoryEmitter(FunctionEmitter):
         code += OP["else"] + tail + OP["end"]
         return code + OP["end"] + OP["end"] + result
 
-    def make_bytebuf(self, n, count):
+    def make_byte_builder(self, n, count):
         ty = n.attrs["resolved"]
         layout = self.layout(ty.elem)
         code, capacity = self.capture(self.expr(count), Ty("usize"))
@@ -2387,7 +2387,7 @@ class MemoryEmitter(FunctionEmitter):
         code += OP["else"] + self.write_static_failure(result, ty, "allocation failed", n)
         return code + OP["end"] + OP["end"] + result
 
-    def bytebuf_geometric_capacity(self, capacity, needed):
+    def byte_builder_geometric_capacity(self, capacity, needed):
         code = local_get(capacity) + OP["i64.eqz"] + OP["if"] + BLOCK_VOID
         code += const(8, "i64") + local_set(capacity) + OP["else"]
         code += local_get(capacity) + const(CAP // 2, "i64") + OP["i64.le_u"] + OP["if"] + BLOCK_VOID
@@ -2396,7 +2396,7 @@ class MemoryEmitter(FunctionEmitter):
         code += local_get(capacity) + local_get(needed) + OP["i64.lt_u"] + OP["if"] + BLOCK_VOID
         return code + local_get(needed) + local_set(capacity) + OP["end"]
 
-    def extend_bytebuf(self, n, destination, operand, *, append):
+    def extend_byte_builder(self, n, destination, operand, *, append):
         ty, buffer_ty = n.attrs["resolved"], destination.attrs["resolved"]
         code, address = self.reuse(self.place(destination), Ty("u32"))
         buffer = local_get(address)
@@ -2428,7 +2428,7 @@ class MemoryEmitter(FunctionEmitter):
         code += part
         part, growing = self.capture(local_get(needed) + local_get(capacity) + OP["i64.gt_u"], BOOL)
         code += part + local_get(growing) + OP["if"] + BLOCK_VOID
-        code += self.bytebuf_geometric_capacity(capacity, needed)
+        code += self.byte_builder_geometric_capacity(capacity, needed)
         def allocate(size):
             if self.backend.arena_enabled:
                 return local_get(old) + size + call(self.backend.allocator.allocate_like)
@@ -2457,7 +2457,7 @@ class MemoryEmitter(FunctionEmitter):
         code += OP["else"] + self.write_static_failure(result, ty, "allocation failed", n)
         return code + OP["end"] + OP["end"] + OP["end"] + result
 
-    def finish_bytebuf(self, n, operand):
+    def finish_byte_builder(self, n, operand):
         ty, source_ty = n.attrs["resolved"], operand.attrs["resolved"]
         code, source = self.capture(self.expr(operand), source_ty)
         address = local_get(source)
@@ -2586,7 +2586,7 @@ class MemoryEmitter(FunctionEmitter):
             return self.backend.emit_identity_token()
         if name == "live_allocations":
             return global_get(self.backend.allocator.live)
-        if name in {"bytebuf_with_capacity_in", "allocator_bytebuf_with_capacity"}:
+        if name in {"byte_builder_with_capacity_in", "allocator_byte_builder_with_capacity"}:
             code, token = self.capture(self.place(args[0].children[0]) + load(Ty("u64")), Ty("u64"))
             part, count = self.capture(self.expr(args[1]), Ty("usize"))
             code += part
@@ -2608,18 +2608,18 @@ class MemoryEmitter(FunctionEmitter):
             code += OP["else"] + (b"" if clear is None else self.zero(result, ty))
             code += self.write_static_failure(result, ty, "allocation failed", n) + OP["end"]
             return code + result
-        if name == "bytebuf_with_capacity":
-            return self.make_bytebuf(n, args[0])
-        if name in {"bytebuf_reserve", "bytebuf_append_slice"}:
-            return self.extend_bytebuf(n, args[0].children[0], args[1],
-                                       append=name == "bytebuf_append_slice")
-        if name == "bytebuf_clear":
+        if name == "byte_builder_with_capacity":
+            return self.make_byte_builder(n, args[0])
+        if name in {"byte_builder_reserve", "byte_builder_append_slice"}:
+            return self.extend_byte_builder(n, args[0].children[0], args[1],
+                                       append=name == "byte_builder_append_slice")
+        if name == "byte_builder_clear":
             value = args[0].children[0]
             return self.place(value) + const(0, "i64") + store(Ty("usize"), self.layout(value.attrs["resolved"]).offset("len"))
-        if name == "bytebuf_into_bytes":
-            return self.finish_bytebuf(n, args[0])
-        if name in {"bytebuf_len", "bytebuf_capacity"}:
-            field = "len" if name == "bytebuf_len" else "capacity"
+        if name == "byte_builder_into_bytes":
+            return self.finish_byte_builder(n, args[0])
+        if name in {"byte_builder_len", "byte_builder_capacity"}:
+            field = "len" if name == "byte_builder_len" else "capacity"
             return self.base_place(args[0]) + load(ty, self.layout(args[0].attrs["resolved"]).offset(field))
         if name == "buffer_capacity":
             buffer_type = args[0].attrs["resolved"]
@@ -2650,7 +2650,7 @@ class MemoryEmitter(FunctionEmitter):
             return self.swap_buffer_slots(n, args[0].children[0], args[1], args[2])
         if name == "bytes_move":
             return self.move_bytes(n, args[0].children[0], args[1:])
-        if name == "store_le":
+        if name == "store_little_endian":
             return self.store_word(n, args[0].children[0], *args[2:])
         if name == "buffer_grow":
             return self.grow_buffer(n, args[0].children[0], args[1])

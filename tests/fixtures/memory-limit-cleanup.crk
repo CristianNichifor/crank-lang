@@ -5,10 +5,10 @@ import "base:mem"
 fn gather() -> mem.Error!i32 {
     mut heap = system_allocator()
     let first = try buffer_fill(mut heap, 1000, 1 as u8)
-    let builder = try bytebuf_with_capacity(mut heap, 1000)
+    let builder = try byte_builder_with_capacity(mut heap, 1000)
     let rows = try buffer_reserve(i64, mut heap, 100)
     let last = try buffer_fill(mut heap, 2000, 4 as u8)
-    return (first[999] + last[1999]) as i32 + bytebuf_capacity(builder) as i32 + rows.len as i32
+    return (first[999] + last[1999]) as i32 + byte_builder_capacity(builder) as i32 + rows.len as i32
 }
 
 fn allocation_failed() -> mem.Error!i32 { fail mem.Error.OutOfMemory }

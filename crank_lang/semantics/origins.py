@@ -4,7 +4,7 @@ A returned view may originate only from read-only slice parameters. Local views
 pin all possible backing bindings until their final use. The analysis is deliberately
 conservative about branches, loops, fields of the same root, and ambient contexts.
 """
-from crank_lang.frontend.frontend import BOOL, NUMBERS, VOID, borrowed_type, fallible_view, holds_view, is_slab, Fault, BUFFER_MUTATION_INTRINSICS, TYPE_OPERAND_POSITIONS, BYTEBUF_MUTATION_INTRINSICS, ARENA_INTRINSICS, ALLOCATOR_INTRINSICS
+from crank_lang.frontend.frontend import BOOL, NUMBERS, VOID, borrowed_type, fallible_view, holds_view, is_slab, Fault, BUFFER_MUTATION_INTRINSICS, TYPE_OPERAND_POSITIONS, BYTE_BUILDER_MUTATION_INTRINSICS, ARENA_INTRINSICS, ALLOCATOR_INTRINSICS
 from crank_lang.semantics.arena_provenance import scc_order
 from crank_lang.semantics.liveness import effective_live, expression_children
 from crank_lang.semantics.ownership import owns
@@ -720,7 +720,7 @@ class Origins:
                 continue
             parameter = function.attrs["params"][index] if function else None
             mutable = (parameter is not None and parameter.attrs["mutable"]) or (
-                name in BUFFER_MUTATION_INTRINSICS | BYTEBUF_MUTATION_INTRINSICS | (ARENA_INTRINSICS - {"arena", "arena_from_address"}) | (ALLOCATOR_INTRINSICS - {"system_allocator"}) | {"bytebuf_with_capacity_in", "bytes_move", "store_le"} and index == 0
+                name in BUFFER_MUTATION_INTRINSICS | BYTE_BUILDER_MUTATION_INTRINSICS | (ARENA_INTRINSICS - {"arena", "arena_from_address"}) | (ALLOCATOR_INTRINSICS - {"system_allocator"}) | {"byte_builder_with_capacity_in", "bytes_move", "store_little_endian"} and index == 0
             )
             actual = argument.children[0] if mutable else argument
             span = argument.attrs.get("subslice_span")

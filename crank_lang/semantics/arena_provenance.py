@@ -7,7 +7,7 @@ only actual arena dependencies become lifetime edges in binding metadata.
 from collections import defaultdict, deque
 from dataclasses import dataclass, field
 from crank_lang.frontend.builtin_registry import having
-from crank_lang.frontend.frontend import ALLOCATOR_FORMS, TYPE_OPERAND_POSITIONS, borrowed_type, ENV_POINTER, Fault, Ty, VOID, expression_children, ARENA_INTRINSICS, BUFFER_MUTATION_INTRINSICS, BYTEBUF_MUTATION_INTRINSICS
+from crank_lang.frontend.frontend import ALLOCATOR_FORMS, TYPE_OPERAND_POSITIONS, borrowed_type, ENV_POINTER, Fault, Ty, VOID, expression_children, ARENA_INTRINSICS, BUFFER_MUTATION_INTRINSICS, BYTE_BUILDER_MUTATION_INTRINSICS
 from crank_lang.integer_types import INTEGER_RANGES
 from crank_lang.semantics.liveness import effective_live
 from crank_lang.semantics.ownership import owns
@@ -19,7 +19,7 @@ ARENA = ('arena',)
 PLAIN_TYPES = frozenset(INTEGER_RANGES) | {'bool', 'f32', 'f64', 'void'}
 AUTHORITY_TYPES = {'Arena', 'NativeAllocator', 'Allocator', 'SystemAllocator'}
 _STORAGE_OPERATIONS = frozenset(ALLOCATOR_FORMS.values())
-ALLOCATOR_INTRINSICS = {'system_allocator', 'allocator_of', 'allocator_bytebuf_with_capacity',
+ALLOCATOR_INTRINSICS = {'system_allocator', 'allocator_of', 'allocator_byte_builder_with_capacity',
                         'allocator_read_stdin', 'allocator_read_file', 'os.args', 'os.env'} | _STORAGE_OPERATIONS
 MAX_PATHS = 8192
 MAX_UPDATES = 100000
@@ -303,7 +303,7 @@ class ArenaProvenance:
                 pending.append((current, True))
                 pending.extend((child, False) for _, child in children if child not in self.shapes)
                 continue
-            result = [ARENA] if current.name in {'Arena', 'NativeAllocator'} else [SLAB] if current.name in {'buffer', 'ByteBuf', ENV_POINTER} else []
+            result = [ARENA] if current.name in {'Arena', 'NativeAllocator'} else [SLAB] if current.name in {'buffer', 'ByteBuilder', ENV_POINTER} else []
             for part, child in children:
                 result.extend(part + path for path in self.shapes[child])
                 if len(result) > MAX_PATHS:
@@ -392,7 +392,7 @@ class ArenaProvenance:
             if node.kind == 'deref':
                 value = self.expr(node.children[0])
                 roots = value.backing
-                if node.attrs['resolved'].name in {'buffer', 'ByteBuf'}:
+                if node.attrs['resolved'].name in {'buffer', 'ByteBuilder'}:
                     roots |= frozenset(value.pv.get(SLAB, ()))
                 return roots
             if node.kind in {'member', 'index', 'enum_borrow'}:
@@ -402,7 +402,7 @@ class ArenaProvenance:
                 projected = project(base.pv, part)
                 if node.kind == 'index' and node.children[0].attrs['resolved'].name == 'buffer':
                     roots |= frozenset(base.pv.get(SLAB, ()))
-                if node.attrs['resolved'].name in {'buffer', 'ByteBuf'}:
+                if node.attrs['resolved'].name in {'buffer', 'ByteBuilder'}:
                     roots |= frozenset(projected.get(SLAB, ()))
                 return roots
             return frozenset()
@@ -410,7 +410,7 @@ class ArenaProvenance:
         pv = project(self.values.get(location.binding, Value()).pv, location.path)
         ty = node.attrs.get('resolved', VOID)
         roots = location.backing
-        if ty.name in {'buffer', 'ByteBuf'}: roots |= frozenset(pv.get(SLAB, ()))
+        if ty.name in {'buffer', 'ByteBuilder'}: roots |= frozenset(pv.get(SLAB, ()))
         return roots
 
     def substitute_atoms(self, atoms, actuals):
@@ -610,7 +610,7 @@ class ArenaProvenance:
             value = Value({ARENA: frozenset(owner.pv.get(SLAB, ()))})
             self.found.allocates_from |= self.provider_atoms(node.attrs['resolved'], value)
             return value
-        if name in _STORAGE_OPERATIONS | {'allocator_bytebuf_with_capacity', 'allocator_read_stdin', 'allocator_read_file', 'os.args', 'os.env'}:
+        if name in _STORAGE_OPERATIONS | {'allocator_byte_builder_with_capacity', 'allocator_read_stdin', 'allocator_read_file', 'os.args', 'os.env'}:
             source = args[0].children[0]
             if self.enforce and source.kind != 'name': fail(node, 'Allocator source must be a direct mutable authority name')
             value = self.expr(source, arena_operand=True)
@@ -625,7 +625,7 @@ class ArenaProvenance:
             if name != "native_allocator":
                 for arg in args: self.expr(arg)
             return Value()
-        if name == 'bytebuf_with_capacity_in':
+        if name == 'byte_builder_with_capacity_in':
             target = args[0].children[0]
             if self.enforce and target.kind != 'name':
                 fail(node, 'Arena allocation requires a direct local or parameter name')
@@ -721,13 +721,13 @@ class ArenaProvenance:
             return Value(self.substitute_pv(summary.returned, actuals), backing)
         # Intrinsic summaries. These calls never store owning arguments into
         # unknown destinations; constructors allocate in the default domain.
-        if name in {'buffer', 'buffer_reserve', 'slab_reserve', 'buffer_fill', 'clone', 'read_stdin', 'bytebuf_with_capacity'}:
+        if name in {'buffer', 'buffer_reserve', 'slab_reserve', 'buffer_fill', 'clone', 'read_stdin', 'byte_builder_with_capacity'}:
             self.found.allocates_from |= frozenset({Atom('system', 0)})
         values = [self.expr(arg) for arg in expression_children(node)]
-        if name in {'bytebuf_reserve', 'bytebuf_append_slice'}:
+        if name in {'byte_builder_reserve', 'byte_builder_append_slice'}:
             self.found.allocates_from |= frozenset(values[0].pv.get(SLAB, ())) or frozenset({Atom('system', 0)})
         if name == 'view': return Value(prefix(project(values[0].pv, ELEMENT), ELEMENT), values[0].backing | self.address(args[0]))
-        if name == 'bytebuf_into_bytes': return Value({SLAB: values[0].pv.get(SLAB, frozenset())})
+        if name == 'byte_builder_into_bytes': return Value({SLAB: values[0].pv.get(SLAB, frozenset())})
         if name == 'closure_env_address':
             # The word points into the buffer's storage: keep its slab and
             # the buffer's own backing so a reset still sees it live.
@@ -1228,8 +1228,8 @@ class TaskAllocators:
 
     @staticmethod
     def changes(call):
-        return call.children[0].value in (BUFFER_MUTATION_INTRINSICS | BYTEBUF_MUTATION_INTRINSICS | ARENA_INTRINSICS | ALLOCATOR_INTRINSICS
-                                          | {'bytebuf_with_capacity_in', 'slab_push', 'slab_reserve', 'slab_clear'})
+        return call.children[0].value in (BUFFER_MUTATION_INTRINSICS | BYTE_BUILDER_MUTATION_INTRINSICS | ARENA_INTRINSICS | ALLOCATOR_INTRINSICS
+                                          | {'byte_builder_with_capacity_in', 'slab_push', 'slab_reserve', 'slab_clear'})
 
     def behind(self, binding):
         """The arenas that may hold the value of a local or a parameter."""

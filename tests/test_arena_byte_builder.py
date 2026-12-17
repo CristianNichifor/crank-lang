@@ -1,4 +1,4 @@
-"""Explicit arena ByteBuf allocation, routing, and transfer boundaries."""
+"""Explicit arena ByteBuilder allocation, routing, and transfer boundaries."""
 from pathlib import Path
 import tempfile
 import unittest
@@ -11,7 +11,7 @@ from crank_lang.interpreter.runtime import Interpreter
 import test_direct_wasm as scalar
 
 
-class ArenaByteBufTests(unittest.TestCase):
+class ArenaByteBuilderTests(unittest.TestCase):
     execute = scalar.DirectWasmTests.execute
 
     def compile(self, source):
@@ -46,12 +46,12 @@ class ArenaByteBufTests(unittest.TestCase):
         self.compare('''
             import "base:mem"
             error Error { include mem.Error, include mem.ArenaError }
-            import "core:bytebuf"
+            import "core:byte_builder"
             fn work()->Error!i32 {
                 mut heap = system_allocator()
                 mut space=try arena(mut heap, 128)
-                let builder=try bytebuf.with_capacity(mut space,0)
-                mut bytes=bytebuf.into_bytes(move builder)
+                let builder=try byte_builder.with_capacity(mut space,0)
+                mut bytes=byte_builder.into_bytes(move builder)
                 assert_eq(buffer_capacity(bytes),0)
                 assert_eq(arena_remaining(mut space),112)
                 assert_eq(live_allocations(),2)
@@ -70,17 +70,17 @@ class ArenaByteBufTests(unittest.TestCase):
 
     def test_clear_empty_transfer_does_not_allocate_or_release_exhausted_slab(self):
         self.compare('''
-            import "core:bytebuf"
+            import "core:byte_builder"
             import "base:mem"
       error Error { include mem.ArenaError, include mem.PopError }
       fn oom()->mem.Error!void {fail mem.Error.OutOfMemory}
             fn work()->Error!i32 {
                 mut heap = system_allocator()
                 mut space=try arena(mut heap, 32)
-                mut builder=try bytebuf.with_capacity(mut space,8)
-                try bytebuf.append_slice(mut builder,[2]u8{4,5})
-                bytebuf.clear(mut builder)
-                mut bytes=bytebuf.into_bytes(move builder)
+                mut builder=try byte_builder.with_capacity(mut space,8)
+                try byte_builder.append_slice(mut builder,[2]u8{4,5})
+                byte_builder.clear(mut builder)
+                mut bytes=byte_builder.into_bytes(move builder)
                 assert_eq(arena_remaining(mut space),0)
                 assert_eq(live_allocations(),2)
                 assert_eq(buffer_capacity(bytes),0)
@@ -99,25 +99,25 @@ class ArenaByteBufTests(unittest.TestCase):
     def test_growth_uses_original_domain_and_exact_fallback(self):
         self.compare('''
             error ProgramError { include mem.Error, include mem.ArenaError }
-            import "core:bytebuf"
+            import "core:byte_builder"
             import "base:mem"
             fn oom()->mem.Error!void {fail mem.Error.OutOfMemory}
             fn work()->ProgramError!i32 {
                 mut heap = system_allocator()
                 mut space=try arena(mut heap, 96)
-                mut builder=try bytebuf.with_capacity(mut space,24)
+                mut builder=try byte_builder.with_capacity(mut space,24)
                 let source=try buffer_fill(mut heap,24,7 as u8)
-                try bytebuf.append_slice(mut builder,source)
+                try byte_builder.append_slice(mut builder,source)
                 assert_eq(arena_remaining(mut space),48)
                 mut other=try arena(mut heap, 128)
-                try bytebuf.reserve(mut builder,1)
-                assert_eq(bytebuf_capacity(builder),25)
-                assert_eq(bytebuf_len(builder),24)
+                try byte_builder.reserve(mut builder,1)
+                assert_eq(byte_builder_capacity(builder),25)
+                assert_eq(byte_builder_len(builder),24)
                 assert_eq(arena_remaining(mut space),0)
                 assert_eq(arena_remaining(mut other),128)
-                assert_eq(bytebuf.reserve(mut builder,2),oom())
-                assert_eq(bytebuf_capacity(builder),25)
-                let bytes=bytebuf.into_bytes(move builder)
+                assert_eq(byte_builder.reserve(mut builder,2),oom())
+                assert_eq(byte_builder_capacity(builder),25)
+                let bytes=byte_builder.into_bytes(move builder)
                 assert_eq(bytes.len,24)
                 let answer=bytes[23] as i32
                 arena_reset(mut space)
@@ -132,8 +132,8 @@ class ArenaByteBufTests(unittest.TestCase):
             error Error { include mem.ArenaError, include mem.Error }
             fn oom()->Error!void {fail Error.OutOfMemory}
             fn attempt(space:mut Arena)->Error!void {
-                let builder=try bytebuf_with_capacity(mut space,0)
-                assert_eq(bytebuf_capacity(builder),0)
+                let builder=try byte_builder_with_capacity(mut space,0)
+                assert_eq(byte_builder_capacity(builder),0)
                 return
             }
             fn work()->Error!i32 {
@@ -149,11 +149,11 @@ class ArenaByteBufTests(unittest.TestCase):
 
     def test_local_escape_reset_and_deferred_uses_remain_rejected(self):
         for source in [
-            'import "base:mem"\nerror Error { include mem.ArenaError, include mem.Error }\nfn leak()->Error!ByteBuf { mut heap = system_allocator() mut a=try arena(mut heap, 32) return try bytebuf_with_capacity(mut a,0)}',
-            'import "base:mem"\nerror Error { include mem.ArenaError, include mem.Error }\nfn leak()->Error!Buffer(u8) { mut heap = system_allocator() mut a=try arena(mut heap, 32) let b=try bytebuf_with_capacity(mut a,0) return bytebuf_into_bytes(move b)}',
-            'import "base:mem"\nerror Error { include mem.ArenaError, include mem.Error }\nfn main()->Error!void { mut heap = system_allocator() mut a=try arena(mut heap, 32) let b=try bytebuf_with_capacity(mut a,0) arena_reset(mut a) print(bytebuf_len(b)) return}',
-            'import "base:mem"\nerror Error { include mem.ArenaError, include mem.Error }\nfn main()->Error!void { mut heap = system_allocator() mut a=try arena(mut heap, 32) let b=try bytebuf_with_capacity(mut a,0) defer print(bytebuf_len(b)) return}',
-            'import "base:mem"\nerror Error { include mem.ArenaError, include mem.Error }\nfn make(a:mut Arena)->Error!ByteBuf{return try bytebuf_with_capacity(mut a,0)} fn main()->Error!void { mut heap = system_allocator() mut a=try arena(mut heap, 32) if bytebuf_len(try make(mut a))==0 {arena_reset(mut a)} return}',
+            'import "base:mem"\nerror Error { include mem.ArenaError, include mem.Error }\nfn leak()->Error!ByteBuilder { mut heap = system_allocator() mut a=try arena(mut heap, 32) return try byte_builder_with_capacity(mut a,0)}',
+            'import "base:mem"\nerror Error { include mem.ArenaError, include mem.Error }\nfn leak()->Error!Buffer(u8) { mut heap = system_allocator() mut a=try arena(mut heap, 32) let b=try byte_builder_with_capacity(mut a,0) return byte_builder_into_bytes(move b)}',
+            'import "base:mem"\nerror Error { include mem.ArenaError, include mem.Error }\nfn main()->Error!void { mut heap = system_allocator() mut a=try arena(mut heap, 32) let b=try byte_builder_with_capacity(mut a,0) arena_reset(mut a) print(byte_builder_len(b)) return}',
+            'import "base:mem"\nerror Error { include mem.ArenaError, include mem.Error }\nfn main()->Error!void { mut heap = system_allocator() mut a=try arena(mut heap, 32) let b=try byte_builder_with_capacity(mut a,0) defer print(byte_builder_len(b)) return}',
+            'import "base:mem"\nerror Error { include mem.ArenaError, include mem.Error }\nfn make(a:mut Arena)->Error!ByteBuilder{return try byte_builder_with_capacity(mut a,0)} fn main()->Error!void { mut heap = system_allocator() mut a=try arena(mut heap, 32) if byte_builder_len(try make(mut a))==0 {arena_reset(mut a)} return}',
         ]:
             with self.subTest(source=source): self.reject(source)
 

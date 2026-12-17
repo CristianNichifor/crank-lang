@@ -2,11 +2,11 @@
 import "base:drop"
 import "base:mem"
 
-type File { data: ByteBuf, fd: i32 }
+type File { data: ByteBuilder, fd: i32 }
 impl drop.MustConsume for File {}
 fn open(fd: i32) -> mem.Error!File {
     mut heap = system_allocator()
-    return File { data: try bytebuf_with_capacity(mut heap, 8), fd }
+    return File { data: try byte_builder_with_capacity(mut heap, 8), fd }
 }
 fn main() -> mem.Error!void {
     let f = try open(3)

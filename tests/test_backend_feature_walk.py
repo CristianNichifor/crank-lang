@@ -61,7 +61,7 @@ class BackendFeatureWalkTests(unittest.TestCase):
         expected = {
             "arena", "arena_from_slice", "arena_reserve", "arena_remaining",
             "arena_reset", "system_allocator", "allocator_reserve",
-            "allocator_bytebuf_with_capacity",
+            "allocator_byte_builder_with_capacity",
         }
         for name in sorted(expected):
             with self.subTest(name=name):

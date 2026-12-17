@@ -70,7 +70,7 @@ source/debug paths; cross-machine binary reproducibility is not promised.
 
 This snapshot includes checked arithmetic, concrete generic records/enums and
 functions, move-only ownership, scoped read-only traversal, owning-record List,
-ByteBuf and UTF-8 validation. Public Wasm exports remain scalar. List operations
+ByteBuilder and UTF-8 validation. Public Wasm exports remain scalar. List operations
 are limited to the admitted owning-record subset; Text, general mutable
 reborrows, async scheduling and allocator capabilities remain future work.
 Freestanding and fixed-memory Wasm builds have explicit profiles; this I/O and

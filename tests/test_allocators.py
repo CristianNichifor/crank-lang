@@ -61,9 +61,9 @@ class AllocatorTests(unittest.TestCase):
             mut a=try arena(mut heap,128) assert_eq(try full(mut a),7)
             return 31''',extra),31)
 
-    def test_bytebuf_empty_transfer_and_origin_growth(self):
+    def test_byte_builder_empty_transfer_and_origin_growth(self):
         extra='''fn empty(p:mut Allocator)->Error!Buffer(u8) {
-            let b=try bytebuf_with_capacity(mut p,0) return bytebuf_into_bytes(move b)
+            let b=try byte_builder_with_capacity(mut p,0) return byte_builder_into_bytes(move b)
         }
         fn change(other:mut Allocator,b:mut Buffer(u8))->Error!void {
             let temporary=try buffer_reserve(u8,mut other,0)

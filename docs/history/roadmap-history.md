@@ -569,7 +569,7 @@ address at cleanup. Complete-local copyable moves preserve their source.
 See the [operational contract](../reference/operational-contract.md).
 The [owned packet reporter](../reports/owned-packet-report.md) validates binary input,
 borrows the collected payloads and consumes records in reverse order. No compiler
-changes were needed for this library/program slice. The [ByteBuf foundation](../reference/bytebuf.md) now supports owned binary construction,
+changes were needed for this library/program slice. The [ByteBuf foundation](../reference/byte-builder.md) now supports owned binary construction,
 clear/reuse and zero-copy finish, demonstrated by the binary chunk joiner.
 The [UTF-8 validation library](../reference/utf8.md) now checks byte slices without heap or
 host dependencies, with a byte-preserving CLI/Wasm witness. Validation alone does

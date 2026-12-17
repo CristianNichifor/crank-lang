@@ -1,13 +1,13 @@
 # Owned byte building
 
-`ByteBuf` is an opaque move-only byte builder. It owns backing storage, an initialized length and a logical capacity. Only the initialized prefix may become readable bytes; spare capacity is never exposed. The existing `Buffer(u8)` representation is unchanged.
+`ByteBuilder` is an opaque move-only byte builder. It owns backing storage, an initialized length and a logical capacity. Only the initialized prefix may become readable bytes; spare capacity is never exposed. The existing `Buffer(u8)` representation is unchanged.
 
-Import operations from [core.bytebuf](../../core/bytebuf.crk):
+Import operations from [core.byte_builder](../../core/byte_builder.crk):
 
 | Operation | Contract |
 | --- | --- |
-| `new(mut a) -> mem.Error!ByteBuf` | Empty. On the system heap it allocates nothing; in an arena it takes a 16-byte header. |
-| `with_capacity(mut a, n) -> mem.Error!ByteBuf` | Exact logical reservation in `a`, initially empty. Zero is as `new`. |
+| `new(mut a) -> mem.Error!ByteBuilder` | Empty. On the system heap it allocates nothing; in an arena it takes a 16-byte header. |
+| `with_capacity(mut a, n) -> mem.Error!ByteBuilder` | Exact logical reservation in `a`, initially empty. Zero is as `new`. |
 | `reserve(mut buf, additional) -> mem.Error!void` | Ensure room beyond current length without changing length. |
 | `append_byte(mut buf, value) -> mem.Error!void` | Append one byte. |
 | `append_slice(mut buf, source) -> mem.Error!void` | Append an independent read-only byte slice. |
@@ -15,7 +15,7 @@ Import operations from [core.bytebuf](../../core/bytebuf.crk):
 | `into_bytes(move buf) -> Buffer(u8)` | Consume the builder without a fallible shrink or copy. |
 | `len(mut buf)`, `capacity(mut buf)` | Read observations using the existing mutable-parameter ABI. |
 
-Raw `bytebuf_len(value)` and `bytebuf_capacity(value)` are non-consuming read-only observations, also usable on supported scoped aliases and temporaries. ByteBuf has no public fields, indexing, direct views, printing or equality. It is not admitted as a generic Type argument or Buffer element in this slice. Ordinary aggregate fields, error results and moves retain the existing typed owner cleanup rules. Freestanding builds reject it; public export ABI remains scalar-only.
+Raw `byte_builder_len(value)` and `byte_builder_capacity(value)` are non-consuming read-only observations, also usable on supported scoped aliases and temporaries. ByteBuilder has no public fields, indexing, direct views, printing or equality. It is not admitted as a generic Type argument or Buffer element in this slice. Ordinary aggregate fields, error results and moves retain the existing typed owner cleanup rules. Freestanding builds reject it; public export ABI remains scalar-only.
 
 ## Growth and failure
 
@@ -27,11 +27,11 @@ Nonempty finish transfers the original backing without copying, even when capaci
 
 ## Binary example
 
-[bytebuf-join](../../examples/bytebuf-join.crk) reads chunks encoded as a one-byte length followed by that many arbitrary payload bytes. It appends each complete payload and a line feed, builds the whole result before writing stdout, then checks final live allocations. Input `03 41 00 ff 00 01 42` produces output bytes `41 00 ff 0a 0a 42 0a`; empty input produces empty output, both with exit 0. Input `01 41 03 42` produces only `truncated chunk\n` and exits 1.
+[byte-builder-join](../../examples/byte-builder-join.crk) reads chunks encoded as a one-byte length followed by that many arbitrary payload bytes. It appends each complete payload and a line feed, builds the whole result before writing stdout, then checks final live allocations. Input `03 41 00 ff 00 01 42` produces output bytes `41 00 ff 0a 0a 42 0a`; empty input produces empty output, both with exit 0. Input `01 41 03 42` produces only `truncated chunk\n` and exits 1.
 
 ```sh
-python3 -c 'import sys; sys.stdout.buffer.write(bytes.fromhex("03 41 00 ff 00 01 42"))' > /tmp/bytebuf-chunks.bin
-./crank run examples/bytebuf-join.crk < /tmp/bytebuf-chunks.bin
+python3 -c 'import sys; sys.stdout.buffer.write(bytes.fromhex("03 41 00 ff 00 01 42"))' > /tmp/byte-builder-chunks.bin
+./crank run examples/byte-builder-join.crk < /tmp/byte-builder-chunks.bin
 ```
 
 This is binary storage, not UTF-8 validation or an owned text type. Those remain separate work.

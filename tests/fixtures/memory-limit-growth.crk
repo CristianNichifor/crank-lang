@@ -3,12 +3,12 @@ import "base:mem"
 
 fn grow() -> mem.ArenaError!i32 {
     mut heap = system_allocator()
-    mut buf = try bytebuf_with_capacity(mut heap, 1000)
-    try bytebuf_reserve(mut buf, 1500)
+    mut buf = try byte_builder_with_capacity(mut heap, 1000)
+    try byte_builder_reserve(mut buf, 1500)
     mut rows = try buffer_reserve(i64, mut heap, 10)
     try buffer_grow(mut rows, 200)
     let arena_space = try arena(mut heap, 512)
-    return bytebuf_capacity(buf) as i32
+    return byte_builder_capacity(buf) as i32
 }
 
 fn main() {

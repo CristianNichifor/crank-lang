@@ -5,11 +5,11 @@ borrow owners but may not transfer an owner declared outside the loop. Branches
 join with 'possibly moved'; later use requires a definitely live binding.
 """
 from crank_lang.frontend.error_handlers import diverges
-from crank_lang.frontend.frontend import Diagnostic, Node, Ty, Fault, BUFFER_MUTATION_INTRINSICS, BYTEBUF_MUTATION_INTRINSICS, expression_children, is_host
+from crank_lang.frontend.frontend import Diagnostic, Node, Ty, Fault, BUFFER_MUTATION_INTRINSICS, BYTE_BUILDER_MUTATION_INTRINSICS, expression_children, is_host
 
 def owns(ty, records):
     if ty.name in {"ref", "slice"} or ty.size == "id": return False  # An Id names its element type without holding one.
-    if ty.name in {"buffer", "ByteBuf", "Arena", "NativeAllocator"}: return True
+    if ty.name in {"buffer", "ByteBuilder", "Arena", "NativeAllocator"}: return True
     if ty.elem: return owns(ty.elem,records)
     if ty.name not in records: return False
     # Its own stack: declaration chains nest deeper than the host's calls.
@@ -21,7 +21,7 @@ def owns(ty, records):
             held = field.attrs["type"]
             while held.elem and held.name not in {"ref", "slice", "buffer"} and held.size != "id": held = held.elem
             if held.name in {"ref", "slice"} or held.size == "id": continue
-            if held.name in {"buffer", "ByteBuf", "Arena", "NativeAllocator"}: return True
+            if held.name in {"buffer", "ByteBuilder", "Arena", "NativeAllocator"}: return True
             if held.name in records and held.name not in seen:
                 seen.add(held.name)
                 pending.append(held.name)
@@ -270,13 +270,13 @@ class Ownership:
                     elif p.attrs["mutable"]: self.expr(a.children[0])
                     else: self.operand(a,affine(p.attrs["type"],self.ir.records))
                     self.protected |= self.roots(a)
-            elif name in BUFFER_MUTATION_INTRINSICS | BYTEBUF_MUTATION_INTRINSICS:
+            elif name in BUFFER_MUTATION_INTRINSICS | BYTE_BUILDER_MUTATION_INTRINSICS:
                 place = args[0].children[0]
                 self.expr(place)
                 self.protected |= self.roots(place)
                 for index, operand in enumerate(args[1:], 1):
                     self.expr(operand, consume=(name, index) in {("buffer_push", 1), ("buffer_replace", 2)})
-            elif name == "bytebuf_into_bytes":
+            elif name == "byte_builder_into_bytes":
                 self.expr(args[0], consume=True)
             else:
                 for a in expression_children(n):

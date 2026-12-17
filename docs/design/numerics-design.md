@@ -264,7 +264,7 @@ returns a mask.
 | Group | Calls |
 | --- | --- |
 | Build and access | `simd.splat(T, N, x)`, `simd.from_array(a)`, `simd.to_array(v)`, `simd.extract(v, lane)`, `simd.replace(v, lane, x)`; `lane` is a comptime constant (E386) |
-| Memory | `simd.load(T, N, items: []T, at: usize)`, `simd.store(items: mut []T, at: usize, v)`; any alignment; trap unless `at + N <= items.len`, like `load_le` (SPEC.md:125-126) |
+| Memory | `simd.load(T, N, items: []T, at: usize)`, `simd.store(items: mut []T, at: usize, v)`; any alignment; trap unless `at + N <= items.len`, like `load_little_endian` (SPEC.md:125-126) |
 | Integer lanes | `simd.wrapping_add/sub/mul`, `simd.saturating_add/sub` (8- and 16-bit lanes), `simd.bit_and/or/xor/not`, `simd.shift_left/right(v, count)` with one scalar count that traps unless below the lane width, `simd.min/max` |
 | Float lanes | `simd.add/sub/mul/div`, `simd.sqrt`, `simd.abs`, `simd.min/max` (same definition as `float.min/max`), `simd.select_less(a, b)` = `b < a ? b : a` per lane |
 | Compare and select | `simd.equal`, `simd.less`, `simd.less_equal` give `simd.Mask(T, N)`; `simd.select(mask, a, b)`, `simd.any(mask)`, `simd.all(mask)`, `simd.bitmask(mask) -> u32` |

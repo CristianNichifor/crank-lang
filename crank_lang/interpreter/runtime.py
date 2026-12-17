@@ -200,7 +200,7 @@ class Buffer:
     # Reserved buffers keep capacity in data and own only the initialized prefix.
     element_type: Ty | None = None
     initialized: int = 0
-    # ByteBuf and the Buffer(u8) produced by into_bytes share a slab.
+    # ByteBuilder and the Buffer(u8) produced by into_bytes share a slab.
     prefix_length: int | None = None
     # Interpreter-private logical capacity; None means the physical len(data).
     capacity: int | None = None
@@ -1123,7 +1123,7 @@ class Interpreter:
         if op == "<<": return a << b
         if op == ">>": return a >> b
         raise Fault("R099", f"Unknown operator {op}", n.token)
-    def extend_bytebuf(self, destination, additional, source=None):
+    def extend_byte_builder(self, destination, additional, source=None):
         limit = 64 * 1024 * 1024
         length = len(destination)
         if additional > limit - length:
@@ -1177,20 +1177,20 @@ class Interpreter:
             return result
         return Result(error="allocation failed")
 
-    def allocate_from(self, authority, element, capacity, *, bytebuf=False):
+    def allocate_from(self, authority, element, capacity, *, byte_builder=False):
         arena = authority if isinstance(authority, Arena) else None
         if arena is not None and arena.released: raise ValueError('Released arena authority')
         stride = self.layouts.layout(element, 'native64').size
-        extra = 0 if bytebuf else self.aligned_extra(element)
+        extra = 0 if byte_builder else self.aligned_extra(element)
         if capacity > (64 * 1024 * 1024 - extra) // stride: return Result(error='allocation failed')
         charge = 16 + ((capacity * stride + extra + 15) & ~15)
         if arena is not None and charge > arena.budget - arena.used: return Result(error='allocation failed')
         if arena is None and capacity and not self.heap_fits(capacity * stride + extra): return Result(error='allocation failed')
         try:
             if arena is not None:
-                data = bytearray(capacity) if bytebuf and arena.backing is None else self.region_data(arena, capacity, element, stride)
-            else: data = bytearray(capacity) if bytebuf else [None] * capacity
-            owner = Buffer(data, arena=arena, prefix_length=0) if bytebuf else Buffer(data, arena=arena, element_type=element)
+                data = bytearray(capacity) if byte_builder and arena.backing is None else self.region_data(arena, capacity, element, stride)
+            else: data = bytearray(capacity) if byte_builder else [None] * capacity
+            owner = Buffer(data, arena=arena, prefix_length=0) if byte_builder else Buffer(data, arena=arena, element_type=element)
             result = Result(owner)
         except MemoryError: return Result(error='allocation failed')
         if arena is not None:
@@ -1307,13 +1307,13 @@ class Interpreter:
         name, args = self.checker.call_parts(n)
         if name == "system_allocator": return SystemAllocator()
         if name == "allocator_of": return self.ref(args[0].children[0]).get().arena or SystemAllocator()
-        if name in {"allocator_reserve", "allocator_slab_reserve", "allocator_bytebuf_with_capacity"}:
+        if name in {"allocator_reserve", "allocator_slab_reserve", "allocator_byte_builder_with_capacity"}:
             authority = self.ref(args[0].children[0]).get()
             if not isinstance(authority, (Arena, SystemAllocator)): raise ValueError("Invalid allocator authority")
-            bytebuf = name == "allocator_bytebuf_with_capacity"
-            element = Ty("u8") if bytebuf else self.resolve(n.attrs["resolved"].elem.elem)
-            capacity = self.expr(args[1] if bytebuf else args[2])
-            return self.allocate_from(authority, element, capacity, bytebuf=bytebuf)
+            byte_builder = name == "allocator_byte_builder_with_capacity"
+            element = Ty("u8") if byte_builder else self.resolve(n.attrs["resolved"].elem.elem)
+            capacity = self.expr(args[1] if byte_builder else args[2])
+            return self.allocate_from(authority, element, capacity, byte_builder=byte_builder)
         if name in {"allocator_buffer", "allocator_buffer_fill", "allocator_clone"}:
             authority = self.ref(args[0].children[0]).get()
             if not isinstance(authority, (Arena, SystemAllocator)): raise ValueError("Invalid allocator authority")
@@ -1461,7 +1461,7 @@ class Interpreter:
             return self.identity_counter
         if name == "live_allocations": return self.live
         if name == "__time_monotonic_ns": return self.monotonic_ns()
-        if name == "bytebuf_with_capacity_in":
+        if name == "byte_builder_with_capacity_in":
             arena = self.ref(args[0].children[0]).get()
             if arena.released: raise ValueError("Released arena")
             capacity = self.expr(args[1])
@@ -1480,7 +1480,7 @@ class Interpreter:
             self.live += 1
             self.transfer(buffer, self.resource_scopes[-1])
             return Result(buffer)
-        if name == "bytebuf_with_capacity":
+        if name == "byte_builder_with_capacity":
             capacity = self.expr(args[0])
             if capacity > 64 * 1024 * 1024 or not self.heap_fits(capacity):
                 return Result(error="allocation failed")
@@ -1493,20 +1493,20 @@ class Interpreter:
                 self.live += 1
                 self.heap_take(result.value, capacity)
             return result
-        if name in {"bytebuf_reserve", "bytebuf_append_slice", "bytebuf_clear"}:
+        if name in {"byte_builder_reserve", "byte_builder_append_slice", "byte_builder_clear"}:
             destination = self.ref(args[0].children[0]).get()
-            if name == "bytebuf_clear":
+            if name == "byte_builder_clear":
                 destination.prefix_length = 0
                 return None
             operand = self.expr(args[1])
-            if name == "bytebuf_reserve":
-                return self.extend_bytebuf(destination, operand)
+            if name == "byte_builder_reserve":
+                return self.extend_byte_builder(destination, operand)
             source = view_of(operand)
-            return self.extend_bytebuf(destination, len(source), source)
-        if name in {"bytebuf_len", "bytebuf_capacity"}:
+            return self.extend_byte_builder(destination, len(source), source)
+        if name in {"byte_builder_len", "byte_builder_capacity"}:
             source = self.expr(args[0])
-            return len(source) if name == "bytebuf_len" else len(source.data)
-        if name == "bytebuf_into_bytes":
+            return len(source) if name == "byte_builder_len" else len(source.data)
+        if name == "byte_builder_into_bytes":
             source = self.expr(args[0])
             length = len(source)
             if length or source.arena is not None:
@@ -1685,10 +1685,10 @@ class Interpreter:
             for at in range(start, len(data)):
                 if data[at] == byte: return at
             return len(data)
-        if name in {"load_le", "store_le"}:
-            data = self.expr(args[0] if name == "load_le" else args[0].children[0])
+        if name in {"load_little_endian", "store_little_endian"}:
+            data = self.expr(args[0] if name == "load_little_endian" else args[0].children[0])
             at, *value = [self.expr(arg) for arg in args[2:]]
-            row = INTEGER_TYPES[self.resolve(n.attrs["resolved"] if name == "load_le" else args[3].attrs["resolved"]).name]
+            row = INTEGER_TYPES[self.resolve(n.attrs["resolved"] if name == "load_little_endian" else args[3].attrs["resolved"]).name]
             width = row.bits // 8
             if not 0 <= at <= len(data) - width: raise Fault("R004", f"{width}-byte word is outside its bytes", n.token)
             if not value: return int.from_bytes(bytes(data[at + i] for i in range(width)), "little", signed=row.signed)

@@ -49,9 +49,9 @@ import "base:atomic"
 error Error { include task.Error, include mem.Error, include mem.ArenaError }
 // Both tasks wait at a relaxed barrier, which orders nothing for ThreadSanitizer: the caller
 // cannot run them one after the other before a worker wakes, so the plain writes always overlap.
-fn bump(arrived: ref atomic.Cell(i64), at: usize, n: i64) {
-    atomic.wrapping_add(i64, arrived, 1, atomic.Order.relaxed)
-    while atomic.load(i64, arrived, atomic.Order.relaxed) < 2 {}
+fn bump(arrived: ref atomic.AtomicCell(i64), at: usize, n: i64) {
+    atomic.wrapping_add(i64, arrived, 1, atomic.MemoryOrder.relaxed)
+    while atomic.load(i64, arrived, atomic.MemoryOrder.relaxed) < 2 {}
     for i in 0..n { unsafe { let p = ptr.from_address(i64, at) ptr.write(p, ptr.read(p) + 1) } }
 }
 fn run(ex: task.Executor) -> Error!void {

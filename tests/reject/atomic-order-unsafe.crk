@@ -2,5 +2,5 @@
 import "base:atomic"
 fn main() -> i32 {
     let c = atomic.cell(u64, 1)
-    return atomic.load(u64, c, atomic.Order.acquire) as i32
+    return atomic.load(u64, c, atomic.MemoryOrder.acquire) as i32
 }

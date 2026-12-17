@@ -30,7 +30,7 @@ fn main() {
     assert_eq(tail[0], 169)
     let empty = ""
     assert_eq(view(empty).len, 0)
-    assert_eq(load_le(view("abcd"), u32, 0), 1684234849)
+    assert_eq(load_little_endian(view("abcd"), u32, 0), 1684234849)
     assert(view(s) == view(pick(true)))
     print(view(s).len)
 }

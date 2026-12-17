@@ -23,11 +23,11 @@ PROVIDERS = (
 )
 ARENAS = PROVIDERS[1:]
 REGION = PROVIDERS[2][1]
-ROWS = '''type Table {rows:Buffer(i32), names:Buffer(Buffer(u8)), text:ByteBuf}
+ROWS = '''type Table {rows:Buffer(i32), names:Buffer(Buffer(u8)), text:ByteBuilder}
 fn table(p:mut Allocator)->mem.Error!Table {
     mut names=try buffer_reserve(Buffer(u8),mut p,1) let one=try buffer(u8,mut p,0)
     buffer_push(mut names,move one) catch { fail(mem.Error.OutOfMemory) }
-    return Table{rows:try buffer_fill(mut p,2,20), names:move names, text:try bytebuf_with_capacity(mut p,4)}
+    return Table{rows:try buffer_fill(mut p,2,20), names:move names, text:try byte_builder_with_capacity(mut p,4)}
 }
 '''
 
@@ -67,7 +67,7 @@ class AllocatorOf(unittest.TestCase):
                 self.compare(probe(body + 'assert_eq(total,96) return t.rows[1]+22', ROWS), 42)
 
     def test_an_empty_block_still_names_its_arena(self):
-        for make in ('buffer(u8,mut a,0)', 'buffer_reserve(u8,mut a,0)', 'bytebuf_with_capacity(mut a,0)'):
+        for make in ('buffer(u8,mut a,0)', 'buffer_reserve(u8,mut a,0)', 'byte_builder_with_capacity(mut a,0)'):
             with self.subTest(make=make):
                 self.compare(probe(REGION + f' mut none=try {make} mut space=allocator_of(mut none) '
                                    'let b=try buffer(u8,mut space,32) assert_eq(arena_remaining(mut a),960) return b.len as i32'), 32)
@@ -199,9 +199,9 @@ fn work(set:mut Set)->Error!void {
                 ('mut space=allocator_of(mut fixed)', 'E110', 'immutable'),
                 ('mut space=allocator_of(mut shared)', 'E122', ''),
                 ('mut space=allocator_of(mut shared.rows)', 'E122', ''),
-                ('mut space=allocator_of(mut view)', 'E122', 'Buffer, a ByteBuf or a Slab'),
-                ('mut space=allocator_of(mut t)', 'E122', 'Buffer, a ByteBuf or a Slab'),
-                ('mut space=allocator_of(mut heap)', 'E122', 'Buffer, a ByteBuf or a Slab'),
+                ('mut space=allocator_of(mut view)', 'E122', 'Buffer, a ByteBuilder or a Slab'),
+                ('mut space=allocator_of(mut t)', 'E122', 'Buffer, a ByteBuilder or a Slab'),
+                ('mut space=allocator_of(mut heap)', 'E122', 'Buffer, a ByteBuilder or a Slab'),
                 ('mut space=allocator_of(mut buffer(u8,mut heap,1))', 'E122', 'stable local'),
                 ('mut space=allocator_of()', 'E108', 'one owner')):
             with self.subTest(body=body):

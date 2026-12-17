@@ -61,7 +61,7 @@ backends must declare exactly three initial/maximum pages. Selecting only
 public aggregate export or cross-instance ownership contract.
 
 Fixed-only nested allocation (`fixed-region` group): an embedded source fixture
-combines Map rehash, List(Buffer(u8)), Set, Text and ByteBuf through explicit
+combines Map rehash, List(Buffer(u8)), Set, Text and ByteBuilder through explicit
 allocator authority. Both emitters use `--profile freestanding` without a caller
 memory ceiling. This nested fixture uses Clang without `--release` to bound
 compile cost; it makes no optimized-code claim. The binary must have zero imports,

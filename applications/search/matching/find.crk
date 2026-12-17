@@ -24,7 +24,7 @@ pub fn find(text: []u8, wanted: []u8, from: usize) -> option.Option(usize) {
     let last_pattern = last_byte as u64 * LOW_BITS
     mut at = from
     while text.len - at >= reach + 8 {
-        mut hits = equal_bytes(load_le(text, u64, at), first_pattern) & equal_bytes(load_le(text, u64, at + reach), last_pattern)
+        mut hits = equal_bytes(load_little_endian(text, u64, at), first_pattern) & equal_bytes(load_little_endian(text, u64, at + reach), last_pattern)
         while hits != 0 {
             let start = at + (int.trailing_zeros(hits) >> 3) as usize
             if text[start..start + wanted.len] == wanted { return option.Option.Some(start) }

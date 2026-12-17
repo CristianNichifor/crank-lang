@@ -4,7 +4,7 @@ import "base:atomic"
 
 fn main() -> i32 {
     unsafe {
-        let counter = ptr.from_address(atomic.Cell(u32), 4096)
+        let counter = ptr.from_address(atomic.AtomicCell(u32), 4096)
     }
     return 0
 }
