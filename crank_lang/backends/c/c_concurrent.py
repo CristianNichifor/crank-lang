@@ -106,10 +106,11 @@ def concurrent_arena_runtime(text, memory_limit):
     text = replace_once(name, text, "#define UNI_ARENA_GENERATION_MAX 0x7ffffffU\n",
                         "#ifdef __wasm__\n#define UNI_ARENA_GENERATION_MAX 0x7ffffffU\n#endif\n")
     text = wasm_only(name, text, "typedef struct { unsigned char *backing;", "/* Every arena token is live")
-    text = wasm_only(name, text, unused + "uni_arena_slot *uni_arena_lookup(", "#ifndef UNI_REGION_ONLY\n#ifdef __wasm__\n",
+    inline = "static inline __attribute__((always_inline, unused)) "
+    text = wasm_only(name, text, inline + "uni_arena_slot *uni_arena_lookup(", "#ifndef UNI_REGION_ONLY\n#ifdef __wasm__\n",
                      (RUNTIME / "c_arena_slots_runtime.h").read_text())
     text = wasm_only(name, text, "#ifndef UNI_REGION_ONLY\n" + unused + "uni_u64 uni_arena_create(",
-                     unused + "void *uni_arena_allocate(")
+                     inline + "void *uni_arena_allocate(")
     if memory_limit:
         text = replace_once(name, text, LIMIT_PLAIN, LIMIT_ATOMIC)
         allocated = "    block=malloc((size_t)(16+bytes));\n"

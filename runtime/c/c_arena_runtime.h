@@ -50,11 +50,13 @@ UNI_RUNTIME_STORAGE unsigned char uni_arenas_taken[8];
 #else
 #define UNI_ARENA_CHECK(failed, refusal) do { if (failed) uni_trap(); } while (0)
 #endif
-static __attribute__((unused)) uni_arena_slot *uni_arena_lookup(uni_u64 token) {
-    uni_u32 index=(uni_u32)(token & 15);
-    UNI_ARENA_CHECK(!index || index>8 || token>0x7fffffffULL, return 0);
-    uni_arena_slot *slot=&uni_arenas[index-1];
-    UNI_ARENA_CHECK(!slot->backing || (slot->generation & UNI_ARENA_GENERATION_MAX)!=(uni_u32)(token>>4), return 0);
+/* A generation fits 27 bits, so comparing all of token>>4 with it also refuses
+   a token above 0x7fffffff. */
+static inline __attribute__((always_inline, unused)) uni_arena_slot *uni_arena_lookup(uni_u64 token) {
+    uni_u32 index=(uni_u32)(token & 15)-1;
+    UNI_ARENA_CHECK(index>=8, return 0);
+    uni_arena_slot *slot=&uni_arenas[index];
+    UNI_ARENA_CHECK(!slot->backing || (uni_u64)(slot->generation & UNI_ARENA_GENERATION_MAX)!=(token>>4), return 0);
     return slot;
 }
 #ifndef UNI_REGION_ONLY
@@ -212,7 +214,7 @@ static __attribute__((unused)) uni_u64 uni_arena_from_slice(unsigned char *backi
     }
     return 0;
 }
-static __attribute__((unused)) void *uni_arena_allocate(uni_u64 token, uni_u64 bytes) {
+static inline __attribute__((always_inline, unused)) void *uni_arena_allocate(uni_u64 token, uni_u64 bytes) {
     uni_arena_slot *slot=uni_arena_lookup(token);
     if (!slot || bytes>UNI_ALLOCATION_LIMIT) return 0;
     uni_u64 payload=(bytes+15)&~15ULL;
@@ -227,7 +229,7 @@ static __attribute__((unused)) void *uni_arena_allocate(uni_u64 token, uni_u64 b
 static __attribute__((unused)) uni_u32 uni_allocation_domain(void *original) {
     return original ? (((uni_domain_block *)original)-1)->state>>1 : 0;
 }
-static __attribute__((unused)) void *uni_allocate_from(uni_u64 authority, uni_u64 bytes) {
+static inline __attribute__((always_inline, unused)) void *uni_allocate_from(uni_u64 authority, uni_u64 bytes) {
     if (authority) return uni_arena_allocate(authority,bytes);
 #ifdef UNI_REGION_ONLY
     return 0;
