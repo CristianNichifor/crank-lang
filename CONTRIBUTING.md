@@ -34,6 +34,17 @@ owners or defers; do not write tests that assume recovery after a trap.
 
 See [correctness CI](docs/guides/ci.md) for phase commands, evidence and rerun rules.
 
+Before pushing, run the pull-request gates of CI locally, all at once:
+
+```sh
+python3 scripts/preflight.py                # format, docs examples, units, corpus, Wasmtime, kernel K0, check cache
+python3 scripts/preflight.py --cachegrind   # also the instruction-count gate (needs Valgrind)
+python3 scripts/preflight.py --only units corpus --jobs 8
+```
+
+It aims for 14 busy processes (`--jobs`), writes one log per gate to
+`outputs/preflight/` and lists every gate it did not run. ARM64 runs only in CI.
+
 ## Patches
 
 Keep each commit focused and use Conventional Commit subjects. Describe the
