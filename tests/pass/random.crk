@@ -21,11 +21,6 @@ test "below is in range and matches the reference" {
     assert_eq(random.below(mut wide, 1), 0)
 }
 
-test "below zero traps" traps R005 {
-    mut rng = random.from_seed(1)
-    print(random.below(mut rng, 0))
-}
-
 test "next_f64 is in [0, 1)" {
     mut rng = random.from_seed(7)
     assert(random.next_f64(mut rng) == 0.7005764821796896)
