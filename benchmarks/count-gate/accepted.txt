@@ -3,9 +3,4 @@
 # key without " executed cost" or " executed total"; PERCENT is added to the
 # limit of that one row. Only lines a pull request adds count. Blank lines and
 # lines starting with # are ignored. See docs/guides/ci.md.
-1.5% [programs word-count small direct] +2.35% executed cost; get_or_add returns a mut result, so callers reload, checked-add and store through the pointer per word where map.increment folded it; small-input clang rows fell 14-17%
-0.9% [programs word-count medium clang] +1.77% executed cost; get_or_add returns a mut result, so callers reload, checked-add and store through the pointer per word where map.increment folded it; small-input clang rows fell 14-17%
-0.2% [programs word-count medium direct] +1.05% executed cost; get_or_add returns a mut result, so callers reload, checked-add and store through the pointer per word where map.increment folded it; small-input clang rows fell 14-17%
-1.9% [programs group-by medium native] +2.88% executed total; f18 13975563 checks unsigned subtraction by comparing a < b before it subtracts, which kv (-7.5%) and log-summary (-7.2%) gain from
-1.1% [programs fmt-ints medium clang] +2.01% executed cost; f18 13975563 checks unsigned subtraction by comparing a < b before it subtracts, which kv (-7.5%) and log-summary (-7.2%) gain from
-0.5% [programs fmt-ints small clang] +1.47% executed cost; f18 13975563 checks unsigned subtraction by comparing a < b before it subtracts, which kv (-7.5%) and log-summary (-7.2%) gain from
+# Add lines in the pull request that needs them; clear them after it merges.
