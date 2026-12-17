@@ -279,7 +279,8 @@ class Continue(LoopExit): pass
 CALL_DEPTH = 1000
 # Calls deeper than this continue on a thread with room for CALL_DEPTH.
 SHALLOW_CALLS = 32
-DEEP_STACK_BYTES = 256 * 1024 * 1024
+# Windows takes a thread stack below 256 MiB only (CPython thread_nt.h).
+DEEP_STACK_BYTES = 256 * 1024 * 1024 - (1 << 20 if sys.platform == "win32" else 0)
 DEEP_PYTHON_FRAMES = 200_000
 
 
