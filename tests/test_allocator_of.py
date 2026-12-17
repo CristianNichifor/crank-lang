@@ -163,7 +163,7 @@ fn sum(a:usize, b:usize)->usize { return a+b }
                     'let n=sum(try pushed(mut rows,try copied(mut space,"abc")),try size(mut space))',
                     'let n=sum(try size(mut space),try pushed(mut rows,try buffer(u8,mut heap2,1)))',
                     'let n=try size(mut space)+try pushed(mut rows,try buffer(u8,mut heap2,1))',
-                    'for i in 0..2 { defer drop(mut rows) if i==1 { break } } let c=try buffer(u8,mut space,1)',
+                    'for i in 0..2 { defer cleanup(mut rows) if i==1 { break } } let c=try buffer(u8,mut space,1)',
                     'if try size(mut space)==3 { try buffer.push(mut rows,try copied(mut space,"abc")) let c=try buffer(u8,mut space,1) }'):
                 with self.subTest(provider=kind, change=change):
                     self.refuse(self.ROW + 'fn cleanup(rows:mut Buffer(Buffer(u8))) { let row=buffer.pop(mut rows) catch { return } }\nfn work()->Error!void { mut heap2=system_allocator() ' + make.replace('let ', '')

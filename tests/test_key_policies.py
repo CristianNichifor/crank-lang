@@ -134,7 +134,7 @@ fn main()->Error!void {
         lines=[];Interpreter(ir,lines.append).run('main');self.assertEqual(lines,['42'])
         self.reject("""type A { x:i32 } type B { x:i32 }
 fn h(k:A)->u64{return 1} fn equal(a:A,b:A)->bool{return a.x==b.x}
-keypolicy AP(A){hash:h,equal:eq}
+keypolicy AP(A){hash:h,equal:equal}
 fn main(){key_policy_check(AP,B)}""",'E184')
 
     def test_refused_bucket_push_leaves_the_map_unchanged(self):

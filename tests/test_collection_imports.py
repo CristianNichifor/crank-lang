@@ -116,7 +116,7 @@ class CollectionImportTests(unittest.TestCase):
         self.assertEqual(files, modules.BASE_DIRECTORY_MODULES)
 
     def test_base_membership_hint_names_only_modules_that_exist(self):
-        for name, hint in (('io', 'import "core:io"'), ('nothing', 'it has atomic, c, drop')):
+        for name, hint in (('io', 'import "core:io"'), ('nothing', 'it has atomic, c, cleanup')):
             with self.assertRaises(Fault) as caught:
                 checked(self.write('main.crk', f'import "base:{name}"\nfn main() {{}}\n'))
             self.assertEqual(caught.exception.diagnostic.code, 'E292')
