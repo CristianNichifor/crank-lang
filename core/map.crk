@@ -152,8 +152,15 @@ fn fill_index(comptime V: Type, map: mut Map(V)) {
 
 // An index of that many slots, filled again. Growth and compaction end here.
 fn rebuild_index(comptime V: Type, map: mut Map(V), size: usize) -> Error!void {
-    try buffer_grow(mut map.slots, size)
+    // Emptied first, so a larger index copies none of the old slots; a refused
+    // one gets the old index back from the entries.
+    let old = map.slots.len
     buffer_truncate(mut map.slots, 0)
+    buffer_grow(mut map.slots, size) catch |e| {
+        buffer_extend(mut map.slots, old, 0) catch assert(false)
+        fill_index(mut map)
+        fail e
+    }
     buffer_extend(mut map.slots, size, 0) catch assert(false)
     fill_index(mut map)
 }
