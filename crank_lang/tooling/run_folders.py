@@ -5,7 +5,6 @@ lock on the folder itself that ends with the process. So neither two programs wi
 same file name nor two runs of one program can mix their files. The folder stays after
 a run: the next run of that file reuses its objects.
 """
-import fcntl
 import json
 import os
 import re
@@ -29,6 +28,8 @@ def folder_name(source, kind=""):
 
 def lock(folder, wait=False):
     """The open handle that holds folder, or None when another process holds it."""
+    if os.name == "nt": return _lock_by_file(folder, wait)
+    import fcntl
     while True:
         try: handle = os.open(folder, os.O_RDONLY | os.O_DIRECTORY)
         except FileNotFoundError: return None
@@ -43,6 +44,24 @@ def lock(folder, wait=False):
         except BaseException:
             os.close(handle)
             raise
+        os.close(handle)
+
+
+def _lock_by_file(folder, wait):
+    """lock for Windows, which can neither open nor flock a folder: a lock file in it."""
+    import msvcrt
+    import time
+    while True:
+        try: handle = os.open(Path(folder) / ".lock", os.O_RDWR | os.O_CREAT)
+        except FileNotFoundError: return None
+        try:
+            msvcrt.locking(handle, msvcrt.LK_NBLCK, 1)
+        except OSError:
+            os.close(handle)
+            if not wait: return None
+            time.sleep(0.05)
+            continue
+        if Path(folder).is_dir(): return handle
         os.close(handle)
 
 

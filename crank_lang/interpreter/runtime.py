@@ -298,7 +298,9 @@ class Interpreter:
         import os as host_os
         # Host data for os.args / os.env; embedders may replace both before run().
         self.program_args = ()
-        self.environment = dict(host_os.environb)
+        # Windows has no bytes view of the environment; its names and values are text.
+        self.environment = (dict(host_os.environb) if hasattr(host_os, "environb") else
+                            {host_os.fsencode(name): host_os.fsencode(value) for name, value in host_os.environ.items()})
         self.scopes = [{}]
         self.capabilities = []
         self.type_maps = [{}]
