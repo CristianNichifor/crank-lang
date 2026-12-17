@@ -111,6 +111,27 @@ fn lookup_next(comptime V: Type, map: ref Map(V), tag: u64, key: []u8) -> u64 {
     return 0
 }
 
+// Where a probe for key past its first slot ends: the slot holding key, or the
+// empty one an insert of key would take.
+fn probe_next(comptime V: Type, map: ref Map(V), tag: u64, key: []u8) -> usize {
+    let mask = int.wrapping_sub(map.slots.len, 1)
+    mut at = (tag as usize + 1) & mask
+    while at < map.slots.len {
+        let slot = map.slots[at]
+        if slot == 0 or slot >> 32 == tag and holds(map, slot, key) { return at }
+        at = (at + 1) & mask
+    }
+    return at
+}
+
+// Where a probe for key ends; see probe_next.
+fn probe(comptime V: Type, map: ref Map(V), tag: u64, key: []u8) -> usize {
+    let at = tag as usize & int.wrapping_sub(map.slots.len, 1)
+    let first = map.slots[at]
+    if first == 0 or first >> 32 == tag and holds(map, first, key) { return at }
+    return probe_next(map, tag, key)
+}
+
 // The stored entry's key. The entry must come from this map.
 export fn key_of(comptime V: Type, map: ref Map(V), entry: ref Entry(V)) -> []u8 {
     return map.keys[entry.start as usize..entry.start as usize + entry.len as usize]
@@ -236,12 +257,15 @@ fn append_key(comptime V: Type, map: mut Map(V), key: []u8) -> Error!void {
 // It rebuilds the index, which keeps it out of line (a growth path), so that
 // callers inline only the lookup.
 // Returns the inserted value, so that get_or_add holds nothing across the call.
-fn append(comptime V: Type, map: mut Map(V), tag: u64, key: []u8, value: V) -> Error!mut V {
+// place is the empty slot the missed probe ended on; a rebuilt index moves it.
+fn append(comptime V: Type, map: mut Map(V), tag: u64, key: []u8, value: V, place: usize) -> Error!mut V {
     try utf8.validate(key)
     let count = map.entries.len
     // Positions and key offsets take 32 bits, and the index twice the entries.
     if count >= 2147483648 or key.len > 4294967295 - (map.keys.len - map.dead) { fail Error.MapTooLarge }
+    mut at = place
     if (count + 1) * 2 > map.slots.len {
+        at = tag as usize
         // A fuller index still works while one slot stays empty.
         rebuild_index(mut map, map.slots.len * 2) catch |e| { if count + 1 >= map.slots.len { fail e } }
     }
@@ -255,6 +279,7 @@ fn append(comptime V: Type, map: mut Map(V), tag: u64, key: []u8, value: V) -> E
     mut start: u32 = 0
     if key.len > buffer_capacity(map.keys) - map.keys.len or key.len > 4294967295 - map.keys.len {
         try append_key(mut map, key)
+        at = tag as usize
         if key.len > 0 { start = (map.keys.len - key.len) as u32 }
     } else {
         // The test above keeps the key's end, so its start, within 32 bits.
@@ -267,7 +292,7 @@ fn append(comptime V: Type, map: mut Map(V), tag: u64, key: []u8, value: V) -> E
         fail Error.OutOfMemory
     }
     let mask = map.slots.len - 1
-    mut at = tag as usize & mask
+    at = at & mask
     while map.slots[at] != 0 { at = (at + 1) & mask }
     map.slots[at] = tag << 32 | map.entries.len as u64
     return mut map.entries[count].value
@@ -276,8 +301,9 @@ fn append(comptime V: Type, map: mut Map(V), tag: u64, key: []u8, value: V) -> E
 // Insert only: an existing key is an error and the value is dropped once.
 export fn add(comptime V: Type, map: mut Map(V), key: []u8, value: V) -> Error!void {
     let tag = tag_of(key)
-    if lookup(map, tag, key) != 0 { fail Error.DuplicateKey }
-    let _ = try append(mut map, tag, key, move value)
+    let at = probe(map, tag, key)
+    if map.slots[at] != 0 { fail Error.DuplicateKey }
+    let _ = try append(mut map, tag, key, move value, at)
 }
 
 // Field assignment drops the old value once, after the new one is in hand.
@@ -288,11 +314,20 @@ fn replace_value(comptime V: Type, entry: mut Entry(V), value: V) {
 // Insert or overwrite; an overwritten value is dropped once.
 export fn set(comptime V: Type, map: mut Map(V), key: []u8, value: V) -> Error!void {
     let tag = tag_of(key)
-    let slot = lookup(map, tag, key)
-    if slot == 0 {
-        let _ = try append(mut map, tag, key, move value)
+    let home = tag as usize & int.wrapping_sub(map.slots.len, 1)
+    let first = map.slots[home]
+    if first == 0 {
+        let _ = try append(mut map, tag, key, move value, home)
+    } else if first >> 32 == tag and holds(map, first, key) {
+        replace_value(mut map.entries[position(first)], move value)
     } else {
-        replace_value(mut map.entries[position(slot)], move value)
+        let at = probe_next(map, tag, key)
+        let slot = map.slots[at]
+        if slot == 0 {
+            let _ = try append(mut map, tag, key, move value, at)
+        } else {
+            replace_value(mut map.entries[position(slot)], move value)
+        }
     }
 }
 
@@ -310,7 +345,9 @@ export fn get_or_add(comptime V: Type, map: mut Map(V), key: []u8, value: V) -> 
     if first != 0 and first >> 32 == tag and holds(map, first, key) { return mut map.entries[position(first)].value }
     let slot = lookup_after(map, first, tag, key)
     if slot != 0 { return mut map.entries[position(slot)].value }
-    return try append(mut map, tag, key, move value)
+    // A rare miss past the first slot probes again in append: carrying the slot
+    // out of the probe costs the common hit more than it saves.
+    return try append(mut map, tag, key, move value, tag as usize)
 }
 
 // lookup past a first slot that did not hold key. The probe loop stays a call
