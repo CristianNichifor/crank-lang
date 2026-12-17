@@ -9,20 +9,20 @@ fn round_trip(s: str) -> core_text.Error!usize {
     mut heap = system_allocator()
     mut text = try core_text.from_slice(mut heap, core_text.bytes(s))
     assert(core_text.eq_slice(mut text, core_text.bytes(pick(true))))
-    assert_eq(core_text.hash_unstable(mut text), core_text.hash_bytes_unstable(core_text.bytes(s)))
+    assert_equal(core_text.hash_unstable(mut text), core_text.hash_bytes_unstable(core_text.bytes(s)))
     let owned = core_text.into_bytes(move text)
     return owned.len
 }
 
 fn main() {
     let s = "héllo"
-    assert_eq(core_text.bytes(s).len, 6)
-    assert_eq(core_text.bytes(s)[1], 195)
+    assert_equal(core_text.bytes(s).len, 6)
+    assert_equal(core_text.bytes(s)[1], 195)
     assert(core_text.bytes(s) == view(s))
-    assert_eq(core_text.bytes(pick(false))[1], 98)
-    assert_eq(core_text.bytes("").len, 0)
+    assert_equal(core_text.bytes(pick(false))[1], 98)
+    assert_equal(core_text.bytes("").len, 0)
     let length = round_trip(s) catch 0
-    assert_eq(length, 6)
+    assert_equal(length, 6)
     print(core_text.bytes(s).len)
 }
 

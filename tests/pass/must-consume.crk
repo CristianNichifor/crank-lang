@@ -32,6 +32,6 @@ fn main() -> Error!void {
     try close(move g)
 }
 test "a must-consume value is closed or destroyed on a propagated failure" {
-    assert_eq(use(3) catch -1, 3)
-    assert_eq(use(9) catch -1, -1)
+    assert_equal(use(3) catch -1, 3)
+    assert_equal(use(9) catch -1, -1)
 }

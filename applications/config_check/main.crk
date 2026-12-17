@@ -549,15 +549,15 @@ fn problems_of(text: []u8) -> syntax.Error!usize {
 
 test "a good document has no problems" {
     let count = problems_of("{\"name\": \"a\", \"port\": 1, \"limits\": {\"memory\": 1}}") catch 99
-    assert_eq(count, 0)
-    assert_eq(live_allocations(), 0)
+    assert_equal(count, 0)
+    assert_equal(live_allocations(), 0)
 }
 
 test "each problem is counted and a syntax error ends the check" {
-    assert_eq(problems_of("{}") catch 99, 3)
-    assert_eq(problems_of("{\"name\": 1, \"name\": 2,") catch 99, 3)
-    assert_eq(problems_of("") catch 99, 1)
-    assert_eq(live_allocations(), 0)
+    assert_equal(problems_of("{}") catch 99, 3)
+    assert_equal(problems_of("{\"name\": 1, \"name\": 2,") catch 99, 3)
+    assert_equal(problems_of("") catch 99, 1)
+    assert_equal(live_allocations(), 0)
 }
 
 test "columns count characters and lines count line feeds" {
@@ -566,8 +566,8 @@ test "columns count characters and lines count line feeds" {
         assert(false)
         return
     }
-    assert_eq(found[0].line, 1)
-    assert_eq(found[0].column, 15)
-    assert_eq(found[1].line, 2)
-    assert_eq(found[1].column, 2)
+    assert_equal(found[0].line, 1)
+    assert_equal(found[0].column, 15)
+    assert_equal(found[1].line, 2)
+    assert_equal(found[1].column, 2)
 }

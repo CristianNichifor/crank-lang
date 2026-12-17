@@ -7,25 +7,25 @@ fn parse_valid() -> ParserError!void {
     let source = view(bytes)
     let result = try parse(source)
     assert(result.ok)
-    assert_eq(owned_list.len(result.nodes), 4)
+    assert_equal(owned_list.len(result.nodes), 4)
     let nodes = owned_list.as_slice(result.nodes)
     let edges = owned_list.as_slice(result.edges)
-    assert_eq(nodes[result.root].kind, 1)
-    assert_eq(nodes[result.root].child_count, 1)
+    assert_equal(nodes[result.root].kind, 1)
+    assert_equal(nodes[result.root].child_count, 1)
     let function_index = edges[nodes[result.root].first_child]
     let function = nodes[function_index]
-    assert_eq(function.kind, 2)
-    assert_eq(function.value_code, 0)
-    assert_eq(function.type_code, 1)
-    assert_eq(function.child_count, 1)
+    assert_equal(function.kind, 2)
+    assert_equal(function.value_code, 0)
+    assert_equal(function.type_code, 1)
+    assert_equal(function.child_count, 1)
     let return_index = edges[function.first_child]
     let returned = nodes[return_index]
-    assert_eq(returned.kind, 5)
-    assert_eq(returned.child_count, 1)
+    assert_equal(returned.kind, 5)
+    assert_equal(returned.child_count, 1)
     let literal_index = edges[returned.first_child]
     let literal = nodes[literal_index]
-    assert_eq(literal.kind, 6)
-    assert_eq(literal.token_index, 12)
+    assert_equal(literal.kind, 6)
+    assert_equal(literal.token_index, 12)
 }
 
 fn parse_invalid() -> ParserError!void {
@@ -33,24 +33,24 @@ fn parse_invalid() -> ParserError!void {
     let source = view(bytes)
     let result = try parse(source)
     assert(!result.ok)
-    assert_eq(result.error_code, 2)
+    assert_equal(result.error_code, 2)
     // Error is anchored to the unexpected type token after the parameter name.
     let tokens = try lex(source)
     let token = owned_list.as_slice(tokens)[result.error_token]
-    assert_eq(token.start, 9)
+    assert_equal(token.start, 9)
 }
 
 fn verify_parser() -> ParserError!i32 {
     try parse_valid()
-    assert_eq(live_allocations(), 0)
+    assert_equal(live_allocations(), 0)
     try parse_invalid()
-    assert_eq(live_allocations(), 0)
+    assert_equal(live_allocations(), 0)
     return 0
 }
 
 fn main() -> i32 { return verify_parser() catch -1 }
 
 test "flat parser owns and releases successful and error results" {
-    assert_eq(verify_parser() catch -1, 0)
-    assert_eq(live_allocations(), 0)
+    assert_equal(verify_parser() catch -1, 0)
+    assert_equal(live_allocations(), 0)
 }

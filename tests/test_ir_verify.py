@@ -67,7 +67,7 @@ class IRVerifyTests(unittest.TestCase):
             self.malformed(ir)
 
     def test_owning_iterator_alias_never_acquires_cleanup(self):
-        ir = self.compile('fn use(p:mut Buffer(Buffer(u8))){for mut child in p {assert_eq(child.len,0)}}')
+        ir = self.compile('fn use(p:mut Buffer(Buffer(u8))){for mut child in p {assert_equal(child.len,0)}}')
         loop = ir.functions['use'].children[0]
         identity = loop.attrs['binding']
         loop.attrs['body'].append(Node('drop',loop.token,loop.value,attrs={'binding':identity,'type':ir.binding_info[identity]['type']}))

@@ -59,9 +59,9 @@ fn seen(name: []u8, letter: u8) -> Seen {
 }
 
 test "errors of fail statements" {
-    assert_eq(try number("42"), 42)
-    assert_eq(number("41") catch 1, 1)
-    assert_eq(plain("4x") catch |why| view(error_message(why)).len as u32, 18)
+    assert_equal(try number("42"), 42)
+    assert_equal(number("41") catch 1, 1)
+    assert_equal(plain("4x") catch |why| view(error_message(why)).len as u32, 18)
     try small(5)
     small(6) catch |e| {
         match e { Fault.Limit { print(error_name(e)) } _ { assert(false) } }
@@ -77,8 +77,8 @@ test "byte ranges" {
     mut last: u32 = 0
     let end: u32 = 100
     for c in 'a'..end { last = c }
-    assert_eq(last, 99)
-    for x in [2]u8 { repeat 'x' } { assert_eq(x, 'x') }
+    assert_equal(last, 99)
+    for x in [2]u8 { repeat 'x' } { assert_equal(x, 'x') }
     for i in 0..[3]u8 { repeat 1 }.len { assert(i < 3) }
 }
 
@@ -97,17 +97,17 @@ test "a round that continues still steps" {
             total += try plain("2") + i
         }
     }
-    assert_eq(rounds, 6)
-    assert_eq(total, 9)
-    assert_eq(sum_of([3]str { "10", "x", "8" }), 10)
+    assert_equal(rounds, 6)
+    assert_equal(total, 9)
+    assert_equal(sum_of([3]str { "10", "x", "8" }), 10)
 }
 
 test "endless loops and leaving catches" {
-    assert_eq(try until('c'), 'c')
+    assert_equal(try until('c'), 'c')
     let shown = seen("marks", 'm')
-    assert_eq(shown.name.len + shown.count, 9)
+    assert_equal(shown.name.len + shown.count, 9)
     match shown.marks[0] { Mark.Open {} Mark.Letter(_) { assert(false) } }
-    match shown.marks[3] { Mark.Open { assert(false) } Mark.Letter(byte) { assert_eq(byte, 'm') } }
+    match shown.marks[3] { Mark.Open { assert(false) } Mark.Letter(byte) { assert_equal(byte, 'm') } }
     until('A') catch return
     assert(false)
 }

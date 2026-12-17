@@ -17,7 +17,7 @@ fn expected_limit_error() -> Error!usize { fail Error.InputTooLarge }
 export extern "C" fn length(host: core_host.Host) -> i64 {
     with IO = core_host.stdio(host) {
         let n = read_len()
-        assert_eq(live_allocations(), 0)
+        assert_equal(live_allocations(), 0)
         if n == expected_input_error() { return -1 }
         if n == expected_limit_error() { return -2 }
         return (n catch 0) as i64
@@ -51,10 +51,10 @@ fn formatted() -> Error!void {
     print([0]i32 {}, b, view(b), row, Item.Empty, Item.Value(row))
     print()
 }
-export extern "C" fn format_values() { formatted() catch assert(false) assert_eq(live_allocations(), 0) }
+export extern "C" fn format_values() { formatted() catch assert(false) assert_equal(live_allocations(), 0) }
 fn main(host: core_host.Host) -> Error!void {
     with IO = core_host.stdio(host) { try echo() }
-    assert_eq(live_allocations(), 0)
+    assert_equal(live_allocations(), 0)
 }
 test "format numeric and aggregate values in evaluation order" { format_values() }
 export extern "C" fn split_text(host: core_host.Host) {

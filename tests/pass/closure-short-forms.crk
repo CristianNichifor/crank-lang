@@ -33,12 +33,12 @@ fn show(value: i8) { return print("show", value) }
 test "a literal returns a void call" {
     mut total = 0
     each([3]i8 { -128, 127, 3 }, fn [mut total](x) { return add(mut total, x) })
-    assert_eq(total, 2)
+    assert_equal(total, 2)
 }
 
 test "byte escapes" {
-    assert_eq(count("a\x00b\xc3\xa9", fn (byte) { return byte == '\xc3' or byte == '\x00' }), 2)
-    assert_eq(pick(1, fn (index) {
+    assert_equal(count("a\x00b\xc3\xa9", fn (byte) { return byte == '\xc3' or byte == '\x00' }), 2)
+    assert_equal(pick(1, fn (index) {
                 if index == 1 { return "\xe2\x82\xac" }
                 return ""
         }).len, 3)
@@ -50,9 +50,9 @@ test "a catch block and an open constructor" {
             let value = check(x) catch { return }
             kept += value as i32
     })
-    assert_eq(kept, 9)
+    assert_equal(kept, 9)
     let limit: i16 = 10
-    assert_eq(map([3]i16 { 1, -32768, 20 }, fn [copy limit](x) {
+    assert_equal(map([3]i16 { 1, -32768, 20 }, fn [copy limit](x) {
                 if x > limit { return option.Option.None }
                 return option.Option.Some(x)
         }), -32667)
@@ -61,8 +61,8 @@ test "a catch block and an open constructor" {
 test "integer functions" {
     mut low = 0
     each([2]i8 { -1, 64 }, fn [mut low](x) { low += int.truncate(u16, x as i32) as i32 })
-    assert_eq(low, 65599)
-    assert_eq(pick(513, fn (index) {
+    assert_equal(low, 65599)
+    assert_equal(pick(513, fn (index) {
                 mut word = [2]u8 { 0, 0 }
                 bytes.write_be(u16, mut word, 0, index)
                 if word[0] == 2 and bytes.read_le(u16, word, 0) == 258 { return "both" }

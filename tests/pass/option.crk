@@ -19,8 +19,8 @@ fn lookups() -> map.Error!i32 {
     try map.set(mut table, key(97), 7)
     try map.set(mut table, key(98), 8)
     try map.set(mut table, key(97), 70)
-    assert_eq(describe(find(table, key(97))), 70)
-    assert_eq(describe(find(table, key(99))), -1)
+    assert_equal(describe(find(table, key(97))), 70)
+    assert_equal(describe(find(table, key(99))), -1)
     let hit = find(table, key(98))
     assert(option.is_some(i32, hit))
     assert(option.is_some(find(table, key(99))) == false)
@@ -37,9 +37,9 @@ fn owned() -> map.Error!usize {
 }
 fn probe() -> i32 {
     let found = lookups() catch -100
-    assert_eq(owned() catch 0, 24)
-    assert_eq(live_allocations(), 0)
+    assert_equal(owned() catch 0, 24)
+    assert_equal(live_allocations(), 0)
     return found
 }
 fn main() { print(probe()) }
-test "option lookups and owned payloads" { assert_eq(probe(), 9) }
+test "option lookups and owned payloads" { assert_equal(probe(), 9) }

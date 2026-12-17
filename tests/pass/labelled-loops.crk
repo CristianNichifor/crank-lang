@@ -2,7 +2,7 @@ import "base:iter"
 import "base:mem"
 
 type Ring { data: [8]i32, len: u64 }
-impl iter.Iter for Ring {
+impl iter.Iterable for Ring {
     fn start(self: ref Ring) -> u64 { return 0 }
     fn has_item(self: ref Ring, cursor: u64) -> bool { return cursor < self.len }
     fn item(self: ref Ring, cursor: u64) -> i32 { return self.data[cursor] }

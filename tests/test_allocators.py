@@ -18,17 +18,17 @@ class AllocatorTests(unittest.TestCase):
     def test_one_forwarded_helper_accepts_three_providers(self):
         extra='''fn storage(comptime T:Type,p:mut Allocator,n:usize)->Error!Buffer(T) {return try buffer.reserve(T,mut p,n)}
         fn use(p:mut Allocator)->Error!i32 {
-            mut b=try storage(u8,mut p,0) assert_eq(buffer.capacity(b),0)
+            mut b=try storage(u8,mut p,0) assert_equal(buffer.capacity(b),0)
             try buffer.grow(mut b,1) try buffer.push(mut b,43 as u8)
             return (try buffer.pop(mut b)) as i32
         }'''
         self.compare(probe(f'''
-            mut heap=system_allocator() assert_eq(live_allocations(),0)
-            assert_eq(try use(mut heap),43) assert_eq(live_allocations(),0)
-            mut arena=try arena(mut heap,256) assert_eq(try use(mut arena),43)
-            assert_eq(arena_remaining(mut arena),208)
+            mut heap=system_allocator() assert_equal(live_allocations(),0)
+            assert_equal(try use(mut heap),43) assert_equal(live_allocations(),0)
+            mut arena=try arena(mut heap,256) assert_equal(try use(mut arena),43)
+            assert_equal(arena_remaining(mut arena),208)
             mut raw={backing(128)} mut fixed=try arena_from_slice(mut raw)
-            assert_eq(try use(mut fixed),43) assert_eq(arena_remaining(mut fixed),80)
+            assert_equal(try use(mut fixed),43) assert_equal(arena_remaining(mut fixed),80)
             {canaries(128,48)} return 43''',extra),43)
 
     def test_reserve_returned_from_the_caller_result(self):
@@ -44,7 +44,7 @@ class AllocatorTests(unittest.TestCase):
             return move b
         }
         fn full(p:mut Allocator)->Error!i32 {
-            mut b=try filled(mut p,3,0) assert_eq(b.len,3)
+            mut b=try filled(mut p,3,0) assert_equal(b.len,3)
             return (try buffer.pop(mut b)) as i32
         }
         fn overflow(p:mut Allocator)->Error!i32 {
@@ -56,9 +56,9 @@ class AllocatorTests(unittest.TestCase):
         }'''
         self.compare(probe('''
             mut heap=system_allocator()
-            assert_eq(try full(mut heap),7) assert_eq(live_allocations(),0)
-            assert_eq(try overflow(mut heap),0) assert_eq(live_allocations(),0)
-            mut a=try arena(mut heap,128) assert_eq(try full(mut a),7)
+            assert_equal(try full(mut heap),7) assert_equal(live_allocations(),0)
+            assert_equal(try overflow(mut heap),0) assert_equal(live_allocations(),0)
+            mut a=try arena(mut heap,128) assert_equal(try full(mut a),7)
             return 31''',extra),31)
 
     def test_byte_builder_empty_transfer_and_origin_growth(self):
@@ -67,14 +67,14 @@ class AllocatorTests(unittest.TestCase):
         }
         fn change(other:mut Allocator,b:mut Buffer(u8))->Error!void {
             let temporary=try buffer.reserve(u8,mut other,0)
-            assert_eq(buffer.capacity(temporary),0) try buffer.grow(mut b,1) return
+            assert_equal(buffer.capacity(temporary),0) try buffer.grow(mut b,1) return
         }'''
         self.compare(probe('''
-            mut heap=system_allocator() let ordinary=try empty(mut heap) assert_eq(ordinary.len,0)
-            assert_eq(live_allocations(),0) mut first=try arena(mut heap,128) mut second=try arena(mut heap,128)
-            mut b=try empty(mut first) assert_eq(arena_remaining(mut first),112)
-            try change(mut second,mut b) assert_eq(buffer.capacity(b),1)
-            assert_eq(arena_remaining(mut first),80) assert_eq(arena_remaining(mut second),112)
+            mut heap=system_allocator() let ordinary=try empty(mut heap) assert_equal(ordinary.len,0)
+            assert_equal(live_allocations(),0) mut first=try arena(mut heap,128) mut second=try arena(mut heap,128)
+            mut b=try empty(mut first) assert_equal(arena_remaining(mut first),112)
+            try change(mut second,mut b) assert_equal(buffer.capacity(b),1)
+            assert_equal(arena_remaining(mut first),80) assert_equal(arena_remaining(mut second),112)
             return 17''',extra),17)
 
     def test_recursive_forwarding_and_system_owner_escape(self):
@@ -83,9 +83,9 @@ class AllocatorTests(unittest.TestCase):
         }
         fn right(p:mut Allocator,n:i32)->Error!Buffer(u8) {return left(mut p,n)}
         fn owned()->Error!Buffer(u8) {mut heap=system_allocator() return left(mut heap,3)}'''
-        source=probe('''let value=try owned() assert_eq(buffer.capacity(value),1)
+        source=probe('''let value=try owned() assert_equal(buffer.capacity(value),1)
             mut heap=system_allocator() mut a=try arena(mut heap,128) let rooted=try left(mut a,3)
-            assert_eq(buffer.capacity(rooted),1) assert_eq(arena_remaining(mut a),96) return 23''',extra)
+            assert_equal(buffer.capacity(rooted),1) assert_equal(arena_remaining(mut a),96) return 23''',extra)
         self.compare(source,23)
         ir=self.compile(source)
         self.assertIn({'kind':'allocator','index':0},ir.functions['left'].attrs['allocator_effects']['allocates_from'])
@@ -112,8 +112,8 @@ class AllocatorTests(unittest.TestCase):
     def test_fixed_only_authority_freestanding_and_system_rejection(self):
         extra='fn allocate(p:mut Allocator)->Error!Buffer(u8) {return try buffer.reserve(u8,mut p,1)}'
         source=probe(f'''mut raw={backing(64)} mut a=try arena_from_slice(mut raw)
-            let b=try allocate(mut a) assert_eq(buffer.capacity(b),1)
-            assert_eq(arena_remaining(mut a),32)
+            let b=try allocate(mut a) assert_equal(buffer.capacity(b),1)
+            assert_equal(arena_remaining(mut a),32)
             {canaries(64,32)} return 29''',extra)
         ir=self.compile(source)
         with tempfile.TemporaryDirectory() as temporary:
@@ -153,13 +153,13 @@ class AllocatorTests(unittest.TestCase):
             }}\n'''
         self.compare(probe(f'''
             mut heap=system_allocator() mut host=try arena(mut heap,256)
-            let a=try fixed_list(mut host) assert_eq(a[0],7 as u8)
-            let b=try fixed_map(mut host) assert_eq(b[0],7 as u8)
-            assert_eq(arena_remaining(mut host),192)
+            let a=try fixed_list(mut host) assert_equal(a[0],7 as u8)
+            let b=try fixed_map(mut host) assert_equal(b[0],7 as u8)
+            assert_equal(arena_remaining(mut host),192)
             mut raw={backing(128)} mut fixed=try arena_from_slice(mut raw)
-            let c=try hosted_list(mut fixed) assert_eq(c[0],7 as u8)
-            let d=try hosted_map(mut fixed) assert_eq(d[0],7 as u8)
-            assert_eq(arena_remaining(mut fixed),64)
+            let c=try hosted_list(mut fixed) assert_equal(c[0],7 as u8)
+            let d=try hosted_map(mut fixed) assert_equal(d[0],7 as u8)
+            assert_equal(arena_remaining(mut fixed),64)
             {canaries(128,64)} return 61''',extra,errors=', include map.Error'),61)
 
     def test_fixed_oom_preserves_stored_child_and_releases_offered_owner(self):
@@ -175,17 +175,17 @@ class AllocatorTests(unittest.TestCase):
             mut full=[4]u8{{97,99,100,101}}
             for i in 0..4 {{try map.add(Buffer(u8),mut m,full[i..i+1],try buffer.fill(mut heap, 1,7 as u8))}}
             let filler=try buffer.reserve(u8,mut fixed,160)
-            assert_eq(buffer.capacity(filler),160)
-            assert_eq(arena_remaining(mut fixed),16)
+            assert_equal(buffer.capacity(filler),160)
+            assert_equal(arena_remaining(mut fixed),16)
             let before=live_allocations()
             let offered=try buffer.fill(mut heap, 1,9 as u8)
             assert(insert(mut fixed,mut m,move offered)==oom())
-            assert_eq(live_allocations(),before)
-            assert_eq(map.len(Buffer(u8),m),4)
+            assert_equal(live_allocations(),before)
+            assert_equal(map.len(Buffer(u8),m),4)
             let existing=try map.take(Buffer(u8),mut m,[1]u8{{97}})
-            assert_eq(map.len(Buffer(u8),m),3) assert_eq(existing[0],7 as u8)
-            assert_eq(live_allocations(),0)
-            assert_eq(arena_remaining(mut fixed),16)
+            assert_equal(map.len(Buffer(u8),m),3) assert_equal(existing[0],7 as u8)
+            assert_equal(live_allocations(),0)
+            assert_equal(arena_remaining(mut fixed),16)
             {canaries(512,496)} return 67''',extra,errors=', include map.Error'),67)
 
     # Four 4-byte keys fill the 16-byte key slab, and nothing is left to grow it.
@@ -206,7 +206,7 @@ class AllocatorTests(unittest.TestCase):
         }
         fn refused(m:mut map.Map(i32))->map.Error!void {
             assert(holds(mut m,"aaaabbbbccccdddd",0))
-            assert_eq(try map.take(mut m,"aaaa"),0)
+            assert_equal(try map.take(mut m,"aaaa"),0)
             // The four removed bytes are not enough for eight, and are for four.
             assert(map.add(mut m,"too long",9)==oom())
             assert(!map.contains(mut m,"too long") and !map.contains(mut m,"aaaa"))
@@ -214,11 +214,11 @@ class AllocatorTests(unittest.TestCase):
             try map.add(mut m,"eeee",4)
             assert(holds(mut m,"bbbbccccddddeeee",1))
             // Less than half of the slab is removed, so only the refused growth compacts.
-            assert_eq(try map.take(mut m,"cccc"),2)
+            assert_equal(try map.take(mut m,"cccc"),2)
             try map.add(mut m,"ffff",2)
             assert(holds(mut m,"bbbbffffddddeeee",1))
             // The second refusal finds no removed byte left.
-            assert_eq(try map.take(mut m,"eeee"),4)
+            assert_equal(try map.take(mut m,"eeee"),4)
             for _round in 0..2 {
                 assert(map.add(mut m,"fiver",9)==oom())
                 assert(holds(mut m,"bbbbffffdddd",1))
@@ -237,7 +237,7 @@ class AllocatorTests(unittest.TestCase):
                     try fill(mut m,"aaaabbbbccccdddd")
                     let rest=arena_remaining(mut a)-16
                     let filler=try buffer.reserve(u8,mut a,rest)
-                    assert_eq(arena_remaining(mut a),0)
+                    assert_equal(arena_remaining(mut a),0)
                     try refused(mut m)
                     return 71''',self.FULL_KEYS,errors=', include map.Error'),71)
 

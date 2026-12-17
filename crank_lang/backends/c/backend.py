@@ -2178,7 +2178,7 @@ class CBackend(NativeBoundsFacts):
             self.line(f"__builtin_memcpy(&{word}, ({source}).data + {at}, {width});")
             self.little_endian(word, ty)
             return word
-        if name in {"print", "assert", "assert_eq", "fail", "sqrt"}:
+        if name in {"print", "assert", "assert_equal", "fail", "sqrt"}:
             values = self.eager(args)
             if name == "print":
                 if self.concurrent: self.line("UNI_PRINT_LOCK();")
@@ -2188,7 +2188,7 @@ class CBackend(NativeBoundsFacts):
                 self.line(f"uni_write({self.text(chr(10))});")
                 if self.concurrent: self.line("UNI_PRINT_UNLOCK();")
                 return "0"
-            if name in {"assert", "assert_eq"}:
+            if name in {"assert", "assert_equal"}:
                 cond = values[0] if name == "assert" else self.equal_values(values[0],self.ty(args[0]),values[1],self.ty(args[1]))
                 self.line(f"if (!({cond})) {self.trap('R010', 'Assertion failed')};")
                 return "0"

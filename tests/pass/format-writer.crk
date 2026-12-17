@@ -105,23 +105,23 @@ fn overflow(scratch: mut []u8) -> Error!usize {
     mut w = format.Writer {out: scratch, used: 0}
     try format.bytes(mut w, [3]u8 {97, 98, 99})
     assert((fits_u64(mut w, 123456) catch false) == false)
-    assert_eq(w.used, 3)
+    assert_equal(w.used, 3)
     assert((fits_padded(mut w, 7, 5) catch false) == false)
-    assert_eq(w.used, 3)
+    assert_equal(w.used, 3)
     assert((fits_scalar(mut w, 128512) catch false) == false)
     assert((fits_scalar(mut w, 55296) catch false) == false)
     assert((fits_fill(mut w, 200) catch false) == false)
-    assert_eq(w.used, 3)
+    assert_equal(w.used, 3)
     try format.decimal_u64(mut w, 12)
-    assert_eq(w.used, 5)
+    assert_equal(w.used, 5)
     assert((fits_byte(mut w, 33) catch false) == false)
-    assert_eq(w.used, 5)
+    assert_equal(w.used, 5)
     return w.used
 }
 
 fn overflow_keeps_accepted() -> Error!i32 {
     mut small = [5]u8 { repeat 0 }
-    assert_eq(try overflow(mut small), 5)
+    assert_equal(try overflow(mut small), 5)
     assert(same(small, 5, [5]u8 {97, 98, 99, 49, 50}))
     return 5
 }
@@ -131,7 +131,7 @@ fn fill_and_drain(scratch: mut []u8, target: mut ByteBuilder, round: u64) -> Err
     try format.decimal_u64(mut w, round)
     try format.byte(mut w, 10)
     try format.drain_to_byte_builder(mut w, mut target)
-    assert_eq(w.used, 0)
+    assert_equal(w.used, 0)
 }
 
 // "0\n1\n...\n11\n" through an 8-byte scratch drained after each line.
@@ -146,10 +146,10 @@ fn drained_total() -> Error!usize {
     }
     let total = byte_builder.len(mut target)
     let data = byte_builder.into_bytes(move target)
-    assert_eq(data[18], 57)
-    assert_eq(data[19], 10)
-    assert_eq(data[20], 49)
-    assert_eq(data[21], 48)
+    assert_equal(data[18], 57)
+    assert_equal(data[19], 10)
+    assert_equal(data[20], 49)
+    assert_equal(data[21], 48)
     return total
 }
 
@@ -160,7 +160,7 @@ fn main() {
     print(drained_total() catch 0)
 }
 
-test "every writer call writes its exact bytes" { assert_eq(mixed_matches() catch 0, 72) }
-test "padding counts scalars and aligns" { assert_eq(padding_matches() catch 0, 47) }
-test "a failed write leaves the accepted bytes" { assert_eq(overflow_keeps_accepted() catch 0, 5) }
-test "drain appends the scratch to a ByteBuilder" { assert_eq(drained_total() catch 0, 26) }
+test "every writer call writes its exact bytes" { assert_equal(mixed_matches() catch 0, 72) }
+test "padding counts scalars and aligns" { assert_equal(padding_matches() catch 0, 47) }
+test "a failed write leaves the accepted bytes" { assert_equal(overflow_keeps_accepted() catch 0, 5) }
+test "drain appends the scratch to a ByteBuilder" { assert_equal(drained_total() catch 0, 26) }

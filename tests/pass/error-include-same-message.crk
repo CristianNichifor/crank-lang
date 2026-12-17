@@ -34,10 +34,10 @@ fn kind(e: StreamError) -> i32 {
 }
 
 test "variants with one message stay distinct" {
-    assert_eq(copy(1) catch |e| -kind(e), -1)
-    assert_eq(copy(2) catch |e| -kind(e), -3)
-    assert_eq(copy(3) catch |e| -kind(e), -4)
-    assert_eq(copy(4) catch |e| -kind(e), 8)
+    assert_equal(copy(1) catch |e| -kind(e), -1)
+    assert_equal(copy(2) catch |e| -kind(e), -3)
+    assert_equal(copy(3) catch |e| -kind(e), -4)
+    assert_equal(copy(4) catch |e| -kind(e), 8)
 }
 
 fn main() {

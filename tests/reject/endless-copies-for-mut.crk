@@ -2,7 +2,7 @@
 // The checker copies a function with a for mut, not the lowering.
 import "base:iter"
 import "core:map"
-fn f(comptime T: Type, c: mut T, n: usize) -> usize where T: iter.IterMut {
+fn f(comptime T: Type, c: mut T, n: usize) -> usize where T: iter.MutableIterable {
     mut heap = system_allocator()
     for mut x in c { }
     if n == 0 { return 0 }

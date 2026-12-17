@@ -63,34 +63,34 @@ fn second() -> mem.ArenaError!u8 {
 
 test "text constants" {
     assert(NAME == "port")
-    assert_eq(RAW.len, 3)
-    assert_eq(VIEWS[1][2], 119)
+    assert_equal(RAW.len, 3)
+    assert_equal(VIEWS[1][2], 119)
     assert(NAMES[1] == NAME)
 }
 
 test "rows are read in place and copied out" {
-    assert_eq(limit(FIELDS[0]), 65535)
+    assert_equal(limit(FIELDS[0]), 65535)
     assert(FIRST == FIELDS[0] and FIELDS[1] != FIELDS[2])
     mut copy = FIELDS[0]
     copy.low = 77
     copy.flags[1] = true
-    assert_eq(FIELDS[0].low, 1)
+    assert_equal(FIELDS[0].low, 1)
     assert(!FIELDS[0].flags[1])
     mut grid = GRID
     grid[1][2] = 5
-    assert_eq(GRID[1][2], -6)
-    assert_eq(shadow(4), 5)
+    assert_equal(GRID[1][2], -6)
+    assert_equal(shadow(4), 5)
 }
 
 test "views of constants outlive every function" {
-    assert_eq(word(1).len, 5)
-    assert_eq(pick(0).text[2], 101)
-    assert_eq(digits(1)[1], 4)
+    assert_equal(word(1).len, 5)
+    assert_equal(pick(0).text[2], 101)
+    assert_equal(digits(1)[1], 4)
     let local = [2]u8 { 8, 9 }
     mut holder = Holder { word: Word { text: local[0..], digits: local }, count: 1 }
     reset(mut holder)
-    assert_eq(holder.word.text[0], 116)
-    assert_eq(second() catch 0, 114)
+    assert_equal(holder.word.text[0], 116)
+    assert_equal(second() catch 0, 114)
 }
 
 fn main() {

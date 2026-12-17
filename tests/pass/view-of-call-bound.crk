@@ -35,22 +35,22 @@ fn buffer_of(name: str) -> Full!Buffer(str) {
 
 test "bound, returned and kept" {
     let want = view(word())
-    assert_eq(want, "abc")
-    assert_eq(local(), "abc")
-    assert_eq(bytes_of(word()), "abc")
-    assert_eq(view(same(str, "gen")), "gen")
+    assert_equal(want, "abc")
+    assert_equal(local(), "abc")
+    assert_equal(bytes_of(word()), "abc")
+    assert_equal(view(same(str, "gen")), "gen")
     let kept = line(4)
-    assert_eq(kept.text, "abc")
-    assert_eq(Line { text: view(word()), number: 1 }.text.len, 3)
+    assert_equal(kept.text, "abc")
+    assert_equal(Line { text: view(word()), number: 1 }.text.len, 3)
 }
 
 test "longer than the owner of the str" {
-    assert_eq(from_buffer(), "first")
+    assert_equal(from_buffer(), "first")
     let words = [2]str { "ab", "cd" }
     mut last = Line { text: "", number: 0 }
     for each in words { last = Line { text: view(each), number: last.number + 1 } }
-    assert_eq(last.text, "cd")
-    assert_eq(last.number, 2)
+    assert_equal(last.text, "cd")
+    assert_equal(last.number, 2)
 }
 
 fn main() {

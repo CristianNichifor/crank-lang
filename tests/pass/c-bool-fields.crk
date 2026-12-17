@@ -100,5 +100,5 @@ test "bool fields of a C record" {
     set_all(mut rows[0..])
     assert(rows[0].a and rows[0].c.k)
     let on = [1]R { make(true) }
-    assert_eq(ways(on[0..]), 28671)
+    assert_equal(ways(on[0..]), 28671)
 }

@@ -25,7 +25,7 @@ test "a good line gives its service, level and duration" {
     }
     assert(found.service == "billing")
     assert(found.failed)
-    assert_eq(found.millis, 124)
+    assert_equal(found.millis, 124)
 }
 
 test "a bad line names its reason" {
@@ -73,7 +73,7 @@ fn expect(text: []u8, step: usize, capacity: usize, want: []u8) -> Failure!void 
         }
     }
     let got = byte_builder.into_bytes(move seen)
-    assert_eq(view(got), want)
+    assert_equal(view(got), want)
 }
 
 fn cut_anywhere() -> Failure!void {
@@ -87,6 +87,6 @@ fn cut_anywhere() -> Failure!void {
 
 test "a line may be cut anywhere and a long one is skipped" {
     cut_anywhere() catch assert(false)
-    assert_eq(live_allocations(), 0)
+    assert_equal(live_allocations(), 0)
 }
 fn main() {}

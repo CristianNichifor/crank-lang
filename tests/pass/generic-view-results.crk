@@ -102,5 +102,5 @@ fn main() {
     shown("a=1,bc", "d")
     shown("", "d")
     print(grown() catch 0)
-    assert_eq(live_allocations(), 0)
+    assert_equal(live_allocations(), 0)
 }

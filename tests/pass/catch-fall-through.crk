@@ -88,32 +88,32 @@ fn consumed_after(n: i32) -> i32 {
 test "the program goes on after a handled failure" {
     mut log = 0
     save(1) catch |e| { log += error_message(e).len as i32 }
-    assert_eq(log, 0)
+    assert_equal(log, 0)
     save(0) catch |e| { log += error_message(e).len as i32 }
-    assert_eq(log, 9)
+    assert_equal(log, 9)
     save(0) catch |_| { }
     check(0) catch |e| {
-        assert_eq(error_message(e), "zero")
+        assert_equal(error_message(e), "zero")
         log = 1
     }
-    assert_eq(log, 1)
+    assert_equal(log, 1)
 }
 
 test "as the last statement of a function" {
     mut log = 0
     last(mut log, 0) catch assert(false)
     last(mut log, 1) catch assert(false)
-    assert_eq(log, 4)
+    assert_equal(log, 4)
     last_typed(mut log, 0) catch assert(false)
-    assert_eq(log, 5)
+    assert_equal(log, 5)
     last_typed(mut log, -1) catch |e| {
-        assert_eq(error_name(e), "SaveError.Closed")
+        assert_equal(error_name(e), "SaveError.Closed")
         log += 10
     }
-    assert_eq(log, 15)
+    assert_equal(log, 15)
     plain(mut log, 0)
     plain(mut log, 3)
-    assert_eq(log, 16)
+    assert_equal(log, 16)
 }
 
 test "inside loops and other handlers" {
@@ -126,7 +126,7 @@ test "inside loops and other handlers" {
         }
         seen += 100
     }
-    assert_eq(seen, 422)
+    assert_equal(seen, 422)
     while true {
         save(0) catch |e| {
             match e {
@@ -136,15 +136,15 @@ test "inside loops and other handlers" {
         }
         break
     }
-    assert_eq(seen, 0)
+    assert_equal(seen, 0)
 }
 
 test "owners on the path that falls through" {
-    assert_eq(moved_in_handler(1), 1)
-    assert_eq(moved_in_handler(0), 6)
-    assert_eq(consumed_after(1), 1)
-    assert_eq(consumed_after(0), 10)
-    assert_eq(live_allocations(), 0)
+    assert_equal(moved_in_handler(1), 1)
+    assert_equal(moved_in_handler(0), 6)
+    assert_equal(consumed_after(1), 1)
+    assert_equal(consumed_after(0), 10)
+    assert_equal(live_allocations(), 0)
 }
 
 fn main() {

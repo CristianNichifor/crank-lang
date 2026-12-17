@@ -98,7 +98,7 @@ class NativeProviderFrontendTests(unittest.TestCase):
     def test_authority_escape_forms_are_rejected(self):
         bodies = [
             'let copy=a return', 'let copy=move a return', 'let alias=mut a return',
-            'let n=a as u64 return', 'assert_eq(a,a) return', 'arena_reset(mut a) return',
+            'let n=a as u64 return', 'assert_equal(a,a) return', 'arena_reset(mut a) return',
             'defer borrow(mut a) return', 'let b=try buffer.reserve(u8,mut a,1) defer print(b.len) return',
         ]
         for body in bodies:

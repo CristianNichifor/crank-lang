@@ -18,7 +18,7 @@ pub trait Area { fn area(self: ref Self) -> i32 }
 impl Area for Size { fn area(self: ref Size) -> i32 { return self.width * 2 } }
 pub const SIZES: [2]Size = [2]Size { Size { width: 4, height: 1 }, Size { width: 5, height: 2 } }
 pub type Three(comptime T: Type) { items: [3]T }
-impl(comptime T: Type) iter.IterMut for Three(T) {
+impl(comptime T: Type) iter.MutableIterable for Three(T) {
     fn start(self: ref Three(T)) -> usize { return 0 }
     fn has_item(self: ref Three(T), cursor: usize) -> bool { return cursor < 3 }
     fn item(self: mut Three(T), cursor: usize) -> mut T { return mut self.items[cursor] }

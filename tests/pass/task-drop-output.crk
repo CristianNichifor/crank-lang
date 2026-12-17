@@ -119,6 +119,6 @@ fn main(host: Host) {
 
 test "the results do not depend on the pool" (host: Host) {
     let executor = task.parallel(host)
-    assert_eq(locals(executor) catch -1, 14745)
-    assert_eq(mixed(executor) catch -1, 11745)
+    assert_equal(locals(executor) catch -1, 14745)
+    assert_equal(mixed(executor) catch -1, 11745)
 }

@@ -53,9 +53,9 @@ fn main() {
     print(swapped() catch 50)
 }
 test "a value returned from a fallible function is destroyed once, by its receiver" {
-    assert_eq(plain(1) catch 50, 1)
-    assert_eq(plain(-1) catch 60, 60)
-    assert_eq(typed(2) catch 50, 2)
-    assert_eq(typed(-2) catch 60, 60)
-    assert_eq(swapped() catch 50, 8)
+    assert_equal(plain(1) catch 50, 1)
+    assert_equal(plain(-1) catch 60, 60)
+    assert_equal(typed(2) catch 50, 2)
+    assert_equal(typed(-2) catch 60, 60)
+    assert_equal(swapped() catch 50, 8)
 }

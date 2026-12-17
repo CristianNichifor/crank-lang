@@ -210,7 +210,7 @@ symbols remain unchanged. The reserved-prefix rule is a compatibility restrictio
 | `g(mut x.f)`, call-scoped `mut x[i].f`, `match borrow x.f`, `for v in x.f`, and buffer or ByteBuilder intrinsics on `x.f` | reject |
 | Deferred calls naming `x.f` | reject at registration, using the same rule |
 | A record literal `T {...}` for a type with any private field (a controlled constructor) | reject, even when every field is supplied |
-| Structural `==`, `assert_eq` and `print` of a type that reaches a private field | reject. Otherwise they leak or compare hidden state. |
+| Structural `==`, `assert_equal` and `print` of a type that reaches a private field | reject. Otherwise they leak or compare hidden state. |
 | Whole-value copy or move, passing by value, returning, storing in aggregates and storage, `match borrow` of the whole value, and automatic cleanup | allowed |
 | UFCS `x.f()`, which is a call to a function named `f` and not a field access | unaffected |
 

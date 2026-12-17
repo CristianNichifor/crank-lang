@@ -16,7 +16,7 @@ fn verify() -> mem.Error!i32 {
     mut originals = try buffer.fill(mut heap, 2, b)
     mut clone_values = try clone(mut heap, originals)
     clone_values[1].first = 88
-    assert_eq(originals[1].first, 9)
+    assert_equal(originals[1].first, 9)
     let msg = Message(Nest(u8)).Value(data)
     match msg {
         Message(Nest(u8)).End { return -1 }
@@ -30,6 +30,6 @@ fn main() {
     print(Plain {first: 5})
 }
 test "nested substitution preserves value semantics and checked fields" {
-    assert_eq(verify() catch -3, 12)
-    assert_eq(live_allocations(), 0)
+    assert_equal(verify() catch -3, 12)
+    assert_equal(live_allocations(), 0)
 }

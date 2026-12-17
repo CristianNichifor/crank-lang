@@ -62,12 +62,12 @@ class OwningBufferTests(unittest.TestCase):
             fn reserve(n: usize) -> Error!i32 {
                 mut heap = system_allocator()
                 let b = try buffer.reserve(Item, mut heap, n)
-                assert_eq(b.len, 0)
+                assert_equal(b.len, 0)
                 return (live_allocations() + b.len) as i32
             }
             export extern "C" fn probe(n: usize) -> i32 {
                 let result = reserve(n) catch -1
-                assert_eq(live_allocations(), 0)
+                assert_equal(live_allocations(), 0)
                 return result
             }
         """)
@@ -96,15 +96,15 @@ class OwningBufferTests(unittest.TestCase):
                 try insert(mut rows, n)
                 let result = insert(mut rows, n)
                 let len = rows.len
-                assert_eq(live_allocations(), 1 + len)
-                assert_eq(rows[0].bytes[0], 17)
+                assert_equal(live_allocations(), 1 + len)
+                assert_equal(rows[0].bytes[0], 17)
                 if len == 1 { assert(result == oom()) }
                 return len as i32
             }
             fn oom() -> Error!void { fail Error.OutOfMemory }
             export extern "C" fn probe(cap: usize, n: usize) -> i32 {
                 let value = work(cap, n) catch -1
-                assert_eq(live_allocations(), 0)
+                assert_equal(live_allocations(), 0)
                 return value
             }
         """)
@@ -136,8 +136,8 @@ class OwningBufferTests(unittest.TestCase):
                 try buffer.push(mut rows, Item {bytes: move bytes})
                 let failed = buffer.grow(mut rows, 2400)
                 assert(failed == oom())
-                assert_eq(rows.len, 1)
-                assert_eq(live_allocations(), 2)
+                assert_equal(rows.len, 1)
+                assert_equal(live_allocations(), 2)
                 try buffer.grow(mut rows, 2000)
                 try buffer.push(mut rows, Item {bytes: try buffer(u8, mut heap, 0)})
                 try buffer.pop(mut rows)
@@ -146,7 +146,7 @@ class OwningBufferTests(unittest.TestCase):
             }
             export extern "C" fn probe() -> i32 {
                 let value = work() catch -1
-                assert_eq(live_allocations(), 0)
+                assert_equal(live_allocations(), 0)
                 return value
             }
             fn fresh() -> Error!i32 {
@@ -158,7 +158,7 @@ class OwningBufferTests(unittest.TestCase):
             }
             export extern "C" fn recovery() -> i32 {
                 let value = fresh() catch -1
-                assert_eq(live_allocations(), 0)
+                assert_equal(live_allocations(), 0)
                 return value
             }
         """)
@@ -206,7 +206,7 @@ class OwningBufferTests(unittest.TestCase):
             }
             export extern "C" fn probe(n: usize) -> i32 {
                 let value = grow(n) catch -1
-                assert_eq(live_allocations(), 0)
+                assert_equal(live_allocations(), 0)
                 return value
             }
         """)
@@ -297,13 +297,13 @@ class OwningBufferTests(unittest.TestCase):
             ('let a = rows[0].bytes', 'E122'),
             ('let v = view(rows) let copied = v[0]', 'E122'),
             ('let v = rows[0..1] let copied = v[0]', 'E122'),
-            ('let v = view(rows[0].bytes) try buffer.grow(mut rows,2) assert_eq(v.len,0)', 'E172'),
-            ('let v = rows[0].bytes[0..1] try buffer.grow(mut rows,2) assert_eq(v.len,1)', 'E172'),
+            ('let v = view(rows[0].bytes) try buffer.grow(mut rows,2) assert_equal(v.len,0)', 'E172'),
+            ('let v = rows[0].bytes[0..1] try buffer.grow(mut rows,2) assert_equal(v.len,1)', 'E172'),
             ('use_view_with_edit(rows[0].bytes, inspect(mut rows))', 'E172'),
             ('rows[0].bytes[0] = 5', 'E110'),
             # Owning for-mut iteration is legal now; its element alias still never transfers.
             ('for mut v in rows { let t = move v }', 'E160'), ('for mut v in rows { let t = v }', 'E122'),
-            ('assert_eq(rows, rows)', 'E122'), ('mut heap = system_allocator() let c = try clone(mut heap, rows)', 'E122'),
+            ('assert_equal(rows, rows)', 'E122'), ('mut heap = system_allocator() let c = try clone(mut heap, rows)', 'E122'),
             ('mut heap = system_allocator() let c = try buffer.fill(mut heap, 2, move item)', 'E122'), ('mut heap = system_allocator() let c = try buffer(Item, mut heap, 2)', 'E108'),
             ('try buffer.push(rows, move item)', 'E111'), ('try buffer.push(mut rows, 0)', 'E103'),
             ('try buffer.push(mut rows, item)', 'E160'),
@@ -320,10 +320,10 @@ class OwningBufferTests(unittest.TestCase):
             fn check(rows: mut Buffer(Item)) -> Error!void {
         """
         for statement in (
-            'let v = view(rows) assert_eq(v.len,rows.len)',
-            'let v = rows[0..1] assert_eq(v.len,1)',
-            'let v = view(rows[0].bytes) assert_eq(v.len,rows[0].bytes.len)',
-            'let v = rows[0].bytes[0..1] assert_eq(v.len,1)',
+            'let v = view(rows) assert_equal(v.len,rows.len)',
+            'let v = rows[0..1] assert_equal(v.len,1)',
+            'let v = view(rows[0].bytes) assert_equal(v.len,rows[0].bytes.len)',
+            'let v = rows[0].bytes[0..1] assert_equal(v.len,1)',
             'use_view(rows[0].bytes)',
         ):
             with self.subTest(statement=statement):

@@ -13,7 +13,7 @@ keypolicy TextKey(text.Text){hash:hash_key,equal:same_key}
 
 def probe(body, extra=''):
     return POLICY+extra+'\nfn work()->ProgramError!i32 {\n'+body+'''\n}
-export extern "C" fn probe()->i32 {let n=work() catch -1 assert_eq(live_allocations(),0) return n}
+export extern "C" fn probe()->i32 {let n=work() catch -1 assert_equal(live_allocations(),0) return n}
 '''
 
 
@@ -31,13 +31,13 @@ class OwningKeyPolicies(unittest.TestCase):
             mut heap=system_allocator()
             mut a=try arena(mut heap,64)
             mut table=try keyed.new(text.Text,i32,TextKey,mut a,1)
-            assert_eq(arena_remaining(mut a),0)
+            assert_equal(arena_remaining(mut a),0)
             let before=live_allocations()
             assert(keyed.add(text.Text,i32,TextKey,mut table,
                           try text.from_slice(mut heap,view([1]u8{65})),9)==allocation_error())
-            assert_eq(live_allocations(),before)
-            assert_eq(keyed.len(text.Text,i32,TextKey,table),0)
-            assert_eq(arena_remaining(mut a),0)
+            assert_equal(live_allocations(),before)
+            assert_equal(keyed.len(text.Text,i32,TextKey,table),0)
+            assert_equal(arena_remaining(mut a),0)
             return 17
         ''','''
 import "core:key_map" as keyed
@@ -55,10 +55,10 @@ fn allocation_error()->keyed.Error!void {fail keyed.Error.OutOfMemory}
             try key_map.add(text.Text,i32,TextKey,mut table,move key,23)
             let query=try text.from_slice(mut a,view([1]u8{65}))
             assert(key_map.contains(text.Text,i32,TextKey,mut table,query))
-            assert_eq(try key_map.take(text.Text,i32,TextKey,mut table,query),23)
+            assert_equal(try key_map.take(text.Text,i32,TextKey,mut table,query),23)
             assert(!key_map.contains(text.Text,i32,TextKey,mut table,query))
             arena_reset(mut a)
-            assert_eq(arena_remaining(mut a),512)
+            assert_equal(arena_remaining(mut a),512)
             return 23
         '''.replace('BACKING',raw),'''import "core:key_map"
 import "base:mem"

@@ -146,15 +146,15 @@ fn run()->Error!usize {
     mut i:usize=0
     while i<4 {
         h.bytes=try fill(mut a,i+3)
-        assert_eq(live_allocations(),start)
+        assert_equal(live_allocations(),start)
         total+=h.bytes.len
         i+=1
     }
     h.bytes=try buffer.reserve(u8,mut heap,5)
-    assert_eq(live_allocations(),start)
+    assert_equal(live_allocations(),start)
     h.bytes=try fill(mut a,1)
     try regrow(mut h, mut a, 4)
-    assert_eq(live_allocations(),start)
+    assert_equal(live_allocations(),start)
     mut rows=try buffer.reserve(Holder,mut heap,1)
     try buffer.push(mut rows,Holder{id:2,bytes:try fill(mut a,2)})
     rows[0].bytes=try fill(mut a,6)
@@ -241,7 +241,7 @@ fn run()->Error!usize {
     mut i:usize=0
     while i<6 {
         h.bytes=try buffer.reserve(u8,mut a,i+1)
-        assert_eq(live_allocations(),start)
+        assert_equal(live_allocations(),start)
         i+=1
     }
     return buffer.capacity(h.bytes)
@@ -260,7 +260,7 @@ fn keep()->Error!usize {
     mut h=Holder{id:1,bytes:try fill(mut a,3)}
     let start=live_allocations()
     let failed=attempt(mut h, mut a) catch 7
-    assert_eq(live_allocations(),start)
+    assert_equal(live_allocations(),start)
     return h.bytes.len*10+failed
 }
 export extern "C" fn probe()->usize {let n=keep() catch 1 return n*10+(live_allocations() as usize)}

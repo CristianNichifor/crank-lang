@@ -25,7 +25,7 @@ fn main() -> Error!void {
             print("borrowed sum", sum_bytes(boxed.value))
         }
     }
-    assert_eq(live_allocations(), 1)
+    assert_equal(live_allocations(), 1)
 
     match move owned {
         Choice(Box(Buffer(u8))).Empty {}
@@ -33,5 +33,5 @@ fn main() -> Error!void {
             print("consumed bytes", boxed.value.len)
         }
     }
-    assert_eq(live_allocations(), 0)
+    assert_equal(live_allocations(), 0)
 }

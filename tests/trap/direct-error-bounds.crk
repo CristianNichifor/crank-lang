@@ -3,4 +3,4 @@
 error Error { Failed }
 
 fn read(index: usize) -> Error!i32 { let values = [1]i32 {7} return values[index] }
-fn main() { let value = read(1) catch 0 assert_eq(value, 0) }
+fn main() { let value = read(1) catch 0 assert_equal(value, 0) }

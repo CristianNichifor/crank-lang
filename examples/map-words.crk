@@ -26,10 +26,10 @@ fn grow() -> ProgramError!i32 {
         try map.set(mut m, key(id), (id * 2) as i32)
         id += 1
     }
-    assert_eq(map.len(m), 16)
+    assert_equal(map.len(m), 16)
     try map.set(mut m, key(7), 1000)
-    assert_eq(map.len(m), 16)
-    assert_eq(try map.get(m, key(7)), 1000)
+    assert_equal(map.len(m), 16)
+    assert_equal(try map.get(m, key(7)), 1000)
     assert(!map.contains(mut m, key(500)))
     mut sum: i32 = 0
     id = 0
@@ -51,7 +51,7 @@ fn collisions() -> ProgramError!i32 {
         id += 1
         kept += 1
     }
-    assert_eq(map.len(m), 8)
+    assert_equal(map.len(m), 8)
     mut sum: i32 = 0
     id = 0
     kept = 0
@@ -75,7 +75,7 @@ fn owning() -> ProgramError!i32 {
     map.add(mut m, key(3), try buffer.fill(mut heap, 3, 9 as u8)) catch print("duplicate, live same", live_allocations() == before)
     let bad = [2]u8 { 255, 0 }
     map.add(mut m, bad, try buffer.fill(mut heap, 3, 9 as u8)) catch print("invalid key, live same", live_allocations() == before)
-    assert_eq(map.len(m), 6)
+    assert_equal(map.len(m), 6)
     assert(map.contains(mut m, key(5)))
     assert(!map.contains(mut m, bad))
     return map.len(m) as i32
@@ -92,7 +92,7 @@ fn main() -> ProgramError!void {
     print("collisions sum", try collisions(), "live", live_allocations())
     print("owning len", try owning(), "live", live_allocations())
     mut stored = try text.from_slice(mut heap, key(3))
-    assert_eq(text.hash_unstable(mut stored), text.hash_bytes_unstable(key(3)))
+    assert_equal(text.hash_unstable(mut stored), text.hash_bytes_unstable(key(3)))
     mut empty = try map.new(i32, mut heap, 0)
     print("empty", map.len(empty))
     too_large() catch print("too large")

@@ -238,7 +238,7 @@ export fn checksum(data: []u8) -> u32 {
     return high * 65536 + low
 }
 
-test "known value" { assert_eq(checksum("Wikipedia"), 300286872 as u32) }
+test "known value" { assert_equal(checksum("Wikipedia"), 300286872 as u32) }
 ```
 
 The border is the part that should disappear. Crank may not receive a pointer, so C parks it and Crank fetches it:

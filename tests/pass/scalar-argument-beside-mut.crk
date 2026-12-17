@@ -75,40 +75,40 @@ fn buffers() -> Error!void {
         try buffer.grow(mut xs, xs.len + 1)
         try buffer.push(mut xs, xs[xs.len - 1] + xs.len as i32)
     }
-    assert_eq(xs[4], 15)
+    assert_equal(xs[4], 15)
     cell(mut xs[1], xs[2])
-    assert_eq(xs[1], 14)
+    assert_equal(xs[1], 14)
     cell(mut xs[1], sum(view(xs)))
-    assert_eq(xs[1], 67)
+    assert_equal(xs[1], 67)
     cell(mut xs[1], sum_buffer(xs))
-    assert_eq(xs[1], 173)
+    assert_equal(xs[1], 173)
     cell(mut xs[1], try checked(xs[0]))
     cell(mut xs[1], checked(-xs[0]) catch xs[3])
-    assert_eq(xs[1], 189)
+    assert_equal(xs[1], 189)
     overwrite(mut xs, xs.len, xs[3])
-    assert_eq(xs[0], 21)
-    assert_eq(xs[1], 5)
+    assert_equal(xs[0], 21)
+    assert_equal(xs[1], 5)
     try grow_and_push(mut xs, xs.len, xs[xs.len - 1])
-    assert_eq(xs[5], 20)
-    assert_eq(buffer.capacity(xs), 20)
-    assert_eq(buffer.replace(mut xs, xs.len - 1, xs[0]), 20)
-    assert_eq(buffer.swap_remove(mut xs, xs.len - 2), 15)
-    assert_eq(xs.len, 5)
+    assert_equal(xs[5], 20)
+    assert_equal(buffer.capacity(xs), 20)
+    assert_equal(buffer.replace(mut xs, xs.len - 1, xs[0]), 20)
+    assert_equal(buffer.swap_remove(mut xs, xs.len - 2), 15)
+    assert_equal(xs.len, 5)
     try add_generic(mut xs, xs[4] + 1)
-    assert_eq(xs[5], 22)
+    assert_equal(xs[5], 22)
     try reserve_more(mut xs)
-    assert_eq(buffer.capacity(xs), 20)
+    assert_equal(buffer.capacity(xs), 20)
     mut r = Reader { start: 0, end: 7, items: move xs }
-    assert_eq(take(mut r, r.end), 14)
-    assert_eq(r.start, 7)
+    assert_equal(take(mut r, r.end), 14)
+    assert_equal(r.start, 7)
     for mut item in r.items { cell(mut item, item) }
-    assert_eq(r.items[0], 42)
+    assert_equal(r.items[0], 42)
     if true {
         let a = mut r.items[1]
         cell(mut a, a + 1)
-        assert_eq(a, 21)
+        assert_equal(a, 21)
     }
-    defer assert_eq(r.items[0], 2)
+    defer assert_equal(r.items[0], 2)
     defer cell(mut r.items[0], r.items[1])
     r.items[0] = 1
     r.items[1] = 1
@@ -122,17 +122,17 @@ fn fields() -> Error!void {
     both(mut p.left[0], p.left[1], mut p.right[0])
     try buffer.grow(mut p.left, p.left.len + 1)
     try buffer.push(mut p.left, p.left[0])
-    assert_eq(p.count, 2)
-    assert_eq(p.left[2], 2)
-    assert_eq(p.right[0], 3)
+    assert_equal(p.count, 2)
+    assert_equal(p.left[2], 2)
+    assert_equal(p.right[0], 3)
     mut value = 5
     cell(mut value, twice(value + 1))
     lend_twice(mut value)
-    assert_eq(value, 70)
+    assert_equal(value, 70)
     mut node = Node { value: 3 }
     Grow.grow(mut node, Grow.size(node))
     grow_by_size(mut node)
-    assert_eq(node.value, 12)
+    assert_equal(node.value, 12)
 }
 
 fn put(w: mut Writer, at: usize, byte: u8) {
@@ -145,7 +145,7 @@ fn write(out: mut []u8) {
     put(mut w, w.at, 7)
     put(mut w, w.at, w.out[w.at - 1] + 1)
     put(mut w, w.at, out[0])
-    assert_eq(w.at, 3)
+    assert_equal(w.at, 3)
 }
 
 fn step(at: mut usize, by: usize) -> usize {
@@ -168,7 +168,7 @@ fn hops(next: []usize) -> usize {
 fn count() using Counter {
     cell(mut context.n, context.n + twice(context.n))
     cell(mut context.last, context.n)
-    assert_eq(context.last, 9)
+    assert_equal(context.last, 9)
 }
 
 fn bytes() -> Error!void {
@@ -206,11 +206,11 @@ fn main() -> Error!void {
     try bytes()
     mut out = [3]u8 { repeat 0 }
     write(mut out)
-    assert_eq(out, [3]u8 { 7, 8, 7 })
-    assert_eq(hops([4]usize { 1, 2, 3, 1 }), 12)
+    assert_equal(out, [3]u8 { 7, 8, 7 })
+    assert_equal(hops([4]usize { 1, 2, 3, 1 }), 12)
     with Counter = Counter { n: 2, last: 1 } { count() }
-    assert_eq(try tasks(), 21)
+    assert_equal(try tasks(), 21)
     failing() catch |e| { print(error_message(e)) }
-    assert_eq(live_allocations(), 0)
+    assert_equal(live_allocations(), 0)
     print("settled")
 }

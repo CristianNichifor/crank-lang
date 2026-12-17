@@ -37,14 +37,14 @@ fn advance(comptime T: Type, o: mut Outer(T)) -> T {
 test "generic values nest" {
     let words = [3]u64 { 10, 20, 30 }
     mut o = outer(u64, words[0..])
-    assert_eq(advance(u64, mut o), 20)
-    assert_eq(advance(u64, mut o), 30)
-    assert_eq(o.seen, 2)
+    assert_equal(advance(u64, mut o), 20)
+    assert_equal(advance(u64, mut o), 30)
+    assert_equal(o.seen, 2)
     let kept = Box(Cursor(u64)) { value: o.cursor }
-    assert_eq(at(u64, kept), 3)
+    assert_equal(at(u64, kept), 3)
     assert(hold(u64, option.Option(Step(u64)).Some(Step(u64).Items(words[1..]))))
     let fixed = Fixed { cursor: Cursor(u8) { items: "xy", at: 1 } }
-    assert_eq(fixed.cursor.items[fixed.cursor.at] as u64, 121)
+    assert_equal(fixed.cursor.items[fixed.cursor.at] as u64, 121)
     print(kept.value.items[0], o.cursor.items.len)
 }
 

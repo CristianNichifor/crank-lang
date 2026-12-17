@@ -33,5 +33,5 @@ fn main() -> path.Error!void {
     // A refused path allocates nothing; a full allocator is its own error.
     let before = live_allocations()
     assert(check("a/../b") == escapes())
-    assert_eq(live_allocations(), before)
+    assert_equal(live_allocations(), before)
 }

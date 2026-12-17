@@ -51,13 +51,13 @@ fn sized() -> i32 {
 }
 
 fn main() {
-    assert_eq(by_param(1, 2), 3)
-    assert_eq(by_let(), 153)
-    assert_eq(by_block(), 107)
-    assert_eq(by_for(), 6)
-    assert_eq(by_match(true), 9)
-    assert_eq(by_match(false), 100)
-    assert_eq(by_destructure(), 54)
-    assert_eq(sized(), 6)
+    assert_equal(by_param(1, 2), 3)
+    assert_equal(by_let(), 153)
+    assert_equal(by_block(), 107)
+    assert_equal(by_for(), 6)
+    assert_equal(by_match(true), 9)
+    assert_equal(by_match(false), 100)
+    assert_equal(by_destructure(), 54)
+    assert_equal(sized(), 6)
     print(by_param(1, 2) + by_let() + by_block() + by_for() + by_match(true) + by_destructure() + sized())
 }

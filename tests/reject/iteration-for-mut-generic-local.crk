@@ -4,14 +4,14 @@ import "base:iter"
 import "base:mem"
 
 type Stack(comptime T: Type) { items: Buffer(T), len: usize }
-impl(comptime T: Type) iter.IterMut for Stack(T) {
+impl(comptime T: Type) iter.MutableIterable for Stack(T) {
     fn start(self: ref Stack(T)) -> usize { return 0 }
     fn has_item(self: ref Stack(T), cursor: usize) -> bool { return cursor < self.len }
     fn item(self: mut Stack(T), cursor: usize) -> mut T { return mut self.items[cursor] }
     fn advance(self: ref Stack(T), cursor: usize) -> usize { return cursor + 1 }
 }
 // Only a parameter of type C is copied per instance; a local of type C is not.
-fn fill(comptime C: Type, c: C, z: C.Item) where C: iter.IterMut {
+fn fill(comptime C: Type, c: C, z: C.Item) where C: iter.MutableIterable {
     mut d = move c
     for mut x in d { x = z }
 }

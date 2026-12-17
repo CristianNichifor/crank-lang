@@ -767,7 +767,7 @@ A distinct value inherits no operation of its base: arithmetic, bitwise,
 ordering, `==`, indexing, ranges, `for` iteration, `match` and the `int` and
 `float` builtins are E404. So is a call that makes a copy of a generic function
 which calculates with a type parameter that stands for the distinct type.
-Printing it or comparing it with `assert_eq` is E405. Copying and
+Printing it or comparing it with `assert_equal` is E405. Copying and
 ownership follow the base, so a distinct type over `Buffer(u8)` is an owner
 with the buffer's cleanup. A distinct type over a number is admitted where
 the number is. `buffer(Name, mut allocator, n)` makes `n` values without a
@@ -2107,7 +2107,7 @@ accessible only to code defined in the declaring module. A field literally named
 variants are rejected. A record with any private field can be constructed only in
 its defining module; exported factory functions provide controlled construction.
 External access, mutation, borrowing and deferred access to a private field produce
-E206. Structural equality, `assert_eq` and printing are also rejected outside the
+E206. Structural equality, `assert_equal` and printing are also rejected outside the
 module when the value's type graph reaches a private field. Whole-value copying,
 moving, passing, returning, storing and automatic destruction remain legal.
 
@@ -2233,7 +2233,7 @@ every backend reports:
 | `index_out_of_bounds` | R004 | an index or range outside its storage |
 | `invalid_operand` | R005 | division by zero or a shift count outside the width |
 | `wrong_variant` | R006 | an enum payload read under another variant |
-| `assertion_failed` | R010 | a failed `assert` or `assert_eq` |
+| `assertion_failed` | R010 | a failed `assert` or `assert_equal` |
 | `stack_overflow` | R011 | the call stack is exhausted |
 | `invalid_pointer` | R030 | an access through a pointer with no allocation |
 | `pointer_out_of_bounds` | R031 | a pointer offset outside its allocation |
@@ -2437,7 +2437,7 @@ Supported types include bool, void results, and all numeric scalar types, preser
 64-bit usize. Supported operations include literals, local bindings/assignment,
 function calls and recursion, concrete generic specializations, if/while,
 break/continue, short-circuit and/or, checked arithmetic/casts, scalar comparisons,
-assert/assert_eq, and sqrt. Integer arithmetic never silently wraps; integer division
+assert/assert_equal, and sqrt. Integer arithmetic never silently wraps; integer division
 by zero, invalid shifts, and invalid casts trap under the ordinary language rules.
 Float division is IEEE 754 and never traps.
 
@@ -3001,7 +3001,7 @@ type: `return Option.Some(x)` in a function returning `Option(T)` or
 `Box(u8)` field is `Box(u8) { value: 7 }`. Such places are a returned value, an
 annotated `let`, the right side of an assignment, a field, an array element, a
 variant's payload, an argument, a pushed or replaced buffer element, the fallback
-of `catch`, and the right side of `==`, `!=` and `assert_eq`. Only the expected
+of `catch`, and the right side of `==`, `!=` and `assert_equal`. Only the expected
 type decides; the payload is then checked against it and never consulted. In a
 call that omits its comptime arguments, such a constructor binds none of them,
 like a literal (E360 if nothing else does). Anywhere else, as in
@@ -3161,7 +3161,7 @@ float carry no float tables. Cases: `tests/pass/parse.crk`, `tests/test_parse.py
 
 ## Sorting library
 
-`core:sort` sorts `mut []T` in place in the order of `T: Ord`, without
+`core:sort` sorts `mut []T` in place in the order of `T: Ordered`, without
 allocating and in O(n log n) at worst. `unstable(mut items)` may move equal
 elements; `stable(mut items, mut scratch)` keeps their order and needs a scratch
 slice at least as long.
@@ -3547,7 +3547,7 @@ A call must prove each bound, by an impl for a concrete argument or by the
 caller's own bound for a symbolic one.
 
 A generic impl declares its type parameters as a function does:
-`impl(comptime T: Type) Eq for Wrapper(T) where T: Eq { ... }`. Its head is one
+`impl(comptime T: Type) Equal for Wrapper(T) where T: Equal { ... }`. Its head is one
 type constructor (a generic record or enum, or `Buffer`) applied to each impl
 parameter once, so two impls never overlap and lookup needs no solver. Each
 method is a generic function over the impl parameters, specialised per use like
@@ -3601,9 +3601,9 @@ absent from the program otherwise. An impl still provides every method without
 a default (E222), and an impl of a trait whose methods all have defaults, or
 that has none, is written `impl Marker for Id { }`.
 
-`trait Ord: Eq + Hash { ... }` names supertraits. A bound `T: Ord` implies
-`T: Eq`: the methods of `Eq` are callable on `T` and `T` proves an `Eq` bound.
-`impl Ord for X` requires an impl of each supertrait for `X` (E229); a generic
+`trait Ordered: Equal + Hash { ... }` names supertraits. A bound `T: Ordered` implies
+`T: Equal`: the methods of `Equal` are callable on `T` and `T` proves an `Equal` bound.
+`impl Ordered for X` requires an impl of each supertrait for `X` (E229); a generic
 impl requires one for its type constructor, and each use proves the supertrait
 for its own type arguments (E223). A trait may not be its own supertrait,
 directly or through others (E230).
@@ -3612,18 +3612,18 @@ A trait body may declare associated types: `type Item`. The name stands for
 one type per impl in that trait's signatures; the impl fixes it by the type it
 writes there, and two uses that differ are E221.
 
-`for item in PLACE` over a type that implements the trait named `Iter`
+`for item in PLACE` over a type that implements the trait named `Iterable`
 (`start`, `has_item`, `item`, `advance` over an explicit cursor value) is
 rewritten to a `while` loop of qualified trait calls before IR emission.
 `PLACE` is a name or field path (E390 for a temporary, E391 for `for mut`), and
 its root binding can be read but not changed or moved inside the body (E112).
 An item typed `ref T` is a scoped alias into the collection. A type without an
-impl is E223. `for mut item in PLACE` uses the trait named `IterMut`, whose `item`
-returns `mut Item`. Both traits live in `base.iter`, which also implements `Iter`
-for `Buffer(T)` so a buffer satisfies `T: Iter`; `core.map` implements both
+impl is E223. `for mut item in PLACE` uses the trait named `MutableIterable`, whose `item`
+returns `mut Item`. Both traits live in `base.iter`, which also implements `Iterable`
+for `Buffer(T)` so a buffer satisfies `T: Iterable`; `core.map` implements both
 (`for mut` yields each value, never a key).
 
-A function bounded by `where T: Iter` may name the trait's associated types as
+A function bounded by `where T: Iterable` may name the trait's associated types as
 `T.Item`; each instance binds them from the impl for its `T`. A name the bounds
 do not declare is E392. See docs/reference/iteration.md.
 

@@ -119,7 +119,7 @@ class DirectWasmTests(unittest.TestCase):
         from crank_lang.backends.c.backend import CBackend
         from crank_lang.backends.direct_wasm.direct_wasm import build
         checker = self.checked('export fn same(x: u64) -> u64 { return x } fn main() {} '
-                               'test "first" { assert(true) } test "second" { assert_eq(1,1) }')
+                               'test "first" { assert(true) } test "second" { assert_equal(1,1) }')
         data, manifest = self.generate(checker)
         self.assertEqual(manifest, CBackend(checker).generate()[1])
         with tempfile.TemporaryDirectory() as temp:
@@ -259,7 +259,7 @@ class DirectWasmTests(unittest.TestCase):
         export extern "C" fn to_signed(a: u64) -> i64 { return a as i64 }
         export extern "C" fn to_unsigned(a: i64) -> u64 { return a as u64 }
         export extern "C" fn root(a: f64) -> f64 { return sqrt(a) }
-        export extern "C" fn check(a: i32) { assert_eq(a, 7) }
+        export extern "C" fn check(a: i32) { assert_equal(a, 7) }
         '''
         cases = [('divide', ['-0', '1']), ('divide', ['1', '0']),
                  ('divide', ['1', '-0']), ('divide', ['NaN', '1']),

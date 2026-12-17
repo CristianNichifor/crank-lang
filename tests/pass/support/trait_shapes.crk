@@ -2,10 +2,10 @@ module support.trait_shapes
 
 pub error Error { NoArea = "no area" }
 
-pub trait Eq { fn eq(self: ref Self, other: ref Self) -> bool }
+pub trait Equal { fn equal(self: ref Self, other: ref Self) -> bool }
 pub trait Area { fn area(self: ref Self) -> Error!i32 }
 pub type Tag { raw: u8 }
-impl Eq for i32 { fn eq(self: ref i32, other: ref i32) -> bool { return self == other } }
-impl Eq for Tag { fn eq(self: ref Tag, other: ref Tag) -> bool { return self.raw == other.raw } }
-export fn same(comptime T: Type, a: ref T, b: ref T) -> bool where T: Eq { return Eq.eq(a, b) }
+impl Equal for i32 { fn equal(self: ref i32, other: ref i32) -> bool { return self == other } }
+impl Equal for Tag { fn equal(self: ref Tag, other: ref Tag) -> bool { return self.raw == other.raw } }
+export fn same(comptime T: Type, a: ref T, b: ref T) -> bool where T: Equal { return Equal.equal(a, b) }
 export fn area_or(comptime T: Type, shape: ref T, fallback: i32) -> i32 where T: Area { return Area.area(shape) catch fallback }

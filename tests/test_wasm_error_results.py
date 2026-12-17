@@ -41,8 +41,8 @@ class ErrorResultTests(unittest.TestCase):
                     return get_{ty}(reject) catch {fallback}
                 }}
                 test "{ty} success and failure" {{
-                    assert_eq(read_{ty}(false), {value})
-                    assert_eq(read_{ty}(true), {fallback})
+                    assert_equal(read_{ty}(false), {value})
+                    assert_equal(read_{ty}(true), {fallback})
                 }}
             ''')
             for arg, result in [('0', bits), ('1', fallback_bits), ('0', bits)]:
@@ -107,11 +107,11 @@ class ErrorResultTests(unittest.TestCase):
                 voided(0, mut n) catch assert(false)
                 voided(1, mut n) catch assert(false)
                 voided(2, mut n) catch inc(mut n)
-                assert_eq(n, 5)
+                assert_equal(n, 5)
                 let a = (nested(0) catch 2) catch 9
                 let b = (nested(1) catch 2) catch 9
                 let c = (nested(2) catch 2) catch 9
-                assert_eq(a * 100 + b * 10 + c, 792)
+                assert_equal(a * 100 + b * 10 + c, 792)
                 with Counter = Counter {value: 11} {
                     let before = captured(0, mut n) catch 0
                     return before * 10000 + n * 100 + amount(context)
@@ -233,7 +233,7 @@ class ErrorResultTests(unittest.TestCase):
             import "base:mem"
             error Error { include mem.Error, Branch = "branch" }
             fn observe(a: []u8, trace: mut i32) {
-                assert_eq(live_allocations(), 1)
+                assert_equal(live_allocations(), 1)
                 trace += a[0] as i32
             }
             fn inspect(mode: i32, trace: mut i32) -> Error!i32 {
@@ -254,7 +254,7 @@ class ErrorResultTests(unittest.TestCase):
             export extern "C" fn owner(mode: i32) -> i32 {
                 mut trace = 0
                 let n = inspect(mode, mut trace) catch 7
-                assert_eq(live_allocations(), 0)
+                assert_equal(live_allocations(), 0)
                 return trace * 10 + n
             }
             fn checked_divisor(n: i32) -> Error!i32 { return 9 / n }

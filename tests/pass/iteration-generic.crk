@@ -3,30 +3,30 @@ import "base:iter"
 import "base:mem"
 
 type Ring { data: [8]i32, len: u64 }
-impl iter.Iter for Ring {
+impl iter.Iterable for Ring {
     fn start(self: ref Ring) -> u64 { return 0 }
     fn has_item(self: ref Ring, cursor: u64) -> bool { return cursor < self.len }
     fn item(self: ref Ring, cursor: u64) -> i32 { return self.data[cursor] }
     fn advance(self: ref Ring, cursor: u64) -> u64 { return cursor + 1 }
 }
-fn length(comptime T: Type, c: ref T) -> u64 where T: iter.Iter {
+fn length(comptime T: Type, c: ref T) -> u64 where T: iter.Iterable {
     mut n: u64 = 0
     for x in c { n += 1 }
     return n
 }
-fn last(comptime T: Type, c: ref T, fallback: T.Item) -> T.Item where T: iter.Iter {
+fn last(comptime T: Type, c: ref T, fallback: T.Item) -> T.Item where T: iter.Iterable {
     mut found: T.Item = fallback
     for x in c { found = x }
     return found
 }
 type Stack(comptime T: Type) { items: Buffer(T) }
-impl(comptime T: Type) iter.Iter for Stack(T) {
+impl(comptime T: Type) iter.Iterable for Stack(T) {
     fn start(self: ref Stack(T)) -> usize { return 0 }
     fn has_item(self: ref Stack(T), cursor: usize) -> bool { return cursor < self.items.len }
     fn item(self: ref Stack(T), cursor: usize) -> ref T { return ref self.items[cursor] }
     fn advance(self: ref Stack(T), cursor: usize) -> usize { return cursor + 1 }
 }
-fn twice(comptime U: Type, c: ref U) -> u64 where U: iter.Iter { return length(c) * 2 }
+fn twice(comptime U: Type, c: ref U) -> u64 where U: iter.Iterable { return length(c) * 2 }
 fn main() -> mem.Error!void {
     mut heap = system_allocator()
     let r = Ring { data: [8]i32 {1, 2, 3, 4, 5, 6, 7, 8}, len: 5 }

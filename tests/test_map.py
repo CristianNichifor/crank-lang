@@ -490,16 +490,16 @@ fn main() {}
                     let key = [3]u8 { 107, 48 + i, 33 }
                     let before = map.len(m)
                     if !added(mut m, key, i as i32) {
-                        assert_eq(map.len(m), before)
+                        assert_equal(map.len(m), before)
                         assert(!map.contains(mut m, key))
                         try map.add(mut m, key, i as i32)
                     }
-                    assert_eq(map.len(m), before + 1)
+                    assert_equal(map.len(m), before + 1)
                     i += 1
                 }
                 i = 0
                 while i < 6 {
-                    assert_eq(try map.get(m, [3]u8 { 107, 48 + i, 33 }), i as i32)
+                    assert_equal(try map.get(m, [3]u8 { 107, 48 + i, 33 }), i as i32)
                     i += 1
                 }
                 return map.len(m) as i32
@@ -750,7 +750,7 @@ fn main() -> map.Error!void {
     }}
     return map.len(m)
 }}
-fn main() {{ assert_eq(go() catch 9, 0) }}
+fn main() {{ assert_equal(go() catch 9, 0) }}
 """, 'few.crk')
                 vm = Interpreter(ir, limit=5000000)
                 vm.run('main')

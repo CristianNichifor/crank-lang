@@ -99,8 +99,8 @@ class WasmOwnershipTests(unittest.TestCase):
             export extern "C" fn value() -> i32 {
                 mut x = 0
                 let captured = inner(mut x, false) catch 0
-                assert_eq(x, 129)
-                assert_eq(captured, 12)
+                assert_equal(x, 129)
+                assert_equal(captured, 12)
                 x = 0
                 let recovered = inner(mut x, true) catch 7
                 return x * 10 + recovered

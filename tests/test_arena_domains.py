@@ -58,7 +58,7 @@ fn main() -> Error!void {
             mut b = try buffer.reserve(u8, mut a, 2)
             try buffer.push(mut b, 7 as u8)
             arena_reset(mut a)
-            assert_eq(b[0], 7 as u8)
+            assert_equal(b[0], 7 as u8)
             return
         }''')
         # Outer owners are cleaned after the compound statement, not at their
@@ -70,7 +70,7 @@ fn main() -> Error!void {
             mut a = try arena(mut heap, 128)
             mut b = try buffer.reserve(u8, mut a, 2)
             try buffer.push(mut b, 7 as u8)
-            if true { assert_eq(b[0], 7 as u8) arena_reset(mut a) }
+            if true { assert_equal(b[0], 7 as u8) arena_reset(mut a) }
             return
         }''')
 
@@ -84,7 +84,7 @@ fn main() -> Error!void {
             try buffer.push(mut b, 7 as u8)
             let v = view(b)
             arena_reset(mut a)
-            assert_eq(v[0], 7 as u8)
+            assert_equal(v[0], 7 as u8)
             return
         }''')
 
@@ -142,25 +142,25 @@ fn main()->Error!void {
             fn work()->Error!i32 {
                 mut heap = system_allocator()
                 mut a=try arena(mut heap, 128)
-                assert_eq(arena_remaining(mut a),128)
+                assert_equal(arena_remaining(mut a),128)
                 mut b=try buffer.reserve(u8,mut a,2)
                 try buffer.push(mut b,7 as u8)
-                assert_eq(arena_remaining(mut a),96)
+                assert_equal(arena_remaining(mut a),96)
                 try buffer.grow(mut b,8)
-                assert_eq(arena_remaining(mut a),64)
-                assert_eq(live_allocations(),2)
+                assert_equal(arena_remaining(mut a),64)
+                assert_equal(live_allocations(),2)
                 let value=try buffer.pop(mut b)
-                assert_eq(live_allocations(),1)
+                assert_equal(live_allocations(),1)
                 arena_reset(mut a)
-                assert_eq(arena_remaining(mut a),128)
+                assert_equal(arena_remaining(mut a),128)
                 let empty=try buffer.reserve(u8,mut a,0)
-                assert_eq(buffer.capacity(empty),0)
-                assert_eq(arena_remaining(mut a),112)
+                assert_equal(buffer.capacity(empty),0)
+                assert_equal(arena_remaining(mut a),112)
                 arena_reset(mut a)
-                assert_eq(arena_remaining(mut a),128)
+                assert_equal(arena_remaining(mut a),128)
                 return value as i32
             }
-            export extern "C" fn probe()->i32 { let n=work() catch -1 assert_eq(live_allocations(),0) return n }
+            export extern "C" fn probe()->i32 { let n=work() catch -1 assert_equal(live_allocations(),0) return n }
         ''', 7)
 
     def test_oom_preserves_prefix_and_bump(self):
@@ -176,15 +176,15 @@ fn main()->Error!void {
                 let before=arena_remaining(mut a)
                 let failed=buffer.grow(mut b,64)
                 assert(failed==allocation_error())
-                assert_eq(arena_remaining(mut a),before)
-                assert_eq(buffer.capacity(b),8)
-                assert_eq(b.len,1)
+                assert_equal(arena_remaining(mut a),before)
+                assert_equal(buffer.capacity(b),8)
+                assert_equal(b.len,1)
                 let result=b[0]
                 arena_reset(mut a)
-                assert_eq(arena_remaining(mut a),64)
+                assert_equal(arena_remaining(mut a),64)
                 return result as i32
             }
-            export extern "C" fn probe()->i32 { let n=work() catch -1 assert_eq(live_allocations(),0) return n }
+            export extern "C" fn probe()->i32 { let n=work() catch -1 assert_equal(live_allocations(),0) return n }
         ''', 19)
 
     def test_helper_return_retains_local_arena(self):
@@ -202,7 +202,7 @@ fn main()->Error!void {
                 let b=try allocate(mut a)
                 return b[0] as i32
             }
-            export extern "C" fn probe()->i32 { let n=work() catch -1 assert_eq(live_allocations(),0) return n }
+            export extern "C" fn probe()->i32 { let n=work() catch -1 assert_equal(live_allocations(),0) return n }
         ''',41)
 
     def test_lazy_move_does_not_discharge_outer_obligation(self):
@@ -240,7 +240,7 @@ fn independent()->Error!Buffer(u8) { mut heap = system_allocator() return try bu
                 try buffer.push(mut b,29 as u8)
                 return b[0] as i32
             }
-            export extern "C" fn probe()->i32 { let n=work() catch -1 assert_eq(live_allocations(),0) return n }
+            export extern "C" fn probe()->i32 { let n=work() catch -1 assert_equal(live_allocations(),0) return n }
         ''',29)
 
     def test_independent_domains_and_default_clone(self):
@@ -256,30 +256,30 @@ fn independent()->Error!Buffer(u8) { mut heap = system_allocator() return try bu
                 try buffer.push(mut x,11 as u8)
                 try buffer.push(mut y,13 as u8)
                 try buffer.grow(mut x,16)
-                assert_eq(arena_remaining(mut a),0)
-                assert_eq(arena_remaining(mut other),64)
+                assert_equal(arena_remaining(mut a),0)
+                assert_equal(arena_remaining(mut other),64)
                 let copied=try clone(mut heap, x)
                 let n=x[0] as i32
                 arena_reset(mut a)
-                assert_eq(copied[0],11 as u8)
+                assert_equal(copied[0],11 as u8)
                 let result=n+y[0] as i32
                 arena_reset(mut other)
-                assert_eq(arena_remaining(mut other),96)
+                assert_equal(arena_remaining(mut other),96)
                 return result
             }
-            export extern "C" fn probe()->i32 { let n=work() catch -1 assert_eq(live_allocations(),0) return n }
+            export extern "C" fn probe()->i32 { let n=work() catch -1 assert_equal(live_allocations(),0) return n }
         ''',24)
 
     def test_creation_errors_slot_exhaustion_and_reuse(self):
         declarations='\n'.join(f'mut a{i}=try arena(mut heap,64)' for i in range(8))
-        uses='\n'.join(f'assert_eq(arena_remaining(mut a{i}),64)' for i in range(8))
+        uses='\n'.join(f'assert_equal(arena_remaining(mut a{i}),64)' for i in range(8))
         self.compare('''
             import "base:mem"
       error Error { include mem.ArenaError, include mem.PopError }
-      fn attempt(n:usize)->Error!void { mut heap = system_allocator() mut a=try arena(mut heap, n) assert_eq(arena_remaining(mut a),n) return }
+      fn attempt(n:usize)->Error!void { mut heap = system_allocator() mut a=try arena(mut heap, n) assert_equal(arena_remaining(mut a),n) return }
             fn invalid()->Error!void { fail Error.InvalidArenaSize }
             fn oom()->Error!void { fail Error.OutOfMemory }
-            fn free()->Error!i32 { mut heap = system_allocator() mut a=try arena(mut heap, 64) let more=free() catch 0 assert_eq(arena_remaining(mut a),64) return more+1 }
+            fn free()->Error!i32 { mut heap = system_allocator() mut a=try arena(mut heap, 64) let more=free() catch 0 assert_equal(arena_remaining(mut a),64) return more+1 }
             fn work()->Error!i32 {
                 assert(attempt(0)==invalid())
                 assert(attempt(67108865)==oom())
@@ -292,7 +292,7 @@ fn independent()->Error!Buffer(u8) { mut heap = system_allocator() return try bu
                 try attempt(64)
                 return 8+more
             }
-            export extern "C" fn probe()->i32 { let n=work() catch -1 assert_eq(live_allocations(),0) return n }
+            export extern "C" fn probe()->i32 { let n=work() catch -1 assert_equal(live_allocations(),0) return n }
         '''.replace('DECLARATIONS',declarations).replace('USES',uses),8,native=256)  # a native library has more slots
 
     def test_generations_wrap_while_other_slots_are_live(self):
@@ -404,15 +404,15 @@ fn make(a:mut Arena)->Error!Buffer(u8) {
                 mut heap = system_allocator()
                 mut a=try arena(mut heap, 64)
                 while (try make(mut a)).len==0 { arena_reset(mut a) break }
-                assert_eq(arena_remaining(mut a),64)
+                assert_equal(arena_remaining(mut a),64)
                 if (try make(mut a)).len==0 { return 37 }
                 return 0
             }
             export extern "C" fn probe()->i32 {
                 stop() catch assert(true)
-                assert_eq(live_allocations(),0)
+                assert_equal(live_allocations(),0)
                 let n=work() catch -1
-                assert_eq(live_allocations(),0)
+                assert_equal(live_allocations(),0)
                 return n
             }
         ''',37)

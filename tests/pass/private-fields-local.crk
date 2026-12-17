@@ -19,11 +19,11 @@ fn main() -> mem.Error!void {
     assert(p == q)
     print(q)
     let shape = Shape.Dot(q)
-    match borrow shape { Shape.Dot(d) { assert_eq(d.y, 5) } Shape.Empty {} }
+    match borrow shape { Shape.Dot(d) { assert_equal(d.y, 5) } Shape.Empty {} }
     mut b = Box {bytes: try buffer(u8, mut heap, 0), label: 1}
     defer print(b.bytes.len)
     try grow(mut b)
-    for v in b.bytes { assert_eq(v, 7) }
+    for v in b.bytes { assert_equal(v, 7) }
     let private = b.bytes[0] as i32 + q.y
     print(private)
 }

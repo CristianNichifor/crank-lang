@@ -89,6 +89,6 @@ fn main() {
 test "a repeated enum keeps one code on both ways" {
     let direct = app(1, false) catch |e| app_code(e) as i64
     let through_table = app(1, true) catch |e| app_code(e) as i64
-    assert_eq(direct, 2)
-    assert_eq(through_table, 2)
+    assert_equal(direct, 2)
+    assert_equal(through_table, 2)
 }

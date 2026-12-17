@@ -42,7 +42,7 @@ export extern "C" fn overflow(x: u64) -> u64 { return fold(x, 1) }
 export extern "C" fn effects(x: u64) -> u64 {
     mut row = Row {value: x, calls: 0}
     let total = fold(bump(mut row), bump(mut row)) + bump(mut row)
-    assert_eq(row.calls, 3 as u64)
+    assert_equal(row.calls, 3 as u64)
     return total
 }
 export extern "C" fn recovered(x: u64) -> u64 { return relay(x) catch 99 }

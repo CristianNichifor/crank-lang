@@ -42,11 +42,11 @@ fn main() {
     print(live_allocations())
 }
 test "named fields with Cleanup owners and caught errors" {
-    assert_eq(area(-1), -1)
-    assert_eq(area(0), 20)
-    assert_eq(area(3), 12)
-    assert_eq(first(-1), 101)
-    assert_eq(held(7) catch -1, 11)
-    assert_eq(skip(8) catch -1, 4)
-    assert_eq(live_allocations(), 0)
+    assert_equal(area(-1), -1)
+    assert_equal(area(0), 20)
+    assert_equal(area(3), 12)
+    assert_equal(first(-1), 101)
+    assert_equal(held(7) catch -1, 11)
+    assert_equal(skip(8) catch -1, 4)
+    assert_equal(live_allocations(), 0)
 }

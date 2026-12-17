@@ -29,7 +29,7 @@ fn builtin(n: i32) -> TableError!Buffer(u8) {
     if n == 5 { fail TableError.NoKey }
     try buffer.append(mut bytes, "cd")
     mut copy = try clone(mut heap, bytes)
-    assert_eq(copy.len, 4)
+    assert_equal(copy.len, 4)
     if n == 6 { try buffer.extend(mut copy, HUGE, 'e') }
     return move copy
 }
@@ -87,7 +87,7 @@ fn main() {
     print(generic(u32, 7, 2) catch 0, generic(true, 1) catch 0)
     print(error_name_of(3))
     in_arena() catch assert(false)
-    assert_eq(live_allocations(), 0)
+    assert_equal(live_allocations(), 0)
 }
 
 fn error_name_of(times: i32) -> str {
@@ -96,7 +96,7 @@ fn error_name_of(times: i32) -> str {
 }
 
 test "a push without room fails" {
-    assert_eq(error_name_of(3), "Late.OutOfMemory")
-    assert_eq(count(9) catch 0, 5)
-    assert_eq(live_allocations(), 0)
+    assert_equal(error_name_of(3), "Late.OutOfMemory")
+    assert_equal(count(9) catch 0, 5)
+    assert_equal(live_allocations(), 0)
 }

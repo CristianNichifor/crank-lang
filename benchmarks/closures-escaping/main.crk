@@ -40,6 +40,6 @@ export extern "C" fn through_closure(rounds: i64) -> i32 {
 }
 
 fn main() {
-    assert_eq(direct(1000 as i64), through_closure(1000 as i64))
+    assert_equal(direct(1000 as i64), through_closure(1000 as i64))
     print("checksum", direct(1000 as i64))
 }

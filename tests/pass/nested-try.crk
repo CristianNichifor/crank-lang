@@ -293,11 +293,11 @@ test "the failure is the one that happened" {
     assert(both_typed(100) == f_typed(101))
     assert(deep_typed(50) == f_typed(103))
     assert(middle_typed(0) == three_typed(1, 1, 3))
-    assert_eq(both(3) catch -1, 8)
+    assert_equal(both(3) catch -1, 8)
     let before = live_allocations()
-    assert_eq(owned(7) catch -1, -1)
-    assert_eq(owned(6) catch -1, 16)
-    assert_eq(live_allocations(), before)
+    assert_equal(owned(7) catch -1, -1)
+    assert_equal(owned(6) catch -1, 16)
+    assert_equal(live_allocations(), before)
 }
 
 fn main() {

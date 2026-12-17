@@ -36,7 +36,7 @@ def _evaluate(node, name):
     if node.kind == "prefix" and node.value == "try": return LEAVES
     if node.kind == "call":
         if node.attrs.get("callee") == name: return CALLS
-        if node.children[0].value in {"assert", "assert_eq"}: return LEAVES
+        if node.children[0].value in {"assert", "assert_equal"}: return LEAVES
     return None
 
 

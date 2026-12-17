@@ -47,8 +47,8 @@ fn typed(host: ref core_host.Host, name: []u8) -> Failure!usize {
     let stored_value = os.env(host, mut system, name)
     let again = try move stored_args
     let same = try move stored_value
-    assert_eq(again.len, args.len)
-    assert_eq(same.len, value.len)
+    assert_equal(again.len, args.len)
+    assert_equal(same.len, value.len)
     let missing = os.env(host, mut system, "UNI_OS_TEST_MISSING")
     let none = move missing catch |e| {
         assert(e == core_host.Error.VariableNotSet)
@@ -58,7 +58,7 @@ fn typed(host: ref core_host.Host, name: []u8) -> Failure!usize {
 }
 fn main(host: core_host.Host) -> Error!void {
     with IO = core_host.stdio(host) { try show(host) }
-    assert_eq(live_allocations(), 0)
+    assert_equal(live_allocations(), 0)
     return
 }
 """
@@ -98,7 +98,7 @@ fn main(host: core_host.Host) -> Failure!void {
     with IO = core_host.stdio(host) {
         if show(host) == failed() { print("host query failed") }
     }
-    assert_eq(live_allocations(), 0)
+    assert_equal(live_allocations(), 0)
     return
 }
 """

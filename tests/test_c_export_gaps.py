@@ -85,7 +85,7 @@ test "sum" {
     let grid = [2][3]u8 { [3]u8 { 1, 2, 3 }, [3]u8 { 4, 5, 6 } }
     mut q = Q { grid: grid, points: [2]P { P { x: -1, y: 5 }, P { x: 10, y: 100 } }, flags: [2]bool { false, true } }
     q.points[0].y = 7
-    assert_eq(sum(q), 130 as i64)
+    assert_equal(sum(q), 130 as i64)
 }
 ''')
         done = self.run_tool(sys.executable, ROOT / 'crank', 'test', 'arrays.crk', '--backend', 'all')

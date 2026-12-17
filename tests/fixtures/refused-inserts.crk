@@ -44,12 +44,12 @@ fn interner_round(bytes: usize) -> Error!u64 {
         let symbols = text_intern.count(t)
         let size = text_intern.byte_count(t)
         if !interned(mut t, name) {
-            assert_eq(text_intern.count(t), symbols)
-            assert_eq(text_intern.byte_count(t), size)
+            assert_equal(text_intern.count(t), symbols)
+            assert_equal(text_intern.byte_count(t), size)
             assert(!found(mut t, name))
             mut j: u8 = 0
             while j < i {
-                assert_eq(try text_intern.find(mut t, [4]u8 { 110, 33 + j, 33, 120 }), j as u32)
+                assert_equal(try text_intern.find(mut t, [4]u8 { 110, 33 + j, 33, 120 }), j as u32)
                 j += 1
             }
             return 1
@@ -67,11 +67,11 @@ fn map_round(bytes: usize) -> Error!u64 {
         let key = [4]u8 { 107, 33 + i, 33, 120 }
         let before = map.len(m)
         if !mapped(mut m, key, i as i32) {
-            assert_eq(map.len(m), before)
+            assert_equal(map.len(m), before)
             assert(!map.contains(mut m, key))
             mut j: u8 = 0
             while j < i {
-                assert_eq(try map.get(m, [4]u8 { 107, 33 + j, 33, 120 }), j as i32)
+                assert_equal(try map.get(m, [4]u8 { 107, 33 + j, 33, 120 }), j as i32)
                 j += 1
             }
             return 1
@@ -88,11 +88,11 @@ fn key_map_round(bytes: usize) -> Error!u64 {
     while i < 90 {
         let before = key_map.len(i32, i32, IntKey, m)
         if !keyed(mut m, i) {
-            assert_eq(key_map.len(i32, i32, IntKey, m), before)
+            assert_equal(key_map.len(i32, i32, IntKey, m), before)
             assert(!key_map.contains(i32, i32, IntKey, mut m, i))
             mut j: i32 = 0
             while j < i {
-                assert_eq(try key_map.get(i32, i32, IntKey, m, j), j * 10)
+                assert_equal(try key_map.get(i32, i32, IntKey, m, j), j * 10)
                 j += 1
             }
             return 1
@@ -109,7 +109,7 @@ fn pool_round(bytes: usize) -> Error!u64 {
     while i < 90 {
         let before = core_pool.len(i32, p)
         if !pooled(mut p, i) {
-            assert_eq(core_pool.len(i32, p), before)
+            assert_equal(core_pool.len(i32, p), before)
             return 1
         }
         i += 1

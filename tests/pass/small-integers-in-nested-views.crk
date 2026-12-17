@@ -48,38 +48,38 @@ fn weight(event: Event) -> i32 {
 
 test "the expected type gives the type argument" {
     let kept: option.Option(i16) = option.Option.Some(COLDEST)
-    assert_eq(option.unwrap_or(i16, kept, 0), -32768)
-    assert_eq(option.unwrap_or(i8, sign_of(-9), 5), -1)
-    assert_eq(option.unwrap_or(i8, sign_of(0), 5), 5)
+    assert_equal(option.unwrap_or(i16, kept, 0), -32768)
+    assert_equal(option.unwrap_or(i8, sign_of(-9), 5), -1)
+    assert_equal(option.unwrap_or(i8, sign_of(0), 5), 5)
     let made = cell(65535)
-    assert_eq(made.value, 65535)
-    assert_eq(made.before, -128)
+    assert_equal(made.value, 65535)
+    assert_equal(made.before, -128)
     let nested: Cell(option.Option(i8)) = Cell { value: option.Option.Some(-7), before: 1 }
-    assert_eq(option.unwrap_or(i8, nested.value, 0), -7)
+    assert_equal(option.unwrap_or(i8, nested.value, 0), -7)
 }
 
 test "fields stand beside views in nested values" {
     mut last = Last { reading: Reading { name: "none", level: -300, port: 80, sign: -1 }, count: 65534 }
     last.count += 1
     last.reading.level -= 1
-    assert_eq(last.count, 65535)
-    assert_eq(last.reading.level, -301)
-    assert_eq(last.reading.name.len, 4)
+    assert_equal(last.count, 65535)
+    assert_equal(last.reading.level, -301)
+    assert_equal(last.reading.name.len, 4)
     match read("abc", COLDEST) {
         Event.Read(reading) { last.reading = reading }
         _ { assert(false) }
     }
-    assert_eq(last.reading.sign, -1)
-    assert_eq(last.reading.port, 65535)
-    assert_eq(last.reading.name[0], 'b')
-    assert_eq(last.count, 65535)
+    assert_equal(last.reading.sign, -1)
+    assert_equal(last.reading.port, 65535)
+    assert_equal(last.reading.name[0], 'b')
+    assert_equal(last.count, 65535)
 }
 
 test "payloads and ranges" {
-    assert_eq(weight(read("abc", COLDEST)), 32770)
-    assert_eq(weight(Event.Offset { text: "four", by: -128 }), -124)
-    assert_eq(weight(Event.Raw(COLDEST)) * 100 + weight(Event.Raw(-1)) * 10 + weight(Event.Raw(32767)), -118)
-    assert_eq(weight(Event.End), 0)
+    assert_equal(weight(read("abc", COLDEST)), 32770)
+    assert_equal(weight(Event.Offset { text: "four", by: -128 }), -124)
+    assert_equal(weight(Event.Raw(COLDEST)) * 100 + weight(Event.Raw(-1)) * 10 + weight(Event.Raw(32767)), -118)
+    assert_equal(weight(Event.End), 0)
 }
 
 test "elements" {
@@ -90,7 +90,7 @@ test "elements" {
     try buffer.push(mut items, option.Option.Some(COLDEST))
     mut total: i32 = 0
     for index in 0..items.len { total += option.unwrap_or(i16, items[index], 1) as i32 }
-    assert_eq(total, -32772)
+    assert_equal(total, -32772)
 }
 
 fn main() {

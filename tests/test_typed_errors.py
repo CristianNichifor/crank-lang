@@ -347,10 +347,10 @@ class TypedErrors(unittest.TestCase):
                 pub fn read(point: ref Point) -> i32 { return point.x }
                 pub fn double(n: i32) -> i32 { return n * 2 }
                 test "parses" {
-                    assert_eq(parse(view("abc")) catch 0, 3)
+                    assert_equal(parse(view("abc")) catch 0, 3)
                     mut point = Point { x: double(2) }
                     grow(mut point)
-                    assert_eq(read(point), 5)
+                    assert_equal(read(point), 5)
                 }
                 fn main() { print(parse(view("")) catch 9) }
             '''))

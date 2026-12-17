@@ -18,7 +18,7 @@ fn main() {
     } else {
         print("clone", result catch -1)
     }
-    assert_eq(live_allocations(), 0)
+    assert_equal(live_allocations(), 0)
     print("again", duplicate() catch -1)
-    assert_eq(live_allocations(), 0)
+    assert_equal(live_allocations(), 0)
 }

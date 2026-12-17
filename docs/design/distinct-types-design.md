@@ -40,7 +40,7 @@ compiler, inheritance of base-type operators, subtyping.
 - **The distinct convention** is one sentence: "Distinct types stay records
   with one private field" (SPEC.md:316). A record with any private field
   can be constructed only in its defining module; outside it, field access,
-  mutation and borrowing are E206, and structural equality, `assert_eq` and
+  mutation and borrowing are E206, and structural equality, `assert_equal` and
   printing are rejected (SPEC.md:838-846).
 - **Privacy is checked before lowering** and adds no runtime representation;
   generic functions keep their defining module's authority after
@@ -155,7 +155,7 @@ exported operations and the functions of its module that call `wrap`.
 - C4. **No concatenation with Text or bytes.** A distinct value never
   converts to `[]u8`, `str` or `Text`, so `core.text_builder.push_slice`
   (which takes `[]u8`, core/text_builder.crk:34) and every byte sink reject
-  it by C1. A distinct value is also not an argument of `print`, `assert_eq`
+  it by C1. A distinct value is also not an argument of `print`, `assert_equal`
   or a format call outside the declaring module unless the type implements
   the formatting trait (E405). This extends the private-field printing rule
   (SPEC.md:844-845) to every distinct type, whatever its base. Inside the
@@ -177,18 +177,18 @@ exported operations and the functions of its module that call `wrap`.
 - G1. A distinct type is a concrete type for `comptime T: Type`. `Box(UserId)`
   and `Box(u64)` are two instances, counted against the instance bound
   (SPEC.md:1251), with one layout.
-- G2. **No impl is inherited.** An `Eq` impl for `u64` does not make
-  `UserId: Eq`. An impl for a distinct type lives in the module that declares
+- G2. **No impl is inherited.** An `Equal` impl for `u64` does not make
+  `UserId: Equal`. An impl for a distinct type lives in the module that declares
   the type or the trait, the existing orphan rule (SPEC.md:1525-1531), so only
   the type's own module gives it behaviour over its base.
-- G3. **Forwarding impl.** `impl Eq for UserId = base` forwards each method to
+- G3. **Forwarding impl.** `impl Equal for UserId = base` forwards each method to
   the base type's impl through `base`. It is legal only in the declaring
   module and only when the base implements the trait (E223 otherwise). It
   emits no function: trait calls are already rewritten to direct calls of
   the impl function before IR (SPEC.md:1512-1516), and the forwarding impl
   rewrites to the base impl's function. One line replaces a hand-written
   impl per trait.
-- G4. A bound `T: Eq` is satisfied by a distinct type only through G2 or G3.
+- G4. A bound `T: Equal` is satisfied by a distinct type only through G2 or G3.
 - G5. `keypolicy P(UserId) { hash: h, equal: eq }` needs `h(UserId) -> u64`
   and `eq(UserId, UserId) -> bool`. They unwrap, so they sit in the declaring
   module or `unwrap` is exported. Registration rules (E184) are unchanged.
@@ -343,7 +343,7 @@ E410-E419. The registry owner adds both rows.
 | E402 | base is a view, `str`, error union, context or capability token |
 | E403 | brace list on a non-exported declaration, unknown operation name, or `base_mut` listed |
 | E404 | operator, indexing, iteration or `match` on a distinct value |
-| E405 | distinct value printed, given to `assert_eq` or formatted outside its module without the formatting trait |
+| E405 | distinct value printed, given to `assert_equal` or formatted outside its module without the formatting trait |
 | E406 | distinct type in an export or `extern` signature whose module does not export the operation the boundary needs |
 | E407-E409 | reserved |
 | W400 | `wrap` exported by a module that also exports a fallible factory for the type (the factory is bypassable) |
@@ -359,7 +359,7 @@ E709 (cycle) and E223 (trait not implemented) are reused unchanged.
    *Recommendation:* reverse it. The record convention costs an addressed
    snapshot on Direct Wasm (SPEC.md:974-977) and leaves the audit point
    implicit. The record form stays legal for values with several fields.
-3. **Inherit `==` by default?** *Recommendation:* no. `impl Eq for N = base`
+3. **Inherit `==` by default?** *Recommendation:* no. `impl Equal for N = base`
    is one line and keeps behaviour explicit. Revisit if slice 5 needs more
    than ten forwarding lines in `core/`.
 4. **Arithmetic for unit-like types such as `Meters`.** *Recommendation:*

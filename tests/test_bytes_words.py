@@ -21,10 +21,10 @@ def accepted(ty, width):
     for at in range(LENGTH - width + 1):
         for suffix, order in (("le", "little"), ("be", "big")):
             number = value(ty, at, order)
-            lines += [f"    assert_eq(bytes.read_{suffix}({ty}, data, {at}), {number})",
+            lines += [f"    assert_equal(bytes.read_{suffix}({ty}, data, {at}), {number})",
                       f"    mut {suffix}{at} = [{LENGTH}]u8 {{ repeat 9 }}",
                       f"    bytes.write_{suffix}({ty}, mut {suffix}{at}, {at}, {number})"]
-            lines += [f"    assert_eq({suffix}{at}[{i}], {DATA[i] if at <= i < at + width else 9})" for i in range(LENGTH)]
+            lines += [f"    assert_equal({suffix}{at}[{i}], {DATA[i] if at <= i < at + width else 9})" for i in range(LENGTH)]
     return "\n".join(lines + ["}", ""])
 
 

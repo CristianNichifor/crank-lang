@@ -55,7 +55,7 @@ class DistinctTypeTests(unittest.TestCase):
             "fn f(a: UserId) -> UserId { return -a }": "E404",
             "fn f(ids: [2]UserId) { for id in ids[0] { } }": "E404",
             "fn f(t: Tag) -> i32 { match t {\n Kind.A { return 1 }\n Kind.B { return 2 }\n }\n}": "E404",
-            "fn f(a: UserId) { assert_eq(a, a) }": "E405",
+            "fn f(a: UserId) { assert_equal(a, a) }": "E405",
             "fn f(a: UserId) -> u64 { return UserId.peek(a) }": "E108",
             "fn f(a: UserId) -> u64 { return id(UserId.base(a)) }\nfn id(v: ref u64) -> u64 { return v }": "E108",
         }

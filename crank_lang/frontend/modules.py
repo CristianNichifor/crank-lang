@@ -795,11 +795,11 @@ class ModuleLoader:
         trait_scope, trait_checks = self._resolve_traits(program, index, entry, decls, renamed, imported, mapping, public, qualified,
                                                          builtin_module_name(path))
         trait_ids = tuple(sorted(trait_scope.values()))
-        # for-in over a user type resolves the Iter trait this module can see.
-        iter_ids = tuple(trait for trait in trait_ids if trait.split("__", 1)[-1] in {"Iter", "IterMut"})
-        # Importing IterMut alone must not hide Iter from read-only for loops,
-        # which resolved it with no import before IterMut existed.
-        siblings = {trait[:-len("IterMut")] + "Iter" for trait in iter_ids if trait.endswith("__IterMut")}
+        # for-in over a user type resolves the Iterable trait this module can see.
+        iter_ids = tuple(trait for trait in trait_ids if trait.split("__", 1)[-1] in {"Iterable", "MutableIterable"})
+        # Importing MutableIterable alone must not hide Iterable from read-only for loops,
+        # which resolved it with no import before MutableIterable existed.
+        siblings = {trait[:-len("MutableIterable")] + "Iterable" for trait in iter_ids if trait.endswith("__MutableIterable")}
         iter_ids = tuple(sorted(set(iter_ids) | {trait for trait in siblings if trait in self.trait_table}))
         def ty(t, context, parameters, strict=False, argument=False):
             if not isinstance(t,Ty):

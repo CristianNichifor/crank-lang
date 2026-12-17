@@ -40,9 +40,9 @@ export extern "C" fn total(x: i32) -> i32 {
 }
 
 test "a field alone takes the variable of its name" {
-    assert_eq(total(3), 849)
+    assert_equal(total(3), 849)
     let bytes = [2]u8 { 1, 2 }
-    assert_eq(visible(bytes[0..], 5), 7)
+    assert_equal(visible(bytes[0..], 5), 7)
 }
 
 fn main() {
