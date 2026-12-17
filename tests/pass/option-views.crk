@@ -59,7 +59,7 @@ test "an optional record with a view" {
     let missing = Entry { service: "-", number: 0 }
     let first = option.unwrap_or(entry(text[0..]), missing)
     assert(first.service == "ab")
-    assert_eq(first.number, 4)
+    assert_equal(first.number, 4)
     let second = option.unwrap_or(entry(text[3..]), missing)
     assert(second.service == "-")
 }
@@ -78,11 +78,11 @@ test "generic functions hand a view on" {
     assert(same(text[2..]) == "c")
     let pair = tagged(text[0..2], 7)
     assert(pair.value == "ab")
-    assert_eq(pair.tag, 7)
+    assert_equal(pair.tag, 7)
     assert(apply([]u8, fn (t) { return t[1..] }, text[0..]) == "bc")
     text[0] = 'z'
-    assert_eq(length(Either([]u8, u64).Left(text[0..2])), 2)
-    assert_eq(length(Either([]u8, u64).Right(9)), 9)
+    assert_equal(length(Either([]u8, u64).Left(text[0..2])), 2)
+    assert_equal(length(Either([]u8, u64).Right(9)), 9)
 }
 
 fn owned() -> Error!usize {
@@ -96,5 +96,5 @@ fn owned() -> Error!usize {
 
 fn main() {
     print(owned() catch 99)
-    assert_eq(live_allocations(), 0)
+    assert_equal(live_allocations(), 0)
 }

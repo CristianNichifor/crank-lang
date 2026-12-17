@@ -72,27 +72,27 @@ test "a literal borrows nothing that ends" {
         let chosen = pick(round, word)
         kept += chosen.len
     }
-    assert_eq(kept, 10)
-    assert_eq(stored().text, "stored")
+    assert_equal(kept, 10)
+    assert_equal(stored().text, "stored")
     let word = stored()
-    assert_eq(word.text.len, 6)
+    assert_equal(word.text.len, 6)
     let named = name(Level.Info)
-    assert_eq(named, "info")
-    assert_eq(checked(Level.Info) catch "quiet", "quiet")
-    assert_eq(checked(Level.Warn) catch "quiet", "loud")
+    assert_equal(named, "info")
+    assert_equal(checked(Level.Info) catch "quiet", "quiet")
+    assert_equal(checked(Level.Warn) catch "quiet", "loud")
 }
 
 test "a literal decides no type parameter" {
-    assert_eq(last("abc", mark()), 'c')
-    assert_eq(last(u8, "", '-'), '-')
+    assert_equal(last("abc", mark()), 'c')
+    assert_equal(last(u8, "", '-'), '-')
 }
 
 test "bytes, escapes and the empty literal" {
     let bytes: []u8 = "é\n\t"
-    assert_eq(bytes.len, 4)
-    assert_eq(bytes[2], '\n')
+    assert_equal(bytes.len, 4)
+    assert_equal(bytes[2], '\n')
     let nothing: []u8 = ""
-    assert_eq(nothing.len, 0)
+    assert_equal(nothing.len, 0)
     let array = [2]u8 {'o', 'k'}
     assert(array == "ok")
 }

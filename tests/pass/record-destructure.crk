@@ -41,22 +41,22 @@ fn main() -> Error!void {
     mut heap = system_allocator()
     mut calls = 0
     let Pair {b: y, a: x} = fresh(mut calls)
-    assert_eq(calls, 1)
+    assert_equal(calls, 1)
     let p = Pair {a: 3, b: 4}
     let Pair {a: pa, b: pb} = p
     let Pair {b: qb, a: qa} = move p
-    assert_eq(p.a + pa + pb + qa + qb, 17)
+    assert_equal(p.a + pa + pb + qa + qb, 17)
     let r = try row(1)
-    assert_eq(live_allocations(), 2)
+    assert_equal(live_allocations(), 2)
     let total = split(move r)
-    assert_eq(live_allocations(), 0)
+    assert_equal(live_allocations(), 0)
     let Row {id: only, cells: c1, tags: t1} = try row(2)
-    assert_eq(live_allocations(), 0)
+    assert_equal(live_allocations(), 0)
     let boxed = unwrap(Box(Buffer(u8)) {item: try buffer(u8, mut heap, 1), n: 5})
-    assert_eq(live_allocations(), 0)
-    assert_eq(unwrap(Box(i32) {item: 8, n: 6}), 6)
-    assert_eq(early(true) catch -1, -1)
-    assert_eq(live_allocations(), 0)
+    assert_equal(live_allocations(), 0)
+    assert_equal(unwrap(Box(i32) {item: 8, n: 6}), 6)
+    assert_equal(early(true) catch -1, -1)
+    assert_equal(live_allocations(), 0)
     mut i = 0
     mut seen = 0
     while i < 3 {
@@ -65,13 +65,13 @@ fn main() -> Error!void {
         if n == 1 { continue }
         seen += c.len as i32
     }
-    assert_eq(live_allocations(), 0)
+    assert_equal(live_allocations(), 0)
     mut rows = try buffer_reserve(Row, mut heap, 1)
     try buffer_push(mut rows, try row(7))
     let Frame {rows: kept, packet: pk} = Frame {packet: Packet.Bytes(try buffer(u8, mut heap, 2)), rows: move rows}
-    assert_eq(live_allocations(), 3)
-    assert_eq(kept.len, 1)
-    assert_eq(live_allocations(), 0)
+    assert_equal(live_allocations(), 3)
+    assert_equal(kept.len, 1)
+    assert_equal(live_allocations(), 0)
     let Empty {} = Empty {}
     print(x + y + total + only + boxed + seen + (try early(false)))
 }

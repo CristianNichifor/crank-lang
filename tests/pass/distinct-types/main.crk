@@ -40,9 +40,9 @@ fn main() {
 }
 
 test "operations erase to the base value" {
-    assert_eq(UserId.unwrap(next(UserId.wrap(1))), 2)
-    assert_eq(redeem(ticket(1)), 31)
-    assert_eq(Celsius.unwrap(colder(Celsius.wrap(0))), -5)
+    assert_equal(UserId.unwrap(next(UserId.wrap(1))), 2)
+    assert_equal(redeem(ticket(1)), 31)
+    assert_equal(Celsius.unwrap(colder(Celsius.wrap(0))), -5)
 }
 
 fn first_of_new(fill: u8) -> mem.Error!u8 {
@@ -52,6 +52,6 @@ fn first_of_new(fill: u8) -> mem.Error!u8 {
 
 test "an owning base keeps its cleanup" {
     let before = live_allocations()
-    assert_eq(first_of_new(5) catch 0, 5)
-    assert_eq(live_allocations(), before)
+    assert_equal(first_of_new(5) catch 0, 5)
+    assert_equal(live_allocations(), before)
 }

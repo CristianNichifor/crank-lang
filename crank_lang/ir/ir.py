@@ -283,7 +283,7 @@ class Lowerer:
             impl, bindings = impl_for(self.checker, (trait, method), mapping[param], site or original.token)
             fn = self.checker.functions[impl]
             returned = fn.attrs["return"]
-            # IterMut.item returns mut Item: a reference to the item type.
+            # MutableIterable.item returns mut Item: a reference to the item type.
             if fn.attrs.get("mut_result") and fn.attrs.get("mut_return"): returned = returned.elem
             mapping[name] = self.subst(returned, bindings)
         return mapping

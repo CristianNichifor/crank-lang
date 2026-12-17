@@ -292,7 +292,7 @@ class NativeLTOTests(unittest.TestCase):
         self.main.write_text('''import dep.{make,StorageError}
             error Error { include StorageError }
             fn work()->Error!i32 {let p=try make() return p[2] as i32}
-            export extern "C" fn probe()->i32 {let n=work() catch -1 assert_eq(live_allocations(),0) return n}
+            export extern "C" fn probe()->i32 {let n=work() catch -1 assert_equal(live_allocations(),0) return n}
             fn main()->i32 {return probe()}''')
         emitter = CBackend(self.checker())
         emitter.generate()

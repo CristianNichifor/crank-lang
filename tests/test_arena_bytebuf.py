@@ -52,20 +52,20 @@ class ArenaByteBufTests(unittest.TestCase):
                 mut space=try arena(mut heap, 128)
                 let builder=try bytebuf.with_capacity(mut space,0)
                 mut bytes=bytebuf.into_bytes(move builder)
-                assert_eq(buffer_capacity(bytes),0)
-                assert_eq(arena_remaining(mut space),112)
-                assert_eq(live_allocations(),2)
+                assert_equal(buffer_capacity(bytes),0)
+                assert_equal(arena_remaining(mut space),112)
+                assert_equal(live_allocations(),2)
                 mut other=try arena(mut heap, 64)
                 try buffer_grow(mut bytes,8)
                 try buffer_push(mut bytes,17 as u8)
-                assert_eq(arena_remaining(mut space),80)
-                assert_eq(arena_remaining(mut other),64)
+                assert_equal(arena_remaining(mut space),80)
+                assert_equal(arena_remaining(mut other),64)
                 let answer=bytes[0] as i32
                 arena_reset(mut space)
-                assert_eq(arena_remaining(mut space),128)
+                assert_equal(arena_remaining(mut space),128)
                 return answer
             }
-            export extern "C" fn probe()->i32 {let n=work() catch -1 assert_eq(live_allocations(),0) return n}
+            export extern "C" fn probe()->i32 {let n=work() catch -1 assert_equal(live_allocations(),0) return n}
         ''',17)
 
     def test_clear_empty_transfer_does_not_allocate_or_release_exhausted_slab(self):
@@ -81,19 +81,19 @@ class ArenaByteBufTests(unittest.TestCase):
                 try bytebuf.append_slice(mut builder,[2]u8{4,5})
                 bytebuf.clear(mut builder)
                 mut bytes=bytebuf.into_bytes(move builder)
-                assert_eq(arena_remaining(mut space),0)
-                assert_eq(live_allocations(),2)
-                assert_eq(buffer_capacity(bytes),0)
-                assert_eq(buffer_grow(mut bytes,1),oom())
-                assert_eq(arena_remaining(mut space),0)
-                assert_eq(live_allocations(),2)
-                assert_eq(bytes.len,0)
-                assert_eq(buffer_capacity(bytes),0)
+                assert_equal(arena_remaining(mut space),0)
+                assert_equal(live_allocations(),2)
+                assert_equal(buffer_capacity(bytes),0)
+                assert_equal(buffer_grow(mut bytes,1),oom())
+                assert_equal(arena_remaining(mut space),0)
+                assert_equal(live_allocations(),2)
+                assert_equal(bytes.len,0)
+                assert_equal(buffer_capacity(bytes),0)
                 arena_reset(mut space)
-                assert_eq(arena_remaining(mut space),32)
+                assert_equal(arena_remaining(mut space),32)
                 return 1
             }
-            export extern "C" fn probe()->i32 {let n=work() catch -1 assert_eq(live_allocations(),0) return n}
+            export extern "C" fn probe()->i32 {let n=work() catch -1 assert_equal(live_allocations(),0) return n}
         ''',1)
 
     def test_growth_uses_original_domain_and_exact_fallback(self):
@@ -108,22 +108,22 @@ class ArenaByteBufTests(unittest.TestCase):
                 mut builder=try bytebuf.with_capacity(mut space,24)
                 let source=try buffer_fill(mut heap,24,7 as u8)
                 try bytebuf.append_slice(mut builder,source)
-                assert_eq(arena_remaining(mut space),48)
+                assert_equal(arena_remaining(mut space),48)
                 mut other=try arena(mut heap, 128)
                 try bytebuf.reserve(mut builder,1)
-                assert_eq(bytebuf_capacity(builder),25)
-                assert_eq(bytebuf_len(builder),24)
-                assert_eq(arena_remaining(mut space),0)
-                assert_eq(arena_remaining(mut other),128)
-                assert_eq(bytebuf.reserve(mut builder,2),oom())
-                assert_eq(bytebuf_capacity(builder),25)
+                assert_equal(bytebuf_capacity(builder),25)
+                assert_equal(bytebuf_len(builder),24)
+                assert_equal(arena_remaining(mut space),0)
+                assert_equal(arena_remaining(mut other),128)
+                assert_equal(bytebuf.reserve(mut builder,2),oom())
+                assert_equal(bytebuf_capacity(builder),25)
                 let bytes=bytebuf.into_bytes(move builder)
-                assert_eq(bytes.len,24)
+                assert_equal(bytes.len,24)
                 let answer=bytes[23] as i32
                 arena_reset(mut space)
                 return answer
             }
-            export extern "C" fn probe()->i32 {let n=work() catch -1 assert_eq(live_allocations(),0) return n}
+            export extern "C" fn probe()->i32 {let n=work() catch -1 assert_equal(live_allocations(),0) return n}
         ''',7)
 
     def test_header_only_constructor_can_fail_without_changing_budget(self):
@@ -133,18 +133,18 @@ class ArenaByteBufTests(unittest.TestCase):
             fn oom()->Error!void {fail Error.OutOfMemory}
             fn attempt(space:mut Arena)->Error!void {
                 let builder=try bytebuf_with_capacity(mut space,0)
-                assert_eq(bytebuf_capacity(builder),0)
+                assert_equal(bytebuf_capacity(builder),0)
                 return
             }
             fn work()->Error!i32 {
                 mut heap = system_allocator()
                 mut space=try arena(mut heap, 15)
-                assert_eq(attempt(mut space),oom())
-                assert_eq(arena_remaining(mut space),15)
+                assert_equal(attempt(mut space),oom())
+                assert_equal(arena_remaining(mut space),15)
                 arena_reset(mut space)
                 return 1
             }
-            export extern "C" fn probe()->i32 {let n=work() catch -1 assert_eq(live_allocations(),0) return n}
+            export extern "C" fn probe()->i32 {let n=work() catch -1 assert_equal(live_allocations(),0) return n}
         ''',1)
 
     def test_local_escape_reset_and_deferred_uses_remain_rejected(self):

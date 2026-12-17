@@ -4,5 +4,5 @@ error Error { Failed }
 
 fn checked() -> Error!i32 { return 1 }
 fn run(body: ref fn() -> i32) -> i32 { return body() }
-test "a closure has its own result" { assert_eq(run(fn []() -> i32 { return try checked() }), 1) }
+test "a closure has its own result" { assert_equal(run(fn []() -> i32 { return try checked() }), 1) }
 fn main() {}

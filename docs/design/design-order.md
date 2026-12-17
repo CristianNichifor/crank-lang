@@ -56,7 +56,7 @@ D4 ─────────────────► WASI 0.3 async interfa
 
 Blocking facts behind the arrows:
 
-- **D3.10 needs D1.1-D1.3 only**, for the `Ord` bound. D2 does not block
+- **D3.10 needs D1.1-D1.3 only**, for the `Ordered` bound. D2 does not block
   sorting or searching; the concrete `sort_u64`/`sort_keys` forms (D3.9)
   need neither.
 - **Self-hosting consumes D2 and D3.** D6.11-D6.13 (lexer, parser, harness)
@@ -254,8 +254,8 @@ Python source has no row here and falls in no "Assigned" cell above.
 | E309 | task-scope or `time` form outside the slice implemented so far |
 | E331 | `MustConsume` value destroyed implicitly on a normal exit, or a host token (`File`, `DirCap`) left open on any exit, error paths included |
 | E334 | `MustConsume` marker on a type that is neither an owner nor a host token |
-| E390 | `for` over an `Iter` type that iterates a named place |
-| E391 | `for mut` without `IterMut` in scope, or over a type parameter |
+| E390 | `for` over an `Iterable` type that iterates a named place |
+| E391 | `for mut` without `MutableIterable` in scope, or over a type parameter |
 | E392 | type has no such associated type |
 | E393 | `mut` return without exactly one `mut` parameter to borrow from, or place not rooted there |
 | E394-E396 | retired: `mut` results follow the E715 pin rule, not place expansion |
@@ -329,7 +329,7 @@ Shared terminology, to use in every design and in SPEC.md:
 | brand | the slab an `Id` indexes | origin |
 | origin | the place a view, closure or `dyn` borrows from | brand; provenance |
 | provenance | the allocation domain (arena or default) an owner depends on | origin |
-| `Ordering` | result of `Ord.cmp` (D1) | atomic memory orderings (D4): name that type `MemoryOrder` |
+| `Ordering` | result of `Ordered.cmp` (D1) | atomic memory orderings (D4): name that type `MemoryOrder` |
 | `spawn` | start a task (D4) | start a process (`Exec`) |
 
 ## 5. Decisions (accepted 2026-12-10)

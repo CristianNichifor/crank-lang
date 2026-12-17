@@ -72,7 +72,7 @@ covers both. A `ref V` result from a `mut` parameter pins the same way.
 Checker: parse `mut T` as the success type of an error union; in the origin
 pass, accept a returned projection of the one `mut` parameter and pin the
 caller's argument for the result's lifetime (E171 today). `mut V` results
-exist for `iter.IterMut.item`; the error-union form needs the calling
+exist for `iter.MutableIterable.item`; the error-union form needs the calling
 convention in all four backends.
 
 ```

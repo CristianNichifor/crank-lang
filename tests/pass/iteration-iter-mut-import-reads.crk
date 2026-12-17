@@ -2,7 +2,7 @@ module main
 import "base:iter"
 import "core:map" as core_map
 
-// Importing IterMut alone keeps read-only for over an Iter type working.
+// Importing MutableIterable alone keeps read-only for over an Iterable type working.
 fn main() -> core_map.Error!void {
     mut heap = system_allocator()
     let word = [3]u8 {97, 98, 99}

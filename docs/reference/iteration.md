@@ -18,7 +18,7 @@ so the interpreter and the three compiled backends never see an iterator.
 
 ## The trait
 
-    trait Iter {
+    trait Iterable {
         type Item
         type Cursor
         fn start(self: ref Self) -> Cursor
@@ -41,13 +41,13 @@ backends already inline, and `has_item` is exactly the hand loop's condition.
 them: it fixes each one by the type it writes in that position, and every use
 of the name within one impl must be the same type (E221 otherwise).
 
-A function bounded by `where T: Iter` may loop over a `ref T` and may name
+A function bounded by `where T: Iterable` may loop over a `ref T` and may name
 `T.Item` and `T.Cursor` in its signature and body. Inside the function they are
 opaque types; each instance binds them to the types the impl for its `T`
 writes (`crank_lang/ir/ir.py`, `_with_associated_types`). A name the bounds do not declare is
 E392.
 
-    fn last(comptime T: Type, c: ref T, fallback: T.Item) -> T.Item where T: Iter {
+    fn last(comptime T: Type, c: ref T, fallback: T.Item) -> T.Item where T: Iterable {
         mut found: T.Item = fallback
         for x in c { found = x }
         return found
@@ -57,7 +57,7 @@ Home in the module layout: `base:iter`, the file `base/iter.crk` (module
 `base.iter`; freestanding, no OS, no allocator). `base.*` imports resolve to
 the bundled `base` directory the way `core.*` does. `core:` collections
 implement the trait in their own modules, which the orphan rule already
-requires: `core.map` does. The loop uses the trait named `Iter` that is in
+requires: `core.map` does. The loop uses the trait named `Iterable` that is in
 scope, so a program may still declare its own.
 
 ## Lowering
@@ -66,15 +66,15 @@ scope, so a program may still declare its own.
 
 becomes, in the enclosing block,
 
-    mut x__cursor = Iter.start(PLACE)
-    while Iter.has_item(PLACE, x__cursor) {
-        let x = Iter.item(PLACE, x__cursor)
-        x__cursor = Iter.advance(PLACE, x__cursor)
+    mut x__cursor = Iterable.start(PLACE)
+    while Iterable.has_item(PLACE, x__cursor) {
+        let x = Iterable.item(PLACE, x__cursor)
+        x__cursor = Iterable.advance(PLACE, x__cursor)
         BODY
     }
 
 The four calls are ordinary qualified trait calls, resolved statically to
-`Iter__Type__method` like any other. Advancing before `BODY` makes `continue`
+`Iterable__Type__method` like any other. Advancing before `BODY` makes `continue`
 correct with no extra label, and `break` is the `while`'s own. `PLACE` is a
 name or a field path, read at every step, never copied; a temporary
 (`for x in make()`) is rejected (E390) because it would be evaluated per step.
@@ -92,18 +92,18 @@ name or a field path, read at every step, never copied; a temporary
   the loop (mutating it there is E172), other fields of its root stay readable,
   and `ref x.field` keeps the buffer's origin, so a function may return it.
   Scalar elements are still copied.
-- Mutable iteration (`for mut x in c`): a second trait `IterMut` with the same
+- Mutable iteration (`for mut x in c`): a second trait `MutableIterable` with the same
   four methods, whose `item` takes `self: mut Self` and returns `mut Item`
   (see Mutable results). The loop lowers to
-  `let x = mut IterMut.item(mut PLACE, c)`, `c = IterMut.advance(PLACE, c)`,
+  `let x = mut MutableIterable.item(mut PLACE, c)`, `c = MutableIterable.advance(PLACE, c)`,
   then BODY. While `x` is live the body may read PLACE; writing it or lending
-  it `mut` is E715. Without an `IterMut`
+  it `mut` is E715. Without an `MutableIterable`
   impl in scope, `for mut` over a non-built-in type is E391. Built-in arrays,
   slices and buffers keep their existing mutable iteration.
 
 ## Mutable results
 
-`IterMut.item` must hand the body a writable place in the collection. A
+`MutableIterable.item` must hand the body a writable place in the collection. A
 function may return one:
 
     fn at(store: mut Store, index: usize) -> mut i64 {
@@ -136,7 +136,7 @@ holds no reference that a read could disturb. The check is on the root, so
 
 Because failure is local (`try` at the line that can fail), the four methods
 are infallible: a collection whose stepping can fail exposes a `try` function
-instead of implementing `Iter`.
+instead of implementing `Iterable`.
 
 ## Cost
 
@@ -220,9 +220,9 @@ native command: hand 402,276,178, for mut 402,276,199.
 ## Slices
 
 1. Done: associated type names in trait signatures; `for` over a named place
-   of a type that implements `Iter`, by-value items, generic impls, imported
+   of a type that implements `Iterable`, by-value items, generic impls, imported
    trait; E112 invalidation; E390, E391 (block E390-E399).
-2. Done: `base.iter`; `Iter` for `Map(V)` in `core.map`. Text bytes are the
+2. Done: `base.iter`; `Iterable` for `Map(V)` in `core.map`. Text bytes are the
    built-in loop over `text.as_bytes(t)`, which names the unit at the loop.
    Slab: `Slab(T)` shares the Buffer layout, so the built-in `for` and
    `for mut` walk it; `slab_push` inside the loop is E112.
@@ -233,20 +233,20 @@ native command: hand 402,276,178, for mut 402,276,199.
    construction, so the iterator is infallible; raw bytes fail once, with
    `try text.from_slice(bytes)` at that line. Moving the text while `cps` is
    live is E715.
-   `base.iter` implements `Iter` for `Buffer(T)` with borrowed items, so a
-   buffer satisfies `T: Iter`; the built-in loop still walks a buffer
+   `base.iter` implements `Iterable` for `Buffer(T)` with borrowed items, so a
+   buffer satisfies `T: Iterable`; the built-in loop still walks a buffer
    directly.
 3. Done: borrowed items for owning elements; mutable-alias returns
-   (E393-E397) and `for mut` over `IterMut`, generic impls included.
-   `IterMut` lives in `base.iter`; `core.map` implements it over values
-   (`for mut v in map`). A function bounded by `T: IterMut` may name
+   (E393-E397) and `for mut` over `MutableIterable`, generic impls included.
+   `MutableIterable` lives in `base.iter`; `core.map` implements it over values
+   (`for mut v in map`). A function bounded by `T: MutableIterable` may name
    `T.Item` and walk a parameter of type `T` with `for mut`. Because the
    loop expands the `item` place of the impl an instance names, such a
    function is not checked once: each concrete call copies it with its type
    arguments substituted and checks the copy, and a generic caller that
    forwards its own type parameter to it is copied the same way. A `usize`
    compile-time parameter on such a function is still E391. Importing
-   `IterMut` alone keeps `Iter` in scope for read-only loops. Open: the
+   `MutableIterable` alone keeps `Iterable` in scope for read-only loops. Open: the
    two extra Direct Wasm local ops per item.
-4. Done: `T: Iter` in generic functions with `T.Item` (E392).
+4. Done: `T: Iterable` in generic functions with `T.Item` (E392).
 5. Done: read-only use of the collection inside the body.

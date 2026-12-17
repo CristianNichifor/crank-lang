@@ -15,7 +15,7 @@ fn main() -> mem.Error!void {
         mut storage = try native_allocator(custom_storage)
         mut bytes = try buffer_reserve(u8, mut storage, 8)
         try buffer_push(mut bytes, 42 as u8)
-        assert_eq(bytes[0], 42 as u8)
+        assert_equal(bytes[0], 42 as u8)
     }
     return
 }

@@ -9,12 +9,12 @@ fn continuation(byte: u8) -> bool {
 }
 
 test "a byte literal holds every byte" {
-    assert_eq('\x00', 0)
-    assert_eq('\x7F', 127)
-    assert_eq('\xff', 255)
-    assert_eq(ESCAPE, 27)
+    assert_equal('\x00', 0)
+    assert_equal('\x7F', 127)
+    assert_equal('\xff', 255)
+    assert_equal(ESCAPE, 27)
     let wide: u32 = '\xfe'
-    assert_eq(wide, 254)
+    assert_equal(wide, 254)
     assert(continuation('\x80') and continuation('\xBF') and !continuation('\xc0'))
 }
 
@@ -23,25 +23,25 @@ test "a string holds the bytes it names" {
     assert("\xc3\xa9" == "é")
     assert("\xf0\x9f\x99\x82" == "🙂")
     let bytes: []u8 = "a\x00\xc3\xa9\\x41"
-    assert_eq(bytes.len, 8)
-    assert_eq(bytes[1], '\x00')
-    assert_eq(bytes[2], '\xc3')
-    assert_eq(bytes[3], '\xa9')
-    assert_eq(bytes[4], '\\')
+    assert_equal(bytes.len, 8)
+    assert_equal(bytes[1], '\x00')
+    assert_equal(bytes[2], '\xc3')
+    assert_equal(bytes[3], '\xa9')
+    assert_equal(bytes[4], '\\')
 }
 
 test "a zero byte has a short form" {
     let bytes: []u8 = "a\0b\01\\0"
-    assert_eq(bytes.len, 7)
-    assert_eq(bytes[1], '\0')
-    assert_eq(bytes[4], '1')
-    assert_eq(bytes[5], '\\')
+    assert_equal(bytes.len, 7)
+    assert_equal(bytes[1], '\0')
+    assert_equal(bytes[4], '1')
+    assert_equal(bytes[5], '\\')
     assert("\0" == "\x00")
 }
 
 test "bytes that are no text are an array" {
     let broken = [3]u8 { 'a', '\xff', '\xc3' }
-    assert_eq(broken, [3]u8 { 97, 255, 195 })
+    assert_equal(broken, [3]u8 { 97, 255, 195 })
 }
 
 fn main() { print("caf\xc3\xa9", '\xff') }

@@ -40,5 +40,5 @@ fn main() {
     show(1)
     show(1000000000000)
     in_arena() catch |e| print(e)
-    assert_eq(live_allocations(), 0)
+    assert_equal(live_allocations(), 0)
 }

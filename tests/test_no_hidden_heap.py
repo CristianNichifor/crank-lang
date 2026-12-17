@@ -173,12 +173,12 @@ fn work()->Error!i32 {
     EXTRA
     return (key_map.len(table)+map.len(words)+n) as i32
 }
-export extern "C" fn probe()->i32 { let n=work() catch -1 assert_eq(live_allocations(),0) return n }
+export extern "C" fn probe()->i32 { let n=work() catch -1 assert_equal(live_allocations(),0) return n }
 '''
 
     def test_a_program_on_the_system_heap_needs_no_arena_runtime(self):
         plain = self.GROWN.replace('EXTRA', '')
-        with_arena = self.GROWN.replace('EXTRA', 'mut space=try arena(mut heap,64) assert_eq(arena_remaining(mut space),64)')
+        with_arena = self.GROWN.replace('EXTRA', 'mut space=try arena(mut heap,64) assert_equal(arena_remaining(mut space),64)')
         for source, used in ((plain, False), (with_arena, True)):
             with self.subTest(arena=used):
                 ir = self.compile(source)

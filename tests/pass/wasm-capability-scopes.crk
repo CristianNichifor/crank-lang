@@ -43,23 +43,23 @@ export extern "C" fn snapshots() -> i32 {
         original.value = 99
         with Other = Other {value: 20} {
             let pair = recurse(3, 2)
-            assert_eq(pair.first, 10)
-            assert_eq(pair.second, 12)
-            assert_eq(different(), 23)
+            assert_equal(pair.first, 10)
+            assert_equal(pair.second, 12)
+            assert_equal(different(), 23)
             with Counter = Counter {value: 30} {
-                assert_eq(advance(1), 31)
-                assert_eq(different(), 26)
+                assert_equal(advance(1), 31)
+                assert_equal(different(), 26)
             }
         }
-        assert_eq(advance(1), 13)
+        assert_equal(advance(1), 13)
     }
     return original.value
 }
 fn main() {}
-test "context snapshots and recursive aggregate results" { assert_eq(snapshots(), 99) }
+test "context snapshots and recursive aggregate results" { assert_equal(snapshots(), 99) }
 test "defers use lexical context on continue break return and propagation" {
-    assert_eq(exits(0), 1247)
-    assert_eq(exits(1), 147)
-    assert_eq(exits(2), 343)
-    assert_eq(exits(3), 149)
+    assert_equal(exits(0), 1247)
+    assert_equal(exits(1), 147)
+    assert_equal(exits(2), 343)
+    assert_equal(exits(3), 149)
 }

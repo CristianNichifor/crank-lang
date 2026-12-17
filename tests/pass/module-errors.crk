@@ -125,7 +125,7 @@ fn main() {
     show(paths("a//b"))
     let left = small_arena() catch |e| {
         print(error_name(e))
-        assert_eq(live_allocations(), 0)
+        assert_equal(live_allocations(), 0)
         return
     }
 }

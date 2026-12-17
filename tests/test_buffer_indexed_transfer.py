@@ -82,13 +82,13 @@ error Error { include mem.Error, OfferFailed = "offer failed" }
                 mut rows = try buffer_reserve(Item, mut heap, 1)
                 try buffer_push(mut rows, Item {bytes:try buffer(u8, mut heap, 1)})
                 assert(attempt(mut rows, index) == expected())
-                assert_eq(rows.len, 1)
-                assert_eq(rows[0].bytes.len, 1)
+                assert_equal(rows.len, 1)
+                assert_equal(rows[0].bytes.len, 1)
                 return rows.len as i32
             }
             export extern "C" fn probe(index:usize) -> i32 {
                 let result = work(index) catch -1
-                assert_eq(live_allocations(), 0)
+                assert_equal(live_allocations(), 0)
                 return result
             }
         ''')

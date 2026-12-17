@@ -13,15 +13,15 @@ fn inspect() -> mem.Error!i32 {
     match move parsed {
         config.ParseResult.Invalid(_) { return -1 }
         config.ParseResult.Parsed(list) {
-            assert_eq(list.storage.len, 1)
+            assert_equal(list.storage.len, 1)
             for entry in list.storage {
-                assert_eq(entry.section.len, 1)
-                assert_eq(entry.section[0], 115)
-                assert_eq(entry.key.len, 1)
-                assert_eq(entry.key[0], 107)
-                assert_eq(entry.value.len, 2)
-                assert_eq(entry.value[0], 65)
-                assert_eq(entry.value[1], 10)
+                assert_equal(entry.section.len, 1)
+                assert_equal(entry.section[0], 115)
+                assert_equal(entry.key.len, 1)
+                assert_equal(entry.key[0], 107)
+                assert_equal(entry.value.len, 2)
+                assert_equal(entry.value[0], 65)
+                assert_equal(entry.value[1], 10)
             }
             return 1
         }
@@ -37,22 +37,22 @@ fn first_error() -> mem.Error!usize {
         config.ParseResult.Parsed(_) { return 0 }
         config.ParseResult.Invalid(d) {
             assert(d.kind == config.DiagnosticKind.InvalidUtf8)
-            assert_eq(d.start, 0)
+            assert_equal(d.start, 0)
             return d.end
         }
     }
 }
 export extern "C" fn probe() -> i32 {
-    assert_eq(inspect() catch -2, 1)
-    assert_eq(live_allocations(), 0)
-    assert_eq(first_error() catch 0, 6)
-    assert_eq(live_allocations(), 0)
+    assert_equal(inspect() catch -2, 1)
+    assert_equal(live_allocations(), 0)
+    assert_equal(first_error() catch 0, 6)
+    assert_equal(live_allocations(), 0)
     return 17
 }
 fn main() {}
 test "parsed fields own their bytes and malformed UTF-8 takes precedence" {
-    assert_eq(probe(), 17)
-    assert_eq(probe(), 17)
+    assert_equal(probe(), 17)
+    assert_equal(probe(), 17)
 }
 
 fn late_duplicate() -> mem.Error!usize {
@@ -64,12 +64,12 @@ fn late_duplicate() -> mem.Error!usize {
         config.ParseResult.Parsed(_) { return 0 }
         config.ParseResult.Invalid(d) {
             assert(d.kind == config.DiagnosticKind.DuplicateKey)
-            assert_eq(d.start, 7)
+            assert_equal(d.start, 7)
             return d.end
         }
     }
 }
 test "a duplicate after CRLF releases previously committed entries" {
-    assert_eq(late_duplicate() catch 0, 8)
-    assert_eq(live_allocations(), 0)
+    assert_equal(late_duplicate() catch 0, 8)
+    assert_equal(live_allocations(), 0)
 }

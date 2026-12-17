@@ -114,42 +114,42 @@ fn nested_loops(size: usize) -> usize {
 
 test "a range leaves out its end" {
     let values = [5]i32 { 1, 2, 3, 9, 5 }
-    assert_eq(sum(view(values)), 20)
-    assert_eq(odd_sum(view(values)), 18)
-    assert_eq(below_before(view(values)), 15)
-    assert_eq(nested_loops(3), 10)
+    assert_equal(sum(view(values)), 20)
+    assert_equal(odd_sum(view(values)), 18)
+    assert_equal(below_before(view(values)), 15)
+    assert_equal(nested_loops(3), 10)
     for i in 5..2 { assert(false) }
     for i in 3..3 { assert(false) }
 }
 
 test "every exit cleans up once" {
     mut trace = [4]i32 { repeat 0 }
-    assert_eq(leaves(9, mut trace), 5)
-    assert_eq(trace, [4]i32 { 5, 10, 0, 0 })
-    assert_eq(leaves(3, mut trace), -1)
-    assert_eq(trace, [4]i32 { 9, 16, 0, 0 })
-    assert_eq(owners(4) catch 0, 4)
-    assert_eq(owners(20) catch 0, 9)
-    assert_eq(matched(view([6]i32 { 2, 4, 5, 6, 9, 8 })), 5)
+    assert_equal(leaves(9, mut trace), 5)
+    assert_equal(trace, [4]i32 { 5, 10, 0, 0 })
+    assert_equal(leaves(3, mut trace), -1)
+    assert_equal(trace, [4]i32 { 9, 16, 0, 0 })
+    assert_equal(owners(4) catch 0, 4)
+    assert_equal(owners(20) catch 0, 9)
+    assert_equal(matched(view([6]i32 { 2, 4, 5, 6, 9, 8 })), 5)
 }
 
 test "both ends are read once, in order" {
     mut calls = 0
     mut rounds = 0
     for i in step(mut calls, 1)..step(mut calls, 4) { rounds += i }
-    assert_eq(calls, 14)
-    assert_eq(rounds, 6)
+    assert_equal(calls, 14)
+    assert_equal(rounds, 6)
     mut count: usize = 3
     for i in 0..count { count += 1 }
-    assert_eq(count, 6)
+    assert_equal(count, 6)
     mut table = Table { count: 2, cells: [4]i32 { repeat 0 } }
     for i in 0..table.count {
         table.count = 4
         table.cells[i] += 1
     }
-    assert_eq(table.cells, [4]i32 { 1, 1, 0, 0 })
-    assert_eq(until(4), 6)
-    assert_eq(until(-1), -1)
+    assert_equal(table.cells, [4]i32 { 1, 1, 0, 0 })
+    assert_equal(until(4), 6)
+    assert_equal(until(-1), -1)
 }
 
 test "a growing buffer keeps the length it had" {
@@ -161,54 +161,54 @@ test "a growing buffer keeps the length it had" {
         let grown = items[i] * 10
         buffer_push(mut items, grown) catch return
     }
-    assert_eq(items.len, 4)
-    assert_eq(items[3], 20)
+    assert_equal(items.len, 4)
+    assert_equal(items[3], 20)
 }
 
 test "the largest value of a type ends the loop" {
     mut last: u8 = 0
     for i in 250 as u8..255 { last = i }
-    assert_eq(last, 254)
+    assert_equal(last, 254)
     let top: i32 = 2147483647
     mut rounds = 0
     for i in top - 3..top {
         if i % 2 == 0 { continue }
         rounds += 1
     }
-    assert_eq(rounds, 1)
+    assert_equal(rounds, 1)
     let wide: u64 = 18446744073709551615
     mut seen: u64 = 0
     for i in wide - 2..wide { seen = i }
-    assert_eq(seen, 18446744073709551614)
+    assert_equal(seen, 18446744073709551614)
     let low: i64 = -9223372036854775807
     mut total: i64 = 0
     for i in low - 1..low + 1 { total += i - low }
-    assert_eq(total, -1)
+    assert_equal(total, -1)
 }
 
 test "literals take the type of the other end" {
     let count: i64 = 3
     mut total: i64 = 0
     for i in -1..count { total += i }
-    assert_eq(total, 2)
+    assert_equal(total, 2)
     let cells = [4]i32 { 1, 2, 3, 4 }
     mut picked = 0
     for i in 0..2 * 2 { picked += cells[i] }
-    assert_eq(picked, 10)
-    assert_eq(each(cells, 3), 2)
+    assert_equal(picked, 10)
+    assert_equal(each(cells, 3), 2)
 }
 
 test "names the index hides or the body declares" {
     let i = 4
     mut total = 0
     for i in i..i + 3 { total += i }
-    assert_eq(total, 15)
+    assert_equal(total, 15)
     for i in 0..3 {
         let i = 10
         total += i
     }
-    assert_eq(total, 45)
-    assert_eq(i, 4)
+    assert_equal(total, 45)
+    assert_equal(i, 4)
 }
 
 fn main() -> i32 {

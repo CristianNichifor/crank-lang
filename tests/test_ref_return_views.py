@@ -43,12 +43,12 @@ class RefReturnViewTests(unittest.TestCase):
                 let b0=try buffer_fill(mut heap,3,9 as u8) let b=make(move b0)
                 let first=relay(a) let second=bytes(a)
                 let left=choose(a,b,true) let right=choose(a,b,false)
-                assert_eq(live_allocations(),2)
-                assert_eq(first[0],7 as u8) assert_eq(second[1],7 as u8)
-                assert_eq(left.len,2) assert_eq(right[2],9 as u8)
+                assert_equal(live_allocations(),2)
+                assert_equal(first[0],7 as u8) assert_equal(second[1],7 as u8)
+                assert_equal(left.len,2) assert_equal(right[2],9 as u8)
                 return 43
             }
-            export extern "C" fn probe()->i32 {let n=work() catch -1 assert_eq(live_allocations(),0) return n}
+            export extern "C" fn probe()->i32 {let n=work() catch -1 assert_equal(live_allocations(),0) return n}
         ''',43)
 
     def test_arena_field_backing_and_post_last_use_reset(self):
@@ -63,13 +63,13 @@ class RefReturnViewTests(unittest.TestCase):
                 try buffer_push(mut storage,7 as u8) try buffer_push(mut storage,8 as u8)
                 let packet=make(move storage)
                 let view=bytes(packet)
-                assert_eq(live_allocations(),2)
-                assert_eq(view[0],7 as u8) assert_eq(view[1],8 as u8)
+                assert_equal(live_allocations(),2)
+                assert_equal(view[0],7 as u8) assert_equal(view[1],8 as u8)
                 arena_reset(mut space)
-                assert_eq(arena_remaining(mut space),96)
+                assert_equal(arena_remaining(mut space),96)
                 return 47
             }
-            export extern "C" fn probe()->i32 {let n=work() catch -1 assert_eq(live_allocations(),0) return n}
+            export extern "C" fn probe()->i32 {let n=work() catch -1 assert_equal(live_allocations(),0) return n}
         ''',47)
 
     def test_ref_view_defers_try_and_owning_iteration_pin_original_roots(self):
@@ -81,8 +81,8 @@ class RefReturnViewTests(unittest.TestCase):
             fn fail_now()->Error!void {fail Error.Expected}
             fn visit(packet:ref Packet,trace:mut i32)->Error!void {
                 let view=relay(packet)
-                defer assert_eq(view[0],6 as u8)
-                defer assert_eq(live_allocations(),2)
+                defer assert_equal(view[0],6 as u8)
+                defer assert_equal(live_allocations(),2)
                 trace+=1 try fail_now() return
             }
             fn work()->Error!i32 {
@@ -92,10 +92,10 @@ class RefReturnViewTests(unittest.TestCase):
                 try buffer_push(mut packets,move packet)
                 mut trace=0
                 for item in packets {visit(item,mut trace) catch assert(true)}
-                assert_eq(trace,1) assert_eq(packets.len,1)
+                assert_equal(trace,1) assert_equal(packets.len,1)
                 return 53
             }
-            export extern "C" fn probe()->i32 {let n=work() catch -1 assert_eq(live_allocations(),0) return n}
+            export extern "C" fn probe()->i32 {let n=work() catch -1 assert_equal(live_allocations(),0) return n}
         ''',53)
 
     def test_live_returned_view_blocks_owner_mutations_moves_and_resets(self):
@@ -110,7 +110,7 @@ fn lend(bytes:ref Buffer(u8))->[]u8 {return view(bytes)}
         '''
         for action in ('try buffer_grow(mut bytes,4)','bytes[0]=1 as u8','consume(move bytes)','arena_reset(mut space)'):
             with self.subTest(action=action):
-                self.reject(prefix+action+' assert_eq(borrowed[0],7 as u8) return}')
+                self.reject(prefix+action+' assert_equal(borrowed[0],7 as u8) return}')
 
     def test_branch_union_pins_both_possible_owner_roots(self):
         prefix='''import "base:mem"
@@ -125,7 +125,7 @@ fn choose(a:ref Buffer(u8),b:ref Buffer(u8),left:bool)->[]u8 {
         '''
         for owner in ('a','b'):
             with self.subTest(owner=owner):
-                self.reject(prefix+'try buffer_grow(mut '+owner+',2) assert_eq(borrowed[0],7 as u8) return}')
+                self.reject(prefix+'try buffer_grow(mut '+owner+',2) assert_equal(borrowed[0],7 as u8) return}')
 
     def test_owned_local_fresh_mutable_by_value_and_temporary_backing_cannot_escape(self):
         for source in (
@@ -134,7 +134,7 @@ fn choose(a:ref Buffer(u8),b:ref Buffer(u8),left:bool)->[]u8 {
             'fn bad(b:Buffer(u8))->[]u8 {return view(b)}',
             'fn bad(b:mut Buffer(u8))->[]u8 {return view(b)}',
             'fn bad(b:ref [1]u8)->[]u8 {let local=b return view(local)}',
-            'fn lend(b:ref [1]u8)->[]u8{return view(b)} fn main(){let v=lend([1]u8{7}) assert_eq(v[0],7 as u8)}',
+            'fn lend(b:ref [1]u8)->[]u8{return view(b)} fn main(){let v=lend([1]u8{7}) assert_equal(v[0],7 as u8)}',
         ):
             with self.subTest(source=source[:60]):self.reject(source,('E171','E172','E122','E160','E103','E120'))
 
@@ -150,15 +150,15 @@ fn choose(a:ref Buffer(u8),b:ref Buffer(u8),left:bool)->[]u8 {
             export extern "C" fn probe()->i32 {
                 let record=Plain{data:[2]u8{4,5}}
                 let view=data(record) let zero=empty(record)
-                assert_eq(view[1],5 as u8) assert_eq(zero.len,0)
-                assert_eq(live_allocations(),0) return 59
+                assert_equal(view[1],5 as u8) assert_equal(zero.len,0)
+                assert_equal(live_allocations(),0) return 59
             }
         ''',59)
 
     def test_copyable_record_temporary_returned_backing_is_rejected(self):
         self.reject('''type Plain{data:[1]u8}
             fn data(record:ref Plain)->[]u8 {return view(record.data)}
-            fn main(){let view=data(Plain{data:[1]u8{7}}) assert_eq(view[0],7 as u8)}
+            fn main(){let view=data(Plain{data:[1]u8{7}}) assert_equal(view[0],7 as u8)}
         ''')
 
     def test_returned_view_pins_fixed_backing_lease_and_rejects_reset(self):
@@ -174,7 +174,7 @@ fn lend(bytes:ref Buffer(u8))->[]u8{return view(bytes)}
         '''.replace('BACKING',raw)
         for action in ('arena_reset(mut space)','raw[63]=0 as u8'):
             with self.subTest(action=action):
-                self.reject(prefix+action+' assert_eq(view[0],7 as u8) return}')
+                self.reject(prefix+action+' assert_equal(view[0],7 as u8) return}')
 
     def test_conflicting_later_call_operand_and_deferred_view_keep_loan(self):
         for middle in ('observe(lend(bytes),change(mut bytes))',
@@ -182,8 +182,8 @@ fn lend(bytes:ref Buffer(u8))->[]u8{return view(bytes)}
             self.reject('''import "base:mem"
 error Error { include mem.Error }
 fn lend(bytes:ref Buffer(u8))->[]u8{return view(bytes)}
-                fn inspect(view:[]u8){assert_eq(view[0],7 as u8)}
-                fn observe(view:[]u8,n:usize){assert_eq(view.len,n)}
+                fn inspect(view:[]u8){assert_equal(view[0],7 as u8)}
+                fn observe(view:[]u8,n:usize){assert_equal(view.len,n)}
                 fn change(bytes:mut Buffer(u8))->usize {bytes[0]=1 as u8 return bytes.len}
                 fn work()->Error!void { mut heap = system_allocator() mut bytes=try buffer_fill(mut heap,1,7 as u8)
             '''+middle+' return}')
@@ -191,7 +191,7 @@ fn lend(bytes:ref Buffer(u8))->[]u8{return view(bytes)}
     def test_returned_view_cannot_borrow_implicit_adaptation_storage(self):
         self.reject('''error Error { Failed }
             fn lend(data:ref [2]Error!u8)->[]Error!u8{return view(data)}
-            fn main(){let source=[2]u8{4,5} let view=lend(source) assert_eq(view.len,2)}
+            fn main(){let source=[2]u8{4,5} let view=lend(source) assert_equal(view.len,2)}
         ''',('E103','E171','E172'))
 
     def test_core_text_readonly_bytes_shared_with_owning_list_iteration(self):
@@ -205,14 +205,14 @@ fn lend(bytes:ref Buffer(u8))->[]u8{return view(bytes)}
                 mut heap = system_allocator()
                 let a=try core_text.from_slice(mut heap, [2]u8{104,105})
                 let left=core_text.as_bytes(a) let right=relay(a)
-                assert_eq(left,right)
+                assert_equal(left,right)
                 mut texts=try owned_list.new(core_text.Text, mut heap)
                 try owned_list.push(core_text.Text,mut texts,move a)
-                assert_eq(owned_list.len(core_text.Text,texts),1)
-                for item in texts.storage {assert_eq(relay(item),[2]u8{104,105})}
+                assert_equal(owned_list.len(core_text.Text,texts),1)
+                for item in texts.storage {assert_equal(relay(item),[2]u8{104,105})}
                 return 61
             }
-            export extern "C" fn probe()->i32 {let n=work() catch -1 assert_eq(live_allocations(),0) return n}
+            export extern "C" fn probe()->i32 {let n=work() catch -1 assert_equal(live_allocations(),0) return n}
         ''',61)
 
     def test_ref_record_element_view_keeps_arena_slab_dependency(self):
@@ -226,12 +226,12 @@ type Plain{data:[2]u8}
                 mut storage=try buffer_reserve(Plain,mut space,1)
                 try buffer_push(mut storage,Plain{data:[2]u8{7,8}})
                 let view=data(storage[0])
-                assert_eq(live_allocations(),2) assert_eq(view[1],8 as u8)
+                assert_equal(live_allocations(),2) assert_equal(view[1],8 as u8)
                 arena_reset(mut space)
-                assert_eq(arena_remaining(mut space),96)
+                assert_equal(arena_remaining(mut space),96)
                 return 67
             }
-            export extern "C" fn probe()->i32 {let n=work() catch -1 assert_eq(live_allocations(),0) return n}
+            export extern "C" fn probe()->i32 {let n=work() catch -1 assert_equal(live_allocations(),0) return n}
         ''',67)
         self.reject('''import "base:mem"
 error Error { include mem.ArenaError, include mem.Error }
@@ -242,7 +242,7 @@ type Plain{data:[2]u8}
                 mut space=try arena(mut heap, 96) mut storage=try buffer_reserve(Plain,mut space,1)
                 try buffer_push(mut storage,Plain{data:[2]u8{7,8}})
                 let view=data(storage[0])
-                arena_reset(mut space) assert_eq(view[1],8 as u8) return
+                arena_reset(mut space) assert_equal(view[1],8 as u8) return
             }
         ''')
 
@@ -257,12 +257,12 @@ type Plain{data:[2]u8}
                 mut storage=try buffer_reserve(u8,mut space,1)
                 try buffer_push(mut storage,7 as u8)
                 let packet=make(move storage) let view=bytes(packet)
-                assert_eq(view[0],7 as u8)
-                arena_reset(mut space) assert_eq(arena_remaining(mut space),64)
-                assert_eq(raw[0],0 as u8) assert_eq(raw[63],85 as u8)
+                assert_equal(view[0],7 as u8)
+                arena_reset(mut space) assert_equal(arena_remaining(mut space),64)
+                assert_equal(raw[0],0 as u8) assert_equal(raw[63],85 as u8)
                 return 71
             }
-            export extern "C" fn probe()->i32 {let n=work() catch -1 assert_eq(live_allocations(),0) return n}
+            export extern "C" fn probe()->i32 {let n=work() catch -1 assert_equal(live_allocations(),0) return n}
         '''.replace('BACKING',raw),71)
 
     def test_returned_slice_remains_readonly_and_nonstorable(self):
@@ -278,7 +278,7 @@ fn lend(data:ref Buffer(u8))->[]u8{return view(data)}
 error Error { include mem.Error }
 fn lend(data:ref Buffer(u8))->Error![]u8{return view(data)}
             fn work()->Error!void { mut heap = system_allocator() mut data=try buffer_fill(mut heap,1,7 as u8) let view=try lend(data)
-                try buffer_push(mut data,1 as u8) assert_eq(view[0],7 as u8) return}
+                try buffer_push(mut data,1 as u8) assert_equal(view[0],7 as u8) return}
         ''',('E172',))
 
     def test_fallible_view_result_keeps_its_parameter_origin(self):
@@ -294,8 +294,8 @@ fn lend(data:ref Buffer(u8))->Error![]u8{return view(data)}
                 let data=try buffer_fill(mut heap,2,7 as u8)
                 let view=try lend(data,false)
                 let fallback=lend(data,true) catch view(data)[1..2]
-                assert_eq(fallback.len,1)
+                assert_equal(fallback.len,1)
                 return view[0] as i32
             }
-            export extern "C" fn probe()->i32 {let n=work() catch -1 assert_eq(live_allocations(),0) return n}
+            export extern "C" fn probe()->i32 {let n=work() catch -1 assert_equal(live_allocations(),0) return n}
         ''',7)

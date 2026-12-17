@@ -73,7 +73,7 @@ test "an error is not the trap" traps R010 {
     print(try typed(2))
 }
 
-test "passes" { assert_eq(try text(true), 7) }
+test "passes" { assert_equal(try text(true), 7) }
 
 test "a trap is still a trap" traps R004 {
     let values = [1]i32 {1}

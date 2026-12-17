@@ -29,13 +29,13 @@ fn main() -> Error!void {
     mut items = try buffer_reserve(Item, mut heap, 1)
     try buffer_push(mut items, try item(1))
     try work(mut items)
-    assert_eq(items[0].n, 1)
-    assert_eq(items[1].n, 12)
+    assert_equal(items[0].n, 1)
+    assert_equal(items[1].n, 12)
     try buffer_push(mut items, try item(3))
     failing(mut items) catch print("recovered")
-    assert_eq(items[2].n, 13)
-    assert_eq(buffer_capacity(items), 16)
-    assert_eq(live_allocations(), 4)
+    assert_equal(items[2].n, 13)
+    assert_equal(buffer_capacity(items), 16)
+    assert_equal(live_allocations(), 4)
     print(items[0].n + items[1].n + items[2].n)
 }
 

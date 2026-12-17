@@ -55,7 +55,7 @@ BUILTINS = {
     'arena_reserve': _row('reserved effect_summary allocates mutates_allocator profile_allocates wasm_direct wasm_allocates'),
     'arena_reset': _row('reserved effect_summary releases mutates_allocator no_native_callback profile_allocates wasm_direct wasm_allocates'),
     'assert': _row('reserved key_policy_pure effect_summary no_native_callback no_owner_effect task_safe profile_pure wasm_direct'),
-    'assert_eq': _row('reserved key_policy_pure effect_summary no_native_callback no_owner_effect task_safe profile_pure wasm_direct'),
+    'assert_equal': _row('reserved key_policy_pure effect_summary no_native_callback no_owner_effect task_safe profile_pure wasm_direct'),
     'buffer': _row('reserved effect_summary allocates no_owner_effect task_safe task_allocates profile_allocates wasm_direct wasm_allocates'),
     'buffer_append': _row('reserved effect_summary allocates mutates_allocator task_safe task_allocates profile_allocates wasm_direct wasm_allocates'),
     'buffer_capacity': _row('reserved settled_read effect_summary no_native_callback no_owner_effect task_safe wasm_direct'),

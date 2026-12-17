@@ -1,4 +1,4 @@
-"""for-in over Iter types lowers to the hand-written cursor loop before any backend runs."""
+"""for-in over Iterable types lowers to the hand-written cursor loop before any backend runs."""
 from pathlib import Path
 import shutil
 import sys
@@ -28,7 +28,7 @@ REJECTS = {
     "ref-mut-view-record.crk": "E172",
 }
 LIBRARY = """module walk
-pub trait Iter {
+pub trait Iterable {
     type Item
     type Cursor
     fn start(self: ref Self) -> Cursor
@@ -38,9 +38,9 @@ pub trait Iter {
 }
 """
 MAIN = """module main
-import walk.{Iter}
+import walk.{Iterable}
 type Countdown { from: u32 }
-impl Iter for Countdown {
+impl Iterable for Countdown {
     fn start(self: ref Countdown) -> u32 { return self.from }
     fn has_item(self: ref Countdown, cursor: u32) -> bool { return cursor > 0 }
     fn item(self: ref Countdown, cursor: u32) -> u32 { return cursor }
@@ -73,8 +73,8 @@ class IterationTests(unittest.TestCase):
     def test_for_in_reaches_the_backends_as_a_while_loop_of_direct_calls(self):
         ir = compile_file(ROOT / "pass" / "iteration-for-in.crk")
         self.assertNotIn("for", kinds(ir.functions["sum_for"], set()))
-        self.assertIn("Iter__Ring__has_item", ir.functions)
-        self.assertNotIn("Iter__has_item", ir.functions)
+        self.assertIn("Iterable__Ring__has_item", ir.functions)
+        self.assertNotIn("Iterable__has_item", ir.functions)
         lines = []
         Interpreter(ir, lines.append).run()
         self.assertEqual(lines, EXPECTED)

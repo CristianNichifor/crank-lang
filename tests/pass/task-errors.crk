@@ -85,5 +85,5 @@ fn main() {
 }
 
 test "a later task of a failed scope is cancelled" {
-    assert_eq(second(1) catch |e| code(e), -1)
+    assert_equal(second(1) catch |e| code(e), -1)
 }

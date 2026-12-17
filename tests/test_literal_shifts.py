@@ -103,7 +103,7 @@ class LiteralShiftTests(unittest.TestCase):
                 let a = take(mut row) << 0
                 let b = take(mut row) << 1
                 let c = take(mut row) >> 1
-                assert_eq(row.calls, 3)
+                assert_equal(row.calls, 3)
                 return a + b + c
             }
             export extern "C" fn narrow(x: u8) -> u8 {

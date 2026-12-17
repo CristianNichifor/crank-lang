@@ -110,7 +110,7 @@ fn read_report() -> Error!PacketReport using IO {
 fn main(host: core_host.Host) -> Error!void {
     with IO = core_host.stdio(host) {
         let result = read_report()
-        assert_eq(live_allocations(), 0)
+        assert_equal(live_allocations(), 0)
         let report = try result
         print("frames", report.frames, "bytes", report.payload_bytes,
             "tags", report.by_tag[0], report.by_tag[1], report.by_tag[2],

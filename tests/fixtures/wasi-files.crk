@@ -71,7 +71,7 @@ fn answer(host: ref core_host.Host, request: []u8) -> Failure!Buffer(u8) {
         let middle = try fs.read_at(mut file, mut room[1..4], 2)
         let next = try fs.read(mut file, mut room[4..5])
         let after = try fs.read_at(mut file, mut room[5..6], 1099511627776)
-        assert_eq(first + next + after, 2)
+        assert_equal(first + next + after, 2)
         mut out = try buffer_reserve(u8, mut space, 8)
         try buffer_append(mut out, room[0..1 + middle])
         try buffer_append(mut out, room[4..6])

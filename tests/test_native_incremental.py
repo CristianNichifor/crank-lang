@@ -246,7 +246,7 @@ class NativeIncrementalTests(unittest.TestCase):
             export fn keep(comptime T:Type, value:T)->T {return value}
             export fn allocate()->StorageError!Buffer(u8) { mut heap = system_allocator() return try buffer(u8,mut heap,1)}
             export fn grow(value:mut Buffer(u8))->StorageError!void {
-                assert_eq(live_allocations(),3)
+                assert_equal(live_allocations(),3)
                 try buffer_grow(mut value,8)
                 return
             }
@@ -260,18 +260,18 @@ class NativeIncrementalTests(unittest.TestCase):
             fn work()->Error!i32 {
                 mut heap = system_allocator()
                 let bytes=try allocate()
-                assert_eq(live_allocations(),1)
+                assert_equal(live_allocations(),1)
                 mut arena=try arena(mut heap, 128)
                 mut local=try buffer_reserve(u8,mut arena,1)
                 try buffer_push(mut local,7 as u8)
                 try grow(mut local)
-                assert_eq(arena_remaining(mut arena),64)
-                assert_eq(live_allocations(),3)
+                assert_equal(arena_remaining(mut arena),64)
+                assert_equal(live_allocations(),3)
                 return keep(i32,11)+number()+(bytes.len as i32)+(local.len as i32)-2
             }
             export extern "C" fn probe()->i32 {
                 let result=work() catch -1
-                assert_eq(live_allocations(),0)
+                assert_equal(live_allocations(),0)
                 return result
             }
             fn main()->i32 {return probe()}

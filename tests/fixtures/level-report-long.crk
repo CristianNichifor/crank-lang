@@ -86,7 +86,7 @@ fn main(host: Host) -> io.Error!i32 {
 
 fn check_line() -> LineError!void {
     let entry = try parse_line(view("WARN 250"))
-    assert_eq(entry.millis, 250)
+    assert_equal(entry.millis, 250)
     return
 }
 

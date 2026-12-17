@@ -40,7 +40,7 @@ fn main() {
     print(propagate(0) catch -1)
 }
 test "defers run at every exit and keep the returned value" {
-    assert_eq(early(false), 11)
-    assert_eq(propagate(1) catch -1, -1)
-    assert_eq(propagate(0) catch -1, 0)
+    assert_equal(early(false), 11)
+    assert_equal(propagate(1) catch -1, -1)
+    assert_equal(propagate(0) catch -1, 0)
 }

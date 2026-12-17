@@ -52,7 +52,7 @@ fn main() -> Error!void {
         r.n += 1
         try buffer_push(mut r.cells, 9)
     }
-    assert_eq(live_allocations(), 3)
+    assert_equal(live_allocations(), 3)
     mut o = Outer {mid: Mid {inner: Inner {v: 1}, w: 0}, z: 0}
     if true {
         let a = mut o.mid

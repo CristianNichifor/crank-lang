@@ -51,9 +51,9 @@ fn checked(bytes: []u8) -> ParseError!u32 {
 }
 
 test "typed errors" {
-    assert_eq(try parse(view("42")), 42)
-    assert_eq(parse(view("4x")) catch 0, 0)
-    assert_eq(checked(view("")) catch 7, 7)
+    assert_equal(try parse(view("42")), 42)
+    assert_equal(parse(view("4x")) catch 0, 0)
+    assert_equal(checked(view("")) catch 7, 7)
 }
 ```
 
@@ -81,12 +81,12 @@ fn swapped(comptime T: Type, pair: Pair(T)) -> Pair(T) {
 
 test "comptime arguments" {
     let pair = Pair(i32) { left: 1, right: 2 }
-    assert_eq(swapped(i32, pair).left, 2)
-    assert_eq(swapped(pair).right, 1)
+    assert_equal(swapped(i32, pair).left, 2)
+    assert_equal(swapped(pair).right, 1)
 }
 ```
 
-Bounds use `where`: `fn f(comptime T: Type, x: T) where T: Eq`. Traits are
+Bounds use `where`: `fn f(comptime T: Type, x: T) where T: Equal`. Traits are
 `trait Name { fn m(self: ref Self) -> R }` and `impl Name for Type { ... }`;
 dispatch is static.
 
@@ -103,7 +103,7 @@ fn hits(counter: ref Counter) -> i32 { return counter.hits }
 test "modes at the call site" {
     mut counter = Counter { hits: 0 }
     bump(mut counter, 2)
-    assert_eq(hits(ref counter), 2)
+    assert_equal(hits(ref counter), 2)
 }
 ```
 
@@ -130,7 +130,7 @@ fn count_if(items: []i32, keep: ref fn(i32) -> bool) -> i32 {
 test "ref fn" {
     let values = [4]i32 { 1, 5, 2, 8 }
     let limit = 3
-    assert_eq(count_if(view(values), fn [copy limit](x) { return x > limit }), 2)
+    assert_equal(count_if(view(values), fn [copy limit](x) { return x > limit }), 2)
 }
 ```
 
@@ -154,9 +154,9 @@ test "arena buffer" {
     mut heap = system_allocator()
     mut space = try arena(mut heap, 256)
     let values = try squares(mut space, 4)
-    assert_eq(values[3], 9)
+    assert_equal(values[3], 9)
     let part: []u32 = view(values)[1..3]
-    assert_eq(part.len, 2)
+    assert_equal(part.len, 2)
 }
 ```
 
@@ -207,7 +207,7 @@ fn total() -> task.Error!i32 {
     return sum
 }
 
-test "structured tasks" { assert_eq(try total(), 10) }
+test "structured tasks" { assert_equal(try total(), 10) }
 ```
 
 `task.parallel(host)` borrows the `Host` and runs tasks on threads in a native

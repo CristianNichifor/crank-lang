@@ -18,13 +18,13 @@ POSITIONS = {'line', 'column', 'start', 'end', 'file'}
 KEEP = 'fn keep(comptime T:Type, x:T)->T { return x }\n'
 ITER = '''import "base:iter"
 type Ring { len: u64 }
-impl iter.Iter for Ring {
+impl iter.Iterable for Ring {
     fn start(self: ref Ring) -> u64 { return 0 }
     fn has_item(self: ref Ring, cursor: u64) -> bool { return cursor < self.len }
     fn item(self: ref Ring, cursor: u64) -> i32 { return 7 }
     fn advance(self: ref Ring, cursor: u64) -> u64 { return cursor + 1 }
 }
-fn last(comptime T: Type, c: ref T, fallback: T.Item) -> T.Item where T: iter.Iter {
+fn last(comptime T: Type, c: ref T, fallback: T.Item) -> T.Item where T: iter.Iterable {
     mut found: T.Item = fallback
     for x in c { found = x }
     return found
@@ -32,13 +32,13 @@ fn last(comptime T: Type, c: ref T, fallback: T.Item) -> T.Item where T: iter.It
 '''
 FOR_MUT = '''import "base:iter"
 type Cells { a: [2]i32 }
-impl iter.IterMut for Cells {
+impl iter.MutableIterable for Cells {
     fn start(self: ref Cells) -> usize { return 0 }
     fn has_item(self: ref Cells, cursor: usize) -> bool { return cursor < 2 }
     fn item(self: mut Cells, cursor: usize) -> mut i32 { return mut self.a[cursor] }
     fn advance(self: ref Cells, cursor: usize) -> usize { return cursor + 1 }
 }
-fn fill(comptime C: Type, c: mut C, z: C.Item) where C: iter.IterMut {
+fn fill(comptime C: Type, c: mut C, z: C.Item) where C: iter.MutableIterable {
     for mut x in c { x = z }
 }
 '''

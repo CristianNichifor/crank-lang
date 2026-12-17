@@ -132,5 +132,5 @@ fn main() {
     print(nested(-1), nested(10), nested_leaving(10), nested_fallback(10))
     print(shadowed(-1), shadowed(3))
     print(generic(i32, 1, -1), generic(bool, true, 10))
-    assert_eq(live_allocations(), 0)
+    assert_equal(live_allocations(), 0)
 }

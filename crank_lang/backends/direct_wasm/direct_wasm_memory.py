@@ -2661,7 +2661,7 @@ class MemoryEmitter(FunctionEmitter):
         if name == "buffer_truncate":
             return self.truncate_buffer(n, args[0].children[0], args[1])
         if name not in self.backend.functions:
-            if name == "assert_eq" and is_aggregate(args[0].attrs["resolved"]):
+            if name == "assert_equal" and is_aggregate(args[0].attrs["resolved"]):
                 code = self.equal_values(*args, n)
                 return code + trap_if(OP["i32.eqz"], self.backend.trap(n, "R010", "Assertion failed"))
             return super().expr(n)

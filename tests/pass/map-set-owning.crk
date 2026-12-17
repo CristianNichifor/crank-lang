@@ -49,8 +49,8 @@ fn buffers() -> Error!i32 {
         }
         round += 1
     }
-    assert_eq(map.len(table), 12)
-    assert_eq(key_map.len(keyed), 12)
+    assert_equal(map.len(table), 12)
+    assert_equal(key_map.len(keyed), 12)
     let one = try map.get(Buffer(i32), table, key(100))
     let two = try key_map.get(i32, Buffer(i32), IntKey, keyed, 4)
     return one[1] + two[0]
@@ -74,11 +74,11 @@ fn probe() -> i32 {
     let first = buffers() catch -1
     let second = in_arena() catch -1
     invalid() catch print(-7)
-    assert_eq(live_allocations(), 0)
+    assert_equal(live_allocations(), 0)
     return first * 100 + second
 }
 fn main() {
     drops() catch print(-1)
     print(probe())
 }
-test "set replaces owning values without leaks" { assert_eq(probe(), 40733) }
+test "set replaces owning values without leaks" { assert_equal(probe(), 40733) }

@@ -16,7 +16,7 @@ fn scalars() -> Error!i32 {
         try owned_list.push(mut list, i * i)
         i += 1
     }
-    assert_eq(owned_list.len(list), 5)
+    assert_equal(owned_list.len(list), 5)
     mut total: i32 = 0
     while owned_list.len(list) > 0 { total += try owned_list.pop(mut list) }
     return total
@@ -32,8 +32,8 @@ fn records() -> Error!i32 {
     try owned_list.push(mut list, r)
     let top = try owned_list.pop(mut list)
     let first = try owned_list.pop(mut list)
-    assert_eq(first.bins[0], 1)
-    assert_eq(r.id, 40)
+    assert_equal(first.bins[0], 1)
+    assert_equal(r.id, 40)
     return top.id + first.id + top.bins[0] as i32
 }
 
@@ -52,16 +52,16 @@ fn legacy() -> Error!i32 {
     mut data = try buffer(u8, mut heap, 2)
     data[0] = 4
     data[1] = 5
-    assert_eq(buffer_capacity(data), 2)
+    assert_equal(buffer_capacity(data), 2)
     try buffer_grow(mut data, 4)
     try buffer_push(mut data, 6)
-    assert_eq(data.len, 3)
-    assert_eq(buffer_capacity(data), 4)
+    assert_equal(data.len, 3)
+    assert_equal(buffer_capacity(data), 4)
     return data[0] as i32 + data[1] as i32 + try buffer_pop(mut data) as i32
 }
 
 fn main() -> Error!void {
     let total = (try scalars()) + (try records()) + (try levels()) + (try legacy())
-    assert_eq(live_allocations(), 0)
+    assert_equal(live_allocations(), 0)
     print(total)
 }

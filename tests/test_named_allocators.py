@@ -19,11 +19,11 @@ TYPES = '''type Row {id:i32, mark:u8}
 '''
 # Every form once, with the allocator written as P. The blocks take 32, 48, 48, 48 and 80 bytes of an arena.
 FORMS = '''
-    mut zeros=try buffer(i32,mut P,3) assert_eq(zeros[0]+zeros[1]+zeros[2],0) zeros[2]=40
-    mut rows=try buffer_fill(mut P,4,Row{id:1,mark:7}) rows[1].id=9 assert_eq(rows[0].id,1) assert_eq(rows[3].mark,7 as u8)
-    let copy=try clone(mut P,rows) rows[1].id=5 assert_eq(copy.len,4) assert_eq(copy[1].id,9) assert_eq(copy[3].id,1)
-    mut nested=try buffer_reserve(Buffer(u8),mut P,1) assert_eq(nested.len,0) assert_eq(buffer_capacity(nested),1)
-    mut slab=try slab_reserve(Row,mut P,8) let id=try slab_push(mut slab,Row{id:3,mark:0}) assert_eq(slab[id].id,3)
+    mut zeros=try buffer(i32,mut P,3) assert_equal(zeros[0]+zeros[1]+zeros[2],0) zeros[2]=40
+    mut rows=try buffer_fill(mut P,4,Row{id:1,mark:7}) rows[1].id=9 assert_equal(rows[0].id,1) assert_equal(rows[3].mark,7 as u8)
+    let copy=try clone(mut P,rows) rows[1].id=5 assert_equal(copy.len,4) assert_equal(copy[1].id,9) assert_equal(copy[3].id,1)
+    mut nested=try buffer_reserve(Buffer(u8),mut P,1) assert_equal(nested.len,0) assert_equal(buffer_capacity(nested),1)
+    mut slab=try slab_reserve(Row,mut P,8) let id=try slab_push(mut slab,Row{id:3,mark:0}) assert_equal(slab[id].id,3)
 '''
 
 
@@ -40,8 +40,8 @@ class NamedAllocators(unittest.TestCase):
         used = self.charged()
         for provider in ('mut raw=' + backing(1024) + ' mut a=try arena_from_slice(mut raw)', 'mut heap=system_allocator() mut a=try arena(mut heap,1024)'):
             with self.subTest(provider=provider[:20]):
-                self.compare(probe(provider + FORMS.replace('P', 'a') + f'assert_eq(arena_remaining(mut a),{1024 - used}) return zeros[2]', TYPES, SLAB), 40)
-                self.compare(probe(provider + f' let n=try forms(mut a) assert_eq(arena_remaining(mut a),{1024 - used}) return n', shared, SLAB), 40)
+                self.compare(probe(provider + FORMS.replace('P', 'a') + f'assert_equal(arena_remaining(mut a),{1024 - used}) return zeros[2]', TYPES, SLAB), 40)
+                self.compare(probe(provider + f' let n=try forms(mut a) assert_equal(arena_remaining(mut a),{1024 - used}) return n', shared, SLAB), 40)
 
     @staticmethod
     def charged():
@@ -51,12 +51,12 @@ class NamedAllocators(unittest.TestCase):
     def test_an_empty_block_grows_where_it_was_made(self):
         # The header of the empty block says which arena a later growth asks.
         for make in ('buffer(u8,mut P,0)', 'buffer_fill(mut P,0,1 as u8)', 'clone(mut P,[0]u8 {}[0..0])', 'buffer_reserve(u8,mut P,0)'):
-            use = f'mut b=try {make} assert_eq(b.len,0) assert_eq(buffer_capacity(b),0) try buffer_grow(mut b,1) try buffer_push(mut b,43 as u8) return b[0] as i32'
+            use = f'mut b=try {make} assert_equal(b.len,0) assert_equal(buffer_capacity(b),0) try buffer_grow(mut b,1) try buffer_push(mut b,43 as u8) return b[0] as i32'
             use = use.replace('clone(mut P,[0]u8 {}[0..0])', 'clone(mut P,none[0..0])').replace('mut b=', 'let none=[1]u8 {9} mut b=' if 'clone' in make else 'mut b=')
             extra = 'fn use(p:mut Allocator)->Error!i32 {' + use.replace('P', 'p') + '}\n'
             with self.subTest(make=make):
-                self.compare(probe(f'mut raw={backing(128)} mut a=try arena_from_slice(mut raw) assert_eq(try use(mut a),43) '
-                                   f'assert_eq(arena_remaining(mut a),80) {canaries(128, 48)} '
+                self.compare(probe(f'mut raw={backing(128)} mut a=try arena_from_slice(mut raw) assert_equal(try use(mut a),43) '
+                                   f'assert_equal(arena_remaining(mut a),80) {canaries(128, 48)} '
                                    'mut heap=system_allocator() return try use(mut heap)', extra), 43)
 
     POOL = '''import "base:pool"
@@ -64,7 +64,7 @@ import "base:fixed_buffers"
 fn stored(allocator:mut Allocator)->pool.Error!i32 {
     mut rows=try pool.new(i32,mut allocator)
     let first=try pool.insert(mut rows,20) let second=try pool.insert(mut rows,22) let third=try pool.insert(mut rows,1)
-    assert_eq(try pool.remove(mut rows,third),1) assert(!pool.contains(rows,third)) assert_eq(pool.len(rows),2)
+    assert_equal(try pool.remove(mut rows,third),1) assert(!pool.contains(rows,third)) assert_equal(pool.len(rows),2)
     let sum=(try pool.get(rows,first))+(try pool.get(rows,second))
     mut slots=try fixed_buffers.filled(i32,mut allocator,4,sum)
     return fixed_buffers.get(mut slots,3) catch 0
@@ -75,7 +75,7 @@ fn stored(allocator:mut Allocator)->pool.Error!i32 {
         # The base: modules hold no storage of their own, so a program with one fixed region may use them.
         region = 'mut raw=' + backing(1024) + ' mut a=try arena_from_slice(mut raw) let n=try stored(mut a) assert(arena_remaining(mut a)<800) '
         errors = ', include pool.Error'
-        self.compare(probe(region + 'mut heap=system_allocator() assert_eq(try stored(mut heap),n) return n', self.POOL, errors), 42)
+        self.compare(probe(region + 'mut heap=system_allocator() assert_equal(try stored(mut heap),n) return n', self.POOL, errors), 42)
         source = self.POOL + '''import "base:mem"
 error Error { include mem.ArenaError, include pool.Error }
 fn work()->Error!i32 { ''' + region + 'return n }\nexport extern "C" fn probe()->i32 { return work() catch -1 }\n'
@@ -91,7 +91,7 @@ fn work()->Error!i32 { ''' + region + 'return n }\nexport extern "C" fn probe()-
         self.compare(probe('mut raw=' + backing(256) + ''' mut a=try arena_from_slice(mut raw) mut rows=try pool.new(i64,mut a)
             let first=try pool.insert(mut rows,5) mut held=1 as i64
             while held<100 { let next=pool.insert(mut rows,held) catch { break } held+=1 }
-            assert(held<100) assert_eq(pool.len(rows) as i64,held) return (try pool.get(rows,first)) as i32''',
+            assert(held<100) assert_equal(pool.len(rows) as i64,held) return (try pool.get(rows,first)) as i32''',
             'import "base:pool"\n', ', include pool.Error'), 5)
 
     def test_a_full_arena_refuses_and_keeps_what_it_holds(self):

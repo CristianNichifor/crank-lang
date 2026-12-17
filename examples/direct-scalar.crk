@@ -49,15 +49,15 @@ export extern "C" fn short_circuit() -> bool {
 }
 
 export extern "C" fn root(value: f64) -> f64 { return sqrt(value) }
-fn main() -> i32 { assert_eq(forward(3), 6) return 0 }
+fn main() -> i32 { assert_equal(forward(3), 6) return 0 }
 
 test "recursion and forward specialization" {
-    assert_eq(factorial(5), 120)
-    assert_eq(forward(21), 42)
+    assert_equal(factorial(5), 120)
+    assert_equal(forward(21), 42)
 }
 test "loop exits and scopes" {
-    assert_eq(nested(9), 172)
-    assert_eq(shadow(5), 17)
+    assert_equal(nested(9), 172)
+    assert_equal(shadow(5), 17)
     assert(short_circuit())
-    assert_eq(root(81.0), 9.0)
+    assert_equal(root(81.0), 9.0)
 }

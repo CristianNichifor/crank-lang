@@ -36,7 +36,7 @@ fn by_builtin_name(n: usize) -> usize {
 
 // The methods a for loop calls.
 type Ring { len: u64 }
-impl iter.Iter for Ring {
+impl iter.Iterable for Ring {
     fn start(self: ref Ring) -> u64 { return 0 }
     fn has_item(self: ref Ring, cursor: u64) -> bool { return cursor < self.len }
     fn item(self: ref Ring, cursor: u64) -> u64 { return (used(3) catch 0) as u64 }

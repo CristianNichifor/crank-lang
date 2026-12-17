@@ -149,9 +149,9 @@ fn rejected(space:mut Arena,input:[]u8)->ProgramError!usize {
     match move parsed {
         config_arena.ParseResult.Parsed(rows) { fail ProgramError.AcceptedInvalidUTF8 }
         config_arena.ParseResult.Invalid(problem) {
-            assert_eq(problem.kind,config_arena.DiagnosticKind.InvalidUtf8)
-            assert_eq(problem.start,0)
-            assert_eq(problem.end,input.len)
+            assert_equal(problem.kind,config_arena.DiagnosticKind.InvalidUtf8)
+            assert_equal(problem.start,0)
+            assert_equal(problem.end,input.len)
             return 1
         }
     }
@@ -176,19 +176,19 @@ fn work()->ProgramError!i32 {
     assert(map.set(usize,mut index,view([1]u8 {128}),2)==invalid_utf8())
     let bad=try owned(mut space,195,40,2)
     assert(map.add(usize,mut index,view(bad),3)==invalid_utf8())
-    assert_eq(map.len(usize,index),0)
+    assert_equal(map.len(usize,index),0)
     let first=try owned(mut space,97,0,1)
     try map.add(usize,mut index,view(first),7)
     let again=try owned(mut space,97,0,1)
     assert(map.add(usize,mut index,view(again),8)==duplicate())
     assert(map.add(usize,mut index,view([1]u8 {97}),9)==duplicate())
-    assert_eq(map.len(usize,index),1)
-    assert_eq(try map.get(usize,index,view([1]u8 {97})),7)
+    assert_equal(map.len(usize,index),1)
+    assert_equal(try map.get(usize,index,view([1]u8 {97})),7)
     return total as i32
 }
 export extern "C" fn probe()->i32 {
     let answer=work() catch -1
-    assert_eq(live_allocations(),0)
+    assert_equal(live_allocations(),0)
     return answer
 }'''
         helpers.ArenaDomainTests().compare(source, 5, pages=4)

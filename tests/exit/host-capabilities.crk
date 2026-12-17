@@ -28,6 +28,6 @@ fn main(host: core_host.Host) -> io_errors.Error!void {
     with IO = core_host.stdio(host) {
         try io_errors.write_all([8]u8 { 104, 111, 115, 116, 32, 105, 111, 10 })
     }
-    assert_eq(probe(move host), 10100)
+    assert_equal(probe(move host), 10100)
     return
 }

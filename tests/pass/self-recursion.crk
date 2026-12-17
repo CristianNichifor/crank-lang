@@ -55,15 +55,15 @@ fn even(n: i32) -> bool { return n == 0 or odd(n - 1) }
 fn odd(n: i32) -> bool { return n != 0 and even(n - 1) }
 
 fn main() {
-    assert_eq(guarded(5), 5)
+    assert_equal(guarded(5), 5)
     assert(short_circuit(0))
-    assert_eq(propagates(3) catch 7, 7)
-    assert_eq(fallback(0), 0)
-    assert_eq(by_match(Step.Down(4)), 4)
+    assert_equal(propagates(3) catch 7, 7)
+    assert_equal(fallback(0), 0)
+    assert_equal(by_match(Step.Down(4)), 4)
     let values = [3]i32 { 1, 2, 3 }
-    assert_eq(in_loop(values[0..3], 0), 6)
-    assert_eq(leaves_loop(0), 4)
-    assert_eq(generic(i32, 9, 2), 9)
+    assert_equal(in_loop(values[0..3], 0), 6)
+    assert_equal(leaves_loop(0), 4)
+    assert_equal(generic(i32, 9, 2), 9)
     assert(even(6))
     print(guarded(5) + by_match(Step.Down(4)))
 }

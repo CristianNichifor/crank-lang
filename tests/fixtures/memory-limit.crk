@@ -17,7 +17,7 @@ fn main() {
     } else {
         print("sum", result catch -1)
     }
-    assert_eq(live_allocations(), 0)
+    assert_equal(live_allocations(), 0)
     let again = attempt() catch -1
     print("again", again)
 }

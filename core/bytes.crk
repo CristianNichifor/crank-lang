@@ -107,7 +107,7 @@ pub type Part { start: usize, end: usize }
 /// ```
 export fn split(data: []u8, separator: u8) -> Split { return Split { data, separator } }
 
-impl iter.Iter for Split {
+impl iter.Iterable for Split {
     fn start(self: ref Split) -> Part { return Part { start: 0, end: bytes_find(self.data, self.separator, 0) } }
     fn has_item(self: ref Split, cursor: Part) -> bool { return cursor.start <= self.data.len }
     fn item(self: ref Split, cursor: Part) -> []u8 { return self.data[cursor.start..cursor.end] }

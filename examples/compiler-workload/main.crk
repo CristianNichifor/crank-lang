@@ -89,7 +89,7 @@ export extern "C" fn fixture(which: usize) -> u64 {
     // 28: b'let x = 1_2;'
     else if which == 28 { result = pipeline([12]u8 {108, 101, 116, 32, 120, 32, 61, 32, 49, 95, 50, 59}) }
     else { result = 1 }
-    assert_eq(live_allocations(), 0)
+    assert_equal(live_allocations(), 0)
     return result
 }
 fn append(data: mut Buffer(u8), bytes: []u8) -> Error!void {
@@ -121,7 +121,7 @@ fn generated(count: usize) -> Error!u64 {
 }
 export extern "C" fn verify(count: usize) -> u64 {
     let result = generated(count) catch 1
-    assert_eq(live_allocations(), 0)
+    assert_equal(live_allocations(), 0)
     return result
 }
 // Boundary probes keep the same pipeline; large construction is compiled-only.
@@ -149,7 +149,7 @@ fn stress_input(which: usize) -> Error!u64 {
 }
 export extern "C" fn stress(which: usize) -> u64 {
     let result = stress_input(which) catch 1
-    assert_eq(live_allocations(), 0)
+    assert_equal(live_allocations(), 0)
     return result
 }
 fn main() -> void { print("compiler workload", fixture(0), verify(16)) }

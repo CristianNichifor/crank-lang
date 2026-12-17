@@ -82,8 +82,8 @@ uint64_t fixture_live(void) { return live; }
 int32_t fixture_foreign_entry(void) { reenter("foreign"); return 42; }
 '''
 ADAPTERS = '''export extern "C" fn pure_probe()->i32 {return 31}
-fn main() {assert_eq(probe(),42)}
-test "provider adapter" {assert_eq(probe(),42)}
+fn main() {assert_equal(probe(),42)}
+test "provider adapter" {assert_equal(probe(),42)}
 '''
 
 
@@ -157,14 +157,14 @@ class NativeProviderIntegrationTests(unittest.TestCase):
             mut p=try native_allocator(custom_storage)
             let requests=fixture_requests()
             let bytes=try read(mut p)
-            assert_eq(fixture_requests(),requests+1)
-            assert_eq(bytes.len,5) assert_eq(bytes[0],104 as u8) assert_eq(bytes[4],111 as u8)
+            assert_equal(fixture_requests(),requests+1)
+            assert_equal(bytes.len,5) assert_equal(bytes[0],104 as u8) assert_equal(bytes[4],111 as u8)
             return 42
         }}
         export extern "C" fn probe(host: Host)->i32 {
             mut n: i32 = -1
             with IO = stdio(host) { n = work() catch -1 }
-            assert_eq(live_allocations(),0) return n
+            assert_equal(live_allocations(),0) return n
         }
         ''' + ADAPTERS
         self.assemble(source)
@@ -195,8 +195,8 @@ class NativeProviderIntegrationTests(unittest.TestCase):
         }}
         export extern "C" fn probe()->i32 {
             let result=work() catch -1
-            assert_eq(live_allocations(),0)
-            unsafe {assert_eq(fixture_live(),0) assert_eq(fixture_opens(),fixture_closes())}
+            assert_equal(live_allocations(),0)
+            unsafe {assert_equal(fixture_live(),0) assert_equal(fixture_opens(),fixture_closes())}
             return result
         }
         ''' + ADAPTERS
@@ -212,23 +212,23 @@ class NativeProviderIntegrationTests(unittest.TestCase):
         }
         fn change(other:mut Allocator,b:mut Buffer(u8))->Error!void {
             let temporary=try buffer_reserve(u8,mut other,0)
-            assert_eq(buffer_capacity(temporary),0) try buffer_grow(mut b,1) return
+            assert_equal(buffer_capacity(temporary),0) try buffer_grow(mut b,1) return
         }
         fn work()->Error!i32 { mut heap = system_allocator() unsafe {
             mut first=try native_allocator(custom_storage)
             mut second=try arena(mut heap, 256)
             mut b=try empty(mut first)
-            assert_eq(live_allocations(),2)
+            assert_equal(live_allocations(),2)
             let requests=fixture_requests()
             try change(mut second,mut b)
-            assert_eq(fixture_requests(),requests+1)
+            assert_equal(fixture_requests(),requests+1)
             try buffer_push(mut b,42 as u8)
-            assert_eq(b[0],42 as u8) return 42
+            assert_equal(b[0],42 as u8) return 42
         }}
         export extern "C" fn probe()->i32 {
             let result=work() catch -1
-            assert_eq(live_allocations(),0)
-            unsafe {assert_eq(fixture_live(),0) assert_eq(fixture_opens(),fixture_closes())}
+            assert_equal(live_allocations(),0)
+            unsafe {assert_equal(fixture_live(),0) assert_equal(fixture_opens(),fixture_closes())}
             return result
         }
         ''' + ADAPTERS
@@ -249,10 +249,10 @@ class NativeProviderIntegrationTests(unittest.TestCase):
         source = source.replace('mut children = try arena(mut heap, 512)', 'mut children = try arena(mut heap, 512)')
         source = source.replace('mut keys = try arena(mut heap, 2048)', 'mut keys = try native_allocator(other_storage)')
         source = source.replace('arena_reset(mut keys)', '').replace('arena_reset(mut slabs)', '')
-        source = source.replace('assert_eq(arena_remaining(mut slabs), 8192)', '')
+        source = source.replace('assert_equal(arena_remaining(mut slabs), 8192)', '')
         source = source.replace('!i32 {', '!i32 {unsafe {')
         source = source.replace('return 42\n}', 'return 42\n}}')
-        source = source.replace('fn main() { print(probe()) }', 'fn main() { assert_eq(probe(),42) }')
+        source = source.replace('fn main() { print(probe()) }', 'fn main() { assert_equal(probe(),42) }')
         source = DECL + 'extern "C" allocator other_storage;\n' + source
         # C fixture adapter references remain valid even though this test has its own test body.
         source += '\nexport extern "C" fn pure_probe()->i32 {return 31}\n'
@@ -274,19 +274,19 @@ class NativeProviderIntegrationTests(unittest.TestCase):
             mut i:usize=0
             while i<5 {
                 h.bytes=try buffer_reserve(u8,mut p,i+1)
-                assert_eq(fixture_live(),live)
+                assert_equal(fixture_live(),live)
                 i+=1
             }
             try regrow(mut h,mut p,9)
-            assert_eq(fixture_live(),live)
+            assert_equal(fixture_live(),live)
             h.bytes=try buffer_reserve(u8,mut heap,3)
-            assert_eq(fixture_live(),live-1)
+            assert_equal(fixture_live(),live-1)
             return 39+(buffer_capacity(h.bytes) as i32)
         }}
         export extern "C" fn probe()->i32 {
             let result=work() catch -1
-            assert_eq(live_allocations(),0)
-            unsafe {assert_eq(fixture_live(),0) assert_eq(fixture_opens(),fixture_closes())}
+            assert_equal(live_allocations(),0)
+            unsafe {assert_equal(fixture_live(),0) assert_equal(fixture_opens(),fixture_closes())}
             return result
         }
         ''' + ADAPTERS
@@ -307,21 +307,21 @@ class NativeProviderIntegrationTests(unittest.TestCase):
             // Preferred 34-byte growth charges 64 and fails, minimum18 charges48.
             let before=fixture_requests()
             try owned_list.push(u8,mut list,42 as u8)
-            assert_eq(fixture_requests(),before+2)
-            assert_eq(buffer_capacity(list.storage),18)
-            assert_eq(list.storage[0],0 as u8) assert_eq(list.storage[16],16 as u8)
+            assert_equal(fixture_requests(),before+2)
+            assert_equal(buffer_capacity(list.storage),18)
+            assert_equal(list.storage[0],0 as u8) assert_equal(list.storage[16],16 as u8)
             fixture_set_limit(16)
             let live=live_allocations()
             assert(buffer_grow(mut list.storage,50)==oom())
-            assert_eq(live_allocations(),live) assert_eq(buffer_capacity(list.storage),18)
-            assert_eq(try owned_list.pop(u8,mut list),42 as u8)
+            assert_equal(live_allocations(),live) assert_equal(buffer_capacity(list.storage),18)
+            assert_equal(try owned_list.pop(u8,mut list),42 as u8)
             let requests=fixture_requests()
             assert(buffer_grow(mut list.storage,67108865)==oom())
-            assert_eq(fixture_requests(),requests)
+            assert_equal(fixture_requests(),requests)
             fixture_set_limit(18446744073709551615)
             return 42
         }}
-        export extern "C" fn probe()->i32 {let n=work() catch -1 assert_eq(live_allocations(),0) return n}
+        export extern "C" fn probe()->i32 {let n=work() catch -1 assert_equal(live_allocations(),0) return n}
         ''' + ADAPTERS
         self.execute(source)
         self.sanitize_output()
@@ -348,14 +348,14 @@ class NativeProviderIntegrationTests(unittest.TestCase):
             let requests=fixture_requests()
             let offered=try buffer_fill(mut heap,1,11 as u8)
             assert(insert(mut p,mut m,move offered)==oom())
-            assert_eq(fixture_requests(),requests+3)
-            assert_eq(live_allocations(),before) assert_eq(map.len(Buffer(u8),m),4)
+            assert_equal(fixture_requests(),requests+3)
+            assert_equal(live_allocations(),before) assert_equal(map.len(Buffer(u8),m),4)
             let existing=try map.take(Buffer(u8),mut m,[1]u8{97})
-            assert_eq(existing[0],7 as u8) assert_eq(map.len(Buffer(u8),m),3)
+            assert_equal(existing[0],7 as u8) assert_equal(map.len(Buffer(u8),m),3)
             fixture_set_limit(18446744073709551615)
             return 42
         }}
-        export extern "C" fn probe()->i32 {let n=work() catch -1 assert_eq(live_allocations(),0) return n}
+        export extern "C" fn probe()->i32 {let n=work() catch -1 assert_equal(live_allocations(),0) return n}
         ''' + ADAPTERS
         self.execute(source)
         self.sanitize_output()
@@ -367,7 +367,7 @@ class NativeProviderIntegrationTests(unittest.TestCase):
         fn work()->Error!i32 {unsafe {
             mut p=try native_allocator(custom_storage)
             let b=try buffer_reserve(u8,mut p,0)
-            assert_eq(buffer_capacity(b),0) return 42
+            assert_equal(buffer_capacity(b),0) return 42
         }}
         export extern "C" fn probe()->i32 {return work() catch -1}
         ''' + ADAPTERS
@@ -415,7 +415,7 @@ class NativeProviderIntegrationTests(unittest.TestCase):
             while i<3 {unsafe {
                 mut p=try native_allocator(custom_storage)
                 let b=try buffer_reserve(u8,mut p,0)
-                assert_eq(buffer_capacity(b),0)
+                assert_equal(buffer_capacity(b),0)
                 i+=1
                 if i==1 {continue}
                 if i==2 {break}
@@ -425,8 +425,8 @@ class NativeProviderIntegrationTests(unittest.TestCase):
         export extern "C" fn probe()->i32 {
             assert(early()==expected())
             looping() catch assert(false)
-            assert_eq(live_allocations(),0)
-            unsafe {assert_eq(fixture_opens(),fixture_closes()) assert_eq(fixture_live(),0)}
+            assert_equal(live_allocations(),0)
+            unsafe {assert_equal(fixture_opens(),fixture_closes()) assert_equal(fixture_live(),0)}
             return 42
         }
         ''' + ADAPTERS
@@ -450,7 +450,7 @@ class NativeProviderIntegrationTests(unittest.TestCase):
         fn work()->Error!i32 {unsafe {
             mut p=try native_allocator(custom_storage)
             let b=try buffer_reserve(u8,mut p,0)
-            assert_eq(buffer_capacity(b),0) return 42
+            assert_equal(buffer_capacity(b),0) return 42
         }}
         export extern "C" fn probe()->i32 {return work() catch -1}
         ''' + ADAPTERS
@@ -476,7 +476,7 @@ class NativeProviderIntegrationTests(unittest.TestCase):
         self.assertTrue(all(unit['reused'] for unit in units))
 
     def test_feature_free_emission_has_no_provider_artifacts(self):
-        ir = self.compile('export extern "C" fn probe()->i32 {return 42} fn main(){assert_eq(probe(),42)}')
+        ir = self.compile('export extern "C" fn probe()->i32 {return 42} fn main(){assert_equal(probe(),42)}')
         emitted, _ = CBackend(ir).generate()
         self.assertNotIn('uni_provider_', emitted)
         self.assertNotIn('uni_allocator_provider_v1', emitted)

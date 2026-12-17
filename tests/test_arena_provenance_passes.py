@@ -30,7 +30,7 @@ fn main() -> Error!void {
     %s
     mut n = 0
     while n < 2 {
-        assert_eq(list.storage.len, n as usize)
+        assert_equal(list.storage.len, n as usize)
         mut child = try buffer_reserve(u8, mut children, 1)
         try owned_list.push(Buffer(u8), mut list, move child)
         n += 1

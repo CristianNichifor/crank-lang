@@ -3,7 +3,7 @@ module core.sort_by
 // calls are direct:
 //     sort_by.unstable(mut points, fn [](a: ref Point, b: ref Point) -> bool { return a.x < b.x })
 // before(a, b) is true when a sorts before b and must be a strict weak ordering.
-// The algorithms are those of core/sort.crk. Its Ord sorts cannot call these
+// The algorithms are those of core/sort.crk. Its Ordered sorts cannot call these
 // yet: the method of a generic impl and a function with a usize parameter
 // cannot pass a closure on.
 

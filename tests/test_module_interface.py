@@ -33,7 +33,7 @@ pub trait Named {
 }
 impl Named for Size { fn name(self: ref Size) -> i32 { return self.w } }
 pub context Ctx { n: i32 }
-pub fn generic(comptime T: Type, comptime N: usize, a: ref T, c: [N]T) -> mem.Error!i32 where T: sort.Ord, N >= 1 {
+pub fn generic(comptime T: Type, comptime N: usize, a: ref T, c: [N]T) -> mem.Error!i32 where T: sort.Ordered, N >= 1 {
     return helper(START.w)
 }
 pub fn plain(x: Hidden, change: own fn(i32) -> i32) -> i32 using Ctx { return 1 }
@@ -58,7 +58,7 @@ pub trait Named {
 }
 impl Named for Size { fn name(self: ref Size) -> i32 }
 pub context Ctx { n: i32 }
-pub fn generic(comptime T: Type, comptime N: usize, a: ref T, c: [N]T) -> mem.Error!i32 where T: sort.Ord, N >= 1
+pub fn generic(comptime T: Type, comptime N: usize, a: ref T, c: [N]T) -> mem.Error!i32 where T: sort.Ordered, N >= 1
 pub fn plain(x: Hidden, change: own fn(i32) -> i32) -> i32 using Ctx
 pub fn lines(
     out: mut []u8,
@@ -284,7 +284,7 @@ class ModuleInterfaceTest(unittest.TestCase):
     def test_an_interface_does_not_hold_where_the_module_lies(self):
         text = json.dumps(self.document(MODULE))
         self.assertNotIn(str(self.file.parent), text)
-        self.assertIn("core:sort::Ord", text)
+        self.assertIn("core:sort::Ordered", text)
         self.assertIsNone(re.search(r"\bm\d+__(?!x)", text))
 
     def test_the_order_of_the_fields_of_a_record_literal_counts(self):

@@ -21,14 +21,14 @@ fn capacities() -> Error!void {
     mut items = try buffer_reserve(i32, mut heap, 0)
     for want in [6]usize { 1, 2, 4, 4, 8, 8 } {
         try buffer_push(mut items, items.len as i32)
-        assert_eq(buffer_capacity(items), want)
+        assert_equal(buffer_capacity(items), want)
     }
     try buffer_append(mut items, [3]i32 { 6, 7, 8 })
-    assert_eq(buffer_capacity(items), 16)
+    assert_equal(buffer_capacity(items), 16)
     try buffer_extend(mut items, 40, -1)
-    assert_eq(buffer_capacity(items), 49)
-    for at in 0..9 { assert_eq(items[at], at as i32) }
-    for item in items[9..items.len] { assert_eq(item, -1) }
+    assert_equal(buffer_capacity(items), 49)
+    for at in 0..9 { assert_equal(items[at], at as i32) }
+    for item in items[9..items.len] { assert_equal(item, -1) }
 }
 
 // Two pairs take 48 bytes with their header, four take 80 and three take 64.
@@ -37,29 +37,29 @@ fn exact() -> Error!void {
     mut space = try arena(mut heap, 112)
     mut pairs = try buffer_reserve(Pair, mut space, 2)
     for at in 0..3 { try buffer_push(mut pairs, Pair { a: at as i32, b: (1 as u64) << 40 }) }
-    assert_eq(buffer_capacity(pairs), 3)
+    assert_equal(buffer_capacity(pairs), 3)
     assert(buffer_push(mut pairs, Pair { a: 9, b: 9 }) == refused())
     assert(buffer_extend(mut pairs, 2, Pair { a: 9, b: 9 }) == refused())
-    assert_eq(pairs.len, 3)
-    assert_eq(pairs[2].a, 2)
-    assert_eq(pairs[0].b, 1099511627776)
+    assert_equal(pairs.len, 3)
+    assert_equal(pairs[2].a, 2)
+    assert_equal(pairs[0].b, 1099511627776)
 }
 
 fn owners() -> Error!void {
     mut heap = system_allocator()
     mut rows = try buffer_reserve(Named, mut heap, 1)
     for at in 1..6 { try buffer_push(mut rows, try named(at)) }
-    assert_eq(buffer_capacity(rows), 8)
-    assert_eq(live_allocations(), 6)
-    for row in rows { assert_eq(row.name.len, row.number) }
+    assert_equal(buffer_capacity(rows), 8)
+    assert_equal(live_allocations(), 6)
+    for row in rows { assert_equal(row.name.len, row.number) }
     // The refused item is destroyed, the others stay.
     mut space = try arena(mut heap, 64)
     mut one = try buffer_reserve(Named, mut space, 1)
     try buffer_push(mut one, try named(1))
     let before = live_allocations()
     assert(buffer_push(mut one, try named(2)) == refused())
-    assert_eq(live_allocations(), before)
-    assert_eq(one[0].number, 1)
+    assert_equal(live_allocations(), before)
+    assert_equal(one[0].number, 1)
 }
 
 // Emptied and filled again, a buffer keeps its storage.
@@ -69,18 +69,18 @@ fn reused() -> Error!void {
     for round in 1..4 {
         try buffer_extend(mut held, round, 'a')
         try buffer_append(mut held, "bc")
-        assert_eq(held.len, round + 2)
+        assert_equal(held.len, round + 2)
         buffer_truncate(mut held, held.len - 1)
-        assert_eq(held[held.len - 1], 'b')
+        assert_equal(held[held.len - 1], 'b')
         buffer_truncate(mut held, 0)
-        assert_eq(held.len, 0)
-        assert_eq(buffer_capacity(held), 8)
+        assert_equal(held.len, 0)
+        assert_equal(buffer_capacity(held), 8)
     }
     try buffer_extend(mut held, 0, 'z')
-    assert_eq(held.len, 0)
+    assert_equal(held.len, 0)
     assert(buffer_extend(mut held, 18446744073709551615, 'z') == refused())
     assert(buffer_extend(mut held, 67108865, 'z') == refused())
-    assert_eq(buffer_capacity(held), 8)
+    assert_equal(buffer_capacity(held), 8)
 }
 
 fn main() -> Error!void {
@@ -88,11 +88,11 @@ fn main() -> Error!void {
     try exact()
     try owners()
     try reused()
-    assert_eq(live_allocations(), 0)
+    assert_equal(live_allocations(), 0)
     print("grown")
 }
 
 test "a full buffer doubles" { try capacities() }
 test "a refused doubling falls back to the exact need" { try exact() }
-test "growth moves owners and a refused push destroys its item" { try owners() assert_eq(live_allocations(), 0) }
+test "growth moves owners and a refused push destroys its item" { try owners() assert_equal(live_allocations(), 0) }
 test "truncate keeps the storage" { try reused() }

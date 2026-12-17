@@ -59,6 +59,6 @@ fn main() {
 }
 
 test "a failed push keeps nothing alive" {
-    assert_eq(rows_status(4), "Failure.Odd")
-    assert_eq(live_allocations(), 0)
+    assert_equal(rows_status(4), "Failure.Odd")
+    assert_equal(live_allocations(), 0)
 }

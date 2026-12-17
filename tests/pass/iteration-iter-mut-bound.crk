@@ -3,13 +3,13 @@ import "base:iter"
 import "base:mem"
 
 type Stack(comptime T: Type) { items: Buffer(T), len: usize }
-impl(comptime T: Type) iter.IterMut for Stack(T) {
+impl(comptime T: Type) iter.MutableIterable for Stack(T) {
     fn start(self: ref Stack(T)) -> usize { return 0 }
     fn has_item(self: ref Stack(T), cursor: usize) -> bool { return cursor < self.len }
     fn item(self: mut Stack(T), cursor: usize) -> mut T { return mut self.items[cursor] }
     fn advance(self: ref Stack(T), cursor: usize) -> usize { return cursor + 1 }
 }
-fn pick(comptime C: Type, c: ref C, z: C.Item) -> C.Item where C: iter.IterMut { return z }
+fn pick(comptime C: Type, c: ref C, z: C.Item) -> C.Item where C: iter.MutableIterable { return z }
 fn main() -> mem.Error!void {
     mut heap = system_allocator()
     mut items = try buffer_reserve(i64, mut heap, 2)

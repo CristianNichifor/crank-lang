@@ -19,11 +19,11 @@ fn work() -> WorkError!i32 {
     try deposit(mut a, 5)
     assert(deposit(mut a, -1) == negative())
     freeze(mut a, 7)
-    assert_eq(frozen(mut a), 7)
-    assert_eq(balance(mut a), 15)
-    assert_eq(entries(mut a), 2)
-    assert_eq(weighted(u8, mut a, 3), 30)
-    assert_eq(weighted(mut a, true), 30)
+    assert_equal(frozen(mut a), 7)
+    assert_equal(balance(mut a), 15)
+    assert_equal(entries(mut a), 2)
+    assert_equal(weighted(u8, mut a, 3), 30)
+    assert_equal(weighted(mut a, true), 30)
     mut b = handoff(move a)
     mut c = try open(2, 15)
     try deposit(mut c, 0)
@@ -34,13 +34,13 @@ fn work() -> WorkError!i32 {
     try buffer_push(mut rows, try open(3, 1))
     mut list = try owned_list.new(Account, mut heap)
     try owned_list.push(mut list, move b)
-    assert_eq(live_allocations(), 5)
+    assert_equal(live_allocations(), 5)
     let back = try owned_list.pop(mut list)
-    assert_eq(live_allocations(), 5)
+    assert_equal(live_allocations(), 5)
     let s = stamp(9)
     let t = move s
     assert(stamps_equal(s, t))
-    assert_eq(serial(t), 9)
+    assert_equal(serial(t), 9)
     let legacy = Legacy {private: 4}
     let named = private(legacy)
     mut back_mut = move back
@@ -50,7 +50,7 @@ fn negative() -> Error!void { fail Error.NegativeAmount }
 
 fn main() -> WorkError!void {
     let total = try work()
-    assert_eq(live_allocations(), 0)
+    assert_equal(live_allocations(), 0)
     print(total)
 }
 

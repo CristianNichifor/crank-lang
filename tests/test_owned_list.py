@@ -69,21 +69,21 @@ class OwnedListTests(unittest.TestCase):
                 mut list=transfer(move original)
                 // 1000 and 1001 slots (24-byte stride) fit together; a doubled slab would fail.
                 try owned_list.push(Item,mut list,try blank())
-                assert_eq(buffer_capacity(list.storage),1001)
+                assert_equal(buffer_capacity(list.storage),1001)
                 // A 1002-slot slab cannot coexist with the committed 1001.
                 let offered=Item{bytes:try buffer(u8,mut heap,1)}
                 assert(owned_list.push(Item,mut list,move offered)==oom())
-                assert_eq(live_allocations(),2)
-                assert_eq(owned_list.len(Item,list),1001)
-                assert_eq(buffer_capacity(list.storage),1001)
-                assert_eq(list.storage[0].bytes[0],29)
+                assert_equal(live_allocations(),2)
+                assert_equal(owned_list.len(Item,list),1001)
+                assert_equal(buffer_capacity(list.storage),1001)
+                assert_equal(list.storage[0].bytes[0],29)
                 try owned_list.pop(Item,mut list)
                 try owned_list.push(Item,mut list,try blank())
                 return (owned_list.len(Item,list) as i32) + (list.storage[0].bytes[0] as i32)
             }
             export extern "C" fn probe()->i32 {
                 let v=work() catch -1
-                assert_eq(live_allocations(),0)
+                assert_equal(live_allocations(),0)
                 return v
             }
             fn small()->ProgramError!i32 {
@@ -94,12 +94,12 @@ class OwnedListTests(unittest.TestCase):
                 try owned_list.push(Item,mut list,try blank())
                 try owned_list.push(Item,mut list,try blank())
                 try owned_list.push(Item,mut list,try blank())
-                assert_eq(buffer_capacity(list.storage),4)
+                assert_equal(buffer_capacity(list.storage),4)
                 return owned_list.len(Item,list) as i32
             }
             export extern "C" fn recover()->i32 {
                 let v=small() catch -1
-                assert_eq(live_allocations(),0)
+                assert_equal(live_allocations(),0)
                 return v
             }
         """)
@@ -133,10 +133,10 @@ class OwnedListTests(unittest.TestCase):
                 mut list=try owned_list.with_capacity(Large,mut heap,3)
                 mut mark:u8=0
                 while mark<4 {try owned_list.push(Large,mut list,try offered(mark)) mark+=1}
-                assert_eq(buffer_capacity(list.storage),4)
+                assert_equal(buffer_capacity(list.storage),4)
                 assert(owned_list.push(Large,mut list,try offered(99))==oom())
-                assert_eq(live_allocations(),5)
-                for row in list.storage {assert_eq(row.bytes[0],mark-4) mark+=1}
+                assert_equal(live_allocations(),5)
+                for row in list.storage {assert_equal(row.bytes[0],mark-4) mark+=1}
                 return list.storage.len
             }
         """)

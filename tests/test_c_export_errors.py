@@ -44,8 +44,8 @@ export extern "C" fn even(n: i32) -> DigitError!bool {
 }
 
 test "errors" {
-    assert_eq(parse_number("42") catch 0, 42 as u32)
-    assert_eq(parse_number("4x") catch |e| { assert(e == ParseError.BadDigit) return }, 0 as u32)
+    assert_equal(parse_number("42") catch 0, 42 as u32)
+    assert_equal(parse_number("4x") catch |e| { assert(e == ParseError.BadDigit) return }, 0 as u32)
 }
 '''
 

@@ -17,13 +17,13 @@ class ReadonlyOwnerTests(unittest.TestCase):
             fn work()->Error!i32 {
                 mut heap = system_allocator()
                 let bytes=try buffer_fill(mut heap,2,7 as u8)
-                assert_eq(first(bytes),7 as u8)
-                assert_eq(bytes[0],7 as u8)
-                assert_eq(length(u8,bytes),2)
-                assert_eq(first(bytes),7 as u8)
+                assert_equal(first(bytes),7 as u8)
+                assert_equal(bytes[0],7 as u8)
+                assert_equal(length(u8,bytes),2)
+                assert_equal(first(bytes),7 as u8)
                 return 31
             }
-            export extern "C" fn probe()->i32 {let n=work() catch -1 assert_eq(live_allocations(),0) return n}
+            export extern "C" fn probe()->i32 {let n=work() catch -1 assert_equal(live_allocations(),0) return n}
         ''',31)
 
     def test_owned_buffer_policy_borrows_both_operands(self):
@@ -42,11 +42,11 @@ class ReadonlyOwnerTests(unittest.TestCase):
                 let a=try buffer_fill(mut heap,2,9 as u8) let b=try buffer_fill(mut heap,2,9 as u8)
                 assert(key_equal(Bytes,a,b))
                 assert(key_equal(Bytes,a,a))
-                assert_eq(key_hash(Bytes,a),key_hash(Bytes,b))
-                assert_eq(a[0],9 as u8) assert_eq(b[0],9 as u8)
+                assert_equal(key_hash(Bytes,a),key_hash(Bytes,b))
+                assert_equal(a[0],9 as u8) assert_equal(b[0],9 as u8)
                 return 37
             }
-            export extern "C" fn probe()->i32 {let n=work() catch -1 assert_eq(live_allocations(),0) return n}
+            export extern "C" fn probe()->i32 {let n=work() catch -1 assert_equal(live_allocations(),0) return n}
         ''',37)
 
     def test_ref_rejects_mutation_transfer_returned_alias_and_pending_write(self):
@@ -72,13 +72,13 @@ fn length(p:ref Buffer(u8))->usize {return p.len}
             fn work()->Error!i32 {
                 mut heap = system_allocator()
                 mut a=try arena(mut heap, 128) let b=try buffer_reserve(u8,mut a,1)
-                assert_eq(forward(b),0)
-                assert_eq(live_allocations(),2)
-                assert_eq(forward(b),0)
-                assert_eq(arena_remaining(mut a),96)
+                assert_equal(forward(b),0)
+                assert_equal(live_allocations(),2)
+                assert_equal(forward(b),0)
+                assert_equal(arena_remaining(mut a),96)
                 return 43
             }
-            export extern "C" fn probe()->i32 {let n=work() catch -1 assert_eq(live_allocations(),0) return n}
+            export extern "C" fn probe()->i32 {let n=work() catch -1 assert_equal(live_allocations(),0) return n}
         '''
         self.compare(source,43)
         ir=self.compile(source)
@@ -95,10 +95,10 @@ fn length(p:ref Buffer(u8))->usize {return p.len}
             fn bump(n:mut i32)->i32 {n+=1 return n}
             fn integer(p:ref i32)->i32 {return p}
             export extern "C" fn probe()->i32 {
-                assert_eq(sum(Pair{a:1,b:2}),3)
-                assert_eq(number(42),42 as u64)
-                mut n:u64=17 assert_eq(number(n),17 as u64)
-                mut count:i32=0 assert_eq(integer(bump(mut count)),1) assert_eq(count,1)
+                assert_equal(sum(Pair{a:1,b:2}),3)
+                assert_equal(number(42),42 as u64)
+                mut n:u64=17 assert_equal(number(n),17 as u64)
+                mut count:i32=0 assert_equal(integer(bump(mut count)),1) assert_equal(count,1)
                 return 47
             }''',47)
 
@@ -135,11 +135,11 @@ fn read(p:ref Buffer(u8))->usize{return p.len}
             }
             fn work()->Error!i32 {
                 mut raw=BACKING mut a=try arena_from_slice(mut raw)
-                let b=try buffer_reserve(u8,mut a,1) assert_eq(b.len,0)
-                assert_eq(arena_remaining(mut a),32)
+                let b=try buffer_reserve(u8,mut a,1) assert_equal(b.len,0)
+                assert_equal(arena_remaining(mut a),32)
                 return inspect(raw)
             }
-            export extern "C" fn probe()->i32 {let n=work() catch -1 assert_eq(live_allocations(),0) return n}
+            export extern "C" fn probe()->i32 {let n=work() catch -1 assert_equal(live_allocations(),0) return n}
         '''.replace('BACKING',raw),85)
 
     def test_synthetic_lengths_and_capacities_are_value_snapshots(self):
@@ -153,13 +153,13 @@ fn read(p:ref Buffer(u8))->usize{return p.len}
                 let filled=try buffer_fill(mut heap,3,7 as u8)
                 let raw=[2]u8{1,2} let view=view(raw)
                 let text="abcd"
-                assert_eq(read(bytes.len),0)
-                assert_eq(read(filled.len),3)
-                assert_eq(read(raw.len),2)
-                assert_eq(read(view.len),2)
-                assert_eq(read(text.len),4)
-                assert_eq(read(buffer_capacity(bytes)),5)
+                assert_equal(read(bytes.len),0)
+                assert_equal(read(filled.len),3)
+                assert_equal(read(raw.len),2)
+                assert_equal(read(view.len),2)
+                assert_equal(read(text.len),4)
+                assert_equal(read(buffer_capacity(bytes)),5)
                 return 53
             }
-            export extern "C" fn probe()->i32 {let n=work() catch -1 assert_eq(live_allocations(),0) return n}
+            export extern "C" fn probe()->i32 {let n=work() catch -1 assert_equal(live_allocations(),0) return n}
         ''',53)

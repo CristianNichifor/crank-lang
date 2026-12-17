@@ -28,12 +28,12 @@ class DirectTryPushContractTests(unittest.TestCase):
                 try buffer_push(mut sinks,move inner)
                 with Counter=Counter{trace:0} {
                     try buffer_push(mut sinks[index()],item())
-                    assert_eq(context.trace,12)
+                    assert_equal(context.trace,12)
                 }
-                assert_eq(sinks[0].len,1) assert_eq(sinks[0][0],9 as u8)
+                assert_equal(sinks[0].len,1) assert_equal(sinks[0][0],9 as u8)
                 return 53
             }
-            export extern "C" fn probe()->i32 {let n=work() catch -1 assert_eq(live_allocations(),0) return n}
+            export extern "C" fn probe()->i32 {let n=work() catch -1 assert_equal(live_allocations(),0) return n}
         ''',53)
 
     def test_refused_push_destroys_offered_owner_and_unwinds_nested_result_and_defers(self):
@@ -44,7 +44,7 @@ class DirectTryPushContractTests(unittest.TestCase):
                 mut heap = system_allocator()
                 defer digit(mut trace,9)
                 let retained=try buffer_fill(mut heap,1,4 as u8)
-                defer assert_eq(retained[0],4 as u8)
+                defer assert_equal(retained[0],4 as u8)
                 // Its header takes 16 of the 32 bytes, so nothing can grow.
                 mut space=try arena(mut heap, 32)
                 mut sink=try reserve_in(Buffer(u8),mut space,0)
@@ -60,11 +60,11 @@ class DirectTryPushContractTests(unittest.TestCase):
                 mut heap = system_allocator()
                 mut trace=0
                 let recovered=produce(mut trace) catch Packet{bytes:try buffer_fill(mut heap,1,7 as u8),number:11}
-                assert_eq(trace,29) assert_eq(recovered.bytes[0],7 as u8)
-                assert_eq(recovered.number,11)
+                assert_equal(trace,29) assert_equal(recovered.bytes[0],7 as u8)
+                assert_equal(recovered.number,11)
                 return 59
             }
-            export extern "C" fn probe()->i32 {let n=work() catch -1 assert_eq(live_allocations(),0) return n}
+            export extern "C" fn probe()->i32 {let n=work() catch -1 assert_equal(live_allocations(),0) return n}
         ''',59)
 
     def test_fallible_offered_value_exits_before_push_and_runs_defers(self):
@@ -82,10 +82,10 @@ class DirectTryPushContractTests(unittest.TestCase):
                 mut heap = system_allocator()
                 mut trace=0
                 let value=produce(mut trace) catch try buffer_fill(mut heap,1,3 as u8)
-                assert_eq(trace,19)
+                assert_equal(trace,19)
                 return 61
             }
-            export extern "C" fn probe()->i32 {let n=work() catch -1 assert_eq(live_allocations(),0) return n}
+            export extern "C" fn probe()->i32 {let n=work() catch -1 assert_equal(live_allocations(),0) return n}
         ''',61)
 
     def test_nonimmediate_error_value_and_catch_paths_remain_ordinary(self):
@@ -101,10 +101,10 @@ class DirectTryPushContractTests(unittest.TestCase):
                 result catch assert(true)
                 let second=try buffer_fill(mut heap,1,3 as u8)
                 buffer_push(mut sink,move second) catch assert(true)
-                assert_eq(sink.len,0)
+                assert_equal(sink.len,0)
                 return 67
             }
-            export extern "C" fn probe()->i32 {let n=work() catch -1 assert_eq(live_allocations(),0) return n}
+            export extern "C" fn probe()->i32 {let n=work() catch -1 assert_equal(live_allocations(),0) return n}
         ''',67)
 
     def test_refused_push_mixed_domain_owner_is_destroyed_before_defer_observes_live_count(self):
@@ -113,14 +113,14 @@ class DirectTryPushContractTests(unittest.TestCase):
                 mut heap = system_allocator()
                 mut space=try arena(mut heap, 32)
                 mut sink=try reserve_in(Buffer(u8),mut space,0)
-                defer assert_eq(live_allocations(),2)
+                defer assert_equal(live_allocations(),2)
                 let offered=try buffer_fill(mut heap,1,8 as u8)
                 try buffer_push(mut sink,move offered)
                 return -1
             }
             export extern "C" fn probe()->i32 {
                 let n=produce() catch 71
-                assert_eq(live_allocations(),0)
+                assert_equal(live_allocations(),0)
                 return n
             }
         ''',71)
@@ -133,8 +133,8 @@ class DirectTryPushContractTests(unittest.TestCase):
             try buffer_push(mut sink,7 as u8)
             let failed=buffer_push(mut sink,8 as u8)
             failed catch assert(true)
-            assert_eq(sink[0],7 as u8)
+            assert_equal(sink[0],7 as u8)
             return 73
         }
-        export extern "C" fn probe()->i32 {let n=work() catch -1 assert_eq(live_allocations(),0) return n}
+        export extern "C" fn probe()->i32 {let n=work() catch -1 assert_equal(live_allocations(),0) return n}
         ''',73,fuse=False)

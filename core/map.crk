@@ -386,7 +386,7 @@ export fn remove(comptime V: Type, map: mut Map(V), key: []u8) -> bool {
 // the first removal, which puts the last entry in the removed one's place.
 import "base:iter"
 
-impl(comptime V: Type) iter.Iter for Map(V) {
+impl(comptime V: Type) iter.Iterable for Map(V) {
     fn start(self: ref Map(V)) -> usize { return 0 }
     fn has_item(self: ref Map(V), cursor: usize) -> bool { return cursor < self.entries.len }
     fn item(self: ref Map(V), cursor: usize) -> ref Entry(V) { return ref self.entries[cursor] }
@@ -395,7 +395,7 @@ impl(comptime V: Type) iter.Iter for Map(V) {
 
 // for mut v in map: each value as a mutable alias. Keys are not offered:
 // changing one would leave its entry in the wrong slot.
-impl(comptime V: Type) iter.IterMut for Map(V) {
+impl(comptime V: Type) iter.MutableIterable for Map(V) {
     fn start(self: ref Map(V)) -> usize { return 0 }
     fn has_item(self: ref Map(V), cursor: usize) -> bool { return cursor < self.entries.len }
     fn item(self: mut Map(V), cursor: usize) -> mut V { return mut self.entries[cursor].value }

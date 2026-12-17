@@ -129,7 +129,7 @@ class ReachedRuntimeTests(unittest.TestCase):
     def test_naming_an_error_keeps_the_plain_runtime(self):
         for root in ('fn main() { print(work(1) catch 0) }\n',
                      'export extern "C" fn job_run() -> i32 { return work(1) catch 0 }\n',
-                     'test "work" { assert_eq(try work(1), 2) }\n'):
+                     'test "work" { assert_equal(try work(1), 2) }\n'):
             for backend in self.backends(NAMES_ERROR + root):
                 with self.subTest(root=root, backend=type(backend).__name__):
                     self.assertFalse(backend.arena_enabled)
@@ -197,8 +197,8 @@ class ReachedRuntimeTests(unittest.TestCase):
     def test_dropped_functions_change_no_result(self):
         # A Drop body, a function value and the float formatter have no call in the source.
         source = NAMES_ERROR + '''test "same" {
-    assert_eq(try work(2), 4)
-    assert_eq(work(3) catch -1, -1)
+    assert_equal(try work(2), 4)
+    assert_equal(work(3) catch -1, -1)
     print(1.5, 0.1 as f32)
 }
 '''
@@ -228,7 +228,7 @@ fn main() { twice(said, 7) }
     "task entry": ARENA + SAID + '''fn main() -> Failure!void {
     try task_scope tasks = task.scope(task.sequential(), task.Policy.fail_fast) {
         let a = try spawn tasks, said(7)
-        assert_eq(try task.join(move a), 7)
+        assert_equal(try task.join(move a), 7)
     }
 }
 ''',
@@ -301,7 +301,7 @@ class DirectModuleTests(unittest.TestCase):
 
     def test_exports_and_tests_are_entries(self):
         self.check(SAID + 'export extern "C" fn say_it(n: i32) -> i32 { return said(n) }\n')
-        self.check(SAID + 'test "says" { assert_eq(said(7), 7) }\n')
+        self.check(SAID + 'test "says" { assert_equal(said(7), 7) }\n')
 
     @unittest.skipUnless(shutil.which("node"), "needs node")
     def test_each_way_runs(self):

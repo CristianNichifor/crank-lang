@@ -23,8 +23,8 @@ test "UTF-8 accepts scalar boundaries and preserves its read-only input" {
     assert(utf8.validate(boundaries) == success())
     let special = [9]u8 {239, 187, 191, 239, 183, 144, 239, 191, 191}
     assert(utf8.validate(special) == success())
-    assert_eq(special[0], 239)
-    assert_eq(special[8], 191)
+    assert_equal(special[0], 239)
+    assert_equal(special[8], 191)
 }
 test "malformed tails report one stable language error" {
     let bad = [5]u8 {65, 226, 130, 172, 128}

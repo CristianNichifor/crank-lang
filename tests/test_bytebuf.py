@@ -123,20 +123,20 @@ class ByteBufTests(unittest.TestCase):
                 // A 48000-byte slab cannot coexist with the current 24000.
                 // The exact 24001-byte fallback fits. The next exact one cannot.
                 try bytebuf.append_byte(mut b,91)
-                assert_eq(bytebuf_capacity(b),24001)
+                assert_equal(bytebuf_capacity(b),24001)
                 assert(bytebuf.append_slice(mut b,chunk)==oom())
-                assert_eq(bytebuf_len(b),24001)
-                assert_eq(bytebuf_capacity(b),24001)
-                assert_eq(chunk[999],7)
-                assert_eq(live_allocations(),1)
+                assert_equal(bytebuf_len(b),24001)
+                assert_equal(bytebuf_capacity(b),24001)
+                assert_equal(chunk[999],7)
+                assert_equal(live_allocations(),1)
                 let output=bytebuf.into_bytes(move b)
-                assert_eq(output[0],7)
-                assert_eq(output[23999],7)
+                assert_equal(output[0],7)
+                assert_equal(output[23999],7)
                 return output[24000] as i32
             }
             export extern "C" fn probe()->i32 {
                 let v=work() catch -1
-                assert_eq(live_allocations(),0)
+                assert_equal(live_allocations(),0)
                 return v
             }
             fn finish_full()->ProgramError!i32 {
@@ -147,17 +147,17 @@ class ByteBufTests(unittest.TestCase):
                 while n<30 {try bytebuf.append_slice(mut b,chunk) n+=1}
                 // There is no room in this guest for a copy-to-fit allocation.
                 let result=bytebuf.into_bytes(move b)
-                assert_eq(result.len,30000)
+                assert_equal(result.len,30000)
                 return result[29999] as i32
             }
             export extern "C" fn large()->i32 {
                 let v=finish_full() catch -1
-                assert_eq(live_allocations(),0)
+                assert_equal(live_allocations(),0)
                 return v
             }
             export extern "C" fn small()->i32 {
                 let v=finish_small() catch -1
-                assert_eq(live_allocations(),0)
+                assert_equal(live_allocations(),0)
                 return v
             }
             fn finish_small()->ProgramError!i32 {

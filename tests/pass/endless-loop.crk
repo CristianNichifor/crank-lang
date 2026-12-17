@@ -83,10 +83,10 @@ fn main() {
     print(live_allocations())
 }
 test "a loop without a reachable break ends every path" {
-    assert_eq(count(4), 5)
-    assert_eq(nested(9), 10)
-    assert_eq(cleaned(2) catch 0, 58)
-    assert_eq(consumed(3) catch 0, 4)
-    assert_eq(unreached(8), 8)
-    assert_eq(live_allocations(), 0)
+    assert_equal(count(4), 5)
+    assert_equal(nested(9), 10)
+    assert_equal(cleaned(2) catch 0, 58)
+    assert_equal(consumed(3) catch 0, 4)
+    assert_equal(unreached(8), 8)
+    assert_equal(live_allocations(), 0)
 }

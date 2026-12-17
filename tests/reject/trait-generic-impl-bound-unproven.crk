@@ -1,12 +1,12 @@
 // expect: E223
-trait Eq { fn eq(self: ref Self, other: ref Self) -> bool }
+trait Equal { fn equal(self: ref Self, other: ref Self) -> bool }
 type Wrapper(comptime T: Type) { value: T }
 type Uid { raw: u32 }
-impl Eq for i32 { fn eq(self: ref i32, other: ref i32) -> bool { return self == other } }
-impl(comptime T: Type) Eq for Wrapper(T) where T: Eq {
-    fn eq(self: ref Wrapper(T), other: ref Wrapper(T)) -> bool { return Eq.eq(self.value, other.value) }
+impl Equal for i32 { fn equal(self: ref i32, other: ref i32) -> bool { return self == other } }
+impl(comptime T: Type) Equal for Wrapper(T) where T: Equal {
+    fn equal(self: ref Wrapper(T), other: ref Wrapper(T)) -> bool { return Equal.equal(self.value, other.value) }
 }
 fn main() {
     let c = Wrapper(Uid) { value: Uid { raw: 7 } }
-    print(Eq.eq(c, c))
+    print(Equal.equal(c, c))
 }

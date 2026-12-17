@@ -86,10 +86,10 @@ fn check() {
 
 fn main() {
     check()
-    assert_eq(live_allocations(), 0)
+    assert_equal(live_allocations(), 0)
 }
 
 test "owned successes are released once" {
     check()
-    assert_eq(live_allocations(), 0)
+    assert_equal(live_allocations(), 0)
 }

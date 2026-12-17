@@ -26,24 +26,24 @@ fn allocation_error() -> mem.Error!void { fail mem.Error.OutOfMemory }
 fn lengths() -> ProgramError!i32 {
     mut heap = system_allocator()
     mut pieces = [2]ByteBuf {try bytebuf.new(mut heap), try bytebuf.with_capacity(mut heap, 12)}
-    assert_eq(live_allocations(), 1)
+    assert_equal(live_allocations(), 1)
     mut trace = 0
     let data = [3]u8 {17, 0, 255}
     try bytebuf.append_slice(mut pieces[pick(mut trace)], tail(data, mut trace, true))
-    assert_eq(trace, 12)
-    assert_eq(bytebuf.len(mut pieces[1]), 0)
+    assert_equal(trace, 12)
+    assert_equal(bytebuf.len(mut pieces[1]), 0)
     try bytebuf.append_slice(mut pieces[pick(mut trace)], tail(data, mut trace, false))
-    assert_eq(trace, 1212)
-    assert_eq(bytebuf_capacity(pieces[1]), 12)
+    assert_equal(trace, 1212)
+    assert_equal(bytebuf_capacity(pieces[1]), 12)
     assert(bytebuf.reserve(mut pieces[1], 18446744073709551615) == allocation_error())
-    assert_eq(bytebuf_len(pieces[1]), 2)
+    assert_equal(bytebuf_len(pieces[1]), 2)
     try bytebuf.append_byte(mut pieces[0], 22)
-    assert_eq(bytebuf.capacity(mut pieces[0]), 8)
+    assert_equal(bytebuf.capacity(mut pieces[0]), 8)
     try bytebuf.reserve(mut pieces[0], 8)
-    assert_eq(bytebuf.capacity(mut pieces[0]), 16)
+    assert_equal(bytebuf.capacity(mut pieces[0]), 16)
     bytebuf.clear(mut pieces[0])
-    assert_eq(bytebuf_len(pieces[0]), 0)
-    assert_eq(bytebuf_capacity(pieces[0]), 16)
+    assert_equal(bytebuf_len(pieces[0]), 0)
+    assert_equal(bytebuf_capacity(pieces[0]), 16)
     return trace
 }
 fn finish_dirty() -> ProgramError!Buffer(u8) {
@@ -57,15 +57,15 @@ fn finish_dirty() -> ProgramError!Buffer(u8) {
 fn finished() -> ProgramError!usize {
     mut heap = system_allocator()
     let source = try finish_dirty()
-    assert_eq(source.len, 2)
+    assert_equal(source.len, 2)
     let view_bytes = view(source)
-    assert_eq(view_bytes.len, 2)
+    assert_equal(view_bytes.len, 2)
     mut total: usize = 0
     for byte in view_bytes {total += byte as usize}
     mut duplicate = try clone(mut heap, source)
-    assert_eq(duplicate.len, 2)
+    assert_equal(duplicate.len, 2)
     duplicate[1] = 7
-    assert_eq(source[1], 255)
+    assert_equal(source[1], 255)
     return total + (duplicate[1] as usize)
 }
 fn empty_finish() -> ProgramError!usize {
@@ -74,7 +74,7 @@ fn empty_finish() -> ProgramError!usize {
     try bytebuf.append_byte(mut value, 99)
     bytebuf.clear(mut value)
     let result = bytebuf.into_bytes(move value)
-    assert_eq(live_allocations(), 0)
+    assert_equal(live_allocations(), 0)
     return result.len
 }
 fn size_of(result: mut i32, value: mut ByteBuf) {
@@ -92,12 +92,12 @@ fn failed(trace: mut i32) -> ProgramError!usize {
     return consume(move wrapped, try fail_arg())
 }
 export extern "C" fn probe() -> i32 {
-    assert_eq(lengths() catch 0, 1212)
-    assert_eq(finished() catch 0, 262)
-    assert_eq(empty_finish() catch 1, 0)
+    assert_equal(lengths() catch 0, 1212)
+    assert_equal(finished() catch 0, 262)
+    assert_equal(empty_finish() catch 1, 0)
     mut trace = 0
     assert(failed(mut trace) == fail_arg())
-    assert_eq(live_allocations(), 0)
+    assert_equal(live_allocations(), 0)
     return trace
 }
 fn read_at(i: usize) -> ProgramError!i32 {
@@ -112,19 +112,19 @@ fn write_finished() -> ProgramError!void using IO {
 fn main(host: core_host.Host) -> ProgramError!void {
     mut result: ProgramError!void = fail(ProgramError.Unreached)
     with IO = core_host.stdio(host) { result = write_finished() }
-    assert_eq(live_allocations(), 0)
+    assert_equal(live_allocations(), 0)
     return result
 }
 test "ByteBuf commits the initialized prefix and unwinds pending owners" {
-    assert_eq(probe(), 1)
-    assert_eq(probe(), 1)
+    assert_equal(probe(), 1)
+    assert_equal(probe(), 1)
 }
 
 enum OwnedBytes { Empty, Value(ByteBuf) }
 fn observe() -> ProgramError!usize {
     mut heap = system_allocator()
-    assert_eq(bytebuf_capacity(try bytebuf.with_capacity(mut heap, 17)), 17)
-    assert_eq(live_allocations(), 0)
+    assert_equal(bytebuf_capacity(try bytebuf.with_capacity(mut heap, 17)), 17)
+    assert_equal(live_allocations(), 0)
     let choice = OwnedBytes.Value(try bytebuf.with_capacity(mut heap, 11))
     match borrow choice {
         OwnedBytes.Empty {return 0}
@@ -132,6 +132,6 @@ fn observe() -> ProgramError!usize {
     }
 }
 test "read-only observations permit temporary owners and enum payload aliases" {
-    assert_eq(observe() catch 0, 11)
-    assert_eq(live_allocations(), 0)
+    assert_equal(observe() catch 0, 11)
+    assert_equal(live_allocations(), 0)
 }

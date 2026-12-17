@@ -19,7 +19,7 @@ def source(size, body, used, answer):
 error Error { include mem.ArenaError, include mem.PopError }
 fn allocation_error()->Error!void {fail Error.OutOfMemory}
 fn reserve(a:mut Allocator,n:usize)->Error!void {
-    let b=try buffer_reserve(u8,mut a,n) assert_eq(b.len,0) return
+    let b=try buffer_reserve(u8,mut a,n) assert_equal(b.len,0) return
 }
 fn work()->Error!i32 {
     mut raw=BACKING
@@ -27,16 +27,16 @@ fn work()->Error!i32 {
         mut a=try arena_from_slice(mut raw)
         BODY
     }
-    assert_eq(live_allocations(),0)
+    assert_equal(live_allocations(),0)
     mut i:usize=0 while i<SIZE {
-        if i<USED {assert_eq(raw[i],0 as u8)}
-        else {assert_eq(raw[i],85 as u8)}
+        if i<USED {assert_equal(raw[i],0 as u8)}
+        else {assert_equal(raw[i],85 as u8)}
         i+=1
     }
     return ANSWER
 }
 export extern "C" fn probe()->i32 {
-    let result=work() catch -1 assert_eq(live_allocations(),0) return result
+    let result=work() catch -1 assert_equal(live_allocations(),0) return result
 }
 '''.replace('BACKING',backing(size)).replace('BODY',body).replace('SIZE',str(size)).replace('USED',str(used)).replace('ANSWER',str(answer))
 
@@ -73,14 +73,14 @@ class FixedRegionBoundaryTests(unittest.TestCase):
         self.compare_fixed(source(96,'''
             mut first=try buffer_reserve(u8,mut a,1)
             try buffer_push(mut first,73 as u8)
-            assert_eq(arena_remaining(mut a),64)
+            assert_equal(arena_remaining(mut a),64)
             mut last=try buffer_reserve(u8,mut a,48)
             try buffer_push(mut last,74 as u8)
-            assert_eq(arena_remaining(mut a),0)
+            assert_equal(arena_remaining(mut a),0)
             assert(reserve(mut a,0)==allocation_error())
-            assert_eq(arena_remaining(mut a),0)
-            assert_eq(live_allocations(),2)
-            assert_eq(first[0],73 as u8) assert_eq(last[0],74 as u8)
+            assert_equal(arena_remaining(mut a),0)
+            assert_equal(live_allocations(),2)
+            assert_equal(first[0],73 as u8) assert_equal(last[0],74 as u8)
         ''',96,47),47)
 
     def test_next_charge_one_above_remaining_leaves_tail_untouched(self):
@@ -89,11 +89,11 @@ class FixedRegionBoundaryTests(unittest.TestCase):
         self.compare_fixed(source(63,'''
             mut first=try buffer_reserve(u8,mut a,1)
             try buffer_push(mut first,91 as u8)
-            assert_eq(arena_remaining(mut a),31)
+            assert_equal(arena_remaining(mut a),31)
             assert(reserve(mut a,1)==allocation_error())
-            assert_eq(arena_remaining(mut a),31)
-            assert_eq(live_allocations(),1)
-            assert_eq(first[0],91 as u8)
+            assert_equal(arena_remaining(mut a),31)
+            assert_equal(live_allocations(),1)
+            assert_equal(first[0],91 as u8)
         ''',32,48),48)
 
 

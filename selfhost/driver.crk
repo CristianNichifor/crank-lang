@@ -22,7 +22,7 @@ fn main(host: core_host.Host) -> Error!i32 {
     with IO = core_host.stdio(host) {
         // drive's locals have left scope on either outcome before this check.
         let outcome = drive()
-        assert_eq(live_allocations(), 0)
+        assert_equal(live_allocations(), 0)
         try outcome
     }
     return 0

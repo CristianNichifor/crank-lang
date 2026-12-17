@@ -48,21 +48,21 @@ fn bytes(n: usize) -> Error!Buffer(u8) {
 }
 
 test "a block without a binding leaves from an expression" {
-    assert_eq(first(3), 7)
-    assert_eq(first(-3), -1)
-    assert_eq(total(4), 12)
-    assert_eq(total(9), 20)
+    assert_equal(first(3), 7)
+    assert_equal(first(-3), -1)
+    assert_equal(total(4), 12)
+    assert_equal(total(9), 20)
     assert(tested(3) and !tested(2) and !tested(-1))
 }
 
 test "it can return another value or fail again" {
-    assert_eq(renamed(4) catch 0, 8)
-    assert_eq(renamed(-1) catch 0, 7)
+    assert_equal(renamed(4) catch 0, 8)
+    assert_equal(renamed(-1) catch 0, 7)
     let code = renamed(-2) catch |e| {
         assert(e == Fault.Worse)
         return
     }
-    assert_eq(code, 0)
+    assert_equal(code, 0)
 }
 
 test "after a void call it may reach its end" {
@@ -70,14 +70,14 @@ test "after a void call it may reach its end" {
     check(0) catch { failures += 1 }
     check(1) catch { failures += 1 }
     check(0) catch {}
-    assert_eq(failures, 1)
+    assert_equal(failures, 1)
 }
 
 test "owners are released on both paths" {
     let full = try bytes(0)
-    assert_eq(full.len, 0)
+    assert_equal(full.len, 0)
     let held = try bytes(1)
-    assert_eq(held[0], 9)
+    assert_equal(held[0], 9)
 }
 
 fn main() { print(first(1), total(3)) }

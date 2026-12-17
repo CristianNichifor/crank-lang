@@ -18,7 +18,7 @@ export extern "C" fn counters(start: i32) -> i32 {
     with Counter = Counter { count: start } {
         let captured = scoped()
         with Counter = Counter { count: 100 } {
-            assert_eq(next(), 101)
+            assert_equal(next(), 101)
         }
         return captured + next()
     }
@@ -36,9 +36,9 @@ fn main(host: core_host.Host) -> Error!void {
         let count = try echo()
         print("\nInput bytes:", count)
     }
-    assert_eq(live_allocations(), 0)
+    assert_equal(live_allocations(), 0)
 }
 test "nested contexts and deferred calls preserve the outer binding" {
-    assert_eq(counters(0), 13)
-    assert_eq(counters(10), 33)
+    assert_equal(counters(0), 13)
+    assert_equal(counters(10), 33)
 }

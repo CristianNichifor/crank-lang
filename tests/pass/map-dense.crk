@@ -62,7 +62,7 @@ fn churn(keys: usize, steps: usize) -> map.Error!bool {
 
 test "a churned map keeps every key and value" {
     assert(churn(12, 50) catch false)
-    assert_eq(live_allocations(), 0)
+    assert_equal(live_allocations(), 0)
 }
 
 fn order() -> map.Error!usize {
@@ -79,8 +79,8 @@ fn order() -> map.Error!usize {
 }
 
 test "iteration is insertion order until a removal" {
-    assert_eq(order() catch 0, 12340423)
-    assert_eq(live_allocations(), 0)
+    assert_equal(order() catch 0, 12340423)
+    assert_equal(live_allocations(), 0)
 }
 
 // The key buffer of a fixed set of keys stops growing: compaction reuses it.
@@ -100,7 +100,7 @@ fn bounded() -> Error!bool {
 
 test "removed keys give their bytes back" {
     assert(bounded() catch false)
-    assert_eq(live_allocations(), 0)
+    assert_equal(live_allocations(), 0)
 }
 
 // An empty key has no bytes to move, so compaction must not leave it behind.
@@ -127,7 +127,7 @@ fn stored() -> map.Error!usize {
     return (try set.get(names, "alpha")).len
 }
 
-test "a set gives the stored bytes" { assert_eq(stored() catch 0, 5) }
+test "a set gives the stored bytes" { assert_equal(stored() catch 0, 5) }
 
 fn main() {
     print(churn(16, 60) catch false)

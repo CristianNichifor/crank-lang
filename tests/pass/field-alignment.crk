@@ -57,11 +57,11 @@ fn nested(depth: u32) -> bool {
 }
 
 fn main() -> i32 {
-    assert_eq(c.size_of(Slots), 256)
-    assert_eq(c.align_of(Slots), 128)
+    assert_equal(c.size_of(Slots), 256)
+    assert_equal(c.align_of(Slots), 128)
     assert(nested(4))
     assert(padded_at(TABLE[0]) and padded_at(TABLE[1]))
-    assert_eq(TABLE[1].value, 2)
+    assert_equal(TABLE[1].value, 2)
     mut lanes = Lanes { name: "lanes", first: Padded { value: 40 }, second: Padded { value: 7 }, tag: 3 }
     bump(mut lanes)
     let slots = Slots { head: 1, tail: 2, count: 3 }

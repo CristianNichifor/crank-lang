@@ -40,6 +40,6 @@ fn main() -> Error!void {
     try list_changes()
     try map_changes()
     try set_changes()
-    assert_eq(live_allocations(), 0)
+    assert_equal(live_allocations(), 0)
     print("live", live_allocations())
 }

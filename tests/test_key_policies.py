@@ -133,7 +133,7 @@ fn main()->Error!void {
 """)
         lines=[];Interpreter(ir,lines.append).run('main');self.assertEqual(lines,['42'])
         self.reject("""type A { x:i32 } type B { x:i32 }
-fn h(k:A)->u64{return 1} fn eq(a:A,b:A)->bool{return a.x==b.x}
+fn h(k:A)->u64{return 1} fn equal(a:A,b:A)->bool{return a.x==b.x}
 keypolicy AP(A){hash:h,equal:eq}
 fn main(){key_policy_check(AP,B)}""",'E184')
 
@@ -150,15 +150,15 @@ fn work()->Error!i32 {
  while i<6 {
   let before=key_map.len(i32,i32,IntKey,m)
   if !added(mut m,i) {
-   assert_eq(key_map.len(i32,i32,IntKey,m),before)
+   assert_equal(key_map.len(i32,i32,IntKey,m),before)
    assert(!key_map.contains(i32,i32,IntKey,mut m,i))
    try key_map.add(i32,i32,IntKey,mut m,i,i*10)
   }
-  assert_eq(key_map.len(i32,i32,IntKey,m),before+1)
+  assert_equal(key_map.len(i32,i32,IntKey,m),before+1)
   i+=1
  }
  i=0
- while i<6 { assert_eq(try key_map.get(i32,i32,IntKey,m,i),i*10) i+=1 }
+ while i<6 { assert_equal(try key_map.get(i32,i32,IntKey,m,i),i*10) i+=1 }
  return key_map.len(i32,i32,IntKey,m) as i32
 }
 export extern "C" fn probe()->i32 {let n=work() catch -1 assert(live_allocations()==0) return n}

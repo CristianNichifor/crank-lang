@@ -23,7 +23,7 @@ CHECKSUM = '''export extern "C" fn checksum(data: []u8) -> u32 {
     return high * 65536 + low
 }
 
-test "known value" { assert_eq(checksum("Wikipedia"), 300286872 as u32) }
+test "known value" { assert_equal(checksum("Wikipedia"), 300286872 as u32) }
 '''
 
 BORDER = '''extern "C" type Point { x: f64, y: f64 }
@@ -53,7 +53,7 @@ export extern "C" fn is_even(n: u8) -> bool { return n % 2 == 0 }
 test "border" {
     let q = flip(Point { x: 1.0, y: 2.0 })
     assert(q.x == 2.0)
-    assert_eq(small(-3, 4, true, 5, 9), 6 as i16)
+    assert_equal(small(-3, 4, true, 5, 9), 6 as i16)
     mut bytes = [3]u8 { 1, 2, 3 }
     clear(mut bytes[0..3])
     assert(bytes[2] == 0)

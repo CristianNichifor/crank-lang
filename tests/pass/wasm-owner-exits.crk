@@ -63,10 +63,10 @@ fn make_deferred_clone(trace: mut i32, fail_last: bool) -> Error!void {
 test "an owner created by a deferred argument transfers at unwind time" {
     mut trace = 0
     make_deferred_clone(mut trace, false) catch assert(false)
-    assert_eq(trace, 7)
-    assert_eq(live_allocations(), 0)
+    assert_equal(trace, 7)
+    assert_equal(live_allocations(), 0)
     trace = 0
     make_deferred_clone(mut trace, true) catch assert(true)
-    assert_eq(trace, 7)
-    assert_eq(live_allocations(), 0)
+    assert_equal(trace, 7)
+    assert_equal(live_allocations(), 0)
 }

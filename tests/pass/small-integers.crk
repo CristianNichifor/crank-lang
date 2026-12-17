@@ -37,54 +37,54 @@ fn larger(comptime T: Type, a: T, b: T) -> T {
 
 fn main() {
     let m = Mixed { a: -5, b: -300, c: 200, d: 65535, e: 7 }
-    assert_eq(ptr.size_of(i8) + ptr.size_of(u16), 3)
+    assert_equal(ptr.size_of(i8) + ptr.size_of(u16), 3)
     print(m.a, m.b, m.c, m.d, m.e, LOWEST, TABLE[0], SHIFTED)
     // Arithmetic has the width of the operands; the lowest value is a literal.
     let low: i16 = -32767
-    assert_eq(low - 1, -32768)
-    assert_eq(m.a / 2, -2)
-    assert_eq(m.a % 2, -1)
-    assert_eq(LOWEST % -1, 0)
-    assert_eq(-m.b, 300)
-    assert_eq(m.d / 7, 9362)
+    assert_equal(low - 1, -32768)
+    assert_equal(m.a / 2, -2)
+    assert_equal(m.a % 2, -1)
+    assert_equal(LOWEST % -1, 0)
+    assert_equal(-m.b, 300)
+    assert_equal(m.d / 7, 9362)
     // >> keeps the sign, << keeps every bit.
-    assert_eq(m.b >> 3, -38)
-    assert_eq(m.a << 4, -80)
-    assert_eq(m.d >> 15, 1)
+    assert_equal(m.b >> 3, -38)
+    assert_equal(m.a << 4, -80)
+    assert_equal(m.d >> 15, 1)
     // Comparison and bit operations are signed for a signed type.
     assert(m.a < 0)
     assert(m.d > 32767)
-    assert_eq(m.a & 15, 11)
-    assert_eq(m.b ^ -1, 299)
-    assert_eq(int.wrapping_add(m.b, -32700), 32536)
-    assert_eq(int.wrapping_add(LOWEST, -1), 127)
-    assert_eq(int.wrapping_add(m.d, 5), 4)
+    assert_equal(m.a & 15, 11)
+    assert_equal(m.b ^ -1, 299)
+    assert_equal(int.wrapping_add(m.b, -32700), 32536)
+    assert_equal(int.wrapping_add(LOWEST, -1), 127)
+    assert_equal(int.wrapping_add(m.d, 5), 4)
     // as keeps the value.
-    assert_eq(m.a as i64, -5)
-    assert_eq(m.d as i32, 65535)
-    assert_eq(-129 as i16, -129)
-    assert_eq(-3.7 as i8, -3)
-    assert_eq(m.b as f64, -300.0)
-    assert_eq(sum(TABLE), -1)
-    assert_eq(sign(LOWEST) + sign(0) * 10 + sign(127) * 100, 99)
-    assert_eq(checked(80) catch 9, 9)
-    assert_eq(checked(65535) catch 9, 65535)
-    assert_eq(larger(i8, -5, -6), -5)
+    assert_equal(m.a as i64, -5)
+    assert_equal(m.d as i32, 65535)
+    assert_equal(-129 as i16, -129)
+    assert_equal(-3.7 as i8, -3)
+    assert_equal(m.b as f64, -300.0)
+    assert_equal(sum(TABLE), -1)
+    assert_equal(sign(LOWEST) + sign(0) * 10 + sign(127) * 100, 99)
+    assert_equal(checked(80) catch 9, 9)
+    assert_equal(checked(65535) catch 9, 65535)
+    assert_equal(larger(i8, -5, -6), -5)
     let count: i8 = 3
     mut steps: i8 = 0
     for i in 0..count { steps += i }
-    assert_eq(steps, 3)
+    assert_equal(steps, 3)
     let at: u16 = 2
-    assert_eq(TABLE[at], 32767)
+    assert_equal(TABLE[at], 32767)
     match Sample.Level(-7) {
         Sample.Quiet { print("quiet") }
         Sample.Level(level) { print(level) }
         Sample.Port(port) { print(port) }
     }
     let shared = atomic.cell(i16, 32767)
-    assert_eq(atomic.wrapping_add(shared, 1, atomic.Order.relaxed), 32767)
-    assert_eq(atomic.swap(shared, -2, atomic.Order.seq_cst), -32768)
+    assert_equal(atomic.wrapping_add(shared, 1, atomic.Order.relaxed), 32767)
+    assert_equal(atomic.swap(shared, -2, atomic.Order.seq_cst), -32768)
     let hit = atomic.compare_exchange(shared, -2, 9, atomic.Order.seq_cst, atomic.Order.relaxed)
     assert(hit.swapped)
-    assert_eq(atomic.load(i16, shared, atomic.Order.relaxed), 9)
+    assert_equal(atomic.load(i16, shared, atomic.Order.relaxed), 9)
 }

@@ -22,13 +22,13 @@ def backing(size, byte=85):
 
 def probe(body, extra='', errors=''):
     return extra + '\nimport "base:mem"\npub error Error { include mem.ArenaError, include mem.PopError' + errors + ' }\nfn work()->Error!i32 {\n' + body + '''\n}
-export extern "C" fn probe()->i32 {let n=work() catch -1 assert_eq(live_allocations(),0) return n}
+export extern "C" fn probe()->i32 {let n=work() catch -1 assert_equal(live_allocations(),0) return n}
 '''
 
 
 def canaries(size, used):
     return f'''mut i:usize=0 while i<{size} {{
-        if i<{used} {{assert_eq(raw[i],0 as u8)}} else {{assert_eq(raw[i],85 as u8)}}
+        if i<{used} {{assert_equal(raw[i],0 as u8)}} else {{assert_equal(raw[i],85 as u8)}}
         i+=1
     }}'''
 
@@ -60,14 +60,14 @@ class FixedRegionTests(unittest.TestCase):
         self.compare(probe(f'''
             mut raw={backing(128)}
             mut a=try arena_from_slice(mut raw)
-            assert_eq(live_allocations(),0)
+            assert_equal(live_allocations(),0)
             mut b=try buffer_reserve(i32,mut a,1)
             try buffer_push(mut b,42)
             try buffer_grow(mut b,2)
-            assert_eq(live_allocations(),1)
+            assert_equal(live_allocations(),1)
             let answer=try buffer_pop(mut b)
-            assert_eq(live_allocations(),0)
-            assert_eq(arena_remaining(mut a),64)
+            assert_equal(live_allocations(),0)
+            assert_equal(arena_remaining(mut a),64)
             {canaries(128,64)}
             return answer
         '''), 42)
@@ -79,14 +79,14 @@ class FixedRegionTests(unittest.TestCase):
         """
         self.compare(probe(f"""
             mut raw={backing(64)} mut a=try arena_from_slice(mut raw)
-            let b=try buffer_reserve(u8,mut a,1) assert_eq(b.len,0)
-            assert_eq(arena_remaining(mut a),32)
-            let copy=raw assert_eq(first(copy),0 as u8)
+            let b=try buffer_reserve(u8,mut a,1) assert_equal(b.len,0)
+            assert_equal(arena_remaining(mut a),32)
+            let copy=raw assert_equal(first(copy),0 as u8)
             if true {{
                 let alias=mut raw fill(mut alias)
                 for mut byte in alias {{byte+=1}}
             }}
-            let view=identity_view(raw) assert_eq(view[0],43 as u8)
+            let view=identity_view(raw) assert_equal(view[0],43 as u8)
             return first(raw) as i32
         """,extra),43)
 
@@ -102,9 +102,9 @@ class FixedRegionTests(unittest.TestCase):
             operation = f'try attempt(mut a,{requested})' if used else f'assert(attempt(mut a,{requested})==oom())'
             source += f'''fn {name}()->Error!void {{mut raw={backing(size)}
                 mut a=try arena_from_slice(mut raw)
-                assert_eq(arena_remaining(mut a),{size})
+                assert_equal(arena_remaining(mut a),{size})
                 {operation}
-                assert_eq(arena_remaining(mut a),{size-used})
+                assert_equal(arena_remaining(mut a),{size-used})
                 {canaries(size,used)}
                 return
             }}\n'''
@@ -123,18 +123,18 @@ class FixedRegionTests(unittest.TestCase):
             }
         '''.replace('BACKING',backing(128))
         self.compare(probe(f'''
-            let child=try detached() assert_eq(child[0],9 as u8)
+            let child=try detached() assert_equal(child[0],9 as u8)
             mut raw={backing(128)}
             mut a=try arena_from_slice(mut raw)
             mut bytes=try bytebuf_with_capacity(mut a,1)
             try bytebuf_append_slice(mut bytes,view([3]u8{{65,66,67}}))
             let result=bytebuf_into_bytes(move bytes)
-            assert_eq(result[2],67 as u8)
+            assert_equal(result[2],67 as u8)
             arena_reset(mut a)
-            assert_eq(arena_remaining(mut a),128)
+            assert_equal(arena_remaining(mut a),128)
             let empty=try buffer_reserve(u8,mut a,0)
-            assert_eq(buffer_capacity(empty),0)
-            assert_eq(arena_remaining(mut a),112)
+            assert_equal(buffer_capacity(empty),0)
+            assert_equal(arena_remaining(mut a),112)
             {canaries(128,64)}
             return 29
         ''',source), 29)
@@ -152,20 +152,20 @@ class FixedRegionTests(unittest.TestCase):
                 try map.add(i32,mut table,view([1]u8{{97+key}}),key as i32)
                 key+=1
             }}
-            assert_eq(map.len(i32,table),3)
-            assert_eq(try map.get(i32,table,view([1]u8{{99}})),2)
+            assert_equal(map.len(i32,table),3)
+            assert_equal(try map.get(i32,table,view([1]u8{{99}})),2)
             mut list=try owned_list.with_capacity(Buffer(u8),mut a,0)
             mut heap=system_allocator()
             try owned_list.push(Buffer(u8),mut list,try buffer_fill(mut heap,1,11 as u8))
-            let item=try owned_list.pop(Buffer(u8),mut list) assert_eq(item[0],11 as u8)
+            let item=try owned_list.pop(Buffer(u8),mut list) assert_equal(item[0],11 as u8)
             mut words=try set.create(mut a,1)
             assert(try set.insert(mut words,view([1]u8{{120}})))
-            assert(set.has(mut words,view([1]u8{{120}}))) assert_eq(set.size(words),1)
+            assert(set.has(mut words,view([1]u8{{120}}))) assert_equal(set.size(words),1)
             let text=try core_text.from_slice(mut a,view([2]u8{{65,66}}))
-            let bytes=core_text.into_bytes(move text) assert_eq(bytes[1],66 as u8)
+            let bytes=core_text.into_bytes(move text) assert_equal(bytes[1],66 as u8)
             let used=1024-arena_remaining(mut a)
             arena_reset(mut a)
-            assert_eq(arena_remaining(mut a),1024)
+            assert_equal(arena_remaining(mut a),1024)
             {canaries(1024,'used')}
             return 53
         """,extra,errors=', include map.Error, include core_text.Error'),53)
@@ -195,7 +195,7 @@ class FixedRegionTests(unittest.TestCase):
     def test_prior_defer_is_safe_after_actual_drops_and_on_early_exits(self):
         extra='import "base:mem"\nerror Error { include mem.ArenaError, Later = "later" }\nfn later()->Error!void {fail Error.Later}\nfn discard(value:mem.Error!Buffer(u8)) {}\n'
         body=f'''mut raw={backing(64)}
-            defer assert_eq(raw[0],0 as u8)
+            defer assert_equal(raw[0],0 as u8)
             mut a=try arena_from_slice(mut raw)
             // The callee consumes either variant, so no propagation edge executes
             // the caller's defer while the backing loan is still active.
@@ -204,7 +204,7 @@ class FixedRegionTests(unittest.TestCase):
             return 0'''
         # The error is expected and all cleanup must precede the adapter's live0.
         source=extra+'\nfn work()->Error!i32 {\n'+body+'''\n}
-            export extern "C" fn probe()->i32 {let n=work() catch 31 assert_eq(live_allocations(),0) return n}
+            export extern "C" fn probe()->i32 {let n=work() catch 31 assert_equal(live_allocations(),0) return n}
         '''
         self.compare(source,31)
         source=probe(f'''
@@ -213,12 +213,12 @@ class FixedRegionTests(unittest.TestCase):
             while i<2 {{
                 mut a=try arena_from_slice(mut raw)
                 let b=try buffer_reserve(u8,mut a,0)
-                assert_eq(buffer_capacity(b),0)
+                assert_equal(buffer_capacity(b),0)
                 i+=1
                 if i==1 {{continue}}
                 break
             }}
-            assert_eq(raw[0],0 as u8)
+            assert_equal(raw[0],0 as u8)
             return 37
         ''')
         self.compare(source,37)
@@ -228,7 +228,7 @@ class FixedRegionTests(unittest.TestCase):
             mut raw={backing(128)} mut a=try arena_from_slice(mut raw)
             mut b=try buffer_reserve(i32,mut a,1) try buffer_push(mut b,43)
             try buffer_grow(mut b,2) let value=try buffer_pop(mut b)
-            assert_eq(arena_remaining(mut a),64)
+            assert_equal(arena_remaining(mut a),64)
             {canaries(128,64)}
             return value
         """)
@@ -282,18 +282,18 @@ class FixedRegionTests(unittest.TestCase):
                     setup='''mut b=try bytebuf_with_capacity(mut a,2)
                         try bytebuf_append_slice(mut b,view([2]u8{7,8}))
                         assert(bytebuf_append_slice(mut b,view([1]u8{9}))==oom())
-                        assert_eq(bytebuf_len(b),2)
+                        assert_equal(bytebuf_len(b),2)
                         let bytes=bytebuf_into_bytes(move b)
-                        assert_eq(bytes[0],7 as u8) assert_eq(bytes[1],8 as u8)'''
+                        assert_equal(bytes[0],7 as u8) assert_equal(bytes[1],8 as u8)'''
                 else:
                     setup='''mut b=try buffer_reserve(u8,mut a,2)
                         try buffer_push(mut b,7 as u8) try buffer_push(mut b,8 as u8)
                         assert(buffer_grow(mut b,4)==oom())
-                        assert_eq(buffer_capacity(b),2)
-                        assert_eq(b[0],7 as u8) assert_eq(b[1],8 as u8)'''
+                        assert_equal(buffer_capacity(b),2)
+                        assert_equal(b[0],7 as u8) assert_equal(b[1],8 as u8)'''
                 source=probe(f'''mut raw={backing(128)} mut a=try arena_from_slice(mut raw)
                     {setup}
-                    assert_eq(arena_remaining(mut a),96)
+                    assert_equal(arena_remaining(mut a),96)
                     {canaries(128,32)}
                     return 41''','fn oom()->mem.Error!void {fail mem.Error.OutOfMemory}')
                 ir=self.compile(source)

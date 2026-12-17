@@ -28,4 +28,4 @@ fn main() {
     print(probe() catch -1)
     print(live_allocations())
 }
-test "a replaced Drop field is dropped once" { assert_eq(probe() catch -1, 9) }
+test "a replaced Drop field is dropped once" { assert_equal(probe() catch -1, 9) }

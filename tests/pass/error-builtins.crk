@@ -131,5 +131,5 @@ fn run() -> StackError!void {
 
 fn main() {
     run() catch |e| print(error_name(e))
-    assert_eq(live_allocations(), 0)
+    assert_equal(live_allocations(), 0)
 }

@@ -15,7 +15,7 @@ fn text(n: usize) -> Error!Text {
 
 fn into_bytes(t: Text) -> Buffer(u8) {
     let Text {bytes: bytes, checks: checks} = move t
-    assert_eq(checks, 1)
+    assert_equal(checks, 1)
     return move bytes
 }
 
@@ -26,15 +26,15 @@ fn entry(id: i32) -> Error!Entry {
 
 fn split() -> Error!i32 {
     let Entry {id: id, cells: cells, key: key} = try entry(5)
-    assert_eq(live_allocations(), 2)
+    assert_equal(live_allocations(), 2)
     let kept = cells[2] + id
-    assert_eq(live_allocations(), 1)
+    assert_equal(live_allocations(), 1)
     return kept + key[1] as i32
 }
 
 fn failing() -> Error!void {
     let Entry {key: key, cells: cells, id: id} = try entry(1)
-    assert_eq(id + key[0] as i32 + cells[0], 9)
+    assert_equal(id + key[0] as i32 + cells[0], 9)
     fail Error.AfterDestructure
 }
 

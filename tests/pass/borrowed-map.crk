@@ -34,8 +34,8 @@ fn main() -> map.Error!void {
 
 test "a borrowed map" {
     let box = try build()
-    assert_eq(total(box.counts), 23)
-    assert_eq(longest(box), 4)
+    assert_equal(total(box.counts), 23)
+    assert_equal(longest(box), 4)
 }
 
 test "the order of bytes" {

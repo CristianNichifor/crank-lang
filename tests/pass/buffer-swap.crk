@@ -36,11 +36,11 @@ fn swap_and_drop() -> Error!void {
     buffer_swap(mut items, 0, 1)
     let last = try buffer_pop(mut items)
     buffer_swap(mut items, 1, 0)
-    assert_eq(items[0].order, 1)
-    assert_eq(last.order, 3)
+    assert_equal(items[0].order, 1)
+    assert_equal(last.order, 3)
 }
 
 test "owners are released once" {
     try swap_and_drop()
-    assert_eq(live_allocations(), 0)
+    assert_equal(live_allocations(), 0)
 }

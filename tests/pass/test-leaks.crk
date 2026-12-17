@@ -32,14 +32,14 @@ test "a result nothing binds" {
 test "destroyed at the last use" {
     mut heap = system_allocator()
     let data = try buffer(u8, mut heap, 8)
-    assert_eq(data.len, 8)
-    assert_eq(live_allocations(), 0)
+    assert_equal(data.len, 8)
+    assert_equal(live_allocations(), 0)
 }
 
 test "owned by the argument" {
     mut heap = system_allocator()
-    assert_eq(size(try buffer(u8, mut heap, 9)), 9)
-    assert_eq(choose(true, try buffer(u8, mut heap, 3)) + choose(false, try buffer(u8, mut heap, 3)), 3)
+    assert_equal(size(try buffer(u8, mut heap, 9)), 9)
+    assert_equal(choose(true, try buffer(u8, mut heap, 3)) + choose(false, try buffer(u8, mut heap, 3)), 3)
 }
 
 test "an early return" {
@@ -61,7 +61,7 @@ test "loop exits" {
         i += 1
         if i == 3 { continue }
         if i == 7 { break }
-        assert_eq(data.len, 8)
+        assert_equal(data.len, 8)
     }
 }
 
@@ -70,7 +70,7 @@ test "an enum payload" {
     match move held {
         Held.Empty { assert(false) }
         Held.One(_) { assert(false) }
-        Held.Two(both) { assert_eq(both.b.len, 6) }
+        Held.Two(both) { assert_equal(both.b.len, 6) }
     }
 }
 
@@ -80,7 +80,7 @@ test "owners in containers" {
     try buffer_push(mut rows, Row { data: try buffer(u8, mut heap, 4) })
     try buffer_push(mut rows, Row { data: try buffer(u8, mut heap, 4) })
     let replaced = buffer_replace(mut rows, 0, Row { data: try buffer(u8, mut heap, 5) })
-    assert_eq(replaced.data.len, 4)
+    assert_equal(replaced.data.len, 4)
     mut table = try map.new(Buffer(u8), mut heap, 1)
     try map.set(Buffer(u8), mut table, [1]u8 {97}, try buffer(u8, mut heap, 7))
     try map.set(Buffer(u8), mut table, [1]u8 {97}, try buffer(u8, mut heap, 6))
@@ -92,7 +92,7 @@ test "a pool" {
     let first = try pool.insert(Buffer(u8), mut slots, try buffer(u8, mut heap, 2))
     let second = try pool.insert(Buffer(u8), mut slots, try buffer(u8, mut heap, 3))
     let removed = try pool.remove(mut slots, first)
-    assert_eq(removed.len, 2)
+    assert_equal(removed.len, 2)
     assert(pool.contains(ref slots, second))
 }
 
@@ -101,21 +101,21 @@ test "an arena and its carves" {
     mut space = try arena(mut system_heap, 256)
     let some = try buffer_reserve(u8, mut space, 16)
     let none = try buffer_reserve(u8, mut space, 0)
-    assert_eq(live_allocations(), 3)
-    assert_eq(some.len + none.len, 0)
+    assert_equal(live_allocations(), 3)
+    assert_equal(some.len + none.len, 0)
 }
 
 test "a fixed region" {
     mut backing = [64]u8 { repeat 0 }
     mut space = try arena_from_slice(mut backing)
     let some = try buffer_reserve(u8, mut space, 16)
-    assert_eq(some.len, 0)
+    assert_equal(some.len, 0)
 }
 
 test "a deferred use" {
     mut heap = system_allocator()
     let data = try buffer(u8, mut heap, 4)
-    defer assert_eq(data.len, 4)
+    defer assert_equal(data.len, 4)
     refused() catch return
 }
 
@@ -123,10 +123,10 @@ test "static data" {
     let words = "static text"
     mut i: usize = 1
     while i < 4 {
-        assert_eq(STATIC[i], STATIC[i - 1] + 1)
+        assert_equal(STATIC[i], STATIC[i - 1] + 1)
         i += 1
     }
-    assert_eq(words.len, 11)
+    assert_equal(words.len, 11)
 }
 
 fn main() { print(live_allocations()) }

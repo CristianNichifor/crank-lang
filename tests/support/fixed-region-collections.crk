@@ -19,27 +19,27 @@ fn work() -> Error!i32 {
         try map.add(i32, mut table, view([1]u8 {97 + key}), key as i32)
         key += 1
     }
-    assert_eq(map.len(i32, table), 3)
-    assert_eq(try map.get(i32, table, view([1]u8 {99})), 2)
+    assert_equal(map.len(i32, table), 3)
+    assert_equal(try map.get(i32, table, view([1]u8 {99})), 2)
     mut list = try owned_list.with_capacity(Buffer(u8), mut a, 0)
     try owned_list.push(Buffer(u8), mut list, try buffer_reserve(u8, mut a, 1))
-    let item = try owned_list.pop(Buffer(u8), mut list) assert_eq(buffer_capacity(item), 1)
+    let item = try owned_list.pop(Buffer(u8), mut list) assert_equal(buffer_capacity(item), 1)
     mut words = try set.create(mut a, 1)
     assert(try set.insert(mut words, view([1]u8 {120})))
-    assert(set.has(mut words, view([1]u8 {120}))) assert_eq(set.size(words), 1)
+    assert(set.has(mut words, view([1]u8 {120}))) assert_equal(set.size(words), 1)
     let text = try core_text.from_slice(mut a, view([2]u8 {65, 66}))
-    let bytes = core_text.into_bytes(move text) assert_eq(bytes[1], 66 as u8)
+    let bytes = core_text.into_bytes(move text) assert_equal(bytes[1], 66 as u8)
     let used = 1024 - arena_remaining(mut a)
     arena_reset(mut a)
-    assert_eq(arena_remaining(mut a), 1024)
+    assert_equal(arena_remaining(mut a), 1024)
     mut i: usize = 0 while i < 1024 {
-        if i < used {assert_eq(raw[i], 0 as u8)} else {assert_eq(raw[i], 85 as u8)}
+        if i < used {assert_equal(raw[i], 0 as u8)} else {assert_equal(raw[i], 85 as u8)}
         i += 1
     }
     return 53
 
 }
-export extern "C" fn probe() -> i32 {let n = work() catch -1 assert_eq(live_allocations(), 0) return n}
+export extern "C" fn probe() -> i32 {let n = work() catch -1 assert_equal(live_allocations(), 0) return n}
 
-fn main() {assert_eq(probe(), 53)}
-test "fixed region collections use no hosted allocator" {assert_eq(probe(), 53)}
+fn main() {assert_equal(probe(), 53)}
+test "fixed region collections use no hosted allocator" {assert_equal(probe(), 53)}

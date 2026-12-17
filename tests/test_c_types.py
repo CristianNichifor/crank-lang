@@ -125,7 +125,7 @@ fn length(key: u8) -> Error!usize {
     unsafe {
         let text = try c.non_null(find(c.cast(c.pointer_of(name), c.Char)))
         let bytes = c.slice_from(c.cast(text, u8), strlen(text) as u64)
-        assert_eq(bytes[0], 255)
+        assert_equal(bytes[0], 255)
         return bytes.len
     }
 }
@@ -133,14 +133,14 @@ fn length(key: u8) -> Error!usize {
 fn main() {
     unsafe {
         let found = named()
-        assert_eq(strlen(found.name), found.size)
+        assert_equal(strlen(found.name), found.size)
         free(c.null(c.Opaque))
         let digits = [21]u8 { '-', '9', '2', '2', '3', '3', '7', '2', '0', '3', '6', '8', '5', '4', '7', '7', '5', '8', '0', '8', 0 }
         let number: i64 = strtoll(c.cast(c.pointer_of(digits), c.Char), c.null(MutPtr(c.Char)), 10)
-        assert_eq(number, -9223372036854775808)
-        assert_eq(llabs(number + 1), 9223372036854775807)
+        assert_equal(number, -9223372036854775808)
+        assert_equal(llabs(number + 1), 9223372036854775807)
         let minus = [3]u8 { '-', '1', 0 }
-        assert_eq(strtoull(c.cast(c.pointer_of(minus), c.Char), c.null(MutPtr(c.Char)), 10), 18446744073709551615)
+        assert_equal(strtoull(c.cast(c.pointer_of(minus), c.Char), c.null(MutPtr(c.Char)), 10), 18446744073709551615)
     }
     print(length(1) catch 99, length(2) catch 99)
 }

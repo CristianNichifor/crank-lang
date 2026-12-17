@@ -82,12 +82,12 @@ fn check() {
 
 fn main() {
     check()
-    assert_eq(live_allocations(), 0)
+    assert_equal(live_allocations(), 0)
 }
 
 test "cleanup is the same without the binding" {
     check()
-    assert_eq(live_allocations(), 0)
+    assert_equal(live_allocations(), 0)
 }
 
 test "a try in a test after an unread error" {

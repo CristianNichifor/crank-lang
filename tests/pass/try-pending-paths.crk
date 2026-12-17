@@ -50,8 +50,8 @@ fn main() {
     print(in_block(true) catch -1)
 }
 test "each failed argument gives the error" {
-    assert_eq(scalar_result() catch -1, -1)
-    assert_eq(checked(4294967295) catch -1, -1)
-    assert_eq(in_catch() catch -1, -1)
-    assert_eq(in_block(true) catch -1, -1)
+    assert_equal(scalar_result() catch -1, -1)
+    assert_equal(checked(4294967295) catch -1, -1)
+    assert_equal(in_catch() catch -1, -1)
+    assert_equal(in_block(true) catch -1, -1)
 }

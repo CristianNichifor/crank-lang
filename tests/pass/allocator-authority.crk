@@ -4,23 +4,23 @@ pub error Error { include mem.ArenaError, include mem.PopError }
 
 fn storage(comptime T: Type, p: mut Allocator, n: usize) -> mem.Error!Buffer(T) {return buffer_reserve(T, mut p, n)}
 fn use(p: mut Allocator) -> Error!i32 {
-    mut b = try storage(u8, mut p, 0) assert_eq(buffer_capacity(b), 0)
+    mut b = try storage(u8, mut p, 0) assert_equal(buffer_capacity(b), 0)
     try buffer_grow(mut b, 1) try buffer_push(mut b, 43 as u8)
     return (try buffer_pop(mut b)) as i32
 }
 fn work() -> Error!i32 {
 
-    mut heap = system_allocator() assert_eq(live_allocations(), 0)
-    assert_eq(try use(mut heap), 43) assert_eq(live_allocations(), 0)
-    mut arena = try arena(mut heap, 256) assert_eq(try use(mut arena), 43)
-    assert_eq(arena_remaining(mut arena), 208)
+    mut heap = system_allocator() assert_equal(live_allocations(), 0)
+    assert_equal(try use(mut heap), 43) assert_equal(live_allocations(), 0)
+    mut arena = try arena(mut heap, 256) assert_equal(try use(mut arena), 43)
+    assert_equal(arena_remaining(mut arena), 208)
     mut raw = [128]u8 { repeat 85 } mut fixed = try arena_from_slice(mut raw)
-    assert_eq(try use(mut fixed), 43) assert_eq(arena_remaining(mut fixed), 80)
+    assert_equal(try use(mut fixed), 43) assert_equal(arena_remaining(mut fixed), 80)
     for i in 0..128 {
-        if i < 48 {assert_eq(raw[i], 0 as u8)} else {assert_eq(raw[i], 85 as u8)}
+        if i < 48 {assert_equal(raw[i], 0 as u8)} else {assert_equal(raw[i], 85 as u8)}
     } return 43
 }
-export extern "C" fn probe() -> i32 {let n = work() catch -1 assert_eq(live_allocations(), 0) return n}
+export extern "C" fn probe() -> i32 {let n = work() catch -1 assert_equal(live_allocations(), 0) return n}
 
 fn main() {print(probe())}
-test "explicit allocators preserve their provider" {assert_eq(probe(), 43)}
+test "explicit allocators preserve their provider" {assert_equal(probe(), 43)}

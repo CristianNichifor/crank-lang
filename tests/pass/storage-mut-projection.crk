@@ -23,18 +23,18 @@ fn owning() -> Error!i32 {
     try buffer_push(mut items, try item(2))
     mut calls = 0
     bump(mut items[index(mut calls, 1)].n)
-    assert_eq(calls, 1)
+    assert_equal(calls, 1)
     poke(mut items[index(mut calls, 0)].bytes)
-    assert_eq(calls, 2)
+    assert_equal(calls, 2)
     let before = live_allocations()
     assert(late(mut items, mut calls) == bad_void())
-    assert_eq(calls, 3)
-    assert_eq(live_allocations(), before)
-    assert_eq(items[0].n, 1)
-    assert_eq(items[0].bytes[0], 5)
-    assert_eq(items[1].n, 3)
-    assert_eq(items[1].bytes[0], 0)
-    assert_eq(items.len, 2)
+    assert_equal(calls, 3)
+    assert_equal(live_allocations(), before)
+    assert_equal(items[0].n, 1)
+    assert_equal(items[0].bytes[0], 5)
+    assert_equal(items[1].n, 3)
+    assert_equal(items[1].bytes[0], 0)
+    assert_equal(items.len, 2)
     return items[0].n + items[1].n
 }
 fn bad_void() -> Error!void { fail Error.LateArgument }
@@ -46,13 +46,13 @@ fn copyable() -> Error!i32 {
     mut i: usize = 0
     bump(mut rows[i].n)
     i = 1
-    assert_eq(rows[0].n, 5)
+    assert_equal(rows[0].n, 5)
     return rows[0].n
 }
 
 fn main() -> Error!void {
     let total = (try owning()) + (try copyable())
-    assert_eq(live_allocations(), 0)
+    assert_equal(live_allocations(), 0)
     print(total)
 }
 

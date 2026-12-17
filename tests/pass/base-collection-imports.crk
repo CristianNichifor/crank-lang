@@ -5,7 +5,7 @@ import "base:iter"
 
 type Countdown { from: u32 }
 
-impl iter.Iter for Countdown {
+impl iter.Iterable for Countdown {
     fn start(self: ref Countdown) -> u32 { return self.from }
     fn has_item(self: ref Countdown, cursor: u32) -> bool { return cursor > 0 }
     fn item(self: ref Countdown, cursor: u32) -> u32 { return cursor }

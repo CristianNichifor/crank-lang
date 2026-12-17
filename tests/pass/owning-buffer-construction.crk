@@ -19,29 +19,29 @@ fn make_item(number: i32, reject: bool, calls: mut i32) -> Error!Item {
     b[1] = (number + 10) as u8
     return Item {number, parts: Parts {chunks: [2]Buffer(u8) {move a, move b}}}
 }
-fn expect_count(want: usize) { assert_eq(live_allocations(), want) }
+fn expect_count(want: usize) { assert_equal(live_allocations(), want) }
 fn refused() -> mem.Error!void { fail mem.Error.OutOfMemory }
 // space has room for capacity items and no more.
 fn check_full(capacity: usize, bytes: usize) -> Error!i32 {
     mut heap = system_allocator()
     mut space = try arena(mut heap, bytes)
     mut rows = try buffer_reserve(Item, mut space, capacity)
-    assert_eq(rows.len, 0)
+    assert_equal(rows.len, 0)
     mut calls = 0
     mut i: usize = 0
     while i < capacity {
         let v = try make_item((i as i32) + 1, false, mut calls)
         try buffer_push(mut rows, move v)
         i += 1
-        assert_eq(rows.len, i)
+        assert_equal(rows.len, i)
     }
     let keep = live_allocations()
     let named = try make_item(19, false, mut calls)
     // The fallback observes cleanup before the call's statement boundary.
     buffer_push(mut rows, move named) catch expect_count(keep)
     assert(buffer_push(mut rows, try make_item(21, false, mut calls)) == refused())
-    assert_eq(calls, (capacity as i32) + 2)
-    assert_eq(rows.len, capacity)
+    assert_equal(calls, (capacity as i32) + 2)
+    assert_equal(rows.len, capacity)
     expect_count(keep)
     if capacity == 0 { return 7 }
     return rows[0].number * 100 + (rows[capacity - 1].parts.chunks[1][1] as i32)
@@ -73,15 +73,15 @@ fn check_partial_offer() -> Error!i32 {
     try buffer_push(mut rows, try make_item(8, false, mut calls))
     assert(partial_offer(mut rows) == missing_leaf())
     expect_count(3)
-    assert_eq(rows.len, 1)
+    assert_equal(rows.len, 1)
     return rows[0].number
 }
 export extern "C" fn rollback(count: usize) -> i32 {
     mut seen: usize = 33
     mut calls = 0
     assert(stop_after(count, mut seen, mut calls) == item_error())
-    assert_eq(seen, count)
-    assert_eq(calls, (count as i32) + 1)
+    assert_equal(seen, count)
+    assert_equal(calls, (count as i32) + 1)
     expect_count(0)
     return (seen as i32) * 10 + calls
 }
@@ -94,22 +94,22 @@ fn reserve_only(count: usize) -> Error!usize {
 fn alloc_error() -> Error!usize { fail Error.OutOfMemory }
 fn main() {}
 test "a refused push consumes exactly one offered item" {
-    assert_eq(check_full(0, 64) catch 0, 7)
+    assert_equal(check_full(0, 64) catch 0, 7)
     expect_count(0)
-    assert_eq(check_full(2, 160) catch 0, 112)
+    assert_equal(check_full(2, 160) catch 0, 112)
     expect_count(0)
 }
 test "failed item evaluation unwinds only the committed prefix" {
-    assert_eq(rollback(0), 1)
-    assert_eq(rollback(1), 12)
-    assert_eq(rollback(3), 34)
-    assert_eq(rollback(4), 45)
-    assert_eq(check_partial_offer() catch 0, 8)
+    assert_equal(rollback(0), 1)
+    assert_equal(rollback(1), 12)
+    assert_equal(rollback(3), 34)
+    assert_equal(rollback(4), 45)
+    assert_equal(check_partial_offer() catch 0, 8)
     expect_count(0)
 }
 test "empty reservations and checked count multiplication" {
-    assert_eq(reserve_only(0) catch 9, 0)
-    assert_eq(reserve_only(2) catch 9, 0)
+    assert_equal(reserve_only(0) catch 9, 0)
+    assert_equal(reserve_only(2) catch 9, 0)
     expect_count(0)
     assert(reserve_only(1677722) == alloc_error())
     assert(reserve_only(9223372036854775808) == alloc_error())

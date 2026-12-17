@@ -2,7 +2,7 @@ module main
 import "base:iter"
 import "base:mem"
 
-fn count(comptime C: Type, c: ref C) -> u64 where C: iter.Iter {
+fn count(comptime C: Type, c: ref C) -> u64 where C: iter.Iterable {
     mut n: u64 = 0
     for x in c { n += 1 }
     return n

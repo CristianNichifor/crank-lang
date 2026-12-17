@@ -33,9 +33,9 @@ fn main() -> Error!void {
 
     let last = try buffer_pop(mut rows)
     print("popped", last.id, "byte", last.bytes[0])
-    assert_eq(rows.len, 1)
+    assert_equal(rows.len, 1)
     print("remaining", rows[0].id, "bytes", rows[0].bytes.len)
-    assert_eq(pop_id(mut rows) catch -1, 4)
+    assert_equal(pop_id(mut rows) catch -1, 4)
     assert(pop_id(mut rows) == empty())
-    assert_eq(live_allocations(), 0)
+    assert_equal(live_allocations(), 0)
 }

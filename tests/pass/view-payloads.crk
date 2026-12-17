@@ -78,30 +78,30 @@ fn count(text: []u8) -> u64 {
 
 test "views come out of an arm" {
     let text = [5]u8 { 1, 2, 3, 4, 5 }
-    assert_eq((last(text[0..1]) catch "x")[0], 1)
-    assert_eq((last(text[0..2]) catch "x")[0], 2)
-    assert_eq((last(text[0..3]) catch "x").len, 2)
+    assert_equal((last(text[0..1]) catch "x")[0], 1)
+    assert_equal((last(text[0..2]) catch "x")[0], 2)
+    assert_equal((last(text[0..3]) catch "x").len, 2)
     assert((last(text[0..4]) catch "x") == "many")
     assert((last(text[0..]) catch "x") == "x")
-    assert_eq((last(text[0..0]) catch "x").len, 0)
+    assert_equal((last(text[0..0]) catch "x").len, 0)
 }
 
 test "parameters hand their views back" {
     mut text = [2]u8 { 1, 2 }
     let pair = next(text[0..])
-    assert_eq(left_of(pair)[0], 1)
+    assert_equal(left_of(pair)[0], 1)
     assert(line_or(pair, "other") == "other")
-    assert_eq(line_or(next(text[1..]), "other")[0], 2)
+    assert_equal(line_or(next(text[1..]), "other")[0], 2)
     // Nothing borrows the array any more.
     text[0] = 9
-    assert_eq(left_of(next(text[0..]))[0], 9)
+    assert_equal(left_of(next(text[0..]))[0], 9)
 }
 
 test "a local may be rebound over the same storage" {
     let text = [3]u8 { 1, 2, 3 }
     mut found = next(text[0..])
     found = next(text[0..1])
-    assert_eq(line_or(found, "x")[0], 1)
+    assert_equal(line_or(found, "x")[0], 1)
     found = Next.Line("static")
     assert(line_or(found, "x") == "static")
     found = Next.End
@@ -121,13 +121,13 @@ fn rebound(text: []u8) -> u64 {
 
 test "a local may be rebound while its source is live" {
     let text = [2]u8 { 3, 4 }
-    assert_eq(rebound(text[0..]), 43)
+    assert_equal(rebound(text[0..]), 43)
 }
 
 test "wider elements" {
     let words = [3]u64 { 10, 20, 30 }
     match tail(words[0..]) {
-        Words.Some(rest) { assert_eq(rest[1], 30) }
+        Words.Some(rest) { assert_equal(rest[1], 30) }
         Words.None { assert(false) }
     }
     match tail(words[2..]) {
@@ -152,5 +152,5 @@ fn main() {
     let text = [6]u8 { 1, 2, 3, 4, 5, 6 }
     print(count(text[0..]))
     print(owned() catch 0)
-    assert_eq(live_allocations(), 0)
+    assert_equal(live_allocations(), 0)
 }

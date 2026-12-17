@@ -88,13 +88,13 @@ fn work() -> Fail!u64 {
     let f = try closure_value(mut space, Padded { value: 9 })
     let called = f()
     // Each arena block is 64 bytes longer than its elements and its header.
-    assert_eq(before - arena_remaining(mut space), 4096)
+    assert_equal(before - arena_remaining(mut space), 4096)
     return system + in_arena + reused + total(filled) + total(kept) + called + (wide[2].word as u64) + (pages[1].bytes[7] as u64)
 }
 
 fn main() -> i32 {
     let result = work() catch { return 1 }
-    assert_eq(live_allocations(), 0)
+    assert_equal(live_allocations(), 0)
     print(result)
     return 0
 }

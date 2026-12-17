@@ -20,14 +20,14 @@ fn lose(size: usize) -> Error!void {
             ptr.write(ptr.offset(start, i), 0 as u8)
             i += 1
         }
-        assert_eq(rows.len, 1)
+        assert_equal(rows.len, 1)
     }
 }
 
 test "before" {
     mut heap = system_allocator()
     let data = try buffer(u8, mut heap, 4)
-    assert_eq(data.len, 4)
+    assert_equal(data.len, 4)
 }
 
 test "one" { try lose(40) }
@@ -46,7 +46,7 @@ test "error first" {
 test "trap while holding" traps R010 {
     mut heap = system_allocator()
     let data = try buffer(u8, mut heap, 4)
-    assert_eq(data.len, 5)
+    assert_equal(data.len, 5)
 }
 
 test "trap missing" traps R010 { try lose(40) }
@@ -54,7 +54,7 @@ test "trap missing" traps R010 { try lose(40) }
 test "after" {
     mut heap = system_allocator()
     let data = try buffer(u8, mut heap, 4)
-    assert_eq(data.len, 4)
+    assert_equal(data.len, 4)
 }
 
 fn main() {}

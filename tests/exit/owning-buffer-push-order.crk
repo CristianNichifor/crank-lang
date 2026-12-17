@@ -17,14 +17,14 @@ fn work() -> mem.ArenaError!void {
     mut slots = [2]Buffer(Item) {try buffer_reserve(Item, mut heap, 0), try buffer_reserve(Item, mut space, 1)}
     try buffer_push(mut slots[slot()], try offer())
     let before = live_allocations()
-    buffer_push(mut slots[slot()], try offer()) catch assert_eq(live_allocations(), before)
-    assert_eq(slots[0].len, 0)
-    assert_eq(slots[1].len, 1)
-    assert_eq(slots[1][0].bytes.len, 2)
+    buffer_push(mut slots[slot()], try offer()) catch assert_equal(live_allocations(), before)
+    assert_equal(slots[0].len, 0)
+    assert_equal(slots[1].len, 1)
+    assert_equal(slots[1][0].bytes.len, 2)
     return
 }
 fn main() -> mem.ArenaError!void {
     try work()
-    assert_eq(live_allocations(), 0)
+    assert_equal(live_allocations(), 0)
     return
 }

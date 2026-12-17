@@ -16,34 +16,34 @@ fn length(line: ref Line) -> usize { return line.text.len }
 
 test "built, read and returned" {
     let line = Line { text: "abc", number: 3 }
-    assert_eq(line.text, "abc")
-    assert_eq(line.text[1], 'b')
-    assert_eq(header(true).text, "name")
-    assert_eq(header(false).text.len, 0)
-    assert_eq(first_or("own", true).text, "own")
-    assert_eq(first_or("own", false).text, "default")
-    assert_eq(length(line), 3)
+    assert_equal(line.text, "abc")
+    assert_equal(line.text[1], 'b')
+    assert_equal(header(true).text, "name")
+    assert_equal(header(false).text.len, 0)
+    assert_equal(first_or("own", true).text, "own")
+    assert_equal(first_or("own", false).text, "default")
+    assert_equal(length(line), 3)
     let Line { text, number } = line
-    assert_eq(text.len + number as usize, 6)
+    assert_equal(text.len + number as usize, 6)
 }
 
 test "rebound to another literal" {
     mut line = header(true)
     line = Line { text: "again", number: 2 }
-    assert_eq(line.text, "again")
+    assert_equal(line.text, "again")
     mut total: usize = 0
     for own in [2]bool {true, false} {
         let round = Line { text: "loop", number: 1 }
         if own { total += round.text.len }
     }
-    assert_eq(total, 4)
+    assert_equal(total, 4)
 }
 
 test "generic field and the long form" {
     let cursor = Cursor(u8) { items: "xyz", at: 1 }
-    assert_eq(cursor.items[cursor.at], 'y')
+    assert_equal(cursor.items[cursor.at], 'y')
     let line = Line { text: "long form", number: 1 }
-    assert_eq(line.text.len, 9)
+    assert_equal(line.text.len, 9)
 }
 
 fn main() {

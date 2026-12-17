@@ -4,7 +4,7 @@ type Row { id: i32, bytes: Buffer(u8) }
 enum Event { Absent, Items(Buffer(Row)) }
 enum Word { Data([2]u8) }
 
-fn expect_live(count: usize) { assert_eq(live_allocations(), count) }
+fn expect_live(count: usize) { assert_equal(live_allocations(), count) }
 
 fn make_rows(n: usize) -> mem.Error!Buffer(Row) {
     mut heap = system_allocator()
@@ -42,8 +42,8 @@ fn indexed() -> mem.Error!i32 {
         defer expect_live(4)
         value = value * 10 + row.id
     }
-    assert_eq(calls, 1)
-    assert_eq(index, 0)
+    assert_equal(calls, 1)
+    assert_equal(index, 0)
     return value
 }
 
@@ -55,7 +55,7 @@ fn shadow(borrow: Word) -> i32 {
             if true {
                 defer see(mut seen, data)
                 let data = [2]u8 {9, 8}
-                assert_eq(data[0], 9)
+                assert_equal(data[0], 9)
             }
         }
     }
@@ -67,10 +67,10 @@ fn shadow(borrow: Word) -> i32 {
 fn main() {}
 test "ignored payload and indexed iteration keep the original owner through defers" {
     ignored() catch assert(false)
-    assert_eq(live_allocations(), 0)
-    assert_eq(indexed() catch -1, 12)
-    assert_eq(live_allocations(), 0)
+    assert_equal(live_allocations(), 0)
+    assert_equal(indexed() catch -1, 12)
+    assert_equal(live_allocations(), 0)
 }
 test "a deferred slice uses the binding present at registration" {
-    assert_eq(shadow(Word.Data([2]u8 {3, 4})), 34)
+    assert_equal(shadow(Word.Data([2]u8 {3, 4})), 34)
 }
