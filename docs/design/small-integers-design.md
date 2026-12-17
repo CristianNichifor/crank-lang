@@ -17,9 +17,9 @@ lists of section 3; it was thrown away. **estimate** means not measured.
 | Half known | `ptr.size_of(u16)` is 2 and `ptr.size_of(isize)` is 8 | probe; crank_lang/frontend/frontend.py:413-431 |
 | C records | A `u16` field of an `extern "C" type` can be declared but not used: `len: 513` is E103, `513 as u16` is E102, `p.len as i32` is E103 | probe; crank_lang/frontend/c_interop.py:23 |
 | **Bug** | `p.len == q.len` on such a field passes the checker, then stops with the internal error I001 | probe |
-| Width | `u8` 200 + 100 traps R002. There is no promotion to `i32`, and `u8 + i32` is E103 | probe; crank_lang/backends/shared/backend_ops.py:122-143 |
-| Shifts | The count has the type of the left side and must be in 0..7 for `u8` (R005) | probe; crank_lang/backends/shared/backend_ops.py:140 |
-| Casts | `as` keeps the value or traps R002; `-1 as u64` traps | probe; crank_lang/backends/shared/backend_ops.py:147-165 |
+| Width | `u8` 200 + 100 traps integer_overflow. There is no promotion to `i32`, and `u8 + i32` is E103 | probe; crank_lang/backends/shared/backend_ops.py:122-143 |
+| Shifts | The count has the type of the left side and must be in 0..7 for `u8` (R007) | probe; crank_lang/backends/shared/backend_ops.py:140 |
+| Casts | `as` keeps the value or traps integer_overflow; `-1 as u64` traps | probe; crank_lang/backends/shared/backend_ops.py:147-165 |
 | Wrapping | Bare `wrapping_add` takes every integer, bare `wrapping_mul` only `u64`; `base:wrapping` has only `sum` | probe; crank_lang/frontend/frontend.py:259, 4563-4575; base/wrapping.crk |
 | `int.*` | Only `i32 i64 u32 u64`; `u8` and `usize` are E380. SPEC.md does not mention `int.*` at all | probe; crank_lang/frontend/frontend.py:347 |
 | Constants | `const M: i32 = -2147483648` is E706, because the 2147483648 is checked before the minus; `let` accepts it | probe; crank_lang/frontend/frontend.py:781, 808 |
@@ -112,7 +112,7 @@ let bits = int.truncate(u16, sample)    // i16 -1 gives 65535
 ```
 
 **S4. Shifts.** The count has the type of the value and must be in 0..7 or
-0..15, else R005. `<<` traps when a bit is lost; `>>` keeps the sign for `i8` and
+0..15, else R007. `<<` traps when a bit is lost; `>>` keeps the sign for `i8` and
 `i16`. Constants use the same width (E706).
 
 **S5. Comparison** needs equal types, signed for `i8` and `i16`.
@@ -127,7 +127,7 @@ just widen. The helper `base:wrapping` is gone: `base:atomic` calls `int.wrappin
 **S7. `match`, constants, loops, indexing** follow from the range table.
 `match` on an `i8` is complete with `-128..=-1`, `0`, `1..=127`; `0..=200` is E701
 (both prototype). `for i in 0..n` counts in the type of `n`. Any integer may
-index; a negative index traps R004. Index checks are dropped by proof for
+index; a negative index traps index_out_of_bounds. Index checks are dropped by proof for
 `usize` only (crank_lang/ir/bounds_facts.py:44), so a hot loop should still count in `usize`.
 
 **S8. Layout.** A value takes its width, aligned to its width, wherever it is
@@ -142,7 +142,7 @@ let sample = bytes.read_le(i16, audio, at)
 bytes.write_be(u16, mut packet, 2, 8080)
 ```
 
-T is an integer of 16, 32 or 64 bits. `at` may be unaligned; the access traps R004
+T is an integer of 16, 32 or 64 bits. `at` may be unaligned; the access traps index_out_of_bounds
 unless all bytes are inside. A `[]i16` is never seen as a `[]u8`, since its
 byte order would depend on the machine.
 
@@ -153,7 +153,7 @@ byte order would depend on the machine.
 of `extern "C"`, as `uint8_t` to `int16_t` and `size_t`. Narrow record fields can
 be given and read. `bool` stays a record field only.
 
-**S12. Atomics: in.** `atomic.Cell(i16)` gave the same result on all four
+**S12. Atomics: in.** `atomic.AtomicCell(i16)` gave the same result on all four
 backends (prototype); it costs one entry in crank_lang/frontend/frontend.py:259.
 
 **S13. Map keys.** A `keypolicy` over a narrow type works with no change. There
@@ -237,7 +237,7 @@ bits silently, which is why cutting has its own name here.
 2. **`int.truncate` is part of this work**, in slice 2. Without it every cut to
    16 bits is a mask, a cast and, on Direct Wasm, a dead check.
 3. **Byte access is generic (S9)**, not one name per type. Four names cover six
-   types instead of 24 names. `load_u32_le` and `load_u64_le` are gone: `load_le(data, u32, at)`.
+   types instead of 24 names. `load_u32_le` and `load_u64_le` are gone: `load_little_endian(data, u32, at)`.
 4. **No range check on narrow results coming back from C**, unlike W5 of
    docs/design/numerics-design.md. Calls go through a C prototype, and Clang extends
    the result itself (probe, x86-64: `movzwl %ax, %eax` after the call), so a check

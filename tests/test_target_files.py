@@ -150,7 +150,7 @@ class InterfaceTests(TargetFileCase):
                 # A private declaration that an exported one names is part of the interface.
                 ("const M: usize = 4\npub const N: usize = M", "const M: usize = 8\npub const N: usize = M", "M"),
                 ("type H { a: i32 }\npub type P { h: H }", "type H { a: i64 }\npub type P { h: H }", "H"),
-                ("import \"base:drop\"\npub type P { a: i32 }\nimpl drop.Drop for P { fn drop(self: mut P) {} }", "pub type P { a: i32 }", "Drop for P"),
+                ("import \"base:cleanup\"\npub type P { a: i32 }\nimpl cleanup.Cleanup for P { fn cleanup(self: mut P) {} }", "pub type P { a: i32 }", "Cleanup for P"),
                 ("pub trait S { fn s(self: ref Self) -> i32 }", "pub trait S { fn s(self: ref Self) -> i64 }", "S"),
                 ("export fn g(comptime N: usize, a: [N]u8) where N > 0 {}", "export fn g(comptime N: usize, a: [N]u8) where N > 1 {}", "g")):
             with self.subTest(native=native, wasm=wasm):

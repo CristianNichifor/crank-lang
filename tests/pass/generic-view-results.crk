@@ -81,13 +81,13 @@ fn shown(text: []u8, key: []u8) {
 // A number read from a view is free of it, so the buffer may then change.
 fn grown() -> Error!usize {
     mut heap = system_allocator()
-    mut xs = try buffer_reserve(u8, mut heap, 8)
-    try buffer_push(mut xs, 'a')
-    try buffer_push(mut xs, '=')
+    mut xs = try buffer.reserve(u8, mut heap, 8)
+    try buffer.push(mut xs, 'a')
+    try buffer.push(mut xs, '=')
     let first = cursor(view(xs), 1) catch fail Error.Empty
     let end = first.items.len
-    try buffer_push(mut xs, end as u8)
-    try buffer_push(mut xs, option.unwrap_or(bytes.index_of(view(xs), '='), 9) as u8)
+    try buffer.push(mut xs, end as u8)
+    try buffer.push(mut xs, option.unwrap_or(bytes.index_of(view(xs), '='), 9) as u8)
     return xs[2] as usize * 10 + xs[3] as usize
 }
 
@@ -102,5 +102,5 @@ fn main() {
     shown("a=1,bc", "d")
     shown("", "d")
     print(grown() catch 0)
-    assert_eq(live_allocations(), 0)
+    assert_equal(live_allocations(), 0)
 }

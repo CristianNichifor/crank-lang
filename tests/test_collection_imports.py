@@ -23,7 +23,7 @@ REJECTED = {
     'collection-missing-module': 'E202',
 }
 
-QUALIFIED = """import "core:bytebuf" as bytes
+QUALIFIED = """import "core:byte_builder" as bytes
 import "base:views"
 import "base:mem"
 
@@ -37,7 +37,7 @@ fn main() -> Error!void {
     return
 }
 """
-SELECTIVE = """import "core:bytebuf"
+SELECTIVE = """import "core:byte_builder"
 import "core:views"
 import "base:mem"
 
@@ -45,9 +45,9 @@ error Error { include mem.Error }
 
 fn main() -> Error!void {
     mut heap = system_allocator()
-    mut out = try bytebuf.with_capacity(mut heap, 4)
-    try bytebuf.append_slice(mut out, views.take(u8, [3]u8 {7, 8, 9}, 2))
-    print(bytebuf.len(mut out))
+    mut out = try byte_builder.with_capacity(mut heap, 4)
+    try byte_builder.append_slice(mut out, views.take(u8, [3]u8 {7, 8, 9}, 2))
+    print(byte_builder.len(mut out))
     return
 }
 """
@@ -116,7 +116,7 @@ class CollectionImportTests(unittest.TestCase):
         self.assertEqual(files, modules.BASE_DIRECTORY_MODULES)
 
     def test_base_membership_hint_names_only_modules_that_exist(self):
-        for name, hint in (('io', 'import "core:io"'), ('nothing', 'it has atomic, c, drop')):
+        for name, hint in (('io', 'import "core:io"'), ('nothing', 'it has atomic, c, cleanup')):
             with self.assertRaises(Fault) as caught:
                 checked(self.write('main.crk', f'import "base:{name}"\nfn main() {{}}\n'))
             self.assertEqual(caught.exception.diagnostic.code, 'E292')
@@ -131,17 +131,17 @@ class CollectionImportTests(unittest.TestCase):
 
     def test_collection_import_ignores_a_local_file(self):
         (self.folder / 'core').mkdir()
-        self.write('core/bytebuf.crk', 'export fn with_capacity(n: usize) -> i32 { return 0 }\n')
+        self.write('core/byte_builder.crk', 'export fn with_capacity(n: usize) -> i32 { return 0 }\n')
         entry = self.write('main.crk', QUALIFIED)
         record = freshness.capture_resolution(entry)
         self.assertEqual([(i.module, i.symbols) for i in record.imports],
-                         [('core:bytebuf', ()), ('base:mem', ()), ('base:views', ()), ('base:iter', ()), ('base:mem', ())])
+                         [('core:byte_builder', ()), ('base:mem', ()), ('base:views', ()), ('base:iter', ()), ('base:mem', ())])
         # Only the files for single targets are probed: one of them would change the choice.
         self.assertEqual([(Path(p.path).name, p.is_file) for p in record.imports[0].probes],
-                         [('bytebuf.native.crk', False), ('bytebuf.wasm.crk', False)])
+                         [('byte_builder.native.crk', False), ('byte_builder.wasm.crk', False)])
         self.assertFalse(any(Path(p.path).is_relative_to(self.folder) for i in record.imports for p in i.probes))
         self.assertEqual(Path(record.imports[0].resolved_path),
-                         (modules.BUNDLED_CORE / 'bytebuf.crk').resolve())
+                         (modules.BUNDLED_CORE / 'byte_builder.crk').resolve())
         record.revalidate()
         checked(entry)
 

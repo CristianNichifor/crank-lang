@@ -16,7 +16,7 @@ fn validate_and_echo() -> Error!void using IO {
 fn main(host: core_host.Host) -> Error!void {
     with IO = core_host.stdio(host) {
         let result = validate_and_echo()
-        assert_eq(live_allocations(), 0)
+        assert_equal(live_allocations(), 0)
         try result
     }
 }

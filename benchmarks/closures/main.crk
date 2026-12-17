@@ -27,6 +27,6 @@ export extern "C" fn inlined_loop(rounds: i64) -> i64 {
 }
 
 fn main() {
-    assert_eq(closure_loop(1000 as i64), inlined_loop(1000 as i64))
+    assert_equal(closure_loop(1000 as i64), inlined_loop(1000 as i64))
     print("checksum", closure_loop(1000 as i64))
 }

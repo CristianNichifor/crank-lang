@@ -156,12 +156,12 @@ _HALF_WORD_RESULTS = frozenset(row.name for row in INTEGER_TYPES.values() if row
 _ATOMIC_OPERATION = re.compile(r"__(load|store|swap|compare_exchange|wrapping_add)__ct_\d+$")
 # base:atomic Order members by name; the variant tags are never assumed.
 _C_MEMORY_ORDERS = {"relaxed": "__ATOMIC_RELAXED", "acquire": "__ATOMIC_ACQUIRE",
-                    "release": "__ATOMIC_RELEASE", "acq_rel": "__ATOMIC_ACQ_REL",
-                    "seq_cst": "__ATOMIC_SEQ_CST"}
+                    "release": "__ATOMIC_RELEASE", "acquire_release": "__ATOMIC_ACQ_REL",
+                    "sequentially_consistent": "__ATOMIC_SEQ_CST"}
 # Orderings C11 forbids for an operation. The checker rejects them (E763); if
-# one still arrives, seq_cst is valid everywhere and at least as strong.
-_C_INVALID_ORDERS = {"load": frozenset({"release", "acq_rel"}), "store": frozenset({"acquire", "acq_rel"}),
-                     "failure": frozenset({"release", "acq_rel"})}
+# one still arrives, sequentially_consistent is valid everywhere and at least as strong.
+_C_INVALID_ORDERS = {"load": frozenset({"release", "acquire_release"}), "store": frozenset({"acquire", "acquire_release"}),
+                     "failure": frozenset({"release", "acquire_release"})}
 
 UNUSED_LOCAL = re.compile(r"^(\s+)(?=[A-Za-z_][\w ]*\**\s*\b(u_\w+) = )", re.M)
 UNUSED_PARAMETER = re.compile(r"\b(arg_\w+)(?=[,)])")
@@ -743,7 +743,7 @@ class CBackend(NativeBoundsFacts):
             choices = []
             for tag, variant in enumerate(declaration.children, 1):
                 if variant.value not in _C_MEMORY_ORDERS:
-                    raise ValueError(f"base:atomic Order.{variant.value} has no C11 memory order")
+                    raise ValueError(f"base:atomic MemoryOrder.{variant.value} has no C11 memory order")
                 memory_order = "__ATOMIC_SEQ_CST" if variant.value in invalid else _C_MEMORY_ORDERS[variant.value]
                 if memory_order != "__ATOMIC_SEQ_CST": choices.append(f"arg_{name}.tag == {tag} ? {memory_order} : ")
             return f"({''.join(choices)}__ATOMIC_SEQ_CST)"
@@ -795,8 +795,8 @@ class CBackend(NativeBoundsFacts):
             functions, drops = self.ir.functions, DropCalls(self.ir)
             calls, referenced_values, destroying = {}, set(), set()
             for caller in functions.values():
-                # Destroying a value runs its Drop body, so what that body calls is reachable.
-                # One function may destroy at many places, so a Drop body never counts as called once.
+                # Destroying a value runs its Cleanup body, so what that body calls is reachable.
+                # One function may destroy at many places, so a Cleanup body never counts as called once.
                 bodies = drops.of_function(caller)
                 destroying.update(bodies)
                 calls.setdefault(caller.value, []).extend(bodies)
@@ -830,7 +830,7 @@ class CBackend(NativeBoundsFacts):
                                  and sum(1 for _ in walk(functions[name])) <= SINGLE_CALL_INLINE_NODES}
         return self._single_call
     def grows_storage(self, fn):
-        # A function that calls buffer_grow is a growth slow path (map insert,
+        # A function that calls buffer.grow is a growth slow path (map insert,
         # rehash). Inlined, it swells every caller past Clang's inline budget,
         # so the caller's hit path (core.map increment) keeps a full frame
         # and out-of-line hash and compare calls. Growth is amortized, so the
@@ -842,11 +842,11 @@ class CBackend(NativeBoundsFacts):
     def calls_growth(ir, fn):
         from crank_lang.semantics.arena_provenance import walk
         called = {ir.call_parts(n)[0] for n in walk(fn) if n.kind == "call"}
-        if "buffer_grow" in called: return True
+        if "buffer.grow" in called: return True
         # An insert whose push grows by itself is still that slow path when it
         # may also rebuild an index (core.map append, core.key_map append).
-        return bool(called & {"buffer_push", "buffer_append"}) and any(
-            n.kind == "call" and ir.call_parts(n)[0] == "buffer_grow"
+        return bool(called & {"buffer.push", "buffer.append"}) and any(
+            n.kind == "call" and ir.call_parts(n)[0] == "buffer.grow"
             for name in called if name in ir.functions for n in walk(ir.functions[name]))
     RECURSION_LEAF_NODES = 96
     def recursion_leaf(self, fn):
@@ -1881,7 +1881,7 @@ class CBackend(NativeBoundsFacts):
         count = literal_count(args, bits)
         if count is None and name in INT_COUNT_INTRINSICS:
             count = self.temporary(Ty(f"u{bits}"), b)
-            self.line(f"if ({count} >= {bits}) {self.trap('R005', f'Shift amount must be in 0..{bits - 1}')};")
+            self.line(f"if ({count} >= {bits}) {self.trap('R007', f'Shift amount must be in 0..{bits - 1}')};")
         if name == "int.wrapping_shift_left":
             return self.temporary(ty, f"({ctype})(({unsigned}){a} << {count})")
         if name in {"int.rotate_left", "int.rotate_right"}:
@@ -2053,37 +2053,39 @@ class CBackend(NativeBoundsFacts):
             self.line(f"else {{ {result}.value.capacity={capacity}; }}")
             return result
         if name == "identity_token":
-            return self.temporary(ty, "uni_identity_token()")
+            token = self.temporary(ty, "uni_identity_token()")
+            self.line(f"if (!{token}) {self.trap('R009', 'Identity token space exhausted')};")
+            return token
         if name == "__time_monotonic_ns":
             return self.temporary(ty, "uni_monotonic_ns()")
         if name == "live_allocations":
             return self.temporary(ty, self.live_count())
-        if name in {"bytebuf_with_capacity_in", "allocator_bytebuf_with_capacity"}:
+        if name in {"byte_builder_with_capacity_in", "allocator_byte_builder_with_capacity"}:
             arena = self.place(args[0].children[0])
             capacity = self.expr(args[1])
             result = self.temporary(ty, f"({self.ctype(ty)}){{0}}")
-            allocate = "uni_allocate_from" if name == "allocator_bytebuf_with_capacity" else "uni_arena_allocate"
+            allocate = "uni_allocate_from" if name == "allocator_byte_builder_with_capacity" else "uni_arena_allocate"
             self.line(f"if ({capacity} <= UNI_ALLOCATION_LIMIT) {result}.value.data={allocate}({arena}, {capacity});")
             empty = f" || (!{arena} && !{capacity})" if name.startswith("allocator_") else ""
             self.line(f"if (!({result}.value.data{empty})) {{ {self.failure(result, ty, 'allocation failed')} }}")
             self.line(f"else {{ {result}.value.capacity={capacity}; }}")
             return result
-        if name == "bytebuf_with_capacity":
-            return self.make_bytebuf(ty, args[0])
-        if name in {"bytebuf_reserve", "bytebuf_append_slice"}:
-            return self.extend_bytebuf(ty, args[0].children[0], args[1],
-                                       append=name == "bytebuf_append_slice")
-        if name == "bytebuf_clear":
+        if name == "byte_builder_with_capacity":
+            return self.make_byte_builder(ty, args[0])
+        if name in {"byte_builder_reserve", "byte_builder_append_slice"}:
+            return self.extend_byte_builder(ty, args[0].children[0], args[1],
+                                       append=name == "byte_builder_append_slice")
+        if name == "byte_builder_clear":
             value = self.place(args[0].children[0])
             self.line(f"({value}).len = 0;")
             return "0"
-        if name == "bytebuf_into_bytes":
-            return self.finish_bytebuf(ty, args[0])
-        if name in {"bytebuf_len", "bytebuf_capacity"}:
+        if name == "byte_builder_into_bytes":
+            return self.finish_byte_builder(ty, args[0])
+        if name in {"byte_builder_len", "byte_builder_capacity"}:
             value = self.base_place(args[0])
-            field = "len" if name == "bytebuf_len" else "capacity"
+            field = "len" if name == "byte_builder_len" else "capacity"
             return self.temporary(ty, f"({value}).{field}")
-        if name == "buffer_capacity":
+        if name == "buffer.capacity":
             buffer = self.base_place(args[0])
             return self.temporary(ty, f"({buffer}).capacity")
         if name == "closure_env_address":
@@ -2092,22 +2094,22 @@ class CBackend(NativeBoundsFacts):
         if name == "closure_env_read":
             # void * converts to the environment record pointer implicitly.
             return self.temporary(ty, f"(void *)({self.expr(args[0])})")
-        if name in {"buffer_reserve", "slab_reserve"}:
+        if name in {"buffer.reserve", "slab_reserve"}:
             return self.reserve_buffer(ty, args[1])
         if name == "slab_push":
             return self.push_buffer(ty, args[0].children[0], args[1], full="slab full")
         if name == "slab_clear":
             self.line(f"({self.place(args[0].children[0])}).len = 0;")
             return "0"
-        if name == "buffer_push":
+        if name == "buffer.push":
             return self.push_buffer(ty, args[0].children[0], args[1])
-        if name == "buffer_pop":
+        if name == "buffer.pop":
             return self.pop_buffer(ty, args[0].children[0])
-        if name == "buffer_replace":
+        if name == "buffer.replace":
             return self.take_buffer_slot(ty, args[0].children[0], args[1], args[2])
-        if name == "buffer_swap_remove":
+        if name == "buffer.swap_remove":
             return self.take_buffer_slot(ty, args[0].children[0], args[1])
-        if name == "buffer_swap":
+        if name == "buffer.swap":
             return self.swap_buffer_slots(args[0].children[0], args[1], args[2])
         if name == "bytes_move":
             view = args[0].children[0]
@@ -2116,7 +2118,7 @@ class CBackend(NativeBoundsFacts):
             self.line(f"if ({end} > {into}.len || {start} > {end} || {to} > {into}.len - ({end} - {start})) {self.trap('R004', 'Range is outside its backing storage')};")
             self.line(f"uni_move({into}.data + {to}, {into}.data + {start}, {end} - {start});")
             return "0"
-        if name == "store_le":
+        if name == "store_little_endian":
             into = self.temporary(Ty("slice", Ty("u8")), self.borrow(args[0].children[0]))
             element = self.ty(args[3])
             at, value = self.eager(args[2:])
@@ -2126,25 +2128,26 @@ class CBackend(NativeBoundsFacts):
             self.little_endian(word, element)
             self.line(f"__builtin_memcpy({into}.data + {at}, &{word}, {width});")
             return "0"
-        if name == "buffer_grow":
+        if name == "buffer.grow":
             return self.grow_buffer(ty, args[0].children[0], args[1])
-        if name == "buffer_append":
+        if name == "buffer.append":
             return self.append_buffer(ty, args[0].children[0], args[1])
-        if name == "buffer_extend":
+        if name == "buffer.extend":
             return self.extend_buffer(ty, args[0].children[0], args[1], args[2])
-        if name == "buffer_truncate":
+        if name == "buffer.truncate":
             return self.truncate_buffer(args[0].children[0], args[1])
-        if name in {"buffer", "buffer_fill", "clone", "allocator_buffer", "allocator_buffer_fill", "allocator_clone"}:
+        if name in {"buffer", "buffer.fill", "clone", "allocator_buffer", "allocator_buffer_fill", "allocator_clone"}:
             element = ty.elem.elem
             i = self.fresh("alloc")
             provider = None
             if name.startswith("allocator_"):
-                provider, args, name = self.place(args[0].children[0]), args[1:], name.removeprefix("allocator_")
+                # allocator_buffer_fill names buffer.fill
+                provider, args, name = self.place(args[0].children[0]), args[1:], name.removeprefix("allocator_").replace("buffer_", "buffer.", 1)
             if name == "clone":
                 source = self.expr(args[0])
                 length = self.temporary(Ty("usize"), f"{source}.len")
                 initial = f"{source}.data[{i}]"
-            elif name == "buffer_fill":
+            elif name == "buffer.fill":
                 length, initial = self.eager(args)
             else:
                 length, initial = self.expr(args[1]), "0"
@@ -2187,7 +2190,7 @@ class CBackend(NativeBoundsFacts):
             source, byte, start = self.eager(args)
             source = self.temporary(self.ty(args[0]), source)
             return self.temporary(ty, f"uni_find(({source}).data, ({source}).len, {byte}, {start})")
-        if name == "load_le":
+        if name == "load_little_endian":
             width = INTEGER_TYPES[ty.name].bits // 8
             source, at = self.eager([args[0], args[2]])
             source, at = self.temporary(self.ty(args[0]), source), self.temporary(Ty("u64"), f"(uni_u64)({at})")
@@ -2196,7 +2199,7 @@ class CBackend(NativeBoundsFacts):
             self.line(f"__builtin_memcpy(&{word}, ({source}).data + {at}, {width});")
             self.little_endian(word, ty)
             return word
-        if name in {"print", "assert", "assert_eq", "fail", "sqrt"}:
+        if name in {"print", "assert", "assert_equal", "fail", "sqrt"}:
             values = self.eager(args)
             if name == "print":
                 if self.concurrent: self.line("UNI_PRINT_LOCK();")
@@ -2206,7 +2209,7 @@ class CBackend(NativeBoundsFacts):
                 self.line(f"uni_write({self.text(chr(10))});")
                 if self.concurrent: self.line("UNI_PRINT_UNLOCK();")
                 return "0"
-            if name in {"assert", "assert_eq"}:
+            if name in {"assert", "assert_equal"}:
                 cond = values[0] if name == "assert" else self.equal_values(values[0],self.ty(args[0]),values[1],self.ty(args[1]))
                 self.line(f"if (!({cond})) {self.trap('R010', 'Assertion failed')};")
                 return "0"
@@ -2217,7 +2220,7 @@ class CBackend(NativeBoundsFacts):
                 if " + " in code: self.line(f"UNI_ASSUME({result}.failed != 0);")  # as a try maps it
                 return result
             if not never_negative(args[0], self.nonnegative_bindings):
-                self.line(f"if ({values[0]} < 0) {self.trap('R005', 'sqrt requires a nonnegative argument')};")
+                self.line(f"if ({values[0]} < 0) {self.trap('R008', 'sqrt requires a nonnegative argument')};")
             return self.temporary(ty, f"__builtin_sqrt({values[0]})")
         foreign = name in self.foreign_functions
         fn = self.foreign_functions[name] if foreign else self.ir.functions[name]
@@ -2265,7 +2268,7 @@ class CBackend(NativeBoundsFacts):
             if cap: values.append(next(v for c,v in reversed(self.caps) if c == cap))
             return self.temporary(ty, self.internal_call(name, f"{self.function_symbols[name]}({', '.join(values)})"))
         return self.sequence(steps, actuals, invoke=invoke)[0]
-    def make_bytebuf(self, ty, count):
+    def make_byte_builder(self, ty, count):
         capacity = self.expr(count)
         result = self.temporary(ty, f"({self.ctype(ty)}){{0}}")
         self.line(f"if ({capacity}) {{")
@@ -2276,8 +2279,8 @@ class CBackend(NativeBoundsFacts):
         self.indent -= 1
         self.line("}")
         return result
-    def extend_bytebuf(self, ty, destination, operand, *, append):
-        buffer = self.capture_place(self.place(destination), self.ty(destination), "bytebuf")
+    def extend_byte_builder(self, ty, destination, operand, *, append):
+        buffer = self.capture_place(self.place(destination), self.ty(destination), "byte_builder")
         if append:
             source = self.borrow(operand)
             additional = f"{source}.len"
@@ -2325,7 +2328,7 @@ class CBackend(NativeBoundsFacts):
         self.indent -= 1
         self.line("}")
         return result
-    def finish_bytebuf(self, ty, operand):
+    def finish_byte_builder(self, ty, operand):
         source = self.expr(operand)
         result = self.temporary(ty, f"({self.ctype(ty)}){{0}}")
         domain = "uni_allocation_authority" if self.provider_enabled else "uni_allocation_domain"
@@ -2400,7 +2403,7 @@ class CBackend(NativeBoundsFacts):
         length = f"{buffer}->len"
         if full == "slab full":
             # One read serves the store, the id and the increment; the store
-            # could otherwise alias the length. Measured slower for buffer_push.
+            # could otherwise alias the length. Measured slower for buffer.push.
             length = self.temporary(Ty("usize"), length)
         self.line(f"{buffer}->data[{length}] = {offered};")
         self.clear(offered, element)
@@ -3141,7 +3144,7 @@ class CBackend(NativeBoundsFacts):
                 bounds = checks[CheckKind.SHIFT_COUNT].bounds
                 # An unsigned count needs no lower check (-Wtype-limits).
                 low_check = f"b < {bounds.lower} || " if plan.result.signed or bounds.lower > 0 else ""
-                body = f"if ({low_check}b >= {bounds.upper}) {{ {trap('R005', f'Shift amount must be in 0..{bounds.upper - 1}')}; }} "
+                body = f"if ({low_check}b >= {bounds.upper}) {{ {trap('R007', f'Shift amount must be in 0..{bounds.upper - 1}')}; }} "
                 if CheckKind.OVERFLOW in checks:
                     high = self.numeric_literal((plan.result.bounds.upper - 1) // 2, Ty(ty))
                     bad = f"a > {high}"

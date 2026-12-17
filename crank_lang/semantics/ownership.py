@@ -5,11 +5,11 @@ borrow owners but may not transfer an owner declared outside the loop. Branches
 join with 'possibly moved'; later use requires a definitely live binding.
 """
 from crank_lang.frontend.error_handlers import diverges
-from crank_lang.frontend.frontend import Diagnostic, Node, Ty, Fault, BUFFER_MUTATION_INTRINSICS, BYTEBUF_MUTATION_INTRINSICS, expression_children, is_host
+from crank_lang.frontend.frontend import Diagnostic, Node, Ty, Fault, BUFFER_MUTATION_INTRINSICS, BYTE_BUILDER_MUTATION_INTRINSICS, expression_children, is_host
 
 def owns(ty, records):
     if ty.name in {"ref", "slice"} or ty.size == "id": return False  # An Id names its element type without holding one.
-    if ty.name in {"buffer", "ByteBuf", "Arena", "NativeAllocator"}: return True
+    if ty.name in {"buffer", "ByteBuilder", "Arena", "NativeAllocator"}: return True
     if ty.elem: return owns(ty.elem,records)
     if ty.name not in records: return False
     # Its own stack: declaration chains nest deeper than the host's calls.
@@ -21,7 +21,7 @@ def owns(ty, records):
             held = field.attrs["type"]
             while held.elem and held.name not in {"ref", "slice", "buffer"} and held.size != "id": held = held.elem
             if held.name in {"ref", "slice"} or held.size == "id": continue
-            if held.name in {"buffer", "ByteBuf", "Arena", "NativeAllocator"}: return True
+            if held.name in {"buffer", "ByteBuilder", "Arena", "NativeAllocator"}: return True
             if held.name in records and held.name not in seen:
                 seen.add(held.name)
                 pending.append(held.name)
@@ -39,10 +39,10 @@ def affine(ty, records):
     return declaration.kind in {"type", "enum"} and any(affine(f.attrs["type"], records) for f in declaration.children)
 
 def cleanup_trait(checker, name):
-    """A trait of base/drop.crk, found by the module that declares it and never by spelling alone."""
+    """A trait of base/cleanup.crk, found by the module that declares it and never by spelling alone."""
     from crank_lang.frontend.traits import source_name
     for (trait, method), fn in getattr(checker, "trait_dispatch", {}).items():
-        if method == "" and fn.attrs.get("trait_module") == "base.drop" and source_name(trait) == name: return trait
+        if method == "" and fn.attrs.get("trait_module") == "base.cleanup" and source_name(trait) == name: return trait
     return None
 
 def _has_try(node):
@@ -53,7 +53,7 @@ def _has_try(node):
     return any(_has_try(child) for child in nested if hasattr(child, "kind"))
 
 def drop_predicate(checker, records):
-    """The Drop test for one checked program, or None when no type has a Drop impl.
+    """The Cleanup test for one checked program, or None when no type has a Cleanup impl.
 
     Marks each record that has an impl as an owner, so its moves are tracked like
     any other owner's. The predicate is true for such a type and for any value
@@ -61,16 +61,16 @@ def drop_predicate(checker, records):
     what lets every backend know statically whether a value is still live.
     """
     from crank_lang.frontend.traits import implements, impl_self_type, show
-    trait = cleanup_trait(checker, "Drop")
-    impls = [fn for fn in getattr(checker, "trait_methods", {}).get("drop", [])
+    trait = cleanup_trait(checker, "Cleanup")
+    impls = [fn for fn in getattr(checker, "trait_methods", {}).get("cleanup", [])
              if trait is not None and fn.attrs["trait_impl"][0] == trait]
     if not impls: return None
     for fn in impls:
         head = impl_self_type(fn)
         if head.name not in checker.records:
-            raise Fault("E330", f"Drop is implemented for a named record or enum, not {show(checker, head)}", fn.token)
+            raise Fault("E330", f"Cleanup is implemented for a named record or enum, not {show(checker, head)}", fn.token)
         if any(_has_try(statement) for statement in fn.children):
-            raise Fault("E330", "A Drop body cannot use try: destruction is infallible, so catch the failure here", fn.token)
+            raise Fault("E330", "A Cleanup body cannot use try: destruction is infallible, so catch the failure here", fn.token)
     direct = {}
     for name, record in records.items():
         direct[name] = implements(checker, trait, Ty(name))
@@ -88,24 +88,24 @@ def drop_predicate(checker, records):
     return has_drop
 
 def bind_drop_functions(checker, ir):
-    """Name each Drop record's impl function in record.attrs["drop"], for the CallDrop plan action."""
+    """Name each Cleanup record's impl function in record.attrs["drop"], for the CallDrop plan action."""
     from crank_lang.frontend.traits import impl_self_type
-    trait = cleanup_trait(checker, "Drop")
+    trait = cleanup_trait(checker, "Cleanup")
     for name, fn in ir.functions.items():
         impl = fn.attrs.get("trait_impl")
-        if impl and impl[0] == trait and impl[1] == "drop" and not fn.attrs.get("trait_generic"):
+        if impl and impl[0] == trait and impl[1] == "cleanup" and not fn.attrs.get("trait_generic"):
             head = impl_self_type(fn)
             if head.name in ir.records: ir.records[head.name].attrs["drop"] = name
     for record in ir.records.values():
         if record.attrs.get("drop") is True:
             # Fail closed: accepting an impl that never runs would be silent wrong behaviour.
-            raise Fault("E330", f"Drop for generic type {record.value} is not lowered yet", record.token)
+            raise Fault("E330", f"Cleanup for generic type {record.value} is not lowered yet", record.token)
 
 def must_consume_predicate(checker, records):
     """The MustConsume test for one checked program, or None when no type opts in.
 
     A type must be consumed when it implements the marker trait MustConsume
-    (base/drop.crk) or contains such a value, except Host: its directory is the
+    (base/cleanup.crk) or contains such a value, except Host: its directory is the
     working directory, which has no handle to close. None keeps the ownership pass
     free of any extra work for programs that never name the marker.
     """
@@ -247,7 +247,7 @@ class Ownership:
             if consume and self.owned(n): self.fail(n, "Cannot consume a borrowed owner")
             self.expr(n.children[0]); return
         if k=="enum_take" and self.has_drop is not None and self.has_drop.direct(n.children[0].attrs["resolved"]):
-            raise Fault("E332","A payload cannot be moved out of an enum whose type has a Drop impl; it is destroyed whole, so match borrow it",n.token)
+            raise Fault("E332","A payload cannot be moved out of an enum whose type has a Cleanup impl; it is destroyed whole, so match borrow it",n.token)
         if k in {"member","index"}:
             if consume and self.owned(n): self.fail(n,"Partial moves of fields/elements are not supported; move the whole owner")
             for c in expression_children(n): self.expr(c)
@@ -270,13 +270,13 @@ class Ownership:
                     elif p.attrs["mutable"]: self.expr(a.children[0])
                     else: self.operand(a,affine(p.attrs["type"],self.ir.records))
                     self.protected |= self.roots(a)
-            elif name in BUFFER_MUTATION_INTRINSICS | BYTEBUF_MUTATION_INTRINSICS:
+            elif name in BUFFER_MUTATION_INTRINSICS | BYTE_BUILDER_MUTATION_INTRINSICS:
                 place = args[0].children[0]
                 self.expr(place)
                 self.protected |= self.roots(place)
                 for index, operand in enumerate(args[1:], 1):
-                    self.expr(operand, consume=(name, index) in {("buffer_push", 1), ("buffer_replace", 2)})
-            elif name == "bytebuf_into_bytes":
+                    self.expr(operand, consume=(name, index) in {("buffer.push", 1), ("buffer.replace", 2)})
+            elif name == "byte_builder_into_bytes":
                 self.expr(args[0], consume=True)
             else:
                 for a in expression_children(n):
@@ -320,10 +320,10 @@ class Ownership:
                     raise Fault("E331",f"{name!r} must be consumed, but only one path moves it; the other destroys it implicitly",
                                 self.declared.get(name,next(iter(self.declared.values()))).token)
         if self.has_drop is not None:
-            # E332: with no conditional move, each Drop value is statically live or moved at every point.
+            # E332: with no conditional move, each Cleanup value is statically live or moved at every point.
             for name,(ty,live,borrowed) in a.items():
                 if name in b and live!=b[name][1] and not borrowed and self.has_drop(ty):
-                    raise Fault("E332",f"{name!r} has a Drop impl and is moved on only one path; move it on every path or on none",
+                    raise Fault("E332",f"{name!r} has a Cleanup impl and is moved on only one path; move it on every path or on none",
                                 self.declared.get(name,next(iter(self.declared.values()))).token)
         self.env={name:(ty,live and b.get(name,(ty,False,borrowed))[1],borrowed) for name,(ty,live,borrowed) in a.items()}
     def block(self,body):
@@ -334,7 +334,7 @@ class Ownership:
                 borrowed = n.attrs.get("borrow_alias", False)
                 if self.has_drop is not None and not borrowed and self.has_drop(n.attrs["resolved"]) \
                         and not any(n.value in names_used(later) for later in body[index+1:]):
-                    self.warnings.append(Diagnostic("W330",f"{n.value!r} has a Drop impl and is never used after its initialiser, "
+                    self.warnings.append(Diagnostic("W330",f"{n.value!r} has a Cleanup impl and is never used after its initialiser, "
                         "so it is destroyed at once", n.token,
                         "to keep it until the end of the block, end it with a defer that uses it"))
                 if n.attrs.get("field_pattern"): self.borrowed_take(n.children[0])
@@ -352,8 +352,8 @@ class Ownership:
             elif n.kind=="destructure":
                 # The whole owner is consumed once; its fields become independent bindings.
                 if self.has_drop is not None and self.has_drop.direct(n.children[0].attrs.get("resolved",Ty("void"))):
-                    raise Fault("E332","Fields cannot be moved out of a value whose type has a Drop impl; it is destroyed whole",n.token)
-                # A record that owns only through a Drop field is known to own only now.
+                    raise Fault("E332","Fields cannot be moved out of a value whose type has a Cleanup impl; it is destroyed whole",n.token)
+                # A record that owns only through a Cleanup field is known to own only now.
                 if not n.attrs["owning"] and self.has_drop is not None and self.has_drop(n.attrs["resolved"]):
                     n.attrs["owning"] = True
                 self.borrowed_take(n.children[0])
@@ -370,7 +370,7 @@ class Ownership:
                 replaced=self.owned(n.children[0])
                 if replaced:
                     if not self.field_place(n.children[0]) or n.value!="=": self.fail(n,"Replacing an owning binding is not supported; introduce a new binding")
-                    # A record that owns only through a Drop field is known to own only now.
+                    # A record that owns only through a Cleanup field is known to own only now.
                     n.attrs["replaces_owner"]=True
                 previous=set(self.protected)
                 self.protected |= self.roots(n.children[0])

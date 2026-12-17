@@ -15,7 +15,7 @@ def _field_reads(arm, access, borrowed, owning, drop_impls, returns_ref):
     payload, token = arm.attrs["type"], arm.token
     bindings = arm.attrs["bindings"]
     if all(field.value == "_" for field in bindings): return []  # like Variant(_)
-    # With a Drop impl in the program, a record can own without an owning field;
+    # With a Cleanup impl in the program, a record can own without an owning field;
     # the ownership pass then corrects the operation's owning mark.
     if not borrowed and (owning or drop_impls):
         for field in bindings:
@@ -44,7 +44,7 @@ def _field_reads(arm, access, borrowed, owning, drop_impls, returns_ref):
 
 def lower_matches(ir, checker=None):
     counter = 0; returns_ref = False
-    drop_impls = "drop" in getattr(checker, "trait_methods", {})
+    drop_impls = "cleanup" in getattr(checker, "trait_methods", {})
     drops_marked = checker is None
 
     def block(body):
@@ -52,7 +52,7 @@ def lower_matches(ir, checker=None):
         if any("catch_follow" in node.attrs for node in body):
             from crank_lang.frontend.error_handlers import lower_catches
             if not drops_marked:
-                # A record that owns only through its Drop impl is moved too.
+                # A record that owns only through its Cleanup impl is moved too.
                 from crank_lang.semantics.ownership import drop_predicate
                 drop_predicate(checker, ir.records)
                 drops_marked = True

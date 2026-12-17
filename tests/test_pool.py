@@ -41,11 +41,11 @@ fn probe() -> Error!i32 {
     mut heap = system_allocator()
     mut pool = try core_pool.new(Buffer(u8), mut heap)
     try_insert(mut pool, try value(17)) catch assert(true)
-    assert_eq(core_pool.len(Buffer(u8), pool), 0)
-    assert_eq(live_allocations(), 1)
+    assert_equal(core_pool.len(Buffer(u8), pool), 0)
+    assert_equal(live_allocations(), 1)
     let handle = try core_pool.insert(Buffer(u8), mut pool, try value(19))
-    assert_eq(core_pool.len(Buffer(u8), pool), 1)
-    assert_eq((try core_pool.get(Buffer(u8), pool, handle))[0], 19)
+    assert_equal(core_pool.len(Buffer(u8), pool), 1)
+    assert_equal((try core_pool.get(Buffer(u8), pool, handle))[0], 19)
     return 1
 }
 fn main() {}
@@ -63,7 +63,7 @@ fn main() {}
         def fail_second_push(node):
             nonlocal pushes
             name, _ = vm.checker.call_parts(node)
-            if name == 'buffer_push':
+            if name == 'buffer.push':
                 pushes += 1
                 if pushes == 2:
                     return Result(error='allocation failed')
@@ -97,14 +97,14 @@ fn probe() -> Error!i32 {
     let first = try core_pool.insert(Buffer(u8), mut pool, try value(11))
     let before = live_allocations()
     insert_owned(mut pool, try value(22)) catch assert(true)
-    assert_eq(core_pool.len(Buffer(u8), pool), 1)
+    assert_equal(core_pool.len(Buffer(u8), pool), 1)
     assert(core_pool.contains(Buffer(u8), pool, first))
-    assert_eq((try core_pool.get(Buffer(u8), pool, first))[0], 11)
-    assert_eq(live_allocations(), before)
+    assert_equal((try core_pool.get(Buffer(u8), pool, first))[0], 11)
+    assert_equal(live_allocations(), before)
     let second = try core_pool.insert(Buffer(u8), mut pool, try value(33))
-    assert_eq(core_pool.len(Buffer(u8), pool), 2)
-    assert_eq((try core_pool.get(Buffer(u8), pool, first))[0], 11)
-    assert_eq((try core_pool.get(Buffer(u8), pool, second))[0], 33)
+    assert_equal(core_pool.len(Buffer(u8), pool), 2)
+    assert_equal((try core_pool.get(Buffer(u8), pool, first))[0], 11)
+    assert_equal((try core_pool.get(Buffer(u8), pool, second))[0], 33)
     return 1
 }
 fn main() {}
@@ -120,7 +120,7 @@ fn main() {}
         def fail_fourth_push(node):
             nonlocal pushes
             name, _ = vm.checker.call_parts(node)
-            if name == 'buffer_push':
+            if name == 'buffer.push':
                 pushes += 1
                 if pushes == 4:
                     return Result(error='allocation failed')
@@ -142,16 +142,16 @@ fn probe() -> Error!i32 {
     mut heap = system_allocator()
     mut pool = try core_pool.new(Buffer(u8), mut heap)
     let first = try core_pool.insert(Buffer(u8), mut pool, try buffer(u8, mut heap, 0))
-    assert_eq(core_pool.len(Buffer(u8), pool), 1)
-    assert_eq((try core_pool.get(Buffer(u8), pool, first)).len, 0)
+    assert_equal(core_pool.len(Buffer(u8), pool), 1)
+    assert_equal((try core_pool.get(Buffer(u8), pool, first)).len, 0)
     let removed = try core_pool.remove(Buffer(u8), mut pool, first)
-    assert_eq(removed.len, 0)
+    assert_equal(removed.len, 0)
     assert(!core_pool.contains(Buffer(u8), pool, first))
     let second = try core_pool.insert(Buffer(u8), mut pool, try buffer(u8, mut heap, 0))
     assert(core_pool.contains(Buffer(u8), pool, second))
     assert(!core_pool.contains(Buffer(u8), pool, first))
-    assert_eq((try core_pool.get(Buffer(u8), pool, second)).len, 0)
-    assert_eq(core_pool.len(Buffer(u8), pool), 1)
+    assert_equal((try core_pool.get(Buffer(u8), pool, second)).len, 0)
+    assert_equal(core_pool.len(Buffer(u8), pool), 1)
     return 2
 }
 fn main() {}
@@ -211,21 +211,21 @@ fn work() -> Error!i32 {
     let handle = try core_pool.insert(Buffer(u8), mut pool, try bytes(3))
     let foreign = try core_pool.insert(Buffer(u8), mut other, try bytes(8))
     let old = try core_pool.replace(Buffer(u8), mut pool, handle, try bytes(7))
-    assert_eq(old[0], 3)
+    assert_equal(old[0], 3)
     assert(core_pool.contains(Buffer(u8), pool, handle))
-    assert_eq((try core_pool.get(Buffer(u8), pool, handle))[0], 7)
-    assert_eq(core_pool.len(Buffer(u8), pool), 1)
+    assert_equal((try core_pool.get(Buffer(u8), pool, handle))[0], 7)
+    assert_equal(core_pool.len(Buffer(u8), pool), 1)
     let before_invalid = live_allocations()
     assert(rejected(mut pool, foreign) == missing())
-    assert_eq(live_allocations(), before_invalid)
+    assert_equal(live_allocations(), before_invalid)
     assert(core_pool.contains(Buffer(u8), pool, handle))
-    assert_eq((try core_pool.get(Buffer(u8), pool, handle))[0], 7)
-    assert_eq(core_pool.len(Buffer(u8), pool), 1)
+    assert_equal((try core_pool.get(Buffer(u8), pool, handle))[0], 7)
+    assert_equal(core_pool.len(Buffer(u8), pool), 1)
     return 1
 }
 export extern "C" fn probe() -> i32 {
     let result = work() catch -1
-    assert_eq(live_allocations(), 0)
+    assert_equal(live_allocations(), 0)
     return result
 }
 fn main() {}

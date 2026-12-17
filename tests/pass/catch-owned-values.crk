@@ -1,30 +1,30 @@
-import "base:drop"
+import "base:cleanup"
 import "base:mem"
 
 error Error { include mem.Error, Zero = "zero" }
 
-// The success of a catch |e| that owns storage or has a Drop impl: released
+// The success of a catch |e| that owns storage or has a Cleanup impl: released
 // once, on every way out, also when the handler leaves a loop.
 error Refused { Zero = "zero", Full = "full" }
 
 type Guard { id: i32 }
-impl drop.Drop for Guard { fn drop(self: mut Self) { print("drop", self.id) } }
+impl cleanup.Cleanup for Guard { fn cleanup(self: mut Self) { print("drop", self.id) } }
 
 type Pair { left: Buffer(i32), right: Buffer(i32) }
 
 fn filled(n: i32) -> Refused!Buffer(i32) {
     mut heap = system_allocator()
     if n == 0 { fail Refused.Zero }
-    mut items = buffer_reserve(i32, mut heap, 4) catch fail Refused.Full
-    buffer_push(mut items, n) catch fail Refused.Full
+    mut items = buffer.reserve(i32, mut heap, 4) catch fail Refused.Full
+    buffer.push(mut items, n) catch fail Refused.Full
     return move items
 }
 
 fn texted(n: i32) -> Error!Buffer(i32) {
     mut heap = system_allocator()
     if n == 0 { fail Error.Zero }
-    mut items = try buffer_reserve(i32, mut heap, 4)
-    try buffer_push(mut items, n)
+    mut items = try buffer.reserve(i32, mut heap, 4)
+    try buffer.push(mut items, n)
     return move items
 }
 
@@ -57,7 +57,7 @@ fn summed(limit: i32) -> i32 {
             continue
         }
         let other = filled(n) catch break
-        buffer_push(mut items, other[0] * 10) catch break
+        buffer.push(mut items, other[0] * 10) catch break
         if n == 3 { continue }
         sum += items[0] + items[1]
     }
@@ -86,10 +86,10 @@ fn check() {
 
 fn main() {
     check()
-    assert_eq(live_allocations(), 0)
+    assert_equal(live_allocations(), 0)
 }
 
 test "owned successes are released once" {
     check()
-    assert_eq(live_allocations(), 0)
+    assert_equal(live_allocations(), 0)
 }

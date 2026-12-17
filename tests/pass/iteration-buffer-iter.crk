@@ -2,17 +2,17 @@ module main
 import "base:iter"
 import "base:mem"
 
-fn count(comptime C: Type, c: ref C) -> u64 where C: iter.Iter {
+fn count(comptime C: Type, c: ref C) -> u64 where C: iter.Iterable {
     mut n: u64 = 0
     for x in c { n += 1 }
     return n
 }
 fn main() -> mem.Error!void {
     mut heap = system_allocator()
-    mut items = try buffer_reserve(i32, mut heap, 3)
-    try buffer_push(mut items, 4)
-    try buffer_push(mut items, 5)
-    try buffer_push(mut items, 6)
+    mut items = try buffer.reserve(i32, mut heap, 3)
+    try buffer.push(mut items, 4)
+    try buffer.push(mut items, 5)
+    try buffer.push(mut items, 6)
     print(count(items))
     mut sum: i32 = 0
     for x in items { sum += x }

@@ -6,7 +6,7 @@ type Entry { service: []u8, data: Buffer(u8) }
 fn work() -> mem.Error!void {
     mut heap = system_allocator()
     mut a = [2]u8 { 1, 2 }
-    let found = Entry { service: a[0..], data: try buffer_fill(mut heap, 2, 7 as u8) }
+    let found = Entry { service: a[0..], data: try buffer.fill(mut heap, 2, 7 as u8) }
     let moved = move found
     a[0] = 7
     print(moved.service[0], moved.data.len)

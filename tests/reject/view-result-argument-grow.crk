@@ -5,12 +5,12 @@ type Rec { text: []u8, end: usize }
 fn rec(text: []u8) -> Rec { return Rec { text: text, end: text.len } }
 fn tried(text: []u8) -> mem.Error!Rec { return rec(text) }
 fn grow(xs: mut Buffer(u8)) -> u8 {
-    buffer_grow(mut xs, 100000) catch assert(false)
+    buffer.grow(mut xs, 100000) catch assert(false)
     return 1
 }
 fn first(r: Rec, n: u8) -> u8 { return r.text[0] + n }
 fn main() -> mem.Error!void {
     mut heap = system_allocator()
-    mut xs = try buffer_fill(mut heap, 3, 97 as u8)
+    mut xs = try buffer.fill(mut heap, 3, 97 as u8)
     print(first(try tried(view(xs)), grow(mut xs)))
 }

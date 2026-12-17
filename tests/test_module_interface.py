@@ -33,7 +33,7 @@ pub trait Named {
 }
 impl Named for Size { fn name(self: ref Size) -> i32 { return self.w } }
 pub context Ctx { n: i32 }
-pub fn generic(comptime T: Type, comptime N: usize, a: ref T, c: [N]T) -> mem.Error!i32 where T: sort.Ord, N >= 1 {
+pub fn generic(comptime T: Type, comptime N: usize, a: ref T, c: [N]T) -> mem.Error!i32 where T: sort.Ordered, N >= 1 {
     return helper(START.w)
 }
 pub fn plain(x: Hidden, change: own fn(i32) -> i32) -> i32 using Ctx { return 1 }
@@ -58,7 +58,7 @@ pub trait Named {
 }
 impl Named for Size { fn name(self: ref Size) -> i32 }
 pub context Ctx { n: i32 }
-pub fn generic(comptime T: Type, comptime N: usize, a: ref T, c: [N]T) -> mem.Error!i32 where T: sort.Ord, N >= 1
+pub fn generic(comptime T: Type, comptime N: usize, a: ref T, c: [N]T) -> mem.Error!i32 where T: sort.Ordered, N >= 1
 pub fn plain(x: Hidden, change: own fn(i32) -> i32) -> i32 using Ctx
 pub fn lines(
     out: mut []u8,
@@ -66,11 +66,11 @@ pub fn lines(
 pub(package) fn near()
 '''
 FACTS = '''import "base:mem"
-import "base:drop"
+import "base:cleanup"
 import near.{Inner, twice}
 pub type Row { left: i32 }
 pub type Loud { data: Buffer(u8) }
-impl drop.Drop for Loud { fn drop(self: mut Loud) { print("gone") } }
+impl cleanup.Cleanup for Loud { fn cleanup(self: mut Loud) { print("gone") } }
 pub type Window { text: []u8 }
 pub type Names { rows: Buffer(Buffer(u8)) }
 pub type Holder { inner: Inner }
@@ -79,8 +79,8 @@ pub distinct type Path = Buffer(u8)
 pub fn first(a: []u8, b: []u8) -> []u8 { return a }
 pub fn title() -> []u8 { return "x" }
 pub fn window(text: []u8) -> Window { return Window { text: text } }
-pub fn add(names: mut Names, item: Buffer(u8)) -> mem.Error!void { try buffer_push(mut names.rows, move item) }
-pub fn fill(space: mut Allocator, other: mut Allocator) -> mem.Error!Buffer(u8) { return buffer_reserve(u8, mut space, 8) }
+pub fn add(names: mut Names, item: Buffer(u8)) -> mem.Error!void { try buffer.push(mut names.rows, move item) }
+pub fn fill(space: mut Allocator, other: mut Allocator) -> mem.Error!Buffer(u8) { return buffer.reserve(u8, mut space, 8) }
 pub fn insert(rows: mut Slab(Row), more: mut Slab(Row)) -> mem.SlabError!Id(Row) { return try slab_push(mut rows, Row { left: 1 }) }
 pub fn left(rows: ref Slab(Row), more: ref Slab(Row), at: Id(Row)) -> i32 { return rows[at].left }
 pub fn reset(rows: mut Slab(Row), more: mut Slab(Row)) { slab_clear(mut rows) }
@@ -88,7 +88,7 @@ pub fn say() { print("x") }
 pub fn end(loud: Loud) {}
 pub fn half(x: i32) -> i32 { return twice(helper(x)) / 2 }
 pub fn below_ten(x: i32) -> bool { return x > 0 and x < 10 }
-pub fn room(names: mut Names) -> mem.Error!void { try buffer_grow(mut names.rows, 8) }
+pub fn room(names: mut Names) -> mem.Error!void { try buffer.grow(mut names.rows, 8) }
 pub fn call(act: own fn(i32) -> i32) -> i32 { return act(1) }
 pub fn make(space: mut Arena, k: i32) -> mem.ArenaError!own fn(i32) -> i32 {
     return try closure_in(mut space, fn[copy k](n: i32) -> i32 { return n + k })
@@ -99,9 +99,9 @@ NEAR = "pub type Inner { x: i32 }\npub fn twice(x: i32) -> i32 { return x * 2 }\
 FACTS_TEXT = '''pub type Row { left: i32 }
 pub type Loud { data: Buffer(u8) }
     // owns memory
-    // its Drop reaches: output
-impl drop.Drop for Loud { fn drop(self: mut Loud) }
-    // drop: reaches: output
+    // its Cleanup reaches: output
+impl cleanup.Cleanup for Loud { fn cleanup(self: mut Loud) }
+    // cleanup: reaches: output
 pub type Window { text: []u8 }
     // holds: view
 pub type Names { rows: Buffer(Buffer(u8)) }
@@ -109,7 +109,7 @@ pub type Names { rows: Buffer(Buffer(u8)) }
 pub type Holder { inner: Inner }
 pub type Later { act: own fn(i32) -> i32 }
     // holds: function
-    // its Drop: unknown
+    // its Cleanup: unknown
 pub distinct type Path = Buffer(u8)
     // owns memory
 pub fn first(a: []u8, b: []u8) -> []u8
@@ -148,7 +148,7 @@ INFERRED = [
     ('{ return a }', '{ return b }', {'first borrow'}),
     ('{ return "x" }', '{ return "y" }', set()),
     ('{ text: text }', '{ text: "x" }', {'window borrow', 'window effects'}),
-    ('{ try buffer_push(mut names.rows, move item) }', '{ }', {'add borrow', 'add effects', 'add task'}),
+    ('{ try buffer.push(mut names.rows, move item) }', '{ }', {'add borrow', 'add effects', 'add task'}),
     ('u8, mut space, 8)', 'u8, mut other, 8)', {'fill borrow', 'fill effects'}),
     ('u8, mut space, 8)', 'u8, mut space, 9)', set()),
     ('slab_push(mut rows', 'slab_push(mut more', {'insert borrow'}),
@@ -156,12 +156,12 @@ INFERRED = [
     ('slab_clear(mut rows)', 'slab_clear(mut more)', {'reset borrow'}),
     ('{ print("x") }', '{ }', {'say effects', 'say task'}),
     ('{ print("x") }', '{ print("y") }', set()),
-    ('{ print("gone") }', '{ }', {'Loud effects', 'drop__Drop__Loud__drop effects', 'drop__Drop__Loud__drop task', 'end effects', 'end task'}),
+    ('{ print("gone") }', '{ }', {'Loud effects', 'cleanup__Cleanup__Loud__cleanup effects', 'cleanup__Cleanup__Loud__cleanup task', 'end effects', 'end task'}),
     ('helper(x)) / 2', 'helper(x)) / 4', set()),
     ('return x * 3', 'return x * 3 * 3', {'half task'}),
     ('return x * 3', 'mut i = x\n    while i > 9 { i -= 1 }\n    return i', {'half effects', 'half task'}),
     ('x < 10', 'x < 20', {'below_ten emit'}),
-    ('{ try buffer_grow(mut names.rows, 8) }', '{ mut heap = system_allocator() try buffer_push(mut names.rows, try buffer(u8, mut heap, 1)) }', {'room borrow', 'room effects', 'room emit', 'room task'}),
+    ('{ try buffer.grow(mut names.rows, 8) }', '{ mut heap = system_allocator() try buffer.push(mut names.rows, try buffer(u8, mut heap, 1)) }', {'room borrow', 'room effects', 'room emit', 'room task'}),
     ('n + k', 'n - k', set()),
 ]
 # An edit of MODULE, and the items whose declared hash it changes.
@@ -284,7 +284,7 @@ class ModuleInterfaceTest(unittest.TestCase):
     def test_an_interface_does_not_hold_where_the_module_lies(self):
         text = json.dumps(self.document(MODULE))
         self.assertNotIn(str(self.file.parent), text)
-        self.assertIn("core:sort::Ord", text)
+        self.assertIn("core:sort::Ordered", text)
         self.assertIsNone(re.search(r"\bm\d+__(?!x)", text))
 
     def test_the_order_of_the_fields_of_a_record_literal_counts(self):

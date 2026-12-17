@@ -37,12 +37,12 @@ fn legacy(a: i32) -> Error!i32 {
 }
 
 test "typed errors propagate and are caught" {
-    assert_eq(two(52, 50) catch -1, 42)
-    assert_eq(two(52, 5) catch -1, -1)
-    assert_eq(two(0, 50) catch -2, -2)
-    assert_eq(bounded(52, 50) catch -3, 42)
-    assert_eq(bounded(57, 57) catch -3, -3)
-    assert_eq(legacy(0) catch 7, 7)
+    assert_equal(two(52, 50) catch -1, 42)
+    assert_equal(two(52, 5) catch -1, -1)
+    assert_equal(two(0, 50) catch -2, -2)
+    assert_equal(bounded(52, 50) catch -3, 42)
+    assert_equal(bounded(57, 57) catch -3, -3)
+    assert_equal(legacy(0) catch 7, 7)
 }
 
 fn main() -> i32 {

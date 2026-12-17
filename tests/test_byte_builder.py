@@ -1,4 +1,4 @@
-"""Independent lifetime, capacity and initialized-prefix tests for ByteBuf."""
+"""Independent lifetime, capacity and initialized-prefix tests for ByteBuilder."""
 from pathlib import Path
 import subprocess
 import sys
@@ -17,13 +17,13 @@ import test_direct_wasm as scalar
 
 
 ROOT = Path(__file__).resolve().parents[1]
-FIXTURE = ROOT / 'tests/pass/bytebuf.crk'
-IMPORTS = 'import "core:bytebuf"\n'
+FIXTURE = ROOT / 'tests/pass/byte-builder.crk'
+IMPORTS = 'import "core:byte_builder"\n'
 
 OUT_OF_MEMORY = Result(error=EnumValue(1))  # the first variant of mem.Error
 
 
-class ByteBufTests(unittest.TestCase):
+class ByteBuilderTests(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
@@ -49,7 +49,7 @@ class ByteBufTests(unittest.TestCase):
         real_call = vm.call
         def observe(node):
             name, args = vm.checker.call_parts(node)
-            if name == 'bytebuf_into_bytes':
+            if name == 'byte_builder_into_bytes':
                 # Inspect the owning binding before the normal move consumes it.
                 arg = args[0]
                 self.assertEqual(arg.value, 'move')
@@ -116,57 +116,57 @@ class ByteBufTests(unittest.TestCase):
             fn oom()->mem.Error!void {fail mem.Error.OutOfMemory}
             fn work()->ProgramError!i32 {
                 mut heap = system_allocator()
-                mut b=try bytebuf.with_capacity(mut heap, 24000)
-                let chunk=try buffer_fill(mut heap,1000,7 as u8)
+                mut b=try byte_builder.with_capacity(mut heap, 24000)
+                let chunk=try buffer.fill(mut heap,1000,7 as u8)
                 mut n=0
-                while n<24 { try bytebuf.append_slice(mut b,chunk) n+=1 }
+                while n<24 { try byte_builder.append_slice(mut b,chunk) n+=1 }
                 // A 48000-byte slab cannot coexist with the current 24000.
                 // The exact 24001-byte fallback fits. The next exact one cannot.
-                try bytebuf.append_byte(mut b,91)
-                assert_eq(bytebuf_capacity(b),24001)
-                assert(bytebuf.append_slice(mut b,chunk)==oom())
-                assert_eq(bytebuf_len(b),24001)
-                assert_eq(bytebuf_capacity(b),24001)
-                assert_eq(chunk[999],7)
-                assert_eq(live_allocations(),1)
-                let output=bytebuf.into_bytes(move b)
-                assert_eq(output[0],7)
-                assert_eq(output[23999],7)
+                try byte_builder.append_byte(mut b,91)
+                assert_equal(byte_builder_capacity(b),24001)
+                assert(byte_builder.append_slice(mut b,chunk)==oom())
+                assert_equal(byte_builder_len(b),24001)
+                assert_equal(byte_builder_capacity(b),24001)
+                assert_equal(chunk[999],7)
+                assert_equal(live_allocations(),1)
+                let output=byte_builder.into_bytes(move b)
+                assert_equal(output[0],7)
+                assert_equal(output[23999],7)
                 return output[24000] as i32
             }
             export extern "C" fn probe()->i32 {
                 let v=work() catch -1
-                assert_eq(live_allocations(),0)
+                assert_equal(live_allocations(),0)
                 return v
             }
             fn finish_full()->ProgramError!i32 {
                 mut heap = system_allocator()
-                mut b=try bytebuf.with_capacity(mut heap, 40000)
-                let chunk=try buffer_fill(mut heap,1000,19 as u8)
+                mut b=try byte_builder.with_capacity(mut heap, 40000)
+                let chunk=try buffer.fill(mut heap,1000,19 as u8)
                 mut n=0
-                while n<30 {try bytebuf.append_slice(mut b,chunk) n+=1}
+                while n<30 {try byte_builder.append_slice(mut b,chunk) n+=1}
                 // There is no room in this guest for a copy-to-fit allocation.
-                let result=bytebuf.into_bytes(move b)
-                assert_eq(result.len,30000)
+                let result=byte_builder.into_bytes(move b)
+                assert_equal(result.len,30000)
                 return result[29999] as i32
             }
             export extern "C" fn large()->i32 {
                 let v=finish_full() catch -1
-                assert_eq(live_allocations(),0)
+                assert_equal(live_allocations(),0)
                 return v
             }
             export extern "C" fn small()->i32 {
                 let v=finish_small() catch -1
-                assert_eq(live_allocations(),0)
+                assert_equal(live_allocations(),0)
                 return v
             }
             fn finish_small()->ProgramError!i32 {
                 mut heap = system_allocator()
-                mut b=try bytebuf.new(mut heap)
-                try bytebuf.append_byte(mut b,13)
-                bytebuf.clear(mut b)
-                try bytebuf.append_byte(mut b,8)
-                let result=bytebuf.into_bytes(move b)
+                mut b=try byte_builder.new(mut heap)
+                try byte_builder.append_byte(mut b,13)
+                byte_builder.clear(mut b)
+                try byte_builder.append_byte(mut b,8)
+                let result=byte_builder.into_bytes(move b)
                 return result[0] as i32
             }
         """)
@@ -182,10 +182,10 @@ class ByteBufTests(unittest.TestCase):
         ir = self.program("""import "base:mem"
 error Error { include mem.Error }
 
-            fn make(n:usize)->Error!ByteBuf { mut heap = system_allocator() return try bytebuf.with_capacity(mut heap, n)}
-            fn extend(b:mut ByteBuf,s:[]u8)->Error!void {try bytebuf.append_slice(mut b,s) return}
-            fn room(b:mut ByteBuf,n:usize)->Error!void {try bytebuf.reserve(mut b,n) return}
-            fn drop(b:ByteBuf) {}
+            fn make(n:usize)->Error!ByteBuilder { mut heap = system_allocator() return try byte_builder.with_capacity(mut heap, n)}
+            fn extend(b:mut ByteBuilder,s:[]u8)->Error!void {try byte_builder.append_slice(mut b,s) return}
+            fn room(b:mut ByteBuilder,n:usize)->Error!void {try byte_builder.reserve(mut b,n) return}
+            fn cleanup(b:ByteBuilder) {}
         """)
         vm = Interpreter(ir)
         b = vm.invoke(ir.functions['make'], {'n': Cell(2)}).value
@@ -225,16 +225,16 @@ error Error { include mem.Error }
         self.assertEqual(len(b.data),6)
         self.assertEqual(extend(source), OUT_OF_MEMORY)
         self.assertEqual((list(b),len(b.data),vm.live), ([9,8,3],6,1))
-        vm.invoke(ir.functions['drop'], {'b':Cell(b)})
+        vm.invoke(ir.functions['cleanup'], {'b':Cell(b)})
         self.assertEqual(vm.live, 0)
 
     def test_zero_capacity_floor_and_allocation_limit(self):
         ir = self.program("""import "base:mem"
 error Error { include mem.Error }
 
-            fn exact(n:usize)->Error!ByteBuf { mut heap = system_allocator() return try bytebuf.with_capacity(mut heap, n)}
-            fn more(b:mut ByteBuf,n:usize)->Error!void {try bytebuf.reserve(mut b,n) return}
-            fn discard(b:ByteBuf) {}
+            fn exact(n:usize)->Error!ByteBuilder { mut heap = system_allocator() return try byte_builder.with_capacity(mut heap, n)}
+            fn more(b:mut ByteBuilder,n:usize)->Error!void {try byte_builder.reserve(mut b,n) return}
+            fn discard(b:ByteBuilder) {}
         """)
         cap = 64 * 1024 * 1024
         vm = Interpreter(ir)
@@ -269,42 +269,42 @@ error Error { include mem.Error }
         declarations = """import "base:mem"
 error Error { include mem.Error }
 
-            type State {sink:ByteBuf, input:[2]u8}
+            type State {sink:ByteBuilder, input:[2]u8}
             fn tail(x:[]u8)->[]u8 {return x[1..x.len]}
             fn token(comptime T:Type)->i32 {return 1}
         """
         for body, code in [
             ('let copy=b', 'E160'),
-            ('let result=bytebuf.into_bytes(b)', 'E160'),
-            ('let result=bytebuf.into_bytes(move b) let second=bytebuf_len(b)', 'E160'),
+            ('let result=byte_builder.into_bytes(b)', 'E160'),
+            ('let result=byte_builder.into_bytes(move b) let second=byte_builder_len(b)', 'E160'),
             ('b.capacity=3', 'E107'),
             ('let first=b[0]', 'E103'),
             ('let exposed=view(b)', 'E103'),
             ('let same=b==b', 'E122'),
             ('print(b)', 'E193'),
             ('mut heap=system_allocator() let dup=try clone(mut heap, b)', 'E103'),
-            ('let r=token(ByteBuf)', 'E130'),
-            ('try bytebuf.append_slice(mut state.sink,tail(state.input))', 'E112'),
-            ('let aliased=tail(state.input) try bytebuf.append_slice(mut state.sink,aliased)', 'E172'),
-            ('let aliased=tail(state.input) try bytebuf_append_slice(mut state.sink,aliased)', 'E172'),
-            ('try bytebuf.append_slice(mut state.sink,tail(state.input)[0..0])', 'E112'),
+            ('let r=token(ByteBuilder)', 'E130'),
+            ('try byte_builder.append_slice(mut state.sink,tail(state.input))', 'E112'),
+            ('let aliased=tail(state.input) try byte_builder.append_slice(mut state.sink,aliased)', 'E172'),
+            ('let aliased=tail(state.input) try byte_builder_append_slice(mut state.sink,aliased)', 'E172'),
+            ('try byte_builder.append_slice(mut state.sink,tail(state.input)[0..0])', 'E112'),
         ]:
             with self.subTest(body=body):
                 with self.assertRaises(Fault) as err:
-                    self.program(declarations + f'fn test_it(b:ByteBuf,state:mut State)->Error!void {{{body} return}}')
+                    self.program(declarations + f'fn test_it(b:ByteBuilder,state:mut State)->Error!void {{{body} return}}')
                 self.assertEqual(err.exception.diagnostic.code, code)
 
     def test_descriptor_layout_cleanup_and_resource_profile(self):
-        bytebuf = Ty('ByteBuf')
+        byte_builder = Ty('ByteBuilder')
         plain = Ty('buffer', Ty('u8'))
         layouts = BackendLayouts({})
         for target in ('native64','wasm32'):
-            layout = layouts.layout(bytebuf, target)
+            layout = layouts.layout(byte_builder, target)
             self.assertEqual((layout.size,layout.offset('data'),layout.offset('len'),
                               layout.offset('capacity')), (24,0,8,16))
             self.assertEqual(layouts.layout(plain, target).size, 24)
-        self.assertEqual(DestructionPlans({}).plan(bytebuf).actions, (ReleaseBuffer(),))
-        ir = self.program('import "base:mem"\nerror Error { include mem.Error }\nfn main()->Error!void { mut heap = system_allocator() let b=try bytebuf.new(mut heap) return}')
+        self.assertEqual(DestructionPlans({}).plan(byte_builder).actions, (ReleaseBuffer(),))
+        ir = self.program('import "base:mem"\nerror Error { include mem.Error }\nfn main()->Error!void { mut heap = system_allocator() let b=try byte_builder.new(mut heap) return}')
         for engine in ('clang','direct'):
             with self.subTest(engine=engine), self.assertRaises(Fault) as err:
                 self.wasm(ir, engine, profile='freestanding')

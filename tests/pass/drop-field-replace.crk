@@ -1,14 +1,14 @@
 // Replacing a field drops its old value once and moves the new one in.
-import "base:drop"
+import "base:cleanup"
 import "base:mem"
 
 type Token { id: i32 }
-impl drop.Drop for Token {
-    fn drop(self: mut Self) { print(self.id) }
+impl cleanup.Cleanup for Token {
+    fn cleanup(self: mut Self) { print(self.id) }
 }
 type Owner { id: i32, data: Buffer(i32) }
-impl drop.Drop for Owner {
-    fn drop(self: mut Self) { print(self.id) }
+impl cleanup.Cleanup for Owner {
+    fn cleanup(self: mut Self) { print(self.id) }
 }
 type Slot { token: Token, owner: Owner }
 
@@ -28,4 +28,4 @@ fn main() {
     print(probe() catch -1)
     print(live_allocations())
 }
-test "a replaced Drop field is dropped once" { assert_eq(probe() catch -1, 9) }
+test "a replaced Cleanup field is dropped once" { assert_equal(probe() catch -1, 9) }

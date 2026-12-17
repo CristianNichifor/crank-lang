@@ -1,11 +1,11 @@
-import "base:drop"
+import "base:cleanup"
 import "base:mem"
 
 error Error { include mem.Error, Zero = "zero" }
 
 // A handler that does not read the error consumes what must be consumed.
 type Ticket { id: i32, stubs: Buffer(i32) }
-impl drop.MustConsume for Ticket {}
+impl cleanup.MustConsume for Ticket {}
 
 fn close(ticket: Ticket) {
     let Ticket { id, stubs } = move ticket
@@ -15,8 +15,8 @@ fn close(ticket: Ticket) {
 fn filled(n: i32) -> Error!Buffer(i32) {
     mut heap = system_allocator()
     if n == 0 { fail Error.Zero }
-    mut items = try buffer_reserve(i32, mut heap, 1)
-    try buffer_push(mut items, n)
+    mut items = try buffer.reserve(i32, mut heap, 1)
+    try buffer.push(mut items, n)
     return move items
 }
 
@@ -33,11 +33,11 @@ fn consumed(n: i32) -> i32 {
 
 fn main() {
     print(consumed(0), consumed(3))
-    assert_eq(live_allocations(), 0)
+    assert_equal(live_allocations(), 0)
 }
 
 test "consumed on both paths" {
-    assert_eq(consumed(0), -1)
-    assert_eq(consumed(3), 3)
-    assert_eq(live_allocations(), 0)
+    assert_equal(consumed(0), -1)
+    assert_equal(consumed(3), 3)
+    assert_equal(live_allocations(), 0)
 }

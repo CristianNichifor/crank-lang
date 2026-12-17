@@ -6,5 +6,5 @@ export extern "C" fn probe() -> usize {
 }
 
 test "trim drops the outer spaces" {
-    assert_eq(probe(), 2)
+    assert_equal(probe(), 2)
 }

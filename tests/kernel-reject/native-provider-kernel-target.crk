@@ -6,8 +6,8 @@ extern "C" allocator pool;
 fn reserve_eight() -> mem.Error!usize {
     unsafe {
         mut storage = try native_allocator(pool)
-        let bytes = try buffer_reserve(u8, mut storage, 8)
-        return buffer_capacity(bytes)
+        let bytes = try buffer.reserve(u8, mut storage, 8)
+        return buffer.capacity(bytes)
     }
 }
 

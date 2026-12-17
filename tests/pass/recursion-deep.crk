@@ -14,7 +14,7 @@ fn odd(n: i32) -> bool {
 }
 
 test "recursion past the old interpreter limit" {
-    assert_eq(down(500), 500)
+    assert_equal(down(500), 500)
     assert(even(900))
 }
 

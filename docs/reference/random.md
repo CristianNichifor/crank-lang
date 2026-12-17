@@ -36,7 +36,7 @@ test "a seeded die and a shuffle" {
     random.shuffle(u32, mut rng, mut cards)
     mut total: u32 = 0
     for card in cards { total += card }
-    assert_eq(total, 15)
+    assert_equal(total, 15)
 }
 ```
 

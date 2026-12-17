@@ -1,5 +1,5 @@
 import "base:mem"
-import "core:bytebuf"
+import "core:byte_builder"
 import "core:format"
 import "core:fs"
 import "core:io"
@@ -38,18 +38,18 @@ fn report(line: []u8, fill: u8, last: u32) -> Failure!usize {
     try owned_list.push(mut names, try text.from_slice(mut heap, line))
     mut scratch = [12]u8 { repeat 0 }
     let used = try row(mut scratch, text.as_bytes(names.storage[0]), n, fill, last)
-    mut out = try bytebuf.new(mut heap)
-    try bytebuf.append_slice(mut out, scratch[0..used])
-    return bytebuf_len(out)
+    mut out = try byte_builder.new(mut heap)
+    try byte_builder.append_slice(mut out, scratch[0..used])
+    return byte_builder_len(out)
 }
 
 fn drain(scratch: mut []u8) -> mem.Error!usize {
     mut heap = system_allocator()
-    mut out = try bytebuf.new(mut heap)
+    mut out = try byte_builder.new(mut heap)
     mut w = format.Writer { out: scratch, used: 0 }
     format.boolean(mut w, true) catch return 0
-    try format.drain_to_bytebuf(mut w, mut out)
-    return bytebuf_len(out) + w.used
+    try format.drain_to_byte_builder(mut w, mut out)
+    return byte_builder_len(out) + w.used
 }
 
 fn show(line: []u8, fill: u8, last: u32) {
@@ -68,5 +68,5 @@ fn main() {
     show("42", ' ', 55296)
     mut scratch = [8]u8 { repeat 0 }
     print(drain(mut scratch) catch 99)
-    assert_eq(live_allocations(), 0)
+    assert_equal(live_allocations(), 0)
 }

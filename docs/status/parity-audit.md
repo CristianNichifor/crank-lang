@@ -76,11 +76,11 @@ These come from the owner and are not reopened:
 | L8 | Optional type | `NULL` | `Option<T>` | `nil` | `?T` | **none** (each library invents one) | **des** `docs/design-stdlib` (`Option(T)`) | G5 |
 | L9 | Tuples / multiple returns | no | tuples | multiple results | anonymous structs | **no (decided)**: return a named record (GAPS 4.3) | none | G4 (destructuring only) |
 | L10 | Slices and views | pointer + length by hand | `&[T]`, `&mut [T]` | slices (GC) | `[]T` | **dev**: `[]T` read-only views with origins, owning buffers, proven bounds-check elision (SPEC.md "Read-only views", "Proven check elision") | **br** `feat/stored-views`, `feat/fallible-views` (views in records), `feat/field-borrows` (disjoint field borrows) | none at parity level |
-| L11 | Strings | `char*`, no encoding | `str`/`String`, UTF-8 | `string`, bytes, UTF-8 by convention | `[]const u8` | **dev**: `str` UTF-8 literal type, `core/utf8.crk` validation, `core/text.crk`, `core/bytebuf.crk` | **br** `feat/str-bytes` (`str` as `[]u8` view), `feat/text-intern` (`core/text_builder.crk`, `core/text_intern.crk`), `feat/iteration` (`core/code_points.crk`) | G6 |
+| L11 | Strings | `char*`, no encoding | `str`/`String`, UTF-8 | `string`, bytes, UTF-8 by convention | `[]const u8` | **dev**: `str` UTF-8 literal type, `core/utf8.crk` validation, `core/text.crk`, `core/byte_builder.crk` | **br** `feat/str-bytes` (`str` as `[]u8` view), `feat/text-intern` (`core/text_builder.crk`, `core/text_intern.crk`), `feat/iteration` (`core/code_points.crk`) | G6 |
 | L12 | Iterators | no | `Iterator` trait + adapters | range-over-func (1.23) | by convention (`next()`) | **dev**: `for` over built-in sequences only | **br** `feat/iteration` (slices 1-5: trait-based `for item in PLACE`), `feat/generic-for-mut`, `feat/itermut-map` | G7 |
 | L13 | Compile-time evaluation | preprocessor, `constexpr` (C23, objects only) | `const fn`, const generics | constants only | `comptime` (general) | **dev**: affine integer `comptime` forms and `where` intervals; general execution rejected (SPEC.md:81) | **br** `feat/static-tables` (module constant arrays as read-only tables) | G8 |
 | L14 | Error handling | return codes, `errno` | `Result<T, E>` + `?` | `error` values | error unions `!T` + `try`, error return traces | **dev**: `E!T` with error enums, `include`, `try` at the failing line; no string errors | **br** `feat/typed-errors` (typed error unions, `main` may return one); **des** `docs/typed-errors-design` | G9 |
-| L15 | defer / cleanup | no (`goto` cleanup) | `Drop` (RAII) | `defer` (function scope) | `defer`, `errdefer` | **dev**: last-use destruction of owners, `defer` of a void call | **br** `feat/cleanup-s1` (user `Drop` on every engine, W330); **des** `docs/cleanup-design` | G10 |
+| L15 | defer / cleanup | no (`goto` cleanup) | `Cleanup` (RAII) | `defer` (function scope) | `defer`, `errdefer` | **dev**: last-use destruction of owners, `defer` of a void call | **br** `feat/cleanup-s1` (user `Cleanup` on every engine, W330); **des** `docs/cleanup-design` | G10 |
 | L16 | Ownership and borrow checking | no | yes | no (GC) | no | **dev**: affine owners, borrows, origins (SPEC.md "Ownership") | **br** `feat/owned-elements`, `feat/field-borrows` | none (Crank leads C, Go, Zig) |
 | L17 | Integer types and overflow | UB on signed overflow | trap in debug, wrap in release | wrap | trap in safe modes, `+%` wrap | **dev**: i32, i64, u8, u32, u64, usize, f32, f64; overflow traps; `u64` wrapping add/mul only | **br** `feat/numerics-n1` (`base:int`: checked, saturating, carry, wide multiply, byte swap, `float.sqrt`); **des** `docs/numerics-design` (i8/i16/u16) | G11 |
 | L18 | unsafe and raw pointers | everything | `unsafe`, raw pointers | `unsafe.Pointer` | pointers, `@ptrCast` | **dev**: `unsafe` authorises foreign calls only | **br** `feat/unsafe-u1` .. `feat/unsafe-u5` (raw pointers, `base:ptr`, pointer arrays, bookkeeping skipped without raw pointers); **des** `docs/design/unsafe-model-design.md` on `feat/unsafe-u5` | G12 |
@@ -111,7 +111,7 @@ These come from the owner and are not reopened:
 | S6 | Growable list | none | `Vec` | slices + `append` | `ArrayList` | **dev**: owning buffers, `core/owned_list.crk`, `core/fixed_buffers.crk` | **br** `feat/buffer-append` | none |
 | S7 | Deque, heap, ordered map | none | `VecDeque`, `BinaryHeap`, `BTreeMap` | `container/heap`, `container/list` | `PriorityQueue`, `Treap` | **none** | none | S4 |
 | S8 | Handles, pools, slabs | none | crates (`slab`, `slotmap`) | none | `MemoryPool` | **dev**: slabs and ids, `core/pool.crk` | **br** `feat/generational-pool` (non-recycled identity tokens); **des** `docs/design-handles` | none (Crank leads) |
-| S9 | Byte and text building | `snprintf` | `String`, `Write` | `strings.Builder`, `bytes.Buffer` | `ArrayList(u8).writer()` | **dev**: `core/bytebuf.crk`, `core/arena_text.crk` | **br** `feat/text-intern` (`core/text_builder.crk`, interning) | S1 |
+| S9 | Byte and text building | `snprintf` | `String`, `Write` | `strings.Builder`, `bytes.Buffer` | `ArrayList(u8).writer()` | **dev**: `core/byte_builder.crk`, `core/arena_text.crk` | **br** `feat/text-intern` (`core/text_builder.crk`, interning) | S1 |
 | S10 | Unicode | none | `char`, `chars()` | `rune`, `unicode` | `std.unicode` | **dev**: `core/utf8.crk` (validation) | **br** `feat/iteration` (`core/code_points.crk`), `perf/codepoint-step` | S5 |
 | S11 | Files and streams | `stdio` | `std::fs`, `std::io` | `os`, `io` | `std.fs`, `std.io` | **dev**: `read_stdin`/`write_stdout`, `core/io.crk` | **br** `feat/host-capabilities`, `feat/host-io` (`core/host.crk`, `core/fs.crk`), `feat/explicit-host-alloc` (allocator explicit in reads), `feat/phase2-exhaustion` | none once merged |
 | S12 | Arguments, environment | `argv`, `getenv` | `std::env` | `os.Args`, `os.Getenv` | `std.process.args` | **none** (`main` takes no arguments) | **br** `feat/os-args` (`os.args`, `os.env` intrinsics) | S6 |
@@ -244,7 +244,7 @@ compile it out and keep only the error value, as GAPS 4.6 does for traps.
 *Effort:* S to merge; M for the trace.
 
 **G10. Cleanup.** Rust `Drop`; Zig `defer` and `errdefer`; Go `defer`.
-*Design:* `feat/cleanup-s1` implements user `Drop` (CLEANUP-DESIGN R4).
+*Design:* `feat/cleanup-s1` implements user `Cleanup` (CLEANUP-DESIGN R4).
 Missing: `defer` that is not a void call and an error-path-only form.
 Minimal: `defer on_error close_file(handle)` runs only when the scope is left
 by a `try` propagation, which is the one place a failure leaves a scope;
@@ -339,7 +339,7 @@ keeps every compiled line checked.
 **G21. Reflection and derive.** Rust derive macros, Zig `@typeInfo`, Go
 `reflect`.
 *Design:* no run-time reflection. `= derive` for the built-in traits only
-(`Eq`, `Hash`, `Ord`, `Debug` from TEXT-FORMAT-DESIGN 4.3): the
+(`Equal`, `Hash`, `Ordered`, `Debug` from TEXT-FORMAT-DESIGN 4.3): the
 compiler writes the field-by-field impl as ordinary source that
 `crank ast` can show, so nothing is hidden. No user macros.
 *Effort:* M.
@@ -366,13 +366,13 @@ implicitly. `print` stays the one-value statement.
 stable and unstable sorts and binary search.
 *Design:* a new module `core/sort.crk` that maps onto `base:sort`
 (in-place, no allocation, no OS):
-`sort.unstable(T, items: mut []T) where T: Ord` (pattern-defeating
+`sort.unstable(T, items: mut []T) where T: Ordered` (pattern-defeating
 quicksort with insertion sort below 16 elements, heapsort fallback so the
 worst case is O(n log n)); `sort.stable(T, items: mut []T, scratch: mut []T)`
 (merge sort; the caller passes scratch at least as long as `items`, and a
 shorter one traps like an out-of-bounds index, so no hidden allocation); `sort.binary_search(T, items: []T,
 key: ref T) -> Option(usize)` (G5). `sort.unstable_by` with a comparator
-waits for G3. Comparison goes through the `Ord` static trait from #86, so it
+waits for G3. Comparison goes through the `Ordered` static trait from #86, so it
 is specialised and inlined like any call. Benchmarked against `qsort`,
 `slice::sort_unstable`, `slices.Sort` and `std.sort.pdq` under the count
 gate before merge.
@@ -392,7 +392,7 @@ constructors take the seed as an argument; `main` obtains it once from
 `BTreeMap`; Go `container/heap`; Zig `PriorityQueue`.
 *Design:* three new files, each taking its allocator as an argument and
 returning `mem.Error!T` from every growing call: `core/ring.crk` (`ring.push_back`,
-`ring.pop_front -> Option(T)`), `core/heap.crk` over `Ord`,
+`ring.pop_front -> Option(T)`), `core/heap.crk` over `Ordered`,
 `core/sorted_map.crk` as a sorted array with binary search (B-tree only if
 counts show inserts dominate). Names say what they are; no `Deque` alias.
 *Effort:* M each.
@@ -465,7 +465,7 @@ are named roots fetched from a URL or path and pinned by content hash in
 `crank.lock`; builds are offline once fetched. *Effort:* L.
 
 **T4. Tests, fuzzing, benchmarks, coverage.** Go and Zig ship all in the
-toolchain. *Design:* GAPS 4.8: `--filter`, `test "name" traps R004`,
+toolchain. *Design:* GAPS 4.8: `--filter`, `test "name" traps index_out_of_bounds`,
 explicit test parameters (`alloc: mut Allocator`), leak check through the
 counting test allocator, `fn fuzz_NAME(input: []u8) -> E!void` entry points
 driven by tooling (libFuzzer on native), `bench_NAME` driven by

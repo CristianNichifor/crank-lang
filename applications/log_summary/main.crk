@@ -56,7 +56,7 @@ fn new_summary() -> Failure!Summary {
         slots: try map.new(usize, mut heap, 64),
         services: try owned_list.new(Service, mut heap),
         malformed: 0,
-        first_malformed: try buffer_reserve(Malformed, mut heap, REPORTED_LINES)
+        first_malformed: try buffer.reserve(Malformed, mut heap, REPORTED_LINES)
     }
 }
 
@@ -87,7 +87,7 @@ fn add_entry(summary: mut Summary, found: entry.Entry) -> Failure!void {
 fn add_malformed(summary: mut Summary, line: u64, why: entry.Error) -> mem.Error!void {
     summary.malformed += 1
     if summary.first_malformed.len < REPORTED_LINES {
-        try buffer_push(mut summary.first_malformed, Malformed { line, why })
+        try buffer.push(mut summary.first_malformed, Malformed { line, why })
     }
     return
 }
@@ -122,7 +122,7 @@ fn summarise(comptime S: Type, source: mut S) -> Failure!Summary where S: lines.
 // Busiest service first, then the one seen first.
 type Rank { count: u64, slot: usize }
 
-impl sort.Ord for Rank {
+impl sort.Ordered for Rank {
     fn less(self: ref Rank, other: ref Rank) -> bool {
         if self.count != other.count { return self.count > other.count }
         return self.slot < other.slot
@@ -131,10 +131,10 @@ impl sort.Ord for Rank {
 
 fn ranked(summary: ref Summary) -> mem.Error!Buffer(Rank) {
     mut heap = system_allocator()
-    mut ranks = try buffer_reserve(Rank, mut heap, owned_list.len(summary.services))
+    mut ranks = try buffer.reserve(Rank, mut heap, owned_list.len(summary.services))
     for service in summary.services.storage {
         let slot = ranks.len
-        try buffer_push(mut ranks, Rank { count: service.count, slot })
+        try buffer.push(mut ranks, Rank { count: service.count, slot })
     }
     sort.unstable(Rank, mut ranks)
     return move ranks
@@ -203,7 +203,7 @@ fn print_summary(output: ref core_host.Stream, summary: ref Summary) -> Failure!
         if name.len > width { width = name.len }
     }
     let ranks = try ranked(summary)
-    mut row = try buffer_fill(mut heap, ROW_BYTES, 0 as u8)
+    mut row = try buffer.fill(mut heap, ROW_BYTES, 0 as u8)
     let title = try heading(mut row, width)
     try io.write_stream(output, row[0..title])
     for rank in ranks {
@@ -219,7 +219,7 @@ fn print_summary(output: ref core_host.Stream, summary: ref Summary) -> Failure!
     return
 }
 
-fn summarise_file(anywhere: ref core_host.AnywhereCap, path: []u8) -> Failure!Summary {
+fn summarise_file(anywhere: ref core_host.AnywhereAccess, path: []u8) -> Failure!Summary {
     mut file = try fs.open_path(anywhere, path)
     defer fs.discard(move file)
     return summarise(mut file)
@@ -263,26 +263,26 @@ fn total_of_two() -> Failure!void {
     try add_line(mut summary, "2026-12-12T13:37:00Z ERROR api 21 late", 2)
     try add_line(mut summary, "  ", 3)
     try add_line(mut summary, "nonsense", 4)
-    assert_eq(owned_list.len(summary.services), 1)
-    assert_eq(summary.services.storage[0].total, 31)
-    assert_eq(summary.services.storage[0].errors, 1)
-    assert_eq(summary.services.storage[0].longest, 21)
-    assert_eq(summary.malformed, 1)
-    assert_eq(summary.first_malformed[0].line, 4)
+    assert_equal(owned_list.len(summary.services), 1)
+    assert_equal(summary.services.storage[0].total, 31)
+    assert_equal(summary.services.storage[0].errors, 1)
+    assert_equal(summary.services.storage[0].longest, 21)
+    assert_equal(summary.malformed, 1)
+    assert_equal(summary.first_malformed[0].line, 4)
     return
 }
 
 test "entries add up and blank lines do not count" {
     total_of_two() catch assert(false)
-    assert_eq(live_allocations(), 0)
+    assert_equal(live_allocations(), 0)
 }
 
 test "the mean is rounded to tenths" {
-    assert_eq(mean_tenths(199, 2), 995)
-    assert_eq(mean_tenths(100, 3), 333)
-    assert_eq(mean_tenths(200, 3), 667)
+    assert_equal(mean_tenths(199, 2), 995)
+    assert_equal(mean_tenths(100, 3), 333)
+    assert_equal(mean_tenths(200, 3), 667)
 }
 
-test "there is no mean of nothing" traps R005 {
+test "there is no mean of nothing" traps division_by_zero {
     let mean = mean_tenths(0, 0)
 }

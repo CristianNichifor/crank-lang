@@ -51,7 +51,7 @@ fn owner(size: usize, seen: mut i32) -> Error!void {
 fn note(seen: mut i32) { seen = seen * 2 }
 
 fn store(comptime T: Type, space: mut Buffer(T), value: T) -> Error!void {
-    try buffer_push(mut space, value)
+    try buffer.push(mut space, value)
 }
 
 fn apply(f: ref fn(i32) -> Error!void, value: i32) -> Error!void {
@@ -74,7 +74,7 @@ export extern "C" fn total(value: i32) -> i32 {
 
 fn collect() -> Error!i32 {
     mut heap = system_allocator()
-    mut items = try buffer_reserve(i32, mut heap, 2)
+    mut items = try buffer.reserve(i32, mut heap, 2)
     try store(mut items, 7)
     try store(mut items, 8)
     mut counter = Counter { hits: 0 }
@@ -87,13 +87,13 @@ fn collect() -> Error!i32 {
 }
 
 test "the end of a body without a result is success" {
-    assert_eq(total(1), 8)
-    assert_eq(total(0), 6)
-    assert_eq(total(4), 14)
-    assert_eq(total(60), -4)
-    assert_eq(total(-1), -2)
-    assert_eq(total(101), -3)
-    assert_eq(collect() catch -1, 23)
+    assert_equal(total(1), 8)
+    assert_equal(total(0), 6)
+    assert_equal(total(4), 14)
+    assert_equal(total(60), -4)
+    assert_equal(total(-1), -2)
+    assert_equal(total(101), -3)
+    assert_equal(collect() catch -1, 23)
 }
 
 fn main() -> Error!void {

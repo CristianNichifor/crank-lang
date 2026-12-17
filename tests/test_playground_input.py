@@ -18,7 +18,7 @@ fn main(host: Host) -> Error!void {
         let data = try io.read_all(mut heap)
         try io.write_all(data)
         let rest = try io.read_all(mut heap)
-        assert_eq(rest.len, 0)
+        assert_equal(rest.len, 0)
     }
     return
 }

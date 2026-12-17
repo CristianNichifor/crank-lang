@@ -127,7 +127,7 @@ fn sum(items: ref Buffer(usize), at: usize) -> usize {
 fn element(items: ref Buffer(usize), at: usize) -> usize { return items[at] }
 fn size(part: []usize) -> usize { return part.len }
 fn viewed(items: ref Buffer(usize)) -> usize { return size(view(items)) }
-fn room(items: ref Buffer(usize)) -> usize { return buffer_capacity(items) }
+fn room(items: ref Buffer(usize)) -> usize { return buffer.capacity(items) }
 fn forwarded(items: ref Buffer(usize), at: usize) -> usize {
     if at > 0 { return forwarded(items, at - 1) }
     return room(items) + element(items, at)
@@ -139,9 +139,9 @@ fn run() -> Error!usize {
     mut heap = system_allocator()
     mut nodes = try slab_reserve(Node, mut heap, 64)
     let root = try build(mut nodes, 4)
-    mut items = try buffer_reserve(usize, mut heap, 3)
-    try buffer_push(mut items, 3)
-    try buffer_push(mut items, 5)
+    mut items = try buffer.reserve(usize, mut heap, 3)
+    try buffer.push(mut items, 3)
+    try buffer.push(mut items, 5)
     return count(nodes, root) + sum(items, 0) * 100 + element(items, 1) * 10000 + viewed(items) * 100000
         + forwarded(items, 2) * 1000000 + many(items, 0, 1, 0, 1, 0) * 10000000
 }
@@ -242,9 +242,9 @@ fn sum(items: ref Buffer(usize), at: usize) -> usize {
 }
 fn run() -> Error!usize {
     mut heap = system_allocator()
-    mut items = try buffer_reserve(usize, mut heap, 2)
-    try buffer_push(mut items, 3)
-    try buffer_push(mut items, 5)
+    mut items = try buffer.reserve(usize, mut heap, 2)
+    try buffer.push(mut items, 3)
+    try buffer.push(mut items, 5)
     mut total: usize = 0
     try task_scope tasks = task.scope(task.sequential(), task.Policy.fail_fast) {
         let a = try spawn tasks, sum(items, 0)
@@ -317,7 +317,7 @@ fn main() -> Error!void { print(try run()) }
 
     def test_proven_indexes_lose_their_check_and_no_other(self):
         source = TREE.replace('return check(mut nodes,root)+nodes.len*1000',
-                              'mut plain=try buffer_reserve(usize,mut heap,1) try buffer_push(mut plain,nodes.len)\n'
+                              'mut plain=try buffer.reserve(usize,mut heap,1) try buffer.push(mut plain,nodes.len)\n'
                               '    return check(mut nodes,root)+plain[0]*1000')
         ir = self.compile(source)
         seen = []
@@ -359,7 +359,7 @@ fn main() -> Error!void { print(try run()) }
         from crank_lang.ir.ir_verify import verify_ir
         for proof, slab in (('trust-me', True), ('slab-brand', False)):
             ir = self.compile(TREE.replace('return check(mut nodes,root)+nodes.len*1000',
-                                           'mut plain=try buffer_reserve(usize,mut heap,1) try buffer_push(mut plain,nodes.len)\n'
+                                           'mut plain=try buffer.reserve(usize,mut heap,1) try buffer.push(mut plain,nodes.len)\n'
                                            '    return check(mut nodes,root)+plain[0]*1000'))
             marked = []
 
@@ -382,17 +382,17 @@ fn main() -> Error!void { print(try run()) }
     def test_ids_are_not_numbers(self):
         for body, code in (
                 ('return s[0]', 'E240'),
-                ('let b=try buffer_reserve(u32, mut heap,1) return b[a] as usize', 'E240'),
+                ('let b=try buffer.reserve(u32, mut heap,1) return b[a] as usize', 'E240'),
                 ('return (a as usize)', 'E249'),
                 ('let b:Id(u32)=1 return 0', 'E103'),
                 ('return id_index(a+a)', 'E249'),
-                ('try buffer_push(mut s,1 as u32) return 0', 'E247'),
-                ('let o=try slab_reserve(ByteBuf, mut heap,1) return 0', 'E246'),
-                ('mut b=try buffer_reserve(u32, mut heap,1) slab_clear(mut b) return 0', 'E247'),
+                ('try buffer.push(mut s,1 as u32) return 0', 'E247'),
+                ('let o=try slab_reserve(ByteBuilder, mut heap,1) return 0', 'E246'),
+                ('mut b=try buffer.reserve(u32, mut heap,1) slab_clear(mut b) return 0', 'E247'),
                 ('return id_index(1 as u32)', 'E248'),
                 ('print(a) return 0', 'E249'),
                 ('let c=try clone(mut heap, s) return c.len', 'E243'),
-                ('return buffer_capacity(s)', 'E247'),
+                ('return buffer.capacity(s)', 'E247'),
                 ('let v=s[0..1] return v.len', 'E243')):
             with self.subTest(body=body):
                 diagnostics = [d for part in compile_source(PREFIX + body + ' }') if isinstance(part, list)

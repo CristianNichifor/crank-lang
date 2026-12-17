@@ -13,10 +13,10 @@ class Edges(unittest.TestCase):
  def test_pending_owner_precedes_later_try_push_failure(self):
   self.compare('''
     fn digit(trace:mut i32,n:i32){trace=trace*10+n}
-    fn owner(trace:mut i32)->!Buffer(u8){digit(mut trace,1) return buffer_fill(1,7 as u8)}
+    fn owner(trace:mut i32)->!Buffer(u8){digit(mut trace,1) return buffer.fill(1,7 as u8)}
     fn later(trace:mut i32)->!i32 {
-      digit(mut trace,2) mut sink=try buffer_reserve(u8,0)
-      try buffer_push(mut sink,8 as u8)
+      digit(mut trace,2) mut sink=try buffer.reserve(u8,0)
+      try buffer.push(mut sink,8 as u8)
       return 0
     }
     fn consume(bytes:Buffer(u8),n:i32)->i32{return bytes[0] as i32+n}
@@ -26,7 +26,7 @@ class Edges(unittest.TestCase):
     }
     export fn probe()->i32 {
       mut trace=0 let n=work(mut trace) catch 79
-      assert_eq(trace,129) assert_eq(live_allocations(),0)
+      assert_equal(trace,129) assert_equal(live_allocations(),0)
       return n
     }
   ''',79)
@@ -34,17 +34,17 @@ class Edges(unittest.TestCase):
   self.compare('''
     fn ok()->!void{return}
     fn bad()->!void{return fail("buffer full")}
-    fn put(sink:mut Buffer(u8),byte:u8)->!void {return buffer_push(mut sink,byte)}
+    fn put(sink:mut Buffer(u8),byte:u8)->!void {return buffer.push(mut sink,byte)}
     fn tick(trace:mut i32)->!void {trace=trace*10+3 return}
     fn work()->!i32 {
-      mut sink=try buffer_reserve(u8,1)
+      mut sink=try buffer.reserve(u8,1)
       let yes=put(mut sink,4 as u8) assert(yes==ok())
       let no=put(mut sink,5 as u8) assert(no==bad())
       assert(put(mut sink,6 as u8)==bad())
       mut trace=0 try tick(mut trace) try tick(mut trace)
-      assert_eq(trace,33) assert_eq(sink[0],4 as u8)
+      assert_equal(trace,33) assert_equal(sink[0],4 as u8)
       return 83
     }
-    export fn probe()->i32{let n=work() catch -1 assert_eq(live_allocations(),0) return n}
+    export fn probe()->i32{let n=work() catch -1 assert_equal(live_allocations(),0) return n}
   ''',83)
 if __name__=='__main__':unittest.main()

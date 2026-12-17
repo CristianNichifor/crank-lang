@@ -2,7 +2,7 @@
 import "core:host" as core_host
 import "core:fs"
 fn risky() -> fs.Error!i32 { return 1 }
-type Session { file: core_host.FileCap, n: i32 }
+type Session { file: core_host.FileAccess, n: i32 }
 fn main(host: core_host.Host) -> fs.Error!void {
     mut file = try fs.open_path(host.anywhere, view("x"))
     let s = Session { file: move file, n: try risky() }

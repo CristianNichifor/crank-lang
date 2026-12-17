@@ -62,7 +62,7 @@ PURE = """
     }
     export extern "C" fn probe(x: i32) -> i32 { return (answer(x) catch -64) + count(2) }
     fn main() -> Error!i32 { return try answer(-1) }
-    test "pure export" { assert_eq(probe(38), 42) }
+    test "pure export" { assert_equal(probe(38), 42) }
     fn __test_unreachable() { print(live_allocations()) }
     fn unused() -> Error!Buffer(u8) { mut heap = system_allocator() return try buffer(u8, mut heap, 8) }
 """
@@ -100,9 +100,9 @@ class FreestandingProfileTests(unittest.TestCase):
         return json.loads(result.stdout)
 
     def test_drop_bodies_are_reachable(self):
-        source = """import "base:drop"
+        source = """import "base:cleanup"
 type Noisy { id: i32 }
-impl drop.Drop for Noisy { fn drop(self: mut Self) { BODY } }
+impl cleanup.Cleanup for Noisy { fn cleanup(self: mut Self) { BODY } }
 type Holder { inner: Noisy }
 fn leaf() -> i32 {
     let held = Holder { inner: Noisy { id: 3 } }
@@ -123,7 +123,7 @@ export extern "C" fn probe() -> i32 { return leaf() }
             with self.subTest(target=name):
                 with self.assertRaises(Fault) as caught: build(program('print(self.id)'), self.directory / f'loud-{name}')
                 self.assertEqual(caught.exception.diagnostic.code, 'P001')
-                self.assertIn('probe -> leaf -> drop__Drop__Noisy__drop -> print', caught.exception.diagnostic.message)
+                self.assertIn('probe -> leaf -> cleanup__Cleanup__Noisy__cleanup -> print', caught.exception.diagnostic.message)
                 out = self.directory / name
                 build(program('self.id = 0'), out)
                 if name != 'native': self.assertEqual(self.inspect(out, [('probe', [])]), {'imports': [], 'values': [3]})
@@ -203,7 +203,7 @@ export extern "C" fn probe() -> i32 { return leaf() }
                 fn hidden() -> usize { return live_allocations() }
                 fn main() { defer log_row(Row {n: hidden()}) }
             """,
-            'constant branch': 'fn main() { mut heap = system_allocator() if false { let b = buffer_fill(mut heap, 0, true) } }',
+            'constant branch': 'fn main() { mut heap = system_allocator() if false { let b = buffer.fill(mut heap, 0, true) } }',
             'short circuit rhs': 'fn main() { assert(true or live_allocations() == 0) }',
             'IO marker alone': 'fn main(host: Host) { with IO = stdio(host) {} }',
             'IO token hidden inside data': 'type R { io: IO } fn main(host: Host) { let r = R {io: stdio(host)} }',

@@ -20,7 +20,7 @@ fn line(number: usize) -> Line {
 fn from_buffer() -> []u8 {
     mut names = buffer_of("first") catch { return "" }
     let bytes = view(names[0])
-    buffer_pop(mut names) catch { return "" }
+    buffer.pop(mut names) catch { return "" }
     return bytes
 }
 
@@ -28,29 +28,29 @@ error Full { Full }
 
 fn buffer_of(name: str) -> Full!Buffer(str) {
     mut space = system_allocator()
-    mut names = buffer_reserve(str, mut space, 1) catch fail Full.Full
-    buffer_push(mut names, name) catch fail Full.Full
+    mut names = buffer.reserve(str, mut space, 1) catch fail Full.Full
+    buffer.push(mut names, name) catch fail Full.Full
     return move names
 }
 
 test "bound, returned and kept" {
     let want = view(word())
-    assert_eq(want, "abc")
-    assert_eq(local(), "abc")
-    assert_eq(bytes_of(word()), "abc")
-    assert_eq(view(same(str, "gen")), "gen")
+    assert_equal(want, "abc")
+    assert_equal(local(), "abc")
+    assert_equal(bytes_of(word()), "abc")
+    assert_equal(view(same(str, "gen")), "gen")
     let kept = line(4)
-    assert_eq(kept.text, "abc")
-    assert_eq(Line { text: view(word()), number: 1 }.text.len, 3)
+    assert_equal(kept.text, "abc")
+    assert_equal(Line { text: view(word()), number: 1 }.text.len, 3)
 }
 
 test "longer than the owner of the str" {
-    assert_eq(from_buffer(), "first")
+    assert_equal(from_buffer(), "first")
     let words = [2]str { "ab", "cd" }
     mut last = Line { text: "", number: 0 }
     for each in words { last = Line { text: view(each), number: last.number + 1 } }
-    assert_eq(last.text, "cd")
-    assert_eq(last.number, 2)
+    assert_equal(last.text, "cd")
+    assert_equal(last.number, 2)
 }
 
 fn main() {

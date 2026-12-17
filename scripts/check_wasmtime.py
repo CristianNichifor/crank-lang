@@ -183,7 +183,7 @@ READONLY_INPUT_OUTPUT = b'readonly input 768 32399\n'
 READONLY_INPUT_SOURCE = '''import "base:mem"
 import "core:io"
 error Error { include mem.Error, include io.Error, Empty = "empty" }
-fn reserve(comptime T:Type,n:usize)->mem.Error!Buffer(T){ mut heap = system_allocator() return buffer_reserve(T,mut heap,n)}
+fn reserve(comptime T:Type,n:usize)->mem.Error!Buffer(T){ mut heap = system_allocator() return buffer.reserve(T,mut heap,n)}
 fn head(values:[]Buffer(u8))->Error!ref Buffer(u8){
     if values.len==0 {fail Error.Empty}
     return ref values[0]
@@ -194,7 +194,7 @@ type Summary{length:usize,digest:u32}
 fn work()->Error!Summary using IO {
     mut heap = system_allocator()
     let input=try io.read_all(mut heap)
-    mut items=try reserve(Buffer(u8),1) try buffer_push(mut items,move input)
+    mut items=try reserve(Buffer(u8),1) try buffer.push(mut items,move input)
     let view=view(items) let first=try forward(view[0..1])
     let borrowed=bytes(first)
     mut sum:u32=0
@@ -205,7 +205,7 @@ export extern "C" fn live()->usize{return live_allocations()}
 fn main(host:Host)->Error!void {
     with IO=stdio(host) {
         let result=try work()
-        assert_eq(live_allocations(),0)
+        assert_equal(live_allocations(),0)
         print("readonly input",result.length,result.digest)
     }
     return
@@ -226,22 +226,22 @@ fn work()->Error!i32 {
         try map.add(i32,mut table,view([1]u8{97+key}),key as i32)
         key+=1
     }
-    assert_eq(try map.get(i32,table,view([1]u8{99})),2)
+    assert_equal(try map.get(i32,table,view([1]u8{99})),2)
     mut list=try owned_list.with_capacity(Buffer(u8),mut a,0)
-    mut child=try buffer_reserve(u8,mut a,1) try buffer_push(mut child,11 as u8)
+    mut child=try buffer.reserve(u8,mut a,1) try buffer.push(mut child,11 as u8)
     try owned_list.push(Buffer(u8),mut list,move child)
-    let item=try owned_list.pop(Buffer(u8),mut list) assert_eq(item[0],11 as u8)
+    let item=try owned_list.pop(Buffer(u8),mut list) assert_equal(item[0],11 as u8)
     mut words=try set.create(mut a,1)
     assert(try set.insert(mut words,view([1]u8{120})))
     assert(set.has(mut words,view([1]u8{120})))
     let word=try text.from_slice(mut a,view([2]u8{65,66}))
-    let bytes=core_text.into_bytes(move word) assert_eq(bytes[1],66 as u8)
-    mut bb=try bytebuf_with_capacity(mut a,0)
-    try bytebuf_append_slice(mut bb,view([1]u8{42}))
-    let out=bytebuf_into_bytes(move bb) let answer=out[0] as i32
+    let bytes=core_text.into_bytes(move word) assert_equal(bytes[1],66 as u8)
+    mut bb=try byte_builder_with_capacity(mut a,0)
+    try byte_builder_append_slice(mut bb,view([1]u8{42}))
+    let out=byte_builder_into_bytes(move bb) let answer=out[0] as i32
     arena_reset(mut a) return answer
 }
-export extern "C" fn probe()->i32 {let n=work() catch -1 assert_eq(live_allocations(),0) return n}
+export extern "C" fn probe()->i32 {let n=work() catch -1 assert_equal(live_allocations(),0) return n}
 export extern "C" fn live()->usize {return live_allocations()}
 '''.replace('BACKING', '[1024]u8{' + ','.join(['85'] * 1024) + '}')
 
@@ -332,15 +332,15 @@ def component_crank_tests():
     """The table as tests of the source, for the interpreter."""
     tests = []
     for number, (name, arguments, expected) in enumerate(COMPONENT_CASES):
-        if name == 'checksum': body = f'assert_eq(checksum("{arguments[0].decode()}"), {expected} as u32)'
+        if name == 'checksum': body = f'assert_equal(checksum("{arguments[0].decode()}"), {expected} as u32)'
         elif name == 'grow':
             record, by = arguments
             body = (f'let before: usize = {record["size"]}\n    let after: usize = {expected["size"]}\n'
                     f'    let w = grow(Wide {{ tag: {record["tag"]}, size: before, half: {record["half"]} }}, {by})\n'
-                    f'    assert_eq(w.tag, {expected["tag"]} as u8)\n    assert_eq(w.size, after)\n'
-                    f'    assert_eq(w.half, {expected["half"]} as f32)')
+                    f'    assert_equal(w.tag, {expected["tag"]} as u8)\n    assert_equal(w.size, after)\n'
+                    f'    assert_equal(w.half, {expected["half"]} as f32)')
         elif expected[0] == 'ok':
-            body = f'assert_eq(parse("{arguments[0].decode()}") catch |e| {{ assert(false) return }}, {expected[1]} as u32)'
+            body = f'assert_equal(parse("{arguments[0].decode()}") catch |e| {{ assert(false) return }}, {expected[1]} as u32)'
         else:
             body = (f'let value = parse("{arguments[0].decode()}") catch |e| {{ assert(e == ParseError.{COMPONENT_ERRORS[expected[1]][0]}) return }}\n'
                     '    assert(false)')

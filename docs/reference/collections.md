@@ -25,7 +25,7 @@ implemented apart from the items listed under [Slices](#slices). The unit of che
 ```
 import "core:text"              // binds namespace text
 import "core:collections/map"   // binds namespace map (last path segment)
-import "core:bytebuf" as bytes  // binds namespace bytes
+import "core:byte_builder" as bytes  // binds namespace bytes
 ```
 
 - The string is `collection:path`; `path` is `/`-separated identifiers.
@@ -185,7 +185,7 @@ allow-unsafe = ["shared"]   # named roots that may contain unsafe or extern
 Files do not move in slice 1. `core:<file>` resolves every row today;
 `base:<file>` resolves the four base rows. The target path is where the file
 lands once the queued branches are merged. Modules written for `base:` already
-live in `base/` and have no `core:` spelling: `base:atomic`, `base:drop`,
+live in `base/` and have no `core:` spelling: `base:atomic`, `base:cleanup`,
 `base:iter`.
 
 | File | Collection | Target import | Reason |
@@ -194,7 +194,7 @@ live in `base/` and have no `core:` spelling: `base:atomic`, `base:drop`,
 | `mem.crk` | base | `base:mem` | `mem.Error`, the failure of every allocation |
 | `views.crk` | base | `base:slice` | slice helpers |
 | `fixed_buffers.crk` | base | `base:fixed_buffers` | fixed-capacity storage in the allocator it is given |
-| `bytebuf.crk` | core | `core:bytes/buffer` | growable byte buffer in the allocator it is given |
+| `byte_builder.crk` | core | `core:bytes/buffer` | growable byte buffer in the allocator it is given |
 | `bytes.crk` | core | `core:bytes` | byte parsing helpers |
 | `text.crk` | core | `core:text` | validated UTF-8 text |
 | `utf8.crk` | core | `core:text/utf8` | validation |
@@ -212,7 +212,7 @@ live in `base/` and have no `core:` spelling: `base:atomic`, `base:drop`,
 | `shapes.crk` | core for now | moves to `examples/` | a sample, not library code |
 
 Arena, slice, buffer and result primitives are compiler builtins today
-(`arena`, `buffer_reserve`, `E!T`). When they gain source modules they are
+(`arena`, `buffer.reserve`, `E!T`). When they gain source modules they are
 `base:arena`, `base:slice` and `base:result`. A base module importing a core
 module is rejected once the files move; today none of the three does.
 

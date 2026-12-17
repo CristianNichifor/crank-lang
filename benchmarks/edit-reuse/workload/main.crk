@@ -16,6 +16,6 @@ fn combined() -> Error!u64 {
 
 fn main() -> void {
     let digest = combined() catch 0
-    assert_eq(live_allocations(), 0)
+    assert_equal(live_allocations(), 0)
     print("edit-reuse workload", digest)
 }

@@ -169,9 +169,9 @@ fn main() {
 """), ["3", "9"])
 
     def test_drop_fields_are_destroyed_once(self):
-        self.assertEqual(self.output("""import "base:drop"
+        self.assertEqual(self.output("""import "base:cleanup"
 type File { fd: i32 }
-impl drop.Drop for File { fn drop(self: mut File) { print(self.fd) } }
+impl cleanup.Cleanup for File { fn cleanup(self: mut File) { print(self.fd) } }
 enum Link { None, Both { a: File, n: i32, b: File } }
 fn make() -> Link { return Link.Both { a: File { fd: 3 }, n: 1, b: File { fd: 4 } } }
 fn main() {
@@ -183,9 +183,9 @@ fn main() {
 
     def test_an_ignored_field_that_must_be_consumed_is_named(self):
         with self.assertRaises(Fault) as caught:
-            self.output("""import "base:drop"
+            self.output("""import "base:cleanup"
 type File { data: Buffer(u8) }
-impl drop.MustConsume for File {}
+impl cleanup.MustConsume for File {}
 enum Link { None, Open { file: File, n: i32 } }
 fn f(l: Link) { match move l { Link.Open { file: _, n } { print(n) } Link.None {} } }
 fn main() {}

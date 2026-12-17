@@ -4,17 +4,17 @@ fn at(index: usize) -> i32 {
     return values[index]
 }
 
-test "first passes" { assert_eq(at(0), 1) }
+test "first passes" { assert_equal(at(0), 1) }
 
-test "plain trap" { assert_eq(at(2), 0) }
+test "plain trap" { assert_equal(at(2), 0) }
 
 test "plain assertion" {
     print("output before the failure")
-    assert_eq(at(1), 1)
+    assert_equal(at(1), 1)
 }
 
-test "no trap" traps R004 { assert_eq(at(1), 2) }
+test "no trap" traps index_out_of_bounds { assert_equal(at(1), 2) }
 
-test "other trap" traps R004 { assert_eq(at(1), 1) }
+test "other trap" traps index_out_of_bounds { assert_equal(at(1), 1) }
 
-test "last passes" traps R004 { assert_eq(at(9), 0) }
+test "last passes" traps index_out_of_bounds { assert_equal(at(9), 0) }

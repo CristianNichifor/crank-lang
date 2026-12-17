@@ -200,7 +200,7 @@ class Buffer:
     # Reserved buffers keep capacity in data and own only the initialized prefix.
     element_type: Ty | None = None
     initialized: int = 0
-    # ByteBuf and the Buffer(u8) produced by into_bytes share a slab.
+    # ByteBuilder and the Buffer(u8) produced by into_bytes share a slab.
     prefix_length: int | None = None
     # Interpreter-private logical capacity; None means the physical len(data).
     capacity: int | None = None
@@ -309,10 +309,10 @@ class Interpreter:
         self.resource_scopes = []
         self.drop_owners = []
         self.drop_temporaries = []
-        # One count over Drop temporaries and unbound buffers and arenas: a try that propagates ends them newest first.
+        # One count over Cleanup temporaries and unbound buffers and arenas: a try that propagates ends them newest first.
         self.registered = 0
         self.temporary_sequence = {}
-        # Only programs with a Drop impl pay for tracking Drop owners.
+        # Only programs with a Cleanup impl pay for tracking Cleanup owners.
         from crank_lang.backends.shared.backend_cleanup import DestructionPlans
         self.drop_plans = (DestructionPlans(self.checker.records)
                            if any(isinstance(r.attrs.get("drop"), str) for r in self.checker.records.values()) else None)
@@ -519,7 +519,7 @@ class Interpreter:
                             self.scopes, self.capabilities = previous_scopes, previous_capabilities
                     # Temporaries of a return that left from this block end after its defers (a try ended them before).
                     self.release_drop_temporaries(exit_mark)
-                    # Drop owners still live here (not moved, not dropped at last use) end now.
+                    # Cleanup owners still live here (not moved, not dropped at last use) end now.
                     for cell, ty in reversed(self.drop_owners[-1]):
                         if cell.get() is not None:
                             value = cell.get(); cell.set(None); self.release(value, ty)
@@ -629,7 +629,7 @@ class Interpreter:
         owner.heap_charge = 0
 
     def call_drop(self, value, ty):
-        """Run the type's Drop body once, on the value itself, before its fields are released."""
+        """Run the type's Cleanup body once, on the value itself, before its fields are released."""
         record = self.checker.records.get(ty.name) if ty is not None else None
         drop = record.attrs.get("drop") if record is not None else None
         if isinstance(drop, str):
@@ -738,7 +738,7 @@ class Interpreter:
                     self.drop_owners[-1].append((self.scopes[-1][binding.value], binding.attrs["resolved"]))
         elif n.kind == "drop":
             cell = self.cell(n.value, n)
-            # A moved binding holds None: its Drop body ran where it was moved to.
+            # A moved binding holds None: its Cleanup body ran where it was moved to.
             if cell.get() is not None: self.release(cell.get(), n.attrs["type"] if self.calls_drop(n.attrs["type"]) else None)
             cell.set(None)
         elif n.kind == "assign" and n.attrs.get("replaces_owner"):
@@ -818,7 +818,7 @@ class Interpreter:
                 n.kind in {"call", "record", "array", "variant", "enum_take"}
                 or n.kind == "prefix" and n.value in {"move", "try"} or n.kind == "binary" and n.value == "catch") \
                 and self.calls_drop(ty):
-            # A Drop value in flight ends with its statement unless consume() says who took it.
+            # A Cleanup value in flight ends with its statement unless consume() says who took it.
             self.registered += 1
             self.drop_temporaries.append((value, ty, self.registered))
         # Do not copy borrowed aggregates while traversing paths.
@@ -1103,7 +1103,7 @@ class Interpreter:
             if not 0 <= b < bits:
                 if "raw_access_trap" in n.attrs:
                     raise Fault(n.attrs["raw_access_trap"], RAW_ACCESS_TRAPS[n.attrs["raw_access_trap"]], n.token)
-                raise Fault("R005", f"Shift amount must be in 0..{bits - 1}", n.token)
+                raise Fault("R007", f"Shift amount must be in 0..{bits - 1}", n.token)
         if op == "+": return a + b
         if op == "-": return a - b
         if op == "*": return a * b
@@ -1123,7 +1123,7 @@ class Interpreter:
         if op == "<<": return a << b
         if op == ">>": return a >> b
         raise Fault("R099", f"Unknown operator {op}", n.token)
-    def extend_bytebuf(self, destination, additional, source=None):
+    def extend_byte_builder(self, destination, additional, source=None):
         limit = 64 * 1024 * 1024
         length = len(destination)
         if additional > limit - length:
@@ -1177,20 +1177,20 @@ class Interpreter:
             return result
         return Result(error="allocation failed")
 
-    def allocate_from(self, authority, element, capacity, *, bytebuf=False):
+    def allocate_from(self, authority, element, capacity, *, byte_builder=False):
         arena = authority if isinstance(authority, Arena) else None
         if arena is not None and arena.released: raise ValueError('Released arena authority')
         stride = self.layouts.layout(element, 'native64').size
-        extra = 0 if bytebuf else self.aligned_extra(element)
+        extra = 0 if byte_builder else self.aligned_extra(element)
         if capacity > (64 * 1024 * 1024 - extra) // stride: return Result(error='allocation failed')
         charge = 16 + ((capacity * stride + extra + 15) & ~15)
         if arena is not None and charge > arena.budget - arena.used: return Result(error='allocation failed')
         if arena is None and capacity and not self.heap_fits(capacity * stride + extra): return Result(error='allocation failed')
         try:
             if arena is not None:
-                data = bytearray(capacity) if bytebuf and arena.backing is None else self.region_data(arena, capacity, element, stride)
-            else: data = bytearray(capacity) if bytebuf else [None] * capacity
-            owner = Buffer(data, arena=arena, prefix_length=0) if bytebuf else Buffer(data, arena=arena, element_type=element)
+                data = bytearray(capacity) if byte_builder and arena.backing is None else self.region_data(arena, capacity, element, stride)
+            else: data = bytearray(capacity) if byte_builder else [None] * capacity
+            owner = Buffer(data, arena=arena, prefix_length=0) if byte_builder else Buffer(data, arena=arena, element_type=element)
             result = Result(owner)
         except MemoryError: return Result(error='allocation failed')
         if arena is not None:
@@ -1281,11 +1281,11 @@ class Interpreter:
         else:
             b = values[1]
             if name in {"int.rotate_left", "int.rotate_right"}:
-                if not 0 <= b < bits: raise Fault("R005", f"Rotate count {b} is outside 0..{bits - 1}", n.token)
+                if not 0 <= b < bits: raise Fault("R007", f"Rotate count {b} is outside 0..{bits - 1}", n.token)
                 count = b if name == "int.rotate_left" else (bits - b) % bits
                 result = ((raw << count) | (raw >> (bits - count))) & mask
             elif name == "int.wrapping_shift_left":
-                if not 0 <= b < bits: raise Fault("R005", f"Shift amount must be in 0..{bits - 1}", n.token)
+                if not 0 <= b < bits: raise Fault("R007", f"Shift amount must be in 0..{bits - 1}", n.token)
                 result = (raw << b) & mask
             else:
                 a = values[0]
@@ -1307,13 +1307,13 @@ class Interpreter:
         name, args = self.checker.call_parts(n)
         if name == "system_allocator": return SystemAllocator()
         if name == "allocator_of": return self.ref(args[0].children[0]).get().arena or SystemAllocator()
-        if name in {"allocator_reserve", "allocator_slab_reserve", "allocator_bytebuf_with_capacity"}:
+        if name in {"allocator_reserve", "allocator_slab_reserve", "allocator_byte_builder_with_capacity"}:
             authority = self.ref(args[0].children[0]).get()
             if not isinstance(authority, (Arena, SystemAllocator)): raise ValueError("Invalid allocator authority")
-            bytebuf = name == "allocator_bytebuf_with_capacity"
-            element = Ty("u8") if bytebuf else self.resolve(n.attrs["resolved"].elem.elem)
-            capacity = self.expr(args[1] if bytebuf else args[2])
-            return self.allocate_from(authority, element, capacity, bytebuf=bytebuf)
+            byte_builder = name == "allocator_byte_builder_with_capacity"
+            element = Ty("u8") if byte_builder else self.resolve(n.attrs["resolved"].elem.elem)
+            capacity = self.expr(args[1] if byte_builder else args[2])
+            return self.allocate_from(authority, element, capacity, byte_builder=byte_builder)
         if name in {"allocator_buffer", "allocator_buffer_fill", "allocator_clone"}:
             authority = self.ref(args[0].children[0]).get()
             if not isinstance(authority, (Arena, SystemAllocator)): raise ValueError("Invalid allocator authority")
@@ -1466,12 +1466,12 @@ class Interpreter:
             return Result(buffer)
         if name == "identity_token":
             if self.identity_counter == (1 << 64) - 1:
-                raise Fault("R005", "Identity token space exhausted", n.token)
+                raise Fault("R009", "Identity token space exhausted", n.token)
             self.identity_counter += 1
             return self.identity_counter
         if name == "live_allocations": return self.live
         if name == "__time_monotonic_ns": return self.monotonic_ns()
-        if name == "bytebuf_with_capacity_in":
+        if name == "byte_builder_with_capacity_in":
             arena = self.ref(args[0].children[0]).get()
             if arena.released: raise ValueError("Released arena")
             capacity = self.expr(args[1])
@@ -1490,7 +1490,7 @@ class Interpreter:
             self.live += 1
             self.transfer(buffer, self.resource_scopes[-1])
             return Result(buffer)
-        if name == "bytebuf_with_capacity":
+        if name == "byte_builder_with_capacity":
             capacity = self.expr(args[0])
             if capacity > 64 * 1024 * 1024 or not self.heap_fits(capacity):
                 return Result(error="allocation failed")
@@ -1503,20 +1503,20 @@ class Interpreter:
                 self.live += 1
                 self.heap_take(result.value, capacity)
             return result
-        if name in {"bytebuf_reserve", "bytebuf_append_slice", "bytebuf_clear"}:
+        if name in {"byte_builder_reserve", "byte_builder_append_slice", "byte_builder_clear"}:
             destination = self.ref(args[0].children[0]).get()
-            if name == "bytebuf_clear":
+            if name == "byte_builder_clear":
                 destination.prefix_length = 0
                 return None
             operand = self.expr(args[1])
-            if name == "bytebuf_reserve":
-                return self.extend_bytebuf(destination, operand)
+            if name == "byte_builder_reserve":
+                return self.extend_byte_builder(destination, operand)
             source = view_of(operand)
-            return self.extend_bytebuf(destination, len(source), source)
-        if name in {"bytebuf_len", "bytebuf_capacity"}:
+            return self.extend_byte_builder(destination, len(source), source)
+        if name in {"byte_builder_len", "byte_builder_capacity"}:
             source = self.expr(args[0])
-            return len(source) if name == "bytebuf_len" else len(source.data)
-        if name == "bytebuf_into_bytes":
+            return len(source) if name == "byte_builder_len" else len(source.data)
+        if name == "byte_builder_into_bytes":
             source = self.expr(args[0])
             length = len(source)
             if length or source.arena is not None:
@@ -1535,7 +1535,7 @@ class Interpreter:
             return EnvPointer(Ref(self.expr(args[0]).data, 0))
         if name == "closure_env_read":
             return ReadonlyReference(self.expr(args[0]).place)
-        if name == "buffer_capacity":
+        if name == "buffer.capacity":
             buffer = self.expr(args[0])
             # Legacy constructors reserve exactly their logical length.
             return buffer.logical_capacity() if buffer.element_type is not None else len(buffer)
@@ -1551,7 +1551,7 @@ class Interpreter:
             destination.data[slot] = item
             destination.initialized += 1
             return Result(slot)
-        if name in {"buffer_reserve", "slab_reserve"}:
+        if name in {"buffer.reserve", "slab_reserve"}:
             element = self.resolve(n.attrs["resolved"].elem.elem)
             capacity = self.expr(args[1])
             stride = self.layouts.layout(element, "native64").size
@@ -1573,10 +1573,10 @@ class Interpreter:
             element = place.attrs["resolved"].elem
             if name in BUFFER_INDEXED_MUTATION_INTRINSICS:
                 index = self.expr(args[1])
-                if name == "buffer_replace":
+                if name == "buffer.replace":
                     incoming = self.snapshot(args[2])
                     self.consume(incoming)
-                other = self.expr(args[2]) if name == "buffer_swap" else index
+                other = self.expr(args[2]) if name == "buffer.swap" else index
                 length = len(destination)
                 for position in (index, other):
                     if not 0 <= position < length:
@@ -1584,11 +1584,11 @@ class Interpreter:
                 # Normalize legacy descriptors only after validation. The slot
                 # transfers below cannot fail in the guest or call its code.
                 self.adopt(destination, element)
-                if name == "buffer_swap":
+                if name == "buffer.swap":
                     destination.data[index], destination.data[other] = destination.data[other], destination.data[index]
                     return None
                 old = destination.data[index]
-                if name == "buffer_replace":
+                if name == "buffer.replace":
                     destination.data[index] = incoming
                     self.mark_bound(incoming, True)
                     self.transfer(incoming, None)
@@ -1602,7 +1602,7 @@ class Interpreter:
                 self.mark_bound(old, False)
                 return old
             self.adopt(destination, element)
-        if name == "buffer_push":
+        if name == "buffer.push":
             item = self.expr(args[1])
             self.consume(item)
             if not owns(destination.element_type, self.checker.records): item = copy.deepcopy(item)
@@ -1616,7 +1616,7 @@ class Interpreter:
             self.transfer(item, None)
             destination.initialized += 1
             return Result()
-        if name == "buffer_pop":
+        if name == "buffer.pop":
             if not destination.initialized:
                 return Result(error="buffer empty")
             index = destination.initialized - 1
@@ -1628,9 +1628,9 @@ class Interpreter:
             destination.data[index] = 0 if isinstance(destination.data, bytearray) else None
             destination.initialized = index
             return result
-        if name == "buffer_grow":
+        if name == "buffer.grow":
             return Result() if self.resize(destination, self.expr(args[1])) else Result(error="allocation failed")
-        if name == "buffer_append":
+        if name == "buffer.append":
             source = view_of(self.expr(args[1]))
             items = list(source) if destination.element_type.name in NUMBERS | {"bool"} else copy.deepcopy(list(source))
             length = destination.initialized
@@ -1639,7 +1639,7 @@ class Interpreter:
                 destination.data[index] = item
             destination.initialized = length + len(items)
             return Result()
-        if name == "buffer_extend":
+        if name == "buffer.extend":
             count, value = self.expr(args[1]), self.expr(args[2])
             length = destination.initialized
             if not self.enlarge(destination, length + count): return Result(error="allocation failed")
@@ -1647,18 +1647,18 @@ class Interpreter:
                 destination.data[index] = copy.deepcopy(value)
             destination.initialized = length + count
             return Result()
-        if name == "buffer_truncate":
+        if name == "buffer.truncate":
             length = self.expr(args[1])
             if length > destination.initialized:
                 raise Fault("R004", f"Length {length} is outside 0..{destination.initialized}", n.token)
             destination.initialized = length
             return None
-        if name in {"buffer", "buffer_fill", "clone"}:
+        if name in {"buffer", "buffer.fill", "clone"}:
             element = self.resolve(n.attrs["resolved"].elem.elem)
             if name == "clone":
                 original = self.expr(args[0])
                 length = len(original)
-            elif name == "buffer_fill":
+            elif name == "buffer.fill":
                 length = self.expr(args[0])
                 seed = self.expr(args[1])
             else:
@@ -1695,10 +1695,10 @@ class Interpreter:
             for at in range(start, len(data)):
                 if data[at] == byte: return at
             return len(data)
-        if name in {"load_le", "store_le"}:
-            data = self.expr(args[0] if name == "load_le" else args[0].children[0])
+        if name in {"load_little_endian", "store_little_endian"}:
+            data = self.expr(args[0] if name == "load_little_endian" else args[0].children[0])
             at, *value = [self.expr(arg) for arg in args[2:]]
-            row = INTEGER_TYPES[self.resolve(n.attrs["resolved"] if name == "load_le" else args[3].attrs["resolved"]).name]
+            row = INTEGER_TYPES[self.resolve(n.attrs["resolved"] if name == "load_little_endian" else args[3].attrs["resolved"]).name]
             width = row.bits // 8
             if not 0 <= at <= len(data) - width: raise Fault("R004", f"{width}-byte word is outside its bytes", n.token)
             if not value: return int.from_bytes(bytes(data[at + i] for i in range(width)), "little", signed=row.signed)
@@ -1724,7 +1724,7 @@ class Interpreter:
             bits = self.expr(args[0])
             value = struct.unpack(fmt, bits.to_bytes(width, "little"))[0]
             return F32NaN(bits) if width == 4 and value != value else value
-        if name in {"print", "assert", "assert_eq", "fail", "sqrt"}:
+        if name in {"print", "assert", "assert_equal", "fail", "sqrt"}:
             values = [self.expr(a) for a in args]
             if name == "print":
                 self.output(" ".join(self.format(v,a.attrs["resolved"]) for v,a in zip(values,args)))
@@ -1732,7 +1732,7 @@ class Interpreter:
             if name == "assert":
                 if not values[0]: raise Fault("R010", "Assertion failed", n.token)
                 return None
-            if name == "assert_eq":
+            if name == "assert_equal":
                 if not self.equal_values(values[0], args[0].attrs["resolved"], values[1], args[1].attrs["resolved"], n):
                     raise Fault("R010", f"Assertion failed: {values[0]!r} != {values[1]!r}", n.token)
                 return None
@@ -1741,7 +1741,7 @@ class Interpreter:
                 from crank_lang.frontend.error_handlers import mapped_code
                 return Result(error=EnumValue(mapped_code(n.attrs["error_runs"], values[0].tag)))
             if name == "sqrt":
-                if values[0] < 0: raise Fault("R005", "sqrt requires a nonnegative argument", n.token)
+                if values[0] < 0: raise Fault("R008", "sqrt requires a nonnegative argument", n.token)
                 return math.sqrt(values[0])
         fn = self.checker.functions[name]
         bindings, mapping = {}, {}

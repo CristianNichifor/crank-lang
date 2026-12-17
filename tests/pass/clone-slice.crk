@@ -27,7 +27,7 @@ fn main() -> mem.Error!void {
 test "an empty slice gives an empty buffer" {
     mut heap = system_allocator()
     let none = try clone(mut heap, view(""))
-    assert_eq(none.len, 0)
+    assert_equal(none.len, 0)
 }
 
 fn round_trip() -> mem.Error!void {
@@ -39,5 +39,5 @@ fn round_trip() -> mem.Error!void {
 
 test "every copy is released" {
     try round_trip()
-    assert_eq(live_allocations(), 0)
+    assert_equal(live_allocations(), 0)
 }

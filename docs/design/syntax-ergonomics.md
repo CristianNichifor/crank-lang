@@ -368,7 +368,7 @@ What follows is judgement:
 | Implicit numeric conversion | Hides loss and traps |
 | `[1, 2, 3]` without a type | Needs lookahead to tell `[5]` from `[5]T {`; proposals 5 and 9 remove much of the need |
 | Default field values | A forgotten field would compile; only 104 zero fields in the tree |
-| `comptime T: Ord` instead of `where T: Ord` | Only 48 sites, and `comptime N: usize` already means "a value of this type" |
+| `comptime T: Ordered` instead of `where T: Ordered` | Only 48 sites, and `comptime N: usize` already means "a value of this type" |
 | `catch { ... }` without `\|e\|` | Proposal 1 covers the common case |
 | Optional braces, significant indentation | No gain, and harder to recover from errors |
 | General string interpolation | Hides formatting cost and failure; `format.write` shows both |
@@ -378,7 +378,7 @@ What follows is judgement:
 One small gap is worth closing but is not ranked: `_` in numbers is already designed (docs/design/numerics-design.md C4).
 
 **Already good; do not change:** `and` and `or`; `try` in front of the call; `E!T`; `let` and `mut`; `match` that must cover
-every case; `_` as the only catch-all; `defer`; qualified names; one formatter without options; no semicolons; `test "name"`; `traps R005`.
+every case; `_` as the only catch-all; `defer`; qualified names; one formatter without options; no semicolons; `test "name"`; `traps division_by_zero`.
 
 ## 6. One program, today and proposed
 
@@ -477,7 +477,7 @@ fn main(host: Host) -> io.Error!i32 {
 
 fn check_line() -> LineError!void {
     let entry = try parse_line(view("WARN 250"))
-    assert_eq(entry.millis, 250)
+    assert_equal(entry.millis, 250)
     return
 }
 
@@ -569,7 +569,7 @@ fn main(host: Host) -> io.Error!i32 {
 
 test "a good line gives its level and duration" {
     let entry = try parse_line("WARN 250")
-    assert_eq(entry.millis, 250)
+    assert_equal(entry.millis, 250)
 }
 ```
 

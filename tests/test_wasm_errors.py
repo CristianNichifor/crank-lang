@@ -195,10 +195,10 @@ class WasmErrorTests(unittest.TestCase):
         fn floating() -> Error!f64 { return -0.0 }
         fn number() -> Error!u8 { return 255 }
         export extern "C" fn value() -> i32 {
-            assert_eq((message(true) catch "fallback").len, 3)
+            assert_equal((message(true) catch "fallback").len, 3)
             assert((message(false) catch "fallback") == "fallback")
             assert(truth() catch false)
-            assert_eq((number() catch 0), 255)
+            assert_equal((number() catch 0), 255)
             let selected = choice() catch Choice.Empty
             match selected {
                 Choice.Empty { return 0 }
@@ -240,11 +240,11 @@ class WasmErrorTests(unittest.TestCase):
         }
         export extern "C" fn value() -> i32 {
             mut count = 0
-            assert_eq((args(mut count) catch 99), 99)
-            assert_eq(count, 1)
+            assert_equal((args(mut count) catch 99), 99)
+            assert_equal(count, 1)
             let ignored = fields(mut count) catch Pair {first: 0, second: 0}
-            assert_eq((condition(mut count) catch 99), 99)
-            assert_eq((loop_condition(mut count) catch 99), 99)
+            assert_equal((condition(mut count) catch 99), 99)
+            assert_equal((loop_condition(mut count) catch 99), 99)
             return count
         }
         '''
@@ -263,10 +263,10 @@ class WasmErrorTests(unittest.TestCase):
         fn failed() -> Error!void { fail Error.Void }
         export extern "C" fn value() -> i32 {
             mut count = 0
-            assert_eq((ok() catch tick(mut count)), 4)
-            assert_eq((bad() catch (ok() catch tick(mut count))), 4)
-            assert_eq(count, 0)
-            assert_eq((bad() catch (bad() catch tick(mut count))), 8)
+            assert_equal((ok() catch tick(mut count)), 4)
+            assert_equal((bad() catch (ok() catch tick(mut count))), 4)
+            assert_equal(count, 0)
+            assert_equal((bad() catch (bad() catch tick(mut count))), 8)
             fine() catch mark(mut count)
             failed() catch mark(mut count)
             return count
@@ -382,7 +382,7 @@ class WasmErrorTests(unittest.TestCase):
         export extern "C" fn value() -> usize {{
             let before = text()
             mut i = 0
-            while i < 1000 {{ assert_eq(use_frame(), 8) i += 1 }}
+            while i < 1000 {{ assert_equal(use_frame(), 8) i += 1 }}
             assert(before == text())
             return before.len
         }}

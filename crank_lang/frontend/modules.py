@@ -129,7 +129,7 @@ def bundled_core(path):
 # modules: those written for it live in base/, the others in core/ until they move.
 COLLECTION_ROOTS = {"base": BUNDLED_CORE, "core": BUNDLED_CORE}
 _BUNDLED_FOLDERS = frozenset({BUNDLED_CORE, BUNDLED_CORE.parent / "base"})
-BASE_DIRECTORY_MODULES = frozenset({"atomic", "drop", "iter"})
+BASE_DIRECTORY_MODULES = frozenset({"atomic", "cleanup", "iter"})
 BASE_MODULES = frozenset({"fixed_buffers", "mem", "pool", "views"}) | BASE_DIRECTORY_MODULES
 
 
@@ -540,8 +540,8 @@ class ModuleLoader:
             # Orphan rule: the trait is imported, so the type must be local.
             if self_type.name not in local_types:
                 from crank_lang.frontend.traits import source_name
-                if trait_module(self.trait_table[resolved]) == "base.drop" and source_name(resolved) == "Drop":
-                    self.error("E330", f"impl Drop for {self_type.name} belongs in the module that declares {self_type.name}", token)
+                if trait_module(self.trait_table[resolved]) == "base.cleanup" and source_name(resolved) == "Cleanup":
+                    self.error("E330", f"impl Cleanup for {self_type.name} belongs in the module that declares {self_type.name}", token)
                 self.error("E227", f"Orphan impl: neither {trait} nor {self_type.name} is declared in this module", token)
             required = self.trait_table[resolved]
             for method in methods:
@@ -795,11 +795,11 @@ class ModuleLoader:
         trait_scope, trait_checks = self._resolve_traits(program, index, entry, decls, renamed, imported, mapping, public, qualified,
                                                          builtin_module_name(path))
         trait_ids = tuple(sorted(trait_scope.values()))
-        # for-in over a user type resolves the Iter trait this module can see.
-        iter_ids = tuple(trait for trait in trait_ids if trait.split("__", 1)[-1] in {"Iter", "IterMut"})
-        # Importing IterMut alone must not hide Iter from read-only for loops,
-        # which resolved it with no import before IterMut existed.
-        siblings = {trait[:-len("IterMut")] + "Iter" for trait in iter_ids if trait.endswith("__IterMut")}
+        # for-in over a user type resolves the Iterable trait this module can see.
+        iter_ids = tuple(trait for trait in trait_ids if trait.split("__", 1)[-1] in {"Iterable", "MutableIterable"})
+        # Importing MutableIterable alone must not hide Iterable from read-only for loops,
+        # which resolved it with no import before MutableIterable existed.
+        siblings = {trait[:-len("MutableIterable")] + "Iterable" for trait in iter_ids if trait.endswith("__MutableIterable")}
         iter_ids = tuple(sorted(set(iter_ids) | {trait for trait in siblings if trait in self.trait_table}))
         def ty(t, context, parameters, strict=False, argument=False):
             if not isinstance(t,Ty):

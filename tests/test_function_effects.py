@@ -53,12 +53,12 @@ class FunctionEffectsTests(unittest.TestCase):
         summaries = self.effects('''
             import "base:mem"
             error Error { include task.Error, include mem.ArenaError, include mem.Error }
-            import "base:drop"
+            import "base:cleanup"
             type Noisy {id:i32}
-            impl drop.Drop for Noisy {fn drop(self:mut Self) {report(self.id)}}
+            impl cleanup.Cleanup for Noisy {fn cleanup(self:mut Self) {report(self.id)}}
             fn report(id:i32) {print(id)}
             type Quiet {id:i32}
-            impl drop.Drop for Quiet {fn drop(self:mut Self) {self.id=0}}
+            impl cleanup.Cleanup for Quiet {fn cleanup(self:mut Self) {self.id=0}}
             type Box(comptime T:Type) {value:T}
             enum Slot {
                 Empty
@@ -73,8 +73,8 @@ class FunctionEffectsTests(unittest.TestCase):
             fn carved()->Error!void {
                 mut heap = system_allocator()
                 mut space=try arena(mut heap, 256)
-                mut list=try buffer_reserve(Noisy,mut space,1)
-                try buffer_push(mut list,Noisy {id:1})
+                mut list=try buffer.reserve(Noisy,mut space,1)
+                try buffer.push(mut list,Noisy {id:1})
             }
             fn replaces(b:mut Box(Noisy)) {b.value=Noisy {id:2}}
             fn clears(s:mut Slab(Noisy)) {slab_clear(mut s)}
@@ -91,14 +91,14 @@ class FunctionEffectsTests(unittest.TestCase):
             self.assertTrue(summaries[name]['may_io'], name)
         for name in ('soft', 'reads', 'lends'):
             self.assertFalse(summaries[name]['may_io'], name)
-        self.assertIn('callee:drop__Drop__Noisy__drop', summaries['nested']['reasons'])
+        self.assertIn('callee:cleanup__Cleanup__Noisy__cleanup', summaries['nested']['reasons'])
 
     def test_every_system_allocation_is_known(self):
         summaries = self.effects('''
             import "base:mem"
             error Error { include mem.Error }
-            fn reserves()->Error!Buffer(u8) { mut heap = system_allocator() return try buffer_reserve(u8,mut heap,1)}
-            fn fills()->Error!Buffer(u8) { mut heap = system_allocator() return try buffer_fill(mut heap,2,7 as u8)}
+            fn reserves()->Error!Buffer(u8) { mut heap = system_allocator() return try buffer.reserve(u8,mut heap,1)}
+            fn fills()->Error!Buffer(u8) { mut heap = system_allocator() return try buffer.fill(mut heap,2,7 as u8)}
             fn copies(x:[]u8)->Error!Buffer(u8) { mut heap = system_allocator() return try clone(mut heap, x)}
         ''')
         for name in ('reserves', 'fills', 'copies'):
@@ -151,7 +151,7 @@ class FunctionEffectsTests(unittest.TestCase):
         summaries = self.effects('''
             import "base:mem"
             error Error { include mem.Error }
-            fn grow(b:mut Buffer(u8))->Error!void {try buffer_grow(mut b, 2) return}
+            fn grow(b:mut Buffer(u8))->Error!void {try buffer.grow(mut b, 2) return}
             fn inspect(b:Buffer(u8), i:usize)->u8 {return b[i]}
             fn arithmetic(x:i32, y:i32)->i32 {return (x+y)*y}
         ''')

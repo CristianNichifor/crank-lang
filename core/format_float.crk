@@ -17,35 +17,35 @@ fn pow5_split(index: usize) -> Pow5 {
 }
 
 fn push_bytes(out: mut Buffer(u8), first: u8, second: u8, third: u8) -> mem.Error!void {
-    try buffer_push(mut out, first)
-    try buffer_push(mut out, second)
-    if third != 0 { try buffer_push(mut out, third) }
+    try buffer.push(mut out, first)
+    try buffer.push(mut out, second)
+    if third != 0 { try buffer.push(mut out, third) }
 }
 
 fn push_exponent(out: mut Buffer(u8), exponent: i32) -> mem.Error!void {
-    try buffer_push(mut out, 101 as u8)
+    try buffer.push(mut out, 101 as u8)
     mut magnitude = exponent
     if exponent < 0 {
-        try buffer_push(mut out, 45 as u8)
+        try buffer.push(mut out, 45 as u8)
         magnitude = 0 - exponent
     } else {
-        try buffer_push(mut out, 43 as u8)
+        try buffer.push(mut out, 43 as u8)
     }
-    if magnitude >= 100 { try buffer_push(mut out, (48 + magnitude / 100) as u8) }
-    try buffer_push(mut out, (48 + (magnitude / 10) % 10) as u8)
-    try buffer_push(mut out, (48 + magnitude % 10) as u8)
+    if magnitude >= 100 { try buffer.push(mut out, (48 + magnitude / 100) as u8) }
+    try buffer.push(mut out, (48 + (magnitude / 10) % 10) as u8)
+    try buffer.push(mut out, (48 + magnitude % 10) as u8)
 }
 
 fn push_zeros(out: mut Buffer(u8), count: i32) -> mem.Error!void {
     mut n = count
-    while n > 0 { try buffer_push(mut out, 48 as u8); n -= 1 }
+    while n > 0 { try buffer.push(mut out, 48 as u8); n -= 1 }
 }
 
 fn push_integer(out: mut Buffer(u8), value: u64) -> mem.Error!void {
     mut scale: u64 = 1
     while value / scale >= 10 { scale = scale * 10 }
     while scale > 0 {
-        try buffer_push(mut out, (48 + value / scale % 10) as u8)
+        try buffer.push(mut out, (48 + value / scale % 10) as u8)
         scale = scale / 10
     }
 }
@@ -57,11 +57,11 @@ export fn append_f32_bits(out: mut Buffer(u8), bits: u32) -> mem.Error!void {
     let mantissa = (bits & 8388607) as u64
     if biased == 255 {
         if mantissa != 0 { try push_bytes(mut out, 110, 97, 110); return }
-        if negative { try buffer_push(mut out, 45 as u8) }
+        if negative { try buffer.push(mut out, 45 as u8) }
         try push_bytes(mut out, 105, 110, 102)
         return
     }
-    if negative { try buffer_push(mut out, 45 as u8) }
+    if negative { try buffer.push(mut out, 45 as u8) }
     if biased == 0 and mantissa == 0 { try push_bytes(mut out, 48, 46, 48); return }
     if biased == 0 {
         try append_f32_finite(mut out, mantissa, 0 - 151, true)
@@ -77,11 +77,11 @@ export fn append_f64_bits(out: mut Buffer(u8), bits: u64) -> mem.Error!void {
     let mantissa = bits & 4503599627370495
     if biased == 2047 {
         if mantissa != 0 { try push_bytes(mut out, 110, 97, 110); return }
-        if negative { try buffer_push(mut out, 45 as u8) }
+        if negative { try buffer.push(mut out, 45 as u8) }
         try push_bytes(mut out, 105, 110, 102)
         return
     }
-    if negative { try buffer_push(mut out, 45 as u8) }
+    if negative { try buffer.push(mut out, 45 as u8) }
     if biased == 0 and mantissa == 0 { try push_bytes(mut out, 48, 46, 48); return }
     if biased == 0 {
         try append_f64_finite(mut out, mantissa, 0 - 1076, true)
@@ -246,7 +246,7 @@ fn append_f32_finite(out: mut Buffer(u8), m2: u64, e2: i32, narrow_low: bool) ->
 
 type Shortest { value: u64, removed: i32 }
 
-// Drop digits while the interval (vm, vp) still holds a shorter decimal.
+// Cleanup digits while the interval (vm, vp) still holds a shorter decimal.
 fn shortest_digits(vr0: u64, vp0: u64, vm0: u64, accept_bounds: bool, vm_zeros: bool, vr_zeros: bool, last0: u64) -> Shortest {
     mut vr = vr0
     mut vp = vp0
@@ -322,8 +322,8 @@ fn push_digits(out: mut Buffer(u8), value: u64, scale: u64, point_after: i32) ->
     mut place = scale
     mut i: i32 = 0
     while place > 0 {
-        if i == point_after and i > 0 { try buffer_push(mut out, 46 as u8) }
-        try buffer_push(mut out, (48 + value / place % 10) as u8)
+        if i == point_after and i > 0 { try buffer.push(mut out, 46 as u8) }
+        try buffer.push(mut out, (48 + value / place % 10) as u8)
         place = place / 10
         i += 1
     }

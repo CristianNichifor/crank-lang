@@ -52,7 +52,7 @@ pub type Cursor {
 
 pub fn cursor(data: []u8) -> mem.Error!Cursor {
     mut heap = system_allocator()
-    let key = try buffer_fill(mut heap, KEY_BYTES, 0 as u8)
+    let key = try buffer.fill(mut heap, KEY_BYTES, 0 as u8)
     return Cursor {
         data, pos: 0, line: 1, line_start: 0, fault: NO_FAULT, stopped: false,
         key: move key, key_len: 0, key_overflow: false, chars: 0,

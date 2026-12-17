@@ -361,7 +361,7 @@ console.log(JSON.stringify([lines, exports.at(1), exports.trap_report(), plain.a
     @unittest.skipUnless(shutil.which("node"), "Node required for Wasm")
     def test_run_and_test_commands_show_the_report(self):
         source = self.directory / "commands.crk"
-        source.write_text('fn main() {\n    assert(1 > 2)\n}\n\ntest "fails" {\n    assert_eq(1, 2)\n}\n')
+        source.write_text('fn main() {\n    assert(1 > 2)\n}\n\ntest "fails" {\n    assert_equal(1, 2)\n}\n')
         for backend in ("wasm", "direct-wasm"):
             with self.subTest(backend=backend):
                 crank = [sys.executable, ROOT / "crank"]
@@ -369,7 +369,7 @@ console.log(JSON.stringify([lines, exports.at(1), exports.trap_report(), plain.a
                 self.assertIn(f"{source}:2:11: error[R010]: Assertion failed", run.stderr.decode())
                 run = command([*crank, "test", "--backend", backend, source])
                 self.assertEqual(run.returncode, 1)
-                self.assertIn(f"{source}:6:14: error[R010]: Assertion failed", run.stderr.decode())
+                self.assertIn(f"{source}:6:17: error[R010]: Assertion failed", run.stderr.decode())
                 self.assertNotIn(b"unreachable", run.stderr)
 
     def test_release_and_freestanding_wasm_have_no_report(self):

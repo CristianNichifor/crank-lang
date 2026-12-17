@@ -11,8 +11,8 @@ fn size(r: Rec) -> usize { return r.text.len }
 
 fn work() -> Error!void {
     mut heap = system_allocator()
-    let k = try buffer_fill(mut heap, 40, 2 as u8)
-    print(size(rec(view(k)) catch make(view(try buffer_fill(mut heap, 40, 1 as u8)))))
+    let k = try buffer.fill(mut heap, 40, 2 as u8)
+    print(size(rec(view(k)) catch make(view(try buffer.fill(mut heap, 40, 1 as u8)))))
 }
 
 fn main() { work() catch |e| { print("error", e) } }

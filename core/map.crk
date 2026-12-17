@@ -71,7 +71,7 @@ fn entry_room(keys: usize) -> usize {
 export fn new(comptime V: Type, allocator: mut Allocator, keys: usize) -> Error!Map(V) {
     let slots = try buffer(u64, mut allocator, try index_size(keys))
     return Map(V) {
-        entries: try buffer_reserve(Entry(V), mut allocator, entry_room(keys)), keys: try buffer_reserve(u8, mut allocator, 0), dead: 0, slots: move slots
+        entries: try buffer.reserve(Entry(V), mut allocator, entry_room(keys)), keys: try buffer.reserve(u8, mut allocator, 0), dead: 0, slots: move slots
     }
 }
 
@@ -143,7 +143,7 @@ export fn contains(comptime V: Type, map: mut Map(V), key: []u8) -> bool {
 }
 
 // Shared lookup; no value copy or allocation, so V may own storage or have a
-// Drop impl. The result retains this map; a copyable value is copied by
+// Cleanup impl. The result retains this map; a copyable value is copied by
 // reading it, as in `let n: i32 = try map.get(m, key)`.
 export fn get(comptime V: Type, map: ref Map(V), key: []u8) -> Error!ref V {
     let slot = lookup(map, tag_of(key), key)
@@ -176,13 +176,13 @@ fn rebuild_index(comptime V: Type, map: mut Map(V), size: usize) -> Error!void {
     // Emptied first, so a larger index copies none of the old slots; a refused
     // one gets the old index back from the entries.
     let old = map.slots.len
-    buffer_truncate(mut map.slots, 0)
-    buffer_grow(mut map.slots, size) catch |e| {
-        buffer_extend(mut map.slots, old, 0) catch assert(false)
+    buffer.truncate(mut map.slots, 0)
+    buffer.grow(mut map.slots, size) catch |e| {
+        buffer.extend(mut map.slots, old, 0) catch assert(false)
         fill_index(mut map)
         fail e
     }
-    buffer_extend(mut map.slots, size, 0) catch assert(false)
+    buffer.extend(mut map.slots, size, 0) catch assert(false)
     fill_index(mut map)
 }
 
@@ -194,7 +194,7 @@ fn bury_key(comptime V: Type, map: mut Map(V), start: usize, bytes: usize) {
         for i in start..start + bytes { map.keys[i] = 255 }
     } else {
         map.keys[start] = 254
-        store_le(mut map.keys, u32, start + 1, bytes as u32)
+        store_little_endian(mut map.keys, u32, start + 1, bytes as u32)
     }
 }
 
@@ -219,7 +219,7 @@ fn compact(comptime V: Type, map: mut Map(V)) {
         if first == 255 {
             read += 1
         } else if first == 254 {
-            read += load_le(map.keys[0..], u32, read + 1) as usize
+            read += load_little_endian(map.keys[0..], u32, read + 1) as usize
         } else {
             mut at = read & mask
             while map.slots[at] >> 32 != read as u64 or map.slots[at] == 0 { at = (at + 1) & mask }
@@ -231,7 +231,7 @@ fn compact(comptime V: Type, map: mut Map(V)) {
             write += size
         }
     }
-    while map.keys.len > write { let cut = buffer_pop(mut map.keys) catch 0 }
+    while map.keys.len > write { let cut = buffer.pop(mut map.keys) catch 0 }
     map.dead = 0
     rebuild_index(mut map, map.slots.len) catch assert(false)
 }
@@ -242,12 +242,12 @@ fn compact(comptime V: Type, map: mut Map(V)) {
 // grows its slab.
 fn append_key(comptime V: Type, map: mut Map(V), key: []u8) -> Error!void {
     if map.dead * 2 >= map.keys.len and map.dead >= map.slots.len or key.len > 4294967295 - map.keys.len { compact(mut map) }
-    buffer_append(mut map.keys, key) catch |_refused| {
+    buffer.append(mut map.keys, key) catch |_refused| {
         // The last resort: the removed bytes may be enough.
         if map.dead == 0 { fail Error.OutOfMemory }
         compact(mut map)
-        if key.len > buffer_capacity(map.keys) - map.keys.len { fail Error.OutOfMemory }
-        buffer_append(mut map.keys, key) catch assert(false)
+        if key.len > buffer.capacity(map.keys) - map.keys.len { fail Error.OutOfMemory }
+        buffer.append(mut map.keys, key) catch assert(false)
     }
 }
 
@@ -272,23 +272,23 @@ fn append(comptime V: Type, map: mut Map(V), tag: u64, key: []u8, value: V, plac
     // First slabs of four entries and sixteen key bytes: doubling from nothing
     // would leave three smaller slabs behind, which an arena never gives back.
     if count == 0 {
-        if buffer_capacity(map.entries) == 0 { buffer_grow(mut map.entries, 4) catch {} }
-        if buffer_capacity(map.keys) == 0 and key.len < 16 { buffer_grow(mut map.keys, 16) catch {} }
+        if buffer.capacity(map.entries) == 0 { buffer.grow(mut map.entries, 4) catch {} }
+        if buffer.capacity(map.keys) == 0 and key.len < 16 { buffer.grow(mut map.keys, 16) catch {} }
     }
     // Compaction moves no empty key, so its place must hold in any slab.
     mut start: u32 = 0
-    if key.len > buffer_capacity(map.keys) - map.keys.len or key.len > 4294967295 - map.keys.len {
+    if key.len > buffer.capacity(map.keys) - map.keys.len or key.len > 4294967295 - map.keys.len {
         try append_key(mut map, key)
         at = tag as usize
         if key.len > 0 { start = (map.keys.len - key.len) as u32 }
     } else {
         // The test above keeps the key's end, so its start, within 32 bits.
         if key.len > 0 { start = int.truncate(u32, map.keys.len) }
-        buffer_append(mut map.keys, key) catch assert(false)
+        buffer.append(mut map.keys, key) catch assert(false)
     }
     // A refused entry takes its key bytes back.
-    buffer_push(mut map.entries, Entry(V) { start, len: key.len as u32, tag: int.truncate(u32, tag), value: move value }) catch |_refused| {
-        buffer_truncate(mut map.keys, map.keys.len - key.len)
+    buffer.push(mut map.entries, Entry(V) { start, len: key.len as u32, tag: int.truncate(u32, tag), value: move value }) catch |_refused| {
+        buffer.truncate(mut map.keys, map.keys.len - key.len)
         fail Error.OutOfMemory
     }
     let mask = map.slots.len - 1
@@ -334,7 +334,7 @@ export fn set(comptime V: Type, map: mut Map(V), key: []u8, value: V) -> Error!v
 // The value stored under key, after inserting `value` when the key is absent;
 // a value not inserted is dropped once. The result is the stored value itself:
 // `let count = mut try map.get_or_add(mut m, key, 0)` then `count += 1` counts
-// in place, and V may own storage or have a Drop impl. The map stays lent to
+// in place, and V may own storage or have a Cleanup impl. The map stays lent to
 // the result until its last use. One hash and one probe; only a new key is
 // validated and copied (a stored key is valid, so an equal slice is too).
 export fn get_or_add(comptime V: Type, map: mut Map(V), key: []u8, value: V) -> Error!mut V {
@@ -386,7 +386,7 @@ fn delete(comptime V: Type, map: mut Map(V), slot: u64) -> Entry(V) {
     let start = map.entries[gone].start as usize
     let bytes = map.entries[gone].len as usize
     bury_key(mut map, start, bytes)
-    return buffer_swap_remove(mut map.entries, gone)
+    return buffer.swap_remove(mut map.entries, gone)
 }
 
 // Remove and transfer the value; no capacity changes.
@@ -407,7 +407,7 @@ export fn update(comptime V: Type, map: mut Map(V), key: []u8, value: V) -> Erro
     let fresh = Entry(V) {
         start: map.entries[at].start, len: map.entries[at].len, tag: map.entries[at].tag, value: move value
     }
-    let Entry(V) { start: _start, len: _len, tag: _tag, value: previous } = buffer_replace(mut map.entries, at, move fresh)
+    let Entry(V) { start: _start, len: _len, tag: _tag, value: previous } = buffer.replace(mut map.entries, at, move fresh)
     return move previous
 }
 
@@ -423,7 +423,7 @@ export fn remove(comptime V: Type, map: mut Map(V), key: []u8) -> bool {
 // the first removal, which puts the last entry in the removed one's place.
 import "base:iter"
 
-impl(comptime V: Type) iter.Iter for Map(V) {
+impl(comptime V: Type) iter.Iterable for Map(V) {
     fn start(self: ref Map(V)) -> usize { return 0 }
     fn has_item(self: ref Map(V), cursor: usize) -> bool { return cursor < self.entries.len }
     fn item(self: ref Map(V), cursor: usize) -> ref Entry(V) { return ref self.entries[cursor] }
@@ -432,7 +432,7 @@ impl(comptime V: Type) iter.Iter for Map(V) {
 
 // for mut v in map: each value as a mutable alias. Keys are not offered:
 // changing one would leave its entry in the wrong slot.
-impl(comptime V: Type) iter.IterMut for Map(V) {
+impl(comptime V: Type) iter.MutableIterable for Map(V) {
     fn start(self: ref Map(V)) -> usize { return 0 }
     fn has_item(self: ref Map(V), cursor: usize) -> bool { return cursor < self.entries.len }
     fn item(self: mut Map(V), cursor: usize) -> mut V { return mut self.entries[cursor].value }

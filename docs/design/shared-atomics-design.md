@@ -7,7 +7,7 @@ It extends docs/design/atomics-design.md (the single-threaded S1 surface in base
 docs/design/concurrency-design.md, "What may cross a spawn (E300-E307)",
 whose table gives the `mut` and `ref` loan rows and E172.
 
-**Recommendation.** Let every operation of `base:atomic` take `ref Cell(T)`.
+**Recommendation.** Let every operation of `base:atomic` take `ref AtomicCell(T)`.
 A cell is then the one type whose `ref` allows a change, so several tasks can
 hold the same cell at once and each of them may load, store, add and
 compare-exchange. Nothing else about borrowing changes: a `ref` to any other
@@ -16,9 +16,9 @@ type stays read-only, and a cell stays not Copy (E761) with a private value
 
 ## 1. What exists today
 
-base/atomic.crk declares `Cell(T)` with five operations. `load` takes
-`ref Cell(T)`; `store`, `swap`, `compare_exchange` and `wrapping_add` take
-`mut Cell(T)`. Natively each body is a `__atomic_*` builtin
+base/atomic.crk declares `AtomicCell(T)` with five operations. `load` takes
+`ref AtomicCell(T)`; `store`, `swap`, `compare_exchange` and `wrapping_add` take
+`mut AtomicCell(T)`. Natively each body is a `__atomic_*` builtin
 (crank_lang/backends/c/backend.py, `atomic_body`); under `__wasm__` the plain
 body is kept, because the memory is not shared (`lower_atomic`).
 
@@ -32,11 +32,11 @@ progress count all need two holders.
 
 | Operation | Today | Proposed |
 | --- | --- | --- |
-| `load(T, target, order)` | `ref Cell(T)` | `ref Cell(T)` |
-| `store(T, target, value, order)` | `mut Cell(T)` | `ref Cell(T)` |
-| `swap(T, target, value, order)` | `mut Cell(T)` | `ref Cell(T)` |
-| `compare_exchange(T, target, expected, desired, success, failure)` | `mut Cell(T)` | `ref Cell(T)` |
-| `wrapping_add(T, target, value, order)` | `mut Cell(T)` | `ref Cell(T)` |
+| `load(T, target, order)` | `ref AtomicCell(T)` | `ref AtomicCell(T)` |
+| `store(T, target, value, order)` | `mut AtomicCell(T)` | `ref AtomicCell(T)` |
+| `swap(T, target, value, order)` | `mut AtomicCell(T)` | `ref AtomicCell(T)` |
+| `compare_exchange(T, target, expected, desired, success, failure)` | `mut AtomicCell(T)` | `ref AtomicCell(T)` |
+| `wrapping_add(T, target, value, order)` | `mut AtomicCell(T)` | `ref AtomicCell(T)` |
 
 The `mut` forms are deleted, with no period in which both exist (the project
 breaks old forms before launch) and no migration aid.
@@ -50,7 +50,7 @@ breaks old forms before launch) and no migration aid.
 3. **No `ref` into its value** (E764, unchanged). The value leaves a cell only
    as the result of an operation, by value. `T` is limited to the scalar types
    of E760, so a result never holds a view of the cell.
-4. **A `mut Cell(T)` still exists** and still means the only holder: it is
+4. **A `mut AtomicCell(T)` still exists** and still means the only holder: it is
    what moving, replacing or dropping a cell needs. A `mut` lend converts to
    `ref` as for any type.
 5. **A record that holds a cell follows the ordinary rules for its other
@@ -62,15 +62,15 @@ breaks old forms before launch) and no migration aid.
 
 ## 4. Task-loan rules
 
-1. Lending `ref Cell(T)` to a task is a shared loan, as for any `ref`. Any
+1. Lending `ref AtomicCell(T)` to a task is a shared loan, as for any `ref`. Any
    number of tasks and the code after the spawn may hold it at once.
 2. While a shared loan is out, `mut` access to the cell is refused, as today.
    The spawner writes through a `ref` instead.
 3. A cell lent to a task must outlive the scope of the task; the existing
    rule for a `ref` lend covers it.
 4. A cell may not be moved or dropped while lent (existing rule).
-5. `Order.acquire`, `release` and `acq_rel` keep needing `unsafe` (E763).
-   Safe code gets `relaxed` and `seq_cst`, which have no ordering that a
+5. `MemoryOrder.acquire`, `release` and `acquire_release` keep needing `unsafe` (E763).
+   Safe code gets `relaxed` and `sequentially_consistent`, which have no ordering that a
    wrong pairing can break.
 
 A cell gives no data race by construction: every access is one atomic

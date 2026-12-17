@@ -20,18 +20,18 @@ LIBRARY = sorted([*ROOT.glob('base/*.crk'), *ROOT.glob('core/*.crk')])
 # the allocator, the second is the same call without it.
 NAMED = {
     'buffer': ('buffer(u8, mut heap, 2)', 'buffer(u8, 2)'),
-    'buffer_fill': ('buffer_fill(mut heap, 2, 1 as u8)', 'buffer_fill(2, 1 as u8)'),
-    'buffer_reserve': ('buffer_reserve(u8, mut heap, 2)', 'buffer_reserve(u8, 2)'),
+    'buffer.fill': ('buffer.fill(mut heap, 2, 1 as u8)', 'buffer.fill(2, 1 as u8)'),
+    'buffer.reserve': ('buffer.reserve(u8, mut heap, 2)', 'buffer.reserve(u8, 2)'),
     'clone': ('clone(mut heap, bytes)', 'clone(bytes)'),
     'slab_reserve': ('slab_reserve(i32, mut heap, 2)', 'slab_reserve(i32, 2)'),
-    'bytebuf_with_capacity': ('bytebuf_with_capacity(mut heap, 2)', 'bytebuf_with_capacity(2)'),
+    'byte_builder_with_capacity': ('byte_builder_with_capacity(mut heap, 2)', 'byte_builder_with_capacity(2)'),
     'arena': ('arena(mut heap, 64)', 'arena(64)'),
     'os.args': ('os.args(system, mut heap)', 'os.args(system)'),
     'os.env': ('os.env(system, mut heap, bytes)', 'os.env(system, bytes)'),
 }
 # These grow or fill storage that the caller passes, in the allocator it already has.
-OWNER = {'buffer_push', 'buffer_grow', 'buffer_append', 'buffer_extend', 'buffer_replace', 'buffer_swap_remove', 'slab_push',
-         'bytebuf_reserve', 'bytebuf_append_slice'}
+OWNER = {'buffer.push', 'buffer.grow', 'buffer.append', 'buffer.extend', 'buffer.replace', 'buffer.swap_remove', 'slab_push',
+         'byte_builder_reserve', 'byte_builder_append_slice'}
 # These are the allocators themselves; none of them takes heap storage.
 PROVIDERS = {'system_allocator', 'allocator_of', 'native_allocator', 'arena_from_slice', 'arena_from_address'}
 # Operations of the IR, and the two reads that core:io and core:fs call with their allocator.
@@ -41,7 +41,7 @@ HEAP = {*ALLOCATOR_FORMS, 'read_stdin', 'arena', 'system_allocator', 'native_all
 
 # Each collection starts with no room and grows, so the growth has to find its allocator too.
 EVERYTHING = '''import "base:mem"
-import "core:bytebuf"
+import "core:byte_builder"
 import "core:config"
 import "core:config_hashed"
 import "core:fixed_buffers"
@@ -72,12 +72,12 @@ fn strings(a:mut Allocator)->Error!i32 {
 }
 fn sequences(a:mut Allocator)->Error!i32 {
     mut numbers=try owned_list.new(i32,mut a) mut rows=try pool.new(i32,mut a) mut slots=try fixed_buffers.filled(i32,mut a,3,1)
-    mut builder=try bytebuf.new(mut a) mut line=try text_builder.new(mut a,0) mut names=try text_intern.new(mut a,1,1)
+    mut builder=try byte_builder.new(mut a) mut line=try text_builder.new(mut a,0) mut names=try text_intern.new(mut a,1,1)
     for i in 0 as i32..24 {
         let key=[2]u8 {65+(i as u8),66} try owned_list.push(mut numbers,i) let _row=try pool.insert(mut rows,i)
-        try bytebuf.append_slice(mut builder,key) try text_builder.push_slice(mut line,key) let _symbol=try text_intern.intern(mut names,key)
+        try byte_builder.append_slice(mut builder,key) try text_builder.push_slice(mut line,key) let _symbol=try text_intern.intern(mut names,key)
     }
-    return (owned_list.len(numbers)+bytebuf.len(mut builder)) as i32+(try fixed_buffers.get(mut slots,2))
+    return (owned_list.len(numbers)+byte_builder.len(mut builder)) as i32+(try fixed_buffers.get(mut slots,2))
 }
 fn texts(a:mut Allocator)->Error!i32 {
     let copy=try text.from_slice(mut a,"abc") let file=try path.parse(mut a,"a/b") let both=try path.join(mut a,ref file,ref file)
@@ -163,22 +163,22 @@ fn equal_key(a:i32,b:i32)->bool {return a==b}
 keypolicy IntKey(i32) {hash:hash_key,equal:equal_key}
 import "base:mem"
 fn copied(a:mut Allocator,names:mut Buffer(text.Text))->Error!usize {
-    mut beside=allocator_of(mut names) let first=try text.from_slice(mut beside,"ab") try buffer_push(mut names,move first) try buffer_push(mut names,try text.from_slice(mut a,"cde"))
+    mut beside=allocator_of(mut names) let first=try text.from_slice(mut beside,"ab") try buffer.push(mut names,move first) try buffer.push(mut names,try text.from_slice(mut a,"cde"))
     return text.as_bytes(names[0]).len+text.as_bytes(names[1]).len
 }
 fn work()->Error!i32 {
     mut heap=system_allocator() mut table=try key_map.new(i32,i32,IntKey,mut heap,1) mut words=try map.new(i32,mut heap,1)
     for i in 0 as i32..40 { try key_map.add(mut table,i,i) let key=[1]u8 {65+(i as u8)} try map.set(mut words,key,i) }
-    mut names=try buffer_reserve(text.Text,mut heap,2) let n=try copied(mut heap,mut names)
+    mut names=try buffer.reserve(text.Text,mut heap,2) let n=try copied(mut heap,mut names)
     EXTRA
     return (key_map.len(table)+map.len(words)+n) as i32
 }
-export extern "C" fn probe()->i32 { let n=work() catch -1 assert_eq(live_allocations(),0) return n }
+export extern "C" fn probe()->i32 { let n=work() catch -1 assert_equal(live_allocations(),0) return n }
 '''
 
     def test_a_program_on_the_system_heap_needs_no_arena_runtime(self):
         plain = self.GROWN.replace('EXTRA', '')
-        with_arena = self.GROWN.replace('EXTRA', 'mut space=try arena(mut heap,64) assert_eq(arena_remaining(mut space),64)')
+        with_arena = self.GROWN.replace('EXTRA', 'mut space=try arena(mut heap,64) assert_equal(arena_remaining(mut space),64)')
         for source, used in ((plain, False), (with_arena, True)):
             with self.subTest(arena=used):
                 ir = self.compile(source)

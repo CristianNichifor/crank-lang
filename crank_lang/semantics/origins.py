@@ -4,7 +4,7 @@ A returned view may originate only from read-only slice parameters. Local views
 pin all possible backing bindings until their final use. The analysis is deliberately
 conservative about branches, loops, fields of the same root, and ambient contexts.
 """
-from crank_lang.frontend.frontend import BOOL, NUMBERS, VOID, borrowed_type, fallible_view, holds_view, is_slab, Fault, BUFFER_MUTATION_INTRINSICS, TYPE_OPERAND_POSITIONS, BYTEBUF_MUTATION_INTRINSICS, ARENA_INTRINSICS, ALLOCATOR_INTRINSICS
+from crank_lang.frontend.frontend import BOOL, NUMBERS, VOID, borrowed_type, fallible_view, holds_view, is_slab, Fault, BUFFER_MUTATION_INTRINSICS, TYPE_OPERAND_POSITIONS, BYTE_BUILDER_MUTATION_INTRINSICS, ARENA_INTRINSICS, ALLOCATOR_INTRINSICS
 from crank_lang.semantics.arena_provenance import scc_order
 from crank_lang.semantics.liveness import effective_live, expression_children
 from crank_lang.semantics.ownership import owns
@@ -82,7 +82,7 @@ class Origins:
         return self.view_record(ty) or self.view_enum(ty)
 
     def drops_view(self, ty):
-        """Whether destroying a value of type ty runs a Drop body that can read a view."""
+        """Whether destroying a value of type ty runs a Cleanup body that can read a view."""
         if ty not in self.drops:
             found, seen, pending = False, set(), [ty]
             while pending and not found:
@@ -96,9 +96,9 @@ class Origins:
         return self.drops[ty]
 
     def undropped(self, live):
-        """The values among the uses live, and behind them, whose Drop has still to run.
+        """The values among the uses live, and behind them, whose Cleanup has still to run.
         insert_last_use_drops destroys a value after the last statement of its block that
-        retains it, so every path through that statement ends in its Drop."""
+        retains it, so every path through that statement ends in its Cleanup."""
         return effective_live(self.ir, live) & self.guards if self.guards else set()
 
     def live_at(self, node):
@@ -106,12 +106,12 @@ class Origins:
         return live | self.pinned | self.undropped(live) if self.guards else live
 
     def keep_temporary(self, node, roots):
-        """A temporary with such a Drop is destroyed after its whole statement."""
+        """A temporary with such a Cleanup is destroyed after its whole statement."""
         while node.kind in {"member", "index", "slice", "enum_borrow"}: node = node.children[0]
         if node.kind not in {"name", "deref", "static_table"} and self.drops_view(node.attrs["resolved"]): self.kept_temporaries |= roots
 
     def wait(self, node, roots):
-        """A value with such a Drop, made or moved for a call, an operator or a literal, waits there for
+        """A value with such a Cleanup, made or moved for a call, an operator or a literal, waits there for
         the later parts. If one of them leaves through try, the value is destroyed before the defers
         (SPEC "Destruction order" rule 7); a return keeps it until after them, so both are covered."""
         if self.ir_drops and node.kind not in {"name", "member", "index", "slice", "enum_borrow", "deref", "static_table"} and not (
@@ -338,7 +338,7 @@ class Origins:
 
     def allocated_before(self, identity):
         """Whether the calls through this allocator_of local all end before the call or assignment being
-        checked changes anything: its operands make them, as in buffer_push(mut rows, try clone(mut space,
+        checked changes anything: its operands make them, as in buffer.push(mut rows, try clone(mut space,
         row)), in any order of evaluation, and nothing after it uses the local."""
         call, statement = self.calling, self.statement
         if call is None or "body" in statement.attrs: return False
@@ -720,7 +720,7 @@ class Origins:
                 continue
             parameter = function.attrs["params"][index] if function else None
             mutable = (parameter is not None and parameter.attrs["mutable"]) or (
-                name in BUFFER_MUTATION_INTRINSICS | BYTEBUF_MUTATION_INTRINSICS | (ARENA_INTRINSICS - {"arena", "arena_from_address"}) | (ALLOCATOR_INTRINSICS - {"system_allocator"}) | {"bytebuf_with_capacity_in", "bytes_move", "store_le"} and index == 0
+                name in BUFFER_MUTATION_INTRINSICS | BYTE_BUILDER_MUTATION_INTRINSICS | (ARENA_INTRINSICS - {"arena", "arena_from_address"}) | (ALLOCATOR_INTRINSICS - {"system_allocator"}) | {"byte_builder_with_capacity_in", "bytes_move", "store_little_endian"} and index == 0
             )
             actual = argument.children[0] if mutable else argument
             span = argument.attrs.get("subslice_span")
@@ -752,7 +752,7 @@ class Origins:
                 # Slice arguments and builtin inspection keep storage borrowed for
                 # the entire call, including evaluation of later arguments.
                 is_view = parameter is not None and (parameter.attrs["type"].name == "slice" or borrowed_type(parameter.attrs["type"]) or self.view_value(parameter.attrs["type"]) or parameter.attrs.get("readonly"))
-                inspected = not function and name in {"view", "print", "assert_eq", "clone", "allocator_clone", "write_stdout", "write_stderr", "host_path_open", "host_dir_create", "host_dir_change", "host_dir_rename", "host_dir_mode", "host_file_write", "host_dir_open", "host_dir_open_file"}
+                inspected = not function and name in {"view", "print", "assert_equal", "clone", "allocator_clone", "write_stdout", "write_stderr", "host_path_open", "host_dir_create", "host_dir_change", "host_dir_rename", "host_dir_mode", "host_file_write", "host_dir_open", "host_dir_open_file"}
                 if is_view or inspected:
                     if span: span_held.update(roots - held)
                     place = self.node_path(actual) if self.field_argument(actual) else None
@@ -915,7 +915,7 @@ class Origins:
 
     def check_defers(self, start, live=(), undropped=None):
         # live: what the code this exit reaches still uses, beside later defers.
-        # undropped: the values whose Drop runs after the defers of their scope.
+        # undropped: the values whose Cleanup runs after the defers of their scope.
         if undropped is None: undropped = (self.live & self.guards | self.pinned) - self.given
         saved = self.active, self.forced_loans, self.iterations, self.live, self.assigned, self.task_loans
         self.assigned = None  # an exit leaves the statement before it stores

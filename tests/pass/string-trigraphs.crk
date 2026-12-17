@@ -11,7 +11,7 @@ fn ask(n: u64) -> Doubt!u64 {
     return n
 }
 
-test "??= in a test name" { assert_eq(view("??=").len, 3) }
+test "??= in a test name" { assert_equal(view("??=").len, 3) }
 
 fn main() {
     print("??=", "??/", "??(", "??)")

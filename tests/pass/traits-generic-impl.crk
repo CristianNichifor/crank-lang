@@ -2,31 +2,31 @@ import "base:mem"
 
 type Wrapper(comptime T: Type) { value: T }
 type Uid { raw: u32 }
-trait Eq { fn eq(self: ref Self, other: ref Self) -> bool }
+trait Equal { fn equal(self: ref Self, other: ref Self) -> bool }
 trait Verify { fn verify(self: ref Self) -> bool }
-impl Eq for i32 { fn eq(self: ref i32, other: ref i32) -> bool { return self == other } }
-impl Eq for Uid { fn eq(self: ref Uid, other: ref Uid) -> bool { return self.raw == other.raw } }
-impl(comptime T: Type) Eq for Wrapper(T) where T: Eq {
-    fn eq(self: ref Wrapper(T), other: ref Self) -> bool { return Eq.eq(self.value, other.value) }
+impl Equal for i32 { fn equal(self: ref i32, other: ref i32) -> bool { return self == other } }
+impl Equal for Uid { fn equal(self: ref Uid, other: ref Uid) -> bool { return self.raw == other.raw } }
+impl(comptime T: Type) Equal for Wrapper(T) where T: Equal {
+    fn equal(self: ref Wrapper(T), other: ref Self) -> bool { return Equal.equal(self.value, other.value) }
 }
 impl(comptime T: Type) Verify for Buffer(T) {
     fn verify(self: ref Buffer(T)) -> bool { return self.len > 0 }
 }
-fn same(comptime T: Type, a: ref T, b: ref T) -> bool where T: Eq { return Eq.eq(a, b) }
-fn wrapped_same(comptime T: Type, a: ref Wrapper(T), b: ref Wrapper(T)) -> bool where T: Eq { return Eq.eq(a, b) }
+fn same(comptime T: Type, a: ref T, b: ref T) -> bool where T: Equal { return Equal.equal(a, b) }
+fn wrapped_same(comptime T: Type, a: ref Wrapper(T), b: ref Wrapper(T)) -> bool where T: Equal { return Equal.equal(a, b) }
 fn checked(comptime T: Type, a: ref T) -> bool where T: Verify { return Verify.verify(a) }
 fn main() -> mem.Error!void {
     mut heap = system_allocator()
     let a = Wrapper(i32) { value: 4 }
     let b = Wrapper(i32) { value: 5 }
     let c = Wrapper(Uid) { value: Uid { raw: 7 } }
-    print(Eq.eq(a, a))
-    print(Eq.eq(a, b))
-    print(Eq.eq(c, c))
+    print(Equal.equal(a, a))
+    print(Equal.equal(a, b))
+    print(Equal.equal(c, c))
     print(same(a, b))
     print(same(c, c))
     print(wrapped_same(a, a))
-    let rows: Buffer(i32) = try buffer_fill(mut heap, 3, 9)
+    let rows: Buffer(i32) = try buffer.fill(mut heap, 3, 9)
     print(Verify.verify(rows))
     print(checked(rows))
 }

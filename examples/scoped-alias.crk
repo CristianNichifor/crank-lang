@@ -21,15 +21,15 @@ fn adjust(cells: mut Buffer(Cell), calls: mut i32) {
 
 fn scalars() -> Error!i32 {
     mut heap = system_allocator()
-    mut cells = try buffer_reserve(Cell, mut heap, 3)
-    try buffer_push(mut cells, Cell { n: 1, tag: 2 })
-    try buffer_push(mut cells, Cell { n: 10, tag: 3 })
+    mut cells = try buffer.reserve(Cell, mut heap, 3)
+    try buffer.push(mut cells, Cell { n: 1, tag: 2 })
+    try buffer.push(mut cells, Cell { n: 10, tag: 3 })
     mut calls = 0
     adjust(mut cells, mut calls)
-    assert_eq(calls, 1)
-    assert_eq(cells[1].n, 15)
-    assert_eq(cells[1].tag, 9)
-    assert_eq(cells[0].n, 1)
+    assert_equal(calls, 1)
+    assert_equal(cells[1].n, 15)
+    assert_equal(cells[1].tag, 9)
+    assert_equal(cells[0].n, 1)
     return cells[1].n + calls
 }
 
@@ -42,27 +42,27 @@ fn scale(group: mut Group) {
 
 fn nested() -> Error!i32 {
     mut heap = system_allocator()
-    mut group = Group { items: try buffer_reserve(Item, mut heap, 2), total: 0 }
-    try buffer_push(mut group.items, Item { n: 2, bytes: try buffer_fill(mut heap, 2, 1 as u8) })
-    try buffer_push(mut group.items, Item { n: 4, bytes: try buffer_fill(mut heap, 3, 2 as u8) })
+    mut group = Group { items: try buffer.reserve(Item, mut heap, 2), total: 0 }
+    try buffer.push(mut group.items, Item { n: 2, bytes: try buffer.fill(mut heap, 2, 1 as u8) })
+    try buffer.push(mut group.items, Item { n: 4, bytes: try buffer.fill(mut heap, 3, 2 as u8) })
     scale(mut group)
-    assert_eq(live_allocations(), 3)
+    assert_equal(live_allocations(), 3)
     return group.items[1].n + group.items[1].bytes[2] as i32 + group.items[0].bytes[0] as i32
 }
 
 fn rows() -> Error!i32 {
     mut heap = system_allocator()
-    mut items = try buffer_reserve(Item, mut heap, 3)
+    mut items = try buffer.reserve(Item, mut heap, 3)
     mut i: i32 = 0
     while i < 3 {
-        try buffer_push(mut items, Item { n: i, bytes: try buffer_fill(mut heap, 2, 1 as u8) })
+        try buffer.push(mut items, Item { n: i, bytes: try buffer.fill(mut heap, 2, 1 as u8) })
         i += 1
     }
     for mut item in items {
         item.n = item.n + 100
         item.bytes[1] = item.bytes[0] + 6
     }
-    assert_eq(live_allocations(), 4)
+    assert_equal(live_allocations(), 4)
     return items[0].n + items[1].n + items[2].n + items[2].bytes[1] as i32
 }
 
@@ -76,8 +76,8 @@ fn touch(cells: mut Buffer(Cell), total: mut i32) {
 
 fn deferred() -> Error!i32 {
     mut heap = system_allocator()
-    mut cells = try buffer_reserve(Cell, mut heap, 1)
-    try buffer_push(mut cells, Cell { n: 1, tag: 0 })
+    mut cells = try buffer.reserve(Cell, mut heap, 1)
+    try buffer.push(mut cells, Cell { n: 1, tag: 0 })
     mut total = 0
     touch(mut cells, mut total)
     return cells[0].n + total

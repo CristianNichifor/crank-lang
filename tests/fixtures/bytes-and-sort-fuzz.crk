@@ -47,7 +47,7 @@ test "every start and length up to 64 agrees with the byte loop" {
             let part = data[start..start + count]
             mut from: usize = 0
             while from <= count + 1 {
-                for kind in kinds { assert_eq(position(part, kind, from), slow(part, kind, from)) }
+                for kind in kinds { assert_equal(position(part, kind, from), slow(part, kind, from)) }
                 from += 1
             }
             count += 1
@@ -67,11 +67,11 @@ test "parts and separators join to the input" {
         mut at: usize = 0
         for part in parts {
             assert(text[at..at + part.len] == part)
-            assert_eq(slow(part, 2, 0), NONE)
+            assert_equal(slow(part, 2, 0), NONE)
             at += part.len + 1
-            if at <= text.len { assert_eq(text[at - 1], 2) }
+            if at <= text.len { assert_equal(text[at - 1], 2) }
         }
-        assert_eq(at, text.len + 1)
+        assert_equal(at, text.len + 1)
         round += 1
     }
 }
@@ -94,7 +94,7 @@ test "every overlapping move agrees with a copy" {
                 while at < 40 {
                     mut want = at
                     if at >= to and at < to + count { want = at - to + start }
-                    assert_eq(data[at] as usize, want)
+                    assert_equal(data[at] as usize, want)
                     at += 1
                 }
                 to += 1
@@ -107,10 +107,10 @@ test "every overlapping move agrees with a copy" {
 
 fn owned(keys: []u64) -> mem.Error!Buffer(Owned) {
     mut heap = system_allocator()
-    mut items = try buffer_reserve(Owned, mut heap, keys.len)
+    mut items = try buffer.reserve(Owned, mut heap, keys.len)
     for key in keys {
         let digits = [1]u8 { (key % 251) as u8 }
-        try buffer_push(mut items, Owned { data: try clone(mut heap, view(digits)), key: key })
+        try buffer.push(mut items, Owned { data: try clone(mut heap, view(digits)), key: key })
     }
     return move items
 }
@@ -122,8 +122,8 @@ fn check(keys: mut Buffer(u64)) -> mem.Error!void {
     sort.unstable(u64, mut keys)
     mut at: usize = 0
     while at < keys.len {
-        assert_eq(items[at].key, keys[at])
-        assert_eq(items[at].data[0] as u64, keys[at] % 251)
+        assert_equal(items[at].key, keys[at])
+        assert_equal(items[at].data[0] as u64, keys[at] % 251)
         at += 1
     }
 }
@@ -142,7 +142,7 @@ test "owners sort like plain keys" {
         }
         count += 7
     }
-    assert_eq(live_allocations(), 0)
+    assert_equal(live_allocations(), 0)
 }
 
 // Musser's input: each median of three is the second smallest key, so the

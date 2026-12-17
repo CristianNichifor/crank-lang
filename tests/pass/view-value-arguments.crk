@@ -5,7 +5,7 @@ import "base:mem"
 type Rec { text: []u8, end: usize }
 fn rec(text: []u8) -> Rec { return Rec { text, end: text.len } }
 fn grow(xs: mut Buffer(u8)) -> u8 {
-    buffer_grow(mut xs, 100000) catch assert(false)
+    buffer.grow(mut xs, 100000) catch assert(false)
     return 1
 }
 fn first(r: Rec, n: u8) -> u8 { return r.text[0] + n }
@@ -20,8 +20,8 @@ fn poke(a: mut [3]u8) -> u8 {
 
 fn run() -> mem.Error!void {
     mut heap = system_allocator()
-    mut xs = try buffer_fill(mut heap, 3, 'a')
-    mut ys = try buffer_fill(mut heap, 1, 'b')
+    mut xs = try buffer.fill(mut heap, 3, 'a')
+    mut ys = try buffer.fill(mut heap, 1, 'b')
     print(first(rec(view(xs)), grow(mut ys)))
     print(plus(rec(view(xs)).text[0], grow(mut xs)))
     print(plus(first(rec(view(xs)), 0), grow(mut xs)))
@@ -33,5 +33,5 @@ fn run() -> mem.Error!void {
 
 fn main() {
     run() catch |e| { print(e) }
-    assert_eq(live_allocations(), 0)
+    assert_equal(live_allocations(), 0)
 }

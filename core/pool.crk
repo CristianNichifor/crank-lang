@@ -52,8 +52,8 @@ pub type Pool(comptime T: Type) {
 export fn new(comptime T: Type, allocator: mut Allocator) -> mem.Error!Pool(T) {
     return Pool(T) {
         pool_id: identity_token(),
-        items: try buffer_reserve(Item(T), mut allocator, 0),
-        slots: try buffer_reserve(Slot, mut allocator, 0),
+        items: try buffer.reserve(Item(T), mut allocator, 0),
+        slots: try buffer.reserve(Slot, mut allocator, 0),
         free_head: 18446744073709551615,
         count: 0
     }
@@ -77,10 +77,10 @@ export fn insert(comptime T: Type, pool: mut Pool(T), value: T) -> Error!Handle 
         index = pool.free_head
         generation = pool.slots[index].generation
     } else {
-        try buffer_push(mut pool.slots, Slot { dense: item_len, generation, next_free: 18446744073709551615, occupied: true, retired: false })
+        try buffer.push(mut pool.slots, Slot { dense: item_len, generation, next_free: 18446744073709551615, occupied: true, retired: false })
     }
-    buffer_push(mut pool.items, Item(T) { slot: index, value: move value }) catch |_refused| {
-        if !reusing { buffer_truncate(mut pool.slots, index) }
+    buffer.push(mut pool.items, Item(T) { slot: index, value: move value }) catch |_refused| {
+        if !reusing { buffer.truncate(mut pool.slots, index) }
         fail Error.OutOfMemory
     }
     if reusing {
@@ -105,7 +105,7 @@ export fn remove(comptime T: Type, pool: mut Pool(T), handle: Handle) -> Error!T
     if !valid(pool, handle) { fail Error.InvalidHandle }
     let index = handle.slot
     let dense = pool.slots[index].dense
-    let removed = buffer_swap_remove(mut pool.items, dense)
+    let removed = buffer.swap_remove(mut pool.items, dense)
     if dense < pool.items.len {
         let moved_slot = pool.items[dense].slot
         pool.slots[moved_slot].dense = dense
@@ -132,7 +132,7 @@ export fn remove(comptime T: Type, pool: mut Pool(T), handle: Handle) -> Error!T
 export fn replace(comptime T: Type, pool: mut Pool(T), handle: Handle, value: T) -> Error!T {
     if !valid(pool, handle) { fail Error.InvalidHandle }
     let dense = pool.slots[handle.slot].dense
-    let old = buffer_replace(mut pool.items, dense,
+    let old = buffer.replace(mut pool.items, dense,
         Item(T) { slot: handle.slot, value: move value })
     let Item(T) { slot: discarded_slot, value: previous } = move old
     return move previous

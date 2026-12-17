@@ -7,7 +7,7 @@ Clang Wasm and Direct Wasm: 1,084/1,084 checks, 108 sanitizer fixtures and 564
 differential entry comparisons across 143 supported fixtures.
 
 The current working implementation also supports finite nested owning elements
-and explicit arena-backed Text, List, Map, Set and ByteBuf. The combined
+and explicit arena-backed Text, List, Map, Set and ByteBuilder. The combined
 integration gate passed 1,108/1,108 checks, 112 sanitizer fixtures and 580
 differential entry comparisons across 147 supported fixtures, with none
 unsupported. See [arena collections](arena-collections.md).
@@ -19,7 +19,7 @@ It adds no implicit allocator selection or capability-bundle syntax.
   with one block of the system allocator `heap`. Bind it immediately through `try` to a local. Zero gives `InvalidArenaSize` (`invalid arena size`);
   allocation failure, requests above 64 MiB or exhausted arena slots give
   `OutOfMemory` (`allocation failed`).
-- `buffer_reserve(T, mut arena, capacity: usize) -> mem.Error!Buffer(T)` reserves storage
+- `buffer.reserve(T, mut arena, capacity: usize) -> mem.Error!Buffer(T)` reserves storage
   for a supported finite storage element type, including nested owners. The
   initialized prefix starts empty. Existing
   buffer push/pop/replace/swap-remove operations apply. Growth allocates within

@@ -82,11 +82,11 @@ class TextInternTests(unittest.TestCase):
                     let symbols = text_intern.count(t)
                     let bytes = text_intern.byte_count(t)
                     if !added(mut t, name) {
-                        assert_eq(text_intern.count(t), symbols)
-                        assert_eq(text_intern.byte_count(t), bytes)
+                        assert_equal(text_intern.count(t), symbols)
+                        assert_equal(text_intern.byte_count(t), bytes)
                     }
-                    assert_eq((try text_intern.intern(mut t, name)) as usize, symbols)
-                    assert_eq(text_intern.byte_count(t), bytes + 3)
+                    assert_equal((try text_intern.intern(mut t, name)) as usize, symbols)
+                    assert_equal(text_intern.byte_count(t), bytes + 3)
                     i += 1
                 }
                 i = 0
@@ -98,10 +98,10 @@ class TextInternTests(unittest.TestCase):
             }
             export extern "C" fn probe() -> i32 { return work() catch -1 }
             fn main() {}
-        ''', 6, {'buffer_push', 'buffer_append'}, 18)
+        ''', 6, {'buffer.push', 'buffer.append'}, 18)
 
     def test_refused_index_growth_takes_the_symbol_back(self):
-        # new fills the eight slots with the first buffer_extend; the fifth and
+        # new fills the eight slots with the first buffer.extend; the fifth and
         # the ninth symbol each double the index with the next one.
         self.refusing('''
             import "core:text_intern"
@@ -124,19 +124,19 @@ class TextInternTests(unittest.TestCase):
                     let bytes = text_intern.byte_count(t)
                     if !added(mut t, name) {
                         refused += 1
-                        assert_eq(text_intern.count(t), symbols)
-                        assert_eq(text_intern.byte_count(t), bytes)
+                        assert_equal(text_intern.count(t), symbols)
+                        assert_equal(text_intern.byte_count(t), bytes)
                         assert(!found(mut t, name))
                     }
-                    assert_eq((try text_intern.intern(mut t, name)) as usize, symbols)
-                    assert_eq(text_intern.byte_count(t), bytes + 3)
+                    assert_equal((try text_intern.intern(mut t, name)) as usize, symbols)
+                    assert_equal(text_intern.byte_count(t), bytes + 3)
                     i += 1
                 }
-                assert_eq(refused, 1)
+                assert_equal(refused, 1)
                 i = 0
                 while i < 10 {
                     let name = [3]u8 { 110, 48 + i, 33 }
-                    assert_eq(try text_intern.find(mut t, name), i as u32)
+                    assert_equal(try text_intern.find(mut t, name), i as u32)
                     assert(text_intern.symbol_bytes(t, i as u32) == name)
                     i += 1
                 }
@@ -144,7 +144,7 @@ class TextInternTests(unittest.TestCase):
             }
             export extern "C" fn probe() -> i32 { return work() catch -1 }
             fn main() {}
-        ''', 10, {'buffer_extend'}, 3, first=2)
+        ''', 10, {'buffer.extend'}, 3, first=2)
 
     def test_ids_are_dense_stable_and_survive_growth(self):
         self.compare(f'''
@@ -165,17 +165,17 @@ class TextInternTests(unittest.TestCase):
                     }}
                     round += 1
                 }}
-                assert_eq(text_intern.count(t),100)
-                assert_eq(text_intern.byte_count(t),300)
-                assert_eq(try text_intern.find(mut t,{lit('n42')}),42 as u32)
-                assert_eq(try text_intern.intern(mut t,{lit('n99')}),99 as u32)
+                assert_equal(text_intern.count(t),100)
+                assert_equal(text_intern.byte_count(t),300)
+                assert_equal(try text_intern.find(mut t,{lit('n42')}),42 as u32)
+                assert_equal(try text_intern.intern(mut t,{lit('n99')}),99 as u32)
                 let view=text_intern.symbol_bytes(t,57)
-                assert_eq(view.len,3)
-                assert_eq(view[2],55 as u8)
-                assert_eq(view[1],53 as u8)
+                assert_equal(view.len,3)
+                assert_equal(view[2],55 as u8)
+                assert_equal(view[1],53 as u8)
                 return total as i32
             }}
-            export extern "C" fn probe()->i32 {{let n=work() catch -1 assert_eq(live_allocations(),0) return n}}
+            export extern "C" fn probe()->i32 {{let n=work() catch -1 assert_equal(live_allocations(),0) return n}}
         ''', 2 * sum(range(100)))
 
     def test_empty_name_unknown_lookup_and_invalid_utf8(self):
@@ -190,14 +190,14 @@ class TextInternTests(unittest.TestCase):
                 mut t=try text_intern.new(mut space,4,16)
                 let empty=try text_intern.intern(mut t,[0]u8{{}})
                 let a=try text_intern.intern(mut t,{lit('a')})
-                assert_eq(try text_intern.intern(mut t,[0]u8{{}}),empty)
-                assert_eq(text_intern.find(mut t,{lit('b')}),missing())
+                assert_equal(try text_intern.intern(mut t,[0]u8{{}}),empty)
+                assert_equal(text_intern.find(mut t,{lit('b')}),missing())
                 let bad=text_intern.intern(mut t,[2]u8{{195,40}}) catch 7 as u32
-                assert_eq(bad,7 as u32)
-                assert_eq(text_intern.count(t),2)
+                assert_equal(bad,7 as u32)
+                assert_equal(text_intern.count(t),2)
                 return (empty*10+a) as i32
             }}
-            export extern "C" fn probe()->i32 {{let n=work() catch -1 assert_eq(live_allocations(),0) return n}}
+            export extern "C" fn probe()->i32 {{let n=work() catch -1 assert_equal(live_allocations(),0) return n}}
         ''', 1)
 
     def test_builder_appends_in_its_domain_and_validates(self):
@@ -217,15 +217,15 @@ class TextInternTests(unittest.TestCase):
                 try text_builder.push_u64(mut b,0)
                 let text=try text_builder.finish(move b)
                 let view=core_text.as_bytes(text)
-                assert_eq(view.len,9)
-                assert_eq(view[3],57 as u8)
-                assert_eq(view[8],48 as u8)
+                assert_equal(view.len,9)
+                assert_equal(view[3],57 as u8)
+                assert_equal(view[8],48 as u8)
                 mut bad=try text_builder.new(mut space,1)
                 try text_builder.push_byte(mut bad,255 as u8)
                 return take(move bad) catch 2
             }}
             fn take(b: text_builder.TextBuilder)->Error!i32 {{let t=try text_builder.finish(move b) return 1}}
-            export extern "C" fn probe()->i32 {{let n=work() catch -1 assert_eq(live_allocations(),0) return n}}
+            export extern "C" fn probe()->i32 {{let n=work() catch -1 assert_equal(live_allocations(),0) return n}}
         ''', 2)
 
 

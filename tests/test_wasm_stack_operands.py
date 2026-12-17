@@ -223,11 +223,11 @@ class StackOperandTests(unittest.TestCase):
             for byte in bytes { total += byte as i32 }
             return total
         }
-        fn filled(count: usize, value: u8) -> Error!Buffer(u8) { mut heap = system_allocator() return try buffer_fill(mut heap, count, value) }
+        fn filled(count: usize, value: u8) -> Error!Buffer(u8) { mut heap = system_allocator() return try buffer.fill(mut heap, count, value) }
         fn length(bytes: Buffer(u8), extra: i32) -> i32 { return (bytes.len as i32) * 10 + extra }
         fn measure(fail_second: bool) -> Error!i32 {
             mut heap = system_allocator()
-            mut first = try buffer_fill(mut heap, 3, 2 as u8)
+            mut first = try buffer.fill(mut heap, 3, 2 as u8)
             if fail_second { return three(sum(view(first)), try fails(), 1) }
             let value = three(sum(view(first)), length(try filled(4, 1 as u8), 2), sum(view(first)))
             return value + length(move first, 5)

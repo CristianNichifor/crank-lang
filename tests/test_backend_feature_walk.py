@@ -61,7 +61,7 @@ class BackendFeatureWalkTests(unittest.TestCase):
         expected = {
             "arena", "arena_from_slice", "arena_reserve", "arena_remaining",
             "arena_reset", "system_allocator", "allocator_reserve",
-            "allocator_bytebuf_with_capacity",
+            "allocator_byte_builder_with_capacity",
         }
         for name in sorted(expected):
             with self.subTest(name=name):
@@ -78,12 +78,12 @@ class BackendFeatureWalkTests(unittest.TestCase):
                 self.assertFalse(uses_arena(ir))
 
 
-NAMES_ERROR = '''import "base:drop"
+NAMES_ERROR = '''import "base:cleanup"
 import "core:io"
 error Error { include io.Error, Late = "late" }
 type Job { id: i32 }
-impl drop.Drop for Job {
-    fn drop(self: mut Self) { closed(self.id) }
+impl cleanup.Cleanup for Job {
+    fn cleanup(self: mut Self) { closed(self.id) }
 }
 fn closed(id: i32) { print("closed", id) }
 fn twice(n: i32) -> i32 { return n * 2 }
@@ -105,7 +105,7 @@ fn size(input: ref core_host.Stream) -> Error!usize {
     return data.len
 }
 fn reserved(space: mut Allocator) -> usize {
-    let data = buffer_reserve(u8, mut space, 4) catch return 0
+    let data = buffer.reserve(u8, mut space, 4) catch return 0
     return data.len
 }
 fn tried(n: i32) -> Error!i32 {
@@ -129,7 +129,7 @@ class ReachedRuntimeTests(unittest.TestCase):
     def test_naming_an_error_keeps_the_plain_runtime(self):
         for root in ('fn main() { print(work(1) catch 0) }\n',
                      'export extern "C" fn job_run() -> i32 { return work(1) catch 0 }\n',
-                     'test "work" { assert_eq(try work(1), 2) }\n'):
+                     'test "work" { assert_equal(try work(1), 2) }\n'):
             for backend in self.backends(NAMES_ERROR + root):
                 with self.subTest(root=root, backend=type(backend).__name__):
                     self.assertFalse(backend.arena_enabled)
@@ -195,10 +195,10 @@ class ReachedRuntimeTests(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("clang") and shutil.which("node"), "needs clang and node")
     def test_dropped_functions_change_no_result(self):
-        # A Drop body, a function value and the float formatter have no call in the source.
+        # A Cleanup body, a function value and the float formatter have no call in the source.
         source = NAMES_ERROR + '''test "same" {
-    assert_eq(try work(2), 4)
-    assert_eq(work(3) catch -1, -1)
+    assert_equal(try work(2), 4)
+    assert_equal(work(3) catch -1, -1)
     print(1.5, 0.1 as f32)
 }
 '''
@@ -228,7 +228,7 @@ fn main() { twice(said, 7) }
     "task entry": ARENA + SAID + '''fn main() -> Failure!void {
     try task_scope tasks = task.scope(task.sequential(), task.Policy.fail_fast) {
         let a = try spawn tasks, said(7)
-        assert_eq(try task.join(move a), 7)
+        assert_equal(try task.join(move a), 7)
     }
 }
 ''',
@@ -251,8 +251,8 @@ impl Speak for Loud { fn speak(self: ref Self) -> i32 { return said(self.n) } }
 fn ask(comptime T: Type, one: ref T) -> i32 where T: Speak { return Speak.speak(one) }
 fn main() { let loud = Loud { n: 7 } ask(ref loud) }
 ''',
-    "drop body": 'import "base:drop"\n' + SAID + '''type Job { id: i32 }
-impl drop.Drop for Job { fn drop(self: mut Self) { said(self.id) } }
+    "drop body": 'import "base:cleanup"\n' + SAID + '''type Job { id: i32 }
+impl cleanup.Cleanup for Job { fn cleanup(self: mut Self) { said(self.id) } }
 fn main() { let job = Job { id: 7 } }
 ''',
 }
@@ -301,7 +301,7 @@ class DirectModuleTests(unittest.TestCase):
 
     def test_exports_and_tests_are_entries(self):
         self.check(SAID + 'export extern "C" fn say_it(n: i32) -> i32 { return said(n) }\n')
-        self.check(SAID + 'test "says" { assert_eq(said(7), 7) }\n')
+        self.check(SAID + 'test "says" { assert_equal(said(7), 7) }\n')
 
     @unittest.skipUnless(shutil.which("node"), "needs node")
     def test_each_way_runs(self):
@@ -325,7 +325,7 @@ fn main(host: core_host.Host) -> i32 {
     def test_wasi_asks_only_for_the_file_calls_that_are_reached(self):
         source = '''import "core:fs"
 import "core:host" as core_host
-fn size(anywhere: ref core_host.AnywhereCap) -> usize {
+fn size(anywhere: ref core_host.AnywhereAccess) -> usize {
     mut space = system_allocator()
     let data = fs.read_path(anywhere, mut space, "x") catch return 0
     return data.len

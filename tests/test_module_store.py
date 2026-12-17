@@ -24,13 +24,13 @@ PROJECT = {
         ("return a }", "return b }"), ("return x }", "print(x) return x }"), ("SIZE: usize = 3", "SIZE: usize = 4"),
         ("type Name = i32", "type Name = i64"), ("b: i32 }", "b: i32, c: i32 }"), ("u8, mut heap, 4)", "u8, mut space, 4)"),
         ("impl Show for Pair { fn show(self: ref Pair) -> i32 { return self.a } }", ""), ("pub fn note", "fn note"),
-        ("return value }", "let held: T = value return held }"), ("impl Show", "impl drop.Drop for Pair { fn drop(self: mut Pair) { } }\nimpl Show"), ("{ return a == b }", "{ print(1) return a == b }"), ("x: i32) -> i32", "x: i64) -> i64"),
+        ("return value }", "let held: T = value return held }"), ("impl Show", "impl cleanup.Cleanup for Pair { fn cleanup(self: mut Pair) { } }\nimpl Show"), ("{ return a == b }", "{ print(1) return a == b }"), ("x: i32) -> i32", "x: i64) -> i64"),
     ],
     "middle.crk": ["", "// b comment\n", ("return pick(a, b) }", "return pick(b, a) }"), ("import deep.{Name}", ""), ("sum(p: Pair)", "sum(p: ref Pair)")],
     "main.crk": ["", "// c comment\n", ("total: i32 = 1", "total: i32 = 2"), ("choose(a, own[0..])", "choose(own[0..], a)"), ("{ return note(1) }", "{ return 1 }")],
 }
 DEEP = '''import "base:mem"
-import "base:drop"
+import "base:cleanup"
 pub const SIZE: usize = 3
 pub type Name = i32
 pub type Pair { a: i32, b: i32 }
@@ -40,7 +40,7 @@ impl Show for Pair { fn show(self: ref Pair) -> i32 { return self.a } }
 pub fn pick(a: []u8, b: []u8) -> []u8 { return a }
 pub fn note(x: i32) -> i32 { return x }
 pub fn same(comptime T: Type, value: T) -> T { return value }
-pub fn made(space: mut Arena) -> mem.Error!Buffer(u8) { mut heap = system_allocator() return buffer_reserve(u8, mut heap, 4) }
+pub fn made(space: mut Arena) -> mem.Error!Buffer(u8) { mut heap = system_allocator() return buffer.reserve(u8, mut heap, 4) }
 pub fn hashed(x: i32) -> u64 { return 7 as u64 }
 pub fn agrees(a: i32, b: i32) -> bool { return a == b }
 '''
@@ -153,11 +153,11 @@ class ModuleStoreTests(unittest.TestCase):
     def test_warnings_stay_with_their_place(self):
         # The copy for Loud is made by main.crk, and its warning stands in deep.crk.
         self.write("deep.crk", 'pub fn held(comptime T: Type, value: T) { let kept = move value }\npub fn plain() { unsafe { print(2) } }\n')
-        self.write("middle.crk", 'import "base:drop"\npub type Loud { n: i32 }\nimpl drop.Drop for Loud { fn drop(self: mut Self) { print(self.n) } }\n')
+        self.write("middle.crk", 'import "base:cleanup"\npub type Loud { n: i32 }\nimpl cleanup.Cleanup for Loud { fn cleanup(self: mut Self) { print(self.n) } }\n')
         main = ('import deep.{held, plain}\nimport middle.{Loud}\nfn main() {\n    let first = Loud { n: 1 }\n    unsafe { print(1) }\n'
                 '    held(Loud, Loud { n: 2 })\n    plain()\n}\n')
         self.write("main.crk", main)
-        self.assertEqual(self.check()[-3:], ["drop", "middle", "main"])
+        self.assertEqual(self.check()[-3:], ["cleanup", "middle", "main"])
         places = [(Path(d.token.file).name, d.token.line, d.code) for d in self.store.check().warnings]
         self.assertEqual(places, [("deep.crk", 1, "W330"), ("deep.crk", 2, "W370"), ("main.crk", 4, "W330"), ("main.crk", 5, "W370")])
         self.assertEqual(self.check(), [])
@@ -239,12 +239,12 @@ class ModuleStoreTests(unittest.TestCase):
     def spawning(self, second="right", made="mut space = try arena(mut heap, 64)", of="space"):
         """main lends two buffers to a function of both.crk, which gives each to a task."""
         self.write("both.crk", "import \"base:mem\"\npub error Error { include task.Error, include mem.Error, include mem.ArenaError }\n"
-                   "fn add(bytes: mut Buffer(u8)) -> mem.Error!void { try buffer_grow(mut bytes, 100) }\n"
+                   "fn add(bytes: mut Buffer(u8)) -> mem.Error!void { try buffer.grow(mut bytes, 100) }\n"
                    "pub fn both(left: mut Buffer(u8), right: mut Buffer(u8)) -> Error!void {\n"
                    "    try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {\n"
                    f"        let a = try spawn tasks, add(mut left)\n        let b = try spawn tasks, add(mut {second})\n    }}\n}}\n")
         self.write("main.crk", "import both.{Error, both}\nfn main() -> Error!void {\n    mut heap = system_allocator()\n"
-                   f"    {made}\n    mut left = try buffer_reserve(u8, mut {of}, 4)\n    mut right = try buffer_reserve(u8, mut {of}, 4)\n    try both(mut left, mut right)\n}}\n")
+                   f"    {made}\n    mut left = try buffer.reserve(u8, mut {of}, 4)\n    mut right = try buffer.reserve(u8, mut {of}, 4)\n    try both(mut left, mut right)\n}}\n")
         return self.store.check()
 
     def test_tasks_need_no_whole_program(self):

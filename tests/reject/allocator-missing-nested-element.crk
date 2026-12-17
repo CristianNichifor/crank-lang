@@ -2,6 +2,6 @@
 import "base:mem"
 
 fn main() -> mem.Error!void {
-    let rows = try buffer_reserve(Buffer(u8), 2)
+    let rows = try buffer.reserve(Buffer(u8), 2)
     print(rows.len)
 }

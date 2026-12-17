@@ -41,17 +41,17 @@ class ExpectedTrapSyntaxTests(unittest.TestCase):
     def codes(self, source):
         return [d.code for d in compile_source(source)[3]]
 
-    def test_only_portable_codes_are_accepted(self):
-        for code in ("R404", "R001", "R099", "E101", "nothing", "", "4"):
+    def test_only_portable_trap_names_are_accepted(self):
+        for code in ("R404", "R001", "R099", "R004", "E101", "nothing", "", "4"):
             with self.subTest(code=code):
                 self.assertEqual(self.codes(f'test "t" traps {code} {{ assert(true) }}\nfn main() {{}}'), ["E717"])
-        self.assertEqual(self.codes('test "t" traps R004 { assert(true) }\nfn main() {}'), [])
+        self.assertEqual(self.codes('test "t" traps index_out_of_bounds { assert(true) }\nfn main() {}'), [])
 
     def test_traps_is_not_reserved(self):
         self.assertEqual(self.codes('fn main() { let traps = 1 print(traps) }'), [])
 
     def test_formatter_keeps_the_clause(self):
-        self.assertEqual(format_source('test "t"   traps  R004{assert(true)}\n'), 'test "t" traps R004 {assert(true)}\n')
+        self.assertEqual(format_source('test "t"   traps  index_out_of_bounds{assert(true)}\n'), 'test "t" traps index_out_of_bounds {assert(true)}\n')
 
 
 class InterpreterRunnerTests(unittest.TestCase):
@@ -101,7 +101,7 @@ class CompiledRunnerTests(unittest.TestCase):
     def test_expected_traps_pass_on_four_backends(self):
         status, out, err = crank_test("--backend", "all", TRAPS)
         self.assertEqual(status, 0, out + err)
-        self.assertEqual(out.count("8/8 tests passed"), 4, out)
+        self.assertEqual(out.count("9/9 tests passed"), 4, out)
         self.assertEqual(out.count("before the trap"), 4, out)
         self.assertNotIn("FAIL", out)
 
@@ -117,9 +117,9 @@ class CompiledRunnerTests(unittest.TestCase):
                 self.assertIn(f"PASS {label}last passes", out)
                 for position, name, reason in (
                         ("9:1", "plain trap", f"{FAILURES}:4:18: error[R004]: Index"),
-                        ("11:1", "plain assertion", f"{FAILURES}:13:14: error[R010]: Assertion failed"),
+                        ("11:1", "plain assertion", f"{FAILURES}:13:17: error[R010]: Assertion failed"),
                         ("16:1", "no trap", "expected trap R004, but the test finished without a trap"),
-                        ("18:1", "other trap", f"expected trap R004, got {FAILURES}:18:41: error[R010]: Assertion")):
+                        ("18:1", "other trap", f"expected trap R004, got {FAILURES}:18:59: error[R010]: Assertion")):
                     self.assertIn(f"  {FAILURES}:{position}: {name} [{backend}]: {reason}", listed)
 
     def test_a_failed_try_names_its_error_and_line(self):
@@ -143,12 +143,12 @@ class CompiledRunnerTests(unittest.TestCase):
 
     def test_try_changes_only_the_test_that_uses_it(self):
         plain = ('error Error { Failed }\n\nfn value() -> Error!i32 { return 1 }\nfn main() { print(value() catch 2) }\n'
-                 'test "plain" { assert_eq(value() catch 2, 1) }\n')
+                 'test "plain" { assert_equal(value() catch 2, 1) }\n')
         program = checked_source(plain)
         self.assertEqual([t.value for t in program.tests], ["__test_0"])
         self.assertEqual(program.tests[0].attrs["return"].name, "void")
         self.assertFalse([name for name in program.functions if "failed" in name or "body" in name])
-        both = checked_source(plain + 'test "try" { assert_eq(try value(), 1) }\n')
+        both = checked_source(plain + 'test "try" { assert_equal(try value(), 1) }\n')
         self.assertEqual(sorted(set(both.functions) - set(program.functions)), 
                          ["__error_name_Error", "__test_1", "__test_1_body", "__test_failed_Error"])
         shown = [re.sub(r"'[^']*main.crk'", "", str(p.functions["__test_0"].dump())) for p in (program, both)]
@@ -160,7 +160,7 @@ class CompiledRunnerTests(unittest.TestCase):
                 status, out, err = crank_test("--backend", backend, "--filter", "overflow", TRAPS)
                 self.assertEqual(status, 0, err)
                 self.assertEqual(out.splitlines(), [
-                    "selected 2 of 8 tests matching 'overflow'", f"PASS [{backend}] overflow",
+                    "selected 2 of 9 tests matching 'overflow'", f"PASS [{backend}] overflow",
                     f"PASS [{backend}] stack overflow", f"[{backend}] 2/2 tests passed"])
 
     def outcomes(self, text, timeout):
@@ -239,19 +239,19 @@ test "kept" { mut heap = system_allocator() let a = Kept { data: try buffer(u8, 
 test "lost" { let a = try lost() print("heard") }
 test "lost in a container" {
     mut heap = system_allocator()
-    mut rows = try buffer_reserve(Lost, mut heap, 2)
-    try buffer_push(mut rows, try lost())
-    try buffer_push(mut rows, try lost())
+    mut rows = try buffer.reserve(Lost, mut heap, 2)
+    try buffer.push(mut rows, try lost())
+    try buffer.push(mut rows, try lost())
 }
 test "lost in an arena" {
     mut system_heap = system_allocator()
     mut space = try arena(mut system_heap, 256)
-    let carve = try buffer_reserve(u8, mut space, 8)
+    let carve = try buffer.reserve(u8, mut space, 8)
     let a = try lost()
-    assert_eq(carve.len, 0)
+    assert_equal(carve.len, 0)
 }
 test "lost before an error" { let a = try lost() try refused() }
-test "lost before a trap" traps R010 { let a = try lost() assert(a.data.len == 0) }
+test "lost before a trap" traps assertion_failed { let a = try lost() assert(a.data.len == 0) }
 test "kept again" { mut heap = system_allocator() let a = Kept { data: try buffer(u8, mut heap, 8) } }
 fn main() {}
 '''
@@ -402,7 +402,7 @@ class LeakTests(unittest.TestCase):
             self.assertEqual(made.returncode, 0, made.stderr)
             source = folder / "main.crk"
             source.write_text('extern "C" fn keep_bytes(n: i32) -> i32;\ntype Lost { data: Buffer(u8) }\n'
-                              'test "c keeps" { mut heap = system_allocator() let data = try buffer(u8, mut heap, 4) unsafe { assert_eq(keep_bytes(64), 1) } }\n'
+                              'test "c keeps" { mut heap = system_allocator() let data = try buffer(u8, mut heap, 4) unsafe { assert_equal(keep_bytes(64), 1) } }\n'
                               'fn main() {}\n')
             ir = checked(source)
             _, manifest = build(ir, folder / "out", target="native", foreign_objects=[folder / "keep.o"])

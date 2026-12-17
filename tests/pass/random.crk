@@ -15,10 +15,10 @@ test "the same seed gives the same sequence" {
 test "below is in range and matches the reference" {
     mut rng = random.from_seed(42)
     let expected = [10]u64 { 0, 2, 4, 5, 5, 4, 4, 5, 4, 3 }
-    for want in expected { assert_eq(random.below(mut rng, 6), want) }
+    for want in expected { assert_equal(random.below(mut rng, 6), want) }
     mut wide = random.from_seed(9)
     for _ in 0..1000 { assert(random.below(mut wide, 1000003) < 1000003) }
-    assert_eq(random.below(mut wide, 1), 0)
+    assert_equal(random.below(mut wide, 1), 0)
 }
 
 test "next_f64 is in [0, 1)" {
@@ -35,7 +35,7 @@ test "shuffle permutes a mut slice" {
     mut items = [8]i32 { 0, 1, 2, 3, 4, 5, 6, 7 }
     random.shuffle(i32, mut rng, mut items)
     let expected = [8]i32 { 4, 7, 0, 2, 1, 6, 3, 5 }
-    for i in 0..8 { assert_eq(items[i], expected[i]) }
+    for i in 0..8 { assert_equal(items[i], expected[i]) }
     mut empty = [0]i32 {}
     random.shuffle(i32, mut rng, mut empty)
 }

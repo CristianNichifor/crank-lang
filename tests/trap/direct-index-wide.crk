@@ -2,5 +2,5 @@
 fn main() {
     let a = [2]i32 {1, 2}
     let index: usize = 4294967296
-    assert_eq(a[index], 0)
+    assert_equal(a[index], 0)
 }

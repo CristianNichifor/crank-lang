@@ -17,7 +17,7 @@ several rules.
 | Order of evaluation, `defer`, cleanup | "Evaluation and cleanup" | E172 E715 | |
 | Destruction order | "Destruction order" (under "Evaluation and cleanup") | E172 E715 | |
 | Values that must be consumed | "Values that must be consumed" | E160 E331 E334 | |
-| `Drop` cannot fail | "Infallible destruction" | E122 E330 E332 E333 | |
+| `Cleanup` cannot fail | "Infallible destruction" | E122 E330 E332 E333 | |
 | Enum payloads and matches | "Enums and exhaustive matching" | E171 E172 E190 E193 E700 to E704 E713 E715 E752 to E754 | |
 | Checks a release build may remove | "Proven check elision" | E240 to E243 E325, R004 R010 | findings 6 to 8 of the internal review |
 | Allocation and capabilities | "Errors, capabilities, and allocation", "Host capability tokens" | E141 E143 E144 E160 E204 E206 E316 E325 E331 E401 | [allocator authority](../reference/allocator-authority.md) |

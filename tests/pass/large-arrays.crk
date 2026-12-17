@@ -92,5 +92,5 @@ test "a large array is filled, copied and compared" {
     assert(a == b)
     b[511] = 5
     assert(a != b)
-    assert_eq(sum(b), 2049)
+    assert_equal(sum(b), 2049)
 }

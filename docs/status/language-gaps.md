@@ -81,7 +81,7 @@ overloading; the last is decision D1-1 in docs/design/design-order.md section 5)
 
 | Gap | Today | Design | Priority |
 | --- | --- | --- | --- |
-| Type parameters have no bounds; type-dependent operations are checked only after substitution | Addressed by #85 (SPEC.md:1478 Static traits: `trait`, `impl`, `where T: Ord`); `core.sort` (#128) is the first library written on a bound (`core/sort.crk`, `where T: Ord`), which meets the generic-sort entry condition | `docs/design-traits` section 2; `feat/traits-1`, `feat/traits-2` | E3 (met for sort) |
+| Type parameters have no bounds; type-dependent operations are checked only after substitution | Addressed by #85 (SPEC.md:1478 Static traits: `trait`, `impl`, `where T: Ordered`); `core.sort` (#128) is the first library written on a bound (`core/sort.crk`, `where T: Ordered`), which meets the generic-sort entry condition | `docs/design-traits` section 2; `feat/traits-1`, `feat/traits-2` | E3 (met for sort) |
 | Function values and closures: dynamic dispatch and trait-object calls remain | Function values, non-escaping closures and escaping `own fn` closures built with `closure_in` landed in #121 (SPEC.md:1111-1230, docs/design/closures-design.md) | `docs/design-traits` section 3; `feat/closures-s1b`, `feat/closures-env-ptr` (merged by #121) | X3 (met for function values) |
 | No dynamic dispatch | same | `docs/design-traits` (`dyn`, lock 3) | L |
 | No limit on the number of specializations | Only a chain of copies without end is refused, E183 (SPEC.md "Copies without end"; `tests/test_endless_copies.py`) | `docs/design/generics-design.md` G5.2-G5.3 | met |
@@ -146,7 +146,7 @@ overloading; the last is decision D1-1 in docs/design/design-order.md section 5)
 | --- | --- | --- | --- |
 | Wrapping, saturating and checked arithmetic exist | `int.wrapping_*`, `int.saturating_*`, `int.checked_*` for every width (#178; SPEC.md "Integer functions") | `docs/design/small-integers-design.md` | met |
 | Bit intrinsics exist | counts, rotates and `int.byte_swap` (#178; SPEC.md "Integer functions"), reads and writes of 16 to 64 bits in `core:bytes` | `docs/design/small-integers-design.md` | met |
-| No 128-bit integers, no SIMD; atomics exist single-threaded | `base:atomic` (`base/atomic.crk`: `Cell(T)`, `Order` with acquire, release and acq_rel needing `unsafe`, E763-E764) merged by #122; native lowers to `__atomic` builtins. 128-bit and SIMD still absent from `NUMBERS` (`crank_lang/frontend/frontend.py:248`) | `docs/design/atomics-design.md`; `feat/atomics-s1`, `feat/atomics-s2` (merged by #122); numerics for the rest | L (SIMD: Q4) |
+| No 128-bit integers, no SIMD; atomics exist single-threaded | `base:atomic` (`base/atomic.crk`: `AtomicCell(T)`, `MemoryOrder` with acquire, release and acquire_release needing `unsafe`, E763-E764) merged by #122; native lowers to `__atomic` builtins. 128-bit and SIMD still absent from `NUMBERS` (`crank_lang/frontend/frontend.py:248`) | `docs/design/atomics-design.md`; `feat/atomics-s1`, `feat/atomics-s2` (merged by #122); numerics for the rest | L (SIMD: Q4) |
 | Float maths library (beyond IEEE operators); float formatting exists | Float printing: `core.format_float` (#121). nbody uses a `sqrt` domain check and float facts (#128: `crank_lang/ir/float_facts.py`). No wider maths library | `docs/design/numerics-design.md`, `docs/design/text-format-design.md` | X3 (formatting met) |
 | Shifts are checked multiplications | SPEC.md:567-568; `int.wrapping_shift_left` exists in `crank_lang/frontend/frontend.py` | `docs/design/numerics-design.md` | L |
 
@@ -189,7 +189,7 @@ overloading; the last is decision D1-1 in docs/design/design-order.md section 5)
 | Gap | Today | Design | Priority |
 | --- | --- | --- | --- |
 | `test "name" { }` blocks exist with `crank test --backend all` | SPEC.md:31; crank.py:203-209. #130 added test blocks to every `tests/pass` fixture and `crank` now reports `no tests: <file> declares no test blocks` instead of 0/0 (`crank.py:100-101`) | exists | not a gap |
-| Test selection and expected-trap tests exist | `crank test --filter TEXT` and `test "name" traps R004 { }` on four backends (SPEC.md "Tests"; E717; `crank_lang/tooling/run_tests.py`, `tests/test_test_runner.py`) | 4.8 rules 1-2 | met |
+| Test selection and expected-trap tests exist | `crank test --filter TEXT` and `test "name" traps index_out_of_bounds { }` on four backends (SPEC.md "Tests"; E717; `crank_lang/tooling/run_tests.py`, `tests/test_test_runner.py`) | 4.8 rules 1-2 | met |
 | No per-test allocator; the only capability a test receives is `(host: Host)`. The leak check exists: a test that ends with more live allocations than it began with fails on four backends (SPEC.md "Tests") | SPEC.md "Host capability tokens" | 4.8 rule 3 | X3 |
 | No fuzzing or benchmarks for user code | `tools/checks/fuzz_differential.py` fuzzes the compiler, not user programs (tools/checks/fuzz_differential.py:1-9) | **NONE** (4.8) | R |
 | Line and branch coverage exist on the interpreter; none on the compiled backends | `crank test --coverage` (SPEC.md "Tests"; `crank_lang/tooling/coverage.py`, `tests/test_test_coverage.py`) | 4.8 rule 7 | L || Doc tests exist | `crank test PATH --docs` runs the `crk test` examples of documents and `///` comments on the interpreter (SPEC.md "Tests"; `crank_lang/tooling/doc_tests.py`, `tests/test_doc_tests.py`) | 4.8 rule 8 | met || Interpreter step budget is the only runaway guard | R001 (crank_lang/interpreter/runtime.py:225); `--steps` (crank.py:207) | **NONE** (4.8: per-test budget) | X3 |
@@ -225,7 +225,7 @@ make each link of such a chain a compile error or an explicit capability.
 | --- | --- | --- | --- |
 | Distinct newtypes | #144 (SPEC.md "Distinct types") | `docs/design/distinct-types-design.md` | met |
 | Enforced capability effects | `[permissions]` per library, E410 and E414 (#178; SPEC.md "Permissions per library") | `docs/design/enforced-effects-design.md` | met |
-| `DirCap`, `FileCap` and a parsed `Path` exist | `core:dir` opens and changes one name at a time and follows no link; `core:path` parses (#156); only `host.anywhere` takes a raw path, under its own permission. No truncate, file locks or file metadata | `docs/design/capability-effects-design.md` | X3 (met) |
+| `DirectoryAccess`, `FileAccess` and a parsed `Path` exist | `core:dir` opens and changes one name at a time and follows no link; `core:path` parses (#156); only `host.anywhere` takes a raw path, under its own permission. No truncate, file locks or file metadata | `docs/design/capability-effects-design.md` | X3 (met) |
 | Typed interpolation builders (`SqlQuery`, `ShellCmd`, `HtmlTemplate`) | none; strings are the only builder input | **NONE**; needs distinct newtypes and traits (#85) | L |
 | Scoped `unsafe(...)` | `unsafe { }` is one unconditional block (SPEC.md:1019-1021) | extends `docs/design/unsafe-model-design.md` | L |
 | Uninitialised read buffers for I/O | `read_stream` and `read_file` allocate and fill (SPEC.md:661-691); no uninitialised buffer type | **NONE**; with phase 2 I/O | X2 |
@@ -398,7 +398,7 @@ free E range and needs a registry line.
 ### 4.8 Testing (E717-E718)
 
 1. `crank test FILE --filter TEXT` selects tests by substring of the name.
-2. `test "name" traps R004 { ... }` passes only if the body traps with that
+2. `test "name" traps index_out_of_bounds { ... }` passes only if the body traps with that
    code. Each such test runs in its own process or instance, because a trap
    aborts (4.6).
 3. A test is a function with an explicit parameter list for what it needs:
@@ -500,7 +500,7 @@ per-module objects (docs/internals/native-incremental.md:21-25).
 | docs/design/memory-design.md (`docs/memory-design`) | 4.6's `--stack-limit` reuses the `--memory-limit` unit parser and profile table (D4-D5). 4.8's test allocator is an ordinary bounded allocator from D3; the leak check needs its live-allocation count. 4.2 constants never allocate, so they add no failure site under the one failure rule (D6-D7). |
 | docs/design/concurrency-design.md (`docs/concurrency-design`) | 4.6: a trap in any task aborts the process, as that design's cancellation section assumes no trap recovery. 4.2 constants are immutable and need no row in its type table. 4.8: each test runs on one task; a test that needs `task_scope` takes `host.threads` as a parameter. 4.5 network waits for it. |
 | docs/reference/collections.md (`feat/collections`) | New modules land as `core:time`, `core:random`, `core:env`, `core:testing`; nothing new in `base:` except the trap-handler hook. 4.7 file variants extend its resolution order by one step (a file for the target, never beside a plain file) and must enter its module identity hash. Calls stay qualified. |
-| Traits (`feat/traits-2`, `docs/design-traits`) | 4.1 arms never call `Eq` or `Ord` implementations (lock 3). 4.3 destructuring applies to trait-bounded `T` only as a whole-value move. Function values (in flight) decide whether 4.8's fuzz entry points can be passed rather than named. |
+| Traits (`feat/traits-2`, `docs/design-traits`) | 4.1 arms never call `Equal` or `Ordered` implementations (lock 3). 4.3 destructuring applies to trait-bounded `T` only as a whole-value move. Function values (in flight) decide whether 4.8's fuzz entry points can be passed rather than named. |
 | Typed errors (`docs/typed-errors-design`) | 4.1 and 4.3 are what make typed error enums pleasant to handle: wildcard arm for "any other error", named-field payloads for error detail. Typed errors should not ship before 4.1 rule 1. |
 | Handles (`docs/design-handles`) | 4.3 named-field variants are the natural AST node shape with `Id(T)` fields; H5 storage rules apply to each field. |
 | Interop (`docs/design-interop`) | 4.7 file variants are how a `vendor:` wrapper differs per target; E212 (C layer is native only) stays. Narrow integers (numerics) are an entry need for `extern "C" type`. |
@@ -569,8 +569,8 @@ existing benchmark set.
 | G2 | Literal and range arms (4.1 rule 2) | `selfhost/lexer.crk` character classification rewritten as one `match`; Direct Wasm instruction count for the lexer benchmark not above the `if` chain it replaces |
 | G3 | Named-field variants and destructuring (4.3) | layouts JSON for a converted enum byte-identical to the single-record form; E752-E754 reject tests |
 | G4 | `const` (4.2) | constants usable as array lengths; emitted C and Wasm contain no initialiser code (zero instructions executed before `main`); E705-E708 reject tests |
-| G5 | Trap locations and R011 (4.6 rules 2-4) | every trap test under `tests/trap` reports the same code and line on four backends; a recursion test traps R011 on all four; release binary's loaded segments unchanged in size |
-| G6 | Test filter, trap tests, test parameters, leak check (4.8 rules 1-5) | a deliberately leaking test fails on four backends; a `traps R004` test passes on four; `crank test` wall time on the existing corpus within 5% (estimate target, to be measured in the slice) |
+| G5 | Trap locations and R011 (4.6 rules 2-4) | every trap test under `tests/trap` reports the same code and line on four backends; a recursion test traps stack_overflow on all four; release binary's loaded segments unchanged in size |
+| G6 | Test filter, trap tests, test parameters, leak check (4.8 rules 1-5) | a deliberately leaking test fails on four backends; a `traps index_out_of_bounds` test passes on four; `crank test` wall time on the existing corpus within 5% (estimate target, to be measured in the slice) |
 | G7 | File variants (4.7), **met** | `tests/test_target_files.py`: selection, E297-E299, every target checked, cache keys |
 | G8 | `deprecated` and W700; SPEC conformance index (4.9 rules 2-3) | index generated by a script; count of unpinned paragraphs recorded as the baseline |
 | G9 | Clock, random and environment tokens (4.5), after D3.1 | seeded map takes its seed from `host.random`; word-count count gate unchanged against the fixed-seed build |

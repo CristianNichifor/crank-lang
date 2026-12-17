@@ -17,30 +17,30 @@ fn work() -> ProgramError!i32 {
     mut i: u8 = 0
     while i < 40 {
         let key = try text.from_slice(mut heap, view([1]u8 {65 + i}))
-        try key_map.add(mut table, move key, try buffer_fill(mut heap, 1, i))
+        try key_map.add(mut table, move key, try buffer.fill(mut heap, 1, i))
         i += 1
     }
     let query = try text.from_slice(mut heap, view([1]u8 {82}))
     assert(key_map.contains(mut table, query))
     let live = live_allocations()
     assert(key_map.add(mut table,
-            try text.from_slice(mut heap, view([1]u8 {82})), try buffer_fill(mut heap, 1, 255 as u8)) == duplicate())
-    assert_eq(live_allocations(), live)
-    let previous = try key_map.update(mut table, query, try buffer_fill(mut heap, 1, 99 as u8))
-    assert_eq(previous[0], 17 as u8)
+            try text.from_slice(mut heap, view([1]u8 {82})), try buffer.fill(mut heap, 1, 255 as u8)) == duplicate())
+    assert_equal(live_allocations(), live)
+    let previous = try key_map.update(mut table, query, try buffer.fill(mut heap, 1, 99 as u8))
+    assert_equal(previous[0], 17 as u8)
     let taken = try key_map.take(mut table, query)
-    assert_eq(taken[0], 99 as u8)
+    assert_equal(taken[0], 99 as u8)
     assert(!key_map.contains(mut table, query))
     let other = try text.from_slice(mut heap, view([1]u8 {83}))
     assert(key_map.remove(mut table, other))
-    assert_eq(key_map.len(table), 38)
+    assert_equal(key_map.len(table), 38)
     mut words = try key_set.create(text.Text, TextKey, mut heap, 1)
     assert(try key_set.insert(mut words, try text.from_slice(mut heap, view([1]u8 {82}))))
     assert(!(try key_set.insert(mut words, try text.from_slice(mut heap, view([1]u8 {82})))))
     assert(key_set.has(mut words, query))
-    assert_eq(key_set.size(words), 1)
+    assert_equal(key_set.size(words), 1)
     return 42
 }
-export extern "C" fn probe() -> i32 {let n = work() catch -1 assert_eq(live_allocations(), 0) return n}
+export extern "C" fn probe() -> i32 {let n = work() catch -1 assert_equal(live_allocations(), 0) return n}
 fn main() {print(probe())}
-test "owning keys borrow lookup and transfer insertion" {assert_eq(probe(), 42)}
+test "owning keys borrow lookup and transfer insertion" {assert_equal(probe(), 42)}

@@ -8,7 +8,7 @@ _MACHINE_WORD_TYPES = frozenset(("Ptr", "MutPtr", "NullablePtr", "NullableMutPtr
 from crank_lang.frontend.frontend import Fault, Node, Ty, clone_ast, TYPES, VOID, type_operand, TYPE_OPERAND_POSITIONS, ViewTypes, mentions_ref
 
 
-_DATA_SCALARS = TYPES - {"void", "Type", "ByteBuf"}
+_DATA_SCALARS = TYPES - {"void", "Type", "ByteBuilder"}
 _DATA_DECLARATIONS = {"type", "enum"}
 _MAX_STORAGE_DEPTH = 64
 _MAX_DISPLAY_LENGTH = 4096
@@ -109,7 +109,7 @@ class GenericData(ViewTypes):
             self.check_field_type(ty.elem, parameters, node)
         else:
             declaration = self.declarations.get(ty.name)
-            if ty.name not in _DATA_SCALARS | parameters | {"IO", "ByteBuf"} and (
+            if ty.name not in _DATA_SCALARS | parameters | {"IO", "ByteBuilder"} and (
                     declaration is None or declaration.kind == "fn"):
                 self.fail("E102", f"Unknown or non-storable field type {ty}", node)
 
@@ -465,7 +465,7 @@ class GenericData(ViewTypes):
                     ty = self.resolve(type_operand(owner), owner, {}, symbolic)
                     callee.children[0] = Node("name", owner.token, ty.name,
                                               attrs={"applied_type": ty} if ty.args else {})
-        if callee.kind == "name" and callee.value in {"buffer_reserve", "slab_reserve", "arena_reserve"} and len(node.children) > TYPE_OPERAND_POSITIONS[callee.value] + 1:
+        if callee.kind == "name" and callee.value in {"buffer.reserve", "slab_reserve", "arena_reserve"} and len(node.children) > TYPE_OPERAND_POSITIONS[callee.value] + 1:
             position = TYPE_OPERAND_POSITIONS[callee.value] + 1
             argument = node.children[position]
             if argument.kind == "call" and argument.children[0].value in self.templates:

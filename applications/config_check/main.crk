@@ -1,7 +1,7 @@
 module applications.config_check.main
 
 import "base:mem"
-import "core:bytebuf"
+import "core:byte_builder"
 import "core:format"
 import "core:fs"
 import "core:host" as core_host
@@ -111,12 +111,12 @@ type Report { line: u64, column: u64, problem: Problem }
 fn record(c: mut syntax.Cursor, found: mut Buffer(Report), at: usize, problem: Problem) -> syntax.Error!void {
     if found.len == MAX_PROBLEMS {
         let report = Report { line: c.line, column: syntax.column(c, at), problem: Problem.TooManyProblems }
-        try buffer_push(mut found, report)
+        try buffer.push(mut found, report)
         c.stopped = true
         fail syntax.Error.Stopped
     }
     let report = Report { line: c.line, column: syntax.column(c, at), problem }
-    try buffer_push(mut found, report)
+    try buffer.push(mut found, report)
 }
 
 fn wrong(c: mut syntax.Cursor, found: mut Buffer(Report), at: usize, field: Field) -> syntax.Error!void {
@@ -358,12 +358,12 @@ fn whole_document(c: mut syntax.Cursor, found: mut Buffer(Report)) -> syntax.Err
 fn check(data: []u8) -> syntax.Error!Buffer(Report) {
     mut heap = system_allocator()
     mut c = try syntax.cursor(data)
-    mut found = try buffer_reserve(Report, mut heap, MAX_PROBLEMS + 2)
+    mut found = try buffer.reserve(Report, mut heap, MAX_PROBLEMS + 2)
     whole_document(mut c, mut found) catch |why| {
         if !c.stopped {
             if c.fault == syntax.NO_FAULT { fail why }
             let report = Report { line: c.line, column: syntax.column(c, c.fault), problem: Problem.Broken { why } }
-            try buffer_push(mut found, report)
+            try buffer.push(mut found, report)
         }
     }
     return move found
@@ -457,7 +457,7 @@ fn row_of(row: mut []u8, data: []u8, report: Report) -> format.Error!usize {
 
 fn print_reports(output: ref core_host.Stream, data: []u8, reports: ref Buffer(Report)) -> Failure!void {
     mut heap = system_allocator()
-    mut row = try buffer_fill(mut heap, ROW_BYTES, 0 as u8)
+    mut row = try buffer.fill(mut heap, ROW_BYTES, 0 as u8)
     for report in reports {
         let used = try row_of(mut row, data, report)
         try io.write_stream(output, row[0..used])
@@ -473,24 +473,24 @@ impl Source for core_host.Stream {
     fn fill(self: mut core_host.Stream, into: mut []u8) -> Failure!usize { return try io.read(self, mut into) }
 }
 
-impl Source for core_host.FileCap {
-    fn fill(self: mut core_host.FileCap, into: mut []u8) -> Failure!usize { return try fs.read(mut self, mut into) }
+impl Source for core_host.FileAccess {
+    fn fill(self: mut core_host.FileAccess, into: mut []u8) -> Failure!usize { return try fs.read(mut self, mut into) }
 }
 
-fn read_all(comptime S: Type, source: mut S) -> Failure!ByteBuf where S: Source {
+fn read_all(comptime S: Type, source: mut S) -> Failure!ByteBuilder where S: Source {
     mut heap = system_allocator()
-    mut all = try bytebuf.new(mut heap)
-    mut chunk = try buffer_fill(mut heap, CHUNK_BYTES, 0 as u8)
+    mut all = try byte_builder.new(mut heap)
+    mut chunk = try buffer.fill(mut heap, CHUNK_BYTES, 0 as u8)
     while true {
         let got = try Source.fill(mut source, mut chunk[0..chunk.len])
         if got == 0 { break }
-        if bytebuf.len(mut all) + got > INPUT_LIMIT { fail Failure.TooLarge }
-        try bytebuf.append_slice(mut all, chunk[0..got])
+        if byte_builder.len(mut all) + got > INPUT_LIMIT { fail Failure.TooLarge }
+        try byte_builder.append_slice(mut all, chunk[0..got])
     }
     return move all
 }
 
-fn read_file(anywhere: ref core_host.AnywhereCap, path: []u8) -> Failure!ByteBuf {
+fn read_file(anywhere: ref core_host.AnywhereAccess, path: []u8) -> Failure!ByteBuilder {
     mut file = try fs.open_path(anywhere, path)
     defer fs.discard(move file)
     return read_all(mut file)
@@ -505,8 +505,8 @@ fn path_length(arguments: []u8) -> Failure!usize {
     return at
 }
 
-fn finish(host: mut core_host.Host, all: ByteBuf) -> Failure!i32 {
-    let bytes = bytebuf.into_bytes(move all)
+fn finish(host: mut core_host.Host, all: ByteBuilder) -> Failure!i32 {
+    let bytes = byte_builder.into_bytes(move all)
     let data = view(bytes)
     let checked = try check(data)
     try print_reports(host.stdout, data, checked)
@@ -549,15 +549,15 @@ fn problems_of(text: []u8) -> syntax.Error!usize {
 
 test "a good document has no problems" {
     let count = problems_of("{\"name\": \"a\", \"port\": 1, \"limits\": {\"memory\": 1}}") catch 99
-    assert_eq(count, 0)
-    assert_eq(live_allocations(), 0)
+    assert_equal(count, 0)
+    assert_equal(live_allocations(), 0)
 }
 
 test "each problem is counted and a syntax error ends the check" {
-    assert_eq(problems_of("{}") catch 99, 3)
-    assert_eq(problems_of("{\"name\": 1, \"name\": 2,") catch 99, 3)
-    assert_eq(problems_of("") catch 99, 1)
-    assert_eq(live_allocations(), 0)
+    assert_equal(problems_of("{}") catch 99, 3)
+    assert_equal(problems_of("{\"name\": 1, \"name\": 2,") catch 99, 3)
+    assert_equal(problems_of("") catch 99, 1)
+    assert_equal(live_allocations(), 0)
 }
 
 test "columns count characters and lines count line feeds" {
@@ -566,8 +566,8 @@ test "columns count characters and lines count line feeds" {
         assert(false)
         return
     }
-    assert_eq(found[0].line, 1)
-    assert_eq(found[0].column, 15)
-    assert_eq(found[1].line, 2)
-    assert_eq(found[1].column, 2)
+    assert_equal(found[0].line, 1)
+    assert_equal(found[0].column, 15)
+    assert_equal(found[1].line, 2)
+    assert_equal(found[1].column, 2)
 }

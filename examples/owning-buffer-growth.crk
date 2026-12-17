@@ -11,12 +11,12 @@ type Row {
 
 fn make_row(id: i32) -> Error!Row {
     mut heap = system_allocator()
-    let bytes = try buffer_fill(mut heap, 2, id as u8)
+    let bytes = try buffer.fill(mut heap, 2, id as u8)
     return Row { id, bytes: move bytes }
 }
 
 fn pop_id(rows: mut Buffer(Row)) -> Error!i32 {
-    let row = try buffer_pop(mut rows)
+    let row = try buffer.pop(mut rows)
     return row.id
 }
 
@@ -25,17 +25,17 @@ fn allocation_failure() -> mem.Error!void { fail mem.Error.OutOfMemory }
 
 fn main() -> Error!void {
     mut heap = system_allocator()
-    mut rows = try buffer_reserve(Row, mut heap, 1)
-    try buffer_push(mut rows, try make_row(4))
-    try buffer_grow(mut rows, 2)
-    try buffer_push(mut rows, try make_row(7))
-    assert(buffer_grow(mut rows, 18446744073709551615) == allocation_failure())
+    mut rows = try buffer.reserve(Row, mut heap, 1)
+    try buffer.push(mut rows, try make_row(4))
+    try buffer.grow(mut rows, 2)
+    try buffer.push(mut rows, try make_row(7))
+    assert(buffer.grow(mut rows, 18446744073709551615) == allocation_failure())
 
-    let last = try buffer_pop(mut rows)
+    let last = try buffer.pop(mut rows)
     print("popped", last.id, "byte", last.bytes[0])
-    assert_eq(rows.len, 1)
+    assert_equal(rows.len, 1)
     print("remaining", rows[0].id, "bytes", rows[0].bytes.len)
-    assert_eq(pop_id(mut rows) catch -1, 4)
+    assert_equal(pop_id(mut rows) catch -1, 4)
     assert(pop_id(mut rows) == empty())
-    assert_eq(live_allocations(), 0)
+    assert_equal(live_allocations(), 0)
 }

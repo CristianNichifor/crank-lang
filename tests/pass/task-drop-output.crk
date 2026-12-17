@@ -1,18 +1,18 @@
-import "base:drop"
+import "base:cleanup"
 import "base:mem"
 
 error Error { include task.Error, include mem.ArenaError }
 
-// A pooled task may destroy a value, so its Drop body must have no effect another task can see.
+// A pooled task may destroy a value, so its Cleanup body must have no effect another task can see.
 type Noisy { id: i64 }
-impl drop.Drop for Noisy {
-    fn drop(self: mut Self) { report(self.id) }
+impl cleanup.Cleanup for Noisy {
+    fn cleanup(self: mut Self) { report(self.id) }
 }
 fn report(id: i64) { print("drop", id) }
 
 type Quiet { id: i64 }
-impl drop.Drop for Quiet {
-    fn drop(self: mut Self) { self.id = 0 }
+impl cleanup.Cleanup for Quiet {
+    fn cleanup(self: mut Self) { self.id = 0 }
 }
 
 type Box(comptime T: Type) { value: T, extra: i64 }
@@ -56,17 +56,17 @@ fn slotted(id: i64, work: i64) -> i64 {
 
 fn listed(id: i64, work: i64) -> Error!i64 {
     mut heap = system_allocator()
-    mut list = try buffer_reserve(Noisy, mut heap, 2)
-    try buffer_push(mut list, Noisy { id: id })
-    try buffer_push(mut list, Noisy { id: id + 1 })
+    mut list = try buffer.reserve(Noisy, mut heap, 2)
+    try buffer.push(mut list, Noisy { id: id })
+    try buffer.push(mut list, Noisy { id: id + 1 })
     return spin(work)
 }
 
 fn carved(id: i64, work: i64) -> Error!i64 {
     mut heap = system_allocator()
     mut space = try arena(mut heap, 256)
-    mut list = try buffer_reserve(Noisy, mut space, 1)
-    try buffer_push(mut list, Noisy { id: id })
+    mut list = try buffer.reserve(Noisy, mut space, 1)
+    try buffer.push(mut list, Noisy { id: id })
     return spin(work)
 }
 
@@ -119,6 +119,6 @@ fn main(host: Host) {
 
 test "the results do not depend on the pool" (host: Host) {
     let executor = task.parallel(host)
-    assert_eq(locals(executor) catch -1, 14745)
-    assert_eq(mixed(executor) catch -1, 11745)
+    assert_equal(locals(executor) catch -1, 14745)
+    assert_equal(mixed(executor) catch -1, 11745)
 }

@@ -4,11 +4,11 @@ import "base:mem"
 
 error Error { include task.Error, include mem.Error, include mem.ArenaError }
 
-fn grow(b: Buffer(u8)) -> mem.Error!usize { mut c = move b try buffer_grow(mut c, 20) return c.len }
+fn grow(b: Buffer(u8)) -> mem.Error!usize { mut c = move b try buffer.grow(mut c, 20) return c.len }
 fn both(x: Buffer(u8), y: Buffer(u8)) -> Error!void {
     try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
         let a = try spawn tasks, grow(move x)
         let b = try spawn tasks, grow(move y)
     }
 }
-fn main() -> Error!void { mut heap = system_allocator() mut s = try arena(mut heap, 256) let p = try buffer_reserve(u8, mut s, 4) let q = try buffer_reserve(u8, mut s, 4) try both(move p, move q) }
+fn main() -> Error!void { mut heap = system_allocator() mut s = try arena(mut heap, 256) let p = try buffer.reserve(u8, mut s, 4) let q = try buffer.reserve(u8, mut s, 4) try both(move p, move q) }

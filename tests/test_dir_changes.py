@@ -1,4 +1,4 @@
-"""Writing beneath a DirCap and opening what a host path names: one answer on every backend."""
+"""Writing beneath a DirectoryAccess and opening what a host path names: one answer on every backend."""
 import os
 from pathlib import Path
 import resource
@@ -257,7 +257,7 @@ class CapabilityTests(unittest.TestCase):
         self.assertEqual(self.codes('fn main(host: core_host.Host) { let root = core_host.take_files(move host) print(1) }'), ['E331'])
 
     def test_tokens_are_not_forged(self):
-        for text in ('core_host.DirCap { handle: 3, rights: 3 }', 'core_host.AnywhereCap { rights: 3 }', 'core_host.FileCap { handle: 3, rights: 3 }'):
+        for text in ('core_host.DirectoryAccess { handle: 3, rights: 3 }', 'core_host.AnywhereAccess { rights: 3 }', 'core_host.FileAccess { handle: 3, rights: 3 }'):
             self.assertEqual(self.codes(f'fn main() {{ let x = {text} }}'), ['E141'], text)
 
     def test_a_directory_for_reading_gives_no_write(self):
@@ -265,7 +265,7 @@ class CapabilityTests(unittest.TestCase):
 error Failure { include fs.Error, include path.Error, include io.Error }
 fn why(outcome: fs.Error!void) { outcome catch |e| { print(error_name(e)) return } print("ok") }
 // The weaker token outlives the one that it comes from.
-fn narrowed(root: ref core_host.DirCap, at: ref path.Path) -> fs.Error!core_host.DirCap {
+fn narrowed(root: ref core_host.DirectoryAccess, at: ref path.Path) -> fs.Error!core_host.DirectoryAccess {
     let there = try dir.open_dir(root, at)
     defer dir.discard(move there)
     return dir.read_only(there)
@@ -321,7 +321,7 @@ fn main(host: core_host.Host) -> Failure!void { try go(host) }
         with tempfile.TemporaryDirectory() as folder:
             program = Path(folder) / 'program.crk'
             program.write_text(self.HEAD + '''error Error { include fs.Error }
-fn go(file: mut core_host.FileCap) -> Error!void { return fs.sync(mut file) }
+fn go(file: mut core_host.FileAccess) -> Error!void { return fs.sync(mut file) }
 fn main() {}
 ''')
             with self.assertRaises(Fault) as caught: checked(program)

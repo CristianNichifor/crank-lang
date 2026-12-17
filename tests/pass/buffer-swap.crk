@@ -7,10 +7,10 @@ type Named { name: texts.Text, order: u32 }
 
 fn named() -> Error!Buffer(Named) {
     mut heap = system_allocator()
-    mut items = try buffer_reserve(Named, mut heap, 3)
-    try buffer_push(mut items, Named { name: try texts.from_slice(mut heap, "one"), order: 1 })
-    try buffer_push(mut items, Named { name: try texts.from_slice(mut heap, "second"), order: 2 })
-    try buffer_push(mut items, Named { name: try texts.from_slice(mut heap, "three"), order: 3 })
+    mut items = try buffer.reserve(Named, mut heap, 3)
+    try buffer.push(mut items, Named { name: try texts.from_slice(mut heap, "one"), order: 1 })
+    try buffer.push(mut items, Named { name: try texts.from_slice(mut heap, "second"), order: 2 })
+    try buffer.push(mut items, Named { name: try texts.from_slice(mut heap, "three"), order: 3 })
     return move items
 }
 
@@ -22,25 +22,25 @@ fn next(index: mut usize) -> usize {
 fn main() -> Error!void {
     mut heap = system_allocator()
     mut items = try named()
-    buffer_swap(mut items, 0, 2)
-    buffer_swap(mut items, 1, 1)
+    buffer.swap(mut items, 0, 2)
+    buffer.swap(mut items, 1, 1)
     for item in items { print(item.order, texts.as_bytes(item.name).len) }
     mut numbers = try clone(mut heap, view("abc"))
     mut index: usize = 0
-    buffer_swap(mut numbers, next(mut index), next(mut index))
+    buffer.swap(mut numbers, next(mut index), next(mut index))
     print(numbers[0], numbers[1], numbers[2], index)
 }
 
 fn swap_and_drop() -> Error!void {
     mut items = try named()
-    buffer_swap(mut items, 0, 1)
-    let last = try buffer_pop(mut items)
-    buffer_swap(mut items, 1, 0)
-    assert_eq(items[0].order, 1)
-    assert_eq(last.order, 3)
+    buffer.swap(mut items, 0, 1)
+    let last = try buffer.pop(mut items)
+    buffer.swap(mut items, 1, 0)
+    assert_equal(items[0].order, 1)
+    assert_equal(last.order, 3)
 }
 
 test "owners are released once" {
     try swap_and_drop()
-    assert_eq(live_allocations(), 0)
+    assert_equal(live_allocations(), 0)
 }

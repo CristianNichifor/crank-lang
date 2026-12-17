@@ -71,8 +71,8 @@ error Error { include mem.Error }
             extern "C" fn observed_calls()->u32;
             fn use_owner()->Error!void {
                 mut heap = system_allocator()
-                let bytes=try buffer_fill(mut heap,3,2 as u8)
-                unsafe { assert_eq(byte_sum(bytes,1),7) }
+                let bytes=try buffer.fill(mut heap,3,2 as u8)
+                unsafe { assert_equal(byte_sum(bytes,1),7) }
                 return
             }
             fn main()->Error!i32 {
@@ -88,7 +88,7 @@ error Error { include mem.Error }
                     print(byte_sum(empty,7))
                 }
                 try use_owner()
-                assert_eq(live_allocations(),0)
+                assert_equal(live_allocations(),0)
                 return 0
             }
         '''

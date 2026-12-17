@@ -346,13 +346,13 @@ import "core:text"
 
 test "wrap keeps short lines" {
     let line = try text.wrap_line(scratch, "abc", 10)
-    assert_eq(line.length, 3)
+    assert_equal(line.length, 3)
 }
 
 test "reads its input" using IO {
     mut heap = system_allocator()
     let bytes = try io.read_all(mut heap)
-    assert_eq(bytes.length, 0)
+    assert_equal(bytes.length, 0)
 }
 ```
 
@@ -363,7 +363,7 @@ test "reads its input" using IO {
 2. A test body is a `E!void` function body. Today it is lowered as `void`
    (`crank_lang/ir/ir.py:388`), so `try` cannot be used at test top level; that changes.
    A failed `try` fails the test at that line with the error text. A failed
-   `assert`/`assert_eq` (`SPEC.md:612`) or any checked trap fails it too.
+   `assert`/`assert_equal` (`SPEC.md:612`) or any checked trap fails it too.
 3. No ambient authority. A test that needs `IO` writes `using IO` after the
    name and the runner supplies it (stdin is empty, stdout is captured).
    Today tests get `"using": None` (`crank_lang/ir/ir.py:388`). A context the runner

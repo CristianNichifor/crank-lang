@@ -149,17 +149,17 @@ fn rejected(space:mut Arena,input:[]u8)->ProgramError!usize {
     match move parsed {
         config_arena.ParseResult.Parsed(rows) { fail ProgramError.AcceptedInvalidUTF8 }
         config_arena.ParseResult.Invalid(problem) {
-            assert_eq(problem.kind,config_arena.DiagnosticKind.InvalidUtf8)
-            assert_eq(problem.start,0)
-            assert_eq(problem.end,input.len)
+            assert_equal(problem.kind,config_arena.DiagnosticKind.InvalidUtf8)
+            assert_equal(problem.start,0)
+            assert_equal(problem.end,input.len)
             return 1
         }
     }
 }
 fn owned(space:mut Arena,first:u8,second:u8,count:usize)->ProgramError!Buffer(u8) {
-    mut raw=try buffer_reserve(u8,mut space,count)
-    try buffer_push(mut raw,first)
-    if count>1 { try buffer_push(mut raw,second) }
+    mut raw=try buffer.reserve(u8,mut space,count)
+    try buffer.push(mut raw,first)
+    if count>1 { try buffer.push(mut raw,second) }
     return move raw
 }
 fn work()->ProgramError!i32 {
@@ -176,19 +176,19 @@ fn work()->ProgramError!i32 {
     assert(map.set(usize,mut index,view([1]u8 {128}),2)==invalid_utf8())
     let bad=try owned(mut space,195,40,2)
     assert(map.add(usize,mut index,view(bad),3)==invalid_utf8())
-    assert_eq(map.len(usize,index),0)
+    assert_equal(map.len(usize,index),0)
     let first=try owned(mut space,97,0,1)
     try map.add(usize,mut index,view(first),7)
     let again=try owned(mut space,97,0,1)
     assert(map.add(usize,mut index,view(again),8)==duplicate())
     assert(map.add(usize,mut index,view([1]u8 {97}),9)==duplicate())
-    assert_eq(map.len(usize,index),1)
-    assert_eq(try map.get(usize,index,view([1]u8 {97})),7)
+    assert_equal(map.len(usize,index),1)
+    assert_equal(try map.get(usize,index,view([1]u8 {97})),7)
     return total as i32
 }
 export extern "C" fn probe()->i32 {
     let answer=work() catch -1
-    assert_eq(live_allocations(),0)
+    assert_equal(live_allocations(),0)
     return answer
 }'''
         helpers.ArenaDomainTests().compare(source, 5, pages=4)
@@ -203,7 +203,7 @@ error Error { include mem.Error, include mem.PopError, include mem.ArenaError }
 
             fn work()->Error!void { mut heap = system_allocator() mut a=try arena(mut heap, 1024)
                 mut list=try owned_list.with_capacity(Buffer(u8),mut a,1)
-                try owned_list.push(Buffer(u8),mut list,try buffer_reserve(u8,mut a,1))
+                try owned_list.push(Buffer(u8),mut list,try buffer.reserve(u8,mut a,1))
                 let extracted=try owned_list.pop(Buffer(u8),mut list)
                 arena_reset(mut a) print(extracted.len) return}''',
             '''import "core:map"
@@ -213,7 +213,7 @@ error Error { include map.Error, include mem.ArenaError, include mem.Error }
 
             fn work()->Error!void { mut heap = system_allocator() mut a=try arena(mut heap, 2048)
                 mut table=try map.new(Buffer(u8),mut a,1)
-                let child=try buffer_reserve(u8,mut a,1)
+                let child=try buffer.reserve(u8,mut a,1)
                 try map.add(Buffer(u8),mut table,[1]u8{97},move child)
                 let extracted=try map.take(Buffer(u8),mut table,[1]u8{97})
                 arena_reset(mut a) print(extracted.len) return}''',
@@ -238,8 +238,8 @@ error Error { include map.Error, include mem.ArenaError }
 
 error Error { include mem.ArenaError, include mem.Error }
 
-fn work()->Error!void { mut heap = system_allocator() mut a=try arena(mut heap, 128) mut rows=try buffer_reserve(i32,mut a,1)
-                try buffer_push(mut rows,1)
+fn work()->Error!void { mut heap = system_allocator() mut a=try arena(mut heap, 128) mut rows=try buffer.reserve(i32,mut a,1)
+                try buffer.push(mut rows,1)
                 for mut row in rows {arena_reset(mut a)} return}''',
         ]
         for source in sources:

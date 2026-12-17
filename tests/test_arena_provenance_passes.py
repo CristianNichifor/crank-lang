@@ -30,8 +30,8 @@ fn main() -> Error!void {
     %s
     mut n = 0
     while n < 2 {
-        assert_eq(list.storage.len, n as usize)
-        mut child = try buffer_reserve(u8, mut children, 1)
+        assert_equal(list.storage.len, n as usize)
+        mut child = try buffer.reserve(u8, mut children, 1)
         try owned_list.push(Buffer(u8), mut list, move child)
         n += 1
     }
@@ -41,7 +41,7 @@ LEAK = '''import "base:mem"
 
 error Error { include mem.ArenaError }
 
-fn make(a: mut Arena) -> Error!Buffer(u8) { return try buffer_reserve(u8, mut a, 1) }
+fn make(a: mut Arena) -> Error!Buffer(u8) { return try buffer.reserve(u8, mut a, 1) }
 fn leak() -> Error!Buffer(u8) {
     mut heap = system_allocator()
     mut a = try arena(mut heap, 64)

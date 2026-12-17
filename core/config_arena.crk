@@ -1,6 +1,7 @@
 module core.config_arena
 
 import "base:mem"
+import "core:bytes"
 import "core:map"
 import "core:owned_list"
 import "core:utf8"
@@ -24,17 +25,15 @@ pub enum ParseResult {
     Invalid(Diagnostic)
 }
 
-type Span { start: usize, end: usize }
-
 type Assignment {
-    name: Span,
-    contents: Span,
+    name: bytes.ByteRange,
+    contents: bytes.ByteRange,
     decoded_length: usize
 }
 
 enum Line {
     Ignored,
-    Section(Span),
+    Section(bytes.ByteRange),
     Pair(Assignment),
     Invalid(Diagnostic)
 }
@@ -76,7 +75,7 @@ fn unescape(byte: u8) -> u8 {
     return 0
 }
 
-fn scan_assignment(input: []u8, name: Span, start: usize, end: usize) -> Line {
+fn scan_assignment(input: []u8, name: bytes.ByteRange, start: usize, end: usize) -> Line {
     mut cursor = start
     mut length: usize = 0
     while cursor < end {
@@ -86,7 +85,7 @@ fn scan_assignment(input: []u8, name: Span, start: usize, end: usize) -> Line {
             if trailing < end { return Line.Invalid(syntax(trailing, end)) }
             return Line.Pair(Assignment {
                     name,
-                    contents: Span {start, end: cursor},
+                    contents: bytes.ByteRange {start, end: cursor},
                     decoded_length: length
             })
         }
@@ -116,7 +115,7 @@ fn scan_line(input: []u8, start: usize, end: usize) -> Line {
     if section_header { name_at = skip_space(input, first + 1, end) }
     if name_at == end or !name_start(input[name_at]) { return Line.Invalid(syntax(name_at, end)) }
     let after_name = name_end(input, name_at + 1, end)
-    let name = Span {start: name_at, end: after_name}
+    let name = bytes.ByteRange {start: name_at, end: after_name}
     let separator = skip_space(input, after_name, end)
     if section_header {
         if separator == end or input[separator] != 93 { return Line.Invalid(syntax(separator, end)) }
@@ -132,25 +131,25 @@ fn scan_line(input: []u8, start: usize, end: usize) -> Line {
 
 // Exact capacities; every owned byte slab belongs to the supplied arena.
 fn copy_name(space: mut Allocator, input: []u8) -> mem.Error!Buffer(u8) {
-    mut name = try buffer_reserve(u8, mut space, input.len)
+    mut name = try buffer.reserve(u8, mut space, input.len)
     mut cursor: usize = 0
     while cursor < input.len {
-        try buffer_push(mut name, input[cursor])
+        try buffer.push(mut name, input[cursor])
         cursor += 1
     }
     return move name
 }
 
 fn decode_value(space: mut Allocator, input: []u8, length: usize) -> mem.Error!Buffer(u8) {
-    mut output = try buffer_reserve(u8, mut space, length)
+    mut output = try buffer.reserve(u8, mut space, length)
     mut cursor: usize = 0
     // scan_assignment validated every escape and the exact decoded length.
     while cursor < input.len {
         if input[cursor] == 92 {
-            try buffer_push(mut output, unescape(input[cursor + 1]))
+            try buffer.push(mut output, unescape(input[cursor + 1]))
             cursor += 2
         } else {
-            try buffer_push(mut output, input[cursor])
+            try buffer.push(mut output, input[cursor])
             cursor += 1
         }
     }
@@ -182,12 +181,12 @@ fn duplicate_key() -> map.Error!void { fail map.Error.DuplicateKey }
 // section + NUL + key in a scratch buffer. Names never contain NUL, so the pair
 // is injective. The index keeps its own copy, so one buffer serves every pair.
 fn composite(joined: mut Buffer(u8), section: []u8, key: []u8) -> mem.Error!void {
-    buffer_truncate(mut joined, 0)
+    buffer.truncate(mut joined, 0)
     let needed = section.len + 1 + key.len
-    if needed > buffer_capacity(joined) { try buffer_grow(mut joined, needed * 2) }
-    try buffer_append(mut joined, section)
-    try buffer_push(mut joined, 0)
-    try buffer_append(mut joined, key)
+    if needed > buffer.capacity(joined) { try buffer.grow(mut joined, needed * 2) }
+    try buffer.append(mut joined, section)
+    try buffer.push(mut joined, 0)
+    try buffer.append(mut joined, key)
 }
 
 export fn parse(space: mut Allocator, input: []u8) -> map.Error!ParseResult {
@@ -200,8 +199,8 @@ export fn parse(space: mut Allocator, input: []u8) -> map.Error!ParseResult {
     // default eight-key index and its growth path are used instead.
     let expected = index_keys(pair_candidates(input))
     mut index = map.new(usize, mut space, expected) catch try map.new(usize, mut space, 8)
-    mut joined = try buffer_reserve(u8, mut space, 64)
-    mut section = Span {start: 0, end: 0}
+    mut joined = try buffer.reserve(u8, mut space, 64)
+    mut section = bytes.ByteRange {start: 0, end: 0}
     mut offset: usize = 0
     while offset < input.len {
         let start = offset

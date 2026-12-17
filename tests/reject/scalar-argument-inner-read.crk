@@ -6,8 +6,8 @@ type Point { x: usize }
 fn add(n: mut usize, by: usize) -> usize { n += by return n }
 fn main() -> mem.Error!void {
     mut heap = system_allocator()
-    mut points = try buffer_reserve(Point, mut heap, 1)
+    mut points = try buffer.reserve(Point, mut heap, 1)
     mut n: usize = 1
-    try buffer_push(mut points, Point { x: add(mut n, n + points.len) })
+    try buffer.push(mut points, Point { x: add(mut n, n + points.len) })
     return
 }

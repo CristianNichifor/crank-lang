@@ -1,4 +1,4 @@
 // expect: E311
 import "base:mem"
-fn last(items: mut Buffer(u8)) -> mem.Error!u8 { return try buffer_pop(mut items) }
+fn last(items: mut Buffer(u8)) -> mem.Error!u8 { return try buffer.pop(mut items) }
 fn main() {}

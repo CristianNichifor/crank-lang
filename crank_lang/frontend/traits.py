@@ -311,12 +311,12 @@ def index(checker):
         tag = fn.attrs.get("trait_dispatch")
         if tag: dispatch[tag] = fn
     checker.trait_methods, checker.trait_dispatch = methods, dispatch
-    if "drop" in methods:
-        # A Drop type owns even with no owning field, and every ownership question
+    if "cleanup" in methods:
+        # A Cleanup type owns even with no owning field, and every ownership question
         # the body checker asks (copy, replace, capture, element kind) needs to know.
         from crank_lang.semantics.ownership import cleanup_trait
-        trait = cleanup_trait(checker, "Drop")
-        for fn in methods["drop"]:
+        trait = cleanup_trait(checker, "Cleanup")
+        for fn in methods["cleanup"]:
             record = checker.records.get(impl_self_type(fn).name)
             if trait is not None and fn.attrs["trait_impl"][0] == trait and record is not None:
                 record.attrs.setdefault("drop", True)
@@ -383,7 +383,7 @@ def bind_associated(checker, fn, param, ty, mapping, site):
             impl, bindings = impl_for(checker, (trait, method), ty, site.token)
             fn = checker.functions[impl]
             returned = fn.attrs["return"]
-            # IterMut.item returns mut Item: a reference to the item type.
+            # MutableIterable.item returns mut Item: a reference to the item type.
             if fn.attrs.get("mut_result") and fn.attrs.get("mut_return"): returned = returned.elem
             mapping[name] = checker.substitute(returned, bindings)
 
@@ -456,8 +456,8 @@ def resolve_call(checker, n):
         checker.fail("E228", f"A trait method is called through its trait: {named}", n,
                      "value.method() is not a trait call form.")
     dispatcher = dispatch[owner.value]
-    if dispatcher.attrs.get("trait_module") == "base.drop" and method == "drop":
-        checker.fail("E333", "Drop.drop is called by the compiler only; end the value by its last use or move it into a consuming function", n)
+    if dispatcher.attrs.get("trait_module") == "base.cleanup" and method == "cleanup":
+        checker.fail("E333", "Cleanup.cleanup is called by the compiler only; end the value by its last use or move it into a consuming function", n)
     if dispatcher.attrs.get("trait_associated"):
         # The type is the first operand; the generic call proves the bound and
         # lowering picks the impl.
@@ -497,12 +497,12 @@ ITER_METHODS = ("start", "has_item", "item", "advance")
 
 
 def lower_for(checker, n, ty):
-    """Rewrite for item in PLACE over an Iter type into the hand-written cursor loop.
+    """Rewrite for item in PLACE over an Iterable type into the hand-written cursor loop.
 
-        let mut cursor = Iter.start(PLACE)
-        while Iter.has_item(PLACE, cursor) {
-            let item = Iter.item(PLACE, cursor)
-            cursor = Iter.advance(PLACE, cursor)
+        let mut cursor = Iterable.start(PLACE)
+        while Iterable.has_item(PLACE, cursor) {
+            let item = Iterable.item(PLACE, cursor)
+            cursor = Iterable.advance(PLACE, cursor)
             BODY
         }
 
@@ -511,11 +511,11 @@ def lower_for(checker, n, ty):
     """
     source, token = n.children[0], n.token
     scope = n.attrs.get("trait_scope")
-    wanted = "IterMut" if n.attrs["mutable"] else "Iter"
+    wanted = "MutableIterable" if n.attrs["mutable"] else "Iterable"
     found = sorted(trait for trait, name in checker.trait_dispatch
                    if name == "start" and source_name(trait) == wanted and (scope is None or trait in scope))
     if n.attrs["mutable"] and not found:
-        checker.fail("E391", f"for mut requires the IterMut trait in scope for {show(checker, ty)}", n)
+        checker.fail("E391", f"for mut requires the MutableIterable trait in scope for {show(checker, ty)}", n)
     if n.attrs["mutable"] and ty.name in checker.generics:
         # Only a for mut whose root is a parameter of type C marks its function
         # for per-instance checking (mark_instance_checked); any other root
@@ -523,15 +523,15 @@ def lower_for(checker, n, ty):
         checker.fail("E391", f"for mut over the type parameter {ty.name} walks a parameter of that type", n,
                      f"Take the collection as a parameter c: mut {ty.name} and loop over c.")
     if not found or any((found[0], name) not in checker.trait_dispatch for name in ITER_METHODS):
-        checker.fail("E103", f"for requires an array, slice, buffer or a type that implements Iter, not {show(checker, ty)}", n)
+        checker.fail("E103", f"for requires an array, slice, buffer or a type that implements Iterable, not {show(checker, ty)}", n)
     if not implements(checker, found[0], ty):
-        checker.fail("E223", f"{show(checker, ty)} does not implement Iter", n)
+        checker.fail("E223", f"{show(checker, ty)} does not implement Iterable", n)
     root = checker.root(source)
     if root is None or source.kind == "prefix":
-        checker.fail("E390", "for over an Iter type iterates a named place, which is read at every step", n,
+        checker.fail("E390", "for over an Iterable type iterates a named place, which is read at every step", n,
                      "Bind the collection with let first.")
     if n.attrs["mutable"] and not found:
-        checker.fail("E391", f"for mut requires an IterMut impl for {show(checker, ty)}", n)
+        checker.fail("E391", f"for mut requires an MutableIterable impl for {show(checker, ty)}", n)
     cursor = f"{n.value}__cursor_{token.line}_{token.col}"
 
     def call(method, *operands):
@@ -582,7 +582,7 @@ def _walks_parameter_mutably(body, places):
 def mark_instance_checked(checker):
     """Mark generic functions whose body has a for mut: each is checked per instance.
 
-    for mut x in c binds x to IterMut.item's place over c. That place is only
+    for mut x in c binds x to MutableIterable.item's place over c. That place is only
     known once the impl for C is, so such a body is copied with its type
     arguments substituted at every concrete call and checked as that copy.
     """

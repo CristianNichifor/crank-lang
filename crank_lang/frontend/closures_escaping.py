@@ -29,7 +29,7 @@ environment, which lives in the arena:
   directly and whose other arms are unreachable and defer to the full
   dispatcher out of line, so the small dispatcher inlines at the site.
 
-Drop of the environment is the enum's own drop: `move` captures are owned
+Cleanup of the environment is the enum's own drop: `move` captures are owned
 fields of the arena-resident record and drop exactly once, in field (capture-list)
 order, when the value's last owner goes out of scope.
 
@@ -695,8 +695,8 @@ class _Rewriter:
             self.two_word_creation(ty, enum, env, captures, number, error)
         else: self.decls.extend(self.parse(
             f"fn closure_make_{number}(space: mut Arena{capture_params}) -> {error}!{enum} {{\n"
-            f"    mut environment = try buffer_reserve({env}, mut space, 1)\n"
-            f"    try buffer_push(mut environment, {env}{{{values}}})\n"
+            f"    mut environment = try buffer.reserve({env}, mut space, 1)\n"
+            f"    try buffer.push(mut environment, {env}{{{values}}})\n"
             f"    return {enum}.{variant}(move environment)\n"
             f"}}\n"))
         self.numbers[node.attrs["escaping_id"]] = number
@@ -731,8 +731,8 @@ class _Rewriter:
             f"}}\n"))
         self.decls.extend(self.parse(
             f"fn closure_make_{number}(space: mut Arena{capture_params}) -> {error}!{enum} {{\n"
-            f"    mut environment = try buffer_reserve({env}, mut space, 1)\n"
-            f"    try buffer_push(mut environment, {env}{{{values}}})\n"
+            f"    mut environment = try buffer.reserve({env}, mut space, 1)\n"
+            f"    try buffer.push(mut environment, {env}{{{values}}})\n"
             f"    return {enum}{{code: closure_entry_{number}, env: closure_env_address(environment)}}\n"
             f"}}\n"))
 

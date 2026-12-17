@@ -4,12 +4,12 @@ import "base:mem"
 
 error Error { include mem.Error, Nine = "nine" }
 
-fn enlarge(xs: mut Buffer(u8)) { buffer_grow(mut xs, 1000) catch print("full") }
+fn enlarge(xs: mut Buffer(u8)) { buffer.grow(mut xs, 1000) catch print("full") }
 fn check(t: []u8) -> Error!void { if t.len == 9 { fail Error.Nine } }
 
 fn work() -> Error!void {
     mut heap = system_allocator()
-    mut xs = try buffer_fill(mut heap, 3, 'a')
+    mut xs = try buffer.fill(mut heap, 3, 'a')
     let found = view(xs)
     check("123456789") catch |e| { defer enlarge(mut xs)
         print(e) }

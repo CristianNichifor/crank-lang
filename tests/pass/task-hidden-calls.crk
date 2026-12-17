@@ -1,6 +1,6 @@
 // A task that reaches an effect through a call the source does not spell, or spells like a
 // builtin or a plain function, runs on its caller, also with threads.
-import "base:drop"
+import "base:cleanup"
 import "base:mem"
 import "base:iter"
 error Error { include task.Error, include mem.Error, include mem.ArenaError }
@@ -8,7 +8,7 @@ error Error { include task.Error, include mem.Error, include mem.ArenaError }
 fn used(n: usize) -> Error!usize {
     mut heap = system_allocator()
     mut space = try arena(mut heap, 65536)
-    let part = try buffer_reserve(u8, mut space, n)
+    let part = try buffer.reserve(u8, mut space, n)
     return part.len + n
 }
 
@@ -36,7 +36,7 @@ fn by_builtin_name(n: usize) -> usize {
 
 // The methods a for loop calls.
 type Ring { len: u64 }
-impl iter.Iter for Ring {
+impl iter.Iterable for Ring {
     fn start(self: ref Ring) -> u64 { return 0 }
     fn has_item(self: ref Ring, cursor: u64) -> bool { return cursor < self.len }
     fn item(self: ref Ring, cursor: u64) -> u64 { return (used(3) catch 0) as u64 }
@@ -49,7 +49,7 @@ fn iterated(n: usize) -> usize {
     return t
 }
 
-// A bounded generic function, a closure and a Drop.
+// A bounded generic function, a closure and a Cleanup.
 fn generic(comptime T: Type, value: ref T) -> usize where T: Odd { return Odd.scratch(value) }
 fn bounded(n: usize) -> usize {
     mut t: usize = 0
@@ -63,7 +63,7 @@ fn each(n: usize, f: ref fn(usize) -> usize) -> usize {
 }
 fn closed(n: usize) -> usize { return each(n, fn (m) { return Odd.sqrt(Box { n: m }) }) }
 type Held { n: usize }
-impl drop.Drop for Held { fn drop(self: mut Held) { self.n = used(self.n) catch 0 } }
+impl cleanup.Cleanup for Held { fn cleanup(self: mut Held) { self.n = used(self.n) catch 0 } }
 fn dropped(n: usize) -> usize {
     mut t: usize = 0
     for i in 0..300 {

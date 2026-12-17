@@ -19,7 +19,7 @@ fn total_next(line: Next) -> u64 { match line { Next.Line(text) { return total(t
 fn total_owned(text: Buffer(u8)) -> u64 { return total(view(text)) }
 fn clear(xs: mut Buffer(u8)) -> u64 {
     for i in 0..xs.len { xs[i] = 0 }
-    buffer_grow(mut xs, 1000) catch print("full")
+    buffer.grow(mut xs, 1000) catch print("full")
     return 1
 }
 fn clear_pair(pair: mut Pair) -> u64 { return clear(mut pair.left) }
@@ -27,7 +27,7 @@ fn next(text: []u8) -> Next { if text.len == 0 { return Next.End } return Next.L
 
 fn through_view(executor: task.Executor) -> Error!void {
     mut heap = system_allocator()
-    mut xs = try buffer_fill(mut heap, 100, 1 as u8)
+    mut xs = try buffer.fill(mut heap, 100, 1 as u8)
     let text = view(xs)
     let part = text[10..20]
     try task_scope tasks = task.scope(executor, task.Policy.join_all) {
@@ -44,9 +44,9 @@ fn through_view(executor: task.Executor) -> Error!void {
 
 fn through_values(executor: task.Executor, clearing: usize) -> Error!void {
     mut heap = system_allocator()
-    mut xs = try buffer_fill(mut heap, 100, 1 as u8)
-    mut ys = try buffer_fill(mut heap, 100, 2 as u8)
-    mut zs = try buffer_fill(mut heap, 100, 3 as u8)
+    mut xs = try buffer.fill(mut heap, 100, 1 as u8)
+    mut ys = try buffer.fill(mut heap, 100, 2 as u8)
+    mut zs = try buffer.fill(mut heap, 100, 3 as u8)
     let xtext = view(xs)
     let ytext = view(ys)
     let ztext = view(zs)
@@ -92,7 +92,7 @@ fn through_values(executor: task.Executor, clearing: usize) -> Error!void {
 
 fn through_place(executor: task.Executor) -> Error!void {
     mut heap = system_allocator()
-    mut pair = Pair { left: try buffer_fill(mut heap, 100, 1 as u8), right: try buffer_fill(mut heap, 100, 2 as u8) }
+    mut pair = Pair { left: try buffer.fill(mut heap, 100, 1 as u8), right: try buffer.fill(mut heap, 100, 2 as u8) }
     let text = view(pair.left)
     try task_scope tasks = task.scope(executor, task.Policy.join_all) {
         let a = try spawn tasks, total(text)
@@ -108,7 +108,7 @@ fn through_place(executor: task.Executor) -> Error!void {
 
 fn through_move(executor: task.Executor) -> Error!void {
     mut heap = system_allocator()
-    let xs = try buffer_fill(mut heap, 100, 1 as u8)
+    let xs = try buffer.fill(mut heap, 100, 1 as u8)
     let text = view(xs)
     try task_scope tasks = task.scope(executor, task.Policy.join_all) {
         let a = try spawn tasks, total(text)
@@ -120,8 +120,8 @@ fn through_move(executor: task.Executor) -> Error!void {
 
 fn together(executor: task.Executor) -> Error!void {
     mut heap = system_allocator()
-    mut xs = try buffer_fill(mut heap, 100, 1 as u8)
-    mut ys = try buffer_fill(mut heap, 100, 2 as u8)
+    mut xs = try buffer.fill(mut heap, 100, 1 as u8)
+    mut ys = try buffer.fill(mut heap, 100, 2 as u8)
     let text = view(xs)
     try task_scope tasks = task.scope(executor, task.Policy.join_all) {
         let a = try spawn tasks, total(text)

@@ -8,9 +8,9 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 DIVIDES = "fn main() {\n    mut z = 0\n    print(1)\n    print(10 / z)\n    print(2)\n}\n"
-DROP_TRAPS = '''import "base:drop"
+DROP_TRAPS = '''import "base:cleanup"
 type T { id: i32 }
-impl drop.Drop for T { fn drop(self: mut Self) { mut z = 0 print(self.id / z) } }
+impl cleanup.Cleanup for T { fn cleanup(self: mut Self) { mut z = 0 print(self.id / z) } }
 fn main() { let t = T { id: 1 } print(t.id) }
 '''
 RETURNS = "fn main() -> i32 { return 7 }\n"

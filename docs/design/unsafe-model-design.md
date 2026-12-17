@@ -103,7 +103,7 @@ arithmetic operators, user-visible `restrict`/`noalias` annotations.
   establishes safety" (`SPEC.md:826-827`).
 - **Layouts** are modelled per target and asserted in emitted C, including
   8-byte native pointers (`SPEC.md:559-563`, `crank_lang/backends/c/backend.py:162-166`).
-- **Unaligned reads** already exist for bytes: `load_le` reads "at any
+- **Unaligned reads** already exist for bytes: `load_little_endian` reads "at any
   alignment" and traps unless in bounds (`SPEC.md:125-126`).
 - **Uninitialised storage is unreachable**: indexing spare buffer capacity
   traps (`SPEC.md:210`, `tests/trap/owning-buffer-uninitialized-index.crk`
@@ -401,7 +401,7 @@ allocation), the element size and one place per element. The same place
 yields the same address while it lives. `read` and `write` trap R030 at
 null or an address outside every allocation, R031 at one past the end or
 between elements, and R032 once the owning local's scope has ended;
-`offset` traps R031 when it leaves `[base, end]` and R032 on an ended
+`offset` traps pointer_out_of_bounds when it leaves `[base, end]` and R032 on an ended
 allocation. A by-reference parameter aliases its caller's storage, so
 taking its address never ends with the callee. Not yet modelled:
 byte-level reinterpretation (`ptr.cast`) and allocations behind slices of
@@ -675,7 +675,7 @@ registry is not edited here; the owner adds the row.
 
 Existing codes kept as they are: E210, E211, E212 (narrowed in S1 to
 `extern` and `native_allocator`), and D5's E213-E217. Runtime traps
-R030-R035 are in section 7.
+invalid_pointer-R035 are in section 7.
 
 ## 15. Open questions for the owner
 

@@ -58,7 +58,7 @@ class StorageSliceTests(unittest.TestCase):
                 while i<4100 {try owned_list.push(i64,mut list,i) i+=1}
                 if owned_list.push(i64,mut list,7)!=oom() {return 1}
                 if owned_list.len(i64,list)!=4100 {return 2}
-                if buffer_capacity(list.storage)!=4100 {return 3}
+                if buffer.capacity(list.storage)!=4100 {return 3}
                 if list.storage[4099]!=4099 {return 4}
                 if (try owned_list.pop(i64,mut list))!=4099 {return 5}
                 try owned_list.push(i64,mut list,-4)
@@ -87,11 +87,11 @@ class StorageSliceTests(unittest.TestCase):
             error Error { include mem.Error, include mem.PopError }
             fn pops()->Error!i64 {
                 mut heap = system_allocator()
-                mut b=try buffer_reserve(i64,mut heap,2)
-                try buffer_push(mut b,4294967297)
-                try buffer_push(mut b,-9)
-                let top=try buffer_pop(mut b)
-                let low=try buffer_pop(mut b)
+                mut b=try buffer.reserve(i64,mut heap,2)
+                try buffer.push(mut b,4294967297)
+                try buffer.push(mut b,-9)
+                let top=try buffer.pop(mut b)
+                let low=try buffer.pop(mut b)
                 return top*1000+(low-4294967297)
             }
             export extern "C" fn probe()->i64 {return pops() catch -1}
@@ -114,7 +114,7 @@ class StorageSliceTests(unittest.TestCase):
         path.write_text("""
             import "base:mem"
             error Error { include mem.Error, include mem.PopError }
-            import "core:bytebuf"
+            import "core:byte_builder"
             fn legacy()->Error!Buffer(u8) {
                 mut heap = system_allocator()
                 mut b=try buffer(u8,mut heap,3)
@@ -123,16 +123,16 @@ class StorageSliceTests(unittest.TestCase):
             }
             fn finished()->Error!Buffer(u8) {
                 mut heap = system_allocator()
-                mut builder=try bytebuf.with_capacity(mut heap, 8)
-                try bytebuf.append_byte(mut builder,4)
-                try bytebuf.append_byte(mut builder,5)
-                return bytebuf.into_bytes(move builder)
+                mut builder=try byte_builder.with_capacity(mut heap, 8)
+                try byte_builder.append_byte(mut builder,4)
+                try byte_builder.append_byte(mut builder,5)
+                return byte_builder.into_bytes(move builder)
             }
-            fn noop(b:mut Buffer(u8))->Error!void {return try buffer_grow(mut b,0)}
-            fn huge(b:mut Buffer(u8))->Error!void {return try buffer_grow(mut b,18446744073709551615)}
-            fn take(b:mut Buffer(u8))->Error!u8 {return try buffer_pop(mut b)}
-            fn put(b:mut Buffer(u8),v:u8)->Error!void {return try buffer_push(mut b,v)}
-            fn cap(b:mut Buffer(u8))->usize {return buffer_capacity(b)}
+            fn noop(b:mut Buffer(u8))->Error!void {return try buffer.grow(mut b,0)}
+            fn huge(b:mut Buffer(u8))->Error!void {return try buffer.grow(mut b,18446744073709551615)}
+            fn take(b:mut Buffer(u8))->Error!u8 {return try buffer.pop(mut b)}
+            fn put(b:mut Buffer(u8),v:u8)->Error!void {return try buffer.push(mut b,v)}
+            fn cap(b:mut Buffer(u8))->usize {return buffer.capacity(b)}
             fn discard(b:Buffer(u8)) {}
         """)
         vm = Interpreter(checked(path))

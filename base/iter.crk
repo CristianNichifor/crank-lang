@@ -2,7 +2,7 @@ module base.iter
 
 // The for-in protocol. Freestanding: no allocation, no OS, no failure.
 // for x in PLACE lowers to the cursor loop over these four calls (docs/ITERATION.md).
-pub trait Iter {
+pub trait Iterable {
     type Item
     type Cursor
     fn start(self: ref Self) -> Cursor
@@ -13,7 +13,7 @@ pub trait Iter {
 
 // for mut x in PLACE lowers to the same loop with x a mutable alias of the
 // item (docs/ITERATION.md). item is a mutable-alias return: one return mut PLACE.
-pub trait IterMut {
+pub trait MutableIterable {
     type Item
     type Cursor
     fn start(self: ref Self) -> Cursor
@@ -23,8 +23,8 @@ pub trait IterMut {
 }
 
 // The built-in for already walks a Buffer directly; this impl lets a function
-// bounded by T: Iter take a Buffer. Items are borrowed, so any element type works.
-impl(comptime T: Type) Iter for Buffer(T) {
+// bounded by T: Iterable take a Buffer. Items are borrowed, so any element type works.
+impl(comptime T: Type) Iterable for Buffer(T) {
     fn start(self: ref Buffer(T)) -> usize { return 0 }
     fn has_item(self: ref Buffer(T), cursor: usize) -> bool { return cursor < self.len }
     fn item(self: ref Buffer(T), cursor: usize) -> ref T { return ref self[cursor] }

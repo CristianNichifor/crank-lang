@@ -5,8 +5,8 @@ type Item { n: i32, bytes: Buffer(u8) }
 fn f(value: mut i32, items: ref Buffer(Item)) {}
 fn main() -> mem.Error!void {
     mut heap = system_allocator()
-    mut items = try buffer_reserve(Item, mut heap, 1)
-    try buffer_push(mut items, Item {n: 1, bytes: try buffer(u8, mut heap, 1)})
+    mut items = try buffer.reserve(Item, mut heap, 1)
+    try buffer.push(mut items, Item {n: 1, bytes: try buffer(u8, mut heap, 1)})
     f(mut items[0].n, items)
     return
 }

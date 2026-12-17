@@ -256,7 +256,7 @@ def verify_kernel(root):
 type Token { kind: u8, text: Buffer(u8) }
 fn scan(input: []u8) -> mem.Error!Buffer(Token) {
     mut heap = system_allocator()
-    mut tokens = try buffer_reserve(Token, mut heap, 8)
+    mut tokens = try buffer.reserve(Token, mut heap, 8)
     mut index: usize = 0
     while index < input.len {
         if input[index] == 32 { index += 1 continue }
@@ -267,7 +267,7 @@ fn scan(input: []u8) -> mem.Error!Buffer(Token) {
         while offset < text.len { text[offset] = input[start + offset] offset += 1 }
         mut kind: u8 = 1
         if input[start] >= 48 and input[start] <= 57 { kind = 2 }
-        try buffer_push(mut tokens, Token {kind:kind,text:move text})
+        try buffer.push(mut tokens, Token {kind:kind,text:move text})
     }
     return move tokens
 }

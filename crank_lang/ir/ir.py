@@ -108,7 +108,7 @@ class _FunctionSignature:
 
 
 def _is_parameter(ty, mapping):
-    """Whether ty is a type parameter, or storage of one: its Drop body is then chosen by the caller."""
+    """Whether ty is a type parameter, or storage of one: its Cleanup body is then chosen by the caller."""
     while isinstance(ty, Ty) and ty.name in {"buffer", "array", "error"} and not ty.args: ty = ty.elem
     return isinstance(ty, Ty) and ty.name in mapping and ty.elem is None and not ty.args
 
@@ -170,7 +170,7 @@ class Lowerer:
         # Functions that call themselves, the only ones E712 examines.
         self._self_recursive = set()
         self._reuse_target_is_leaf = {}
-        self._has_drop_impls = "drop" in getattr(checker, "trait_methods", {})
+        self._has_drop_impls = "cleanup" in getattr(checker, "trait_methods", {})
 
     @property
     def erase_raw_pointers(self):
@@ -283,7 +283,7 @@ class Lowerer:
             impl, bindings = impl_for(self.checker, (trait, method), mapping[param], site or original.token)
             fn = self.checker.functions[impl]
             returned = fn.attrs["return"]
-            # IterMut.item returns mut Item: a reference to the item type.
+            # MutableIterable.item returns mut Item: a reference to the item type.
             if fn.attrs.get("mut_result") and fn.attrs.get("mut_return"): returned = returned.elem
             mapping[name] = self.subst(returned, bindings)
         return mapping
@@ -382,7 +382,7 @@ class Lowerer:
             n.children = [Node("literal",n.token,value)]
             n.attrs = {"type":Ty("usize")}
             return
-        # Only the code that chose T answers for its Drop body (semantics/host_uses.py).
+        # Only the code that chose T answers for its Cleanup body (semantics/host_uses.py).
         supplied = mapping and self._has_drop_impls and _is_parameter(
             n.attrs.get("type") if n.kind == "param" else n.attrs.get("resolved"), mapping)
         n.attrs = self.subst(n.attrs, mapping)

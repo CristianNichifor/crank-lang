@@ -56,7 +56,7 @@ D4 ─────────────────► WASI 0.3 async interfa
 
 Blocking facts behind the arrows:
 
-- **D3.10 needs D1.1-D1.3 only**, for the `Ord` bound. D2 does not block
+- **D3.10 needs D1.1-D1.3 only**, for the `Ordered` bound. D2 does not block
   sorting or searching; the concrete `sort_u64`/`sort_keys` forms (D3.9)
   need neither.
 - **Self-hosting consumes D2 and D3.** D6.11-D6.13 (lexer, parser, harness)
@@ -184,7 +184,7 @@ overlap. A design takes new codes only from its own range.
 | D4 | E300 `spawn` outside a `task_scope` block or naming a scope not in lexical scope; E301 `spawn` of anything but a direct call to a named function; E302 spawned function declares `using C`; E303 `Task(T)` handle or `task.Scope` escapes its block; E304 `spawn` argument not copyable, moved, a read-only view, an exclusive `mut` lend nor a capability; E305 spawned function reaches an `extern "C"` function not declared safe for concurrent calls; E306 ignored `task_scope` result; E307 `return`, `break` or `continue` leaving a `task_scope` block; E308 (reserved, slice C2) place lent `mut` to a task of a failed scope read before reassignment |
 | D4, superseded | E250 `spawn` outside `scope` (was E220); E251 `scope` requires `using Spawn` (E221); E252 `Task` leaves its scope (E222); E253 value borrowed by a task until scope end (E223); E254 type cannot be moved into or lent to a task (E224); E255 unshareable context or foreign call in a spawned function (E225); E256 atomic needs explicit ordering (E226); E257 invalid ordering (E227); E258 `Atomic` copied, moved, returned or passed `mut` (E228); E259 needs the Wasm threads profile (E229); E260 borrowed or arena provenance crosses a task boundary (E230); R020 deadlock trap (was R010) |
 | D6 | E800 invalid `crank.toml` outside `[collections]`; E802 lock missing, stale or a file digest differs; E805 `unsafe` or `extern` in a pinned root not listed in `allow-unsafe`; E806 retired (a selective import of a bundled module is E203); E807 retired (`export` on a type is E002); E808 retired (`value.method()` is E295); E809 invalid profile, target or profile and backend combination; E810 `bounded` without a valid memory limit, or conflicting limit flags; E811 `vendor.toml` invalid or a vendored file digest differs; E812 vendor binding has no artifact for this target or backend; E813 invalid test declaration; E814 test context not grantable under the profile; E815 `core:testing` reachable from a non-test entry point; E816 `crank fix` left a site unchanged; E817 `--reproduce-check` found differing artifacts. E801, E803 and E804 are released |
-| Atomics | E760 `atomic.Cell(T)` with an unsupported `T`; E761 copy or `clone` of a cell; E762 ordering not a compile-time `atomic.Order` constant; E763 ordering not valid for the operation, or a non-safe ordering outside `unsafe`; E764 cell value accessed other than through `base:atomic`; E765 raw pointer to a cell; E766 cell not lock-free on the target; E767 `base:atomic` in the kernel target or mixed with `vendor:linux` marked accesses; E768 cell in an `extern "C"` signature or C-ABI record field; E769 reserved |
+| Atomics | E760 `atomic.AtomicCell(T)` with an unsupported `T`; E761 copy or `clone` of a cell; E762 ordering not a compile-time `atomic.MemoryOrder` constant; E763 ordering not valid for the operation, or a non-safe ordering outside `unsafe`; E764 cell value accessed other than through `base:atomic`; E765 raw pointer to a cell; E766 cell not lock-free on the target; E767 `base:atomic` in the kernel target or mixed with `vendor:linux` marked accesses; E768 cell in an `extern "C"` signature or C-ABI record field; E769 reserved |
 
 Codes assigned before the design ranges, one row each. The test
 `tests/test_diagnostic_registry.py` fails when a code used in a non-test
@@ -252,10 +252,10 @@ Python source has no row here and falls in no "Assigned" cell above.
 | E248 | `id_index` applied to a value that is not an `Id` |
 | E249 | `Id` used as a number |
 | E309 | task-scope or `time` form outside the slice implemented so far |
-| E331 | `MustConsume` value destroyed implicitly on a normal exit, or a host token (`File`, `DirCap`) left open on any exit, error paths included |
+| E331 | `MustConsume` value destroyed implicitly on a normal exit, or a host token (`File`, `DirectoryAccess`) left open on any exit, error paths included |
 | E334 | `MustConsume` marker on a type that is neither an owner nor a host token |
-| E390 | `for` over an `Iter` type that iterates a named place |
-| E391 | `for mut` without `IterMut` in scope, or over a type parameter |
+| E390 | `for` over an `Iterable` type that iterates a named place |
+| E391 | `for mut` without `MutableIterable` in scope, or over a type parameter |
 | E392 | type has no such associated type |
 | E393 | `mut` return without exactly one `mut` parameter to borrow from, or place not rooted there |
 | E394-E396 | retired: `mut` results follow the E715 pin rule, not place expansion |
@@ -274,8 +274,11 @@ Python source has no row here and falls in no "Assigned" cell above.
 | R002 | integer overflow, or non-finite float converted to an integer |
 | R003 | no runtime binding, or malformed borrowed-result reference (interpreter internal) |
 | R004 | index or range outside its backing storage |
-| R005 | division by zero, or shift amount out of range |
+| R005 | division by zero |
 | R006 | invalid enum payload access |
+| R007 | shift or rotate count outside the width of its type |
+| R008 | square root of a negative number |
+| R009 | identity tokens exhausted |
 | R010 | assertion failed |
 | R012 | a C caller passed a null pointer with a length other than 0 to a C export |
 | R013 | a C export was called during a foreign call of the same thread |
@@ -329,7 +332,7 @@ Shared terminology, to use in every design and in SPEC.md:
 | brand | the slab an `Id` indexes | origin |
 | origin | the place a view, closure or `dyn` borrows from | brand; provenance |
 | provenance | the allocation domain (arena or default) an owner depends on | origin |
-| `Ordering` | result of `Ord.cmp` (D1) | atomic memory orderings (D4): name that type `MemoryOrder` |
+| `Ordering` | result of `Ordered.cmp` (D1) | atomic memory orderings (D4): name that type `MemoryOrder` |
 | `spawn` | start a task (D4) | start a process (`Exec`) |
 
 ## 5. Decisions (accepted 2026-12-10)
@@ -351,7 +354,7 @@ the decision. Each names the principle (P1-P8) that decides it.
 
 | # | Question | Decision |
 | --- | --- | --- |
-| D2-1 | Keep `pool_id` (16 bytes) or drop it (8 bytes) | Drop in release, assert in the debug profile. A foreign handle is a logic error, not undefined behaviour (P1), and 8 bytes follows the common slot-map layout (P7). Confirm with `pool-churn` counts (P8) |
+| D2-1 | Keep `pool_id` (16 bytes) or drop it (8 bytes) | Cleanup in release, assert in the debug profile. A foreign handle is a logic error, not undefined behaviour (P1), and 8 bytes follows the common slot-map layout (P7). Confirm with `pool-churn` counts (P8) |
 | D2-2 | Infer brands or require `in name` everywhere | Infer inside a module, spell on exports, as view origins work today (P5 at the boundary) |
 | D2-3 | Infallible `slab_push` after an exact reserve | Not until D2.3 measures the remaining compare. If added, the capacity test is removed only by a recorded proof (P2) |
 | D2-4 | `Handle` storage rule H7 | Accept: checked at every use, so no containment rule is needed (P1) |

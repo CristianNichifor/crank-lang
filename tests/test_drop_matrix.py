@@ -1,8 +1,8 @@
-"""Every value with a Drop impl is dropped exactly once, in one order, on four backends.
+"""Every value with a Cleanup impl is dropped exactly once, in one order, on four backends.
 
-Each container of a Drop value (record, enum, fixed array, Buffer and nestings,
+Each container of a Cleanup value (record, enum, fixed array, Buffer and nestings,
 with and without owning fields) runs through every event that ends, moves or
-replaces it. A program prints "+ id" where it makes a value and its Drop body
+replaces it. A program prints "+ id" where it makes a value and its Cleanup body
 prints "- id", so an id printed unequally often was leaked or dropped twice.
 """
 from pathlib import Path
@@ -14,19 +14,19 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-PRELUDE = '''import "base:drop"
+PRELUDE = '''import "base:cleanup"
 import "base:mem"
 
 error Error { include mem.Error, include mem.PopError, Bad = "bad", F = "f" }
 
 type H { id: i32 }
-impl drop.Drop for H { fn drop(self: mut H) { print("-", self.id) } }
+impl cleanup.Cleanup for H { fn cleanup(self: mut H) { print("-", self.id) } }
 type O { id: i32, data: Buffer(i32) }
-impl drop.Drop for O { fn drop(self: mut O) { print("-", self.id) } }
+impl cleanup.Cleanup for O { fn cleanup(self: mut O) { print("-", self.id) } }
 enum V { Zero, Full(i32) }
-impl drop.Drop for V { fn drop(self: mut V) { match borrow self { V.Zero { print("- 0") } V.Full(n) { print("-", n) } } } }
+impl cleanup.Cleanup for V { fn cleanup(self: mut V) { match borrow self { V.Zero { print("- 0") } V.Full(n) { print("-", n) } } } }
 type L { id: i32, inner: H, more: O }
-impl drop.Drop for L { fn drop(self: mut L) { print("-", self.id) } }
+impl cleanup.Cleanup for L { fn cleanup(self: mut L) { print("-", self.id) } }
 type RH { h: H, n: i32 }
 type RO { n: i32, h: O, g: H }
 enum EH { None, Some(H) }
@@ -35,7 +35,7 @@ type REH { a: EH, b: H, n: i32 }
 enum ERH { None, Some(RH) }
 type RA { xs: [2]H, n: i32 }
 type RB { xs: Buffer(H), n: i32 }
-fn reserve(comptime K: Type, n: usize) -> Error!Buffer(K) { mut heap = system_allocator() return try buffer_reserve(K, mut heap, n) }
+fn reserve(comptime K: Type, n: usize) -> Error!Buffer(K) { mut heap = system_allocator() return try buffer.reserve(K, mut heap, n) }
 fn bad(v: i32) -> Error!i32 { if v > 0 { fail Error.Bad } return v }
 fn mk_h(v: i32) -> Error!H { print("+", v) return H { id: v } }
 fn mk_o(v: i32) -> Error!O { mut heap = system_allocator() let d = try buffer(i32, mut heap, 1) print("+", v) return O { id: v, data: move d } }
@@ -52,15 +52,15 @@ fn mk_ao(v: i32) -> Error![2]O { let a = try mk_o(v) return [2]O {move a, try mk
 fn mk_ra(v: i32) -> Error!RA { return RA { xs: try mk_ah(v), n: v } }
 fn mk_bh(v: i32) -> Error!Buffer(H) {
     mut b = try reserve(H, 3)
-    try buffer_push(mut b, try mk_h(v))
+    try buffer.push(mut b, try mk_h(v))
     let second = try mk_h(v + 1)
-    try buffer_push(mut b, move second)
+    try buffer.push(mut b, move second)
     return move b
 }
-fn mk_bo(v: i32) -> Error!Buffer(O) { mut b = try reserve(O, 2) try buffer_push(mut b, try mk_o(v)) try buffer_push(mut b, try mk_o(v + 1)) return move b }
-fn mk_beh(v: i32) -> Error!Buffer(EH) { mut b = try reserve(EH, 2) try buffer_push(mut b, try mk_eh(v)) try buffer_push(mut b, EH.None) return move b }
-fn mk_bro(v: i32) -> Error!Buffer(RO) { mut b = try reserve(RO, 2) try buffer_push(mut b, try mk_ro(v)) try buffer_push(mut b, try mk_ro(v + 2)) return move b }
-fn mk_bbh(v: i32) -> Error!Buffer(Buffer(H)) { mut b = try reserve(Buffer(H), 2) try buffer_push(mut b, try mk_bh(v)) try buffer_push(mut b, try mk_bh(v + 2)) return move b }
+fn mk_bo(v: i32) -> Error!Buffer(O) { mut b = try reserve(O, 2) try buffer.push(mut b, try mk_o(v)) try buffer.push(mut b, try mk_o(v + 1)) return move b }
+fn mk_beh(v: i32) -> Error!Buffer(EH) { mut b = try reserve(EH, 2) try buffer.push(mut b, try mk_eh(v)) try buffer.push(mut b, EH.None) return move b }
+fn mk_bro(v: i32) -> Error!Buffer(RO) { mut b = try reserve(RO, 2) try buffer.push(mut b, try mk_ro(v)) try buffer.push(mut b, try mk_ro(v + 2)) return move b }
+fn mk_bbh(v: i32) -> Error!Buffer(Buffer(H)) { mut b = try reserve(Buffer(H), 2) try buffer.push(mut b, try mk_bh(v)) try buffer.push(mut b, try mk_bh(v + 2)) return move b }
 fn mk_rb(v: i32) -> Error!RB { return RB { xs: try mk_bh(v), n: v } }
 '''
 CONTAINERS = {
@@ -132,17 +132,17 @@ EVENTS = {
     'unused_result': 'let r = mk_X(1) print("mid") let n = try bad(1) let x = try move r touch_X(x) print(n) return',
     'destructure': 'let b = B_X { v: try mk_X(1), n: 4 } let B_X { v: x, n: k } = move b print(k) touch_X(x) print("end") return',
     'destructure_fail': 'let B_X { v: x, n: k } = try box_X(1) let n = try bad(1) touch_X(x) print(n + k) return',
-    'buffer_end': 'mut b = try reserve(T, 2) try buffer_push(mut b, try mk_X(1)) try buffer_push(mut b, try mk_X(11)) print(b.len) print("end") return',
-    'buffer_error': 'mut b = try reserve(T, 2) try buffer_push(mut b, try mk_X(1)) try buffer_push(mut b, try no_X(11)) print(b.len) return',
-    'buffer_full': 'mut b = try reserve(T, 1) try buffer_push(mut b, try mk_X(1)) try buffer_push(mut b, try mk_X(11)) print(b.len) return',
-    'buffer_full_catch': 'mut b = try reserve(T, 1) try buffer_push(mut b, try mk_X(1)) let y = try mk_X(11) buffer_push(mut b, move y) catch print("full") print(b.len) return',
-    'buffer_pop': 'mut b = try reserve(T, 2) try buffer_push(mut b, try mk_X(1)) try buffer_push(mut b, try mk_X(11)) let x = try buffer_pop(mut b) print("popped") touch_X(x) print(b.len) return',
-    'buffer_pop_ignored': 'mut b = try reserve(T, 2) try buffer_push(mut b, try mk_X(1)) try buffer_push(mut b, try mk_X(11)) try buffer_pop(mut b) print("popped") print(b.len) return',
-    'buffer_replace': 'mut b = try reserve(T, 2) try buffer_push(mut b, try mk_X(1)) let old = buffer_replace(mut b, 0, try mk_X(11)) print("rep") touch_X(old) print(b.len) return',
-    'buffer_replace_ignored': 'mut b = try reserve(T, 2) try buffer_push(mut b, try mk_X(1)) buffer_replace(mut b, 0, try mk_X(11)) print("rep") print(b.len) return',
-    'buffer_swap_remove': 'mut b = try reserve(T, 2) try buffer_push(mut b, try mk_X(1)) try buffer_push(mut b, try mk_X(11)) let old = buffer_swap_remove(mut b, 0) print("rm") touch_X(old) print(b.len) return',
-    'buffer_grow': 'mut b = try reserve(T, 1) try buffer_push(mut b, try mk_X(1)) try buffer_grow(mut b, 4) try buffer_push(mut b, try mk_X(11)) print(b.len) return',
-    'buffer_element_field': 'mut b = try reserve(B_X, 1) try buffer_push(mut b, try box_X(1)) b[0].v = try mk_X(11) print("mid") print(b.len) return',
+    'buffer_end': 'mut b = try reserve(T, 2) try buffer.push(mut b, try mk_X(1)) try buffer.push(mut b, try mk_X(11)) print(b.len) print("end") return',
+    'buffer_error': 'mut b = try reserve(T, 2) try buffer.push(mut b, try mk_X(1)) try buffer.push(mut b, try no_X(11)) print(b.len) return',
+    'buffer_full': 'mut b = try reserve(T, 1) try buffer.push(mut b, try mk_X(1)) try buffer.push(mut b, try mk_X(11)) print(b.len) return',
+    'buffer_full_catch': 'mut b = try reserve(T, 1) try buffer.push(mut b, try mk_X(1)) let y = try mk_X(11) buffer.push(mut b, move y) catch print("full") print(b.len) return',
+    'buffer_pop_case': 'mut b = try reserve(T, 2) try buffer.push(mut b, try mk_X(1)) try buffer.push(mut b, try mk_X(11)) let x = try buffer.pop(mut b) print("popped") touch_X(x) print(b.len) return',
+    'buffer_pop_ignored': 'mut b = try reserve(T, 2) try buffer.push(mut b, try mk_X(1)) try buffer.push(mut b, try mk_X(11)) try buffer.pop(mut b) print("popped") print(b.len) return',
+    'buffer_replace_case': 'mut b = try reserve(T, 2) try buffer.push(mut b, try mk_X(1)) let old = buffer.replace(mut b, 0, try mk_X(11)) print("rep") touch_X(old) print(b.len) return',
+    'buffer_replace_ignored': 'mut b = try reserve(T, 2) try buffer.push(mut b, try mk_X(1)) buffer.replace(mut b, 0, try mk_X(11)) print("rep") print(b.len) return',
+    'buffer_swap_remove_case': 'mut b = try reserve(T, 2) try buffer.push(mut b, try mk_X(1)) try buffer.push(mut b, try mk_X(11)) let old = buffer.swap_remove(mut b, 0) print("rm") touch_X(old) print(b.len) return',
+    'buffer_grow_case': 'mut b = try reserve(T, 1) try buffer.push(mut b, try mk_X(1)) try buffer.grow(mut b, 4) try buffer.push(mut b, try mk_X(11)) print(b.len) return',
+    'buffer_element_field': 'mut b = try reserve(B_X, 1) try buffer.push(mut b, try box_X(1)) b[0].v = try mk_X(11) print("mid") print(b.len) return',
     'mut_param_replace': 'mut b = try box_X(1) try swap_X(mut b) print("mid") touch_X(b.v) print("end") return',
 }
 PER += '''fn box_X(v: i32) -> Error!B_X { return B_X { v: try mk_X(v), n: v } }

@@ -190,10 +190,10 @@ class NativeLTOTests(unittest.TestCase):
         self.execute(22)
 
     def test_calls_from_drop_bodies_count(self):
-        self.dep.write_text('import "base:drop"\n'
+        self.dep.write_text('import "base:cleanup"\n'
                             'export fn helper(n:i32)->i32 {return n * 2}\n'
                             'pub type N { n: i32 }\n'
-                            'impl drop.Drop for N { fn drop(self: mut Self) { assert(helper(self.n) == 10) } }')
+                            'impl cleanup.Cleanup for N { fn cleanup(self: mut Self) { assert(helper(self.n) == 10) } }')
         self.main.write_text('import dep.{helper,N}\nfn main()->i32 {\nlet n = N { n: 5 }\nreturn helper(11) + n.n - 5}')
         emitter = CBackend(self.checker())
         emitter.generate()
@@ -288,11 +288,11 @@ class NativeLTOTests(unittest.TestCase):
                     ci_verify.metadata()
 
     def test_thin_lto_objects_preserve_sanitized_owner_cleanup(self):
-        self.dep.write_text('import "base:mem"\npub error StorageError { include mem.Error }\nexport fn make()->StorageError!Buffer(u8){ mut heap = system_allocator() return try buffer_fill(mut heap,3,7 as u8)}')
+        self.dep.write_text('import "base:mem"\npub error StorageError { include mem.Error }\nexport fn make()->StorageError!Buffer(u8){ mut heap = system_allocator() return try buffer.fill(mut heap,3,7 as u8)}')
         self.main.write_text('''import dep.{make,StorageError}
             error Error { include StorageError }
             fn work()->Error!i32 {let p=try make() return p[2] as i32}
-            export extern "C" fn probe()->i32 {let n=work() catch -1 assert_eq(live_allocations(),0) return n}
+            export extern "C" fn probe()->i32 {let n=work() catch -1 assert_equal(live_allocations(),0) return n}
             fn main()->i32 {return probe()}''')
         emitter = CBackend(self.checker())
         emitter.generate()

@@ -392,7 +392,7 @@ type Hog { bytes: Buffer(u8) }
 fn grab(hogs: mut Buffer(Hog)) -> map.Error!void {
     mut heap = system_allocator()
     let chunk = try buffer(u8, mut heap, 1024)
-    try buffer_push(mut hogs, Hog {bytes: move chunk})
+    try buffer.push(mut hogs, Hog {bytes: move chunk})
     return
 }
 fn check(m: mut map.Map(i32), upto: u32) -> bool {
@@ -422,7 +422,7 @@ fn fill(m: mut map.Map(i32), from: u32) -> u32 {
 }
 fn run() -> map.Error!i32 {
     mut heap = system_allocator()
-    mut hogs = try buffer_reserve(Hog, mut heap, 256)
+    mut hogs = try buffer.reserve(Hog, mut heap, 256)
     mut m = try map.new(i32, mut heap, 1)
     while hogs.len < 256 {
         if grab(mut hogs) != ok() { break }
@@ -490,27 +490,27 @@ fn main() {}
                     let key = [3]u8 { 107, 48 + i, 33 }
                     let before = map.len(m)
                     if !added(mut m, key, i as i32) {
-                        assert_eq(map.len(m), before)
+                        assert_equal(map.len(m), before)
                         assert(!map.contains(mut m, key))
                         try map.add(mut m, key, i as i32)
                     }
-                    assert_eq(map.len(m), before + 1)
+                    assert_equal(map.len(m), before + 1)
                     i += 1
                 }
                 i = 0
                 while i < 6 {
-                    assert_eq(try map.get(m, [3]u8 { 107, 48 + i, 33 }), i as i32)
+                    assert_equal(try map.get(m, [3]u8 { 107, 48 + i, 33 }), i as i32)
                     i += 1
                 }
                 return map.len(m) as i32
             }
             export extern "C" fn probe() -> i32 { return work() catch -1 }
             fn main() {}
-        ''', 6, {'buffer_push'}, 6)
+        ''', 6, {'buffer.push'}, 6)
 
     def test_graph_model_refused_push_keeps_index_and_arrays_equal(self):
         # The probe sits beside a link to applications/, which its import is relative to.
-        self.refusing(ROOT / 'tests/fixtures/graph-model-refused/probe.crk', 43, {'buffer_push'}, 18)
+        self.refusing(ROOT / 'tests/fixtures/graph-model-refused/probe.crk', 43, {'buffer.push'}, 18)
 
     @unittest.skipUnless(shutil.which('clang'), 'Clang is not installed')
     def test_native_refused_inserts_leave_every_table_unchanged(self):
@@ -535,22 +535,22 @@ error Error { include mem.Error, include mem.PopError }
 type Row { cells: Buffer(u8), n: i32 }
 fn run() -> Error!i32 {
     mut heap = system_allocator()
-    mut owned = try buffer_reserve(Row, mut heap, 5)
-    mut plain = try buffer_reserve(i64, mut heap, 7)
+    mut owned = try buffer.reserve(Row, mut heap, 5)
+    mut plain = try buffer.reserve(i64, mut heap, 7)
     mut i = 0
     while i < 5 {
-        try buffer_push(mut owned, Row {cells: try buffer(u8, mut heap, 1), n: i})
-        try buffer_push(mut plain, i as i64)
+        try buffer.push(mut owned, Row {cells: try buffer(u8, mut heap, 1), n: i})
+        try buffer.push(mut plain, i as i64)
         i += 1
     }
     while owned.len > 0 {
-        let r = try buffer_pop(mut owned)
-        let v = try buffer_pop(mut plain)
-        if buffer_capacity(owned) != 5 or buffer_capacity(plain) != 7 { return -1 }
+        let r = try buffer.pop(mut owned)
+        let v = try buffer.pop(mut plain)
+        if buffer.capacity(owned) != 5 or buffer.capacity(plain) != 7 { return -1 }
     }
-    try buffer_push(mut owned, Row {cells: try buffer(u8, mut heap, 1), n: 9})
-    if buffer_capacity(owned) != 5 { return -2 }
-    return (buffer_capacity(owned) + buffer_capacity(plain)) as i32
+    try buffer.push(mut owned, Row {cells: try buffer(u8, mut heap, 1), n: 9})
+    if buffer.capacity(owned) != 5 { return -2 }
+    return (buffer.capacity(owned) + buffer.capacity(plain)) as i32
 }
 export extern "C" fn probe() -> i32 { return run() catch -100 }
 fn main() -> Error!void {
@@ -750,7 +750,7 @@ fn main() -> map.Error!void {
     }}
     return map.len(m)
 }}
-fn main() {{ assert_eq(go() catch 9, 0) }}
+fn main() {{ assert_equal(go() catch 9, 0) }}
 """, 'few.crk')
                 vm = Interpreter(ir, limit=5000000)
                 vm.run('main')

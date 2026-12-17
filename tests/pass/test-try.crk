@@ -25,18 +25,18 @@ fn checked(ok: bool) -> ProgramError!void {
 
 test "values of different error types" {
     let first = try limited("42")
-    assert_eq(first + try parse.value(u32, "8"), 50)
+    assert_equal(first + try parse.value(u32, "8"), 50)
     match try named("large") { Kind.Large {} Kind.Small { assert(false) } }
     try checked(true)
 }
 
 test "owners and early returns" {
     mut heap = system_allocator()
-    mut data = try buffer_reserve(u8, mut heap, 4)
+    mut data = try buffer.reserve(u8, mut heap, 4)
     defer print("cleaned", live_allocations() > 0)
-    try buffer_push(mut data, 'a')
+    try buffer.push(mut data, 'a')
     let sum = try int.checked_add(data[0] as u32, 1)
-    assert_eq(sum, 'b')
+    assert_equal(sum, 'b')
     if data.len == 1 { return }
     assert(false)
 }
@@ -53,7 +53,7 @@ test "loops" {
     mut total: u32 = 0
     for text in [2]str {"1", "2"} { total += try limited(view(text)) }
     while try limited("7") < total { total -= 1 }
-    assert_eq(total, 3)
+    assert_equal(total, 3)
 }
 
 fn main() { print("tests only") }

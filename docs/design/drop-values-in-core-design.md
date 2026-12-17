@@ -1,4 +1,4 @@
-# Drop values in core: proposed lookup contract
+# Cleanup values in core: proposed lookup contract
 
 Status: proposal 1 built without tag equality (`get` returns `E!ref V`,
 `find` and `get_ref` deleted) and proposal 2 built (`E!mut V` results,
@@ -8,7 +8,7 @@ Status: proposal 1 built without tag equality (`get` returns `E!ref V`,
 ## Problem
 
 Three core lookups copy the value out, so a value type that owns storage or
-has a Drop impl is refused inside core (E122 at `core/map.crk`, in `get`,
+has a Cleanup impl is refused inside core (E122 at `core/map.crk`, in `get`,
 `find` and `get_or_add`). `get_ref` is the only lookup such a type can use,
 and it has no counterpart for "absent as a value" or "insert when absent".
 
@@ -72,14 +72,14 @@ covers both. A `ref V` result from a `mut` parameter pins the same way.
 Checker: parse `mut T` as the success type of an error union; in the origin
 pass, accept a returned projection of the one `mut` parameter and pin the
 caller's argument for the result's lifetime (E171 today). `mut V` results
-exist for `iter.IterMut.item`; the error-union form needs the calling
+exist for `iter.MutableIterable.item`; the error-union form needs the calling
 convention in all four backends.
 
 ```
 export fn get_or_add(comptime V: Type, map: mut Map(V), key: []u8, value: V) -> Error!mut V
 
 let slot = try map.get_or_add(mut slots, key, fresh)   // copy, as today
-(try map.get_or_add(mut lists, key, move empty)).len   // Drop value, in place
+(try map.get_or_add(mut lists, key, move empty)).len   // Cleanup value, in place
 ```
 
 `value` is moved in or dropped once. `increment` becomes

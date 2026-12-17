@@ -75,7 +75,7 @@ stream closed would print into it.
 
 The `file_*` imports exist only in modules that call `core.fs`, each only when
 the program reaches the function that uses it. The handle is the one a
-`core.host.FileCap` token carries (SPEC.md, "File handles"): `core.fs.read` is one
+`core.host.FileAccess` token carries (SPEC.md, "File handles"): `core.fs.read` is one
 `file_read` of at most 2^30 bytes, `write` one `file_write` of all its bytes and
 `close` one `file_close`. Native builds use POSIX file descriptors for the same
 handles.

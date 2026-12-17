@@ -36,13 +36,13 @@ fn work() -> Error!usize {
             Parcel.Label(text) { length += core_text.as_bytes(text).len }
         }
     }
-    assert_eq(live_allocations(), before)
-    assert_eq(view.len, 3)
+    assert_equal(live_allocations(), before)
+    assert_equal(view.len, 3)
     return length
 }
 
 fn main() -> Error!void {
     let length = try work()
-    assert_eq(live_allocations(), 0)
+    assert_equal(live_allocations(), 0)
     print("owning slices", length)
 }

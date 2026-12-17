@@ -23,15 +23,15 @@ export fn double(n: i32) -> i32 { return n * 2 }
 fn unused(comptime T: Type, value: T) -> T { return value }
 %s
 """
-GOOD_TEST = 'test "doubles" { assert_eq(double(2), 4) }\n'
-TEST_WITH_GENERIC = 'test "generic" { assert_eq(unused(i32, 7), 7) }\n'
+GOOD_TEST = 'test "doubles" { assert_equal(double(2), 4) }\n'
+TEST_WITH_GENERIC = 'test "generic" { assert_equal(unused(i32, 7), 7) }\n'
 TYPE_ERROR_TEST = 'test "broken" { let x: bool = 1 }\n'
 SYNTAX_ERROR_TEST = 'test "broken" { let = }\n'
 MAIN = """module main
 
 import "project:lib"
 
-test "root only" { assert_eq(lib.double(1), 2) }
+test "root only" { assert_equal(lib.double(1), 2) }
 
 fn main() { print(lib.double(21)) }
 """
@@ -85,7 +85,7 @@ class ImportedTestsTests(unittest.TestCase):
 
     def test_a_root_build_carries_no_reporter_of_a_test_with_try(self):
         library = ('error Bad { Odd }\nfn half(n: i32) -> Bad!i32 { if n % 2 == 1 { fail Bad.Odd } return n / 2 }\n')
-        with_try = Project(self, library + 'test "halves" { assert_eq(try half(4), 2) }\n')
+        with_try = Project(self, library + 'test "halves" { assert_equal(try half(4), 2) }\n')
         without = Project(self, library)
         names = [sorted(p.lowered(p.library, include_tests=False).functions) for p in (with_try, without)]
         self.assertEqual(*names)

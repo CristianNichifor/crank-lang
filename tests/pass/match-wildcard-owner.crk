@@ -17,13 +17,13 @@ fn only_rest(value: i32) -> i32 {
 
 fn owned() -> mem.Error!i32 {
     mut heap = system_allocator()
-    let bytes = try buffer_fill(mut heap, 2, 7 as u8)
+    let bytes = try buffer.fill(mut heap, 2, 7 as u8)
     return size(Packet.Bytes(move bytes))
 }
 
 fn main() {
-    assert_eq(owned() catch 0, -1)
-    assert_eq(size(Packet.Empty), -1)
-    assert_eq(size(Packet.Count(4)), 4)
+    assert_equal(owned() catch 0, -1)
+    assert_equal(size(Packet.Empty), -1)
+    assert_equal(size(Packet.Count(4)), 4)
     print(only_rest(41))
 }

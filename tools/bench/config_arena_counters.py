@@ -86,13 +86,13 @@ def counting_interpreter(interpreter, root):
 
         def call(self, n):
             name, args = self.checker.call_parts(n)
-            if name == 'buffer_push':
+            if name == 'buffer.push':
                 element = args[0].children[0].attrs['resolved'].elem
                 result = super().call(n)
                 if getattr(element, 'name', None) == 'u8' and getattr(result, 'error', None) is None:
                     self.wrote(1)
                 return result
-            if name == 'bytebuf_append_slice':
+            if name == 'byte_builder_append_slice':
                 destination = self.ref(args[0].children[0]).get()
                 before = len(destination)
                 result = super().call(n)

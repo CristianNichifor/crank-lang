@@ -10,7 +10,7 @@ enum Next { Line([]u8) End }
 fn of_next(x: Next) -> u64 { match x { Next.Line(t) { return total(t) } Next.End { return 0 } } }
 fn work() -> Error!void {
     mut heap = system_allocator()
-    mut xs = try buffer_fill(mut heap, 8, 1 as u8)
+    mut xs = try buffer.fill(mut heap, 8, 1 as u8)
     mut n: i64 = 1
     let t = view(xs)
     let l = Next.Line(t)

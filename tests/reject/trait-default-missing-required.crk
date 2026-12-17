@@ -1,5 +1,5 @@
 // expect: E222
-trait Eq { fn eq(self: ref Self, other: ref Self) -> bool
-  fn ne(self: ref Self, other: ref Self) -> bool { return Eq.eq(self, other) == false } }
-impl Eq for i32 { fn ne(self: ref i32, other: ref i32) -> bool { return self != other } }
+trait Equal { fn equal(self: ref Self, other: ref Self) -> bool
+  fn ne(self: ref Self, other: ref Self) -> bool { return Equal.equal(self, other) == false } }
+impl Equal for i32 { fn ne(self: ref i32, other: ref i32) -> bool { return self != other } }
 fn main() {}

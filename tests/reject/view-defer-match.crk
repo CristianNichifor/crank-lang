@@ -3,11 +3,11 @@
 import "base:mem"
 
 enum Small { One(i32), Two }
-fn enlarge(xs: mut Buffer(u8)) { buffer_grow(mut xs, 1000) catch print("full") }
+fn enlarge(xs: mut Buffer(u8)) { buffer.grow(mut xs, 1000) catch print("full") }
 
 fn work() -> mem.Error!void {
     mut heap = system_allocator()
-    mut xs = try buffer_fill(mut heap, 3, 'a')
+    mut xs = try buffer.fill(mut heap, 3, 'a')
     let found = view(xs)
     match Small.One(1) { Small.One(n) { defer enlarge(mut xs)
             print(n) } Small.Two { print(2) } }

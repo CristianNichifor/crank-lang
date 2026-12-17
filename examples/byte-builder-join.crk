@@ -1,6 +1,6 @@
-module examples.bytebuf_join
+module examples.byte_builder_join
 
-import "core:bytebuf"
+import "core:byte_builder"
 import "core:host" as core_host
 import "base:mem"
 import "core:io"
@@ -11,18 +11,18 @@ error Error { include mem.Error, include io.Error, TruncatedChunk = "truncated c
 // and append a line feed after each chunk, including empty chunks.
 fn join_chunks(data: []u8) -> Error!Buffer(u8) {
     mut heap = system_allocator()
-    mut output = try bytebuf.new(mut heap)
+    mut output = try byte_builder.new(mut heap)
     mut offset: usize = 0
     while offset < data.len {
         let length = data[offset] as usize
         let start = offset + 1
         if length > data.len - start { fail Error.TruncatedChunk }
         let end = start + length
-        try bytebuf.append_slice(mut output, data[start..end])
-        try bytebuf.append_byte(mut output, 10)
+        try byte_builder.append_slice(mut output, data[start..end])
+        try byte_builder.append_byte(mut output, 10)
         offset = end
     }
-    return bytebuf.into_bytes(move output)
+    return byte_builder.into_bytes(move output)
 }
 
 fn write_joined() -> Error!void using IO {
@@ -35,7 +35,7 @@ fn write_joined() -> Error!void using IO {
 fn main(host: core_host.Host) -> Error!void {
     with IO = core_host.stdio(host) {
         let result = write_joined()
-        assert_eq(live_allocations(), 0)
+        assert_equal(live_allocations(), 0)
         try result
     }
 }

@@ -3,7 +3,7 @@ import "base:iter"
 import "base:mem"
 
 type Stack(comptime T: Type) { items: Buffer(T), len: usize }
-impl(comptime T: Type) iter.IterMut for Stack(T) {
+impl(comptime T: Type) iter.MutableIterable for Stack(T) {
     fn start(self: ref Stack(T)) -> usize { return 0 }
     fn has_item(self: ref Stack(T), cursor: usize) -> bool { return cursor < self.len }
     fn item(self: mut Stack(T), cursor: usize) -> mut T { return mut self.items[cursor] }
@@ -11,10 +11,10 @@ impl(comptime T: Type) iter.IterMut for Stack(T) {
 }
 fn main() -> mem.Error!void {
     mut heap = system_allocator()
-    mut items = try buffer_reserve(i64, mut heap, 4)
-    try buffer_push(mut items, 1)
-    try buffer_push(mut items, 2)
-    try buffer_push(mut items, 3)
+    mut items = try buffer.reserve(i64, mut heap, 4)
+    try buffer.push(mut items, 1)
+    try buffer.push(mut items, 2)
+    try buffer.push(mut items, 3)
     mut stack = Stack(i64) { items: move items, len: 3 }
     for mut x in stack { x = x * 10 + 1 }
     mut i: usize = 0

@@ -124,5 +124,5 @@ fn main() {
         shown("method", n, method(n))
     }
     escaping() catch assert(false)
-    assert_eq(live_allocations(), 0)
+    assert_equal(live_allocations(), 0)
 }

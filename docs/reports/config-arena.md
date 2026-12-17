@@ -30,7 +30,7 @@ rehash does; the failed attempt may already have consumed bump budget.
 
 The entries List uses `with_capacity_in`; the index uses `Map.new_in` and
 `Map.add_bytes_in`. Accepted entry section/key/value slabs and composite keys
-use exact-capacity `arena_reserve` followed by byte pushes. No ByteBuf or default
+use exact-capacity `arena_reserve` followed by byte pushes. No ByteBuilder or default
 heap fallback is used by this parser. Map bucket growth retains its original
 slab domain, while new bucket/key/scratch allocations explicitly receive the
 same supplied arena.

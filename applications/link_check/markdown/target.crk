@@ -40,18 +40,18 @@ fn digit(byte: u8) -> Error!u8 {
 
 // name with each %20 and its like as the byte it stands for.
 fn decoded(space: mut Allocator, name: []u8) -> Error!Buffer(u8) {
-    mut out = try buffer_reserve(u8, mut space, name.len)
+    mut out = try buffer.reserve(u8, mut space, name.len)
     mut at: usize = 0
     while at < name.len {
         if name[at] != '%' {
-            try buffer_push(mut out, name[at])
+            try buffer.push(mut out, name[at])
             at += 1
             continue
         }
         if at + 2 >= name.len { fail Error.BadEscape }
         let high = try digit(name[at + 1])
         let low = try digit(name[at + 2])
-        try buffer_push(mut out, high * 16 + low)
+        try buffer.push(mut out, high * 16 + low)
         at += 3
     }
     return move out
@@ -62,12 +62,12 @@ fn leave(path: mut Buffer(u8)) {
     mut end = path.len
     while end > 0 and path[end - 1] != '/' { end -= 1 }
     if end > 0 { end -= 1 }
-    while path.len > end { buffer_pop(mut path) catch return }
+    while path.len > end { buffer.pop(mut path) catch return }
 }
 
 fn enter(path: mut Buffer(u8), name: []u8) -> Error!void {
-    if path.len > 0 { try buffer_push(mut path, '/') }
-    for byte in name { try buffer_push(mut path, byte) }
+    if path.len > 0 { try buffer.push(mut path, '/') }
+    for byte in name { try buffer.push(mut path, byte) }
     return
 }
 
@@ -75,9 +75,9 @@ fn enter(path: mut Buffer(u8), name: []u8) -> Error!void {
 // that starts with "/" starts at the folder. Empty is the folder itself.
 pub fn resolve(space: mut Allocator, page: []u8, target: []u8) -> Error!Buffer(u8) {
     let name = try decoded(mut space, file_part(target))
-    mut path = try buffer_reserve(u8, mut space, page.len + name.len + 1)
+    mut path = try buffer.reserve(u8, mut space, page.len + name.len + 1)
     if name.len > 0 and name[0] != '/' {
-        for byte in page { try buffer_push(mut path, byte) }
+        for byte in page { try buffer.push(mut path, byte) }
         leave(mut path)
     }
     mut start: usize = 0

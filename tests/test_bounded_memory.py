@@ -34,33 +34,33 @@ error Error { include mem.Error }
     type Row { id: i32, prefix: Buffer(u8), data: Buffer(u8) }
     fn add(rows: mut Buffer(Row), n: usize, id: i32) -> Error!void {
         mut heap = system_allocator()
-        try buffer_push(mut rows, Row {
-            id: id, prefix: try buffer(u8, mut heap, 8), data: try buffer_fill(mut heap, n, id as u8)
+        try buffer.push(mut rows, Row {
+            id: id, prefix: try buffer(u8, mut heap, 8), data: try buffer.fill(mut heap, n, id as u8)
         })
         return
     }
     fn oom() -> Error!void { fail Error.OutOfMemory }
     fn work() -> Error!i32 {
         mut heap = system_allocator()
-        let data = try buffer_fill(mut heap, 40000, 13 as u8)
-        mut rows = try buffer_reserve(Row, mut heap, 2)
-        try buffer_push(mut rows, Row {id: 11, prefix: try buffer(u8, mut heap, 8), data: move data})
+        let data = try buffer.fill(mut heap, 40000, 13 as u8)
+        mut rows = try buffer.reserve(Row, mut heap, 2)
+        try buffer.push(mut rows, Row {id: 11, prefix: try buffer(u8, mut heap, 8), data: move data})
         let result = add(mut rows, 40000, 19)
         mut recovered = 0
         if result == oom() {
-            assert_eq(rows.len, 1)
-            assert_eq(live_allocations(), 3)
+            assert_equal(rows.len, 1)
+            assert_equal(live_allocations(), 3)
             try add(mut rows, 4, 23)
             recovered = 100
         } else { try result }
-        assert_eq(rows.len, 2)
-        assert_eq(rows[0].data[39999], 13)
-        assert_eq(rows[1].data[0] as i32, rows[1].id)
+        assert_equal(rows.len, 2)
+        assert_equal(rows[0].data[39999], 13)
+        assert_equal(rows[1].data[0] as i32, rows[1].id)
         return recovered + rows[1].id
     }
     export extern "C" fn probe() -> i32 {
         let n = work() catch -1
-        assert_eq(live_allocations(), 0)
+        assert_equal(live_allocations(), 0)
         return n
     }
 """

@@ -36,8 +36,8 @@ SOURCE = textwrap.dedent('''\
         return small(value) catch -7
     }
     fn main() -> Error!void {
-        assert_eq(probe(5), 15)
-        assert_eq(probe(0), -7)
+        assert_equal(probe(5), 15)
+        assert_equal(probe(0), -7)
         level(-3) catch print("caught", 1)
         try level(0)
         return

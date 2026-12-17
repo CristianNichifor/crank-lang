@@ -16,8 +16,8 @@ fn at(i: usize) -> usize {
 }
 fn row(n: i32) -> Error!Row {
     mut heap = system_allocator()
-    mut cells = try buffer_reserve(u8, mut heap, 4)
-    try buffer_push(mut cells, 0)
+    mut cells = try buffer.reserve(u8, mut heap, 4)
+    try buffer.push(mut cells, 0)
     return Row {cells: move cells, n}
 }
 fn inc(v: mut i32) { v += 1 }
@@ -39,20 +39,20 @@ fn fill(s: mut []u8, r: mut Row) {
 
 fn main() -> Error!void {
     mut heap = system_allocator()
-    mut rs = try buffer_reserve(Row, mut heap, 4)
-    try buffer_push(mut rs, try row(1))
-    try buffer_push(mut rs, try row(2))
+    mut rs = try buffer.reserve(Row, mut heap, 4)
+    try buffer.push(mut rs, try row(1))
+    try buffer.push(mut rs, try row(2))
     if true {
         let r = mut rs[at(1)]
         r.n += 10
-        try buffer_push(mut r.cells, 7)
+        try buffer.push(mut r.cells, 7)
         inc(mut r.n)
     }
     for mut r in rs {
         r.n += 1
-        try buffer_push(mut r.cells, 9)
+        try buffer.push(mut r.cells, 9)
     }
-    assert_eq(live_allocations(), 3)
+    assert_equal(live_allocations(), 3)
     mut o = Outer {mid: Mid {inner: Inner {v: 1}, w: 0}, z: 0}
     if true {
         let a = mut o.mid

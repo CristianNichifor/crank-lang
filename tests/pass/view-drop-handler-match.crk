@@ -1,13 +1,13 @@
 // A handler may move the storage in an arm of a match on the error: the failed call made no value.
-import "base:drop"
+import "base:cleanup"
 import "base:mem"
 
 error Reason { Closed, Busy }
 
 type Guard { name: []u8, n: u64 }
 
-impl drop.Drop for Guard {
-    fn drop(self: mut Self) { print("drop", self.name[0]) }
+impl cleanup.Cleanup for Guard {
+    fn cleanup(self: mut Self) { print("drop", self.name[0]) }
 }
 
 fn open(text: []u8, good: bool) -> Reason!Guard {

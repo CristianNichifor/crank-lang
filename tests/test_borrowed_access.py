@@ -22,7 +22,7 @@ FORWARD = 'fn forward(x: []u8) -> []u8 { return x } '
 VISIT = 'fn visit(e: E, scratch: mut []u8) { match borrow e { E.V(bytes) { '
 DESCRIPTOR = 'fn visit(a: mut [1]E, s: mut []E, flag: bool) { '
 MODIFY = 's[0] = E.V([2]u8 {8,9})'
-READ = 'assert_eq(bytes.len, 2)'
+READ = 'assert_equal(bytes.len, 2)'
 MATCH = 'match borrow a[0] { E.V(bytes) { '
 
 
@@ -95,15 +95,15 @@ class BorrowedAccessTests(unittest.TestCase):
             }
             fn problem(cause:Error) -> Error!i32 { fail cause }
             test "visitor parser rolls back truncated rows and reports the failing field" {
-                assert_eq(counted([0]u8 {}), 0)
-                assert_eq(counted([3]u8 {1,1,7}), 1)
-                assert_eq(counted([4]u8 {1,1,7,9}), problem(Error.TruncatedRowHeader))
-                assert_eq(live_allocations(), 0)
-                assert_eq(counted([6]u8 {1,1,7,9,2,6}), problem(Error.TruncatedRowPayload))
-                assert_eq(live_allocations(), 0)
+                assert_equal(counted([0]u8 {}), 0)
+                assert_equal(counted([3]u8 {1,1,7}), 1)
+                assert_equal(counted([4]u8 {1,1,7,9}), problem(Error.TruncatedRowHeader))
+                assert_equal(live_allocations(), 0)
+                assert_equal(counted([6]u8 {1,1,7,9,2,6}), problem(Error.TruncatedRowPayload))
+                assert_equal(live_allocations(), 0)
                 let large = [513]u8 {LARGE_BYTES}
-                assert_eq(counted(large), problem(Error.BatchIsTooLarge))
-                assert_eq(large.len, 513)
+                assert_equal(counted(large), problem(Error.BatchIsTooLarge))
+                assert_equal(large.len, 513)
             }
         """.replace('LARGE_BYTES', ','.join(['0'] * 513)))
         ir = lower(checker)
@@ -162,13 +162,13 @@ class BorrowedAccessTests(unittest.TestCase):
             ('take(move row)', 'E160'), ('let a = row.bytes', 'E122'),
             ('let copy = try clone(mut heap, row.bytes)', 'E122'), ('row.bytes[0] = 9', 'E110'),
             ('set(mut row.id)', 'E110'), ('let v = view(rows) let copied = v[0]', 'E122'),
-            ('try buffer_push(mut rows, Row {id: 1, bytes: try buffer(u8, mut heap, 1)})', 'E172'),
+            ('try buffer.push(mut rows, Row {id: 1, bytes: try buffer(u8, mut heap, 1)})', 'E172'),
             ('defer set(mut rows[0].id)', 'E172'),
         ]:
             with self.subTest(statement=statement):
                 self.rejected(ROWS + 'fn take(x:Row) {} fn set(n:mut i32) {} '
                               'fn visit(rows:mut Buffer(Row))->Error!void { mut heap=system_allocator() '
-                              'for row in rows { assert_eq(row.id,1) ' + statement + ' } return }', code)
+                              'for row in rows { assert_equal(row.id,1) ' + statement + ' } return }', code)
         self.rejected('enum E { V([1]Buffer(u8)) } fn f(e:E) { match borrow e { '
                       'E.V(a) { let v = view(a) let copied = v[0] } } }', 'E122')
         self.rejected(WORD + 'fn build()->E { return E.V([2]u8{1,2}) } '
@@ -177,7 +177,7 @@ class BorrowedAccessTests(unittest.TestCase):
     def test_pins_are_lexical_and_use_the_whole_transitive_root(self):
         declarations = WORD + 'type Pair { e:E, flag:bool } fn set(p:mut Pair) {} '
         for arm in ('E.V(_) { set(mut p) }',
-                    'E.V(bytes) { assert_eq(bytes[0],0) p.flag=true }',
+                    'E.V(bytes) { assert_equal(bytes[0],0) p.flag=true }',
                     'E.V(_) { defer set(mut p) }'):
             with self.subTest(arm=arm):
                 self.rejected(declarations + 'fn f(p:mut Pair){match borrow p.e {' + arm + '}}',
@@ -208,7 +208,7 @@ class BorrowedAccessTests(unittest.TestCase):
                         mut i:usize=0
                         mut calls=0
                         let view = select_word(words,mut i,mut calls,fallback)
-                ''' + change + ' assert_eq(view.len,1) }', 'E172')
+                ''' + change + ' assert_equal(view.len,1) }', 'E172')
 
     def test_readonly_descriptor_redirect_cannot_gain_write_access(self):
         ops = ['scratch[0]=77', 'alter(mut scratch)', 'for mut cell in scratch { cell=77 }']
@@ -231,11 +231,11 @@ class BorrowedAccessTests(unittest.TestCase):
                               + exit_statement + ' } } }', 'E172', 'E110')
 
     def test_redirect_cannot_outlive_a_nested_block_owner(self):
-        for later in ('assert_eq(s[0],3)', 'defer see(s)'):
+        for later in ('assert_equal(s[0],3)', 'defer see(s)'):
             with self.subTest(later=later):
-                self.rejected('import "base:mem"\nerror Error { include mem.Error }\nfn see(v:[]u8) { assert_eq(v[0],3) } '
+                self.rejected('import "base:mem"\nerror Error { include mem.Error }\nfn see(v:[]u8) { assert_equal(v[0],3) } '
                               'fn visit(s:mut []u8)->Error!void { if true { '
-                              'mut heap=system_allocator() let local = try buffer_fill(mut heap, 2, 3 as u8) s=local } '
+                              'mut heap=system_allocator() let local = try buffer.fill(mut heap, 2, 3 as u8) s=local } '
                               + later + ' return }', 'E171', 'E172')
 
     def test_mutable_descriptors_before_loans_and_across_control_flow(self):
@@ -259,7 +259,7 @@ class BorrowedAccessTests(unittest.TestCase):
                       + READ + ' } } } }', 'E172')
 
     def test_readonly_calls_cannot_enter_exclusive_iteration_through_a_second_path(self):
-        inspect = 'fn inspect(v:[]E){match borrow v[0] {E.V(bytes){assert_eq(bytes.len,2)}}} '
+        inspect = 'fn inspect(v:[]E){match borrow v[0] {E.V(bytes){assert_equal(bytes.len,2)}}} '
         for body in ('let value=a[0]', 'inspect(a)', 'inspect(view(a))', 'inspect(a[0..1])'):
             with self.subTest(body=body):
                 self.rejected(WORD + inspect + DESCRIPTOR + 's=a for mut cell in s { '

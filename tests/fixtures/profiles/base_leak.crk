@@ -2,7 +2,7 @@ import "base:mem"
 
 fn reserve(count: usize) -> mem.Error!usize {
     mut heap = system_allocator()
-    let storage = try buffer_fill(mut heap, count, 0 as u8)
+    let storage = try buffer.fill(mut heap, count, 0 as u8)
     return storage.len
 }
 

@@ -89,7 +89,7 @@ attribute, block or build mode that changes this.
 
 **I2. Named operations in `base:int`.** Each is generic over every integer
 type; both operands and the result have the same type, inferred from the
-arguments as `buffer_fill` infers `T` today (SPEC.md:157).
+arguments as `buffer.fill` infers `T` today (SPEC.md:157).
 
 | Call | Result | Fails |
 | --- | --- | --- |
@@ -264,7 +264,7 @@ returns a mask.
 | Group | Calls |
 | --- | --- |
 | Build and access | `simd.splat(T, N, x)`, `simd.from_array(a)`, `simd.to_array(v)`, `simd.extract(v, lane)`, `simd.replace(v, lane, x)`; `lane` is a comptime constant (E386) |
-| Memory | `simd.load(T, N, items: []T, at: usize)`, `simd.store(items: mut []T, at: usize, v)`; any alignment; trap unless `at + N <= items.len`, like `load_le` (SPEC.md:125-126) |
+| Memory | `simd.load(T, N, items: []T, at: usize)`, `simd.store(items: mut []T, at: usize, v)`; any alignment; trap unless `at + N <= items.len`, like `load_little_endian` (SPEC.md:125-126) |
 | Integer lanes | `simd.wrapping_add/sub/mul`, `simd.saturating_add/sub` (8- and 16-bit lanes), `simd.bit_and/or/xor/not`, `simd.shift_left/right(v, count)` with one scalar count that traps unless below the lane width, `simd.min/max` |
 | Float lanes | `simd.add/sub/mul/div`, `simd.sqrt`, `simd.abs`, `simd.min/max` (same definition as `float.min/max`), `simd.select_less(a, b)` = `b < a ? b : a` per lane |
 | Compare and select | `simd.equal`, `simd.less`, `simd.less_equal` give `simd.Mask(T, N)`; `simd.select(mask, a, b)`, `simd.any(mask)`, `simd.all(mask)`, `simd.bitmask(mask) -> u32` |
@@ -495,7 +495,7 @@ records it. The block is full: an eleventh error needs a new assignment.
 | E389 | vector in an `extern` or export signature |
 | W380 | not used: the bare spellings went without a warning |
 
-Runtime faults reuse R002 (range) and R005 (division, shift); none are added.
+Runtime faults reuse R002 (range) and R005 (division); shifts report R007.
 
 ## 14. Open questions for the owner
 

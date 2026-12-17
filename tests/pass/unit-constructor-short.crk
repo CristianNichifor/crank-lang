@@ -47,17 +47,17 @@ export extern "C" fn total(code: i32) -> i32 {
 }
 
 test "a variant without payload needs no parentheses" {
-    assert_eq(total(0), 116)
-    assert_eq(total(1), 118)
-    assert_eq(total(2), 118)
-    assert_eq(total(3), 117)
+    assert_equal(total(0), 116)
+    assert_equal(total(1), 118)
+    assert_equal(total(2), 118)
+    assert_equal(total(3), 117)
 }
 
 test "a qualified enum and an atomic ordering take the short form" {
     let flag = atomic.cell(u64, 4)
-    atomic.store(flag, 9, atomic.Order.relaxed)
-    assert_eq(atomic.load(flag, atomic.Order.seq_cst), 9)
-    assert_eq(POW5.len, 4)
+    atomic.store(flag, 9, atomic.MemoryOrder.relaxed)
+    assert_equal(atomic.load(flag, atomic.MemoryOrder.sequentially_consistent), 9)
+    assert_equal(POW5.len, 4)
 }
 
 fn main() {

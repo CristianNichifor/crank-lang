@@ -4,7 +4,7 @@ import "base:mem"
 fn next(xs: mut Buffer(i32)) -> usize { return 0 }
 fn main() -> mem.Error!void {
     mut heap = system_allocator()
-    mut xs = try buffer_fill(mut heap, 3, 1)
-    try buffer_grow(mut xs, next(mut xs))
+    mut xs = try buffer.fill(mut heap, 3, 1)
+    try buffer.grow(mut xs, next(mut xs))
     return
 }

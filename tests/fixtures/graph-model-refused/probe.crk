@@ -18,17 +18,17 @@ fn work() -> ModelError!i32 {
     while i < 4 {
         let name = [2]u8 { 110, 48 + i }
         let nodes = node_count(graph)
-        if !named(mut graph, name) { assert_eq(node_count(graph), nodes) }
-        assert_eq(try intern(mut graph, name), nodes)
-        assert_eq(node_count(graph), nodes + 1)
+        if !named(mut graph, name) { assert_equal(node_count(graph), nodes) }
+        assert_equal(try intern(mut graph, name), nodes)
+        assert_equal(node_count(graph), nodes + 1)
         i += 1
     }
     mut to: usize = 1
     while to < 4 {
         let edges = edge_count(graph)
-        if !joined(mut graph, 0, to) { assert_eq(edge_count(graph), edges) }
+        if !joined(mut graph, 0, to) { assert_equal(edge_count(graph), edges) }
         try add_edge(mut graph, 0, to)
-        assert_eq(edge_count(graph), edges + 1)
+        assert_equal(edge_count(graph), edges + 1)
         to += 1
     }
     return (node_count(graph) * 10 + edge_count(graph)) as i32

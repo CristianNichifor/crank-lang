@@ -96,7 +96,7 @@ fn cleaned(n: i32, trace: mut [4]i32) -> i32 {
     while rounds < 2 {
         rounds += 1
         defer mark(mut trace, 1)
-        let held = buffer_reserve(i32, mut heap, 2) catch return -3
+        let held = buffer.reserve(i32, mut heap, 2) catch return -3
         let value = read(n) catch continue
         trace[2] += value + held.len as i32
     }
@@ -112,38 +112,38 @@ fn message(n: i32) -> str {
 }
 
 test "fail leaves the function" {
-    assert_eq(named(-1) catch |e| if_closed(e), -1)
-    assert_eq(named(0) catch |e| if_closed(e), -2)
-    assert_eq(hidden(-1) catch |e| if_closed(e), -2)
-    assert_eq(named(3) catch 0, 7)
-    assert_eq(message(-4), "short input")
-    assert_eq(message(4), "none")
+    assert_equal(named(-1) catch |e| if_closed(e), -1)
+    assert_equal(named(0) catch |e| if_closed(e), -2)
+    assert_equal(hidden(-1) catch |e| if_closed(e), -2)
+    assert_equal(named(3) catch 0, 7)
+    assert_equal(message(-4), "short input")
+    assert_equal(message(4), "none")
 }
 
 test "catch leaves at once" {
-    assert_eq(value_or(0, 8), 8)
-    assert_eq(value_or(4, 8), 8)
-    assert_eq(value_or(5, 8), 10)
-    assert_eq(rank(-1), -1)
-    assert_eq(rank(0), -2)
+    assert_equal(value_or(0, 8), 8)
+    assert_equal(value_or(4, 8), 8)
+    assert_equal(value_or(5, 8), 10)
+    assert_equal(rank(-1), -1)
+    assert_equal(rank(0), -2)
     stop(20)
-    assert_eq(sum_until(view([5]i32 { 1, 0, 2, 10, 3 })), 6)
-    assert_eq(labelled(view([3]i32 { 1, 2, 0 })), 18)
-    assert_eq(nested(1) catch 0, 3)
-    assert_eq(nested(0) catch 0, 40)
-    assert_eq(nested(-1) catch 7, 7)
-    assert_eq(condition(-1), 0)
-    assert_eq(condition(2), 1)
-    assert_eq(condition(3), 2)
-    assert_eq(condition(4), 3)
+    assert_equal(sum_until(view([5]i32 { 1, 0, 2, 10, 3 })), 6)
+    assert_equal(labelled(view([3]i32 { 1, 2, 0 })), 18)
+    assert_equal(nested(1) catch 0, 3)
+    assert_equal(nested(0) catch 0, 40)
+    assert_equal(nested(-1) catch 7, 7)
+    assert_equal(condition(-1), 0)
+    assert_equal(condition(2), 1)
+    assert_equal(condition(3), 2)
+    assert_equal(condition(4), 3)
 }
 
 test "catch runs deferred calls once" {
     mut trace = [4]i32 { 0, 0, 0, 0 }
-    assert_eq(cleaned(-1, mut trace), 2)
-    assert_eq(trace, [4]i32 { 1, 2, 0, 0 })
-    assert_eq(cleaned(3, mut trace), 6)
-    assert_eq(trace, [4]i32 { 2, 4, 12, 0 })
+    assert_equal(cleaned(-1, mut trace), 2)
+    assert_equal(trace, [4]i32 { 1, 2, 0, 0 })
+    assert_equal(cleaned(3, mut trace), 6)
+    assert_equal(trace, [4]i32 { 2, 4, 12, 0 })
 }
 
 fn main() -> i32 {

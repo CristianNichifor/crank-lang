@@ -2,11 +2,11 @@
 import "base:mem"
 
 fn grow(xs: mut Buffer(i32)) -> usize {
-    buffer_push(mut xs, 1) catch assert(false)
+    buffer.push(mut xs, 1) catch assert(false)
     return 0
 }
 fn main() -> mem.Error!void {
     mut heap = system_allocator()
     mut xs = try buffer(i32, mut heap, 2)
-    buffer_swap(mut xs, 0, grow(mut xs))
+    buffer.swap(mut xs, 0, grow(mut xs))
 }

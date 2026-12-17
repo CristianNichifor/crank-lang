@@ -51,9 +51,9 @@ fn checked(bytes: []u8) -> ParseError!u32 {
 }
 
 test "typed errors" {
-    assert_eq(try parse(view("42")), 42)
-    assert_eq(parse(view("4x")) catch 0, 0)
-    assert_eq(checked(view("")) catch 7, 7)
+    assert_equal(try parse(view("42")), 42)
+    assert_equal(parse(view("4x")) catch 0, 0)
+    assert_equal(checked(view("")) catch 7, 7)
 }
 ```
 
@@ -81,12 +81,12 @@ fn swapped(comptime T: Type, pair: Pair(T)) -> Pair(T) {
 
 test "comptime arguments" {
     let pair = Pair(i32) { left: 1, right: 2 }
-    assert_eq(swapped(i32, pair).left, 2)
-    assert_eq(swapped(pair).right, 1)
+    assert_equal(swapped(i32, pair).left, 2)
+    assert_equal(swapped(pair).right, 1)
 }
 ```
 
-Bounds use `where`: `fn f(comptime T: Type, x: T) where T: Eq`. Traits are
+Bounds use `where`: `fn f(comptime T: Type, x: T) where T: Equal`. Traits are
 `trait Name { fn m(self: ref Self) -> R }` and `impl Name for Type { ... }`;
 dispatch is static.
 
@@ -103,7 +103,7 @@ fn hits(counter: ref Counter) -> i32 { return counter.hits }
 test "modes at the call site" {
     mut counter = Counter { hits: 0 }
     bump(mut counter, 2)
-    assert_eq(hits(ref counter), 2)
+    assert_equal(hits(ref counter), 2)
 }
 ```
 
@@ -130,7 +130,7 @@ fn count_if(items: []i32, keep: ref fn(i32) -> bool) -> i32 {
 test "ref fn" {
     let values = [4]i32 { 1, 5, 2, 8 }
     let limit = 3
-    assert_eq(count_if(view(values), fn [copy limit](x) { return x > limit }), 2)
+    assert_equal(count_if(view(values), fn [copy limit](x) { return x > limit }), 2)
 }
 ```
 
@@ -145,8 +145,8 @@ import "base:mem"
 error Error { include mem.ArenaError, include mem.Error }
 
 fn squares(space: mut Arena, n: u32) -> Error!Buffer(u32) {
-    mut out = try buffer_reserve(u32, mut space, n as usize)
-    for i in 0..n { try buffer_push(mut out, i * i) }
+    mut out = try buffer.reserve(u32, mut space, n as usize)
+    for i in 0..n { try buffer.push(mut out, i * i) }
     return move out
 }
 
@@ -154,28 +154,28 @@ test "arena buffer" {
     mut heap = system_allocator()
     mut space = try arena(mut heap, 256)
     let values = try squares(mut space, 4)
-    assert_eq(values[3], 9)
+    assert_equal(values[3], 9)
     let part: []u32 = view(values)[1..3]
-    assert_eq(part.len, 2)
+    assert_equal(part.len, 2)
 }
 ```
 
 A test fails when it ends with more live allocations than it began with.
 
-## Cleanup: `defer`, `Drop`, `MustConsume`
+## Cleanup: `defer`, `Cleanup`, `MustConsume`
 
 - `defer call(...)` runs at block exit, error exits included.
-- `impl drop.Drop for T { fn drop(self: mut Self) { ... } }` (after
-  `import "base:drop"`) runs once when the value is destroyed; it cannot fail.
-- `impl drop.MustConsume for T {}` makes leaving a value unconsumed E331. It
+- `impl cleanup.Cleanup for T { fn cleanup(self: mut Self) { ... } }` (after
+  `import "base:cleanup"`) runs once when the value is destroyed; it cannot fail.
+- `impl cleanup.MustConsume for T {}` makes leaving a value unconsumed E331. It
   is ended by a consuming function: `try close(move f)`.
 
 ## Capabilities and `main`
 
 `main` takes `()` or `(host: Host)`. The `Host` is the only authority to the
 OS: `with IO = stdio(host) { ... }` binds the standard streams for functions
-declared `using IO`. `host.files` is a `DirCap` for the working directory;
-files opened through `core:dir` are `FileCap`s, which are `MustConsume`
+declared `using IO`. `host.files` is a `DirectoryAccess` for the working directory;
+files opened through `core:dir` are `FileAccess`s, which are `MustConsume`
 (`defer fs.discard(move file)` right after opening, or `try fs.close(move file)`).
 
 ```crk test
@@ -207,7 +207,7 @@ fn total() -> task.Error!i32 {
     return sum
 }
 
-test "structured tasks" { assert_eq(try total(), 10) }
+test "structured tasks" { assert_equal(try total(), 10) }
 ```
 
 `task.parallel(host)` borrows the `Host` and runs tasks on threads in a native
@@ -220,7 +220,7 @@ fn at(values: []i32, index: usize) -> i32 { return values[index] }
 
 test "plain test" { assert(1 + 1 == 2) }
 
-test "out of bounds traps" traps R004 {
+test "out of bounds traps" traps index_out_of_bounds {
     let values = [2]i32 { 1, 2 }
     print(at(view(values), 5))
 }

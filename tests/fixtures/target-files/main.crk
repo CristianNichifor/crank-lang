@@ -2,18 +2,18 @@ import clock.{Error, name, read}
 
 test "one interface on every target" {
     let found = read(-7) catch { assert(false) return }
-    assert_eq(found.value, 7)
-    if name() == "native" { assert_eq(found.source, "machine") } else { assert_eq(found.source, "Wasm") }
+    assert_equal(found.value, 7)
+    if name() == "native" { assert_equal(found.source, "machine") } else { assert_equal(found.source, "Wasm") }
 }
 
 test "the other file has its own errors" {
     let failed = read(99) catch |why| {
-        assert_eq(name(), "wasm")
+        assert_equal(name(), "wasm")
         assert(why == Error.Unavailable)
         return
     }
-    assert_eq(name(), "native")
-    assert_eq(failed.value, 99)
+    assert_equal(name(), "native")
+    assert_equal(failed.value, 99)
 }
 
 fn main() -> Error!void {

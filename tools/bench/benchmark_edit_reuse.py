@@ -34,7 +34,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 ROOT = Path(__file__).resolve().parents[2]
 WORKLOAD = ROOT / "benchmarks" / "edit-reuse" / "workload"
-WORKLOAD_SHA256 = "d4f6b65977b03a63d75b15d5da1d0ea37a1fbe34b6b5d17068de4250b5564174"
+# Re-pinned after the trait and assertion rename to the final names.
+WORKLOAD_SHA256 = "9005a67ffeef1a33cd16f4b3cbe91d599de6cdf1d3bbe3494222276bf4bac967"
 FORMAT = "unified.edit-reuse-benchmark.v2"
 # Arm name -> CEmissionSession(reuse_unchanged_bundle=...).
 ARMS = {"session": False, "session+bundle": True}

@@ -20,7 +20,7 @@ fn word(line: []u8) -> Error![]u8 {
 
 fn work() -> Error!void {
     mut heap = system_allocator()
-    mut all = try buffer_reserve(Entry, mut heap, 1)
+    mut all = try buffer.reserve(Entry, mut heap, 1)
     return
 }
 

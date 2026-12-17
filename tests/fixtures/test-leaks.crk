@@ -13,21 +13,21 @@ fn lose(size: usize) -> Error!void {
     unsafe {
         let start = ptr.of_mut(mut backing)
         mut space = try arena_from_slice(mut backing)
-        mut rows = try buffer_reserve(Row, mut space, 1)
-        try buffer_push(mut rows, Row { data: try buffer(u8, mut heap, size) })
+        mut rows = try buffer.reserve(Row, mut space, 1)
+        try buffer.push(mut rows, Row { data: try buffer(u8, mut heap, size) })
         mut i = 16
         while i < 64 {
             ptr.write(ptr.offset(start, i), 0 as u8)
             i += 1
         }
-        assert_eq(rows.len, 1)
+        assert_equal(rows.len, 1)
     }
 }
 
 test "before" {
     mut heap = system_allocator()
     let data = try buffer(u8, mut heap, 4)
-    assert_eq(data.len, 4)
+    assert_equal(data.len, 4)
 }
 
 test "one" { try lose(40) }
@@ -43,18 +43,18 @@ test "error first" {
     try refused()
 }
 
-test "trap while holding" traps R010 {
+test "trap while holding" traps assertion_failed {
     mut heap = system_allocator()
     let data = try buffer(u8, mut heap, 4)
-    assert_eq(data.len, 5)
+    assert_equal(data.len, 5)
 }
 
-test "trap missing" traps R010 { try lose(40) }
+test "trap missing" traps assertion_failed { try lose(40) }
 
 test "after" {
     mut heap = system_allocator()
     let data = try buffer(u8, mut heap, 4)
-    assert_eq(data.len, 4)
+    assert_equal(data.len, 4)
 }
 
 fn main() {}

@@ -24,7 +24,7 @@ test "an order may capture" {
     assert(order[0] == 1 and order[1] == 3 and order[2] == 0 and order[3] == 2)
 }
 
-test "a closure and Ord agree" {
+test "a closure and Ordered agree" {
     mut left = [40]u64 { repeat 0 }
     mut state: u64 = 3
     for mut item in left {

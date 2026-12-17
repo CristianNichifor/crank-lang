@@ -19,8 +19,8 @@ from crank_lang.ir.ir import lower
 from crank_lang.semantics import host_uses
 
 ROOT = Path(__file__).resolve().parents[1]
-DROP = 'import "base:drop"\n'
-NOISY = 'pub type N { n: i32 }\nimpl drop.Drop for N { fn drop(self: mut Self) { print(self.n) } }\n'
+DROP = 'import "base:cleanup"\n'
+NOISY = 'pub type N { n: i32 }\nimpl cleanup.Cleanup for N { fn cleanup(self: mut Self) { print(self.n) } }\n'
 SHOW = ('pub trait Show { fn show(self: Self) -> i32 }\n'
         'pub fn shown(comptime T: Type, value: T) -> i32 where T: Show { return Show.show(value) }\n')
 EACH = 'pub fn each(x: i32, step: ref fn(i32) -> i32) -> i32 { return step(x) }\n'
@@ -30,10 +30,10 @@ CALL = 'fn main() { lib.act() }\n'
 IDLE = 'pub fn idle() {}\n'
 # One per name: (lib, main, the library that uses it). A library module has no os.args, os.env or time.cancel_after.
 NAMES = {
-    'files': ('import "core:dir"\nimport "core:fs"\nimport "core:host"\npub fn act(files: ref host.DirCap) -> fs.Error!void {\ntry dir.sync(files)\n}\n',
+    'files': ('import "core:dir"\nimport "core:fs"\nimport "core:host"\npub fn act(files: ref host.DirectoryAccess) -> fs.Error!void {\ntry dir.sync(files)\n}\n',
               'import "core:fs"\nfn main(host: Host) -> fs.Error!void {\ntry lib.act(host.files)\n}\n', 'lib'),
     # What is opened is closed by the project, so the library uses nothing else.
-    'anywhere': ('import "core:dir"\nimport "core:fs"\nimport "core:host"\npub fn act(anywhere: ref host.AnywhereCap) -> fs.Error!host.DirCap {\nreturn dir.open_path(anywhere, "/etc")\n}\n',
+    'anywhere': ('import "core:dir"\nimport "core:fs"\nimport "core:host"\npub fn act(anywhere: ref host.AnywhereAccess) -> fs.Error!host.DirectoryAccess {\nreturn dir.open_path(anywhere, "/etc")\n}\n',
                  'import "core:dir"\nimport "core:fs"\nfn main(host: Host) -> fs.Error!void {\nlet root = try lib.act(host.anywhere)\ndir.discard(move root)\n}\n', 'lib'),
     'input': ('import "core:io"\npub error Error { include io.Error }\npub fn act() -> Error!void using IO {\nmut heap = system_allocator()\nlet t = try io.read_all(mut heap)\n}\n',
               'error Error { include lib.Error }\nfn main(host: Host) -> Error!void {\nwith IO = stdio(host) { try lib.act() }\n}\n', 'lib'),
@@ -62,15 +62,15 @@ ROWS = {
     'trait call on a concrete type': (SHOW + 'pub type Q { n: i32 }\nimpl Show for Q { fn show(self: Q) -> i32 {\nprint(self.n)\nreturn 1\n} }\n'
                                       'pub fn act() -> i32 { return Show.show(Q { n: 1 }) }\n', 'fn main() { assert(lib.act() == 1) }', 'lib', None),
     'generic code': ('pub fn act(comptime T: Type, value: T) { print("used") }\n', 'fn main() { lib.act(i32, 1) }', 'lib', None),
-    'Drop': (DROP + NOISY + 'pub fn act() {\nlet n = N { n: 1 }\nassert(n.n == 1)\n}\n', CALL, 'lib', None),
-    'Drop of a type parameter': ('pub fn swallow(comptime T: Type, value: T) {}\n',
+    'Cleanup': (DROP + NOISY + 'pub fn act() {\nlet n = N { n: 1 }\nassert(n.n == 1)\n}\n', CALL, 'lib', None),
+    'Cleanup of a type parameter': ('pub fn swallow(comptime T: Type, value: T) {}\n',
                                  DROP + NOISY + 'fn main() { lib.swallow(N, N { n: 1 }) }', 'project', 'lib'),
     'task': ('pub error Error { include task.Error }\npub fn work' + LOUD + '\npub fn act() -> Error!void {\ntry task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {\n'
              'let a = try spawn tasks, work(1)\n}\n}\n', 'error Error { include lib.Error }\nfn main() -> Error!void { try lib.act() }', 'lib', None),
     'token in a record': ('import "core:dir"\n'
                           'import "core:fs"\n'
                           'import "core:host"\n'
-                          'pub type Config { anywhere: host.AnywhereCap }\n'
+                          'pub type Config { anywhere: host.AnywhereAccess }\n'
                           'pub fn act(config: ref Config) -> fs.Error!void {\n'
                           'let root = try dir.open_path(config.anywhere, "x")\n'
                           'dir.discard(move root)\n'

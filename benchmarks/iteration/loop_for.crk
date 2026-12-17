@@ -1,4 +1,4 @@
-trait Iter {
+trait Iterable {
     type Item
     type Cursor
     fn start(self: ref Self) -> Cursor
@@ -7,7 +7,7 @@ trait Iter {
     fn advance(self: ref Self, cursor: Cursor) -> Cursor
 }
 type Ring { data: [64]i32, len: u64 }
-impl Iter for Ring {
+impl Iterable for Ring {
     fn start(self: ref Ring) -> u64 { return 0 }
     fn has_item(self: ref Ring, cursor: u64) -> bool { return cursor < self.len }
     fn item(self: ref Ring, cursor: u64) -> i32 { return self.data[cursor] }

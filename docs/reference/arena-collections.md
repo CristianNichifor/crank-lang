@@ -11,8 +11,8 @@ extraction, and checks reset and destruction after scheduled cleanup.
 | `core.owned_list` | `new(T, mut a) -> mem.Error!List(T)` |
 | `core.owned_list` | `with_capacity(T, mut a, capacity) -> mem.Error!List(T)` |
 | `core.text` | `from_slice(mut a, source: []u8) -> text.Error!Text` |
-| `core.bytebuf` | `new(mut a) -> mem.Error!ByteBuf` |
-| `core.bytebuf` | `with_capacity(mut a, capacity) -> mem.Error!ByteBuf` |
+| `core.byte_builder` | `new(mut a) -> mem.Error!ByteBuilder` |
+| `core.byte_builder` | `with_capacity(mut a, capacity) -> mem.Error!ByteBuilder` |
 | `core.map` | `new(V, mut a, keys) -> map.Error!Map(V)` |
 | `core.set` | `create(mut a, keys) -> map.Error!Set` |
 | `core.key_map` | `new(K, V, P, mut a, buckets) -> key_map.Error!Map(K, V, P)` |
@@ -45,9 +45,9 @@ Dropping a collection can leave extracted owners alive, so the collection's
 last use alone does not authorize reset. Arenas remain explicit local resources;
 these APIs do not add implicit allocator selection or arena transfer.
 
-`buffer`, `buffer_fill`, `buffer_reserve`, `clone` and `slab_reserve` take the arena as
+`buffer`, `buffer.fill`, `buffer.reserve`, `clone` and `slab_reserve` take the arena as
 their allocator too. `clone(mut heap, value)` copies a supported copyable rooted
-buffer out of the arena. The `core.bytebuf` append/reserve/clear/into_bytes operations retain the
+buffer out of the arena. The `core.byte_builder` append/reserve/clear/into_bytes operations retain the
 builder's original domain. A zero-capacity arena builder still charges a header;
 `into_bytes` transfers that slab even when empty. Clearing a nonempty builder
 and converting it to an empty Buffer does not allocate or reclaim its original

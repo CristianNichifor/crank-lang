@@ -44,7 +44,7 @@ class IndexedTransferTests(unittest.TestCase):
                         self.assertEqual(native_call(temp, 'probe', []), 17)
 
     def test_mutability_type_move_and_overlap_rejections(self):
-        for operation, tail in [('buffer_replace', ', 0, 7'), ('buffer_swap_remove', ', 0')]:
+        for operation, tail in [('buffer.replace', ', 0, 7'), ('buffer.swap_remove', ', 0')]:
             for params, expression, code in [
                 ('rows:mut Buffer(i32)', f'{operation}(rows{tail})', 'E111'),
                 ('rows:Buffer(i32)', f'{operation}(mut rows{tail})', 'E110'),
@@ -53,17 +53,17 @@ class IndexedTransferTests(unittest.TestCase):
             ]:
                 with self.subTest(expression=expression):
                     self.rejected(f'fn f({params}) {{ {expression} }}', code)
-        for expression in ['buffer_replace(mut rows, take(mut rows), 7)', 'buffer_replace(mut rows, 0, buffer_pop(mut rows) catch 0)',
-                           'buffer_swap_remove(mut rows, take(mut rows))']:
+        for expression in ['buffer.replace(mut rows, take(mut rows), 7)', 'buffer.replace(mut rows, 0, buffer.pop(mut rows) catch 0)',
+                           'buffer.swap_remove(mut rows, take(mut rows))']:
             with self.subTest(expression=expression):
                 self.rejected('fn take(rows:mut Buffer(i32)) -> usize { return rows.len } '
                               f'fn f(rows:mut Buffer(i32)) {{ {expression} }}', 'E172')
-        for expression in ['buffer_replace(mut rows, 0 as i32, 7)', 'buffer_swap_remove(mut rows, 0 as i32)', 'buffer_replace(mut rows, 0, true)']:
+        for expression in ['buffer.replace(mut rows, 0 as i32, 7)', 'buffer.swap_remove(mut rows, 0 as i32)', 'buffer.replace(mut rows, 0, true)']:
             with self.subTest(expression=expression):
                 self.rejected(f'fn f(rows:mut Buffer(i32)) {{ {expression} }}', 'E103')
         prefix = 'type Item { bytes:Buffer(u8) } '
-        self.rejected(prefix + 'fn f(rows:mut Buffer(Item), item:Item) { buffer_replace(mut rows, 0, item) }', 'E160')
-        self.rejected(prefix + 'fn f(rows:mut Buffer(Item), item:Item) { buffer_replace(mut rows, 0, move item) print(item.bytes.len) }', 'E160')
+        self.rejected(prefix + 'fn f(rows:mut Buffer(Item), item:Item) { buffer.replace(mut rows, 0, item) }', 'E160')
+        self.rejected(prefix + 'fn f(rows:mut Buffer(Item), item:Item) { buffer.replace(mut rows, 0, move item) print(item.bytes.len) }', 'E160')
 
     def test_fallible_offer_precedes_even_invalid_index(self):
         checker = self.checked('''import "base:mem"
@@ -74,21 +74,21 @@ error Error { include mem.Error, OfferFailed = "offer failed" }
             fn offer() -> Error!Item { fail Error.OfferFailed }
             fn expected() -> Error!void { fail Error.OfferFailed }
             fn attempt(rows:mut Buffer(Item), index:usize) -> Error!void {
-                buffer_replace(mut rows, index, try offer())
+                buffer.replace(mut rows, index, try offer())
                 return
             }
             fn work(index:usize) -> Error!i32 {
                 mut heap = system_allocator()
-                mut rows = try buffer_reserve(Item, mut heap, 1)
-                try buffer_push(mut rows, Item {bytes:try buffer(u8, mut heap, 1)})
+                mut rows = try buffer.reserve(Item, mut heap, 1)
+                try buffer.push(mut rows, Item {bytes:try buffer(u8, mut heap, 1)})
                 assert(attempt(mut rows, index) == expected())
-                assert_eq(rows.len, 1)
-                assert_eq(rows[0].bytes.len, 1)
+                assert_equal(rows.len, 1)
+                assert_equal(rows[0].bytes.len, 1)
                 return rows.len as i32
             }
             export extern "C" fn probe(index:usize) -> i32 {
                 let result = work(index) catch -1
-                assert_eq(live_allocations(), 0)
+                assert_equal(live_allocations(), 0)
                 return result
             }
         ''')
@@ -116,15 +116,15 @@ error Error { include mem.Error }
 
             fn replace(index:usize) -> Error!i32 {
                 mut heap = system_allocator()
-                mut rows = try buffer_reserve(i32, mut heap, 8)
-                try buffer_push(mut rows, 3)
-                return buffer_replace(mut rows, index, 7)
+                mut rows = try buffer.reserve(i32, mut heap, 8)
+                try buffer.push(mut rows, 3)
+                return buffer.replace(mut rows, index, 7)
             }
             fn remove(index:usize) -> Error!i32 {
                 mut heap = system_allocator()
-                mut rows = try buffer_reserve(i32, mut heap, 8)
-                try buffer_push(mut rows, 3)
-                return buffer_swap_remove(mut rows, index)
+                mut rows = try buffer.reserve(i32, mut heap, 8)
+                try buffer.push(mut rows, 3)
+                return buffer.swap_remove(mut rows, index)
             }
             export extern "C" fn change(index:usize) -> i32 { return replace(index) catch -1 }
             export extern "C" fn take(index:usize) -> i32 { return remove(index) catch -1 }

@@ -55,10 +55,10 @@ error Error { include mem.ArenaError, include mem.Error }
 fn main() -> Error!void {
             mut heap = system_allocator()
             mut a = try arena(mut heap, 128)
-            mut b = try buffer_reserve(u8, mut a, 2)
-            try buffer_push(mut b, 7 as u8)
+            mut b = try buffer.reserve(u8, mut a, 2)
+            try buffer.push(mut b, 7 as u8)
             arena_reset(mut a)
-            assert_eq(b[0], 7 as u8)
+            assert_equal(b[0], 7 as u8)
             return
         }''')
         # Outer owners are cleaned after the compound statement, not at their
@@ -68,9 +68,9 @@ error Error { include mem.ArenaError, include mem.Error }
 fn main() -> Error!void {
             mut heap = system_allocator()
             mut a = try arena(mut heap, 128)
-            mut b = try buffer_reserve(u8, mut a, 2)
-            try buffer_push(mut b, 7 as u8)
-            if true { assert_eq(b[0], 7 as u8) arena_reset(mut a) }
+            mut b = try buffer.reserve(u8, mut a, 2)
+            try buffer.push(mut b, 7 as u8)
+            if true { assert_equal(b[0], 7 as u8) arena_reset(mut a) }
             return
         }''')
 
@@ -80,18 +80,18 @@ error Error { include mem.ArenaError, include mem.Error }
 fn main() -> Error!void {
             mut heap = system_allocator()
             mut a = try arena(mut heap, 128)
-            mut b = try buffer_reserve(u8, mut a, 2)
-            try buffer_push(mut b, 7 as u8)
+            mut b = try buffer.reserve(u8, mut a, 2)
+            try buffer.push(mut b, 7 as u8)
             let v = view(b)
             arena_reset(mut a)
-            assert_eq(v[0], 7 as u8)
+            assert_equal(v[0], 7 as u8)
             return
         }''')
 
     def test_local_domain_cannot_escape_or_be_contained(self):
         for source in [
-            'import "base:mem"\nerror Error { include mem.ArenaError, include mem.Error }\nfn leak() -> Error!Buffer(u8) { mut heap = system_allocator() mut a=try arena(mut heap, 128) return try buffer_reserve(u8,mut a,1) }',
-            'import "base:mem"\nerror Error { include mem.ArenaError, include mem.Error }\ntype Box { bytes:Buffer(u8) } fn leak()->Error!Box { mut heap = system_allocator() mut a=try arena(mut heap, 128) let b=try buffer_reserve(u8,mut a,1) return Box {bytes:move b} }',
+            'import "base:mem"\nerror Error { include mem.ArenaError, include mem.Error }\nfn leak() -> Error!Buffer(u8) { mut heap = system_allocator() mut a=try arena(mut heap, 128) return try buffer.reserve(u8,mut a,1) }',
+            'import "base:mem"\nerror Error { include mem.ArenaError, include mem.Error }\ntype Box { bytes:Buffer(u8) } fn leak()->Error!Box { mut heap = system_allocator() mut a=try arena(mut heap, 128) let b=try buffer.reserve(u8,mut a,1) return Box {bytes:move b} }',
         ]:
             with self.subTest(source=source): self.reject(source, ("E172", "E122", "E160"))
 
@@ -113,7 +113,7 @@ error Error { include mem.ArenaError, include mem.Error }
 fn main()->Error!void {
             mut heap = system_allocator()
             mut a=try arena(mut heap, 128)
-            let b=try buffer_reserve(u8,mut a,1)
+            let b=try buffer.reserve(u8,mut a,1)
             defer print(b.len)
             return
         }''')
@@ -122,13 +122,13 @@ fn main()->Error!void {
             error Error { include mem.ArenaError, include mem.Error }
             type Box { bytes:Buffer(u8) }
             fn stash(dst:mut Buffer(Box), b:Buffer(u8))->Error!void {
-                try buffer_push(mut dst,Box{bytes:move b}) return
+                try buffer.push(mut dst,Box{bytes:move b}) return
             }
             fn main()->Error!void {
                 mut heap = system_allocator()
-                mut dst=try buffer_reserve(Box,mut heap,1)
+                mut dst=try buffer.reserve(Box,mut heap,1)
                 mut a=try arena(mut heap, 128)
-                let b=try buffer_reserve(u8,mut a,1)
+                let b=try buffer.reserve(u8,mut a,1)
                 try stash(mut dst,move b)
                 print(dst.len)
                 return
@@ -142,25 +142,25 @@ fn main()->Error!void {
             fn work()->Error!i32 {
                 mut heap = system_allocator()
                 mut a=try arena(mut heap, 128)
-                assert_eq(arena_remaining(mut a),128)
-                mut b=try buffer_reserve(u8,mut a,2)
-                try buffer_push(mut b,7 as u8)
-                assert_eq(arena_remaining(mut a),96)
-                try buffer_grow(mut b,8)
-                assert_eq(arena_remaining(mut a),64)
-                assert_eq(live_allocations(),2)
-                let value=try buffer_pop(mut b)
-                assert_eq(live_allocations(),1)
+                assert_equal(arena_remaining(mut a),128)
+                mut b=try buffer.reserve(u8,mut a,2)
+                try buffer.push(mut b,7 as u8)
+                assert_equal(arena_remaining(mut a),96)
+                try buffer.grow(mut b,8)
+                assert_equal(arena_remaining(mut a),64)
+                assert_equal(live_allocations(),2)
+                let value=try buffer.pop(mut b)
+                assert_equal(live_allocations(),1)
                 arena_reset(mut a)
-                assert_eq(arena_remaining(mut a),128)
-                let empty=try buffer_reserve(u8,mut a,0)
-                assert_eq(buffer_capacity(empty),0)
-                assert_eq(arena_remaining(mut a),112)
+                assert_equal(arena_remaining(mut a),128)
+                let empty=try buffer.reserve(u8,mut a,0)
+                assert_equal(buffer.capacity(empty),0)
+                assert_equal(arena_remaining(mut a),112)
                 arena_reset(mut a)
-                assert_eq(arena_remaining(mut a),128)
+                assert_equal(arena_remaining(mut a),128)
                 return value as i32
             }
-            export extern "C" fn probe()->i32 { let n=work() catch -1 assert_eq(live_allocations(),0) return n }
+            export extern "C" fn probe()->i32 { let n=work() catch -1 assert_equal(live_allocations(),0) return n }
         ''', 7)
 
     def test_oom_preserves_prefix_and_bump(self):
@@ -171,20 +171,20 @@ fn main()->Error!void {
             fn work()->Error!i32 {
                 mut heap = system_allocator()
                 mut a=try arena(mut heap, 64)
-                mut b=try buffer_reserve(u8,mut a,8)
-                try buffer_push(mut b,19 as u8)
+                mut b=try buffer.reserve(u8,mut a,8)
+                try buffer.push(mut b,19 as u8)
                 let before=arena_remaining(mut a)
-                let failed=buffer_grow(mut b,64)
+                let failed=buffer.grow(mut b,64)
                 assert(failed==allocation_error())
-                assert_eq(arena_remaining(mut a),before)
-                assert_eq(buffer_capacity(b),8)
-                assert_eq(b.len,1)
+                assert_equal(arena_remaining(mut a),before)
+                assert_equal(buffer.capacity(b),8)
+                assert_equal(b.len,1)
                 let result=b[0]
                 arena_reset(mut a)
-                assert_eq(arena_remaining(mut a),64)
+                assert_equal(arena_remaining(mut a),64)
                 return result as i32
             }
-            export extern "C" fn probe()->i32 { let n=work() catch -1 assert_eq(live_allocations(),0) return n }
+            export extern "C" fn probe()->i32 { let n=work() catch -1 assert_equal(live_allocations(),0) return n }
         ''', 19)
 
     def test_helper_return_retains_local_arena(self):
@@ -192,8 +192,8 @@ fn main()->Error!void {
             import "base:mem"
             error Error { include mem.ArenaError, include mem.Error }
             fn allocate(a:mut Arena)->Error!Buffer(u8) {
-                mut b=try buffer_reserve(u8,mut a,1)
-                try buffer_push(mut b,41 as u8)
+                mut b=try buffer.reserve(u8,mut a,1)
+                try buffer.push(mut b,41 as u8)
                 return move b
             }
             fn work()->Error!i32 {
@@ -202,7 +202,7 @@ fn main()->Error!void {
                 let b=try allocate(mut a)
                 return b[0] as i32
             }
-            export extern "C" fn probe()->i32 { let n=work() catch -1 assert_eq(live_allocations(),0) return n }
+            export extern "C" fn probe()->i32 { let n=work() catch -1 assert_equal(live_allocations(),0) return n }
         ''',41)
 
     def test_lazy_move_does_not_discharge_outer_obligation(self):
@@ -212,7 +212,7 @@ fn independent()->Error!Buffer(u8) { mut heap = system_allocator() return try bu
             fn main()->Error!void {
                 mut heap = system_allocator()
                 mut a=try arena(mut heap, 128)
-                let x=try buffer_reserve(u8,mut a,1)
+                let x=try buffer.reserve(u8,mut a,1)
                 if true {
                     let y=independent() catch move x
                     print(y.len)
@@ -227,7 +227,7 @@ fn independent()->Error!Buffer(u8) { mut heap = system_allocator() return try bu
             import "base:mem"
             error Error { include mem.ArenaError, include mem.Error }
             fn first(a:mut Arena,n:usize)->Error!Buffer(u8) {
-                if n==0 { return try buffer_reserve(u8,mut a,1) }
+                if n==0 { return try buffer.reserve(u8,mut a,1) }
                 return second(mut a,n-1)
             }
             fn second(a:mut Arena,n:usize)->Error!Buffer(u8) {
@@ -237,10 +237,10 @@ fn independent()->Error!Buffer(u8) { mut heap = system_allocator() return try bu
                 mut heap = system_allocator()
                 mut a=try arena(mut heap, 64)
                 mut b=try first(mut a,3)
-                try buffer_push(mut b,29 as u8)
+                try buffer.push(mut b,29 as u8)
                 return b[0] as i32
             }
-            export extern "C" fn probe()->i32 { let n=work() catch -1 assert_eq(live_allocations(),0) return n }
+            export extern "C" fn probe()->i32 { let n=work() catch -1 assert_equal(live_allocations(),0) return n }
         ''',29)
 
     def test_independent_domains_and_default_clone(self):
@@ -251,35 +251,35 @@ fn independent()->Error!Buffer(u8) { mut heap = system_allocator() return try bu
                 mut heap = system_allocator()
                 mut a=try arena(mut heap, 64)
                 mut other=try arena(mut heap, 96)
-                mut x=try buffer_reserve(u8,mut a,8)
-                mut y=try buffer_reserve(u8,mut other,8)
-                try buffer_push(mut x,11 as u8)
-                try buffer_push(mut y,13 as u8)
-                try buffer_grow(mut x,16)
-                assert_eq(arena_remaining(mut a),0)
-                assert_eq(arena_remaining(mut other),64)
+                mut x=try buffer.reserve(u8,mut a,8)
+                mut y=try buffer.reserve(u8,mut other,8)
+                try buffer.push(mut x,11 as u8)
+                try buffer.push(mut y,13 as u8)
+                try buffer.grow(mut x,16)
+                assert_equal(arena_remaining(mut a),0)
+                assert_equal(arena_remaining(mut other),64)
                 let copied=try clone(mut heap, x)
                 let n=x[0] as i32
                 arena_reset(mut a)
-                assert_eq(copied[0],11 as u8)
+                assert_equal(copied[0],11 as u8)
                 let result=n+y[0] as i32
                 arena_reset(mut other)
-                assert_eq(arena_remaining(mut other),96)
+                assert_equal(arena_remaining(mut other),96)
                 return result
             }
-            export extern "C" fn probe()->i32 { let n=work() catch -1 assert_eq(live_allocations(),0) return n }
+            export extern "C" fn probe()->i32 { let n=work() catch -1 assert_equal(live_allocations(),0) return n }
         ''',24)
 
     def test_creation_errors_slot_exhaustion_and_reuse(self):
         declarations='\n'.join(f'mut a{i}=try arena(mut heap,64)' for i in range(8))
-        uses='\n'.join(f'assert_eq(arena_remaining(mut a{i}),64)' for i in range(8))
+        uses='\n'.join(f'assert_equal(arena_remaining(mut a{i}),64)' for i in range(8))
         self.compare('''
             import "base:mem"
       error Error { include mem.ArenaError, include mem.PopError }
-      fn attempt(n:usize)->Error!void { mut heap = system_allocator() mut a=try arena(mut heap, n) assert_eq(arena_remaining(mut a),n) return }
+      fn attempt(n:usize)->Error!void { mut heap = system_allocator() mut a=try arena(mut heap, n) assert_equal(arena_remaining(mut a),n) return }
             fn invalid()->Error!void { fail Error.InvalidArenaSize }
             fn oom()->Error!void { fail Error.OutOfMemory }
-            fn free()->Error!i32 { mut heap = system_allocator() mut a=try arena(mut heap, 64) let more=free() catch 0 assert_eq(arena_remaining(mut a),64) return more+1 }
+            fn free()->Error!i32 { mut heap = system_allocator() mut a=try arena(mut heap, 64) let more=free() catch 0 assert_equal(arena_remaining(mut a),64) return more+1 }
             fn work()->Error!i32 {
                 assert(attempt(0)==invalid())
                 assert(attempt(67108865)==oom())
@@ -292,7 +292,7 @@ fn independent()->Error!Buffer(u8) { mut heap = system_allocator() return try bu
                 try attempt(64)
                 return 8+more
             }
-            export extern "C" fn probe()->i32 { let n=work() catch -1 assert_eq(live_allocations(),0) return n }
+            export extern "C" fn probe()->i32 { let n=work() catch -1 assert_equal(live_allocations(),0) return n }
         '''.replace('DECLARATIONS',declarations).replace('USES',uses),8,native=256)  # a native library has more slots
 
     def test_generations_wrap_while_other_slots_are_live(self):
@@ -309,17 +309,17 @@ fn independent()->Error!Buffer(u8) { mut heap = system_allocator() return try bu
             error Error { include mem.ArenaError, include mem.Error }
             fn cycle(i:i32)->Error!i32 {
                 mut raw=[64]u8 { repeat 1 }
-                mut a=try arena_from_slice(mut raw) mut b=try buffer_reserve(i32,mut a,2)
-                try buffer_push(mut b,i) return b[0]
+                mut a=try arena_from_slice(mut raw) mut b=try buffer.reserve(i32,mut a,2)
+                try buffer.push(mut b,i) return b[0]
             }
             fn work()->Error!i32 {
                 mut first=[64]u8 { repeat 1 } mut second=[64]u8 { repeat 1 }
-                mut a=try arena_from_slice(mut first) mut kept=try buffer_reserve(i32,mut a,4) try buffer_push(mut kept,5)
+                mut a=try arena_from_slice(mut first) mut kept=try buffer.reserve(i32,mut a,4) try buffer.push(mut kept,5)
                 mut sum=0 as i32
                 for i in 0 as i32..40 { sum+=try cycle(i) }
-                mut c=try arena_from_slice(mut second) mut late=try buffer_reserve(i32,mut c,4)
+                mut c=try arena_from_slice(mut second) mut late=try buffer.reserve(i32,mut c,4)
                 for i in 0 as i32..40 { sum+=try cycle(i) }
-                try buffer_push(mut kept,6) try buffer_push(mut late,7)
+                try buffer.push(mut kept,6) try buffer.push(mut late,7)
                 return sum+kept[0]+kept[1]+late[0]
             }
             export extern "C" fn probe()->i32 { let n=work() catch -1 return n }
@@ -361,8 +361,8 @@ fn inc(x:mut u8) { defer print(x) }
             fn main()->Error!void {
                 mut heap = system_allocator()
                 mut a=try arena(mut heap, 64)
-                mut b=try buffer_reserve(u8,mut a,1)
-                try buffer_push(mut b,1 as u8)
+                mut b=try buffer.reserve(u8,mut a,1)
+                try buffer.push(mut b,1 as u8)
                 inc(mut b[0])
                 return
             }
@@ -376,8 +376,8 @@ fn inc(x:mut u8) { defer print(x) }
         make='''import "base:mem"
 error Error { include mem.ArenaError, include mem.Error }
 fn make(a:mut Arena)->Error!Buffer(u8) {
-            mut b=try buffer_reserve(u8,mut a,1)
-            try buffer_push(mut b,1 as u8)
+            mut b=try buffer.reserve(u8,mut a,1)
+            try buffer.push(mut b,1 as u8)
             return move b
         }'''
         for statement in [
@@ -393,7 +393,7 @@ fn make(a:mut Arena)->Error!Buffer(u8) {
         self.compare('''
             import "base:mem"
             error Error { include mem.ArenaError, include mem.Error, Stop = "stop" }
-            fn make(a:mut Arena)->Error!Buffer(u8) { return try buffer_reserve(u8,mut a,0) }
+            fn make(a:mut Arena)->Error!Buffer(u8) { return try buffer.reserve(u8,mut a,0) }
             fn stop()->Error!void {
                 mut heap = system_allocator()
                 mut a=try arena(mut heap, 64)
@@ -404,15 +404,15 @@ fn make(a:mut Arena)->Error!Buffer(u8) {
                 mut heap = system_allocator()
                 mut a=try arena(mut heap, 64)
                 while (try make(mut a)).len==0 { arena_reset(mut a) break }
-                assert_eq(arena_remaining(mut a),64)
+                assert_equal(arena_remaining(mut a),64)
                 if (try make(mut a)).len==0 { return 37 }
                 return 0
             }
             export extern "C" fn probe()->i32 {
                 stop() catch assert(true)
-                assert_eq(live_allocations(),0)
+                assert_equal(live_allocations(),0)
                 let n=work() catch -1
-                assert_eq(live_allocations(),0)
+                assert_equal(live_allocations(),0)
                 return n
             }
         ''',37)

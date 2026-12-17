@@ -64,7 +64,7 @@ class OnVariant:
 
 @dataclass(frozen=True)
 class CallDrop:
-    """Call the type's Drop body with the value's address, before its fields are destroyed."""
+    """Call the type's Cleanup body with the value's address, before its fields are destroyed."""
     function: str
 
 
@@ -115,7 +115,7 @@ class DestructionPlans:
             return DestructionPlan(ty, True, (ReleaseNativeProvider(),))
         if ty.name == 'Arena':
             return DestructionPlan(ty, True, (ReleaseArena(),))
-        if ty.name == 'ByteBuf':
+        if ty.name == 'ByteBuilder':
             return DestructionPlan(ty, True, (ReleaseBuffer(),))
         if ty.name == 'buffer':
             if ty.elem is None:
@@ -164,11 +164,11 @@ class DestructionPlans:
         raise ValueError(f'Unknown destruction type: {ty}')
 
     def calls_drop(self, ty) -> bool:
-        """True when destroying ty runs a Drop body, so a second destruction is observable."""
+        """True when destroying ty runs a Cleanup body, so a second destruction is observable."""
         return bool(self.drop_functions(ty))
 
     def drop_functions(self, ty) -> tuple[str, ...]:
-        """The Drop bodies that destroying ty may run, each once, in plan order."""
+        """The Cleanup bodies that destroying ty may run, each once, in plan order."""
         if ty not in self._drops:
             found, pending = {}, list(reversed(self.plan(ty).actions))
             while pending:
@@ -254,7 +254,7 @@ class CleanupScheduler:
     def forget(self, value=None, *, identity=None) -> None:
         """Stop tracking an owner the frontend proved moved or already destroyed.
 
-        Only Drop owners are forgotten: E332 rules out conditional moves, so the
+        Only Cleanup owners are forgotten: E332 rules out conditional moves, so the
         emission point of the move or last-use drop decides it statically.
         """
         for scope in self.scopes:

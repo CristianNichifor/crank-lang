@@ -238,7 +238,7 @@ export fn checksum(data: []u8) -> u32 {
     return high * 65536 + low
 }
 
-test "known value" { assert_eq(checksum("Wikipedia"), 300286872 as u32) }
+test "known value" { assert_equal(checksum("Wikipedia"), 300286872 as u32) }
 ```
 
 The border is the part that should disappear. Crank may not receive a pointer, so C parks it and Crank fetches it:
@@ -363,7 +363,7 @@ Order is build order. "Before" means before the rest of the completeness list, "
 | 4 | **Facts for the optimizer**: length asserts, bounded sums. `restrict` on exclusive slices is **later**, see below | the three scalar loops of section 2 are vectorised; no count rises | M | none | part of F19; it is ROADMAP next action 2, not a new lane |
 | 5 | **Errors and traps at the border**: error enum plus out parameter, `crank_on_trap`, `#line` for debuggers | a C caller prints the error name; a debugger stops at a `.crk` line | M | 1 | part of F12 |
 | 6 | **Keyed hash seed** | the collision program in examples/map-words.crk no longer collides; counts within the gate | S-M | choice of seed source | before any network library |
-| 7 | **Enforced permissions** as designed | E410 on a library that reaches C without `extern` | M | the effect report still misses output printed by a `Drop` (probe) | part of F9 |
+| 7 | **Enforced permissions** as designed | E410 on a library that reaches C without `extern` | M | the effect report still misses output printed by a `Cleanup` (probe) | part of F9 |
 | 8 | **Compiled interfaces** and `crank api` | editing one body in a 400-module project re-checks one module, plus users only when inferred facts changed | L | none | **new, part of**; needed for F20 |
 | 9 | **Owned handles across the border** | a C program creates, uses and frees a Crank parser; leak check clean under AddressSanitizer | M | 1, 5 | after F21 |
 | 10 | **`crank bindgen`**, with annotated pointers as slices | golden output for three headers; the zlib wrapper uses it | M | 2 | part of F15 |

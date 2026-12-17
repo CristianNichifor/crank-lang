@@ -1,9 +1,9 @@
 // SPEC.md "Destruction order" rule 7: a try that propagates destroys the pending
 // arguments first, then the defers and the remaining owners (rule 3).
-import "base:drop"
+import "base:cleanup"
 error Error { Bad = "bad" }
 type T { id: i32 }
-impl drop.Drop for T { fn drop(self: mut Self) { print("drop", self.id) } }
+impl cleanup.Cleanup for T { fn cleanup(self: mut Self) { print("drop", self.id) } }
 type Pair { a: T, b: T }
 fn mk(id: i32) -> Error!T { if id < 0 { fail Error.Bad } return T { id } }
 fn call2(a: T, b: T) -> i32 { return a.id + b.id }
@@ -25,6 +25,6 @@ fn main() {
     print(nested(-1) catch -1)
 }
 test "a failed argument gives the error" {
-    assert_eq(argument(-1) catch -1, -1)
-    assert_eq(nested(-1) catch -1, -1)
+    assert_equal(argument(-1) catch -1, -1)
+    assert_equal(nested(-1) catch -1, -1)
 }

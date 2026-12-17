@@ -26,16 +26,16 @@ class BufferFoundationTests(unittest.TestCase):
 
     def test_fill_type_boundary(self):
         for declarations, expression, code in [
-            ('fn f(a: []u8) {}', 'buffer_fill(mut heap, 0, view([2]u8 {1,2}))', 'E122'),
-            ('error Error { Failed }\nfn value() -> Error!i32 { return 1 }', 'buffer_fill(mut heap, 1, value())', 'E122'),
-            ('context C { x: i32 }', 'buffer_fill(mut heap, 0, C {x: 1})', 'E122'),
-            ('context C { x: i32 } type R { c: C }', 'buffer_fill(mut heap, 1, R {c: C {x: 1}})', 'E122'),
-            ('fn empty() {}', 'buffer_fill(mut heap, 1, empty())', 'E122'),
+            ('fn f(a: []u8) {}', 'buffer.fill(mut heap, 0, view([2]u8 {1,2}))', 'E122'),
+            ('error Error { Failed }\nfn value() -> Error!i32 { return 1 }', 'buffer.fill(mut heap, 1, value())', 'E122'),
+            ('context C { x: i32 }', 'buffer.fill(mut heap, 0, C {x: 1})', 'E122'),
+            ('context C { x: i32 } type R { c: C }', 'buffer.fill(mut heap, 1, R {c: C {x: 1}})', 'E122'),
+            ('fn empty() {}', 'buffer.fill(mut heap, 1, empty())', 'E122'),
             ('type R { x: i32 }', 'buffer(R, mut heap, 2)', 'E108'),
             ('', 'buffer(bool, mut heap, 2)', 'E108'),
-            ('', 'buffer_fill(1, false)', 'E108'),
-            ('', 'buffer_fill(mut heap, 1, 2, 3)', 'E108'),
-            ('', 'buffer_fill(mut heap, 2 as i32, false)', 'E103'),
+            ('', 'buffer.fill(1, false)', 'E108'),
+            ('', 'buffer.fill(mut heap, 1, 2, 3)', 'E108'),
+            ('', 'buffer.fill(mut heap, 2 as i32, false)', 'E103'),
         ]:
             with self.subTest(expression=expression):
                 source = declarations + ' fn main() { mut heap = system_allocator() let attempt = ' + expression + ' }'
@@ -109,15 +109,15 @@ class BufferFoundationTests(unittest.TestCase):
             error Error { include mem.Error }
             fn capacity(n: usize) -> Error!i32 {
                 mut heap = system_allocator()
-                let b = try buffer_fill(mut heap, n, [0][128]u64 {})
-                if n == 0 { assert_eq(live_allocations(), 0) return 0 }
-                assert_eq(live_allocations(), 1)
-                assert_eq(b[n - 1].len, 0)
+                let b = try buffer.fill(mut heap, n, [0][128]u64 {})
+                if n == 0 { assert_equal(live_allocations(), 0) return 0 }
+                assert_equal(live_allocations(), 1)
+                assert_equal(b[n - 1].len, 0)
                 return b.len as i32
             }
             export extern "C" fn probe(n: usize) -> i32 {
                 let result = capacity(n) catch -1
-                assert_eq(live_allocations(), 0)
+                assert_equal(live_allocations(), 0)
                 return result
             }
         """)
@@ -145,7 +145,7 @@ class BufferFoundationTests(unittest.TestCase):
             fn index(i: usize, trace: mut i32) -> usize { trace = trace * 10 + 2 return i }
             fn probe(n: usize, i: usize, seeds: [1]Row, trace: mut i32) -> Error!i32 {
                 mut heap = system_allocator()
-                let b = try buffer_fill(mut heap, count(n, mut trace), seeds[index(i, mut trace)])
+                let b = try buffer.fill(mut heap, count(n, mut trace), seeds[index(i, mut trace)])
                 if n == 0 { return 0 }
                 return b[n - 1].mark
             }
@@ -204,10 +204,10 @@ class BufferFoundationTests(unittest.TestCase):
             }
             fn probe() -> Error!i32 {
                 mut heap = system_allocator()
-                mut source = try buffer_fill(mut heap, 2, Row {mark: 31})
+                mut source = try buffer.fill(mut heap, 2, Row {mark: 31})
                 source[1].mark = 42
                 let v = duplicate(mut source) catch 7
-                assert_eq(live_allocations(), 1)
+                assert_equal(live_allocations(), 1)
                 return source[0].mark + source[1].mark + v
             }
         """)
@@ -238,15 +238,15 @@ class BufferFoundationTests(unittest.TestCase):
             fn attempt(n: usize) -> Error!i32 {
                 mut heap = system_allocator()
                 let seed = Pair {key: 12345, data: [2]i32 {12,34}}
-                mut a = try buffer_fill(mut heap, n, seed)
+                mut a = try buffer.fill(mut heap, n, seed)
                 let v = duplicate(mut a) catch 3
-                assert_eq(live_allocations(), 1)
-                assert_eq(a[n - 1].key, 12345)
+                assert_equal(live_allocations(), 1)
+                assert_equal(a[n - 1].key, 12345)
                 return v + a[0].data[0]
             }
             export extern "C" fn value(n: usize) -> i32 {
                 let res = attempt(n) catch 2
-                assert_eq(live_allocations(), 0)
+                assert_equal(live_allocations(), 0)
                 return res
             }
         """)

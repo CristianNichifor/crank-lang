@@ -51,21 +51,21 @@ export extern "C" fn probe()->i32 {
     mut data=[4]u8{1,2,3,4}
     let other=[2]u8{9,8}
     let view=view(data)
-    assert_eq(forward(view,3),10+12)
-    assert_eq(same(view,first(view)),true)
-    assert_eq(same(view,view(other)),false)
-    assert_eq(total(middle(view)),5)
-    assert_eq(at(first(view),3),4 as u8)
+    assert_equal(forward(view,3),10+12)
+    assert_equal(same(view,first(view)),true)
+    assert_equal(same(view,view(other)),false)
+    assert_equal(total(middle(view)),5)
+    assert_equal(at(first(view),3),4 as u8)
     let records=[2]Pair{Pair{left:1,right:2},Pair{left:3,right:4}}
-    assert_eq(pairs(view(records)),46)
+    assert_equal(pairs(view(records)),46)
     let grid=[2][2]u8{[2]u8{1,2},[2]u8{6,7}}
-    assert_eq(rows(view(grid)),13)
+    assert_equal(rows(view(grid)),13)
     mut trace:i32=0
-    assert_eq(early(view,mut trace,false) catch -1,10)
-    assert_eq(early(view,mut trace,true) catch 40,40)
-    assert_eq(trace,8)
+    assert_equal(early(view,mut trace,false) catch -1,10)
+    assert_equal(early(view,mut trace,true) catch 40,40)
+    assert_equal(trace,8)
     let written=redirect(mut data,view(other))
-    assert_eq(data[0],5 as u8)
+    assert_equal(data[0],5 as u8)
     return written+trace
 }
 export extern "C" fn bounds()->u8 {let bytes=[2]u8{7,8} let view=view(bytes) return at(first(view),2)}
@@ -176,12 +176,12 @@ class StableViewTests(unittest.TestCase):
 
 error Error { include mem.Error }
 
-                fn grow(bytes:mut Buffer(u8))->Error!i32 {try buffer_push(mut bytes,9 as u8) return 0}
+                fn grow(bytes:mut Buffer(u8))->Error!i32 {try buffer.push(mut bytes,9 as u8) return 0}
                 fn observe(bytes:[]u8,ignored:i32)->i32 {return bytes.len as i32}
                 export fn probe()->Error!i32 {
                     mut heap = system_allocator()
                     mut owner=try buffer(u8,mut heap,2)
-                    try buffer_push(mut owner,3 as u8)
+                    try buffer.push(mut owner,3 as u8)
                     let view=view(owner)
                     return observe(view,try grow(mut owner))
                 }

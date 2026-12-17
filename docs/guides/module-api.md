@@ -38,7 +38,7 @@ pub fn as_bytes(text: ref Text) -> []u8
 | `reaches: files, output` | what the call can do outside the program |
 | `reaches through an argument: output` | the same, through a function or type that the caller chose |
 | `owns memory`, `must be consumed`, `holds: view, id, function` | of a type |
-| `its Drop reaches: output` | what destroying a value can do |
+| `its Cleanup reaches: output` | what destroying a value can do |
 | `unknown` | the body is in C, or the call meets an `own fn`, whose closures the whole program decides |
 
 A generic function has no such comments: the facts depend on its type arguments.

@@ -32,7 +32,7 @@ foreign-scalar = "i8" | "i16" | "i32" | "i64" | "u8" | "u16" | "u32" | "u64" | "
                | "f32" | "f64" | "bool" ;
 foreign-result = foreign-scalar | type | "void" ;
 parameter    = ["comptime"] identifier ":" ["mut"] type ;
-test         = "test" string ["(" parameters ")"] ["traps" trap-code] block ;
+test         = "test" string ["(" parameters ")"] ["traps" trap-name] block ;
 type         = identifier | "[" affine-integer "]" type | "[]" type | "!" type
              | "Buffer" "(" type ")" | identifier "(" type {"," type} ")"
              | ["own"] "fn" "(" [type {"," type}] ")" ["->" type] ;
@@ -141,20 +141,20 @@ unsigned; `usize` has 64 bits on every target. All follow the same rules:
 
 - Arithmetic has the width of its operands. Nothing is promoted: both operands
   have one type (E103 otherwise), also across widths and signs, and a result
-  outside that type traps R002, as 100 + 100 does in `i8` and `-128 / -1`.
+  outside that type traps integer_overflow, as 100 + 100 does in `i8` and `-128 / -1`.
 - A literal takes the type it meets, and one outside its range is E103. Arithmetic on
   literals alone does the same as a whole: `(1 << 40) as u64`, `let x: u64 = 1 << 40` and
   `y | 1 << 40` beside a `u64` compute in `u64`. Every step of it must fit that type, else
   E382. A literal that meets no type is an `i32`.
-- `x as T` keeps the value or traps R002; on a literal it names the type, so
+- `x as T` keeps the value or traps integer_overflow; on a literal it names the type, so
   `0xCBF43926 as u32` is that number and `300 as u8` is E103.
 - `~x` flips every bit of an integer: `~x` is `-1 - x` for a signed type and the highest
   value minus `x` for an unsigned one, so `~0 as u32` is 4294967295.
-- A shift count has the type of the value and must be below its width (R005).
-  `<<` traps R002 when the result does not fit; `>>` keeps the sign of a signed value.
+- A shift count has the type of the value and must be below its width (R007).
+  `<<` traps integer_overflow when the result does not fit; `>>` keeps the sign of a signed value.
 - Constants compute in the same width (E706), `match` is complete when its arms
   cover the range of the type, and any integer type may index (a negative index
-  traps R004) or count a range loop.
+  traps index_out_of_bounds) or count a range loop.
 - A value is stored in its width, aligned to its width, in records, arrays,
   buffers and enum payloads: `{ i8, i16, u8, u16, i32 }` takes 12 bytes.
 
@@ -166,11 +166,11 @@ of the operands, which must agree (E103), and N its width in bits.
 | Function | Result | Trap |
 | --- | --- | --- |
 | `int.wrapping_add`, `_sub`, `_mul(a, b)` | the low N bits of the exact result | never |
-| `int.wrapping_shift_left(a, count)` | `a << count`, dropping the bits shifted out | R005 unless `0 <= count < N` |
+| `int.wrapping_shift_left(a, count)` | `a << count`, dropping the bits shifted out | R007 unless `0 <= count < N` |
 | `int.saturating_add`, `_sub`, `_mul(a, b)` | the exact result, clamped to the range of `T` | never |
 | `int.checked_add`, `_sub`, `_mul(a, b)` | `number.Error!T`, failing with `Overflow` | never |
 | `int.floor_div`, `int.floor_rem(a, b)` | rounds down; the remainder has the sign of `b` | R005 for `b == 0`; R002 for the lowest value `floor_div` -1 |
-| `int.rotate_left`, `int.rotate_right(a, count)` | rotation of the N bits | R005 unless `0 <= count < N` |
+| `int.rotate_left`, `int.rotate_right(a, count)` | rotation of the N bits | R007 unless `0 <= count < N` |
 | `int.count_ones`, `int.leading_zeros`, `int.trailing_zeros(a)` | a count as a `T`; N zeros for `a == 0` | never |
 | `int.byte_swap(a)` | the bytes reversed; E380 for `i8` and `u8` | never |
 | `int.truncate(To, a)` | the low bits of `a` as a `To` | never |
@@ -299,7 +299,7 @@ A `mut` argument is only an address until the callee starts. Arguments are
 evaluated left to right, so the place, its index operands and its bounds check
 come first, and then every later argument still sees the old value. A later
 argument may therefore read the lent root when it is a settled read:
-`buffer_push(mut xs, xs.len)`, `take(mut r, r.end)`,
+`buffer.push(mut xs, xs.len)`, `take(mut r, r.end)`,
 `add(mut xs[1], sum(view(xs)))`. All of these must hold:
 
 - its value and its parameter are a plain number or `bool`, passed by value.
@@ -459,8 +459,8 @@ declared `const uint8_t *`.
   first; `write_le(T, mut data, at, value)` and `write_be` store it. `at` may
   have any alignment. Each has one bounds check and traps (R004) unless all its
   bytes are inside `data`, and then no byte has changed. `i8` and `u8` are
-  E380: one byte is `data[at]`. They are the intrinsics `load_le(data, T, at)`
-  and `store_le(mut data, T, at, value)`, with `int.byte_swap` for `be`.
+  E380: one byte is `data[at]`. They are the intrinsics `load_little_endian(data, T, at)`
+  and `store_little_endian(mut data, T, at, value)`, with `int.byte_swap` for `be`.
 
 ### Views (`core:views`)
 
@@ -511,7 +511,7 @@ Slices, errors, contexts, unresolved generic types and owning
 elements are excluded from this copyable subset, including inside zero-length arrays.
 Reserved buffers admit finite compositions of these scalar types, fixed arrays,
 ordinary records, enums and nested `Buffer` elements, including owning enum payloads
-and buffers of buffers. Views, error unions, contexts, ByteBuf and recursive
+and buffers of buffers. Views, error unions, contexts, ByteBuilder and recursive
 nominal types remain excluded from element storage. Fixed arrays, records and enums
 containing buffers are owners too. Plain values copy; owners move. A transfer of a named
 owner requires `move name`; freshly constructed owning values transfer directly.
@@ -552,7 +552,7 @@ and returns `mem.Error!Buffer(T)`. The source is a `Buffer(T)` or a `[]T`, so
 storage (E122).
 
 `buffer(T, mut allocator, count)` is a numeric-only zero constructor.
-`buffer_fill(mut allocator, count: usize, value: T) -> mem.Error!Buffer(T)` infers `T`
+`buffer.fill(mut allocator, count: usize, value: T) -> mem.Error!Buffer(T)` infers `T`
 from its initializer.
 It evaluates and captures count before evaluating value exactly once, including
 for zero or oversized counts. Error propagation from count skips value; an error
@@ -571,23 +571,23 @@ array element and Buffer element adds one edge. Zero-length arrays still validat
 and count their element. The outer queried Buffer is not counted. Exceeding this
 bound reports E183 independently of declaration or query order. The existing
 64-level whole-layout limit for generic data also applies: a maximally deep element
-accepted by `buffer_reserve` may not fit inside the additional `List(T)` wrapper.
+accepted by `buffer.reserve` may not fit inside the additional `List(T)` wrapper.
 See [nested storage admission](docs/reference/operational-contract.md#8-nested-storage-admission).
 
-`buffer_reserve(Item, mut allocator, capacity: usize) -> mem.Error!Buffer(Item)`
+`buffer.reserve(Item, mut allocator, capacity: usize) -> mem.Error!Buffer(Item)`
 creates an empty buffer of any admitted storage element with explicitly reserved capacity. Positive capacity owns backing storage even
 at length zero; zero capacity does not allocate on the system heap. The same stride and allocation
-limit checks apply. `buffer_push(mut items, item) -> mem.Error!void` captures the destination
+limit checks apply. `buffer.push(mut items, item) -> mem.Error!void` captures the destination
 place before evaluating the item once, retaining exclusive access across that
 evaluation. Named owning items require `move`; copyable items copy. Success transfers the complete item and
 increments length. Argument propagation occurs before push.
 
-`buffer_push`, `buffer_append` and `buffer_extend` grow a full buffer by one rule. The new
+`buffer.push`, `buffer.append` and `buffer.extend` grow a full buffer by one rule. The new
 capacity is double the old one, at most the 64 MiB limit, or what is needed if that is more.
 When the allocator refuses that much, exactly what is needed is tried once. When that is refused
 too, the call fails with `OutOfMemory`, the buffer is unchanged and a push destroys the offered
 item. In an arena the old storage stays in use until the arena is reset, so reserve what you
-need there. A program that must not grow a buffer tests `items.len < buffer_capacity(items)` first.
+need there. A program that must not grow a buffer tests `items.len < buffer.capacity(items)` first.
 
 Cleanup destroys committed elements in ascending order, then releases backing.
 Owning-element projections support scalar reads and explicit call-scoped mutable
@@ -596,14 +596,14 @@ owning-element clone remain rejected. Indexed ownership transfer is provided
 only by the checked primitives below.
 Scoped read-only iteration is supported as described below. Every buffer descriptor
 stores data, length and capacity; slice descriptors remain data and length. Legacy
-constructors, clone, input reads and ByteBuf finish publish capacity equal to length.
-ByteBuf finish still transfers its allocation without copying. This is an internal
+constructors, clone, input reads and ByteBuilder finish publish capacity equal to length.
+ByteBuilder finish still transfers its allocation without copying. This is an internal
 layout migration; the public scalar ABI is unchanged. See the
 [owning-buffer contract](docs/reference/owning-buffer-test-contract.md).
 
-`buffer_pop(mut items) -> mem.PopError!Item` returns the last initialized element, disarms its
+`buffer.pop(mut items) -> mem.PopError!Item` returns the last initialized element, disarms its
 slot and shrinks length without releasing backing; empty fails with `BufferEmpty`
-and retains the reservation. `buffer_grow(mut items, min_capacity) -> mem.Error!void`
+and retains the reservation. `buffer.grow(mut items, min_capacity) -> mem.Error!void`
 captures the exclusive destination before evaluating capacity once. Requests at
 or below capacity are no-ops. Larger requests allocate a new slab while the old
 one is live, relocate only the committed prefix, publish the descriptor and
@@ -611,14 +611,14 @@ raw-release the old slab without destroying children. Failed allocation preserve
 the entire collection. These operations apply to all admitted buffer elements, retain existing borrow rules and are unavailable in freestanding builds.
 
 For copyable elements three operations change many at once, each with its operands evaluated once
-from left to right. `buffer_append(mut items, source) -> mem.Error!void` adds the elements of a slice.
-`buffer_extend(mut items, count: usize, value) -> mem.Error!void` adds `count` elements, each `value`.
-`buffer_truncate(mut items, length: usize)` keeps the first `length` elements and all the storage;
-a length above `items.len` traps (R004). So `buffer_truncate(mut items, 0)` empties a buffer for the
+from left to right. `buffer.append(mut items, source) -> mem.Error!void` adds the elements of a slice.
+`buffer.extend(mut items, count: usize, value) -> mem.Error!void` adds `count` elements, each `value`.
+`buffer.truncate(mut items, length: usize)` keeps the first `length` elements and all the storage;
+a length above `items.len` traps (R004). So `buffer.truncate(mut items, 0)` empties a buffer for the
 next round, and reading into a buffer is extend, read into `mut items[start..items.len]`, truncate to
-what arrived. A buffer of owning elements is emptied with `buffer_pop` (E122 otherwise).
+what arrived. A buffer of owning elements is emptied with `buffer.pop` (E122 otherwise).
 
-`buffer_replace(mut items, index: usize, item: Item) -> Item` captures the
+`buffer.replace(mut items, index: usize, item: Item) -> Item` captures the
 exclusive destination, evaluates the index and offered item once from left to
 right, then checks the index against the initialized length. A later operand's
 language error propagates before this bounds check. An out-of-range index traps
@@ -628,7 +628,7 @@ installs the offered value without destroying the transferred old value, and
 leaves length and capacity unchanged. Named owning items require `move`;
 copyable values copy. The commit does not allocate or call guest code.
 
-`buffer_swap_remove(mut items, index: usize) -> Item` captures the destination
+`buffer.swap_remove(mut items, index: usize) -> Item` captures the destination
 and index once, checks the same bounds, then returns the selected element. If it
 is not the last element, the last element fills its slot. The vacated tail is
 disarmed and length decreases by one; capacity is retained. It does not preserve
@@ -636,16 +636,16 @@ order. Both results follow ordinary owner cleanup, including ignored results,
 argument errors and returns. Neither operation creates a hole in the live prefix.
 They use the existing trap mechanism; they do not introduce trap unwinding.
 
-`buffer_swap(mut items, a: usize, b: usize)` exchanges two elements in place.
+`buffer.swap(mut items, a: usize, b: usize)` exchanges two elements in place.
 It captures the destination, evaluates `a` then `b`, checks both against the
 initialized length (R004) and changes nothing when either is outside. Equal
 indices are allowed. No element is copied, dropped or allocated, so it also
 reorders elements that own storage, which a mutable slice cannot reach (E172).
-An index may be a settled read of the buffer: `buffer_swap(mut items, 0, items.len - 1)`.
+An index may be a settled read of the buffer: `buffer.swap(mut items, 0, items.len - 1)`.
 
-`buffer_pop` remains the recoverable empty-buffer operation.
+`buffer.pop` remains the recoverable empty-buffer operation.
 
-`buffer_capacity(items) -> usize` reads the reserved element count of an
+`buffer.capacity(items) -> usize` reads the reserved element count of an
 supported buffer. It evaluates its operand once, borrows it for
 the read, and follows existing alias and temporary cleanup rules. This count
 includes initialized slots and spare slots. Allocator rounding does not change
@@ -733,7 +733,7 @@ of a `[]u8` in it are static, so a view of them may be returned. So may
 `for` element or another copy (E171); an array whose
 elements hold views is read only through `FIELDS[i]`, `FIELDS.len` or a `for` loop
 (E713). No `mut` access reaches a constant (E110, E122, E245). A type that owns
-storage, implements `Drop`, or is a context or capability is E708 at any depth:
+storage, implements `Cleanup`, or is a context or capability is E708 at any depth:
 every read would make another owner.
 
 `type Name = Existing` is a transparent alias: it introduces no new type
@@ -767,7 +767,7 @@ A distinct value inherits no operation of its base: arithmetic, bitwise,
 ordering, `==`, indexing, ranges, `for` iteration, `match` and the `int` and
 `float` builtins are E404. So is a call that makes a copy of a generic function
 which calculates with a type parameter that stands for the distinct type.
-Printing it or comparing it with `assert_eq` is E405. Copying and
+Printing it or comparing it with `assert_equal` is E405. Copying and
 ownership follow the base, so a distinct type over `Buffer(u8)` is an owner
 with the buffer's cleanup. A distinct type over a number is admitted where
 the number is. `buffer(Name, mut allocator, n)` makes `n` values without a
@@ -877,7 +877,7 @@ for a view-carrying record holds for it. Such a field may be assigned a value th
 borrows nothing but static bytes and storage the outer value borrows already; if the
 value is reached through a `mut` parameter, or borrows one, only static bytes (E245).
 The value's own storage, its inline arrays and the buffers of its parts, is never among
-what it borrows (E245). A value whose `Drop` can read a view uses that view until it is
+what it borrows (E245). A value whose `Cleanup` can read a view uses that view until it is
 destroyed, on every path and after the deferred calls of its block: the storage is not
 written, moved or released before (E715), nor before the end of the statement for a
 temporary, nor by a deferred call while the value waits for a later part of its
@@ -983,7 +983,7 @@ local, a place projected from one (`r.field`, `r[i]`, `r[id]` for a
 classifier (`buffer_element_kind`) gives it kind copy and the ownership
 predicate (`owns_value`) is false: a numeric scalar, bool, `str`, `Id(T)`, or a fixed
 array, record or enum built only from plain types. The definition is closed, so
-a plain value reaches no `Buffer`, `Slab`, `ByteBuf`, arena or allocator, no
+a plain value reaches no `Buffer`, `Slab`, `ByteBuilder`, arena or allocator, no
 view or reference, no error union or context. The copy is sound for two
 reasons. No ownership is duplicated: a plain value holds no owner, so the copy
 acquires no destruction obligation and the borrowed place keeps every one it
@@ -1076,16 +1076,16 @@ each row, `tests/pass/cleanup-exit-order.crk` checks the exit kinds and
 7. Error union: the payload, only on success. A `try` that propagates destroys
    pending arguments first, then applies rule 3.
 8. Return: the value is captured first, then rule 3.
-9. `Arena`, `ByteBuf` and `NativeAllocator` are one release action. `ref`,
+9. `Arena`, `ByteBuilder` and `NativeAllocator` are one release action. `ref`,
    slices, scalars, `str` and `Allocator` own nothing and emit nothing.
 10. Traps: nothing runs.
 
 ### Values that must be consumed
 
-`base/drop.crk` declares the marker `trait MustConsume {}`, written
-`drop.MustConsume` after `import "base:drop"`. Cleanup that can fail is an ordinary consuming
+`base/cleanup.crk` declares the marker `trait MustConsume {}`, written
+`cleanup.MustConsume` after `import "base:cleanup"`. Cleanup that can fail is an ordinary consuming
 function, `fn close(file: File) -> fs.Error!void`, called as `try close(move f)`; it
-ends the value by destructuring it. For a type with `impl drop.MustConsume for T {}`,
+ends the value by destructuring it. For a type with `impl cleanup.MustConsume for T {}`,
 or a record or enum that contains one, an implicit destruction on a normal exit
 is E331: reaching the end of its scope or function, `return`, `break`,
 `continue`, an ignored result, an assignment over it, or a move on only one
@@ -1096,7 +1096,7 @@ produced. The check is static and emits no code. A marker on a type that is
 neither an owner nor a host token is E334, because such a value is copied and
 the move analysis does not track it.
 
-A marked host token (`core.host.FileCap`, `core.host.DirCap`), and any value that
+A marked host token (`core.host.FileAccess`, `core.host.DirectoryAccess`), and any value that
 holds one, has no destruction plan that would release its handle, so the rule
 covers the error path too: a `try` that may propagate, or a `fail ...`,
 while one is live and unconsumed is E331. So is a `try` in a later operand of a
@@ -1115,29 +1115,29 @@ only. Any value that owns storage still cannot be moved by a `defer`.
 
 ### Infallible destruction
 
-`base/drop.crk` also declares `trait Drop { fn drop(self: mut Self) }`. Both
-cleanup traits are recognised by their declaring module, `base.drop`; a user
-trait spelled `Drop` is an ordinary trait. An impl outside the module that
+`base/cleanup.crk` also declares `trait Cleanup { fn cleanup(self: mut Self) }`. Both
+cleanup traits are recognised by their declaring module, `base.cleanup`; a user
+trait spelled `Cleanup` is an ordinary trait. An impl outside the module that
 declares the type is E330, as is an impl for anything but a named record or
 enum, and a `drop` body that uses `try`: destruction cannot fail, so a body
-catches its own failures. Calling `Drop.drop` from source is E333. A value
-whose type has a `Drop` impl, or that contains one, moved on only some paths
-to a join is E332, as is destructuring a value whose own type has a `Drop`
+catches its own failures. Calling `Cleanup.cleanup` from source is E333. A value
+whose type has a `Cleanup` impl, or that contains one, moved on only some paths
+to a join is E332, as is destructuring a value whose own type has a `Cleanup`
 impl, or binding its payload in a consuming match (it is destroyed whole, so
 use `match borrow`). So at every scope exit each such local is
 statically either live or moved, and no backend keeps a drop flag. A type with
-a `Drop` impl owns, even with no owning field, so `buffer_fill`,
-`buffer_append`, `buffer_extend` and `clone` reject it as an element (E122).
+a `Cleanup` impl owns, even with no owning field, so `buffer.fill`,
+`buffer.append`, `buffer.extend` and `clone` reject it as an element (E122).
 
 The impl runs exactly once per value, on every backend, wherever the
 destruction order above destroys it: at its last use, at the exit that leaves
 its scope (after that scope's defers), at the end of the statement for a
 temporary, or in the callee it was moved to. It runs on the whole value before
 the value's owning fields are released. A value moved away is not dropped where
-it was. A `let` of a `Drop` value whose binding is never used after its
+it was. A `let` of a `Cleanup` value whose binding is never used after its
 initialiser is warning W330, since last-use timing destroys it at once; a
 `defer` that uses it keeps it to the end of the block. Assigning to a field
-that holds a `Drop` value drops the old value once, before the store.
+that holds a `Cleanup` value drops the old value once, before the store.
 
 ### Additions bounded by call count
 
@@ -1460,24 +1460,24 @@ descriptor 2 under `--wasi`. Results that allocate take the allocator explicitly
 `read_file` place the returned buffer in `space` (an Arena, a SystemAllocator
 or a forwarded Allocator); there is no implicit allocator. The `write_stderr` intrinsic behind the stderr handle and
 `core.host.stream_handle` are reserved to `core.*` modules (E204).
-`Host.files` is a `DirCap`: the working directory of the process, with the rights to
+`Host.files` is a `DirectoryAccess`: the working directory of the process, with the rights to
 read (1) and write (2), which only shrink (`core.dir.read_only`). It opens
 nothing and needs no `close`; `core.host.take_files(move host)` takes it out of the
 `Host` as a token of its own, which must then be consumed. `core:dir` works with it
 ("Directories"). No path given to it, and no link, leads out of that directory.
 
-`Host.anywhere` is an `AnywhereCap`: the right to open what any path of the host
+`Host.anywhere` is an `AnywhereAccess`: the right to open what any path of the host
 names, such as an argument `/etc/hosts` or `../other/file`. It is the only way to
 a file outside the working directory, it needs the permission `anywhere`
 ("Permissions"), and `crank effects` shows each function that reaches it. A project
 whose `[permissions]` name neither `anywhere` nor `extern` and `unsafe`, which could get
 around it, is proved to stay beneath its working directory. `core.host.take_anywhere(move host)` takes it out of the `Host`. It opens:
 
-- `fs.open_path(ref AnywhereCap, name: []u8) -> fs.Error!FileCap`: an existing file,
+- `fs.open_path(ref AnywhereAccess, name: []u8) -> fs.Error!FileAccess`: an existing file,
   for reading. Links are followed, and FIFOs and devices open; a directory is
-  refused. `fs.read_path(ref AnywhereCap, space: mut Allocator, name: []u8) ->
+  refused. `fs.read_path(ref AnywhereAccess, space: mut Allocator, name: []u8) ->
   fs.Error!Buffer(u8)` reads it whole.
-- `dir.open_path(ref AnywhereCap, name: []u8) -> fs.Error!DirCap`: a directory, with
+- `dir.open_path(ref AnywhereAccess, name: []u8) -> fs.Error!DirectoryAccess`: a directory, with
   the rights of the token. From there on no link is followed and nothing leads out.
 
 To write the file a user names, open its folder and write beneath it:
@@ -1489,37 +1489,37 @@ let at = try path.parse(mut space, path.last(named))
 try dir.replace_file(folder, at, contents)
 ```
 
-File handles. A `core.host.FileCap` is an open file (private `handle: i32`, the
+File handles. A `core.host.FileAccess` is an open file (private `handle: i32`, the
 host's descriptor, and `rights: u32`). `fs.open_path`, `dir.open_read`,
 `dir.create` and `dir.create_new` return one, with either the read or the write
 right, and `core:fs` streams through it:
 
-- `read(mut FileCap, into: mut []u8) -> fs.Error!usize` makes one host read of at most
+- `read(mut FileAccess, into: mut []u8) -> fs.Error!usize` makes one host read of at most
   `into.len` bytes (at most 2^30 per call) and returns the count; 0 means end
-  of file. `read_all(mut FileCap, space: mut Allocator) -> fs.Error!Buffer(u8)`
+  of file. `read_all(mut FileAccess, space: mut Allocator) -> fs.Error!Buffer(u8)`
   reads the rest of the file into `space`, as below. Both fail with
   `NoReadRight` without the read right, then `ReadFailed`.
-- `read_at(mut FileCap, into: mut []u8, position: u64) -> fs.Error!usize` is `read` from that
+- `read_at(mut FileAccess, into: mut []u8, position: u64) -> fs.Error!usize` is `read` from that
   byte of the file on; 0 means that the file ends there or before. It does not move the
   place where `read` goes on. A pipe or a device that has no positions fails with `ReadFailed`.
-- `write(mut FileCap, data: []u8) -> fs.Error!void` writes every byte, continuing
+- `write(mut FileAccess, data: []u8) -> fs.Error!void` writes every byte, continuing
   short writes, or fails with `NoWriteRight` or `WriteFailed`.
-- `sync(mut FileCap) -> fs.Error!void` waits until the bytes are on the disk, or fails
+- `sync(mut FileAccess) -> fs.Error!void` waits until the bytes are on the disk, or fails
   with `NoWriteRight` or `SyncFailed`. The name of a new file lasts only after
   `dir.sync` of its directory.
-- `size(ref FileCap) -> fs.Error!u64` is the size of the file in bytes as the host has it
+- `size(ref FileAccess) -> fs.Error!u64` is the size of the file in bytes as the host has it
   now, or fails with `SizeFailed`. It needs no right: any open file has a size.
-- `resize(mut FileCap, length: u64) -> fs.Error!void` cuts the file to `length` bytes, or
+- `resize(mut FileAccess, length: u64) -> fs.Error!void` cuts the file to `length` bytes, or
   grows it with zero bytes to that length, as POSIX `ftruncate` does. It fails with
   `NoWriteRight` without the write right, then `ResizeFailed`. It does not move the place
   where `read` and `write` go on.
-- `close(FileCap) -> fs.Error!void` consumes the token and fails with
-  `CloseFailed` when the host reports an error. A `FileCap` is affine like every
+- `close(FileAccess) -> fs.Error!void` consumes the token and fails with
+  `CloseFailed` when the host reports an error. A `FileAccess` is affine like every
   token: a use after `close(move f)` is E160.
-- `discard(FileCap)` consumes the token and ignores the host's status, so a
+- `discard(FileAccess)` consumes the token and ignores the host's status, so a
   `defer` can call it.
 
-A `FileCap` is `MustConsume`: one that can reach an exit still open, an error path
+A `FileAccess` is `MustConsume`: one that can reach an exit still open, an error path
 included, is E331 ("Values that must be consumed"). A reader registers
 `defer fs.discard(move file)` right after opening. A writer needs the status of
 `close`, so it keeps the result of its writes, closes, then reports both, or
@@ -1545,8 +1545,8 @@ same cause gives the same variant on all four backends:
 | `IsDirectory` | a directory where a file is needed |
 | `NotDirectory` | something else where a directory is needed |
 | `NotEmpty` | `delete_dir` of a directory with entries, or `rename` onto one |
-| `NotRegularFile` | a FIFO, socket or device opened beneath a `DirCap`; `fs.open_path` takes FIFOs and devices, and refuses a socket |
-| `SymbolicLink` | a link in a path beneath a `DirCap`, or a loop of links |
+| `NotRegularFile` | a FIFO, socket or device opened beneath a `DirectoryAccess`; `fs.open_path` takes FIFOs and devices, and refuses a socket |
+| `SymbolicLink` | a link in a path beneath a `DirectoryAccess`, or a loop of links |
 | `InvalidPath` | a NUL byte, or a name longer than the system takes |
 | `NoReadRight`, `NoWriteRight` | the token lacks the right; the host is not asked |
 | `Unavailable` | the host gives the program no file access: no file system, no directories, or no working directory under `--wasi` |
@@ -1584,30 +1584,30 @@ plain Crank and behaves the same on all four backends
 (`tests/pass/path.crk`, `tests/reject/path-forged.crk`).
 
 Directories. `core:dir` reads and changes what is beneath a directory held as a
-`core.host.DirCap`, a token like `FileCap` (private `handle: i32` and `rights: u32`,
+`core.host.DirectoryAccess`, a token like `FileAccess` (private `handle: i32` and `rights: u32`,
 affine, E141 to construct). `Host.files` is one, `open_path` opens others. Nothing it
 offers reaches outside that directory. That is said of names: a hard link or a bind
 mount beneath it leads to what it stands for, and a folder that another process moves
 away while it is open stays open and takes the program along.
 
-- `read_only(ref DirCap) -> fs.Error!DirCap` gives the same directory as a token of its own
+- `read_only(ref DirectoryAccess) -> fs.Error!DirectoryAccess` gives the same directory as a token of its own
   that can only read, and so can all that is opened from it. A program that only reads
   passes this one on; the stronger token stays with the caller.
-- `open_dir(ref DirCap, ref path.Path) -> fs.Error!DirCap` opens a directory beneath
+- `open_dir(ref DirectoryAccess, ref path.Path) -> fs.Error!DirectoryAccess` opens a directory beneath
   another, with the same rights.
-- `open_read(ref DirCap, ref path.Path) -> fs.Error!FileCap` opens an existing file with
-  only the read right, for use through `core:fs`. `read_file(ref DirCap,
+- `open_read(ref DirectoryAccess, ref path.Path) -> fs.Error!FileAccess` opens an existing file with
+  only the read right, for use through `core:fs`. `read_file(ref DirectoryAccess,
   space: mut Allocator, ref path.Path) -> fs.Error!Buffer(u8)` reads it whole.
-- `create(ref DirCap, ref path.Path) -> fs.Error!FileCap` creates the file or empties the
+- `create(ref DirectoryAccess, ref path.Path) -> fs.Error!FileAccess` creates the file or empties the
   one that is there. `create_new` is `create` for a path that must not exist: it fails
   with `AlreadyExists` if the path names anything, a symbolic link included, and
   leaves that untouched; the host decides in one step (`O_EXCL`).
-  `append(ref DirCap, ref path.Path) -> fs.Error!FileCap` creates the file or keeps what
+  `append(ref DirectoryAccess, ref path.Path) -> fs.Error!FileAccess` creates the file or keeps what
   is there: each write goes to the end that the file has at that moment (`O_APPEND`), also
   when another program writes to it.
-  `write_file(ref DirCap, ref path.Path, bytes: []u8) -> fs.Error!void` creates, writes
+  `write_file(ref DirectoryAccess, ref path.Path, bytes: []u8) -> fs.Error!void` creates, writes
   and closes; a crash in between leaves part of the bytes.
-- `replace_file(ref DirCap, ref path.Path, bytes: []u8) -> fs.Error!void` gives a file new
+- `replace_file(ref DirectoryAccess, ref path.Path, bytes: []u8) -> fs.Error!void` gives a file new
   contents in one step: at every moment, also after a crash, the path has all of the
   old bytes or all of the new ones. It writes a new file `.crank-XXXXXXXX.tmp` (eight
   hexadecimal digits, the first free number from one that the name and the contents decide)
@@ -1623,20 +1623,20 @@ away while it is open stays open and takes the program along.
   made, but not its owner, access lists or other hard links; where there was none it has the mode of a new file.
   WASI can neither tell nor set permission bits, so there every result has the mode of a new file.
 - `create_dir`, `delete_file` and `delete_dir` (an empty one) take a path, and
-  `rename(ref DirCap, from: ref path.Path, to: ref path.Path)` moves a file or directory
+  `rename(ref DirectoryAccess, from: ref path.Path, to: ref path.Path)` moves a file or directory
   beneath the same one, over an existing file or empty directory. They act on a link
   itself, never on what it leads to.
-- `sync(ref DirCap) -> fs.Error!void` waits until the names in the directory, those made,
+- `sync(ref DirectoryAccess) -> fs.Error!void` waits until the names in the directory, those made,
   renamed and deleted, are on the disk, or fails with `SyncFailed` or `SyncUnsupported`.
 - Without the read right the reading calls fail with `NoReadRight`, and without the write
   right the changing ones with `NoWriteRight`.
-- `entries(ref DirCap, space: mut Allocator) -> fs.Error!Entries` lists the directory
+- `entries(ref DirectoryAccess, space: mut Allocator) -> fs.Error!Entries` lists the directory
   without `.` and `..`, sorted by name bytes, with both of its blocks in
   `space`. `count`, `name(list, i)` and `kind(list, i)` read it; a kind is
   `File`, `Directory`, `Link` or `Other`. A name is raw bytes and may be one
   `path.parse` refuses.
 - `walk(space: mut Allocator, hidden: Hidden) -> fs.Error!Walk` goes over all files
-  beneath a directory, and `next_file(ref DirCap, space: mut Allocator, mut Walk)
+  beneath a directory, and `next_file(ref DirectoryAccess, space: mut Allocator, mut Walk)
   -> fs.Error!Found` gives them one at a time: `File { file }` with its path from that
   directory, `Unread { folder, why }` for a directory that cannot be listed, after
   which the walk goes on, and at last `End`. The files of a directory come before
@@ -1644,8 +1644,8 @@ away while it is open stays open and takes the program along.
   are passed over, and with `Hidden.Skip` the names that start with `.` too. The call
   itself fails when `space` is full, with `ReadTooLarge`, and when the directory of the
   walk cannot be listed, with the cause.
-- `close(DirCap) -> fs.Error!void` consumes the token; `discard(DirCap)` does too and
-  ignores the host's status. An unclosed one is E331, as for a `FileCap`. Borrowed from
+- `close(DirectoryAccess) -> fs.Error!void` consumes the token; `discard(DirectoryAccess)` does too and
+  ignores the host's status. An unclosed one is E331, as for a `FileAccess`. Borrowed from
   `host`, `Host.files` is closed by no one.
 
 The path is opened one name at a time, each relative to the directory before
@@ -1668,7 +1668,7 @@ other host fails with `Unavailable`. The `host_dir_*` intrinsics and
 Files under `--wasi`. A `--wasi` module has the directories the host gives it.
 `Host.files` is the one given under the name `.` or `/` (`wasmtime run --dir .
 module.wasm`, or `--dir data::.`); without it `core:dir` fails with `Unavailable`, and
-a directory given under another name is never used in its place. Beneath a `DirCap`
+a directory given under another name is never used in its place. Beneath a `DirectoryAccess`
 everything behaves as on every other backend, but for a directory that may not be
 searched, opened as a file: there too the cause is `IsDirectory`.
 
@@ -1716,7 +1716,7 @@ one error enum and name the two ways a read can fail. Growth follows the allocat
 - Arena: an arena is a fixed bump region and nothing else allocates during
   the read, so the input is read into the arena's free tail and only the
   bytes read are committed. A read of `n` bytes charges `16 + n` rounded up
-  to 16, the same as `buffer_reserve(u8, mut space, n)`; an empty input
+  to 16, the same as `buffer.reserve(u8, mut space, n)`; an empty input
   charges the 16-byte header. Nothing is copied and no block is abandoned:
   the waste is at most 15 padding bytes. If the tail fills before the input
   ends the read fails because the input is too large, the arena's remaining
@@ -1733,7 +1733,7 @@ one error enum and name the two ways a read can fail. Growth follows the allocat
 On Wasm, `core.fs` imports each of `env.path_open`, `file_read`, `file_write`,
 `file_sync`, `file_size`, `file_truncate` and `file_close` (HOST-ABI.md) only when a program reaches the function that
 uses it.
-`buffer`, `buffer_fill`, `buffer_reserve`, `clone` and `slab_reserve` allocate from
+`buffer`, `buffer.fill`, `buffer.reserve`, `clone` and `slab_reserve` allocate from
 the allocator they name. The system allocator has process/Wasm-instance
 lifetime. A per-allocation 64 MiB ceiling provides predictable failure. Native
 uses malloc/free; Wasm reuses released blocks of linear memory by size.
@@ -1784,7 +1784,7 @@ profile; `hosted` is the default.
 - `freestanding` prohibits host I/O and system allocation (`--target wasm`
   or `native`). A rejection is P001 and names the call chain from the entry
   point to the offending call, e.g. `call chain: main -> middle -> leaf -> print`.
-  Destroying a value counts as a call of its `Drop` body and of those of the
+  Destroying a value counts as a call of its `Cleanup` body and of those of the
   values it holds.
 - Evidence: a bounded or freestanding build writes `module.profile.json`
   (format `unified.resource-profile.v1`). For `bounded` it names the
@@ -1907,13 +1907,13 @@ Running out of storage is one error, `mem.Error` of `base:mem`:
 
 | Variant | Message | Fails with it |
 | --- | --- | --- |
-| `OutOfMemory` | `allocation failed` | `buffer`, `buffer_fill`, `buffer_reserve`, `buffer_grow`, `buffer_push`, `buffer_append`, `buffer_extend`, `clone`, `slab_reserve` and the `bytebuf_*` builtins |
+| `OutOfMemory` | `allocation failed` | `buffer`, `buffer.fill`, `buffer.reserve`, `buffer.grow`, `buffer.push`, `buffer.append`, `buffer.extend`, `clone`, `slab_reserve` and the `byte_builder_*` builtins |
 
 A builtin that fails in a way of its own has an enum of its own:
 
 | Enum | Variants and messages | Fails with it |
 | --- | --- | --- |
-| `mem.PopError` | `BufferEmpty` `buffer empty` | `buffer_pop` |
+| `mem.PopError` | `BufferEmpty` `buffer empty` | `buffer.pop` |
 | `mem.SlabError` | `SlabFull` `slab full` | `slab_push` |
 | `mem.ArenaError` | `mem.Error`, `InvalidArenaSize` `invalid arena size` | `arena`, `arena_from_slice`, `arena_from_address` |
 | `host.Error` of `core:host` | `mem.Error`, `HostQueryFailed` `host query failed`, `VariableNotSet` `environment variable not set` | `os.args`, `os.env` |
@@ -1930,7 +1930,7 @@ The bundled modules that allocate or write into given space fail with few enums:
 
 | Enum | Variants | Fails with it |
 | --- | --- | --- |
-| `mem.Error` | `OutOfMemory` | `core:owned_list`, `core:bytebuf`, `core:text_builder`, `core:config`, `format.drain_to_bytebuf`, `path.join`, `pool.new` |
+| `mem.Error` | `OutOfMemory` | `core:owned_list`, `core:byte_builder`, `core:text_builder`, `core:config`, `format.drain_to_byte_builder`, `path.join`, `pool.new` |
 | `mem.PopError` | `BufferEmpty` | `owned_list.pop` |
 | `utf8.Error` | `InvalidUtf8` | `utf8.validate`, `text.from_bytes`, `text_builder.finish` |
 | `text.Error` | `mem.Error`, `utf8.Error`, `IndexOutOfRange` | the rest of `core:text` |
@@ -1980,7 +1980,7 @@ let file = open(path) catch |e| {
 - `catch |e| { ... }` runs the block on failure. Every path through it must end
   in `fail`, `return`, `break`, `continue` or an endless loop; a block that can fall through is E314. It
   therefore may move an owner of the enclosing scope that later code also uses,
-  unless the owner's type has a `Drop` impl (E332). The success value does not
+  unless the owner's type has a `Cleanup` impl (E332). The success value does not
   exist in the block, and leaving it releases live owners and runs `defer` calls
   as any other exit does.
 - `catch { ... }` is the same block without the error, for a handler that does
@@ -1991,7 +1991,7 @@ let file = open(path) catch |e| {
   end: the failure is handled and the next statement runs, or the function ends
   as after any last statement. Such a block is judged like the body of an `if`:
   an owner it moves may not be used afterwards (E160), and a `MustConsume` or
-  `Drop` value must be moved on both paths or on neither (E331, E332). A call
+  `Cleanup` value must be moved on both paths or on neither (E331, E332). A call
   with a value, even an ignored one, still needs a block that leaves.
 - `catch fail x`, `catch return x`, `catch break` and `catch continue` leave at
   once on failure, without a block. Each means the block that holds just that
@@ -2036,7 +2036,7 @@ host import that compiles or loads source or code at run time.
 
 Selective imports (`import shapes.{area}`) name project files and resolve relative
 to the importer. A bundled module is imported as a whole, `import "core:text"` or
-`import "base:drop"`; selecting from one is E203. Only exported functions/types/enums/contexts are importable. A function declared
+`import "base:cleanup"`; selecting from one is E203. Only exported functions/types/enums/contexts are importable. A function declared
 `pub(package) fn` in a bundled `core.*` module is importable only by other bundled
 core modules (E204 elsewhere). Private names are qualified
 by module identity. Cycles, missing exports, conflicts, and local/module-name
@@ -2113,7 +2113,7 @@ accessible only to code defined in the declaring module. A field literally named
 variants are rejected. A record with any private field can be constructed only in
 its defining module; exported factory functions provide controlled construction.
 External access, mutation, borrowing and deferred access to a private field produce
-E206. Structural equality, `assert_eq` and printing are also rejected outside the
+E206. Structural equality, `assert_equal` and printing are also rejected outside the
 module when the value's type graph reaches a private field. Whole-value copying,
 moving, passing, returning, storing and automatic destruction remain legal.
 
@@ -2228,14 +2228,30 @@ may not run and an endless loop without the call all keep the function legal.
 ### Tests
 
 `crank test FILE` runs the root file's `test "name" { ... }` blocks in order.
-A test passes when its body returns. `test "name" traps R004 { ... }` passes only
-when its body traps with that code; another trap, any other end or a normal return
-fails it and the report says which. The code must be one that every backend
-reports: R002, R004, R005, R006, R010, R011, R030 or R031. Any other is E717, as
-the rest are interpreter limits and interpreter-only checks. `traps` follows the
+A test passes when its body returns. `test "name" traps index_out_of_bounds { ... }` passes only
+when its body traps with that trap; another trap, any other end or a normal return
+fails it and the report says which, by code. The name must be one of a trap that
+every backend reports:
+
+| Name | Code | Trap |
+|---|---|---|
+| `integer_overflow` | R002 | an integer result or conversion outside its type |
+| `index_out_of_bounds` | R004 | an index or range outside its storage |
+| `division_by_zero` | R005 | an integer division or remainder by zero |
+| `wrong_variant` | R006 | an enum payload read under another variant |
+| `invalid_shift` | R007 | a shift or rotate count outside the width |
+| `negative_square_root` | R008 | `sqrt` of a value below zero |
+| `identities_exhausted` | R009 | `identity_token` has no unused token left |
+| `assertion_failed` | R010 | a failed `assert` or `assert_equal` |
+| `stack_overflow` | R011 | the call stack is exhausted |
+| `invalid_pointer` | R030 | an access through a pointer with no allocation |
+| `pointer_out_of_bounds` | R031 | a pointer offset outside its allocation |
+
+Any other name, and a code such as `R004`, is E717, as the other traps are
+interpreter limits and interpreter-only checks. `traps` follows the
 `(host: Host)` parameter when there is one and is not a reserved word. A stack
 overflow has no code in a native program with C imports (Call depth), so
-`traps R011` fails there.
+`traps stack_overflow` fails there.
 
 Tests of a program that calls C run with `--backend native` and the options
 `--foreign-object PATH` and `--link-library NAME` of `crank build`. The tests are
@@ -2353,7 +2369,7 @@ codec = []
 
 | Name | Covers |
 | --- | --- |
-| `files` | `core:dir` beneath a `DirCap`, `core:fs` on an open file |
+| `files` | `core:dir` beneath a `DirectoryAccess`, `core:fs` on an open file |
 | `anywhere` | `fs.open_path`, `fs.read_path`, `dir.open_path`: what any path of the host names |
 | `input` | standard input |
 | `output` | standard output and error, `print` included |
@@ -2375,10 +2391,10 @@ codec = []
   is an empty list. Without the table nothing is limited.
 - A library uses everything its reachable code can reach through the functions it
   names: a call, a spawned task, a function value, a C callback or a closure it
-  writes, and the `Drop` body of a value it may destroy. More than its list allows
+  writes, and the `Cleanup` body of a value it may destroy. More than its list allows
   is **E410**, with the call chain.
 - A call that a library makes through a parameter (a `ref fn`, `fn` or `own fn`
-  value, or a trait method or `Drop` body of a type parameter) counts for the code
+  value, or a trait method or `Cleanup` body of a type parameter) counts for the code
   that supplied the closure, the function or the type, not for the library.
 - Reachable means from `main`, an export, a C callback or a test. A branch that
   never runs counts. Code that only tests reach does not count for `project`, and
@@ -2430,7 +2446,7 @@ Supported types include bool, void results, and all numeric scalar types, preser
 64-bit usize. Supported operations include literals, local bindings/assignment,
 function calls and recursion, concrete generic specializations, if/while,
 break/continue, short-circuit and/or, checked arithmetic/casts, scalar comparisons,
-assert/assert_eq, and sqrt. Integer arithmetic never silently wraps; integer division
+assert/assert_equal, and sqrt. Integer arithmetic never silently wraps; integer division
 by zero, invalid shifts, and invalid casts trap under the ordinary language rules.
 Float division is IEEE 754 and never traps.
 
@@ -2939,7 +2955,7 @@ fn make_adder(space: mut Arena, k: i32) -> mem.Error!own fn(i32) -> i32 {
 - An `own fn` is an owner: a plain use that would copy it is E160 (write
   `move f`, `ref f`, or pass it to a `ref` parameter), and it can be
   captured only with `move`.
-- Drop: the environment drops its `move` captures exactly once, in capture
+- Cleanup: the environment drops its `move` captures exactly once, in capture
   order, when the last owner of the value goes out of scope.
 
 Lowering is done on the checked source tree, so every backend sees ordinary
@@ -2963,7 +2979,7 @@ or `own fn`; other programs are checked once and compile unchanged.
 - `closure_in` may stand wherever a value may: a record field, also of a nested
   record, a variant's payload, an array element, a record pushed into a buffer,
   or an argument. A function type is not a generic argument, a field of generic
-  data or the element type of `buffer_reserve` (E130); a record with an `own fn`
+  data or the element type of `buffer.reserve` (E130); a record with an `own fn`
   field is.
 - Origin: a closure depends on the arena of its `closure_in`. Arena provenance
   follows it like any storage in an arena: through calls, records, payloads,
@@ -2994,7 +3010,7 @@ type: `return Option.Some(x)` in a function returning `Option(T)` or
 `Box(u8)` field is `Box(u8) { value: 7 }`. Such places are a returned value, an
 annotated `let`, the right side of an assignment, a field, an array element, a
 variant's payload, an argument, a pushed or replaced buffer element, the fallback
-of `catch`, and the right side of `==`, `!=` and `assert_eq`. Only the expected
+of `catch`, and the right side of `==`, `!=` and `assert_equal`. Only the expected
 type decides; the payload is then checked against it and never consulted. In a
 call that omits its comptime arguments, such a constructor binds none of them,
 like a literal (E360 if nothing else does). Anywhere else, as in
@@ -3027,7 +3043,7 @@ the `Buffer(T)` layout and an id the `u32` layout on every backend.
 - A slab is indexed only by an `Id` of its element type, and an id indexes
   only a slab (E240). A type may mention itself through `Id`: the id is
   fixed-size, so E121 does not apply.
-- A slab is not a buffer: buffer mutation intrinsics and `buffer_capacity`
+- A slab is not a buffer: buffer mutation intrinsics and `buffer.capacity`
   reject it (E247). It has no ranges and no `clone` (E243): a view or a
   copy would let ids reach elements outside the slab that minted them.
 
@@ -3072,10 +3088,10 @@ a trap.
 
 ## Owned byte builder
 
-`ByteBuf` is an opaque move-only owning type, with ordinary aggregate/error-result
+`ByteBuilder` is an opaque move-only owning type, with ordinary aggregate/error-result
 cleanup but no direct fields, indexing, views, equality or printing. It is excluded
 from generic Type arguments and Buffer element admission in this slice. The
-[ByteBuf contract](docs/reference/bytebuf.md) specifies its library and intrinsic operations.
+[ByteBuilder contract](docs/reference/byte-builder.md) specifies its library and intrinsic operations.
 Reserve and append use checked additional length, geometric allocation with one
 distinct exact fallback, and unchanged initialized contents on allocation failure.
 Exclusive destination/source overlap is rejected even for empty append. Clear
@@ -3119,8 +3135,8 @@ unchanged, and the writer keeps no error state. `scalar` fails with
 `Padding {width, align, fill}` counts width in Unicode scalar values (bytes that
 are not `10xxxxxx`), aligns `Left`, `Right` or `Center` (extra fill on the
 right), writes wider values whole, and fails with `FillNotAscii`
-(`format: fill is not ASCII`) for a fill byte of 128 or above. `drain_to_bytebuf` appends the accepted bytes
-to a `ByteBuf` and empties the scratch; growth fails with `mem.Error`
+(`format: fill is not ASCII`) for a fill byte of 128 or above. `drain_to_byte_builder` appends the accepted bytes
+to a `ByteBuilder` and empties the scratch; growth fails with `mem.Error`
 and leaves the scratch unchanged. A program that does not import the
 module emits no code from it.
 
@@ -3154,7 +3170,7 @@ float carry no float tables. Cases: `tests/pass/parse.crk`, `tests/test_parse.py
 
 ## Sorting library
 
-`core:sort` sorts `mut []T` in place in the order of `T: Ord`, without
+`core:sort` sorts `mut []T` in place in the order of `T: Ordered`, without
 allocating and in O(n log n) at worst. `unstable(mut items)` may move equal
 elements; `stable(mut items, mut scratch)` keeps their order and needs a scratch
 slice at least as long.
@@ -3175,7 +3191,7 @@ sort, so its calls are direct.
 
 `sort_by.unstable_owned(mut items, before)` sorts a `Buffer(T)` whose elements own
 storage. They have no mutable slice and cannot be held in a local while others
-move, so it exchanges them with `buffer_swap`: none is copied or dropped. It is
+move, so it exchanges them with `buffer.swap`: none is copied or dropped. It is
 not stable.
 
 ## Random numbers library
@@ -3240,7 +3256,7 @@ this is not a TOML implementation or a persistent validated Text abstraction.
 
 `Arena` is an opaque local owner. `mut a = try arena(mut heap, bytes)` creates a positive
 hosted budget with a block of the system allocator `heap`; another allocator there is E172.
-`buffer_reserve(T, mut a, capacity)` returns an empty-prefix
+`buffer.reserve(T, mut a, capacity)` returns an empty-prefix
 `mem.Error!Buffer(T)` for a supported finite storage element type, and `arena_remaining(mut a)` reports
 unused bytes. Each carve charges a 16-byte header plus 16-byte-rounded payload;
 zero-capacity reserves still own a header and retain their originating domain.
@@ -3282,11 +3298,11 @@ storage comes from, and it is the first argument after the types:
 | Call | Result |
 | --- | --- |
 | `buffer(T, mut allocator, length)` | `length` zeros of a numeric `T` |
-| `buffer_fill(mut allocator, length, value)` | `length` copies of `value` |
-| `buffer_reserve(T, mut allocator, capacity)` | an empty buffer |
+| `buffer.fill(mut allocator, length, value)` | `length` copies of `value` |
+| `buffer.reserve(T, mut allocator, capacity)` | an empty buffer |
 | `clone(mut allocator, value)` | a copy of a buffer or a slice |
 | `slab_reserve(T, mut allocator, capacity)` | an empty slab |
-| `bytebuf_with_capacity(mut allocator, capacity)` | an empty builder |
+| `byte_builder_with_capacity(mut allocator, capacity)` | an empty builder |
 | `arena(mut heap, bytes)` | an arena; `heap` is a system allocator |
 
 No call falls back to the system heap: one that names no allocator is E108. The
@@ -3299,13 +3315,13 @@ costs nothing at run time. Existing owners continue to grow and release through 
 Authorities cannot be copied, returned, cast, compared, stored or deferred.
 
 `mut space = allocator_of(mut owner)` names the allocator that holds the storage
-of a Buffer, a ByteBuf or a Slab, so a function that adds to a container can put
+of a Buffer, a ByteBuilder or a Slab, so a function that adds to a container can put
 the new blocks beside the old ones without another parameter:
 
 ```
 fn add_name(names: mut Buffer(Buffer(u8)), name: []u8) -> Error!void {
     mut space = allocator_of(mut names)
-    try buffer_push(mut names, try clone(mut space, name))
+    try buffer.push(mut names, try clone(mut space, name))
 }
 ```
 
@@ -3375,7 +3391,7 @@ try task_scope tasks = task.scope(task.sequential(), task.Policy.fail_fast) {
   every spawn under `tasks`, with the tasks it runs beside or the reason that the caller
   runs it. That
   counts also when the source does not show the call: a trait method, the methods of a
-  `for` loop, a generic function, a closure or a `Drop` body. A call of a function that only
+  `for` loop, a generic function, a closure or a `Cleanup` body. A call of a function that only
   the running program knows keeps the task on the caller too. So does `fail_fast` when it
   could skip the task or a later one. A very small task stays there because the pool
   would cost more than it. The caller runs its own tasks before the
@@ -3415,14 +3431,14 @@ not run, so it ends no loan.
 | a view, `ref`, a `ref` capture, a record or enum that holds a view | read the same storage; changing or moving it is E172 |
 | `mut`, a `mut` capture, a `mut []T`, a record that can write through a view | nothing: any use is E172 |
 | a `core:host` token with a position, such as `Stream`, or a value that holds one | nothing: any use is E172, also when it is lent by `ref` |
-| `host.DirCap` or `host.AnywhereCap`, which only start a path (`impl Shareable` in `core/host.crk`) | use it too |
-| `ref atomic.Cell(T)`, or a `ref` to a record that holds one | load, store, swap, compare-exchange and add to the cell too; every other field stays read-only |
+| `host.DirectoryAccess` or `host.AnywhereAccess`, which only start a path (`impl Shareable` in `core/host.crk`) | use it too |
+| `ref atomic.AtomicCell(T)`, or a `ref` to a record that holds one | load, store, swap, compare-exchange and add to the cell too; every other field stays read-only |
 
 - A `base:atomic` cell is the one type whose `ref` allows a change: every
-  operation of `base:atomic` takes `ref Cell(T)`, so any number of tasks and
+  operation of `base:atomic` takes `ref AtomicCell(T)`, so any number of tasks and
   the spawner may hold one cell at once, and each access is one atomic
-  operation. A `mut` lend of a cell is still exclusive (E172). `Order.acquire`,
-  `release` and `acq_rel` still need `unsafe` (E763).
+  operation. A `mut` lend of a cell is still exclusive (E172). `MemoryOrder.acquire`,
+  `release` and `acquire_release` still need `unsafe` (E763).
 - A loan covers the place that is named: after `mut pair.left` the caller still
   has `pair.right`, and after `mut sums[0]` it still has `sums[1]`, if both
   indices are constants. The element of a `for mut` loop is such a place. An
@@ -3454,7 +3470,7 @@ not run, so it ends no loan.
   code does with that memory (E304). A value of a `with` context, and a view of a
   temporary that ends with the statement, cannot either (E304).
 - A task that can reach an `extern "C"` function, also through a closure, a
-  `Drop` body or a function value, is E305: nothing says that the function may
+  `Cleanup` body or a function value, is E305: nothing says that the function may
   run on several threads. The code that spawns may call it.
 
 Fixtures: `tests/pass/task-sharing.crk`, `tests/pass/task-lent-places.crk`,
@@ -3492,7 +3508,7 @@ descends from the `Host` token like `stdio`.
   the functions of its own module. A literal, a cast, an operator other than `==`
   and `!=` (the two time types have more, below), an index (an `Id` indexes its `Slab`), a range bound, a literal `match`
   arm, `print` or a builtin for numbers is E103 (E249 for an `Id`), and so are the
-  zeros of `buffer(T, ...)`. A constant is E708, an `atomic.Cell` E760, and
+  zeros of `buffer(T, ...)`. A constant is E708, an `atomic.AtomicCell` E760, and
   a C import or export that names one E210 or E325.
 - `time.monotonic(host)` borrows the `Host` and returns the host
   monotonic clock (`clock_time_get` under `--wasi`). `time.monotonic()` without it, or a program with no
@@ -3553,7 +3569,7 @@ A call must prove each bound, by an impl for a concrete argument or by the
 caller's own bound for a symbolic one.
 
 A generic impl declares its type parameters as a function does:
-`impl(comptime T: Type) Eq for Wrapper(T) where T: Eq { ... }`. Its head is one
+`impl(comptime T: Type) Equal for Wrapper(T) where T: Equal { ... }`. Its head is one
 type constructor (a generic record or enum, or `Buffer`) applied to each impl
 parameter once, so two impls never overlap and lookup needs no solver. Each
 method is a generic function over the impl parameters, specialised per use like
@@ -3607,9 +3623,9 @@ absent from the program otherwise. An impl still provides every method without
 a default (E222), and an impl of a trait whose methods all have defaults, or
 that has none, is written `impl Marker for Id { }`.
 
-`trait Ord: Eq + Hash { ... }` names supertraits. A bound `T: Ord` implies
-`T: Eq`: the methods of `Eq` are callable on `T` and `T` proves an `Eq` bound.
-`impl Ord for X` requires an impl of each supertrait for `X` (E229); a generic
+`trait Ordered: Equal + Hash { ... }` names supertraits. A bound `T: Ordered` implies
+`T: Equal`: the methods of `Equal` are callable on `T` and `T` proves an `Equal` bound.
+`impl Ordered for X` requires an impl of each supertrait for `X` (E229); a generic
 impl requires one for its type constructor, and each use proves the supertrait
 for its own type arguments (E223). A trait may not be its own supertrait,
 directly or through others (E230).
@@ -3618,18 +3634,18 @@ A trait body may declare associated types: `type Item`. The name stands for
 one type per impl in that trait's signatures; the impl fixes it by the type it
 writes there, and two uses that differ are E221.
 
-`for item in PLACE` over a type that implements the trait named `Iter`
+`for item in PLACE` over a type that implements the trait named `Iterable`
 (`start`, `has_item`, `item`, `advance` over an explicit cursor value) is
 rewritten to a `while` loop of qualified trait calls before IR emission.
 `PLACE` is a name or field path (E390 for a temporary, E391 for `for mut`), and
 its root binding can be read but not changed or moved inside the body (E112).
 An item typed `ref T` is a scoped alias into the collection. A type without an
-impl is E223. `for mut item in PLACE` uses the trait named `IterMut`, whose `item`
-returns `mut Item`. Both traits live in `base.iter`, which also implements `Iter`
-for `Buffer(T)` so a buffer satisfies `T: Iter`; `core.map` implements both
+impl is E223. `for mut item in PLACE` uses the trait named `MutableIterable`, whose `item`
+returns `mut Item`. Both traits live in `base.iter`, which also implements `Iterable`
+for `Buffer(T)` so a buffer satisfies `T: Iterable`; `core.map` implements both
 (`for mut` yields each value, never a key).
 
-A function bounded by `where T: Iter` may name the trait's associated types as
+A function bounded by `where T: Iterable` may name the trait's associated types as
 `T.Item`; each instance binds them from the impl for its `T`. A name the bounds
 do not declare is E392. See docs/reference/iteration.md.
 

@@ -116,7 +116,7 @@ fn workload(rounds: usize, markers: bool, mode: usize) -> Error!u64 {
         try owned_list.push(mut list, Parcel {serial: index as u32, label: move list_label})
     }
     let setup_digest = fold(owned_list.as_slice(list).len as u64, (try core_map.get(map, key(63))).serial as u64)
-    assert_eq(setup_digest, 8447)
+    assert_equal(setup_digest, 8447)
     let before_live = live_allocations()
     let before_remaining = arena_remaining(mut space)
     if markers { print("BORROW_BEGIN") }
@@ -124,11 +124,11 @@ fn workload(rounds: usize, markers: bool, mode: usize) -> Error!u64 {
     if mode == 1 { digest = try read_phase(map, list, rounds) }
     if mode == 2 { digest = try read_phase_clone(map, list, rounds) }
     if markers { print("BORROW_END") }
-    assert_eq(live_allocations(), before_live)
-    assert_eq(arena_remaining(mut space), before_remaining)
+    assert_equal(live_allocations(), before_live)
+    assert_equal(arena_remaining(mut space), before_remaining)
     // These final owner uses keep both populated collections alive through checks.
-    assert_eq(owned_list.as_slice(list).len, 64)
-    assert_eq((try core_map.get(map, key(0))).serial, 0)
+    assert_equal(owned_list.as_slice(list).len, 64)
+    assert_equal((try core_map.get(map, key(0))).serial, 0)
     return digest
 }
 
@@ -136,7 +136,7 @@ fn workload(rounds: usize, markers: bool, mode: usize) -> Error!u64 {
 // by the harness. Public signatures remain scalar; no owner survives a call.
 export extern "C" fn benchmark(rounds: usize) -> u64 {
     let digest = workload(rounds, true, 1) catch 0
-    assert_eq(live_allocations(), 0)
+    assert_equal(live_allocations(), 0)
     return digest
 }
 
@@ -145,25 +145,25 @@ export extern "C" fn benchmark(rounds: usize) -> u64 {
 // A harness reports this raw control separately; it must not subtract its time.
 export extern "C" fn control(rounds: usize) -> u64 {
     let digest = workload(rounds, true, 0) catch 0
-    assert_eq(live_allocations(), 0)
+    assert_equal(live_allocations(), 0)
     return digest
 }
 
 export extern "C" fn verify(rounds: usize) -> u64 {
     let digest = workload(rounds, false, 1) catch 0
-    assert_eq(live_allocations(), 0)
+    assert_equal(live_allocations(), 0)
     return digest
 }
 
 export extern "C" fn clone_benchmark(rounds: usize) -> u64 {
     let digest = workload(rounds, true, 2) catch 0
-    assert_eq(live_allocations(), 0)
+    assert_equal(live_allocations(), 0)
     return digest
 }
 
 export extern "C" fn verify_clone(rounds: usize) -> u64 {
     let digest = workload(rounds, false, 2) catch 0
-    assert_eq(live_allocations(), 0)
+    assert_equal(live_allocations(), 0)
     return digest
 }
 

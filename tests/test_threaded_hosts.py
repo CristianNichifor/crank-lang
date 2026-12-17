@@ -20,8 +20,8 @@ error Error { include mem.ArenaError, TwoOwners = "an arena of two owners", Even
 error E { Arena, Odd, Full = "no memory left" }
 
 fn fill(space: mut Arena, n: i32) -> Error!i64 {
-    mut b = try buffer_reserve(i32, mut space, 4)
-    for i in 0 as i32..4 { try buffer_push(mut b, n + i) }
+    mut b = try buffer.reserve(i32, mut space, 4)
+    for i in 0 as i32..4 { try buffer.push(mut b, n + i) }
     mut s: i64 = 0
     for x in b { s += x as i64 }
     return s
@@ -130,8 +130,8 @@ fn part(n: i64) -> Error!i64 {
     mut sum: i64 = 0
     for k in 0 as i64..200 {
         mut space = try arena(mut heap, 512)
-        mut b = try buffer_reserve(i64, mut space, 4)
-        try buffer_push(mut b, n + k)
+        mut b = try buffer.reserve(i64, mut space, 4)
+        try buffer.push(mut b, n + k)
         sum += b[0]
     }
     return sum
@@ -228,12 +228,12 @@ extern "C" allocator storage;
 fn fill(n: i32) -> Error!i64 {
     mut heap = system_allocator()
     mut space = try arena(mut heap, 256)
-    mut own = try buffer_reserve(i32, mut space, 2)
-    try buffer_push(mut own, n)
+    mut own = try buffer.reserve(i32, mut space, 2)
+    try buffer.push(mut own, n)
     unsafe {
         mut p = try native_allocator(storage)
-        mut b = try buffer_reserve(i32, mut p, 40)
-        for i in 0 as i32..40 { try buffer_push(mut b, n + i) }
+        mut b = try buffer.reserve(i32, mut p, 40)
+        for i in 0 as i32..40 { try buffer.push(mut b, n + i) }
         return (b[39] + own[0]) as i64
     }
 }
@@ -282,8 +282,8 @@ fn carve(base: usize, bytes: usize, n: i32) -> Error!usize {
     let half = try check(n)
     unsafe {
         mut space = try arena_from_address(base, bytes)
-        mut b = try buffer_reserve(i32, mut space, 4)
-        try buffer_push(mut b, half)
+        mut b = try buffer.reserve(i32, mut space, 4)
+        try buffer.push(mut b, half)
         return arena_remaining(mut space) + b[0] as usize
     }
 }
@@ -324,8 +324,8 @@ error E { Full = "no memory left", Odd }
 fn filled(n: i32) -> Error!i64 {
     mut heap = system_allocator()
     mut space = try arena(mut heap, 256)
-    mut b = try buffer_reserve(i32, mut space, 4)
-    try buffer_push(mut b, n)
+    mut b = try buffer.reserve(i32, mut space, 4)
+    try buffer.push(mut b, n)
     return b[0] as i64
 }
 fn spoken(n: i32) -> Error!i32 {

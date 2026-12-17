@@ -1,10 +1,10 @@
-import "base:drop"
+import "base:cleanup"
 
 error Error { Negative = "negative" }
 
 type Handle { fd: i32 }
-impl drop.Drop for Handle {
-    fn drop(self: mut Self) { print(self.fd) }
+impl cleanup.Cleanup for Handle {
+    fn cleanup(self: mut Self) { print(self.fd) }
 }
 type Holder { h: Handle, n: i32 }
 fn take(h: Handle) -> i32 { return 100 + h.fd }
@@ -35,8 +35,8 @@ fn main() {
     print(work(3) catch 50)
     print(work(-1) catch 60)
 }
-test "each Drop owner runs its impl once on every exit" {
-    assert_eq(probe(), 107)
-    assert_eq(work(3) catch 50, 3)
-    assert_eq(work(-1) catch 60, 60)
+test "each Cleanup owner runs its impl once on every exit" {
+    assert_equal(probe(), 107)
+    assert_equal(work(3) catch 50, 3)
+    assert_equal(work(-1) catch 60, 60)
 }

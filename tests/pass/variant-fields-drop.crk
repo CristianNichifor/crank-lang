@@ -1,9 +1,9 @@
-// Named fields with owners that have a Drop impl, and with a caught error as a field value.
-import "base:drop"
+// Named fields with owners that have a Cleanup impl, and with a caught error as a field value.
+import "base:cleanup"
 import "base:mem"
 
 type File { id: i32, data: Buffer(i32) }
-impl drop.Drop for File { fn drop(self: mut Self) { print("close", self.id) } }
+impl cleanup.Cleanup for File { fn cleanup(self: mut Self) { print("close", self.id) } }
 error Bad { Low, High }
 enum Slot { Free, Held { file: File, n: i32 } }
 enum Shape { Dot, Rect { w: i32, h: i32 } }
@@ -41,12 +41,12 @@ fn main() {
     print(skip(8) catch -1)
     print(live_allocations())
 }
-test "named fields with Drop owners and caught errors" {
-    assert_eq(area(-1), -1)
-    assert_eq(area(0), 20)
-    assert_eq(area(3), 12)
-    assert_eq(first(-1), 101)
-    assert_eq(held(7) catch -1, 11)
-    assert_eq(skip(8) catch -1, 4)
-    assert_eq(live_allocations(), 0)
+test "named fields with Cleanup owners and caught errors" {
+    assert_equal(area(-1), -1)
+    assert_equal(area(0), 20)
+    assert_equal(area(3), 12)
+    assert_equal(first(-1), 101)
+    assert_equal(held(7) catch -1, 11)
+    assert_equal(skip(8) catch -1, 4)
+    assert_equal(live_allocations(), 0)
 }

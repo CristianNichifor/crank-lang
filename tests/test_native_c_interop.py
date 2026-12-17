@@ -118,8 +118,8 @@ fn consume(b:Buffer(u8)) {} fn main()->Error!void {
 error Error { include mem.Error }
 fn visit(s:mut []u8)->Error!void {
             mut heap = system_allocator()
-            unsafe {let local=try buffer_fill(mut heap,2,3 as u8) s=local}
-            assert_eq(s[0],3) return
+            unsafe {let local=try buffer.fill(mut heap,2,3 as u8) s=local}
+            assert_equal(s[0],3) return
         }''', '[Ll]ifetime|[Oo]utlive|[Ee]xpir|[Bb]orrow|[Ss]torage')
         self.reject('''fn main() {
             unsafe {let hidden=7}
@@ -199,7 +199,7 @@ fn visit(s:mut []u8)->Error!void {
             unsafe {
                 defer print(raw[0])
                 mut a=try arena_from_slice(mut raw)
-                let b=try buffer_reserve(u8,mut a,1)
+                let b=try buffer.reserve(u8,mut a,1)
                 print(b.len)
             }
             return
@@ -297,14 +297,14 @@ class NativeScalarCTests(ScalarCTestCase):
                 let unsigned32:u32=4294967295
                 let signed64:i64=-9223372036854775807
                 let unsigned64:u64=18446744073709551615
-                assert_eq(c_i32(signed32),signed32)
-                assert_eq(c_u32(unsigned32),unsigned32)
-                assert_eq(c_i64(signed64),signed64)
-                assert_eq(c_u64(unsigned64),unsigned64)
-                assert_eq(c_f32(1.25 as f32),1.25 as f32)
-                assert_eq(c_f64(-17.5),-17.5)
-                assert_eq(negative_zero(-0.0),1)
-                tick() assert_eq(ticks(),1)
+                assert_equal(c_i32(signed32),signed32)
+                assert_equal(c_u32(unsigned32),unsigned32)
+                assert_equal(c_i64(signed64),signed64)
+                assert_equal(c_u64(unsigned64),unsigned64)
+                assert_equal(c_f32(1.25 as f32),1.25 as f32)
+                assert_equal(c_f64(-17.5),-17.5)
+                assert_equal(negative_zero(-0.0),1)
+                tick() assert_equal(ticks(),1)
                 return 0
             }}
             fn main()->i32 {return probe()}
@@ -325,11 +325,11 @@ fn fail_now()->Error!void {fail Error.Expected}
             fn returns()->Error!i32 {
                 mut heap = system_allocator()
                 let outer=try buffer(u8,mut heap,2)
-                defer assert_eq(outer.len,2)
+                defer assert_equal(outer.len,2)
                 defer print("outer")
                 unsafe {
                     let inner=try buffer(u8,mut heap,3)
-                    defer assert_eq(inner.len,3)
+                    defer assert_equal(inner.len,3)
                     defer print("inner")
                     return 7
                 }
@@ -337,11 +337,11 @@ fn fail_now()->Error!void {fail Error.Expected}
             fn errors()->Error!void {
                 mut heap = system_allocator()
                 let b=try buffer(u8,mut heap,1)
-                defer assert_eq(b.len,1)
+                defer assert_equal(b.len,1)
                 defer print("error outer")
                 unsafe {
                     let inner=try buffer(u8,mut heap,2)
-                    defer assert_eq(inner.len,2)
+                    defer assert_equal(inner.len,2)
                     defer print("error inner")
                     try fail_now()
                 }
@@ -349,19 +349,19 @@ fn fail_now()->Error!void {fail Error.Expected}
             }
             fn main()->Error!i32 {
                 mut heap = system_allocator()
-                assert_eq(try returns(),7)
-                assert_eq(live_allocations(),0)
+                assert_equal(try returns(),7)
+                assert_equal(live_allocations(),0)
                 errors() catch print("caught")
-                assert_eq(live_allocations(),0)
+                assert_equal(live_allocations(),0)
                 mut i=0
                 while i<3 {i+=1 unsafe {
                     let b=try buffer(u8,mut heap,1)
-                    defer assert_eq(b.len,1)
+                    defer assert_equal(b.len,1)
                     defer print(i)
                     if i==1 {continue}
                     break
                 }}
-                assert_eq(live_allocations(),0)
+                assert_equal(live_allocations(),0)
                 return 0
             }'''
         self.native(source)
@@ -371,23 +371,23 @@ fn fail_now()->Error!void {fail Error.Expected}
         raw = '[96]u8{' + ','.join(['0'] * 96) + '}'
         self.native('import "base:mem"\nerror Error { include mem.ArenaError, include mem.Error }\nfn main()->Error!i32 {mut raw=' + raw + '''
             mut heap=system_allocator()
-            let outer=try buffer_fill(mut heap,3,7 as u8)
+            let outer=try buffer.fill(mut heap,3,7 as u8)
             let view=view(outer)
             unsafe {
                 let shadow=2
-                unsafe {let shadow=3 assert_eq(shadow,3)}
-                assert_eq(shadow,2)
+                unsafe {let shadow=3 assert_equal(shadow,3)}
+                assert_equal(shadow,2)
                 mut a=try arena_from_slice(mut raw)
-                mut b=try buffer_reserve(u8,mut a,1)
-                try buffer_push(mut b,9 as u8)
-                assert_eq(b[0],9 as u8)
+                mut b=try buffer.reserve(u8,mut a,1)
+                try buffer.push(mut b,9 as u8)
+                assert_equal(b[0],9 as u8)
                 defer print("first")
-                assert_eq(view[2],7 as u8)
+                assert_equal(view[2],7 as u8)
             }
-            assert_eq(view[0],7 as u8)
+            assert_equal(view[0],7 as u8)
             raw[0]=23 as u8
-            assert_eq(raw[0],23 as u8)
-            assert_eq(live_allocations(),0)
+            assert_equal(raw[0],23 as u8)
+            assert_equal(live_allocations(),0)
             print("after") return 0
         }''')
         self.execute(stdout='first\nafter\n')
@@ -409,10 +409,10 @@ extern "C" fn combine(a:i32,b:i32,c:i32)->i32;
             }}
             fn main()->i32 {
                 mut n=0
-                unsafe {assert_eq(combine(step(mut n),step(mut n),step(mut n)),123)}
-                assert_eq(attempt(mut n) catch -1,-1)
-                assert_eq(n,5)
-                unsafe {assert_eq(invocations(),1)}
+                unsafe {assert_equal(combine(step(mut n),step(mut n),step(mut n)),123)}
+                assert_equal(attempt(mut n) catch -1,-1)
+                assert_equal(n,5)
+                unsafe {assert_equal(invocations(),1)}
                 return 0
             }''', [obj])
         self.execute(stdout='1\n2\n3\n4\n5\n')
@@ -426,7 +426,7 @@ extern "C" fn combine(a:i32,b:i32,c:i32)->i32;
             import second.{second}
             extern "C" fn foreign_value(x:i32)->i32;
             fn main()->i32 {
-                assert_eq(first(),12) assert_eq(second(),12)
+                assert_equal(first(),12) assert_equal(second(),12)
                 unsafe {defer print(foreign_value(9)) print("inside")}
                 print("after") return 0
             }''', [obj])
@@ -603,11 +603,11 @@ extern "C" fn combine(a:i32,b:i32,c:i32)->i32;
         obj = self.object('int32_t foreign_value(int32_t x) {return x+1;}')
         self.native(DECL + '''fn work()->Error!i32 {
             mut heap = system_allocator()
-            let b=try buffer(u8,mut heap,3) defer assert_eq(b.len,3)
+            let b=try buffer(u8,mut heap,3) defer assert_equal(b.len,3)
             unsafe {return foreign_value(b.len as i32)}
         }
         fn main()->i32 {let result=work() catch -1
-            assert_eq(result,4) assert_eq(live_allocations(),0) return 0}''', [obj])
+            assert_equal(result,4) assert_equal(live_allocations(),0) return 0}''', [obj])
         sanitized = self.root / 'sanitized'
         subprocess.run([CLANG, '-std=c11', '-g', '-O1',
             '-fsanitize=address,undefined', '-fsanitize-address-use-after-scope',

@@ -79,8 +79,8 @@ test "starts 6 and 7 agree with the byte loop" { assert(agree(6, 8)) }
 test "a single match is found wherever it is" { assert(single()) }
 
 test "a start past the end finds nothing" {
-    assert_eq(position("abc", 'a', 3), NONE)
-    assert_eq(position("abc", 'a', 18446744073709551615), NONE)
+    assert_equal(position("abc", 'a', 3), NONE)
+    assert_equal(position("abc", 'a', 18446744073709551615), NONE)
 }
 
 test "a prefix or suffix may be empty or the whole" {
@@ -99,9 +99,9 @@ fn count_parts(text: []u8) -> usize {
 }
 
 test "n separators give n + 1 parts" {
-    assert_eq(count_parts(""), 1)
-    assert_eq(count_parts("/"), 2)
-    assert_eq(count_parts("a"), 1)
-    assert_eq(count_parts("a/b"), 2)
-    assert_eq(count_parts("//a//"), 5)
+    assert_equal(count_parts(""), 1)
+    assert_equal(count_parts("/"), 2)
+    assert_equal(count_parts("a"), 1)
+    assert_equal(count_parts("a/b"), 2)
+    assert_equal(count_parts("//a//"), 5)
 }

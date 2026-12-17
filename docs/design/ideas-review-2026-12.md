@@ -39,8 +39,8 @@ These are small or already planned. They do not move in front of the open rows o
 
 | The text says | What is true |
 | --- | --- |
-| `@align`, `@packed`, `@must_use`, `@kernel`, `SoA[T]` | No attribute syntax and no square brackets for types: `@` is E001, `Buffer[i32]` is E002 (probe). Crank writes `Buffer(i32)`, `extern "C" type`, `impl drop.MustConsume for T {}` |
-| Crank has no destructors, only arenas and `defer` | Crank has `Drop`, one fixed destruction order and automatic release (SPEC.md "Destruction order"). An arena is destroyed on every exit (E9) |
+| `@align`, `@packed`, `@must_use`, `@kernel`, `SoA[T]` | No attribute syntax and no square brackets for types: `@` is E001, `Buffer[i32]` is E002 (probe). Crank writes `Buffer(i32)`, `extern "C" type`, `impl cleanup.MustConsume for T {}` |
+| Crank has no destructors, only arenas and `defer` | Crank has `Cleanup`, one fixed destruction order and automatic release (SPEC.md "Destruction order"). An arena is destroyed on every exit (E9) |
 | A self-hosted "Stage-1" single-process compiler | The compiler is Python and calls Clang. Self-hosting waits for the completeness list |
 | A `crank.lock` with hashes exists | Designed only. A `crank.toml` table other than `[collections]` and `[permissions]` is E414 |
 | `NetCap` and `ProcessCap` exist | `process`, `network` and `random` are unknown permissions (SPEC.md "Permissions per library") |
@@ -56,7 +56,7 @@ These are small or already planned. They do not move in front of the open rows o
 | Column container `SoA(T)`, with `push`, `swap_remove`, column slices | No. By hand it works: a record of `Buffer` fields, and that loop is vectorised (E5) | **Yes.** Two of eight `f64` fields read: 3.33 against 6.03 instructions per element; 0.50 against 1.52 ns on 1,000 rows, 0.63 against 11.5 ns on 100,000 (E5). But no benchmark or showcase has this shape | **Add later**, as item 12 of the direction plan (`Columns(T)`), when a showcase needs it. Field reflection does not exist (`comptime` covers types and integers), so it must be a compiler-known type. M-L |
 | "Reflection" to build it in the library | No field access at compile time in SPEC.md | It would be a second, larger feature, and the direction plan refuses types computed by running code | **Reject** |
 | `align(64)` for hot atomics | No (language-gaps 3.1, "No alignment control") | True in general, but parallel tasks run only with `--threads`, and the heap is plain `malloc` (runtime/c/c_runtime.h:425), which promises 16 bytes on x86-64 (general knowledge), so the allocators must change too | **Add later**, with C4 of [concurrency-design](concurrency-design.md). Prefer one library type, for example `atomic.Isolated(T)`, over a general attribute. M |
-| `packed` records | No, by decision ([small-integers-design](small-integers-design.md), S9: `load_le`, `store_le`) | A packed field is a misaligned address: a hazard for references and atomics | **Reject** until a C header needs one |
+| `packed` records | No, by decision ([small-integers-design](small-integers-design.md), S9: `load_little_endian`, `store_little_endian`) | A packed field is a misaligned address: a hazard for references and atomics | **Reject** until a C header needs one |
 | `crank inspect layout TYPE` | Half: `module.layouts.json` has size, offset and alignment of each type, native and wasm32 (E8) | True and cheap: it only prints that file | **Finish**, together with the checks report. Low value alone. S |
 | Must-consume values | **Yes.** `MustConsume` gives E331 on every exit, the error path included for host tokens; an unclosed `File` is E331 (E9) | Arena and pool do not need it: they release themselves. Demanding `free` would add noise and remove nothing | **Have**; reject it for arenas |
 | Must-use results | Yes: an ignored `E!T` is E151 (examples/invalid/unhandled-error.crk) | | **Have** |
@@ -83,7 +83,7 @@ These are small or already planned. They do not move in front of the open rows o
 | Portable vectors, `VecN(T)` | Designed in full: `simd.Vector(T, N)`, [numerics-design](numerics-design.md) section 7 | `Vec8(f32)` lowers to two halves on baseline x86. Direct Wasm needs new opcodes and must give the same bits | **Add later**, as designed: after a benchmark loses because of it (language-gaps Q4). L |
 | Strided views, `MdView(T)` | No | Only serves NPU and TPU packages that do not exist. A stride also stops the simple bounds proof | **Reject**; a record of slice, width and stride is enough in a library |
 | `select(cond, a, b)`, `clamp`, `min`, `max` | No `int.min` or `int.max` in SPEC.md; `float.min` and `float.max` are designed only | The speed claim is **false** here: a plain `if` gives `cmov` already (E10). A `select` function also evaluates both sides | **Add now** `int.min`, `int.max`, `int.clamp` and the designed float forms, for clarity. **Reject** `select`. S |
-| Bulk operations | **Yes, mostly**: `read_all`, `buffer_append`, `buffer_reserve`, byte copy and search, `views.chunks`, `swap_remove`. No virtual iterators exist; `for` is static | True | **Have**. `from_sorted` for maps: later, on need |
+| Bulk operations | **Yes, mostly**: `read_all`, `buffer.append`, `buffer.reserve`, byte copy and search, `views.chunks`, `swap_remove`. No virtual iterators exist; `for` is static | True | **Have**. `from_sorted` for maps: later, on need |
 | Shared untyped core for containers | No: growth is emitted per type (backend.py `grow_buffer`), by rule G5.1 of [generics-design](generics-design.md) | The problem is small: with inlining off, repeated names take at most 3,177 of 27,951 code bytes (11%) in `log_summary` and 870 of 24,745 (4%) in `config_check` (E4). Both programs are about 32 KB of text | **Reject** now; measure again with F20 on a compiler-sized program. Type erasure also hides the element size from Clang |
 
 ## 5. Concurrency and GPU
@@ -92,7 +92,7 @@ These are small or already planned. They do not move in front of the open rows o
 | --- | --- | --- | --- |
 | No `+` or `=` on atomics | **Yes**: the value is private, E764 | | **Have** |
 | Refuse sizes that are not lock-free | By type: only `bool` and integers up to 64 bits. The compile-time test E766 is designed, not built | No supported target needs it (x86-64, arm64, wasm32) | **Finish** with a new target. S |
-| Explicit load and store orders | **Yes**: `atomic.Order`; a wrong direction is E763, and weaker orders need `unsafe` (base/atomic.crk:7) | Separate names such as `load_acquire` add nothing | **Have** |
+| Explicit load and store orders | **Yes**: `atomic.MemoryOrder`; a wrong direction is E763, and weaker orders need `unsafe` (base/atomic.crk:7) | Separate names such as `load_acquire` add nothing | **Have** |
 | `@kernel` to WGSL and SPIR-V in "1,500 lines" | No | Breaks three rules. WGSL has no 64-bit integers or floats (general knowledge), so `usize`, `i64` and `f64` fail; a GPU has no trap, so overflow and bounds checks have no meaning; float results may differ, so backends cannot agree. The size is not credible: it is a fifth backend plus a host API | **Reject** before 1.0. A package can call WebGPU through C with a hand-written shader |
 
 ## 6. Interop and tools
@@ -101,7 +101,7 @@ These are small or already planned. They do not move in front of the open rows o
 | --- | --- | --- | --- |
 | C header to Crank | No code; designed ([interop-design](interop-design.md) C6, E324) | "Safe wrappers" cannot be generated: a header does not say who owns a pointer or how long it is. Only declarations are safe to generate; people write the wrapper | **Add now** as designed (number 4 above). M |
 | Crank to C | **Yes**: `module.h`, error enums, C types, `--emit c`, static library | | **Have** |
-| Crank to Rust, Go, Python, TypeScript | Tested recipes for Rust, Zig, Go and Python (docs/guides/calling-crank.md); written by hand | Each generator is a product to maintain. Owned handles do not cross yet, so `Drop` guards have nothing to guard | **Add later**: Python file first (direction item 11), after owned handles (item 9). S-M each |
+| Crank to Rust, Go, Python, TypeScript | Tested recipes for Rust, Zig, Go and Python (docs/guides/calling-crank.md); written by hand | Each generator is a product to maintain. Owned handles do not cross yet, so `Cleanup` guards have nothing to guard | **Add later**: Python file first (direction item 11), after owned handles (item 9). S-M each |
 | Skills file for agents | No `AGENTS.md` or skill in the repository | Useful: models do not know Crank and guess Rust, as the texts show. It must be tested or it goes stale | **Add now, small**: one page of short programs that `crank test` runs. S |
 | `--perf-hints`: allocation or constant work in loops | No. `crank profile --alloc` counts by site | Clang moves constant work out of loops itself. "Allocation in a loop" is often right | **Add later**: start from the checks report, then one allocation hint with measured false alarms. M |
 | libtcc for fast runs | No | **Wrong place.** Clang takes 1.8 of 7.7 s for a debug build of `log_summary`; the Python compiler takes most of the rest (E4). The emitted C uses `__int128`, overflow builtins and `__atomic` builtins, which tcc does not fully have (general knowledge, tcc was not tried). It would be a fifth code path to keep equal. `crank run` already interprets | **Reject**. Compiled interfaces (direction item 8) attack the larger part |
@@ -128,7 +128,7 @@ These are small or already planned. They do not move in front of the open rows o
 | MLIR and LLVM as C++ libraries | Agreed. Crank uses Clang as a program and has its own Wasm emitter |
 | Lifetime annotations | Agreed and met: origins are inferred |
 | Coloured async | Agreed ([concurrency-design](concurrency-design.md)) |
-| Implicit destructors | **Not agreed.** `Drop`, automatic release and one destruction order are decided and shipped. Removing them would bring leaks back |
+| Implicit destructors | **Not agreed.** `Cleanup`, automatic release and one destruction order are decided and shipped. Removing them would bring leaks back |
 | Inheritance, garbage collection, virtual calls by default | Agreed; `dyn` stays explicit if it comes |
 
 ## 9. Dangerous if copied as written

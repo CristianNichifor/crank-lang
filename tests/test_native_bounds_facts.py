@@ -223,12 +223,12 @@ fn filled(count: usize) -> Error!Box {
 }
 
 fn shrink(box: mut Box) -> Error!void {
-    let dropped = try buffer_pop(mut box.bytes)
+    let dropped = try buffer.pop(mut box.bytes)
     box.spare += dropped as usize
 }
 
 fn shrink_bytes(bytes: mut Buffer(u8)) -> Error!void {
-    let dropped = try buffer_pop(mut bytes)
+    let dropped = try buffer.pop(mut bytes)
 }
 
 fn shrunk(box: mut Box) -> Error!bool {
@@ -241,16 +241,16 @@ fn fails() -> Error!u8 { fail Error.Failed }
 fn apply(f: ref fn() -> Error!void) -> Error!void { try f() }
 
 fn cut(bytes: mut Buffer(u8)) -> bool {
-    let dropped = buffer_pop(mut bytes) catch 0
+    let dropped = buffer.pop(mut bytes) catch 0
     return true
 }
 
 fn cut_quietly(bytes: mut Buffer(u8)) {
-    let dropped = buffer_pop(mut bytes) catch 0
+    let dropped = buffer.pop(mut bytes) catch 0
 }
 
 fn cut_value(bytes: mut Buffer(u8)) -> u8 {
-    let dropped = buffer_pop(mut bytes) catch 0
+    let dropped = buffer.pop(mut bytes) catch 0
     return dropped
 }
 """
@@ -320,7 +320,7 @@ fn probe(box: mut Box, at: usize, pick: Pick) -> Error!u8 {
 """, 'try probe(mut box, 3)'),
     'same_statement': ("""fn probe(box: mut Box, at: usize) -> Error!u8 {
     if at >= box.bytes.len { return 0 }
-    let both = try buffer_pop(mut box.bytes) + box.bytes[at]
+    let both = try buffer.pop(mut box.bytes) + box.bytes[at]
     return both
 }
 """, 'try probe(mut box, 3)'),
@@ -343,9 +343,9 @@ fn probe(box: mut Box, at: usize, pick: Pick) -> Error!u8 {
 """, 'try probe(mut box, 3)'),
     'for_rows': ("""fn probe(at: usize) -> Error!u32 {
     mut heap = system_allocator()
-    mut rows = try buffer_reserve(Box, mut heap, 2)
-    try buffer_push(mut rows, try filled(4))
-    try buffer_push(mut rows, try filled(1))
+    mut rows = try buffer.reserve(Box, mut heap, 2)
+    try buffer.push(mut rows, try filled(4))
+    try buffer.push(mut rows, try filled(1))
     mut total: u32 = 0
     mut seen = false
     for mut row in rows {

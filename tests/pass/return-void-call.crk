@@ -30,7 +30,7 @@ fn handler(log: mut i32, n: i32) {
 
 fn shown(comptime T: Type, value: T) { return print(value) }
 
-fn same(comptime T: Type, a: T, b: T) -> Error!void { return assert_eq(a, b) }
+fn same(comptime T: Type, a: T, b: T) -> Error!void { return assert_equal(a, b) }
 
 fn run(f: ref fn(i32)) { return f(3) }
 
@@ -38,7 +38,7 @@ fn through(f: fn(i32)) { return f(4) }
 
 fn show(n: i32) { return print("show", n) }
 
-fn drain(bytes: Buffer(u8)) { return assert_eq(bytes.len, 3) }
+fn drain(bytes: Buffer(u8)) { return assert_equal(bytes.len, 3) }
 
 // The argument moves, then the deferred call runs, then the other owner is released.
 fn owned() -> Error!void {
@@ -53,9 +53,9 @@ test "void and error functions" {
     mut log = 0
     plain(mut log, 1)
     plain(mut log, 0)
-    assert_eq(log, 12)
+    assert_equal(log, 12)
     try fallible(mut log, 1)
-    assert_eq(log, 124)
+    assert_equal(log, 124)
     let failed = fallible(mut log, 0)
     assert(failed == check(0) and failed != check(1))
 }
@@ -66,7 +66,7 @@ test "in a catch" {
     fallback(mut log, 1)
     handler(mut log, 0)
     handler(mut log, 1)
-    assert_eq(log, 567)
+    assert_equal(log, 567)
 }
 
 test "in a generic, a closure and through a function value" {
@@ -79,7 +79,7 @@ test "in a generic, a closure and through a function value" {
 
 test "owners and deferred calls" {
     try owned()
-    assert_eq(live_allocations(), 0)
+    assert_equal(live_allocations(), 0)
 }
 
 fn main() { return print("main") }

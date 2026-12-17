@@ -96,7 +96,7 @@ fn total(text: []u8) -> u64 {
 
 fn owned() -> Error!u64 {
     mut heap = system_allocator()
-    mut data = try buffer_fill(mut heap, 6, 'x')
+    mut data = try buffer.fill(mut heap, 6, 'x')
     data[2] = ' '
     let found = entry(view(data), 3) catch return 0
     let score = sum(found)
@@ -116,7 +116,7 @@ test "a fallible view and record borrow their argument" {
     let found = entry(text[0..], 5) catch return
     assert(found.service == "ab")
     assert(found.rest == "c de")
-    assert_eq(sum(found), 245)
+    assert_equal(sum(found), 245)
     let next = second(text[0..]) catch "?"
     assert(next == "c")
 }
@@ -130,7 +130,7 @@ test "a fallback may borrow other storage" {
     assert(named == "c")
     let record = either(text[0..], other[0..]) catch return
     assert(record.service == "yz")
-    assert_eq(record.number, 0)
+    assert_equal(record.number, 0)
     let whole = plain(text[0..]) catch "?"
     assert(whole == "abc")
     let empty = plain(text[0..0]) catch "?"
@@ -145,21 +145,21 @@ test "a held result keeps its views" {
     assert(first.service == again.service)
     mut moved = held catch return
     moved = entry(text[0..], 9) catch moved
-    assert_eq(moved.number, 9)
+    assert_equal(moved.number, 9)
 }
 
 test "generic view records" {
     let words = [3]u64 { 10, 20, 30 }
     let last = tail(words[0..], 1) catch return
-    assert_eq(last.items[1], 30)
+    assert_equal(last.items[1], 30)
     let none = tail(words[0..], 4) catch Window(u64) { items: words[0..], start: 9 }
-    assert_eq(none.start, 9)
-    assert_eq(none.items.len, 3)
+    assert_equal(none.start, 9)
+    assert_equal(none.items.len, 3)
 }
 
 fn main() {
     let text = [8]u8 { 'a', 'b', ' ', 'c', ' ', 'd', 'e', ' ' }
     print(total(text[0..]))
     print(owned() catch 0)
-    assert_eq(live_allocations(), 0)
+    assert_equal(live_allocations(), 0)
 }

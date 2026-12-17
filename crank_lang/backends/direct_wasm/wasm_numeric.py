@@ -74,9 +74,9 @@ def failures(category, *args):
     The last entry also stands for every later check."""
     overflow = ("R002", f"Integer overflow for {args[-1]}")
     if category == "sqrt":
-        return [("R005", "sqrt requires a nonnegative argument")]
+        return [("R008", "sqrt requires a nonnegative argument")]
     if category == "arithmetic" and args[0] in {"<<", ">>"}:
-        return [("R005", f"Shift amount must be in 0..{numeric_type(args[1]).bits - 1}"), overflow]
+        return [("R007", f"Shift amount must be in 0..{numeric_type(args[1]).bits - 1}"), overflow]
     if category == "arithmetic" and args[0] in {"/", "%"}:
         return [("R005", "Division by zero"), overflow]
     return [overflow]

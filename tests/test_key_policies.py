@@ -105,8 +105,8 @@ fn main() { print(probe()) }
             self.reject(POLICY.replace('return (k as u64) % 4','return h(k)')+f'fn h(k:i32)->u64 {{ {helper} return 1 }} fn main() {{}}','E185')
 
     def test_effects_follow_drop_bodies(self):
-        source = ('import "base:drop"\n' + POLICY.replace('return (k as u64) % 4', 'let g=Guard {id:k} return g.id as u64')
-                  + 'type Guard {id:i32} impl drop.Drop for Guard {fn drop(self:mut Self) {BODY}} fn main() {}')
+        source = ('import "base:cleanup"\n' + POLICY.replace('return (k as u64) % 4', 'let g=Guard {id:k} return g.id as u64')
+                  + 'type Guard {id:i32} impl cleanup.Cleanup for Guard {fn cleanup(self:mut Self) {BODY}} fn main() {}')
         self.reject(source.replace('BODY', 'print(self.id)'), 'E185')
         self.source(source.replace('BODY', 'self.id=0'))
 
@@ -133,8 +133,8 @@ fn main()->Error!void {
 """)
         lines=[];Interpreter(ir,lines.append).run('main');self.assertEqual(lines,['42'])
         self.reject("""type A { x:i32 } type B { x:i32 }
-fn h(k:A)->u64{return 1} fn eq(a:A,b:A)->bool{return a.x==b.x}
-keypolicy AP(A){hash:h,equal:eq}
+fn h(k:A)->u64{return 1} fn equal(a:A,b:A)->bool{return a.x==b.x}
+keypolicy AP(A){hash:h,equal:equal}
 fn main(){key_policy_check(AP,B)}""",'E184')
 
     def test_refused_bucket_push_leaves_the_map_unchanged(self):
@@ -150,15 +150,15 @@ fn work()->Error!i32 {
  while i<6 {
   let before=key_map.len(i32,i32,IntKey,m)
   if !added(mut m,i) {
-   assert_eq(key_map.len(i32,i32,IntKey,m),before)
+   assert_equal(key_map.len(i32,i32,IntKey,m),before)
    assert(!key_map.contains(i32,i32,IntKey,mut m,i))
    try key_map.add(i32,i32,IntKey,mut m,i,i*10)
   }
-  assert_eq(key_map.len(i32,i32,IntKey,m),before+1)
+  assert_equal(key_map.len(i32,i32,IntKey,m),before+1)
   i+=1
  }
  i=0
- while i<6 { assert_eq(try key_map.get(i32,i32,IntKey,m,i),i*10) i+=1 }
+ while i<6 { assert_equal(try key_map.get(i32,i32,IntKey,m,i),i*10) i+=1 }
  return key_map.len(i32,i32,IntKey,m) as i32
 }
 export extern "C" fn probe()->i32 {let n=work() catch -1 assert(live_allocations()==0) return n}
@@ -169,7 +169,7 @@ fn main(){}""")
             vm=Interpreter(ir); real_call=vm.call; seen=0
             def refuse(node):
                 nonlocal seen
-                if vm.checker.call_parts(node)[0]=='buffer_push':
+                if vm.checker.call_parts(node)[0]=='buffer.push':
                     seen+=1
                     if seen==turn: return Result(error='allocation failed')
                 return real_call(node)

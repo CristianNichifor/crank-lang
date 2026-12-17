@@ -12,6 +12,6 @@ fn pick(at: usize) -> i32 { return TABLE[at] }
 
 fn main() {
     print(M, L, NEXT, limits.LOWEST32, limits.LOWEST64, IMPORTED, pick(0), WIDE[0])
-    assert_eq(M, int.min_value(i32))
-    assert_eq(L, int.min_value(i64))
+    assert_equal(M, int.min_value(i32))
+    assert_equal(L, int.min_value(i64))
 }

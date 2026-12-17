@@ -9,8 +9,8 @@ fn swap(bytes: mut Buffer(u8)) -> mem.Error!void {
 }
 fn main() -> mem.Error!void {
     mut heap = system_allocator()
-    mut items = try buffer_reserve(Item, mut heap, 1)
-    try buffer_push(mut items, Item {n: 1, bytes: try buffer(u8, mut heap, 1)})
+    mut items = try buffer.reserve(Item, mut heap, 1)
+    try buffer.push(mut items, Item {n: 1, bytes: try buffer(u8, mut heap, 1)})
     try swap(mut items[0].bytes)
     return
 }

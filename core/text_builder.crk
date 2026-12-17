@@ -11,7 +11,7 @@ pub type TextBuilder {
 }
 
 export fn new(space: mut Allocator, capacity: usize) -> mem.Error!TextBuilder {
-    return TextBuilder { bytes: try buffer_reserve(u8, mut space, capacity) }
+    return TextBuilder { bytes: try buffer.reserve(u8, mut space, capacity) }
 }
 
 export fn len(builder: ref TextBuilder) -> usize {
@@ -19,11 +19,11 @@ export fn len(builder: ref TextBuilder) -> usize {
 }
 
 export fn push_byte(builder: mut TextBuilder, value: u8) -> mem.Error!void {
-    try buffer_push(mut builder.bytes, value)
+    try buffer.push(mut builder.bytes, value)
 }
 
 export fn push_slice(builder: mut TextBuilder, source: []u8) -> mem.Error!void {
-    try buffer_append(mut builder.bytes, source)
+    try buffer.append(mut builder.bytes, source)
 }
 
 // Decimal digits of value, no sign or padding.
@@ -37,7 +37,7 @@ export fn push_u64(builder: mut TextBuilder, value: u64) -> mem.Error!void {
         rest = rest / 10
         if rest == 0 { break }
     }
-    try buffer_append(mut builder.bytes, digits[first..digits.len])
+    try buffer.append(mut builder.bytes, digits[first..digits.len])
 }
 
 // Validates the bytes and moves them into a Text; invalid UTF-8 drops them once.

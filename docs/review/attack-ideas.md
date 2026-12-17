@@ -24,7 +24,7 @@ Not attacked at all.
 
 ## Cleanup and ownership against a model
 
-Partial moves, failure in the middle of construction and `Drop` order were
+Partial moves, failure in the middle of construction and `Cleanup` order were
 tested by hand only.
 
 - Write a generator like `tools/review/redirected_slices.py` whose model counts
@@ -35,7 +35,7 @@ tested by hand only.
 - Move one field out, then fail; move out in one branch only; move in a loop
   that runs zero times.
 - An owner inside an enum payload replaced while a match arm borrows it.
-- `Drop` bodies that read views (E715) or try to fail (E330 to E333).
+- `Cleanup` bodies that read views (E715) or try to fail (E330 to E333).
 - A value that must be consumed, lost through a generic function or a closure.
 
 ## Pools, slabs and ids

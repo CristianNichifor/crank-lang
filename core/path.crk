@@ -53,8 +53,8 @@ export fn parse(space: mut Allocator, raw: []u8) -> Error!Path {
         try check_segment(raw[start..end])
         start = end + 1
     }
-    mut bytes = try buffer_reserve(u8, mut space, raw.len)
-    for byte in raw { try buffer_push(mut bytes, byte) }
+    mut bytes = try buffer.reserve(u8, mut space, raw.len)
+    for byte in raw { try buffer.push(mut bytes, byte) }
     return Path.wrap(move bytes)
 }
 
@@ -62,10 +62,10 @@ export fn parse(space: mut Allocator, raw: []u8) -> Error!Path {
 export fn join(space: mut Allocator, base: ref Path, rest: ref Path) -> mem.Error!Path {
     let head = as_bytes(base)
     let tail = as_bytes(rest)
-    mut bytes = try buffer_reserve(u8, mut space, head.len + 1 + tail.len)
-    for byte in head { try buffer_push(mut bytes, byte) }
-    try buffer_push(mut bytes, 47)
-    for byte in tail { try buffer_push(mut bytes, byte) }
+    mut bytes = try buffer.reserve(u8, mut space, head.len + 1 + tail.len)
+    for byte in head { try buffer.push(mut bytes, byte) }
+    try buffer.push(mut bytes, 47)
+    for byte in tail { try buffer.push(mut bytes, byte) }
     return Path.wrap(move bytes)
 }
 
@@ -85,7 +85,7 @@ export fn segments(path: ref Path) -> Segments {
 }
 
 // The cursor is the offset of the current segment's first byte.
-impl iter.Iter for Segments {
+impl iter.Iterable for Segments {
     fn start(self: ref Segments) -> usize { return 0 }
     fn has_item(self: ref Segments, cursor: usize) -> bool { return cursor < self.bytes.len }
     fn item(self: ref Segments, cursor: usize) -> []u8 {

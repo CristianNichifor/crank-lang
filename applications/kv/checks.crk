@@ -12,9 +12,9 @@ const DIGITS: u32 = 0xCBF43926
 
 test "the checksum is that of gzip" {
     let tables = checksum.new_tables()
-    assert_eq(checksum.of(tables, ""), 0 as u32)
-    assert_eq(checksum.of(tables, "123456789"), DIGITS)
-    assert_eq(checksum.of(tables, "The quick brown fox jumps over the lazy dog"), 0x414FA339 as u32)
+    assert_equal(checksum.of(tables, ""), 0 as u32)
+    assert_equal(checksum.of(tables, "123456789"), DIGITS)
+    assert_equal(checksum.of(tables, "The quick brown fox jumps over the lazy dog"), 0x414FA339 as u32)
 }
 
 // 0 for a whole record, the size it needs for a short one and 1 for a damaged one.
@@ -29,33 +29,33 @@ fn state(tables: ref checksum.Tables, data: []u8) -> usize {
 test "a record comes back, and every cut and every changed byte shows" {
     let tables = checksum.new_tables()
     mut heap = system_allocator()
-    mut log = try buffer_reserve(u8, mut heap, 0)
+    mut log = try buffer.reserve(u8, mut heap, 0)
     try record.write(tables, mut log, "tulip", "red, 40 cm", false)
-    assert_eq(log.len, 31)
+    assert_equal(log.len, 31)
     match record.read(tables, log) {
         record.Found.Record(found) {
-            assert_eq(found.key, 5)
-            assert_eq(found.value, 10)
+            assert_equal(found.key, 5)
+            assert_equal(found.value, 10)
             assert(!found.deleted)
         }
         _ { assert(false) }
     }
-    for size in 0..16 { assert_eq(state(tables, log[0..size]), 16) }
-    for size in 16..31 { assert_eq(state(tables, log[0..size]), 31) }
+    for size in 0..16 { assert_equal(state(tables, log[0..size]), 16) }
+    for size in 16..31 { assert_equal(state(tables, log[0..size]), 31) }
     for at in 0..31 {
         let old = log[at]
         log[at] = old ^ 1
-        assert_eq(state(tables, log), 1)
+        assert_equal(state(tables, log), 1)
         log[at] = old
     }
-    assert_eq(state(tables, log), 0)
-    assert_eq(state(tables, [16]u8 { repeat 0 }), 1)
+    assert_equal(state(tables, log), 0)
+    assert_equal(state(tables, [16]u8 { repeat 0 }), 1)
 }
 
 test "a delete has a key and no value" {
     let tables = checksum.new_tables()
     mut heap = system_allocator()
-    mut log = try buffer_reserve(u8, mut heap, 0)
+    mut log = try buffer.reserve(u8, mut heap, 0)
     try record.write(tables, mut log, "tulip", "", true)
     match record.read(tables, log) {
         record.Found.Record(found) { assert(found.deleted and found.key == 5 and found.value == 0) }
@@ -104,7 +104,7 @@ fn all_refused(parts: []u8, line: bool, why: str) {
     mut start: usize = 0
     while start <= parts.len {
         let end = option.unwrap_or(bytes.index_of_from(parts, '|', start), parts.len)
-        assert_eq(refusal(parts[start..end], line), why)
+        assert_equal(refusal(parts[start..end], line), why)
         start = end + 1
     }
 }
@@ -114,5 +114,5 @@ test "wrong commands are refused" {
     all_refused("|f|f\x00|f\x00get\x00|f\x00list\x00k\x00|f\x00set\x00k\x00|f\x00set\x00k\x00v\x00w\x00|f\x00Get\x00k\x00", false, usage)
     all_refused("|get|set k|list| get k", true, error_message(commands.Error.BadLine))
     all_refused("get |get a b|set  v|delete a\tb", true, error_message(commands.Error.BadKey))
-    assert_eq(refusal([5]u8 { 'g', 'e', 't', ' ', 255 }, true), error_message(commands.Error.BadKey))
+    assert_equal(refusal([5]u8 { 'g', 'e', 't', ' ', 255 }, true), error_message(commands.Error.BadKey))
 }

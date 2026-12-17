@@ -1,11 +1,11 @@
 // expect: E122
-// buffer_fill stays copy-only: repeating an owner would duplicate its release.
+// buffer.fill stays copy-only: repeating an owner would duplicate its release.
 import "base:mem"
 
 type Item { n: i32, bytes: Buffer(u8) }
 type Row { items: Buffer(Item) }
 fn main() -> mem.Error!void {
     mut heap = system_allocator()
-    let rows = try buffer_fill(mut heap, 2, Row {items: try buffer_reserve(Item, mut heap, 0)})
+    let rows = try buffer.fill(mut heap, 2, Row {items: try buffer.reserve(Item, mut heap, 0)})
     return
 }

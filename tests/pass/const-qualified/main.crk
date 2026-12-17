@@ -25,18 +25,18 @@ fn main() {
     let grid = Grid { cells: [limits.MAX]i32 { 1, 2, 3, 4 }, used: 3 }
     let max = limits.MAX
     let wide: [limits.MAX + 1]u8 = [lim.MAX + 1]u8 { 1, 2, 3, 4, 5 }
-    assert_eq(max, 4 as usize)
-    assert_eq(wide.len, 5 as usize)
-    assert_eq(Holder { MAX: 9 }.MAX, 9 as usize)
+    assert_equal(max, 4 as usize)
+    assert_equal(wide.len, 5 as usize)
+    assert_equal(Holder { MAX: 9 }.MAX, 9 as usize)
     assert(limits.FLAG)
     let copy = limits.PRIMES
-    assert_eq(copy[3], 7 as u64)
+    assert_equal(copy[3], 7 as u64)
     mut at: usize = 0
     mut found: u64 = 0
     while at < limits.MAX {
         found += limits.twice(limits.PRIMES[at])
         at += 1
     }
-    assert_eq(sum_view(limits.PRIMES), 17 as u64)
+    assert_equal(sum_view(limits.PRIMES), 17 as u64)
     print(found + (limits.MASK >> 40) + (total(grid.cells) + third(grid.cells)) as u64)
 }

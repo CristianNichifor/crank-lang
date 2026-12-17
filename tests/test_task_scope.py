@@ -50,12 +50,12 @@ error Error { include task.Error, include mem.Error, include mem.ArenaError }
 // Both tasks wait at a relaxed barrier, so the caller cannot run them one after the other: they
 // run on two threads. The second to arrive then writes only after the first has written, so
 // ThreadSanitizer sees the two plain writes apart in time; relaxed atomics order nothing for it.
-fn bump(arrived: ref atomic.Cell(i64), wrote: ref atomic.Cell(i64), at: usize, n: i64) {
-    let turn = atomic.wrapping_add(i64, arrived, 1, atomic.Order.relaxed)
-    while atomic.load(i64, arrived, atomic.Order.relaxed) < 2 {}
-    if turn == 1 { while atomic.load(i64, wrote, atomic.Order.relaxed) < 1 {} }
+fn bump(arrived: ref atomic.AtomicCell(i64), wrote: ref atomic.AtomicCell(i64), at: usize, n: i64) {
+    let turn = atomic.wrapping_add(i64, arrived, 1, atomic.MemoryOrder.relaxed)
+    while atomic.load(i64, arrived, atomic.MemoryOrder.relaxed) < 2 {}
+    if turn == 1 { while atomic.load(i64, wrote, atomic.MemoryOrder.relaxed) < 1 {} }
     for i in 0..n { unsafe { let p = ptr.from_address(i64, at) ptr.write(p, ptr.read(p) + 1) } }
-    atomic.store(i64, wrote, 1, atomic.Order.relaxed)
+    atomic.store(i64, wrote, 1, atomic.MemoryOrder.relaxed)
 }
 fn run(ex: task.Executor) -> Error!void {
     mut c: i64 = 0
@@ -488,7 +488,7 @@ fn main(host: Host) {
 
     def test_effects_behind_calls_that_the_source_hides_stay_on_the_caller(self):
         """A trait method with the name of a function or a builtin, the methods of an iteration, a
-        bounded generic, a closure and a Drop open an arena: only the batch without one is pooled."""
+        bounded generic, a closure and a Cleanup open an arena: only the batch without one is pooled."""
         expected = ["300 600 300 600", "1200 1500 300 600", "300 600 300 600", "300 600"]
         self.agree(HIDDEN, expected)
         with tempfile.TemporaryDirectory() as folder:

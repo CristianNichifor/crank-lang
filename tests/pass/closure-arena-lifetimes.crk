@@ -10,7 +10,7 @@ type Reader { f: own fn([]u8) -> usize }
 fn keep(f: own fn(i32) -> i32) -> own fn(i32) -> i32 { return move f }
 fn keep_reader(f: own fn([]u8) -> usize) -> own fn([]u8) -> usize { return move f }
 fn peek(f: ref own fn(i32) -> i32) -> i32 { return f(2) }
-fn add(all: mut Buffer(Holder), f: own fn(i32) -> i32) -> Error!void { try buffer_push(mut all, Holder { f: move f }) }
+fn add(all: mut Buffer(Holder), f: own fn(i32) -> i32) -> Error!void { try buffer.push(mut all, Holder { f: move f }) }
 
 fn scaled(space: mut Arena, k: i32) -> Error!own fn(i32) -> i32 {
     return try closure_in(mut space, fn [copy k](x) { return x * k })
@@ -19,7 +19,7 @@ fn scaled(space: mut Arena, k: i32) -> Error!own fn(i32) -> i32 {
 // Takes the memory an arena released too early would leave behind.
 fn overwrite() -> Error!void {
     mut heap = system_allocator()
-    let bytes = try buffer_fill(mut heap, 512, 9 as u8)
+    let bytes = try buffer.fill(mut heap, 512, 9 as u8)
     print("bytes", bytes.len)
 }
 
@@ -45,7 +45,7 @@ fn captured() -> Error!void {
 fn stored() -> Error!void {
     mut heap = system_allocator()
     mut space = try arena(mut heap, 64)
-    mut all = try buffer_reserve(Holder, mut heap, 1)
+    mut all = try buffer.reserve(Holder, mut heap, 1)
     try add(mut all, try scaled(mut space, 5))
     try overwrite()
     print("stored", peek(ref all[0].f))

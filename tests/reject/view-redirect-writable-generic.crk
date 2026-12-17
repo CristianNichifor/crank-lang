@@ -1,12 +1,12 @@
 // expect: E172
 // The same in a copy of a generic function.
 
-fn filled(n: usize) -> Buffer(u8) { mut heap = system_allocator() return buffer_fill(mut heap, n, 1 as u8) catch { return filled(n) } }
-fn grow(own: mut Buffer(u8)) { buffer_grow(mut own, 5000) catch { return } }
+fn filled(n: usize) -> Buffer(u8) { mut heap = system_allocator() return buffer.fill(mut heap, n, 1 as u8) catch { return filled(n) } }
+fn grow(own: mut Buffer(u8)) { buffer.grow(mut own, 5000) catch { return } }
 
 fn both(comptime T: Type, out: mut []T, own: mut Buffer(T)) {
     out = own[0..]
-    buffer_grow(mut own, 5000) catch { return }
+    buffer.grow(mut own, 5000) catch { return }
     print(out[0])
 }
 fn rest(out: mut []u8) {

@@ -8,9 +8,9 @@ error Error { include map.Error, include mem.Error, include mem.PopError }
 fn list_changes() -> Error!void {
     mut heap = system_allocator()
     mut items = try owned_list.with_capacity(Buffer(u8), mut heap, 2)
-    try owned_list.push(mut items, try buffer_fill(mut heap, 1, 4 as u8))
-    try owned_list.push(mut items, try buffer_fill(mut heap, 1, 5 as u8))
-    let old = owned_list.replace(mut items, 0, try buffer_fill(mut heap, 1, 9 as u8))
+    try owned_list.push(mut items, try buffer.fill(mut heap, 1, 4 as u8))
+    try owned_list.push(mut items, try buffer.fill(mut heap, 1, 5 as u8))
+    let old = owned_list.replace(mut items, 0, try buffer.fill(mut heap, 1, 9 as u8))
     let removed = owned_list.swap_remove(mut items, 0)
     let remaining = try owned_list.pop(mut items)
     print("list old", old[0], "removed", removed[0], "remaining", remaining[0])
@@ -20,8 +20,8 @@ fn map_changes() -> Error!void {
     mut heap = system_allocator()
     mut values = try map.new(Buffer(u8), mut heap, 1)
     let key = [1]u8 {107} // "k"
-    try map.add(mut values, key, try buffer_fill(mut heap, 1, 7 as u8))
-    let old = try map.update(mut values, key, try buffer_fill(mut heap, 1, 8 as u8))
+    try map.add(mut values, key, try buffer.fill(mut heap, 1, 7 as u8))
+    let old = try map.update(mut values, key, try buffer.fill(mut heap, 1, 8 as u8))
     let taken = try map.take(mut values, key)
     print("map old", old[0], "taken", taken[0], "size", map.len(values))
 }
@@ -40,6 +40,6 @@ fn main() -> Error!void {
     try list_changes()
     try map_changes()
     try set_changes()
-    assert_eq(live_allocations(), 0)
+    assert_equal(live_allocations(), 0)
     print("live", live_allocations())
 }

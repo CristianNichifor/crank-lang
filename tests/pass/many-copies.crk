@@ -21,6 +21,6 @@ fn rows() -> i32 {
     + row(u32) + row(u64) + row(f32) + row(f64) + row(bool) + row(str)
 }
 
-test "each copy answers once" { assert_eq(rows(), 144) }
+test "each copy answers once" { assert_equal(rows(), 144) }
 
 fn main() { print(rows()) }

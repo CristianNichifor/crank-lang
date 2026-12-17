@@ -22,8 +22,8 @@ fn bump(value: mut i32, by: i32) { value += by }
 export fn open(owner: i32, initial: i32) -> Error!Account {
     mut heap = system_allocator()
     let amount = try checked_amount(initial)
-    mut history = try buffer_reserve(u8, mut heap, 4)
-    try buffer_push(mut history, 1)
+    mut history = try buffer.reserve(u8, mut heap, 4)
+    try buffer.push(mut history, 1)
     return Account {owner, balance: amount, history: move history, kind: Kind.Open}
 }
 export fn stamp(value: u32) -> Stamp { return Stamp {serial: value} }
@@ -33,7 +33,7 @@ export fn entries(a: mut Account) -> usize { return a.history.len }
 export fn deposit(a: mut Account, amount: i32) -> Error!void {
     bump(mut a.balance, try checked_amount(amount))
     defer bump(mut a.balance, 0)
-    try buffer_push(mut a.history, 2)
+    try buffer.push(mut a.history, 2)
 }
 export fn freeze(a: mut Account, code: i32) {
     match borrow a.kind { Kind.Open {} Kind.Frozen(_) {} }
@@ -57,6 +57,6 @@ export fn weighted(comptime T: Type, a: mut Account, extra: T) -> i32 {
 
 test "private fields are visible to tests in their defining module" {
     let s = Stamp {serial: 4}
-    assert_eq(s.serial, 4)
+    assert_equal(s.serial, 4)
     print(s)
 }

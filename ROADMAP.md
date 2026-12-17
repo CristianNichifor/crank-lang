@@ -10,7 +10,7 @@ The implementation history up to 2026-12-10 is in
 `dev` is at #183 (1c715d88, batch 9).
 
 - #143-#153: typed errors, distinct types, labels, inference, real file handles,
-  `Drop` and `MustConsume`, the format writer, the `bounded` profile.
+  `Cleanup` and `MustConsume`, the format writer, the `bounded` profile.
 - #155-#172: a diagnostic registry test, paths and directories, trap reports,
   `catch |e|`, error `include`, `Option`, named-field variants, the test runner,
   typed file errors, the log summariser.

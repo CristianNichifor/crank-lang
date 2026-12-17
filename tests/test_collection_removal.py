@@ -49,14 +49,14 @@ class CollectionRemovalTests(unittest.TestCase):
             if i % 2:
                 body += f'assert(map.remove(i32, mut table, view(key{i}())))\n'
             else:
-                body += f'assert_eq(try map.update(i32, mut table, view(key{i}()), {i+1000}), {i})\n'
-        body += 'assert_eq(map.len(i32, table), 16)\n'
+                body += f'assert_equal(try map.update(i32, mut table, view(key{i}()), {i+1000}), {i})\n'
+        body += 'assert_equal(map.len(i32, table), 16)\n'
         for i in reversed(range(len(keys))):
             if i % 2:
                 body += f'assert(!map.contains(i32, mut table, view(key{i}())))\n'
             else:
-                body += f'assert_eq(try map.take(i32, mut table, view(key{i}())), {i+1000})\n'
-        body += 'assert_eq(map.len(i32, table), 0)\nreturn 31\n'
+                body += f'assert_equal(try map.take(i32, mut table, view(key{i}())), {i+1000})\n'
+        body += 'assert_equal(map.len(i32, table), 0)\nreturn 31\n'
         source = 'import "core:map"\n' + declarations + '''
 fn work() -> Error!i32 {
     mut heap = system_allocator()
@@ -64,7 +64,7 @@ fn work() -> Error!i32 {
 ''' + body + '''}
 export extern "C" fn probe() -> i32 {
     let answer = work() catch -1
-    assert_eq(live_allocations(), 0)
+    assert_equal(live_allocations(), 0)
     return answer
 }
 fn main() {}
@@ -86,7 +86,7 @@ fn oom() -> Error!void { fail Error.OutOfMemory }
 fn grab(hogs: mut Buffer(Hog), count: usize) -> Error!void {
     mut heap = system_allocator()
     let chunk = try buffer(u8, mut heap, count)
-    try buffer_push(mut hogs, Hog {bytes: move chunk})
+    try buffer.push(mut hogs, Hog {bytes: move chunk})
     return
 }
 fn exhaust(hogs: mut Buffer(Hog)) -> Error!void {
@@ -99,15 +99,15 @@ fn exhaust(hogs: mut Buffer(Hog)) -> Error!void {
 }
 fn run() -> Error!i32 {
     mut heap = system_allocator()
-    mut hogs = try buffer_reserve(Hog, mut heap, 1024)
+    mut hogs = try buffer.reserve(Hog, mut heap, 1024)
     mut table = try map.new(Buffer(u8), mut heap, 1)
-    try map.add(Buffer(u8), mut table, view([1]u8 {97}), try buffer_fill(mut heap, 2, 7 as u8))
-    try map.add(Buffer(u8), mut table, view([1]u8 {98}), try buffer_fill(mut heap, 2, 8 as u8))
-    try map.add(Buffer(u8), mut table, view([1]u8 {99}), try buffer_fill(mut heap, 2, 9 as u8))
+    try map.add(Buffer(u8), mut table, view([1]u8 {97}), try buffer.fill(mut heap, 2, 7 as u8))
+    try map.add(Buffer(u8), mut table, view([1]u8 {98}), try buffer.fill(mut heap, 2, 8 as u8))
+    try map.add(Buffer(u8), mut table, view([1]u8 {99}), try buffer.fill(mut heap, 2, 9 as u8))
     mut words = try set.create(mut heap, 1)
     assert(try set.insert(mut words, view([1]u8 {97})))
     assert(try set.insert(mut words, view([1]u8 {98})))
-    let offered = try buffer_fill(mut heap, 2, 42 as u8)
+    let offered = try buffer.fill(mut heap, 2, 42 as u8)
     while hogs.len < 256 {
         let result = grab(mut hogs, 1024)
         if result == oom() { break }
@@ -118,36 +118,36 @@ fn run() -> Error!i32 {
     assert(!map.remove(Buffer(u8), mut table, view([1]u8 {255})))
     assert(!erase(mut words, view([1]u8 {255})))
     assert(!erase(mut words, view([1]u8 {100})))
-    assert_eq(map.len(Buffer(u8), table), 3)
-    assert_eq(set.size(words), 2)
-    assert_eq(live_allocations(), live)
+    assert_equal(map.len(Buffer(u8), table), 3)
+    assert_equal(set.size(words), 2)
+    assert_equal(live_allocations(), live)
     let old = try map.update(Buffer(u8), mut table, view([1]u8 {97}), move offered)
-    assert_eq(live_allocations(), live)
-    assert_eq(old.len, 2)
-    assert_eq(old[0], 7)
-    assert_eq(old[1], 7)
-    assert_eq(map.len(Buffer(u8), table), 3)
+    assert_equal(live_allocations(), live)
+    assert_equal(old.len, 2)
+    assert_equal(old[0], 7)
+    assert_equal(old[1], 7)
+    assert_equal(map.len(Buffer(u8), table), 3)
     try exhaust(mut hogs)
     let moved = try map.take(Buffer(u8), mut table, view([1]u8 {97}))
-    assert_eq(moved.len, 2)
-    assert_eq(moved[0], 42)
-    assert_eq(moved[1], 42)
+    assert_equal(moved.len, 2)
+    assert_equal(moved[0], 42)
+    assert_equal(moved[1], 42)
     assert(!map.contains(Buffer(u8), mut table, view([1]u8 {97})))
-    assert_eq(map.len(Buffer(u8), table), 2)
+    assert_equal(map.len(Buffer(u8), table), 2)
     try exhaust(mut hogs)
     assert(map.remove(Buffer(u8), mut table, view([1]u8 {98})))
-    assert_eq(map.len(Buffer(u8), table), 1)
+    assert_equal(map.len(Buffer(u8), table), 1)
     assert(map.contains(Buffer(u8), mut table, view([1]u8 {99})))
     try exhaust(mut hogs)
     assert(erase(mut words, view([1]u8 {97})))
-    assert_eq(set.size(words), 1)
+    assert_equal(set.size(words), 1)
     assert(set.has(mut words, view([1]u8 {98})))
     assert(!set.has(mut words, view([1]u8 {97})))
     return 42
 }
 export extern "C" fn probe() -> i32 {
     let result = run() catch -1
-    assert_eq(live_allocations(), 0)
+    assert_equal(live_allocations(), 0)
     return result
 }
 fn main() {}
@@ -183,18 +183,18 @@ error Error { include map.Error, include mem.Error }
 fn make() -> Error!map.Map(Buffer(u8)) {
     mut heap = system_allocator()
     mut table = try map.new(Buffer(u8), mut heap, 1)
-    try map.add(Buffer(u8), mut table, view([1]u8 {97}), try buffer_fill(mut heap, 2, 7 as u8))
-    try map.add(Buffer(u8), mut table, view([1]u8 {98}), try buffer_fill(mut heap, 2, 8 as u8))
+    try map.add(Buffer(u8), mut table, view([1]u8 {97}), try buffer.fill(mut heap, 2, 7 as u8))
+    try map.add(Buffer(u8), mut table, view([1]u8 {98}), try buffer.fill(mut heap, 2, 8 as u8))
     return move table
 }
-fn offer() -> Error!Buffer(u8) { mut heap = system_allocator() return try buffer_fill(mut heap, 2, 9 as u8) }
+fn offer() -> Error!Buffer(u8) { mut heap = system_allocator() return try buffer.fill(mut heap, 2, 9 as u8) }
 fn edit(table:mut map.Map(Buffer(u8)), value:Buffer(u8)) -> Error!i32 {
     let old = try map.update(Buffer(u8), mut table, view([1]u8 {97}), move value)
-    assert_eq(old[0], 7)
+    assert_equal(old[0], 7)
     let moved = try map.take(Buffer(u8), mut table, view([1]u8 {97}))
-    assert_eq(moved[0], 9)
+    assert_equal(moved[0], 9)
     assert(map.remove(Buffer(u8), mut table, view([1]u8 {98})))
-    assert_eq(map.len(Buffer(u8), table), 0)
+    assert_equal(map.len(Buffer(u8), table), 0)
     return 17
 }
 fn discard(table:map.Map(Buffer(u8))) {}
@@ -208,8 +208,8 @@ fn main() {}
             table = vm.run('make').value
             value = vm.run('offer').value
             original = vm.expr
-            allocating = {'buffer', 'buffer_fill', 'buffer_reserve', 'buffer_grow', 'clone',
-                          'bytebuf_with_capacity', 'bytebuf_reserve', 'bytebuf_append_slice'}
+            allocating = {'buffer', 'buffer.fill', 'buffer.reserve', 'buffer.grow', 'clone',
+                          'byte_builder_with_capacity', 'byte_builder_reserve', 'byte_builder_append_slice'}
             def guarded(node):
                 if node.kind == 'call' and node.children[0].value in allocating:
                     self.fail(f'unexpected allocation path: {node.children[0].value}')

@@ -6,8 +6,8 @@ PRELUDE='''
 import "base:mem"
 import "core:text"
 error Error { include mem.Error, include mem.PopError, include mem.ArenaError, include text.Error, Empty = "empty", Expected = "expected" }
-fn reserve(comptime T:Type,capacity:usize)->Error!Buffer(T){ mut heap = system_allocator() return try buffer_reserve(T,mut heap,capacity)}
-fn reserve_in(comptime T:Type,source:mut Allocator,capacity:usize)->Error!Buffer(T){return try buffer_reserve(T,mut source,capacity)}
+fn reserve(comptime T:Type,capacity:usize)->Error!Buffer(T){ mut heap = system_allocator() return try buffer.reserve(T,mut heap,capacity)}
+fn reserve_in(comptime T:Type,source:mut Allocator,capacity:usize)->Error!Buffer(T){return try buffer.reserve(T,mut source,capacity)}
 fn first(comptime T:Type,values:[]T)->Error!ref T {
     if values.len==0 {fail Error.Empty}
     return ref values[0]
@@ -47,16 +47,16 @@ class OwningSliceTests(unittest.TestCase):
             fn work()->Error!i32 {
                 mut heap = system_allocator()
                 mut items=try reserve(Buffer(u8),2)
-                let a=try buffer_fill(mut heap,1,7 as u8) let b=try buffer_fill(mut heap,2,9 as u8)
-                try buffer_push(mut items,move a) try buffer_push(mut items,move b)
+                let a=try buffer.fill(mut heap,1,7 as u8) let b=try buffer.fill(mut heap,2,9 as u8)
+                try buffer.push(mut items,move a) try buffer.push(mut items,move b)
                 let view=view(items) let copy=move view let tail=relay(Buffer(u8),copy)[1..2]
                 let found=try first(Buffer(u8),tail)
-                assert_eq(live_allocations(),3)
-                assert_eq(view[0][0],7 as u8) assert_eq(inspect(found),2)
-                assert_eq(found[1],9 as u8)
+                assert_equal(live_allocations(),3)
+                assert_equal(view[0][0],7 as u8) assert_equal(inspect(found),2)
+                assert_equal(found[1],9 as u8)
                 return 43
             }
-            export extern "C" fn probe()->i32{let n=work() catch -1 assert_eq(live_allocations(),0) return n}
+            export extern "C" fn probe()->i32{let n=work() catch -1 assert_equal(live_allocations(),0) return n}
         ''',43)
 
     def test_owning_fixed_array_iteration_and_slice_iteration_borrow_each_element(self):
@@ -64,16 +64,16 @@ class OwningSliceTests(unittest.TestCase):
             fn inspect(bytes:ref Buffer(u8))->i32{return bytes[0] as i32}
             fn work()->Error!i32 {
                 mut heap = system_allocator()
-                let a=try buffer_fill(mut heap,1,7 as u8) let b=try buffer_fill(mut heap,1,9 as u8)
+                let a=try buffer.fill(mut heap,1,7 as u8) let b=try buffer.fill(mut heap,1,9 as u8)
                 let array=[2]Buffer(u8){move a,move b}
                 mut total=0
                 for item in array {total+=inspect(item)}
                 let view=view(array)
                 for item in view {total+=inspect(item)}
-                assert_eq(live_allocations(),2) assert_eq(view[1][0],9 as u8)
+                assert_equal(live_allocations(),2) assert_equal(view[1][0],9 as u8)
                 return total+15
             }
-            export extern "C" fn probe()->i32{let n=work() catch -1 assert_eq(live_allocations(),0) return n}
+            export extern "C" fn probe()->i32{let n=work() catch -1 assert_equal(live_allocations(),0) return n}
         ''',47)
 
     def test_computed_returned_slice_traversal_evaluates_descriptor_source_once(self):
@@ -82,16 +82,16 @@ class OwningSliceTests(unittest.TestCase):
             fn work()->Error!i32 {
                 mut heap = system_allocator()
                 mut items=try reserve(Buffer(u8),1)
-                let bytes=try buffer_fill(mut heap,1,7 as u8) try buffer_push(mut items,move bytes)
+                let bytes=try buffer.fill(mut heap,1,7 as u8) try buffer.push(mut items,move bytes)
                 mut calls=0 mut total=0
                 for item in produce(items,mut calls) {total+=item[0] as i32}
-                assert_eq(calls,1)
+                assert_equal(calls,1)
                 let tail=produce(items,mut calls)[0..1]
                 let found=try first(Buffer(u8),tail)
-                assert_eq(calls,2) assert_eq(found[0],7 as u8)
+                assert_equal(calls,2) assert_equal(found[0],7 as u8)
                 return total+46
             }
-            export extern "C" fn probe()->i32{let n=work() catch -1 assert_eq(live_allocations(),0) return n}
+            export extern "C" fn probe()->i32{let n=work() catch -1 assert_equal(live_allocations(),0) return n}
         ''',53)
 
     def test_mixed_domains_survive_slice_helpers_and_element_references(self):
@@ -101,17 +101,17 @@ class OwningSliceTests(unittest.TestCase):
             fn work()->Error!i32 {
                 mut heap = system_allocator()
                 mut outer=try arena(mut heap, 256) mut inner=try arena(mut heap, 64)
-                mut items=try buffer_reserve(Packet,mut outer,1)
-                mut bytes=try buffer_reserve(u8,mut inner,1) try buffer_push(mut bytes,7 as u8)
-                try buffer_push(mut items,Packet{bytes:move bytes,number:9})
+                mut items=try buffer.reserve(Packet,mut outer,1)
+                mut bytes=try buffer.reserve(u8,mut inner,1) try buffer.push(mut bytes,7 as u8)
+                try buffer.push(mut items,Packet{bytes:move bytes,number:9})
                 let view=relay(view(items)) let element=try first(Packet,view)
                 let data=view(element.bytes)
-                assert_eq(live_allocations(),4) assert_eq(data[0],7 as u8)
+                assert_equal(live_allocations(),4) assert_equal(data[0],7 as u8)
                 arena_reset(mut outer) arena_reset(mut inner)
-                assert_eq(arena_remaining(mut outer),256) assert_eq(arena_remaining(mut inner),64)
+                assert_equal(arena_remaining(mut outer),256) assert_equal(arena_remaining(mut inner),64)
                 return 59
             }
-            export extern "C" fn probe()->i32{let n=work() catch -1 assert_eq(live_allocations(),0) return n}
+            export extern "C" fn probe()->i32{let n=work() catch -1 assert_equal(live_allocations(),0) return n}
         ''',59)
 
     def test_fixed_region_parent_slab_with_hosted_child_then_scrub(self):
@@ -121,34 +121,34 @@ class OwningSliceTests(unittest.TestCase):
             fn work()->Error!i32 {
                 mut heap = system_allocator()
                 mut raw=BACKING mut region=try arena_from_slice(mut raw)
-                mut items=try buffer_reserve(Packet,mut region,1)
-                let bytes=try buffer_fill(mut heap,1,7 as u8)
-                try buffer_push(mut items,Packet{bytes:move bytes})
+                mut items=try buffer.reserve(Packet,mut region,1)
+                let bytes=try buffer.fill(mut heap,1,7 as u8)
+                try buffer.push(mut items,Packet{bytes:move bytes})
                 let view=view(items) let found=try first(Packet,view)
-                assert_eq(found.bytes[0],7 as u8)
-                arena_reset(mut region) assert_eq(arena_remaining(mut region),128)
-                assert_eq(raw[0],0 as u8) assert_eq(raw[127],85 as u8)
+                assert_equal(found.bytes[0],7 as u8)
+                arena_reset(mut region) assert_equal(arena_remaining(mut region),128)
+                assert_equal(raw[0],0 as u8) assert_equal(raw[127],85 as u8)
                 return 61
             }
-            export extern "C" fn probe()->i32{let n=work() catch -1 assert_eq(live_allocations(),0) return n}
+            export extern "C" fn probe()->i32{let n=work() catch -1 assert_equal(live_allocations(),0) return n}
         '''.replace('BACKING',raw),61)
 
     def test_deferred_slice_and_try_exit_keep_original_owners_alive(self):
         self.compare('''
-            fn inspect(values:[]Buffer(u8)){assert_eq(values[0][0],7 as u8)}
+            fn inspect(values:[]Buffer(u8)){assert_equal(values[0][0],7 as u8)}
             fn stop()->Error!void{fail Error.Expected}
             fn visit(values:[]Buffer(u8),calls:mut i32)->Error!void {
-                defer inspect(values) defer assert_eq(live_allocations(),2)
+                defer inspect(values) defer assert_equal(live_allocations(),2)
                 calls+=1 try stop() return
             }
             fn work()->Error!i32 {
                 mut heap = system_allocator()
                 mut items=try reserve(Buffer(u8),1)
-                let bytes=try buffer_fill(mut heap,1,7 as u8) try buffer_push(mut items,move bytes)
+                let bytes=try buffer.fill(mut heap,1,7 as u8) try buffer.push(mut items,move bytes)
                 mut calls=0 visit(view(items),mut calls) catch assert(true)
-                assert_eq(calls,1) return 67
+                assert_equal(calls,1) return 67
             }
-            export extern "C" fn probe()->i32{let n=work() catch -1 assert_eq(live_allocations(),0) return n}
+            export extern "C" fn probe()->i32{let n=work() catch -1 assert_equal(live_allocations(),0) return n}
         ''',67)
 
     def test_live_slice_and_derived_reference_block_parent_relocation_and_move(self):
@@ -156,24 +156,24 @@ class OwningSliceTests(unittest.TestCase):
             fn work()->Error!void {
                 mut heap = system_allocator()
                 mut items=try reserve(Buffer(u8),1)
-                let bytes=try buffer_fill(mut heap,1,7 as u8) try buffer_push(mut items,move bytes)
+                let bytes=try buffer.fill(mut heap,1,7 as u8) try buffer.push(mut items,move bytes)
                 let view=view(items)
         '''
-        for action in ('try buffer_grow(mut items,2)','consume(move items)','let removed=try buffer_pop(mut items)'):
+        for action in ('try buffer.grow(mut items,2)','consume(move items)','let removed=try buffer.pop(mut items)'):
             with self.subTest(action=action):
-                self.reject(prefix+action+' assert_eq(view[0][0],7 as u8) return}')
-                self.reject(prefix+'let element=try first(Buffer(u8),view) '+action+' assert_eq(element[0],7 as u8) return}')
+                self.reject(prefix+action+' assert_equal(view[0][0],7 as u8) return}')
+                self.reject(prefix+'let element=try first(Buffer(u8),view) '+action+' assert_equal(element[0],7 as u8) return}')
 
     def test_views_cannot_copy_move_clone_or_mutate_owning_elements(self):
         prefix='''fn consume(item:Buffer(u8)){}
             fn work()->Error!void {
                 mut heap = system_allocator()
                 mut items=try reserve(Buffer(u8),1)
-                let bytes=try buffer_fill(mut heap,1,7 as u8) try buffer_push(mut items,move bytes)
+                let bytes=try buffer.fill(mut heap,1,7 as u8) try buffer.push(mut items,move bytes)
                 let view=view(items)
         '''
         for action in ('let copy=view[0]','consume(move view[0])','view[0][0]=0 as u8',
-                       'try buffer_grow(mut view[0],2)','try clone(mut heap, view)','try clone(mut heap, items)'):
+                       'try buffer.grow(mut view[0],2)','try clone(mut heap, view)','try clone(mut heap, items)'):
             with self.subTest(action=action):self.reject(prefix+action+' return}')
 
     def test_mutable_owning_slice_authority_and_storage_remain_forbidden(self):
@@ -188,7 +188,7 @@ class OwningSliceTests(unittest.TestCase):
 
     def test_fresh_owner_temporary_cannot_back_an_escaping_view(self):
         self.reject('''fn fresh()->Error!Buffer(Buffer(u8)){return reserve(Buffer(u8),1)}
-            fn work()->Error!void {let view=view((try fresh())) assert_eq(view.len,0) return}''')
+            fn work()->Error!void {let view=view((try fresh())) assert_equal(view.len,0) return}''')
 
     def test_owning_enum_array_and_parameter_views_are_admitted_without_owner_copies(self):
         self.compare('''
@@ -202,16 +202,16 @@ class OwningSliceTests(unittest.TestCase):
             }
             fn work()->Error!i32 {
                 mut heap = system_allocator()
-                let bytes=try buffer_fill(mut heap,1,7 as u8)
+                let bytes=try buffer.fill(mut heap,1,7 as u8)
                 let array=[2]E{E.Empty,E.Bytes(move bytes)}
                 let view=view(array)
                 for item in array {
-                    match borrow item {E.Empty{} E.Bytes(data){assert_eq(data[0],7 as u8)}}
+                    match borrow item {E.Empty{} E.Bytes(data){assert_equal(data[0],7 as u8)}}
                 }
-                assert_eq(live_allocations(),1)
+                assert_equal(live_allocations(),1)
                 return total(view)+total(array)+57
             }
-            export extern "C" fn probe()->i32{let n=work() catch -1 assert_eq(live_allocations(),0) return n}
+            export extern "C" fn probe()->i32{let n=work() catch -1 assert_equal(live_allocations(),0) return n}
         ''',71)
 
     def test_returned_list_slice_keeps_private_text_owners_and_forwards_element_ref(self):
@@ -225,20 +225,20 @@ class OwningSliceTests(unittest.TestCase):
                 try owned_list.push(text.Text,mut texts,move a) try owned_list.push(text.Text,mut texts,move b)
                 let view=relay(owned_list.as_slice(text.Text,texts))
                 let found=try first(text.Text,view)
-                assert_eq(text.as_bytes(found),[1]u8{97})
-                assert_eq(text.as_bytes(view[1]),[1]u8{98})
+                assert_equal(text.as_bytes(found),[1]u8{97})
+                assert_equal(text.as_bytes(view[1]),[1]u8{98})
                 return 73
             }
-            export extern "C" fn probe()->i32{let n=work() catch -1 assert_eq(live_allocations(),0) return n}
+            export extern "C" fn probe()->i32{let n=work() catch -1 assert_equal(live_allocations(),0) return n}
         ''',73)
 
     def test_descriptor_move_retains_roots_and_is_not_an_owner_transfer(self):
         self.reject('''fn work()->Error!void {
             mut heap = system_allocator()
             mut items=try reserve(Buffer(u8),1)
-            let bytes=try buffer_fill(mut heap,1,7 as u8) try buffer_push(mut items,move bytes)
+            let bytes=try buffer.fill(mut heap,1,7 as u8) try buffer.push(mut items,move bytes)
             let view=view(items) let moved=move view
-            try buffer_grow(mut items,2) assert_eq(moved[0][0],7 as u8) return
+            try buffer.grow(mut items,2) assert_equal(moved[0][0],7 as u8) return
         }''')
 
     def test_inner_views_ranges_and_for_aliases_never_grant_redirected_mutation(self):
@@ -255,11 +255,11 @@ class OwningSliceTests(unittest.TestCase):
             fn work()->Error!i32 {
                 mut heap = system_allocator()
                 mut items=try reserve(Buffer(u8),1)
-                let bytes=try buffer_fill(mut heap,1,7 as u8) try buffer_push(mut items,move bytes)
+                let bytes=try buffer.fill(mut heap,1,7 as u8) try buffer.push(mut items,move bytes)
                 for mut item in items {item[0]=9 as u8}
-                assert_eq(items[0][0],9 as u8) return 79
+                assert_equal(items[0][0],9 as u8) return 79
             }
-            export extern "C" fn probe()->i32{let n=work() catch -1 assert_eq(live_allocations(),0) return n}
+            export extern "C" fn probe()->i32{let n=work() catch -1 assert_equal(live_allocations(),0) return n}
         ''',79)
 
     def test_child_arena_reset_is_blocked_by_returned_owning_slice_and_inner_view(self):
@@ -268,11 +268,11 @@ class OwningSliceTests(unittest.TestCase):
             fn work()->Error!void {
                 mut heap = system_allocator()
                 mut outer=try arena(mut heap, 256) mut inner=try arena(mut heap, 64)
-                mut items=try buffer_reserve(Packet,mut outer,1)
-                mut bytes=try buffer_reserve(u8,mut inner,1) try buffer_push(mut bytes,7 as u8)
-                try buffer_push(mut items,Packet{bytes:move bytes,number:9})
+                mut items=try buffer.reserve(Packet,mut outer,1)
+                mut bytes=try buffer.reserve(u8,mut inner,1) try buffer.push(mut bytes,7 as u8)
+                try buffer.push(mut items,Packet{bytes:move bytes,number:9})
                 let view=relay(view(items))
         '''
-        self.reject(prefix+'arena_reset(mut inner) assert_eq(view[0].number,9) return}')
-        self.reject(prefix+'let data=view(view[0].bytes) arena_reset(mut inner) assert_eq(data[0],7 as u8) return}')
-        self.reject(prefix+'let found=try first(Packet,view) arena_reset(mut inner) assert_eq(found.bytes[0],7 as u8) return}')
+        self.reject(prefix+'arena_reset(mut inner) assert_equal(view[0].number,9) return}')
+        self.reject(prefix+'let data=view(view[0].bytes) arena_reset(mut inner) assert_equal(data[0],7 as u8) return}')
+        self.reject(prefix+'let found=try first(Packet,view) arena_reset(mut inner) assert_equal(found.bytes[0],7 as u8) return}')

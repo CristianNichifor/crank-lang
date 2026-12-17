@@ -5,13 +5,13 @@ type Service { name: texts.Text, count: u64 }
 
 fn services(count: usize, kinds: u64) -> texts.Error!Buffer(Service) {
     mut heap = system_allocator()
-    mut items = try buffer_reserve(Service, mut heap, count)
+    mut items = try buffer.reserve(Service, mut heap, count)
     mut state: u64 = 99
     while items.len < count {
         state = (state * 1103515245 + 12345) % 2147483648
         let letter = [1]u8 { ('a' as u64 + (state >> 8) % 26) as u8 }
         let name = try texts.from_slice(mut heap, letter)
-        try buffer_push(mut items, Service { name: move name, count: (state >> 14) % kinds })
+        try buffer.push(mut items, Service { name: move name, count: (state >> 14) % kinds })
     }
     return move items
 }
@@ -45,16 +45,16 @@ test "a few owners sort" {
         assert(try descending(count, 7))
         count += 3
     }
-    assert_eq(live_allocations(), 0)
+    assert_equal(live_allocations(), 0)
 }
 test "many owners sort" {
     assert(try descending(120, 100000))
-    assert_eq(live_allocations(), 0)
+    assert_equal(live_allocations(), 0)
 }
 test "equal owners sort" {
     assert(try descending(60, 1))
     assert(try descending(60, 2))
-    assert_eq(live_allocations(), 0)
+    assert_equal(live_allocations(), 0)
 }
 
 test "sorted and reversed owners sort" {

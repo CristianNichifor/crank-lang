@@ -320,11 +320,11 @@ class DirectWasmBackend:
         self.module.define_function(report, (), global_get(self.trap_global)
                                     + const(0, "i32") + global_set(self.trap_global))
 
-    def emit_identity_token(self):
+    def emit_identity_token(self, node):
         identity = self.identity_global
         assert identity is not None
         return (global_get(identity) + const(-1, "i64") + OP["i64.eq"]
-                + OP["if"] + BLOCK_VOID + OP["unreachable"] + OP["end"]
+                + OP["if"] + BLOCK_VOID + self.trap(node, "R009", "Identity token space exhausted") + OP["end"]
                 + global_get(identity) + const(1, "i64") + OP["i64.add"]
                 + global_set(identity) + global_get(identity))
 
@@ -407,11 +407,11 @@ class DirectWasmBackend:
         if ty in active:
             self.fail(node, f"recursive storage type {ty}")
         active.add(ty)
-        if ty.name in {"buffer", "ByteBuf", "Arena", "Allocator", "SystemAllocator"}:
+        if ty.name in {"buffer", "ByteBuilder", "Arena", "Allocator", "SystemAllocator"}:
             self.needs_allocator = True
         if ty.name in {"array", "slice", "error", "buffer", "ref"}:
             self.check_type(ty.elem, node, active)
-        elif ty.name in {"str", "ByteBuf", "Arena", "Allocator", "SystemAllocator"}:
+        elif ty.name in {"str", "ByteBuilder", "Arena", "Allocator", "SystemAllocator"}:
             pass
         elif ty.name in self.ir.records:
             record = self.ir.records[ty.name]
@@ -490,18 +490,18 @@ class DirectWasmBackend:
                 if name in allocation_calls:
                     self.needs_allocator = True
                     self.memory = True
-                if name in {"buffer_push", "buffer_append", "buffer_extend"}:
+                if name in {"buffer.push", "buffer.append", "buffer.extend"}:
                     self.needs_enlarge = True
                     target = args[0].children[0] if args[0].kind == "prefix" else args[0]
                     self.enlarge_alignments.add(self.heap_alignment(target.attrs.get("resolved")))
                 if name == "slab_push":
                     self.intern_string("slab full", n)
-                elif name == "buffer_pop":
+                elif name == "buffer.pop":
                     self.intern_string("buffer empty", n)
                 elif name in INT_CHECKED_INTRINSICS:
                     self.intern_string("integer overflow", n)
-                runtime_args = ([args[0], args[2]] if name in {"arena_reserve", "allocator_reserve", "allocator_buffer", "allocator_slab_reserve", "load_le"} else
-                                [args[0], *args[2:]] if name == "store_le" else
+                runtime_args = ([args[0], args[2]] if name in {"arena_reserve", "allocator_reserve", "allocator_buffer", "allocator_slab_reserve", "load_little_endian"} else
+                                [args[0], *args[2:]] if name == "store_little_endian" else
                                 args[1:] if name in BUFFER_TYPE_OPERANDS or name in {"int.truncate", "int.convert"} else
                                 args[:1] if name == "closure_env_read" else args)
                 for arg in runtime_args: expression(arg)
@@ -931,7 +931,7 @@ class FunctionEmitter:
         return wasm_numeric.with_reports(body, [self.backend.trap(node, *failure) for failure in failures])
 
     def shift_count_trap(self, node, bits):
-        return self.backend.trap(node, "R005", f"Shift amount must be in 0..{bits - 1}")
+        return self.backend.trap(node, "R007", f"Shift amount must be in 0..{bits - 1}")
 
     def numeric(self, category, args, node, operands=None):
         """Code leaving the checked result on the stack.
@@ -1373,7 +1373,7 @@ class FunctionEmitter:
             return self.numeric_operands("arithmetic", (n.value, ty.name), n, [self.expr(left), self.expr(right)])
         if n.kind == "call":
             name, args = self.backend.ir.call_parts(n)
-            if name == "load_le":
+            if name == "load_little_endian":
                 row = INTEGER_TYPES[ty.name]
                 width = row.bits // 8
                 layout = self.backend.layouts.layout(args[0].attrs["resolved"], "wasm32")
@@ -1393,14 +1393,14 @@ class FunctionEmitter:
             if name == "f64_from_bits": return code + OP["f64.reinterpret_i64"]
             if name == "f32_from_bits": return code + OP["f32.reinterpret_i32"]
             if name in self.backend.functions: return code + call(self.backend.functions[name])
-            if name == "identity_token": return self.backend.emit_identity_token()
+            if name == "identity_token": return self.backend.emit_identity_token(n)
             if name == "sqrt":
                 if never_negative(args[0], self.nonnegative_bindings): return code + OP[f"{ty.name}.sqrt"]
                 return code + self.numeric("sqrt", (ty.name,), n)
-            if name == "assert_eq":
+            if name == "assert_equal":
                 operand_type = args[0].attrs["resolved"].name
                 code += self.numeric("comparison", ("==", "i32" if operand_type == "bool" else operand_type), n)
-            if name in {"assert", "assert_eq"}:
+            if name in {"assert", "assert_equal"}:
                 return code + OP["i32.eqz"] + OP["if"] + BLOCK_VOID + self.backend.trap(n, "R010", "Assertion failed") + OP["end"]
         self.backend.fail(n, f"unsupported expression {n.kind}")
 

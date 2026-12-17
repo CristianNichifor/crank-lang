@@ -256,9 +256,9 @@ As built (C3), with these choices:
   every `extern "C"` function (E305), until declarations can say more
   (question 6).
 - The host tokens say themselves what tasks may share: `impl Shareable` in
-  `core/host.crk`, today for `DirCap` and `AnywhereCap`. The other tokens are lent to one task,
+  `core/host.crk`, today for `DirectoryAccess` and `AnywhereAccess`. The other tokens are lent to one task,
   by `ref` too.
-- Not built: `Buffer(Task(T))`, `chunks_mut` parts, and shared `atomic.Cell`
+- Not built: `Buffer(Task(T))`, `chunks_mut` parts, and shared `atomic.AtomicCell`
   views, whose stores still take `mut`.
 - The dynamic lend check of the interpreter (P16) is not built. The interpreter
   runs a task at its spawn, so it can only see what the checker sees.
@@ -278,7 +278,7 @@ it reuses binding origins and root exclusivity.
 | Copyable scalar, record or enum of scalars | copied | none |
 | Owner passed with `move` | transferred to the task | binding is dead (existing move rule) |
 | Read-only view (`[]T`, `str`) | shared with any number of tasks | the root is read-only; writing it is E172 |
-| Read-only view whose type contains `atomic.Cell` | shared with any number of tasks; atomic operations through any of the views are allowed (`docs/atomics-design`, docs/design/atomics-design.md section 4) | the root is read-only for non-atomic writes (E172) |
+| Read-only view whose type contains `atomic.AtomicCell` | shared with any number of tasks; atomic operations through any of the views are allowed (`docs/atomics-design`, docs/design/atomics-design.md section 4) | the root is read-only for non-atomic writes (E172) |
 | `mut` argument, including `mut Arena` | lent to exactly one task | the root is locked; any parent use or second lend is E172 |
 | Capability value marked shareable | copied | none |
 | Capability value not marked shareable | lent to exactly one task, like `mut` | locked |
@@ -682,7 +682,7 @@ follow phase 5 planning.
   makes unreadable on the error path.
 - Wasm atomics are sequentially consistent only; any weaker ordering the
   runtime uses natively is a valid refinement, so the Wasm backends use
-  `seq_cst` throughout (from D4).
+  `sequentially_consistent` throughout (from D4).
 - The interpreter runs a dynamic lend check on every task fixture (P16):
   each write records its task, and a write to a place neither owned by nor
   lent `mut` to that task is an internal error. It is a test oracle for the
@@ -825,8 +825,8 @@ carried over where the newer model keeps their substance:
 | D4-6 `Spawn` minted from `Host` | kept in substance: `thread.pool(host_threads, ...)` is the only parallel executor; `task.sequential()` grants nothing | lock 2 |
 | D4-7 atomic arithmetic wraps | deferred with atomics | atomics are not in phase 4 here |
 | `fail_fast` cancels only higher spawn indexes | kept (section 2.3) | makes the scope result schedule-independent |
-| Scope-long loans in `crank_lang/semantics/origins.py`, `chunks_mut` disjoint parts, D2 type rows, IR frame/thunk synthesis, `_KNOWN_NODES`, seq_cst on Wasm, per-instance Wasm globals, `par-checksum` gates | kept, cited inline | sound and independent of the surface syntax |
+| Scope-long loans in `crank_lang/semantics/origins.py`, `chunks_mut` disjoint parts, D2 type rows, IR frame/thunk synthesis, `_KNOWN_NODES`, sequentially_consistent on Wasm, per-instance Wasm globals, `par-checksum` gates | kept, cited inline | sound and independent of the surface syntax |
 | `scope` requiring `using Spawn` (E251), hidden context copied into tasks | dropped | no implicit capability context (owner decision); the executor is an argument, so X1 is not a prerequisite |
 | `return` out of a scope after an implicit join | dropped; E307 | the selected error would have nowhere to go |
 | Arena provenance never crosses a task (E260) | dropped | a lent arena outlives the scope, so returned owners are sound |
-| SPSC channels, Wasm threads build profile (E259), deadlock trap (R020); `Atomic(T)` with orderings (E256-E258) is superseded by `atomic.Cell(T)` in `base:atomic`, merged by #122 (docs/design/atomics-design.md, E760-E769) | channels, the profile and the trap are deferred to a later `core:sync` slice with its own evidence. Constraints recorded now (P7): channel ends are distinct owners (dropping the sender closes the channel; there is no send after close and no `nil` channel); capacity and arena are explicit arguments; there is no `select` and no random choice; a send or receive that cannot complete under the current executor is a checked error at its `try`, which replaces R020 (section 9, question 9) | phase 4 exit needs neither; `task.join` with helping cannot deadlock, and without channels no program needs a second runnable task. D4's Kahn-network argument (scopes, joins and SPSC channels are schedule-independent) is the starting point for that slice |
+| SPSC channels, Wasm threads build profile (E259), deadlock trap (R020); `Atomic(T)` with orderings (E256-E258) is superseded by `atomic.AtomicCell(T)` in `base:atomic`, merged by #122 (docs/design/atomics-design.md, E760-E769) | channels, the profile and the trap are deferred to a later `core:sync` slice with its own evidence. Constraints recorded now (P7): channel ends are distinct owners (dropping the sender closes the channel; there is no send after close and no `nil` channel); capacity and arena are explicit arguments; there is no `select` and no random choice; a send or receive that cannot complete under the current executor is a checked error at its `try`, which replaces R020 (section 9, question 9) | phase 4 exit needs neither; `task.join` with helping cannot deadlock, and without channels no program needs a second runnable task. D4's Kahn-network argument (scopes, joins and SPSC channels are schedule-independent) is the starting point for that slice |

@@ -43,7 +43,7 @@ fn drive() -> Error!void using IO {
 fn main(host: core_host.Host) -> Error!i32 {
     with IO = core_host.stdio(host) {
         let outcome = drive()
-        assert_eq(live_allocations(), 0)
+        assert_equal(live_allocations(), 0)
         try outcome
     }
     return 0

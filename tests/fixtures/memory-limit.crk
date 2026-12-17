@@ -5,8 +5,8 @@ fn allocation_failed() -> mem.Error!i32 { fail mem.Error.OutOfMemory }
 
 fn attempt() -> mem.Error!i32 {
     mut heap = system_allocator()
-    let first = try buffer_fill(mut heap, 4080, 7 as u8)
-    let second = try buffer_fill(mut heap, 16, 1 as u8)
+    let first = try buffer.fill(mut heap, 4080, 7 as u8)
+    let second = try buffer.fill(mut heap, 16, 1 as u8)
     return (first[4079] + second[15]) as i32
 }
 
@@ -17,7 +17,7 @@ fn main() {
     } else {
         print("sum", result catch -1)
     }
-    assert_eq(live_allocations(), 0)
+    assert_equal(live_allocations(), 0)
     let again = attempt() catch -1
     print("again", again)
 }

@@ -14,7 +14,7 @@ This document fills the item that two designs in flight leave open:
   one task, `mut Arena` lent to one task) and states "atomics are not in
   phase 4 here" (section 10, D4-7). Its runtime already needs atomic
   counters, an atomic scope flag set by compare-and-exchange (section 5.2)
-  and `seq_cst` Wasm atomics (section 5.4).
+  and `sequentially_consistent` Wasm atomics (section 5.4).
 - [docs/status/kernel-suitability.md](../status/kernel-suitability.md) (branch
   `docs/kernel-suitability`) section 3.5 decides that the kernel target has
   **no** `base:atomic` (it adopts the Linux kernel memory model through
@@ -32,7 +32,7 @@ Standing owner decisions applied throughout:
 - **One failure rule.** Every fallible operation is `try` at the line where
   it can fail; no sticky or deferred failure. Only `atomic.checked_add` and
   `atomic.checked_sub` are fallible here.
-- **Qualified calls.** `atomic.load(counter, atomic.Order.relaxed)`, never
+- **Qualified calls.** `atomic.load(counter, atomic.MemoryOrder.relaxed)`, never
   `counter.load(...)`.
 - **Module layout.** `base:atomic` is freestanding (atomics are CPU
   instructions, not OS services). Blocking primitives that need the OS
@@ -46,14 +46,14 @@ Standing owner decisions applied throughout:
 
 | # | Question | Decision |
 | --- | --- | --- |
-| A1 | Atomic types or atomic operations on plain memory? | A type: `atomic.Cell(T)`. Plain memory is never accessed atomically. |
-| A2 | Which `T`? | `bool` and the integer types up to 64 bits. No floats, records or 128-bit in the first slices. Every admitted `Cell(T)` must be lock-free on the target, or the program is rejected. |
-| A3 | Which orderings? | Safe code: `relaxed` and `seq_cst`. Inside `unsafe` (and so in `base:`/`core:` internals): also `acquire`, `release`, `acq_rel`. No `consume`, no Zig-style `unordered`. |
-| A4 | How is the ordering given? | A mandatory, compile-time constant `atomic.Order` argument. No default. |
+| A1 | Atomic types or atomic operations on plain memory? | A type: `atomic.AtomicCell(T)`. Plain memory is never accessed atomically. |
+| A2 | Which `T`? | `bool` and the integer types up to 64 bits. No floats, records or 128-bit in the first slices. Every admitted `AtomicCell(T)` must be lock-free on the target, or the program is rejected. |
+| A3 | Which orderings? | Safe code: `relaxed` and `sequentially_consistent`. Inside `unsafe` (and so in `base:`/`core:` internals): also `acquire`, `release`, `acquire_release`. No `consume`, no Zig-style `unordered`. |
+| A4 | How is the ordering given? | A mandatory, compile-time constant `atomic.MemoryOrder` argument. No default. |
 | A5 | Overflow of atomic arithmetic? | Two explicit spellings: `atomic.wrapping_add`/`wrapping_sub` (never fail) and `try atomic.checked_add`/`checked_sub` (compare-exchange loop; fails without storing). |
 | A6 | Native lowering | C11 `<stdatomic.h>` (`_Atomic(T)` storage, `atomic_*_explicit`), included only when `base:atomic` is reachable. |
 | A7 | Wasm lowering | All orderings become the threads proposal's sequentially consistent opcodes. Without shared memory (no `core:thread`), both Wasm backends emit plain loads and stores. |
-| A8 | Ownership | A read-only view of a `Cell` permits atomic operations. That is the only interior mutability in safe Crank; no other spawn rule changes. |
+| A8 | Ownership | A read-only view of a `AtomicCell` permits atomic operations. That is the only interior mutability in safe Crank; no other spawn rule changes. |
 | A9 | Data-race freedom | Safe Crank is data-race free by construction; the guarantee stops at `unsafe` raw pointers, `extern "C"`, `mmio` and the kernel target. |
 | A10 | Testing | Differential fixtures on four backends, rejection fixtures per code, litmus tests checked twice: against herd7's RC11 model and by running native and Wasm binaries under threads. |
 
@@ -69,7 +69,7 @@ Standing owner decisions applied throughout:
 | Zig | `std.atomic.Value(T)`; also `@atomicLoad` on any pointer | yes, through the builtins |
 | Go (since 1.19) | `atomic.Int64`, ...; older functions on plain `int64` | yes, through the older functions |
 | Linux (LKMM) | `atomic_t`, `READ_ONCE`/`WRITE_ONCE` on plain memory | yes, by design (marked accesses) |
-| **Crank** | `atomic.Cell(T)`, functions of `base:atomic` | no |
+| **Crank** | `atomic.AtomicCell(T)`, functions of `base:atomic` | no |
 
 **Why a type (A1).** Crank's optimisers and its check elision assume that
 memory under a read-only view does not change (SPEC.md "Read-only views and
@@ -89,8 +89,8 @@ invariant); `atomic_ref` (same, plus a lifetime question).
 | relaxed (coherence only) | `relaxed` | `Relaxed` | `.monotonic` | - | - | `_relaxed` | safe |
 | consume | `consume` (discouraged; deprecated in C++26, **unverified**) | - | - | - | - | address dependency | - |
 | acquire / release | yes | yes | yes | - | - | `_acquire`/`_release` | `unsafe` only |
-| acq_rel | yes | `AcqRel` | `.acq_rel` | - | - | - | `unsafe` only |
-| seq_cst | yes (default) | `SeqCst` | `.seq_cst` | all operations | all operations | value-returning RMW "fully ordered" | safe |
+| acquire_release | yes | `AcqRel` | `.acquire_release` | - | - | - | `unsafe` only |
+| sequentially_consistent | yes (default) | `SeqCst` | `.sequentially_consistent` | all operations | all operations | value-returning RMW "fully ordered" | safe |
 
 Formal reference for Crank: the C++20 model after P0668R5, in the
 repaired form RC11 (Lahav et al., PLDI 2017, **unverified** citation), for
@@ -99,7 +99,7 @@ WebAssembly", OOPSLA 2019, **unverified** citation) has only sequentially
 consistent atomics, so mapping every Crank ordering to them is a
 strengthening and therefore sound.
 
-**Why `relaxed` and `seq_cst` in safe code (A3).** The point of
+**Why `relaxed` and `sequentially_consistent` in safe code (A3).** The point of
 acquire/release is to publish *non-atomic* data: write a buffer, then
 release a flag; the reader acquires the flag, then reads the buffer. Safe
 Crank cannot express that pattern. A task can write a place only while it
@@ -107,41 +107,41 @@ holds it `mut`, and then no other task holds any view of it (E172 via
 docs/design/concurrency-design.md section 2.4); non-atomic data moves between tasks only
 at `spawn` and at the closing brace, which are full synchronisation points
 of the runtime. So in safe code every concurrently shared location is a
-`Cell`, and the only protocols are among cells. For those:
+`AtomicCell`, and the only protocols are among cells. For those:
 
-- `seq_cst` everywhere gives sequential consistency for the whole program
+- `sequentially_consistent` everywhere gives sequential consistency for the whole program
   (SC for DRF, section 6) and is the only ordering Wasm has. It is the
   ordering to reach for.
 - `relaxed` covers the dominant real use, counters and statistics read
   after join, and is what the runtime's own `live_allocations()` and
   identity-token counters need. It is still free of undefined behaviour;
   only the outcomes of section 7's load-buffering tests may differ.
-- `acquire`, `release`, `acq_rel` are needed by whoever implements a
+- `acquire`, `release`, `acquire_release` are needed by whoever implements a
   mutex or a channel that hands out `mut` access (`core:sync`) or the
   allocator lock. Those implementations are already `unsafe` (raw pointers),
   so the orderings are available exactly there.
 
-Rejected: Go's `seq_cst` only (no cheap counter, and the runtime needs
+Rejected: Go's `sequentially_consistent` only (no cheap counter, and the runtime needs
 `relaxed` natively); the full C11 set in safe code (three orderings with no
 safe use, each a way to write a subtly wrong cell protocol);
 `consume` (no compiler implements it other than as `acquire`). The choice
 reopens if a measured benchmark shows a safe multi-cell protocol whose
-`seq_cst` cost matters.
+`sequentially_consistent` cost matters.
 
 ## 3. Surface: `base:atomic`
 
 ```
 import "base:atomic"
 
-atomic.Order            // enum: relaxed, acquire, release, acq_rel, seq_cst
-atomic.Cell(T)          // T: bool, i8..i64, u8..u64, isize, usize (A2)
+atomic.MemoryOrder            // enum: relaxed, acquire, release, acquire_release, sequentially_consistent
+atomic.AtomicCell(T)          // T: bool, i8..i64, u8..u64, isize, usize (A2)
 
-atomic.cell(T, value: T) -> atomic.Cell(T)        // construct; not fallible
-atomic.load(cell: atomic.Cell(T), order) -> T
-atomic.store(cell: atomic.Cell(T), value: T, order)
-atomic.swap(cell: atomic.Cell(T), value: T, order) -> T             // previous
-atomic.compare_exchange(cell: atomic.Cell(T), expected: T, desired: T,
-                        success: atomic.Order, failure: atomic.Order)
+atomic.cell(T, value: T) -> atomic.AtomicCell(T)        // construct; not fallible
+atomic.load(cell: atomic.AtomicCell(T), order) -> T
+atomic.store(cell: atomic.AtomicCell(T), value: T, order)
+atomic.swap(cell: atomic.AtomicCell(T), value: T, order) -> T             // previous
+atomic.compare_exchange(cell: atomic.AtomicCell(T), expected: T, desired: T,
+                        success: atomic.MemoryOrder, failure: atomic.MemoryOrder)
     -> atomic.Exchanged(T)          // record { swapped: bool, observed: T }
 atomic.wrapping_add(cell, value, order) -> T      // previous; integers only
 atomic.wrapping_sub(cell, value, order) -> T
@@ -159,12 +159,12 @@ Rules:
   Calling these functions is the only way to touch a cell's value; there is
   no field projection, equality, hashing, printing or `view` of its bytes
   (E764).
-- `Cell(T)` is neither copyable nor clonable (E761): a copy would be a
+- `AtomicCell(T)` is neither copyable nor clonable (E761): a copy would be a
   non-atomic read. It is an owner with no cleanup, so it may be a local, a
   record field, a fixed-array element, a `Buffer` element or an arena
   allocation, and it moves with `move` like any owner. A record or array that
   contains a cell is therefore not copyable either.
-- Size and alignment of `Cell(T)` both equal `size_of(T)` on every target
+- Size and alignment of `AtomicCell(T)` both equal `size_of(T)` on every target
   (native asserts `_Alignof(_Atomic(T)) == sizeof(T)`; Wasm atomics trap on
   misalignment, so the layout must guarantee it).
 - `compare_exchange` is the strong form. A `compare_exchange_weak` is added
@@ -183,10 +183,10 @@ Example (strategy A or B, docs/design/concurrency-design.md):
 import "base:atomic"
 import "base:task"
 
-fn count_matches(part: []u8, needle: u8, hits: atomic.Cell(u64)) {
+fn count_matches(part: []u8, needle: u8, hits: atomic.AtomicCell(u64)) {
     for b in part {
         if b == needle {
-            atomic.wrapping_add(hits, 1, atomic.Order.relaxed)
+            atomic.wrapping_add(hits, 1, atomic.MemoryOrder.relaxed)
         }
     }
 }
@@ -198,7 +198,7 @@ fn total(executor: task.Executor, data: []u8, needle: u8) -> task.Error!u64 {
         try spawn tasks, count_matches(data[0..half], needle, hits)
         try spawn tasks, count_matches(data[half..data.len], needle, hits)
     }
-    return atomic.load(hits, atomic.Order.relaxed)
+    return atomic.load(hits, atomic.MemoryOrder.relaxed)
 }
 ```
 
@@ -208,7 +208,7 @@ a read-only view shared by both tasks, section 4.)
 ## 4. Ownership, views and arenas
 
 - **Spawn classification.** One row is added to docs/design/concurrency-design.md
-  section 2.4: *a read-only view whose type contains `atomic.Cell` is shared
+  section 2.4: *a read-only view whose type contains `atomic.AtomicCell` is shared
   with any number of tasks; the root is read-only for non-atomic writes
   (E172 as today) and atomic operations through any of the views are
   allowed.* Nothing else changes: a cell passed `mut` is lent to one task
@@ -246,7 +246,7 @@ a read-only view shared by both tasks, section 4.)
   freestanding object (docs/status/kernel-suitability.md K0, which rejects every header
   with E721) can hold atomic cells. The kernel target (`--no-trap`) still
   rejects `base:atomic` with E767. Not reachable: emitted C is unchanged.
-- `Cell(T)` is `_Atomic(T)` storage; `atomic.cell` is
+- `AtomicCell(T)` is `_Atomic(T)` storage; `atomic.cell` is
   `atomic_init` or a constant initializer.
 - Each operation is one `atomic_*_explicit` call with the matching
   `memory_order_*` constant: `load`/`store`/`exchange`,
@@ -259,11 +259,11 @@ a read-only view shared by both tasks, section 4.)
   also guarantees no `libatomic` dependency.
 - Expected instructions (verified 2026-12-10 with clang 22.1.8, `-O2
   -ffreestanding`, `llvm-objdump -d` on a 64-bit `_Atomic` probe; slice
-  S3 keeps this as a CI disassembly test): x86-64 `relaxed` and `seq_cst`
-  load are both `movq`; `seq_cst` store is `xchgq`; `fetch_add` is
+  S3 keeps this as a CI disassembly test): x86-64 `relaxed` and `sequentially_consistent`
+  load are both `movq`; `sequentially_consistent` store is `xchgq`; `fetch_add` is
   `lock xaddq`; strong compare-exchange is `lock cmpxchgq`. AArch64 with
-  `-march=armv8.1-a` (LSE): `seq_cst` load `ldar`, `relaxed` load
-  `ldr`, `seq_cst` store `stlr`, `fetch_add` `ldaddal`, compare-exchange
+  `-march=armv8.1-a` (LSE): `sequentially_consistent` load `ldar`, `relaxed` load
+  `ldr`, `sequentially_consistent` store `stlr`, `fetch_add` `ldaddal`, compare-exchange
   `casal`. `_Static_assert(ATOMIC_LLONG_LOCK_FREE == 2)` holds for both.
 
 ### 5.2 Clang Wasm
@@ -334,7 +334,7 @@ write. Sketch: (1) a non-atomic write needs the place `mut` or owned; (2)
 section 2.4, E172, E304); (3) the only writes reachable through a shared
 view are `atomic.*` calls (A8, E764); (4) there are no mutable globals.
 By the SC-for-DRF theorem of the C++ model, a safe program that uses only
-`seq_cst` atomics is sequentially consistent; with `relaxed` it remains
+`sequentially_consistent` atomics is sequentially consistent; with `relaxed` it remains
 free of undefined behaviour and only cell values may show weak outcomes.
 
 The guarantee does **not** cover, and each of these must be stated in
@@ -369,7 +369,7 @@ SPEC.md when its slice lands:
 5. **Litmus tests, model side.** A small set in a Crank litmus format
    under `tests/litmus/`: SB, MP, LB, IRIW, 2+2W, CoRR, CoWW, WRC, R, S,
    each with the ordering combinations safe code can write (`relaxed`,
-   `seq_cst`) plus the `unsafe` acquire/release forms for MP and WRC. A
+   `sequentially_consistent`) plus the `unsafe` acquire/release forms for MP and WRC. A
    translator writes each as a C litmus file; herd7 (herdtools7) with its
    RC11 model produces the allowed outcome set, which is committed as the
    expected table. An optional CI job reruns herd7 when it is installed; the
@@ -380,7 +380,7 @@ SPEC.md when its slice lands:
    count with a barrier per iteration, litmus7-style. Pass condition: no
    outcome outside the herd7 table. Observed allowed outcomes are recorded,
    not required (x86-64 shows only SB's weak outcome; AArch64 can show MP
-   and LB with `relaxed`). On Wasm every outcome must be one that `seq_cst`
+   and LB with `relaxed`). On Wasm every outcome must be one that `sequentially_consistent`
    allows, which also proves the opcodes are atomic.
 7. **ThreadSanitizer** clean on every native strategy B fixture that uses
    cells (concurrency C4 exit, extended).
@@ -399,13 +399,13 @@ the registry is not edited here.
 
 | Code | Rule |
 | --- | --- |
-| E760 | `atomic.Cell(T)` with `T` other than `bool` or an integer type of at most 64 bits |
+| E760 | `atomic.AtomicCell(T)` with `T` other than `bool` or an integer type of at most 64 bits |
 | E761 | copy or `clone` of a cell, or of a record, array or buffer containing one |
-| E762 | ordering argument is not a compile-time constant `atomic.Order` member |
-| E763 | ordering not valid for the operation: `load` with `release`/`acq_rel`, `store` with `acquire`/`acq_rel`, `compare_exchange` failure ordering `release`/`acq_rel`; or `acquire`/`release`/`acq_rel` outside `unsafe` (names the safe orderings) |
+| E762 | ordering argument is not a compile-time constant `atomic.MemoryOrder` member |
+| E763 | ordering not valid for the operation: `load` with `release`/`acquire_release`, `store` with `acquire`/`acquire_release`, `compare_exchange` failure ordering `release`/`acquire_release`; or `acquire`/`release`/`acquire_release` outside `unsafe` (names the safe orderings) |
 | E764 | a cell's value accessed other than through `base:atomic` (field projection, equality, hashing, printing, byte view, pattern match) |
 | E765 | `Ptr`/`MutPtr` to a cell or to storage containing one, or a cast producing one |
-| E766 | `atomic.Cell(T)` not lock-free on the selected target (reported from the emitted `_Static_assert`, mapped to the Crank line) |
+| E766 | `atomic.AtomicCell(T)` not lock-free on the selected target (reported from the emitted `_Static_assert`, mapped to the Crank line) |
 | E767 | `base:atomic` reachable in the kernel target, or imported with `vendor:linux` marked accesses in one module |
 | E768 | cell used as an `extern "C"` parameter, return or C-ABI record field |
 | E769 | reserved |
@@ -424,7 +424,7 @@ the existing benchmark programs are byte-identical.
 | Slice | Scope | Needs | Measurable exit |
 | --- | --- | --- | --- |
 | S0 | This document; E760-E769 reserved in the registry | - | merged |
-| S1 | `base:atomic` surface, `Cell(T)` type, `Order` enum, E760-E765, E767, E768 in the checker; interpreter; single-thread lowering on all four backends (native `stdatomic.h`, Wasm plain accesses) | nothing (no threads) | section 7 items 1-3 pass on four backends; each code has a rejection fixture; a module importing `base:atomic` without `core:thread` has no `0xFE` byte sequence decoded as an opcode and no shared flag (checked with the repository's Wasm decoder) |
+| S1 | `base:atomic` surface, `AtomicCell(T)` type, `MemoryOrder` enum, E760-E765, E767, E768 in the checker; interpreter; single-thread lowering on all four backends (native `stdatomic.h`, Wasm plain accesses) | nothing (no threads) | section 7 items 1-3 pass on four backends; each code has a rejection fixture; a module importing `base:atomic` without `core:thread` has no `0xFE` byte sequence decoded as an opcode and no shared flag (checked with the repository's Wasm decoder) |
 | S2 | Optimiser rules of section 5.5: `atomic` effect, no caching, reread exclusion | S1 | section 7 item 4 (emitted-C call count and the two-loads fixture) on native and both Wasm backends; `atomic-counter` benchmark added to the count gate with equal Direct Wasm counts against the local-variable loop |
 | S3 | Spawn row of section 4 (with concurrency C1); E766 lock-free assert; disassembly checks | S1, concurrency C1 | a cell shared by two tasks under strategy A gives the same result on four backends; `objdump -d` table of section 5.1 matches on x86-64 and AArch64 CI |
 | S4 | Litmus model side: format, translator, herd7 table | S1 | translator output for all ten tests is committed; herd7 RC11 table committed and reproduced by the optional job |
@@ -434,22 +434,22 @@ the existing benchmark programs are byte-identical.
 S1 progress (2026-12-10, branch `feat/atomics-s1`): `base/atomic.crk` gives
 the single-thread reference semantics of `cell`, `load`, `store`, `swap`,
 `compare_exchange` and `wrapping_add` (all `T`) with
-`Order { relaxed, seq_cst }`; `tests/pass/atomic-cell.crk` agrees on the
+`MemoryOrder { relaxed, sequentially_consistent }`; `tests/pass/atomic-cell.crk` agrees on the
 interpreter, native, Clang Wasm and Direct Wasm (exit 9). It is imported
 as `import "base:atomic"`.
 Differences from section 3 that the rest of S1 removes:
-unit variants are written `Order.relaxed`, and every operation, the
-writers included, takes `ref Cell(T)`: a cell is the one type whose `ref`
+unit variants are written `MemoryOrder.relaxed`, and every operation, the
+writers included, takes `ref AtomicCell(T)`: a cell is the one type whose `ref`
 allows a change, so tasks share it (docs/design/shared-atomics-design.md). Native C lowers
 each operation to a compiler `__atomic_*` builtin on the cell's storage
 (originally C11 `stdatomic.h`; the builtins need no header, so native
 freestanding objects pass E721); Clang Wasm keeps
 the plain body under `#ifdef __wasm__` while memory is not shared. A
 release native build of `tests/pass/atomic-cell.crk` disassembles
-(`objdump -d`) to `xchg` for a `seq_cst` store or swap, `mov` for a
+(`objdump -d`) to `xchg` for a `sequentially_consistent` store or swap, `mov` for a
 `relaxed` store, `mov` for every load, `lock xadd` for `wrapping_add` and `lock cmpxchg` for
-`compare_exchange`. `Order` also names `acquire`, `release` and
-`acq_rel`, which need `unsafe`; see the S2 follow-up below for how they
+`compare_exchange`. `MemoryOrder` also names `acquire`, `release` and
+`acquire_release`, which need `unsafe`; see the S2 follow-up below for how they
 lower. E760
 (`atomic-cell-float.crk`), E762 (`atomic-order-runtime.crk`), E763
 (`atomic-order-unsafe.crk`, `atomic-order-load-release.crk`) and E768
@@ -473,19 +473,19 @@ and have no shared memory flag (Direct Wasm limits `01 01 01`, Clang Wasm
 `00 01`).
 
 S1 follow-up (2026-12-10, branch `feat/atomics-s2`): native C maps each
-`Order` member to the C11 memory order of the same name by variant name, so
+`MemoryOrder` member to the C11 memory order of the same name by variant name, so
 reordering the enum cannot change the emitted ordering. `acquire`,
-`release` and `acq_rel` keep their own order instead of being raised to
-`seq_cst`; an ordering C11 forbids for an operation (a `release` load, an
+`release` and `acquire_release` keep their own order instead of being raised to
+`sequentially_consistent`; an ordering C11 forbids for an operation (a `release` load, an
 `acquire` store, a `release` compare-exchange failure) is already E763 and
-would fall back to `seq_cst`. E760 now also covers written types: a field,
-local or parameter typed `Cell(f32)` or `Cell(Point)` is rejected wherever
+would fall back to `sequentially_consistent`. E760 now also covers written types: a field,
+local or parameter typed `AtomicCell(f32)` or `AtomicCell(Point)` is rejected wherever
 the concrete cell type is formed (`atomic-cell-field-float.crk`,
-`atomic-cell-param-record.crk`); a generic `Cell(T)` waits for its
+`atomic-cell-param-record.crk`); a generic `AtomicCell(T)` waits for its
 argument. `tests/pass/atomic-orderings.crk` (in the four-backend corpus: `unsafe`
 runs on every backend) cross-compiles with `clang --target=aarch64-linux-gnu
 -O2 -fno-inline` and disassembles with `llvm-objdump -d` to `ldar`/`stlr`
-for the acquire load and release store, `ldaxr`/`stlxr` for the `acq_rel`
+for the acquire load and release store, `ldaxr`/`stlxr` for the `acquire_release`
 `wrapping_add` and `compare_exchange`, and `ldxrb`/`stlxrb` for the
 `release` swap on `armv8-a`; on `armv8.1-a` (LSE) the same calls are
 `ldaddal`, `casal` and `swplb`. `tests/test_atomics.py` checks these
@@ -496,7 +496,7 @@ there is no AArch64 sysroot on the build host.
 ## 10. Open questions, with a recommendation each
 
 1. **Floats in cells.** Recommended: not before a measured use;
-   `Cell(u64)` with `bits_of`/`from_bits` from the numerics design covers
+   `AtomicCell(u64)` with `bits_of`/`from_bits` from the numerics design covers
    it explicitly.
 2. **Wait/notify in `base:`.** Recommended: no. Blocking needs the OS or the
    host (futex, `memory.atomic.wait32` is not allowed on a browser main
@@ -507,5 +507,5 @@ there is no AArch64 sysroot on the build host.
    allowed; a cell is always rooted in a binding or allocation that the
    scope rules track.
 5. **Exposing acquire/release to safe code.** Recommended: no (A3) until a
-   measured safe multi-cell protocol shows that `seq_cst` costs matter; the
+   measured safe multi-cell protocol shows that `sequentially_consistent` costs matter; the
    change would only relax E763.

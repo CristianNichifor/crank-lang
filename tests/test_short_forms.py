@@ -149,12 +149,12 @@ fn pick(value: i32, seen: mut i32) -> Error!void {
     RETURN
 }
 fn keep(comptime T: Type, space: mut Buffer(T), value: T) -> Error!void {
-    try buffer_push(mut space, value)
+    try buffer.push(mut space, value)
     RETURN
 }
 fn all(value: i32, seen: mut i32) -> Error!void {
     mut heap = system_allocator()
-    mut items = try buffer_reserve(i32, mut heap, 1)
+    mut items = try buffer.reserve(i32, mut heap, 1)
     try keep(i32, mut items, value)
     try nothing()
     check(value, mut seen) catch |_| { fail Error.Negative }
@@ -205,8 +205,8 @@ export fn total(seed: i32, at: usize) -> i32 {
 """
 
     def test_a_test_with_try_ends_in_success_at_its_brace(self):
-        owner = ('import "base:drop"\nimport "base:mem"\n' "type File { data: ByteBuf }\nimpl drop.MustConsume for File {}\n"
-                 "fn open(size: usize) -> mem.Error!File { mut heap = system_allocator() return File { data: try bytebuf_with_capacity(mut heap, size) } }\nfn main() {}\n")
+        owner = ('import "base:cleanup"\nimport "base:mem"\n' "type File { data: ByteBuilder }\nimpl cleanup.MustConsume for File {}\n"
+                 "fn open(size: usize) -> mem.Error!File { mut heap = system_allocator() return File { data: try byte_builder_with_capacity(mut heap, size) } }\nfn main() {}\n")
         path = self.root / "main.crk"
         path.write_text(owner + 'test "leaks" {\n    let f = try open(3)\n    print(1)\n}\n')
         with self.assertRaises(Fault) as raised: checked(path)

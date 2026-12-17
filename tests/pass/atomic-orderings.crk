@@ -1,47 +1,47 @@
 import "base:atomic"
 
-// acquire, release and acq_rel are unsafe orderings (E763). An unsafe block
+// acquire, release and acquire_release are unsafe orderings (E763). An unsafe block
 // runs on every backend; only C interop is native only (E212).
 // Single-threaded, every ordering reads and writes the same values; the
 // instructions emitted natively differ (tests/test_atomics.py).
-fn publish(flag: ref atomic.Cell(u32), value: u32) {
+fn publish(flag: ref atomic.AtomicCell(u32), value: u32) {
     unsafe {
-        atomic.store(u32, flag, value, atomic.Order.release)
+        atomic.store(u32, flag, value, atomic.MemoryOrder.release)
     }
 }
 
-fn observe(flag: ref atomic.Cell(u32)) -> u32 {
+fn observe(flag: ref atomic.AtomicCell(u32)) -> u32 {
     unsafe {
-        return atomic.load(u32, flag, atomic.Order.acquire)
+        return atomic.load(u32, flag, atomic.MemoryOrder.acquire)
     }
 }
 
-fn bump(count: ref atomic.Cell(u64)) -> u64 {
+fn bump(count: ref atomic.AtomicCell(u64)) -> u64 {
     unsafe {
-        return atomic.wrapping_add(u64, count, 1, atomic.Order.acq_rel)
+        return atomic.wrapping_add(u64, count, 1, atomic.MemoryOrder.acquire_release)
     }
 }
 
-fn claim(owner: ref atomic.Cell(i32), expected: i32, desired: i32) -> bool {
+fn claim(owner: ref atomic.AtomicCell(i32), expected: i32, desired: i32) -> bool {
     unsafe {
-        return atomic.compare_exchange(i32, owner, expected, desired, atomic.Order.acq_rel, atomic.Order.acquire).swapped
+        return atomic.compare_exchange(i32, owner, expected, desired, atomic.MemoryOrder.acquire_release, atomic.MemoryOrder.acquire).swapped
     }
 }
 
 fn main() -> i32 {
     let flag = atomic.cell(u32, 0)
     publish(flag, 7)
-    assert_eq(observe(flag), 7)
+    assert_equal(observe(flag), 7)
     let count = atomic.cell(u64, 41)
-    assert_eq(bump(count), 41)
-    assert_eq(atomic.load(u64, count, atomic.Order.seq_cst), 42)
+    assert_equal(bump(count), 41)
+    assert_equal(atomic.load(u64, count, atomic.MemoryOrder.sequentially_consistent), 42)
     let owner = atomic.cell(i32, 0)
     assert(claim(owner, 0, 3))
     assert(!claim(owner, 0, 4))
     let slot = atomic.cell(u8, 1)
     unsafe {
-        assert_eq(atomic.swap(u8, slot, 2, atomic.Order.release), 1)
+        assert_equal(atomic.swap(u8, slot, 2, atomic.MemoryOrder.release), 1)
     }
-    assert_eq(atomic.load(i32, owner, atomic.Order.relaxed), 3)
+    assert_equal(atomic.load(i32, owner, atomic.MemoryOrder.relaxed), 3)
     return 0
 }
