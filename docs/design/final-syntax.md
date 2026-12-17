@@ -206,6 +206,9 @@ test "arena buffer" {
 
 ```crk
 import "base:cleanup"
+import "core:dir"
+import "core:fs"
+import "core:path"
 
 type Lock { id: u32 }
 
