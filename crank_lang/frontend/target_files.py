@@ -83,8 +83,21 @@ def other_files(path):
     return [file for name in TARGETS if name != own and (file := target_file(plain, name)).is_file()]
 
 
+# The core: modules whose runtime only native builds have: Wasm and WASI start no other program.
+NATIVE_ONLY_MODULES = {"process": "core:process"}  # file stem: import spelling
+
+
+def require_native_modules(checker, target):
+    """E209 for a Wasm build of a program that imports a module only native builds have."""
+    if target == "native": return
+    for module_name, token in (getattr(checker, "native_only_imports", None) or {}).items():
+        raise Fault("E209", f"{module_name} is not available on Wasm: it starts other programs, which Wasm and WASI cannot", token,
+                    "Build this program with --target native, or leave the module out of what the Wasm build imports.")
+
+
 def require_target(checker, target):
-    """Refuse to emit for a target that other files were selected for."""
+    """Refuse to emit for a target that other files were selected for, or that a module cannot run on."""
+    require_native_modules(checker, target)
     selected = getattr(checker, "target_files", None)
     if selected is None or selected[0] == target: return
     built, names = selected

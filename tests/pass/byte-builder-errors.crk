@@ -11,7 +11,7 @@ fn join(extra: usize) -> Failure!usize {
     try byte_builder.append_byte(mut out, 'd')
     try byte_builder.reserve(mut out, extra)
     // The builtins under them convert too.
-    try byte_builder_append_slice(mut out, "ef")
+    try byte_builder.append_slice(mut out, "ef")
     return byte_builder.into_bytes(move out).len
 }
 

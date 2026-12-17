@@ -109,13 +109,13 @@ fn drops(v: i32) -> i32 {
 fn open(fd: i32) -> OpenError!File {
     mut heap = system_allocator()
     if fd < 0 { fail OpenError.Missing }
-    let data = byte_builder_with_capacity(mut heap, 8) catch fail OpenError.Denied
+    let data = byte_builder.with_capacity(mut heap, 8) catch fail OpenError.Denied
     return File { data: move data, fd }
 }
 
 fn close(file: File) -> i32 {
     let File {data: data, fd: fd} = move file
-    return fd + byte_builder_len(data) as i32
+    return fd + byte_builder.len(data) as i32
 }
 
 fn consumed(fd: i32) -> i32 {

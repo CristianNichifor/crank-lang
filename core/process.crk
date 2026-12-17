@@ -1,0 +1,78 @@
+module core.process
+
+import "base:mem"
+import "core:byte_builder"
+import "core:host"
+
+// Child programs, behind the process right of the Host (permission `process`).
+// A Command holds the program and its arguments; run starts it, waits for it to
+// end and appends what it wrote to stdout and stderr to two builders of the
+// caller. Native only: on Wasm an import of this module is E209.
+pub error Error {
+    include mem.Error,
+    // No program of that name, also on the PATH of the host.
+    NotFound = "program not found",
+    // The host, or the token, refused to start it.
+    PermissionDenied = "permission denied",
+    // It could not be started, waited for or read.
+    Failed = "process failed",
+}
+
+// The program and its arguments, each ended by a zero byte as the host takes them.
+pub type Command {
+    private words: Buffer(u8)
+}
+
+// A command that runs program, found on the PATH when it names no folder.
+export fn command(space: mut Allocator, program: []u8) -> Error!Command {
+    mut words = try buffer.reserve(u8, mut space, program.len + 1)
+    mut made = Command { words: move words }
+    try add(mut made, program)
+    return move made
+}
+
+// Add one argument; a zero byte cannot be in one.
+export fn add(program: mut Command, argument: []u8) -> Error!void {
+    for byte in argument {
+        if byte == 0 { fail Error.Failed }
+        try buffer.push(mut program.words, byte)
+    }
+    try buffer.push(mut program.words, 0)
+}
+
+// Run the command to its end. What it writes to stdout is appended to output and
+// what it writes to stderr to errors. The result is its exit status, or 128 and the
+// number of the signal that ended it.
+export fn run(access: ref host.ProcessAccess, program: ref Command, output: mut ByteBuilder, errors: mut ByteBuilder) -> Error!i32 {
+    if !host.process_can_run(access) { fail Error.PermissionDenied }
+    mut handles = [8]u8 { repeat 0 }
+    let status = host_process_run(program.words, mut handles)
+    if status == -4 { fail Error.NotFound }
+    if status == -5 { fail Error.PermissionDenied }
+    if status < 0 { fail Error.Failed }
+    let out = word(handles, 0)
+    let err = word(handles, 4)
+    let read_out = drain(out, mut output)
+    let read_err = drain(err, mut errors)
+    let closed_out = host_process_close(out)
+    let closed_err = host_process_close(err)
+    try read_out
+    try read_err
+    return status
+}
+
+fn word(bytes: []u8, at: usize) -> i32 {
+    let value = (bytes[at] as u32) | ((bytes[at + 1] as u32) << 8) | ((bytes[at + 2] as u32) << 16) | ((bytes[at + 3] as u32) << 24)
+    return value as i32
+}
+
+// Append the rest of a captured output to into.
+fn drain(handle: i32, into: mut ByteBuilder) -> Error!void {
+    mut chunk = [4096]u8 { repeat 0 }
+    while true {
+        let count = host_process_read(handle, mut chunk)
+        if count < 0 { fail Error.Failed }
+        if count == 0 { return }
+        try byte_builder.append_slice(mut into, chunk[0..count as usize])
+    }
+}

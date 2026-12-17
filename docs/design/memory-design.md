@@ -28,7 +28,7 @@ without a citation is a decision or a plan, not a description of what exists.
 ### Providers and the system heap
 
 - `buffer`, `buffer.fill`, `buffer.reserve`, `clone`, `slab_reserve`,
-  `byte_builder_with_capacity`, `read_stdin` and `arena` name their allocator (D3), as do
+  `byte_builder.with_capacity`, `read_stdin` and `arena` name their allocator (D3), as do
   all library constructors; none falls back to the system heap. The system heap has process
   or Wasm-instance lifetime.
 - Native C calls `malloc` (`runtime/c/c_runtime.h:171`). Clang Wasm keeps a free list
@@ -125,7 +125,7 @@ the freestanding profile.**
 | Primitive | Collection | Reason |
 | --- | --- | --- |
 | `Allocator` (borrowed authority) | `base:` | A type and a calling rule; no storage of its own |
-| `buffer`, `buffer.fill`, `buffer.reserve`, `clone`, `slab_reserve`, `byte_builder_with_capacity` | `base:` | Work with any provider, including a fixed region |
+| `buffer`, `buffer.fill`, `buffer.reserve`, `clone`, `slab_reserve`, `byte_builder.with_capacity` | `base:` | Work with any provider, including a fixed region |
 | `Arena`, `arena_from_slice`, `arena_remaining`, `arena_reset` | `base:` | Fixed backing needs no heap (`docs/reference/fixed-regions.md:5`) |
 | `Buffer`, `ByteBuilder`, slices, `E!T`, `Slab`/`Id` when merged | `base:` | Storage shapes; their fresh storage comes from the authority passed in |
 | Pool, FixedBuffer | `base:pool`, `base:fixed_buffers` | Their storage comes from the allocator passed in |

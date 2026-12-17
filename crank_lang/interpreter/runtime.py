@@ -1356,6 +1356,12 @@ class Interpreter:
         if name == "arena_from_address":
             # The interpreter has no memory at a raw address.
             return Result(error="allocation failed")
+        if name in {"host_process_read", "host_process_close"}:
+            # The captured output of a child is an open file: read and closed as one (os_process.py).
+            name = {"host_process_read": "host_file_read", "host_process_close": "host_file_close"}[name]
+        if name == "host_process_run":
+            from crank_lang.interpreter import os_process
+            return os_process.run(bytes(self.expr(args[0])), self.expr(args[1].children[0]))
         if name == "host_path_open":
             from crank_lang.interpreter import os_dirs
             return os_dirs.open_path(bytes(self.expr(args[0])), self.expr(args[1]) != 0)
@@ -1477,7 +1483,7 @@ class Interpreter:
         if name == "__time_sleep_ns":
             self.sleep_ns(self.expr(args[0]))
             return None
-        if name == "byte_builder_with_capacity_in":
+        if name == "byte_builder.with_capacity_in":
             arena = self.ref(args[0].children[0]).get()
             if arena.released: raise ValueError("Released arena")
             capacity = self.expr(args[1])
@@ -1496,7 +1502,7 @@ class Interpreter:
             self.live += 1
             self.transfer(buffer, self.resource_scopes[-1])
             return Result(buffer)
-        if name == "byte_builder_with_capacity":
+        if name == "byte_builder.with_capacity":
             capacity = self.expr(args[0])
             if capacity > 64 * 1024 * 1024 or not self.heap_fits(capacity):
                 return Result(error="allocation failed")
@@ -1509,20 +1515,20 @@ class Interpreter:
                 self.live += 1
                 self.heap_take(result.value, capacity)
             return result
-        if name in {"byte_builder_reserve", "byte_builder_append_slice", "byte_builder_clear"}:
+        if name in {"byte_builder.reserve", "byte_builder.append_slice", "byte_builder.clear"}:
             destination = self.ref(args[0].children[0]).get()
-            if name == "byte_builder_clear":
+            if name == "byte_builder.clear":
                 destination.prefix_length = 0
                 return None
             operand = self.expr(args[1])
-            if name == "byte_builder_reserve":
+            if name == "byte_builder.reserve":
                 return self.extend_byte_builder(destination, operand)
             source = view_of(operand)
             return self.extend_byte_builder(destination, len(source), source)
-        if name in {"byte_builder_len", "byte_builder_capacity"}:
+        if name in {"byte_builder.len", "byte_builder.capacity"}:
             source = self.expr(args[0])
-            return len(source) if name == "byte_builder_len" else len(source.data)
-        if name == "byte_builder_into_bytes":
+            return len(source) if name == "byte_builder.len" else len(source.data)
+        if name == "byte_builder.into_bytes":
             source = self.expr(args[0])
             length = len(source)
             if length or source.arena is not None:

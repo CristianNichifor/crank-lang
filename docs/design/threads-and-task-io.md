@@ -1,0 +1,415 @@
+# Threads, Wasm threads and I/O inside tasks (design)
+
+Status: design only, 2026-12-17. Phase B of the [roadmap](../../ROADMAP.md) asks for
+"threads beyond `task.parallel`, with a written decision and plan for Wasm threads; file
+and network I/O inside tasks". This note is that plan. Nothing here is built unless a
+"Today" paragraph says so with a file.
+
+It extends [Concurrency](concurrency-design.md) (strategies A, B and C, slices C1 to C8),
+[Shared atomic cells](shared-atomics-design.md), [Parts of one slice](parallel-parts-design.md)
+and section 4 of [Core depth](core-depth-design.md), which parked Wasm threads. Where this
+note and section 4 of core depth differ, this note replaces it: Wasm threads get a plan
+and a build order now, built behind the native slices.
+
+Evidence labels: **cited** is a file in this tree; **proposal** is this note's decision;
+**unverified** is the state of outside standards and engines from memory, to be checked
+at the entry of the slice that depends on it. No benchmark was run for this note.
+
+The language rules apply throughout: words over sigils, qualified calls
+(`task.join`, `fs.read`), explicit allocators and capabilities, and no backward
+compatibility: an old form is deleted when its replacement lands.
+
+## 1. Threads beyond `task.parallel`
+
+### 1.1 What exists today (cited)
+
+- **Structured tasks** (SPEC.md "Structured tasks (slice C1)"). `try task_scope tasks =
+  task.scope(executor, policy) { ... }`, `try spawn tasks, f(args)`,
+  `task.join(move handle)`. A scope joins every task at its closing brace; `return`,
+  `break` and `continue` cannot leave it (E307). `crank_lang/frontend/task_forms.py`
+  rewrites the forms before checking, so no backend has a task node.
+- **Executors.** `task.sequential()` runs each task at its spawn. `task.parallel(host)`
+  borrows the `Host`, uses the permission `threads`, and in a native build with
+  `--threads N` runs consecutive spawns on up to N threads; in every other build it is
+  `task.sequential()`. The pool is pthreads in `runtime/c/c_runtime.h`
+  (`uni_pool_worker`), so Windows has no threaded build yet.
+- **Which tasks run beside others.** Only a task whose every effect the compiler knows
+  and no other task can see: computation and storage from the system heap or a lent
+  allocator. A task that may print, use the host, open an arena of its own, call a
+  function only the running program knows, or fail under `fail_fast` runs on the
+  caller at its spawn. So the parallel result is the sequential result by construction.
+  `crank effects FILE` lists each spawn with the reason.
+- **What may cross a spawn** (SPEC.md "What tasks may share",
+  `crank_lang/semantics/task_loans.py`): copies, `move` of an owner, `ref` lends
+  (frozen for everyone, E172 on change), `mut` lends (exclusive), host tokens with a
+  position (exclusive even by `ref`), `DirectoryAccess` and `AnywhereAccess`
+  (`pub(package) trait Shareable` in `core/host.crk`), and `ref atomic.AtomicCell(T)`
+  (shared, each access atomic). C pointers, `CFn`, `with` context values and views
+  of temporaries are E304; a task that can reach an `extern "C"` function is E305.
+- **Cancellation and deadlines** (SPEC.md "Cancellation tokens (slice C2)", "Clocks and
+  deadlines"): `task.Cancel` tokens, `try task.check(cancel)`, `task.Policy.fail_fast`
+  and `join_all`, `time.cancel_after(scope, clock, span)`. A deadline is seen only at
+  a spawn or a `task.check`; nothing interrupts a host call.
+- **`base:atomic`** (`base/atomic.crk`): `AtomicCell(T)` with load, store, swap,
+  compare-exchange and add; natively `__atomic_*` builtins, on Wasm the plain body
+  because no Wasm memory is shared.
+- **Missing.** Tasks that do I/O never run on a thread; the number of tasks at a scope is
+  fixed in the source (`spawn` in a loop is E309, parallel-parts B); there is no channel;
+  no Wasm build has a second thread; there is no Windows pool.
+
+### 1.2 Proposed thread model (proposal)
+
+**T-1. Every thread belongs to a task scope.** The language gets no `thread.start`, no
+detached thread and no thread handle. A thread is something an executor uses to run tasks
+of a scope, and every scope joins its tasks before its closing brace. A long-lived worker,
+such as the accept loop of a server, is a task of a scope in `main` that lives as long as
+`main`. Reason: a detached thread outlives the loans the checker reasons about, and the
+data-race argument of section 1.3 needs every loan to end at a join.
+
+**T-2. The executor is the only way to threads, and it is a capability.** `task.parallel(host)`
+stays the one executor that uses threads; a library that takes `executor: task.Executor`
+can use threads only if its caller handed it a parallel one. The build flag
+`--threads N` stays the upper bound for the program, because it is a deployment fact
+(cores of the target, memory per stack), not a property of the source. Question 1 asks
+whether the program may also lower it.
+
+**T-3. A task may run beside others when its effects go only through what it holds alone.**
+Today any host effect keeps a task on the caller. The new rule: a task runs beside others
+when every effect it has goes through a capability that was moved to it or lent `mut` to
+it, or through a `Shareable` capability whose operations do not depend on order (opening
+a path under a `DirectoryAccess`). Writing to a `mut host.FileAccess` that no other task
+holds cannot be seen by another task of the program, so the program result is still the
+sequential result. The shared standard streams stay as today: a task that writes to
+`host.stdout` through `print` runs on the caller. A task that wants to report text
+builds it in a lent `mut` byte builder and the caller prints it after the join, in spawn
+order. Outside observers (another process watching two files) may see the writes of two
+tasks in any order in time; the final content of each file is the sequential one.
+
+**T-4. Explicit allocators per thread.** There is still no thread-local or task-local
+default allocator. A task allocates in what it is given: an arena lent `mut` to it alone,
+or the system heap, which is thread-safe (cited: SPEC.md). Opening an arena inside a task
+stops keeping the task on the caller once the arena slot table takes a lock on create and
+destroy (concurrency-design 5.2); the arena itself is then owned by that task and needs no
+lock. Pool bookkeeping stays on the caller's frame (built C4).
+
+**T-5. What may cross threads, in words.** The rules of SPEC.md "What tasks may share"
+already are the Send and Sync of other languages. They get names that read as words and
+one public place, `base:task`:
+
+| Property | Meaning | Who has it |
+| --- | --- | --- |
+| `task.Givable` | a value of the type may be moved or copied into a task | every type whose fields all are, except C pointers, `CFn`, `with` context values and views of temporaries |
+| `task.Shareable` | several tasks may hold a `ref` to it at once and use every operation that takes `ref` | plain data under `ref` (read-only), `atomic.AtomicCell(T)`, `DirectoryAccess`, `AnywhereAccess`, constants |
+
+Both are derived by the compiler from the fields; nobody writes `impl task.Givable`.
+Only `unsafe` code in a `vendor:` or `core:` module may declare one for a record that
+wraps a C pointer, with the reason in a comment (the unsafe-model rules apply). The
+`pub(package) trait Shareable` of `core/host.crk` moves to `base:task` and the copy in
+`core:host` is deleted. Diagnostics keep their numbers (E172, E304) and name the property
+that is missing: "`Parser` is not task.Givable: field `source` is a C pointer".
+Recommended name choice is question 2.
+
+**T-6. Calling C from a task.** E305 stays until a declaration says the C function may run
+on several threads. The interop design adds one word on the `extern "C"` declaration for
+it (question 3). `unsafe` is not required, because the C side is already trusted for
+memory safety by the import itself; the word is the author's promise about threads.
+
+**T-7. Tasks in a loop and channels are separate designs.** `spawn` in a loop is
+parallel-parts B; channels are the `core:sync` slice with the constraints already recorded
+in concurrency-design section 10 (distinct owner ends, explicit capacity and arena, no
+`select`, a blocked send or receive is a checked error under the sequential executor).
+This note only fixes that both obey T-1 to T-5.
+
+### 1.3 Why there are no data races (argument)
+
+A data race is two accesses to one memory location from two threads, at least one a write,
+not ordered by happens-before, and not both atomic. Every location a task can reach falls
+in exactly one of these cases:
+
+1. **Owned by the task.** It was moved in, or allocated by the task. The spawner gave up
+   the owner at `move` (use after move is an error), so no other thread names it until
+   the join hands the result back.
+2. **Lent `ref`.** Every holder, the spawner included, may only read until the loan ends;
+   a write or move is E172. Reads do not race with reads.
+3. **Lent `mut`.** Exclusive: any use by another holder is E172. Disjoint places
+   (`pair.left` and `pair.right`, constant indices, `views.split_mut`) are different
+   locations, proved apart by the checker.
+4. **An atomic cell.** Every operation of `base:atomic` is one atomic instruction, so
+   concurrent accesses are atomic by definition. Weaker orderings than sequentially
+   consistent need `unsafe` (E763).
+5. **Allocator state.** An arena is reached by one task only (rule of SPEC.md "An arena
+   has no lock"); the system heap and the runtime counters (`live_allocations`, identity
+   tokens, arena slot table) are locked or atomic in builds that link the pool.
+6. **Host state behind a token.** A token with a position is exclusive (case 3); a
+   `Shareable` token has no position and its operations are host calls that the host
+   serialises.
+7. **Constants.** Never written.
+
+Loans end only at a join that surely runs, and the pool completes a task with a release
+store that the joiner reads with an acquire load, so every write of a task happens-before
+every use after its join. Calls the source does not show (trait methods, closures,
+generic functions, `Cleanup` bodies) are classified after specialisation, and a call
+through a function value only the running program knows keeps the task on the caller.
+What remains outside the argument is exactly what is marked: `unsafe` blocks and
+C functions declared safe for threads (T-6). Two independent checks back the argument:
+the interpreter's dynamic lend oracle on every task fixture (concurrency-design P16) and
+ThreadSanitizer on every native threaded fixture (shared-atomics-design section 6).
+
+## 2. Wasm threads
+
+### 2.1 Outside state (unverified; check at slice W1 entry)
+
+- The **threads proposal** gives shared linear memory (a `shared` flag on the memory
+  limits), atomic loads, stores and read-modify-write instructions (the `0xFE` prefix),
+  `memory.atomic.wait32`, `wait64` and `notify`, and `atomic.fence`. It is finished
+  and shipped in every major engine. Wasm itself has no way to start a thread; the host
+  instantiates the same module again on the same memory.
+- **Browsers** (Chrome, Firefox, Safari) give shared memory only to pages that are
+  cross-origin isolated (`Cross-Origin-Opener-Policy` and `Cross-Origin-Embedder-Policy`
+  headers), and threads are Web Workers. The main thread of a page may not block in
+  `memory.atomic.wait32`.
+- **Node** has shared memory, `Atomics` and `worker_threads`; `node:wasi` has no
+  wasi-threads.
+- **Wasmtime** runs the threads proposal and wasi-threads behind options
+  (`-W threads=y -S threads=y`).
+- **wasi-threads** (one import, `wasi.thread-spawn`, and an export
+  `wasi_thread_start`) is legacy for WASI preview 1. Its successor is the
+  shared-everything-threads proposal for the component model, still early. **WASI 0.2**
+  has no threads.
+
+### 2.2 Decision (proposal)
+
+Build Wasm threads, after the native slices, in a shape that does not bet on an unstable
+standard: the module asks its host to start a worker through one import, the same import
+in two spellings.
+
+- `--wasi` builds import `wasi.thread-spawn` and export `wasi_thread_start`, which
+  Wasmtime runs today.
+- Builds for the plain host contract (HOST-ABI.md, `env` imports) import
+  `env.start_worker(start, argument) -> i32`, which the JavaScript glue in
+  HOST-ABI.md "JavaScript integration" implements with a Web Worker or a Node worker.
+- When a stable WASI threads design ships, it becomes a third spelling and the legacy
+  one is deleted (no backward compatibility).
+
+This keeps decision D4-5 of concurrency-design (thread creation by host import) and
+replaces question 1 of core-depth section 4 ("keep Wasm sequential until WASI threading
+is stable"): sequential stays the default, threads become an opt-in build.
+
+### 2.3 How each backend emits it (proposal)
+
+A Wasm build has threads only with `--threads N`; without it the module is
+byte-for-byte what it is today (no shared flag, no atomic opcodes, no new import).
+
+**Clang Wasm.** Compile with `-matomics -mbulk-memory` and link with
+`--shared-memory --import-memory --max-memory=` derived from `--memory-limit`. The
+C runtime's pool (`runtime/c/c_runtime.h`) gets a Wasm branch: instead of
+`pthread_create` it calls the start import; instead of a condition variable it waits
+with `__builtin_wasm_memory_atomic_wait32` and wakes with `notify`. `base:atomic`
+drops the `__wasm__` plain body in threaded builds and uses the `__atomic_*` builtins,
+which Clang lowers to Wasm atomics (sequentially consistent only, a valid refinement).
+Each worker instance gets its own shadow stack, carved from the pool's stack region by
+the start entry, which sets the `__stack_pointer` global of that instance; globals are
+per instance, so no TLS area is needed for it. The system allocator takes a lock (a
+compare-exchange on a word, waiting with `wait32`). The no-reentry guard of HOST-ABI.md
+becomes per instance.
+
+**Direct Wasm.** The encoder writes the shared flag on an imported memory and the atomic
+opcodes for `base:atomic` and the pool. The pool is the same algorithm as the C one,
+written once in the shared IR runtime support so both Wasm backends agree.
+`crank_lang/backends/direct_wasm/wasm_allocator.py` gets a lock around its free list, and
+the start entry sets the per-instance stack pointer global. This is the largest item and
+comes last (slice W3).
+
+**Browser main thread.** A threaded module may wait, so its entry must not run on the
+page's main thread. The JavaScript glue runs the module's entry in a worker and forwards
+the result; calling a threaded export on the main thread fails with a host error naming
+the rule, not a hang.
+
+### 2.4 Fallback when the host has no threads (proposal)
+
+The program never chooses between two code paths. `task.parallel(host)` already means
+"up to N threads"; on a host without threads it means one.
+
+- A non-threaded build (no `--threads`) runs every task on the caller, as today.
+- A threaded build whose start import reports that it cannot start a worker (returns a
+  negative number: no cross-origin isolation, `node:wasi`, a host without the option)
+  runs that task on the caller. The pool already runs a task on the caller when its
+  queue is full (concurrency-design question 8), so this is the same path, not a new
+  one.
+- A host that cannot instantiate shared memory at all refuses the module at load time
+  with the engine's own error. The host contract says so; HOST-ABI.md gets a line that
+  a threaded module needs a host with shared memory, and the non-threaded build of the
+  same source is the fallback for such hosts.
+
+Results are identical in every case because of T-3 and the built C4 rule: tasks that
+run beside others have no effect another task can see, so the result does not depend on
+how many threads ran them.
+
+### 2.5 Deterministic tests on four backends (proposal)
+
+- Every task fixture runs on the interpreter, native, Clang Wasm and Direct Wasm and
+  compares result, output bytes and `live_allocations()`, as today.
+- Threaded fixtures run twice on each compiled backend: without `--threads` and with
+  `--threads 4`; both must print the same bytes. The Wasm threaded runs use Wasmtime
+  with the threads options for `--wasi` and Node workers for the `env` host, both
+  available on Linux, macOS and Windows runners.
+- The interpreter runs threaded fixtures with a seeded permutation of ready tasks at
+  each join point; the seed is printed on failure so the run can be repeated.
+- A stress fixture for each Wasm allocator lock runs 200 times in the nightly lane, not
+  in the pull-request lane, to keep CI time flat. ThreadSanitizer covers native only;
+  for Wasm the 200-run stress and the interpreter oracle stand in for it.
+- A test asserts that a module built without `--threads` has no shared flag, no atomic
+  opcode and an unchanged import section, so the zero-cost claim is checked.
+
+## 3. File and network I/O inside tasks
+
+### 3.1 Today (cited)
+
+`core:host` tokens carry the authority: `Stream`, `FileAccess` (with a position),
+`DirectoryAccess` and `AnywhereAccess` (no position, `Shareable`). `core:fs` and
+`core:io` calls are blocking host calls (`fs.read(file: mut host.FileAccess, into: mut
+[]u8) -> Error!usize`). A token with a position is exclusive in a task (E172 even by
+`ref`). A task that uses the host runs on the caller. There is no `core:net`; it is
+phase C library breadth.
+
+### 3.2 Two ways to wait (proposal)
+
+**Blocking host calls on pool threads (first).** Under T-3 a task that holds its file
+alone runs on a pool thread and blocks that thread in the host call. Nothing yields; the
+other threads keep running. This needs no compiler transform, works the same natively
+and on threaded Wasm, and covers the common case: read or write a handful of files in
+parallel. Its limit is concurrency-design P11: a blocked worker is not replaced, so N
+blocking tasks stop N workers. That is acceptable for files (bounded by the number of
+tasks the source spawns) and not for thousands of network connections.
+
+**Suspension (later, strategy C).** For many waits on few threads a task must give its
+thread back. Concurrency-design 5.3 already chose the portable mechanism: an inferred
+`suspends` effect, functions that reach a suspending primitive are compiled to state
+machines, their frames live in an arena passed to the executor, and calls to them are
+error-valued (`allocation failed` at the `try`). This note adds how a wait reaches the
+host:
+
+- A suspending primitive (`net.read`, `net.accept`, `time.sleep_until`) asks the
+  host for a readiness handle, saves the frame and returns to the executor's loop.
+- The executor's loop asks the host which handles are ready and resumes their tasks in
+  spawn order among the ready ones (deterministic tie order).
+- Natively the loop is `epoll` on Linux, `kqueue` on macOS and the BSDs, and an I/O
+  completion port on Windows. Under WASI 0.2 it is `wasi:io/poll` `poll` over a list
+  of pollables. On the plain `env` host it is one new import with the same shape.
+
+No `async` keyword and no `await` sigil: the effect is inferred and shows in
+`crank effects`, and the capability argument (`net.Connection`, an executor that can
+suspend) shows it in the signature.
+
+### 3.3 Capability flow into tasks (proposal)
+
+A task sees only its arguments (no inheritance, concurrency-design section 3). So:
+
+- To give a task one file, move or lend `mut` its `host.FileAccess`.
+- To let many tasks open files beneath one directory, lend `ref` the
+  `host.DirectoryAccess` (`Shareable`); each task opens its own `FileAccess`, which it
+  then owns.
+- `core:net` (phase C) follows the same split: `net.Connector` (may open connections to
+  the addresses it allows) and `net.Listener` are `Shareable` and have no position; a
+  `net.Connection` is a stream with a position and is moved to exactly one task. Each
+  comes from the `Host` and needs the permission `network`.
+- To give a task less, pass less: `fs.read_only(files)`, `net.only_to(connector,
+  address)`. Attenuation is a value operation; no task can widen what it got.
+
+### 3.4 Cancelling I/O that is in flight (proposal)
+
+Concurrency-design question 2 decided the shape: a derived capability, not an extra
+parameter on every call. `let files = try fs.cancellable(files, cancel)` returns a
+`DirectoryAccess` (and `net.cancellable` a `Connector`) whose operations stop when the
+token is cancelled or its deadline passes, and fail at their own `try` with
+`io.Error.Cancelled` or `io.Error.DeadlineExceeded`.
+
+- **Native, blocking.** The derived capability owns a wake descriptor polled together
+  with the file or socket: `eventfd` on Linux, an `EVFILT_USER` event on macOS and the
+  BSDs, `CancelIoEx` with an event on Windows. Cancelling the scope writes to it. Regular
+  files on Linux do not block in `poll`, so a file read is cancelled between host calls,
+  not inside one; the reference text says so. Obtaining the descriptor can fail, so
+  `fs.cancellable` is error-valued.
+- **Suspension.** The executor drops the task's readiness handle and resumes it with the
+  error; no descriptor is needed.
+- **WASI 0.2.** Poll the I/O pollable together with a `wasi:clocks/monotonic-clock`
+  pollable for the deadline. Plain cancellation without a deadline is seen at the next
+  resume.
+- **Partial work.** A write that was cancelled after some bytes went out reports how many
+  in the error payload (question 5), so no caller loses data silently.
+
+### 3.5 Relation to WASI 0.2 (proposal)
+
+WASI 0.2 output is a phase D item. I/O inside tasks needs `wasi:io/streams`,
+`wasi:io/poll`, `wasi:filesystem` and `wasi:sockets`. Preview 1, which `--wasi`
+emits today, has files and `poll_oneoff` but no socket that can connect. So:
+
+- File I/O in tasks lands on preview 1 first (blocking, on threads where the host has
+  them), then moves to WASI 0.2 with the phase D slice; the preview 1 path is deleted
+  then.
+- Network I/O on Wasm is WASI 0.2 only. A preview 1 build of a program that uses
+  `core:net` is a compile error that names the target, never a stub that fails at run
+  time.
+- WASI 0.3 adds component-model async (`future`, `stream`) (unverified). When it is
+  stable, the suspension loop of 3.2 maps a suspending primitive to a component async
+  call instead of a pollable; the source does not change.
+
+## 4. Build order
+
+Each slice ships with differential fixtures on the interpreter, native, Clang Wasm and
+Direct Wasm, rejection fixtures for its diagnostics, the count gate on existing benchmarks
+(artifacts of programs that do not use the slice stay byte-identical), and runs in CI on
+Linux, macOS and Windows. Where a slice is native only, the Wasm backends prove the
+sequential result of the same fixture.
+
+| Slice | Scope | Exit |
+| --- | --- | --- |
+| T1 | Windows pool: a Win32 thread branch in `runtime/c/c_runtime.h` beside pthreads | every threaded fixture passes with `--threads 4` on the Windows runner; Linux and macOS unchanged |
+| T2 | Words for what may cross: `task.Givable` and `task.Shareable` in `base:task`, derived from fields; `core:host`'s `Shareable` deleted; diagnostics name the missing property | rejection fixtures for each row of the table in 1.2 name the property; no change in emitted code |
+| T3 | Tasks with exclusive host tokens run beside others (T-3); arena opening inside a task (slot table lock) | a fixture writes N files from N tasks on threads natively, same bytes as the sequential run on all four backends; `crank effects` shows the new reasons; TSan clean |
+| T4 | Cancellable blocking file I/O: `fs.cancellable`, wake descriptors on three OSes | a read blocked on a pipe ends with `task cancelled` within the documented bound on Linux, macOS and Windows; no descriptor leaks; Wasm fixtures show the error at the next call |
+| W1 | Clang Wasm threads: `--threads N` for `--wasi` (wasi-threads under Wasmtime) and the `env` host (Node workers), fallback to the caller | threaded and non-threaded runs print the same bytes on Linux, macOS and Windows; module without `--threads` unchanged; 200-run allocator stress in the nightly lane |
+| W2 | Browser host: entry in a worker, cross-origin isolation documented in HOST-ABI.md | the JavaScript glue test runs a threaded fixture in a headless browser, or is listed as not covered with the reason |
+| W3 | Direct Wasm threads: shared flag, atomic opcodes, locked free list, per-instance stack pointer | same fixtures as W1 on Direct Wasm; count gate on single-threaded Direct Wasm unchanged |
+| N1 | `core:net` with blocking sockets natively and on WASI 0.2 (needs the phase D WASI 0.2 slice); `net.cancellable` | an echo fixture with one listener task and several connection tasks gives the same transcript on native and WASI 0.2; preview 1 refuses `core:net` at compile time |
+| S1 | Suspension (concurrency-design C7) with the host readiness loop: `epoll`, `kqueue`, completion ports, `wasi:io/poll` | 10,000 suspended connections on one thread on four backends; functions without the effect emit identical bodies |
+| S2 | `core:sync` channels under the recorded constraints | fixtures with one sender and one receiver give the same result under both executors |
+
+Order and dependencies: T1 to T4 need nothing new from outside and come first. W1 needs
+T3 only for its I/O fixtures. N1 waits for the phase D WASI 0.2 slice and the phase C
+`core:net` API review. S1 comes after N1, because suspension without a network has no
+user. W3 and S2 can move if a benchmark or program asks for them earlier.
+
+## 5. Open questions, each with a recommendation
+
+1. **May the program choose its thread count, or only the build?** *Recommended: only the
+   build (`--threads N`) for now.* The program cannot know the deployment's cores, and a
+   second knob invites two sources of truth. Reopen if a library needs fewer threads than
+   the build gives, with `task.parallel(host, at_most: n)` as the form.
+2. **Names for the two properties.** `Givable` and `Shareable` read as plain English and
+   say what the checker asks: may I give it to a task, may tasks share it. Rejected:
+   `Send` and `Sync` (jargon from another language, and `Sync` says nothing about
+   sharing), `ThreadSafe` (too vague, it hides which of the two is meant). *Recommended:
+   `task.Givable` and `task.Shareable`.*
+3. **The word that marks a C function safe on several threads.** *Recommended:
+   `threadsafe` placed where the interop design puts declaration words, for example
+   `extern "C" threadsafe fn crc32(...)`*, decided with the interop slice that first needs
+   it, so the syntax matches the other declaration words.
+4. **Wasm threads now or after WASI threads are stable?** *Recommended: build W1 after
+   T1 to T4, in the host-import shape of 2.2.* The shape survives a change of the WASI
+   standard because only the import's spelling changes, and the sequential fallback keeps
+   every host working.
+5. **What does a cancelled partial write report?** *Recommended: `io.Error.Cancelled`
+   carries the number of bytes written*, so a caller can resume or roll back; an error
+   without it would lose data silently.
+6. **Should blocking I/O tasks get their own threads beyond `--threads`?**
+   *Recommended: no, not before a measurement.* Start with one pool (P11 as today);
+   if a fixture with more blocking tasks than threads shows compute starved, add a
+   separate bounded pool for tasks the compiler marks as blocking, chosen by the build.
+7. **Order of tasks that finish together in the suspension loop.** *Recommended: resume
+   ready tasks in spawn order*, so traces and the interpreter's seeded runs are
+   reproducible; a fair rotation is only needed if a measured starvation case appears.
+8. **Does a threaded Wasm module refuse to load on a host without shared memory, or
+   carry a sequential copy?** *Recommended: refuse to load, and ship the non-threaded
+   build as the fallback artifact.* Two copies in one module double code size for a
+   case the deployer already knows about.

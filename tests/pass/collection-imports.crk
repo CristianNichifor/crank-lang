@@ -10,10 +10,10 @@ type Named { label: text.Text, id: i32 }
 
 fn label(a: u8, b: u8) -> text.Error!text.Text {
     mut heap = system_allocator()
-    mut out = try bytes.with_capacity(mut heap, 2)
+    mut out = try bytes.new(mut heap)
     try bytes.append_byte(mut out, a)
     try bytes.append_byte(mut out, b)
-    return try text.from_bytes(bytes.into_bytes(move out))
+    return try text.from_bytes(byte_builder.into_bytes(move out))
 }
 fn total(values: []i32) -> i32 {
     mut sum = 0

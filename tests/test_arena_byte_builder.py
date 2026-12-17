@@ -111,12 +111,12 @@ class ArenaByteBuilderTests(unittest.TestCase):
                 assert_equal(arena_remaining(mut space),48)
                 mut other=try arena(mut heap, 128)
                 try byte_builder.reserve(mut builder,1)
-                assert_equal(byte_builder_capacity(builder),25)
-                assert_equal(byte_builder_len(builder),24)
+                assert_equal(byte_builder.capacity(builder),25)
+                assert_equal(byte_builder.len(builder),24)
                 assert_equal(arena_remaining(mut space),0)
                 assert_equal(arena_remaining(mut other),128)
                 assert_equal(byte_builder.reserve(mut builder,2),oom())
-                assert_equal(byte_builder_capacity(builder),25)
+                assert_equal(byte_builder.capacity(builder),25)
                 let bytes=byte_builder.into_bytes(move builder)
                 assert_equal(bytes.len,24)
                 let answer=bytes[23] as i32
@@ -132,8 +132,8 @@ class ArenaByteBuilderTests(unittest.TestCase):
             error Error { include mem.ArenaError, include mem.Error }
             fn oom()->Error!void {fail Error.OutOfMemory}
             fn attempt(space:mut Arena)->Error!void {
-                let builder=try byte_builder_with_capacity(mut space,0)
-                assert_equal(byte_builder_capacity(builder),0)
+                let builder=try byte_builder.with_capacity(mut space,0)
+                assert_equal(byte_builder.capacity(builder),0)
                 return
             }
             fn work()->Error!i32 {
@@ -149,11 +149,11 @@ class ArenaByteBuilderTests(unittest.TestCase):
 
     def test_local_escape_reset_and_deferred_uses_remain_rejected(self):
         for source in [
-            'import "base:mem"\nerror Error { include mem.ArenaError, include mem.Error }\nfn leak()->Error!ByteBuilder { mut heap = system_allocator() mut a=try arena(mut heap, 32) return try byte_builder_with_capacity(mut a,0)}',
-            'import "base:mem"\nerror Error { include mem.ArenaError, include mem.Error }\nfn leak()->Error!Buffer(u8) { mut heap = system_allocator() mut a=try arena(mut heap, 32) let b=try byte_builder_with_capacity(mut a,0) return byte_builder_into_bytes(move b)}',
-            'import "base:mem"\nerror Error { include mem.ArenaError, include mem.Error }\nfn main()->Error!void { mut heap = system_allocator() mut a=try arena(mut heap, 32) let b=try byte_builder_with_capacity(mut a,0) arena_reset(mut a) print(byte_builder_len(b)) return}',
-            'import "base:mem"\nerror Error { include mem.ArenaError, include mem.Error }\nfn main()->Error!void { mut heap = system_allocator() mut a=try arena(mut heap, 32) let b=try byte_builder_with_capacity(mut a,0) defer print(byte_builder_len(b)) return}',
-            'import "base:mem"\nerror Error { include mem.ArenaError, include mem.Error }\nfn make(a:mut Arena)->Error!ByteBuilder{return try byte_builder_with_capacity(mut a,0)} fn main()->Error!void { mut heap = system_allocator() mut a=try arena(mut heap, 32) if byte_builder_len(try make(mut a))==0 {arena_reset(mut a)} return}',
+            'import "base:mem"\nerror Error { include mem.ArenaError, include mem.Error }\nfn leak()->Error!ByteBuilder { mut heap = system_allocator() mut a=try arena(mut heap, 32) return try byte_builder.with_capacity(mut a,0)}',
+            'import "base:mem"\nerror Error { include mem.ArenaError, include mem.Error }\nfn leak()->Error!Buffer(u8) { mut heap = system_allocator() mut a=try arena(mut heap, 32) let b=try byte_builder.with_capacity(mut a,0) return byte_builder.into_bytes(move b)}',
+            'import "base:mem"\nerror Error { include mem.ArenaError, include mem.Error }\nfn main()->Error!void { mut heap = system_allocator() mut a=try arena(mut heap, 32) let b=try byte_builder.with_capacity(mut a,0) arena_reset(mut a) print(byte_builder.len(b)) return}',
+            'import "base:mem"\nerror Error { include mem.ArenaError, include mem.Error }\nfn main()->Error!void { mut heap = system_allocator() mut a=try arena(mut heap, 32) let b=try byte_builder.with_capacity(mut a,0) defer print(byte_builder.len(b)) return}',
+            'import "base:mem"\nerror Error { include mem.ArenaError, include mem.Error }\nfn make(a:mut Arena)->Error!ByteBuilder{return try byte_builder.with_capacity(mut a,0)} fn main()->Error!void { mut heap = system_allocator() mut a=try arena(mut heap, 32) if byte_builder.len(try make(mut a))==0 {arena_reset(mut a)} return}',
         ]:
             with self.subTest(source=source): self.reject(source)
 

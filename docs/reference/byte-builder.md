@@ -15,7 +15,7 @@ Import operations from [core.byte_builder](../../core/byte_builder.crk):
 | `into_bytes(move buf) -> Buffer(u8)` | Consume the builder without a fallible shrink or copy. |
 | `len(mut buf)`, `capacity(mut buf)` | Read observations using the existing mutable-parameter ABI. |
 
-Raw `byte_builder_len(value)` and `byte_builder_capacity(value)` are non-consuming read-only observations, also usable on supported scoped aliases and temporaries. ByteBuilder has no public fields, indexing, direct views, printing or equality. It is not admitted as a generic Type argument or Buffer element in this slice. Ordinary aggregate fields, error results and moves retain the existing typed owner cleanup rules. Freestanding builds reject it; public export ABI remains scalar-only.
+Raw `byte_builder.len(value)` and `byte_builder.capacity(value)` are non-consuming read-only observations, also usable on supported scoped aliases and temporaries. ByteBuilder has no public fields, indexing, direct views, printing or equality. It is not admitted as a generic Type argument or Buffer element in this slice. Ordinary aggregate fields, error results and moves retain the existing typed owner cleanup rules. Freestanding builds reject it; public export ABI remains scalar-only.
 
 ## Growth and failure
 
