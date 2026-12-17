@@ -1,6 +1,6 @@
 """MustConsume (cleanup slice S1): E331 is a frontend check that emits no code.
 
-Host handles (core.host File and DirCap) are covered by the host-file-* and host-dir-* fixtures."""
+Host handles (core.host File and DirectoryAccess) are covered by the host-file-* and host-dir-* fixtures."""
 from pathlib import Path
 import resource
 import shutil
@@ -14,7 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from crank_lang.frontend.frontend import Fault
 
 ROOT = Path(__file__).resolve().parents[1]
-MARKER = "impl drop.MustConsume for File {}\n"
+MARKER = "impl cleanup.MustConsume for File {}\n"
 
 
 def fault(path):
@@ -44,7 +44,7 @@ class MustConsumeTests(unittest.TestCase):
                 source = path.read_text()
                 self.assertIn(MARKER, source)
                 plain = Path(folder) / "main.crk"
-                plain.write_text(source.replace(MARKER, "").replace("impl drop.MustConsume for Token {}\n", ""))
+                plain.write_text(source.replace(MARKER, "").replace("impl cleanup.MustConsume for Token {}\n", ""))
                 self.assertNotIn(fault(plain), {"E331", "E334"})
 
     @unittest.skipUnless(shutil.which("node") and shutil.which("clang"), "Node and Clang are required")

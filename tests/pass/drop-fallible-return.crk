@@ -1,16 +1,16 @@
-import "base:drop"
+import "base:cleanup"
 import "base:mem"
 
 error Error { include mem.Error, Negative = "negative" }
 
 error OpenError { Negative }
 type File { id: i32, data: Buffer(i32) }
-impl drop.Drop for File {
-    fn drop(self: mut Self) { print("close", self.id) }
+impl cleanup.Cleanup for File {
+    fn cleanup(self: mut Self) { print("close", self.id) }
 }
 type Lock { id: i32 }
-impl drop.Drop for Lock {
-    fn drop(self: mut Self) { print("unlock", self.id) }
+impl cleanup.Cleanup for Lock {
+    fn cleanup(self: mut Self) { print("unlock", self.id) }
 }
 type Session { file: File, n: i32 }
 fn open(id: i32) -> Error!File {

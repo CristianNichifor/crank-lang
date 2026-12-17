@@ -1,5 +1,5 @@
 // set and set_in replace an owning value and drop the old one exactly once.
-import "base:drop"
+import "base:cleanup"
 import "core:key_map"
 import "core:map"
 import "base:mem"
@@ -7,8 +7,8 @@ import "base:mem"
 error Error { include key_map.Error, include map.Error, include mem.ArenaError }
 
 type Handle { id: i32, data: Buffer(i32) }
-impl drop.Drop for Handle {
-    fn drop(self: mut Self) { print(self.id) }
+impl cleanup.Cleanup for Handle {
+    fn cleanup(self: mut Self) { print(self.id) }
 }
 fn handle(id: i32) -> Error!Handle { return Handle { id, data: try filled(1, id) } }
 fn hash_key(k: i32) -> u64 { return (k as u64) % 2 }

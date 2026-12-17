@@ -30,7 +30,7 @@ fn discard(comptime T: Type, value: T) {}
 /// 99
 /// ```
 // The payload, or fallback when there is none. The one not returned is dropped.
-// fallback is moved on both paths, so T may have a Drop impl.
+// fallback is moved on both paths, so T may have a Cleanup impl.
 export fn unwrap_or(comptime T: Type, value: Option(T), fallback: T) -> T {
     match move value {
         Option.None { return move fallback }

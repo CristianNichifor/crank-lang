@@ -252,7 +252,7 @@ Python source has no row here and falls in no "Assigned" cell above.
 | E248 | `id_index` applied to a value that is not an `Id` |
 | E249 | `Id` used as a number |
 | E309 | task-scope or `time` form outside the slice implemented so far |
-| E331 | `MustConsume` value destroyed implicitly on a normal exit, or a host token (`File`, `DirCap`) left open on any exit, error paths included |
+| E331 | `MustConsume` value destroyed implicitly on a normal exit, or a host token (`File`, `DirectoryAccess`) left open on any exit, error paths included |
 | E334 | `MustConsume` marker on a type that is neither an owner nor a host token |
 | E390 | `for` over an `Iter` type that iterates a named place |
 | E391 | `for mut` without `IterMut` in scope, or over a type parameter |
@@ -351,7 +351,7 @@ the decision. Each names the principle (P1-P8) that decides it.
 
 | # | Question | Decision |
 | --- | --- | --- |
-| D2-1 | Keep `pool_id` (16 bytes) or drop it (8 bytes) | Drop in release, assert in the debug profile. A foreign handle is a logic error, not undefined behaviour (P1), and 8 bytes follows the common slot-map layout (P7). Confirm with `pool-churn` counts (P8) |
+| D2-1 | Keep `pool_id` (16 bytes) or drop it (8 bytes) | Cleanup in release, assert in the debug profile. A foreign handle is a logic error, not undefined behaviour (P1), and 8 bytes follows the common slot-map layout (P7). Confirm with `pool-churn` counts (P8) |
 | D2-2 | Infer brands or require `in name` everywhere | Infer inside a module, spell on exports, as view origins work today (P5 at the boundary) |
 | D2-3 | Infallible `slab_push` after an exact reserve | Not until D2.3 measures the remaining compare. If added, the capacity test is removed only by a recorded proof (P2) |
 | D2-4 | `Handle` storage rule H7 | Accept: checked at every use, so no containment rule is needed (P1) |

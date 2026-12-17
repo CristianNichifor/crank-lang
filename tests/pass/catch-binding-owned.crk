@@ -1,4 +1,4 @@
-import "base:drop"
+import "base:cleanup"
 import "base:mem"
 
 error Error { include mem.Error, NoBytes = "no bytes" }
@@ -10,13 +10,13 @@ error OpenError {
 
 type Handle { fd: i32 }
 
-impl drop.Drop for Handle {
-    fn drop(self: mut Self) { print(self.fd) }
+impl cleanup.Cleanup for Handle {
+    fn cleanup(self: mut Self) { print(self.fd) }
 }
 
 type File { data: ByteBuilder, fd: i32 }
 
-impl drop.MustConsume for File {}
+impl cleanup.MustConsume for File {}
 
 fn bytes(n: usize) -> OpenError!Buffer(u8) {
     mut heap = system_allocator()
@@ -163,7 +163,7 @@ test "loop exits release what is live" {
     assert_eq(live_allocations(), 0)
 }
 
-test "Drop and MustConsume payloads" {
+test "Cleanup and MustConsume payloads" {
     assert_eq(drops(3), 53)
     assert_eq(drops(-1), 50)
     assert_eq(consumed(4), 4)

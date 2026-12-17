@@ -105,8 +105,8 @@ fn main() { print(probe()) }
             self.reject(POLICY.replace('return (k as u64) % 4','return h(k)')+f'fn h(k:i32)->u64 {{ {helper} return 1 }} fn main() {{}}','E185')
 
     def test_effects_follow_drop_bodies(self):
-        source = ('import "base:drop"\n' + POLICY.replace('return (k as u64) % 4', 'let g=Guard {id:k} return g.id as u64')
-                  + 'type Guard {id:i32} impl drop.Drop for Guard {fn drop(self:mut Self) {BODY}} fn main() {}')
+        source = ('import "base:cleanup"\n' + POLICY.replace('return (k as u64) % 4', 'let g=Guard {id:k} return g.id as u64')
+                  + 'type Guard {id:i32} impl cleanup.Cleanup for Guard {fn cleanup(self:mut Self) {BODY}} fn main() {}')
         self.reject(source.replace('BODY', 'print(self.id)'), 'E185')
         self.source(source.replace('BODY', 'self.id=0'))
 

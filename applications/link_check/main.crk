@@ -61,7 +61,7 @@ fn parsed(space: mut Allocator, name: []u8) -> fs.Error!path.Path {
 
 // Whether the file or folder at name is there. Opening it is the only question
 // the capability answers, and that shows a folder as IsDirectory.
-fn look(root: ref core_host.DirCap, name: []u8) -> fs.Error!void {
+fn look(root: ref core_host.DirectoryAccess, name: []u8) -> fs.Error!void {
     if name.len == 0 { return }
     mut space = system_allocator()
     let at = try parsed(mut space, name)
@@ -75,19 +75,19 @@ fn look(root: ref core_host.DirCap, name: []u8) -> fs.Error!void {
 
 error Broken { include fs.Error, include target.Error }
 
-fn follow(root: ref core_host.DirCap, page: []u8, link: []u8) -> Broken!void {
+fn follow(root: ref core_host.DirectoryAccess, page: []u8, link: []u8) -> Broken!void {
     mut space = system_allocator()
     let name = try target.resolve(mut space, page, link)
     return try look(root, name)
 }
 
-fn read_page(root: ref core_host.DirCap, page: []u8) -> fs.Error!Buffer(u8) {
+fn read_page(root: ref core_host.DirectoryAccess, page: []u8) -> fs.Error!Buffer(u8) {
     mut space = system_allocator()
     let at = try parsed(mut space, page)
     return dir.read_file(root, mut space, at)
 }
 
-fn check_page(output: ref core_host.Stream, root: ref core_host.DirCap, page: []u8, totals: mut Totals) -> Failure!void {
+fn check_page(output: ref core_host.Stream, root: ref core_host.DirectoryAccess, page: []u8, totals: mut Totals) -> Failure!void {
     let text = read_page(root, page) catch |why| {
         totals.problems += 1
         try io.write_stream(output, page)
@@ -116,7 +116,7 @@ fn check_page(output: ref core_host.Stream, root: ref core_host.DirCap, page: []
     }
 }
 
-fn run(files: ref core_host.DirCap, output: ref core_host.Stream) -> Failure!Totals {
+fn run(files: ref core_host.DirectoryAccess, output: ref core_host.Stream) -> Failure!Totals {
     // From here on there is no right to write.
     let root = try dir.read_only(files)
     defer dir.discard(move root)

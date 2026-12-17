@@ -1,4 +1,4 @@
-import "base:drop"
+import "base:cleanup"
 
 // A caught error that its handler does not read is not bound: the program is
 // the one written without the name, and cleanup is the same.
@@ -7,7 +7,7 @@ error Refused { Zero = "zero", Full = "full" }
 error Plain { include Refused, No = "no ", Ignored = "ignored" }
 
 type Guard { id: i32 }
-impl drop.Drop for Guard { fn drop(self: mut Self) { print("drop", self.id) } }
+impl cleanup.Cleanup for Guard { fn cleanup(self: mut Self) { print("drop", self.id) } }
 
 fn filled(n: i32) -> Refused!Buffer(i32) {
     mut heap = system_allocator()

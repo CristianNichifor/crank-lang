@@ -143,7 +143,7 @@ export fn contains(comptime V: Type, map: mut Map(V), key: []u8) -> bool {
 }
 
 // Shared lookup; no value copy or allocation, so V may own storage or have a
-// Drop impl. The result retains this map; a copyable value is copied by
+// Cleanup impl. The result retains this map; a copyable value is copied by
 // reading it, as in `let n: i32 = try map.get(m, key)`.
 export fn get(comptime V: Type, map: ref Map(V), key: []u8) -> Error!ref V {
     let slot = lookup(map, tag_of(key), key)
@@ -334,7 +334,7 @@ export fn set(comptime V: Type, map: mut Map(V), key: []u8, value: V) -> Error!v
 // The value stored under key, after inserting `value` when the key is absent;
 // a value not inserted is dropped once. The result is the stored value itself:
 // `let count = mut try map.get_or_add(mut m, key, 0)` then `count += 1` counts
-// in place, and V may own storage or have a Drop impl. The map stays lent to
+// in place, and V may own storage or have a Cleanup impl. The map stays lent to
 // the result until its last use. One hash and one probe; only a new key is
 // validated and copied (a stored key is valid, so an equal slice is too).
 export fn get_or_add(comptime V: Type, map: mut Map(V), key: []u8, value: V) -> Error!mut V {

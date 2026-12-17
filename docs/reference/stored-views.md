@@ -185,18 +185,18 @@ origins of the whole, so a value over two texts pins both.
 - The value never borrows its own storage: not its inline arrays, not the buffers of
   its parts, also not through an alias (E245). `p.part.entry = p.part.other` copies
   a view and is judged by what `p` was built over.
-- A value whose `Drop` can read a view uses it until it is destroyed, on every path:
+- A value whose `Cleanup` can read a view uses it until it is destroyed, on every path:
   after the whole statement of its block that uses it last, at `return`, `break`,
   `continue` and a failing `try`, and after the deferred calls of its block. A write
-  or a move of the storage before that is E715. A temporary with such a `Drop` pins
+  or a move of the storage before that is E715. A temporary with such a `Cleanup` pins
   its sources to the end of its statement (E172), a `while` condition's to the end
   of the condition. One that waits in a call, an operator or a literal pins them while
-  the later parts run: if their `try` fails, the deferred calls run before its `Drop`
+  the later parts run: if their `try` fails, the deferred calls run before its `Cleanup`
   (E172). In the handler of `let x = f(..) catch |e| { .. }` there is no `x`, so its
   sources are free.
 - An alias, `let part = mut p.part`, keeps `p` itself alive until the last use of
   the alias, beside what the views of `p` borrow.
-- Replacing a field whose type has `Drop` runs the old value's `Drop`, so its
+- Replacing a field whose type has `Cleanup` runs the old value's `Cleanup`, so its
   sources are still pinned there (E715).
 - A nested record with a `mut []T` field is E713: a copy of it would be a second
   writer. So is a view-carrying value in a context, a closure environment, an array

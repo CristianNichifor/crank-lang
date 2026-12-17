@@ -77,7 +77,7 @@ Two forms of the same data: a canonical file for the compiler, and the text of
 | Header | format version, module name, compiler identity | - |
 | Exports | names, kind, package-only flag (`export(core)`), deprecation | declared |
 | Types | fields with types, enum variants, `distinct` base, C layout; also private types used by an export | declared |
-| Type facts | owns storage, must be consumed, has `Drop`, size and alignment, holds a view, Id or `own fn` | declared, closed over fields |
+| Type facts | owns storage, must be consumed, has `Cleanup`, size and alignment, holds a view, Id or `own fn` | declared, closed over fields |
 | Functions | parameters with mode, `comptime` parameters, `where`, result, error set, `using`, symbol | declared |
 | Generics | body tree, plus signature, facts and symbol of every private item it names | declared |
 | Constants, aliases | folded values, not expressions | computed |
@@ -88,7 +88,7 @@ Two forms of the same data: a canonical file for the compiler, and the text of
 | Id brands | required slab per Id parameter, brands of results, slabs cleared | **inferred**, `Brands` in origins.py |
 | Effects | allocation sources, may trap, may diverge, I/O, unknown | **inferred**, function_effects.py |
 | Host uses | names used (files, clock, extern, ...) and the calls that lead there; uses through a function argument kept apart | **inferred**, host_uses.py |
-| `Drop` facts | effects and host uses of destroying each exported type | **inferred**, drop_calls.py |
+| `Cleanup` facts | effects and host uses of destroying each exported type | **inferred**, drop_calls.py |
 | Task facts | safe on the pool; static cost, capped at the submit limit | **inferred**, task_forms.py |
 | Integer facts | predicate bodies that are one comparison (loop_accumulators.py reads them across calls) | **inferred** |
 | Emission facts | grows storage (kept out of line); small leaf that may be inlined, with its C text | **inferred**, backend.py |
@@ -116,7 +116,7 @@ A body edit can change an interface without changing one declared character.
 Rules:
 
 1. One hash per **item and fact group**: `declared`, `borrow` (origins, stores, brands),
-   `effects` (effects, host uses, `Drop`), `task`, `emit`. The module hash covers all of them.
+   `effects` (effects, host uses, `Cleanup`), `task`, `emit`. The module hash covers all of them.
 2. An importer records each pair it asked for, such as `(map.get, borrow)`, with the hash it saw.
    It is stale when one recorded hash differs, so a cost change does not touch a module
    that never spawns.
@@ -169,7 +169,7 @@ This makes a wrong reuse impossible only as far as the recording is complete, so
 
 | Test | Method |
 | --- | --- |
-| Random edit sequences | fixed seeds; 5 to 12 modules built from templates with views, owners, allocators, `Drop`, generics, spawns and host calls. Steps: edit body, change origin, add a store, add a field, rename, add or remove an import, add a shadowing file, break and repair, revert. After each step compare the cached build with a clean one: diagnostics, interfaces, C, Direct Wasm |
+| Random edit sequences | fixed seeds; 5 to 12 modules built from templates with views, owners, allocators, `Cleanup`, generics, spawns and host calls. Steps: edit body, change origin, add a store, add a field, rename, add or remove an import, add a shadowing file, break and repair, revert. After each step compare the cached build with a clean one: diagnostics, interfaces, C, Direct Wasm |
 | One edit per fact | for every row of section 3, an edit that changes only that fact. An importer that uses it must be rechecked; one that does not must be skipped |
 | Removed-guard test | drop one fact group from the hash; the random test must fail. This shows that the test can find the fault |
 | Damage | cut, altered and swapped cache files, two builds at once: a miss, never a wrong result |

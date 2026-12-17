@@ -441,7 +441,7 @@ class Module:
             self._lines[index] = [(len(declarations) + offset, file, line) for offset, file, line in lines]
 
     def remove_functions(self, dead) -> dict[int, int]:
-        """Drop defined functions no remaining code calls; return {old: new} for the rest.
+        """Cleanup defined functions no remaining code calls; return {old: new} for the rest.
 
         Calls and exports are renumbered. Raises if a kept function or an
         export still refers to a dropped one."""

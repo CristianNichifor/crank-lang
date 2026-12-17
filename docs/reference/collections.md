@@ -185,7 +185,7 @@ allow-unsafe = ["shared"]   # named roots that may contain unsafe or extern
 Files do not move in slice 1. `core:<file>` resolves every row today;
 `base:<file>` resolves the four base rows. The target path is where the file
 lands once the queued branches are merged. Modules written for `base:` already
-live in `base/` and have no `core:` spelling: `base:atomic`, `base:drop`,
+live in `base/` and have no `core:` spelling: `base:atomic`, `base:cleanup`,
 `base:iter`.
 
 | File | Collection | Target import | Reason |

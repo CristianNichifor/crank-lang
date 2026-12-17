@@ -162,20 +162,20 @@ test "arena buffer" {
 
 A test fails when it ends with more live allocations than it began with.
 
-## Cleanup: `defer`, `Drop`, `MustConsume`
+## Cleanup: `defer`, `Cleanup`, `MustConsume`
 
 - `defer call(...)` runs at block exit, error exits included.
-- `impl drop.Drop for T { fn drop(self: mut Self) { ... } }` (after
-  `import "base:drop"`) runs once when the value is destroyed; it cannot fail.
-- `impl drop.MustConsume for T {}` makes leaving a value unconsumed E331. It
+- `impl cleanup.Cleanup for T { fn cleanup(self: mut Self) { ... } }` (after
+  `import "base:cleanup"`) runs once when the value is destroyed; it cannot fail.
+- `impl cleanup.MustConsume for T {}` makes leaving a value unconsumed E331. It
   is ended by a consuming function: `try close(move f)`.
 
 ## Capabilities and `main`
 
 `main` takes `()` or `(host: Host)`. The `Host` is the only authority to the
 OS: `with IO = stdio(host) { ... }` binds the standard streams for functions
-declared `using IO`. `host.files` is a `DirCap` for the working directory;
-files opened through `core:dir` are `FileCap`s, which are `MustConsume`
+declared `using IO`. `host.files` is a `DirectoryAccess` for the working directory;
+files opened through `core:dir` are `FileAccess`s, which are `MustConsume`
 (`defer fs.discard(move file)` right after opening, or `try fs.close(move file)`).
 
 ```crk test

@@ -246,7 +246,7 @@ fn append_f32_finite(out: mut Buffer(u8), m2: u64, e2: i32, narrow_low: bool) ->
 
 type Shortest { value: u64, removed: i32 }
 
-// Drop digits while the interval (vm, vp) still holds a shorter decimal.
+// Cleanup digits while the interval (vm, vp) still holds a shorter decimal.
 fn shortest_digits(vr0: u64, vp0: u64, vm0: u64, accept_bounds: bool, vm_zeros: bool, vr_zeros: bool, last0: u64) -> Shortest {
     mut vr = vr0
     mut vp = vp0

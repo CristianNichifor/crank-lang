@@ -733,7 +733,7 @@ of a `[]u8` in it are static, so a view of them may be returned. So may
 `for` element or another copy (E171); an array whose
 elements hold views is read only through `FIELDS[i]`, `FIELDS.len` or a `for` loop
 (E713). No `mut` access reaches a constant (E110, E122, E245). A type that owns
-storage, implements `Drop`, or is a context or capability is E708 at any depth:
+storage, implements `Cleanup`, or is a context or capability is E708 at any depth:
 every read would make another owner.
 
 `type Name = Existing` is a transparent alias: it introduces no new type
@@ -877,7 +877,7 @@ for a view-carrying record holds for it. Such a field may be assigned a value th
 borrows nothing but static bytes and storage the outer value borrows already; if the
 value is reached through a `mut` parameter, or borrows one, only static bytes (E245).
 The value's own storage, its inline arrays and the buffers of its parts, is never among
-what it borrows (E245). A value whose `Drop` can read a view uses that view until it is
+what it borrows (E245). A value whose `Cleanup` can read a view uses that view until it is
 destroyed, on every path and after the deferred calls of its block: the storage is not
 written, moved or released before (E715), nor before the end of the statement for a
 temporary, nor by a deferred call while the value waits for a later part of its
@@ -1082,10 +1082,10 @@ each row, `tests/pass/cleanup-exit-order.crk` checks the exit kinds and
 
 ### Values that must be consumed
 
-`base/drop.crk` declares the marker `trait MustConsume {}`, written
-`drop.MustConsume` after `import "base:drop"`. Cleanup that can fail is an ordinary consuming
+`base/cleanup.crk` declares the marker `trait MustConsume {}`, written
+`cleanup.MustConsume` after `import "base:cleanup"`. Cleanup that can fail is an ordinary consuming
 function, `fn close(file: File) -> fs.Error!void`, called as `try close(move f)`; it
-ends the value by destructuring it. For a type with `impl drop.MustConsume for T {}`,
+ends the value by destructuring it. For a type with `impl cleanup.MustConsume for T {}`,
 or a record or enum that contains one, an implicit destruction on a normal exit
 is E331: reaching the end of its scope or function, `return`, `break`,
 `continue`, an ignored result, an assignment over it, or a move on only one
@@ -1096,7 +1096,7 @@ produced. The check is static and emits no code. A marker on a type that is
 neither an owner nor a host token is E334, because such a value is copied and
 the move analysis does not track it.
 
-A marked host token (`core.host.FileCap`, `core.host.DirCap`), and any value that
+A marked host token (`core.host.FileAccess`, `core.host.DirectoryAccess`), and any value that
 holds one, has no destruction plan that would release its handle, so the rule
 covers the error path too: a `try` that may propagate, or a `fail ...`,
 while one is live and unconsumed is E331. So is a `try` in a later operand of a
@@ -1115,18 +1115,18 @@ only. Any value that owns storage still cannot be moved by a `defer`.
 
 ### Infallible destruction
 
-`base/drop.crk` also declares `trait Drop { fn drop(self: mut Self) }`. Both
-cleanup traits are recognised by their declaring module, `base.drop`; a user
-trait spelled `Drop` is an ordinary trait. An impl outside the module that
+`base/cleanup.crk` also declares `trait Cleanup { fn cleanup(self: mut Self) }`. Both
+cleanup traits are recognised by their declaring module, `base.cleanup`; a user
+trait spelled `Cleanup` is an ordinary trait. An impl outside the module that
 declares the type is E330, as is an impl for anything but a named record or
 enum, and a `drop` body that uses `try`: destruction cannot fail, so a body
-catches its own failures. Calling `Drop.drop` from source is E333. A value
-whose type has a `Drop` impl, or that contains one, moved on only some paths
-to a join is E332, as is destructuring a value whose own type has a `Drop`
+catches its own failures. Calling `Cleanup.cleanup` from source is E333. A value
+whose type has a `Cleanup` impl, or that contains one, moved on only some paths
+to a join is E332, as is destructuring a value whose own type has a `Cleanup`
 impl, or binding its payload in a consuming match (it is destroyed whole, so
 use `match borrow`). So at every scope exit each such local is
 statically either live or moved, and no backend keeps a drop flag. A type with
-a `Drop` impl owns, even with no owning field, so `buffer.fill`,
+a `Cleanup` impl owns, even with no owning field, so `buffer.fill`,
 `buffer.append`, `buffer.extend` and `clone` reject it as an element (E122).
 
 The impl runs exactly once per value, on every backend, wherever the
@@ -1134,10 +1134,10 @@ destruction order above destroys it: at its last use, at the exit that leaves
 its scope (after that scope's defers), at the end of the statement for a
 temporary, or in the callee it was moved to. It runs on the whole value before
 the value's owning fields are released. A value moved away is not dropped where
-it was. A `let` of a `Drop` value whose binding is never used after its
+it was. A `let` of a `Cleanup` value whose binding is never used after its
 initialiser is warning W330, since last-use timing destroys it at once; a
 `defer` that uses it keeps it to the end of the block. Assigning to a field
-that holds a `Drop` value drops the old value once, before the store.
+that holds a `Cleanup` value drops the old value once, before the store.
 
 ### Additions bounded by call count
 
@@ -1460,24 +1460,24 @@ descriptor 2 under `--wasi`. Results that allocate take the allocator explicitly
 `read_file` place the returned buffer in `space` (an Arena, a SystemAllocator
 or a forwarded Allocator); there is no implicit allocator. The `write_stderr` intrinsic behind the stderr handle and
 `core.host.stream_handle` are reserved to `core.*` modules (E204).
-`Host.files` is a `DirCap`: the working directory of the process, with the rights to
+`Host.files` is a `DirectoryAccess`: the working directory of the process, with the rights to
 read (1) and write (2), which only shrink (`core.dir.read_only`). It opens
 nothing and needs no `close`; `core.host.take_files(move host)` takes it out of the
 `Host` as a token of its own, which must then be consumed. `core:dir` works with it
 ("Directories"). No path given to it, and no link, leads out of that directory.
 
-`Host.anywhere` is an `AnywhereCap`: the right to open what any path of the host
+`Host.anywhere` is an `AnywhereAccess`: the right to open what any path of the host
 names, such as an argument `/etc/hosts` or `../other/file`. It is the only way to
 a file outside the working directory, it needs the permission `anywhere`
 ("Permissions"), and `crank effects` shows each function that reaches it. A project
 whose `[permissions]` name neither `anywhere` nor `extern` and `unsafe`, which could get
 around it, is proved to stay beneath its working directory. `core.host.take_anywhere(move host)` takes it out of the `Host`. It opens:
 
-- `fs.open_path(ref AnywhereCap, name: []u8) -> fs.Error!FileCap`: an existing file,
+- `fs.open_path(ref AnywhereAccess, name: []u8) -> fs.Error!FileAccess`: an existing file,
   for reading. Links are followed, and FIFOs and devices open; a directory is
-  refused. `fs.read_path(ref AnywhereCap, space: mut Allocator, name: []u8) ->
+  refused. `fs.read_path(ref AnywhereAccess, space: mut Allocator, name: []u8) ->
   fs.Error!Buffer(u8)` reads it whole.
-- `dir.open_path(ref AnywhereCap, name: []u8) -> fs.Error!DirCap`: a directory, with
+- `dir.open_path(ref AnywhereAccess, name: []u8) -> fs.Error!DirectoryAccess`: a directory, with
   the rights of the token. From there on no link is followed and nothing leads out.
 
 To write the file a user names, open its folder and write beneath it:
@@ -1489,37 +1489,37 @@ let at = try path.parse(mut space, path.last(named))
 try dir.replace_file(folder, at, contents)
 ```
 
-File handles. A `core.host.FileCap` is an open file (private `handle: i32`, the
+File handles. A `core.host.FileAccess` is an open file (private `handle: i32`, the
 host's descriptor, and `rights: u32`). `fs.open_path`, `dir.open_read`,
 `dir.create` and `dir.create_new` return one, with either the read or the write
 right, and `core:fs` streams through it:
 
-- `read(mut FileCap, into: mut []u8) -> fs.Error!usize` makes one host read of at most
+- `read(mut FileAccess, into: mut []u8) -> fs.Error!usize` makes one host read of at most
   `into.len` bytes (at most 2^30 per call) and returns the count; 0 means end
-  of file. `read_all(mut FileCap, space: mut Allocator) -> fs.Error!Buffer(u8)`
+  of file. `read_all(mut FileAccess, space: mut Allocator) -> fs.Error!Buffer(u8)`
   reads the rest of the file into `space`, as below. Both fail with
   `NoReadRight` without the read right, then `ReadFailed`.
-- `read_at(mut FileCap, into: mut []u8, position: u64) -> fs.Error!usize` is `read` from that
+- `read_at(mut FileAccess, into: mut []u8, position: u64) -> fs.Error!usize` is `read` from that
   byte of the file on; 0 means that the file ends there or before. It does not move the
   place where `read` goes on. A pipe or a device that has no positions fails with `ReadFailed`.
-- `write(mut FileCap, data: []u8) -> fs.Error!void` writes every byte, continuing
+- `write(mut FileAccess, data: []u8) -> fs.Error!void` writes every byte, continuing
   short writes, or fails with `NoWriteRight` or `WriteFailed`.
-- `sync(mut FileCap) -> fs.Error!void` waits until the bytes are on the disk, or fails
+- `sync(mut FileAccess) -> fs.Error!void` waits until the bytes are on the disk, or fails
   with `NoWriteRight` or `SyncFailed`. The name of a new file lasts only after
   `dir.sync` of its directory.
-- `size(ref FileCap) -> fs.Error!u64` is the size of the file in bytes as the host has it
+- `size(ref FileAccess) -> fs.Error!u64` is the size of the file in bytes as the host has it
   now, or fails with `SizeFailed`. It needs no right: any open file has a size.
-- `resize(mut FileCap, length: u64) -> fs.Error!void` cuts the file to `length` bytes, or
+- `resize(mut FileAccess, length: u64) -> fs.Error!void` cuts the file to `length` bytes, or
   grows it with zero bytes to that length, as POSIX `ftruncate` does. It fails with
   `NoWriteRight` without the write right, then `ResizeFailed`. It does not move the place
   where `read` and `write` go on.
-- `close(FileCap) -> fs.Error!void` consumes the token and fails with
-  `CloseFailed` when the host reports an error. A `FileCap` is affine like every
+- `close(FileAccess) -> fs.Error!void` consumes the token and fails with
+  `CloseFailed` when the host reports an error. A `FileAccess` is affine like every
   token: a use after `close(move f)` is E160.
-- `discard(FileCap)` consumes the token and ignores the host's status, so a
+- `discard(FileAccess)` consumes the token and ignores the host's status, so a
   `defer` can call it.
 
-A `FileCap` is `MustConsume`: one that can reach an exit still open, an error path
+A `FileAccess` is `MustConsume`: one that can reach an exit still open, an error path
 included, is E331 ("Values that must be consumed"). A reader registers
 `defer fs.discard(move file)` right after opening. A writer needs the status of
 `close`, so it keeps the result of its writes, closes, then reports both, or
@@ -1545,8 +1545,8 @@ same cause gives the same variant on all four backends:
 | `IsDirectory` | a directory where a file is needed |
 | `NotDirectory` | something else where a directory is needed |
 | `NotEmpty` | `delete_dir` of a directory with entries, or `rename` onto one |
-| `NotRegularFile` | a FIFO, socket or device opened beneath a `DirCap`; `fs.open_path` takes FIFOs and devices, and refuses a socket |
-| `SymbolicLink` | a link in a path beneath a `DirCap`, or a loop of links |
+| `NotRegularFile` | a FIFO, socket or device opened beneath a `DirectoryAccess`; `fs.open_path` takes FIFOs and devices, and refuses a socket |
+| `SymbolicLink` | a link in a path beneath a `DirectoryAccess`, or a loop of links |
 | `InvalidPath` | a NUL byte, or a name longer than the system takes |
 | `NoReadRight`, `NoWriteRight` | the token lacks the right; the host is not asked |
 | `Unavailable` | the host gives the program no file access: no file system, no directories, or no working directory under `--wasi` |
@@ -1584,30 +1584,30 @@ plain Crank and behaves the same on all four backends
 (`tests/pass/path.crk`, `tests/reject/path-forged.crk`).
 
 Directories. `core:dir` reads and changes what is beneath a directory held as a
-`core.host.DirCap`, a token like `FileCap` (private `handle: i32` and `rights: u32`,
+`core.host.DirectoryAccess`, a token like `FileAccess` (private `handle: i32` and `rights: u32`,
 affine, E141 to construct). `Host.files` is one, `open_path` opens others. Nothing it
 offers reaches outside that directory. That is said of names: a hard link or a bind
 mount beneath it leads to what it stands for, and a folder that another process moves
 away while it is open stays open and takes the program along.
 
-- `read_only(ref DirCap) -> fs.Error!DirCap` gives the same directory as a token of its own
+- `read_only(ref DirectoryAccess) -> fs.Error!DirectoryAccess` gives the same directory as a token of its own
   that can only read, and so can all that is opened from it. A program that only reads
   passes this one on; the stronger token stays with the caller.
-- `open_dir(ref DirCap, ref path.Path) -> fs.Error!DirCap` opens a directory beneath
+- `open_dir(ref DirectoryAccess, ref path.Path) -> fs.Error!DirectoryAccess` opens a directory beneath
   another, with the same rights.
-- `open_read(ref DirCap, ref path.Path) -> fs.Error!FileCap` opens an existing file with
-  only the read right, for use through `core:fs`. `read_file(ref DirCap,
+- `open_read(ref DirectoryAccess, ref path.Path) -> fs.Error!FileAccess` opens an existing file with
+  only the read right, for use through `core:fs`. `read_file(ref DirectoryAccess,
   space: mut Allocator, ref path.Path) -> fs.Error!Buffer(u8)` reads it whole.
-- `create(ref DirCap, ref path.Path) -> fs.Error!FileCap` creates the file or empties the
+- `create(ref DirectoryAccess, ref path.Path) -> fs.Error!FileAccess` creates the file or empties the
   one that is there. `create_new` is `create` for a path that must not exist: it fails
   with `AlreadyExists` if the path names anything, a symbolic link included, and
   leaves that untouched; the host decides in one step (`O_EXCL`).
-  `append(ref DirCap, ref path.Path) -> fs.Error!FileCap` creates the file or keeps what
+  `append(ref DirectoryAccess, ref path.Path) -> fs.Error!FileAccess` creates the file or keeps what
   is there: each write goes to the end that the file has at that moment (`O_APPEND`), also
   when another program writes to it.
-  `write_file(ref DirCap, ref path.Path, bytes: []u8) -> fs.Error!void` creates, writes
+  `write_file(ref DirectoryAccess, ref path.Path, bytes: []u8) -> fs.Error!void` creates, writes
   and closes; a crash in between leaves part of the bytes.
-- `replace_file(ref DirCap, ref path.Path, bytes: []u8) -> fs.Error!void` gives a file new
+- `replace_file(ref DirectoryAccess, ref path.Path, bytes: []u8) -> fs.Error!void` gives a file new
   contents in one step: at every moment, also after a crash, the path has all of the
   old bytes or all of the new ones. It writes a new file `.crank-XXXXXXXX.tmp` (eight
   hexadecimal digits, the first free number from one that the name and the contents decide)
@@ -1623,20 +1623,20 @@ away while it is open stays open and takes the program along.
   made, but not its owner, access lists or other hard links; where there was none it has the mode of a new file.
   WASI can neither tell nor set permission bits, so there every result has the mode of a new file.
 - `create_dir`, `delete_file` and `delete_dir` (an empty one) take a path, and
-  `rename(ref DirCap, from: ref path.Path, to: ref path.Path)` moves a file or directory
+  `rename(ref DirectoryAccess, from: ref path.Path, to: ref path.Path)` moves a file or directory
   beneath the same one, over an existing file or empty directory. They act on a link
   itself, never on what it leads to.
-- `sync(ref DirCap) -> fs.Error!void` waits until the names in the directory, those made,
+- `sync(ref DirectoryAccess) -> fs.Error!void` waits until the names in the directory, those made,
   renamed and deleted, are on the disk, or fails with `SyncFailed` or `SyncUnsupported`.
 - Without the read right the reading calls fail with `NoReadRight`, and without the write
   right the changing ones with `NoWriteRight`.
-- `entries(ref DirCap, space: mut Allocator) -> fs.Error!Entries` lists the directory
+- `entries(ref DirectoryAccess, space: mut Allocator) -> fs.Error!Entries` lists the directory
   without `.` and `..`, sorted by name bytes, with both of its blocks in
   `space`. `count`, `name(list, i)` and `kind(list, i)` read it; a kind is
   `File`, `Directory`, `Link` or `Other`. A name is raw bytes and may be one
   `path.parse` refuses.
 - `walk(space: mut Allocator, hidden: Hidden) -> fs.Error!Walk` goes over all files
-  beneath a directory, and `next_file(ref DirCap, space: mut Allocator, mut Walk)
+  beneath a directory, and `next_file(ref DirectoryAccess, space: mut Allocator, mut Walk)
   -> fs.Error!Found` gives them one at a time: `File { file }` with its path from that
   directory, `Unread { folder, why }` for a directory that cannot be listed, after
   which the walk goes on, and at last `End`. The files of a directory come before
@@ -1644,8 +1644,8 @@ away while it is open stays open and takes the program along.
   are passed over, and with `Hidden.Skip` the names that start with `.` too. The call
   itself fails when `space` is full, with `ReadTooLarge`, and when the directory of the
   walk cannot be listed, with the cause.
-- `close(DirCap) -> fs.Error!void` consumes the token; `discard(DirCap)` does too and
-  ignores the host's status. An unclosed one is E331, as for a `FileCap`. Borrowed from
+- `close(DirectoryAccess) -> fs.Error!void` consumes the token; `discard(DirectoryAccess)` does too and
+  ignores the host's status. An unclosed one is E331, as for a `FileAccess`. Borrowed from
   `host`, `Host.files` is closed by no one.
 
 The path is opened one name at a time, each relative to the directory before
@@ -1668,7 +1668,7 @@ other host fails with `Unavailable`. The `host_dir_*` intrinsics and
 Files under `--wasi`. A `--wasi` module has the directories the host gives it.
 `Host.files` is the one given under the name `.` or `/` (`wasmtime run --dir .
 module.wasm`, or `--dir data::.`); without it `core:dir` fails with `Unavailable`, and
-a directory given under another name is never used in its place. Beneath a `DirCap`
+a directory given under another name is never used in its place. Beneath a `DirectoryAccess`
 everything behaves as on every other backend, but for a directory that may not be
 searched, opened as a file: there too the cause is `IsDirectory`.
 
@@ -1784,7 +1784,7 @@ profile; `hosted` is the default.
 - `freestanding` prohibits host I/O and system allocation (`--target wasm`
   or `native`). A rejection is P001 and names the call chain from the entry
   point to the offending call, e.g. `call chain: main -> middle -> leaf -> print`.
-  Destroying a value counts as a call of its `Drop` body and of those of the
+  Destroying a value counts as a call of its `Cleanup` body and of those of the
   values it holds.
 - Evidence: a bounded or freestanding build writes `module.profile.json`
   (format `unified.resource-profile.v1`). For `bounded` it names the
@@ -1980,7 +1980,7 @@ let file = open(path) catch |e| {
 - `catch |e| { ... }` runs the block on failure. Every path through it must end
   in `fail`, `return`, `break`, `continue` or an endless loop; a block that can fall through is E314. It
   therefore may move an owner of the enclosing scope that later code also uses,
-  unless the owner's type has a `Drop` impl (E332). The success value does not
+  unless the owner's type has a `Cleanup` impl (E332). The success value does not
   exist in the block, and leaving it releases live owners and runs `defer` calls
   as any other exit does.
 - `catch { ... }` is the same block without the error, for a handler that does
@@ -1991,7 +1991,7 @@ let file = open(path) catch |e| {
   end: the failure is handled and the next statement runs, or the function ends
   as after any last statement. Such a block is judged like the body of an `if`:
   an owner it moves may not be used afterwards (E160), and a `MustConsume` or
-  `Drop` value must be moved on both paths or on neither (E331, E332). A call
+  `Cleanup` value must be moved on both paths or on neither (E331, E332). A call
   with a value, even an ignored one, still needs a block that leaves.
 - `catch fail x`, `catch return x`, `catch break` and `catch continue` leave at
   once on failure, without a block. Each means the block that holds just that
@@ -2036,7 +2036,7 @@ host import that compiles or loads source or code at run time.
 
 Selective imports (`import shapes.{area}`) name project files and resolve relative
 to the importer. A bundled module is imported as a whole, `import "core:text"` or
-`import "base:drop"`; selecting from one is E203. Only exported functions/types/enums/contexts are importable. A function declared
+`import "base:cleanup"`; selecting from one is E203. Only exported functions/types/enums/contexts are importable. A function declared
 `pub(package) fn` in a bundled `core.*` module is importable only by other bundled
 core modules (E204 elsewhere). Private names are qualified
 by module identity. Cycles, missing exports, conflicts, and local/module-name
@@ -2366,7 +2366,7 @@ codec = []
 
 | Name | Covers |
 | --- | --- |
-| `files` | `core:dir` beneath a `DirCap`, `core:fs` on an open file |
+| `files` | `core:dir` beneath a `DirectoryAccess`, `core:fs` on an open file |
 | `anywhere` | `fs.open_path`, `fs.read_path`, `dir.open_path`: what any path of the host names |
 | `input` | standard input |
 | `output` | standard output and error, `print` included |
@@ -2388,10 +2388,10 @@ codec = []
   is an empty list. Without the table nothing is limited.
 - A library uses everything its reachable code can reach through the functions it
   names: a call, a spawned task, a function value, a C callback or a closure it
-  writes, and the `Drop` body of a value it may destroy. More than its list allows
+  writes, and the `Cleanup` body of a value it may destroy. More than its list allows
   is **E410**, with the call chain.
 - A call that a library makes through a parameter (a `ref fn`, `fn` or `own fn`
-  value, or a trait method or `Drop` body of a type parameter) counts for the code
+  value, or a trait method or `Cleanup` body of a type parameter) counts for the code
   that supplied the closure, the function or the type, not for the library.
 - Reachable means from `main`, an export, a C callback or a test. A branch that
   never runs counts. Code that only tests reach does not count for `project`, and
@@ -2952,7 +2952,7 @@ fn make_adder(space: mut Arena, k: i32) -> mem.Error!own fn(i32) -> i32 {
 - An `own fn` is an owner: a plain use that would copy it is E160 (write
   `move f`, `ref f`, or pass it to a `ref` parameter), and it can be
   captured only with `move`.
-- Drop: the environment drops its `move` captures exactly once, in capture
+- Cleanup: the environment drops its `move` captures exactly once, in capture
   order, when the last owner of the value goes out of scope.
 
 Lowering is done on the checked source tree, so every backend sees ordinary
@@ -3375,7 +3375,7 @@ try task_scope tasks = task.scope(task.sequential(), task.Policy.fail_fast) {
   every spawn under `tasks`, with the tasks it runs beside or the reason that the caller
   runs it. That
   counts also when the source does not show the call: a trait method, the methods of a
-  `for` loop, a generic function, a closure or a `Drop` body. A call of a function that only
+  `for` loop, a generic function, a closure or a `Cleanup` body. A call of a function that only
   the running program knows keeps the task on the caller too. So does `fail_fast` when it
   could skip the task or a later one. A very small task stays there because the pool
   would cost more than it. The caller runs its own tasks before the
@@ -3415,7 +3415,7 @@ not run, so it ends no loan.
 | a view, `ref`, a `ref` capture, a record or enum that holds a view | read the same storage; changing or moving it is E172 |
 | `mut`, a `mut` capture, a `mut []T`, a record that can write through a view | nothing: any use is E172 |
 | a `core:host` token with a position, such as `Stream`, or a value that holds one | nothing: any use is E172, also when it is lent by `ref` |
-| `host.DirCap` or `host.AnywhereCap`, which only start a path (`impl Shareable` in `core/host.crk`) | use it too |
+| `host.DirectoryAccess` or `host.AnywhereAccess`, which only start a path (`impl Shareable` in `core/host.crk`) | use it too |
 | `ref atomic.AtomicCell(T)`, or a `ref` to a record that holds one | load, store, swap, compare-exchange and add to the cell too; every other field stays read-only |
 
 - A `base:atomic` cell is the one type whose `ref` allows a change: every
@@ -3454,7 +3454,7 @@ not run, so it ends no loan.
   code does with that memory (E304). A value of a `with` context, and a view of a
   temporary that ends with the statement, cannot either (E304).
 - A task that can reach an `extern "C"` function, also through a closure, a
-  `Drop` body or a function value, is E305: nothing says that the function may
+  `Cleanup` body or a function value, is E305: nothing says that the function may
   run on several threads. The code that spawns may call it.
 
 Fixtures: `tests/pass/task-sharing.crk`, `tests/pass/task-lent-places.crk`,

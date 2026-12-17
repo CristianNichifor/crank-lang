@@ -1,9 +1,9 @@
 // expect: E122
-import "base:drop"
+import "base:cleanup"
 import "base:mem"
 
 type Lock { id: i32 }
-impl drop.Drop for Lock { fn drop(self: mut Self) { print(self.id) } }
+impl cleanup.Cleanup for Lock { fn cleanup(self: mut Self) { print(self.id) } }
 fn main() -> mem.Error!void {
     mut heap = system_allocator()
     // A fill would copy one value into three elements and unlock it three times.

@@ -41,7 +41,7 @@ LINE_DIRECTIVE = re.compile(r'^(\s*#\s*line\s+\d+\s+)"[^"]*"', re.M)
 
 
 def strip_paths(text):
-    """Drop directory parts of absolute paths so no local path leaves the machine."""
+    """Cleanup directory parts of absolute paths so no local path leaves the machine."""
     return ABS_PATH.sub("", text)
 
 

@@ -1,11 +1,11 @@
-import "base:drop"
+import "base:cleanup"
 import "base:mem"
 
 error Error { include mem.Error, Zero = "zero" }
 
 // A handler that does not read the error consumes what must be consumed.
 type Ticket { id: i32, stubs: Buffer(i32) }
-impl drop.MustConsume for Ticket {}
+impl cleanup.MustConsume for Ticket {}
 
 fn close(ticket: Ticket) {
     let Ticket { id, stubs } = move ticket

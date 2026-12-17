@@ -1,6 +1,6 @@
 // expect: E715
-// Replacing the field destroys the old Guard, whose Drop reads the moved bytes.
-import "base:drop"
+// Replacing the field destroys the old Guard, whose Cleanup reads the moved bytes.
+import "base:cleanup"
 import "base:mem"
 
 type Entry { name: []u8, count: u64 }
@@ -8,8 +8,8 @@ type Entry { name: []u8, count: u64 }
 type Out { entry: Entry, tag: u64 }
 
 type Guard { entry: Entry }
-impl drop.Drop for Guard {
-    fn drop(self: mut Self) { print(self.entry.name[0]) }
+impl cleanup.Cleanup for Guard {
+    fn cleanup(self: mut Self) { print(self.entry.name[0]) }
 }
 type Job { guard: Guard, n: u64 }
 fn eat(bytes: Buffer(u8)) -> usize { return bytes.len }

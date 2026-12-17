@@ -1,7 +1,7 @@
 // expect: E331
 import "core:host" as core_host
 import "core:fs"
-enum Slot { Empty, Full(core_host.FileCap) }
+enum Slot { Empty, Full(core_host.FileAccess) }
 fn end(slot: Slot) {
     match move slot {
         Slot.Empty { print(0) }

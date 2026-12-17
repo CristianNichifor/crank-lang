@@ -1,4 +1,4 @@
 // expect: E141
 import "core:host"
-fn forge() -> host.FileCap { return host.FileCap { handle: 0, rights: 3 } }
+fn forge() -> host.FileAccess { return host.FileAccess { handle: 0, rights: 3 } }
 fn main() {}

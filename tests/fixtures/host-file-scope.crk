@@ -4,10 +4,10 @@ import "core:fs"
 import "core:io"
 import "core:path"
 
-// Every way a FileCap or DirCap may end. tests/test_must_consume.py repeats main's
+// Every way a FileAccess or DirectoryAccess may end. tests/test_must_consume.py repeats main's
 // loop under a small descriptor limit, so a path that leaks a handle fails.
-type Session { file: core_host.FileCap, reads: i32 }
-enum Slot { Empty, Full(core_host.FileCap) }
+type Session { file: core_host.FileAccess, reads: i32 }
+enum Slot { Empty, Full(core_host.FileAccess) }
 
 error Failure {
     include fs.Error,
@@ -22,7 +22,7 @@ fn refuse(stop: bool) -> Failure!void {
 }
 
 // A deferred discard covers the try lines after it, and the file stays usable.
-fn deferred(root: ref core_host.DirCap, at: ref path.Path, stop: bool) -> Failure!usize {
+fn deferred(root: ref core_host.DirectoryAccess, at: ref path.Path, stop: bool) -> Failure!usize {
     mut file = try dir.open_read(root, at)
     defer fs.discard(move file)
     mut chunk = [2]u8 { 0, 0 }
@@ -32,7 +32,7 @@ fn deferred(root: ref core_host.DirCap, at: ref path.Path, stop: bool) -> Failur
 }
 
 // A writer wants the status of close, so it handles each failure itself.
-fn written(root: ref core_host.DirCap, at: ref path.Path, stop: bool) -> Failure!void {
+fn written(root: ref core_host.DirectoryAccess, at: ref path.Path, stop: bool) -> Failure!void {
     mut file = try dir.create(root, at)
     let wrote = fs.write(mut file, view("data"))
     refuse(stop) catch |cause| {
@@ -44,7 +44,7 @@ fn written(root: ref core_host.DirCap, at: ref path.Path, stop: bool) -> Failure
     return
 }
 
-fn opened(root: ref core_host.DirCap, at: ref path.Path) -> fs.Error!core_host.FileCap { return dir.open_read(root, at) }
+fn opened(root: ref core_host.DirectoryAccess, at: ref path.Path) -> fs.Error!core_host.FileAccess { return dir.open_read(root, at) }
 
 fn finish(session: Session) -> Failure!i32 {
     let Session { file: file, reads: reads } = move session
@@ -52,13 +52,13 @@ fn finish(session: Session) -> Failure!i32 {
     return reads
 }
 
-fn held(root: ref core_host.DirCap, at: ref path.Path) -> Failure!i32 {
+fn held(root: ref core_host.DirectoryAccess, at: ref path.Path) -> Failure!i32 {
     let file = try opened(root, at)
     let session = Session { file: move file, reads: 3 }
     return try finish(move session)
 }
 
-fn kept(root: ref core_host.DirCap, at: ref path.Path, stop: bool) -> Failure!i32 {
+fn kept(root: ref core_host.DirectoryAccess, at: ref path.Path, stop: bool) -> Failure!i32 {
     let session = Session { file: try opened(root, at), reads: 4 }
     defer drop_session(move session)
     try refuse(stop)
@@ -69,7 +69,7 @@ fn drop_session(session: Session) {
     fs.discard(move file)
 }
 
-fn slotted(root: ref core_host.DirCap, at: ref path.Path, full: bool) -> Failure!i32 {
+fn slotted(root: ref core_host.DirectoryAccess, at: ref path.Path, full: bool) -> Failure!i32 {
     if !full { return empty(Slot.Empty) }
     let slot = Slot.Full(try opened(root, at))
     return empty(move slot)
@@ -84,7 +84,7 @@ fn empty(slot: Slot) -> i32 {
     }
 }
 
-fn beneath(anywhere: ref core_host.AnywhereCap, stop: bool) -> Failure!void {
+fn beneath(anywhere: ref core_host.AnywhereAccess, stop: bool) -> Failure!void {
     let root = try dir.open_path(anywhere, ".")
     defer dir.discard(move root)
     try refuse(stop)

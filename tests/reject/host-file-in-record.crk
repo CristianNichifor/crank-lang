@@ -1,7 +1,7 @@
 // expect: E331
 import "core:host" as core_host
 import "core:fs"
-type Session { file: core_host.FileCap, n: i32 }
+type Session { file: core_host.FileAccess, n: i32 }
 fn main(host: core_host.Host) -> fs.Error!void {
     let s = Session { file: try fs.open_path(host.anywhere, view("x")), n: 1 }
     print(s.n)
