@@ -12,7 +12,7 @@ a read test in which fresh haiku and sonnet readers explained unseen snippets.
 1. **The naming rule.** Frequent, short, already-learned symbols and keywords stay;
    abbreviated, jargon, ambiguous or colliding library names become words.
    Stay: `E!T`, `..`, `..=`, `->`, `fn`, `let`, `mut`, `ref`, `move`, `own`, `comptime`,
-   `impl`, `pub`. Become words: `Eq`, `Ord`, `Iter`, `Cleanup`, `DirectoryAccess`, `ByteBuilder`, `Span`.
+   `impl`, `pub`. Become words: `Eq`, `Ord`, `Iter`, `Drop`, `DirCap`, `ByteBuf`, `Span`.
 2. One obvious form for each thing; the old form is deleted, not deprecated (before 1.0).
 3. Calls are plain or qualified: `f(x)`, `module.f(x)`, `Trait.method(x)`; no `x.f()`.
 4. Nothing hidden: allocators, access tokens and `ref`/`mut`/`move` are written at the call.
@@ -293,14 +293,14 @@ does not change; only library and builtin names do.
 | `Eq` (`eq`), `assert_eq` | `Equal` (`equal`), `assert_equal` | abbreviation; the owner's example of confusion | yes, tests and SPEC |
 | `Ord` | `Ordered` (method `less`) | abbreviation; "Score is ordered" | yes, 76 lines |
 | `Iter`, `IterMut` | `Iterable`, `MutableIterable` | "Iter" reads as a verb | yes, 78 lines |
-| `Cleanup` / `drop` | `Cleanup` / `cleanup` | Rust jargon; matches the cleanup design | yes, 91 lines |
-| `DirectoryAccess`, `FileAccess`, `AnywhereAccess` | `DirectoryAccess`, `FileAccess`, `AnywhereAccess` | "Cap" also means capacity | yes, 168 lines |
-| `restrict` | `restrict` | plain verb, same meaning | yes |
-| `ByteBuilder`, `core:byte_builder` | `ByteBuilder`, `core:byte_builder` | matches `TextBuilder` | yes |
+| `Drop` / `drop` | `Cleanup` / `cleanup` | Rust jargon; matches the cleanup design | yes, 91 lines |
+| `DirCap`, `FileCap`, `AnywhereCap` | `DirectoryAccess`, `FileAccess`, `AnywhereAccess` | "Cap" also means capacity | yes, 168 lines |
+| `attenuate` | `restrict` | plain verb, same meaning | yes |
+| `ByteBuf`, `core:bytebuf` | `ByteBuilder`, `core:byte_builder` | matches `TextBuilder` | yes |
 | `Span` (three copies), `Part` | one `ByteRange` | jargon; one shared type | yes |
 | `Cell`, `Order` (atomics) | `AtomicCell`, `MemoryOrder` | clash with sharing `Cell` and `Ordered` | yes |
-| `sequentially_consistent`, `acquire_release` | `sequentially_consistent`, `acquire_release` | abbreviations | yes |
-| `load_little_endian`, `store_little_endian` | `load_little_endian`, `store_little_endian` | cryptic | yes |
+| `seq_cst`, `acq_rel` | `sequentially_consistent`, `acquire_release` | abbreviations | yes |
+| `load_le`, `store_le` | `load_little_endian`, `store_little_endian` | cryptic | yes |
 | `buffer_push(...)`, `buffer_reserve(...)` | `buffer.push(...)`, `buffer.reserve(...)` | builtins follow the `module.f` rule | yes |
 | `traps R004` | `traps index_out_of_bounds` | a code says nothing to a reader | yes, tests only |
 | `ref any Writer` / `dyn` (design) | `ref dynamic Writer` | read test: `any` 0/2; `dyn` 2/2 only for Rust readers | not built |

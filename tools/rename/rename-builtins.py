@@ -24,6 +24,8 @@ TRAP_NAMES = {
     "R005": "division_by_zero",
     "R006": "wrong_variant",
     "R007": "invalid_shift",
+    "R008": "negative_square_root",
+    "R009": "identities_exhausted",
     "R010": "assertion_failed",
     "R011": "stack_overflow",
     "R030": "invalid_pointer",
@@ -31,7 +33,9 @@ TRAP_NAMES = {
 }
 SUFFIXES = {".crk", ".py", ".md", ".c", ".h", ".json", ".toml"}
 SKIPPED_DIRECTORIES = {".git", ".worktrees", "__pycache__", "node_modules"}
-SKIPPED_PATHS = ("docs/history/", "tools/rename/")
+SKIPPED_PATHS = ("docs/history/", "tools/rename/",
+                 # These two record the old-to-new mapping itself.
+                 "docs/design/final-syntax.md", "docs/design/core-depth-design.md")
 
 # Not after a dot or a word character: x.buffer_push and crank_buffer_push are other names.
 BUFFER_PATTERN = re.compile(r"(?<![\w.])buffer_(" + "|".join(BUFFER_OPERATIONS) + r")\b")

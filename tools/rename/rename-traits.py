@@ -12,7 +12,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 SUFFIXES = {".crk", ".py", ".md", ".c", ".h", ".json", ".toml", ".txt"}
-SKIP_PREFIXES = ("docs/history/", "tools/rename/")
+SKIP_PREFIXES = ("docs/history/", "tools/rename/",
+                 # These two record the old-to-new mapping itself.
+                 "docs/design/final-syntax.md", "docs/design/core-depth-design.md")
 
 # A name boundary: not inside a longer identifier, except after the "__" that
 # joins a module to a mangled name (walk__Iter).

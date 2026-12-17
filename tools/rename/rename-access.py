@@ -17,7 +17,9 @@ from pathlib import Path
 
 SUFFIXES = {".crk", ".py", ".md", ".c", ".h", ".json", ".toml"}
 SKIP_PARTS = {"history"}  # docs/history records what was, under its old names
-SKIP_FILES = {"tools/rename/rename-access.py"}
+SKIP_FILES = {"tools/rename/rename-access.py",
+              # These two record the old-to-new mapping itself.
+              "docs/design/final-syntax.md", "docs/design/core-depth-design.md"}
 
 # Rust's own trait keeps its name where the docs compare with Rust.
 PROTECT = ["Rust `Drop`", "`Drop::drop", "trait.Drop", "`Copy` and `Drop` exclusive"]

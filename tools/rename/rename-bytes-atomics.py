@@ -22,6 +22,8 @@ import sys
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 SUFFIXES = {".crk", ".py", ".md", ".c", ".h", ".json", ".toml", ".txt", ".hpp", ".yml", ".yaml"}
 SKIP = (re.compile(r"^docs/history/"), re.compile(r"^benchmarks/.*/results/"), re.compile(r"^tools/rename/"),
+        # These two record the old-to-new mapping itself.
+        re.compile(r"^docs/design/(final-syntax|core-depth-design)\.md$"),
         re.compile(r"^\.worktrees/"))
 
 # Applied everywhere, in order.
