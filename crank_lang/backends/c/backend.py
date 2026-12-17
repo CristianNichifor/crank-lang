@@ -186,6 +186,16 @@ def mark_unused_names(body):
 ALWAYS_INLINE = "static inline __attribute__((always_inline)) "
 
 
+def float_range_test(value, low, high_exclusive):
+    """C test that truncating `value` lands in [low, high_exclusive), with
+    no call to trunc (a libm call on baseline x86-64). Both bounds are
+    integers, so trunc(x) < high iff x < high, and trunc(x) >= low iff
+    x > low - 1; where low - 1 has no exact double (-2**63), no double lies
+    strictly between it and low, so x >= low is the same test. NaN fails both."""
+    below = low - 1
+    lower = f"{value} > {float(below)!r}" if int(float(below)) == below else f"{value} >= {float(low)!r}"
+    return f"{lower} && {value} < {float(high_exclusive)!r}"
+
 def c_string(text):
     """A C string literal; octal escapes have a bounded length, unlike hexadecimal ones.
     A question mark is escaped because two of them may start a trigraph."""
@@ -1740,8 +1750,15 @@ class CBackend(NativeBoundsFacts):
                 continue
             low, high_exclusive = check.bounds.lower, check.bounds.upper
             if check.kind == CheckKind.FLOAT_CAST_RANGE:
-                value=self.temporary(Ty("f64"),f"__builtin_trunc((double){value})")
+                # Wasm truncates in one instruction, and Clang's Wasm range
+                # guards for the conversion fold away after it.
+                value = self.temporary(Ty("f64"), f"(double){value}")
+                self.line("#ifdef __wasm__")
+                self.line(f"{value} = __builtin_trunc({value});")
                 self.line(f"if (!({value} >= {float(low)!r} && {value} < {float(high_exclusive)!r})) {failed};")
+                self.line("#else")
+                self.line(f"if (!({float_range_test(value, low, high_exclusive)})) {failed};")
+                self.line("#endif")
             elif check.kind == CheckKind.CAST_RANGE:
                 self.line(f"if ({value} < ({low}LL) || {value} > {high_exclusive-1}LL) {failed};")
             elif check.kind == CheckKind.CAST_UPPER_BOUND:
