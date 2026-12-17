@@ -1,0 +1,7 @@
+// expect: R005
+import "core:random"
+
+fn main() {
+    mut rng = random.from_seed(1)
+    print(random.below(mut rng, 0))
+}

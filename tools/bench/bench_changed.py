@@ -302,7 +302,7 @@ def probe_clang_wasm(tree, work):
 
 
 PROGRAM_WORKLOADS = ('expressions', 'packets', 'nbody', 'binary-trees', 'word-count', 'identifier-intern', 'read-input', 'json', 'sort', 'group-by', 'fmt-ints', 'fmt-mixed',
-                     'typed-errors', 'log-summary', 'config-check', 'kv')
+                     'typed-errors', 'log-summary', 'config-check', 'kv', 'random')
 PROGRAM_SIZES = ('small', 'medium')
 PROGRAM_ENGINES = {'direct': ('--wasm-backend', 'direct', '--release'), 'clang': ('--release',)}
 

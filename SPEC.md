@@ -3178,6 +3178,19 @@ storage. They have no mutable slice and cannot be held in a local while others
 move, so it exchanges them with `buffer_swap`: none is copied or dropped. It is
 not stable.
 
+## Random numbers library
+
+`core:random` is a deterministic, seedable generator (xoshiro256** seeded
+through splitmix64). It is pure library code on `core:`: no OS, no allocation
+and no global state. The caller owns the `random.Random` value and passes it
+as `mut`; the same seed gives the same sequence on every backend.
+`from_seed(seed)` makes one, `next_u64` returns 64 bits, `below(mut rng, bound)`
+a value in `0..bound` without modulo bias (R005 for a bound of 0), `next_f64` an
+`f64` in [0, 1) and `shuffle(T, mut rng, mut items)` a uniform permutation. It is
+not for cryptography; OS entropy is a later slice behind a `Host` capability.
+See [docs/reference/random.md](docs/reference/random.md). Cases:
+`tests/pass/random.crk`.
+
 ## Float sum and dot library
 
 `core:float` adds up `f32` or `f64` slices in one fixed order, so the result has
