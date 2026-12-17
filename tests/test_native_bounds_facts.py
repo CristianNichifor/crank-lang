@@ -554,6 +554,67 @@ fn main() {
             self.assertEqual(run.stdout, b'2\n2\n2\n')
             self.assertNotEqual(run.returncode, 0)
 
+    RANGES = """module tests.native_bounds_ranges
+
+fn widest(data: []u8) -> usize {
+    mut pos: usize = 0
+    mut most: usize = 0
+    while pos < data.len {
+        while pos < data.len and data[pos] == 32 { pos += 1 }
+        let start = pos
+        while pos < data.len and data[pos] != 32 { pos += 1 }
+        let word = data[start..pos]
+        if word.len > most { most = word.len }
+    }
+    return most
+}
+
+fn bumped(data: []u8) -> usize {
+    mut pos: usize = 0
+    mut start = pos
+    start += 1
+    while pos < data.len and data[pos] != 32 { pos += 1 }
+    return data[start..pos].len
+}
+
+fn rewound(data: []u8) -> usize {
+    mut pos: usize = 0
+    while pos < data.len and data[pos] != 32 { pos += 1 }
+    let start = pos
+    pos = 0
+    while pos < data.len and data[pos] == 49 { pos += 1 }
+    return data[start..pos].len
+}
+
+fn main() {
+    let text = [7]u8 {49, 50, 32, 51, 32, 52, 53}
+    print(widest(text), bumped(text))
+    print(rewound(text))
+}
+"""
+
+    def test_a_scanned_word_needs_no_range_check(self):
+        with TemporaryDirectory() as temporary:
+            source, out = Path(temporary) / 'ranges.crk', Path(temporary) / 'out'
+            source.write_text(self.RANGES)
+            built = subprocess.run([sys.executable, str(ROOT / 'crank'), 'build', str(source), '--target', 'native',
+                                    '-o', str(out)], capture_output=True, text=True, timeout=180)
+            self.assertEqual(built.returncode, 0, built.stdout + built.stderr)
+            bodies = function_bodies((out / 'module.c').read_text(), ('widest', 'bumped', 'rewound'))
+            # pos <= len past a loop that steps it under pos < len, and start <= pos while
+            # start was copied from it and pos only grew.
+            self.assertNotIn('uni_range(', bodies['widest'])
+            # A start stepped after the copy, or a pos set back, proves nothing.
+            self.assertIn('uni_range(', bodies['bumped'])
+            self.assertIn('uni_range(', bodies['rewound'])
+            for backend in ('interpreter', 'native', 'wasm', 'direct-wasm'):
+                with self.subTest(backend=backend):
+                    ran = subprocess.run([sys.executable, str(ROOT / 'crank.py'), 'run', str(source), '--backend', backend],
+                                         capture_output=True, text=True, cwd=temporary, timeout=180)
+                    self.assertEqual(ran.stdout.splitlines()[:1], ['2 1'], ran.stdout + ran.stderr)
+                    self.assertNotEqual(ran.returncode, 0)
+                    self.assertIn('R004', ran.stdout + ran.stderr)
+
     def test_a_buffer_changed_unseen_between_guard_and_read_still_traps(self):
         # Closures, tasks, aliases, match arms, catch handlers, defers, loops and
         # callees given the field: each shrinks the buffer to 3 bytes, then reads at 3.

@@ -6,7 +6,8 @@ says `index < L`, which proves reads of fixed arrays of at least L elements,
 and (("lower", L), index, 0) says `index >= L`, which rules out the wrap of
 `index - c` for c <= L. Two facts relate lengths only: (("covers", long), short, 0) says
 `short.len <= long.len`, so an index below the short length is below the long
-one, and (("atleast", L), view, 0) says `view.len >= L`. A stable view keeps
+one, and (("atleast", L), view, 0) says `view.len >= L`. (("atmost", j), i, 0) says
+`i <= j` for two usize names, which with `j <= s.len` proves `s[i..j]`. A stable view keeps
 its length, so nothing withdraws them but the end of their region.
 Facts come from dominating guards and lengths:
 
@@ -90,7 +91,7 @@ class _EveryView:
 
 
 EVERY_VIEW = _EveryView()
-SPECIAL_FACTS = frozenset({"limit", "lower", "covers", "atleast"})
+SPECIAL_FACTS = frozenset({"limit", "lower", "covers", "atleast", "atmost"})
 
 
 def view_key(base):
@@ -379,6 +380,9 @@ def may_write_wide_use(item, parent):
         return bool(parent.attrs.get("borrow_alias"))
     if parent.kind == "prefix":
         return parent.value not in READING_PREFIXES
+    if parent.kind == "slice":
+        # The bounds of `s[a..b]` are read; the sliced value may be lent on.
+        return parent.children[0] is item
     return parent.kind not in READING_PARENTS
 
 
@@ -502,6 +506,8 @@ def fact_keys(fact):
         return fact[1:2] + fact[3:] + (fact[0],)
     if isinstance(fact[0], tuple) and fact[0][0] in LENGTH_FACTS:
         return ()
+    if is_order(fact):
+        return fact[1], fact[0][1]
     return fact[1:2] + fact[3:]
 
 
@@ -514,10 +520,13 @@ def fact_survives(fact, node, may_write_index, address_taken):
     """Whether `fact` still holds after `node`.
 
     Each key must stay unwritten, or, for an upper bound, only be lowered
-    (see only_lowers)."""
-    return all(not may_write_index(node, key)
-               or (only_raises(node, key, address_taken) if is_floor(fact) else only_lowers(node, key, address_taken))
-               for key in fact_keys(fact))
+    (see only_lowers). For `i <= j`, `i` may only be lowered and `j` only raised."""
+    def keeps(key):
+        if not may_write_index(node, key):
+            return True
+        raises = is_floor(fact) or (is_order(fact) and key == fact[0][1])
+        return only_raises(node, key, address_taken) if raises else only_lowers(node, key, address_taken)
+    return all(keeps(key) for key in fact_keys(fact))
 
 
 def sum_fact(node, proven):
@@ -540,6 +549,11 @@ def sum_fact(node, proven):
         if len(fact) > 3 and {fact[1], fact[3]} == set(keys):
             return fact[0], target, fact[2]
     return None
+
+
+def is_order(fact):
+    """Whether `fact` is `i <= j` between two usize names."""
+    return isinstance(fact[0], tuple) and fact[0][0] == "atmost"
 
 
 def is_floor(fact):
@@ -571,7 +585,9 @@ def copy_facts(node, proven):
     `i + k < view.len`, a limit `i < L` and a floor `i >= L` hold for `j`
     too. Each new fact rests on `j` alone: a later write of `i` leaves it
     true, a write of `j` drops it like any other fact. `proven` is what held
-    before `node` and still holds after it."""
+    before `node` and still holds after it. A bind also gives `j <= i`, which
+    lasts while `j` is only lowered and `i` only raised (see fact_survives),
+    so `s[j..i]` past `while i < s.len and c { i += 1 }` needs no check."""
     if node.kind == "bind" and node.children and "binding" in node.attrs and not node.attrs.get("borrow_alias"):
         target, value = node.attrs["binding"], node.children[0]
     elif node.kind == "assign" and node.value == "=" and node.children[0].kind == "name":
@@ -586,9 +602,12 @@ def copy_facts(node, proven):
     resolved = node.attrs.get("resolved") if node.kind == "bind" else node.children[0].attrs.get("resolved")
     if resolved is None or resolved.name != "usize":
         return frozenset()
-    return frozenset((fact[0], target, fact[2]) for fact in proven
-                     if len(fact) == 3 and fact[1] == source
-                     and (not isinstance(fact[0], tuple) or fact[0][0] in {"limit", "lower"}))
+    copied = frozenset((fact[0], target, fact[2]) for fact in proven
+                       if len(fact) == 3 and fact[1] == source
+                       and (not isinstance(fact[0], tuple) or fact[0][0] in {"limit", "lower"}))
+    if node.kind == "bind":
+        copied = copied | {(("atmost", source), target, 0)}
+    return copied
 
 
 def only_raises(node, key, address_taken):
@@ -694,6 +713,20 @@ def _view_index_proven(proven, view, index):
                      for fact in proven if isinstance(fact[0], tuple)):
         return parsed[:2]
     return None
+
+
+def range_proven(proven, view, start, end):
+    """Whether `view[start..end]` is in range: a fact gives `end <= view.len`, and `start` is 0, `end` or below it."""
+    if not proven or end.kind not in {"name", "member"}:
+        return False
+    high = index_key(end)
+    if high is None or not any(len(fact) >= 3 and fact[0] == view and fact[1] == high and fact[2] >= -1
+                               for fact in proven):
+        return False
+    if start.kind == "literal":
+        return start.value == 0
+    low = index_key(start) if start.kind in {"name", "member"} else None
+    return low is not None and (low == high or (("atmost", high), low, 0) in proven)
 
 
 def array_index_proven(proven, index, size, address_taken):

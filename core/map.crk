@@ -302,9 +302,20 @@ export fn set(comptime V: Type, map: mut Map(V), key: []u8, value: V) -> Error!v
 // validated and copied (a stored key is valid, so an equal slice is too).
 export fn get_or_add(comptime V: Type, map: mut Map(V), key: []u8, value: V) -> Error!mut V {
     let tag = tag_of(key)
-    let slot = lookup(map, tag, key)
+    // The first slot is tested here rather than through lookup: on this path the
+    // entry's index was checked by holds, so taking its value checks nothing more.
+    let first = map.slots[tag as usize & int.wrapping_sub(map.slots.len, 1)]
+    if first != 0 and first >> 32 == tag and holds(map, first, key) { return mut map.entries[position(first)].value }
+    let slot = lookup_after(map, first, tag, key)
     if slot != 0 { return mut map.entries[position(slot)].value }
     return try append(mut map, tag, key, move value)
+}
+
+// lookup past a first slot that did not hold key. The probe loop stays a call
+// (see lookup), so it takes none of the registers of the first test.
+fn lookup_after(comptime V: Type, map: ref Map(V), first: u64, tag: u64, key: []u8) -> u64 {
+    if first == 0 { return 0 }
+    return lookup_next(map, tag, key)
 }
 
 // Empties a slot of the index and returns its entry. Later slots of the run move back,

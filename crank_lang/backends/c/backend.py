@@ -1426,9 +1426,11 @@ class CBackend(NativeBoundsFacts):
                 length = self.expr(count)
                 self.line(f"if ({length} > {source}.len || {start} > {source}.len - {length}) {self.trap('R004', 'Range is outside its backing storage')};")
                 return self.temporary(ty, f"({self.ctype(ty)}){{{start} ? {source}.data + {start} : {source}.data, {length}}}")
+            proven = self.proven_range(n.children[0], n.children[1], n.children[2])
             start = self.expr(n.children[1])
             end = self.expr(n.children[2])
-            self.line(f"uni_range((uni_i64){start}, (uni_i64){end}, {source}.len{self.site_argument()});")
+            if not proven:
+                self.line(f"uni_range((uni_i64){start}, (uni_i64){end}, {source}.len{self.site_argument()});")
             return self.temporary(ty, f"({self.ctype(ty)}){{{start} ? {source}.data + {start} : {source}.data, (uni_u64)({end} - {start})}}")
         if k == "member":
             if owns(ty,self.ir.records): return self.place(n)
@@ -2740,6 +2742,7 @@ class CBackend(NativeBoundsFacts):
         # A loop that only steps keeps its check, which Clang removes itself. Without one, Clang makes
         # `while c { i += 1 }` add 0 or 1 and test c twice.
         self.exact_step = n if self.steps_exactly(n) and n is not self.only_step else None
+        entry = self.proven
         stepped = self.stepped_facts(n)
         kept = self.drop_written_facts(n)
         outer = self.enter_statement(n)
@@ -2755,6 +2758,8 @@ class CBackend(NativeBoundsFacts):
             if self.debug_lines: self.trap_site = enclosing
         # Facts found inside a nested body never outlive it.
         self.learn_after_statement(n, kept | learned | stepped)
+        if n.kind == "while":
+            self.learn_after_loop(n, entry)
 
     def emit_statement(self, n):
         k = n.kind
@@ -2890,6 +2895,7 @@ class CBackend(NativeBoundsFacts):
             outer = self.proven
             self.proven = outer | self.guard_facts(n.children[0])
             self.loop_body(n, n.attrs["body"])
+            self.note_loop_end(n)
             self.proven = outer
         elif k == "for":
             source = n.children[0]; ty = self.ty(source)
@@ -3025,11 +3031,19 @@ class CBackend(NativeBoundsFacts):
             failed = ("uni_trap()" if not self.trap_reports else "uni_trap_index(index, length, uni_site)" if name == "index"
                       else 'uni_trap_at("R004", "Range is outside its backing storage", uni_site)')
             lines.append(f"static __attribute__((unused)) {result_type} uni_{name}({params}) {{")
+            tests = []
             for check in plan.checks:
                 left, right = check.left, str(check.right)
                 if check.unsigned:
                     left, right = f"(uni_u64){left}", f"(uni_u64){right}"
-                lines.append(f"    if ({left} {check.relation} {right}) {failed};")
+                tests.append(f"{left} {check.relation} {right}")
+            # One test and one trap let native Clang drop a start <= end test a
+            # guard already proved (log-summary: 2.3% of native instructions).
+            # On Wasm the joined test reshapes the loop that computed the end
+            # (identifier-intern: 5% more instructions), so it keeps two.
+            joined, apart = f"    if ({' || '.join(tests)}) {failed};", [f"    if ({test}) {failed};" for test in tests]
+            if len(tests) > 1: lines += ["#ifdef __wasm__", *apart, "#else", joined, "#endif"]
+            else: lines.append(joined)
             if plan.result: lines.append(f"    return (uni_u64){plan.result};")
             lines.append("}")
         return "\n".join(lines)
