@@ -63,7 +63,7 @@ class AllocatorTests(unittest.TestCase):
 
     def test_byte_builder_empty_transfer_and_origin_growth(self):
         extra='''fn empty(p:mut Allocator)->Error!Buffer(u8) {
-            let b=try byte_builder_with_capacity(mut p,0) return byte_builder_into_bytes(move b)
+            let b=try byte_builder.with_capacity(mut p,0) return byte_builder.into_bytes(move b)
         }
         fn change(other:mut Allocator,b:mut Buffer(u8))->Error!void {
             let temporary=try buffer.reserve(u8,mut other,0)

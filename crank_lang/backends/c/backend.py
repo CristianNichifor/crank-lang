@@ -1952,6 +1952,15 @@ class CBackend(NativeBoundsFacts):
             self.line(f"{result}.failed=!{error}.len ? 0 : {error}.data[0]=='i' ? {failed} : {too_large};")
             self.line(f"{result}.value.capacity={result}.value.len;")
             return result
+        if name == "host_process_run":
+            self.uses_files = self.uses_process = True
+            words=self.expr(args[0]); into=self.place(args[1].children[0])
+            return self.temporary(ty, f"uni_process_run({words}.data,{self.length(words,self.ty(args[0]))},{into}.data,{self.length(into,self.ty(args[1].children[0]))})")
+        # The captured output of a child is an open file (c_process_runtime.h); the chunk is a local array, read in place.
+        if name == "host_process_read":
+            into=self.place(args[1].children[0])
+            return self.temporary(ty, f"uni_file_read_some({self.expr(args[0])},{into}.data,{self.length(into,self.ty(args[1].children[0]))})")
+        if name == "host_process_close": name = "host_file_close"
         if name in HOST_FILE_INTRINSICS:
             if name != "host_stdin_read": self.uses_files = True
             if name.startswith("host_dir_"): self.uses_dirs = True
@@ -2060,7 +2069,7 @@ class CBackend(NativeBoundsFacts):
             return self.temporary(ty, "uni_monotonic_ns()")
         if name == "live_allocations":
             return self.temporary(ty, self.live_count())
-        if name in {"byte_builder_with_capacity_in", "allocator_byte_builder_with_capacity"}:
+        if name in {"byte_builder.with_capacity_in", "allocator_byte_builder_with_capacity"}:
             arena = self.place(args[0].children[0])
             capacity = self.expr(args[1])
             result = self.temporary(ty, f"({self.ctype(ty)}){{0}}")
@@ -2070,20 +2079,20 @@ class CBackend(NativeBoundsFacts):
             self.line(f"if (!({result}.value.data{empty})) {{ {self.failure(result, ty, 'allocation failed')} }}")
             self.line(f"else {{ {result}.value.capacity={capacity}; }}")
             return result
-        if name == "byte_builder_with_capacity":
+        if name == "byte_builder.with_capacity":
             return self.make_byte_builder(ty, args[0])
-        if name in {"byte_builder_reserve", "byte_builder_append_slice"}:
+        if name in {"byte_builder.reserve", "byte_builder.append_slice"}:
             return self.extend_byte_builder(ty, args[0].children[0], args[1],
-                                       append=name == "byte_builder_append_slice")
-        if name == "byte_builder_clear":
+                                       append=name == "byte_builder.append_slice")
+        if name == "byte_builder.clear":
             value = self.place(args[0].children[0])
             self.line(f"({value}).len = 0;")
             return "0"
-        if name == "byte_builder_into_bytes":
+        if name == "byte_builder.into_bytes":
             return self.finish_byte_builder(ty, args[0])
-        if name in {"byte_builder_len", "byte_builder_capacity"}:
+        if name in {"byte_builder.len", "byte_builder.capacity"}:
             value = self.base_place(args[0])
-            field = "len" if name == "byte_builder_len" else "capacity"
+            field = "len" if name == "byte_builder.len" else "capacity"
             return self.temporary(ty, f"({value}).{field}")
         if name == "buffer.capacity":
             buffer = self.base_place(args[0])
@@ -3455,6 +3464,8 @@ class CBackend(NativeBoundsFacts):
             header += "\n" + self.runtime_text("c_files_runtime.h")
         if getattr(self, "uses_dirs", False):
             header += "\n" + self.runtime_text("c_dir_runtime.h")
+        if getattr(self, "uses_process", False):
+            header += "\n" + self.runtime_text("c_process_runtime.h")
         if any("uni_enlarge(" in body for body in bodies):
             header += ENLARGE_C.replace("ALLOCATE(", "uni_allocate_like(now.data, " if self.arena_enabled else "uni_allocate(")
         if uses_os_host(bodies):

@@ -206,7 +206,7 @@ export fn total(seed: i32, at: usize) -> i32 {
 
     def test_a_test_with_try_ends_in_success_at_its_brace(self):
         owner = ('import "base:cleanup"\nimport "base:mem"\n' "type File { data: ByteBuilder }\nimpl cleanup.MustConsume for File {}\n"
-                 "fn open(size: usize) -> mem.Error!File { mut heap = system_allocator() return File { data: try byte_builder_with_capacity(mut heap, size) } }\nfn main() {}\n")
+                 "fn open(size: usize) -> mem.Error!File { mut heap = system_allocator() return File { data: try byte_builder.with_capacity(mut heap, size) } }\nfn main() {}\n")
         path = self.root / "main.crk"
         path.write_text(owner + 'test "leaks" {\n    let f = try open(3)\n    print(1)\n}\n')
         with self.assertRaises(Fault) as raised: checked(path)

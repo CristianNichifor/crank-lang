@@ -92,7 +92,7 @@ def counting_interpreter(interpreter, root):
                 if getattr(element, 'name', None) == 'u8' and getattr(result, 'error', None) is None:
                     self.wrote(1)
                 return result
-            if name == 'byte_builder_append_slice':
+            if name == 'byte_builder.append_slice':
                 destination = self.ref(args[0].children[0]).get()
                 before = len(destination)
                 result = super().call(n)

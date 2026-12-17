@@ -133,7 +133,7 @@ fn scan_line(input: []u8, start: usize, end: usize) -> Line {
 fn copy_name(allocator: mut Allocator, input: []u8) -> mem.Error!Buffer(u8) { return clone(mut allocator, input) }
 
 fn decode_value(allocator: mut Allocator, input: []u8, length: usize) -> mem.Error!Buffer(u8) {
-    mut output = try byte_builder_with_capacity(mut allocator, length)
+    mut output = try byte_builder.with_capacity(mut allocator, length)
     mut run: usize = 0
     mut cursor: usize = 0
     // The scan has already checked every escape and the exact decoded length.

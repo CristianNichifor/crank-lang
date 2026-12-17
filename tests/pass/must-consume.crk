@@ -5,11 +5,11 @@ error Error { include mem.Error, BadFd = "bad fd", TooBig = "too big" }
 
 type File { data: ByteBuilder, fd: i32 }
 impl cleanup.MustConsume for File {}
-fn open(fd: i32) -> Error!File { mut heap = system_allocator() return File { data: try byte_builder_with_capacity(mut heap, 8), fd } }
+fn open(fd: i32) -> Error!File { mut heap = system_allocator() return File { data: try byte_builder.with_capacity(mut heap, 8), fd } }
 fn close(file: File) -> Error!void {
     let File {data: data, fd: fd} = move file
     if fd < 0 { fail Error.BadFd }
-    print(fd + byte_builder_len(data) as i32)
+    print(fd + byte_builder.len(data) as i32)
 }
 fn risky(n: i32) -> Error!i32 { if n > 5 { fail Error.TooBig } return n }
 fn use(n: i32) -> Error!i32 {

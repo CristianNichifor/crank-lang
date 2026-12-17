@@ -31,9 +31,10 @@ error Error { include mem.Error }
 
 fn main() -> Error!void {
     mut heap = system_allocator()
-    mut out = try bytes.with_capacity(mut heap, 4)
-    try bytes.append_slice(mut out, views.take(u8, [3]u8 {7, 8, 9}, 2))
-    print(bytes.len(mut out))
+    mut out = try bytes.new(mut heap)
+    try bytes.append_byte(mut out, 7)
+    try byte_builder.append_slice(mut out, views.take(u8, [3]u8 {7, 8, 9}, 2))
+    print(byte_builder.len(mut out))
     return
 }
 """
@@ -45,7 +46,8 @@ error Error { include mem.Error }
 
 fn main() -> Error!void {
     mut heap = system_allocator()
-    mut out = try byte_builder.with_capacity(mut heap, 4)
+    mut out = try byte_builder.new(mut heap)
+    try byte_builder.append_byte(mut out, 7)
     try byte_builder.append_slice(mut out, views.take(u8, [3]u8 {7, 8, 9}, 2))
     print(byte_builder.len(mut out))
     return
@@ -131,7 +133,7 @@ class CollectionImportTests(unittest.TestCase):
 
     def test_collection_import_ignores_a_local_file(self):
         (self.folder / 'core').mkdir()
-        self.write('core/byte_builder.crk', 'export fn with_capacity(n: usize) -> i32 { return 0 }\n')
+        self.write('core/byte_builder.crk', 'export fn new(n: usize) -> i32 { return 0 }\n')
         entry = self.write('main.crk', QUALIFIED)
         record = freshness.capture_resolution(entry)
         self.assertEqual([(i.module, i.symbols) for i in record.imports],

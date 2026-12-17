@@ -49,7 +49,7 @@ class ByteBuilderTests(unittest.TestCase):
         real_call = vm.call
         def observe(node):
             name, args = vm.checker.call_parts(node)
-            if name == 'byte_builder_into_bytes':
+            if name == 'byte_builder.into_bytes':
                 # Inspect the owning binding before the normal move consumes it.
                 arg = args[0]
                 self.assertEqual(arg.value, 'move')
@@ -123,10 +123,10 @@ class ByteBuilderTests(unittest.TestCase):
                 // A 48000-byte slab cannot coexist with the current 24000.
                 // The exact 24001-byte fallback fits. The next exact one cannot.
                 try byte_builder.append_byte(mut b,91)
-                assert_equal(byte_builder_capacity(b),24001)
+                assert_equal(byte_builder.capacity(b),24001)
                 assert(byte_builder.append_slice(mut b,chunk)==oom())
-                assert_equal(byte_builder_len(b),24001)
-                assert_equal(byte_builder_capacity(b),24001)
+                assert_equal(byte_builder.len(b),24001)
+                assert_equal(byte_builder.capacity(b),24001)
                 assert_equal(chunk[999],7)
                 assert_equal(live_allocations(),1)
                 let output=byte_builder.into_bytes(move b)
@@ -276,7 +276,7 @@ error Error { include mem.Error }
         for body, code in [
             ('let copy=b', 'E160'),
             ('let result=byte_builder.into_bytes(b)', 'E160'),
-            ('let result=byte_builder.into_bytes(move b) let second=byte_builder_len(b)', 'E160'),
+            ('let result=byte_builder.into_bytes(move b) let second=byte_builder.len(b)', 'E160'),
             ('b.capacity=3', 'E107'),
             ('let first=b[0]', 'E103'),
             ('let exposed=view(b)', 'E103'),
@@ -286,7 +286,6 @@ error Error { include mem.Error }
             ('let r=token(ByteBuilder)', 'E130'),
             ('try byte_builder.append_slice(mut state.sink,tail(state.input))', 'E112'),
             ('let aliased=tail(state.input) try byte_builder.append_slice(mut state.sink,aliased)', 'E172'),
-            ('let aliased=tail(state.input) try byte_builder_append_slice(mut state.sink,aliased)', 'E172'),
             ('try byte_builder.append_slice(mut state.sink,tail(state.input)[0..0])', 'E112'),
         ]:
             with self.subTest(body=body):

@@ -8,7 +8,7 @@ fn exercise() -> Error!i32 {
     mut space = try arena(mut heap, 128)
     mut bytes = try byte_builder.with_capacity(mut space, 0)
     try byte_builder.append_slice(mut bytes, [2]u8 {7, 11})
-    let answer = byte_builder_len(bytes) as i32
+    let answer = byte_builder.len(bytes) as i32
     byte_builder.clear(mut bytes)
     mut empty = byte_builder.into_bytes(move bytes)
     assert_equal(buffer.capacity(empty), 0)

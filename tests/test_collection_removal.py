@@ -209,7 +209,7 @@ fn main() {}
             value = vm.run('offer').value
             original = vm.expr
             allocating = {'buffer', 'buffer.fill', 'buffer.reserve', 'buffer.grow', 'clone',
-                          'byte_builder_with_capacity', 'byte_builder_reserve', 'byte_builder_append_slice'}
+                          'byte_builder.with_capacity', 'byte_builder.reserve', 'byte_builder.append_slice'}
             def guarded(node):
                 if node.kind == 'call' and node.children[0].value in allocating:
                     self.fail(f'unexpected allocation path: {node.children[0].value}')
