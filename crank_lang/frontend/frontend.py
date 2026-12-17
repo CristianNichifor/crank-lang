@@ -5813,9 +5813,10 @@ def compile_source(source):
             parser.diagnostics.append(Diagnostic("E003", "Source nesting exceeds the prototype limit", parser.t))
             program = Node("program", parser.tokens[0])
     diagnostics = list(parser.diagnostics)
-    if not diagnostics and (re.search(r"\b(?:Host|stdio)", source) or program.attrs.get("enums_read")
+    from crank_lang.frontend.modules import PRELUDE_NAMES
+    if not diagnostics and (re.search(rf"\b(?:{'|'.join(PRELUDE_NAMES)})", source) or program.attrs.get("enums_read")
                             or any(node.kind == "import" for node in program.children)):
-        # Imports, the prelude (Host, stdio) and the error enums of the builtins
+        # Imports, the prelude (Host, stdio, Equal) and the error enums of the builtins
         # need the module loader, which takes the source as an in-memory entry.
         from crank_lang.frontend.modules import ModuleLoader
         loader = ModuleLoader()
