@@ -2542,6 +2542,8 @@ class CBackend(NativeBoundsFacts):
         failure = f"{self.failure(result, ty, 'allocation failed')}"
         count = self.temporary(Ty("usize"), f"{source}.len")
         limit = f"(UNI_ALLOCATION_LIMIT / sizeof({element}))"
+        # Clang Wasm measured fewer instructions with the overflow test first.
+        self.line("#ifdef __wasm__")
         self.line(f"if ({count} > {limit} - {buffer}.len) {{ {failure} }}")
         self.line(f"else if ({count}) {{")
         self.indent += 1
@@ -2554,13 +2556,32 @@ class CBackend(NativeBoundsFacts):
         self.indent -= 1
         self.line("}")
         self.line(f"if (!{result}.failed) {{")
+        self.line(f"    memcpy({buffer}.data + {buffer}.len, {source}.data, {count} * sizeof({element}));")
+        self.line(f"    {buffer}.len = {needed};")
+        self.line("}")
+        self.indent -= 1
+        self.line("}")
+        self.line("#else")
+        # The capacity never passes the limit, so a count that fits the room needs no
+        # overflow test: the common case is one comparison before the copy.
+        self.line(f"if ({count} > {buffer}.capacity - {buffer}.len) {{")
+        self.indent += 1
+        self.line(f"if ({count} > {limit} - {buffer}.len) {{ {failure} }} else {{")
+        self.indent += 1
+        self.enlarge_buffer(buffer, buffer_type.elem, f"{buffer}.len + {count}")
+        self.line(f"    {failure}")
+        self.line("}")
+        self.indent -= 1
+        self.line("}")
+        self.indent -= 1
+        self.line("}")
+        self.line(f"if (!{result}.failed) {{")
         self.indent += 1
         self.copy_bytes(f"{buffer}.data + {buffer}.len", f"{source}.data", f"{count} * sizeof({element})")
-        self.line(f"{buffer}.len = {needed};")
+        self.line(f"{buffer}.len += {count};")
         self.indent -= 1
         self.line("}")
-        self.indent -= 1
-        self.line("}")
+        self.line("#endif")
         return result
     def tag_is(self, value, ty, tag):
         """A C test that the enum value holds the variant with this tag."""

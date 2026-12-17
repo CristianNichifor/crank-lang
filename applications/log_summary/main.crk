@@ -93,8 +93,9 @@ fn add_malformed(summary: mut Summary, line: u64, why: entry.Error) -> mem.Error
 }
 
 fn add_line(summary: mut Summary, line: []u8, number: u64) -> Failure!void {
-    if entry.skip_blanks(line, 0) == line.len { return }
-    let found = entry.parse_line(line) catch |why| { return try add_malformed(mut summary, number, why) }
+    let time = entry.skip_blanks(line, 0)
+    if time == line.len { return }
+    let found = entry.parse_line_from(line, time) catch |why| { return try add_malformed(mut summary, number, why) }
     return add_entry(mut summary, found)
 }
 

@@ -67,8 +67,10 @@ fn is_name(text: []u8) -> bool {
     return true
 }
 
-pub fn parse_line(line: []u8) -> Error!Entry {
-    let time = skip_blanks(line, 0)
+pub fn parse_line(line: []u8) -> Error!Entry { return parse_line_from(line, skip_blanks(line, 0)) }
+
+// Parses a line whose leading blanks end at `time`.
+pub fn parse_line_from(line: []u8, time: usize) -> Error!Entry {
     let time_end = field_end(line, time)
     if !has_shape(line[time..time_end], "0000-00-00T00:00:00Z") { fail Error.BadTime }
     let level = skip_blanks(line, time_end)
