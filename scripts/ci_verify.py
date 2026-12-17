@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Run untimed CI correctness phases and preserve tool/source/status evidence."""
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import importlib.metadata
 import json
@@ -171,8 +172,13 @@ def phase(name, shard_index=None, shard_count=None):
                                     or not 0 <= shard_index < shard_count):
         raise ValueError('invalid phase shard identity')
     command,timeout=COMMANDS[name]
+    # Each shard writes its own detail directory, so one job can run several
+    # shards at once; the unsharded phase keeps outputs/conformance.
+    evidence=ROOT/'outputs/conformance'
     if shard_index is not None:
-        command = [*command, '--shard-index', str(shard_index), '--shard-count', str(shard_count)]
+        evidence=evidence/f'{name}-shard-{shard_index}-of-{shard_count}'
+        command = [*command[:-1], str(evidence.relative_to(ROOT)),
+                   '--shard-index', str(shard_index), '--shard-count', str(shard_count)]
     before=sources()
     report=run_context(name, before)
     if shard_index is not None:
@@ -180,16 +186,17 @@ def phase(name, shard_index=None, shard_count=None):
     report.update(command=command,timeout_seconds=timeout,sources=before,
                   planned_tasks=None,attempted_tasks=[],completed_tasks=[],
                   status='running',completed=False)
-    detail = (ROOT/'outputs/conformance/report.json' if name in {'units','corpus','conformance'}
+    detail = (evidence/'report.json' if name in {'units','corpus','conformance'}
               else OUTPUT/'wasmtime/report.json' if name == 'wasmtime' else None)
     # Wasmtime intentionally refuses to overwrite an existing report. Other
     # phases may be rerun locally, but cannot reuse an earlier detail report.
     if detail and name != 'wasmtime':
         detail.unlink(missing_ok=True)
-    print(f'[ci] starting {name}; child stdout/stderr are streamed to console and outputs/ci/', flush=True)
+    stem = f'{name}-shard-{shard_index}' if shard_index is not None else name
+    print(f'[ci] starting {stem}; child stdout/stderr are streamed to console and outputs/ci/', flush=True)
     try:
         result=stream_process(command,cwd=ROOT,timeout=timeout,
-            stdout_log=OUTPUT/f'{name}.stdout.log',stderr_log=OUTPUT/f'{name}.stderr.log',label=name)
+            stdout_log=OUTPUT/f'{stem}.stdout.log',stderr_log=OUTPUT/f'{stem}.stderr.log',label=stem)
         report.update(returncode=result.returncode,phase_returncode=result.returncode,
                       child_returncode=result.child_returncode,timed_out=result.timed_out)
         if result.timed_out: report['error']='phase timeout; process group killed'
@@ -207,20 +214,31 @@ def phase(name, shard_index=None, shard_count=None):
     report['status']='passed' if report.get('returncode') == 0 else 'failed'
     report['completed']=report['returncode'] == 0
     report['completion']='phase process exited and source snapshot was rechecked'
-    receipt_name = f'{name}-shard-{shard_index}.json' if shard_index is not None else f'{name}.json'
-    (OUTPUT/receipt_name).write_text(json.dumps(report,indent=2)+'\n')
+    (OUTPUT/f'{stem}.json').write_text(json.dumps(report,indent=2)+'\n')
     return report['returncode']
+
+
+def phases(name, shard_indices, shard_count):
+    """Run several shards of one phase at once; a unit shard uses about one core."""
+    if not shard_indices:
+        return phase(name, None, shard_count)
+    if len(set(shard_indices)) != len(shard_indices):
+        raise ValueError('shard indices must differ')
+    with ThreadPoolExecutor(max_workers=len(shard_indices)) as pool:
+        codes=list(pool.map(lambda index: phase(name, index, shard_count), shard_indices))
+    return max(codes)
 
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('phase',choices=['metadata',*COMMANDS])
-    parser.add_argument('--shard-index',type=int)
+    parser.add_argument('--shard-index',type=int,nargs='+',default=[],
+                        help='One or more shards, run concurrently')
     parser.add_argument('--shard-count',type=int)
     args=parser.parse_args()
     OUTPUT.mkdir(parents=True,exist_ok=True)
     if args.phase=='metadata': metadata(); return 0
-    return phase(args.phase,args.shard_index,args.shard_count)
+    return phases(args.phase,args.shard_index,args.shard_count)
 
 
 if __name__=='__main__':

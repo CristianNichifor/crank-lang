@@ -4,13 +4,19 @@ Pull requests and pushes to `dev` run correctness checks on native GitHub-hosted
 x64 and ARM64 runners. A feature-branch push does not start a second copy of the
 pull-request workflow. Manual dispatch remains available.
 
-Each architecture runs ten phase jobs in isolated checkouts: five unittest
-shards, four corpus shards and one complete Wasmtime phase. Both architectures
-run in parallel, for twenty phase jobs total, followed by one same-architecture
-aggregate job per architecture.
+Each architecture runs seven phase jobs in isolated checkouts: four unit jobs
+that each run three of twelve unittest shards at once, two corpus jobs that
+each run two of four corpus shards at once, and one complete Wasmtime phase. A
+unit shard keeps about one core busy and a corpus shard about 1.4 (measured
+locally: 39 s wall, 46 s CPU for one unit shard of 60; 13 s wall, 18.5 s CPU for
+one corpus shard of 60), so a 4-core runner takes several. Both architectures
+run in parallel, for fourteen phase jobs total, followed by one
+same-architecture aggregate job per architecture. Each shard still writes its
+own receipt and detail directory, so the aggregate checks exactly what it did
+when every shard had its own job.
 
-- **Units:** all five shards independently perform full unittest discovery, then
-  run selected flattened discovery occurrences by global index modulo five.
+- **Units:** all twelve shards independently perform full unittest discovery, then
+  run selected flattened discovery occurrences by global index modulo twelve.
   Receipts retain raw test IDs plus global occurrence IDs, so duplicate unittest
   IDs remain distinguishable and the aggregate can prove every discovered
   occurrence appears exactly once. Existing conditional skips and integration
@@ -24,7 +30,7 @@ aggregate job per architecture.
   allocation failure and same-instance recovery checks, runs once per architecture.
 
 The required checks remain `correctness (x64)` and `correctness (arm64)`. Each
-aggregate requires all five unit receipts, all four corpus receipts and the one
+aggregate requires all twelve unit receipts, all four corpus receipts and the one
 Wasmtime receipt to succeed. It validates shard identity and coverage,
 checkout/source identity, architecture and workflow run/attempt across every
 receipt. Missing, duplicate, stale, failed, cancelled or skipped phase evidence
@@ -132,17 +138,17 @@ To reproduce an individual shard locally, pass its zero-based index and fixed
 shard count:
 
 ```sh
-./crank verify --phase units --shard-index 0 --shard-count 5
+./crank verify --phase units --shard-index 0 --shard-count 12
 ./crank verify --phase corpus --shard-index 0 --shard-count 4
 ```
 
 The default commands above still run the complete unsharded local phase.
 
 Each partial phase or shard writes its evidence to its own directory, such as
-`outputs/conformance/units-shard-0-of-5/`, so phases and shards can run
+`outputs/conformance/units-shard-0-of-12/`, so phases and shards can run
 concurrently in one checkout. The complete serial gate keeps
-`outputs/conformance/`, and CI passes `--output-dir outputs/conformance` so its
-uploaded artifact paths are unchanged. To run all five unit and four corpus
+`outputs/conformance/`; CI runs `scripts/ci_verify.py units --shard-index 0 4 8
+--shard-count 12`, which writes the same per-shard directories. To run all twelve unit and four corpus
 shards at once and validate their union with the aggregate's inventory checks:
 
 ```sh
