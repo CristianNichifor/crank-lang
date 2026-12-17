@@ -4,7 +4,7 @@ Status: proposal, 2026-12-17, design only. Phase B (depth of the language
 core, which `base:`, `core:` and `vendor:` all build on).
 
 It builds on decisions already written down and does not reopen them:
-static traits with qualified calls (SPEC.md "Static traits"), `ref dyn`
+static traits with qualified calls (SPEC.md "Static traits"), runtime trait
 views (docs/design/generics-design.md G3), the unsafe model
 (docs/design/unsafe-model-design.md U1-U9, A1-A4), Wasm threads
 (docs/design/concurrency-design.md 5.2, docs/design/shared-atomics-design.md)
@@ -23,8 +23,11 @@ section "What to refuse"). Rules that hold for every item below:
   (interpreter, C, Clang Wasm, Direct Wasm), and costs nothing when unused:
   a program that does not use it emits byte-identical artifacts.
 - **No compatibility before 1.0.** Old forms are deleted, not deprecated.
+- **Readability rule (owner, binding).** Words over sigils: a newcomer or
+  agent reading a line aloud must be able to say what it does. Each new
+  form below was picked from candidates by that read-aloud test.
 
-## 1. `derive` for static traits
+## 1. Field-wise impls (`derive`) for static traits
 
 **Problem.** Records used as map keys, sort keys or log lines need `Eq`,
 `Hash`, `Ord` and a printable form. Writing each impl by hand is
@@ -32,12 +35,17 @@ mechanical, easy to get wrong when a field is added, and the field-order
 choice is invisible in review. SPEC.md lists `= derive` as not provided.
 
 **Proposal.** A closed, compiler-known list of derivable traits, written on
-the impl, not on the type:
+the impl, not on the type (no attributes exist):
 
-```
-impl Eq for Point = derive
-impl Hash for Point = derive
-```
+| Spelling | Read aloud: what a newcomer thinks |
+|---|---|
+| `impl Eq for Point = derive` | "Eq equals derive?" jargon, looks like assignment |
+| `derive Eq for Point` | "derive" is a Rust term; a second way to start an impl |
+| **`impl Eq for Point from fields`** | "implement Eq for Point from its fields": says how |
+
+Chosen: `impl Eq for Point from fields`, one impl per line. It stays an
+`impl` (same grep, same coherence rules) and `from fields` names the rule
+the body follows. `from` is contextual after an impl head, not a keyword.
 
 - **Derivable set (closed):** `Eq` (field-wise, declaration order),
   `Hash` (feeds each field in declaration order to the hasher of
@@ -52,7 +60,7 @@ impl Hash for Point = derive
   (each field's type must implement the trait, E223 naming the field), so
   errors appear at the impl line. Compiled module interfaces record "derived"
   plus the field list hash, so an interface change is visible.
-- **Coherence unchanged.** `= derive` is an impl, so E226/E227 apply: only
+- **Coherence unchanged.** `from fields` is an impl, so E226/E227 apply: only
   the type's module or the trait's module may write it.
 - **Interaction with built-in `==`.** Today `==` on records is structural
   and built in. Recommendation: keep `==` as the built-in for types without
@@ -79,13 +87,26 @@ breaking anything written against the closed list.
 3. Field order fixed to declaration order, no per-field skip attribute?
    *Recommended: yes; a field that must be skipped means a hand-written impl.*
 
-## 2. `dyn`: runtime trait objects
+## 2. `any`: runtime trait views (`dyn` in G3)
 
-**State.** generics-design G3 already fixes the surface and cost of
-`ref dyn Trait` / `mut dyn Trait`: two-word view, one lean read-only
-vtable per (trait, type) pair actually coerced, one load plus one indirect
-call per call, no downcast, owning form `try dyn_in(Trait, mut alloc,
-move v)` deferred. None of it is built.
+**State.** generics-design G3 already fixes the cost of a runtime trait
+view: two words, one lean read-only vtable per (trait, type) pair actually
+coerced, one load plus one indirect call per call, no downcast, owning form
+deferred. None of it is built.
+
+**Spelling (amends G3's `dyn`; Readability rule).**
+
+| Type / creation | Read aloud: what a newcomer thinks |
+|---|---|
+| `ref dyn Writer`, `dyn(Writer, ref f)` | "dyn"? dynamite, dynamic what? needs Rust |
+| `ref impl Writer` | "some fixed impl": wrong, reads as static |
+| **`ref any Writer`, `any(Writer, ref f)`** | "a reference to any Writer": chosen at run time |
+
+Chosen: `ref any Writer` / `mut any Writer`, made only by
+`any(Writer, ref f)` (`mut f` for the writable view), owning form
+`try any_in(Writer, mut alloc, move v)`. `any` reads as Swift's
+existential and is not yet a word in Crank. Calls stay qualified:
+`Writer.write(out, bytes)` for either a `ref File` or a `ref any Writer`.
 
 **Is it needed?** Compare the three ways to call "some code chosen at run
 time":
@@ -94,7 +115,7 @@ time":
 |---|---|---|---|---|
 | `fn` value | none | indirect call | 1 word | stateless strategy |
 | record of `fn` fields + state (G3.7) | typed, known | indirect call | 1 word per method + state | one state type, few methods |
-| `ref dyn Trait` | erased | load + indirect call | 2 words; table shared | many types behind one trait |
+| `ref any Trait` | erased | load + indirect call | 2 words; table shared | many types behind one trait |
 | generic `T: Trait` | typed | direct, inlinable | none | type known at the call site |
 
 The record-of-closures form cannot hold "any type implementing `Writer`"
@@ -103,17 +124,17 @@ cases that need that are heterogeneous lists (plugins, a `Writer` chosen
 from configuration, compiler passes in a self-hosted Crank), and code-size
 limits where specialising every caller is too much.
 
-**Recommendation.** Build `ref dyn` / `mut dyn` as G3 specifies, as one
+**Recommendation.** Build `ref any` / `mut any` with G3's costs, as one
 slice, but only after a first real user exists in `core:` (candidate:
 `core:format` `Writer` sinks, or `core:io` streams), and keep owning
-`dyn_in` deferred. Generics stay the default; `dyn` must be written in a
-type to exist. Benchmark: 1M calls through `ref dyn` against the same loop
-with a `fn` field, counts gated; a program without `dyn` byte-identical.
+`any_in` deferred. Generics stay the default; `any` must be written in a
+type to exist. Benchmark: 1M calls through `ref any` against the same loop
+with a `fn` field, counts gated; a program without `any` byte-identical.
 
 **Open questions.**
-1. Gate `dyn` on a first `core:` user rather than build it now?
+1. Gate `any` on a first `core:` user rather than build it now?
    *Recommended: yes; the user decides the first object-safe trait.*
-2. Upcast `ref dyn Sub` to `ref dyn Super`? *Recommended: not in slice 1
+2. Upcast `ref any Sub` to `ref any Super`? *Recommended: not in slice 1
    (generics-design open question 4).*
 
 ## 3. Aliasing and provenance rules for `unsafe`
@@ -125,20 +146,20 @@ author obligations A1-A4. The C backend emits `restrict` only on scalar
 slices and records get none (ideas-review-2026-12.md E3; `restrict` on
 slices decided "later", 2026-12-14).
 
-**What `base:c` pointers may assume (proposed, stated once in SPEC.md).**
+**Pointer rules (proposed, stated once in SPEC.md).** Written as plain
+duties, using SPEC's shipped spellings (`c.pointer_of`, `c.read`,
+`c.write`), no new syntax:
 
-- P1. A `Ptr(T)`/`MutPtr(T)` may assume nothing about another raw pointer.
-  Two raw pointers may overlap unless the author proves otherwise.
-- P2. A raw access may assume it does not touch storage currently lent
-  `mut` to someone else (A1) nor write storage lent read-only (A2). This
-  is the only assumption the optimizer gets from `unsafe` code.
-- P3. A pointer from `ptr.of_mut(s)` is the loan of `s` (A3); a pointer
-  from `ptr.of` is never written through.
-- P4. A pointer passed to C is not retained after return unless the
-  `vendor:` wrapper says so and keeps the backing alive (A4). Each
-  `vendor:` wrapper documents its retention contract next to the extern.
-- P5. Integer-to-pointer only through `mmio.region` in `base:`; no
-  general cast, so provenance is never guessed.
+- P1. Two pointers may point at the same memory. Nothing assumes they do not.
+- P2. Code inside `unsafe` must not touch memory that is lent `mut` to
+  someone else (A1), and must not write memory lent read-only (A2). This
+  is the only promise the optimizer takes from `unsafe` code.
+- P3. `c.pointer_of(mut s)` borrows `s` writably for as long as the
+  pointer is used (A3); `c.pointer_of(s)` is never written through.
+- P4. C does not keep a pointer after the call returns, unless the
+  `vendor:` wrapper says it keeps it and keeps the memory alive (A4).
+- P5. A number becomes a pointer only through `mmio.region` in `base:`;
+  there is no general cast, so where a pointer came from is never guessed.
 
 **What the C backend's `restrict` relies on.** Exactly P2 for scalar
 `mut` parameters: during the call, the pointee is reached only through
@@ -158,9 +179,11 @@ No user-written `noalias`.
 **Open questions.**
 1. Make the interpreter detect P2 violations in a checked mode (shadow
    loan map), not by default? *Recommended: yes, later, as a test aid.*
-2. Allow `vendor:` wrappers to declare "retains pointer" in the extern
-   signature rather than in prose? *Recommended: yes, when the first
-   `vendor:` binding needs it.*
+2. Let a `vendor:` extern declare that C keeps a pointer, rather than say
+   it in prose? Candidates: `#[retains(cb)]` (an attribute; Crank has
+   none), `cb: retained CFn(...)` (reads as a type), **`... keeps cb`**
+   after the signature ("C keeps cb"). *Recommended: `keeps cb`, when the
+   first `vendor:` binding needs it.*
 
 ## 4. Parallel tasks on Wasm
 
@@ -194,7 +217,7 @@ each with differential tests against native `--threads` results.
 
 ## Order
 
-1. `derive` (Eq, Hash, Ord, Debug): needed by `core:` maps and sorting.
+1. `from fields` impls (Eq, Hash, Ord, Debug): needed by `core:` maps and sorting.
 2. Unsafe contract P1-P5 into SPEC.md: text and fixtures, no codegen change.
-3. `ref dyn`, once a `core:` user is chosen.
+3. `ref any`, once a `core:` user is chosen.
 4. Wasm threads: parked behind the conditions of section 4.
