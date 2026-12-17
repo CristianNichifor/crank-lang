@@ -722,7 +722,7 @@ class TaskPropertyTest(unittest.TestCase):
         reject = ROOT / "tests" / "reject"
         expected = {"givable-bound": "E223]: Handle is not task.Givable: field p is a C pointer",
                     "shareable-bound": "E223]: Log is not task.Shareable: field out is Stream, which has a position",
-                    "givable-hand-written": "E237]: task.Givable is derived by the compiler from the fields of Handle",
+                    "givable-hand-written": "E238]: task.Givable is derived by the compiler from the fields of Handle",
                     "spawn-context-lent": "E304]: A context value is not task.Givable",
                     "spawn-view-of-temporary": "E304]: This value is not task.Givable",
                     "spawn-c-slice": "E304]: A slice from c.slice_from is not task.Givable"}

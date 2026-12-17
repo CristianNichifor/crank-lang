@@ -65,3 +65,4 @@ fn main() -> Error!void {
     assert_equal(live_allocations(), 0)
     print(total)
 }
+impl Equal for Level from fields

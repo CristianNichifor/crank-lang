@@ -116,3 +116,4 @@ fn main() -> Error!void {
 
 fn succeeded() -> Error!void { }
 test "variant fields main succeeds" { assert(main() == succeeded()) }
+impl Equal for Op from fields

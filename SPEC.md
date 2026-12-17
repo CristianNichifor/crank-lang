@@ -3459,7 +3459,7 @@ derives both from the fields; a program does not write `impl` for them:
 After `import "base:task"` both are bounds, as in `where T: task.Givable`; the type
 argument meets them by its fields, and one that does not is E223 with the same message.
 The import keeps `task.scope`, `task.join` and the other task forms. An
-`impl task.Givable` or `impl task.Shareable` in a program is E237. Only a module that
+`impl task.Givable` or `impl task.Shareable` in a program is E238. Only a module that
 ships with the compiler (`core:`, `base:`, and `vendor:` once it has bindings) may
 write one, for a record that wraps a C pointer it has proved safe, with the reason in a
 comment; the search for a C pointer then stops at that record.
@@ -3636,7 +3636,7 @@ Diagnostics: E220 malformed trait, impl or bound, or unknown trait; E221 impl
 method differs from the trait signature; E222 missing or extra impl method;
 E223 type does not implement the trait; E225 operation not provided by the
 bounds; E226 conflicting impls; E227 orphan impl; E228 `value.method()` used
-for a trait method. E224 (ambiguous method) is retired: a qualified call names
+for a trait method; E237 a field of an impl from fields has no `Equal`. E224 (ambiguous method) is retired: a qualified call names
 its trait. Messages spell traits and types as the source does, never by their
 module-qualified or instance names.
 
@@ -3679,5 +3679,24 @@ A function bounded by `where T: Iterable` may name the trait's associated types 
 `T.Item`; each instance binds them from the impl for its `T`. A name the bounds
 do not declare is E392. See docs/reference/iteration.md.
 
+One equality: `a == b` on a record or enum calls its `Equal` impl and `a != b`
+is the negation; a type without one is E223 (`impl Equal for T from fields`
+fixes it). A derived impl compiles to the built-in structural comparison, so
+its operands need no place. Scalars, text, slices and instances of generic data
+such as `Option(i32)` keep the built-in `==`.
+
+`Equal` (`base:equal`, `trait Equal { fn equal(self: ref Self, other: ref Self) -> bool }`)
+needs no import: like `Host` and `stdio`, every module outside `core` sees it
+unless it declares or imports its own `Equal`.
+
+Impls from fields: `impl Equal for Point from fields` makes the compiler write
+`equal(self: ref Point, other: ref Point) -> bool` for a non-generic record or
+enum declared in the same module. A record compares every field in declaration
+order; an enum compares the variant, then its payload. `from` and `fields` are
+contextual words. Only `Equal` is implemented from fields today (E220 for
+another trait); a field or payload whose type is declared in the module without
+an `Equal` impl is E237, naming the field. The generated impl is an ordinary
+impl: E226 and E227 apply.
+
 Not provided yet: trait parameters, associated types of a concrete type,
-`= derive`, bounds on data declarations and `dyn`. See docs/TRAITS-DESIGN.md.
+`from fields` for `Hash`, `Order` and `Describe`, bounds on data declarations and `dyn`. See docs/TRAITS-DESIGN.md.

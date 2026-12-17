@@ -58,3 +58,4 @@ fn main() -> Error!void {
 
 fn succeeded() -> Error!void { }
 test "owned list copyable main succeeds" { assert(main() == succeeded()) }
+impl Equal for Mark from fields

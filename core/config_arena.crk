@@ -244,3 +244,4 @@ export fn parse(space: mut Allocator, input: []u8) -> map.Error!ParseResult {
     }
     return ParseResult.Parsed(move entries)
 }
+impl Equal for DiagnosticKind from fields

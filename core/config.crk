@@ -202,3 +202,4 @@ export fn parse(allocator: mut Allocator, input: []u8) -> mem.Error!ParseResult 
     }
     return ParseResult.Parsed(move entries)
 }
+impl Equal for DiagnosticKind from fields

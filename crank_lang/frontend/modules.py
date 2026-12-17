@@ -21,7 +21,9 @@ from crank_lang.frontend.frontend import BOOL, Parser, Checker, construct_unit, 
 
 _RESERVED_NAME = re.compile(r"m\d+__")
 # Names every non-core module sees without an import (core.host).
-PRELUDE_NAMES = ("Host", "stdio")
+PRELUDE_NAMES = ("Host", "stdio", "Equal")
+# The module each prelude name comes from.
+PRELUDE_MODULES = {"Host": "core:host", "stdio": "core:host", "Equal": "base:equal"}
 
 class ParseCache:
     """Bounded, process-local cache of unmodified parse trees.
@@ -129,7 +131,7 @@ def bundled_core(path):
 # modules: those written for it live in base/, the others in core/ until they move.
 COLLECTION_ROOTS = {"base": BUNDLED_CORE, "core": BUNDLED_CORE}
 _BUNDLED_FOLDERS = frozenset({BUNDLED_CORE, BUNDLED_CORE.parent / "base"})
-BASE_DIRECTORY_MODULES = frozenset({"atomic", "cleanup", "iter", "task"})
+BASE_DIRECTORY_MODULES = frozenset({"atomic", "cleanup", "equal", "iter", "task"})
 BASE_MODULES = frozenset({"fixed_buffers", "mem", "pool", "views"}) | BASE_DIRECTORY_MODULES
 
 
@@ -725,14 +727,22 @@ class ModuleLoader:
         if not in_core:
             # Prelude: Host and stdio need no import. Bound only when the module
             # names them, so modules that do not use them load nothing extra.
+            declared = program.attrs.get("traits", {})
             wanted = [name for name in PRELUDE_NAMES if name not in imported and name not in renamed
-                      and re.search(rf"\b{name}\b", source)]
-            if wanted:
-                token = program.children[0].token if program.children else None
-                prelude = self.resolve_import(path, "core:host")
+                      and name not in declared and re.search(rf"\b{name}\b", source)]
+        else:
+            # Core modules see Equal without an import too; Host and stdio stay outside core.
+            declared = program.attrs.get("traits", {})
+            wanted = [] if "Equal" in imported or "Equal" in declared or not re.search(r"\bEqual\b", source) else ["Equal"]
+        if wanted:
+            token = program.children[0].token if program.children else None
+            for module in dict.fromkeys(PRELUDE_MODULES[name] for name in wanted):
+                prelude = self.resolve_import(path, module)
+                if Path(prelude).resolve() == Path(path).resolve(): continue
                 self.unnamed_imports.add(self.real(prelude))
                 symbols = self.visit(prelude, import_token=token)
-                for name in wanted: imported[name] = symbols[name]
+                for name in wanted:
+                    if PRELUDE_MODULES[name] == module: imported[name] = symbols[name]
         # The enums that the builtins called here fail with; no name is bound.
         enums_read = program.attrs.get("enums_read", ())
         for module in sorted(name for name in enums_read if name.startswith("core.") and name != "core.Error"):

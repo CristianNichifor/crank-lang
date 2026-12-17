@@ -1,4 +1,4 @@
-// expect: E237
+// expect: E238
 // task.Givable is derived from the fields; a program does not implement it.
 import "base:c"
 import "base:task"
