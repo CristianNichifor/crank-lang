@@ -1935,6 +1935,15 @@ class CBackend(NativeBoundsFacts):
             self.line(f"{result}.failed=!{error}.len ? 0 : {error}.data[0]=='i' ? {failed} : {too_large};")
             self.line(f"{result}.value.capacity={result}.value.len;")
             return result
+        if name == "host_process_run":
+            self.uses_files = self.uses_process = True
+            words=self.expr(args[0]); into=self.place(args[1].children[0])
+            return self.temporary(ty, f"uni_process_run({words}.data,{self.length(words,self.ty(args[0]))},{into}.data,{self.length(into,self.ty(args[1].children[0]))})")
+        # The captured output of a child is an open file (c_process_runtime.h); the chunk is a local array, read in place.
+        if name == "host_process_read":
+            into=self.place(args[1].children[0])
+            return self.temporary(ty, f"uni_file_read_some({self.expr(args[0])},{into}.data,{self.length(into,self.ty(args[1].children[0]))})")
+        if name == "host_process_close": name = "host_file_close"
         if name in HOST_FILE_INTRINSICS:
             if name != "host_stdin_read": self.uses_files = True
             if name.startswith("host_dir_"): self.uses_dirs = True
@@ -3438,6 +3447,8 @@ class CBackend(NativeBoundsFacts):
             header += "\n" + self.runtime_text("c_files_runtime.h")
         if getattr(self, "uses_dirs", False):
             header += "\n" + self.runtime_text("c_dir_runtime.h")
+        if getattr(self, "uses_process", False):
+            header += "\n" + self.runtime_text("c_process_runtime.h")
         if any("uni_enlarge(" in body for body in bodies):
             header += ENLARGE_C.replace("ALLOCATE(", "uni_allocate_like(now.data, " if self.arena_enabled else "uni_allocate(")
         if uses_os_host(bodies):

@@ -1354,6 +1354,12 @@ class Interpreter:
         if name == "arena_from_address":
             # The interpreter has no memory at a raw address.
             return Result(error="allocation failed")
+        if name in {"host_process_read", "host_process_close"}:
+            # The captured output of a child is an open file: read and closed as one (os_process.py).
+            name = {"host_process_read": "host_file_read", "host_process_close": "host_file_close"}[name]
+        if name == "host_process_run":
+            from crank_lang.interpreter import os_process
+            return os_process.run(bytes(self.expr(args[0])), self.expr(args[1].children[0]))
         if name == "host_path_open":
             from crank_lang.interpreter import os_dirs
             return os_dirs.open_path(bytes(self.expr(args[0])), self.expr(args[1]) != 0)

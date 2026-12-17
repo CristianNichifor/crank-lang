@@ -39,6 +39,12 @@ pub type AnywhereAccess {
     private rights: u32
 }
 
+// The right to start other programs of the host and wait for them (core.process).
+// A program that never uses it starts none.
+pub type ProcessAccess {
+    private rights: u32
+}
+
 // A token that several tasks may borrow at once, because using it changes
 // nothing that another user of it sees: a directory is only a place to start a
 // path from, and each listing has a position of its own. A stream and an open
@@ -46,6 +52,7 @@ pub type AnywhereAccess {
 pub(package) trait Shareable {}
 impl Shareable for DirectoryAccess {}
 impl Shareable for AnywhereAccess {}
+impl Shareable for ProcessAccess {}
 
 pub type Host {
     stdin: Stream,
@@ -53,7 +60,8 @@ pub type Host {
     stderr: Stream,
     // The working directory. Nothing above or beside it can be reached from here.
     files: DirectoryAccess,
-    anywhere: AnywhereAccess
+    anywhere: AnywhereAccess,
+    process: ProcessAccess
 }
 
 // Entry adapter root. pub(package) keeps user modules from importing it.
@@ -63,7 +71,8 @@ pub(package) fn mint() -> Host {
         stdout: Stream { handle: 1, rights: 2 },
         stderr: Stream { handle: 2, rights: 2 },
         files: DirectoryAccess { handle: WORKING, rights: 3 },
-        anywhere: AnywhereAccess { rights: 3 }
+        anywhere: AnywhereAccess { rights: 3 },
+        process: ProcessAccess { rights: 1 }
     }
 }
 
@@ -105,6 +114,7 @@ export fn dir_can_write(d: ref DirectoryAccess) -> bool { return (d.rights & 2) 
 // A weaker one to pass on: what it opens can only be read.
 export fn anywhere_read_only(a: ref AnywhereAccess) -> AnywhereAccess { return AnywhereAccess { rights: a.rights & 1 } }
 export fn anywhere_can_read(a: ref AnywhereAccess) -> bool { return (a.rights & 1) != 0 }
+export fn process_can_run(p: ref ProcessAccess) -> bool { return (p.rights & 1) != 0 }
 
 // Splitting consumes the Host: the other leaves are dropped, never copied.
 export fn take_stdin(host: Host) -> Stream {
@@ -121,6 +131,9 @@ export fn take_files(host: Host) -> DirectoryAccess {
 }
 export fn take_anywhere(host: Host) -> AnywhereAccess {
     return AnywhereAccess { rights: host.anywhere.rights }
+}
+export fn take_process(host: Host) -> ProcessAccess {
+    return ProcessAccess { rights: host.process.rights }
 }
 
 // The IO context holds the two streams that core.io reads and writes. Only this

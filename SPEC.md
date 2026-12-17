@@ -1466,6 +1466,12 @@ nothing and needs no `close`; `core.host.take_files(move host)` takes it out of 
 `Host` as a token of its own, which must then be consumed. `core:dir` works with it
 ("Directories"). No path given to it, and no link, leads out of that directory.
 
+`Host.process` is a `ProcessAccess`: the right to start another program of the host
+and wait for it, through `core:process` (docs/reference/process.md). It needs the
+permission `process` ("Permissions"); `core.host.take_process(move host)` takes it
+out of the `Host`. Only native builds have it: a Wasm build of a program that
+imports `core:process`, on either Wasm backend, is **E209** at that import.
+
 `Host.anywhere` is an `AnywhereAccess`: the right to open what any path of the host
 names, such as an argument `/etc/hosts` or `../other/file`. It is the only way to
 a file outside the working directory, it needs the permission `anywhere`
@@ -2371,6 +2377,7 @@ codec = []
 | --- | --- |
 | `files` | `core:dir` beneath a `DirectoryAccess`, `core:fs` on an open file |
 | `anywhere` | `fs.open_path`, `fs.read_path`, `dir.open_path`: what any path of the host names |
+| `process` | `process.run`: starting another program of the host (`core:process`) |
 | `input` | standard input |
 | `output` | standard output and error, `print` included |
 | `args`, `env` | `os.args`, `os.env` |

@@ -382,8 +382,8 @@ PORTABLE_TRAPS = {"integer_overflow": "R002", "index_out_of_bounds": "R004", "di
 ALLOCATOR_INTRINSICS = {"native_allocator", "system_allocator", "allocator_of", "allocator_read_stdin", "allocator_read_file"} | set(ALLOCATOR_FORMS.values())
 # Host handle primitives behind core.fs and core.io (HOST-ABI.md file_* and read imports).
 HOST_FILE_INTRINSICS = frozenset({"host_path_open", "host_file_sync", "host_file_size", "host_file_truncate", "host_dir_create", "host_dir_change", "host_dir_rename", "host_dir_mode", "host_file_read", "host_file_read_at", "host_file_write", "host_file_close", "host_stdin_read",
-                                  "host_dir_open", "host_dir_open_file", "host_dir_list"})
-HOST_LEAVES = {"stdin", "stdout", "stderr", "files", "anywhere"}
+                                  "host_dir_open", "host_dir_open_file", "host_dir_list", "host_process_run", "host_process_read", "host_process_close"})
+HOST_LEAVES = {"stdin", "stdout", "stderr", "files", "anywhere", "process"}
 def is_host(declaration):
     """Whether this is the Host record of core.host: the capability type with these fields."""
     return (declaration.kind == "type" and bool(declaration.attrs.get("capability"))
@@ -5521,11 +5521,15 @@ class Checker(ViewTypes):
         core.io turn it into their error enums."""
         if not (self.current is not None and self.current.attrs.get("core_module")):
             self.fail("E204", f"{name} is reserved to core.* modules", n, "Use core.fs or core.io with a host capability.")
-        arity = {"host_file_close": 1, "host_file_sync": 1, "host_file_size": 1, "host_stdin_read": 1, "host_dir_create": 3, "host_dir_change": 3,
+        arity = {"host_file_close": 1, "host_process_close": 1, "host_file_sync": 1, "host_file_size": 1, "host_stdin_read": 1, "host_dir_create": 3, "host_dir_change": 3,
                  "host_dir_rename": 3, "host_file_read_at": 3}.get(name, 2)
         if len(args) != arity: self.fail("E108", f"{name} expects {arity} argument{'s' if arity != 1 else ''}", n)
         if name == "host_stdin_read": return self.read_into_view(name, args[0])
-        if name in {"host_file_read", "host_file_read_at", "host_dir_list"}:
+        # The program and its arguments, each ended by a zero byte; the two handles of its captured output.
+        if name == "host_process_run":
+            self.expect_type(Ty("slice", Ty("u8")), self.expr(args[0], readonly_slice=True), args[0])
+            return self.read_into_view(name, args[1])
+        if name in {"host_file_read", "host_file_read_at", "host_dir_list", "host_process_read"}:
             self.check_as(Ty("i32"), args[0])
             if name == "host_file_read_at": self.check_as(Ty("u64"), args[2])
             return self.read_into_view(name, args[1])
