@@ -5,45 +5,54 @@ cases, checked runtime failures, and ownership/lifetime sanitizer coverage.
 The implementation history up to 2026-12-10 is in
 [docs/history/roadmap-history.md](docs/history/roadmap-history.md).
 
-## Status (2026-12-14)
+## Status (2026-12-17)
 
-`dev` is at #183 (1c715d88, batch 9).
+`dev` is at #214 (6b197024). Merged since #183 (1c715d88, batch 9):
 
-- #143-#153: typed errors, distinct types, labels, inference, real file handles,
-  `Cleanup` and `MustConsume`, the format writer, the `bounded` profile.
-- #155-#172: a diagnostic registry test, paths and directories, trap reports,
-  `catch |e|`, error `include`, `Option`, named-field variants, the test runner,
-  typed file errors, the log summariser.
-- #173-#178: short forms, typed library errors, leak checks, a compiler speed
-  gate, the config checker, `i8`/`i16`/`u16`, permissions per library.
-- Batch 5 (#179): views inside values and constant tables.
-- #180: C exports with slices, records and errors, every C number type in
-  imports, `--emit c`, static libraries, one spelling per form.
-- #181: a dense `core:map`, trap reports and a trap hook for C hosts.
-- #182: no text errors; every builtin that can fail names its error enum.
-- #183: an edit recompiles only the C of the modules it changes.
+- Batches 10-15 (#184-#192): files under WASI, debugger lines and reproducible
+  builds; named allocators and checked shared storage; `ref` cells in atomic
+  operations; `mut` results from `get_or_add`; batch 13 io, release stack
+  reports and kv.
+- Performance (#193, #194, #197, #203, #213): fewer instructions in word-count,
+  group-by, kv and log-summary; a shorter map insert path; `set` and `add`
+  reuse the empty slot of a missed probe; float-to-integer casts are range
+  checked without calling `trunc`.
+- Library (#201, #202): `core:fs` file size and resize on a file capability;
+  a seedable `core:random`.
+- Final names (#211, #214): `Equal`, `Ordered`, `Iterable`, `Cleanup`,
+  `DirectoryAccess`, `FileAccess`, `restrict`, dotted byte builder builtins,
+  traps named by words, new trap codes for invalid shifts and exhausted identity
+  tokens. No aliases; rename scripts are in `tools/rename/`.
+- Tests (#200): the ThreadSanitizer control is deterministic.
+- Docs and plans (#189, #195, #198, #204, #210, #212): F12 met and F22 dropped,
+  an agent quick reference, phases A to F, the final syntax proposal, accepted
+  lines cleared and the valid-text design parked, self-hosting gated on
+  threads, SIMD and three platforms.
 
-What is left before self-hosting: [docs/status/completeness.md](docs/status/completeness.md).
+What is left before self-hosting: [docs/status/completeness.md](docs/status/completeness.md)
+and the phases A to F below.
 
 ## Performance
 
 The bar, all numbers and their runs are in section 5 of
-[docs/status/completeness.md](docs/status/completeness.md). Competitor run
-49266380539 (`dev` at c2b6b394, 2026-12-14, one noisy shared runner, 5 rounds,
-config-arena 3):
+[docs/status/completeness.md](docs/status/completeness.md). Source: competitor
+runs 49303788959 (4cb6ae52) and 49342811500 (c4e259a8), both 2026-12-14, shared
+runners, median of per-round ratios (41 rounds medium, 21 large). They predate
+the merges listed above from #193 on, so a new run
+(`gh workflow run "benchmark competitors" --ref dev`) is due.
 
-- Native against C on large input: 0.91x to 1.25x on eight of nine workloads.
-  Above the 1.25x bar: json 1.29x. At it: sort 1.25x and word-count 1.24x.
-- Direct Wasm against Clang Wasm on large input: 0.75x (nbody) to 1.40x (group-by).
-- Build: 0.96-1.15 s for a native release build, 0.08-0.34 s for C.
+- Native against C on large input: 0.83x (binary-trees) to 1.09x (json) on both
+  runners. The 1.25x starter gate holds on every workload; the target is 1.0x.
+- Direct Wasm against Clang Wasm on large input (Xeon): 0.72x (nbody) to 1.48x
+  (group-by); also above 1.3x: config-arena 1.44x, word-count 1.39x, sort 1.33x.
+- Build, native release: 0.96-1.13 s for eight programs, against 0.08-0.13 s for C.
 
 Next, in this order:
 
-1. json: a wall-time profile.
-2. word-count: a wall-time profile on large input.
-3. sort and group-by: profile and fix.
-4. binary-trees: needs a language feature (checked handles or arena pointers).
-5. Build time: smaller emitted C and fewer repeated scans.
+1. json, word-count: a wall-time profile.
+2. sort and group-by: the D3 lever of completeness.md.
+3. Direct Wasm against Clang Wasm on group-by, config-arena and word-count.
+4. Build time: smaller emitted C and fewer repeated scans.
 
 Also, measured first: `sum` and `dot` for float slices in a fixed pairwise
 order ([numerics F2a](docs/design/numerics-design.md)).
@@ -60,7 +69,7 @@ Later, on one condition:
 
 ## Phases ahead
 
-What "complete" means before phase 6 starts, as a checklist with lanes and
+What "complete" means before phase F starts, as a checklist with lanes and
 showcase programs: [docs/status/completeness.md](docs/status/completeness.md).
 
 Standing rule for every phase: each new feature ships with a benchmark
@@ -68,13 +77,10 @@ program under the count gate and differential tests on all four backends
 (interpreter, native, Clang Wasm, Direct Wasm), and costs nothing when
 unused.
 
-| Phase | Scope | Entry | Exit |
-| --- | --- | --- | --- |
-| 2. Runtime and resource profiles | Allocators, bounded memory, host capabilities | Met, except the map key buffer (#131, closed unmerged) | Allocator and memory bounds selectable per profile; `IO {}` becomes a real capability: #126 binds it from `Host` with `stdio(host)` and makes the literal E141, and its two streams are real handles that `context_of` can redirect; `core.fs` `File` tokens carry real host handles with streaming `read`/`write` on all four backends ([resource profiles](docs/reference/resource-profiles.md), [bounded memory](docs/reference/bounded-memory.md), [host ABI](HOST-ABI.md)) |
-| 3. Library foundations for self-hosting | Strings and interning, file I/O, collections, compiler data | Phase 2 capabilities for file I/O | Library covers what the compiler needs ([compiler data layout](docs/internals/compiler-data-layout.md)) |
-| 4. Concurrency | Async, cancellation, structured concurrency | Phase 2 host capabilities | Structured tasks with cancellation on all four backends |
-| 5. Interop | WASI, Component Model | Phase 2 capabilities; phase 4 for async interfaces | Programs run under a WASI host and as components (today: env host contract only) |
-| 6. Self-hosting the compiler | Port the compiler to Crank | Phases 3-5 | The Crank compiler builds itself with matching output (starting points: [lexer](docs/internals/selfhost-lexer.md), [parser](docs/internals/selfhost-parser.md)) |
+Historical: the numbered phases 2 to 6 are replaced by A to F below. Phase 2
+(runtime and resource profiles) is met, see [resource profiles](docs/reference/resource-profiles.md),
+[bounded memory](docs/reference/bounded-memory.md) and [host ABI](HOST-ABI.md);
+phases 3 to 5 became C, B and D, and phase 6 became F.
 
 | Phase | Scope |
 | --- | --- |
@@ -86,8 +92,9 @@ unused.
 | E. Portability | Linux, macOS and Windows, built and tested in CI on the free GitHub-hosted runners (`macos-latest`, `windows-latest`); then cross targets |
 | F. Self-hosting | starts only after concurrency, threads, SIMD and the three platforms are done and tested on all four backends (owner, 2026-12-17), and only once we are confident it benefits the language: adding features is easier in the Python compiler now; the switch is incremental; CrankOS after (kernel step K5, [kernel suitability](docs/status/kernel-suitability.md)) |
 
-A runs in parallel with B and C. These phases (owner-approved 2026-12-17)
-replace the order of phases 3-6 above: phase F is phase 6.
+A runs in parallel with B and C. These phases are owner-approved (2026-12-17).
+Starting points for F: [lexer](docs/internals/selfhost-lexer.md),
+[parser](docs/internals/selfhost-parser.md).
 
 Layering rule (owner, binding): `base:` = freestanding runtime (no OS);
 `core:` = stdlib on base (text, bytes, collections, io, fs, process...);
