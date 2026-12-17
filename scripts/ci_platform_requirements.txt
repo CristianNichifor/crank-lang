@@ -1,4 +1,4 @@
-# The test runner of the macOS and Windows jobs (.github/workflows/platforms.yml).
+# The test runner of the macOS and Windows jobs (.github/workflows/platforms-macos.yml, platforms-windows.yml).
 # PyPI release metadata: https://pypi.org/pypi/<name>/<version>/json; pure-Python wheels only.
 pytest==9.2.0 \
     --hash=sha256:07acdcf88ec174f907dc01af70bf52d49b014bbab03faeeade31c96b18c2e588

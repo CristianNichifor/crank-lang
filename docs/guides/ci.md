@@ -121,13 +121,16 @@ Wasmtime 51.0.0 is installed using the two Linux wheel SHA-256 hashes in
 
 ## macOS and Windows
 
-`.github/workflows/platforms.yml` builds and tests Crank on the free
-GitHub-hosted `macos-latest` and `windows-latest` runners, on every pull
-request and push to `dev`. It is four jobs, two per OS, well inside the free
-job limits (macOS allows five at once):
+`.github/workflows/platforms-macos.yml` and `platforms-windows.yml` build
+and test Crank on the free GitHub-hosted `macos-latest` and `windows-latest`
+runners, on every pull request and push to `dev`. One workflow per OS, so
+each run ends and shows its logs on its own; two jobs each, well inside the
+free job limits (macOS allows five at once). Every job keeps its report
+(`junit.xml` or `corpus.log` in `outputs/platform/`) as an artifact, also
+when it fails:
 
 - `units (OS)`: the unit suite through pytest-xdist on all runner cores
-  (`python -m pytest -n auto -rs tests`); pytest and its plugins come from
+  (`python -m pytest -n auto -rfEs tests`); pytest and its plugins come from
   `scripts/ci_platform_requirements.txt`, hash-pinned.
 - `corpus (OS)`: `scripts/ci_platform_corpus.py` runs `crank test FILE` over
   every `tests/pass` file that has tests, with `--backend all` and
