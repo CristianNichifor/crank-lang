@@ -12,7 +12,7 @@ fn render() -> Error!void using IO {
     mut out = try buffer.reserve(u8, mut heap, input.len / 8 * 32 + 64)
     mut at: usize = 0
     while at + 8 <= input.len {
-        try format_float.append_f64_bits(mut out, load_le(input[0..input.len], u64, at))
+        try format_float.append_f64_bits(mut out, load_little_endian(input[0..input.len], u64, at))
         try buffer.push(mut out, 10 as u8)
         at += 8
     }

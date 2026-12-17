@@ -1,6 +1,6 @@
 module applications.log_summary.checks
 
-import "core:bytebuf"
+import "core:byte_builder"
 import "core:text" as texts
 import "project:entry"
 import "project:lines"
@@ -60,19 +60,19 @@ fn expect(text: []u8, step: usize, capacity: usize, want: []u8) -> Failure!void 
     mut heap = system_allocator()
     mut source = Script { text: try texts.from_slice(mut heap, text), at: 0, step }
     mut r = try lines.reader(capacity)
-    mut seen = try bytebuf.new(mut heap)
+    mut seen = try byte_builder.new(mut heap)
     while true {
         let next = try lines.next_line(mut r, mut source)
         match next {
             lines.Next.Line { start, end } {
-                try bytebuf.append_byte(mut seen, 124)
-                try bytebuf.append_slice(mut seen, r.chunk[start..end])
+                try byte_builder.append_byte(mut seen, 124)
+                try byte_builder.append_slice(mut seen, r.chunk[start..end])
             }
-            lines.Next.TooLong { try bytebuf.append_byte(mut seen, 35) }
+            lines.Next.TooLong { try byte_builder.append_byte(mut seen, 35) }
             lines.Next.End { break }
         }
     }
-    let got = bytebuf.into_bytes(move seen)
+    let got = byte_builder.into_bytes(move seen)
     assert_eq(view(got), want)
 }
 

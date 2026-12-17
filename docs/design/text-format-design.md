@@ -55,10 +55,10 @@ user types, identical on four backends, and competitive with C.
 | Beat C, Rust, Go, Zig | No run-time format parsing, no dynamic dispatch on the hot path, two-digit integer kernel, shortest-float kernel in Crank source | Section 9 |
 | Safety | Every write is bounds-checked against the scratch; no `%n`, no type/argument mismatch can compile | Reject tests, section 10 |
 | Zero cost when unused | A program that does not import `core:format` emits the same artifact as before; float tables are emitted only when a float is formatted | `cmp` of emitted C and Wasm |
-| Explicit allocators and capabilities | No function here takes or reaches an allocator; the only growing sink is a `ByteBuf` the caller passes; streams are capability values passed as arguments | `crank_lang/tooling/alloc_profile.py` reports 0 allocations |
+| Explicit allocators and capabilities | No function here takes or reaches an allocator; the only growing sink is a `ByteBuilder` the caller passes; streams are capability values passed as arguments | `crank_lang/tooling/alloc_profile.py` reports 0 allocations |
 | One failure rule | Every write and `flush` returns `E!void` and is `try`d at its line. The writer keeps no sticky error | Section 4.3 |
 | Qualified calls | `format.text(mut w, s)`, `Display.format(x, mut w)`; no `x.to_string()`, no `w.print()` | Trait rule, `SPEC.md:864-866` on `feat/traits-2` |
-| No hidden intent in names | A name says its radix, notation and whether it can grow (`integer_hex_lower`, `float_fixed`, `bytebuf_writer`) | Review |
+| No hidden intent in names | A name says its radix, notation and whether it can grow (`integer_hex_lower`, `float_fixed`, `byte_builder_writer`) | Review |
 
 Non-goals: locale, grouping separators, grapheme or terminal-column width,
 normalization, named or reordered arguments, run-time format strings, a
@@ -145,7 +145,7 @@ pub type Writer { private ... }   // scratch: mut []u8, used: usize, sink
 
 export fn slice_writer(scratch: mut []u8) -> Writer
 export fn stream_writer(stream: mut io.Stream, scratch: mut []u8) -> Writer
-export fn bytebuf_writer(target: mut ByteBuf, scratch: mut []u8) -> Writer
+export fn byte_builder_writer(target: mut ByteBuilder, scratch: mut []u8) -> Writer
 
 export fn flush(out: mut Writer) -> Error!void
 export fn written(out: ref Writer) -> []u8          // slice_writer only
@@ -157,7 +157,7 @@ export fn repeat(out: mut Writer, value: u8, count: usize) -> Error!void
 ```
 
 - `Writer` is one concrete, non-generic type. Its sink is a closed,
-  private enum of three cases: none, stream, `ByteBuf`. The sink is examined
+  private enum of three cases: none, stream, `ByteBuilder`. The sink is examined
   only when the scratch is full or at `flush`; every append is a length
   compare and a copy into the scratch. One copy of each formatting function
   exists per program, not one per sink type.
@@ -171,8 +171,8 @@ export fn repeat(out: mut Writer, value: u8, count: usize) -> Error!void
   silently truncated.
 - `stream_writer`: a full scratch is written to the stream; the stream's
   error is returned unchanged from the append that triggered the drain.
-- `bytebuf_writer` is the only growing sink and its name says so. Growth
-  can fail with the `ByteBuf`'s own error (`core/bytebuf.crk:21`), at the
+- `byte_builder_writer` is the only growing sink and its name says so. Growth
+  can fail with the `ByteBuilder`'s own error (`core/byte_builder.crk:21`), at the
   `try` of the append that drains.
 - **One failure rule.** Every append and `flush` is `E!void` and is `try`d
   where it is called. The writer stores no error and has no "check later"
@@ -183,12 +183,12 @@ export fn repeat(out: mut Writer, value: u8, count: usize) -> Error!void
   that creates a sinked writer and neither moves it out nor calls `flush` on
   every non-error exit is rejected with E142, exactly as D3 defined it
   (`docs/STDLIB-DESIGN.md:184-187`). `slice_writer` is exempt.
-- A `Writer` borrows its stream or `ByteBuf` `mut` for its whole life, so
+- A `Writer` borrows its stream or `ByteBuilder` `mut` for its whole life, so
   two writers on one stream cannot interleave. Storing that borrow in a
   record depends on the stored-views rules of D2 (E240-E245 range in
   `docs/design/design-order.md`); until they land, slice F2 ships `slice_writer`
-  and `bytebuf_writer` through a writer that holds only the scratch, with an
-  explicit `drain_to_bytebuf(mut w, mut target)` call.
+  and `byte_builder_writer` through a writer that holds only the scratch, with an
+  explicit `drain_to_byte_builder(mut w, mut target)` call.
 
 ### 4.3 Traits: display and debug
 
@@ -357,7 +357,7 @@ All rows unverified (memory) unless marked.
 | Go `fmt` | Run-time parse, reflection, `Stringer`; `strconv.Append*` into a slice | `fmt`: interface boxing can allocate; `strconv.Append*`: none if capacity suffices | `go vet` only | `%v` shortest (Ryu-style) | `bufio.Writer` keeps a sticky error |
 | Zig `std.fmt` | `comptime` format string; `format` method by convention; writer interface holding its own buffer (0.15) | none; `allocPrint` takes an allocator | compile time | shortest (Ryu-based) | error union per call |
 | Odin `core:fmt` | Run-time parse over `any` and run-time type info; `bprintf` into a buffer | `tprintf`/`aprintf` use the implicit context allocator | `odin vet`-style checks only | `%v` | truncation in `bprintf` |
-| Crank (this design) | Builder calls; checked literal format string as sugar; `Display`/`Debug` traits, static dispatch; concrete `Writer` over caller scratch | none; growth only through a `ByteBuf` the caller passes | compile time (E340-E343) | shortest, bounded 24 bytes | `E!void` per call, `try` at the line, no sticky state |
+| Crank (this design) | Builder calls; checked literal format string as sugar; `Display`/`Debug` traits, static dispatch; concrete `Writer` over caller scratch | none; growth only through a `ByteBuilder` the caller passes | compile time (E340-E343) | shortest, bounded 24 bytes | `E!void` per call, `try` at the line, no sticky state |
 
 Sources: C <https://en.cppreference.com/w/c/io/fprintf>; C++
 <https://en.cppreference.com/w/cpp/utility/to_chars>,
@@ -483,7 +483,7 @@ Rules:
 | --- | --- | --- |
 | F0 | This document; registry note for E340-E349 | merged |
 | F1 | `core/format_digits.crk`: integer kernels, `scalar_utf8`, constants | every integer width at its limits and all radices identical on four backends; `fmt-ints` kernel loop <= 1.05x hand-written C by instruction count; 0 allocations |
-| F2 | `core/format.crk`: `Writer`, `slice_writer`, `bytebuf_writer`, `bytes`/`text`/`byte`/`scalar`/`repeat`, padding; E344 | reject tests for E344; a program not importing the module is `cmp`-identical in emitted C and Wasm; full `fmt-ints` meets its target |
+| F2 | `core/format.crk`: `Writer`, `slice_writer`, `byte_builder_writer`, `bytes`/`text`/`byte`/`scalar`/`repeat`, padding; E344 | reject tests for E344; a program not importing the module is `cmp`-identical in emitted C and Wasm; full `fmt-ints` meets its target |
 | F3 | `Display` and `Debug` for built-ins, `str`, `Text`; escapes | needs `feat/traits-2` merged; escape table test identical on four backends; `fmt-debug` with hand-written impls recorded |
 | F4 | `float_shortest` for `f32`/`f64` | round-trip on 10^6 random bit patterns per width plus the boundary corpus (subnormals, powers of two and ten) on native, a 10^4 subset on the other three; digits equal the reference corpus; `fmt-floats` meets its target; decision on a `mul_high_u64` intrinsic recorded with counts |
 | F5 | `float_fixed`, `float_exponent`; `print` floats move to shortest if question 1 is accepted; `number` import retired | fixed/exponent equal `%.*f`/`%.*e` of the C baseline on the corpus; golden outputs updated in one commit; `runtime/js/wasm-runtime.mjs` formatter deleted |
@@ -520,7 +520,7 @@ rule (`ROADMAP.md:57-60`).
    24 bytes and has the largest existing test corpus. The alternative
    (Rust-style, never an exponent) needs up to 327 bytes for one `f64`.
 4. **A user-defined sink.** The closed sink enum covers slice, stream and
-   `ByteBuf`. Recommendation: do not open it until `dyn` lands with D1;
+   `ByteBuilder`. Recommendation: do not open it until `dyn` lands with D1;
    then add one `dyn ByteSink` case, consulted only on drain, and measure
    that `fmt-ints` does not move.
 5. **Implicit `Debug` for all types, as `print` has today?**

@@ -25,7 +25,7 @@ implemented apart from the items listed under [Slices](#slices). The unit of che
 ```
 import "core:text"              // binds namespace text
 import "core:collections/map"   // binds namespace map (last path segment)
-import "core:bytebuf" as bytes  // binds namespace bytes
+import "core:byte_builder" as bytes  // binds namespace bytes
 ```
 
 - The string is `collection:path`; `path` is `/`-separated identifiers.
@@ -194,7 +194,7 @@ live in `base/` and have no `core:` spelling: `base:atomic`, `base:drop`,
 | `mem.crk` | base | `base:mem` | `mem.Error`, the failure of every allocation |
 | `views.crk` | base | `base:slice` | slice helpers |
 | `fixed_buffers.crk` | base | `base:fixed_buffers` | fixed-capacity storage in the allocator it is given |
-| `bytebuf.crk` | core | `core:bytes/buffer` | growable byte buffer in the allocator it is given |
+| `byte_builder.crk` | core | `core:bytes/buffer` | growable byte buffer in the allocator it is given |
 | `bytes.crk` | core | `core:bytes` | byte parsing helpers |
 | `text.crk` | core | `core:text` | validated UTF-8 text |
 | `utf8.crk` | core | `core:text/utf8` | validation |

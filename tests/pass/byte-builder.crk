@@ -1,6 +1,6 @@
 import "base:mem"
 import "core:host" as core_host
-import "core:bytebuf"
+import "core:byte_builder"
 import "core:io"
 
 pub error ProgramError {
@@ -10,7 +10,7 @@ pub error ProgramError {
     MissingArgument = "missing argument",
 }
 
-type Owned { header: ByteBuf, body: [2]ByteBuf }
+type Owned { header: ByteBuilder, body: [2]ByteBuilder }
 enum Choice { None, Some(Owned) }
 
 fn pick(trace: mut i32) -> usize {
@@ -25,34 +25,34 @@ fn tail(data: []u8, trace: mut i32, empty: bool) -> []u8 {
 fn allocation_error() -> mem.Error!void { fail mem.Error.OutOfMemory }
 fn lengths() -> ProgramError!i32 {
     mut heap = system_allocator()
-    mut pieces = [2]ByteBuf {try bytebuf.new(mut heap), try bytebuf.with_capacity(mut heap, 12)}
+    mut pieces = [2]ByteBuilder {try byte_builder.new(mut heap), try byte_builder.with_capacity(mut heap, 12)}
     assert_eq(live_allocations(), 1)
     mut trace = 0
     let data = [3]u8 {17, 0, 255}
-    try bytebuf.append_slice(mut pieces[pick(mut trace)], tail(data, mut trace, true))
+    try byte_builder.append_slice(mut pieces[pick(mut trace)], tail(data, mut trace, true))
     assert_eq(trace, 12)
-    assert_eq(bytebuf.len(mut pieces[1]), 0)
-    try bytebuf.append_slice(mut pieces[pick(mut trace)], tail(data, mut trace, false))
+    assert_eq(byte_builder.len(mut pieces[1]), 0)
+    try byte_builder.append_slice(mut pieces[pick(mut trace)], tail(data, mut trace, false))
     assert_eq(trace, 1212)
-    assert_eq(bytebuf_capacity(pieces[1]), 12)
-    assert(bytebuf.reserve(mut pieces[1], 18446744073709551615) == allocation_error())
-    assert_eq(bytebuf_len(pieces[1]), 2)
-    try bytebuf.append_byte(mut pieces[0], 22)
-    assert_eq(bytebuf.capacity(mut pieces[0]), 8)
-    try bytebuf.reserve(mut pieces[0], 8)
-    assert_eq(bytebuf.capacity(mut pieces[0]), 16)
-    bytebuf.clear(mut pieces[0])
-    assert_eq(bytebuf_len(pieces[0]), 0)
-    assert_eq(bytebuf_capacity(pieces[0]), 16)
+    assert_eq(byte_builder_capacity(pieces[1]), 12)
+    assert(byte_builder.reserve(mut pieces[1], 18446744073709551615) == allocation_error())
+    assert_eq(byte_builder_len(pieces[1]), 2)
+    try byte_builder.append_byte(mut pieces[0], 22)
+    assert_eq(byte_builder.capacity(mut pieces[0]), 8)
+    try byte_builder.reserve(mut pieces[0], 8)
+    assert_eq(byte_builder.capacity(mut pieces[0]), 16)
+    byte_builder.clear(mut pieces[0])
+    assert_eq(byte_builder_len(pieces[0]), 0)
+    assert_eq(byte_builder_capacity(pieces[0]), 16)
     return trace
 }
 fn finish_dirty() -> ProgramError!Buffer(u8) {
     mut heap = system_allocator()
-    mut bytes = try bytebuf.with_capacity(mut heap, 32)
-    try bytebuf.append_slice(mut bytes, [5]u8 {4, 5, 6, 7, 8})
-    bytebuf.clear(mut bytes)
-    try bytebuf.append_slice(mut bytes, [2]u8 {0, 255})
-    return bytebuf.into_bytes(move bytes)
+    mut bytes = try byte_builder.with_capacity(mut heap, 32)
+    try byte_builder.append_slice(mut bytes, [5]u8 {4, 5, 6, 7, 8})
+    byte_builder.clear(mut bytes)
+    try byte_builder.append_slice(mut bytes, [2]u8 {0, 255})
+    return byte_builder.into_bytes(move bytes)
 }
 fn finished() -> ProgramError!usize {
     mut heap = system_allocator()
@@ -70,24 +70,24 @@ fn finished() -> ProgramError!usize {
 }
 fn empty_finish() -> ProgramError!usize {
     mut heap = system_allocator()
-    mut value = try bytebuf.with_capacity(mut heap, 9)
-    try bytebuf.append_byte(mut value, 99)
-    bytebuf.clear(mut value)
-    let result = bytebuf.into_bytes(move value)
+    mut value = try byte_builder.with_capacity(mut heap, 9)
+    try byte_builder.append_byte(mut value, 99)
+    byte_builder.clear(mut value)
+    let result = byte_builder.into_bytes(move value)
     assert_eq(live_allocations(), 0)
     return result.len
 }
-fn size_of(result: mut i32, value: mut ByteBuf) {
-    result = result * 10 + bytebuf.len(mut value) as i32
+fn size_of(result: mut i32, value: mut ByteBuilder) {
+    result = result * 10 + byte_builder.len(mut value) as i32
 }
 fn fail_arg() -> ProgramError!usize {fail ProgramError.MissingArgument}
 fn consume(x: Choice, n: usize) -> usize {return n}
 fn failed(trace: mut i32) -> ProgramError!usize {
     mut heap = system_allocator()
-    mut pending = try bytebuf.with_capacity(mut heap, 5)
+    mut pending = try byte_builder.with_capacity(mut heap, 5)
     defer size_of(mut trace, mut pending)
-    try bytebuf.append_byte(mut pending, 2)
-    let owned = Owned {header: try bytebuf.with_capacity(mut heap, 3), body: [2]ByteBuf {try bytebuf.with_capacity(mut heap, 4), try bytebuf.with_capacity(mut heap, 6)}}
+    try byte_builder.append_byte(mut pending, 2)
+    let owned = Owned {header: try byte_builder.with_capacity(mut heap, 3), body: [2]ByteBuilder {try byte_builder.with_capacity(mut heap, 4), try byte_builder.with_capacity(mut heap, 6)}}
     let wrapped = Choice.Some(move owned)
     return consume(move wrapped, try fail_arg())
 }
@@ -115,20 +115,20 @@ fn main(host: core_host.Host) -> ProgramError!void {
     assert_eq(live_allocations(), 0)
     return result
 }
-test "ByteBuf commits the initialized prefix and unwinds pending owners" {
+test "ByteBuilder commits the initialized prefix and unwinds pending owners" {
     assert_eq(probe(), 1)
     assert_eq(probe(), 1)
 }
 
-enum OwnedBytes { Empty, Value(ByteBuf) }
+enum OwnedBytes { Empty, Value(ByteBuilder) }
 fn observe() -> ProgramError!usize {
     mut heap = system_allocator()
-    assert_eq(bytebuf_capacity(try bytebuf.with_capacity(mut heap, 17)), 17)
+    assert_eq(byte_builder_capacity(try byte_builder.with_capacity(mut heap, 17)), 17)
     assert_eq(live_allocations(), 0)
-    let choice = OwnedBytes.Value(try bytebuf.with_capacity(mut heap, 11))
+    let choice = OwnedBytes.Value(try byte_builder.with_capacity(mut heap, 11))
     match borrow choice {
         OwnedBytes.Empty {return 0}
-        OwnedBytes.Value(b) {return bytebuf_len(b) + bytebuf_capacity(b)}
+        OwnedBytes.Value(b) {return byte_builder_len(b) + byte_builder_capacity(b)}
     }
 }
 test "read-only observations permit temporary owners and enum payload aliases" {

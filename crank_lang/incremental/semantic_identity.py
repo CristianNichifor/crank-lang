@@ -18,7 +18,7 @@ FORMAT = 'unified.syntax-identities.v1'
 _DECLARATIONS = frozenset({'fn', 'foreign_allocator', 'type', 'context', 'enum', 'test'})
 # Types the compiler defines; any other name needs the identity of its declaration.
 _BUILTIN_TYPES = LANGUAGE_INTEGERS | {
-    'array', 'error', 'ref', 'buffer', 'slice', 'f32', 'f64', 'bool', 'str', 'void', 'Type', 'ByteBuf',
+    'array', 'error', 'ref', 'buffer', 'slice', 'f32', 'f64', 'bool', 'str', 'void', 'Type', 'ByteBuilder',
     'Arena', 'NativeAllocator', 'Allocator', 'SystemAllocator', 'IO'}
 
 

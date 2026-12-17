@@ -407,11 +407,11 @@ class DirectWasmBackend:
         if ty in active:
             self.fail(node, f"recursive storage type {ty}")
         active.add(ty)
-        if ty.name in {"buffer", "ByteBuf", "Arena", "Allocator", "SystemAllocator"}:
+        if ty.name in {"buffer", "ByteBuilder", "Arena", "Allocator", "SystemAllocator"}:
             self.needs_allocator = True
         if ty.name in {"array", "slice", "error", "buffer", "ref"}:
             self.check_type(ty.elem, node, active)
-        elif ty.name in {"str", "ByteBuf", "Arena", "Allocator", "SystemAllocator"}:
+        elif ty.name in {"str", "ByteBuilder", "Arena", "Allocator", "SystemAllocator"}:
             pass
         elif ty.name in self.ir.records:
             record = self.ir.records[ty.name]
@@ -500,8 +500,8 @@ class DirectWasmBackend:
                     self.intern_string("buffer empty", n)
                 elif name in INT_CHECKED_INTRINSICS:
                     self.intern_string("integer overflow", n)
-                runtime_args = ([args[0], args[2]] if name in {"arena_reserve", "allocator_reserve", "allocator_buffer", "allocator_slab_reserve", "load_le"} else
-                                [args[0], *args[2:]] if name == "store_le" else
+                runtime_args = ([args[0], args[2]] if name in {"arena_reserve", "allocator_reserve", "allocator_buffer", "allocator_slab_reserve", "load_little_endian"} else
+                                [args[0], *args[2:]] if name == "store_little_endian" else
                                 args[1:] if name in BUFFER_TYPE_OPERANDS or name in {"int.truncate", "int.convert"} else
                                 args[:1] if name == "closure_env_read" else args)
                 for arg in runtime_args: expression(arg)
@@ -1373,7 +1373,7 @@ class FunctionEmitter:
             return self.numeric_operands("arithmetic", (n.value, ty.name), n, [self.expr(left), self.expr(right)])
         if n.kind == "call":
             name, args = self.backend.ir.call_parts(n)
-            if name == "load_le":
+            if name == "load_little_endian":
                 row = INTEGER_TYPES[ty.name]
                 width = row.bits // 8
                 layout = self.backend.layouts.layout(args[0].attrs["resolved"], "wasm32")

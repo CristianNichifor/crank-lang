@@ -83,7 +83,7 @@ arena region.
 | fixed array | ascending index | crank_lang/backends/shared/backend_cleanup.py:125-126 |
 | buffer | committed elements ascending, then the backing | crank_lang/backends/shared/backend_cleanup.py:112-114, SPEC.md:185 |
 | error union | payload only on success | crank_lang/backends/shared/backend_cleanup.py:123-124 |
-| `Arena`, `ByteBuf`, `NativeAllocator` | one release action | crank_lang/backends/shared/backend_cleanup.py:103-108 |
+| `Arena`, `ByteBuilder`, `NativeAllocator` | one release action | crank_lang/backends/shared/backend_cleanup.py:103-108 |
 | `ref`, slice, scalars, `str`, `Allocator` | nothing (`owns=False`) | crank_lang/backends/shared/backend_cleanup.py:97-102, :139-140 |
 
 ### 3.3 Scope exit and defer

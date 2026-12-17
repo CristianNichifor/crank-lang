@@ -387,7 +387,7 @@ fn main() -> Error!void { print(try run()) }
                 ('let b:Id(u32)=1 return 0', 'E103'),
                 ('return id_index(a+a)', 'E249'),
                 ('try buffer.push(mut s,1 as u32) return 0', 'E247'),
-                ('let o=try slab_reserve(ByteBuf, mut heap,1) return 0', 'E246'),
+                ('let o=try slab_reserve(ByteBuilder, mut heap,1) return 0', 'E246'),
                 ('mut b=try buffer.reserve(u32, mut heap,1) slab_clear(mut b) return 0', 'E247'),
                 ('return id_index(1 as u32)', 'E248'),
                 ('print(a) return 0', 'E249'),

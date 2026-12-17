@@ -3,5 +3,5 @@ import "base:atomic"
 
 export extern "C" fn sample(seed: u32) -> u32 {
     let counter = atomic.cell(u32, seed)
-    return atomic.load(u32, counter, atomic.Order.relaxed)
+    return atomic.load(u32, counter, atomic.MemoryOrder.relaxed)
 }

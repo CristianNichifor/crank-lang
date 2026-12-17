@@ -114,7 +114,7 @@ class StorageSliceTests(unittest.TestCase):
         path.write_text("""
             import "base:mem"
             error Error { include mem.Error, include mem.PopError }
-            import "core:bytebuf"
+            import "core:byte_builder"
             fn legacy()->Error!Buffer(u8) {
                 mut heap = system_allocator()
                 mut b=try buffer(u8,mut heap,3)
@@ -123,10 +123,10 @@ class StorageSliceTests(unittest.TestCase):
             }
             fn finished()->Error!Buffer(u8) {
                 mut heap = system_allocator()
-                mut builder=try bytebuf.with_capacity(mut heap, 8)
-                try bytebuf.append_byte(mut builder,4)
-                try bytebuf.append_byte(mut builder,5)
-                return bytebuf.into_bytes(move builder)
+                mut builder=try byte_builder.with_capacity(mut heap, 8)
+                try byte_builder.append_byte(mut builder,4)
+                try byte_builder.append_byte(mut builder,5)
+                return byte_builder.into_bytes(move builder)
             }
             fn noop(b:mut Buffer(u8))->Error!void {return try buffer.grow(mut b,0)}
             fn huge(b:mut Buffer(u8))->Error!void {return try buffer.grow(mut b,18446744073709551615)}

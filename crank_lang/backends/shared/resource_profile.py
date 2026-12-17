@@ -4,7 +4,7 @@ from hashlib import sha256
 import json
 
 from crank_lang.frontend.builtin_registry import having
-from crank_lang.frontend.frontend import BUFFER_INDEXED_MUTATION_INTRINSICS, BUFFER_MUTATION_INTRINSICS, ALLOCATOR_FORMS, ALLOCATOR_NAMES, ARENA_FORMS, BYTEBUF_INTRINSICS, Fault, Ty, expression_children
+from crank_lang.frontend.frontend import BUFFER_INDEXED_MUTATION_INTRINSICS, BUFFER_MUTATION_INTRINSICS, ALLOCATOR_FORMS, ALLOCATOR_NAMES, ARENA_FORMS, BYTE_BUILDER_INTRINSICS, Fault, Ty, expression_children
 from crank_lang.semantics.drop_calls import DropCalls
 
 
@@ -129,7 +129,7 @@ CHECKED_BASE_MODULES = {"base:views": "core/views.crk", "base:atomic": "base/ato
                 "base:iter": "base/iter.crk",
                 "base:mem": "core/mem.crk",
                 "base:pool": "core/pool.crk", "base:fixed_buffers": "core/fixed_buffers.crk"}
-_SYSTEM_STORAGE = {*ALLOCATOR_FORMS, "arena", "system_allocator", "native_allocator", "bytebuf_with_capacity", "live_allocations"}
+_SYSTEM_STORAGE = {*ALLOCATOR_FORMS, "arena", "system_allocator", "native_allocator", "byte_builder_with_capacity", "live_allocations"}
 
 
 def hosted_intrinsics():
@@ -241,8 +241,8 @@ def prepare_freestanding(ir):
                 reject(node, f"Buffer storage ({current}) is unavailable")
             if current.name == "Arena":
                 reject(node, "Arena storage is unavailable")
-            if current.name == "ByteBuf":
-                reject(node, "ByteBuf storage is unavailable")
+            if current.name == "ByteBuilder":
+                reject(node, "ByteBuilder storage is unavailable")
             if current.name == "IO":
                 reject(node, "IO context is unavailable")
             if current.elem is not None:
@@ -275,8 +275,8 @@ def prepare_freestanding(ir):
                     reject(node, f"allocation intrinsic {name} is unavailable", name)
                 elif callee in BUFFER_INDEXED_MUTATION_INTRINSICS:
                     reject(node, f"buffer mutation intrinsic {callee} is unavailable", callee)
-                elif callee in BYTEBUF_INTRINSICS:
-                    reject(node, f"ByteBuf intrinsic {callee} is unavailable", callee)
+                elif callee in BYTE_BUILDER_INTRINSICS:
+                    reject(node, f"ByteBuilder intrinsic {callee} is unavailable", callee)
                 elif callee == "buffer.capacity":
                     reject(node, "buffer capacity inspection is unavailable", callee)
                 elif callee in _HOST_INTRINSICS:
@@ -361,8 +361,8 @@ def _prepare_fixed_regions(ir):
             reject(node, "Arena authority is not proven to use fixed backing")
     allowed = _PURE_INTRINSICS | BUFFER_MUTATION_INTRINSICS | {
         "arena_from_slice", "arena_from_address", "arena_reserve", "arena_remaining", "arena_reset", "buffer.capacity", "live_allocations",
-        "allocator_of", *ALLOCATOR_FORMS.values(), "allocator_bytebuf_with_capacity", "slab_push", "slab_clear", "id_index", "identity_token"}
-    allowed |= (BYTEBUF_INTRINSICS - {"bytebuf_with_capacity"}) | set(ARENA_FORMS.values())
+        "allocator_of", *ALLOCATOR_FORMS.values(), "allocator_byte_builder_with_capacity", "slab_push", "slab_clear", "id_index", "identity_token"}
+    allowed |= (BYTE_BUILDER_INTRINSICS - {"byte_builder_with_capacity"}) | set(ARENA_FORMS.values())
     for name in pending:
         current = ir.functions[name]
         if name in roots:
@@ -387,7 +387,7 @@ def _prepare_fixed_regions(ir):
                         if parameter.attrs['type'] in {Ty('Arena'), Ty('Allocator')}: arena_source(argument, node)
                 elif callee not in allowed:
                     reject(node, f"hosted or unproven intrinsic {callee} is unavailable")
-                if callee in {'arena_reserve', 'arena_remaining', 'arena_reset', 'bytebuf_with_capacity_in', *ALLOCATOR_FORMS.values(), 'allocator_bytebuf_with_capacity', 'allocator_read_stdin', 'allocator_read_file', 'os.args', 'os.env'}: arena_source(arguments[0], node)
+                if callee in {'arena_reserve', 'arena_remaining', 'arena_reset', 'byte_builder_with_capacity_in', *ALLOCATOR_FORMS.values(), 'allocator_byte_builder_with_capacity', 'allocator_read_stdin', 'allocator_read_file', 'os.args', 'os.env'}: arena_source(arguments[0], node)
                 if callee == 'arena_from_slice':
                     operand = arguments[0]
                     if operand.kind != 'prefix' or operand.value != 'mut' or operand.children[0].kind != 'name':

@@ -110,7 +110,7 @@ class FixedRegionTests(unittest.TestCase):
             }}\n'''
         self.compare(probe('assert(empty()==invalid())\n' + '\n'.join(f'try {name}()' for name in names) + '\nreturn 19', source), 19)
 
-    def test_nested_default_owner_and_bytebuf_reset_scrub(self):
+    def test_nested_default_owner_and_byte_builder_reset_scrub(self):
         source = '''type Box {bytes:Buffer(u8)}
             fn detached()->Error!Buffer(u8) {
                 mut heap = system_allocator()
@@ -126,9 +126,9 @@ class FixedRegionTests(unittest.TestCase):
             let child=try detached() assert_eq(child[0],9 as u8)
             mut raw={backing(128)}
             mut a=try arena_from_slice(mut raw)
-            mut bytes=try bytebuf_with_capacity(mut a,1)
-            try bytebuf_append_slice(mut bytes,view([3]u8{{65,66,67}}))
-            let result=bytebuf_into_bytes(move bytes)
+            mut bytes=try byte_builder_with_capacity(mut a,1)
+            try byte_builder_append_slice(mut bytes,view([3]u8{{65,66,67}}))
+            let result=byte_builder_into_bytes(move bytes)
             assert_eq(result[2],67 as u8)
             arena_reset(mut a)
             assert_eq(arena_remaining(mut a),128)
@@ -276,14 +276,14 @@ class FixedRegionTests(unittest.TestCase):
                 self.assertEqual(caught.exception.diagnostic.code,'P001')
 
     def test_interpreter_failed_growth_never_dirties_uncarved_tail(self):
-        for bytebuf in (False,True):
-            with self.subTest(bytebuf=bytebuf):
-                if bytebuf:
-                    setup='''mut b=try bytebuf_with_capacity(mut a,2)
-                        try bytebuf_append_slice(mut b,view([2]u8{7,8}))
-                        assert(bytebuf_append_slice(mut b,view([1]u8{9}))==oom())
-                        assert_eq(bytebuf_len(b),2)
-                        let bytes=bytebuf_into_bytes(move b)
+        for byte_builder in (False,True):
+            with self.subTest(byte_builder=byte_builder):
+                if byte_builder:
+                    setup='''mut b=try byte_builder_with_capacity(mut a,2)
+                        try byte_builder_append_slice(mut b,view([2]u8{7,8}))
+                        assert(byte_builder_append_slice(mut b,view([1]u8{9}))==oom())
+                        assert_eq(byte_builder_len(b),2)
+                        let bytes=byte_builder_into_bytes(move b)
                         assert_eq(bytes[0],7 as u8) assert_eq(bytes[1],8 as u8)'''
                 else:
                     setup='''mut b=try buffer.reserve(u8,mut a,2)
@@ -308,7 +308,7 @@ class FixedRegionTests(unittest.TestCase):
                 with patch.object(RegionData,'__setitem__',injected):
                     self.assertEqual(vm.run('probe'),41)
                 self.assertEqual(vm.live,0)
-                self.assertGreaterEqual(len(failures),2 if bytebuf else 1)
+                self.assertGreaterEqual(len(failures),2 if byte_builder else 1)
 
 
 if __name__=='__main__': unittest.main()

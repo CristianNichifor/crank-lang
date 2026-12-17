@@ -46,7 +46,7 @@ This is not 2.1 million full `(section,key)` comparisons.
 Both programs allocate three independently owned fields per entry: section,
 key and decoded value. The C reference does not reuse scratch storage in place
 of owned results. The parser already computes decoded length before constructing
-ByteBuf, reserves that length exactly, and finishes without copying or allocating
+ByteBuilder, reserves that length exactly, and finishes without copying or allocating
 a second result buffer.
 
 - Unified: 6,163 actual malloc calls and 6,163 non-null frees.

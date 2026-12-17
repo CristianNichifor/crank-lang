@@ -15,7 +15,7 @@ Engines: typed-IR interpreter (`crank_lang/interpreter/runtime.py`), native C th
 ### Existing guarantees
 
 - **Binding granularity.** Loans, origins and liveness are tracked per lexical binding identity (`liveness.Bindings`), not per field or index. Disjoint fields and indices are never proven independent. [existing]
-- **Shared and exclusive access.** `let` forbids mutation through the binding. A `mut` parameter borrows exclusively. Overlapping argument roots are rejected when one is exclusive. Buffer and ByteBuf mutation intrinsics capture the destination place first, then protect its roots while their remaining operands evaluate (`crank_lang/semantics/ownership.py` `protected`). [existing]
+- **Shared and exclusive access.** `let` forbids mutation through the binding. A `mut` parameter borrows exclusively. Overlapping argument roots are rejected when one is exclusive. Buffer and ByteBuilder mutation intrinsics capture the destination place first, then protect its roots while their remaining operands evaluate (`crank_lang/semantics/ownership.py` `protected`). [existing]
 - **Transitive origins.** A view carries the set of backing bindings it may originate from. That set propagates through projections, local view bindings, helper calls that forward a slice, branches and recursion (`crank_lang/semantics/origins.py`). `effective_live` keeps every possible backing root alive while the view is live. A view escapes through a return only when every possible root is a read-only slice parameter. [existing]
 - **Scoped read-only aliases.** `match borrow PLACE` and `for item in PLACE` over owning-record buffers evaluate the place and its indices once. They bind a non-owning alias that is never a drop candidate (`borrow_alias`) and freeze the whole original root against mutation, moves, push, pop and grow until the arm or iteration scope and its defers finish. A later change to an index does not redirect the alias. [existing]
 - **Mutable slice descriptors.** Rebinding a `mut []T` parameter redirects its local descriptor. Writes require writable backing on every possible path. Redirect sets are joined at branches, loop heads and breaks. A redirected descriptor therefore can alias another parameter's backing, so blanket `restrict` or `noalias` lowering is unsound. [existing]
@@ -53,7 +53,7 @@ Each owning slot is in exactly one state: **Uninit** (no value, no obligation), 
 | replace, extract, swap-remove | Not in slice 1. | next |
 | copyable element reserve, push, pop, grow | The same prefix rules apply with no destruction plan. Popping a copyable element copies it out. | slice 1 |
 | filled constructors (`buffer`, `buffer.fill`, `clone`, a read to the end) | Publish `capacity = len`. Zero length on the system heap publishes a null pointer with capacity 0; in an arena it owns a header. | slice 1 |
-| `bytebuf_into_bytes` | Zero-copy pointer handoff, with no shrink and no copy. The published capacity is `len`, as for every legacy constructor. Release is by pointer only, so the builder's larger physical block is still freed correctly. | slice 1 |
+| `byte_builder_into_bytes` | Zero-copy pointer handoff, with no shrink and no copy. The published capacity is `len`, as for every legacy constructor. Release is by pointer only, so the builder's larger physical block is still freed correctly. | slice 1 |
 
 ### Partial initialization and rollback
 
@@ -69,7 +69,7 @@ A named owner moves only with `move name`. A fresh owning expression transfers d
 
 ### Storage admission (decision C)
 
-Admitted for reserve, push, pop, grow and capacity: numeric scalars, bool, `str`, copyable fixed arrays, copyable ordinary records, copyable enums, and the existing eligible owning records. `buffer(T, n)` stays numeric-only. Fill and clone admit copyable enums. Owning enums, buffers or fixed arrays of owners as direct elements, nested owning-element containers, ByteBuf, views, contexts, error unions and recursive forms are rejected in slice 1. [next] Raw fixed arrays remain excluded as generic `Type` arguments; array fields in admitted records remain supported.
+Admitted for reserve, push, pop, grow and capacity: numeric scalars, bool, `str`, copyable fixed arrays, copyable ordinary records, copyable enums, and the existing eligible owning records. `buffer(T, n)` stays numeric-only. Fill and clone admit copyable enums. Owning enums, buffers or fixed arrays of owners as direct elements, nested owning-element containers, ByteBuilder, views, contexts, error unions and recursive forms are rejected in slice 1. [next] Raw fixed arrays remain excluded as generic `Type` arguments; array fields in admitted records remain supported.
 
 ## 3. Cleanup timing
 
@@ -127,7 +127,7 @@ The new `.crk` fixtures and `examples/storage-collections.crk` are listed in `DI
 | A1 | S | `tests/test_owning_buffer_construction.py` (`test_reserve_element_admission`, `test_reserve_rejects_context_buffer_field`), `tests/test_buffer_foundation.py` (`test_fill_type_boundary`) | Admits scalars, records with arrays, copyable enums, and a record with a copyable enum field and an owner. Rejects an owning enum, a context, and a context nested in a record field, a fixed array, an enum payload or a `Buffer` field, for both reserve and fill. |
 | W1 | E | `tests/test_storage_slice.py` (`test_copyable_growth_oom_recovers_on_a_two_page_instance`), `tests/test_owned_list.py` (`test_geometric_failure_exact_retry_and_both_fail_recovery`) | Real two-page Wasm instances on Clang and direct. A 4100-slot `List(i64)` cannot grow, preserves its prefix and recovers, three times on the same instance. An owning list fits 1001 slots and fails at 1002. |
 | W2 | S | `tests/test_storage_slice.py` (`test_copyable_pop_returns_values_not_addresses`) | Clang and direct Wasm return popped i64 values, not addresses. |
-| S1 | S | `tests/test_backend_layouts.py` (`test_descriptors_keep_64_bit_length`), `tests/test_owning_buffer_construction.py` (`test_capacity_layout_and_typed_cleanup`), `tests/test_bytebuf.py` (`test_descriptor_layout_cleanup_and_resource_profile`) | `Buffer(T)` is 24 bytes with `len` at offset 8 and `capacity` at offset 16 on native64 and wasm32. `[]T` and `str` stay at 16 bytes with no capacity. Owning buffers plan `ForEachBuffer` then `ReleaseBuffer`. |
+| S1 | S | `tests/test_backend_layouts.py` (`test_descriptors_keep_64_bit_length`), `tests/test_owning_buffer_construction.py` (`test_capacity_layout_and_typed_cleanup`), `tests/test_byte_builder.py` (`test_descriptor_layout_cleanup_and_resource_profile`) | `Buffer(T)` is 24 bytes with `len` at offset 8 and `capacity` at offset 16 on native64 and wasm32. `[]T` and `str` stay at 16 bytes with no capacity. Owning buffers plan `ForEachBuffer` then `ReleaseBuffer`. |
 | S2 | S | `tests/test_owning_buffer_construction.py`, `tests/test_owned_list.py` | Byte limits come from the target stride: 2796202 slots of a 24-byte element, 64 MiB divided by 32, and a 16000024-byte record. |
 | S3 | S | existing `tests/test_backend_cleanup.py` | Field, array, enum and unwind order is unchanged. The slice adds no new cleanup structure test. ASAP timing is evidenced only through live-allocation assertions placed before last uses in C1 and C2. |
 
@@ -136,13 +136,13 @@ paths now require copyable data even when the containing record owns buffers.
 `tests/reject/storage-nested-owning-enum-field.crk` and unit vectors cover nested
 fields, arrays and owning-record payloads; `Tagged {mode: Mode, item: Item}` stays
 admitted. Interpreter adoption is now allocation-free and preserves the backing
-object. Private logical capacity metadata keeps ByteBuf finish at `capacity=len`
+object. Private logical capacity metadata keeps ByteBuilder finish at `capacity=len`
 without copying its spare-capacity slab. The storage transition fixture and
 interpreter identity test cover no-op growth, failed growth, pop and push.
 
 ## 6. Slice 1 acceptance criteria
 
-1. One `Buffer(T)` descriptor `{data, len, capacity}` exists per target for every admitted element type. `[]T`, the public scalar export ABI, `mut []T` redirect semantics and ByteBuf behavior are unchanged. Every constructor and adaptation path sets capacity per section 2.
+1. One `Buffer(T)` descriptor `{data, len, capacity}` exists per target for every admitted element type. `[]T`, the public scalar export ABI, `mut []T` redirect semantics and ByteBuilder behavior are unchanged. Every constructor and adaptation path sets capacity per section 2.
 2. Admission is exactly decision C. Everything else is rejected with a diagnostic.
 3. Copyable `move` copies and never clears its source on any engine. Owners still consume.
 4. Call-scoped mutable projection satisfies section 1 items 1–6.
@@ -174,7 +174,7 @@ sanitizers or performance measurements were run.
 
 ## 8. Nested storage admission
 
-A storage element, the `T` of a queried `Buffer(T)`, is a finite composition of numeric scalars, bool, `str`, concrete fixed arrays, ordinary records, enums and `Buffer` of storage elements. Views, error unions, contexts, `ByteBuf` and recursive nominal types are excluded (E122). `buffer.fill` and `clone` stay copy-only, and `buffer(T, n)` stays numeric-only.
+A storage element, the `T` of a queried `Buffer(T)`, is a finite composition of numeric scalars, bool, `str`, concrete fixed arrays, ordinary records, enums and `Buffer` of storage elements. Views, error unions, contexts, `ByteBuilder` and recursive nominal types are excluded (E122). `buffer.fill` and `clone` stay copy-only, and `buffer(T, n)` stays numeric-only.
 
 **Height.** Every child edge counts: a record field, an enum payload, an array element (including zero-length arrays) or a `Buffer` element. Scalars, bool, empty records and unit variants have height 0. A composite's height is one plus the maximum of its children's heights. The element's intrinsic height must be at most 64. The outer queried `Buffer` is not counted. For example, `L0 { bytes: Buffer(u8) }` has height 2, `Lk { rows: Buffer(L(k-1)) }` has height `2k + 2`, `L31` is accepted and `L32` is rejected.
 
@@ -207,7 +207,7 @@ symbols remain unchanged. The reserved-prefix rule is a compatibility restrictio
 | Path | Outside the defining module |
 | --- | --- |
 | `x.f` read, `x.f = v`, `x.f += v`, `x.f[i]`, `x.f.len`, `x.f[a..b]`, `view(x.f)` | reject |
-| `g(mut x.f)`, call-scoped `mut x[i].f`, `match borrow x.f`, `for v in x.f`, and buffer or ByteBuf intrinsics on `x.f` | reject |
+| `g(mut x.f)`, call-scoped `mut x[i].f`, `match borrow x.f`, `for v in x.f`, and buffer or ByteBuilder intrinsics on `x.f` | reject |
 | Deferred calls naming `x.f` | reject at registration, using the same rule |
 | A record literal `T {...}` for a type with any private field (a controlled constructor) | reject, even when every field is supplied |
 | Structural `==`, `assert_eq` and `print` of a type that reaches a private field | reject. Otherwise they leak or compare hidden state. |

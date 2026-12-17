@@ -16,14 +16,14 @@ fn report() -> Error!void using IO {
     let bytes = input[0..input.len]
     mut at: usize = 0
     while at + 4 <= bytes.len {
-        let n = load_le(bytes, u32, at) as usize
+        let n = load_little_endian(bytes, u32, at) as usize
         at += 4
         mut wide = try buffer(f64, mut heap, n)
         mut narrow = try buffer(f32, mut heap, n)
         mut k: usize = 0
         while k < n {
-            let high = load_le(bytes, u32, at) as f64 - 2147483648.0
-            let low = (load_le(bytes, u32, at + 4) & 65535) as f64 + 1.0
+            let high = load_little_endian(bytes, u32, at) as f64 - 2147483648.0
+            let low = (load_little_endian(bytes, u32, at + 4) & 65535) as f64 + 1.0
             wide[k] = high / low
             narrow[k] = (high / low) as f32
             at += 8

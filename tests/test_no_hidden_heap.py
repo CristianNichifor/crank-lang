@@ -24,14 +24,14 @@ NAMED = {
     'buffer.reserve': ('buffer.reserve(u8, mut heap, 2)', 'buffer.reserve(u8, 2)'),
     'clone': ('clone(mut heap, bytes)', 'clone(bytes)'),
     'slab_reserve': ('slab_reserve(i32, mut heap, 2)', 'slab_reserve(i32, 2)'),
-    'bytebuf_with_capacity': ('bytebuf_with_capacity(mut heap, 2)', 'bytebuf_with_capacity(2)'),
+    'byte_builder_with_capacity': ('byte_builder_with_capacity(mut heap, 2)', 'byte_builder_with_capacity(2)'),
     'arena': ('arena(mut heap, 64)', 'arena(64)'),
     'os.args': ('os.args(system, mut heap)', 'os.args(system)'),
     'os.env': ('os.env(system, mut heap, bytes)', 'os.env(system, bytes)'),
 }
 # These grow or fill storage that the caller passes, in the allocator it already has.
 OWNER = {'buffer.push', 'buffer.grow', 'buffer.append', 'buffer.extend', 'buffer.replace', 'buffer.swap_remove', 'slab_push',
-         'bytebuf_reserve', 'bytebuf_append_slice'}
+         'byte_builder_reserve', 'byte_builder_append_slice'}
 # These are the allocators themselves; none of them takes heap storage.
 PROVIDERS = {'system_allocator', 'allocator_of', 'native_allocator', 'arena_from_slice', 'arena_from_address'}
 # Operations of the IR, and the two reads that core:io and core:fs call with their allocator.
@@ -41,7 +41,7 @@ HEAP = {*ALLOCATOR_FORMS, 'read_stdin', 'arena', 'system_allocator', 'native_all
 
 # Each collection starts with no room and grows, so the growth has to find its allocator too.
 EVERYTHING = '''import "base:mem"
-import "core:bytebuf"
+import "core:byte_builder"
 import "core:config"
 import "core:config_hashed"
 import "core:fixed_buffers"
@@ -72,12 +72,12 @@ fn strings(a:mut Allocator)->Error!i32 {
 }
 fn sequences(a:mut Allocator)->Error!i32 {
     mut numbers=try owned_list.new(i32,mut a) mut rows=try pool.new(i32,mut a) mut slots=try fixed_buffers.filled(i32,mut a,3,1)
-    mut builder=try bytebuf.new(mut a) mut line=try text_builder.new(mut a,0) mut names=try text_intern.new(mut a,1,1)
+    mut builder=try byte_builder.new(mut a) mut line=try text_builder.new(mut a,0) mut names=try text_intern.new(mut a,1,1)
     for i in 0 as i32..24 {
         let key=[2]u8 {65+(i as u8),66} try owned_list.push(mut numbers,i) let _row=try pool.insert(mut rows,i)
-        try bytebuf.append_slice(mut builder,key) try text_builder.push_slice(mut line,key) let _symbol=try text_intern.intern(mut names,key)
+        try byte_builder.append_slice(mut builder,key) try text_builder.push_slice(mut line,key) let _symbol=try text_intern.intern(mut names,key)
     }
-    return (owned_list.len(numbers)+bytebuf.len(mut builder)) as i32+(try fixed_buffers.get(mut slots,2))
+    return (owned_list.len(numbers)+byte_builder.len(mut builder)) as i32+(try fixed_buffers.get(mut slots,2))
 }
 fn texts(a:mut Allocator)->Error!i32 {
     let copy=try text.from_slice(mut a,"abc") let file=try path.parse(mut a,"a/b") let both=try path.join(mut a,ref file,ref file)

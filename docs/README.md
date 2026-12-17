@@ -16,7 +16,7 @@ Implemented behaviour, next to [SPEC.md](../SPEC.md).
 - [Shared borrowed lookup](reference/borrowed-lookup.md)
 - [Fixed Wasm linear-memory budgets](reference/bounded-memory.md)
 - [Buffer construction and element lifetime](reference/buffer-foundation.md)
-- [Owned byte building](reference/bytebuf.md)
+- [Owned byte building](reference/byte-builder.md)
 - [Native C imports and borrowed byte slices](reference/c-interop.md)
 - [Collections and qualified imports](reference/collections.md)
 - [Fixed-region arenas](reference/fixed-regions.md)

@@ -55,7 +55,7 @@ around reads, with both populated collections retained through the checks.
 Unchanged live count alone cannot exclude balanced allocation/free. Preparation
 therefore checks the entire transitive lowered-IR `read_phase` call graph. Every
 reachable ordinary function must have a checked, empty allocation/construction
-effect. Only `view`, `fail` and the pure integer intrinsics `load_le`, `wrapping_add` and `wrapping_mul` (used by key hashing) are
+effect. Only `view`, `fail` and the pure integer intrinsics `load_little_endian`, `wrapping_add` and `wrapping_mul` (used by key hashing) are
 admitted, and `view` and `fail` must both appear; unknown calls, effect schemas or unchecked summaries fail closed. Traversal includes all
 Node children and structured attributes, including branches and arms. This is a
 static nonallocation proof plus independent runtime live/bump invariants, not a

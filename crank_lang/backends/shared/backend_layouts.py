@@ -244,7 +244,7 @@ class BackendLayouts:
             return SCALARS[ty.name]
         if ty.name == 'str':
             return STRING
-        if ty.name == 'ByteBuf':
+        if ty.name == 'ByteBuilder':
             return Struct((Field('data', Pointer(Ty('u8'))), Field('len', SCALARS['u64']),
                            Field('capacity', SCALARS['u64'])))
         if ty.name in {'array', 'slice', 'buffer', 'error'} and ty.elem is None:

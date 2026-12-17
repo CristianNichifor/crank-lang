@@ -363,7 +363,7 @@ class OwningBufferTests(unittest.TestCase):
             ('context C { flag: bool } type Plain { c: C }', 'Plain'),
             ('context C { flag: bool } type Wrap { cs: [2]C }', 'Wrap'),
             ('context C { flag: bool } enum Holds { None, Ctx(C) }', 'Holds'),
-            ('type Text { item: Item, words: [0]ByteBuf }', 'Text'),
+            ('type Text { item: Item, words: [0]ByteBuilder }', 'Text'),
             ('type ErrorField { item: Item, code: Error!bool }', 'ErrorField'),
             ('context C { flag: bool } type Bad { item: Item, c: C }', 'Bad'),
         ]:

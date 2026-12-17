@@ -81,7 +81,7 @@ header refuses to compile under `UNI_FREESTANDING`.
 Physical requests are `16 + round_up(logical_bytes,16)` bytes, aligned to 16.
 The logical limit is 64 MiB, so an exact-limit request charges 64 MiB plus 16.
 Checks precede callbacks. Logical zero requests a real header, can fail, and
-retains its provider through ByteBuf adoption and growth. Guest storage alignment
+retains its provider through ByteBuilder adoption and growth. Guest storage alignment
 above 16 is unsupported. C storage need not be zeroed; generated typed
 initialization writes required initialized elements. Reserve/spare capacity
 remain uninitialized. There is no provider realloc/resize/zero callback.

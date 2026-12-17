@@ -3,13 +3,13 @@
 import "base:mem"
 import "base:atomic"
 error Error { include task.Error, include mem.Error, include mem.ArenaError }
-fn bump(c: mut atomic.Cell(i64), n: i64) { for i in 0..n { let old = atomic.wrapping_add(i64, c, 1, atomic.Order.seq_cst) } }
+fn bump(c: mut atomic.AtomicCell(i64), n: i64) { for i in 0..n { let old = atomic.wrapping_add(i64, c, 1, atomic.MemoryOrder.sequentially_consistent) } }
 fn run(ex: task.Executor) -> Error!void {
     mut c = atomic.cell(i64, 0)
     try task_scope tasks = task.scope(ex, task.Policy.join_all) {
         let a = try spawn tasks, bump(mut c, 1000)
         let b = try spawn tasks, bump(mut c, 1000)
     }
-    print(atomic.load(i64, c, atomic.Order.seq_cst))
+    print(atomic.load(i64, c, atomic.MemoryOrder.sequentially_consistent))
 }
 fn main(host: Host) { run(task.parallel(host)) catch |e| print(error_message(e)) }

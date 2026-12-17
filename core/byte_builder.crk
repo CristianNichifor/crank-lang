@@ -1,0 +1,42 @@
+module core.byte_builder
+
+import "base:mem"
+
+// The builder stays in allocator when it grows, and into_bytes keeps it there.
+export fn new(allocator: mut Allocator) -> mem.Error!ByteBuilder {
+    return with_capacity(mut allocator, 0)
+}
+
+export fn with_capacity(allocator: mut Allocator, requested: usize) -> mem.Error!ByteBuilder {
+    return byte_builder_with_capacity(mut allocator, requested)
+}
+
+// Reserve room for additional bytes beyond the current initialized prefix.
+export fn reserve(buf: mut ByteBuilder, additional: usize) -> mem.Error!void {
+    try byte_builder_reserve(mut buf, additional)
+}
+
+export fn append_byte(buf: mut ByteBuilder, value: u8) -> mem.Error!void {
+    let one = [1]u8 {value}
+    try byte_builder_append_slice(mut buf, one)
+}
+
+export fn append_slice(buf: mut ByteBuilder, source: []u8) -> mem.Error!void {
+    try byte_builder_append_slice(mut buf, source)
+}
+
+export fn clear(buf: mut ByteBuilder) {
+    byte_builder_clear(mut buf)
+}
+
+export fn into_bytes(buf: ByteBuilder) -> Buffer(u8) {
+    return byte_builder_into_bytes(move buf)
+}
+
+export fn len(buf: mut ByteBuilder) -> usize {
+    return byte_builder_len(buf)
+}
+
+export fn capacity(buf: mut ByteBuilder) -> usize {
+    return byte_builder_capacity(buf)
+}

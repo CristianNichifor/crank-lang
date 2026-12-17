@@ -36,9 +36,9 @@ class UnusedUnsafeTest(unittest.TestCase):
 
     def test_unsafe_around_an_unsafe_atomic_ordering_is_quiet(self):
         # Without the block each of these is E763, so the block is not unused.
-        for call in ("print(atomic.load(u32, flag, atomic.Order.acquire))",
-                     "atomic.store(u32, flag, 7, atomic.Order.release)",
-                     "print(atomic.wrapping_add(u32, flag, 1, atomic.Order.acq_rel))"):
+        for call in ("print(atomic.load(u32, flag, atomic.MemoryOrder.acquire))",
+                     "atomic.store(u32, flag, 7, atomic.MemoryOrder.release)",
+                     "print(atomic.wrapping_add(u32, flag, 1, atomic.MemoryOrder.acquire_release))"):
             with self.subTest(call=call):
                 source = ('import "base:atomic"\n\nfn main() {\n    let flag = atomic.cell(u32, 0)\n'
                           '    unsafe {\n        ' + call + '\n    }\n}\n')
@@ -46,7 +46,7 @@ class UnusedUnsafeTest(unittest.TestCase):
 
     def test_unsafe_around_a_safe_atomic_ordering_warns(self):
         source = ('import "base:atomic"\n\nfn main() {\n    let flag = atomic.cell(u32, 0)\n'
-                  '    unsafe {\n        print(atomic.load(u32, flag, atomic.Order.seq_cst))\n    }\n}\n')
+                  '    unsafe {\n        print(atomic.load(u32, flag, atomic.MemoryOrder.sequentially_consistent))\n    }\n}\n')
         self.assertEqual(warnings_of(source), ["W370"])
 
 
