@@ -225,7 +225,7 @@ error Error { include mem.Error }
         self.assertEqual(len(b.data),6)
         self.assertEqual(extend(source), OUT_OF_MEMORY)
         self.assertEqual((list(b),len(b.data),vm.live), ([9,8,3],6,1))
-        vm.invoke(ir.functions['drop'], {'b':Cell(b)})
+        vm.invoke(ir.functions['cleanup'], {'b':Cell(b)})
         self.assertEqual(vm.live, 0)
 
     def test_zero_capacity_floor_and_allocation_limit(self):
