@@ -2,6 +2,7 @@ module core.host
 
 import "base:cleanup"
 import "base:mem"
+import "base:task"
 
 // os.args and os.env, which ask the host with this authority.
 pub error Error {
@@ -49,10 +50,9 @@ pub type ProcessAccess {
 // nothing that another user of it sees: a directory is only a place to start a
 // path from, and each listing has a position of its own. A stream and an open
 // file have a position, so a task that borrows one has it alone.
-pub(package) trait Shareable {}
-impl Shareable for DirectoryAccess {}
-impl Shareable for AnywhereAccess {}
-impl Shareable for ProcessAccess {}
+impl task.Shareable for DirectoryAccess {}
+impl task.Shareable for AnywhereAccess {}
+impl task.Shareable for ProcessAccess {}
 
 pub type Host {
     stdin: Stream,

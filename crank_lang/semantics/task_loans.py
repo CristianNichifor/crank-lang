@@ -23,8 +23,9 @@ def spelled(ty):
 
 class TaskTypes:
     """Which types hold something that two tasks cannot share."""
-    def __init__(self, records, environments):
+    def __init__(self, records, environments, givable=()):
         self.records = records
+        self.givable = frozenset(givable)  # records a shipped module declares task.Givable: holds stops at them
         self.environments = environments  # a closure signature -> the types its closures capture
         self.known = {}
 
@@ -39,13 +40,31 @@ class TaskTypes:
             seen.add(held)
             if wanted(self, held): found = held
             pending += [held.elem, *(part for part in held.args if isinstance(part, Ty))]
+            if wanted is TaskTypes.pointer and self.declared_givable(held): continue
             if held.name in self.records: pending += [field.attrs.get("type") for field in self.records[held.name].children]
             pending += [Ty(name) for name in self.environments.get(held.name, ())]
         self.known[key] = found
         return found
 
+    def declared_givable(self, ty):
+        record = self.records.get(ty.name)
+        return ty.name in self.givable or record is not None and bool(record.attrs.get("givable"))
+
     def pointer(self, ty):
         return is_c_pointer(ty) or is_c_function(ty)
+
+    def field_path(self, ty, found):
+        """The field names from ty down to the first field whose type holds found, for a
+        message that names the field: ["inner", "p"]. Empty when ty itself is found or it
+        is reached without a field (an element, a type argument, a closure capture)."""
+        if ty == found: return []
+        record = self.records.get(ty.name)
+        for field in record.children if record is not None else ():
+            held = field.attrs.get("type")
+            if held is not None and self.holds(held, lambda types, part: part == found) is not None:
+                return [field.value, *self.field_path(held, found)]
+        return []
+
 
     def host_token(self, ty):
         """A token of core.host with a position or a stream behind it. Files only opens paths, so tasks share it."""
@@ -54,13 +73,29 @@ class TaskTypes:
                 and any(field.attrs.get("private") for field in record.children))
 
 
+def not_givable(types, ty, found):
+    """Why a value of type ty may not be given to a task (task.Givable, T-5 of
+    docs/design/threads-and-task-io.md), naming the field that holds found."""
+    what = "a C function" if is_c_function(found) else "a C pointer"
+    if found == ty: return f"{spelled(ty)} is not task.Givable: it is {what}"
+    path = types.field_path(ty, found)
+    if path:
+        record = types.records.get(ty.name)
+        part = "variant" if record is not None and record.kind == "enum" and len(path) == 1 else "field"
+        return f"{spelled(ty)} is not task.Givable: {part} {'.'.join(path)} is {what}"
+    return f"{spelled(ty)} is not task.Givable: it holds {what}, {spelled(found)}"
+
+
+
 def mark_shareable(checker, records):
-    """Mark the host tokens whose module says that tasks may share them: impl Shareable in core/host.crk."""
-    from crank_lang.frontend.traits import impl_self_type, source_name
+    """Mark the types a shipped module declares task.Shareable (host tokens, core/host.crk) or task.Givable."""
+    from crank_lang.frontend.traits import impl_self_type, task_property
     for fn in getattr(checker, "trait_methods", {}).get("", []):
         trait, head = fn.attrs["trait_impl"][0], impl_self_type(fn)
-        if source_name(trait) == "Shareable" and head.name in records and records[head.name].attrs.get("capability"):
+        property = task_property(checker, trait)
+        if property == "Shareable" and head.name in records and records[head.name].attrs.get("capability"):
             records[head.name].attrs["shareable"] = True
+        if property == "Givable" and head.name in records: records[head.name].attrs["givable"] = True
 
 
 def spawned_calls(roots):
@@ -92,8 +127,8 @@ def refuse_pointers(checker):
                 ty = parameter.attrs["type"]
                 pointer = types.holds(ty, TaskTypes.pointer)
                 if pointer is None: continue
-                raise Fault("E304", f"{spelled(pointer)} cannot reach a task" + ("" if pointer == ty else f", and {parameter.value} holds one")
-                            + ": nothing says what other code does with the memory behind it", argument.token,
+                raise Fault("E304", f"{not_givable(types, ty, pointer)}, and nothing says "
+                            "what other code does with the memory behind it", argument.token,
                             "Copy the data into a Buffer and pass that.")
 
 
@@ -171,15 +206,15 @@ def lend(origins, node, function, arguments, roots):
         actual = argument
         while actual.kind == "prefix" and actual.value in {"mut", "ref", "move"}: actual = actual.children[0]
         if CONTEXT in reached:
-            raise Fault("E304", "A context value cannot be lent to a task", argument.token, "Copy it to a local with let and pass that.")
+            raise Fault("E304", "A context value is not task.Givable: it belongs to the code that set it", argument.token, "Copy it to a local with let and pass that.")
         if UNSAFE_BLOCK in reached:
-            raise Fault("E304", "A slice from c.slice_from cannot be passed to a task: nothing says what other code does with that memory",
+            raise Fault("E304", "A slice from c.slice_from is not task.Givable: nothing says what other code does with that memory",
                         argument.token, "Copy the data into a Buffer and pass that.")
         place, owner = place_of(origins, actual), origins.place_identity(actual)
         held = {root for root in reached if root >= 0}
         if by_address and owner is not None: held.add(owner)
         if not held and STATIC not in reached and (ty.name == "slice" or origins.view_value(ty) or by_address and origins.keeps_storage(actual)):
-            raise Fault("E304", "This value ends with the statement, before the task does", argument.token,
+            raise Fault("E304", "This value is not task.Givable: it ends with the statement, before the task does", argument.token,
                         "Bind it with let first and pass the local.")
         exclusive = (lent or origins.writes_through(ty)
                      or origins.task_types.holds(ty, TaskTypes.host_token) is not None)
@@ -215,6 +250,13 @@ def check(origins, roots, node, write):
         record = origins.ir.records.get(held.name) if held is not None else None
         shared = (f"An atomic cell is shared by ref: give the function of task {task} a ref atomic.AtomicCell parameter "
                   f"and pass {name} without mut." if loan.exclusive and record is not None and record.attrs.get("base_atomic") else "")
+        token = origins.task_types.holds(held, TaskTypes.host_token) if loan.exclusive and held is not None else None
+        why = ""
+        if token is not None:
+            path = origins.task_types.field_path(held, token)
+            why = (f": {spelled(held)} is not task.Shareable, it has a position" if token == held else
+                   f": {spelled(held)} is not task.Shareable, " + (f"field {'.'.join(path)} is " if path else "it holds ")
+                   + f"{spelled(token)}, which has a position")
         raise Fault("E172", f"Cannot {'use' if loan.exclusive else 'change or move'} {name} while task {task} "
-                    f"{'has it' if loan.exclusive else 'reads it'}", node.token,
+                    f"{'has it' if loan.exclusive else 'reads it'}{why}", node.token,
                     shared or f"Join the task first with task.join(move {task}), or use {name} after the task_scope block.")
