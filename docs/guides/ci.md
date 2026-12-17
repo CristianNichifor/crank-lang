@@ -78,8 +78,9 @@ phases report success without running only when all of this holds:
   own caches and those of their base branch, so a full run must fill them.
 
 Otherwise, and on any API error, everything runs. The job log names the reused
-run or the reason. `kernel K0 checks (x64)` is judged on its own, so it runs
-alone when it had not finished at merge time. `benchmark cachegrind` does the
+run or the reason. `kernel K0 checks (x64)` and `kernel check cache (x64)` are
+judged together on their own, so they run alone when they had not finished at
+merge time. `benchmark cachegrind` does the
 same with its own marker, which also names the base commit it compared with.
 A docs-only pull request leaves no marker, since it tested nothing.
 

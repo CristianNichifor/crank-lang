@@ -64,7 +64,7 @@ jobs:
           WORKFLOW: correctness.yml
           CHECKS: |
             phases=correctness (x64), correctness (arm64)
-            kernel=kernel K0 checks (x64)
+            kernel=kernel K0 checks (x64), kernel check cache (x64)
           CACHE_KEYS: |
             compiler-archives-v1-${{ runner.os }}-x64-${{ hashFiles('scripts/ci_bootstrap.sh') }}
             compiler-archives-v1-${{ runner.os }}-arm64-${{ hashFiles('scripts/ci_bootstrap.sh') }}
@@ -217,12 +217,6 @@ jobs:
         with:
           path: ${{ runner.temp }}/unified-reference-archives
           key: compiler-archives-v1-${{ runner.os }}-x64-${{ hashFiles('scripts/ci_bootstrap.sh') }}
-      # Until two batches pass here, crank check keeps --cache off by default.
-      - name: Check cache agrees with the ordinary check
-        run: |
-          printf '%s\0' tests/pass/*.crk tests/reject/*.crk |
-            xargs -0 -P 4 -I{} sh -c 'python crank.py check --cache verify "$1" 2>&1 | sed "s|^|$1: |"' _ {} > "$RUNNER_TEMP/check-cache.log" || true
-          if grep -E 'the check cache|Traceback' "$RUNNER_TEMP/check-cache.log"; then exit 1; fi
       - name: Install LLVM and pinned reference compilers
         run: bash scripts/ci_bootstrap.sh
       # GCC comes from build-essential in ci_bootstrap.sh, a second compiler
@@ -231,6 +225,30 @@ jobs:
         run: python tools/checks/kernel_k0_checks.py ubsan --jobs 4
       - name: Emitted C is identical from two checkout paths
         run: python tools/checks/kernel_k0_checks.py reproducible --jobs 4
+  # Split from the kernel job so the two run side by side: about 6 and 9
+  # minutes instead of 15 to 22 minutes in one job.
+  check-cache:
+    name: kernel check cache (x64)
+    needs: [code-changes, reuse]
+    if: ${{ !cancelled() && needs.code-changes.outputs.code == 'true' && needs.reuse.outputs.kernel != 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      PYTHONUNBUFFERED: '1'
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@83679a892e2d95755f2dac6acb0bfd1e9ac5d548 # v6.1.0
+        with:
+          python-version: '3.14.0'
+      # Until two batches pass here, crank check keeps --cache off by default.
+      - name: Check cache agrees with the ordinary check
+        run: |
+          printf '%s\0' tests/pass/*.crk tests/reject/*.crk |
+            xargs -0 -P 4 -I{} sh -c 'python crank.py check --cache verify "$1" 2>&1 | sed "s|^|$1: |"' _ {} > "$RUNNER_TEMP/check-cache.log" || true
+          if grep -E 'the check cache|Traceback' "$RUNNER_TEMP/check-cache.log"; then exit 1; fi
   correctness-x64:
     name: correctness (x64)
     if: ${{ always() }}
