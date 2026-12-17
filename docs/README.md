@@ -9,6 +9,7 @@ This page lists everything else.
 Implemented behaviour, next to [SPEC.md](../SPEC.md).
 
 - [Explicit allocator authority](reference/allocator-authority.md)
+- [Quick reference for coding agents](reference/agent-quick-reference.md)
 - [Arena collections](reference/arena-collections.md)
 - [Hosted arenas](reference/arenas.md)
 - [Scoped borrowed access](reference/borrowed-access-contract.md)

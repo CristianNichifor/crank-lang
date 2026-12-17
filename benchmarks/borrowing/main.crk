@@ -72,7 +72,7 @@ fn bytes_digest_clone(digest: u64, bytes: []u8) -> Error!u64 {
     for index in 0..bytes.len {
         copy[index] = bytes[index]
     }
-    return bytes_digest(digest, view(copy))
+    return bytes_digest(digest, copy)
 }
 
 fn read_phase_clone(map: ref core_map.Map(Parcel), list: ref owned_list.List(Parcel), rounds: usize) -> Error!u64 {
@@ -115,8 +115,8 @@ fn workload(rounds: usize, markers: bool, mode: usize) -> Error!u64 {
         try core_map.add(mut map, query, Parcel {serial: index as u32, label: move map_label})
         try owned_list.push(mut list, Parcel {serial: index as u32, label: move list_label})
     }
-    let setup_digest = fold(owned_list.as_slice(Parcel, list).len as u64, (try core_map.get(map, key(63))).serial as u64)
-    assert_eq(setup_digest, 8447 as u64)
+    let setup_digest = fold(owned_list.as_slice(list).len as u64, (try core_map.get(map, key(63))).serial as u64)
+    assert_eq(setup_digest, 8447)
     let before_live = live_allocations()
     let before_remaining = arena_remaining(mut space)
     if markers { print("BORROW_BEGIN") }
@@ -127,8 +127,8 @@ fn workload(rounds: usize, markers: bool, mode: usize) -> Error!u64 {
     assert_eq(live_allocations(), before_live)
     assert_eq(arena_remaining(mut space), before_remaining)
     // These final owner uses keep both populated collections alive through checks.
-    assert_eq(owned_list.as_slice(Parcel, list).len, 64)
-    assert_eq((try core_map.get(Parcel, map, key(0))).serial, 0 as u32)
+    assert_eq(owned_list.as_slice(list).len, 64)
+    assert_eq((try core_map.get(map, key(0))).serial, 0)
     return digest
 }
 
@@ -169,7 +169,7 @@ export extern "C" fn verify_clone(rounds: usize) -> u64 {
 
 export extern "C" fn probe() -> i32 { return verify(12) as i32 }
 
-fn main() -> void {
+fn main() {
     let digest = benchmark(10000)
     print("borrowing digest", digest)
 }
