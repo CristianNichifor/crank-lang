@@ -191,11 +191,7 @@ UNI_MSVC_STORE(u64, unsigned long long, 64, 0)
 #ifndef UNI_RUNTIME_STORAGE
 /* unused: a counter such as uni_live_allocations may only be written in a
    build, and Clang 23 rejects that under -Wunused-but-set-global. */
-#if defined(_MSC_VER) && !defined(__clang__)
-#define UNI_RUNTIME_STORAGE static
-#else
 #define UNI_RUNTIME_STORAGE static __attribute__((unused))
-#endif
 #endif
 #ifndef UNI_RUNTIME_INIT
 #define UNI_RUNTIME_INIT(...) __VA_ARGS__
