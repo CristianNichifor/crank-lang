@@ -1367,6 +1367,16 @@ class Interpreter:
         if name == "host_dir_rename":
             from crank_lang.interpreter import os_dirs
             return os_dirs.rename(self.expr(args[0]), bytes(self.expr(args[1])), bytes(self.expr(args[2])))
+        if name in {"host_file_size", "host_file_truncate"}:
+            import os
+            handle = self.expr(args[0])
+            try:
+                if name == "host_file_size": return os.fstat(handle).st_size
+                size = self.expr(args[1])
+                if size >= 1 << 63: return -1
+                os.ftruncate(handle, size)
+            except (OSError, OverflowError): return -1
+            return 0
         if name == "host_file_sync":
             from crank_lang.interpreter import os_dirs
             return os_dirs.sync(self.expr(args[0]))

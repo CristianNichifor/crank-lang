@@ -360,6 +360,13 @@ export async function instantiate(bytes, write = text => console.log(text), io =
     file_sync(handle) {
       return io.files?.sync ? status(io.files.sync(handle)) : -1;
     },
+    // Optional io.files.size(handle), a size or a negative status, and truncate(handle, size as a BigInt).
+    file_size(handle) {
+      return io.files?.size ? BigInt(io.files.size(handle)) : -1n;
+    },
+    file_truncate(handle, size) {
+      return io.files?.truncate ? status(io.files.truncate(handle, BigInt.asUintN(64, size))) : -1;
+    },
     // core.dir: optional io.files.openBeneath(handle, pathBytes, directory), create(handle, pathBytes, how), mode(handle, pathBytes),
     // change(handle, pathBytes, change), rename(handle, fromBytes, toBytes) and list(handle).
     dir_create(handle, ptr, length, how) {

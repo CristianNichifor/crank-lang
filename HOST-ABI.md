@@ -30,6 +30,8 @@ themselves; the low-level instance facade does not have manifest type informatio
 | `file_write` | `(i32 handle, i32 pointer, i32 length) -> i32` | As `write_bytes`, to an open file. |
 | `file_close` | `(i32 handle) -> i32` | Close the handle; zero for success, nonzero for failure. |
 | `file_sync` | `(i32 handle) -> i32` | Wait until the contents of an open file, or the names in an open directory, are on the disk; zero for success, -13 when the host cannot do that for a directory, another value for failure. |
+| `file_size` | `(i32 handle) -> i64` | The size in bytes of an open file, or -1 for failure. |
+| `file_truncate` | `(i32 handle, i64 size) -> i32` | Cut an open file to size bytes, or grow it with zero bytes, as POSIX `ftruncate` does; the place where `file_read` and `file_write` go on does not move. Zero for success, -1 for failure, also for a size of 2^63 or more. |
 | `dir_open` | `(i32 handle, i32 path, i32 length, i32 directory) -> i32` | Open the path beneath an open directory, as a directory (directory 1) or as a file for reading (directory 0). Handle -1 is the working directory here and in the four calls below. An empty path opens the directory itself, as a handle of its own. Return a non-negative handle or a status (below); -2 when the host has no directory support. |
 | `dir_create` | `(i32 handle, i32 path, i32 length, i32 how) -> i32` | Open a file beneath an open directory for writing. How 0 creates it or empties the one that is there. How 1 only creates and fails with -6 if the path names anything. How 2 creates it or keeps what is there, and every write goes to its end. How 512 plus nine permission bits only creates too and gives the file exactly those bits, whatever the umask, and never more on the way there; a host without permission bits ignores them. Return a non-negative handle or a status. |
 | `dir_mode` | `(i32 handle, i32 path, i32 length) -> i32` | The nine permission bits of the regular file at the path beneath an open directory, 0 from a host that has none, or a status: -3 for a link, -7 for a directory, -9 for anything else that is not a regular file. |
@@ -66,7 +68,7 @@ and refuses an empty name, `.`, `..` and NUL. `dir_change` and `dir_rename` open
 directories that hold the last names in that way and act on the last name itself, also
 when it is a link. As a file it opens only a regular
 file and never blocks on a FIFO: POSIX hosts open with `O_NONBLOCK`, then check
-the type. `file_read`, `file_read_at`, `file_write`, `file_sync` and `file_close` take
+the type. `file_read`, `file_read_at`, `file_write`, `file_sync`, `file_size`, `file_truncate` and `file_close` take
 the handles `dir_open` and `dir_create` return. `file_close` of -1 fails and changes nothing.
 Native programs never get a file on descriptors 0 to 2: one that starts with a standard
 stream closed would print into it.
@@ -370,6 +372,7 @@ are imported only by a module with file calls:
 | `file_read_at` | `fd_pread` |
 | `file_read`, `file_write`, `file_close` | `fd_read`, `fd_write` until every byte is accepted, `fd_close` |
 | `file_sync` | `fd_sync`; its `badf`, Wasmtime's answer for any directory, is -13 |
+| `file_size`, `file_truncate` | the size field of `fd_filestat_get`, `fd_filestat_set_size` |
 | `dir_list` | `fd_readdir` from the start into 4096 bytes, then 16 times as many while they fill; again from the start on `noent`, at most 16 times |
 
 The guest refuses `..` and links itself, and a path that no given directory holds. `path_open` gets one name

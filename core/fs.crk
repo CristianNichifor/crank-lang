@@ -36,6 +36,8 @@ pub error Error {
     ReadFailed = "input read failed",
     WriteFailed = "file write failed",
     SyncFailed = "file sync failed",
+    SizeFailed = "file size read failed",
+    ResizeFailed = "file resize failed",
     // Under --wasi: Wasmtime syncs files, but no directory.
     SyncUnsupported = "the host cannot sync a directory",
     CloseFailed = "file close failed",
@@ -127,6 +129,20 @@ export fn write(file: mut host.FileCap, data: []u8) -> Error!void {
 export fn sync(file: mut host.FileCap) -> Error!void {
     if !host.file_can_write(file) { fail Error.NoWriteRight }
     if host_file_sync(host.file_handle(file)) != 0 { fail Error.SyncFailed }
+}
+
+// The size of an open file in bytes, as the host has it now.
+export fn size(file: ref host.FileCap) -> Error!u64 {
+    let bytes = host_file_size(host.file_handle(file))
+    if bytes < 0 { fail Error.SizeFailed }
+    return bytes as u64
+}
+
+// Cut the file to length bytes, or grow it with zero bytes to that length. Where
+// read and write go on stays as it was.
+export fn resize(file: mut host.FileCap, length: u64) -> Error!void {
+    if !host.file_can_write(file) { fail Error.NoWriteRight }
+    if host_file_truncate(host.file_handle(file), length) != 0 { fail Error.ResizeFailed }
 }
 
 // Close the handle and report the host's status.

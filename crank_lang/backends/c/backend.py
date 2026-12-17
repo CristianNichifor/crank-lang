@@ -1964,6 +1964,8 @@ class CBackend(NativeBoundsFacts):
             elif name == "host_stdin_read":
                 into=self.expr(args[0].children[0]); length=self.length(into,self.ty(args[0].children[0]))
                 call=f"uni_input({into}.data,(uni_u32)({length}>(1ULL<<30) ? (1ULL<<30) : {length}))"
+            elif name == "host_file_truncate":
+                call=f"uni_file_truncate({self.expr(args[0])},{self.expr(args[1])})"
             elif name == "host_file_write":
                 handle=self.expr(args[0]); data=self.expr(args[1])
                 call=f"uni_file_output({handle},{data}.data,{self.length(data,self.ty(args[1]))})"

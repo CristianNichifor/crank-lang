@@ -70,6 +70,8 @@ export const nodeFiles = {
     try { let n = 0; while (n < data.length) n += writeSync(handle, data, n); return 0; } catch { return -1; }
   },
   sync(handle) { try { fsyncSync(handle); return 0; } catch { return -1; } },
+  size(handle) { try { return fstatSync(handle, {bigint: true}).size; } catch { return -1n; } },
+  truncate(handle, size) { try { if (size >= 1n << 63n) return -1; ftruncateSync(handle, Number(size)); return 0; } catch { return -1; } },
   close(handle) { try { closeSync(handle); return 0; } catch { return -1; } },
   // An empty path opens the directory itself, afresh.
   openBeneath(handle, path, directory) {

@@ -1507,6 +1507,12 @@ right, and `core:fs` streams through it:
 - `sync(mut FileCap) -> fs.Error!void` waits until the bytes are on the disk, or fails
   with `NoWriteRight` or `SyncFailed`. The name of a new file lasts only after
   `dir.sync` of its directory.
+- `size(ref FileCap) -> fs.Error!u64` is the size of the file in bytes as the host has it
+  now, or fails with `SizeFailed`. It needs no right: any open file has a size.
+- `resize(mut FileCap, length: u64) -> fs.Error!void` cuts the file to `length` bytes, or
+  grows it with zero bytes to that length, as POSIX `ftruncate` does. It fails with
+  `NoWriteRight` without the write right, then `ResizeFailed`. It does not move the place
+  where `read` and `write` go on.
 - `close(FileCap) -> fs.Error!void` consumes the token and fails with
   `CloseFailed` when the host reports an error. A `FileCap` is affine like every
   token: a use after `close(move f)` is E160.
@@ -1522,11 +1528,11 @@ calls `discard` in a `catch` handler before it returns.
 Natively a handle is a POSIX file descriptor (`O_CLOEXEC`; calls are retried on
 `EINTR`); on Wasm it is a handle of the host (HOST-ABI.md); the interpreter makes
 the native calls. The `host_path_open`, `host_file_read`, `host_file_write`,
-`host_file_sync`, `host_file_close` and `allocator_read_file` intrinsics and
+`host_file_sync`, `host_file_size`, `host_file_truncate`, `host_file_close` and `allocator_read_file` intrinsics and
 `core.host.file_from_handle` and `file_handle` are reserved to `core.*`
 modules (E204); `read_host_file` and `write_host_file` are removed (E204).
 Fixtures: `tests/fixtures/host-file-stream.crk`,
-`tests/fixtures/host-file-scope.crk`, `tests/reject/host-file-*.crk`.
+`tests/fixtures/host-file-scope.crk`, `tests/fixtures/fs-metadata.crk`, `tests/reject/host-file-*.crk`.
 
 Why a file call failed. `core:fs` and `core:dir` fail with `fs.Error`, and the
 same cause gives the same variant on all four backends:
@@ -1547,7 +1553,7 @@ same cause gives the same variant on all four backends:
 | `NotGranted` | only under `--wasi`: a path given to `open_path` is in no directory that the host gave |
 | `SyncUnsupported` | only under `--wasi`: the host syncs files, but no directory (Wasmtime) |
 | `ReadTooLarge` | the contents or the listing do not fit `space`, or pass 64 MiB |
-| `OpenFailed`, `ReadFailed`, `WriteFailed`, `SyncFailed`, `CloseFailed`, `CreateFailed`, `RenameFailed`, `DeleteFailed` | any other failure, by the step that failed |
+| `OpenFailed`, `ReadFailed`, `WriteFailed`, `SyncFailed`, `SizeFailed`, `ResizeFailed`, `CloseFailed`, `CreateFailed`, `RenameFailed`, `DeleteFailed` | any other failure, by the step that failed |
 
 `core:io` fails with `io.Error`: `NoInputRight`, `NoOutputRight`,
 `InputTooLarge`, `InputFailed` and `OutputFailed`. The variants of `fs.Error`,
@@ -1725,7 +1731,7 @@ one error enum and name the two ways a read can fail. Growth follows the allocat
   SystemAllocator, copied once into an exact provider block, and the
   temporary block is released.
 On Wasm, `core.fs` imports each of `env.path_open`, `file_read`, `file_write`,
-`file_sync` and `file_close` (HOST-ABI.md) only when a program reaches the function that
+`file_sync`, `file_size`, `file_truncate` and `file_close` (HOST-ABI.md) only when a program reaches the function that
 uses it.
 `buffer`, `buffer_fill`, `buffer_reserve`, `clone` and `slab_reserve` allocate from
 the allocator they name. The system allocator has process/Wasm-instance
