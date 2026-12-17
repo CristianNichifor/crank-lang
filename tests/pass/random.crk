@@ -1,0 +1,41 @@
+import "core:random"
+
+fn main() {
+    mut rng = random.from_seed(42)
+    print(random.next_u64(mut rng), random.next_u64(mut rng), random.next_u64(mut rng))
+}
+
+test "the same seed gives the same sequence" {
+    mut rng = random.from_seed(42)
+    assert(random.next_u64(mut rng) == 1546998764402558742)
+    assert(random.next_u64(mut rng) == 6990951692964543102)
+    assert(random.next_u64(mut rng) == 12544586762248559009)
+}
+
+test "below is in range and matches the reference" {
+    mut rng = random.from_seed(42)
+    let expected = [10]u64 { 0, 2, 4, 5, 5, 4, 4, 5, 4, 3 }
+    for want in expected { assert_equal(random.below(mut rng, 6), want) }
+    mut wide = random.from_seed(9)
+    for _ in 0..1000 { assert(random.below(mut wide, 1000003) < 1000003) }
+    assert_equal(random.below(mut wide, 1), 0)
+}
+
+test "next_f64 is in [0, 1)" {
+    mut rng = random.from_seed(7)
+    assert(random.next_f64(mut rng) == 0.7005764821796896)
+    for _ in 0..1000 {
+        let x = random.next_f64(mut rng)
+        assert(x >= 0.0 and x < 1.0)
+    }
+}
+
+test "shuffle permutes a mut slice" {
+    mut rng = random.from_seed(1)
+    mut items = [8]i32 { 0, 1, 2, 3, 4, 5, 6, 7 }
+    random.shuffle(i32, mut rng, mut items)
+    let expected = [8]i32 { 4, 7, 0, 2, 1, 6, 3, 5 }
+    for i in 0..8 { assert_equal(items[i], expected[i]) }
+    mut empty = [0]i32 {}
+    random.shuffle(i32, mut rng, mut empty)
+}
