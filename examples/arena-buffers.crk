@@ -20,13 +20,13 @@ fn exercise() -> Error!i32 {
     arena_reset(mut space)
     print("reset", arena_remaining(mut space))
     let zero = try buffer.reserve(u8, mut space, 0)
-    assert_eq(buffer.capacity(zero), 0)
+    assert_equal(buffer.capacity(zero), 0)
     print("empty charge", arena_remaining(mut space))
     return answer
 }
 
 fn main() -> Error!void {
     let result = exercise()
-    assert_eq(live_allocations(), 0)
+    assert_equal(live_allocations(), 0)
     print("sum", try result, "live", live_allocations())
 }

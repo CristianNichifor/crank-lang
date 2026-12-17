@@ -1724,7 +1724,7 @@ class Interpreter:
             bits = self.expr(args[0])
             value = struct.unpack(fmt, bits.to_bytes(width, "little"))[0]
             return F32NaN(bits) if width == 4 and value != value else value
-        if name in {"print", "assert", "assert_eq", "fail", "sqrt"}:
+        if name in {"print", "assert", "assert_equal", "fail", "sqrt"}:
             values = [self.expr(a) for a in args]
             if name == "print":
                 self.output(" ".join(self.format(v,a.attrs["resolved"]) for v,a in zip(values,args)))
@@ -1732,7 +1732,7 @@ class Interpreter:
             if name == "assert":
                 if not values[0]: raise Fault("R010", "Assertion failed", n.token)
                 return None
-            if name == "assert_eq":
+            if name == "assert_equal":
                 if not self.equal_values(values[0], args[0].attrs["resolved"], values[1], args[1].attrs["resolved"], n):
                     raise Fault("R010", f"Assertion failed: {values[0]!r} != {values[1]!r}", n.token)
                 return None

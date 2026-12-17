@@ -49,12 +49,12 @@ fn main() {
 }
 
 test "a wider enum keeps the variant" {
-    assert_eq(name(0), "Outer.Closed")
-    assert_eq(name(1), "Outer.Torn")
-    assert_eq(name(2), "Outer.Closed")
-    assert_eq(name(3), "Outer.OutOfMemory")
-    assert_eq(name(4), "Outer.Last")
-    assert_eq(name(5), "Outer.Torn")
-    assert_eq(name(6), "Outer.OutOfMemory")
-    assert_eq(name(7), "none")
+    assert_equal(name(0), "Outer.Closed")
+    assert_equal(name(1), "Outer.Torn")
+    assert_equal(name(2), "Outer.Closed")
+    assert_equal(name(3), "Outer.OutOfMemory")
+    assert_equal(name(4), "Outer.Last")
+    assert_equal(name(5), "Outer.Torn")
+    assert_equal(name(6), "Outer.OutOfMemory")
+    assert_equal(name(7), "none")
 }

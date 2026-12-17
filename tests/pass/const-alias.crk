@@ -19,16 +19,16 @@ fn shadow(WIDTH: i32) -> i32 { return WIDTH + 1 }
 
 fn main() {
     let row: Row = [WIDTH]i32 {1, 2, 3, 4, 5, 6, 7, AREA}
-    assert_eq(sum(row), 91)
-    assert_eq(widen(2), 1099511627778)
+    assert_equal(sum(row), 91)
+    assert_equal(widen(2), 1099511627778)
     let wide = BIG
-    assert_eq(wide + 3000000000, 1102511627776)
+    assert_equal(wide + 3000000000, 1102511627776)
     let byte: u8 = SMALL
-    assert_eq(byte, 255)
-    assert_eq(NEGATIVE, -3)
-    assert_eq(shadow(1), 2)
+    assert_equal(byte, 255)
+    assert_equal(NEGATIVE, -3)
+    assert_equal(shadow(1), 2)
     let AREA = 5
-    assert_eq(AREA, 5)
+    assert_equal(AREA, 5)
     mut flag = false
     if ENABLED { flag = true }
     assert(flag)
@@ -38,5 +38,5 @@ fn main() {
 fn first(comptime WIDTH: usize, data: [WIDTH]i32) -> i32 { return data[0] }
 
 test "a comptime parameter shadows a constant of the same name" {
-    assert_eq(first([3]i32 {4, 5, 6}), 4)
+    assert_equal(first([3]i32 {4, 5, 6}), 4)
 }

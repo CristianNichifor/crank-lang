@@ -3,7 +3,7 @@ import "core:sort"
 
 type Keyed { key: u32, origin: u32 }
 
-impl sort.Ord for Keyed {
+impl sort.Ordered for Keyed {
     fn less(self: ref Keyed, other: ref Keyed) -> bool { return self.key < other.key }
 }
 

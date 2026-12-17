@@ -74,10 +74,10 @@ fn main() {
     print(live_allocations())
 }
 test "each value is dropped once on success and on failure" {
-    assert_eq(elements(1) catch -1, 3)
-    assert_eq(payload(-1) catch -1, -1)
-    assert_eq(temporary(1) catch -1, 6)
-    assert_eq(pending(0) catch -1, -1)
-    assert_eq(fallback(0) catch -1, 10)
-    assert_eq(live_allocations(), 0)
+    assert_equal(elements(1) catch -1, 3)
+    assert_equal(payload(-1) catch -1, -1)
+    assert_equal(temporary(1) catch -1, 6)
+    assert_equal(pending(0) catch -1, -1)
+    assert_equal(fallback(0) catch -1, 10)
+    assert_equal(live_allocations(), 0)
 }

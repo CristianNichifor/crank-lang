@@ -20,5 +20,5 @@ fn main() -> Error!void {
     let sample = try fixed_buffers.get(mut samples, 1)
     print("sample", sample)
 
-    assert_eq(live_allocations(), 0)
+    assert_equal(live_allocations(), 0)
 }

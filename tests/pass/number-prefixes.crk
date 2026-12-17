@@ -11,24 +11,24 @@ fn digit(byte: u8) -> bool {
 
 test "every digit and the bounds of a type" {
     let digits: u64 = 0x0123456789abcdef
-    assert_eq(digits, 81985529216486895)
-    assert_eq(0xABCDEF, 11259375)
+    assert_equal(digits, 81985529216486895)
+    assert_equal(0xABCDEF, 11259375)
     let wide: u64 = 0xffffffffffffffff
-    assert_eq(wide, 18446744073709551615)
+    assert_equal(wide, 18446744073709551615)
     let low: i8 = -0x80
-    assert_eq(low, -128)
-    assert_eq(0x1e + 1, 31)
-    assert_eq(0b0, 0)
-    assert_eq(0b1010, 10)
+    assert_equal(low, -128)
+    assert_equal(0x1e + 1, 31)
+    assert_equal(0b0, 0)
+    assert_equal(0b1010, 10)
 }
 
 test "wherever a number stands" {
     let table = [0x4]u8 { 0b0, 0b11, 0xff, MASK }
-    assert_eq(table.len, SIZE)
-    assert_eq(table[0x2], '\xff')
+    assert_equal(table.len, SIZE)
+    assert_equal(table[0x2], '\xff')
     mut sum: usize = 0
     for i in 0x0..0x3 { sum += i }
-    assert_eq(sum, 3)
+    assert_equal(sum, 3)
     let half: f64 = 0x10
     assert(half == 16.0)
     assert(digit('7') and !digit('a'))

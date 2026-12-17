@@ -17,4 +17,4 @@ fn main() {
     print(total(FIELDS[0..]), total(FIELDS[1..2]))
     match limits.MAYBE { option.Option.Some(f) { print(f.name) } option.Option.None {} }
 }
-test "constants in a test" { assert_eq(FIELDS[1].high, 4096) }
+test "constants in a test" { assert_equal(FIELDS[1].high, 4096) }

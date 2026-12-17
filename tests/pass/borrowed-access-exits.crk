@@ -20,7 +20,7 @@ fn make_packet(n: usize) -> Error!Packet {
 }
 fn digit(trace: mut i32, d: i32) { trace = trace * 10 + d }
 fn observe(trace: mut i32, data: []u8, seen: Seen) {
-    assert_eq(data[0] as i32, seen.id)
+    assert_equal(data[0] as i32, seen.id)
     digit(mut trace, seen.id)
 }
 fn forward(data: []u8) -> []u8 { return data }
@@ -68,20 +68,20 @@ fn check(mode: i32, n: usize) -> Error!i32 {
     mut trace = 0
     let first = visit(mut packet, mode, mut trace) catch -1
     mut again = 0
-    assert_eq(visit(mut packet, mode, mut again) catch -1, first)
-    assert_eq(trace, again)
-    assert_eq(live_allocations(), n + 1)
-    assert_eq(consume(move packet), n as i32)
-    assert_eq(live_allocations(), 0)
+    assert_equal(visit(mut packet, mode, mut again) catch -1, first)
+    assert_equal(trace, again)
+    assert_equal(live_allocations(), n + 1)
+    assert_equal(consume(move packet), n as i32)
+    assert_equal(live_allocations(), 0)
     return trace * 100 + first
 }
 export extern "C" fn exits(mode: i32) -> i32 { return check(mode, 3) catch -8 }
 export extern "C" fn empty() -> i32 { return check(0, 0) catch -8 }
 fn main() {}
 test "nested borrowed visitors run defers before releasing each binding" {
-    assert_eq(exits(0), 1237811)
-    assert_eq(exits(1), 127800)
-    assert_eq(exits(2), 127805)
-    assert_eq(exits(3), 127799)
-    assert_eq(empty(), 7800)
+    assert_equal(exits(0), 1237811)
+    assert_equal(exits(1), 127800)
+    assert_equal(exits(2), 127805)
+    assert_equal(exits(3), 127799)
+    assert_equal(empty(), 7800)
 }

@@ -3539,7 +3539,7 @@ class Checker(ViewTypes):
         from crank_lang.frontend.error_handlers import diverges
         return diverges(body)
     def block(self, body, iteration_root=None):
-        """Check a block. In a lowered Iter loop the statements after the item
+        """Check a block. In a lowered Iterable loop the statements after the item
         fetch and the cursor step may not name the collection being walked."""
         old = self.frozen_iteration
         self.scopes.append({})
@@ -3579,7 +3579,7 @@ class Checker(ViewTypes):
         if n.kind in {"member", "index", "slice"}: return self.root(n.children[0])
         return n.value if n.kind == "name" else None
     def unfrozen(self, root, n, action):
-        """A collection walked by for-in over Iter may be read in the body, not changed or moved."""
+        """A collection walked by for-in over Iterable may be read in the body, not changed or moved."""
         if root in self.frozen_iteration:
             self.fail("E112", f"Collection {root!r} cannot be {action} while a for loop iterates it", n,
                       "Read it, or finish the loop first.")
@@ -3810,7 +3810,7 @@ class Checker(ViewTypes):
             if (init.kind == "prefix" and init.value == "mut" and init.children[0].kind == "call"
                     and init.children[0].children[0].kind == "member" and self.trait_dispatch):
                 from crank_lang.frontend.traits import resolve_call
-                resolve_call(self, init.children[0])  # IterMut.item(mut c, cursor) of a for mut
+                resolve_call(self, init.children[0])  # MutableIterable.item(mut c, cursor) of a for mut
             if n.attrs.get("writable_result") or init.kind == "prefix" and init.value == "mut" and self.mut_result_call(init.children[0]):
                 # let x = mut try f(mut m, ...): a writable reference into m.
                 if n.attrs["mutable"] or declared is not None:
@@ -5319,14 +5319,14 @@ class Checker(ViewTypes):
                 self.check_as(want, arg)
                 if lent is not None: self.mark_settled_read(arg, want, lent)
             return VOID if name == "store_little_endian" else Ty(target)
-        if name in {"print", "assert", "assert_eq", "fail", "sqrt"}:
+        if name in {"print", "assert", "assert_equal", "fail", "sqrt"}:
             types = []
             for a in args:
-                if types and name == "assert_eq": self.expect_data(types[0], a)
+                if types and name == "assert_equal": self.expect_data(types[0], a)
                 types.append(self.value_expr(a))
             if any(borrowed_type(t) for t in types):
                 self.fail('E172', 'Inspect a borrowed result before formatting or comparing it', n)
-            if name in {"print", "assert_eq"}:
+            if name in {"print", "assert_equal"}:
                 if self.distinct:
                     from crank_lang.frontend.distinct_types import mentions
                     for arg, ty in zip(args, types):
@@ -5347,7 +5347,7 @@ class Checker(ViewTypes):
                     self.collect_float_widths(ty, self.printed_float_widths)
                 return VOID
             if name == "assert" and len(args) == 1: self.expect_type(BOOL, types[0], args[0]); return VOID
-            if name == "assert_eq" and len(args) == 2:
+            if name == "assert_equal" and len(args) == 2:
                 if any(self.contains_owning_buffer(ty, include_byte_builder=True) for ty in types):
                     self.fail("E122", "Cannot compare values containing ByteBuilder or owning buffer elements", n)
                 self.expect_type(types[0], types[1], args[1]); return VOID

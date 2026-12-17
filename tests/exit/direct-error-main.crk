@@ -4,4 +4,4 @@
 error Error { Broken = "échec" }
 
 fn failure() -> Error!i32 { fail Error.Broken }
-fn main() -> Error!void { let value = try failure() assert_eq(value, 0) return }
+fn main() -> Error!void { let value = try failure() assert_equal(value, 0) return }

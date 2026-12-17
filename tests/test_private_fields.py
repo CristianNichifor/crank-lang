@@ -68,7 +68,7 @@ class PrivateFieldTests(unittest.TestCase):
 
     def test_external_structural_equality_and_print_of_private_graphs(self):
         wrap = 'type Wrap { a: Account, n: i32 }\n'
-        for statement in ['assert(a == b)', 'assert_eq(a, b)', 'print(a)',
+        for statement in ['assert(a == b)', 'assert_equal(a, b)', 'print(a)',
                           'let w = Wrap {a: move a, n: 1} let v = Wrap {a: move b, n: 1} assert(w == v)',
                           'let w = Wrap {a: move a, n: 1} print(w)']:
             with self.subTest(statement=statement):

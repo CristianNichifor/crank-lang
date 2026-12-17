@@ -49,14 +49,14 @@ class CollectionRemovalTests(unittest.TestCase):
             if i % 2:
                 body += f'assert(map.remove(i32, mut table, view(key{i}())))\n'
             else:
-                body += f'assert_eq(try map.update(i32, mut table, view(key{i}()), {i+1000}), {i})\n'
-        body += 'assert_eq(map.len(i32, table), 16)\n'
+                body += f'assert_equal(try map.update(i32, mut table, view(key{i}()), {i+1000}), {i})\n'
+        body += 'assert_equal(map.len(i32, table), 16)\n'
         for i in reversed(range(len(keys))):
             if i % 2:
                 body += f'assert(!map.contains(i32, mut table, view(key{i}())))\n'
             else:
-                body += f'assert_eq(try map.take(i32, mut table, view(key{i}())), {i+1000})\n'
-        body += 'assert_eq(map.len(i32, table), 0)\nreturn 31\n'
+                body += f'assert_equal(try map.take(i32, mut table, view(key{i}())), {i+1000})\n'
+        body += 'assert_equal(map.len(i32, table), 0)\nreturn 31\n'
         source = 'import "core:map"\n' + declarations + '''
 fn work() -> Error!i32 {
     mut heap = system_allocator()
@@ -64,7 +64,7 @@ fn work() -> Error!i32 {
 ''' + body + '''}
 export extern "C" fn probe() -> i32 {
     let answer = work() catch -1
-    assert_eq(live_allocations(), 0)
+    assert_equal(live_allocations(), 0)
     return answer
 }
 fn main() {}
@@ -118,36 +118,36 @@ fn run() -> Error!i32 {
     assert(!map.remove(Buffer(u8), mut table, view([1]u8 {255})))
     assert(!erase(mut words, view([1]u8 {255})))
     assert(!erase(mut words, view([1]u8 {100})))
-    assert_eq(map.len(Buffer(u8), table), 3)
-    assert_eq(set.size(words), 2)
-    assert_eq(live_allocations(), live)
+    assert_equal(map.len(Buffer(u8), table), 3)
+    assert_equal(set.size(words), 2)
+    assert_equal(live_allocations(), live)
     let old = try map.update(Buffer(u8), mut table, view([1]u8 {97}), move offered)
-    assert_eq(live_allocations(), live)
-    assert_eq(old.len, 2)
-    assert_eq(old[0], 7)
-    assert_eq(old[1], 7)
-    assert_eq(map.len(Buffer(u8), table), 3)
+    assert_equal(live_allocations(), live)
+    assert_equal(old.len, 2)
+    assert_equal(old[0], 7)
+    assert_equal(old[1], 7)
+    assert_equal(map.len(Buffer(u8), table), 3)
     try exhaust(mut hogs)
     let moved = try map.take(Buffer(u8), mut table, view([1]u8 {97}))
-    assert_eq(moved.len, 2)
-    assert_eq(moved[0], 42)
-    assert_eq(moved[1], 42)
+    assert_equal(moved.len, 2)
+    assert_equal(moved[0], 42)
+    assert_equal(moved[1], 42)
     assert(!map.contains(Buffer(u8), mut table, view([1]u8 {97})))
-    assert_eq(map.len(Buffer(u8), table), 2)
+    assert_equal(map.len(Buffer(u8), table), 2)
     try exhaust(mut hogs)
     assert(map.remove(Buffer(u8), mut table, view([1]u8 {98})))
-    assert_eq(map.len(Buffer(u8), table), 1)
+    assert_equal(map.len(Buffer(u8), table), 1)
     assert(map.contains(Buffer(u8), mut table, view([1]u8 {99})))
     try exhaust(mut hogs)
     assert(erase(mut words, view([1]u8 {97})))
-    assert_eq(set.size(words), 1)
+    assert_equal(set.size(words), 1)
     assert(set.has(mut words, view([1]u8 {98})))
     assert(!set.has(mut words, view([1]u8 {97})))
     return 42
 }
 export extern "C" fn probe() -> i32 {
     let result = run() catch -1
-    assert_eq(live_allocations(), 0)
+    assert_equal(live_allocations(), 0)
     return result
 }
 fn main() {}
@@ -190,11 +190,11 @@ fn make() -> Error!map.Map(Buffer(u8)) {
 fn offer() -> Error!Buffer(u8) { mut heap = system_allocator() return try buffer.fill(mut heap, 2, 9 as u8) }
 fn edit(table:mut map.Map(Buffer(u8)), value:Buffer(u8)) -> Error!i32 {
     let old = try map.update(Buffer(u8), mut table, view([1]u8 {97}), move value)
-    assert_eq(old[0], 7)
+    assert_equal(old[0], 7)
     let moved = try map.take(Buffer(u8), mut table, view([1]u8 {97}))
-    assert_eq(moved[0], 9)
+    assert_equal(moved[0], 9)
     assert(map.remove(Buffer(u8), mut table, view([1]u8 {98})))
-    assert_eq(map.len(Buffer(u8), table), 0)
+    assert_equal(map.len(Buffer(u8), table), 0)
     return 17
 }
 fn discard(table:map.Map(Buffer(u8))) {}

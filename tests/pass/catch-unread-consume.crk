@@ -33,11 +33,11 @@ fn consumed(n: i32) -> i32 {
 
 fn main() {
     print(consumed(0), consumed(3))
-    assert_eq(live_allocations(), 0)
+    assert_equal(live_allocations(), 0)
 }
 
 test "consumed on both paths" {
-    assert_eq(consumed(0), -1)
-    assert_eq(consumed(3), 3)
-    assert_eq(live_allocations(), 0)
+    assert_equal(consumed(0), -1)
+    assert_equal(consumed(3), 3)
+    assert_equal(live_allocations(), 0)
 }

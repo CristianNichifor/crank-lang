@@ -36,7 +36,7 @@ fn main() {
     print(work(-1) catch 60)
 }
 test "each Cleanup owner runs its impl once on every exit" {
-    assert_eq(probe(), 107)
-    assert_eq(work(3) catch 50, 3)
-    assert_eq(work(-1) catch 60, 60)
+    assert_equal(probe(), 107)
+    assert_equal(work(3) catch 50, 3)
+    assert_equal(work(-1) catch 60, 60)
 }

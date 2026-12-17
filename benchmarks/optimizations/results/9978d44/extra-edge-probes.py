@@ -26,7 +26,7 @@ class Edges(unittest.TestCase):
     }
     export fn probe()->i32 {
       mut trace=0 let n=work(mut trace) catch 79
-      assert_eq(trace,129) assert_eq(live_allocations(),0)
+      assert_equal(trace,129) assert_equal(live_allocations(),0)
       return n
     }
   ''',79)
@@ -42,9 +42,9 @@ class Edges(unittest.TestCase):
       let no=put(mut sink,5 as u8) assert(no==bad())
       assert(put(mut sink,6 as u8)==bad())
       mut trace=0 try tick(mut trace) try tick(mut trace)
-      assert_eq(trace,33) assert_eq(sink[0],4 as u8)
+      assert_equal(trace,33) assert_equal(sink[0],4 as u8)
       return 83
     }
-    export fn probe()->i32{let n=work() catch -1 assert_eq(live_allocations(),0) return n}
+    export fn probe()->i32{let n=work() catch -1 assert_equal(live_allocations(),0) return n}
   ''',83)
 if __name__=='__main__':unittest.main()

@@ -339,7 +339,7 @@ keeps every compiled line checked.
 **G21. Reflection and derive.** Rust derive macros, Zig `@typeInfo`, Go
 `reflect`.
 *Design:* no run-time reflection. `= derive` for the built-in traits only
-(`Eq`, `Hash`, `Ord`, `Debug` from TEXT-FORMAT-DESIGN 4.3): the
+(`Equal`, `Hash`, `Ordered`, `Debug` from TEXT-FORMAT-DESIGN 4.3): the
 compiler writes the field-by-field impl as ordinary source that
 `crank ast` can show, so nothing is hidden. No user macros.
 *Effort:* M.
@@ -366,13 +366,13 @@ implicitly. `print` stays the one-value statement.
 stable and unstable sorts and binary search.
 *Design:* a new module `core/sort.crk` that maps onto `base:sort`
 (in-place, no allocation, no OS):
-`sort.unstable(T, items: mut []T) where T: Ord` (pattern-defeating
+`sort.unstable(T, items: mut []T) where T: Ordered` (pattern-defeating
 quicksort with insertion sort below 16 elements, heapsort fallback so the
 worst case is O(n log n)); `sort.stable(T, items: mut []T, scratch: mut []T)`
 (merge sort; the caller passes scratch at least as long as `items`, and a
 shorter one traps like an out-of-bounds index, so no hidden allocation); `sort.binary_search(T, items: []T,
 key: ref T) -> Option(usize)` (G5). `sort.unstable_by` with a comparator
-waits for G3. Comparison goes through the `Ord` static trait from #86, so it
+waits for G3. Comparison goes through the `Ordered` static trait from #86, so it
 is specialised and inlined like any call. Benchmarked against `qsort`,
 `slice::sort_unstable`, `slices.Sort` and `std.sort.pdq` under the count
 gate before merge.
@@ -392,7 +392,7 @@ constructors take the seed as an argument; `main` obtains it once from
 `BTreeMap`; Go `container/heap`; Zig `PriorityQueue`.
 *Design:* three new files, each taking its allocator as an argument and
 returning `mem.Error!T` from every growing call: `core/ring.crk` (`ring.push_back`,
-`ring.pop_front -> Option(T)`), `core/heap.crk` over `Ord`,
+`ring.pop_front -> Option(T)`), `core/heap.crk` over `Ordered`,
 `core/sorted_map.crk` as a sorted array with binary search (B-tree only if
 counts show inserts dominate). Names say what they are; no `Deque` alias.
 *Effort:* M each.

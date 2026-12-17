@@ -85,7 +85,7 @@ export fn segments(path: ref Path) -> Segments {
 }
 
 // The cursor is the offset of the current segment's first byte.
-impl iter.Iter for Segments {
+impl iter.Iterable for Segments {
     fn start(self: ref Segments) -> usize { return 0 }
     fn has_item(self: ref Segments, cursor: usize) -> bool { return cursor < self.bytes.len }
     fn item(self: ref Segments, cursor: usize) -> []u8 {

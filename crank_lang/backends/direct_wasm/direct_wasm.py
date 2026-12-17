@@ -1397,10 +1397,10 @@ class FunctionEmitter:
             if name == "sqrt":
                 if never_negative(args[0], self.nonnegative_bindings): return code + OP[f"{ty.name}.sqrt"]
                 return code + self.numeric("sqrt", (ty.name,), n)
-            if name == "assert_eq":
+            if name == "assert_equal":
                 operand_type = args[0].attrs["resolved"].name
                 code += self.numeric("comparison", ("==", "i32" if operand_type == "bool" else operand_type), n)
-            if name in {"assert", "assert_eq"}:
+            if name in {"assert", "assert_equal"}:
                 return code + OP["i32.eqz"] + OP["if"] + BLOCK_VOID + self.backend.trap(n, "R010", "Assertion failed") + OP["end"]
         self.backend.fail(n, f"unsupported expression {n.kind}")
 

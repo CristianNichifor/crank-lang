@@ -274,7 +274,7 @@ class InProcessTests(unittest.TestCase):
 
     def test_try_in_a_test_shows_nothing_generated(self):
         source = ('error Error { Bad = "bad" }\n\nfn read(word: []u8) -> Error!u8 { if word == "go" { return \'g\' } fail Error.Bad }\n'
-                  'test "reads" { let first = try read("go") assert_eq(first, \'g\') }\n')
+                  'test "reads" { let first = try read("go") assert_equal(first, \'g\') }\n')
         with tempfile.TemporaryDirectory() as directory:
             server, uri, _ = self.serve_text(directory, source)
             document = {"textDocument": {"uri": uri}}

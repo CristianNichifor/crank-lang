@@ -191,7 +191,7 @@ class OpenConstructorTests(SameCode):
              "fn boxed(comptime T: Type, value: T) -> Box(T) { return Box { value, spare: Maybe.None } }\n"
              "fn main() {\n"
              "    let found = find(3) catch Maybe.None\n"
-             "    assert_eq(found, Maybe.Some(3))\n"
+             "    assert_equal(found, Maybe.Some(3))\n"
              "    print(found, boxed(i32, 7))\n}\n")
 
     @unittest.skipUnless(TOOLS, "needs clang and node")
@@ -230,7 +230,7 @@ class StringBytesTests(SameCode):
              "    print(count(\"three\"))\n"
              "    print(quiet(name(Level.Warn)), first().text.len)\n"
              "    let line: []u8 = \"bound\"\n"
-             "    assert_eq(line, \"bound\")\n}\n")
+             "    assert_equal(line, \"bound\")\n}\n")
 
     @unittest.skipUnless(TOOLS, "needs clang and node")
     def test_same_code_as_view(self):

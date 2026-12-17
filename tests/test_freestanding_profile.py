@@ -62,7 +62,7 @@ PURE = """
     }
     export extern "C" fn probe(x: i32) -> i32 { return (answer(x) catch -64) + count(2) }
     fn main() -> Error!i32 { return try answer(-1) }
-    test "pure export" { assert_eq(probe(38), 42) }
+    test "pure export" { assert_equal(probe(38), 42) }
     fn __test_unreachable() { print(live_allocations()) }
     fn unused() -> Error!Buffer(u8) { mut heap = system_allocator() return try buffer(u8, mut heap, 8) }
 """

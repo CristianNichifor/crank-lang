@@ -13,6 +13,6 @@ fn main() -> Error!void {
     try buffer.push(mut items, try item(2))
     defer bump(mut items[1].n)
     let gone = try buffer.pop(mut items)
-    assert_eq(gone.n, 2)
+    assert_equal(gone.n, 2)
     return
 }

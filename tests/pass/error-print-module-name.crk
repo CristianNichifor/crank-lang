@@ -11,5 +11,5 @@ fn main() {
 }
 
 test "error_name of a module enum" {
-    refused() catch |e| assert_eq(error_name(e), "Error.OutOfMemory")
+    refused() catch |e| assert_equal(error_name(e), "Error.OutOfMemory")
 }

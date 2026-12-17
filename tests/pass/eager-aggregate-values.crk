@@ -7,7 +7,7 @@ fn main() {
     assert(values != replace(mut values))
     mut item = Item {value: 3}
     let pair = [2]Item {item, alter(mut item)}
-    assert_eq(pair[0].value, 3)
-    assert_eq(pair[1].value, 9)
+    assert_equal(pair[0].value, 3)
+    assert_equal(pair[1].value, 9)
 }
 test "eager aggregates capture values before later effects" { main() }

@@ -13,5 +13,5 @@ fn grow() -> mem.ArenaError!i32 {
 
 fn main() {
     print("grow", grow() catch -1)
-    assert_eq(live_allocations(), 0)
+    assert_equal(live_allocations(), 0)
 }

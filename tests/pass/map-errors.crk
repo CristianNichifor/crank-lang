@@ -23,7 +23,7 @@ fn fill(t: mut Table, name: []u8, n: u64) -> Failure!u64 {
     try map.set(mut t.slots, name, n + 1)
     let total = mut try map.get_or_add(mut t.slots, name, 0)
     total += 2
-    assert_eq(try map.get(t.slots, name), total)
+    assert_equal(try map.get(t.slots, name), total)
     return try map.take(mut t.slots, "key")
 }
 
@@ -60,8 +60,8 @@ fn main() {
 }
 
 test "a typed failure releases what it built" {
-    assert_eq(owned_run(), "Failure.KeyNotFound")
-    assert_eq(live_allocations(), 0)
+    assert_equal(owned_run(), "Failure.KeyNotFound")
+    assert_equal(live_allocations(), 0)
 }
 
 fn owned_run() -> str {

@@ -6,7 +6,7 @@ import "base:mem"
 error Error { include text.Error, include mem.SlabError }
 
 type Node { left: u32, right: u32 }
-fn last(comptime T: Type, c: ref T, fallback: T.Item) -> T.Item where T: iter.Iter {
+fn last(comptime T: Type, c: ref T, fallback: T.Item) -> T.Item where T: iter.Iterable {
     mut found: T.Item = fallback
     for x in c { found = x }
     return found

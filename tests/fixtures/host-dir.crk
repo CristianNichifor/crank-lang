@@ -65,7 +65,7 @@ fn main(host: core_host.Host) -> Failure!void {
     let listed = dir.entries(empty, mut space)
     try dir.close(move empty)
     let nothing = try move listed
-    assert_eq(dir.count(nothing), 0)
+    assert_equal(dir.count(nothing), 0)
 
     // The path cannot spell an escape.
     assert(open_file(sub, view("../plain.txt")) == escapes())

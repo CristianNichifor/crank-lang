@@ -61,6 +61,6 @@ fn work(input: []u8, budget: usize) -> Error!ResidentReport {
 
 fn resident_evaluate(input: []u8, budget: usize) -> Error!ResidentReport {
     let report = work(input, budget)
-    assert_eq(live_allocations(), 0)
+    assert_equal(live_allocations(), 0)
     return report
 }

@@ -19,25 +19,25 @@ fn only(page: []u8) -> []u8 {
 }
 
 test "links, images and definitions have targets" {
-    assert_eq(only("see [the guide](guide.md)."), "guide.md")
-    assert_eq(only("![a picture]( img/a.svg \"title\")"), "img/a.svg")
-    assert_eq(only("[a [nested] name](b(1).md)"), "b(1).md")
-    assert_eq(only("[spaces](<two words.md>)"), "two words.md")
-    assert_eq(only("  [guide]: guide.md \"title\""), "guide.md")
-    assert_eq(only("[a](b.md"), "b.md")
+    assert_equal(only("see [the guide](guide.md)."), "guide.md")
+    assert_equal(only("![a picture]( img/a.svg \"title\")"), "img/a.svg")
+    assert_equal(only("[a [nested] name](b(1).md)"), "b(1).md")
+    assert_equal(only("[spaces](<two words.md>)"), "two words.md")
+    assert_equal(only("  [guide]: guide.md \"title\""), "guide.md")
+    assert_equal(only("[a](b.md"), "b.md")
 }
 
 test "code, escapes and footnotes have none" {
-    assert_eq(only("`[a](b.md)` and ``[c](`d.md)``"), "")
-    assert_eq(only("```text\n[a](b.md)\n````\n"), "")
-    assert_eq(only("~~~\n```\n[a](b.md)\n~~~ no\n[a](b.md)"), "")
-    assert_eq(only("[a\\](b.md)"), "")
-    assert_eq(only("[^note]: not.md"), "")
-    assert_eq(only("[a]() [b](<c\n"), "")
-    assert_eq(only("`two [a](b.md)\nlines [c](d.md)` [e](f.md)"), "f.md")
-    assert_eq(only("`open [a](b.md)"), "b.md")
-    assert_eq(only("`open [a](b.md)\n\n` `"), "b.md")
-    assert_eq(only("```\n```\n[a](b.md)"), "b.md")
+    assert_equal(only("`[a](b.md)` and ``[c](`d.md)``"), "")
+    assert_equal(only("```text\n[a](b.md)\n````\n"), "")
+    assert_equal(only("~~~\n```\n[a](b.md)\n~~~ no\n[a](b.md)"), "")
+    assert_equal(only("[a\\](b.md)"), "")
+    assert_equal(only("[^note]: not.md"), "")
+    assert_equal(only("[a]() [b](<c\n"), "")
+    assert_equal(only("`two [a](b.md)\nlines [c](d.md)` [e](f.md)"), "f.md")
+    assert_equal(only("`open [a](b.md)"), "b.md")
+    assert_equal(only("`open [a](b.md)\n\n` `"), "b.md")
+    assert_equal(only("```\n```\n[a](b.md)"), "b.md")
 }
 
 test "a link knows its line" {
@@ -50,7 +50,7 @@ test "a link knows its line" {
             option.Option.Some(link) { seen = seen * 10 + link.line }
         }
     }
-    assert_eq(seen, 79)
+    assert_equal(seen, 79)
 }
 
 test "only names of files are local" {
@@ -67,7 +67,7 @@ test "only names of files are local" {
 fn expect(page: []u8, link: []u8, want: []u8) -> target.Error!void {
     mut space = system_allocator()
     let found = try target.resolve(mut space, page, link)
-    assert_eq(view(found), want)
+    assert_equal(view(found), want)
     return
 }
 
@@ -82,7 +82,7 @@ fn resolved() -> target.Error!void {
 
 test "a target is resolved from its page" {
     resolved() catch assert(false)
-    assert_eq(live_allocations(), 0)
+    assert_equal(live_allocations(), 0)
 }
 
 fn refusal(page: []u8, link: []u8) -> str {

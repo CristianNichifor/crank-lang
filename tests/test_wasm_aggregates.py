@@ -54,10 +54,10 @@ class WasmAggregateTests(unittest.TestCase):
         export extern "C" fn value() -> i32 {
             let original = make(7)
             let result = alter(copy(original))
-            assert_eq(original.cells[0].count, 7)
-            assert_eq(result.cells[0].count, 99)
-            assert_eq(original.cells[1].real, 2.25)
-            assert_eq(original.cells[0].small, 1.5)
+            assert_equal(original.cells[0].count, 7)
+            assert_equal(result.cells[0].count, 99)
+            assert_equal(original.cells[1].real, 2.25)
+            assert_equal(original.cells[0].small, 1.5)
             return (result.flag as i32) + (result.tail as i32) + (result.cells[1].byte as i32)
         }
         export extern "C" fn zero64() -> f64 { let row = copy(make(1)) return row.cells[0].real }
@@ -85,9 +85,9 @@ class WasmAggregateTests(unittest.TestCase):
             box.values[0] = 3
             mut count = 0
             box.values[next_index(mut count)] += rhs(mut box, mut count)
-            assert_eq(count, 11)
-            assert_eq(box.values[0], 5)
-            assert_eq(box.values[1], 4)
+            assert_equal(count, 11)
+            assert_equal(box.values[0], 5)
+            assert_equal(box.values[1], 4)
             return a * 100 + b * 10 + box.values[0]
         }
         '''
@@ -106,7 +106,7 @@ class WasmAggregateTests(unittest.TestCase):
         export extern "C" fn equality() -> bool {
             mut values = [2]i32 {3,4}
             let equal = values == replace(mut values)
-            assert_eq(values[0], 9)
+            assert_equal(values[0], 9)
             return equal
         }
         """
@@ -128,8 +128,8 @@ class WasmAggregateTests(unittest.TestCase):
                 total += value
                 index += 1
             }
-            assert_eq(total, 6)
-            assert_eq(values[1], 99)
+            assert_equal(total, 6)
+            assert_equal(values[1], 99)
             for mut value in values { value += 1 }
             assert(values == [3]i32 {2,100,4})
             return total * 1000 + values[1]
@@ -162,7 +162,7 @@ class WasmAggregateTests(unittest.TestCase):
             change(mut box.values[1])
             assert(box.empty == empty(Empty {}))
             assert(nothing([0]i32 {}) == [0]i32 {})
-            assert_eq(nothing([0]i32 {}).len, 0)
+            assert_equal(nothing([0]i32 {}).len, 0)
             return box.values[1][1] + box.values[0][1]
         }
         '''
@@ -194,15 +194,15 @@ class WasmAggregateTests(unittest.TestCase):
             mut count = 0
             match select(mut count) {
                 Choice.Empty { assert(false) }
-                Choice.Number(n) { assert_eq(n, 1) }
+                Choice.Number(n) { assert_equal(n, 1) }
                 Choice.Data(_) { assert(false) }
                 Choice.Values(_) { assert(false) }
             }
-            assert_eq(count, 1)
+            assert_equal(count, 1)
             mut state = Choice.Number(8)
             match state {
                 Choice.Empty { assert(false) }
-                Choice.Number(n) { state = Choice.Empty assert_eq(n, 8) }
+                Choice.Number(n) { state = Choice.Empty assert_equal(n, 8) }
                 Choice.Data(_) { assert(false) }
                 Choice.Values(_) { assert(false) }
             }
@@ -281,9 +281,9 @@ class WasmAggregateTests(unittest.TestCase):
             fill(mut values)
             let view = middle(values)
             let nested = view[1..3]
-            assert_eq(nested[0], 13)
-            assert_eq(nested.len, 2)
-            assert_eq(values[5..5].len, 0)
+            assert_equal(nested[0], 13)
+            assert_equal(nested.len, 2)
+            assert_equal(values[5..5].len, 0)
             return total(values) + total(view)
         }
         '''

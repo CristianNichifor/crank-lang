@@ -24,7 +24,7 @@ fn work()->Error!usize {
     mut heap = system_allocator()
     let bytes = try buffer(u8,mut heap,2)
     let pair = Pair{second:2,first:1}
-    assert_eq(pair.first,1)
+    assert_equal(pair.first,1)
     return inspect(ref bytes)
 }
 fn main()->i32 {return (work() catch 0) as i32}

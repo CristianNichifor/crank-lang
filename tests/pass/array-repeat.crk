@@ -41,7 +41,7 @@ export extern "C" fn total(seed: i32) -> i32 {
 }
 
 test "one value fills an array" {
-    assert_eq(total(5), 172)
+    assert_equal(total(5), 172)
     mut local = [3]bool { repeat true }
     local[1] = false
     assert(local[0] and !local[1] and local[2])

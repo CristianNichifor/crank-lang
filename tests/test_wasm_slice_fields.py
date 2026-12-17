@@ -31,13 +31,13 @@ fn checked(input:[]u8,trace:mut i32,bad:bool)->Error!i32 {
 }
 export extern "C" fn probe()->i32 {
     let input=[3]u8{1,2,3}
-    assert_eq(scan(view([0]u8{})),0)
-    assert_eq(scan(view(input)),12)
+    assert_equal(scan(view([0]u8{})),0)
+    assert_equal(scan(view(input)),12)
     mut trace:i32=0
-    assert_eq(checked(view(input),mut trace,false) catch -1,6)
-    assert_eq(trace,3)
-    assert_eq(checked(view(input),mut trace,true) catch 40,40)
-    assert_eq(trace,6)
+    assert_equal(checked(view(input),mut trace,false) catch -1,6)
+    assert_equal(trace,3)
+    assert_equal(checked(view(input),mut trace,true) catch 40,40)
+    assert_equal(trace,6)
     return 42
 }
 '''
@@ -73,13 +73,13 @@ class SliceFieldTests(unittest.TestCase):
                 let first=forward(bytes,mut trace)
                 let second=borrow_bytes(bytes,mut trace)
                 let none=borrow_bytes(empty,mut trace)
-                assert_eq(none.len,0)
-                assert_eq(first.len,3)
-                assert_eq(trace,3)
+                assert_equal(none.len,0)
+                assert_equal(first.len,3)
+                assert_equal(trace,3)
                 let arrays=[2][2]u8{[2]u8{1,2},[2]u8{4,5}}
                 let chosen=selected(arrays,mut trace)
-                assert_eq(chosen[0],4 as u8)
-                assert_eq(trace,4)
+                assert_equal(chosen[0],4 as u8)
+                assert_equal(trace,4)
                 return first[0] as i32+second[2] as i32+trace
             }
             export extern "C" fn probe()->i32 {return run() catch 0}
@@ -143,7 +143,7 @@ class SliceFieldTests(unittest.TestCase):
             export extern "C" fn probe()->i32 {
                 mut input=[3]u8{1,2,3} let other=[2]u8{8,9}
                 let result=redirected(mut input,view(other))
-                assert_eq(input[0],7 as u8) return result
+                assert_equal(input[0],7 as u8) return result
             }
         ''',17)
 
@@ -285,9 +285,9 @@ class SliceFieldTests(unittest.TestCase):
                 mut raw=BACKING mut a=try arena_from_slice(mut raw)
                 mut bytes=try buffer.reserve(u8,mut a,1)
                 try buffer.push(mut bytes,9 as u8)
-                assert_eq(sum(view(bytes)),9)
+                assert_equal(sum(view(bytes)),9)
                 arena_reset(mut a)
-                assert_eq(live_allocations(),0)
+                assert_equal(live_allocations(),0)
                 return sum(view(raw))
             }
             export extern "C" fn probe()->i32 {return work() catch -1}

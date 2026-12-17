@@ -50,10 +50,10 @@ class AllocatorOf(unittest.TestCase):
         forms = '''mut space=allocator_of(mut first)
             let more=try buffer(u8,mut space,16) let filled=try buffer.fill(mut space,16,1 as u8) let copy=try clone(mut space,filled)
             let room=try buffer.reserve(Buffer(u8),mut space,1) let slab=try slab_reserve(i32,mut space,4)
-            assert_eq(more.len+filled.len+copy.len+buffer.capacity(room)+slab.len,49) '''
+            assert_equal(more.len+filled.len+copy.len+buffer.capacity(room)+slab.len,49) '''
         for kind, make in PROVIDERS:
             body = make + ' mut first=try buffer(u8,mut a,16) ' + forms
-            body += 'return 42' if kind == 'system' else 'assert_eq(arena_remaining(mut a),816) return 42'
+            body += 'return 42' if kind == 'system' else 'assert_equal(arena_remaining(mut a),816) return 42'
             with self.subTest(provider=kind): self.compare(probe(body), 42)
 
     def test_every_owner_names_its_allocator(self):
@@ -62,15 +62,15 @@ class AllocatorOf(unittest.TestCase):
         uses = uses.replace('{ mut space=allocator_of(mut alias)', '{ let alias=mut t.rows mut space=allocator_of(mut alias)')
         for kind, make in PROVIDERS:
             body = make + ' mut t=try table(mut a) mut ids=try slab_reserve(i32,mut a,1) mut total:usize=0 '
-            body += uses if kind == 'system' else 'let before=arena_remaining(mut a) ' + uses + 'assert_eq(before-arena_remaining(mut a),192) '
+            body += uses if kind == 'system' else 'let before=arena_remaining(mut a) ' + uses + 'assert_equal(before-arena_remaining(mut a),192) '
             with self.subTest(provider=kind):
-                self.compare(probe(body + 'assert_eq(total,96) return t.rows[1]+22', ROWS), 42)
+                self.compare(probe(body + 'assert_equal(total,96) return t.rows[1]+22', ROWS), 42)
 
     def test_an_empty_block_still_names_its_arena(self):
         for make in ('buffer(u8,mut a,0)', 'buffer.reserve(u8,mut a,0)', 'byte_builder_with_capacity(mut a,0)'):
             with self.subTest(make=make):
                 self.compare(probe(REGION + f' mut none=try {make} mut space=allocator_of(mut none) '
-                                   'let b=try buffer(u8,mut space,32) assert_eq(arena_remaining(mut a),960) return b.len as i32'), 32)
+                                   'let b=try buffer(u8,mut space,32) assert_equal(arena_remaining(mut a),960) return b.len as i32'), 32)
 
     def test_a_full_arena_refuses_and_the_heap_is_not_asked(self):
         for make in ('mut heap=system_allocator() mut a=try arena(mut heap,64)', 'mut raw=' + backing(64) + ' mut a=try arena_from_slice(mut raw)'):
@@ -94,8 +94,8 @@ fn rebuild(comptime T:Type, set:mut Set(T), extra:usize)->mem.Error!void {
     def test_generic_code_grows_where_the_owner_is(self):
         for kind, make in PROVIDERS:
             body = make + ''' mut set=Set(i32){items:try buffer.fill(mut a,2,21)} try rebuild(i32,mut set,6)
-                assert_eq(buffer.capacity(set.items),8) '''
-            body += '' if kind == 'system' else 'assert_eq(arena_remaining(mut a),944) '
+                assert_equal(buffer.capacity(set.items),8) '''
+            body += '' if kind == 'system' else 'assert_equal(arena_remaining(mut a),944) '
             with self.subTest(provider=kind): self.compare(probe(body + 'return set.items[0]+set.items[1]', self.GROW), 42)
 
     def test_the_owner_may_change_after_the_last_use(self):
@@ -108,7 +108,7 @@ fn rebuild(comptime T:Type, set:mut Set(T), extra:usize)->mem.Error!void {
     def test_an_error_exit_releases_what_was_allocated(self):
         work = '''fn add(rows:mut Buffer(Buffer(u8)), stop:bool)->mem.Error!void {
     mut space=allocator_of(mut rows) let first=try buffer.fill(mut space,3,9 as u8)
-    if stop { let huge=try buffer(u8,mut space,100000000) assert_eq(huge.len,0) }
+    if stop { let huge=try buffer(u8,mut space,100000000) assert_equal(huge.len,0) }
     buffer.push(mut rows,move first) catch { fail(mem.Error.OutOfMemory) }
 }
 '''

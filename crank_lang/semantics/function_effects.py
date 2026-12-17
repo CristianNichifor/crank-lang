@@ -121,7 +121,7 @@ def compute_function_effects(ir):
                     if target in _RELEASE or target in _ALLOCATOR_MUTATION:
                         flags['may_release'] = True; reasons.add('release:' + target)
                     if target in _ALLOCATOR_MUTATION: flags['may_allocator_mutation'] = True; reasons.add('allocator-mutation:' + target)
-                    if target in {'fail', 'assert', 'assert_eq'} | TRAPPING_NUMERIC_INTRINSICS: flags['may_trap'] = True; reasons.add('may-trap:' + target)
+                    if target in {'fail', 'assert', 'assert_equal'} | TRAPPING_NUMERIC_INTRINSICS: flags['may_trap'] = True; reasons.add('may-trap:' + target)
         if getattr(ir, 'native_providers', {}) and flags['may_release']:
             _unknown(flags, reasons, 'provider-backed-cleanup-callback')
             flags['may_foreign'] = True

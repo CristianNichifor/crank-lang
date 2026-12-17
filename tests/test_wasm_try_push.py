@@ -33,11 +33,11 @@ class TryPushTests(unittest.TestCase):
                 try push(mut b,17 as u8)
                 try buffer.push(mut b,19 as u8)
                 let result=buffer.push(mut b,23 as u8)
-                assert(result==refused()) assert_eq(b.len,2)
-                assert_eq(b[0],17 as u8) assert_eq(b[1],19 as u8)
+                assert(result==refused()) assert_equal(b.len,2)
+                assert_equal(b[0],17 as u8) assert_equal(b[1],19 as u8)
                 return (try buffer.pop(mut b)) as i32
             }
-            export extern "C" fn probe()->i32 {let n=work() catch -1 assert_eq(live_allocations(),0) return n}
+            export extern "C" fn probe()->i32 {let n=work() catch -1 assert_equal(live_allocations(),0) return n}
         ''',19)
 
     def test_owned_items_and_fixed_region_reset_reuse(self):
@@ -54,10 +54,10 @@ class TryPushTests(unittest.TestCase):
                 try buffer.push(mut outer,Box{bytes:move child})
                 let Box{bytes:taken}=try buffer.pop(mut outer)
                 let answer=taken[0] as i32
-                arena_reset(mut a) assert_eq(live_allocations(),0)
+                arena_reset(mut a) assert_equal(live_allocations(),0)
                 return answer
             }
-            export extern "C" fn probe()->i32 {let n=work() catch -1 assert_eq(live_allocations(),0) return n}
+            export extern "C" fn probe()->i32 {let n=work() catch -1 assert_equal(live_allocations(),0) return n}
         '''.replace('BACKING',raw),31)
 
     def test_only_immediate_try_push_omits_local_error_union_slots(self):

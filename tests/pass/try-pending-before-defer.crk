@@ -25,6 +25,6 @@ fn main() {
     print(nested(-1) catch -1)
 }
 test "a failed argument gives the error" {
-    assert_eq(argument(-1) catch -1, -1)
-    assert_eq(nested(-1) catch -1, -1)
+    assert_equal(argument(-1) catch -1, -1)
+    assert_equal(nested(-1) catch -1, -1)
 }

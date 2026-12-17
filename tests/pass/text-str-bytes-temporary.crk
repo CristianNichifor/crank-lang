@@ -7,8 +7,8 @@ fn pick(flag: bool) -> str {
 
 test "the library view of a text without a name" {
     let b = text.bytes(pick(true))
-    assert_eq(b, "ab")
-    assert_eq(text.bytes(pick(false)).len, 3)
+    assert_equal(b, "ab")
+    assert_equal(text.bytes(pick(false)).len, 3)
 }
 
 fn main() {

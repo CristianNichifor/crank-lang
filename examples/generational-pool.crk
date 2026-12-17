@@ -27,7 +27,7 @@ fn exercise() -> Error!i32 {
 
 fn main() -> Error!void {
     let score = try exercise()
-    assert_eq(score, 51)
-    assert_eq(live_allocations(), 0)
+    assert_equal(score, 51)
+    assert_equal(live_allocations(), 0)
     print("pool score", score, "live", live_allocations())
 }

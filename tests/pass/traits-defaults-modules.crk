@@ -1,7 +1,7 @@
-import support.trait_defaults.{Eq, Ord, Default, largest, differs_from_default}
+import support.trait_defaults.{Equal, Ordered, Default, largest, differs_from_default}
 type Uid { raw: u32 }
-impl Eq for Uid { fn eq(self: ref Uid, other: ref Uid) -> bool { return self.raw == other.raw } }
-impl Ord for Uid {
+impl Equal for Uid { fn equal(self: ref Uid, other: ref Uid) -> bool { return self.raw == other.raw } }
+impl Ordered for Uid {
     fn less(self: ref Uid, other: ref Uid) -> bool { return self.raw < other.raw }
     fn at_most(self: ref Uid, other: ref Uid) -> bool { return self.raw <= other.raw }
 }
@@ -13,10 +13,10 @@ fn main() {
     let a = Uid { raw: 7 }
     let b = Uid { raw: 9 }
     let n: i32 = 6
-    print(Eq.ne(a, b))
-    print(Ord.greater(a, b))
-    print(Ord.at_most(a, a))
-    print(Ord.greater(n, 5))
+    print(Equal.ne(a, b))
+    print(Ordered.greater(a, b))
+    print(Ordered.at_most(a, a))
+    print(Ordered.greater(n, 5))
     print(largest(n, 8))
     print(largest(a, b).raw)
     print(differs_from_default(a))

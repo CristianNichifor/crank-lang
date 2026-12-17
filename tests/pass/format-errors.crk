@@ -68,5 +68,5 @@ fn main() {
     show("42", ' ', 55296)
     mut scratch = [8]u8 { repeat 0 }
     print(drain(mut scratch) catch 99)
-    assert_eq(live_allocations(), 0)
+    assert_equal(live_allocations(), 0)
 }

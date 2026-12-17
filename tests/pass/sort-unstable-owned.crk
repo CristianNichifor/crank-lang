@@ -45,16 +45,16 @@ test "a few owners sort" {
         assert(try descending(count, 7))
         count += 3
     }
-    assert_eq(live_allocations(), 0)
+    assert_equal(live_allocations(), 0)
 }
 test "many owners sort" {
     assert(try descending(120, 100000))
-    assert_eq(live_allocations(), 0)
+    assert_equal(live_allocations(), 0)
 }
 test "equal owners sort" {
     assert(try descending(60, 1))
     assert(try descending(60, 2))
-    assert_eq(live_allocations(), 0)
+    assert_equal(live_allocations(), 0)
 }
 
 test "sorted and reversed owners sort" {

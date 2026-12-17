@@ -33,5 +33,5 @@ fn run() -> mem.Error!void {
 
 fn main() {
     run() catch |e| { print(e) }
-    assert_eq(live_allocations(), 0)
+    assert_equal(live_allocations(), 0)
 }

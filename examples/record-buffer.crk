@@ -44,12 +44,12 @@ fn main(host: core_host.Host) -> Error!void {
 fn check_histogram() -> Error!void {
     let input = [4]u8 { 16, 255, 31, 0 }
     let buckets = try histogram(input)
-    assert_eq(buckets[1].count, 2)
-    assert_eq(buckets[15].first_offset, 1)
-    assert_eq(buckets[0].first_offset, 3)
+    assert_equal(buckets[1].count, 2)
+    assert_equal(buckets[15].first_offset, 1)
+    assert_equal(buckets[0].first_offset, 3)
 }
 
 test "histogram counts bytes and keeps the first offset per group" {
     check_histogram() catch assert(false)
-    assert_eq(live_allocations(), 0)
+    assert_equal(live_allocations(), 0)
 }

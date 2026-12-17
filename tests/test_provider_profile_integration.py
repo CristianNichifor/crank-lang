@@ -52,8 +52,8 @@ class ProviderProfileIntegrationTests(unittest.TestCase):
                 return bytes[0] as i32
             }}
             fn main() {
-                assert_eq(work() catch -1,42)
-                assert_eq(live_allocations(),0)
+                assert_equal(work() catch -1,42)
+                assert_equal(live_allocations(),0)
                 print(42)
             }
             ''')

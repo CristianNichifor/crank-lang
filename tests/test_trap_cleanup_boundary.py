@@ -87,7 +87,7 @@ class TrapCleanupBoundaryTests(unittest.TestCase):
                     fn work() -> Error!void {
                         mut heap = system_allocator()
                         let data = try buffer(u8, mut heap, 1)
-                        defer assert_eq(data.len, 1)
+                        defer assert_equal(data.len, 1)
                         defer print("deferred")
                         EXPRESSION
                         return
@@ -107,7 +107,7 @@ class TrapCleanupBoundaryTests(unittest.TestCase):
                     fn work() -> Error!void {
                         mut heap = system_allocator()
                         let data = try buffer(u8, mut heap, 1)
-                        defer assert_eq(data.len, 1)
+                        defer assert_equal(data.len, 1)
                         defer print("deferred")
                         STATEMENT
                         return
@@ -122,7 +122,7 @@ class TrapCleanupBoundaryTests(unittest.TestCase):
             fn inner() -> Error!void {
                 mut heap = system_allocator()
                 let data = try buffer(u8, mut heap, 1)
-                defer assert_eq(data.len, 1)
+                defer assert_equal(data.len, 1)
                 defer print("inner")
                 assert(false)
                 return
@@ -130,7 +130,7 @@ class TrapCleanupBoundaryTests(unittest.TestCase):
             fn outer() -> Error!void {
                 mut heap = system_allocator()
                 let data = try buffer(u8, mut heap, 1)
-                defer assert_eq(data.len, 1)
+                defer assert_equal(data.len, 1)
                 defer print("outer")
                 try inner()
                 return
@@ -148,7 +148,7 @@ class TrapCleanupBoundaryTests(unittest.TestCase):
             fn work() -> Error!void {
                 mut heap = system_allocator()
                 let data = try buffer(u8, mut heap, 1)
-                defer assert_eq(data.len, 1)
+                defer assert_equal(data.len, 1)
                 defer print("skipped")
                 defer assert(false)
                 defer print("first")
@@ -167,7 +167,7 @@ class TrapCleanupBoundaryTests(unittest.TestCase):
             fn inner() -> Error!void {
                 mut heap = system_allocator()
                 let data = try buffer(u8, mut heap, 1)
-                defer assert_eq(data.len, 1)
+                defer assert_equal(data.len, 1)
                 defer print("inner first")
                 defer print("inner second")
                 fail Error.OrdinaryError
@@ -175,14 +175,14 @@ class TrapCleanupBoundaryTests(unittest.TestCase):
             fn outer() -> Error!void {
                 mut heap = system_allocator()
                 let data = try buffer(u8, mut heap, 1)
-                defer assert_eq(data.len, 1)
+                defer assert_equal(data.len, 1)
                 defer print("outer")
                 try inner()
                 return
             }
             export extern "C" fn probe() {
                 outer() catch print("caught")
-                assert_eq(live_allocations(), 0)
+                assert_equal(live_allocations(), 0)
             }
         ''', 'inner second\ninner first\nouter\ncaught\n', trap=False, live=0)
 
@@ -193,7 +193,7 @@ class TrapCleanupBoundaryTests(unittest.TestCase):
             fn work() -> Error!void {
                 mut heap = system_allocator()
                 let data = try buffer(u8, mut heap, 1)
-                defer assert_eq(data.len, 1)
+                defer assert_equal(data.len, 1)
                 defer print("deferred")
                 print("abort")
                 return

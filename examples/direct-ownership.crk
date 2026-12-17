@@ -10,12 +10,12 @@ fn clone_value(length: usize) -> Error!i32 {
     original[0] = 31
     mut copy = try clone(mut heap, original)
     copy[0] += 11
-    assert_eq(original[0], 31)
+    assert_equal(original[0], 31)
     return copy[0]
 }
 export extern "C" fn allocation(length: usize) -> i32 {
     let result = clone_value(length) catch -1
-    assert_eq(live_allocations(), 0)
+    assert_equal(live_allocations(), 0)
     return result
 }
 
@@ -25,15 +25,15 @@ fn scoped(trace: mut i32, fail_now: bool) -> Error!i32 {
     defer append(mut trace, 9)
     let data = try buffer(u8, mut heap, 8)
     defer append(mut trace, 2)
-    assert_eq(data.len, 8)
+    assert_equal(data.len, 8)
     if fail_now { fail Error.RequestedFailure }
     return 42
 }
 export extern "C" fn cleanup(fail_now: bool) -> i32 {
     mut trace = 0
     let value = scoped(mut trace, fail_now) catch 7
-    assert_eq(trace, 29)
-    assert_eq(live_allocations(), 0)
+    assert_equal(trace, 29)
+    assert_equal(live_allocations(), 0)
     return value
 }
 export extern "C" fn repeated(count: i32) -> i32 {
@@ -45,12 +45,12 @@ export extern "C" fn repeated(count: i32) -> i32 {
 }
 fn main() {}
 test "allocation, cloning and reuse leave no live owners" {
-    assert_eq(allocation(0), 0)
-    assert_eq(allocation(16), 42)
-    assert_eq(allocation(16777217), -1)
-    assert_eq(repeated(100), 4200)
+    assert_equal(allocation(0), 0)
+    assert_equal(allocation(16), 42)
+    assert_equal(allocation(16777217), -1)
+    assert_equal(repeated(100), 4200)
 }
 test "deferred calls run on success and propagation" {
-    assert_eq(cleanup(false), 42)
-    assert_eq(cleanup(true), 7)
+    assert_equal(cleanup(false), 42)
+    assert_equal(cleanup(true), 7)
 }

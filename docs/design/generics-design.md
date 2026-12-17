@@ -56,7 +56,7 @@ of runtime parameters and the checker infers the whole comptime block.
 Passing some but not all is E108, as today.
 
 ```
-fn index_of(comptime T: Type, items: []T, wanted: ref T) -> Missing!usize where T: Eq
+fn index_of(comptime T: Type, items: []T, wanted: ref T) -> Missing!usize where T: Equal
 let at = try search.index_of(i32, items, ref key)   // explicit, unchanged
 let at = try search.index_of(items, ref key)        // T inferred from items
 ```
@@ -402,7 +402,7 @@ body-wide inference (non-local).
 
 | Design | Interaction |
 | --- | --- |
-| Traits, `feat/traits-2` and D1 | **Amendments this document asks of D1:** (a) its examples call `item.eq(wanted)` and `s.area()`; under the owner's qualified-call decision they are `Eq.eq(item, wanted)` and `Shape.area(s)` (G3.1). (b) `Fn`/`FnMut`/`FnOnce` become one `Fn` with the receiver mode (G4.6). (c) D1-5's `impl Trait` exception is absorbed by G1.1. (d) `ref dyn Fn` has no vtable (G4.4). Bounds (`where T: Eq`) are checked after G1 fixes `T`; inference never searches impls |
+| Traits, `feat/traits-2` and D1 | **Amendments this document asks of D1:** (a) its examples call `item.equal(wanted)` and `s.area()`; under the owner's qualified-call decision they are `Equal.equal(item, wanted)` and `Shape.area(s)` (G3.1). (b) `Fn`/`FnMut`/`FnOnce` become one `Fn` with the receiver mode (G4.6). (c) D1-5's `impl Trait` exception is absorbed by G1.1. (d) `ref dyn Fn` has no vtable (G4.4). Bounds (`where T: Equal`) are checked after G1 fixes `T`; inference never searches impls |
 | Memory, `docs/memory-design` | D3 (explicit allocator arguments) is why G3.6 takes `mut allocator` and why a closure cannot own authority (G4.7). D6/D7 (one failure rule) is why owning erasure is `try` at its line and nothing else in G3-G4 can fail. `--memory-limit` bounds data; vtables and the function table are static and outside it |
 | Concurrency, `docs/concurrency-design` | `spawn` keeps taking a direct call to a named function (E301; docs/design/concurrency-design.md:139-142). A generic function is spawnable once G1/G5 resolve it to an instance (its decision 10). Closures, `fn` values and `dyn` views are not spawnable and not channel payloads until a later slice applies E230 and E304 to every capture |
 | Collections, `feat/collections` | Calls stay `namespace.function(...)`; G1 removes the repeated type arguments (`map.get(mut m, key)` for `map.get(K, V, mut m, key)`). G4.2 keeps E295's reserved syntax unambiguous. G2 gives `base:` fixed-capacity containers (`Ring(T, N)`, inline small buffers) with no allocator. New library code puts comptime parameters first, then `allocator` (MEMORY-DESIGN D3 naming), then values |

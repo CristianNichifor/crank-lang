@@ -12,10 +12,10 @@ fn run(depth: i32) -> i32 {
 export extern "C" fn private_names() -> i32 { return run(3) }
 fn main() -> mem.Error!void {
     let data = try allocate()
-    assert_eq(release(move data), 2)
-    assert_eq(private_names(), 10)
-    assert_eq(live_allocations(), 0)
+    assert_equal(release(move data), 2)
+    assert_equal(private_names(), 10)
+    assert_equal(live_allocations(), 0)
 }
 test "private names do not collide with runtime functions or C types" {
-    assert_eq(private_names(), 10)
+    assert_equal(private_names(), 10)
 }

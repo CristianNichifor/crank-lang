@@ -31,7 +31,7 @@ fn hold(comptime T: Type, item: T) -> Reply(T) {
 fn inspect_owned(comptime T: Type, reply: Reply(T), result: i32) -> i32 {
     match borrow reply {
         Reply(T).Empty { return 0 }
-        Reply(T).Value(_) { assert_eq(live_allocations(), 1) }
+        Reply(T).Value(_) { assert_equal(live_allocations(), 1) }
     }
     match move reply {
         Reply(T).Empty { return 0 }
@@ -49,7 +49,7 @@ fn owned(bad: bool) -> Error!i32 {
 }
 export extern "C" fn probe(bad: bool) -> i32 {
     let score = owned(bad) catch -7
-    assert_eq(live_allocations(), 0)
+    assert_equal(live_allocations(), 0)
     return score
 }
 
@@ -60,17 +60,17 @@ test "explicit type arguments specialize symbolic record results and enum arms" 
     let box = wrap(Point, point)
     let nested = wrap(Box(Point), box)
     let first = choose(Box(Point), repeat(Box(Point), nested, 3), wrap(Point, Point {x: 0}))
-    assert_eq(first.value.x, 41)
+    assert_equal(first.value.x, 41)
     let rows = [2]Box(str) {wrap(str, "one"), wrap(str, "two")}
     let view = project(str, rows)
-    assert_eq(view.len, 1)
-    assert_eq(view[0].value, "one")
-    assert_eq(choose(bool, wrap(bool, true), false), true)
+    assert_equal(view.len, 1)
+    assert_equal(view[0].value, "one")
+    assert_equal(choose(bool, wrap(bool, true), false), true)
 }
 test "owning specialization cleans pending arguments on failure and consumes once" {
-    assert_eq(probe(false), 17)
-    assert_eq(probe(true), -7)
-    assert_eq(probe(false), 17)
+    assert_equal(probe(false), 17)
+    assert_equal(probe(true), -7)
+    assert_equal(probe(false), 17)
 }
 
 fn independent_slots() -> Error!i32 {
@@ -81,13 +81,13 @@ fn independent_slots() -> Error!i32 {
     mut copy = try fixed_buffers.get(Box(u8), mut slots, 0)
     copy.value = 27
     slots.storage[0].value = 31
-    assert_eq((try fixed_buffers.get(Box(u8), mut slots, 0)).value, 31)
-    assert_eq((try fixed_buffers.get(Box(u8), mut slots, 1)).value, 9)
-    assert_eq(copy.value, 27)
-    assert_eq(seed.value, 19)
+    assert_equal((try fixed_buffers.get(Box(u8), mut slots, 0)).value, 31)
+    assert_equal((try fixed_buffers.get(Box(u8), mut slots, 1)).value, 9)
+    assert_equal(copy.value, 27)
+    assert_equal(seed.value, 19)
     return 1
 }
 test "generic fixed buffers keep independent copies of records" {
-    assert_eq(independent_slots() catch 0, 1)
-    assert_eq(live_allocations(), 0)
+    assert_equal(independent_slots() catch 0, 1)
+    assert_equal(live_allocations(), 0)
 }

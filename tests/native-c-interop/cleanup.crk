@@ -12,14 +12,14 @@ fn fail_now() -> Error!void {fail Error.Expected}
 fn normal() -> Error!i32 {
     mut heap = system_allocator()
     let outer = try buffer(u8, mut heap, 2)
-    defer assert_eq(outer.len, 2)
+    defer assert_equal(outer.len, 2)
     unsafe {
         defer record_event(1)
         unsafe {
             mut inner = try buffer(u8, mut heap, 3)
             fill_bytes(mut inner)
-            assert_eq(sum_bytes(view(inner)), 18 as u64)
-            defer assert_eq(inner.len, 3)
+            assert_equal(sum_bytes(view(inner)), 18 as u64)
+            defer assert_equal(inner.len, 3)
             defer record_event(2)
             return 7
         }
@@ -29,14 +29,14 @@ fn normal() -> Error!i32 {
 fn ordinary_error() -> Error!void {
     mut heap = system_allocator()
     let outer = try buffer(u8, mut heap, 2)
-    defer assert_eq(outer.len, 2)
+    defer assert_equal(outer.len, 2)
     unsafe {
         defer record_event(3)
         unsafe {
             mut inner = try buffer(u8, mut heap, 3)
             fill_bytes(mut inner)
-            assert_eq(sum_bytes(view(inner)), 18 as u64)
-            defer assert_eq(inner.len, 3)
+            assert_equal(sum_bytes(view(inner)), 18 as u64)
+            defer assert_equal(inner.len, 3)
             defer record_event(4)
             try fail_now()
         }
@@ -45,11 +45,11 @@ fn ordinary_error() -> Error!void {
 }
 
 fn main() -> i32 {
-    assert_eq(normal() catch -1, 7)
-    assert_eq(live_allocations(), 0)
-    unsafe {assert_eq(event_state(), 21)}
-    ordinary_error() catch assert_eq(live_allocations(), 0)
-    assert_eq(live_allocations(), 0)
-    unsafe {assert_eq(event_state(), 2143)}
+    assert_equal(normal() catch -1, 7)
+    assert_equal(live_allocations(), 0)
+    unsafe {assert_equal(event_state(), 21)}
+    ordinary_error() catch assert_equal(live_allocations(), 0)
+    assert_equal(live_allocations(), 0)
+    unsafe {assert_equal(event_state(), 2143)}
     return 0
 }

@@ -80,7 +80,7 @@ fn emit(report: ReportResult) -> i32 {
 fn main(host: core_host.Host) -> Error!i32 {
     with IO = core_host.stdio(host) {
         let report = read_report()
-        assert_eq(live_allocations(), 0)
+        assert_equal(live_allocations(), 0)
         return emit(try report)
     }
 }

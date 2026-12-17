@@ -4,14 +4,14 @@ import "base:iter"
 import "base:mem"
 
 type Stack(comptime T: Type) { items: Buffer(T), len: usize }
-impl(comptime T: Type) iter.IterMut for Stack(T) {
+impl(comptime T: Type) iter.MutableIterable for Stack(T) {
     fn start(self: ref Stack(T)) -> usize { return 0 }
     fn has_item(self: ref Stack(T), cursor: usize) -> bool { return cursor < self.len }
     fn item(self: mut Stack(T), cursor: usize) -> mut T { return mut self.items[cursor] }
     fn advance(self: ref Stack(T), cursor: usize) -> usize { return cursor + 1 }
 }
 // A for mut copy is made for Type parameters only; a usize parameter is not copied yet.
-fn fill(comptime N: usize, comptime C: Type, c: mut C, z: C.Item) where C: iter.IterMut {
+fn fill(comptime N: usize, comptime C: Type, c: mut C, z: C.Item) where C: iter.MutableIterable {
     for mut x in c { x = z }
 }
 fn main() -> mem.Error!void {

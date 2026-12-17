@@ -78,5 +78,5 @@ fn main(host: Host) -> io.Error!i32 {
 
 test "a good line gives its level and duration" {
     let entry = try parse_line("WARN 250")
-    assert_eq(entry.millis, 250)
+    assert_equal(entry.millis, 250)
 }

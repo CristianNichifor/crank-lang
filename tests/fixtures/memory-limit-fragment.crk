@@ -26,7 +26,7 @@ fn main() {
     } else {
         print("fragment", result catch -1)
     }
-    assert_eq(live_allocations(), 0)
+    assert_equal(live_allocations(), 0)
     print("again", fragment() catch -1)
-    assert_eq(live_allocations(), 0)
+    assert_equal(live_allocations(), 0)
 }
