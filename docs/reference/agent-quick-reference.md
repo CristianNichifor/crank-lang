@@ -145,8 +145,8 @@ import "base:mem"
 error Error { include mem.ArenaError, include mem.Error }
 
 fn squares(space: mut Arena, n: u32) -> Error!Buffer(u32) {
-    mut out = try buffer_reserve(u32, mut space, n as usize)
-    for i in 0..n { try buffer_push(mut out, i * i) }
+    mut out = try buffer.reserve(u32, mut space, n as usize)
+    for i in 0..n { try buffer.push(mut out, i * i) }
     return move out
 }
 
@@ -220,7 +220,7 @@ fn at(values: []i32, index: usize) -> i32 { return values[index] }
 
 test "plain test" { assert(1 + 1 == 2) }
 
-test "out of bounds traps" traps R004 {
+test "out of bounds traps" traps index_out_of_bounds {
     let values = [2]i32 { 1, 2 }
     print(at(view(values), 5))
 }

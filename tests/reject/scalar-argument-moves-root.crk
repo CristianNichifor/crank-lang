@@ -5,7 +5,7 @@ fn cell(a: mut i32, b: i32) { a += b }
 fn eat(xs: Buffer(i32)) -> i32 { return xs[0] }
 fn main() -> mem.Error!void {
     mut heap = system_allocator()
-    mut xs = try buffer_fill(mut heap, 3, 1)
+    mut xs = try buffer.fill(mut heap, 3, 1)
     cell(mut xs[2], eat(move xs))
     return
 }

@@ -214,7 +214,7 @@ def phase_edits(source, emitter, parse, duplicate_loop, duplicate_end, duplicate
     if growth_end > push[1]:
         raise ValueError("Growth branch extends outside push")
     region = (growth.end(), growth_end)
-    # buffer_push grows a full buffer through one runtime call that reports failure.
+    # buffer.push grows a full buffer through one runtime call that reports failure.
     matches(source, r"\buni_enlarge\(", 1, "List growth call", region)
     matches(source, RETURN, 0, "List growth returns", region)
     growth_start = line_after(source, growth.end())

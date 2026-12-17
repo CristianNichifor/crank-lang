@@ -170,7 +170,7 @@ class EscapingClosureTests(unittest.TestCase):
         self.assertEqual(diagnostics, [])
         maker = next(n for n in checker.program.children if n.value == 'closure_make_0')
         reserves = [m for m in _nodes([maker]) if m.kind == 'call' and m.children[0].kind == 'name'
-                    and m.children[0].value == 'buffer_reserve']
+                    and m.children[0].value == 'buffer.reserve']
         self.assertEqual(len(reserves), 1)
         self.assertTrue(reserves[0].children[1].value.startswith('ClosureEnv_'))
 

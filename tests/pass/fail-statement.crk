@@ -96,7 +96,7 @@ fn cleaned(n: i32, trace: mut [4]i32) -> i32 {
     while rounds < 2 {
         rounds += 1
         defer mark(mut trace, 1)
-        let held = buffer_reserve(i32, mut heap, 2) catch return -3
+        let held = buffer.reserve(i32, mut heap, 2) catch return -3
         let value = read(n) catch continue
         trace[2] += value + held.len as i32
     }

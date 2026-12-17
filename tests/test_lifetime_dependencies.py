@@ -208,8 +208,8 @@ error Error { include mem.Error }
 type Row { cells: Buffer(u8), n: i32 }
 fn main() -> Error!void {
     mut heap = system_allocator()
-    mut rows = try buffer_reserve(Row, mut heap, 2)
-    try buffer_push(mut rows, Row {cells: try buffer(u8, mut heap, 2), n: 1})
+    mut rows = try buffer.reserve(Row, mut heap, 2)
+    try buffer.push(mut rows, Row {cells: try buffer(u8, mut heap, 2), n: 1})
     let c = try buffer(u8, mut heap, 1)
     let a = mut rows[0]
     let v = view(a.cells)

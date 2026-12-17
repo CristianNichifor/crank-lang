@@ -47,7 +47,7 @@ pub enum Next {
 
 pub fn reader(capacity: usize) -> Error!Reader {
     mut heap = system_allocator()
-    let chunk = try buffer_fill(mut heap, capacity, 0 as u8)
+    let chunk = try buffer.fill(mut heap, capacity, 0 as u8)
     return Reader { chunk: move chunk, start: 0, end: 0, skipping: false, ended: false }
 }
 

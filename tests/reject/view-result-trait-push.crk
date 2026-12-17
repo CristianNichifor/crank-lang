@@ -24,9 +24,9 @@ impl Source for Lines { fn first(self: ref Lines) -> Error![]u8 { return view(se
 
 fn work() -> Error!void {
     mut heap = system_allocator()
-    mut lines = Lines { data: try buffer_fill(mut heap, 2, 7 as u8) }
+    mut lines = Lines { data: try buffer.fill(mut heap, 2, 7 as u8) }
     let found = try Source.first(lines)
-    try buffer_push(mut lines.data, 1 as u8)
+    try buffer.push(mut lines.data, 1 as u8)
     print(found[0])
     return
 }

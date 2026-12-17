@@ -63,7 +63,7 @@ fn main() {}
         def fail_second_push(node):
             nonlocal pushes
             name, _ = vm.checker.call_parts(node)
-            if name == 'buffer_push':
+            if name == 'buffer.push':
                 pushes += 1
                 if pushes == 2:
                     return Result(error='allocation failed')
@@ -120,7 +120,7 @@ fn main() {}
         def fail_fourth_push(node):
             nonlocal pushes
             name, _ = vm.checker.call_parts(node)
-            if name == 'buffer_push':
+            if name == 'buffer.push':
                 pushes += 1
                 if pushes == 4:
                     return Result(error='allocation failed')

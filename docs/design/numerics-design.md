@@ -89,7 +89,7 @@ attribute, block or build mode that changes this.
 
 **I2. Named operations in `base:int`.** Each is generic over every integer
 type; both operands and the result have the same type, inferred from the
-arguments as `buffer_fill` infers `T` today (SPEC.md:157).
+arguments as `buffer.fill` infers `T` today (SPEC.md:157).
 
 | Call | Result | Fails |
 | --- | --- | --- |

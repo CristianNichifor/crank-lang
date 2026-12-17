@@ -5,11 +5,11 @@ import "base:mem"
 type Rec { text: []u8, n: i32 }
 enum Next { Line([]u8), Full(Rec), End }
 fn next(t: []u8) -> Next { if t.len == 0 { return Next.End } return Next.Line(t) }
-fn grown(xs: mut Buffer(u8)) -> Next { buffer_grow(mut xs, 1000) catch print("full") return Next.Line("a") }
+fn grown(xs: mut Buffer(u8)) -> Next { buffer.grow(mut xs, 1000) catch print("full") return Next.Line("a") }
 
 fn work() -> mem.Error!void {
     mut heap = system_allocator()
-    mut xs = try buffer_fill(mut heap, 3, 'a')
+    mut xs = try buffer.fill(mut heap, 3, 'a')
     print(next(view(xs)) == grown(mut xs))
 }
 

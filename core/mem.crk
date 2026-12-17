@@ -9,7 +9,7 @@ pub error Error {
 }
 
 // The builtins that fail in one way of their own, or in one more than running
-// out of storage. buffer_pop, and the pop of every collection:
+// out of storage. buffer.pop, and the pop of every collection:
 pub error PopError { BufferEmpty = "buffer empty" }
 
 // slab_push: a slab never grows.

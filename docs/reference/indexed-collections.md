@@ -16,7 +16,7 @@ a transfer.
 Both use zero-based indices into the initialized prefix, not spare capacity.
 They trap on an invalid index. `pop(T, mut list) -> mem.PopError!T` reports an empty
 list as the ordinary error `buffer empty`. The corresponding buffer intrinsics
-are `buffer_replace` and `buffer_swap_remove`. Arguments evaluate left-to-right
+are `buffer.replace` and `buffer.swap_remove`. Arguments evaluate left-to-right
 before the bounds guard; the guard precedes slot mutation. Traps bypass owner
 cleanup and defers. Ordinary `E!T` errors retain deterministic cleanup.
 
@@ -47,7 +47,7 @@ fn discard_payload() -> map.Error!bool {
     mut heap = system_allocator()
     mut values = try map.new(Buffer(u8), mut heap, 1)
     let key = [1]u8 {107}
-    try map.add(Buffer(u8), mut values, key, try buffer_fill(mut heap, 1, 7 as u8))
+    try map.add(Buffer(u8), mut values, key, try buffer.fill(mut heap, 1, 7 as u8))
     return map.remove(Buffer(u8), mut values, key)
 }
 ```

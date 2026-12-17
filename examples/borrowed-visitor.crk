@@ -31,7 +31,7 @@ fn parse(input: []u8) -> Error!Batch {
     mut heap = system_allocator()
     if input.len == 0 { return Batch.Empty }
     if input.len > 512 { fail Error.BatchIsTooLarge }
-    mut rows = try buffer_reserve(Row, mut heap, input.len / 2)
+    mut rows = try buffer.reserve(Row, mut heap, input.len / 2)
     mut cursor: usize = 0
     while cursor < input.len {
         if input.len - cursor < 2 { fail Error.TruncatedRowHeader }
@@ -40,7 +40,7 @@ fn parse(input: []u8) -> Error!Batch {
         cursor += 2
         if count > input.len - cursor { fail Error.TruncatedRowPayload }
         let bytes = try copy_bytes(input[cursor..cursor + count])
-        try buffer_push(mut rows, Row { id, bytes: move bytes })
+        try buffer.push(mut rows, Row { id, bytes: move bytes })
         cursor += count
     }
     return Batch.Rows(move rows)

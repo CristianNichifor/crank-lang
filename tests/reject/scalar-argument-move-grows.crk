@@ -2,7 +2,7 @@
 import "base:mem"
 
 fn grow(xs: mut Buffer(u8)) -> usize {
-    buffer_push(mut xs, 1) catch assert(false)
+    buffer.push(mut xs, 1) catch assert(false)
     return 0
 }
 fn main() -> mem.Error!void {

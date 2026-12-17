@@ -98,10 +98,10 @@ class TextInternTests(unittest.TestCase):
             }
             export extern "C" fn probe() -> i32 { return work() catch -1 }
             fn main() {}
-        ''', 6, {'buffer_push', 'buffer_append'}, 18)
+        ''', 6, {'buffer.push', 'buffer.append'}, 18)
 
     def test_refused_index_growth_takes_the_symbol_back(self):
-        # new fills the eight slots with the first buffer_extend; the fifth and
+        # new fills the eight slots with the first buffer.extend; the fifth and
         # the ninth symbol each double the index with the next one.
         self.refusing('''
             import "core:text_intern"
@@ -144,7 +144,7 @@ class TextInternTests(unittest.TestCase):
             }
             export extern "C" fn probe() -> i32 { return work() catch -1 }
             fn main() {}
-        ''', 10, {'buffer_extend'}, 3, first=2)
+        ''', 10, {'buffer.extend'}, 3, first=2)
 
     def test_ids_are_dense_stable_and_survive_growth(self):
         self.compare(f'''

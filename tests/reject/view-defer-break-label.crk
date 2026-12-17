@@ -2,11 +2,11 @@
 // break outer runs the defer of the outer loop before found is read.
 import "base:mem"
 
-fn enlarge(xs: mut Buffer(u8)) { buffer_grow(mut xs, 1000) catch print("full") }
+fn enlarge(xs: mut Buffer(u8)) { buffer.grow(mut xs, 1000) catch print("full") }
 
 fn work() -> mem.Error!void {
     mut heap = system_allocator()
-    mut xs = try buffer_fill(mut heap, 3, 'a')
+    mut xs = try buffer.fill(mut heap, 3, 'a')
     let found = view(xs)
     outer: while true { defer enlarge(mut xs)
         while true { if xs.len == 3 { break outer } return } return }

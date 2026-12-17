@@ -3,8 +3,8 @@ import "base:mem"
 
 fn keep(comptime T: Type, value: T) -> mem.Error!usize {
     mut heap = system_allocator()
-    mut kept = try buffer_reserve(T, mut heap, 1)
-    try buffer_push(mut kept, value)
+    mut kept = try buffer.reserve(T, mut heap, 1)
+    try buffer.push(mut kept, value)
     return kept.len
 }
 

@@ -278,7 +278,7 @@ class OrdinaryScalarCallReuseTests(unittest.TestCase):
                       'export fn caller(x:i32)->i32 { return leaf(x) }\n'
                       'fn identity(comptime T:Type,x:T)->T { return x }\n'
                       'fn generic(x:i32)->i32 { return identity(i32,x) }\n'
-                      'fn with_owner(x:i32)->i32 { mut heap = system_allocator() let a=buffer_fill(mut heap,1,7 as u8) return x }\n'
+                      'fn with_owner(x:i32)->i32 { mut heap = system_allocator() let a=buffer.fill(mut heap,1,7 as u8) return x }\n'
                       'fn owner_wrapper(x:i32)->i32 { return with_owner(x) }\n'
                       'fn intrinsic(x:i32)->i32 { print(x) return x }\n')
             path.write_text(source)

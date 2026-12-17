@@ -6,7 +6,7 @@
 
 ```
 fn storage(source: mut Allocator, n: usize) -> mem.Error!Buffer(u8) {
-    return buffer_reserve(u8, mut source, n)
+    return buffer.reserve(u8, mut source, n)
 }
 mut heap = system_allocator()
 mut heap = system_allocator()
@@ -17,11 +17,11 @@ let b = try storage(mut local, 8)
 
 A direct mutable SystemAllocator local/parameter, Arena local/parameter, or Allocator parameter can supply authority. A fixed-region Arena uses the same interface. Authority cannot be copied, returned, embedded in a record/container, cast, compared or captured by defer. `Allocator` is admitted as a mutable formal and as the local that `allocator_of` makes. It cannot reset or destroy the provider. `system_allocator()` creates an opaque zero handle without allocating storage.
 
-`buffer(T, mut source, n)`, `buffer_fill(mut source, n, value)`, `buffer_reserve(T, mut source, n)`, `clone(mut source, value)`, `slab_reserve(T, mut source, n)` and `bytebuf_with_capacity(mut source, n)` select fresh allocation storage. A call that names no allocator is E108; none falls back to the system heap. `arena(mut heap, bytes)` takes the block of an arena from a system allocator; an arena in another provider is E172. Existing growth and destruction follow each block's original provider, not the current argument. A System block of zero bytes is null and takes nothing; an arena block of zero bytes charges a header and can fail. The Buffer and ByteBuf descriptor ABI does not gain an allocator field.
+`buffer(T, mut source, n)`, `buffer.fill(mut source, n, value)`, `buffer.reserve(T, mut source, n)`, `clone(mut source, value)`, `slab_reserve(T, mut source, n)` and `bytebuf_with_capacity(mut source, n)` select fresh allocation storage. A call that names no allocator is E108; none falls back to the system heap. `arena(mut heap, bytes)` takes the block of an arena from a system allocator; an arena in another provider is E172. Existing growth and destruction follow each block's original provider, not the current argument. A System block of zero bytes is null and takes nothing; an arena block of zero bytes charges a header and can fail. The Buffer and ByteBuf descriptor ABI does not gain an allocator field.
 
 ## The allocator of an existing owner
 
-`mut space = allocator_of(mut owner)` gives the allocator that holds the block of `owner`, a Buffer, ByteBuf or Slab at a stable place. `buffer_grow` already allocates there; `allocator_of` lets a function make a second block there. At run time it reads the provider from the header of the block. An empty system block has no header and means the system heap; an empty arena block has one.
+`mut space = allocator_of(mut owner)` gives the allocator that holds the block of `owner`, a Buffer, ByteBuf or Slab at a stable place. `buffer.grow` already allocates there; `allocator_of` lets a function make a second block there. At run time it reads the provider from the header of the block. An empty system block has no header and means the system heap; an empty arena block has one.
 
 - It must be bound to a `mut` local of its own and passed as `mut space`. It cannot be copied, stored, returned, captured by `defer`, reset or ended.
 - It needs `mut` access to the owner. While `space` is used later, changing, moving or dropping the owner, or the record that holds it, is E172. Reading it is allowed.

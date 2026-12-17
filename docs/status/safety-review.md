@@ -40,10 +40,10 @@ Finding 1, with `bytes` of the caller behind `out`:
 ```crank
 fn rest(out: mut []u8) -> mem.Error!void {
     mut heap = system_allocator()
-    mut own = try buffer_fill(mut heap, 64, 1 as u8)
+    mut own = try buffer.fill(mut heap, 64, 1 as u8)
     out = own[0..]
-    try buffer_grow(mut own, 5000)
-    let other = try buffer_fill(mut heap, 64, 5 as u8)
+    try buffer.grow(mut own, 5000)
+    let other = try buffer.fill(mut heap, 64, 5 as u8)
     out[40] = 99
     print(other[40], own[40])
 }

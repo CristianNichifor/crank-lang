@@ -22,8 +22,8 @@ fn act(action: ref Action) -> i32 {
 
 fn build(space: mut Arena, k: i32) -> mem.ArenaError!Owning {
     mut heap = system_allocator()
-    mut text = try buffer_reserve(u8, mut heap, 4)
-    try buffer_push(mut text, 'x')
+    mut text = try buffer.reserve(u8, mut heap, 4)
+    try buffer.push(mut text, 'x')
     return Owning {
         size: try closure_in(mut space, fn [move text](more) { return more.len + text.len }),
         run: try closure_in(mut space, fn [copy k](x) { return x - k }),
@@ -57,8 +57,8 @@ fn exercise() -> mem.ArenaError!void {
     }
     let second = ref table[1]
     print("array", second(1))
-    mut handlers = try buffer_reserve(Handler, mut heap, 2)
-    try buffer_push(mut handlers, Handler { run: try closure_in(mut space, fn (x) { return x * 100 }) })
+    mut handlers = try buffer.reserve(Handler, mut heap, 2)
+    try buffer.push(mut handlers, Handler { run: try closure_in(mut space, fn (x) { return x * 100 }) })
     let pushed = ref handlers[0].run
     print("buffer", pushed(4))
     let maybe = option.Option(Handler).Some(Handler { run: try closure_in(mut space, fn (x) { return 0 - x }) })

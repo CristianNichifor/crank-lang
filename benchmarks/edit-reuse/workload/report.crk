@@ -17,7 +17,7 @@ export fn classify(value: u64) -> ReportError!Outcome {
     if value == 0 { return Outcome.Empty }
     if value % 3 == 0 { return Outcome.Pair(Sample { id: value, weight: value % 7 }) }
     if value % 5 == 0 {
-        let bytes = try buffer_fill(mut heap, 4, (value % 251) as u8)
+        let bytes = try buffer.fill(mut heap, 4, (value % 251) as u8)
         return Outcome.Bytes(move bytes)
     }
     return Outcome.Scalar(identity(u64, value))

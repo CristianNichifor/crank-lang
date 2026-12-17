@@ -277,7 +277,7 @@ def prepare_freestanding(ir):
                     reject(node, f"buffer mutation intrinsic {callee} is unavailable", callee)
                 elif callee in BYTEBUF_INTRINSICS:
                     reject(node, f"ByteBuf intrinsic {callee} is unavailable", callee)
-                elif callee == "buffer_capacity":
+                elif callee == "buffer.capacity":
                     reject(node, "buffer capacity inspection is unavailable", callee)
                 elif callee in _HOST_INTRINSICS:
                     reject(node, f"host intrinsic {callee} is unavailable", callee)
@@ -360,7 +360,7 @@ def _prepare_fixed_regions(ir):
                                              and not info.get('arena_device_region')):
             reject(node, "Arena authority is not proven to use fixed backing")
     allowed = _PURE_INTRINSICS | BUFFER_MUTATION_INTRINSICS | {
-        "arena_from_slice", "arena_from_address", "arena_reserve", "arena_remaining", "arena_reset", "buffer_capacity", "live_allocations",
+        "arena_from_slice", "arena_from_address", "arena_reserve", "arena_remaining", "arena_reset", "buffer.capacity", "live_allocations",
         "allocator_of", *ALLOCATOR_FORMS.values(), "allocator_bytebuf_with_capacity", "slab_push", "slab_clear", "id_index", "identity_token"}
     allowed |= (BYTEBUF_INTRINSICS - {"bytebuf_with_capacity"}) | set(ARENA_FORMS.values())
     for name in pending:

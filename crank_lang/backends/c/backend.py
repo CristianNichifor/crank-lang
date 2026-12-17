@@ -820,7 +820,7 @@ class CBackend(NativeBoundsFacts):
                                  and sum(1 for _ in walk(functions[name])) <= SINGLE_CALL_INLINE_NODES}
         return self._single_call
     def grows_storage(self, fn):
-        # A function that calls buffer_grow is a growth slow path (map insert,
+        # A function that calls buffer.grow is a growth slow path (map insert,
         # rehash). Inlined, it swells every caller past Clang's inline budget,
         # so the caller's hit path (core.map increment) keeps a full frame
         # and out-of-line hash and compare calls. Growth is amortized, so the
@@ -832,11 +832,11 @@ class CBackend(NativeBoundsFacts):
     def calls_growth(ir, fn):
         from crank_lang.semantics.arena_provenance import walk
         called = {ir.call_parts(n)[0] for n in walk(fn) if n.kind == "call"}
-        if "buffer_grow" in called: return True
+        if "buffer.grow" in called: return True
         # An insert whose push grows by itself is still that slow path when it
         # may also rebuild an index (core.map append, core.key_map append).
-        return bool(called & {"buffer_push", "buffer_append"}) and any(
-            n.kind == "call" and ir.call_parts(n)[0] == "buffer_grow"
+        return bool(called & {"buffer.push", "buffer.append"}) and any(
+            n.kind == "call" and ir.call_parts(n)[0] == "buffer.grow"
             for name in called if name in ir.functions for n in walk(ir.functions[name]))
     RECURSION_LEAF_NODES = 96
     def recursion_leaf(self, fn):
@@ -2066,7 +2066,7 @@ class CBackend(NativeBoundsFacts):
             value = self.base_place(args[0])
             field = "len" if name == "bytebuf_len" else "capacity"
             return self.temporary(ty, f"({value}).{field}")
-        if name == "buffer_capacity":
+        if name == "buffer.capacity":
             buffer = self.base_place(args[0])
             return self.temporary(ty, f"({buffer}).capacity")
         if name == "closure_env_address":
@@ -2075,22 +2075,22 @@ class CBackend(NativeBoundsFacts):
         if name == "closure_env_read":
             # void * converts to the environment record pointer implicitly.
             return self.temporary(ty, f"(void *)({self.expr(args[0])})")
-        if name in {"buffer_reserve", "slab_reserve"}:
+        if name in {"buffer.reserve", "slab_reserve"}:
             return self.reserve_buffer(ty, args[1])
         if name == "slab_push":
             return self.push_buffer(ty, args[0].children[0], args[1], full="slab full")
         if name == "slab_clear":
             self.line(f"({self.place(args[0].children[0])}).len = 0;")
             return "0"
-        if name == "buffer_push":
+        if name == "buffer.push":
             return self.push_buffer(ty, args[0].children[0], args[1])
-        if name == "buffer_pop":
+        if name == "buffer.pop":
             return self.pop_buffer(ty, args[0].children[0])
-        if name == "buffer_replace":
+        if name == "buffer.replace":
             return self.take_buffer_slot(ty, args[0].children[0], args[1], args[2])
-        if name == "buffer_swap_remove":
+        if name == "buffer.swap_remove":
             return self.take_buffer_slot(ty, args[0].children[0], args[1])
-        if name == "buffer_swap":
+        if name == "buffer.swap":
             return self.swap_buffer_slots(args[0].children[0], args[1], args[2])
         if name == "bytes_move":
             view = args[0].children[0]
@@ -2109,25 +2109,26 @@ class CBackend(NativeBoundsFacts):
             self.little_endian(word, element)
             self.line(f"__builtin_memcpy({into}.data + {at}, &{word}, {width});")
             return "0"
-        if name == "buffer_grow":
+        if name == "buffer.grow":
             return self.grow_buffer(ty, args[0].children[0], args[1])
-        if name == "buffer_append":
+        if name == "buffer.append":
             return self.append_buffer(ty, args[0].children[0], args[1])
-        if name == "buffer_extend":
+        if name == "buffer.extend":
             return self.extend_buffer(ty, args[0].children[0], args[1], args[2])
-        if name == "buffer_truncate":
+        if name == "buffer.truncate":
             return self.truncate_buffer(args[0].children[0], args[1])
-        if name in {"buffer", "buffer_fill", "clone", "allocator_buffer", "allocator_buffer_fill", "allocator_clone"}:
+        if name in {"buffer", "buffer.fill", "clone", "allocator_buffer", "allocator_buffer_fill", "allocator_clone"}:
             element = ty.elem.elem
             i = self.fresh("alloc")
             provider = None
             if name.startswith("allocator_"):
-                provider, args, name = self.place(args[0].children[0]), args[1:], name.removeprefix("allocator_")
+                # allocator_buffer_fill names buffer.fill
+                provider, args, name = self.place(args[0].children[0]), args[1:], name.removeprefix("allocator_").replace("buffer_", "buffer.", 1)
             if name == "clone":
                 source = self.expr(args[0])
                 length = self.temporary(Ty("usize"), f"{source}.len")
                 initial = f"{source}.data[{i}]"
-            elif name == "buffer_fill":
+            elif name == "buffer.fill":
                 length, initial = self.eager(args)
             else:
                 length, initial = self.expr(args[1]), "0"
@@ -2383,7 +2384,7 @@ class CBackend(NativeBoundsFacts):
         length = f"{buffer}->len"
         if full == "slab full":
             # One read serves the store, the id and the increment; the store
-            # could otherwise alias the length. Measured slower for buffer_push.
+            # could otherwise alias the length. Measured slower for buffer.push.
             length = self.temporary(Ty("usize"), length)
         self.line(f"{buffer}->data[{length}] = {offered};")
         self.clear(offered, element)

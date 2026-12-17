@@ -12,27 +12,27 @@ fn cap(n: usize) -> Error!usize { print("c") return n }
 fn bad_u8() -> Error!u8 { print("v!") fail Error.Late }
 fn bad_cap() -> Error!usize { print("c!") fail Error.Late }
 fn late_grow(slots: mut [2]Buffer(u8)) -> Error!void {
-    try buffer_grow(mut slots[at(1)], try bad_cap())
+    try buffer.grow(mut slots[at(1)], try bad_cap())
     return
 }
 fn late_push(slots: mut [2]Buffer(u8)) -> Error!void {
-    try buffer_push(mut slots[at(0)], try bad_u8())
+    try buffer.push(mut slots[at(0)], try bad_u8())
     return
 }
 fn work() -> Error!void {
     mut heap = system_allocator()
     mut slots = [2]Buffer(u8) {try buffer(u8, mut heap, 1), try buffer(u8, mut heap, 0)}
-    try buffer_grow(mut slots[at(0)], try cap(3))
-    try buffer_push(mut slots[at(0)], val(7))
-    try buffer_grow(mut slots[at(1)], try cap(2))
-    try buffer_push(mut slots[at(1)], val(9))
+    try buffer.grow(mut slots[at(0)], try cap(3))
+    try buffer.push(mut slots[at(0)], val(7))
+    try buffer.grow(mut slots[at(1)], try cap(2))
+    try buffer.push(mut slots[at(1)], val(9))
     late_grow(mut slots) catch print("caught")
     late_push(mut slots) catch print("caught")
-    print(try buffer_pop(mut slots[at(1)]))
+    print(try buffer.pop(mut slots[at(1)]))
     assert_eq(slots[0].len, 2)
     assert_eq(slots[1].len, 0)
-    assert_eq(buffer_capacity(slots[0]), 3)
-    assert_eq(buffer_capacity(slots[1]), 2)
+    assert_eq(buffer.capacity(slots[0]), 3)
+    assert_eq(buffer.capacity(slots[1]), 2)
     print(slots[0][1])
     return
 }

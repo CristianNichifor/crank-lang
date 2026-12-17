@@ -4,11 +4,11 @@ fn allocation_error() -> mem.ArenaError!void { fail mem.ArenaError.OutOfMemory }
 fn work() -> mem.ArenaError!i32 {
     mut heap = system_allocator()
     mut space = try arena(mut heap, 48)
-    mut empty = try buffer_reserve(u8, mut space, 0)
+    mut empty = try buffer.reserve(u8, mut space, 0)
     assert_eq(arena_remaining(mut space), 32)
-    try buffer_grow(mut empty, 1)
+    try buffer.grow(mut empty, 1)
     assert_eq(arena_remaining(mut space), 0)
-    try buffer_push(mut empty, 17 as u8)
+    try buffer.push(mut empty, 17 as u8)
     let answer = empty[0] as i32
     arena_reset(mut space)
     assert_eq(arena_remaining(mut space), 48)
@@ -16,8 +16,8 @@ fn work() -> mem.ArenaError!i32 {
     mut n = 0
     while n < 3 {
         arena_reset(mut space)
-        mut row = try buffer_reserve(i32, mut space, 1)
-        try buffer_push(mut row, n)
+        mut row = try buffer.reserve(i32, mut space, 1)
+        try buffer.push(mut row, n)
         sum += row[0]
         n += 1
         if n == 1 { continue }
@@ -30,9 +30,9 @@ fn work() -> mem.ArenaError!i32 {
 fn fail_with_live_child() -> mem.ArenaError!void {
     mut heap = system_allocator()
     mut space = try arena(mut heap, 48)
-    mut bytes = try buffer_reserve(u8, mut space, 1)
-    try buffer_push(mut bytes, 5 as u8)
-    try buffer_grow(mut bytes, 64)
+    mut bytes = try buffer.reserve(u8, mut space, 1)
+    try buffer.push(mut bytes, 5 as u8)
+    try buffer.grow(mut bytes, 64)
     assert_eq(bytes[0], 5 as u8)
 }
 export extern "C" fn probe() -> i32 {

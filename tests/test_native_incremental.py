@@ -247,7 +247,7 @@ class NativeIncrementalTests(unittest.TestCase):
             export fn allocate()->StorageError!Buffer(u8) { mut heap = system_allocator() return try buffer(u8,mut heap,1)}
             export fn grow(value:mut Buffer(u8))->StorageError!void {
                 assert_eq(live_allocations(),3)
-                try buffer_grow(mut value,8)
+                try buffer.grow(mut value,8)
                 return
             }
         ''')
@@ -262,8 +262,8 @@ class NativeIncrementalTests(unittest.TestCase):
                 let bytes=try allocate()
                 assert_eq(live_allocations(),1)
                 mut arena=try arena(mut heap, 128)
-                mut local=try buffer_reserve(u8,mut arena,1)
-                try buffer_push(mut local,7 as u8)
+                mut local=try buffer.reserve(u8,mut arena,1)
+                try buffer.push(mut local,7 as u8)
                 try grow(mut local)
                 assert_eq(arena_remaining(mut arena),64)
                 assert_eq(live_allocations(),3)

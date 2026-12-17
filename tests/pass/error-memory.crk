@@ -15,32 +15,32 @@ type Pair { a: u64, b: u64 }
 const HUGE: usize = 1000000000000
 
 fn flood(items: mut Buffer(Pair)) -> mem.Error!void {
-    try buffer_extend(mut items, HUGE, Pair { a: 1, b: 2 })
+    try buffer.extend(mut items, HUGE, Pair { a: 1, b: 2 })
 }
 
 fn builtin(n: i32) -> TableError!Buffer(u8) {
     mut heap = system_allocator()
-    mut bytes = try buffer_fill(mut heap, 2, 'a')
-    if n == 0 { try buffer_extend(mut bytes, HUGE, 'b') }
+    mut bytes = try buffer.fill(mut heap, 2, 'a')
+    if n == 0 { try buffer.extend(mut bytes, HUGE, 'b') }
     if n == 1 { let more = try buffer(u8, mut heap, HUGE) }
-    if n == 2 { let more = try buffer_fill(mut heap, HUGE, 0) }
-    if n == 3 { let more = try buffer_reserve(Pair, mut heap, HUGE) }
-    if n == 4 { try buffer_grow(mut bytes, HUGE) }
+    if n == 2 { let more = try buffer.fill(mut heap, HUGE, 0) }
+    if n == 3 { let more = try buffer.reserve(Pair, mut heap, HUGE) }
+    if n == 4 { try buffer.grow(mut bytes, HUGE) }
     if n == 5 { fail TableError.NoKey }
-    try buffer_append(mut bytes, "cd")
+    try buffer.append(mut bytes, "cd")
     mut copy = try clone(mut heap, bytes)
     assert_eq(copy.len, 4)
-    if n == 6 { try buffer_extend(mut copy, HUGE, 'e') }
+    if n == 6 { try buffer.extend(mut copy, HUGE, 'e') }
     return move copy
 }
 
 // The result is a scalar, so it travels in registers.
 fn count(n: i32) -> AppError!usize {
     mut heap = system_allocator()
-    mut items = try buffer_reserve(Pair, mut heap, 3)
-    try buffer_push(mut items, Pair { a: 1, b: 2 })
+    mut items = try buffer.reserve(Pair, mut heap, 3)
+    try buffer.push(mut items, Pair { a: 1, b: 2 })
     if n == 7 { try flood(mut items) }
-    if n == 8 { buffer_grow(mut items, HUGE) catch try buffer_grow(mut items, HUGE) }
+    if n == 8 { buffer.grow(mut items, HUGE) catch try buffer.grow(mut items, HUGE) }
     let bytes = try builtin(n)
     return items.len + bytes.len
 }
@@ -49,18 +49,18 @@ fn generic(comptime T: Type, value: T, times: i32) -> Late!usize {
     // Two pairs and their header take 48 bytes, so a third has no room.
     mut heap = system_allocator()
     mut space = try arena(mut heap, 64)
-    mut items = try buffer_reserve(T, mut space, 2)
+    mut items = try buffer.reserve(T, mut space, 2)
     mut n = 0
     while n < times {
-        try buffer_push(mut items, value)
+        try buffer.push(mut items, value)
         n += 1
     }
     return items.len
 }
 
 fn reserve_in(space: mut Arena, bytes: usize) -> AppError!usize {
-    let held = try buffer_reserve(u8, mut space, bytes)
-    return buffer_capacity(held)
+    let held = try buffer.reserve(u8, mut space, bytes)
+    return buffer.capacity(held)
 }
 
 fn in_arena() -> mem.ArenaError!void {

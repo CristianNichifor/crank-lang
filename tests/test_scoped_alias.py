@@ -29,15 +29,15 @@ fn at(i: usize) -> usize {
 // One initialized byte with spare capacity, so pushes through aliases succeed.
 fn row(n: i32) -> Error!Row {
     mut heap = system_allocator()
-    mut cells = try buffer_reserve(u8, mut heap, 4)
-    try buffer_push(mut cells, 0)
+    mut cells = try buffer.reserve(u8, mut heap, 4)
+    try buffer.push(mut cells, 0)
     return Row {cells: move cells, n: n}
 }
 fn rows() -> Error!Buffer(Row) {
     mut heap = system_allocator()
-    mut out = try buffer_reserve(Row, mut heap, 4)
-    try buffer_push(mut out, try row(1))
-    try buffer_push(mut out, try row(2))
+    mut out = try buffer.reserve(Row, mut heap, 4)
+    try buffer.push(mut out, try row(1))
+    try buffer.push(mut out, try row(2))
     return move out
 }
 """
@@ -94,7 +94,7 @@ class ScopedAliasTests(unittest.TestCase):
     if true {
         let r = mut rs[at(1)]
         r.n += 10
-        try buffer_push(mut r.cells, 7)
+        try buffer.push(mut r.cells, 7)
         r.n += r.cells.len as i32
     }
     print(live_allocations())
@@ -107,7 +107,7 @@ class ScopedAliasTests(unittest.TestCase):
 
     def test_alias_reborrows_into_mut_arguments(self):
         lines, live = self.run_main("""fn inc(v: mut i32) { v += 1 }
-fn grow(b: mut Buffer(u8)) -> Error!void { try buffer_push(mut b, 4) return }
+fn grow(b: mut Buffer(u8)) -> Error!void { try buffer.push(mut b, 4) return }
 fn main() -> Error!void {
     mut p = Point {x: 1, y: 2}
     mut r = try row(0)
@@ -155,7 +155,7 @@ fn main() -> Error!void {
     mut spare = try rows()
     for mut r in rs {
         r.n += total(mut spare)
-        try buffer_push(mut r.cells, 9)
+        try buffer.push(mut r.cells, 9)
     }
     print(live_allocations())
     print(rs[0].n + rs[1].n)
@@ -294,14 +294,14 @@ fn main() -> Error!void {
 
     def test_storage_root_is_frozen_while_an_element_alias_lives(self):
         # Even a disjoint element (rs[1]) is reached through the locked root.
-        for statement in ['try buffer_push(mut rs, try row(3))', 'let p = try buffer_pop(mut rs)',
-                          'try buffer_grow(mut rs, 8)', 'let moved = move rs', 'print(rs.len)',
+        for statement in ['try buffer.push(mut rs, try row(3))', 'let p = try buffer.pop(mut rs)',
+                          'try buffer.grow(mut rs, 8)', 'let moved = move rs', 'print(rs.len)',
                           'print(rs[0].n)', 'print(rs[1].n)']:
             with self.subTest(statement=statement):
                 self.rejected(f'fn main() -> Error!void {{ mut rs = try rows() let r = mut rs[0] {statement} return }}\n',
                               ('E172',))
         # E112 is the existing exclusive-iteration diagnostic.
-        for statement in ['print(rs.len)', 'try buffer_push(mut rs, try row(3))',
+        for statement in ['print(rs.len)', 'try buffer.push(mut rs, try row(3))',
                           'print(rs[0].n)', 'for mut q in rs { q.n += 1 }']:
             with self.subTest(loop=statement):
                 self.rejected(f'fn main() -> Error!void {{ mut rs = try rows() for mut r in rs {{ {statement} }} return }}\n',
@@ -328,7 +328,7 @@ fn main() -> Error!void {
         self.rejected('fn main() -> Error!void { mut r = try row(1) let v = view(r.cells) '
                       'if true { let a = mut r.cells a[0] = 1 } print(v.len) return }\n')
         self.rejected('fn main() -> Error!void { mut r = try row(1) let a = mut r.cells let v = view(a) '
-                      'try buffer_push(mut a, 1) print(v.len) return }\n')
+                      'try buffer.push(mut a, 1) print(v.len) return }\n')
 
     def test_alias_place_rules(self):
         self.rejected('fn main() { let p = Point {x: 1, y: 2} let a = mut p.x }\n', ('E110',))

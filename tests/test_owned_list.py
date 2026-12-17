@@ -69,13 +69,13 @@ class OwnedListTests(unittest.TestCase):
                 mut list=transfer(move original)
                 // 1000 and 1001 slots (24-byte stride) fit together; a doubled slab would fail.
                 try owned_list.push(Item,mut list,try blank())
-                assert_eq(buffer_capacity(list.storage),1001)
+                assert_eq(buffer.capacity(list.storage),1001)
                 // A 1002-slot slab cannot coexist with the committed 1001.
                 let offered=Item{bytes:try buffer(u8,mut heap,1)}
                 assert(owned_list.push(Item,mut list,move offered)==oom())
                 assert_eq(live_allocations(),2)
                 assert_eq(owned_list.len(Item,list),1001)
-                assert_eq(buffer_capacity(list.storage),1001)
+                assert_eq(buffer.capacity(list.storage),1001)
                 assert_eq(list.storage[0].bytes[0],29)
                 try owned_list.pop(Item,mut list)
                 try owned_list.push(Item,mut list,try blank())
@@ -94,7 +94,7 @@ class OwnedListTests(unittest.TestCase):
                 try owned_list.push(Item,mut list,try blank())
                 try owned_list.push(Item,mut list,try blank())
                 try owned_list.push(Item,mut list,try blank())
-                assert_eq(buffer_capacity(list.storage),4)
+                assert_eq(buffer.capacity(list.storage),4)
                 return owned_list.len(Item,list) as i32
             }
             export extern "C" fn recover()->i32 {
@@ -133,7 +133,7 @@ class OwnedListTests(unittest.TestCase):
                 mut list=try owned_list.with_capacity(Large,mut heap,3)
                 mut mark:u8=0
                 while mark<4 {try owned_list.push(Large,mut list,try offered(mark)) mark+=1}
-                assert_eq(buffer_capacity(list.storage),4)
+                assert_eq(buffer.capacity(list.storage),4)
                 assert(owned_list.push(Large,mut list,try offered(99))==oom())
                 assert_eq(live_allocations(),5)
                 for row in list.storage {assert_eq(row.bytes[0],mark-4) mark+=1}
@@ -147,8 +147,8 @@ class OwnedListTests(unittest.TestCase):
 
     def test_capacity_inspection_preserves_mutable_argument_exclusion(self):
         for body, code in [
-            ('return consume(mut rows,buffer_capacity(rows)+consume(mut rows,0))', 'E112'),
-            ('let b=[2]u8{1,2} return buffer_capacity(b)', 'E122'),
+            ('return consume(mut rows,buffer.capacity(rows)+consume(mut rows,0))', 'E112'),
+            ('let b=[2]u8{1,2} return buffer.capacity(b)', 'E122'),
         ]:
             with self.subTest(body=body), self.assertRaises(Fault) as err:
                 self.check_module('error Error { Failed }\ntype Item {b:Buffer(u8)} '

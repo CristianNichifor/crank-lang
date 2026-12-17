@@ -4,9 +4,9 @@ import "base:mem"
 type Item { id: i32, bytes: Buffer(u8) }
 fn main() -> mem.Error!void {
     mut heap = system_allocator()
-    mut rows = try buffer_reserve(Item, mut heap, 3)
+    mut rows = try buffer.reserve(Item, mut heap, 3)
     let data = try buffer(u8, mut heap, 1)
-    try buffer_push(mut rows, Item {id: 5, bytes: move data})
+    try buffer.push(mut rows, Item {id: 5, bytes: move data})
     print(rows[1].id)
     return
 }

@@ -2,39 +2,39 @@ import "core:bytes"
 
 // The corpus runs every test of tests/pass to its end, so these are apart.
 
-test "a second index outside traps" traps R004 {
+test "a second index outside traps" traps index_out_of_bounds {
     mut heap = system_allocator()
     mut items = try buffer(u8, mut heap, 2)
-    buffer_swap(mut items, 0, 2)
+    buffer.swap(mut items, 0, 2)
 }
 
-test "a first index outside traps" traps R004 {
+test "a first index outside traps" traps index_out_of_bounds {
     mut heap = system_allocator()
     mut items = try buffer(u8, mut heap, 2)
-    buffer_swap(mut items, 4294967296, 0)
+    buffer.swap(mut items, 4294967296, 0)
 }
 
-test "an end past the bytes traps" traps R004 {
+test "an end past the bytes traps" traps index_out_of_bounds {
     mut data = [4]u8 { repeat 0 }
     bytes.copy_within(mut data, 2, 5, 0)
 }
 
-test "a start after the end traps" traps R004 {
+test "a start after the end traps" traps index_out_of_bounds {
     mut data = [4]u8 { repeat 0 }
     bytes.copy_within(mut data, 3, 2, 0)
 }
 
-test "a destination too near the end traps" traps R004 {
+test "a destination too near the end traps" traps index_out_of_bounds {
     mut data = [4]u8 { repeat 0 }
     bytes.copy_within(mut data, 0, 3, 2)
 }
 
-test "a destination that would wrap traps" traps R004 {
+test "a destination that would wrap traps" traps index_out_of_bounds {
     mut data = [4]u8 { repeat 0 }
     bytes.copy_within(mut data, 0, 3, 18446744073709551615)
 }
 
-test "an index past the end traps" traps R004 {
+test "an index past the end traps" traps index_out_of_bounds {
     let weights = [4]u32 { 7, 1, 9, 3 }
     let at: usize = 4
     let alias = ref at

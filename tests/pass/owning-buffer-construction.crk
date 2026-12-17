@@ -25,21 +25,21 @@ fn refused() -> mem.Error!void { fail mem.Error.OutOfMemory }
 fn check_full(capacity: usize, bytes: usize) -> Error!i32 {
     mut heap = system_allocator()
     mut space = try arena(mut heap, bytes)
-    mut rows = try buffer_reserve(Item, mut space, capacity)
+    mut rows = try buffer.reserve(Item, mut space, capacity)
     assert_eq(rows.len, 0)
     mut calls = 0
     mut i: usize = 0
     while i < capacity {
         let v = try make_item((i as i32) + 1, false, mut calls)
-        try buffer_push(mut rows, move v)
+        try buffer.push(mut rows, move v)
         i += 1
         assert_eq(rows.len, i)
     }
     let keep = live_allocations()
     let named = try make_item(19, false, mut calls)
     // The fallback observes cleanup before the call's statement boundary.
-    buffer_push(mut rows, move named) catch expect_count(keep)
-    assert(buffer_push(mut rows, try make_item(21, false, mut calls)) == refused())
+    buffer.push(mut rows, move named) catch expect_count(keep)
+    assert(buffer.push(mut rows, try make_item(21, false, mut calls)) == refused())
     assert_eq(calls, (capacity as i32) + 2)
     assert_eq(rows.len, capacity)
     expect_count(keep)
@@ -49,28 +49,28 @@ fn check_full(capacity: usize, bytes: usize) -> Error!i32 {
 fn note_length(rows: mut Buffer(Item), seen: mut usize) { seen = rows.len }
 fn stop_after(count: usize, seen: mut usize, calls: mut i32) -> Error!i32 {
     mut heap = system_allocator()
-    mut rows = try buffer_reserve(Item, mut heap, 4)
+    mut rows = try buffer.reserve(Item, mut heap, 4)
     defer note_length(mut rows, mut seen)
     for i in 0..count {
-        try buffer_push(mut rows, try make_item(i as i32, false, mut calls))
+        try buffer.push(mut rows, try make_item(i as i32, false, mut calls))
     }
-    try buffer_push(mut rows, try make_item(9, true, mut calls))
+    try buffer.push(mut rows, try make_item(9, true, mut calls))
     return -100
 }
 fn item_error() -> Error!i32 { fail Error.OfferedItemFailed }
 fn fail_leaf() -> Error!Buffer(u8) { fail Error.MissingLeaf }
 fn partial_offer(rows: mut Buffer(Item)) -> Error!void {
     mut heap = system_allocator()
-    try buffer_push(mut rows, Item {number: 7, parts: Parts {
+    try buffer.push(mut rows, Item {number: 7, parts: Parts {
                 chunks: [2]Buffer(u8) {try buffer(u8, mut heap, 3), try fail_leaf()}
     }})
 }
 fn missing_leaf() -> Error!void { fail Error.MissingLeaf }
 fn check_partial_offer() -> Error!i32 {
     mut heap = system_allocator()
-    mut rows = try buffer_reserve(Item, mut heap, 2)
+    mut rows = try buffer.reserve(Item, mut heap, 2)
     mut calls = 0
-    try buffer_push(mut rows, try make_item(8, false, mut calls))
+    try buffer.push(mut rows, try make_item(8, false, mut calls))
     assert(partial_offer(mut rows) == missing_leaf())
     expect_count(3)
     assert_eq(rows.len, 1)
@@ -87,7 +87,7 @@ export extern "C" fn rollback(count: usize) -> i32 {
 }
 fn reserve_only(count: usize) -> Error!usize {
     mut heap = system_allocator()
-    let rows = try buffer_reserve(Item, mut heap, count)
+    let rows = try buffer.reserve(Item, mut heap, count)
     if count == 0 { expect_count(0) } else { expect_count(1) }
     return rows.len
 }

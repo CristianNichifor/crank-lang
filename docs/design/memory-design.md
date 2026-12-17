@@ -27,7 +27,7 @@ without a citation is a decision or a plan, not a description of what exists.
 
 ### Providers and the system heap
 
-- `buffer`, `buffer_fill`, `buffer_reserve`, `clone`, `slab_reserve`,
+- `buffer`, `buffer.fill`, `buffer.reserve`, `clone`, `slab_reserve`,
   `bytebuf_with_capacity`, `read_stdin` and `arena` name their allocator (D3), as do
   all library constructors; none falls back to the system heap. The system heap has process
   or Wasm-instance lifetime.
@@ -97,7 +97,7 @@ without a citation is a decision or a plan, not a description of what exists.
 
 ### Failure
 
-- Allocating operations return `E!T` (for example `buffer_reserve`,
+- Allocating operations return `E!T` (for example `buffer.reserve`,
   `crank_lang/frontend/frontend.py:1682`); ignoring an error value is rejected (`SPEC.md:506`). Failed growth leaves the old contents,
   descriptor and bump position unchanged (`docs/reference/arenas.md:62`).
 - Language errors unwind and release owners. Traps do not unwind and give no
@@ -125,7 +125,7 @@ the freestanding profile.**
 | Primitive | Collection | Reason |
 | --- | --- | --- |
 | `Allocator` (borrowed authority) | `base:` | A type and a calling rule; no storage of its own |
-| `buffer`, `buffer_fill`, `buffer_reserve`, `clone`, `slab_reserve`, `bytebuf_with_capacity` | `base:` | Work with any provider, including a fixed region |
+| `buffer`, `buffer.fill`, `buffer.reserve`, `clone`, `slab_reserve`, `bytebuf_with_capacity` | `base:` | Work with any provider, including a fixed region |
 | `Arena`, `arena_from_slice`, `arena_remaining`, `arena_reset` | `base:` | Fixed backing needs no heap (`docs/reference/fixed-regions.md:5`) |
 | `Buffer`, `ByteBuf`, slices, `E!T`, `Slab`/`Id` when merged | `base:` | Storage shapes; their fresh storage comes from the authority passed in |
 | Pool, FixedBuffer | `base:pool`, `base:fixed_buffers` | Their storage comes from the allocator passed in |
@@ -264,8 +264,8 @@ fail.
 
 | Operation | Form |
 | --- | --- |
-| Create storage: `arena`, `arena_from_slice`, `buffer`, `buffer_reserve`, `buffer_fill`, `clone`, `slab_reserve`, every library constructor | `E!T`, `try` at the call |
-| Append to an existing container: `buffer_push`, ByteBuf appends, `slab_push`, map and set insert | `E!T`, `try` at the call |
+| Create storage: `arena`, `arena_from_slice`, `buffer`, `buffer.reserve`, `buffer.fill`, `clone`, `slab_reserve`, every library constructor | `E!T`, `try` at the call |
+| Append to an existing container: `buffer.push`, ByteBuf appends, `slab_push`, map and set insert | `E!T`, `try` at the call |
 | Trap (bounds, overflow, stale arena token) | no unwinding; the instance is not reused, unchanged (`docs/reference/arenas.md:77`) |
 
 - Allocation failure is an ordinary error value. It never traps and never

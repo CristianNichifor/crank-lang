@@ -33,8 +33,8 @@ fn or_else(comptime T: Type, found: option.Option(T), fallback: T) -> T {
 
 fn filled() -> Error!Buffer(u8) {
     mut heap = system_allocator()
-    mut bytes = try buffer_reserve(u8, mut heap, 2)
-    try buffer_push(mut bytes, 7)
+    mut bytes = try buffer.reserve(u8, mut heap, 2)
+    try buffer.push(mut bytes, 7)
     return move bytes
 }
 
@@ -88,8 +88,8 @@ test "arguments, a fallback and a pushed element" {
     assert_eq(or_else(u8, option.Option.None, 7), 7)
     assert_eq(or_else(option.Option.Some(1), 7 as u32), 1)
     assert_eq(half(101) catch option.Option.Some(1), option.Option.Some(1))
-    mut list = try buffer_reserve(option.Option(u8), mut heap, 2)
-    try buffer_push(mut list, option.Option.Some(8))
+    mut list = try buffer.reserve(option.Option(u8), mut heap, 2)
+    try buffer.push(mut list, option.Option.Some(8))
     assert_eq(list[0], option.Option.Some(8))
 }
 

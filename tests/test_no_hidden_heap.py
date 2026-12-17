@@ -20,8 +20,8 @@ LIBRARY = sorted([*ROOT.glob('base/*.crk'), *ROOT.glob('core/*.crk')])
 # the allocator, the second is the same call without it.
 NAMED = {
     'buffer': ('buffer(u8, mut heap, 2)', 'buffer(u8, 2)'),
-    'buffer_fill': ('buffer_fill(mut heap, 2, 1 as u8)', 'buffer_fill(2, 1 as u8)'),
-    'buffer_reserve': ('buffer_reserve(u8, mut heap, 2)', 'buffer_reserve(u8, 2)'),
+    'buffer.fill': ('buffer.fill(mut heap, 2, 1 as u8)', 'buffer.fill(2, 1 as u8)'),
+    'buffer.reserve': ('buffer.reserve(u8, mut heap, 2)', 'buffer.reserve(u8, 2)'),
     'clone': ('clone(mut heap, bytes)', 'clone(bytes)'),
     'slab_reserve': ('slab_reserve(i32, mut heap, 2)', 'slab_reserve(i32, 2)'),
     'bytebuf_with_capacity': ('bytebuf_with_capacity(mut heap, 2)', 'bytebuf_with_capacity(2)'),
@@ -30,7 +30,7 @@ NAMED = {
     'os.env': ('os.env(system, mut heap, bytes)', 'os.env(system, bytes)'),
 }
 # These grow or fill storage that the caller passes, in the allocator it already has.
-OWNER = {'buffer_push', 'buffer_grow', 'buffer_append', 'buffer_extend', 'buffer_replace', 'buffer_swap_remove', 'slab_push',
+OWNER = {'buffer.push', 'buffer.grow', 'buffer.append', 'buffer.extend', 'buffer.replace', 'buffer.swap_remove', 'slab_push',
          'bytebuf_reserve', 'bytebuf_append_slice'}
 # These are the allocators themselves; none of them takes heap storage.
 PROVIDERS = {'system_allocator', 'allocator_of', 'native_allocator', 'arena_from_slice', 'arena_from_address'}
@@ -163,13 +163,13 @@ fn equal_key(a:i32,b:i32)->bool {return a==b}
 keypolicy IntKey(i32) {hash:hash_key,equal:equal_key}
 import "base:mem"
 fn copied(a:mut Allocator,names:mut Buffer(text.Text))->Error!usize {
-    mut beside=allocator_of(mut names) let first=try text.from_slice(mut beside,"ab") try buffer_push(mut names,move first) try buffer_push(mut names,try text.from_slice(mut a,"cde"))
+    mut beside=allocator_of(mut names) let first=try text.from_slice(mut beside,"ab") try buffer.push(mut names,move first) try buffer.push(mut names,try text.from_slice(mut a,"cde"))
     return text.as_bytes(names[0]).len+text.as_bytes(names[1]).len
 }
 fn work()->Error!i32 {
     mut heap=system_allocator() mut table=try key_map.new(i32,i32,IntKey,mut heap,1) mut words=try map.new(i32,mut heap,1)
     for i in 0 as i32..40 { try key_map.add(mut table,i,i) let key=[1]u8 {65+(i as u8)} try map.set(mut words,key,i) }
-    mut names=try buffer_reserve(text.Text,mut heap,2) let n=try copied(mut heap,mut names)
+    mut names=try buffer.reserve(text.Text,mut heap,2) let n=try copied(mut heap,mut names)
     EXTRA
     return (key_map.len(table)+map.len(words)+n) as i32
 }

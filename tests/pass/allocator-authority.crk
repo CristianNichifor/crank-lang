@@ -2,11 +2,11 @@ import "base:mem"
 
 pub error Error { include mem.ArenaError, include mem.PopError }
 
-fn storage(comptime T: Type, p: mut Allocator, n: usize) -> mem.Error!Buffer(T) {return buffer_reserve(T, mut p, n)}
+fn storage(comptime T: Type, p: mut Allocator, n: usize) -> mem.Error!Buffer(T) {return buffer.reserve(T, mut p, n)}
 fn use(p: mut Allocator) -> Error!i32 {
-    mut b = try storage(u8, mut p, 0) assert_eq(buffer_capacity(b), 0)
-    try buffer_grow(mut b, 1) try buffer_push(mut b, 43 as u8)
-    return (try buffer_pop(mut b)) as i32
+    mut b = try storage(u8, mut p, 0) assert_eq(buffer.capacity(b), 0)
+    try buffer.grow(mut b, 1) try buffer.push(mut b, 43 as u8)
+    return (try buffer.pop(mut b)) as i32
 }
 fn work() -> Error!i32 {
 

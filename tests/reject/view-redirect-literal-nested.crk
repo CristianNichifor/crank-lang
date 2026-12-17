@@ -16,7 +16,7 @@ fn set(out: mut []u8) {
 
 fn work() -> mem.Error!void {
     mut heap = system_allocator()
-    mut xs = try buffer_fill(mut heap, 3, 'a')
+    mut xs = try buffer.fill(mut heap, 3, 'a')
     set(mut xs[0..])
     print(xs)
 }

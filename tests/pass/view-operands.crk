@@ -6,14 +6,14 @@ type Rec { text: []u8, n: i32 }
 enum Next { Line([]u8), Full(Rec), End }
 fn next(t: []u8) -> Next { if t.len == 0 { return Next.End } return Next.Line(t) }
 fn rec(t: []u8) -> Rec { return Rec { text: t, n: 1 } }
-fn grown(xs: mut Buffer(u8)) -> Next { buffer_grow(mut xs, 1000) catch print("full") return Next.Line("a") }
-fn growr(xs: mut Buffer(u8)) -> Rec { buffer_grow(mut xs, 1000) catch print("full") return Rec { text: "a", n: 1 } }
-fn grows(xs: mut Buffer(u8)) -> []u8 { buffer_grow(mut xs, 1000) catch print("full") return "a" }
+fn grown(xs: mut Buffer(u8)) -> Next { buffer.grow(mut xs, 1000) catch print("full") return Next.Line("a") }
+fn growr(xs: mut Buffer(u8)) -> Rec { buffer.grow(mut xs, 1000) catch print("full") return Rec { text: "a", n: 1 } }
+fn grows(xs: mut Buffer(u8)) -> []u8 { buffer.grow(mut xs, 1000) catch print("full") return "a" }
 
 fn work() -> mem.Error!void {
     mut heap = system_allocator()
-    mut xs = try buffer_fill(mut heap, 3, 'a')
-    mut ys = try buffer_fill(mut heap, 2, 'b')
+    mut xs = try buffer.fill(mut heap, 3, 'a')
+    mut ys = try buffer.fill(mut heap, 2, 'b')
     print(next(view(xs)) == next(view(xs)), next(view(xs)) != next("aaa"))
     print(next(view(xs)) == grown(mut ys), rec(view(ys)) == rec("bb"))
     print(next("a") == grown(mut xs), rec("a") == growr(mut xs))

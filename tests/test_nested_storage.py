@@ -23,7 +23,7 @@ def chain(n, top_down=False):
 
 
 def use(*types):
-    body = " ".join(f"let r{i} = try buffer_reserve({ty}, mut heap, 0)" for i, ty in enumerate(types))
+    body = " ".join(f"let r{i} = try buffer.reserve({ty}, mut heap, 0)" for i, ty in enumerate(types))
     return f"fn main() -> Error!void {{ mut heap = system_allocator() {body} return }}\n"
 
 
@@ -98,7 +98,7 @@ class NestedStorageHeightTests(unittest.TestCase):
         # Root decision: the Buffer element height limit (64) and the independent
         # generic_data whole-layout limit (64) are both kept. List(T) adds its own
         # record and Buffer levels to the generic guard, so a maximal element that
-        # buffer_reserve accepts directly does not fit inside List.
+        # buffer.reserve accepts directly does not fit inside List.
         self.accepted(chain(31) + use('L31'))
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp) / 'main.crk'

@@ -4,7 +4,7 @@ import "base:mem"
 
 error Error { include task.Error, include mem.Error, include mem.ArenaError }
 
-fn carve(s: mut Arena) -> mem.Error!usize { let b = try buffer_reserve(u8, mut s, 4) return b.len }
+fn carve(s: mut Arena) -> mem.Error!usize { let b = try buffer.reserve(u8, mut s, 4) return b.len }
 fn work() -> Error!void {
     mut heap = system_allocator()
     mut s = try arena(mut heap, 256)

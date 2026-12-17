@@ -8,10 +8,10 @@ fn expect_live(count: usize) { assert_eq(live_allocations(), count) }
 
 fn make_rows(n: usize) -> mem.Error!Buffer(Row) {
     mut heap = system_allocator()
-    mut rows = try buffer_reserve(Row, mut heap, n + 1)
+    mut rows = try buffer.reserve(Row, mut heap, n + 1)
     for i in 0..n {
-        let bytes = try buffer_fill(mut heap, 2, (i + 1) as u8)
-        try buffer_push(mut rows, Row {id: (i + 1) as i32, bytes: move bytes})
+        let bytes = try buffer.fill(mut heap, 2, (i + 1) as u8)
+        try buffer.push(mut rows, Row {id: (i + 1) as i32, bytes: move bytes})
     }
     return move rows
 }

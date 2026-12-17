@@ -3,13 +3,13 @@
 import "base:mem"
 
 fn put(s: mut []u8) -> u8 { s[1] = 3 return 9 }
-fn byte(xs: mut Buffer(u8)) -> u8 { buffer_grow(mut xs, 1000) catch print("full") return 9 }
+fn byte(xs: mut Buffer(u8)) -> u8 { buffer.grow(mut xs, 1000) catch print("full") return 9 }
 fn lent(out: mut []u8, xs: mut Buffer(u8)) { out = xs[0..]
     out[0] = put(mut out) + byte(mut xs) }
 
 fn work() -> mem.Error!void {
     mut heap = system_allocator()
-    mut xs = try buffer_fill(mut heap, 3, 'a')
+    mut xs = try buffer.fill(mut heap, 3, 'a')
     mut local = [2]u8 { 1, 2 }
     lent(mut local[0..], mut xs)
     print(xs[0])

@@ -93,19 +93,19 @@ export extern "C" fn fixture(which: usize) -> u64 {
     return result
 }
 fn append(data: mut Buffer(u8), bytes: []u8) -> Error!void {
-    for byte in bytes { try buffer_push(mut data, byte) }
+    for byte in bytes { try buffer.push(mut data, byte) }
 }
 fn name(data: mut Buffer(u8), index: usize) -> Error!void {
-    try buffer_push(mut data, 118)
-    try buffer_push(mut data, 48 + ((index / 1000) % 10) as u8)
-    try buffer_push(mut data, 48 + ((index / 100) % 10) as u8)
-    try buffer_push(mut data, 48 + ((index / 10) % 10) as u8)
-    try buffer_push(mut data, 48 + (index % 10) as u8)
+    try buffer.push(mut data, 118)
+    try buffer.push(mut data, 48 + ((index / 1000) % 10) as u8)
+    try buffer.push(mut data, 48 + ((index / 100) % 10) as u8)
+    try buffer.push(mut data, 48 + ((index / 10) % 10) as u8)
+    try buffer.push(mut data, 48 + (index % 10) as u8)
 }
 fn generated(count: usize) -> Error!u64 {
     mut heap = system_allocator()
     if count > 512 { fail Error.TooManyDeclarations }
-    mut data = try buffer_reserve(u8, mut heap, count * 40)
+    mut data = try buffer.reserve(u8, mut heap, count * 40)
     for i in 0..count {
         try append(mut data, [4]u8 {108, 101, 116, 32})
         try name(mut data, i)
@@ -127,15 +127,15 @@ export extern "C" fn verify(count: usize) -> u64 {
 // Boundary probes keep the same pipeline; large construction is compiled-only.
 fn stress_input(which: usize) -> Error!u64 {
     mut heap = system_allocator()
-    mut data = try buffer_reserve(u8, mut heap, 65537)
+    mut data = try buffer.reserve(u8, mut heap, 65537)
     if which == 0 or which == 1 {
         mut length: usize = 65536
         if which == 1 { length += 1 }
-        for i in 0..length { try buffer_push(mut data, 32); }
+        for i in 0..length { try buffer.push(mut data, 32); }
     } else if which == 2 {
         // let x = <8192 zeroes>1;
         try append(mut data, [8]u8 {108, 101, 116, 32, 120, 32, 61, 32})
-        for i in 0..8192 { try buffer_push(mut data, 48); }
+        for i in 0..8192 { try buffer.push(mut data, 48); }
         try append(mut data, [2]u8 {49, 59})
     } else {
         // A single flat expression: let x = 1 + 1 * 2 + ... (512 terms).
@@ -143,7 +143,7 @@ fn stress_input(which: usize) -> Error!u64 {
         for i in 1..512 {
             try append(mut data, [8]u8 {32, 43, 32, 49, 32, 42, 32, 50})
         }
-        try buffer_push(mut data, 59)
+        try buffer.push(mut data, 59)
     }
     return pipeline(view(data))
 }

@@ -5,9 +5,9 @@ error Error { include mem.Error, include mem.ArenaError }
 
 fn make_lookup(space: mut Arena) -> Error!own fn(i32) -> i32 {
     mut heap = system_allocator()
-    mut table = try buffer_reserve(i32, mut heap, 2)
-    try buffer_push(mut table, 5)
-    try buffer_push(mut table, 7)
+    mut table = try buffer.reserve(i32, mut heap, 2)
+    try buffer.push(mut table, 5)
+    try buffer.push(mut table, 7)
     return try closure_in(mut space, fn [move table](i) {
             return table[i as usize]
     })

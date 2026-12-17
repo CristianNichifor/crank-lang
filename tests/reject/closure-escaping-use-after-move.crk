@@ -4,8 +4,8 @@ import "base:mem"
 fn main() -> mem.ArenaError!void {
     mut heap = system_allocator()
     mut space = try arena(mut heap, 64)
-    let items = try buffer_reserve(i32, mut heap, 2)
+    let items = try buffer.reserve(i32, mut heap, 2)
     let f = try closure_in(mut space, fn [move items](x: i32) -> i32 { return x })
-    print(buffer_capacity(items))
+    print(buffer.capacity(items))
     return
 }

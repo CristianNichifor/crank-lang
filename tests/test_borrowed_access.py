@@ -162,7 +162,7 @@ class BorrowedAccessTests(unittest.TestCase):
             ('take(move row)', 'E160'), ('let a = row.bytes', 'E122'),
             ('let copy = try clone(mut heap, row.bytes)', 'E122'), ('row.bytes[0] = 9', 'E110'),
             ('set(mut row.id)', 'E110'), ('let v = view(rows) let copied = v[0]', 'E122'),
-            ('try buffer_push(mut rows, Row {id: 1, bytes: try buffer(u8, mut heap, 1)})', 'E172'),
+            ('try buffer.push(mut rows, Row {id: 1, bytes: try buffer(u8, mut heap, 1)})', 'E172'),
             ('defer set(mut rows[0].id)', 'E172'),
         ]:
             with self.subTest(statement=statement):
@@ -235,7 +235,7 @@ class BorrowedAccessTests(unittest.TestCase):
             with self.subTest(later=later):
                 self.rejected('import "base:mem"\nerror Error { include mem.Error }\nfn see(v:[]u8) { assert_eq(v[0],3) } '
                               'fn visit(s:mut []u8)->Error!void { if true { '
-                              'mut heap=system_allocator() let local = try buffer_fill(mut heap, 2, 3 as u8) s=local } '
+                              'mut heap=system_allocator() let local = try buffer.fill(mut heap, 2, 3 as u8) s=local } '
                               + later + ' return }', 'E171', 'E172')
 
     def test_mutable_descriptors_before_loans_and_across_control_flow(self):

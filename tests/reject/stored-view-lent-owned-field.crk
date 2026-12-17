@@ -7,7 +7,7 @@ fn data(found: ref Entry) -> []u8 { return view(found.data) }
 
 fn bad(line: []u8) -> mem.Error![]u8 {
     mut heap = system_allocator()
-    let found = Entry { service: line, data: try buffer_fill(mut heap, 2, 7 as u8) }
+    let found = Entry { service: line, data: try buffer.fill(mut heap, 2, 7 as u8) }
     return data(found)
 }
 

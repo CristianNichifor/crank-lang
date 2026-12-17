@@ -14,10 +14,10 @@ fn offer() -> mem.Error!Item {
 fn work() -> mem.ArenaError!void {
     mut heap = system_allocator()
     mut space = try arena(mut heap, 64)
-    mut slots = [2]Buffer(Item) {try buffer_reserve(Item, mut heap, 0), try buffer_reserve(Item, mut space, 1)}
-    try buffer_push(mut slots[slot()], try offer())
+    mut slots = [2]Buffer(Item) {try buffer.reserve(Item, mut heap, 0), try buffer.reserve(Item, mut space, 1)}
+    try buffer.push(mut slots[slot()], try offer())
     let before = live_allocations()
-    buffer_push(mut slots[slot()], try offer()) catch assert_eq(live_allocations(), before)
+    buffer.push(mut slots[slot()], try offer()) catch assert_eq(live_allocations(), before)
     assert_eq(slots[0].len, 0)
     assert_eq(slots[1].len, 1)
     assert_eq(slots[1][0].bytes.len, 2)

@@ -1717,7 +1717,7 @@ class MemoryEmitter(FunctionEmitter):
                 return code + OP["end"] + local_get(value)
             if self.backend.fuse_try_push and not reported and ty == VOID and source.kind == "call" and target.name == "error":
                 name, args = self.backend.ir.call_parts(source)
-                if name == "buffer_push":
+                if name == "buffer.push":
                     return self.push_buffer(source, args[0].children[0], args[1], error_code=n.attrs["error_code"])
             held = source.children[0] if source.kind == "prefix" and source.value == "move" else source
             held = self.env.get(held.value) if held.kind == "name" else None
@@ -1733,7 +1733,7 @@ class MemoryEmitter(FunctionEmitter):
                 return code + OP["end"] + (b"" if ty == VOID else local_get(held.value) if held
                                            else global_get(self.backend.result_globals[value_type(ty)]))
             if (ty == VOID and source.kind == "call"
-                    and self.backend.ir.call_parts(source)[0] == "buffer_push"):
+                    and self.backend.ir.call_parts(source)[0] == "buffer.push"):
                 # This try reads the status, and the error only after a
                 # failure, so the push may leave the rest of a success unset.
                 self.status_only_push = source
@@ -1944,17 +1944,17 @@ class MemoryEmitter(FunctionEmitter):
         code, token = b"", None
         if name.startswith("allocator_"):
             code, token = self.capture(self.place(args[0].children[0]) + load(Ty("u64")), Ty("u64"))
-            args, name = args[1:], name.removeprefix("allocator_")
+            args, name = args[1:], name.removeprefix("allocator_").replace("buffer_", "buffer.", 1)  # allocator_buffer_fill names buffer.fill
         if name == "clone":
             source_ty = args[0].attrs["resolved"]
             part, source = self.capture(self.expr(args[0]), source_ty)
             code += part
             count = self.length(local_get(source), source_ty)
         else:
-            count = self.expr(args[0] if name == "buffer_fill" else args[1])
+            count = self.expr(args[0] if name == "buffer.fill" else args[1])
         part, length = self.capture(count, Ty("usize"))
         code += part
-        if name == "buffer_fill":
+        if name == "buffer.fill":
             part, seed = self.capture(self.expr(args[1]), buffer_ty.elem)
             code += part
         result = self.slot(ty)
@@ -1972,11 +1972,11 @@ class MemoryEmitter(FunctionEmitter):
         code += local_get(pointer) + OP["if"] + BLOCK_VOID
         code += payload + local_get(pointer) + memory_op("i32.store", offset=self.layout(buffer_ty).offset("data"))
         code += payload + local_get(length) + store(Ty("usize"), self.layout(buffer_ty).offset("capacity"))
-        if name not in {"buffer_reserve", "slab_reserve"}:
+        if name not in {"buffer.reserve", "slab_reserve"}:
             code += payload + local_get(length) + store(Ty("usize"), self.layout(buffer_ty).offset("len"))
         if name == "clone":
             code += local_get(pointer) + self.data(local_get(source), source_ty) + size + OP["i32.wrap_i64"] + memory_copy()
-        elif name == "buffer_fill":
+        elif name == "buffer.fill":
             # Allocation succeeded. Both addresses fit wasm32.
             cursor = self.local(Ty("u32"))
             end = self.local(Ty("u32"))
@@ -2621,7 +2621,7 @@ class MemoryEmitter(FunctionEmitter):
         if name in {"bytebuf_len", "bytebuf_capacity"}:
             field = "len" if name == "bytebuf_len" else "capacity"
             return self.base_place(args[0]) + load(ty, self.layout(args[0].attrs["resolved"]).offset(field))
-        if name == "buffer_capacity":
+        if name == "buffer.capacity":
             buffer_type = args[0].attrs["resolved"]
             return self.base_place(args[0]) + load(ty, self.layout(buffer_type).offset("capacity"))
         if name == "closure_env_address":
@@ -2630,7 +2630,7 @@ class MemoryEmitter(FunctionEmitter):
         if name == "closure_env_read":
             # A ref is an address, so the environment word already is one.
             return self.expr(args[0])
-        if name in {"buffer", "buffer_fill", "buffer_reserve", "slab_reserve", "clone",
+        if name in {"buffer", "buffer.fill", "buffer.reserve", "slab_reserve", "clone",
                     "allocator_buffer", "allocator_buffer_fill", "allocator_clone"}:
             return self.allocate_buffer(n, args, name)
         if name == "slab_push":
@@ -2638,27 +2638,27 @@ class MemoryEmitter(FunctionEmitter):
         if name == "slab_clear":
             value = args[0].children[0]
             return self.place(value) + const(0, "i64") + store(Ty("usize"), self.layout(value.attrs["resolved"]).offset("len"))
-        if name == "buffer_push":
+        if name == "buffer.push":
             return self.push_buffer(n, args[0].children[0], args[1])
-        if name == "buffer_pop":
+        if name == "buffer.pop":
             return self.pop_buffer(n, args[0].children[0])
-        if name == "buffer_replace":
+        if name == "buffer.replace":
             return self.take_buffer_slot(n, args[0].children[0], args[1], args[2])
-        if name == "buffer_swap_remove":
+        if name == "buffer.swap_remove":
             return self.take_buffer_slot(n, args[0].children[0], args[1])
-        if name == "buffer_swap":
+        if name == "buffer.swap":
             return self.swap_buffer_slots(n, args[0].children[0], args[1], args[2])
         if name == "bytes_move":
             return self.move_bytes(n, args[0].children[0], args[1:])
         if name == "store_le":
             return self.store_word(n, args[0].children[0], *args[2:])
-        if name == "buffer_grow":
+        if name == "buffer.grow":
             return self.grow_buffer(n, args[0].children[0], args[1])
-        if name == "buffer_append":
+        if name == "buffer.append":
             return self.append_buffer(n, args[0].children[0], args[1])
-        if name == "buffer_extend":
+        if name == "buffer.extend":
             return self.extend_buffer(n, args[0].children[0], args[1], args[2])
-        if name == "buffer_truncate":
+        if name == "buffer.truncate":
             return self.truncate_buffer(n, args[0].children[0], args[1])
         if name not in self.backend.functions:
             if name == "assert_eq" and is_aggregate(args[0].attrs["resolved"]):

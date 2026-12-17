@@ -61,7 +61,7 @@ class OwningBufferTests(unittest.TestCase):
             type Item { bytes: Buffer(u8) }
             fn reserve(n: usize) -> Error!i32 {
                 mut heap = system_allocator()
-                let b = try buffer_reserve(Item, mut heap, n)
+                let b = try buffer.reserve(Item, mut heap, n)
                 assert_eq(b.len, 0)
                 return (live_allocations() + b.len) as i32
             }
@@ -87,12 +87,12 @@ class OwningBufferTests(unittest.TestCase):
                 return Item {bytes: move b}
             }
             fn insert(rows: mut Buffer(Item), n: usize) -> Error!void {
-                try buffer_push(mut rows, try offer(n))
+                try buffer.push(mut rows, try offer(n))
                 return
             }
             fn work(cap: usize, n: usize) -> Error!i32 {
                 mut heap = system_allocator()
-                mut rows = try buffer_reserve(Item, mut heap, cap)
+                mut rows = try buffer.reserve(Item, mut heap, cap)
                 try insert(mut rows, n)
                 let result = insert(mut rows, n)
                 let len = rows.len
@@ -130,18 +130,18 @@ class OwningBufferTests(unittest.TestCase):
                 mut heap = system_allocator()
                 // Both slabs fit separately in the heap of a two-page guest.
                 // With a 16-byte stride their combined size exceeds one page.
-                mut rows = try buffer_reserve(Item, mut heap, 2000)
+                mut rows = try buffer.reserve(Item, mut heap, 2000)
                 mut bytes = try buffer(u8, mut heap, 1)
                 bytes[0] = 37
-                try buffer_push(mut rows, Item {bytes: move bytes})
-                let failed = buffer_grow(mut rows, 2400)
+                try buffer.push(mut rows, Item {bytes: move bytes})
+                let failed = buffer.grow(mut rows, 2400)
                 assert(failed == oom())
                 assert_eq(rows.len, 1)
                 assert_eq(live_allocations(), 2)
-                try buffer_grow(mut rows, 2000)
-                try buffer_push(mut rows, Item {bytes: try buffer(u8, mut heap, 0)})
-                try buffer_pop(mut rows)
-                let owned = try buffer_pop(mut rows)
+                try buffer.grow(mut rows, 2000)
+                try buffer.push(mut rows, Item {bytes: try buffer(u8, mut heap, 0)})
+                try buffer.pop(mut rows)
+                let owned = try buffer.pop(mut rows)
                 return owned.bytes[0] as i32
             }
             export extern "C" fn probe() -> i32 {
@@ -151,9 +151,9 @@ class OwningBufferTests(unittest.TestCase):
             }
             fn fresh() -> Error!i32 {
                 mut heap = system_allocator()
-                mut rows = try buffer_reserve(Item, mut heap, 0)
-                try buffer_grow(mut rows, 2400)
-                try buffer_push(mut rows, Item {bytes: try buffer(u8, mut heap, 0)})
+                mut rows = try buffer.reserve(Item, mut heap, 0)
+                try buffer.grow(mut rows, 2400)
+                try buffer.push(mut rows, Item {bytes: try buffer(u8, mut heap, 0)})
                 return rows.len as i32
             }
             export extern "C" fn recovery() -> i32 {
@@ -176,7 +176,7 @@ class OwningBufferTests(unittest.TestCase):
                                  [{'value': str(v)} for v in [1, 37, 1] * 3])
 
     def test_pop_grow_mutation_and_type_restrictions(self):
-        for name, argument in [('buffer_pop', ''), ('buffer_grow', ', 2')]:
+        for name, argument in [('buffer.pop', ''), ('buffer.grow', ', 2')]:
             mutate = f'try {name}(mut rows{argument})'
             for params, body, expected in [
                 ('rows:mut Buffer(Item)', f'try {name}(rows{argument})', 'E111'),
@@ -188,20 +188,20 @@ class OwningBufferTests(unittest.TestCase):
                     self.assert_rejected(ITEM + f' fn check({params})->Error!void {{ {body} return }}',
                                          expected)
         # rows.len is a plain number, settled before the buffer grows.
-        self.checked(ITEM + ' fn check(rows:mut Buffer(Item))->Error!void { try buffer_grow(mut rows,rows.len) return }')
+        self.checked(ITEM + ' fn check(rows:mut Buffer(Item))->Error!void { try buffer.grow(mut rows,rows.len) return }')
         for capacity, code in [('shrink(mut rows)', 'E172'), ('2 as i32', 'E103')]:
             with self.subTest(capacity=capacity):
                 self.assert_rejected(ITEM + ' fn shrink(rows:mut Buffer(Item))->usize { return rows.len }'
                                      ' fn check(rows:mut Buffer(Item))->Error!void {'
-                                     f'try buffer_grow(mut rows,{capacity}) return }}', code)
+                                     f'try buffer.grow(mut rows,{capacity}) return }}', code)
 
     def test_grow_uses_padded_stride_at_byte_limit(self):
         checker = self.checked(ITEM + """
             fn grow(n: usize) -> Error!i32 {
                 mut heap = system_allocator()
-                mut items = try buffer_reserve(Item, mut heap, 0)
-                try buffer_grow(mut items, n)
-                try buffer_push(mut items, Item {id: 42, bytes: try buffer(u8, mut heap, 0)})
+                mut items = try buffer.reserve(Item, mut heap, 0)
+                try buffer.grow(mut items, n)
+                try buffer.push(mut items, Item {id: 42, bytes: try buffer(u8, mut heap, 0)})
                 return items[0].id
             }
             export extern "C" fn probe(n: usize) -> i32 {
@@ -218,12 +218,12 @@ class OwningBufferTests(unittest.TestCase):
         checker = self.checked(ITEM + """
             fn make() -> Error!Buffer(Item) {
                 mut heap = system_allocator()
-                mut rows = try buffer_reserve(Item, mut heap, 2)
-                try buffer_push(mut rows, Item {id: 1, bytes: try buffer(u8, mut heap, 1)})
-                try buffer_push(mut rows, Item {id: 2, bytes: try buffer(u8, mut heap, 2)})
+                mut rows = try buffer.reserve(Item, mut heap, 2)
+                try buffer.push(mut rows, Item {id: 1, bytes: try buffer(u8, mut heap, 1)})
+                try buffer.push(mut rows, Item {id: 2, bytes: try buffer(u8, mut heap, 2)})
                 return move rows
             }
-            fn grow(rows: mut Buffer(Item)) -> Error!void { return try buffer_grow(mut rows, 4) }
+            fn grow(rows: mut Buffer(Item)) -> Error!void { return try buffer.grow(mut rows, 4) }
             fn discard(rows: Buffer(Item)) {}
         """)
         vm = Interpreter(lower(checker))
@@ -257,8 +257,8 @@ class OwningBufferTests(unittest.TestCase):
         self.assertTrue(all(owner['bytes'].released for owner in originals))
 
     def test_generic_pop_grow_recheck_copyable_elements(self):
-        for result, body in [('T', 'buffer_pop(mut rows)'),
-                             ('void', 'buffer_grow(mut rows, 0)')]:
+        for result, body in [('T', 'buffer.pop(mut rows)'),
+                             ('void', 'buffer.grow(mut rows, 0)')]:
             source = (f'import "base:mem"\nerror Error {{ include mem.Error, include mem.PopError }}\nfn apply(comptime T:Type, rows:mut Buffer(T))->Error!{result} {{ return try {body} }}'
                       ' fn main()->Error!void { mut heap = system_allocator() mut rows=try buffer(i32,mut heap,1) try apply(i32,mut rows) return }')
             # Copyable specializations are admitted by the uniform descriptor.
@@ -297,19 +297,19 @@ class OwningBufferTests(unittest.TestCase):
             ('let a = rows[0].bytes', 'E122'),
             ('let v = view(rows) let copied = v[0]', 'E122'),
             ('let v = rows[0..1] let copied = v[0]', 'E122'),
-            ('let v = view(rows[0].bytes) try buffer_grow(mut rows,2) assert_eq(v.len,0)', 'E172'),
-            ('let v = rows[0].bytes[0..1] try buffer_grow(mut rows,2) assert_eq(v.len,1)', 'E172'),
+            ('let v = view(rows[0].bytes) try buffer.grow(mut rows,2) assert_eq(v.len,0)', 'E172'),
+            ('let v = rows[0].bytes[0..1] try buffer.grow(mut rows,2) assert_eq(v.len,1)', 'E172'),
             ('use_view_with_edit(rows[0].bytes, inspect(mut rows))', 'E172'),
             ('rows[0].bytes[0] = 5', 'E110'),
             # Owning for-mut iteration is legal now; its element alias still never transfers.
             ('for mut v in rows { let t = move v }', 'E160'), ('for mut v in rows { let t = v }', 'E122'),
             ('assert_eq(rows, rows)', 'E122'), ('mut heap = system_allocator() let c = try clone(mut heap, rows)', 'E122'),
-            ('mut heap = system_allocator() let c = try buffer_fill(mut heap, 2, move item)', 'E122'), ('mut heap = system_allocator() let c = try buffer(Item, mut heap, 2)', 'E108'),
-            ('try buffer_push(rows, move item)', 'E111'), ('try buffer_push(mut rows, 0)', 'E103'),
-            ('try buffer_push(mut rows, item)', 'E160'),
-            ('buffer_push(mut rows, move item) catch print(item.id)', 'E160'),
-            ('mut heap = system_allocator() try buffer_push(mut rows, Item {id: rows.len as i32, bytes: try buffer(u8, mut heap, 1)})', 'E172'),
-            ('mut heap = system_allocator() try buffer_push(mut rows, Item {id: inspect(mut rows), bytes: try buffer(u8, mut heap, 1)})', 'E172'),
+            ('mut heap = system_allocator() let c = try buffer.fill(mut heap, 2, move item)', 'E122'), ('mut heap = system_allocator() let c = try buffer(Item, mut heap, 2)', 'E108'),
+            ('try buffer.push(rows, move item)', 'E111'), ('try buffer.push(mut rows, 0)', 'E103'),
+            ('try buffer.push(mut rows, item)', 'E160'),
+            ('buffer.push(mut rows, move item) catch print(item.id)', 'E160'),
+            ('mut heap = system_allocator() try buffer.push(mut rows, Item {id: rows.len as i32, bytes: try buffer(u8, mut heap, 1)})', 'E172'),
+            ('mut heap = system_allocator() try buffer.push(mut rows, Item {id: inspect(mut rows), bytes: try buffer(u8, mut heap, 1)})', 'E172'),
         ]:
             with self.subTest(statement=statement):
                 self.assert_rejected(declarations + statement + ' return }', code)
@@ -334,29 +334,29 @@ class OwningBufferTests(unittest.TestCase):
         self.checked(prefix + """
             type Leaf { values: Buffer([2]Data) }
             type Entry { enabled: bool, parts: [2]Leaf }
-            fn make() -> Error!Buffer(Entry) { mut heap = system_allocator() return try buffer_reserve(Entry, mut heap, 3) }
-            fn data() -> Error!Buffer(Data) { mut heap = system_allocator() return try buffer_reserve(Data, mut heap, 3) }
-            fn bytes() -> Error!Buffer(u8) { mut heap = system_allocator() return try buffer_reserve(u8, mut heap, 3) }
+            fn make() -> Error!Buffer(Entry) { mut heap = system_allocator() return try buffer.reserve(Entry, mut heap, 3) }
+            fn data() -> Error!Buffer(Data) { mut heap = system_allocator() return try buffer.reserve(Data, mut heap, 3) }
+            fn bytes() -> Error!Buffer(u8) { mut heap = system_allocator() return try buffer.reserve(u8, mut heap, 3) }
             enum Mode { Off, Level(u8) }
-            fn modes() -> Error!Buffer(Mode) { mut heap = system_allocator() return try buffer_reserve(Mode, mut heap, 3) }
+            fn modes() -> Error!Buffer(Mode) { mut heap = system_allocator() return try buffer.reserve(Mode, mut heap, 3) }
             type Tagged { mode: Mode, item: Item }
-            fn tagged() -> Error!Buffer(Tagged) { mut heap = system_allocator() return try buffer_reserve(Tagged, mut heap, 3) }
+            fn tagged() -> Error!Buffer(Tagged) { mut heap = system_allocator() return try buffer.reserve(Tagged, mut heap, 3) }
             // Nested owners are storable since the nested-admission stage; lifetime
             // coverage lives in tests/pass/storage-{owning-enum-elements,nested-*}.crk.
             enum Owned { None, Bytes(Buffer(u8)) }
-            fn owned() -> Error!Buffer(Owned) { mut heap = system_allocator() return try buffer_reserve(Owned, mut heap, 3) }
+            fn owned() -> Error!Buffer(Owned) { mut heap = system_allocator() return try buffer.reserve(Owned, mut heap, 3) }
             type Field { e: Owned }
-            fn field() -> Error!Buffer(Field) { mut heap = system_allocator() return try buffer_reserve(Field, mut heap, 3) }
+            fn field() -> Error!Buffer(Field) { mut heap = system_allocator() return try buffer.reserve(Field, mut heap, 3) }
             type Arr { es: [2]Owned, item: Item }
-            fn arr() -> Error!Buffer(Arr) { mut heap = system_allocator() return try buffer_reserve(Arr, mut heap, 3) }
+            fn arr() -> Error!Buffer(Arr) { mut heap = system_allocator() return try buffer.reserve(Arr, mut heap, 3) }
             type Inner { b: Buffer(u8) }
             enum Wrap { None, Rec(Inner) }
             type Via { w: Wrap }
-            fn via() -> Error!Buffer(Via) { mut heap = system_allocator() return try buffer_reserve(Via, mut heap, 3) }
+            fn via() -> Error!Buffer(Via) { mut heap = system_allocator() return try buffer.reserve(Via, mut heap, 3) }
             type Outer { b: Buffer(Item) }
-            fn outer() -> Error!Buffer(Outer) { mut heap = system_allocator() return try buffer_reserve(Outer, mut heap, 3) }
+            fn outer() -> Error!Buffer(Outer) { mut heap = system_allocator() return try buffer.reserve(Outer, mut heap, 3) }
             type Named { name: str, items: Buffer(Item) }
-            fn named() -> Error!Buffer(Named) { mut heap = system_allocator() return try buffer_reserve(Named, mut heap, 3) }
+            fn named() -> Error!Buffer(Named) { mut heap = system_allocator() return try buffer.reserve(Named, mut heap, 3) }
         """)
         for declarations, ty in [
             ('context C { flag: bool }', 'C'),
@@ -369,11 +369,11 @@ class OwningBufferTests(unittest.TestCase):
         ]:
             with self.subTest(ty=ty):
                 self.assert_rejected(prefix + declarations +
-                                     f' fn main() {{ mut heap = system_allocator() let r = buffer_reserve({ty}, mut heap, 2) }}', 'E122')
+                                     f' fn main() {{ mut heap = system_allocator() let r = buffer.reserve({ty}, mut heap, 2) }}', 'E122')
 
     def test_reserve_rejects_context_buffer_field(self):
         source = ('context C { flag: bool } type Rows { rows: Buffer(C) } '
-                  'fn main() { mut heap = system_allocator() let r = buffer_reserve(Rows, mut heap, 2) }')
+                  'fn main() { mut heap = system_allocator() let r = buffer.reserve(Rows, mut heap, 2) }')
         diagnostics = compile_source(source)[-1]
         self.assertTrue(diagnostics)
         self.assertEqual({d.code for d in diagnostics}, {'E122'})

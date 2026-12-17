@@ -129,8 +129,8 @@ class SessionNativeBuildTests(unittest.TestCase):
                       'fn other(x:i32)->i32 { return x*2 }\\n')
             space = ('import "base:mem"\\n'
                      'fn kept(owner: mut Allocator, count:usize)->usize {\\n'
-                     '    let data = buffer_reserve(u8, mut owner, count) catch return 0\\n'
-                     '    return buffer_capacity(data)\\n'
+                     '    let data = buffer.reserve(u8, mut owner, count) catch return 0\\n'
+                     '    return buffer.capacity(data)\\n'
                      '}\\n'
                      'fn tried(count:usize)->mem.ArenaError!usize {\\n'
                      '    mut heap = system_allocator()\\n'

@@ -465,7 +465,7 @@ are named roots fetched from a URL or path and pinned by content hash in
 `crank.lock`; builds are offline once fetched. *Effort:* L.
 
 **T4. Tests, fuzzing, benchmarks, coverage.** Go and Zig ship all in the
-toolchain. *Design:* GAPS 4.8: `--filter`, `test "name" traps R004`,
+toolchain. *Design:* GAPS 4.8: `--filter`, `test "name" traps index_out_of_bounds`,
 explicit test parameters (`alloc: mut Allocator`), leak check through the
 counting test allocator, `fn fuzz_NAME(input: []u8) -> E!void` entry points
 driven by tooling (libFuzzer on native), `bench_NAME` driven by

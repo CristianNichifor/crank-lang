@@ -41,8 +41,8 @@ fn sliced(wire: []u8) -> Error!i32 {
 }
 fn consumed(wire: []u8) -> Error!i32 {
     mut heap = system_allocator()
-    mut owned = try buffer_reserve(u8, mut heap, wire.len)
-    for b in wire { try buffer_push(mut owned, b) }
+    mut owned = try buffer.reserve(u8, mut heap, wire.len)
+    for b in wire { try buffer.push(mut owned, b) }
     mut t = try text.from_bytes(move owned)
     let result = check(mut t, wire) catch -12
     let back = text.into_bytes(move t)
@@ -84,7 +84,7 @@ fn status(r: text.Error!text.Text) -> text.Error!void {
 }
 fn run(bad: bool) -> ProgramError!i32 {
     mut heap = system_allocator()
-    mut big = try buffer_fill(mut heap, 90000, 65 as u8)
+    mut big = try buffer.fill(mut heap, 90000, 65 as u8)
     if bad { big[89999] = 255 }
     let result = status(text.from_slice(mut heap, view(big)))
     if live_allocations() != 1 { return -1 }
@@ -168,7 +168,7 @@ class TextTests(unittest.TestCase):
     def test_external_code_cannot_reach_private_bytes(self):
         setup = 'error Error { include text.Error }\nfn main() -> Error!void {\n    mut heap = system_allocator()\n    let s = [1]u8 {65}\n    mut t = try text.from_slice(mut heap, s)\n    '
         for statement in ['print(t.bytes.len)', 't.bytes[0] = 66', 'let v = view(t.bytes)',
-                          'try buffer_push(mut t.bytes, 255)', 'for b in t.bytes { print(b) }',
+                          'try buffer.push(mut t.bytes, 255)', 'for b in t.bytes { print(b) }',
                           'let text.Text {bytes: raw} = move t',
                           'let u = text.Text {bytes: try buffer(u8, mut heap, 1)}',
                           'print(t)', 'mut u = try text.from_slice(mut heap, s) assert(t == u)',

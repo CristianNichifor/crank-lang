@@ -317,7 +317,7 @@ TYPES = NUMBERS | {"bool", "str", "void", "Type", "ByteBuf", "Arena", "NativeAll
 # (closure_env_address, closure_env_read).
 ENV_POINTER = "EnvPtr"
 CLOSURE_ENV_INTRINSICS = frozenset({"closure_env_address", "closure_env_read"})
-BUFFER_TYPE_OPERANDS = {"buffer", "buffer_reserve", "slab_reserve"}
+BUFFER_TYPE_OPERANDS = {"buffer", "buffer.reserve", "slab_reserve"}
 SLAB_INTRINSICS = {"slab_reserve", "slab_push", "slab_clear", "id_index"}
 # Checker membership tests on hot paths; spelled once instead of per call.
 _SCALAR_NAMES = frozenset(NUMBERS | {"bool"})
@@ -357,24 +357,27 @@ def _static_view(node):
 
 OS_INTRINSIC_MEMBERS = {"args", "env"}
 OS_INTRINSICS = {"os." + member for member in OS_INTRINSIC_MEMBERS}
-TYPE_OPERAND_POSITIONS = {"buffer": 0, "buffer_reserve": 0, "slab_reserve": 0, "arena_reserve": 1, "allocator_reserve": 1,
+TYPE_OPERAND_POSITIONS = {"buffer": 0, "buffer.reserve": 0, "slab_reserve": 0, "arena_reserve": 1, "allocator_reserve": 1,
                           "allocator_buffer": 1, "allocator_slab_reserve": 1, "closure_env_read": 1, "int.truncate": 0, "int.convert": 0, "load_le": 1, "store_le": 1}
 # The builtins that make fresh storage, with the allocator's place among the arguments: after the
 # type, before the values. The operation beside each name is the IR's, for any provider but the
 # system heap (ir/allocator_lowering.py).
-ALLOCATOR_FORMS = {"buffer": "allocator_buffer", "buffer_fill": "allocator_buffer_fill", "buffer_reserve": "allocator_reserve",
+ALLOCATOR_FORMS = {"buffer": "allocator_buffer", "buffer.fill": "allocator_buffer_fill", "buffer.reserve": "allocator_reserve",
                    "clone": "allocator_clone", "slab_reserve": "allocator_slab_reserve", "bytebuf_with_capacity": "allocator_bytebuf_with_capacity"}
-ALLOCATOR_NAMES = {**{operation: name for name, operation in ALLOCATOR_FORMS.items()}, "arena_reserve": "buffer_reserve",
+ALLOCATOR_NAMES = {**{operation: name for name, operation in ALLOCATOR_FORMS.items()}, "arena_reserve": "buffer.reserve",
                    "bytebuf_with_capacity_in": "bytebuf_with_capacity"}
-ALLOCATOR_POSITIONS = {"buffer": 1, "buffer_fill": 0, "buffer_reserve": 1, "clone": 0, "slab_reserve": 1, "bytebuf_with_capacity": 0}
-_ALLOCATING_CALLS = {"buffer": "buffer(T, mut allocator, length)", "buffer_fill": "buffer_fill(mut allocator, length, value)",
-                     "buffer_reserve": "buffer_reserve(T, mut allocator, capacity)", "clone": "clone(mut allocator, value)",
+ALLOCATOR_POSITIONS = {"buffer": 1, "buffer.fill": 0, "buffer.reserve": 1, "clone": 0, "slab_reserve": 1, "bytebuf_with_capacity": 0}
+_ALLOCATING_CALLS = {"buffer": "buffer(T, mut allocator, length)", "buffer.fill": "buffer.fill(mut allocator, length, value)",
+                     "buffer.reserve": "buffer.reserve(T, mut allocator, capacity)", "clone": "clone(mut allocator, value)",
                      "slab_reserve": "slab_reserve(T, mut allocator, capacity)",
                      "bytebuf_with_capacity": "bytebuf_with_capacity(mut allocator, capacity)"}
 ALLOCATOR_TYPES = {"Arena", "NativeAllocator", "Allocator", "SystemAllocator"}
-# Traps that all four backends report, so a test may expect them. The others
-# are interpreter limits (R001, R003, R099) and interpreter-only raw pointer checks.
-PORTABLE_TRAPS = ("R002", "R004", "R005", "R006", "R010", "R011", "R030", "R031")
+# Traps that all four backends report, by the name a test expects them with
+# (test "..." traps index_out_of_bounds); reports keep the code. The others are
+# interpreter limits (R001, R003, R099) and interpreter-only raw pointer checks.
+PORTABLE_TRAPS = {"integer_overflow": "R002", "index_out_of_bounds": "R004", "invalid_operand": "R005",
+                  "wrong_variant": "R006", "assertion_failed": "R010", "stack_overflow": "R011",
+                  "invalid_pointer": "R030", "pointer_out_of_bounds": "R031"}
 ALLOCATOR_INTRINSICS = {"native_allocator", "system_allocator", "allocator_of", "allocator_read_stdin", "allocator_read_file"} | set(ALLOCATOR_FORMS.values())
 # Host handle primitives behind core.fs and core.io (HOST-ABI.md file_* and read imports).
 HOST_FILE_INTRINSICS = frozenset({"host_path_open", "host_file_sync", "host_file_size", "host_file_truncate", "host_dir_create", "host_dir_change", "host_dir_rename", "host_dir_mode", "host_file_read", "host_file_read_at", "host_file_write", "host_file_close", "host_stdin_read",
@@ -384,11 +387,13 @@ def is_host(declaration):
     """Whether this is the Host record of core.host: the capability type with these fields."""
     return (declaration.kind == "type" and bool(declaration.attrs.get("capability"))
             and {f.value for f in declaration.children} == HOST_LEAVES)
-# For a local of type Arena the IR has direct operations: buffer_reserve is arena_reserve there.
-ARENA_FORMS = {"buffer_reserve": "arena_reserve", "bytebuf_with_capacity": "bytebuf_with_capacity_in"}
+# For a local of type Arena the IR has direct operations: buffer.reserve is arena_reserve there.
+ARENA_FORMS = {"buffer.reserve": "arena_reserve", "bytebuf_with_capacity": "bytebuf_with_capacity_in"}
 ARENA_INTRINSICS = {"arena", "arena_from_slice", "arena_from_address", "arena_remaining", "arena_reset"} | set(ARENA_FORMS.values())
-BUFFER_INDEXED_MUTATION_INTRINSICS = {"buffer_replace", "buffer_swap_remove", "buffer_swap"}
-BUFFER_MUTATION_INTRINSICS = {"buffer_push", "buffer_pop", "buffer_grow", "buffer_append", "buffer_extend", "buffer_truncate"} | BUFFER_INDEXED_MUTATION_INTRINSICS
+BUFFER_INDEXED_MUTATION_INTRINSICS = {"buffer.replace", "buffer.swap_remove", "buffer.swap"}
+BUFFER_MUTATION_INTRINSICS = {"buffer.push", "buffer.pop", "buffer.grow", "buffer.append", "buffer.extend", "buffer.truncate"} | BUFFER_INDEXED_MUTATION_INTRINSICS
+# buffer.f operations, spelled qualified at the call site like int.f.
+BUFFER_INTRINSICS = frozenset(BUFFER_MUTATION_INTRINSICS | {"buffer.capacity", "buffer.fill", "buffer.reserve"})
 BYTEBUF_MUTATION_INTRINSICS = {"bytebuf_reserve", "bytebuf_append_slice", "bytebuf_clear"}
 BYTEBUF_INSPECTION_INTRINSICS = {"bytebuf_len", "bytebuf_capacity"}
 BYTEBUF_INTRINSICS = BYTEBUF_MUTATION_INTRINSICS | BYTEBUF_INSPECTION_INTRINSICS | {
@@ -1761,9 +1766,9 @@ class Parser:
             if self.accept("traps"):
                 code = self.t
                 if code.text != "{": self.take()
-                if code.text in PORTABLE_TRAPS: attrs["traps"] = code.text
+                if code.text in PORTABLE_TRAPS: attrs["traps"] = PORTABLE_TRAPS[code.text]
                 else:
-                    self.diagnostics.append(Fault("E717", f"{code.text!r} is not a trap code that every backend reports", code,
+                    self.diagnostics.append(Fault("E717", f"{code.text!r} is not a trap name that every backend reports", code,
                                                   f"Use one of {', '.join(PORTABLE_TRAPS)}.").diagnostic)
             test = Node("test", t, label.text[1:-1], self.block(), attrs)
             from crank_lang.frontend.error_handlers import uses_try
@@ -2250,7 +2255,7 @@ class Parser:
             if text == "." and 14 >= minimum:
                 self.take(); name = self.ident()
                 qualified = f"{n.value}.{name.text}" if n.kind == "name" else ""
-                if qualified in NUMERIC_INTRINSICS and tokens[self.pos].text == "(":
+                if (qualified in NUMERIC_INTRINSICS or qualified in BUFFER_INTRINSICS) and tokens[self.pos].text == "(":
                     n = Node("name", name, qualified); continue
                 if tokens[self.pos].text == "{" and record and name.text[:1].isupper() and enum_path(n):
                     # Enum.Variant { ... }: a constructor call on the variant's record,
@@ -4213,9 +4218,9 @@ class Checker(ViewTypes):
                 count = written_values(n.children[0])
                 if count is None: self.expr(n.children[0])  # an array inside it is the one to report
                 if type(ty.size) is int and count is not None:
-                    self.fail("E181", f"repeat writes out at most {REPEAT_LIMIT} values, found {ty.size * count}", n, "Use a Buffer and buffer_fill.")
+                    self.fail("E181", f"repeat writes out at most {REPEAT_LIMIT} values, found {ty.size * count}", n, "Use a Buffer and buffer.fill.")
                 self.fail("E180", f"repeat needs a literal or constant length, found {ty}", n,
-                          "Use a Buffer and buffer_fill for a length known only to the caller.")
+                          "Use a Buffer and buffer.fill for a length known only to the caller.")
             filled = n.attrs.get("filled")  # one child stands for ty.size values
             if ty.name != "array" or not filled and affine.Affine(len(n.children)) != affine.as_affine(ty.size):
                 self.fail("E103", "Array initializer length does not match its type", n,
@@ -4824,7 +4829,7 @@ class Checker(ViewTypes):
             declaration = self.distinct[ty.name]
             if "wrap" not in declaration.attrs.get("distinct_exports", ()) and not self.same_module(declaration):
                 self.fail("E401", f"buffer makes zeros of {self.display(declaration)}, and {self.display(declaration)}.wrap is private to the module that declares it", node,
-                          "buffer_reserve(T, mut allocator, capacity) starts empty.")
+                          "buffer.reserve(T, mut allocator, capacity) starts empty.")
             ty = distinct_types.base_type(declaration)
         self.reject_token(ty, node)
 
@@ -4839,11 +4844,11 @@ class Checker(ViewTypes):
         if name == "buffer" and (args[0].kind != "name" or (args[0].value not in NUMBERS and args[0].value not in self.generics
                                                            and not (self.distinct and self.numeric_distinct(args[0].value)))):
             self.fail("E108", "buffer expects a numeric type", args[0],
-                      "For another element type, buffer_reserve(T, mut allocator, capacity) starts empty and buffer_fill(mut allocator, length, value) copies a value.")
+                      "For another element type, buffer.reserve(T, mut allocator, capacity) starts empty and buffer.fill(mut allocator, length, value) copies a value.")
         element = self.element_operand(name, args[0]) if at else None
         if name == "buffer": self.zero_value(element, args[0])
-        if name == "buffer_reserve" and self.buffer_element_kind(element, site=args[0]) not in {"owning", "copy", "dependent"}:
-            self.fail("E122", "buffer_reserve requires a copyable or eligible owning element type", args[0])
+        if name == "buffer.reserve" and self.buffer_element_kind(element, site=args[0]) not in {"owning", "copy", "dependent"}:
+            self.fail("E122", "buffer.reserve requires a copyable or eligible owning element type", args[0])
         if name == "slab_reserve" and self.buffer_element_kind(element, site=args[0]) not in {"copy", "dependent"}:
             self.fail("E246", "slab_reserve requires a copyable element type", args[0])
         self.allocation_authority(args[at])
@@ -4861,10 +4866,10 @@ class Checker(ViewTypes):
         count = args[at + 1]
         self.check_as(Ty("usize"), count)
         if name == "bytebuf_with_capacity": return Ty("error", BYTEBUF)
-        if name == "buffer_fill":
+        if name == "buffer.fill":
             element = self.expr(args[2])
             if self.buffer_element_kind(element, site=args[2]) not in {"copy", "dependent"}:
-                self.fail("E122", f"buffer_fill requires a concrete copyable element, found {element}", args[2])
+                self.fail("E122", f"buffer.fill requires a concrete copyable element, found {element}", args[2])
         return Ty("error", slab_type(element) if name == "slab_reserve" else Ty("buffer", element))
 
     def os_call(self, name, args, n):
@@ -5105,25 +5110,25 @@ class Checker(ViewTypes):
             n.kind, n.value, n.children = "cast", None, [args[0]]
             n.attrs["type"] = Ty("usize"); n.attrs["id_index"] = True
             return Ty("usize")
-        if name == "buffer_capacity":
+        if name == "buffer.capacity":
             if len(args) != 1:
-                self.fail("E108", "buffer_capacity expects one buffer", n)
+                self.fail("E108", "buffer.capacity expects one buffer", n)
             ty = self.read_through(args[0], self.expr(args[0], projection_base=True), owning=True)
-            if is_slab(ty): self.fail("E247", "buffer_capacity requires a Buffer: a Slab reports only its len", args[0])
+            if is_slab(ty): self.fail("E247", "buffer.capacity requires a Buffer: a Slab reports only its len", args[0])
             if ty.name != "buffer" or self.buffer_element_kind(ty.elem, site=args[0]) not in {"owning", "copy", "dependent"}:
-                self.fail("E122", "buffer_capacity requires a buffer with copyable or eligible owning elements", args[0])
+                self.fail("E122", "buffer.capacity requires a buffer with copyable or eligible owning elements", args[0])
             return Ty("usize")
         if name in BUFFER_MUTATION_INTRINSICS:
             arity, description = {
-                "buffer_push": (2, "a mutable buffer and an item"),
-                "buffer_pop": (1, "one mutable buffer"),
-                "buffer_grow": (2, "a mutable buffer and a minimum capacity"),
-                "buffer_append": (2, "a mutable buffer and a slice of its elements"),
-                "buffer_extend": (3, "a mutable buffer, a count, and the value of the new elements"),
-                "buffer_truncate": (2, "a mutable buffer and the number of elements to keep"),
-                "buffer_replace": (3, "a mutable buffer, an index, and an item"),
-                "buffer_swap_remove": (2, "a mutable buffer and an index"),
-                "buffer_swap": (3, "a mutable buffer and two indices"),
+                "buffer.push": (2, "a mutable buffer and an item"),
+                "buffer.pop": (1, "one mutable buffer"),
+                "buffer.grow": (2, "a mutable buffer and a minimum capacity"),
+                "buffer.append": (2, "a mutable buffer and a slice of its elements"),
+                "buffer.extend": (3, "a mutable buffer, a count, and the value of the new elements"),
+                "buffer.truncate": (2, "a mutable buffer and the number of elements to keep"),
+                "buffer.replace": (3, "a mutable buffer, an index, and an item"),
+                "buffer.swap_remove": (2, "a mutable buffer and an index"),
+                "buffer.swap": (3, "a mutable buffer and two indices"),
             }[name]
             if len(args) != arity:
                 self.fail("E108", f"{name} expects {description}", n)
@@ -5139,30 +5144,30 @@ class Checker(ViewTypes):
                 self.fail("E247", f"{name} requires a Buffer: a Slab is append-only", place)
             self.mutable(place, owning_ok=True)
             if self.argument_field_path(place): place.attrs["field_place"] = True
-            if name == "buffer_pop":
+            if name == "buffer.pop":
                 return Ty("error", ty.elem)
             argument = args[1]
-            if name in {"buffer_append", "buffer_extend", "buffer_truncate"} and self.buffer_element_kind(ty.elem, site=place) != "copy":
+            if name in {"buffer.append", "buffer.extend", "buffer.truncate"} and self.buffer_element_kind(ty.elem, site=place) != "copy":
                 self.fail("E122", f"{name} requires a buffer with copyable elements", place,
-                          "Remove owning elements one by one with buffer_pop." if name == "buffer_truncate" else "")
-            if name == "buffer_append":
+                          "Remove owning elements one by one with buffer.pop." if name == "buffer.truncate" else "")
+            if name == "buffer.append":
                 self.expect_type(Ty("slice", ty.elem), self.expr(argument, readonly_slice=True), argument)
                 return Ty("error", VOID)
-            expected = ty.elem if name == "buffer_push" else Ty("usize")
+            expected = ty.elem if name == "buffer.push" else Ty("usize")
             self.expect_data(expected, argument)
             self.check_as(expected, argument)
             self.mark_settled_read(argument, expected, self.shared_roots(place))
-            if name == "buffer_swap":
+            if name == "buffer.swap":
                 self.check_as(Ty("usize"), args[2])
                 self.mark_settled_read(args[2], Ty("usize"), self.shared_roots(place))
                 return VOID
-            if name == "buffer_truncate": return VOID
-            if name == "buffer_extend":
+            if name == "buffer.truncate": return VOID
+            if name == "buffer.extend":
                 self.expect_data(ty.elem, args[2])
                 self.expect_type(ty.elem, self.expr(args[2]), args[2])
                 self.mark_settled_read(args[2], ty.elem, self.shared_roots(place))
             if name in BUFFER_INDEXED_MUTATION_INTRINSICS:
-                if name == "buffer_replace":
+                if name == "buffer.replace":
                     self.expect_data(ty.elem, args[2])
                     self.check_as(ty.elem, args[2])
                     self.mark_settled_read(args[2], ty.elem, self.shared_roots(place))

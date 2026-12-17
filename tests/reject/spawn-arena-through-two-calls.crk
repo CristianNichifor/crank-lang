@@ -5,7 +5,7 @@ error Error { include task.Error, include mem.Error, include mem.ArenaError }
 
 fn grown(items: Buffer(u8), size: usize) -> Error!usize {
     mut more = move items
-    for i in 0..size { try buffer_grow(mut more, more.len + 1) try buffer_push(mut more, 2) }
+    for i in 0..size { try buffer.grow(mut more, more.len + 1) try buffer.push(mut more, 2) }
     return more.len
 }
 
@@ -19,10 +19,10 @@ fn both(p: Buffer(u8), q: Buffer(u8)) -> Error!void {
 fn go() -> Error!void {
     mut heap = system_allocator()
     mut space = try arena(mut heap, 65536)
-    let x = try buffer_reserve(u8, mut space, 4)
-    let y = try buffer_reserve(u8, mut space, 1000)
-    try both(move x, try buffer_fill(mut heap, 3, 1 as u8))
-    try both(try buffer_fill(mut heap, 3, 1 as u8), move y)
+    let x = try buffer.reserve(u8, mut space, 4)
+    let y = try buffer.reserve(u8, mut space, 1000)
+    try both(move x, try buffer.fill(mut heap, 3, 1 as u8))
+    try both(try buffer.fill(mut heap, 3, 1 as u8), move y)
 }
 
 fn main() { go() catch |e| print(error_message(e)) }

@@ -33,7 +33,7 @@ fn opened(anywhere: ref core_host.AnywhereCap, at: []u8) -> Failure!void {
 fn opened_long(anywhere: ref core_host.AnywhereCap) -> Failure!void {
     mut heap = system_allocator()
     mut name = buffer(u8, mut heap, 300) catch |_e| { fail Failure.BadPath }
-    while name.len < 300 { buffer_push(mut name, 97) catch |_e| { fail Failure.BadPath } }
+    while name.len < 300 { buffer.push(mut name, 97) catch |_e| { fail Failure.BadPath } }
     return opened(anywhere, name)
 }
 

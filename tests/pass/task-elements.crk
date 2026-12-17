@@ -15,7 +15,7 @@ fn mark(cell: mut Cell, step: i64) {
 fn work(host: ref Host) -> Error!void {
     mut heap = system_allocator()
     mut sums = [2]i64 { 0, 0 }
-    mut more = try buffer_fill(mut heap, 4, 0 as i64)
+    mut more = try buffer.fill(mut heap, 4, 0 as i64)
     mut cells = [2]Cell { Cell { sum: 0, rounds: 0 }, Cell { sum: 5, rounds: 0 } }
     mut grid = [2][2]i64 { [2]i64 { 0, 0 }, [2]i64 { 0, 0 } }
     try task_scope tasks = task.scope(task.parallel(host), task.Policy.join_all) {

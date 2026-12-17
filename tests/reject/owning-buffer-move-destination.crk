@@ -9,7 +9,7 @@ fn replace(table: Table) -> mem.Error!Item {
 }
 fn main() -> mem.Error!void {
     mut heap = system_allocator()
-    mut table = Table {rows: try buffer_reserve(Item, mut heap, 1)}
-    try buffer_push(mut table.rows, try replace(move table))
+    mut table = Table {rows: try buffer.reserve(Item, mut heap, 1)}
+    try buffer.push(mut table.rows, try replace(move table))
     return
 }

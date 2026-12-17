@@ -16,11 +16,11 @@ class AllocatorTests(unittest.TestCase):
     execute=helpers.ArenaDomainTests.execute
 
     def test_one_forwarded_helper_accepts_three_providers(self):
-        extra='''fn storage(comptime T:Type,p:mut Allocator,n:usize)->Error!Buffer(T) {return try buffer_reserve(T,mut p,n)}
+        extra='''fn storage(comptime T:Type,p:mut Allocator,n:usize)->Error!Buffer(T) {return try buffer.reserve(T,mut p,n)}
         fn use(p:mut Allocator)->Error!i32 {
-            mut b=try storage(u8,mut p,0) assert_eq(buffer_capacity(b),0)
-            try buffer_grow(mut b,1) try buffer_push(mut b,43 as u8)
-            return (try buffer_pop(mut b)) as i32
+            mut b=try storage(u8,mut p,0) assert_eq(buffer.capacity(b),0)
+            try buffer.grow(mut b,1) try buffer.push(mut b,43 as u8)
+            return (try buffer.pop(mut b)) as i32
         }'''
         self.compare(probe(f'''
             mut heap=system_allocator() assert_eq(live_allocations(),0)
@@ -35,23 +35,23 @@ class AllocatorTests(unittest.TestCase):
         # filled's binding lives in its caller's result: a push failure must
         # still release it, and a success must survive the return.
         extra='''fn filled(p:mut Allocator,n:usize,more:usize)->Error!Buffer(u8) {
-            mut b=try buffer_reserve(u8,mut p,n)
+            mut b=try buffer.reserve(u8,mut p,n)
             mut i:usize=0
             while i<n+more {
-                try buffer_push(mut b,(i+5) as u8)
+                try buffer.push(mut b,(i+5) as u8)
                 i+=1
             }
             return move b
         }
         fn full(p:mut Allocator)->Error!i32 {
             mut b=try filled(mut p,3,0) assert_eq(b.len,3)
-            return (try buffer_pop(mut b)) as i32
+            return (try buffer.pop(mut b)) as i32
         }
         fn overflow(p:mut Allocator)->Error!i32 {
             // Two bytes and their header take 32, so the third has no room.
             mut heap = system_allocator()
             mut tight=try arena(mut heap, 48)
-            let b=filled(mut tight,2,1) catch try buffer_reserve(u8,mut tight,0)
+            let b=filled(mut tight,2,1) catch try buffer.reserve(u8,mut tight,0)
             return b.len as i32
         }'''
         self.compare(probe('''
@@ -66,26 +66,26 @@ class AllocatorTests(unittest.TestCase):
             let b=try bytebuf_with_capacity(mut p,0) return bytebuf_into_bytes(move b)
         }
         fn change(other:mut Allocator,b:mut Buffer(u8))->Error!void {
-            let temporary=try buffer_reserve(u8,mut other,0)
-            assert_eq(buffer_capacity(temporary),0) try buffer_grow(mut b,1) return
+            let temporary=try buffer.reserve(u8,mut other,0)
+            assert_eq(buffer.capacity(temporary),0) try buffer.grow(mut b,1) return
         }'''
         self.compare(probe('''
             mut heap=system_allocator() let ordinary=try empty(mut heap) assert_eq(ordinary.len,0)
             assert_eq(live_allocations(),0) mut first=try arena(mut heap,128) mut second=try arena(mut heap,128)
             mut b=try empty(mut first) assert_eq(arena_remaining(mut first),112)
-            try change(mut second,mut b) assert_eq(buffer_capacity(b),1)
+            try change(mut second,mut b) assert_eq(buffer.capacity(b),1)
             assert_eq(arena_remaining(mut first),80) assert_eq(arena_remaining(mut second),112)
             return 17''',extra),17)
 
     def test_recursive_forwarding_and_system_owner_escape(self):
         extra='''fn left(p:mut Allocator,n:i32)->Error!Buffer(u8) {
-            if n==0 {return try buffer_reserve(u8,mut p,1)} return right(mut p,n-1)
+            if n==0 {return try buffer.reserve(u8,mut p,1)} return right(mut p,n-1)
         }
         fn right(p:mut Allocator,n:i32)->Error!Buffer(u8) {return left(mut p,n)}
         fn owned()->Error!Buffer(u8) {mut heap=system_allocator() return left(mut heap,3)}'''
-        source=probe('''let value=try owned() assert_eq(buffer_capacity(value),1)
+        source=probe('''let value=try owned() assert_eq(buffer.capacity(value),1)
             mut heap=system_allocator() mut a=try arena(mut heap,128) let rooted=try left(mut a,3)
-            assert_eq(buffer_capacity(rooted),1) assert_eq(arena_remaining(mut a),96) return 23''',extra)
+            assert_eq(buffer.capacity(rooted),1) assert_eq(arena_remaining(mut a),96) return 23''',extra)
         self.compare(source,23)
         ir=self.compile(source)
         self.assertIn({'kind':'allocator','index':0},ir.functions['left'].attrs['allocator_effects']['allocates_from'])
@@ -101,18 +101,18 @@ class AllocatorTests(unittest.TestCase):
             'fn bad(){mut a=system_allocator() let n=a as u64}',
             'fn bad(){mut p:Allocator=system_allocator()}',
             'fn noop(p:mut Allocator){} fn bad(){mut a=system_allocator() defer noop(mut a)}',
-            'import "base:mem"\nerror Error { include mem.ArenaError, include mem.Error }\nfn alloc(p:mut Allocator)->Error!Buffer(u8){return try buffer_reserve(u8,mut p,1)} '
+            'import "base:mem"\nerror Error { include mem.ArenaError, include mem.Error }\nfn alloc(p:mut Allocator)->Error!Buffer(u8){return try buffer.reserve(u8,mut p,1)} '
             'fn leak()->Error!Buffer(u8){ mut heap = system_allocator() mut a=try arena(mut heap, 64) return alloc(mut a)}',
-            'import "base:mem"\nerror Error { include mem.ArenaError, include mem.Error }\nfn alloc(p:mut Allocator)->Error!Buffer(u8){return try buffer_reserve(u8,mut p,1)} '
+            'import "base:mem"\nerror Error { include mem.ArenaError, include mem.Error }\nfn alloc(p:mut Allocator)->Error!Buffer(u8){return try buffer.reserve(u8,mut p,1)} '
             'fn bad()->Error!void { mut heap = system_allocator() mut a=try arena(mut heap, 64) let b=try alloc(mut a) arena_reset(mut a) print(b.len) return}',
         ]
         for source in sources:
             with self.subTest(source=source[:90]): self.reject(source,('E172','E103','E130','E122'))
 
     def test_fixed_only_authority_freestanding_and_system_rejection(self):
-        extra='fn allocate(p:mut Allocator)->Error!Buffer(u8) {return try buffer_reserve(u8,mut p,1)}'
+        extra='fn allocate(p:mut Allocator)->Error!Buffer(u8) {return try buffer.reserve(u8,mut p,1)}'
         source=probe(f'''mut raw={backing(64)} mut a=try arena_from_slice(mut raw)
-            let b=try allocate(mut a) assert_eq(buffer_capacity(b),1)
+            let b=try allocate(mut a) assert_eq(buffer.capacity(b),1)
             assert_eq(arena_remaining(mut a),32)
             {canaries(64,32)} return 29''',extra)
         ir=self.compile(source)
@@ -132,7 +132,7 @@ class AllocatorTests(unittest.TestCase):
         extra='''import "core:owned_list"
         import "core:map"
         fn child(p:mut Allocator)->Error!Buffer(u8) {
-            mut b=try buffer_reserve(u8,mut p,1) try buffer_push(mut b,7 as u8) return move b
+            mut b=try buffer.reserve(u8,mut p,1) try buffer.push(mut b,7 as u8) return move b
         }
         '''
         for container in ('list','map'):
@@ -173,12 +173,12 @@ class AllocatorTests(unittest.TestCase):
             mut raw={backing(512)} mut fixed=try arena_from_slice(mut raw)
             mut m=try map.new(Buffer(u8),mut fixed,1)
             mut full=[4]u8{{97,99,100,101}}
-            for i in 0..4 {{try map.add(Buffer(u8),mut m,full[i..i+1],try buffer_fill(mut heap, 1,7 as u8))}}
-            let filler=try buffer_reserve(u8,mut fixed,160)
-            assert_eq(buffer_capacity(filler),160)
+            for i in 0..4 {{try map.add(Buffer(u8),mut m,full[i..i+1],try buffer.fill(mut heap, 1,7 as u8))}}
+            let filler=try buffer.reserve(u8,mut fixed,160)
+            assert_eq(buffer.capacity(filler),160)
             assert_eq(arena_remaining(mut fixed),16)
             let before=live_allocations()
-            let offered=try buffer_fill(mut heap, 1,9 as u8)
+            let offered=try buffer.fill(mut heap, 1,9 as u8)
             assert(insert(mut fixed,mut m,move offered)==oom())
             assert_eq(live_allocations(),before)
             assert_eq(map.len(Buffer(u8),m),4)
@@ -236,7 +236,7 @@ class AllocatorTests(unittest.TestCase):
                     mut m=try map.new(i32,mut a,4)
                     try fill(mut m,"aaaabbbbccccdddd")
                     let rest=arena_remaining(mut a)-16
-                    let filler=try buffer_reserve(u8,mut a,rest)
+                    let filler=try buffer.reserve(u8,mut a,rest)
                     assert_eq(arena_remaining(mut a),0)
                     try refused(mut m)
                     return 71''',self.FULL_KEYS,errors=', include map.Error'),71)
@@ -244,13 +244,13 @@ class AllocatorTests(unittest.TestCase):
     def test_refused_key_growth_reuses_removed_bytes_at_the_memory_limit(self):
         ir=self.compile(probe('''
             mut heap=system_allocator()
-            mut hogs=try buffer_reserve(Hog, mut heap,4096)
+            mut hogs=try buffer.reserve(Hog, mut heap,4096)
             mut m=try map.new(i32,mut heap,4)
             try fill(mut m,"aaaabbbbccccdddd")
             for size in [2]usize {1024,16} {
                 while hogs.len<4096 {
-                    let bytes=buffer_reserve(u8, mut heap,size) catch break
-                    buffer_push(mut hogs,Hog {bytes:move bytes}) catch break
+                    let bytes=buffer.reserve(u8, mut heap,size) catch break
+                    buffer.push(mut hogs,Hog {bytes:move bytes}) catch break
                 }
             }
             try refused(mut m)
@@ -268,7 +268,7 @@ class AllocatorTests(unittest.TestCase):
         self.reject('''import "core:owned_list"
             import "base:mem"
             error Error { include mem.Error, include mem.ArenaError }
-            fn child(p:mut Allocator)->Error!Buffer(u8) {return try buffer_reserve(u8,mut p,1)}
+            fn child(p:mut Allocator)->Error!Buffer(u8) {return try buffer.reserve(u8,mut p,1)}
             fn bad()->Error!void {mut heap=system_allocator()
                 mut list=try owned_list.with_capacity(Buffer(u8),mut heap,1)
                 mut a=try arena(mut heap, 64) try owned_list.push(Buffer(u8),mut list,try child(mut a))
