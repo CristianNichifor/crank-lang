@@ -1864,7 +1864,7 @@ class CBackend(NativeBoundsFacts):
         count = literal_count(args, bits)
         if count is None and name in INT_COUNT_INTRINSICS:
             count = self.temporary(Ty(f"u{bits}"), b)
-            self.line(f"if ({count} >= {bits}) {self.trap('R005', f'Shift amount must be in 0..{bits - 1}')};")
+            self.line(f"if ({count} >= {bits}) {self.trap('R007', f'Shift amount must be in 0..{bits - 1}')};")
         if name == "int.wrapping_shift_left":
             return self.temporary(ty, f"({ctype})(({unsigned}){a} << {count})")
         if name in {"int.rotate_left", "int.rotate_right"}:
@@ -3123,7 +3123,7 @@ class CBackend(NativeBoundsFacts):
                 bounds = checks[CheckKind.SHIFT_COUNT].bounds
                 # An unsigned count needs no lower check (-Wtype-limits).
                 low_check = f"b < {bounds.lower} || " if plan.result.signed or bounds.lower > 0 else ""
-                body = f"if ({low_check}b >= {bounds.upper}) {{ {trap('R005', f'Shift amount must be in 0..{bounds.upper - 1}')}; }} "
+                body = f"if ({low_check}b >= {bounds.upper}) {{ {trap('R007', f'Shift amount must be in 0..{bounds.upper - 1}')}; }} "
                 if CheckKind.OVERFLOW in checks:
                     high = self.numeric_literal((plan.result.bounds.upper - 1) // 2, Ty(ty))
                     bad = f"a > {high}"

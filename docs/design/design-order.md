@@ -274,8 +274,9 @@ Python source has no row here and falls in no "Assigned" cell above.
 | R002 | integer overflow, or non-finite float converted to an integer |
 | R003 | no runtime binding, or malformed borrowed-result reference (interpreter internal) |
 | R004 | index or range outside its backing storage |
-| R005 | division by zero, or shift amount out of range |
+| R005 | division by zero |
 | R006 | invalid enum payload access |
+| R007 | shift or rotate count outside the width of its type |
 | R010 | assertion failed |
 | R012 | a C caller passed a null pointer with a length other than 0 to a C export |
 | R013 | a C export was called during a foreign call of the same thread |

@@ -20,7 +20,7 @@ test "index past the end" traps index_out_of_bounds {
 
 test "index in range" { assert_equal(at(1), 2) }
 
-test "division by zero" traps invalid_operand { assert_equal(divide(0), 0) }
+test "division by zero" traps division_by_zero { assert_equal(divide(0), 0) }
 
 test "overflow" traps integer_overflow { assert_equal(half(1), 0) }
 
@@ -28,7 +28,7 @@ test "assertion" traps assertion_failed { assert(at(0) == 2) }
 
 test "stack overflow" traps stack_overflow { assert(deep(100000000) > 0) }
 
-test "host and trap" (host: Host) traps invalid_operand {
+test "host and trap" (host: Host) traps division_by_zero {
     with IO = stdio(host) { assert_equal(divide(0), 0) }
 }
 

@@ -931,7 +931,7 @@ class FunctionEmitter:
         return wasm_numeric.with_reports(body, [self.backend.trap(node, *failure) for failure in failures])
 
     def shift_count_trap(self, node, bits):
-        return self.backend.trap(node, "R005", f"Shift amount must be in 0..{bits - 1}")
+        return self.backend.trap(node, "R007", f"Shift amount must be in 0..{bits - 1}")
 
     def numeric(self, category, args, node, operands=None):
         """Code leaving the checked result on the stack.

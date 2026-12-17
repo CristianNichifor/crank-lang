@@ -76,7 +76,7 @@ def failures(category, *args):
     if category == "sqrt":
         return [("R005", "sqrt requires a nonnegative argument")]
     if category == "arithmetic" and args[0] in {"<<", ">>"}:
-        return [("R005", f"Shift amount must be in 0..{numeric_type(args[1]).bits - 1}"), overflow]
+        return [("R007", f"Shift amount must be in 0..{numeric_type(args[1]).bits - 1}"), overflow]
     if category == "arithmetic" and args[0] in {"/", "%"}:
         return [("R005", "Division by zero"), overflow]
     return [overflow]

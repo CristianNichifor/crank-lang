@@ -21,8 +21,9 @@ BUFFER_OPERATIONS = ("append", "capacity", "extend", "fill", "grow", "pop", "pus
 TRAP_NAMES = {
     "R002": "integer_overflow",
     "R004": "index_out_of_bounds",
-    "R005": "invalid_operand",
+    "R005": "division_by_zero",
     "R006": "wrong_variant",
+    "R007": "invalid_shift",
     "R010": "assertion_failed",
     "R011": "stack_overflow",
     "R030": "invalid_pointer",
