@@ -1,4 +1,3 @@
-trait Equal { fn equal(self: ref Self, other: ref Self) -> bool }
 type Point { x: i32, y: i32 }
 type Line { a: Point, b: Point, name: str }
 enum Shape { Dot, Square(i32), Rect { w: i32, h: i32 }, At(Point) }

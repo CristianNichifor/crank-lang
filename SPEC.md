@@ -3649,6 +3649,10 @@ A function bounded by `where T: Iterable` may name the trait's associated types 
 `T.Item`; each instance binds them from the impl for its `T`. A name the bounds
 do not declare is E392. See docs/reference/iteration.md.
 
+`Equal` (`base:equal`, `trait Equal { fn equal(self: ref Self, other: ref Self) -> bool }`)
+needs no import: like `Host` and `stdio`, every module outside `core` sees it
+unless it declares or imports its own `Equal`.
+
 Impls from fields: `impl Equal for Point from fields` makes the compiler write
 `equal(self: ref Point, other: ref Point) -> bool` for a non-generic record or
 enum declared in the same module. A record compares every field in declaration

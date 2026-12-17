@@ -1,5 +1,4 @@
 // expect: E237
-trait Equal { fn equal(self: ref Self, other: ref Self) -> bool }
 type Inner { n: i32 }
 type Outer { inner: Inner, count: i32 }
 impl Equal for Outer from fields
