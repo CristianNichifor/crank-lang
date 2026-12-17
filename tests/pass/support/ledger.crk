@@ -60,3 +60,4 @@ test "private fields are visible to tests in their defining module" {
     assert_equal(s.serial, 4)
     print(s)
 }
+impl Equal for Stamp from fields

@@ -189,3 +189,4 @@ test "indexed transfers preserve the prefix and release returned owners" {
     assert_equal(probe(), 17)
     assert_equal(probe(), 17)
 }
+impl Equal for Choice from fields

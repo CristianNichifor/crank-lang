@@ -1,0 +1,5 @@
+// expect: E220
+trait Area { fn area(self: ref Self) -> i32 }
+type Square { side: i32 }
+impl Area for Square from fields
+fn main() {}

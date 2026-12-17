@@ -2656,6 +2656,24 @@ class Checker(ViewTypes):
             if operation and operation.group(1) == "compare_exchange" and p.value == "failure": invalid = {"release", "acquire_release"}
             if order in invalid:
                 self.fail("E763", f"MemoryOrder.{order} is not valid for {operation.group(1)}", arg)
+    def user_equality(self, ty, site):
+        """The Equal impl function == calls on a record or enum, or None for built-in equality."""
+        while ty.name == "ref": ty = ty.elem
+        declaration = self.records.get(ty.name) if ty.elem is None and not ty.args else None
+        # Instances of generic data (Option(i32)) keep structural == until from fields covers generics.
+        if ty.name in self.data.applications or ty.name.startswith("@"): return None
+        if declaration is None or declaration.attrs.get("error_enum") or declaration.attrs.get("variant_record"): return None
+        from crank_lang.frontend.traits import match_impl, source_name
+        for fn in getattr(self, "trait_methods", {}).get("equal", []):
+            trait = source_name(fn.attrs["trait_impl"][0]).replace("__", ".").rsplit(".", 1)[-1]
+            if trait == "Equal" and match_impl(self, fn, ty) is not None:
+                # A derived equal() is the built-in structural ==: keep it, operands need no place.
+                return None if fn.attrs.get("from_fields") else fn.value
+        if self.current is not None and self.current.attrs.get("trait_impl", ("", ""))[1] == "equal": return None
+        shown = source_name(ty.name)
+        self.fail("E223", f"{shown} does not implement Equal, so == cannot compare it",
+                  site, f"Add impl Equal for {shown} from fields, or write the impl by hand.")
+
     def exposes_private(self, ty):
         """The declaration whose private fields comparing or printing ty would reveal, else None."""
         seen, pending = set(), [ty]
@@ -4119,8 +4137,11 @@ class Checker(ViewTypes):
             return
         if n.attrs.get("owning_element_projection") and not owning_ok and not (readonly_slice and ty.name in {'array', 'buffer', 'slice'}) and not self.plain_value(ty):
             self.fail("E122", "Owning buffer elements expose only read-only scalar projections", n)
-        if n.attrs.get("borrowed_projection") and not (readonly_slice and ty.name in {"array", "buffer", "slice"}) and not (owning_ok and n.attrs.get("alias_mut")) and not (n.attrs.get("alias_mut") and not self.owns_value(ty)) and not self.plain_value(ty):
+        if n.attrs.get("borrowed_projection") and not (readonly_slice and ty.name in {"array", "buffer", "slice"}) and not (owning_ok and n.attrs.get("alias_mut")) and not (n.attrs.get("alias_mut") and not self.owns_value(ty)) and not self.plain_value(ty) and not self.derived_equal():
             self.fail("E122", "A borrowed aggregate requires a projection or a read-only view", n)
+    def derived_equal(self):
+        # The generated equal() of impl Equal from fields only reads both operands of its one ==.
+        return self.current is not None and bool(self.current.attrs.get("from_fields"))
     def read_through(self, n, ty, owning=False):
         if ty.name != 'ref': return ty
         if not owning and self.owns_value(ty.elem):
@@ -4468,6 +4489,12 @@ class Checker(ViewTypes):
                 def holds_bytes(ty): return ty.name in {"array", "slice", "buffer"} and ty.elem == _BYTE_VIEW.elem
                 if at == STRING and holds_bytes(bt) and _string_literal(a): at = self.literal_view(a)
                 elif bt == STRING and holds_bytes(at) and _string_literal(b): bt = self.literal_view(b)
+            if n.value in {"==", "!="} and (equal := self.user_equality(at, n)) is not None:
+                # One equality: == on a record or enum is Equal.equal, != its negation.
+                call = Node("call", n.token, children=[Node("name", n.token, equal), a, b])
+                if n.value == "==": n.kind, n.value, n.children, n.attrs = "call", None, call.children, {}
+                else: n.children, n.value = [call, Node("literal", n.token, False)], "=="
+                return self.expr(n)
             if n.value in {"==", "!="} and at.name in {"array","slice","buffer"} and bt.name in {"array","slice","buffer"}:
                 self.expect_type(at.elem, bt.elem, b)
                 return BOOL
@@ -5808,9 +5835,10 @@ def compile_source(source):
             parser.diagnostics.append(Diagnostic("E003", "Source nesting exceeds the prototype limit", parser.t))
             program = Node("program", parser.tokens[0])
     diagnostics = list(parser.diagnostics)
-    if not diagnostics and (re.search(r"\b(?:Host|stdio)", source) or program.attrs.get("enums_read")
+    from crank_lang.frontend.modules import PRELUDE_NAMES
+    if not diagnostics and (re.search(rf"\b(?:{'|'.join(PRELUDE_NAMES)})", source) or program.attrs.get("enums_read")
                             or any(node.kind == "import" for node in program.children)):
-        # Imports, the prelude (Host, stdio) and the error enums of the builtins
+        # Imports, the prelude (Host, stdio, Equal) and the error enums of the builtins
         # need the module loader, which takes the source as an in-memory entry.
         from crank_lang.frontend.modules import ModuleLoader
         loader = ModuleLoader()
