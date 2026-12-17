@@ -1,0 +1,15 @@
+// expect: E304
+// The message names the field path to the pointer: Outer is not task.Givable: field inner.p.
+import "base:c"
+
+error Error { include task.Error }
+
+type Inner { p: Ptr(u8), n: i32 }
+type Outer { inner: Inner, m: i32 }
+fn len(o: Outer) -> i32 { return o.m }
+fn go(o: Outer) -> Error!void {
+    try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
+        let a = try spawn tasks, len(o)
+    }
+}
+fn main() { print(1) }

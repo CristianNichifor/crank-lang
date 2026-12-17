@@ -292,7 +292,7 @@ class ModuleUnit(ModuleLoader):
         return {owner[name].constant_names.get(name, name) for name in found if name in owner}
 
     def _shipped(self, trait):
-        return trait in self.trait_table and (trait_module(self.trait_table[trait]) is not None or source_name(trait) == "Shareable")  # task_loans.py
+        return trait in self.trait_table and trait_module(self.trait_table[trait]) is not None
 
     def check(self, program, **options):
         # Only what has facts stands without a body.

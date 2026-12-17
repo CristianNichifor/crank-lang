@@ -695,5 +695,60 @@ export fn fan(executor: task.Executor, base: i64) -> Error!i64 {
         self.assertEqual(run(sys.executable, "-c", probe, FIXTURE).stdout.splitlines()[-1], "True")
 
 
+
+class TaskPropertyTest(unittest.TestCase):
+    """task.Givable and task.Shareable (T-5 of docs/design/threads-and-task-io.md)."""
+    def test_derived_from_fields_on_four_backends(self):
+        done = uni("test", ROOT / "tests" / "pass" / "task-givable.crk", "--backend", "all")
+        self.assertEqual(done.stdout.count("1/1 tests passed"), 4, done.stdout)
+
+    def test_rejections_name_the_property_and_field(self):
+        reject = ROOT / "tests" / "reject"
+        expected = {"spawn-c-pointer-nested-field": "E304]: Outer is not task.Givable: field inner.p is a C pointer",
+                    "spawn-c-pointer-in-record": "E304]: Box is not task.Givable: field p is a C pointer",
+                    "spawn-c-pointer-in-enum": "E304]: Maybe is not task.Givable: variant Some is a C pointer",
+                    "spawn-c-function": "E304]: CFn(fn(i32) -> i32) is not task.Givable: it is a C function",
+                    "spawn-stream-in-record": "E172]: Cannot use log while task a has it: Log is not task.Shareable, "
+                                              "field out is Stream, which has a position",
+                    "spawn-stream-twice": "E172]: Cannot use out while task a has it: Stream is not task.Shareable, it has a position"}
+        for name, message in expected.items():
+            with self.subTest(name):
+                done = uni("check", reject / f"{name}.crk", check=False)
+                self.assertIn(message, done.stdout + done.stderr)
+
+    def test_bounds_and_hand_written_impls(self):
+        done = uni("test", ROOT / "tests" / "pass" / "task-property-bounds.crk", "--backend", "all")
+        self.assertEqual(done.stdout.count("1/1 tests passed"), 4, done.stdout)
+        reject = ROOT / "tests" / "reject"
+        expected = {"givable-bound": "E223]: Handle is not task.Givable: field p is a C pointer",
+                    "shareable-bound": "E223]: Log is not task.Shareable: field out is Stream, which has a position",
+                    "givable-hand-written": "E238]: task.Givable is derived by the compiler from the fields of Handle",
+                    "spawn-context-lent": "E304]: A context value is not task.Givable",
+                    "spawn-view-of-temporary": "E304]: This value is not task.Givable",
+                    "spawn-c-slice": "E304]: A slice from c.slice_from is not task.Givable"}
+        for name, message in expected.items():
+            with self.subTest(name):
+                done = uni("check", reject / f"{name}.crk", check=False)
+                self.assertIn(message, done.stdout + done.stderr)
+
+    def test_shipped_givable_impl_stops_the_pointer_search(self):
+        from crank_lang.frontend.c_interop import NON_NULL_POINTER_TYPES
+        from crank_lang.frontend.frontend import Node, Ty
+        from crank_lang.semantics.task_loans import TaskTypes
+        pointer = Ty(sorted(NON_NULL_POINTER_TYPES)[0], args=(Ty("u8"),))
+        field = Node("field", None, "p", [], {"type": pointer})
+        records = {"Handle": Node("type", None, "Handle", [field], {}), "Outer": Node("type", None, "Outer", [
+            Node("field", None, "inner", [], {"type": Ty("Handle")})], {})}
+        self.assertEqual(TaskTypes(records, {}).holds(Ty("Outer"), TaskTypes.pointer), pointer)
+        self.assertIsNone(TaskTypes(records, {}, givable={"Handle"}).holds(Ty("Outer"), TaskTypes.pointer))
+        records["Handle"].attrs["givable"] = True  # what mark_shareable sets for impl task.Givable in core: or base:
+        self.assertIsNone(TaskTypes(records, {}).holds(Ty("Outer"), TaskTypes.pointer))
+
+    def test_host_marks_its_shareable_tokens_in_base_task(self):
+        host = (ROOT / "core" / "host.crk").read_text()
+        self.assertIn("impl task.Shareable for DirectoryAccess {}", host)
+        self.assertNotIn("trait Shareable", host)
+
+
 if __name__ == "__main__":
     unittest.main()

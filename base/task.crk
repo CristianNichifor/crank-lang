@@ -1,0 +1,15 @@
+// base:task: what may cross into a task (docs/design/threads-and-task-io.md, T-5).
+// The compiler derives both from the fields of a type; a program does not
+// write impl for them. They are named here so that diagnostics and the
+// modules that ship with the compiler have one place to name them.
+module base.task
+
+// A value of the type may be moved or copied into a task: every type whose
+// fields all are, except C pointers, CFn, with context values and views of
+// temporaries.
+pub trait Givable {}
+
+// Several tasks may hold a ref to a value of the type at once and use every
+// operation that takes ref: plain data read through ref, atomic.AtomicCell(T),
+// and the host tokens that have no position.
+pub trait Shareable {}

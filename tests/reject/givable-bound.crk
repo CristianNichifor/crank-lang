@@ -1,0 +1,9 @@
+// expect: E223
+// A record that holds a C pointer does not meet a task.Givable bound.
+import "base:c"
+import "base:task"
+
+type Handle { p: Ptr(u8), n: i32 }
+fn give(comptime T: Type, value: ref T) -> i32 where T: task.Givable { return 1 }
+fn go(h: Handle) -> i32 { return give(h) }
+fn main() { print(1) }

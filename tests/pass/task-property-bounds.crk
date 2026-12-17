@@ -1,0 +1,30 @@
+// task.Givable and task.Shareable as generic bounds: met by every type whose fields meet them.
+import "base:task"
+import "base:atomic"
+
+error Error { include task.Error }
+
+type Point { x: i32, y: i32 }
+type Counter { hits: atomic.AtomicCell(i64), base: i32 }
+
+fn give(comptime T: Type, value: ref T) -> i32 where T: task.Givable { return 1 }
+fn share(comptime T: Type, value: ref T) -> i32 where T: task.Shareable + task.Givable { return 2 }
+fn double(x: i32) -> i32 { return x * 2 }
+
+fn spawned() -> Error!i32 {
+    mut sum = 0
+    try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
+        let a = try spawn tasks, double(4)
+        sum = try task.join(move a)
+    }
+    return sum
+}
+
+test "bounds hold from the fields" {
+    let point = Point { x: 1, y: 2 }
+    let counter = Counter { hits: atomic.cell(i64, 0), base: 3 }
+    let seven: i32 = 7
+    assert_equal(give(point) + share(point) + share(counter) + give(seven) + try spawned(), 14)
+}
+
+fn main() { print(1) }
