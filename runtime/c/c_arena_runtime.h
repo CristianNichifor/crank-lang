@@ -149,9 +149,16 @@ static __attribute__((unused)) void *uni_allocate(uni_u64 bytes) {
     return block+1;
 }
 #endif
-static __attribute__((unused)) void uni_release(void *pointer) {
-    if (!pointer) return;
-    uni_domain_block *block=((uni_domain_block *)pointer)-1;
+/* A native build inlines the arena path into the caller; a heap block, a
+   released block or a refused token goes to uni_release_block, which checks
+   the state again. Inlined callers cost Clang Wasm more than they save, so
+   there uni_release is this one function. */
+#ifdef __wasm__
+#define UNI_RELEASE_BLOCK static __attribute__((unused))
+#else
+#define UNI_RELEASE_BLOCK static __attribute__((noinline, unused))
+#endif
+UNI_RELEASE_BLOCK void uni_release_block(uni_domain_block *block) {
     UNI_ARENA_CHECK(block->state&1, return);
     uni_u32 token=block->state>>1;
     if (token) {
@@ -173,6 +180,26 @@ static __attribute__((unused)) void uni_release(void *pointer) {
 #endif
 #endif
 }
+#ifdef __wasm__
+static __attribute__((unused)) void uni_release(void *pointer) {
+    if (pointer) uni_release_block(((uni_domain_block *)pointer)-1);
+}
+#else
+static inline __attribute__((unused)) void uni_release(void *pointer) {
+    if (!pointer) return;
+    uni_domain_block *block=((uni_domain_block *)pointer)-1;
+    uni_u32 state=block->state;
+    if (!(state&1) && state>1) {
+        uni_arena_slot *slot=uni_arena_lookup(state>>1);
+        if (slot && slot->live) {
+            --slot->live; block->state=state|1; UNI_COUNT_DOWN(uni_live_allocations);
+            UNI_ALLOC_PROFILE_RELEASE(1,block->size);
+            return;
+        }
+    }
+    uni_release_block(block);
+}
+#endif
 #if !defined(UNI_REGION_ONLY) && !defined(__wasm__) && !defined(UNI_MEMORY_LIMIT) && !defined(UNI_ALLOC_PROFILE)
 /* Of a block from uni_allocate, never one of an arena; a null pointer allocates.
    It charges no limit and no profile, so those builds do not have it. */
