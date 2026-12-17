@@ -46,6 +46,11 @@ fn all_ascii(bytes: []u8) -> bool {
 /// ```
 export fn validate(bytes: []u8) -> Error!void {
     if all_ascii(bytes) { return }
+    try validate_mixed(bytes)
+}
+
+// The decoding walk, out of line so that callers can inline the ASCII test.
+fn validate_mixed(bytes: []u8) -> Error!void {
     mut index: usize = 0
     while index < bytes.len {
         let lead = bytes[index]
