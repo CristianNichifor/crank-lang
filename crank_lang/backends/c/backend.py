@@ -111,7 +111,7 @@ C_IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 ENLARGE_C = """
 static __attribute__((unused, noinline, cold)) int uni_enlarge(void *buffer, uni_u64 needed, uni_u64 width) {
     struct { void *data; uni_u64 len, capacity; } now;
-    memcpy(&now, buffer, sizeof now);
+    __builtin_memcpy(&now, buffer, sizeof now);
     uni_u64 limit = UNI_ALLOCATION_LIMIT / width, wider = now.capacity <= limit / 2 ? now.capacity * 2 : limit;
     if (needed > limit) return 0;
     void *fresh = wider > needed ? ALLOCATE(wider * width) : 0;
@@ -127,11 +127,11 @@ static __attribute__((unused, noinline, cold)) int uni_enlarge(void *buffer, uni
     }
     for (; at < bytes; ++at) ((unsigned char *)fresh)[at] = ((const unsigned char *)now.data)[at];
 #else
-    if (now.len) memcpy(fresh, now.data, now.len * width);
+    if (now.len) __builtin_memcpy(fresh, now.data, now.len * width);
 #endif
     uni_release(now.data);
     now.data = fresh; now.capacity = wider;
-    memcpy(buffer, &now, sizeof now);
+    __builtin_memcpy(buffer, &now, sizeof now);
     return 1;
 }
 """

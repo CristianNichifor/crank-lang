@@ -151,12 +151,10 @@ def count_edits(source, runtime, loop, key):
                          "input growth byte copy", runtime)
     growth = literal(source, "#if defined(__wasm__) || defined(UNI_MEMORY_LIMIT) || defined(UNI_ALLOC_PROFILE)\n"
                      "static __attribute__((unused)) uni_u8 *uni_grow_input(", "input growth by a copy", runtime)
-    # uni_enlarge loads and stores its buffer header with memcpy; only its relocation copies data.
-    copies = [copy for copy in matches(source, r"\bmemcpy(?=\()", 7, "explicit generated memcpy calls",
-                                       (runtime[1], len(source)))
-              if not source[copy.start():source.index("\n", copy.start())].endswith(", sizeof now);")]
-    if len(copies) != 5:
-        raise ValueError(f"uni_enlarge header copies: expected 2 of 7 memcpy calls, found {7 - len(copies)}")
+    copies = matches(source, r"\bmemcpy(?=\()", 4, "explicit generated memcpy calls",
+                     (runtime[1], len(source)))
+    # uni_enlarge relocates the elements of a full buffer; its header moves copy no elements.
+    relocation = literal(source, "if (now.len) __builtin_memcpy(", "buffer growth relocation", (runtime[1], len(source)))
     visit_at = line_after(source, source.index("{", loop.start(), loop.end()))
     guard, malloc_source = allocate[0].split("\n", 1)
     return [
@@ -175,6 +173,7 @@ def count_edits(source, runtime, loop, key):
         (visit_at, visit_at, loop["indent"] + "    ++config_profile_prior_entry_visits;\n"),
         add_before(source, key, "++config_profile_key_comparisons;"),
         *((copy.start(), copy.end(), "config_profile_memcpy") for copy in copies),
+        (relocation.start(), relocation.end(), "if (now.len) config_profile_memcpy("),
     ]
 
 
