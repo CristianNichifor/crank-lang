@@ -153,10 +153,10 @@ def count_edits(source, runtime, loop, key):
                      "static __attribute__((unused)) uni_u8 *uni_grow_input(", "input growth by a copy", runtime)
     # Each copy_bytes site emits a wasm memcpy and a native long-run memcpy; the other
     # copies are explicit memcpy calls.
-    copies = matches(source, r"\bmemcpy(?=\()", 6, "explicit generated memcpy calls",
+    copies = matches(source, r"\bmemcpy(?=\()", 9, "explicit generated memcpy calls",
                      (runtime[1], len(source)))
     # A short run is copied inline; route it through the counter too so requested bytes stay complete.
-    short_runs = matches(source, r"if \(uni_cn > 16\) (?=memcpy\()", 2, "short run copy guards",
+    short_runs = matches(source, r"if \(uni_cn > 16\) (?=memcpy\()", 3, "short run copy guards",
                          (runtime[1], len(source)))
     # uni_enlarge relocates the elements of a full buffer; its header moves copy no elements.
     relocation = literal(source, "if (now.len) __builtin_memcpy(", "buffer growth relocation", (runtime[1], len(source)))

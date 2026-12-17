@@ -720,7 +720,7 @@ class Origins:
                 continue
             parameter = function.attrs["params"][index] if function else None
             mutable = (parameter is not None and parameter.attrs["mutable"]) or (
-                name in BUFFER_MUTATION_INTRINSICS | BYTE_BUILDER_MUTATION_INTRINSICS | (ARENA_INTRINSICS - {"arena", "arena_from_address"}) | (ALLOCATOR_INTRINSICS - {"system_allocator"}) | {"byte_builder_with_capacity_in", "bytes_move", "store_little_endian"} and index == 0
+                name in BUFFER_MUTATION_INTRINSICS | BYTE_BUILDER_MUTATION_INTRINSICS | (ARENA_INTRINSICS - {"arena", "arena_from_address"}) | (ALLOCATOR_INTRINSICS - {"system_allocator"}) | {"byte_builder.with_capacity_in", "bytes_move", "store_little_endian"} and index == 0
             )
             actual = argument.children[0] if mutable else argument
             span = argument.attrs.get("subslice_span")

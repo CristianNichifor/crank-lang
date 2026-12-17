@@ -625,7 +625,7 @@ class ArenaProvenance:
             if name != "native_allocator":
                 for arg in args: self.expr(arg)
             return Value()
-        if name == 'byte_builder_with_capacity_in':
+        if name == 'byte_builder.with_capacity_in':
             target = args[0].children[0]
             if self.enforce and target.kind != 'name':
                 fail(node, 'Arena allocation requires a direct local or parameter name')
@@ -721,13 +721,13 @@ class ArenaProvenance:
             return Value(self.substitute_pv(summary.returned, actuals), backing)
         # Intrinsic summaries. These calls never store owning arguments into
         # unknown destinations; constructors allocate in the default domain.
-        if name in {'buffer', 'buffer.reserve', 'slab_reserve', 'buffer.fill', 'clone', 'read_stdin', 'byte_builder_with_capacity'}:
+        if name in {'buffer', 'buffer.reserve', 'slab_reserve', 'buffer.fill', 'clone', 'read_stdin', 'byte_builder.with_capacity'}:
             self.found.allocates_from |= frozenset({Atom('system', 0)})
         values = [self.expr(arg) for arg in expression_children(node)]
-        if name in {'byte_builder_reserve', 'byte_builder_append_slice'}:
+        if name in {'byte_builder.reserve', 'byte_builder.append_slice'}:
             self.found.allocates_from |= frozenset(values[0].pv.get(SLAB, ())) or frozenset({Atom('system', 0)})
         if name == 'view': return Value(prefix(project(values[0].pv, ELEMENT), ELEMENT), values[0].backing | self.address(args[0]))
-        if name == 'byte_builder_into_bytes': return Value({SLAB: values[0].pv.get(SLAB, frozenset())})
+        if name == 'byte_builder.into_bytes': return Value({SLAB: values[0].pv.get(SLAB, frozenset())})
         if name == 'closure_env_address':
             # The word points into the buffer's storage: keep its slab and
             # the buffer's own backing so a reset still sees it live.
@@ -1229,7 +1229,7 @@ class TaskAllocators:
     @staticmethod
     def changes(call):
         return call.children[0].value in (BUFFER_MUTATION_INTRINSICS | BYTE_BUILDER_MUTATION_INTRINSICS | ARENA_INTRINSICS | ALLOCATOR_INTRINSICS
-                                          | {'byte_builder_with_capacity_in', 'slab_push', 'slab_reserve', 'slab_clear'})
+                                          | {'byte_builder.with_capacity_in', 'slab_push', 'slab_reserve', 'slab_clear'})
 
     def behind(self, binding):
         """The arenas that may hold the value of a local or a parameter."""

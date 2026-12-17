@@ -173,10 +173,10 @@ fn count() using Counter {
 
 fn bytes() -> Error!void {
     mut heap = system_allocator()
-    mut b = try byte_builder_with_capacity(mut heap, 2)
-    try byte_builder_append_slice(mut b, "ab")
-    try byte_builder_reserve(mut b, byte_builder_len(b) + 4)
-    assert(byte_builder_capacity(b) >= 6)
+    mut b = try byte_builder.with_capacity(mut heap, 2)
+    try byte_builder.append_slice(mut b, "ab")
+    try byte_builder.reserve(mut b, byte_builder.len(b) + 4)
+    assert(byte_builder.capacity(b) >= 6)
 }
 
 fn add_task(total: mut i64, n: i64) -> Error!i64 {

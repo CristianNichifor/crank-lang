@@ -27,7 +27,7 @@ ROWS = '''type Table {rows:Buffer(i32), names:Buffer(Buffer(u8)), text:ByteBuild
 fn table(p:mut Allocator)->mem.Error!Table {
     mut names=try buffer.reserve(Buffer(u8),mut p,1) let one=try buffer(u8,mut p,0)
     buffer.push(mut names,move one) catch { fail(mem.Error.OutOfMemory) }
-    return Table{rows:try buffer.fill(mut p,2,20), names:move names, text:try byte_builder_with_capacity(mut p,4)}
+    return Table{rows:try buffer.fill(mut p,2,20), names:move names, text:try byte_builder.with_capacity(mut p,4)}
 }
 '''
 
@@ -67,7 +67,7 @@ class AllocatorOf(unittest.TestCase):
                 self.compare(probe(body + 'assert_equal(total,96) return t.rows[1]+22', ROWS), 42)
 
     def test_an_empty_block_still_names_its_arena(self):
-        for make in ('buffer(u8,mut a,0)', 'buffer.reserve(u8,mut a,0)', 'byte_builder_with_capacity(mut a,0)'):
+        for make in ('buffer(u8,mut a,0)', 'buffer.reserve(u8,mut a,0)', 'byte_builder.with_capacity(mut a,0)'):
             with self.subTest(make=make):
                 self.compare(probe(REGION + f' mut none=try {make} mut space=allocator_of(mut none) '
                                    'let b=try buffer(u8,mut space,32) assert_equal(arena_remaining(mut a),960) return b.len as i32'), 32)

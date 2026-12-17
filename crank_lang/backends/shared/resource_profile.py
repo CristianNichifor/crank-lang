@@ -129,7 +129,7 @@ CHECKED_BASE_MODULES = {"base:views": "core/views.crk", "base:atomic": "base/ato
                 "base:iter": "base/iter.crk",
                 "base:mem": "core/mem.crk",
                 "base:pool": "core/pool.crk", "base:fixed_buffers": "core/fixed_buffers.crk"}
-_SYSTEM_STORAGE = {*ALLOCATOR_FORMS, "arena", "system_allocator", "native_allocator", "byte_builder_with_capacity", "live_allocations"}
+_SYSTEM_STORAGE = {*ALLOCATOR_FORMS, "arena", "system_allocator", "native_allocator", "byte_builder.with_capacity", "live_allocations"}
 
 
 def hosted_intrinsics():
@@ -362,7 +362,7 @@ def _prepare_fixed_regions(ir):
     allowed = _PURE_INTRINSICS | BUFFER_MUTATION_INTRINSICS | {
         "arena_from_slice", "arena_from_address", "arena_reserve", "arena_remaining", "arena_reset", "buffer.capacity", "live_allocations",
         "allocator_of", *ALLOCATOR_FORMS.values(), "allocator_byte_builder_with_capacity", "slab_push", "slab_clear", "id_index", "identity_token"}
-    allowed |= (BYTE_BUILDER_INTRINSICS - {"byte_builder_with_capacity"}) | set(ARENA_FORMS.values())
+    allowed |= (BYTE_BUILDER_INTRINSICS - {"byte_builder.with_capacity"}) | set(ARENA_FORMS.values())
     for name in pending:
         current = ir.functions[name]
         if name in roots:
@@ -387,7 +387,7 @@ def _prepare_fixed_regions(ir):
                         if parameter.attrs['type'] in {Ty('Arena'), Ty('Allocator')}: arena_source(argument, node)
                 elif callee not in allowed:
                     reject(node, f"hosted or unproven intrinsic {callee} is unavailable")
-                if callee in {'arena_reserve', 'arena_remaining', 'arena_reset', 'byte_builder_with_capacity_in', *ALLOCATOR_FORMS.values(), 'allocator_byte_builder_with_capacity', 'allocator_read_stdin', 'allocator_read_file', 'os.args', 'os.env'}: arena_source(arguments[0], node)
+                if callee in {'arena_reserve', 'arena_remaining', 'arena_reset', 'byte_builder.with_capacity_in', *ALLOCATOR_FORMS.values(), 'allocator_byte_builder_with_capacity', 'allocator_read_stdin', 'allocator_read_file', 'os.args', 'os.env'}: arena_source(arguments[0], node)
                 if callee == 'arena_from_slice':
                     operand = arguments[0]
                     if operand.kind != 'prefix' or operand.value != 'mut' or operand.children[0].kind != 'name':

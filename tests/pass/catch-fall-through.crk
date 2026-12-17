@@ -47,13 +47,13 @@ impl cleanup.MustConsume for File {}
 
 fn open(fd: i32) -> File {
     mut heap = system_allocator()
-    let data = byte_builder_with_capacity(mut heap, 8) catch return open(fd)
+    let data = byte_builder.with_capacity(mut heap, 8) catch return open(fd)
     return File { data: move data, fd }
 }
 
 fn close(file: File) -> i32 {
     let File {data: data, fd: fd} = move file
-    return fd + byte_builder_len(data) as i32
+    return fd + byte_builder.len(data) as i32
 }
 
 fn note(n: i32) { print(n) }

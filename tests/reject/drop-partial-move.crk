@@ -4,7 +4,7 @@ import "base:mem"
 
 type Handle { data: ByteBuilder, fd: i32 }
 impl cleanup.Cleanup for Handle { fn cleanup(self: mut Handle) { print(self.fd) } }
-fn main() -> mem.Error!void { mut heap = system_allocator() let h = Handle { data: try byte_builder_with_capacity(mut heap, 8), fd: 3 }
+fn main() -> mem.Error!void { mut heap = system_allocator() let h = Handle { data: try byte_builder.with_capacity(mut heap, 8), fd: 3 }
     let Handle {data: data, fd: fd} = move h
-    print(fd + byte_builder_len(data) as i32)
+    print(fd + byte_builder.len(data) as i32)
     return }

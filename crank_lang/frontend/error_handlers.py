@@ -368,8 +368,8 @@ def mapped_code(runs, code):
 BUILTIN_FAILURES = {
     **dict.fromkeys(("buffer", "buffer.fill", "buffer.reserve", "buffer.grow", "buffer.push", "buffer.append", "buffer.extend", "clone",
                      "arena_reserve", "slab_reserve", *ALLOCATOR_FORMS.values(),
-                     "byte_builder_with_capacity", "byte_builder_with_capacity_in", "allocator_byte_builder_with_capacity",
-                     "byte_builder_reserve", "byte_builder_append_slice"),
+                     "byte_builder.with_capacity", "byte_builder.with_capacity_in", "allocator_byte_builder_with_capacity",
+                     "byte_builder.reserve", "byte_builder.append_slice"),
                     ("core.mem", "Error", {"allocation failed": "OutOfMemory"})),
     "buffer.pop": ("core.mem", "PopError", {"buffer empty": "BufferEmpty"}),
     "slab_push": ("core.mem", "SlabError", {"slab full": "SlabFull"}),

@@ -53,7 +53,7 @@ Each owning slot is in exactly one state: **Uninit** (no value, no obligation), 
 | replace, extract, swap-remove | Not in slice 1. | next |
 | copyable element reserve, push, pop, grow | The same prefix rules apply with no destruction plan. Popping a copyable element copies it out. | slice 1 |
 | filled constructors (`buffer`, `buffer.fill`, `clone`, a read to the end) | Publish `capacity = len`. Zero length on the system heap publishes a null pointer with capacity 0; in an arena it owns a header. | slice 1 |
-| `byte_builder_into_bytes` | Zero-copy pointer handoff, with no shrink and no copy. The published capacity is `len`, as for every legacy constructor. Release is by pointer only, so the builder's larger physical block is still freed correctly. | slice 1 |
+| `byte_builder.into_bytes` | Zero-copy pointer handoff, with no shrink and no copy. The published capacity is `len`, as for every legacy constructor. Release is by pointer only, so the builder's larger physical block is still freed correctly. | slice 1 |
 
 ### Partial initialization and rollback
 
