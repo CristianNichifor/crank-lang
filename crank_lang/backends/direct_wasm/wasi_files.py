@@ -29,6 +29,8 @@ WASI_FILE_IMPORTS = {
     "file_read_at": {"fd_pread": (("i32", "i32", "i32", "i64", "i32"), "i32")},
     "file_close": {"fd_close": _OPENS["fd_close"]},
     "file_sync": {"fd_sync": (("i32",), "i32")},
+    "file_size": {"fd_filestat_get": _OPENS["fd_filestat_get"]},
+    "file_truncate": {"fd_filestat_set_size": (("i32", "i64"), "i32")},
 }
 # A program with one of these can change a directory.
 CHANGES = {"dir_create", "dir_change", "dir_rename"}
@@ -213,6 +215,18 @@ def install_wasi_files(backend, needed):
         functions["file_sync"] = define(1, 1, (
             local_get(0) + call(imports["fd_sync"]) + local_set(cause) + when(equal(cause, 8), answer(NO_SYNC))
             + i32(FAILED) + i32(0) + local_get(cause) + OP["select"]))
+    if "file_size" in needed:
+        # The size field of the filestat, at byte 32; any failure is FAILED.
+        index = functions["file_size"] = backend.module.declare_function(("i32",), "i64")
+        backend.module.define_function(index, (), (
+            local_get(0) + i32(base + _OPENED) + call(imports["fd_filestat_get"]) + OP["if"] + BLOCK_VOID
+            + const(FAILED, "i64") + OP["return"] + OP["end"]
+            + i32(base + _OPENED) + memory_op("i64.load", offset=32)))
+    if "file_truncate" in needed:
+        index = functions["file_truncate"] = backend.module.declare_function(("i32", "i64"), "i32")
+        backend.module.define_function(index, (), (
+            when(local_get(1) + const(0, "i64") + OP["i64.lt_s"], answer(FAILED))
+            + i32(FAILED) + i32(0) + local_get(0) + local_get(1) + call(imports["fd_filestat_set_size"]) + OP["select"]))
     return functions
 
 

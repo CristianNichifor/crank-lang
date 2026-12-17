@@ -22,6 +22,8 @@ IMPORTS = {
     "file_write": (("i32", "i32", "i32"), "i32"),
     "file_close": (("i32",), "i32"),
     "file_sync": (("i32",), "i32"),
+    "file_size": (("i32",), "i64"),
+    "file_truncate": (("i32", "i64"), "i32"),
     "dir_create": (("i32", "i32", "i32", "i32"), "i32"),
     "dir_change": (("i32", "i32", "i32", "i32"), "i32"),
     "dir_rename": (("i32", "i32", "i32", "i32", "i32"), "i32"),
@@ -40,6 +42,8 @@ FILE_IMPORTS = {
     "host_file_write": "file_write",
     "host_file_close": "file_close",
     "host_file_sync": "file_sync",
+    "host_file_size": "file_size",
+    "host_file_truncate": "file_truncate",
     "host_dir_create": "dir_create",
     "host_dir_change": "dir_change",
     "host_dir_rename": "dir_rename",
@@ -470,7 +474,7 @@ def emit_file(emitter, name, args):
         part, directory = emitter.capture(emitter.expr(args[1]), Ty("i32"))
         return code + part + path + local_get(directory) + request
     code, handle = emitter.capture(emitter.expr(args[0]), Ty("i32"))
-    if name in {"host_file_close", "host_file_sync"}:
+    if name in {"host_file_close", "host_file_sync", "host_file_size"}:
         return code + local_get(handle) + request
     if name in {"host_file_read", "host_dir_list"}:
         part, into = emit_into(emitter, args[1].children[0])
@@ -479,6 +483,9 @@ def emit_file(emitter, name, args):
         part, into = emit_into(emitter, args[1].children[0])
         where, at = emitter.capture(emitter.expr(args[2]), Ty("u64"))
         return code + part + where + local_get(handle) + into + local_get(at) + request
+    if name == "host_file_truncate":
+        where, size = emitter.capture(emitter.expr(args[1]), Ty("u64"))
+        return code + where + local_get(handle) + local_get(size) + request
     part, data = emit_bytes(emitter, args[1])
     last = b""
     if name in {"host_dir_open", "host_dir_open_file"}:

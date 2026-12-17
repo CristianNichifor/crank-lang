@@ -26,6 +26,10 @@ __attribute__((import_module("env"), import_name("file_close")))
 extern int uni_host_file_close(int);
 __attribute__((import_module("env"), import_name("file_sync")))
 extern int uni_host_file_sync(int);
+__attribute__((import_module("env"), import_name("file_size")))
+extern uni_i64 uni_host_file_size(int);
+__attribute__((import_module("env"), import_name("file_truncate")))
+extern int uni_host_file_truncate(int, uni_u64);
 #ifdef UNI_FILE_AT
 __attribute__((import_module("env"), import_name("file_read_at")))
 extern int uni_host_file_read_at(int, uni_u8 *, uni_u32, uni_u64);
@@ -42,6 +46,8 @@ static int uni_file_output(uni_i32 file, const uni_u8 *data, uni_u64 count) {
 }
 static int uni_file_close(uni_i32 file) { return uni_host_file_close(file); }
 static int uni_file_sync(uni_i32 file) { return uni_host_file_sync(file); }
+static uni_i64 uni_file_size(uni_i32 file) { return uni_host_file_size(file); }
+static int uni_file_truncate(uni_i32 file, uni_u64 size) { return uni_host_file_truncate(file,size); }
 #else
 #include <errno.h>
 #include <fcntl.h>
@@ -161,6 +167,27 @@ static int uni_file_sync(uni_i32 file) {
     int failed;
     do failed=uni_sys_sync(file); while (failed && errno==EINTR);
     return failed!=0;
+}
+/* The size in bytes of an open file, or -1. */
+static uni_i64 uni_file_size(uni_i32 file) {
+#ifdef _WIN32
+    struct _stat64 info;
+    return _fstat64(file,&info) ? -1 : (uni_i64)info.st_size;
+#else
+    struct stat info;
+    return fstat(file,&info) ? -1 : (uni_i64)info.st_size;
+#endif
+}
+/* Cut or grow an open file to size bytes: 0, or -1 on failure. */
+static int uni_file_truncate(uni_i32 file, uni_u64 size) {
+    if (size>>63) return -1;
+#ifdef _WIN32
+    return _chsize_s(file,(long long)size) ? -1 : 0;
+#else
+    int failed;
+    do failed=ftruncate(file,(off_t)size); while (failed && errno==EINTR);
+    return failed ? -1 : 0;
+#endif
 }
 #endif
 static int uni_file_read_some(uni_i32 file, uni_u8 *data, uni_u64 capacity) {

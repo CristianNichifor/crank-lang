@@ -1,0 +1,35 @@
+import "core:host" as core_host
+import "core:dir"
+import "core:fs"
+import "core:path"
+
+error Failure {
+    include fs.Error,
+    include path.Error,
+}
+
+// In the working directory: write a file, read its size, cut it and grow it
+// with fs.resize, then try to cut a file opened only for reading.
+fn main(host: core_host.Host) -> Failure!void {
+    mut space = system_allocator()
+    let root = ref host.files
+    let at = try path.parse(mut space, "meta.txt")
+    mut out = try dir.create(root, at)
+    defer fs.discard(move out)
+    try fs.write(mut out, view("hello world\n"))
+    print(try fs.size(out))
+    try fs.resize(mut out, 5)
+    print(try fs.size(out))
+    try fs.resize(mut out, 8)
+    print(try fs.size(out))
+    mut input = try dir.open_read(root, at)
+    defer fs.discard(move input)
+    print(try fs.size(input))
+    mut seen = [8]u8 { 1, 1, 1, 1, 1, 1, 1, 1 }
+    let got = try fs.read(mut input, mut seen)
+    print(got, seen[0], seen[4], seen[5], seen[7])
+    let cut = fs.resize(mut input, 0)
+    try dir.delete_file(root, at)
+    try cut
+    return
+}
