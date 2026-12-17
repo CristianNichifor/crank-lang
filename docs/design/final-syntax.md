@@ -46,7 +46,7 @@ type Counter { hits: i32 }
 
 fn bump(counter: mut Counter, by: i32) { counter.hits += by }
 fn hits(counter: ref Counter) -> i32 { return counter.hits }
-fn keep(items: mut Buffer(Counter), counter: Counter) -> memory.Error!void {
+fn keep(items: mut Buffer(Counter), counter: Counter) -> mem.Error!void {
     try buffer.push(mut items, move counter)
 }
 ```
@@ -185,7 +185,7 @@ let big = count_if(view(values), fn [copy limit](x) { return x > limit })
 ```crk
 import "base:mem"
 
-error Error { include memory.ArenaError, include memory.Error }
+error Error { include mem.ArenaError, include mem.Error }
 
 fn squares(space: mut Arena, n: u32) -> Error!Buffer(u32) {
     mut out = try buffer.reserve(u32, mut space, n as usize)
@@ -213,10 +213,10 @@ impl cleanup.Cleanup for Lock {
     fn cleanup(self: mut Self) { release(self.id) }
 }
 
-fn save(folder: ref DirectoryAccess, name: ref path.Path, data: []u8) -> file.Error!void {
-    mut output = try directory.create(ref folder, ref name)
-    defer file.discard(move output)          // FileAccess is MustConsume
-    try file.write(mut output, data)
+fn save(folder: ref DirectoryAccess, name: ref path.Path, data: []u8) -> fs.Error!void {
+    mut output = try dir.create(ref folder, ref name)
+    defer fs.discard(move output)          // FileAccess is MustConsume
+    try fs.write(mut output, data)
 }
 ```
 
