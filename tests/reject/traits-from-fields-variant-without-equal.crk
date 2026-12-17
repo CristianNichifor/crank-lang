@@ -1,0 +1,6 @@
+// expect: E237
+trait Equal { fn equal(self: ref Self, other: ref Self) -> bool }
+type Inner { n: i32 }
+enum Slot { Free, Held(Inner) }
+impl Equal for Slot from fields
+fn main() {}

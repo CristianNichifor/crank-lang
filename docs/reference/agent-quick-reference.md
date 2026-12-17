@@ -88,7 +88,9 @@ test "comptime arguments" {
 
 Bounds use `where`: `fn f(comptime T: Type, x: T) where T: Equal`. Traits are
 `trait Name { fn m(self: ref Self) -> R }` and `impl Name for Type { ... }`;
-dispatch is static.
+dispatch is static. `impl Equal for Point from fields` writes `equal()` for you:
+every field of a record, or the variant then its payload of an enum (E237 names
+a field whose type has no `Equal`).
 
 ## Parameters: `ref`, `mut`, `move`
 
