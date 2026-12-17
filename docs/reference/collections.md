@@ -290,6 +290,7 @@ build for freestanding Wasm. The compiler driver stays outside `core:`.
 | E202 | collection module file not found |
 | E204 | `ns.name` is not exported, or is exported only to its package |
 | E208 | a `core:` module whose runtime the platform of `--target` lacks, at its import |
+| E209 | a `core:` module that only native builds have (`core:process`), in a Wasm build, at its import |
 | E290 | malformed collection import, including a selective form |
 | E291 | unknown collection |
 | E292 | module is not part of `base:` |

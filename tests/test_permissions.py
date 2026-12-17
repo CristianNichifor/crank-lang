@@ -35,6 +35,9 @@ NAMES = {
     # What is opened is closed by the project, so the library uses nothing else.
     'anywhere': ('import "core:dir"\nimport "core:fs"\nimport "core:host"\npub fn act(anywhere: ref host.AnywhereAccess) -> fs.Error!host.DirectoryAccess {\nreturn dir.open_path(anywhere, "/etc")\n}\n',
                  'import "core:dir"\nimport "core:fs"\nfn main(host: Host) -> fs.Error!void {\nlet root = try lib.act(host.anywhere)\ndir.discard(move root)\n}\n', 'lib'),
+    'process': ('import "core:byte_builder"\nimport "core:host"\nimport "core:process"\npub fn act(access: ref host.ProcessAccess) -> process.Error!i32 {\nmut heap = system_allocator()\n'
+                'let command = try process.command(mut heap, "true")\nmut a = try byte_builder.new(mut heap)\nmut b = try byte_builder.new(mut heap)\nreturn try process.run(access, command, mut a, mut b)\n}\n',
+                'import "core:process"\nfn main(host: Host) -> process.Error!void {\nlet status = try lib.act(host.process)\n}\n', 'lib'),
     'input': ('import "core:io"\npub error Error { include io.Error }\npub fn act() -> Error!void using IO {\nmut heap = system_allocator()\nlet t = try io.read_all(mut heap)\n}\n',
               'error Error { include lib.Error }\nfn main(host: Host) -> Error!void {\nwith IO = stdio(host) { try lib.act() }\n}\n', 'lib'),
     'output': ('pub fn act() { print(1) }\n', CALL, 'lib'),

@@ -19,7 +19,7 @@ fn echo() -> io.Error!void using IO {
     try io.write_all(bytes)
 }
 '''
-SPLIT = 'fn main(system: caps.Host) {\n    let caps.Host { stdin, stdout, stderr, files, anywhere } = move system\n    dir.discard(move files)\n'
+SPLIT = 'fn main(system: caps.Host) {\n    let caps.Host { stdin, stdout, stderr, files, anywhere, process } = move system\n    dir.discard(move files)\n'
 
 
 class IoContext(unittest.TestCase):
@@ -47,7 +47,7 @@ class IoContext(unittest.TestCase):
 }
 fn main(system: caps.Host) {
     with IO = caps.stdio(system) {
-        let caps.Host { stdin, stdout, stderr, files, anywhere } = move system
+        let caps.Host { stdin, stdout, stderr, files, anywhere, process } = move system
         dir.discard(move files)
         inner(move stdin, move stderr)
     }

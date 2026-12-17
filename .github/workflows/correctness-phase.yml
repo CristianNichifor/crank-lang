@@ -5,8 +5,12 @@ on:
       arch: { required: true, type: string }
       machine: { required: true, type: string }
       phase: { required: true, type: string }
-      shard-index: { required: false, type: number, default: -1 }
+      # Space-separated shard indices this job runs at once. A unit shard
+      # keeps about one core busy, so a 4-core runner takes several.
+      shards: { required: false, type: string, default: '' }
       shard-count: { required: false, type: number, default: 0 }
+      # Names the evidence artifact of a sharded job.
+      job: { required: false, type: number, default: -1 }
       # True for a docs-only pull request, or a push of a tree its pull request
       # already tested: the job reports success, runs nothing.
       skip: { required: false, type: boolean, default: false }
@@ -62,17 +66,17 @@ jobs:
         if: ${{ !cancelled() && !inputs.skip && steps.environment.outcome == 'success' }}
         run: >-
           python scripts/ci_verify.py ${{ inputs.phase }}
-          ${{ inputs['shard-index'] >= 0 && format('--shard-index {0} --shard-count {1}', inputs['shard-index'], inputs['shard-count']) || '' }}
+          ${{ inputs.shards != '' && format('--shard-index {0} --shard-count {1}', inputs.shards, inputs['shard-count']) || '' }}
       - name: Preserve correctness evidence
         if: ${{ !cancelled() && !inputs.skip }}
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
-          name: correctness-${{ inputs.phase }}${{ inputs['shard-index'] >= 0 && format('-shard-{0}', inputs['shard-index']) || '' }}-${{ inputs.arch }}-${{ github.run_id }}-${{ github.run_attempt }}
+          name: correctness-${{ inputs.phase }}${{ inputs.shards != '' && format('-job-{0}', inputs.job) || '' }}-${{ inputs.arch }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
             outputs/ci/
-            outputs/conformance/report.json
-            outputs/conformance/unit.receipt.json
-            outputs/conformance/unit.stdout.log
-            outputs/conformance/unit.stderr.log
+            outputs/conformance/*/report.json
+            outputs/conformance/*/unit.receipt.json
+            outputs/conformance/*/unit.stdout.log
+            outputs/conformance/*/unit.stderr.log
           if-no-files-found: error
           retention-days: 14
