@@ -133,6 +133,27 @@ in the C, Rust, Go, Zig, Odin and Swift columns is **(general knowledge)**.
 | Compile speed | missing | 0.96-1.15 s per native build against 0.08-0.34 s for C (run 49266380539, 2026-12-14) | fast | slow | very fast | slow | fast | slow |
 | Portability and targets | partial | x86_64 and arm64 Linux in CI (`correctness.yml`), wasm32; no macOS, Windows or cross-target list | everywhere | tiered | many | cross by default | several | Apple, Linux |
 
+### Phase map
+
+Each partial row above belongs to a phase of the [roadmap](../../ROADMAP.md#phases-ahead)
+(A perf, B language core, C library, D interop and tooling, E portability,
+F self-hosting; approved 2026-12-17).
+
+| Row | Phase |
+| --- | --- |
+| Memory safety (`unsafe` aliasing and provenance) | B |
+| Generics and traits (`derive`, `dyn`) | B |
+| Pattern matching | B, only if the owner reopens the decision |
+| Concurrency (parallel tasks on Wasm) | B |
+| I/O and filesystem (truncate, locks, metadata) | C |
+| Standard library breadth; networking (missing) | C |
+| FFI and C interop (ctypes generator) | D |
+| WASI and components (WASI 0.2) | D |
+| Packaging and build (lockfile) | D |
+| Debugger (variables, Direct Wasm DWARF) | D |
+| Portability and targets | E |
+| Compile speed (missing) | A |
+
 ## 4. Showcase programs
 
 Each must build native and on both Wasm backends and agree on all four

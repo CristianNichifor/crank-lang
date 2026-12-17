@@ -75,3 +75,23 @@ unused.
 | 4. Concurrency | Async, cancellation, structured concurrency | Phase 2 host capabilities | Structured tasks with cancellation on all four backends |
 | 5. Interop | WASI, Component Model | Phase 2 capabilities; phase 4 for async interfaces | Programs run under a WASI host and as components (today: env host contract only) |
 | 6. Self-hosting the compiler | Port the compiler to Crank | Phases 3-5 | The Crank compiler builds itself with matching output (starting points: [lexer](docs/internals/selfhost-lexer.md), [parser](docs/internals/selfhost-parser.md)) |
+
+| Phase | Scope |
+| --- | --- |
+| A. Performance | 1.0x C on every workload, instructions and wall time (native instructions today: kv 1.068x, word-count 1.042x, log-summary 1.019x, group-by 0.94x, json 0.98x); win back perf-debt rows; Direct Wasm against Clang Wasm lane; competitor run; SIMD measurement |
+| B. Language core depth | generics and traits (`derive`, `dyn`); pattern matching limits only if the owner reopens them; `unsafe` aliasing and provenance rules; parallel tasks on Wasm |
+| C. Library breadth | process, net, random, JSON and regex modules; fs truncate, locks and metadata; small helpers |
+| D. Interop and tooling | WASI 0.2, lockfile, debugger variables and Direct Wasm DWARF, `crank fuzz`, ctypes generator, PGO measurement |
+| E. Portability | macOS, then Windows and cross targets |
+| F. Self-hosting | only once confident it is possible; the switch is incremental; CrankOS after (kernel step K5, [kernel suitability](docs/status/kernel-suitability.md)) |
+
+A runs in parallel with B and C. These phases (owner-approved 2026-12-17)
+replace the order of phases 3-6 above: phase F is phase 6.
+
+Layering rule (owner, binding): `base:` = freestanding runtime (no OS);
+`core:` = stdlib on base (text, bytes, collections, io, fs, process...);
+`vendor:` = audited, content-pinned C/Wasm FFI wrappers, defined but no
+bindings until needed. File = module, private by default, `pub` to export,
+qualified imports and calls only (no `value.method()`), explicit allocators
+and capability tokens (no ambient authority). Every new module lands in its
+layer.
