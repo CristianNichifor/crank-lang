@@ -86,8 +86,8 @@ and `compact` puts a new one in its place.
 | the sorted keys of `list` and `compact` | an arena of the exact size, from a count of the keys and their bytes | two blocks, gone at once |
 | the index, the records that wait for a write, the new file of `compact` | the heap | they grow, or have no honest fixed bound below 64 MiB; an arena gives no room back |
 
-Files end by `defer fs.discard`, because `FileCap` is `MustConsume`. The lock ends by
-`defer` too and not by a `Drop` type: deleting it needs `ref DirCap`, a record cannot
+Files end by `defer fs.discard`, because `FileAccess` is `MustConsume`. The lock ends by
+`defer` too and not by a `Cleanup` type: deleting it needs `ref DirectoryAccess`, a record cannot
 hold a `ref` (E172, `tests/reject/capability-drop-guard.crk`), and `drop` gets nothing but
 the value.
 

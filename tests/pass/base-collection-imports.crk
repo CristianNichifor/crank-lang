@@ -1,6 +1,6 @@
 // base: modules kept in base/ are imported like any collection module.
 import "base:atomic"
-import "base:drop"
+import "base:cleanup"
 import "base:iter"
 
 type Countdown { from: u32 }
@@ -14,8 +14,8 @@ impl iter.Iter for Countdown {
 
 type Guard { id: i32 }
 
-impl drop.Drop for Guard {
-    fn drop(self: mut Guard) { print(self.id) }
+impl cleanup.Cleanup for Guard {
+    fn cleanup(self: mut Guard) { print(self.id) }
 }
 
 fn read(counter: ref atomic.Cell(u32)) -> u32 { return atomic.load(counter, atomic.Order.relaxed) }

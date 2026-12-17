@@ -189,7 +189,7 @@ export fn set(comptime K: Type, comptime V: Type, comptime P: Type, map: mut Map
 
 // The value stored under key, after inserting key and `value` when the key is
 // absent; a key or value not inserted is dropped once. The result is the
-// stored value itself, so V may own storage or have a Drop impl; the map stays
+// stored value itself, so V may own storage or have a Cleanup impl; the map stays
 // lent to the result until its last use.
 export fn get_or_add(comptime K: Type, comptime V: Type, comptime P: Type, map: mut Map(K, V, P), key: K, value: V) -> Error!mut V {
     let h = key_hash(P, key)

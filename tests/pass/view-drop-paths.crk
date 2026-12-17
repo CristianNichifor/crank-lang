@@ -1,14 +1,14 @@
-// A value whose Drop reads a view keeps the storage behind it until it is destroyed, on
+// A value whose Cleanup reads a view keeps the storage behind it until it is destroyed, on
 // every path and no longer (docs/reference/stored-views.md, slice 7).
-import "base:drop"
+import "base:cleanup"
 import "base:mem"
 
 type Entry { name: []u8, count: u64 }
 
 type Guard { entry: Entry }
 
-impl drop.Drop for Guard {
-    fn drop(self: mut Self) { print("drop", self.entry.name[0]) }
+impl cleanup.Cleanup for Guard {
+    fn cleanup(self: mut Self) { print("drop", self.entry.name[0]) }
 }
 
 fn guard_of(text: []u8) -> Guard { return Guard { entry: Entry { name: text, count: 1 } } }

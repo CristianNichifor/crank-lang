@@ -309,10 +309,10 @@ class Interpreter:
         self.resource_scopes = []
         self.drop_owners = []
         self.drop_temporaries = []
-        # One count over Drop temporaries and unbound buffers and arenas: a try that propagates ends them newest first.
+        # One count over Cleanup temporaries and unbound buffers and arenas: a try that propagates ends them newest first.
         self.registered = 0
         self.temporary_sequence = {}
-        # Only programs with a Drop impl pay for tracking Drop owners.
+        # Only programs with a Cleanup impl pay for tracking Cleanup owners.
         from crank_lang.backends.shared.backend_cleanup import DestructionPlans
         self.drop_plans = (DestructionPlans(self.checker.records)
                            if any(isinstance(r.attrs.get("drop"), str) for r in self.checker.records.values()) else None)
@@ -519,7 +519,7 @@ class Interpreter:
                             self.scopes, self.capabilities = previous_scopes, previous_capabilities
                     # Temporaries of a return that left from this block end after its defers (a try ended them before).
                     self.release_drop_temporaries(exit_mark)
-                    # Drop owners still live here (not moved, not dropped at last use) end now.
+                    # Cleanup owners still live here (not moved, not dropped at last use) end now.
                     for cell, ty in reversed(self.drop_owners[-1]):
                         if cell.get() is not None:
                             value = cell.get(); cell.set(None); self.release(value, ty)
@@ -629,7 +629,7 @@ class Interpreter:
         owner.heap_charge = 0
 
     def call_drop(self, value, ty):
-        """Run the type's Drop body once, on the value itself, before its fields are released."""
+        """Run the type's Cleanup body once, on the value itself, before its fields are released."""
         record = self.checker.records.get(ty.name) if ty is not None else None
         drop = record.attrs.get("drop") if record is not None else None
         if isinstance(drop, str):
@@ -738,7 +738,7 @@ class Interpreter:
                     self.drop_owners[-1].append((self.scopes[-1][binding.value], binding.attrs["resolved"]))
         elif n.kind == "drop":
             cell = self.cell(n.value, n)
-            # A moved binding holds None: its Drop body ran where it was moved to.
+            # A moved binding holds None: its Cleanup body ran where it was moved to.
             if cell.get() is not None: self.release(cell.get(), n.attrs["type"] if self.calls_drop(n.attrs["type"]) else None)
             cell.set(None)
         elif n.kind == "assign" and n.attrs.get("replaces_owner"):
@@ -818,7 +818,7 @@ class Interpreter:
                 n.kind in {"call", "record", "array", "variant", "enum_take"}
                 or n.kind == "prefix" and n.value in {"move", "try"} or n.kind == "binary" and n.value == "catch") \
                 and self.calls_drop(ty):
-            # A Drop value in flight ends with its statement unless consume() says who took it.
+            # A Cleanup value in flight ends with its statement unless consume() says who took it.
             self.registered += 1
             self.drop_temporaries.append((value, ty, self.registered))
         # Do not copy borrowed aggregates while traversing paths.

@@ -80,7 +80,7 @@ These come from the owner and are not reopened:
 | L12 | Iterators | no | `Iterator` trait + adapters | range-over-func (1.23) | by convention (`next()`) | **dev**: `for` over built-in sequences only | **br** `feat/iteration` (slices 1-5: trait-based `for item in PLACE`), `feat/generic-for-mut`, `feat/itermut-map` | G7 |
 | L13 | Compile-time evaluation | preprocessor, `constexpr` (C23, objects only) | `const fn`, const generics | constants only | `comptime` (general) | **dev**: affine integer `comptime` forms and `where` intervals; general execution rejected (SPEC.md:81) | **br** `feat/static-tables` (module constant arrays as read-only tables) | G8 |
 | L14 | Error handling | return codes, `errno` | `Result<T, E>` + `?` | `error` values | error unions `!T` + `try`, error return traces | **dev**: `E!T` with error enums, `include`, `try` at the failing line; no string errors | **br** `feat/typed-errors` (typed error unions, `main` may return one); **des** `docs/typed-errors-design` | G9 |
-| L15 | defer / cleanup | no (`goto` cleanup) | `Drop` (RAII) | `defer` (function scope) | `defer`, `errdefer` | **dev**: last-use destruction of owners, `defer` of a void call | **br** `feat/cleanup-s1` (user `Drop` on every engine, W330); **des** `docs/cleanup-design` | G10 |
+| L15 | defer / cleanup | no (`goto` cleanup) | `Cleanup` (RAII) | `defer` (function scope) | `defer`, `errdefer` | **dev**: last-use destruction of owners, `defer` of a void call | **br** `feat/cleanup-s1` (user `Cleanup` on every engine, W330); **des** `docs/cleanup-design` | G10 |
 | L16 | Ownership and borrow checking | no | yes | no (GC) | no | **dev**: affine owners, borrows, origins (SPEC.md "Ownership") | **br** `feat/owned-elements`, `feat/field-borrows` | none (Crank leads C, Go, Zig) |
 | L17 | Integer types and overflow | UB on signed overflow | trap in debug, wrap in release | wrap | trap in safe modes, `+%` wrap | **dev**: i32, i64, u8, u32, u64, usize, f32, f64; overflow traps; `u64` wrapping add/mul only | **br** `feat/numerics-n1` (`base:int`: checked, saturating, carry, wide multiply, byte swap, `float.sqrt`); **des** `docs/numerics-design` (i8/i16/u16) | G11 |
 | L18 | unsafe and raw pointers | everything | `unsafe`, raw pointers | `unsafe.Pointer` | pointers, `@ptrCast` | **dev**: `unsafe` authorises foreign calls only | **br** `feat/unsafe-u1` .. `feat/unsafe-u5` (raw pointers, `base:ptr`, pointer arrays, bookkeeping skipped without raw pointers); **des** `docs/design/unsafe-model-design.md` on `feat/unsafe-u5` | G12 |
@@ -244,7 +244,7 @@ compile it out and keep only the error value, as GAPS 4.6 does for traps.
 *Effort:* S to merge; M for the trace.
 
 **G10. Cleanup.** Rust `Drop`; Zig `defer` and `errdefer`; Go `defer`.
-*Design:* `feat/cleanup-s1` implements user `Drop` (CLEANUP-DESIGN R4).
+*Design:* `feat/cleanup-s1` implements user `Cleanup` (CLEANUP-DESIGN R4).
 Missing: `defer` that is not a void call and an error-path-only form.
 Minimal: `defer on_error close_file(handle)` runs only when the scope is left
 by a `try` propagation, which is the one place a failure leaves a scope;

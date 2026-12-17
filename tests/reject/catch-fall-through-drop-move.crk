@@ -1,10 +1,10 @@
 // expect: E332
-import "base:drop"
+import "base:cleanup"
 
 error Error { No = "no" }
 
 type Handle { fd: i32 }
-impl drop.Drop for Handle { fn drop(self: mut Self) { print(self.fd) } }
+impl cleanup.Cleanup for Handle { fn cleanup(self: mut Self) { print(self.fd) } }
 fn eat(h: Handle) -> i32 { return h.fd }
 fn f() -> Error!void { fail Error.No }
 fn main() {

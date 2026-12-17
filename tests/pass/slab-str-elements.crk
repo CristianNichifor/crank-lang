@@ -1,6 +1,6 @@
 // A str points only at static bytes, so a slab stores it like a number: what it gives back
 // stays valid when the element is replaced and when the slab is cleared, moved or destroyed.
-import "base:drop"
+import "base:cleanup"
 import "base:mem"
 
 error Error { include mem.Error, include mem.SlabError, ItIsEmpty = "it is empty" }
@@ -9,8 +9,8 @@ type Row { name: str, size: u32 }
 
 type Guard { name: str }
 
-impl drop.Drop for Guard {
-    fn drop(self: mut Self) { print("drop", self.name) }
+impl cleanup.Cleanup for Guard {
+    fn cleanup(self: mut Self) { print("drop", self.name) }
 }
 
 fn fill(comptime T: Type, value: T, count: usize) -> mem.Error!Buffer(T) { mut heap = system_allocator() return buffer_fill(mut heap, count, value) }

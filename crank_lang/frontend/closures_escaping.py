@@ -29,7 +29,7 @@ environment, which lives in the arena:
   directly and whose other arms are unreachable and defer to the full
   dispatcher out of line, so the small dispatcher inlines at the site.
 
-Drop of the environment is the enum's own drop: `move` captures are owned
+Cleanup of the environment is the enum's own drop: `move` captures are owned
 fields of the arena-resident record and drop exactly once, in field (capture-list)
 order, when the value's last owner goes out of scope.
 

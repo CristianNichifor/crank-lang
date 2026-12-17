@@ -78,12 +78,12 @@ class BackendFeatureWalkTests(unittest.TestCase):
                 self.assertFalse(uses_arena(ir))
 
 
-NAMES_ERROR = '''import "base:drop"
+NAMES_ERROR = '''import "base:cleanup"
 import "core:io"
 error Error { include io.Error, Late = "late" }
 type Job { id: i32 }
-impl drop.Drop for Job {
-    fn drop(self: mut Self) { closed(self.id) }
+impl cleanup.Cleanup for Job {
+    fn cleanup(self: mut Self) { closed(self.id) }
 }
 fn closed(id: i32) { print("closed", id) }
 fn twice(n: i32) -> i32 { return n * 2 }
@@ -195,7 +195,7 @@ class ReachedRuntimeTests(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("clang") and shutil.which("node"), "needs clang and node")
     def test_dropped_functions_change_no_result(self):
-        # A Drop body, a function value and the float formatter have no call in the source.
+        # A Cleanup body, a function value and the float formatter have no call in the source.
         source = NAMES_ERROR + '''test "same" {
     assert_eq(try work(2), 4)
     assert_eq(work(3) catch -1, -1)
@@ -251,8 +251,8 @@ impl Speak for Loud { fn speak(self: ref Self) -> i32 { return said(self.n) } }
 fn ask(comptime T: Type, one: ref T) -> i32 where T: Speak { return Speak.speak(one) }
 fn main() { let loud = Loud { n: 7 } ask(ref loud) }
 ''',
-    "drop body": 'import "base:drop"\n' + SAID + '''type Job { id: i32 }
-impl drop.Drop for Job { fn drop(self: mut Self) { said(self.id) } }
+    "drop body": 'import "base:cleanup"\n' + SAID + '''type Job { id: i32 }
+impl cleanup.Cleanup for Job { fn cleanup(self: mut Self) { said(self.id) } }
 fn main() { let job = Job { id: 7 } }
 ''',
 }
@@ -325,7 +325,7 @@ fn main(host: core_host.Host) -> i32 {
     def test_wasi_asks_only_for_the_file_calls_that_are_reached(self):
         source = '''import "core:fs"
 import "core:host" as core_host
-fn size(anywhere: ref core_host.AnywhereCap) -> usize {
+fn size(anywhere: ref core_host.AnywhereAccess) -> usize {
     mut space = system_allocator()
     let data = fs.read_path(anywhere, mut space, "x") catch return 0
     return data.len

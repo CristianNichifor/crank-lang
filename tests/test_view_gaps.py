@@ -9,9 +9,9 @@ from crank_lang.frontend.frontend import Fault
 from crank_lang.frontend.modules import compile_path
 from crank_lang.ir.ir import lower
 
-# One path gives the source away; the guard is still destroyed on it, and its Drop reads the bytes.
+# One path gives the source away; the guard is still destroyed on it, and its Cleanup reads the bytes.
 DROP_ON_OTHER_PATH = r'''
-import "base:drop"
+import "base:cleanup"
 import "base:mem"
 
 error Error { include mem.Error }
@@ -20,8 +20,8 @@ type Entry { name: []u8, count: u64 }
 
 type Guard { entry: Entry }
 
-impl drop.Drop for Guard {
-    fn drop(self: mut Self) { print("drop sees", self.entry.name[0]) }
+impl cleanup.Cleanup for Guard {
+    fn cleanup(self: mut Self) { print("drop sees", self.entry.name[0]) }
 }
 
 fn eat(bytes: Buffer(u8)) {}
@@ -42,15 +42,15 @@ fn main() -> Error!void { try work(true) }
 '''
 # The same without nesting: 221dd91d accepts it too.
 DROP_ON_OTHER_PATH_FLAT = r'''
-import "base:drop"
+import "base:cleanup"
 import "base:mem"
 
 error Error { include mem.Error }
 
 type Guard { name: []u8 }
 
-impl drop.Drop for Guard {
-    fn drop(self: mut Self) { print("drop sees", self.name[0]) }
+impl cleanup.Cleanup for Guard {
+    fn cleanup(self: mut Self) { print("drop sees", self.name[0]) }
 }
 
 fn eat(bytes: Buffer(u8)) {}
@@ -96,7 +96,7 @@ fn main() -> Error!void {
 }
 '''
 SELF_VIEW_DROPPED = r'''
-import "base:drop"
+import "base:cleanup"
 import "base:mem"
 
 error Error { include mem.Error }
@@ -105,8 +105,8 @@ type Entry { name: []u8, count: u64 }
 
 type Guard { entry: Entry }
 
-impl drop.Drop for Guard {
-    fn drop(self: mut Self) { print("drop sees", self.entry.name[0]) }
+impl cleanup.Cleanup for Guard {
+    fn cleanup(self: mut Self) { print("drop sees", self.entry.name[0]) }
 }
 
 type Job { guard: Guard, bytes: Buffer(u8) }

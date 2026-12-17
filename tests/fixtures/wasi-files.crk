@@ -92,7 +92,7 @@ fn answer(host: ref core_host.Host, request: []u8) -> Failure!Buffer(u8) {
     return try dir.read_file(root, mut space, at)
 }
 
-fn listed(folder: ref core_host.DirCap) -> Failure!Buffer(u8) {
+fn listed(folder: ref core_host.DirectoryAccess) -> Failure!Buffer(u8) {
     mut space = system_allocator()
     let list = try dir.entries(folder, mut space)
     mut size: usize = 0

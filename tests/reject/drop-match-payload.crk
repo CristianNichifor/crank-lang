@@ -1,7 +1,7 @@
 // expect: E332
-import "base:drop"
+import "base:cleanup"
 enum Slot { Free, Held(i32) }
-impl drop.Drop for Slot { fn drop(self: mut Self) { print("drop") } }
+impl cleanup.Cleanup for Slot { fn cleanup(self: mut Self) { print("drop") } }
 fn main() {
     let slot = Slot.Held(3)
     match move slot {

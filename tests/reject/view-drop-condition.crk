@@ -1,14 +1,14 @@
 // expect: E715
-// The condition is the last use of guard, but its Drop runs after the if.
-import "base:drop"
+// The condition is the last use of guard, but its Cleanup runs after the if.
+import "base:cleanup"
 import "base:mem"
 
 type Entry { name: []u8, count: u64 }
 
 type Guard { entry: Entry }
 
-impl drop.Drop for Guard {
-    fn drop(self: mut Self) { print("drop", self.entry.name[0]) }
+impl cleanup.Cleanup for Guard {
+    fn cleanup(self: mut Self) { print("drop", self.entry.name[0]) }
 }
 
 fn guard_of(text: []u8) -> Guard { return Guard { entry: Entry { name: text, count: 1 } } }

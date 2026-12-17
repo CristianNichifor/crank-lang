@@ -1,7 +1,7 @@
 // expect: E332
-import "base:drop"
+import "base:cleanup"
 type Handle { fd: i32 }
-impl drop.Drop for Handle { fn drop(self: mut Handle) { print(self.fd) } }
+impl cleanup.Cleanup for Handle { fn cleanup(self: mut Handle) { print(self.fd) } }
 fn take(h: Handle) { print(h.fd) }
 fn main() { let h = Handle { fd: 3 }
     if h.fd > 1 { take(move h) }

@@ -1,11 +1,11 @@
 // expect: E172
 // Both paths end the guard, and what it owns lies in the arena of the task.
 import "base:mem"
-import "base:drop"
+import "base:cleanup"
 error Error { include task.Error, include mem.Error, include mem.ArenaError }
 type Guard { held: Buffer(u8) }
-impl drop.Drop for Guard {
-    fn drop(self: mut Self) { print(self.held.len) }
+impl cleanup.Cleanup for Guard {
+    fn cleanup(self: mut Self) { print(self.held.len) }
 }
 
 fn grown(items: Buffer(u8), size: usize) -> Error!usize {

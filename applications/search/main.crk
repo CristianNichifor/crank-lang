@@ -128,7 +128,7 @@ fn search_text(host: ref core_host.Host, output: mut Output, wanted: options.Opt
     return lines
 }
 
-fn read(root: ref core_host.DirCap, file: []u8) -> fs.Error!Buffer(u8) {
+fn read(root: ref core_host.DirectoryAccess, file: []u8) -> fs.Error!Buffer(u8) {
     mut space = system_allocator()
     let at = path.parse(mut space, file) catch fail fs.Error.InvalidPath
     return dir.read_file(root, mut space, at)
@@ -136,7 +136,7 @@ fn read(root: ref core_host.DirCap, file: []u8) -> fs.Error!Buffer(u8) {
 
 type Totals { lines: u64, unread: u64 }
 
-fn search_folder(host: ref core_host.Host, root: ref core_host.DirCap, place: []u8, wanted: options.Options) -> Failure!Totals {
+fn search_folder(host: ref core_host.Host, root: ref core_host.DirectoryAccess, place: []u8, wanted: options.Options) -> Failure!Totals {
     mut space = system_allocator()
     mut output = Output { held: try buffer_reserve(u8, mut space, HELD_BYTES) }
     mut totals = Totals { lines: 0, unread: 0 }
@@ -181,7 +181,7 @@ fn search_file(host: ref core_host.Host, wanted: options.Options) -> Failure!Tot
     return Totals { lines, unread: 0 }
 }
 
-fn open_place(host: ref core_host.Host, wanted: options.Options) -> Failure!core_host.DirCap {
+fn open_place(host: ref core_host.Host, wanted: options.Options) -> Failure!core_host.DirectoryAccess {
     return try dir.open_path(host.anywhere, wanted.place)
 }
 

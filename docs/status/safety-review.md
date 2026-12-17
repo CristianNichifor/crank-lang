@@ -21,7 +21,7 @@ The hashes name the commits that were attacked. Most are branch commits, which
 | Facts given to Clang, permissions | 31d6210a, fb9a534e | reviewed once, without random programs in release mode |
 | Removed bounds and overflow checks | f31bb101, 911f9447 | findings 6 to 8, corrected; open: random programs in release mode and on Clang Wasm, `--no-trap` builds |
 | `unsafe`: `Ptr`, `c.slice_from`, C imports and callbacks | | open; the text on aliasing and provenance is missing too |
-| Cleanup and ownership: partial moves, failure in the middle of construction, `Drop` order | 6e4ea52b, 536e3c52 | partly; open: random programs compared with a model |
+| Cleanup and ownership: partial moves, failure in the middle of construction, `Cleanup` order | 6e4ea52b, 536e3c52 | partly; open: random programs compared with a model |
 | Slabs, pools and ids | f31bb101 | 17 hand programs with a stale or foreign slab id, all refused; pools and random programs are open |
 | Incremental compiler against a full check | | open: its reuse of origin checks was only read |
 

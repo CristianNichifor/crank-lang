@@ -185,7 +185,7 @@ error Error { include mem.Error }
             fn make(n:usize)->Error!ByteBuf { mut heap = system_allocator() return try bytebuf.with_capacity(mut heap, n)}
             fn extend(b:mut ByteBuf,s:[]u8)->Error!void {try bytebuf.append_slice(mut b,s) return}
             fn room(b:mut ByteBuf,n:usize)->Error!void {try bytebuf.reserve(mut b,n) return}
-            fn drop(b:ByteBuf) {}
+            fn cleanup(b:ByteBuf) {}
         """)
         vm = Interpreter(ir)
         b = vm.invoke(ir.functions['make'], {'n': Cell(2)}).value

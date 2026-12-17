@@ -1,4 +1,4 @@
-# Drop values in core: proposed lookup contract
+# Cleanup values in core: proposed lookup contract
 
 Status: proposal 1 built without tag equality (`get` returns `E!ref V`,
 `find` and `get_ref` deleted) and proposal 2 built (`E!mut V` results,
@@ -8,7 +8,7 @@ Status: proposal 1 built without tag equality (`get` returns `E!ref V`,
 ## Problem
 
 Three core lookups copy the value out, so a value type that owns storage or
-has a Drop impl is refused inside core (E122 at `core/map.crk`, in `get`,
+has a Cleanup impl is refused inside core (E122 at `core/map.crk`, in `get`,
 `find` and `get_or_add`). `get_ref` is the only lookup such a type can use,
 and it has no counterpart for "absent as a value" or "insert when absent".
 
@@ -79,7 +79,7 @@ convention in all four backends.
 export fn get_or_add(comptime V: Type, map: mut Map(V), key: []u8, value: V) -> Error!mut V
 
 let slot = try map.get_or_add(mut slots, key, fresh)   // copy, as today
-(try map.get_or_add(mut lists, key, move empty)).len   // Drop value, in place
+(try map.get_or_add(mut lists, key, move empty)).len   // Cleanup value, in place
 ```
 
 `value` is moved in or dropped once. `increment` becomes

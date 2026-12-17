@@ -1,14 +1,14 @@
-import "base:drop"
+import "base:cleanup"
 import "base:mem"
 
 error Error { include mem.Error, Zero = "zero" }
 
-// The success of a catch |e| that owns storage or has a Drop impl: released
+// The success of a catch |e| that owns storage or has a Cleanup impl: released
 // once, on every way out, also when the handler leaves a loop.
 error Refused { Zero = "zero", Full = "full" }
 
 type Guard { id: i32 }
-impl drop.Drop for Guard { fn drop(self: mut Self) { print("drop", self.id) } }
+impl cleanup.Cleanup for Guard { fn cleanup(self: mut Self) { print("drop", self.id) } }
 
 type Pair { left: Buffer(i32), right: Buffer(i32) }
 

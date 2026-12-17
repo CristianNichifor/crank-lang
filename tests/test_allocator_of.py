@@ -166,7 +166,7 @@ fn sum(a:usize, b:usize)->usize { return a+b }
                     'for i in 0..2 { defer drop(mut rows) if i==1 { break } } let c=try buffer(u8,mut space,1)',
                     'if try size(mut space)==3 { try buffer_push(mut rows,try copied(mut space,"abc")) let c=try buffer(u8,mut space,1) }'):
                 with self.subTest(provider=kind, change=change):
-                    self.refuse(self.ROW + 'fn drop(rows:mut Buffer(Buffer(u8))) { let row=buffer_pop(mut rows) catch { return } }\nfn work()->Error!void { mut heap2=system_allocator() ' + make.replace('let ', '')
+                    self.refuse(self.ROW + 'fn cleanup(rows:mut Buffer(Buffer(u8))) { let row=buffer_pop(mut rows) catch { return } }\nfn work()->Error!void { mut heap2=system_allocator() ' + make.replace('let ', '')
                                 + ' mut rows=try buffer_reserve(Buffer(u8),mut a,1) mut space=allocator_of(mut rows) ' + change + ' }\nfn main() {}\n', 'E172', 'Cannot change or move rows while space')
 
     def test_the_example_of_the_specification(self):

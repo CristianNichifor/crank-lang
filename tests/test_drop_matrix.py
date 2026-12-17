@@ -1,8 +1,8 @@
-"""Every value with a Drop impl is dropped exactly once, in one order, on four backends.
+"""Every value with a Cleanup impl is dropped exactly once, in one order, on four backends.
 
-Each container of a Drop value (record, enum, fixed array, Buffer and nestings,
+Each container of a Cleanup value (record, enum, fixed array, Buffer and nestings,
 with and without owning fields) runs through every event that ends, moves or
-replaces it. A program prints "+ id" where it makes a value and its Drop body
+replaces it. A program prints "+ id" where it makes a value and its Cleanup body
 prints "- id", so an id printed unequally often was leaked or dropped twice.
 """
 from pathlib import Path
@@ -14,19 +14,19 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-PRELUDE = '''import "base:drop"
+PRELUDE = '''import "base:cleanup"
 import "base:mem"
 
 error Error { include mem.Error, include mem.PopError, Bad = "bad", F = "f" }
 
 type H { id: i32 }
-impl drop.Drop for H { fn drop(self: mut H) { print("-", self.id) } }
+impl cleanup.Cleanup for H { fn cleanup(self: mut H) { print("-", self.id) } }
 type O { id: i32, data: Buffer(i32) }
-impl drop.Drop for O { fn drop(self: mut O) { print("-", self.id) } }
+impl cleanup.Cleanup for O { fn cleanup(self: mut O) { print("-", self.id) } }
 enum V { Zero, Full(i32) }
-impl drop.Drop for V { fn drop(self: mut V) { match borrow self { V.Zero { print("- 0") } V.Full(n) { print("-", n) } } } }
+impl cleanup.Cleanup for V { fn cleanup(self: mut V) { match borrow self { V.Zero { print("- 0") } V.Full(n) { print("-", n) } } } }
 type L { id: i32, inner: H, more: O }
-impl drop.Drop for L { fn drop(self: mut L) { print("-", self.id) } }
+impl cleanup.Cleanup for L { fn cleanup(self: mut L) { print("-", self.id) } }
 type RH { h: H, n: i32 }
 type RO { n: i32, h: O, g: H }
 enum EH { None, Some(H) }

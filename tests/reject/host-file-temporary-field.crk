@@ -1,8 +1,8 @@
 // expect: E331
 import "core:host" as core_host
 import "core:fs"
-type Session { file: core_host.FileCap, n: i32 }
-fn mk(f: core_host.FileCap) -> Session { return Session { file: move f, n: 1 } }
+type Session { file: core_host.FileAccess, n: i32 }
+fn mk(f: core_host.FileAccess) -> Session { return Session { file: move f, n: 1 } }
 fn main(host: core_host.Host) -> fs.Error!void {
     mut file = try fs.open_path(host.anywhere, view("x"))
     print(mk(move file).n)

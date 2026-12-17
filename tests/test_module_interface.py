@@ -66,11 +66,11 @@ pub fn lines(
 pub(package) fn near()
 '''
 FACTS = '''import "base:mem"
-import "base:drop"
+import "base:cleanup"
 import near.{Inner, twice}
 pub type Row { left: i32 }
 pub type Loud { data: Buffer(u8) }
-impl drop.Drop for Loud { fn drop(self: mut Loud) { print("gone") } }
+impl cleanup.Cleanup for Loud { fn cleanup(self: mut Loud) { print("gone") } }
 pub type Window { text: []u8 }
 pub type Names { rows: Buffer(Buffer(u8)) }
 pub type Holder { inner: Inner }
@@ -99,9 +99,9 @@ NEAR = "pub type Inner { x: i32 }\npub fn twice(x: i32) -> i32 { return x * 2 }\
 FACTS_TEXT = '''pub type Row { left: i32 }
 pub type Loud { data: Buffer(u8) }
     // owns memory
-    // its Drop reaches: output
-impl drop.Drop for Loud { fn drop(self: mut Loud) }
-    // drop: reaches: output
+    // its Cleanup reaches: output
+impl cleanup.Cleanup for Loud { fn cleanup(self: mut Loud) }
+    // cleanup: reaches: output
 pub type Window { text: []u8 }
     // holds: view
 pub type Names { rows: Buffer(Buffer(u8)) }
@@ -109,7 +109,7 @@ pub type Names { rows: Buffer(Buffer(u8)) }
 pub type Holder { inner: Inner }
 pub type Later { act: own fn(i32) -> i32 }
     // holds: function
-    // its Drop: unknown
+    // its Cleanup: unknown
 pub distinct type Path = Buffer(u8)
     // owns memory
 pub fn first(a: []u8, b: []u8) -> []u8
@@ -156,7 +156,7 @@ INFERRED = [
     ('slab_clear(mut rows)', 'slab_clear(mut more)', {'reset borrow'}),
     ('{ print("x") }', '{ }', {'say effects', 'say task'}),
     ('{ print("x") }', '{ print("y") }', set()),
-    ('{ print("gone") }', '{ }', {'Loud effects', 'drop__Drop__Loud__drop effects', 'drop__Drop__Loud__drop task', 'end effects', 'end task'}),
+    ('{ print("gone") }', '{ }', {'Loud effects', 'cleanup__Cleanup__Loud__cleanup effects', 'cleanup__Cleanup__Loud__cleanup task', 'end effects', 'end task'}),
     ('helper(x)) / 2', 'helper(x)) / 4', set()),
     ('return x * 3', 'return x * 3 * 3', {'half task'}),
     ('return x * 3', 'mut i = x\n    while i > 9 { i -= 1 }\n    return i', {'half effects', 'half task'}),

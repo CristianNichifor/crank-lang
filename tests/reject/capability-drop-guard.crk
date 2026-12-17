@@ -1,11 +1,11 @@
 // expect: E172
-// A Drop type cannot keep the directory that its drop needs: a ref is no field of
+// A Cleanup type cannot keep the directory that its drop needs: a ref is no field of
 // a record. applications/kv therefore ends its lock by defer.
-import "base:drop"
+import "base:cleanup"
 import "core:host"
 
-type Lock { folder: ref host.DirCap }
+type Lock { folder: ref host.DirectoryAccess }
 
-impl drop.Drop for Lock { fn drop(self: mut Self) {} }
+impl cleanup.Cleanup for Lock { fn cleanup(self: mut Self) {} }
 
 fn main(h: host.Host) -> i32 { return 0 }

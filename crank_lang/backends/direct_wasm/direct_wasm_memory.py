@@ -1103,8 +1103,8 @@ class MemoryEmitter(FunctionEmitter):
         return self.zero(address, ty) if disarmed is None else disarmed
 
     def forget_moved(self, address, ty, source=None):
-        """Stop tracking a moved-from Drop owner: zeroing its bytes, which
-        disarms every other owner, would still run its Drop body.
+        """Stop tracking a moved-from Cleanup owner: zeroing its bytes, which
+        disarms every other owner, would still run its Cleanup body.
 
         It is forgotten by identity: a named owner by its binding's address, a
         temporary by the node that produced it. Every move out of an owner
@@ -1846,7 +1846,7 @@ class MemoryEmitter(FunctionEmitter):
                 return code + destination
             code, slots = b"", []
             for operand in operands:
-                # A moved Drop value is a pending operand from here on: a later
+                # A moved Cleanup value is a pending operand from here on: a later
                 # operand that fails destroys it before the remaining locals.
                 pending = operand is not operands[-1] and self.backend.destruction.calls_drop(operand.attrs["resolved"])
                 moved = None if pending else self.moved_place(operand)

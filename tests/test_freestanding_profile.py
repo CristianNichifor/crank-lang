@@ -100,9 +100,9 @@ class FreestandingProfileTests(unittest.TestCase):
         return json.loads(result.stdout)
 
     def test_drop_bodies_are_reachable(self):
-        source = """import "base:drop"
+        source = """import "base:cleanup"
 type Noisy { id: i32 }
-impl drop.Drop for Noisy { fn drop(self: mut Self) { BODY } }
+impl cleanup.Cleanup for Noisy { fn cleanup(self: mut Self) { BODY } }
 type Holder { inner: Noisy }
 fn leaf() -> i32 {
     let held = Holder { inner: Noisy { id: 3 } }
@@ -123,7 +123,7 @@ export extern "C" fn probe() -> i32 { return leaf() }
             with self.subTest(target=name):
                 with self.assertRaises(Fault) as caught: build(program('print(self.id)'), self.directory / f'loud-{name}')
                 self.assertEqual(caught.exception.diagnostic.code, 'P001')
-                self.assertIn('probe -> leaf -> drop__Drop__Noisy__drop -> print', caught.exception.diagnostic.message)
+                self.assertIn('probe -> leaf -> cleanup__Cleanup__Noisy__cleanup -> print', caught.exception.diagnostic.message)
                 out = self.directory / name
                 build(program('self.id = 0'), out)
                 if name != 'native': self.assertEqual(self.inspect(out, [('probe', [])]), {'imports': [], 'values': [3]})

@@ -1,11 +1,11 @@
 // expect: E334
-import "base:drop"
+import "base:cleanup"
 import "base:mem"
 
 error Error { include mem.Error, BadFd = "bad fd", TooBig = "too big" }
 
 type File { data: ByteBuf, fd: i32 }
-impl drop.MustConsume for File {}
+impl cleanup.MustConsume for File {}
 fn open(fd: i32) -> Error!File { mut heap = system_allocator() return File { data: try bytebuf_with_capacity(mut heap, 8), fd: fd } }
 fn close(file: File) -> Error!void {
     let File {data: data, fd: fd} = move file
@@ -15,5 +15,5 @@ fn close(file: File) -> Error!void {
 }
 fn risky(n: i32) -> Error!i32 { if n > 5 { fail Error.TooBig } return n }
 type Token { id: i32 }
-impl drop.MustConsume for Token {}
+impl cleanup.MustConsume for Token {}
 fn main() -> Error!void { return }

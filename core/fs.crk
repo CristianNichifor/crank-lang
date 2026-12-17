@@ -4,7 +4,7 @@ import "core:host"
 
 // What an open file can do. core:dir opens files beneath a directory; open_path
 // opens the one file that a path of the host names.
-// A FileCap is an open host handle; it carries only the right it was opened
+// A FileAccess is an open host handle; it carries only the right it was opened
 // for. It must be consumed on every path (E331): by close, whose status a
 // writer needs, or by discard, which a defer can call.
 
@@ -65,7 +65,7 @@ pub(package) fn cause(status: i32, otherwise: Error) -> Error {
 // Open the existing file that a path of the host names, for reading: an absolute
 // path, one with "..", one through a link, a FIFO. A directory is refused. To
 // write what the user names, open its folder (dir.open_path, path.folder).
-export fn open_path(anywhere: ref host.AnywhereCap, name: []u8) -> Error!host.FileCap {
+export fn open_path(anywhere: ref host.AnywhereAccess, name: []u8) -> Error!host.FileAccess {
     if !host.anywhere_can_read(anywhere) { fail Error.NoReadRight }
     let handle = host_path_open(name, 0)
     if handle < 0 { fail cause(handle, Error.OpenFailed) }
@@ -73,7 +73,7 @@ export fn open_path(anywhere: ref host.AnywhereCap, name: []u8) -> Error!host.Fi
 }
 
 // Read at most into.len bytes; 0 means end of file.
-export fn read(file: mut host.FileCap, into: mut []u8) -> Error!usize {
+export fn read(file: mut host.FileAccess, into: mut []u8) -> Error!usize {
     if !host.file_can_read(file) { fail Error.NoReadRight }
     let count = host_file_read(host.file_handle(file), mut into)
     if count < 0 { fail Error.ReadFailed }
@@ -82,7 +82,7 @@ export fn read(file: mut host.FileCap, into: mut []u8) -> Error!usize {
 
 // Read at most into.len bytes from a position, counted from the start; 0 means it
 // is at the end or after it. Where read goes on stays as it was.
-export fn read_at(file: mut host.FileCap, into: mut []u8, position: u64) -> Error!usize {
+export fn read_at(file: mut host.FileAccess, into: mut []u8, position: u64) -> Error!usize {
     if !host.file_can_read(file) { fail Error.NoReadRight }
     let count = host_file_read_at(host.file_handle(file), mut into, position)
     if count < 0 { fail Error.ReadFailed }
@@ -91,7 +91,7 @@ export fn read_at(file: mut host.FileCap, into: mut []u8, position: u64) -> Erro
 
 // Read the rest of the file into space, with no temporary copy
 // (SPEC.md, "Reading into an allocator").
-export fn read_all(file: mut host.FileCap, space: mut Allocator) -> Error!Buffer(u8) {
+export fn read_all(file: mut host.FileAccess, space: mut Allocator) -> Error!Buffer(u8) {
     if !host.file_can_read(file) { fail Error.NoReadRight }
     return allocator_read_file(mut space, host.file_handle(file), Error.ReadFailed, Error.ReadTooLarge)
 }
@@ -109,7 +109,7 @@ export fn read_all(file: mut host.FileCap, space: mut Allocator) -> Error!Buffer
 /// }
 /// ```
 // Open, read and close: the whole file that a path of the host names.
-export fn read_path(anywhere: ref host.AnywhereCap, space: mut Allocator, name: []u8) -> Error!Buffer(u8) {
+export fn read_path(anywhere: ref host.AnywhereAccess, space: mut Allocator, name: []u8) -> Error!Buffer(u8) {
     mut file = try open_path(anywhere, name)
     let bytes = read_all(mut file, mut space)
     discard(move file)
@@ -117,25 +117,25 @@ export fn read_path(anywhere: ref host.AnywhereCap, space: mut Allocator, name: 
 }
 
 // Write every byte or fail.
-export fn write(file: mut host.FileCap, data: []u8) -> Error!void {
+export fn write(file: mut host.FileAccess, data: []u8) -> Error!void {
     if !host.file_can_write(file) { fail Error.NoWriteRight }
     if host_file_write(host.file_handle(file), data) != 0 { fail Error.WriteFailed }
 }
 
 // Wait until what was written is on the disk. The name of a new file is there
 // only after dir.sync of its directory.
-export fn sync(file: mut host.FileCap) -> Error!void {
+export fn sync(file: mut host.FileAccess) -> Error!void {
     if !host.file_can_write(file) { fail Error.NoWriteRight }
     if host_file_sync(host.file_handle(file)) != 0 { fail Error.SyncFailed }
 }
 
 // Close the handle and report the host's status.
-export fn close(file: host.FileCap) -> Error!void {
+export fn close(file: host.FileAccess) -> Error!void {
     if host_file_close(host.file_handle(file)) != 0 { fail Error.CloseFailed }
 }
 
 // Close the handle and ignore the host's status, for a file that was only
 // read or whose work already failed: defer fs.discard(move file).
-export fn discard(file: host.FileCap) {
+export fn discard(file: host.FileAccess) {
     let ignored = host_file_close(host.file_handle(file))
 }

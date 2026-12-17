@@ -45,7 +45,7 @@ def check_type(checker, ty, node):
     checker.valid_type(held, node, allow_slice=True)
     if ty.name == "array" and ty.elem.name == "array" and holds_views(checker, ty):
         checker.fail("E713", f"A constant {ty} would store views in an inner array", node, "Use str, or one array of records.")
-    drop, seen, pending = cleanup_trait(checker, "Drop"), set(), [held]
+    drop, seen, pending = cleanup_trait(checker, "Cleanup"), set(), [held]
     if affine(held, checker.records) or checker.owns_value(held): checker.fail("E708", f"A constant cannot hold the owning or capability type {held}", node)
     while pending:
         held = element(pending.pop())
@@ -53,7 +53,7 @@ def check_type(checker, ty, node):
         if declaration is None: continue
         seen.add(held)
         if declaration.kind == "context" or drop is not None and implements(checker, drop, held):
-            checker.fail("E708", f"A constant cannot hold {checker.type_display(held)}, which {'is a context' if declaration.kind == 'context' else 'implements Drop'}", node)
+            checker.fail("E708", f"A constant cannot hold {checker.type_display(held)}, which {'is a context' if declaration.kind == 'context' else 'implements Cleanup'}", node)
         pending.extend(held for _, held in checker.value_fields(held))
 
 

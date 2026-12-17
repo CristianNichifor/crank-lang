@@ -64,8 +64,8 @@ fn complain(host: ref core_host.Host, line: u64, why: str) -> Failure!void {
     return try io.write_stream(host.stderr, "\n")
 }
 
-// The name of the lock file of a store. The lock ends by defer and not by a Drop
-// type: a record cannot hold the ref DirCap that deleting needs (E172,
+// The name of the lock file of a store. The lock ends by defer and not by a Cleanup
+// type: a record cannot hold the ref DirectoryAccess that deleting needs (E172,
 // tests/reject/capability-drop-guard.crk), and drop gets nothing but the value.
 fn lock_name(name: []u8) -> Failure!path.Path {
     mut space = system_allocator()
@@ -75,12 +75,12 @@ fn lock_name(name: []u8) -> Failure!path.Path {
     return try path.parse(mut space, text)
 }
 
-fn take_lock(folder: ref core_host.DirCap, lock: ref path.Path) -> Failure!void {
+fn take_lock(folder: ref core_host.DirectoryAccess, lock: ref path.Path) -> Failure!void {
     let made = try dir.create_new(folder, lock)
     fs.discard(move made)
 }
 
-fn unlock(folder: ref core_host.DirCap, lock: ref path.Path) { dir.delete_file(folder, lock) catch return }
+fn unlock(folder: ref core_host.DirectoryAccess, lock: ref path.Path) { dir.delete_file(folder, lock) catch return }
 
 // One command that only reads needs no lock: the log grows at its end, and compact
 // puts a new file in its place while this one stays open.
@@ -111,7 +111,7 @@ fn read_store(host: ref core_host.Host, at: ref path.Path, command: ref commands
     return flush(host, mut output)
 }
 
-fn say_value(store: ref stores.Store, file: mut core_host.FileCap, space: mut Allocator, key: []u8, output: mut Output) -> Failure!void {
+fn say_value(store: ref stores.Store, file: mut core_host.FileAccess, space: mut Allocator, key: []u8, output: mut Output) -> Failure!void {
     if !try stores.get(store, mut file, mut space, key, mut output.held) { fail Failure.NoSuchKey }
     try buffer_append(mut output.held, "\n")
 }
@@ -132,7 +132,7 @@ fn write_store(host: ref core_host.Host, name: []u8, at: ref path.Path, command:
     }
 }
 
-fn open(folder: ref core_host.DirCap, at: ref path.Path) -> Failure!core_host.FileCap { return try dir.open_read(folder, at) }
+fn open(folder: ref core_host.DirectoryAccess, at: ref path.Path) -> Failure!core_host.FileAccess { return try dir.open_read(folder, at) }
 
 // Nothing when the store had to be made or repaired first; else how many keys of a
 // batch were not there.
@@ -186,14 +186,14 @@ fn makes(command: ref commands.Command) -> bool {
     }
 }
 
-fn finish(store: mut stores.Store, end: mut core_host.FileCap) -> Failure!void {
+fn finish(store: mut stores.Store, end: mut core_host.FileAccess) -> Failure!void {
     try stores.flush(mut store, mut end)
     try fs.sync(mut end)
 }
 
 // The lines of standard input, one after another. One that fails stops the batch, and
 // what came before it is kept.
-fn batch(host: ref core_host.Host, at: ref path.Path, store: mut stores.Store, file: mut core_host.FileCap, tables: ref checksum.Tables) -> Failure!u64 {
+fn batch(host: ref core_host.Host, at: ref path.Path, store: mut stores.Store, file: mut core_host.FileAccess, tables: ref checksum.Tables) -> Failure!u64 {
     mut space = system_allocator()
     let input = try io.read_stream(host.stdin, mut space)
     mut end = try dir.append(host.files, at)
@@ -226,7 +226,7 @@ fn batch(host: ref core_host.Host, at: ref path.Path, store: mut stores.Store, f
     return missing
 }
 
-fn run_line(line: []u8, store: mut stores.Store, file: mut core_host.FileCap, end: mut core_host.FileCap, tables: ref checksum.Tables,
+fn run_line(line: []u8, store: mut stores.Store, file: mut core_host.FileAccess, end: mut core_host.FileAccess, tables: ref checksum.Tables,
     space: mut Allocator, output: mut Output) -> Failure!bool {
     match try commands.from_line(line) {
         commands.Command.Get { key } {

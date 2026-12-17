@@ -124,7 +124,7 @@ def _type_notes(item):
     notes = ["owns memory"] if facts["owns"] else []
     if facts["must_consume"]: notes.append("must be consumed")
     if facts["holds"]: notes.append(f"holds: {', '.join(facts['holds'])}")
-    return notes + ([f"its Drop: {UNKNOWN}"] if item[EFFECTS] == UNKNOWN else _host_notes(item[EFFECTS], "its Drop "))
+    return notes + ([f"its Cleanup: {UNKNOWN}"] if item[EFFECTS] == UNKNOWN else _host_notes(item[EFFECTS], "its Cleanup "))
 
 
 def _notes(node, interface):

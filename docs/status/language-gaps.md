@@ -225,7 +225,7 @@ make each link of such a chain a compile error or an explicit capability.
 | --- | --- | --- | --- |
 | Distinct newtypes | #144 (SPEC.md "Distinct types") | `docs/design/distinct-types-design.md` | met |
 | Enforced capability effects | `[permissions]` per library, E410 and E414 (#178; SPEC.md "Permissions per library") | `docs/design/enforced-effects-design.md` | met |
-| `DirCap`, `FileCap` and a parsed `Path` exist | `core:dir` opens and changes one name at a time and follows no link; `core:path` parses (#156); only `host.anywhere` takes a raw path, under its own permission. No truncate, file locks or file metadata | `docs/design/capability-effects-design.md` | X3 (met) |
+| `DirectoryAccess`, `FileAccess` and a parsed `Path` exist | `core:dir` opens and changes one name at a time and follows no link; `core:path` parses (#156); only `host.anywhere` takes a raw path, under its own permission. No truncate, file locks or file metadata | `docs/design/capability-effects-design.md` | X3 (met) |
 | Typed interpolation builders (`SqlQuery`, `ShellCmd`, `HtmlTemplate`) | none; strings are the only builder input | **NONE**; needs distinct newtypes and traits (#85) | L |
 | Scoped `unsafe(...)` | `unsafe { }` is one unconditional block (SPEC.md:1019-1021) | extends `docs/design/unsafe-model-design.md` | L |
 | Uninitialised read buffers for I/O | `read_stream` and `read_file` allocate and fill (SPEC.md:661-691); no uninitialised buffer type | **NONE**; with phase 2 I/O | X2 |

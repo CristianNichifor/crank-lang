@@ -16,7 +16,7 @@ fn main(host: core_host.Host) -> Failure!void {
     return
 }
 
-fn show(output: ref core_host.Stream, root: ref core_host.DirCap, hidden: dir.Hidden) -> Failure!void {
+fn show(output: ref core_host.Stream, root: ref core_host.DirectoryAccess, hidden: dir.Hidden) -> Failure!void {
     mut space = system_allocator()
     mut walk = try dir.walk(mut space, hidden)
     while true {

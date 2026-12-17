@@ -1,10 +1,10 @@
-// SPEC.md "Destruction order" rule 7 with a buffer between two Drop arguments:
+// SPEC.md "Destruction order" rule 7 with a buffer between two Cleanup arguments:
 // the pending arguments end in one reverse order, whatever each of them owns.
-import "base:drop"
+import "base:cleanup"
 import "base:mem"
 error Error { include mem.Error, include mem.ArenaError, Bad = "bad" }
 type T { id: i32 }
-impl drop.Drop for T { fn drop(self: mut Self) { print("drop", self.id, "live", live_allocations()) } }
+impl cleanup.Cleanup for T { fn cleanup(self: mut Self) { print("drop", self.id, "live", live_allocations()) } }
 fn bad() -> Error!i32 { fail Error.Bad }
 fn take(a: T, data: Buffer(u8), b: T, value: i32) {}
 fn mixed() -> Error!void {

@@ -1,4 +1,4 @@
 // expect: E141
 import "core:host"
-fn forge() -> host.AnywhereCap { return host.AnywhereCap { rights: 3 } }
+fn forge() -> host.AnywhereAccess { return host.AnywhereAccess { rights: 3 } }
 fn main() {}

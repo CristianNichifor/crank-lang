@@ -256,7 +256,7 @@ As built (C3), with these choices:
   every `extern "C"` function (E305), until declarations can say more
   (question 6).
 - The host tokens say themselves what tasks may share: `impl Shareable` in
-  `core/host.crk`, today for `DirCap` and `AnywhereCap`. The other tokens are lent to one task,
+  `core/host.crk`, today for `DirectoryAccess` and `AnywhereAccess`. The other tokens are lent to one task,
   by `ref` too.
 - Not built: `Buffer(Task(T))`, `chunks_mut` parts, and shared `atomic.Cell`
   views, whose stores still take `mut`.

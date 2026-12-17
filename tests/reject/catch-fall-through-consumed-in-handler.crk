@@ -1,11 +1,11 @@
 // expect: E331
-import "base:drop"
+import "base:cleanup"
 import "base:mem"
 
 error Error { include mem.Error, No = "no" }
 
 type Token { data: ByteBuf }
-impl drop.MustConsume for Token {}
+impl cleanup.MustConsume for Token {}
 fn token() -> Error!Token { mut heap = system_allocator() return Token { data: try bytebuf_with_capacity(mut heap, 8) } }
 fn spend(t: Token) { let Token { data: data } = move t print(bytebuf_len(data)) }
 fn f() -> Error!void { fail Error.No }

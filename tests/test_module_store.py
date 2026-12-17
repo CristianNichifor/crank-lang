@@ -24,13 +24,13 @@ PROJECT = {
         ("return a }", "return b }"), ("return x }", "print(x) return x }"), ("SIZE: usize = 3", "SIZE: usize = 4"),
         ("type Name = i32", "type Name = i64"), ("b: i32 }", "b: i32, c: i32 }"), ("u8, mut heap, 4)", "u8, mut space, 4)"),
         ("impl Show for Pair { fn show(self: ref Pair) -> i32 { return self.a } }", ""), ("pub fn note", "fn note"),
-        ("return value }", "let held: T = value return held }"), ("impl Show", "impl drop.Drop for Pair { fn drop(self: mut Pair) { } }\nimpl Show"), ("{ return a == b }", "{ print(1) return a == b }"), ("x: i32) -> i32", "x: i64) -> i64"),
+        ("return value }", "let held: T = value return held }"), ("impl Show", "impl cleanup.Cleanup for Pair { fn cleanup(self: mut Pair) { } }\nimpl Show"), ("{ return a == b }", "{ print(1) return a == b }"), ("x: i32) -> i32", "x: i64) -> i64"),
     ],
     "middle.crk": ["", "// b comment\n", ("return pick(a, b) }", "return pick(b, a) }"), ("import deep.{Name}", ""), ("sum(p: Pair)", "sum(p: ref Pair)")],
     "main.crk": ["", "// c comment\n", ("total: i32 = 1", "total: i32 = 2"), ("choose(a, own[0..])", "choose(own[0..], a)"), ("{ return note(1) }", "{ return 1 }")],
 }
 DEEP = '''import "base:mem"
-import "base:drop"
+import "base:cleanup"
 pub const SIZE: usize = 3
 pub type Name = i32
 pub type Pair { a: i32, b: i32 }
@@ -153,11 +153,11 @@ class ModuleStoreTests(unittest.TestCase):
     def test_warnings_stay_with_their_place(self):
         # The copy for Loud is made by main.crk, and its warning stands in deep.crk.
         self.write("deep.crk", 'pub fn held(comptime T: Type, value: T) { let kept = move value }\npub fn plain() { unsafe { print(2) } }\n')
-        self.write("middle.crk", 'import "base:drop"\npub type Loud { n: i32 }\nimpl drop.Drop for Loud { fn drop(self: mut Self) { print(self.n) } }\n')
+        self.write("middle.crk", 'import "base:cleanup"\npub type Loud { n: i32 }\nimpl cleanup.Cleanup for Loud { fn cleanup(self: mut Self) { print(self.n) } }\n')
         main = ('import deep.{held, plain}\nimport middle.{Loud}\nfn main() {\n    let first = Loud { n: 1 }\n    unsafe { print(1) }\n'
                 '    held(Loud, Loud { n: 2 })\n    plain()\n}\n')
         self.write("main.crk", main)
-        self.assertEqual(self.check()[-3:], ["drop", "middle", "main"])
+        self.assertEqual(self.check()[-3:], ["cleanup", "middle", "main"])
         places = [(Path(d.token.file).name, d.token.line, d.code) for d in self.store.check().warnings]
         self.assertEqual(places, [("deep.crk", 1, "W330"), ("deep.crk", 2, "W370"), ("main.crk", 4, "W330"), ("main.crk", 5, "W370")])
         self.assertEqual(self.check(), [])
