@@ -1,5 +1,6 @@
 """buffer_append: one growth step, bulk copy, and failure on every backend."""
 import json
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -93,6 +94,19 @@ class BufferAppendTests(unittest.TestCase):
             with self.subTest(backend=backend):
                 self.assertEqual(self.run_program(GROWTH, backend), '28')
                 self.assertEqual(self.run_program(ARENA, backend), '209')
+
+    def test_native_append_tests_the_room_first(self):
+        # A count that fits the room needs neither the limit test nor the growth path.
+        if not CLANG:
+            self.skipTest('Clang is required for the native backend')
+        path, out = self.directory / 'growth.crk', self.directory / 'out'
+        path.write_text(GROWTH)
+        built = subprocess.run([sys.executable, str(ROOT / 'crank'), 'build', str(path), '--target', 'native', '-o', str(out)],
+                               capture_output=True, text=True, timeout=180, cwd=ROOT)
+        self.assertEqual(built.returncode, 0, built.stdout + built.stderr)
+        code = re.sub(r'^#line .*\n', '', (out / 'module.c').read_text(), flags=re.M)
+        room = re.findall(r'#else\n\s*if \((\w+) > (\S+)\.capacity - \2\.len\) \{\n\s*if \(\1 > \(UNI_ALLOCATION_LIMIT', code)
+        self.assertEqual(len(room), 6, code)
 
     def test_native_limit_failure_keeps_prefix(self):
         if not CLANG:
