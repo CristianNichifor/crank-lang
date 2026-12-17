@@ -1,0 +1,39 @@
+// Probe for tests/test_map.py: each insert is tried once and, when refused, must
+// leave the index and both arrays of the graph as they were.
+import applications.graph_analyzer.model.{ModelError, Graph, empty, intern, add_edge, node_count, edge_count}
+
+fn named(graph: mut Graph, name: []u8) -> bool {
+    let id = intern(mut graph, name) catch { return false }
+    return true
+}
+
+fn joined(graph: mut Graph, from: usize, to: usize) -> bool {
+    add_edge(mut graph, from, to) catch { return false }
+    return true
+}
+
+fn work() -> ModelError!i32 {
+    mut graph = try empty()
+    mut i: u8 = 0
+    while i < 4 {
+        let name = [2]u8 { 110, 48 + i }
+        let nodes = node_count(graph)
+        if !named(mut graph, name) { assert_eq(node_count(graph), nodes) }
+        assert_eq(try intern(mut graph, name), nodes)
+        assert_eq(node_count(graph), nodes + 1)
+        i += 1
+    }
+    mut to: usize = 1
+    while to < 4 {
+        let edges = edge_count(graph)
+        if !joined(mut graph, 0, to) { assert_eq(edge_count(graph), edges) }
+        try add_edge(mut graph, 0, to)
+        assert_eq(edge_count(graph), edges + 1)
+        to += 1
+    }
+    return (node_count(graph) * 10 + edge_count(graph)) as i32
+}
+
+export extern "C" fn probe() -> i32 { return work() catch -1 }
+
+fn main() {}

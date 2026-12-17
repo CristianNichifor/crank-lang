@@ -39,7 +39,7 @@ class StorageSliceTests(unittest.TestCase):
         run = subprocess.run([sys.executable, ROOT / 'crank', 'run', ROOT / 'examples/owning-rows.crk'],
                              capture_output=True, timeout=60)
         self.assertEqual((run.returncode, run.stdout), (0, (
-            b'rows 3 capacity 4 live 4\npass 1 score 40\npass 2 score 40\nfull, live 0\n'
+            b'rows 3 capacity 4 live 4\npass 1 score 40\npass 2 score 40\nrefused, live 0\n'
             b'popped live 4\npopped group cells 3 name 7\nremaining rows 1 capacity 4\n')),
             run.stderr.decode())
 
@@ -57,7 +57,7 @@ class StorageSliceTests(unittest.TestCase):
                 mut i:i64=0
                 while i<4100 {try owned_list.push(i64,mut list,i) i+=1}
                 if owned_list.push(i64,mut list,7)!=oom() {return 1}
-                if owned_list.len(i64,mut list)!=4100 {return 2}
+                if owned_list.len(i64,list)!=4100 {return 2}
                 if buffer_capacity(list.storage)!=4100 {return 3}
                 if list.storage[4099]!=4099 {return 4}
                 if (try owned_list.pop(i64,mut list))!=4099 {return 5}
@@ -154,7 +154,6 @@ class StorageSliceTests(unittest.TestCase):
                 self.assertEqual(call('huge', buffer), Result(error='allocation failed'))
                 self.assertIs(buffer.data, slab)
                 self.assertEqual((list(buffer), call('cap', buffer)), (values, len(values)))
-                self.assertEqual(call('put', buffer, 9), Result(error='buffer full'))
                 self.assertEqual(call('take', buffer), Result(values[-1]))
                 self.assertIs(buffer.data, slab)
                 if isinstance(slab, bytearray):
@@ -163,6 +162,9 @@ class StorageSliceTests(unittest.TestCase):
                 self.assertEqual(call('put', buffer, 7), Result())
                 self.assertIs(buffer.data, slab)
                 self.assertEqual((list(buffer), call('cap', buffer)), (values[:-1] + [7], len(values)))
+                self.assertEqual(call('put', buffer, 9), Result())
+                self.assertIsNot(buffer.data, slab)
+                self.assertEqual((list(buffer), call('cap', buffer)), (values[:-1] + [7, 9], len(values) * 2))
                 call('discard', buffer)
         self.assertEqual(vm.live, 0)
 

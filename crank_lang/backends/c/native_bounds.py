@@ -9,6 +9,16 @@ from crank_lang.ir import bounds_facts as facts_rules
 from crank_lang.ir.bounds_facts import may_write_wide as native_may_write  # noqa: F401 (re-exported)
 
 
+def _source_text(node):
+    """A short source spelling of an index expression for the report."""
+    if node.kind in {"name", "literal"}: return str(node.value)
+    if node.kind == "member": return f"{_source_text(node.children[0])}.{node.value}"
+    if node.kind == "index": return f"{_source_text(node.children[0])}[{_source_text(node.children[1])}]"
+    if node.kind == "binary" and len(node.children) == 2:
+        return f"{_source_text(node.children[0])} {node.value} {_source_text(node.children[1])}"
+    return "the index"
+
+
 def _analysis():
     # Imported on first use: stable_view_bindings sits with the Wasm emitter.
     from crank_lang.backends.direct_wasm import direct_wasm_memory as memory
@@ -24,24 +34,73 @@ class NativeBoundsFacts:
     operand_facts = {}
     sure_reads = frozenset()
     learned_facts = frozenset()
+    view_blockers = frozenset()  # names whose slices and buffers hold no fact: their address is taken
+    readonly_views = frozenset()
+    kept_checks = None  # crank bounds sets a list: (index node, missing fact) of each emitted check
+
+    def note_kept_check(self, n, base, index):
+        """Record for crank bounds that the access `n` keeps its check, and which fact was missing."""
+        if self.kept_checks is not None:
+            self.kept_checks.append((n, self.missing_fact(base, index)))
+
+    def missing_fact(self, base, index):
+        """Why no rule of bounds_facts removed the check of `base[index]`, in words for the report."""
+        ty = self.ty(base)
+        shown = facts_rules.offset_name(index)
+        lowered = (index.kind == "binary" and index.value == "-" and index.children[1].kind == "literal"
+                   and facts_rules.offset_name(index.children[0]) is not None)
+        text = _source_text(index)
+        if ty.name == "array":
+            if shown is None:
+                return f"`{text}` is not a literal, a usize `i` or `i + k`: no fact can bound it"
+            if facts_rules.key_binding(shown[2]) in getattr(self, "address_taken", ()):
+                return f"the address of `{_source_text(shown[0])}` is taken: facts about it are not kept"
+            return f"no guard gives `{text} < {ty.size}` (the array size) on every path here"
+        if ty.name not in {"slice", "buffer"}:
+            return f"facts are kept for slices, buffers and fixed arrays, not for {ty.name}"
+        if base.kind != "name" or base.attrs.get("binding") not in self.stable_views:
+            # A view whose length may change (bounds_facts.VolatileView).
+            shown_base = _source_text(base)
+            key = facts_rules.view_key(base)
+            if key is None:
+                return f"`{shown_base}` is not a name or a field of a record name: no fact can follow its length"
+            if facts_rules.key_binding(key) in self.view_blockers:
+                return f"`{shown_base}` is lent or has its address taken in this function: its length may change unseen"
+            return f"no guard gives `{text} < {shown_base}.len` since the last use that may change that length"
+        if index.kind == "literal":
+            return f"no fact gives `{base.value}.len > {text}`"
+        if lowered:
+            name, drop = _source_text(index.children[0]), index.children[1].value
+            return f"needs both `{name} >= {drop}` and `{name} < {base.value}.len` on every path here"
+        if shown is None:
+            return f"`{text}` is not a usize `i`, `i + k` or `i - c`: no fact can bound it"
+        return f"no guard gives `{text} < {base.value}.len` on every path here, unwritten since"
 
     def reset_bounds_facts(self, fn):
         memory = _analysis()
         address_taken = getattr(self, "address_taken", set())
         self.stable_views = memory.stable_view_bindings(fn, address_taken)
-        # A mutable slice parameter used only for its elements and .len keeps
-        # its descriptor for the whole call.
-        untouched = [p.attrs["binding"] for p in fn.attrs["params"]
-                     if p.attrs["type"].name == "slice" and p.attrs["mutable"] and not p.attrs.get("readonly")
-                     and p.attrs["binding"] not in address_taken
-                     and facts_rules.descriptor_untouched(fn, p.attrs["binding"])]
+        # A mutable slice parameter used only for its elements, .len and as an
+        # argument of a function of the program keeps its descriptor for the whole call.
+        # A mut lend to a call is no lasting address: the callee gets the descriptor by value.
+        candidates = [p.attrs["binding"] for p in fn.attrs["params"]
+                      if p.attrs["type"].name == "slice" and p.attrs["mutable"] and not p.attrs.get("readonly")]
+        # Only a function with such a parameter pays for the walk that finds lasting addresses.
+        lasting = memory.address_taken_bindings(fn, self.ir, persistent=True) if candidates and address_taken else address_taken
+        untouched = [binding for binding in candidates if binding not in lasting
+                     and facts_rules.descriptor_untouched(fn, binding, self.ir.functions)]
         if untouched:
             self.stable_views = {**self.stable_views, **{binding: None for binding in untouched}}
         self.proven = frozenset()
         self.remaining_views = {}
         self.operand_facts = {}
+        self.readonly_views = facts_rules.readonly_records(fn)
+        self.view_blockers = frozenset(address_taken) - self.readonly_views
 
     def may_write_index(self, node, binding):
+        if isinstance(binding, facts_rules.VolatileView) and facts_rules.key_binding(binding) in self.readonly_views:
+            # A read-only record handed on to a callee is not changed by it.
+            return facts_rules.may_write_wide(node, binding)
         return facts_rules.may_write_index(node, binding, getattr(self, "address_taken", ()))
 
     def result_below_parameters(self, call):
@@ -54,7 +113,12 @@ class NativeBoundsFacts:
 
     def stepped_facts(self, n):
         """Facts that still hold after `n` when it is `i += k` or `i -= k`."""
-        return facts_rules.stepped_facts(n, self.proven, getattr(self, "address_taken", ()))
+        address_taken = getattr(self, "address_taken", ())
+        stepped = facts_rules.stepped_facts(n, self.proven, address_taken)
+        if self.stable_views and self.proven:
+            stepped = stepped | facts_rules.guarded_step_facts(n, self.proven, self.stable_views, self.remaining_views,
+                                                               address_taken)
+        return stepped
 
     def drop_written_facts(self, n):
         """Forget facts whose index `n` may write; returns the facts kept."""
@@ -106,7 +170,12 @@ class NativeBoundsFacts:
 
     def guard_facts(self, condition, holds=True):
         """Facts that hold while `condition` is true (or false, with holds off)."""
-        return frozenset(facts_rules.bound_facts(condition, self.stable_views, self.remaining_views, holds=holds))
+        facts = frozenset(facts_rules.bound_facts(condition, self.stable_views, self.remaining_views, holds=holds))
+        facts = facts | facts_rules.volatile_guard_facts(condition, self.stable_views, self.view_blockers, holds)
+        if holds and self.proven:
+            # Called where the condition has just held, so what is proven here held beside it.
+            facts = facts | facts_rules.transitive_facts(condition, self.proven)
+        return facts
 
     def refuted_facts(self, condition, statement):
         """Facts from index reads every disjunct of a false `condition` ran."""
@@ -120,10 +189,18 @@ class NativeBoundsFacts:
             kept = kept | facts_rules.call_result_facts(n, self.stable_views, self.result_below_parameters)
         self.proven = facts_rules.facts_after_statement(n, kept, self.stable_views, self.remaining_views,
                                                         self.may_write_index)
+        self.proven = self.proven | facts_rules.volatile_facts_after_statement(
+            n, self.stable_views, self.view_blockers, self.may_write_index)
         if self.stable_views:
             length = facts_rules.length_fact(n, self.stable_views) or facts_rules.sum_fact(n, kept)
             if length is not None and length[1] not in getattr(self, "address_taken", ()):
                 self.proven = self.proven | {length}
+            floor = facts_rules.floor_fact(n)
+            if floor is not None and floor[1] not in getattr(self, "address_taken", ()):
+                self.proven = self.proven | {floor}
+            copied = facts_rules.copy_facts(n, kept)
+            if copied and next(iter(copied))[1] not in getattr(self, "address_taken", ()):
+                self.proven = self.proven | copied
             alias = facts_rules.remaining_alias(n, self.stable_views)
             if alias is not None:
                 self.remaining_views = {**self.remaining_views, n.attrs["binding"]: alias}
@@ -158,13 +235,18 @@ class NativeBoundsFacts:
         """True when a fact puts `index` below the length of the view `base`.
 
         The index is `i` or `i + k` with `i` a usize name and the fact
-        `i + j < base.len` with `j >= k >= 0`.
+        `i + j < base.len` with `j >= k >= 0`. A stable view is a name; a
+        slice or buffer in another name or in a field of a record name has
+        facts that end where its length may change (bounds_facts.VolatileView).
         """
-        if base.kind != "name":
+        view = base.attrs.get("binding") if base.kind == "name" else None
+        if view is not None and view in self.stable_views:
+            if facts_rules.call_index_proven(view, index, self.result_below_parameters):
+                return True
+            return bool(self.proven) and facts_rules.view_index_proven(self.proven, view, index) is not None
+        if not self.proven or self.ty(base).name not in {"slice", "buffer"}:
             return False
-        view = base.attrs.get("binding")
-        if view not in self.stable_views:
+        key = facts_rules.view_key(base)
+        if key is None or facts_rules.key_binding(key) in self.view_blockers:
             return False
-        if facts_rules.call_index_proven(view, index, self.result_below_parameters):
-            return True
-        return bool(self.proven) and facts_rules.view_index_proven(self.proven, view, index) is not None
+        return facts_rules.view_index_proven(self.proven, facts_rules.VolatileView(key), index) is not None

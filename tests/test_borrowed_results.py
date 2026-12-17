@@ -512,7 +512,7 @@ class BorrowedResultTests(unittest.TestCase):
                     }
                     round += 1
                 }
-                assert_eq(key_map.len(Buffer(u8),Buffer(u8),Bytes,mut map),20)
+                assert_eq(key_map.len(Buffer(u8),Buffer(u8),Bytes,map),20)
                 let query=try buffer_fill(mut heap,1,7 as u8)
                 let found=try key_map.get(Buffer(u8),Buffer(u8),Bytes,map,query)
                 assert_eq(found.len,2) assert_eq(found[1],8 as u8)

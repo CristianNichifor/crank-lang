@@ -7,7 +7,7 @@ fn parse_valid() -> ParserError!void {
     let source = view(bytes)
     let result = try parse(source)
     assert(result.ok)
-    assert_eq(owned_list.len_readonly(result.nodes), 4)
+    assert_eq(owned_list.len(result.nodes), 4)
     let nodes = owned_list.as_slice(result.nodes)
     let edges = owned_list.as_slice(result.edges)
     assert_eq(nodes[result.root].kind, 1)

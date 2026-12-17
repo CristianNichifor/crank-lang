@@ -49,8 +49,8 @@ fn buffers() -> Error!i32 {
         }
         round += 1
     }
-    assert_eq(map.len(mut table), 12)
-    assert_eq(key_map.len(mut keyed), 12)
+    assert_eq(map.len(table), 12)
+    assert_eq(key_map.len(keyed), 12)
     let one = try map.get(Buffer(i32), table, key(100))
     let two = try key_map.get(i32, Buffer(i32), IntKey, keyed, 4)
     return one[1] + two[0]

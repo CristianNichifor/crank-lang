@@ -51,6 +51,16 @@ export fn ends_with(data: []u8, suffix: []u8) -> bool {
     return data.len >= suffix.len and data[data.len - suffix.len..data.len] == suffix
 }
 
+// Whether left comes before right in the order of their bytes; a prefix comes first.
+export fn less(left: []u8, right: []u8) -> bool {
+    mut at: usize = 0
+    while at < left.len and at < right.len {
+        if left[at] != right[at] { return left[at] < right[at] }
+        at += 1
+    }
+    return left.len < right.len
+}
+
 // Moves data[start..end] so that it begins at to. The ranges may overlap; bytes
 // outside the destination keep their value. Traps when either is out of range.
 export fn copy_within(data: mut []u8, start: usize, end: usize, to: usize) {

@@ -13,7 +13,7 @@ fn work() -> key_map.Error!i32 {
     assert(try key_map.update(mut table, 17, 99) == 51)
     assert(try key_map.take(mut table, 17) == 99)
     assert(key_map.remove(mut table, 18))
-    return key_map.len(mut table) as i32
+    return key_map.len(table) as i32
 }
 export extern "C" fn probe() -> i32 { let n = work() catch -1 assert(live_allocations() == 0) return n }
 fn main() {print(probe())}

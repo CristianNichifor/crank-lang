@@ -54,7 +54,8 @@ failure other than by printing it.
 
   The six runtime messages and their literal counts: `allocation failed`
   51, `input read failed` 7, `invalid arena size` 7, `buffer full` 6,
-  `output write failed` 5, `buffer empty` 4. `feat/host-io` adds
+  `output write failed` 5, `buffer empty` 4. `buffer full` has had no
+  producer since `buffer_push` grows a full buffer. `feat/host-io` adds
   `stream is not readable` and its siblings; D3 plans a string table
   mapped from errno. No `.crk` file uses `error` as an identifier
   (`grep -rnE "\berror\b" --include=*.crk .` outside string literals: 0).
@@ -358,7 +359,7 @@ land in these places later:
 
 | Enum | Home | Variants (message kept equal to today's string) |
 | --- | --- | --- |
-| `mem.Error` | `base:mem` | shipped: `OutOfMemory = "allocation failed"`, `BufferFull = "buffer full"` |
+| `mem.Error` | `base:mem` | shipped: `OutOfMemory = "allocation failed"` |
 | `mem.PopError`, `mem.SlabError`, `mem.ArenaError` | `base:mem` | shipped: what `buffer_pop`, `slab_push` and the arena constructors fail with. An empty pop is an error of one variant, not an `Option`: section 10 gives every builtin that fails a `base:` enum |
 | `host.Error` | `core:host` | shipped: `os.args` and `os.env` |
 | `number.Error` | `core:number` | shipped: `Overflow`, for `int.checked_*`. `parse.Error.OutOfRange` does not fit: including it would bring the causes of a bad text |

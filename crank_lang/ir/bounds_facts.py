@@ -62,8 +62,83 @@ def index_key(item):
     return None
 
 
+class VolatileView:
+    """A view whose length may change: a slice or buffer held in a name or in a field of a record name.
+
+    A fact (VolatileView(key), i, k) holds until a statement uses the name as anything
+    but the base of an element access or of `.len` (see fact_keys and _changes_view)."""
+    __slots__ = ("key",)
+
+    def __init__(self, key):
+        self.key = key
+
+    def __eq__(self, other):
+        return type(other) is VolatileView and other.key == self.key
+
+    def __hash__(self):
+        return hash(("volatile view", self.key))
+
+    def __repr__(self):
+        return f"VolatileView({self.key!r})"
+
+
+class _EveryView:
+    """Stands for the views of bound_facts when every name and record field may be one."""
+
+    def __contains__(self, key):
+        return key is not None
+
+
+EVERY_VIEW = _EveryView()
+SPECIAL_FACTS = frozenset({"limit", "lower", "covers", "atleast"})
+
+
+def view_key(base):
+    """The key of a view expression: a name's binding, or (binding, field) for a field of a record name."""
+    if base.kind == "name":
+        return base.attrs.get("binding")
+    if base.kind == "member" and base.value not in NOT_FIELDS and base.children:
+        record = base.children[0]
+        record_type = record.attrs.get("resolved")
+        if (record.kind == "name" and record.attrs.get("binding") is not None and record_type is not None
+                and record_type.name not in {"slice", "array", "str", "usize", "buffer"}):
+            return record.attrs["binding"], base.value
+    return None
+
+
+def length_view(item, views):
+    """The key of `v` when `item` is `v.len` and `views` holds it, else None."""
+    if item.kind != "member" or item.value != "len" or not item.children:
+        return None
+    key = view_key(item.children[0])
+    return key if key is not None and key in views else None
+
+
+def _changes_view(key):
+    """is_write for _writes: whether one use of a volatile view's name may change the view's length.
+
+    Element accesses and `.len` leave it alone; for a field view so does a
+    read of any field of the record as an index base, an index or an
+    operand. Every other use (a lend, an assignment, a call argument, a
+    loop over it) may change it."""
+    whole = not isinstance(key, tuple)
+
+    def is_write(item, parent):
+        if parent is None:
+            return True
+        if not whole and item.kind == "member":
+            return not (parent.kind in {"index", "binary"} or (parent.kind == "member" and parent.value == "len"))
+        if whole and item.kind == "name":
+            return not (parent.children and parent.children[0] is item
+                        and (parent.kind == "index" or (parent.kind == "member" and parent.value == "len")))
+        return True
+    return is_write
+
+
 def key_binding(key):
     """The binding a fact key reads: the name itself or a field's record."""
+    if isinstance(key, VolatileView):
+        key = key.key
     return key[0] if isinstance(key, tuple) else key
 
 
@@ -72,6 +147,10 @@ def _writes(node, key, is_write):
 
     A use of a field key is any use of its record binding; a field read
     `r.f` is judged as one item with the member's parent."""
+    if isinstance(key, VolatileView):
+        # A view changes by other uses than an index does, whatever the caller asks about.
+        key = key.key
+        is_write = _changes_view(key)
     binding = key_binding(key)
     pending = [(node, None, None)]
     while pending:
@@ -107,8 +186,10 @@ def bound_facts(node, slice_fields, aliases=None, holds=True):
         return item.value if item.kind == "literal" and isinstance(item.value, int) and item.value >= 0 else None
 
     def view_length(item):
-        return (item.kind == "member" and item.value == "len" and item.children[0].kind == "name"
-                and item.children[0].attrs.get("binding") in slice_fields)
+        return length_view(item, slice_fields) is not None
+
+    def view_of(item):
+        return length_view(item, slice_fields)
 
     def offset_index(item):
         # `i` or `i + k` as (binding, k).
@@ -127,23 +208,23 @@ def bound_facts(node, slice_fields, aliases=None, holds=True):
         if item.kind == "name" and item.attrs.get("binding") in aliases:
             return aliases[item.attrs["binding"]]
         if item.kind == "binary" and item.value == "-" and view_length(item.children[0]) and usize_name(item.children[1]):
-            return item.children[0].children[0].attrs["binding"], index_key(item.children[1])
+            return view_of(item.children[0]), index_key(item.children[1])
         return None
 
     def compare(low, high, strict):
         # `low < high` (strict) or `low <= high`.
         slack = 0 if strict else 1
         if view_length(high):
-            long = high.children[0].attrs["binding"]
+            long = view_of(high)
             if view_length(low):
-                short = low.children[0].attrs["binding"]
+                short = view_of(low)
                 return {(("covers", long), short, 0)} if short != long else set()
             if literal(low) is not None:
                 return {(("atleast", literal(low) + 1 - slack), long, 0)} if literal(low) + 1 - slack > 0 else set()
         index = offset_index(low)
         if index is not None and view_length(high):
             # `i <= s.len` gives k = -1, which proves `s[i - c]` once i >= c.
-            return {(high.children[0].attrs["binding"], index[0], index[1] - slack)}
+            return {(view_of(high), index[0], index[1] - slack)}
         found = set()
         if usize_name(high):
             # `L < i` or `j + L < i` with j unsigned: i is at least L + 1.
@@ -191,6 +272,11 @@ def bound_facts(node, slice_fields, aliases=None, holds=True):
             facts |= compare(right, left, False)
         elif relation == "==" and (view_length(left) or view_length(right)):
             facts |= compare(left, right, False) | compare(right, left, False)
+        elif (relation or item.value) == "!=" or (not holds and item.value == "=="):
+            # `s.len != 0`, or a false `s.len == 0`: an unsigned length is then at least 1.
+            for length, other in ((left, right), (right, left)):
+                if view_length(length) and literal(other) == 0:
+                    facts.add((("atleast", 1), view_of(length), 0))
     # A later operand of the same condition may still move the index.
     return {fact for fact in facts if not any(may_write(node, key) for key in fact_keys(fact))}
 
@@ -304,21 +390,28 @@ def may_write_wide(node, binding):
     return _writes(node, binding, may_write_wide_use)
 
 
-def descriptor_untouched(fn, binding):
+def descriptor_untouched(fn, binding, functions=None):
     """Whether every use of the slice `binding` in `fn` is an element access or `.len`.
 
     Then its descriptor never changes during the call, even for a mutable
-    parameter, whose elements alone may be written."""
-    pending = [(node, None) for node in fn.children]
+    parameter, whose elements alone may be written. With `functions`, the
+    slice may also be an argument of a call of one of them: the callee has a
+    descriptor of its own, and rebinding it leaves this one as it was
+    (SPEC "Rebinding a mutable slice parameter")."""
+    pending = [(node, None, None) for node in fn.children]
     while pending:
-        item, parent = pending.pop()
+        item, parent, outer = pending.pop()
         if item.kind == "name" and item.attrs.get("binding") == binding:
-            if not (parent is not None and parent.children and parent.children[0] is item
-                    and (parent.kind == "index" or (parent.kind == "member" and parent.value == "len"))):
+            lent = parent is not None and parent.kind == "prefix" and parent.value == "mut" and len(parent.children) == 1
+            call = outer if lent else parent
+            passed = (functions is not None and call is not None and call.kind == "call" and call.attrs.get("callee") in functions
+                      and any(child is (parent if lent else item) for child in call.children[1:]))
+            if not passed and not (parent is not None and parent.children and parent.children[0] is item
+                                   and (parent.kind == "index" or (parent.kind == "member" and parent.value == "len"))):
                 return False
-        pending.extend((child, item) for child in expression_children(item))
-        pending.extend((child, item) for child in item.attrs.get("body", ()))
-        pending.extend((child, item) for child in item.attrs.get("else", ()))
+        pending.extend((child, item, parent) for child in expression_children(item))
+        pending.extend((child, item, parent) for child in item.attrs.get("body", ()))
+        pending.extend((child, item, parent) for child in item.attrs.get("else", ()))
     return True
 
 
@@ -367,7 +460,7 @@ def loop_invariant_facts(loop, entry, body_end, may_write_index):
     def best(facts):
         found = {}
         for fact in facts:
-            if len(fact) != 3 or isinstance(fact[0], tuple):
+            if len(fact) != 3 or isinstance(fact[0], (tuple, VolatileView)):
                 continue
             key = (fact[0], fact[1])
             found[key] = max(found.get(key, fact[2]), fact[2])
@@ -405,6 +498,8 @@ def fact_keys(fact):
     """The index keys `fact` rests on: its index, and for a sum fact the second addend.
 
     A fact about lengths rests on none: the length of a stable view never changes."""
+    if isinstance(fact[0], VolatileView):
+        return fact[1:2] + fact[3:] + (fact[0],)
     if isinstance(fact[0], tuple) and fact[0][0] in LENGTH_FACTS:
         return ()
     return fact[1:2] + fact[3:]
@@ -421,7 +516,7 @@ def fact_survives(fact, node, may_write_index, address_taken):
     Each key must stay unwritten, or, for an upper bound, only be lowered
     (see only_lowers)."""
     return all(not may_write_index(node, key)
-               or (not is_floor(fact) and only_lowers(node, key, address_taken))
+               or (only_raises(node, key, address_taken) if is_floor(fact) else only_lowers(node, key, address_taken))
                for key in fact_keys(fact))
 
 
@@ -457,7 +552,7 @@ def only_lowers(node, key, address_taken):
 
     A usize subtraction either lowers the value or traps, so an upper
     bound on `key` (a length or limit fact) survives `node`."""
-    if isinstance(key, tuple) or key in address_taken:
+    if isinstance(key, (tuple, VolatileView)) or key in address_taken:
         return False
 
     def is_write(item, parent):
@@ -467,6 +562,64 @@ def only_lowers(node, key, address_taken):
             return False
         return may_write_wide_use(item, parent)
     return not _writes(node, key, is_write)
+
+
+def copy_facts(node, proven):
+    """The facts of `i` restated for `j` when `node` is `let j = i`, `mut j = i` or `j = i`.
+
+    Right after the copy both usize names hold one value, so an upper bound
+    `i + k < view.len`, a limit `i < L` and a floor `i >= L` hold for `j`
+    too. Each new fact rests on `j` alone: a later write of `i` leaves it
+    true, a write of `j` drops it like any other fact. `proven` is what held
+    before `node` and still holds after it."""
+    if node.kind == "bind" and node.children and "binding" in node.attrs and not node.attrs.get("borrow_alias"):
+        target, value = node.attrs["binding"], node.children[0]
+    elif node.kind == "assign" and node.value == "=" and node.children[0].kind == "name":
+        target, value = node.children[0].attrs.get("binding"), node.children[1]
+    else:
+        return frozenset()
+    if target is None or value.kind != "name" or not proven:
+        return frozenset()
+    source = index_key(value)
+    if source is None or isinstance(source, tuple) or source == target:
+        return frozenset()
+    resolved = node.attrs.get("resolved") if node.kind == "bind" else node.children[0].attrs.get("resolved")
+    if resolved is None or resolved.name != "usize":
+        return frozenset()
+    return frozenset((fact[0], target, fact[2]) for fact in proven
+                     if len(fact) == 3 and fact[1] == source
+                     and (not isinstance(fact[0], tuple) or fact[0][0] in {"limit", "lower"}))
+
+
+def only_raises(node, key, address_taken):
+    """Whether every write of the usize name `key` in `node` is a checked `key += x`.
+
+    A usize addition either raises the value or traps, so a floor
+    `key >= L` survives `node`."""
+    if isinstance(key, (tuple, VolatileView)) or key in address_taken:
+        return False
+
+    def is_write(item, parent):
+        if (parent is not None and parent.kind == "assign" and parent.value == "+="
+                and parent.children[0] is item and item.attrs.get("resolved") is not None
+                and item.attrs["resolved"].name == "usize"):
+            return False
+        return may_write_wide_use(item, parent)
+    return not _writes(node, key, is_write)
+
+
+def floor_fact(node):
+    """(("lower", L), i, 0) when `node` is `let i = L`, `mut i = L` or `i = L` with a usize `i` and a literal L >= 1."""
+    if node.kind == "bind" and node.children and "binding" in node.attrs and not node.attrs.get("borrow_alias"):
+        target, value, resolved = node.attrs["binding"], node.children[0], node.attrs.get("resolved")
+    elif node.kind == "assign" and node.value == "=" and node.children[0].kind == "name":
+        target, value, resolved = node.children[0].attrs.get("binding"), node.children[1], node.children[0].attrs.get("resolved")
+    else:
+        return None
+    if (target is None or resolved is None or resolved.name != "usize" or value.kind != "literal"
+            or type(value.value) is not int or value.value < 1):
+        return None
+    return ("lower", value.value), target, 0
 
 
 def length_fact(node, views):
@@ -620,6 +773,160 @@ def stepped_facts(n, proven, address_taken):
         else:
             facts.add((view, index, j + k))
     return frozenset(facts)
+
+
+def guarded_step_facts(n, proven, views, remaining, address_taken):
+    """Facts on `i` after `if c { i += k }`: no else, the step the only statement, `c` only reading `i`.
+
+    Before it `i + b < len`. When `c` is false `i` is as it was. When it is
+    true its guard may give `i + g < len`, so after the checked step
+    `i + (max(b, g) - k) < len`. Either way `i + min(b, max(b, g) - k) < len`."""
+    body = n.attrs.get("body") or ()
+    if n.kind != "if" or n.attrs.get("match_scope") or n.attrs.get("else") or len(body) != 1 or not proven:
+        return frozenset()
+    step = body[0]
+    if not (step.kind == "assign" and step.value == "+=" and step.children[0].kind == "name"):
+        return frozenset()
+    target, amount = step.children
+    key = index_key(target)
+    if (key is None or isinstance(key, tuple) or key in address_taken or amount.kind != "literal"
+            or type(amount.value) is not int or amount.value < 0):
+        return frozenset()
+    condition = n.children[0]
+    if may_write_wide(condition, key):
+        return frozenset()
+    guard = bound_facts(condition, views, remaining)
+    result = set()
+    for fact in proven:
+        if len(fact) != 3 or isinstance(fact[0], tuple) or fact[1] != key:
+            continue
+        if isinstance(fact[0], VolatileView) and _writes(n, fact[0], None):
+            continue
+        inside = max([fact[2]] + [found[2] for found in guard
+                                  if len(found) == 3 and found[0] == fact[0] and found[1] == key])
+        after = min(fact[2], inside - amount.value)
+        if after >= -1:
+            result.add((fact[0], key, after))
+    return frozenset(result)
+
+
+def transitive_facts(condition, proven):
+    """Facts on `i` when a true `condition` compares it with a usize name `j` that `proven` bounds.
+
+    `i + k < j` and `j + m < view.len` give `i + (k + m + 1) < view.len`
+    (`<=` gives one less). `proven` must hold where the comparison is
+    evaluated. The new fact rests on `i` alone: both held at one moment, and
+    the length of a stable view does not change. A condition that uses `i`
+    or `j` as anything but a plain read proves nothing."""
+    if not proven:
+        return frozenset()
+    facts = set()
+    pending = [condition]
+    while pending:
+        item = pending.pop()
+        if item.kind != "binary":
+            continue
+        if item.value == "and":
+            pending.extend(item.children)
+            continue
+        if item.value in {"<", "<="}:
+            low, high = item.children
+        elif item.value in {">", ">="}:
+            high, low = item.children
+        else:
+            continue
+        slack = 0 if item.value in {"<", ">"} else 1
+        upper = index_key(high) if high.kind == "name" else None
+        parsed = offset_name(low)
+        if upper is None or isinstance(upper, tuple) or parsed is None or parsed[2] == upper:
+            continue
+        if may_write(condition, upper) or may_write(condition, parsed[2]):
+            continue
+        for fact in proven:
+            if len(fact) == 3 and not isinstance(fact[0], tuple) and fact[1] == upper:
+                bound = parsed[1] + fact[2] + 1 - slack
+                if bound >= -1:
+                    facts.add((fact[0], parsed[2], bound))
+    return frozenset(facts)
+
+
+def readonly_records(fn):
+    """Bindings of the read-only (ref) parameters of `fn` that it never borrows again nor takes a pointer to.
+
+    Nothing changes such a record while the function runs, though passing it
+    on to a callee counts as taking its address for the index facts."""
+    found = {p.attrs["binding"] for p in fn.attrs["params"] if p.attrs.get("readonly")}
+    pending = list(fn.children)
+    while pending and found:
+        node = pending.pop()
+        target = None
+        if node.kind == "prefix" and node.value in {"mut", "move", "ref"}:
+            target = node.children[0]
+        elif node.kind == "cast" and "raw_source" in node.attrs:
+            target = node.children[0]
+        while target is not None and target.kind in {"member", "index"}:
+            target = target.children[0]
+        if target is not None and target.kind == "name":
+            found.discard(target.attrs.get("binding"))
+        pending.extend(expression_children(node))
+        pending.extend(node.attrs.get("body", ()))
+        pending.extend(node.attrs.get("else", ()))
+    return frozenset(found)
+
+
+def _volatile(facts, node, stable, address_taken):
+    """The plain upper bounds of `facts` over views outside `stable`, as volatile facts `node` leaves true."""
+    found = set()
+    for fact in facts:
+        view = fact[0]
+        if len(fact) != 3 or view is None or isinstance(view, VolatileView):
+            continue
+        if isinstance(view, tuple) and view[0] in SPECIAL_FACTS:
+            continue
+        if view in stable or key_binding(view) in address_taken:
+            continue
+        view = VolatileView(view)
+        if not _writes(node, view, None):
+            found.add((view, fact[1], fact[2]))
+    return frozenset(found)
+
+
+def _names_volatile_view(condition, stable, address_taken):
+    """Whether `condition` reads `v.len` or indexes a name `v` with `v` a view outside `stable`.
+
+    Only such a condition gives _volatile a fact, so the others skip bound_facts over every view."""
+    pending = [condition]
+    while pending:
+        item = pending.pop()
+        key = None
+        if item.kind == "member" and item.value == "len" and item.children:
+            key = view_key(item.children[0])
+        elif item.kind == "index" and item.children and item.children[0].kind == "name":
+            key = item.children[0].attrs.get("binding")
+        if key is not None and key not in stable and key_binding(key) not in address_taken:
+            return True
+        pending.extend(expression_children(item))
+    return False
+
+
+def volatile_guard_facts(condition, stable, address_taken, holds=True):
+    """bound_facts over views whose length may change: names and record fields outside `stable`.
+
+    The condition must use the view only for its elements and `.len`, so
+    the length it compared is the length where it has just held."""
+    if not _names_volatile_view(condition, stable, address_taken):
+        return frozenset()
+    return _volatile(bound_facts(condition, EVERY_VIEW, None, holds), condition, stable, address_taken)
+
+
+def volatile_facts_after_statement(n, stable, address_taken, may_write_index):
+    """facts_after_statement over views whose length may change, for a statement that leaves the view alone."""
+    # facts_after_statement learns only from the condition of a while, an if or an assert.
+    if n.kind not in {"while", "if", "expr"} or not n.children:
+        return frozenset()
+    if not _names_volatile_view(n.children[0], stable, address_taken):
+        return frozenset()
+    return _volatile(facts_after_statement(n, frozenset(), EVERY_VIEW, {}, may_write_index), n, stable, address_taken)
 
 
 def branch_facts(statement, views, remaining, holds):

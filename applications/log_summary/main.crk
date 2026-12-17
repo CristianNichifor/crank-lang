@@ -63,7 +63,7 @@ fn new_summary() -> Failure!Summary {
 fn slot_of(summary: mut Summary, name: []u8) -> Failure!usize {
     mut heap = system_allocator()
     let known: usize = map.get(summary.slots, name) catch {
-        let slot = owned_list.len_readonly(summary.services)
+        let slot = owned_list.len(summary.services)
         try map.add(mut summary.slots, name, slot)
         let service = Service { name: try texts.from_slice(mut heap, name), count: 0, errors: 0, total: 0, longest: 0 }
         try owned_list.push(mut summary.services, move service)
@@ -130,7 +130,7 @@ impl sort.Ord for Rank {
 
 fn ranked(summary: ref Summary) -> mem.Error!Buffer(Rank) {
     mut heap = system_allocator()
-    mut ranks = try buffer_reserve(Rank, mut heap, owned_list.len_readonly(summary.services))
+    mut ranks = try buffer_reserve(Rank, mut heap, owned_list.len(summary.services))
     for service in summary.services.storage {
         let slot = ranks.len
         try buffer_push(mut ranks, Rank { count: service.count, slot })
@@ -262,7 +262,7 @@ fn total_of_two() -> Failure!void {
     try add_line(mut summary, "2026-12-12T13:37:00Z ERROR api 21 late", 2)
     try add_line(mut summary, "  ", 3)
     try add_line(mut summary, "nonsense", 4)
-    assert_eq(owned_list.len_readonly(summary.services), 1)
+    assert_eq(owned_list.len(summary.services), 1)
     assert_eq(summary.services.storage[0].total, 31)
     assert_eq(summary.services.storage[0].errors, 1)
     assert_eq(summary.services.storage[0].longest, 21)

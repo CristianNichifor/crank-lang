@@ -48,7 +48,10 @@ class AllocatorTests(unittest.TestCase):
             return (try buffer_pop(mut b)) as i32
         }
         fn overflow(p:mut Allocator)->Error!i32 {
-            let b=filled(mut p,2,1) catch try buffer_reserve(u8,mut p,0)
+            // Two bytes and their header take 32, so the third has no room.
+            mut heap = system_allocator()
+            mut tight=try arena(mut heap, 48)
+            let b=filled(mut tight,2,1) catch try buffer_reserve(u8,mut tight,0)
             return b.len as i32
         }'''
         self.compare(probe('''
@@ -178,9 +181,9 @@ class AllocatorTests(unittest.TestCase):
             let offered=try buffer_fill(mut heap, 1,9 as u8)
             assert(insert(mut fixed,mut m,move offered)==oom())
             assert_eq(live_allocations(),before)
-            assert_eq(map.len(Buffer(u8),mut m),4)
+            assert_eq(map.len(Buffer(u8),m),4)
             let existing=try map.take(Buffer(u8),mut m,[1]u8{{97}})
-            assert_eq(map.len(Buffer(u8),mut m),3) assert_eq(existing[0],7 as u8)
+            assert_eq(map.len(Buffer(u8),m),3) assert_eq(existing[0],7 as u8)
             assert_eq(live_allocations(),0)
             assert_eq(arena_remaining(mut fixed),16)
             {canaries(512,496)} return 67''',extra,errors=', include map.Error'),67)
@@ -189,7 +192,7 @@ class AllocatorTests(unittest.TestCase):
     FULL_KEYS='''import "core:map"
         fn oom()->map.Error!void {fail map.Error.OutOfMemory}
         fn holds(m:mut map.Map(i32),keys:[]u8,first:i32)->bool {
-            if map.len(mut m)!=keys.len/4 {return false}
+            if map.len(m)!=keys.len/4 {return false}
             for i in 0..keys.len/4 {
                 let key=keys[i*4..i*4+4]
                 let value:i32=map.get(m,key) catch {return false}

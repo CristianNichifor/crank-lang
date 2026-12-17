@@ -16,10 +16,10 @@ fn bytes() -> Error!i32 {
         try owned_list.push(mut list, i)
         i += 1
     }
-    assert_eq(owned_list.len(mut list), 9)
+    assert_eq(owned_list.len(list), 9)
     assert_eq(i, 9)
     mut total = 0
-    while owned_list.len(mut list) > 0 { total += (try owned_list.pop(mut list)) as i32 }
+    while owned_list.len(list) > 0 { total += (try owned_list.pop(mut list)) as i32 }
     assert(owned_list.pop(mut list) == empty_u8())
     return total
 }
@@ -36,7 +36,7 @@ fn pairs() -> Error!i32 {
     let middle = try owned_list.pop(mut list)
     assert_eq(last.left, 100)
     assert_eq(middle.left, 4)
-    assert_eq(owned_list.len(mut list), 1)
+    assert_eq(owned_list.len(list), 1)
     return last.left + middle.left
 }
 

@@ -1,0 +1,100 @@
+// expect: 768
+// A heap block holds values aligned above 16: system, arena and fixed-region
+// buffers, every way they grow, and an escaping closure's environment.
+import "base:mem"
+import "base:ptr"
+
+pub error Fail { include mem.ArenaError, include mem.Error }
+
+type Padded {
+    align(64) value: u64
+}
+
+type Wide {
+    tag: u8
+    align(256) word: u32
+}
+
+type Page {
+    align(4096) bytes: [8]u8
+}
+
+fn at(item: ref Padded) -> usize {
+    mut address: usize = 1
+    unsafe { address = ptr.address(ptr.of(ref item.value)) }
+    return address
+}
+
+fn wide_at(item: ref Wide) -> usize {
+    mut address: usize = 1
+    unsafe { address = ptr.address(ptr.of(ref item.word)) }
+    return address
+}
+
+fn aligned(items: []Padded) -> bool {
+    for i in 0..items.len { if at(items[i]) % 64 != 0 { return false } }
+    return true
+}
+
+fn total(items: []Padded) -> u64 {
+    mut sum: u64 = 0
+    for i in 0..items.len { sum += items[i].value }
+    return sum
+}
+
+fn grown(space: mut Allocator) -> mem.Error!u64 {
+    mut items = try buffer_reserve(Padded, mut space, 1)
+    for i in 0..5 {
+        if items.len == buffer_capacity(items) { try buffer_grow(mut items, buffer_capacity(items) * 2) }
+        try buffer_push(mut items, Padded { value: i as u64 })
+        assert(aligned(items))
+    }
+    let more = [3]Padded { Padded { value: 10 }, Padded { value: 20 }, Padded { value: 30 } }
+    try buffer_append(mut items, more)
+    assert(aligned(items))
+    mut copy = try clone(mut space, items)
+    copy[0].value = 100
+    assert(aligned(copy))
+    return total(items) + total(copy)
+}
+
+fn closure_value(space: mut Arena, p: Padded) -> mem.ArenaError!own fn() -> u64 {
+    return try closure_in(mut space, fn [copy p]() { return p.value })
+}
+
+fn work() -> Fail!u64 {
+    mut heap = system_allocator()
+    mut filled = try buffer_fill(mut heap, 4, Padded { value: 7 })
+    assert(aligned(filled))
+    mut wide = try buffer_fill(mut heap, 3, Wide { tag: 1, word: 2 })
+    for i in 0..3 { assert(wide_at(wide[i]) % 256 == 0) }
+    mut pages = try buffer_reserve(Page, mut heap, 2)
+    try buffer_push(mut pages, Page { bytes: [8]u8 { repeat 3 } })
+    try buffer_push(mut pages, Page { bytes: [8]u8 { repeat 4 } })
+    for i in 0..2 {
+        mut address: usize = 1
+        unsafe { address = ptr.address(ptr.of(ref pages[i].bytes)) }
+        assert(address % 4096 == 0)
+    }
+    let system = try grown(mut heap)
+    mut space = try arena(mut heap, 8192)
+    let before = arena_remaining(mut space)
+    let in_arena = try grown(mut space)
+    mut kept = try buffer_reserve(Padded, mut space, 2)
+    try buffer_push(mut kept, Padded { value: 5 })
+    assert(aligned(kept))
+    mut from = allocator_of(mut kept)
+    let reused = try grown(mut from)
+    let f = try closure_value(mut space, Padded { value: 9 })
+    let called = f()
+    // Each arena block is 64 bytes longer than its elements and its header.
+    assert_eq(before - arena_remaining(mut space), 4096)
+    return system + in_arena + reused + total(filled) + total(kept) + called + (wide[2].word as u64) + (pages[1].bytes[7] as u64)
+}
+
+fn main() -> i32 {
+    let result = work() catch { return 1 }
+    assert_eq(live_allocations(), 0)
+    print(result)
+    return 0
+}

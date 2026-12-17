@@ -1,0 +1,135 @@
+// Fixture for tests/test_map.py: four core tables in arenas too small for their inserts.
+import "base:mem"
+import "core:map"
+import "core:pool" as core_pool
+import "core:text_intern"
+import "core:key_map"
+
+error Error { include map.Error, include core_pool.Error, include text_intern.Error, include key_map.Error, include mem.Error, include mem.ArenaError }
+
+fn hash_key(k: i32) -> u64 { return (k as u64) % 4 }
+fn equal_key(a: i32, b: i32) -> bool { return a == b }
+keypolicy IntKey(i32) { hash: hash_key, equal: equal_key }
+
+fn interned(t: mut text_intern.Interner, name: []u8) -> bool {
+    let id = text_intern.intern(mut t, name) catch { return false }
+    return true
+}
+fn found(t: mut text_intern.Interner, name: []u8) -> bool {
+    let id = text_intern.find(mut t, name) catch { return false }
+    return true
+}
+fn mapped(m: mut map.Map(i32), key: []u8, value: i32) -> bool {
+    map.add(mut m, key, value) catch { return false }
+    return true
+}
+fn keyed(m: mut key_map.Map(i32, i32, IntKey), key: i32) -> bool {
+    key_map.add(i32, i32, IntKey, mut m, key, key * 10) catch { return false }
+    return true
+}
+fn pooled(p: mut core_pool.Pool(i32), value: i32) -> bool {
+    let handle = core_pool.insert(i32, mut p, value) catch { return false }
+    return true
+}
+
+// Each table lives in an arena of the given size and takes inserts until one is
+// refused; the refused insert must leave it as it was.
+fn interner_round(bytes: usize) -> Error!u64 {
+    mut heap = system_allocator()
+    mut space = try arena(mut heap, bytes)
+    mut t = text_intern.new(mut space, 2, 4) catch { return 0 }
+    mut i: u8 = 0
+    while i < 90 {
+        let name = [4]u8 { 110, 33 + i, 33, 120 }
+        let symbols = text_intern.count(t)
+        let size = text_intern.byte_count(t)
+        if !interned(mut t, name) {
+            assert_eq(text_intern.count(t), symbols)
+            assert_eq(text_intern.byte_count(t), size)
+            assert(!found(mut t, name))
+            mut j: u8 = 0
+            while j < i {
+                assert_eq(try text_intern.find(mut t, [4]u8 { 110, 33 + j, 33, 120 }), j as u32)
+                j += 1
+            }
+            return 1
+        }
+        i += 1
+    }
+    return 0
+}
+fn map_round(bytes: usize) -> Error!u64 {
+    mut heap = system_allocator()
+    mut space = try arena(mut heap, bytes)
+    mut m = map.new(i32, mut space, 1) catch { return 0 }
+    mut i: u8 = 0
+    while i < 90 {
+        let key = [4]u8 { 107, 33 + i, 33, 120 }
+        let before = map.len(m)
+        if !mapped(mut m, key, i as i32) {
+            assert_eq(map.len(m), before)
+            assert(!map.contains(mut m, key))
+            mut j: u8 = 0
+            while j < i {
+                assert_eq(try map.get(m, [4]u8 { 107, 33 + j, 33, 120 }), j as i32)
+                j += 1
+            }
+            return 1
+        }
+        i += 1
+    }
+    return 0
+}
+fn key_map_round(bytes: usize) -> Error!u64 {
+    mut heap = system_allocator()
+    mut space = try arena(mut heap, bytes)
+    mut m = key_map.new(i32, i32, IntKey, mut space, 2) catch { return 0 }
+    mut i: i32 = 0
+    while i < 90 {
+        let before = key_map.len(i32, i32, IntKey, m)
+        if !keyed(mut m, i) {
+            assert_eq(key_map.len(i32, i32, IntKey, m), before)
+            assert(!key_map.contains(i32, i32, IntKey, mut m, i))
+            mut j: i32 = 0
+            while j < i {
+                assert_eq(try key_map.get(i32, i32, IntKey, m, j), j * 10)
+                j += 1
+            }
+            return 1
+        }
+        i += 1
+    }
+    return 0
+}
+fn pool_round(bytes: usize) -> Error!u64 {
+    mut heap = system_allocator()
+    mut space = try arena(mut heap, bytes)
+    mut p = core_pool.new(i32, mut space) catch { return 0 }
+    mut i: i32 = 0
+    while i < 90 {
+        let before = core_pool.len(i32, p)
+        if !pooled(mut p, i) {
+            assert_eq(core_pool.len(i32, p), before)
+            return 1
+        }
+        i += 1
+    }
+    return 0
+}
+
+fn work() -> Error!void {
+    mut refused = [4]u64 { repeat 0 }
+    mut bytes: usize = 64
+    while bytes < 4096 {
+        refused[0] += try interner_round(bytes)
+        refused[1] += try map_round(bytes)
+        refused[2] += try key_map_round(bytes)
+        refused[3] += try pool_round(bytes)
+        bytes += 8
+    }
+    print("refused", refused[0], refused[1], refused[2], refused[3])
+}
+
+fn main() {
+    work() catch assert(false)
+}

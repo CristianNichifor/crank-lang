@@ -24,7 +24,7 @@ import "base:mem"
 pub error Error { include text.Error, include utf8.Error, include mem.Error }
 
 fn check(t: mut text.Text, wire: []u8) -> Error!i32 {
-    if text.len(mut t) != wire.len { return -10 }
+    if text.len(t) != wire.len { return -10 }
     if !text.eq_slice(mut t, wire) { return -11 }
     mut i: usize = 0
     while i < wire.len {
@@ -95,7 +95,7 @@ fn run(bad: bool) -> ProgramError!i32 {
         if status(adopt(move big)) != invalid() { return -4 }
     } else {
         mut t = try text.from_bytes(move big)
-        if text.len(mut t) != 90000 { return -6 }
+        if text.len(t) != 90000 { return -6 }
         if (try text.byte_at(mut t, 89999)) != 65 { return -9 }
     }
     if live_allocations() != 0 { return -7 }
@@ -187,7 +187,7 @@ class TextTests(unittest.TestCase):
         # Moving a whole Text through a generic wrapper stays legal.
         ir = self.source(IMPORT + 'error Error { include text.Error }\ntype Wrap(comptime T: Type) { item: T }\n'
                                   'fn open(comptime T: Type, w: Wrap(T)) -> T { let Wrap(T) {item: v} = move w return move v }\n'
-                                  'fn main() -> Error!void { mut heap = system_allocator() let s = [1]u8 {90} mut t = open(text.Text, Wrap(text.Text) {item: try text.from_slice(mut heap, s)}) print(text.len(mut t)) return }\n', 'wrap.crk')
+                                  'fn main() -> Error!void { mut heap = system_allocator() let s = [1]u8 {90} mut t = open(text.Text, Wrap(text.Text) {item: try text.from_slice(mut heap, s)}) print(text.len(t)) return }\n', 'wrap.crk')
         lines = []
         vm = Interpreter(ir, lines.append)
         vm.run('main')

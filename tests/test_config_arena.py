@@ -176,13 +176,13 @@ fn work()->ProgramError!i32 {
     assert(map.set(usize,mut index,view([1]u8 {128}),2)==invalid_utf8())
     let bad=try owned(mut space,195,40,2)
     assert(map.add(usize,mut index,view(bad),3)==invalid_utf8())
-    assert_eq(map.len(usize,mut index),0)
+    assert_eq(map.len(usize,index),0)
     let first=try owned(mut space,97,0,1)
     try map.add(usize,mut index,view(first),7)
     let again=try owned(mut space,97,0,1)
     assert(map.add(usize,mut index,view(again),8)==duplicate())
     assert(map.add(usize,mut index,view([1]u8 {97}),9)==duplicate())
-    assert_eq(map.len(usize,mut index),1)
+    assert_eq(map.len(usize,index),1)
     assert_eq(try map.get(usize,index,view([1]u8 {97})),7)
     return total as i32
 }

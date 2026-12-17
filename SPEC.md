@@ -442,6 +442,8 @@ declared `const uint8_t *`.
   agrees with the byte loop at every length and alignment. It is the intrinsic
   `bytes_find`: `memchr` natively and eight bytes at a time on both Wasm
   backends.
+- `less(left, right)`: whether `left` comes before `right` in the order of their
+  bytes. A prefix of the other comes first.
 - `starts_with(data, prefix)` and `ends_with(data, suffix)`; an empty prefix or
   suffix always matches. Trimming ASCII blanks is `trim_ascii` in `core:views`.
 - `split(data, separator)` is a value that `for` walks, bound to a name first:
@@ -490,9 +492,12 @@ named `align` is still written `align: T`.
   Clang Wasm (`_Alignas`), Direct Wasm aligns the function frame, and the
   interpreter gives a `ptr.of` place of such a field an address that is a
   multiple of N.
-- Heap blocks are 16-byte aligned. A type aligned above 16 bytes cannot be an
-  element of a `Buffer` (and so of any collection) or a capture of an escaping
-  closure (**E350**) until the allocators take an alignment.
+- Heap storage of such a type starts at its alignment too: the elements of a
+  `Buffer` (and so of any collection) and the environment of an escaping
+  closure. Every allocator returns 16-byte-aligned blocks, so a type aligned to
+  N above 16 asks for a block N bytes longer and starts at the next multiple of
+  N in it. Arena budgets, `--memory-limit` and allocator providers count those
+  bytes; a provider sees a 16-byte-aligned request.
 - `c.size_of` and `c.align_of` of an `extern "C" type` count the alignment.
   `module.h` spells it `CRANK_ALIGNAS(N)` (`_Alignas` in C, `alignas` in C++)
   and asserts the size and alignment of such a struct in both languages.
@@ -575,8 +580,15 @@ at length zero; zero capacity does not allocate on the system heap. The same str
 limit checks apply. `buffer_push(mut items, item) -> mem.Error!void` captures the destination
 place before evaluating the item once, retaining exclusive access across that
 evaluation. Named owning items require `move`; copyable items copy. Success transfers the complete item and
-increments length. A full push destroys the offered item and fails with `BufferFull`,
-leaving the committed prefix unchanged. Argument propagation occurs before push.
+increments length. Argument propagation occurs before push.
+
+`buffer_push`, `buffer_append` and `buffer_extend` grow a full buffer by one rule. The new
+capacity is double the old one, at most the 64 MiB limit, or what is needed if that is more.
+When the allocator refuses that much, exactly what is needed is tried once. When that is refused
+too, the call fails with `OutOfMemory`, the buffer is unchanged and a push destroys the offered
+item. In an arena the old storage stays in use until the arena is reset, so reserve what you
+need there. A program that must not grow a buffer tests `items.len < buffer_capacity(items)` first.
+
 Cleanup destroys committed elements in ascending order, then releases backing.
 Owning-element projections support scalar reads and explicit call-scoped mutable
 arguments, including fields and inner buffers. Direct move or assignment of an owning projection, owning-element views and
@@ -597,6 +609,14 @@ or below capacity are no-ops. Larger requests allocate a new slab while the old
 one is live, relocate only the committed prefix, publish the descriptor and
 raw-release the old slab without destroying children. Failed allocation preserves
 the entire collection. These operations apply to all admitted buffer elements, retain existing borrow rules and are unavailable in freestanding builds.
+
+For copyable elements three operations change many at once, each with its operands evaluated once
+from left to right. `buffer_append(mut items, source) -> mem.Error!void` adds the elements of a slice.
+`buffer_extend(mut items, count: usize, value) -> mem.Error!void` adds `count` elements, each `value`.
+`buffer_truncate(mut items, length: usize)` keeps the first `length` elements and all the storage;
+a length above `items.len` traps (R004). So `buffer_truncate(mut items, 0)` empties a buffer for the
+next round, and reading into a buffer is extend, read into `mut items[start..items.len]`, truncate to
+what arrived. A buffer of owning elements is emptied with `buffer_pop` (E122 otherwise).
 
 `buffer_replace(mut items, index: usize, item: Item) -> Item` captures the
 exclusive destination, evaluates the index and offered item once from left to
@@ -1107,7 +1127,7 @@ impl, or binding its payload in a consuming match (it is destroyed whole, so
 use `match borrow`). So at every scope exit each such local is
 statically either live or moved, and no backend keeps a drop flag. A type with
 a `Drop` impl owns, even with no owning field, so `buffer_fill`,
-`buffer_append` and `clone` reject it as an element (E122).
+`buffer_append`, `buffer_extend` and `clone` reject it as an element (E122).
 
 The impl runs exactly once per value, on every backend, wherever the
 destruction order above destroys it: at its last use, at the exit that leaves
@@ -1159,7 +1179,8 @@ interpreter keeps it. All three compiled backends ask the same analysis.
 - Step bound: the body's first statements are exit guards `if c { ...;
   return }` or `if c { ...; break }` with call-free conditions, and one of
   them is `if m == K`, `m >= K` or `m > K` (`K + 1`) for a literal `K`,
-  where `m` is a counter local `i` or `i - b`. The body's only write of
+  where `m` is a counter local `i` or `i - b`; that comparison may also
+  be one disjunct of the guard's `or`. The body's only write of
   `i` is a top-level `i += 1` after the guard, the loop condition does not
   write `i` or `b`, and the body holds no `continue`. The entry value of
   `m` is `i`'s literal initializer, or `0` when `b` is an immutable
@@ -1177,7 +1198,10 @@ interpreter keeps it. All three compiled backends ask the same analysis.
   `<=`, `>`, `>=`, `==`), or by a call of a predicate whose body is a
   single `return` of such comparisons on its by-value parameters. A
   condition with any other call proves nothing. Everything before the
-  update is call-free, so these facts still hold there.
+  update is call-free, so these facts still hold there. The other
+  disjuncts of the counter's guard are false past it, so each that compares
+  a local or `v[i]` with a literal narrows it the opposite way (`x < 48`
+  gives `x >= 48`); an accumulator that writes such a local ends the proof.
 - Proof: starting from the entry value, each step's range is `f` applied
   to the previous one; every operation of `f` must stay inside its type at
   every step up to the bound, or no operation of `f` is selected.
@@ -1185,7 +1209,9 @@ interpreter keeps it. All three compiled backends ask the same analysis.
 The json benchmark's digit loop is the motivating case: at most 18 steps of
 `n * 10 + (data[pos] - 48)` from `0`, with `digit(data[pos])` giving
 `48..57`, end at `10^18 - 1`; a 19th step could reach `10^19 - 1` and
-keeps its checks.
+keeps its checks. group-by's digit loop has one guard, `if data[pos] < 48
+or data[pos] > 57 or digits == 10`: ten steps of the same update from `0`
+end at `10^10 - 1`.
 
 ### Monotone offsets
 
@@ -1220,7 +1246,22 @@ local `i` and a cached stable view whose length cannot change in the
 function; `(("limit", L), i, 0)`, meaning `i < L`; or
 `(("lower", L), i, 0)`, meaning `i >= L`. A mutable slice parameter used
 only for element access and `.len` is a stable view: its elements may
-change, its descriptor cannot.
+change, its descriptor cannot. In the native build it may also be an
+argument of calls of the program's functions, which get a descriptor of their own.
+A copy `let j = i`, `mut j = i` or `j = i` of a usize name restates the upper
+bounds, limits and floors of `i` for `j`; from then on they rest on `j` alone.
+A usize set to a literal L >= 1 has the floor `i >= L`, which survives every
+checked `i += x`; `s.len != 0`, or a false `s.len == 0`, gives a length of at least 1.
+Past `if c { i += k }` with no else, a fact `i + b < s.len` from before it and a
+guard `i + g < s.len` in `c` leave `i + min(b, max(b, g) - k) < s.len`.
+A true `i + k < j` between usize names, where `j + m < s.len` holds, gives
+`i + (k + m + 1) < s.len` (`<=` gives one less); the new fact rests on `i` alone.
+The native build also keeps upper bounds over a slice or buffer whose length
+may change, held in a name or in a field of a record name: such a fact ends
+at the first statement that uses the name as anything but the base of an
+element access or of `.len` (for a field, any read of a field of the record
+as an index base, an index or an operand), and a name that is lent or has
+its address taken in the function holds none, but a read-only record parameter.
 
 - Dominating length tests (`bound_facts`): a condition `i < s.len`,
   `i + k < s.len`, `i + k <= s.len` (with `k >= 1`), or `k < s.len - i`
@@ -1856,8 +1897,7 @@ Running out of storage is one error, `mem.Error` of `base:mem`:
 
 | Variant | Message | Fails with it |
 | --- | --- | --- |
-| `OutOfMemory` | `allocation failed` | `buffer`, `buffer_fill`, `buffer_reserve`, `buffer_grow`, `buffer_append`, `clone`, `slab_reserve` and the `bytebuf_*` builtins |
-| `BufferFull` | `buffer full` | `buffer_push` |
+| `OutOfMemory` | `allocation failed` | `buffer`, `buffer_fill`, `buffer_reserve`, `buffer_grow`, `buffer_push`, `buffer_append`, `buffer_extend`, `clone`, `slab_reserve` and the `bytebuf_*` builtins |
 
 A builtin that fails in a way of its own has an enum of its own:
 
@@ -1880,7 +1920,7 @@ The bundled modules that allocate or write into given space fail with few enums:
 
 | Enum | Variants | Fails with it |
 | --- | --- | --- |
-| `mem.Error` | `OutOfMemory`, `BufferFull` | `core:owned_list`, `core:bytebuf`, `core:text_builder`, `core:config`, `format.drain_to_bytebuf`, `path.join`, `pool.new` |
+| `mem.Error` | `OutOfMemory` | `core:owned_list`, `core:bytebuf`, `core:text_builder`, `core:config`, `format.drain_to_bytebuf`, `path.join`, `pool.new` |
 | `mem.PopError` | `BufferEmpty` | `owned_list.pop` |
 | `utf8.Error` | `InvalidUtf8` | `utf8.validate`, `text.from_bytes`, `text_builder.finish` |
 | `text.Error` | `mem.Error`, `utf8.Error`, `IndexOutOfRange` | the rest of `core:text` |

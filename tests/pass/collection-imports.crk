@@ -23,7 +23,7 @@ fn total(values: []i32) -> i32 {
 fn main() -> text.Error!void {
     mut heap = system_allocator()
     mut named = Named { label: try label(104, 105), id: 7 }
-    print(text.len(mut named.label))
+    print(text.len(named.label))
     print(try text.byte_at(mut named.label, 1))
     print(text.eq_slice(mut named.label, [2]u8 {104, 105}))
     let invalid = label(255, 0) catch try label(63, 63)
@@ -34,6 +34,6 @@ fn main() -> text.Error!void {
     print(views.trim_ascii([3]u8 {32, 65, 32}).len)
     mut list: lists.List(i32) = try lists.new(i32, mut heap)
     try lists.push(mut list, named.id)
-    print(lists.len(mut list))
+    print(lists.len(list))
     print(live_allocations())
 }

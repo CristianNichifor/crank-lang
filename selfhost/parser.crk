@@ -147,11 +147,11 @@ fn type_code(source: []u8, tokens: []Token, index: usize, is_return: bool, state
 
 fn append_node(state: mut State, kind: u8, token_index: usize, aux_token_index: usize,
     value_code: usize, value_type: u8, first_child: usize, child_count: usize) -> ParserError!usize {
-    if owned_list.len(Node, mut state.nodes) >= 65536 {
+    if owned_list.len(Node, state.nodes) >= 65536 {
         mark_error(mut state, 4, token_index)
         return 0
     }
-    let index = owned_list.len(Node, mut state.nodes)
+    let index = owned_list.len(Node, state.nodes)
     try owned_list.push(Node, mut state.nodes, Node { kind: kind, token_index: token_index,
             aux_token_index: aux_token_index, value_code: value_code, type_code: value_type,
             first_child: first_child, child_count: child_count })
@@ -159,7 +159,7 @@ fn append_node(state: mut State, kind: u8, token_index: usize, aux_token_index: 
 }
 
 fn append_edge(state: mut State, child: usize, token_index: usize) -> ParserError!void {
-    if owned_list.len(usize, mut state.edges) >= 65536 { mark_error(mut state, 4, token_index); return }
+    if owned_list.len(usize, state.edges) >= 65536 { mark_error(mut state, 4, token_index); return }
     try owned_list.push(usize, mut state.edges, child)
     return
 }
@@ -175,7 +175,7 @@ fn expr(source: []u8, tokens: []Token, state: mut State, minimum: i32, depth: us
     if token.kind == 3 {
         take(tokens, mut state)
         left_kind = 6
-        let edge_pos = owned_list.len(usize, mut state.edges)
+        let edge_pos = owned_list.len(usize, state.edges)
         left = try append_node(mut state, left_kind, token_index, token_index, 0, 0,
             edge_pos, 0)
     } else if token.kind == 5 and (is_text(source, tokens, token_index, 288230377853907572) or is_text(source, tokens, token_index, 360288405917819238)) {
@@ -184,14 +184,14 @@ fn expr(source: []u8, tokens: []Token, state: mut State, minimum: i32, depth: us
         let truth = is_text(source, tokens, token_index, 288230377853907572)
         mut boolean_value: usize = 0
         if truth { boolean_value = 1 }
-        let edge_pos = owned_list.len(usize, mut state.edges)
+        let edge_pos = owned_list.len(usize, state.edges)
         left = try append_node(mut state, left_kind, token_index, token_index,
             boolean_value, 9,
             edge_pos, 0)
     } else if token.kind == 6 and (is_text(source, tokens, token_index, 72057594037927981) or is_text(source, tokens, token_index, 72057594037927969)) {
         take(tokens, mut state)
         let child = try expr(source, tokens, mut state, 12, depth + 1)
-        let first = owned_list.len(usize, mut state.edges)
+        let first = owned_list.len(usize, state.edges)
         try append_edge(mut state, child, token_index)
         left_kind = 10
         left = try append_node(mut state, left_kind, token_index, token_index, 0, 0, first, 1)
@@ -213,7 +213,7 @@ fn expr(source: []u8, tokens: []Token, state: mut State, minimum: i32, depth: us
     } else if token.kind == 5 {
         take(tokens, mut state)
         left_kind = 8
-        let edge_pos = owned_list.len(usize, mut state.edges)
+        let edge_pos = owned_list.len(usize, state.edges)
         left = try append_node(mut state, left_kind, token_index, token_index, 0, 0,
             edge_pos, 0)
     } else {
@@ -230,7 +230,7 @@ fn expr(source: []u8, tokens: []Token, state: mut State, minimum: i32, depth: us
             let open = take(tokens, mut state)
             mut args = try owned_list.with_capacity(usize, mut heap, 0)
             while !state.failed and !is_text(source, tokens, current(tokens, mut state), 72057594037927977) {
-                if owned_list.len(usize, mut args) >= 256 {
+                if owned_list.len(usize, args) >= 256 {
                     let at_limit = current(tokens, mut state)
                     mark_error(mut state, 4, at_limit)
                     break
@@ -244,10 +244,10 @@ fn expr(source: []u8, tokens: []Token, state: mut State, minimum: i32, depth: us
                 } else { break }
             }
             expect(source, tokens, mut state, 72057594037927977)
-            let first = owned_list.len(usize, mut state.edges)
+            let first = owned_list.len(usize, state.edges)
             try append_edge(mut state, left, open)
             for arg in owned_list.as_slice(usize, args) { try append_edge(mut state, arg, open) }
-            let count = owned_list.len(usize, mut args) + 1
+            let count = owned_list.len(usize, args) + 1
             left = try append_node(mut state, 9, open, open, 0, 0, first, count)
             left_kind = 9
             continue
@@ -271,7 +271,7 @@ fn expr(source: []u8, tokens: []Token, state: mut State, minimum: i32, depth: us
         if precedence < minimum { break }
         take(tokens, mut state)
         let right = try expr(source, tokens, mut state, precedence + 1, depth + 1)
-        let first = owned_list.len(usize, mut state.edges)
+        let first = owned_list.len(usize, state.edges)
         try append_edge(mut state, left, next)
         try append_edge(mut state, right, next)
         left = try append_node(mut state, 11, next, next, 0, 0, first, 2)
@@ -296,7 +296,7 @@ fn statement(source: []u8, tokens: []Token, state: mut State, depth: usize) -> P
         }
         expect(source, tokens, mut state, 72057594037927997)
         let value = try expr(source, tokens, mut state, 0, depth + 1)
-        let first = owned_list.len(usize, mut state.edges)
+        let first = owned_list.len(usize, state.edges)
         try append_edge(mut state, value, start)
         let node = try append_node(mut state, 4, name_index, name_index, 0, declared, first, 1)
         let semi = current(tokens, mut state)
@@ -307,10 +307,10 @@ fn statement(source: []u8, tokens: []Token, state: mut State, depth: usize) -> P
         take(tokens, mut state)
         let next = current(tokens, mut state)
         mut count: usize = 0
-        mut first = owned_list.len(usize, mut state.edges)
+        mut first = owned_list.len(usize, state.edges)
         if !is_text(source, tokens, next, 72057594037928061) and !is_text(source, tokens, next, 72057594037927995) and tokens[next].line <= tokens[start].line {
             let value = try expr(source, tokens, mut state, 0, depth + 1)
-            first = owned_list.len(usize, mut state.edges)
+            first = owned_list.len(usize, state.edges)
             try append_edge(mut state, value, start)
             count = 1
         }
@@ -379,7 +379,7 @@ fn parse_impl(source: []u8, tokens: []Token, state: mut State) -> ParserError!us
             let type_index = current(tokens, mut state)
             let code = type_code(source, tokens, type_index, false, mut state)
             take(tokens, mut state)
-            let edge_pos = owned_list.len(usize, mut state.edges)
+            let edge_pos = owned_list.len(usize, state.edges)
             let node = try append_node(mut state, 3, param_name, param_name, 0, code, edge_pos, 0)
             try owned_list.push(usize, mut param_nodes, node)
             params += 1
@@ -405,8 +405,8 @@ fn parse_impl(source: []u8, tokens: []Token, state: mut State) -> ParserError!us
             if !state.failed { try owned_list.push(usize, mut body_nodes, statement_node) }
         }
         expect(source, tokens, mut state, 72057594037928061)
-        let body_count = owned_list.len(usize, mut body_nodes)
-        let params_first = owned_list.len(usize, mut state.edges)
+        let body_count = owned_list.len(usize, body_nodes)
+        let params_first = owned_list.len(usize, state.edges)
         for param in owned_list.as_slice(usize, param_nodes) { try append_edge(mut state, param, keyword) }
         for body_node in owned_list.as_slice(usize, body_nodes) { try append_edge(mut state, body_node, keyword) }
         let fn_node = try append_node(mut state, 2, keyword, name, params, return_code,
@@ -419,7 +419,7 @@ fn parse_impl(source: []u8, tokens: []Token, state: mut State) -> ParserError!us
         mark_error(mut state, 2, empty_token)
     }
     if state.failed { return 0 }
-    let first = owned_list.len(usize, mut state.edges)
+    let first = owned_list.len(usize, state.edges)
     for root in owned_list.as_slice(usize, roots) { try append_edge(mut state, root, first_token) }
     let program = try append_node(mut state, 1, first_token, first_token, 0, 0, first, count)
     return program

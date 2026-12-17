@@ -11,7 +11,7 @@ pub fn from_bytes(source: Buffer(u8)) -> utf8.Error!Text
 pub fn from_slice(allocator: mut Allocator, source: []u8) -> Error!Text
     // result: memory of allocator
     // uses: memory of allocator
-pub fn len(text: mut Text) -> usize
+pub fn len(text: ref Text) -> usize
 pub fn as_bytes(text: ref Text) -> []u8
     // result: view of text
 pub fn bytes(s: str) -> []u8

@@ -33,7 +33,7 @@ fn work() -> ProgramError!i32 {
     try map.add(mut table, view([1]u8 {97}), move previous)
     let old = try map.update(mut table, view([1]u8 {97}), try buffer_fill(mut heap, 1, 14 as u8))
     let extracted = try map.take(mut table, view([1]u8 {97}))
-    assert_eq(map.len(mut table), 0)
+    assert_eq(map.len(table), 0)
     assert_eq(old[0], 7 as u8)
     assert_eq(extracted[0], 14 as u8)
 
@@ -50,14 +50,14 @@ fn work() -> ProgramError!i32 {
     assert(rejected == invalid_utf8())
     let stored = try map.take(mut table, view([1]u8 {99}))
     assert_eq(stored[0], 3 as u8)
-    assert_eq(map.len(mut table), 0)
+    assert_eq(map.len(table), 0)
 
     mut words = try set.create(mut slabs, 1)
     assert(try set.insert(mut words, view([1]u8 {98})))
     assert(!(try set.insert(mut words, view([1]u8 {98}))))
     assert(set.has(mut words, view([1]u8 {98})))
     assert(set.remove(mut words, view([1]u8 {98})))
-    assert_eq(set.size(mut words), 0)
+    assert_eq(set.size(words), 0)
 
     let text = try core_text.from_slice(mut children, view([2]u8 {65, 66}))
     let bytes = core_text.into_bytes(move text)

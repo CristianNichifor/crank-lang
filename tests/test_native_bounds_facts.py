@@ -202,6 +202,247 @@ def function_bodies(emitted, names):
     return {name: bodies[name] for name in names}
 
 
+# Probes where the length of a buffer changes between a guard and a read
+# without the read's statement naming the record: each read must keep its check.
+VOLATILE_HEAD = """module tests.native_bounds_facts
+import "base:mem"
+
+error Error { include mem.Error, include mem.PopError, Failed }
+
+type Box { bytes: Buffer(u8), spare: usize }
+
+fn filled(count: usize) -> Error!Box {
+    mut heap = system_allocator()
+    mut bytes = try buffer(u8, mut heap, count)
+    mut next: usize = 0
+    while next < bytes.len {
+        bytes[next] = next as u8 + 4
+        next += 1
+    }
+    return Box { bytes: move bytes, spare: 0 }
+}
+
+fn shrink(box: mut Box) -> Error!void {
+    let dropped = try buffer_pop(mut box.bytes)
+    box.spare += dropped as usize
+}
+
+fn shrink_bytes(bytes: mut Buffer(u8)) -> Error!void {
+    let dropped = try buffer_pop(mut bytes)
+}
+
+fn shrunk(box: mut Box) -> Error!bool {
+    try shrink(mut box)
+    return true
+}
+
+fn fails() -> Error!u8 { fail Error.Failed }
+
+fn apply(f: ref fn() -> Error!void) -> Error!void { try f() }
+
+fn cut(bytes: mut Buffer(u8)) -> bool {
+    let dropped = buffer_pop(mut bytes) catch 0
+    return true
+}
+
+fn cut_quietly(bytes: mut Buffer(u8)) {
+    let dropped = buffer_pop(mut bytes) catch 0
+}
+
+fn cut_value(bytes: mut Buffer(u8)) -> u8 {
+    let dropped = buffer_pop(mut bytes) catch 0
+    return dropped
+}
+"""
+
+VOLATILE_PROBES = {
+    'closure_mut': ("""fn probe(box: mut Box, at: usize) -> Error!u8 {
+    if at >= box.bytes.len { return 0 }
+    try apply(fn [mut box]() -> Error!void { try shrink(mut box) })
+    return box.bytes[at]
+}
+""", 'try probe(mut box, 3)'),
+    'closure_mut_local': ("""fn probe(at: usize) -> Error!u8 {
+    mut box = try filled(4)
+    if at >= box.bytes.len { return 0 }
+    try apply(fn [mut box]() -> Error!void { try shrink(mut box) })
+    return box.bytes[at]
+}
+""", 'try probe(3)'),
+    'task_between': ("""fn probe(box: mut Box, at: usize) -> Error!u8 {
+    if at >= box.bytes.len { return 0 }
+    try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
+        let handle = try spawn tasks, shrink(mut box)
+        try task.join(move handle)
+    }
+    return box.bytes[at]
+}
+""", 'try probe(mut box, 3)'),
+    'task_unjoined': ("""fn probe(box: mut Box, at: usize) -> Error!u8 {
+    if at >= box.bytes.len { return 0 }
+    try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
+        let handle = try spawn tasks, shrink(mut box)
+    }
+    return box.bytes[at]
+}
+""", 'try probe(mut box, 3)'),
+    'alias_guarded': ("""fn probe(box: mut Box, at: usize) -> Error!u8 {
+    if at >= box.bytes.len { return 0 }
+    let bytes = mut box.bytes
+    try shrink_bytes(mut bytes)
+    return bytes[at]
+}
+""", 'try probe(mut box, 3)'),
+    'catch_block': ("""fn probe(box: mut Box, at: usize) -> Error!u8 {
+    if at >= box.bytes.len { return 0 }
+    let got = fails() catch |e| {
+        try shrink(mut box)
+        return box.bytes[at]
+    }
+    return got
+}
+""", 'try probe(mut box, 3)'),
+    'match_arm': ("""enum Pick { cut, keep }
+fn probe(box: mut Box, at: usize, pick: Pick) -> Error!u8 {
+    if at >= box.bytes.len { return 0 }
+    match pick {
+        Pick.cut { try shrink(mut box) }
+        Pick.keep { }
+    }
+    return box.bytes[at]
+}
+""", 'try probe(mut box, 3, Pick.cut)'),
+    'callee_mut_field': ("""fn probe(box: mut Box, at: usize) -> Error!u8 {
+    if at >= box.bytes.len { return 0 }
+    try shrink_bytes(mut box.bytes)
+    return box.bytes[at]
+}
+""", 'try probe(mut box, 3)'),
+    'same_statement': ("""fn probe(box: mut Box, at: usize) -> Error!u8 {
+    if at >= box.bytes.len { return 0 }
+    let both = try buffer_pop(mut box.bytes) + box.bytes[at]
+    return both
+}
+""", 'try probe(mut box, 3)'),
+    'while_body': ("""fn probe(box: mut Box, at: usize) -> Error!u32 {
+    if at >= box.bytes.len { return 0 }
+    mut total: u32 = 0
+    mut n: usize = 0
+    while n < 2 {
+        total += box.bytes[at] as u32
+        try shrink(mut box)
+        n += 1
+    }
+    return total
+}
+""", 'try probe(mut box, 3)'),
+    'nested_and': ("""fn probe(box: mut Box, at: usize) -> Error!u8 {
+    if at < box.bytes.len and (try shrunk(mut box) and box.bytes[at] == 7) { return 1 }
+    return 0
+}
+""", 'try probe(mut box, 3)'),
+    'for_rows': ("""fn probe(at: usize) -> Error!u32 {
+    mut heap = system_allocator()
+    mut rows = try buffer_reserve(Box, mut heap, 2)
+    try buffer_push(mut rows, try filled(4))
+    try buffer_push(mut rows, try filled(1))
+    mut total: u32 = 0
+    mut seen = false
+    for mut row in rows {
+        if seen { total += row.bytes[at] as u32 }
+        if at < row.bytes.len { seen = true }
+    }
+    return total
+}
+""", 'try probe(3)'),
+    'match_int_field': ("""fn probe(box: mut Box, at: usize, pick: i32) -> Error!u8 {
+    if at >= box.bytes.len { return 0 }
+    match pick {
+        1 { let done = cut(mut box.bytes) }
+        _ { }
+    }
+    return box.bytes[at]
+}
+""", 'try probe(mut box, 3, 1)'),
+    'catch_block_field': ("""fn probe(box: mut Box, at: usize) -> Error!u8 {
+    if at >= box.bytes.len { return 0 }
+    let got = fails() catch |e| {
+        let done = cut(mut box.bytes)
+        return box.bytes[at]
+    }
+    return got
+}
+""", 'try probe(mut box, 3)'),
+    'match_arm_field': ("""enum Pick { cut, keep }
+fn probe(box: mut Box, at: usize, pick: Pick) -> Error!u8 {
+    if at >= box.bytes.len { return 0 }
+    match pick {
+        Pick.cut { let done = cut(mut box.bytes) }
+        Pick.keep { }
+    }
+    return box.bytes[at]
+}
+""", 'try probe(mut box, 3, Pick.cut)'),
+    'while_body_field': ("""fn probe(box: mut Box, at: usize) -> Error!u32 {
+    if at >= box.bytes.len { return 0 }
+    mut total: u32 = 0
+    mut n: usize = 0
+    while n < 2 {
+        total += box.bytes[at] as u32
+        let done = cut(mut box.bytes)
+        n += 1
+    }
+    return total
+}
+""", 'try probe(mut box, 3)'),
+    'catch_fallback_field': ("""fn probe(box: mut Box, at: usize) -> Error!u8 {
+    if at >= box.bytes.len { return 0 }
+    let got = fails() catch |e| { if cut(mut box.bytes) { return box.bytes[at] } return 0 }
+    return got
+}
+""", 'try probe(mut box, 3)'),
+    'nested_and_field': ("""fn probe(box: mut Box, at: usize) -> Error!u8 {
+    if at < box.bytes.len and (cut(mut box.bytes) and box.bytes[at] == 7) { return 1 }
+    return 0
+}
+""", 'try probe(mut box, 3)'),
+    'or_field': ("""fn probe(box: mut Box, at: usize) -> Error!u8 {
+    if at >= box.bytes.len or (cut(mut box.bytes) and box.bytes[at] == 7) { return 1 }
+    return 0
+}
+""", 'try probe(mut box, 3)'),
+    'local_buffer_alias': ("""fn probe(at: usize) -> Error!u8 {
+    mut heap = system_allocator()
+    mut data = try buffer(u8, mut heap, 4)
+    if at >= data.len { return 0 }
+    if true {
+        let alias = mut data
+        let done = cut(mut alias)
+    }
+    return data[at]
+}
+""", 'try probe(3)'),
+    'if_branch_field': ("""fn probe(box: mut Box, at: usize, go: bool) -> Error!u8 {
+    if at >= box.bytes.len { return 0 }
+    if go { let done = cut(mut box.bytes) }
+    return box.bytes[at]
+}
+""", 'try probe(mut box, 3, true)'),
+    'catch_after_field': ("""fn probe(box: mut Box, at: usize) -> Error!u8 {
+    if at >= box.bytes.len { return 0 }
+    let got = fails() catch cut_value(mut box.bytes)
+    return box.bytes[at] + got
+}
+""", 'try probe(mut box, 3)'),
+    'defer_field': ("""fn probe(box: mut Box, at: usize) -> Error!u8 {
+    if at >= box.bytes.len { return 0 }
+    if true { defer cut_quietly(mut box.bytes) }
+    return box.bytes[at]
+}
+""", 'try probe(mut box, 3)'),
+}
+
+
 @unittest.skipUnless(shutil.which('clang'), 'Clang is required')
 class NativeBoundsFactsTests(unittest.TestCase):
     def test_guarded_reads_skip_the_check_and_unproven_reads_trap(self):
@@ -312,6 +553,24 @@ fn main() {
             run = subprocess.run([str(out / 'program')], capture_output=True, timeout=60)
             self.assertEqual(run.stdout, b'2\n2\n2\n')
             self.assertNotEqual(run.returncode, 0)
+
+    def test_a_buffer_changed_unseen_between_guard_and_read_still_traps(self):
+        # Closures, tasks, aliases, match arms, catch handlers, defers, loops and
+        # callees given the field: each shrinks the buffer to 3 bytes, then reads at 3.
+        for name, (probe, call) in VOLATILE_PROBES.items():
+            for options in ((), ('--release',)):
+                with self.subTest(name, options=options), TemporaryDirectory() as tmp:
+                    source, out = Path(tmp, f'{name}.crk'), Path(tmp, 'out')
+                    source.write_text(VOLATILE_HEAD + probe
+                                      + f"\nfn main() -> Error!void {{\n    mut box = try filled(4)\n    print({call})\n}}\n")
+                    built = subprocess.run([sys.executable, str(ROOT / 'crank'), 'build', str(source), '--target', 'native',
+                                            *options, '-o', str(out)], capture_output=True, text=True, timeout=180)
+                    self.assertEqual(built.returncode, 0, built.stdout + built.stderr)
+                    run = subprocess.run([str(out / 'program')], capture_output=True, timeout=60)
+                    self.assertEqual(run.stdout, b'')
+                    self.assertLess(run.returncode, 0)
+                    if not options:
+                        self.assertIn(b'error[R004]: Index 3 is outside', run.stderr)
 
 
 if __name__ == '__main__':

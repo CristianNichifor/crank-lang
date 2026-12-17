@@ -20,7 +20,7 @@ fn duplicate() -> map.Error!void { fail map.Error.DuplicateKey }
 ///     mut heap = system_allocator()
 ///     mut seen = try set.create(mut heap, 4)
 ///     print(try set.insert(mut seen, "ada"), try set.insert(mut seen, "ada"))
-///     print(set.has(mut seen, "alan"), set.size(mut seen))
+///     print(set.has(mut seen, "alan"), set.size(seen))
 /// }
 /// ```
 /// ```text
@@ -53,8 +53,8 @@ export fn remove(set: mut Set, key: []u8) -> bool {
     return map.take(mut set.members, key) catch false
 }
 
-export fn size(set: mut Set) -> usize {
-    return map.len(mut set.members)
+export fn size(set: ref Set) -> usize {
+    return map.len(set.members)
 }
 
 // The stored bytes. Missing/invalid query bytes give "key not found".

@@ -42,7 +42,8 @@ fn tested(n: i32) -> bool {
 fn bytes(n: usize) -> Error!Buffer(u8) {
     mut heap = system_allocator()
     mut data = try buffer_reserve(u8, mut heap, n)
-    buffer_push(mut data, 9) catch { return move data }
+    check(n as i32) catch { return move data }
+    try buffer_push(mut data, 9)
     return move data
 }
 

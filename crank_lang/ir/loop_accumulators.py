@@ -1,7 +1,8 @@
 """Accumulators of bounded loops, shared by every backend.
 
 A `while` loop whose body runs a guard of the form `if c - b == K { exit }`
-(or `c == K`, `>=`, `>`) before its only write of the counter, a top-level
+(or `c == K`, `>=`, `>`, alone or as a disjunct of the guard's `or`)
+before its only write of the counter, a top-level
 `c += 1`, runs every statement between the guard and that increment at most
 K - e0 times per entry, where e0 is the guard's value at entry: `c`'s
 literal initializer, or 0 when `b` is an immutable copy of `c` taken
@@ -15,7 +16,9 @@ Ranges of other operands come from literals, casts and the loop condition:
 a conjunct comparing a local or an index `v[i]` with a literal, or a call
 of a predicate whose body is one `return` of such comparisons on its
 parameters. The facts hold at the update because everything before it in
-the body is a call-free exit guard. Everything here is target-neutral; the
+the body is a call-free exit guard. The disjuncts beside the counter's
+comparison are false past its guard, which narrows what they compare the
+other way. Everything here is target-neutral; the
 interpreter keeps its checks, which can never fail.
 """
 from crank_lang.integer_types import INTEGER_RANGES
@@ -83,6 +86,26 @@ def _conjuncts(node):
         for child in node.children: yield from _conjuncts(child)
     else:
         yield node
+
+
+def _disjuncts(node):
+    if node.kind == "binary" and node.value == "or":
+        for child in node.children: yield from _disjuncts(child)
+    else:
+        yield node
+
+
+def _refuted(node, facts):
+    """Meet into facts what holds when the comparison `node` is false."""
+    if node.kind != "binary" or node.value not in MIRROR or node.value == "==": return
+    left, right = node.children
+    op = node.value
+    if _literal(left) is not None: left, right, op = right, left, MIRROR[op]
+    value = _literal(right)
+    key = _key(left)
+    if value is None or key is None or _bounds(left) is None: return
+    low, high = _bounds(left)
+    _meet(facts, key, *{"<": (value, high), "<=": (value + 1, high), ">": (low, value), ">=": (low, value - 1)}[op])
 
 
 def is_comparison(fn):
@@ -178,11 +201,22 @@ def _sets(binding):
     return match
 
 
-def _guard_bound(statement):
-    """(counter, base or None, stop) when `statement` exits once the counter reaches stop."""
+def _guard_bounds(statement):
+    """Each way `statement` exits once a counter reaches a stop.
+
+    Yields (counter, base or None, stop, exact, others): the guard's condition is
+    the counter's comparison or a disjunction holding it, exact tells an `==`,
+    and others are the disjuncts beside it, all false wherever the guard passes."""
     if statement.kind != "if" or statement.attrs.get("else") or not _exits(statement.attrs.get("body", ())):
-        return None
-    condition = statement.children[0]
+        return
+    parts = list(_disjuncts(statement.children[0]))
+    for at, part in enumerate(parts):
+        bound = _counter_bound(part)
+        if bound is not None: yield (*bound, part.value == "==", parts[:at] + parts[at + 1:])
+
+
+def _counter_bound(condition):
+    """(counter, base or None, stop) when `condition` is true once the counter reaches stop."""
     if condition.kind != "binary" or condition.value not in {"==", ">=", ">"}: return None
     measured, limit = condition.children
     stop = _literal(limit)
@@ -248,6 +282,19 @@ def _accumulator(statement):
     return None
 
 
+def _step_bound(loop, frames, body, bound):
+    """(steps, index of the increment) when `bound` limits the turns of the loop, else None."""
+    counter, base, stop, exact, _ = bound
+    writers = [i for i, statement in enumerate(body) if may_write(statement, counter)]
+    if len(writers) != 1 or not _increment(body[writers[0]], counter) or may_write(loop.children[0], counter):
+        return None
+    if base is not None and any(may_write(statement, base) for statement in body): return None
+    start = _entry_value(frames, counter, base)
+    if start is None or (start > stop and exact): return None
+    steps = max(0, stop - start)
+    return None if steps > MAX_STEPS else (steps, writers[0])
+
+
 def _loop_operations(loop, frames, functions, call_parts):
     body = loop.attrs.get("body", ())
     facts = condition_ranges(loop.children[0], functions, call_parts)
@@ -255,23 +302,24 @@ def _loop_operations(loop, frames, functions, call_parts):
         return NONE
     found = set()
     for g, guard in enumerate(body):
-        bound = _guard_bound(guard)
-        if bound is None:
+        bounds = list(_guard_bounds(guard))
+        if not bounds:
             if guard.kind == "if" and not guard.attrs.get("else") and _exits(guard.attrs.get("body", ())) \
                     and not _calls(guard.children[0]):
                 continue
             break
-        counter, base, stop = bound
         if _calls(guard.children[0]): break
-        writers = [i for i, statement in enumerate(body) if may_write(statement, counter)]
-        if len(writers) != 1 or not _increment(body[writers[0]], counter) or may_write(loop.children[0], counter):
+        limited = next(((bound, limit) for bound in bounds
+                        for limit in [_step_bound(loop, frames, body, bound)] if limit is not None), None)
+        if limited is None:
+            # A disjunction that limits no counter is one more exit guard.
+            if guard.children[0].value == "or": continue
             break
-        if base is not None and any(may_write(statement, base) for statement in body): break
-        start = _entry_value(frames, counter, base)
-        if start is None or (start > stop and guard.children[0].value == "=="): break
-        steps = max(0, stop - start)
-        if steps > MAX_STEPS: break
-        for u in range(g + 1, writers[0]):
+        (_, _, _, _, others), (steps, increment) = limited
+        # Past the guard every other disjunct is false, up to a write of what it compares.
+        facts = dict(facts)
+        for other in others: _refuted(other, facts)
+        for u in range(g + 1, increment):
             statement = body[u]
             target = _accumulator(statement)
             if target is None: break

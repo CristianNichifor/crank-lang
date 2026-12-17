@@ -554,6 +554,41 @@ class Interpreter:
     def region_data(self, arena, capacity, element, stride):
         return RegionData(arena, capacity, element, stride) if arena.backing is not None else [None] * capacity
 
+    def enlarge(self, buffer, needed):
+        """Room for needed elements. A buffer doubles; when that much is refused, the exact need is tried once."""
+        capacity = buffer.logical_capacity()
+        if needed <= capacity: return True
+        wider = min(capacity * 2, (64 * 1024 * 1024) // self.layouts.layout(buffer.element_type, "native64").size)
+        return wider > needed and self.resize(buffer, wider) or self.resize(buffer, needed)
+
+    def resize(self, buffer, capacity):
+        """Move buffer to storage for capacity elements, or answer False and leave it. It never shrinks."""
+        if capacity <= buffer.logical_capacity(): return True
+        stride = self.layouts.layout(buffer.element_type, "native64").size
+        extra = self.aligned_extra(buffer.element_type)
+        if capacity > (64 * 1024 * 1024) // stride or capacity * stride + extra > 64 * 1024 * 1024: return False
+        arena = buffer.arena
+        charge = 16 + ((capacity * stride + extra + 15) & ~15)
+        if arena is not None and (arena.released or charge > arena.budget - arena.used): return False
+        if arena is None and not self.heap_fits(capacity * stride + extra): return False
+        try:
+            slots = self.region_data(arena, capacity, buffer.element_type, stride) if arena is not None and arena.backing is not None else [None] * capacity
+            for index in range(buffer.initialized):
+                slots[index] = buffer.data[index]
+        except MemoryError:
+            return False
+        live = self.live + (arena is None and not buffer.data)
+        if arena is not None:
+            arena.used += charge
+            if isinstance(slots, RegionData): slots.publish()
+        if isinstance(buffer.data, RegionData): buffer.data.clear()
+        buffer.data, buffer.capacity = slots, capacity
+        if arena is None:
+            self.heap_return(buffer)
+            self.heap_take(buffer, capacity * stride + extra)
+        self.live = live
+        return True
+
     def heap_fits(self, nbytes):
         """Whether a heap block of nbytes fits the --memory-limit live-byte bound."""
         return self.memory_limit is None or (nbytes + 15) & ~15 <= self.memory_limit - self.heap_bytes
@@ -576,6 +611,14 @@ class Interpreter:
             count = min(capacity - used, length - used)
             if not count: return capacity
             used += count
+
+    aligned_records = None  # whether a record has an align(N) field, found at the first aligned_extra
+    def aligned_extra(self, element):
+        """Bytes more that a compiled heap block of element values takes to start
+        at an align(N) above 16; arena and --memory-limit charges count them."""
+        from crank_lang.frontend.field_alignment import records_align_fields, heap_alignment
+        if self.aligned_records is None: self.aligned_records = records_align_fields(self.layouts.records)
+        return heap_alignment(element, self.layouts.records) if self.aligned_records else 0
 
     def heap_take(self, owner, nbytes):
         owner.heap_charge = (nbytes + 15) & ~15
@@ -1138,10 +1181,11 @@ class Interpreter:
         arena = authority if isinstance(authority, Arena) else None
         if arena is not None and arena.released: raise ValueError('Released arena authority')
         stride = self.layouts.layout(element, 'native64').size
-        if capacity > (64 * 1024 * 1024) // stride: return Result(error='allocation failed')
-        charge = 16 + ((capacity * stride + 15) & ~15)
+        extra = 0 if bytebuf else self.aligned_extra(element)
+        if capacity > (64 * 1024 * 1024 - extra) // stride: return Result(error='allocation failed')
+        charge = 16 + ((capacity * stride + extra + 15) & ~15)
         if arena is not None and charge > arena.budget - arena.used: return Result(error='allocation failed')
-        if arena is None and capacity and not self.heap_fits(capacity * stride): return Result(error='allocation failed')
+        if arena is None and capacity and not self.heap_fits(capacity * stride + extra): return Result(error='allocation failed')
         try:
             if arena is not None:
                 data = bytearray(capacity) if bytebuf and arena.backing is None else self.region_data(arena, capacity, element, stride)
@@ -1156,7 +1200,7 @@ class Interpreter:
             self.live += 1
         elif capacity:
             self.live += 1
-            self.heap_take(owner, capacity * stride)
+            self.heap_take(owner, capacity * stride + extra)
         self.transfer(owner, self.resource_scopes[-1])
         return result
 
@@ -1398,8 +1442,9 @@ class Interpreter:
             element = self.resolve(n.attrs["resolved"].elem.elem)
             capacity = self.expr(args[2])
             stride = self.layouts.layout(element, "native64").size
-            charge = 16 + ((capacity * stride + 15) & ~15)
-            if capacity > (64 * 1024 * 1024) // stride or charge > arena.budget - arena.used:
+            extra = self.aligned_extra(element)
+            charge = 16 + ((capacity * stride + extra + 15) & ~15)
+            if capacity > (64 * 1024 * 1024 - extra) // stride or charge > arena.budget - arena.used:
                 return Result(error="allocation failed")
             try: buffer = Buffer(self.region_data(arena, capacity, element, stride), arena=arena, element_type=element)
             except MemoryError: return Result(error="allocation failed")
@@ -1500,7 +1545,8 @@ class Interpreter:
             element = self.resolve(n.attrs["resolved"].elem.elem)
             capacity = self.expr(args[1])
             stride = self.layouts.layout(element, "native64").size
-            if capacity > (64 * 1024 * 1024) // stride or not self.heap_fits(capacity * stride):
+            extra = self.aligned_extra(element) if capacity else 0
+            if capacity > (64 * 1024 * 1024 - extra) // stride or not self.heap_fits(capacity * stride + extra):
                 return Result(error="allocation failed")
             try:
                 result = Buffer([None] * capacity, element_type=element)
@@ -1508,7 +1554,7 @@ class Interpreter:
                 return Result(error="allocation failed")
             if capacity:
                 self.live += 1
-                self.heap_take(result, capacity * stride)
+                self.heap_take(result, capacity * stride + extra)
             self.transfer(result, self.resource_scopes[-1])
             return Result(result)
         if name in BUFFER_MUTATION_INTRINSICS:
@@ -1551,9 +1597,9 @@ class Interpreter:
             self.consume(item)
             if not owns(destination.element_type, self.checker.records): item = copy.deepcopy(item)
             slot = destination.initialized
-            if slot == destination.logical_capacity():
+            if slot == destination.logical_capacity() and not self.enlarge(destination, slot + 1):
                 self.release(item, destination.element_type)
-                return Result(error="buffer full")
+                return Result(error="allocation failed")
             destination.data[slot] = item
             self.mark_bound(item, True)
             # The destination prefix now controls its nested buffers' lifetimes.
@@ -1572,58 +1618,31 @@ class Interpreter:
             destination.data[index] = 0 if isinstance(destination.data, bytearray) else None
             destination.initialized = index
             return result
-        if name in {"buffer_grow", "buffer_append"}:
-            stride = self.layouts.layout(destination.element_type, "native64").size
-            limit = (64 * 1024 * 1024) // stride
-            if name == "buffer_append":
-                source = view_of(self.expr(args[1]))
-                items = list(source) if destination.element_type.name in NUMBERS | {"bool"} else copy.deepcopy(list(source))
-                length, capacity = destination.initialized, destination.logical_capacity()
-                if len(items) > limit - length:
-                    return Result(error="allocation failed")
-                needed = length + len(items)
-                # One geometric step amortizes repeated appends; past the limit it falls back to the exact need.
-                minimum = needed if needed <= capacity or capacity > limit // 2 or capacity * 2 <= needed else capacity * 2
-                if minimum <= capacity:
-                    for index, item in enumerate(items, length):
-                        destination.data[index] = item
-                    destination.initialized = needed
-                    return Result()
-            else:
-                minimum = self.expr(args[1])
-            if minimum <= destination.logical_capacity():
-                return Result()
-            if minimum > limit:
-                return Result(error="allocation failed")
-            arena = destination.arena
-            charge = 16 + ((minimum * stride + 15) & ~15)
-            if arena is not None and (arena.released or charge > arena.budget - arena.used):
-                return Result(error="allocation failed")
-            if arena is None and not self.heap_fits(minimum * stride):
-                return Result(error="allocation failed")
-            try:
-                slots = self.region_data(arena, minimum, destination.element_type, stride) if arena is not None and arena.backing is not None else [None] * minimum
-                for index in range(destination.initialized):
-                    slots[index] = destination.data[index]
-                live = self.live + (arena is None and not destination.data)
-                result = Result()
-            except MemoryError:
-                return Result(error="allocation failed")
-            if arena is not None:
-                arena.used += charge
-                if isinstance(slots, RegionData): slots.publish()
-            if isinstance(destination.data, RegionData): destination.data.clear()
-            destination.data = slots
-            destination.capacity = minimum
-            if arena is None:
-                self.heap_return(destination)
-                self.heap_take(destination, minimum * stride)
-            self.live = live
-            if name == "buffer_append":
-                for index, item in enumerate(items, length):
-                    destination.data[index] = item
-                destination.initialized = needed
-            return result
+        if name == "buffer_grow":
+            return Result() if self.resize(destination, self.expr(args[1])) else Result(error="allocation failed")
+        if name == "buffer_append":
+            source = view_of(self.expr(args[1]))
+            items = list(source) if destination.element_type.name in NUMBERS | {"bool"} else copy.deepcopy(list(source))
+            length = destination.initialized
+            if not self.enlarge(destination, length + len(items)): return Result(error="allocation failed")
+            for index, item in enumerate(items, length):
+                destination.data[index] = item
+            destination.initialized = length + len(items)
+            return Result()
+        if name == "buffer_extend":
+            count, value = self.expr(args[1]), self.expr(args[2])
+            length = destination.initialized
+            if not self.enlarge(destination, length + count): return Result(error="allocation failed")
+            for index in range(length, length + count):
+                destination.data[index] = copy.deepcopy(value)
+            destination.initialized = length + count
+            return Result()
+        if name == "buffer_truncate":
+            length = self.expr(args[1])
+            if length > destination.initialized:
+                raise Fault("R004", f"Length {length} is outside 0..{destination.initialized}", n.token)
+            destination.initialized = length
+            return None
         if name in {"buffer", "buffer_fill", "clone"}:
             element = self.resolve(n.attrs["resolved"].elem.elem)
             if name == "clone":
@@ -1636,7 +1655,8 @@ class Interpreter:
                 length = self.expr(args[1])
                 seed = self.coerce(0, element, n)
             size = self.layouts.layout(element, "native64").size
-            if length > (64*1024*1024)//size or not self.heap_fits(length * size): return Result(error="allocation failed")
+            extra = self.aligned_extra(element) if length else 0
+            if length > (64*1024*1024 - extra)//size or not self.heap_fits(length * size + extra): return Result(error="allocation failed")
             scalar = element.name in NUMBERS or element.name == "bool"
             try:
                 if name == "clone":
@@ -1650,7 +1670,7 @@ class Interpreter:
             result=Buffer(data)
             if length:
                 self.live+=1
-                self.heap_take(result, length * size)
+                self.heap_take(result, length * size + extra)
             self.transfer(result,self.resource_scopes[-1])
             return Result(result)
         if name == "bytes_move":

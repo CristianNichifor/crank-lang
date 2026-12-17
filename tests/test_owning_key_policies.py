@@ -36,7 +36,7 @@ class OwningKeyPolicies(unittest.TestCase):
             assert(keyed.add(text.Text,i32,TextKey,mut table,
                           try text.from_slice(mut heap,view([1]u8{65})),9)==allocation_error())
             assert_eq(live_allocations(),before)
-            assert_eq(keyed.len(text.Text,i32,TextKey,mut table),0)
+            assert_eq(keyed.len(text.Text,i32,TextKey,table),0)
             assert_eq(arena_remaining(mut a),0)
             return 17
         ''','''

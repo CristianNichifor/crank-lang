@@ -30,19 +30,8 @@ pub type Interner {
     private slots: Buffer(u32)
 }
 
-// Geometric growth before a push; buffer_push itself never grows.
-fn room(comptime T: Type, items: mut Buffer(T), extra: usize) -> mem.Error!void {
-    let needed = items.len + extra
-    let capacity = buffer_capacity(items)
-    if needed <= capacity { return }
-    mut target = capacity * 2
-    if target < needed { target = needed }
-    try buffer_grow(mut items, target)
-}
-
 fn fill_empty(slots: mut Buffer(u32), target: usize) -> mem.Error!void {
-    try buffer_grow(mut slots, target)
-    while slots.len < target { try buffer_push(mut slots, 0 as u32) }
+    try buffer_extend(mut slots, target - slots.len, 0)
 }
 
 // expected_symbols and expected_bytes size the first allocations only; the
@@ -98,8 +87,8 @@ fn grow(table: mut Interner) -> mem.Error!void {
     }
 }
 
-// Returns the id of name, adding it when absent. Invalid UTF-8 is an error and
-// leaves the table unchanged.
+// Returns the id of name, adding it when absent. Every error, invalid UTF-8
+// among them, leaves the table unchanged.
 export fn intern(table: mut Interner, name: []u8) -> Error!u32 {
     let h = text.hash_bytes_unstable(name)
     let mask = table.slots.len - 1
@@ -115,15 +104,30 @@ export fn intern(table: mut Interner, name: []u8) -> Error!u32 {
     let id = table.ends.len
     // The largest id is 4294967294, so id + 1 always fits a slot.
     if id >= 4294967294 { fail Error.InternerTooLarge }
-    try room(mut table.bytes, name.len)
-    try room(mut table.hashes, 1)
-    try room(mut table.ends, 1)
-    for byte in name { try buffer_push(mut table.bytes, byte) }
-    try buffer_push(mut table.hashes, h)
+    // A refused buffer takes back what the ones before it got, so the three stay equal.
+    let start = table.bytes.len
+    try buffer_append(mut table.bytes, name)
+    buffer_push(mut table.hashes, h) catch |_refused| {
+        buffer_truncate(mut table.bytes, start)
+        fail Error.OutOfMemory
+    }
     let end = table.bytes.len
-    try buffer_push(mut table.ends, end)
+    buffer_push(mut table.ends, end) catch |_refused| {
+        buffer_truncate(mut table.bytes, start)
+        buffer_truncate(mut table.hashes, id)
+        fail Error.OutOfMemory
+    }
     table.slots[at] = (id + 1) as u32
-    if table.ends.len * 2 > table.slots.len { try grow(mut table) }
+    if table.ends.len * 2 > table.slots.len {
+        // A refused index leaves its slots as they were, so the symbol goes again.
+        grow(mut table) catch |_refused| {
+            table.slots[at] = 0
+            buffer_truncate(mut table.bytes, start)
+            buffer_truncate(mut table.hashes, id)
+            buffer_truncate(mut table.ends, id)
+            fail Error.OutOfMemory
+        }
+    }
     return id as u32
 }
 

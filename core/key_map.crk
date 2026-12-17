@@ -39,7 +39,7 @@ fn empty_bucket(comptime K: Type, comptime V: Type, comptime P: Type, allocator:
 ///     let four: i32 = 4
 ///     let five: i32 = 5
 ///     let square: i32 = try key_map.get(squares, four)
-///     print(key_map.len(mut squares), square, key_map.contains(mut squares, five))
+///     print(key_map.len(squares), square, key_map.contains(mut squares, five))
 /// }
 /// ```
 /// ```text
@@ -60,7 +60,7 @@ export fn new(comptime K: Type, comptime V: Type, comptime P: Type, allocator: m
     return Map(K, V, P) { buckets: move outer, active: size, count: 0 }
 }
 
-export fn len(comptime K: Type, comptime V: Type, comptime P: Type, map: mut Map(K, V, P)) -> usize {
+export fn len(comptime K: Type, comptime V: Type, comptime P: Type, map: ref Map(K, V, P)) -> usize {
     return map.count
 }
 
@@ -159,20 +159,7 @@ fn append(comptime K: Type, comptime V: Type, comptime P: Type, map: mut Map(K, 
         rehash(mut map) catch assert(true)
     }
     let b = slot(map.active, h)
-    let length = map.buckets[b].items.len
-    let capacity = buffer_capacity(map.buckets[b].items)
-    if length == capacity {
-        mut target: usize = 4
-        if capacity >= 4 and capacity <= 9223372036854775807 { target = capacity * 2 }
-        if length == 18446744073709551615 { fail Error.MapTooLarge }
-        let exact = length + 1
-        if target > exact {
-            buffer_grow(mut map.buckets[b].items, target) catch try buffer_grow(mut map.buckets[b].items, exact)
-        } else {
-            try buffer_grow(mut map.buckets[b].items, exact)
-        }
-    }
-    buffer_push(mut map.buckets[b].items, Entry(K, V, P) { key: move key, hash: h, value: move value }) catch assert(false)
+    try buffer_push(mut map.buckets[b].items, Entry(K, V, P) { key: move key, hash: h, value: move value })
     map.count += 1
 }
 

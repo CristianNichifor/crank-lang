@@ -18,42 +18,26 @@ export fn len(builder: ref TextBuilder) -> usize {
     return builder.bytes.len
 }
 
-// Geometric growth before a push; buffer_push itself never grows.
-fn room(bytes: mut Buffer(u8), extra: usize) -> mem.Error!void {
-    let needed = bytes.len + extra
-    let capacity = buffer_capacity(bytes)
-    if needed <= capacity { return }
-    mut target = capacity * 2
-    if target < needed { target = needed }
-    try buffer_grow(mut bytes, target)
-}
-
 export fn push_byte(builder: mut TextBuilder, value: u8) -> mem.Error!void {
-    try room(mut builder.bytes, 1)
     try buffer_push(mut builder.bytes, value)
 }
 
 export fn push_slice(builder: mut TextBuilder, source: []u8) -> mem.Error!void {
-    try room(mut builder.bytes, source.len)
-    for byte in source { try buffer_push(mut builder.bytes, byte) }
+    try buffer_append(mut builder.bytes, source)
 }
 
 // Decimal digits of value, no sign or padding.
 export fn push_u64(builder: mut TextBuilder, value: u64) -> mem.Error!void {
     mut digits = [20]u8 { repeat 0 }
-    mut n: usize = 0
+    mut first = digits.len
     mut rest = value
     while true {
-        digits[n] = (48 + rest % 10) as u8
-        n += 1
+        first -= 1
+        digits[first] = (48 + rest % 10) as u8
         rest = rest / 10
         if rest == 0 { break }
     }
-    try room(mut builder.bytes, n)
-    while n > 0 {
-        n -= 1
-        try buffer_push(mut builder.bytes, digits[n])
-    }
+    try buffer_append(mut builder.bytes, digits[first..digits.len])
 }
 
 // Validates the bytes and moves them into a Text; invalid UTF-8 drops them once.

@@ -1,6 +1,6 @@
 """Dependency-free allocator helpers for direct Wasm modules."""
 
-from crank_lang.backends.direct_wasm.wasm_binary import OP, BLOCK_VOID, VALTYPE, const, local_get, local_set, local_tee, global_get, global_set, memory_op
+from crank_lang.backends.direct_wasm.wasm_binary import OP, BLOCK_VOID, VALTYPE, const, local_get, local_set, local_tee, global_get, global_set, memory_op, memory_copy, call
 
 CAP = 64 * 1024 * 1024
 PAGE = 65536
@@ -17,6 +17,51 @@ def list_index(capacity):
     return (local_get(capacity) + const(EXACT, "i64") + OP["i64.lt_u"] + OP["if"] + VALTYPE["i64"]
             + local_get(capacity) + const(4, "i64") + OP["i64.shr_u"]
             + OP["else"] + const(71, "i64") + local_get(capacity) + OP["i64.clz"] + OP["i64.sub"] + OP["end"])
+
+
+def install_enlarge(module, allocator, data, length, capacity, alignment=0):
+    """Install enlarge(buffer, needed, width)->i32 for a Buffer with fields at the given offsets.
+
+    It moves a full buffer to room for at least needed elements of width bytes,
+    or answers 0 and leaves it. A buffer doubles, so repeated pushes and appends
+    cost the same per element; when that much is refused, the exact need is
+    tried once. With an alignment it serves elements aligned above 16: each
+    block is alignment bytes longer and its payload starts as aligned_block's."""
+    buffer, needed, width, limit, wider, old, fresh, raw, block = range(9)
+    def allocate(count):
+        code = local_get(count) + local_get(width) + OP["i64.mul"]
+        if alignment: code += const(alignment, "i64") + OP["i64.add"]
+        like = getattr(allocator, "allocate_like", None)
+        code = local_get(block if alignment else old) + code + call(like) if like is not None else code + call(allocator.allocate)
+        if alignment:
+            code += local_tee(raw) + OP["if"] + VALTYPE["i32"]
+            code += local_get(raw) + const(alignment, "i32") + OP["i32.add"] + const(-alignment, "i32") + OP["i32.and"]
+            code += local_tee(fresh) + const(4, "i32") + OP["i32.sub"]
+            code += local_get(fresh) + local_get(raw) + OP["i32.sub"] + memory_op("i32.store", 2)
+            code += local_get(fresh) + OP["else"] + const(0, "i32") + OP["end"]
+        return code + local_tee(fresh)
+    c = const(CAP, "i64") + local_get(width) + OP["i64.div_u"] + local_set(limit)
+    c += local_get(needed) + local_get(limit) + OP["i64.gt_u"] + OP["if"] + BLOCK_VOID + const(0, "i32") + OP["return"] + OP["end"]
+    c += local_get(buffer) + memory_op("i32.load", 2, data) + local_set(old)
+    if alignment:
+        c += local_get(old) + OP["if"] + VALTYPE["i32"] + local_get(old) + local_get(old) + const(4, "i32") + OP["i32.sub"]
+        c += memory_op("i32.load", 2) + OP["i32.sub"] + OP["else"] + const(0, "i32") + OP["end"] + local_set(block)
+    # A capacity is at most the limit, so twice it does not wrap.
+    c += local_get(buffer) + memory_op("i64.load", 3, capacity) + const(1, "i64") + OP["i64.shl"] + local_tee(wider)
+    c += local_get(limit) + OP["i64.gt_u"] + OP["if"] + BLOCK_VOID + local_get(limit) + local_set(wider) + OP["end"]
+    c += local_get(wider) + local_get(needed) + OP["i64.gt_u"] + OP["if"] + VALTYPE["i32"]
+    c += allocate(wider) + OP["else"] + const(0, "i32") + OP["end"]
+    c += OP["i32.eqz"] + OP["if"] + BLOCK_VOID + local_get(needed) + local_set(wider)
+    c += allocate(needed) + OP["i32.eqz"] + OP["if"] + BLOCK_VOID + const(0, "i32") + OP["return"] + OP["end"] + OP["end"]
+    c += local_get(fresh) + local_get(old) + local_get(buffer) + memory_op("i64.load", 3, length)
+    c += local_get(width) + OP["i64.mul"] + OP["i32.wrap_i64"] + memory_copy()
+    c += local_get(buffer) + local_get(fresh) + memory_op("i32.store", 2, data)
+    c += local_get(buffer) + local_get(wider) + memory_op("i64.store", 3, capacity)
+    c += local_get(block if alignment else old) + call(allocator.release) + const(1, "i32")
+    function = module.declare_function(("i32", "i64", "i64"), "i32")
+    module.define_function(function, ("i64", "i64", "i32", "i32") + (("i32", "i32") if alignment else ()), bytes(c))
+    if alignment: allocator.aligned_enlarge[alignment] = function
+    else: allocator.enlarge = function
 
 
 class AllocatorHandles:

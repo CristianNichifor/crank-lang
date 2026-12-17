@@ -59,58 +59,34 @@ export fn new(comptime T: Type, allocator: mut Allocator) -> mem.Error!Pool(T) {
     }
 }
 
-fn ensure_item_room(comptime T: Type, pool: mut Pool(T), needed: usize) -> mem.Error!void {
-    let capacity = buffer_capacity(pool.items)
-    if needed <= capacity { return }
-    if capacity >= 2 and capacity <= 9223372036854775807 {
-        buffer_grow(mut pool.items, capacity * 2) catch try buffer_grow(mut pool.items, needed)
-    } else {
-        try buffer_grow(mut pool.items, needed)
-    }
-}
-
-fn ensure_slot_room(comptime T: Type, pool: mut Pool(T), needed: usize) -> mem.Error!void {
-    let capacity = buffer_capacity(pool.slots)
-    if needed <= capacity { return }
-    if capacity >= 2 and capacity <= 9223372036854775807 {
-        buffer_grow(mut pool.slots, capacity * 2) catch try buffer_grow(mut pool.slots, needed)
-    } else {
-        try buffer_grow(mut pool.slots, needed)
-    }
-}
-
 fn valid(comptime T: Type, pool: ref Pool(T), handle: Handle) -> bool {
     if handle.pool_id != pool.pool_id or handle.slot >= pool.slots.len { return false }
     return pool.slots[handle.slot].occupied and pool.slots[handle.slot].generation == handle.generation
 }
 
-// Reserve all potentially failing storage before changing the logical pool.
+// A refused push leaves the pool as it was: the new slot goes again when the
+// item finds no room, and a reused slot changes only after the item is in.
 // The free list makes reuse O(1); retired slots are never reused.
 export fn insert(comptime T: Type, pool: mut Pool(T), value: T) -> Error!Handle {
     if pool.count == 18446744073709551615 { fail Error.PoolFull }
     let item_len = pool.items.len
-    if item_len == 18446744073709551615 { fail Error.PoolFull }
-    try ensure_item_room(mut pool, item_len + 1)
-
     let reusing = pool.free_head != 18446744073709551615
-    if !reusing {
-        let slot_len = pool.slots.len
-        if slot_len == 18446744073709551615 { fail Error.PoolFull }
-        try ensure_slot_room(mut pool, slot_len + 1)
-    }
-
     mut index = pool.slots.len
     mut generation: u64 = 1
     if reusing {
         index = pool.free_head
-        let old = pool.slots[index]
-        pool.free_head = old.next_free
-        generation = old.generation
-        pool.slots[index] = Slot { dense: item_len, generation, next_free: 18446744073709551615, occupied: true, retired: false }
+        generation = pool.slots[index].generation
     } else {
-        buffer_push(mut pool.slots, Slot { dense: item_len, generation, next_free: 18446744073709551615, occupied: true, retired: false }) catch assert(false)
+        try buffer_push(mut pool.slots, Slot { dense: item_len, generation, next_free: 18446744073709551615, occupied: true, retired: false })
     }
-    buffer_push(mut pool.items, Item(T) { slot: index, value: move value }) catch assert(false)
+    buffer_push(mut pool.items, Item(T) { slot: index, value: move value }) catch |_refused| {
+        if !reusing { buffer_truncate(mut pool.slots, index) }
+        fail Error.OutOfMemory
+    }
+    if reusing {
+        pool.free_head = pool.slots[index].next_free
+        pool.slots[index] = Slot { dense: item_len, generation, next_free: 18446744073709551615, occupied: true, retired: false }
+    }
     pool.count += 1
     return Handle { pool_id: pool.pool_id, slot: index, generation }
 }

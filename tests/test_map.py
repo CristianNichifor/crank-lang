@@ -3,6 +3,7 @@ hash (docs/reference/operational-contract.md section 14). take/update wait for t
 replace/swap_remove primitives."""
 import ctypes
 import itertools
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -13,7 +14,7 @@ from crank_lang.backends.c.backend import build
 from tools.checks.conformance import checked
 from crank_lang.backends.direct_wasm.direct_wasm import build as build_direct
 from crank_lang.frontend.frontend import Fault
-from crank_lang.interpreter.runtime import Cell, Interpreter
+from crank_lang.interpreter.runtime import Cell, Interpreter, Result
 from test_utf8 import accepted, scalar_vectors
 import test_direct_wasm as scalar
 
@@ -125,13 +126,13 @@ fn on_the_heap() -> map.Error!i32 {
         if map.contains(i32, mut m, k) { return 7 }
         i += 1
     }
-    if map.len(i32, mut m) != 2 or core_set.size(mut s) != 2 { return 8 }
+    if map.len(i32, m) != 2 or core_set.size(s) != 2 { return 8 }
     if map.add(i32, mut m, view([1]u8 {97}), 9) != dup() { return 9 }
     if live_allocations() != base { return 10 }
     try map.add(i32, mut m, view([2]u8 {195, 169}), 3)
     try map.set(i32, mut m, view([3]u8 {226, 130, 172}), 4)
     if !(try core_set.insert(mut s, view([2]u8 {195, 169}))) { return 11 }
-    if map.len(i32, mut m) != 4 or core_set.size(mut s) != 3 { return 12 }
+    if map.len(i32, m) != 4 or core_set.size(s) != 3 { return 12 }
     if !map.contains(i32, mut m, view([3]u8 {226, 130, 172})) { return 13 }
     return 0
 }
@@ -160,7 +161,7 @@ fn in_arena() -> Error!i32 {
         if live_allocations() != base { return 28 }
         i += 1
     }
-    if map.len(i32, mut m) != 2 or core_set.size(mut s) != 2 { return 29 }
+    if map.len(i32, m) != 2 or core_set.size(s) != 2 { return 29 }
     if map.add(i32, mut m, view([1]u8 {97}), 9) != dup() { return 30 }
     if arena_remaining(mut keys) != key_room { return 31 }
     try map.add(i32, mut m, view([2]u8 {195, 169}), 3)
@@ -169,7 +170,7 @@ fn in_arena() -> Error!i32 {
     let t = try texts.from_slice(mut keys, view([3]u8 {226, 130, 172}))
     let bytes = texts.into_bytes(move t)
     if bytes.len != 3 or bytes[2] != 172 { return 33 }
-    if map.len(i32, mut m) != 4 or core_set.size(mut s) != 3 { return 34 }
+    if map.len(i32, m) != 4 or core_set.size(s) != 3 { return 34 }
     return 0
 }
 export extern "C" fn probe() -> i32 {
@@ -277,7 +278,7 @@ fn verify(m: mut map.Map(i32), mult: i32) -> map.Error!i32 {{
 fn run() -> map.Error!i32 {{
     mut heap = system_allocator()
     mut m = try map.new(i32, mut heap, 1)
-{adds}    if map.len(i32, mut m) != {len(keys)} {{ return 1 }}
+{adds}    if map.len(i32, m) != {len(keys)} {{ return 1 }}
     let first = try verify(mut m, 1)
     if first != 0 {{ return first }}
     // Duplicates are rejected without touching the map; set overwrites in place.
@@ -285,7 +286,7 @@ fn run() -> map.Error!i32 {{
     if map.add(i32, mut m, again, 99) != dup() {{ return 2 }}
     let before = live_allocations()
 {sets}    if live_allocations() != before {{ return 3 }}
-    if map.len(i32, mut m) != {len(keys)} {{ return 4 }}
+    if map.len(i32, m) != {len(keys)} {{ return 4 }}
     let second = try verify(mut m, 3)
     if second != 0 {{ return second }}
     let gone = {array(absent)}
@@ -326,13 +327,13 @@ fn run() -> map.Error!i32 {
     let empty = [0]u8 {}
     if map.contains(Buffer(u8), mut m, empty) { return 7 }
     try map.add(Buffer(u8), mut m, empty, try buffer(u8, mut heap, 0))
-    if !map.contains(Buffer(u8), mut m, empty) or map.len(Buffer(u8), mut m) != 2 { return 8 }
+    if !map.contains(Buffer(u8), mut m, empty) or map.len(Buffer(u8), m) != 2 { return 8 }
     mut c = try map.new(i32, mut heap, 0)
     if map.set(i32, mut c, bad, 1) != invalid() { return 9 }
     if !absent(c, name) { return 10 }
     try map.set(i32, mut c, name, 4)
     try map.set(i32, mut c, name, 5)
-    if (try map.get(i32, c, name)) != 5 or map.len(i32, mut c) != 1 { return 11 }
+    if (try map.get(i32, c, name)) != 5 or map.len(i32, c) != 1 { return 11 }
     return 0
 }
 fn main() -> map.Error!void {
@@ -366,7 +367,7 @@ fn run() -> map.Error!i32 {
     mut m = try map.new(i32, mut heap, 1048576)
     let k = [1]u8 {65}
     try map.set(i32, mut m, k, 1)
-    return map.len(i32, mut m) as i32
+    return map.len(i32, m) as i32
 }
 export extern "C" fn probe() -> i32 { return run() catch -1 }
 fn main() {}
@@ -403,7 +404,7 @@ fn check(m: mut map.Map(i32), upto: u32) -> bool {
         i += 1
     }
     let next = key(upto)
-    return !map.contains(i32, mut m, next) and map.len(i32, mut m) == upto as usize
+    return !map.contains(i32, mut m, next) and map.len(i32, m) == upto as usize
 }
 // Adds keys from `from` until an allocation failure; any other error is a fault.
 fn fill(m: mut map.Map(i32), from: u32) -> u32 {
@@ -447,6 +448,85 @@ fn main() {}
             values = [int(r['value']) for r in got]
             self.assertGreaterEqual(values[0], 20, (engine, values))
             self.assertTrue(all(v >= 0 for v in values), (engine, values))
+
+    def refusing(self, source, expected, names, turns):
+        """Runs probe once for each turn, refusing that turn's call of the named builtins."""
+        if isinstance(source, Path):
+            ir = checked(source)
+        else:
+            with tempfile.TemporaryDirectory() as directory:
+                path = Path(directory) / 'refused.crk'
+                path.write_text(source)
+                ir = checked(path)
+        for turn in range(1, turns + 1):
+            vm = Interpreter(ir)
+            real_call, seen = vm.call, 0
+
+            def refuse(node):
+                nonlocal seen
+                if vm.checker.call_parts(node)[0] in names:
+                    seen += 1
+                    if seen == turn:
+                        return Result(error='allocation failed')
+                return real_call(node)
+
+            vm.call = refuse
+            with self.subTest(turn=turn):
+                self.assertEqual(vm.run('probe'), expected)
+                self.assertGreaterEqual(seen, turn)
+                self.assertEqual(vm.live, 0)
+
+    def test_refused_entry_takes_its_key_bytes_back(self):
+        self.refusing(MAP + '''
+            fn added(m: mut map.Map(i32), key: []u8, value: i32) -> bool {
+                map.add(mut m, key, value) catch { return false }
+                return true
+            }
+            fn work() -> map.Error!i32 {
+                mut heap = system_allocator()
+                mut m = try map.new(i32, mut heap, 1)
+                mut i: u8 = 0
+                while i < 6 {
+                    let key = [3]u8 { 107, 48 + i, 33 }
+                    let before = map.len(m)
+                    if !added(mut m, key, i as i32) {
+                        assert_eq(map.len(m), before)
+                        assert(!map.contains(mut m, key))
+                        try map.add(mut m, key, i as i32)
+                    }
+                    assert_eq(map.len(m), before + 1)
+                    i += 1
+                }
+                i = 0
+                while i < 6 {
+                    assert_eq(try map.get(m, [3]u8 { 107, 48 + i, 33 }), i as i32)
+                    i += 1
+                }
+                return map.len(m) as i32
+            }
+            export extern "C" fn probe() -> i32 { return work() catch -1 }
+            fn main() {}
+        ''', 6, {'buffer_push'}, 6)
+
+    def test_graph_model_refused_push_keeps_index_and_arrays_equal(self):
+        # The probe sits beside a link to applications/, which its import is relative to.
+        self.refusing(ROOT / 'tests/fixtures/graph-model-refused/probe.crk', 43, {'buffer_push'}, 18)
+
+    @unittest.skipUnless(shutil.which('clang'), 'Clang is not installed')
+    def test_native_refused_inserts_leave_every_table_unchanged(self):
+        # The interpreter tests refuse one chosen call; here arenas of 64 to 4088
+        # bytes refuse wherever they run out, in the compiled undo paths.
+        out = self.folder / 'refused-native'
+        subprocess.run([sys.executable, str(ROOT / 'crank'), 'build', str(ROOT / 'tests/fixtures/refused-inserts.crk'),
+                        '--target', 'native', '--release', '--native-artifact', 'exe', '-o', str(out)],
+                       check=True, capture_output=True, timeout=180)
+        run = subprocess.run([str(out / 'program')], capture_output=True, timeout=60)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        words = run.stdout.split()
+        self.assertEqual(words[0], b'refused')
+        # Interner, map, key_map and pool: nearly every arena is too small for 90 inserts.
+        self.assertEqual(len(words), 5)
+        for count in words[1:]: self.assertGreater(int(count), 400)
 
     def test_pop_never_shrinks_capacity(self):
         # The rehash move-phase proof relies on this on every engine.
@@ -525,7 +605,7 @@ fn main() -> map.Error!void {
     try map.add(map.Map(i32), mut nested, k, try map.new(i32, mut heap, 1))
     let p = try map.get(Pair, m, k)
     try map.set(map.Map(i32), mut nested, k, try map.new(i32, mut heap, 4))
-    print(p.a + p.b as i32 + map.len(map.Map(i32), mut nested) as i32)
+    print(p.a + p.b as i32 + map.len(map.Map(i32), nested) as i32)
     return
 }
 """, 'admission.crk')
@@ -605,17 +685,17 @@ fn count(m: mut map.Map(u32), key: []u8, by: u32) -> map.Error!u32 {{
 fn run() -> map.Error!i32 {{
     mut heap = system_allocator()
     mut m = try map.new(u32, mut heap, 1)
-{first}    if map.len(u32, mut m) != {len(keys)} {{ return 1 }}
+{first}    if map.len(u32, m) != {len(keys)} {{ return 1 }}
     let before = live_allocations()
 {again}    if live_allocations() != before {{ return 2 }}
-    if map.len(u32, mut m) != {len(keys)} {{ return 3 }}
+    if map.len(u32, m) != {len(keys)} {{ return 3 }}
     let probe = k7()
     if (try map.get(u32, m, probe)) != 10 {{ return 4 }}
     try map.set(u32, mut m, probe, 40)
     if (try count(mut m, probe, 0)) != 40 {{ return 5 }}
     let broken = [2]u8 {{97, 255}}
     if count(mut m, broken, 1) != bad() {{ return 6 }}
-    if map.len(u32, mut m) != {len(keys)} {{ return 7 }}
+    if map.len(u32, m) != {len(keys)} {{ return 7 }}
     return 0
 }}
 fn main() -> map.Error!void {{
@@ -645,7 +725,7 @@ fn run() -> map.Error!u64 {
     let b: u64 = try map.get_or_add(u64, mut m, ab, 9)
     let c: u64 = try map.get_or_add(u64, mut m, cd, 3)
     let d = added(mut m, broken, 5) catch 1
-    return a * 10000 + b * 100 + c + d * 10 + (map.len(u64, mut m) as u64) * 1000000
+    return a * 10000 + b * 100 + c + d * 10 + (map.len(u64, m) as u64) * 1000000
 }
 fn main() -> map.Error!void {
     print(try run())
@@ -668,7 +748,7 @@ fn main() -> map.Error!void {
         try map.add(mut m, "an 8byte", 1)
         assert(map.remove(mut m, "an 8byte"))
     }}
-    return map.len(mut m)
+    return map.len(m)
 }}
 fn main() {{ assert_eq(go() catch 9, 0) }}
 """, 'few.crk')

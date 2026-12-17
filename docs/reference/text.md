@@ -45,9 +45,9 @@ does not enable slices whose elements themselves own storage, such as
 `readonly 42` after checking shared views, forwarding, Arena-backed Text and
 zero live allocations after cleanup.
 
-The same example uses `core.owned_list.len_readonly(T, list)` to inspect a List
-of owning Entry values through a shared reference. It leaves the existing
-`len(T, mut list)` API unchanged and does not create an owning-element slice.
+The same example uses `core.owned_list.len(T, list)` to inspect a List
+of owning Entry values through a shared reference. It does not create an
+owning-element slice.
 
 [Example](../../examples/text-validate.crk) prints, identically on the interpreter,
 native, Clang Wasm and direct Wasm:

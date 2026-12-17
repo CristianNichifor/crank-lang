@@ -18,11 +18,11 @@ fn work() -> map.Error!i32 {
     assert(!set.has(mut words, a))
     assert(set.has(mut words, b))
     assert(set.remove(mut words, view([0]u8 {})))
-    assert_eq(set.size(mut words), 1)
+    assert_eq(set.size(words), 1)
     assert(try set.insert(mut words, a))
     assert(set.remove(mut words, b))
     assert(set.remove(mut words, a))
-    assert_eq(set.size(mut words), 0)
+    assert_eq(set.size(words), 0)
     return 23
 }
 export extern "C" fn probe() -> i32 {

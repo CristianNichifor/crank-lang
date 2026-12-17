@@ -42,5 +42,5 @@ fn main() -> Error!void {
     }
     print(keys)
     print(values)
-    print(seen == core_map.len(mut map))
+    print(seen == core_map.len(map))
 }

@@ -305,7 +305,7 @@ fn main(host: Host) {
         self.assertEqual(self.batches(EXECUTOR), [1, 1, 2, 2, 4])
 
     def test_lent_places_change_on_the_pool(self):
-        self.assertEqual(self.batches(LENT), [2, 9])
+        self.assertEqual(self.batches(LENT), [4, 9])
 
     def test_observable_effects_stay_on_the_caller(self):
         source = """error Error { include task.Error }

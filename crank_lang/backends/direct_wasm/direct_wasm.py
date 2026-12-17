@@ -219,7 +219,8 @@ class DirectWasmBackend:
         self.strings = {}
         self.tables = {}
         self.pool_end = STACK_TOP
-        self.needs_allocator = False
+        self.needs_allocator = self.needs_enlarge = False
+        self.enlarge_alignments = set()  # the heap alignments (0: none above 16) of the buffers that grow
         self.identity_global = None
         self.destruction = DestructionPlans(self.ir.records)
         self.allocator = None
@@ -427,13 +428,28 @@ class DirectWasmBackend:
             self.fail(node, f"storage layout exceeds wasm32 address space: {ty}")
         self.memory = True
 
+    aligned_records = None  # whether a record has an align(N) field, found at the first heap_alignment
+    def heap_alignment(self, buffer_ty):
+        """The alignment above 16 that the heap block of a buffer type needs, or 0."""
+        if self.aligned_records is None:
+            from crank_lang.frontend.field_alignment import records_align_fields
+            self.aligned_records = records_align_fields(self.ir.records)
+        if not self.aligned_records or buffer_ty is None or buffer_ty.name != "buffer": return 0
+        from crank_lang.frontend.field_alignment import heap_alignment
+        return heap_alignment(buffer_ty.elem, self.ir.records)
+
     def install_allocator(self):
         """Install the shared allocator after static data has fixed its heap base."""
-        from crank_lang.backends.direct_wasm.wasm_allocator import install_allocator, install_region_allocator
+        from crank_lang.backends.direct_wasm.wasm_allocator import install_allocator, install_enlarge, install_region_allocator
         arena_table = self.arena_table if self.arena_enabled else None
         self.allocator = (install_region_allocator(self.module, arena_table) if self.region_only
                           else install_allocator(self.module, self.free_lists, arena_table=arena_table,
                                                  memory_limit=self.memory_limit))
+        if self.needs_enlarge:
+            buffer = self.layouts.layout(Ty("buffer", Ty("u8")), "wasm32")
+            self.allocator.aligned_enlarge = {}
+            for alignment in sorted(self.enlarge_alignments):
+                install_enlarge(self.module, self.allocator, *map(buffer.offset, ("data", "len", "capacity")), alignment=alignment)
 
     def validate(self):
         statements = {"bind", "destructure", "assign", "return", "expr", "with", "defer", "drop", "if", "while", "for", "break", "continue", "unsafe"}
@@ -474,9 +490,11 @@ class DirectWasmBackend:
                 if name in allocation_calls:
                     self.needs_allocator = True
                     self.memory = True
-                if name == "buffer_push":
-                    self.intern_string("buffer full", n)
-                elif name == "slab_push":
+                if name in {"buffer_push", "buffer_append", "buffer_extend"}:
+                    self.needs_enlarge = True
+                    target = args[0].children[0] if args[0].kind == "prefix" else args[0]
+                    self.enlarge_alignments.add(self.heap_alignment(target.attrs.get("resolved")))
+                if name == "slab_push":
                     self.intern_string("slab full", n)
                 elif name == "buffer_pop":
                     self.intern_string("buffer empty", n)

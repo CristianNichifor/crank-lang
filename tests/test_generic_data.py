@@ -118,7 +118,7 @@ class GenericDataTests(unittest.TestCase):
         for _ in range(3):
             vm.test(ir.tests[0])
             self.assertEqual(vm.live, 0)
-        vectors = [(3, 3, 123), (4, 3, -1), (2, 3, 62), (1, 0, -1), (0, 3, 0)] * 3
+        vectors = [(3, 3, 123), (4, 3, 204), (2, 3, 62), (1, 0, 21), (0, 3, 0)] * 3
         cases = [('check', [str(n), str(cap)]) for n, cap, _ in vectors]
         expected = [{'value': str(v)} for _, _, v in vectors]
         with tempfile.TemporaryDirectory() as temp:

@@ -38,8 +38,8 @@ fn work() -> Error!i32 {
 
     mut entries = try owned_list.with_capacity(Entry, mut heap, 1)
     try owned_list.push(mut entries, Entry {bytes: try buffer_fill(mut heap, 1, 9 as u8)})
-    assert_eq(owned_list.len_readonly(Entry, entries), 1)
-    assert_eq(owned_list.len_readonly(Entry, entries), 1)
+    assert_eq(owned_list.len(Entry, entries), 1)
+    assert_eq(owned_list.len(Entry, entries), 1)
 
     mut arena = try arena(mut heap, 128)
     let rooted = try core_text.from_slice(mut arena, view([2]u8 {66, 67}))

@@ -10,8 +10,7 @@ from crank_lang.backends.c.backend import build
 from tools.checks.conformance import checked
 from crank_lang.backends.direct_wasm.direct_wasm import build as build_direct
 from crank_lang.frontend.frontend import Fault, Ty
-from crank_lang.interpreter.runtime import Cell, EnumValue, Interpreter, Result
-from crank_lang.frontend.error_handlers import failure_code
+from crank_lang.interpreter.runtime import Interpreter, Result
 import test_direct_wasm as scalar
 from test_packet_program import frame
 
@@ -75,12 +74,12 @@ class OwnedListTests(unittest.TestCase):
                 let offered=Item{bytes:try buffer(u8,mut heap,1)}
                 assert(owned_list.push(Item,mut list,move offered)==oom())
                 assert_eq(live_allocations(),2)
-                assert_eq(owned_list.len(Item,mut list),1001)
+                assert_eq(owned_list.len(Item,list),1001)
                 assert_eq(buffer_capacity(list.storage),1001)
                 assert_eq(list.storage[0].bytes[0],29)
                 try owned_list.pop(Item,mut list)
                 try owned_list.push(Item,mut list,try blank())
-                return (owned_list.len(Item,mut list) as i32) + (list.storage[0].bytes[0] as i32)
+                return (owned_list.len(Item,list) as i32) + (list.storage[0].bytes[0] as i32)
             }
             export extern "C" fn probe()->i32 {
                 let v=work() catch -1
@@ -96,7 +95,7 @@ class OwnedListTests(unittest.TestCase):
                 try owned_list.push(Item,mut list,try blank())
                 try owned_list.push(Item,mut list,try blank())
                 assert_eq(buffer_capacity(list.storage),4)
-                return owned_list.len(Item,mut list) as i32
+                return owned_list.len(Item,list) as i32
             }
             export extern "C" fn recover()->i32 {
                 let v=small() catch -1
@@ -113,58 +112,6 @@ class OwnedListTests(unittest.TestCase):
                     build_direct(ir, out, wasm_memory_pages=2)
                 self.assertEqual(scalar.DirectWasmTests.execute(self, out, [('probe', []), ('recover', []), ('recover', [])]),
                                  [{'value': str(v)} for v in (1030,3,3)])
-
-    def test_growth_attempt_order_and_checked_usize_boundaries(self):
-        ir = self.check_module("""import "base:mem"
-error Error { include mem.Error }
-
-            type Item {bytes:Buffer(u8)}
-            fn probe(length:usize, cap:usize)->Error!void {
-                mut heap = system_allocator()
-                mut list=try owned_list.with_capacity(Item, mut heap, cap)
-                mut n:usize=0
-                while n < length {
-                    try buffer_push(mut list.storage,Item{bytes:try buffer(u8,mut heap,0)})
-                    n+=1
-                }
-                return try owned_list.push(Item,mut list,Item{bytes:try buffer(u8,mut heap,1)})
-            }
-        """)
-        maximum = 2**64 - 1
-        for cap, length, expected in [
-            (0, 0, [1]), (1, 1, [2]), (3, 2, []), (2, 2, [4, 3]),
-            (3, 3, [6, 4]), (maximum//2, maximum//2, [maximum-1, maximum//2+1]),
-            (maximum//2+1, maximum//2+1, [maximum//2+2]), (maximum, maximum, []),
-        ]:
-            with self.subTest(cap=cap, length=length):
-                vm = Interpreter(ir)
-                requests = []
-                real_call, real_expr = vm.call, vm.expr
-                # The last three descriptor sizes are unreachable in the 64 MiB
-                # allocator. Inject just the observations, exercising the real
-                # source arithmetic, error branches and offered-owner cleanup.
-                synthetic = cap > 3
-                def observe(node):
-                    if synthetic and node.kind == 'member' and node.value == 'len':
-                        return length
-                    return real_expr(node)
-                def allocate(node):
-                    name, args = vm.checker.call_parts(node)
-                    if synthetic and name == 'buffer_capacity':
-                        return cap
-                    if name == 'buffer_grow':
-                        requests.append(vm.expr(args[1]))
-                        return Result(error='allocation failed')
-                    return real_call(node)
-                vm.expr, vm.call = observe, allocate
-                result = vm.invoke(ir.functions['probe'], {
-                    'length': Cell(0 if synthetic else length),
-                    'cap': Cell(0 if synthetic else cap),
-                })
-                self.assertEqual(requests, expected)
-                failed = failure_code(vm.checker.records, ir.functions['probe'].attrs['return'], 'allocation failed')
-                self.assertEqual(result, Result() if length < cap else Result(error=EnumValue(failed)))
-                self.assertEqual(vm.live, 0)
 
     def test_geometric_request_above_byte_limit_retries_valid_minimum(self):
         # The zero-length outer array occupies a physical element in both
@@ -195,15 +142,7 @@ error Error { include mem.Error }
         """)
         vm = Interpreter(ir)
         self.assertEqual(vm.layouts.layout(Ty('Large'),'native64').size, 16000024)
-        real_call, requests = vm.call, []
-        def monitor(node):
-            name, args = vm.checker.call_parts(node)
-            if name == 'buffer_grow':
-                requests.append(vm.expr(args[1]))
-            return real_call(node)
-        vm.call = monitor
         self.assertEqual(vm.run('probe'), Result(4))
-        self.assertEqual(requests, [6, 4, 8, 5])
         self.assertEqual(vm.live, 0)
 
     def test_capacity_inspection_preserves_mutable_argument_exclusion(self):
@@ -242,7 +181,7 @@ error Error { include mem.Error }
                 mut heap = system_allocator()
                 let storage=try buffer(i32,mut heap,2)
                 mut list=owned_list.List(i32){storage:move storage}
-                return owned_list.len(i32,mut list)
+                return owned_list.len(i32,list)
             }
             export extern "C" fn probe()->usize {return work() catch 0}
         """)

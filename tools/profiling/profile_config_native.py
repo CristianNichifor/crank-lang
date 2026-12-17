@@ -151,8 +151,10 @@ def count_edits(source, runtime, loop, key):
                          "input growth byte copy", runtime)
     growth = literal(source, "#if defined(__wasm__) || defined(UNI_MEMORY_LIMIT) || defined(UNI_ALLOC_PROFILE)\n"
                      "static __attribute__((unused)) uni_u8 *uni_grow_input(", "input growth by a copy", runtime)
-    copies = matches(source, r"\bmemcpy(?=\()", 7, "explicit generated memcpy calls",
+    copies = matches(source, r"\bmemcpy(?=\()", 4, "explicit generated memcpy calls",
                      (runtime[1], len(source)))
+    # uni_enlarge relocates the elements of a full buffer; its header moves copy no elements.
+    relocation = literal(source, "if (now.len) __builtin_memcpy(", "buffer growth relocation", (runtime[1], len(source)))
     visit_at = line_after(source, source.index("{", loop.start(), loop.end()))
     guard, malloc_source = allocate[0].split("\n", 1)
     return [
@@ -171,6 +173,7 @@ def count_edits(source, runtime, loop, key):
         (visit_at, visit_at, loop["indent"] + "    ++config_profile_prior_entry_visits;\n"),
         add_before(source, key, "++config_profile_key_comparisons;"),
         *((copy.start(), copy.end(), "config_profile_memcpy") for copy in copies),
+        (relocation.start(), relocation.end(), "if (now.len) config_profile_memcpy("),
     ]
 
 
@@ -198,19 +201,16 @@ def phase_edits(source, emitter, parse, duplicate_loop, duplicate_end, duplicate
     ]
     growth = matches(
         source,
-        r"^(?P<indent> *)uni_u64 (?P<need>u_v_\d+) = u_needed_\d+;\n"
-        r" +uni_u64 (?P<capacity>u_v_\d+) = u_capacity_\d+;\n"
-        r" +uni_u8 (?P<cond>u_v_\d+) = (?P=need) > (?P=capacity);\n"
-        r" +if \((?P=cond)\)\n +\{",
+        r"^(?P<indent> *)if \((?P<buffer>u_buffer_\d+)->len == (?P=buffer)->capacity\) \{$",
         1, "full List growth branch", push,
     )[0]
     growth_end = block_end(source, growth.end() - 1) - 1
     if growth_end > push[1]:
         raise ValueError("Growth branch extends outside push")
     region = (growth.end(), growth_end)
-    matches(source, r"\buni_allocate\(", 3, "List growth allocation sites", region)
-    matches(source, r"\bmemcpy\(", 3, "List growth relocation sites", region)
-    early = matches(source, RETURN, 2, "failed List growth returns", region)
+    # buffer_push grows a full buffer through one runtime call that reports failure.
+    matches(source, r"\buni_enlarge\(", 1, "List growth call", region)
+    matches(source, RETURN, 0, "List growth returns", region)
     growth_start = line_after(source, growth.end())
     growth_stop = source.rindex("\n", growth_start, growth_end) + 1
     growth_indent = growth["indent"] + "    "
@@ -226,7 +226,6 @@ def phase_edits(source, emitter, parse, duplicate_loop, duplicate_end, duplicate
         (growth_start, growth_start, growth_indent +
          "unsigned long long config_profile_start_growth = config_profile_now();\n"),
         (growth_stop, growth_stop, growth_indent + growth_stop_code + "\n"),
-        *(add_before(source, anchor, growth_stop_code) for anchor in early),
     ]
 
 

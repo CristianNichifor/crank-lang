@@ -33,12 +33,12 @@ fn work() -> ProgramError!i32 {
     assert(!key_map.contains(mut table, query))
     let other = try text.from_slice(mut heap, view([1]u8 {83}))
     assert(key_map.remove(mut table, other))
-    assert_eq(key_map.len(mut table), 38)
+    assert_eq(key_map.len(table), 38)
     mut words = try key_set.create(text.Text, TextKey, mut heap, 1)
     assert(try key_set.insert(mut words, try text.from_slice(mut heap, view([1]u8 {82}))))
     assert(!(try key_set.insert(mut words, try text.from_slice(mut heap, view([1]u8 {82})))))
     assert(key_set.has(mut words, query))
-    assert_eq(key_set.size(mut words), 1)
+    assert_eq(key_set.size(words), 1)
     return 42
 }
 export extern "C" fn probe() -> i32 {let n = work() catch -1 assert_eq(live_allocations(), 0) return n}

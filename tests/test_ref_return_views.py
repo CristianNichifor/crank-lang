@@ -208,7 +208,7 @@ fn lend(bytes:ref Buffer(u8))->[]u8{return view(bytes)}
                 assert_eq(left,right)
                 mut texts=try owned_list.new(core_text.Text, mut heap)
                 try owned_list.push(core_text.Text,mut texts,move a)
-                assert_eq(owned_list.len_readonly(core_text.Text,texts),1)
+                assert_eq(owned_list.len(core_text.Text,texts),1)
                 for item in texts.storage {assert_eq(relay(item),[2]u8{104,105})}
                 return 61
             }

@@ -275,9 +275,6 @@ def check_creation(checker, n):
                          "The environment would contain itself; call it before creating this closure or pass it as an argument.")
         if mode == "move" and not owner:
             checker.fail("E232", f"move capture of {capture.value} needs an owner", capture, "Capture it with copy.")
-        if checker.__dict__.get("field_alignments"):
-            from crank_lang.frontend.field_alignment import reject_heap_alignment
-            reject_heap_alignment(checker, ty, capture, "An escaping closure cannot capture")
         captures.append((capture.value, mode, ty))
     params = literal.attrs["params"]
     bare = next((p for p in params if p.attrs["type"] is None), None)

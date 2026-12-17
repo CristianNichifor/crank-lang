@@ -10,5 +10,5 @@ fn main() -> Error!void {
     mut heap = system_allocator()
     mut words = try key_map.new(text.Text, i32, TextKey, mut heap, 1)
     try key_map.add(text.Text, i32, TextKey, mut words, try text.from_slice(mut heap, "a"), 2)
-    print(key_map.len(text.Text, i32, TextKey, mut words))
+    print(key_map.len(text.Text, i32, TextKey, words))
 }

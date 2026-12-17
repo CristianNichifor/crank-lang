@@ -181,7 +181,8 @@ class G:
                         if k=='rows' and '.' in s[1]: E[s[1]]=M(8,s[2]); m.alive=False; E[s[1]].gen=m.gen+1
                         elif k=='push':
                             m.gen+=1
-                            if len(m.b)<m.cap: m.b.append(s[2])
+                            if len(m.b)==m.cap: m.cap=max(m.cap*2,1)
+                            m.b.append(s[2])
                         else: m.gen+=1; m.cap=max(m.cap,len(m.b)*2+60)
                     elif k=='arr': m=E[s[1]]; m.b[:]=[s[2]]*8; m.wr+=1; g.arrcopy=True
                     elif k=='view':

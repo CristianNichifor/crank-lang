@@ -135,7 +135,7 @@ class CompiledRunnerTests(unittest.TestCase):
             for start, name, line, text in (
                     ("24:1", "typed", "29:16", "Fault.Broken"), ("33:1", "try in a loop", "36:22", "Other.NoLuck"),
                     ("41:1", "held result", "44:17", "Other.NoLuck"), ("48:1", "owner", "48:27", "Other.TwoLines"),
-                    ("50:1", "builtin", "54:5", "Error.BufferFull"), ("57:1", "slab", "62:18", "SlabError.SlabFull"),
+                    ("50:1", "builtin", "54:5", "Error.OutOfMemory"), ("57:1", "slab", "62:18", "SlabError.SlabFull"),
                     ("66:1", "checked arithmetic", "68:15", "Error.Overflow")):
                 with self.subTest(backend=backend, test=name):
                     self.assertIn(f"  {TRY_FAILURES}:{start}: {name} [{backend}]: {TRY_FAILURES}:{line}: error: {text}\n", listed)

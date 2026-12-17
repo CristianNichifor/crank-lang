@@ -14,8 +14,8 @@ fn drive() -> Error!void using IO {
     mut result = try parse(view(source))
     if result.ok {
         let root = result.root
-        let node_count = owned_list.len(Node, mut result.nodes)
-        let edge_count = owned_list.len(usize, mut result.edges)
+        let node_count = owned_list.len(Node, result.nodes)
+        let edge_count = owned_list.len(usize, result.edges)
         print("OK", root, node_count, edge_count)
         for node in owned_list.as_slice(Node, result.nodes) {
             print("N", node.kind, node.token_index, node.aux_token_index, node.value_code,

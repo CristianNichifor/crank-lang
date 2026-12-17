@@ -15,7 +15,7 @@ from crank_lang.ir.bounds_facts import (bound_facts, remaining_alias, sure_index
                           may_write_index, view_index_proven, array_index_proven, exact_step,
                           stepped_facts, branch_facts, facts_after_statement,
                           call_result_facts, callee_result_bounds, call_index_proven, fact_survives, fact_written,
-                          length_fact, sum_fact, descriptor_untouched, loop_invariant_facts)
+                          length_fact, sum_fact, copy_facts, floor_fact, guarded_step_facts, transitive_facts, descriptor_untouched, loop_invariant_facts)
 from crank_lang.backends.shared.backend_sequence import plan_call, Parameter, StepKind
 from crank_lang.integer_types import INTEGER_TYPES, UNSIGNED_INTEGERS
 from crank_lang.backends.direct_wasm.wasm_abi import SCALARS, is_aggregate, value_type, signature, align, STACK_BOTTOM, STACK_TOP, ALIGNMENT
@@ -1199,7 +1199,7 @@ class MemoryEmitter(FunctionEmitter):
                 # skips a call that release would return from at once.
                 data = self.scratch_address(0)
                 code += self.data(address, ty) + local_tee(data) + OP["if"] + BLOCK_VOID
-                code += local_get(data) + call(self.backend.allocator.release) + OP["end"]
+                code += self.block_of(local_get(data), self.heap_alignment(ty)) + call(self.backend.allocator.release) + OP["end"]
                 if disarm:
                     # A later destroy reads only the data pointer and, for
                     # owned elements, the length.
@@ -1455,6 +1455,7 @@ class MemoryEmitter(FunctionEmitter):
             self.labels.append(None)
             saved = self.proven
             self.proven = saved | {fact for fact in bound_facts(left, self.slice_fields, self.remaining)
+                                           | transitive_facts(left, saved)
                                    if not fact_written(fact, right, may_write)}
             # Its temporaries exist only when the left was true, so they end here.
             self.cleanup.push()
@@ -1966,7 +1967,8 @@ class MemoryEmitter(FunctionEmitter):
         code += wanted + const(0, "i64") + OP["i64.ne"] + OP["if"] + BLOCK_VOID
         pointer = self.local(Ty("u32"))
         size = local_get(length) + const(width, "i64") + OP["i64.mul"]
-        code += self.checked_buffer_allocation(local_get(length), width, provider=token) + local_set(pointer)
+        code += self.checked_buffer_allocation(local_get(length), width, provider=token,
+                                               alignment=self.heap_alignment(buffer_ty)) + local_set(pointer)
         code += local_get(pointer) + OP["if"] + BLOCK_VOID
         code += payload + local_get(pointer) + memory_op("i32.store", offset=self.layout(buffer_ty).offset("data"))
         code += payload + local_get(length) + store(Ty("usize"), self.layout(buffer_ty).offset("capacity"))
@@ -1980,10 +1982,7 @@ class MemoryEmitter(FunctionEmitter):
             end = self.local(Ty("u32"))
             code += local_get(pointer) + local_set(cursor)
             code += local_get(pointer) + size + OP["i32.wrap_i64"] + OP["i32.add"] + local_set(end)
-            fill = OP["loop"] + BLOCK_VOID
-            fill += self.write(local_get(cursor), local_get(seed), buffer_ty.elem)
-            fill += local_get(cursor) + const(width, "i32") + OP["i32.add"] + local_set(cursor)
-            fill += local_get(cursor) + local_get(end) + OP["i32.ne"] + OP["br_if"] + uleb(0) + OP["end"]
+            fill = self.fill_elements(cursor, end, seed, buffer_ty.elem)
             # Only an arena gets here with an empty block; the loop runs at least once.
             code += fill if token is None else local_get(length) + OP["i64.eqz"] + OP["i32.eqz"] + OP["if"] + BLOCK_VOID + fill + OP["end"]
         elif name == "buffer":
@@ -1991,15 +1990,45 @@ class MemoryEmitter(FunctionEmitter):
         code += OP["else"] + self.write_static_failure(result, ty, "allocation failed", n)
         return code + OP["end"] + OP["end"] + result
 
-    def checked_buffer_allocation(self, capacity, width, original=None, provider=None):
+    def checked_buffer_allocation(self, capacity, width, original=None, provider=None, alignment=0):
         code = capacity + const(CAP // width, "i64") + OP["i64.le_u"] + OP["if"] + VALTYPE["i32"]
+        size = capacity + const(width, "i64") + OP["i64.mul"]
+        if alignment: size += const(alignment, "i64") + OP["i64.add"]
         if original is not None:
-            code += original + capacity + const(width, "i64") + OP["i64.mul"] + call(self.backend.allocator.allocate_like)
+            code += self.block_of(original, alignment) + size + call(self.backend.allocator.allocate_like)
         elif provider is not None:
-            code += local_get(provider) + capacity + const(width, "i64") + OP["i64.mul"] + call(self.backend.allocator.allocate_from)
+            code += local_get(provider) + size + call(self.backend.allocator.allocate_from)
         else:
-            code += capacity + const(width, "i64") + OP["i64.mul"] + call(self.backend.allocator.allocate)
-        return code + OP["else"] + const(0, "i32") + OP["end"]
+            code += size + call(self.backend.allocator.allocate)
+        return self.aligned_block(code + OP["else"] + const(0, "i32") + OP["end"], alignment)
+
+    def heap_alignment(self, buffer_ty):
+        """The alignment above 16 that the heap block of a buffer type needs, or 0."""
+        return self.backend.heap_alignment(buffer_ty)
+
+    def enlarge(self, buffer_ty):
+        """The call of the enlarge function for the heap alignment of buffer_ty."""
+        alignment = self.heap_alignment(buffer_ty)
+        return call(self.backend.allocator.aligned_enlarge[alignment] if alignment else self.backend.allocator.enlarge)
+
+    def aligned_block(self, block, alignment):
+        """The payload of a block alignment bytes longer: the next multiple of
+        alignment past it, the u32 before it holding the distance back. Null stays null."""
+        if not alignment: return block
+        raw, payload = self.local(Ty("u32")), self.local(Ty("u32"))
+        code = block + local_tee(raw) + OP["if"] + VALTYPE["i32"]
+        code += local_get(raw) + const(alignment, "i32") + OP["i32.add"] + const(-alignment, "i32") + OP["i32.and"]
+        code += local_tee(payload) + const(4, "i32") + OP["i32.sub"]
+        code += local_get(payload) + local_get(raw) + OP["i32.sub"] + memory_op("i32.store", 2)
+        return code + local_get(payload) + OP["else"] + const(0, "i32") + OP["end"]
+
+    def block_of(self, data, alignment):
+        """The block an aligned_block payload starts in; null stays null."""
+        if not alignment: return data
+        payload = self.local(Ty("u32"))
+        code = data + local_tee(payload) + OP["if"] + VALTYPE["i32"]
+        code += local_get(payload) + local_get(payload) + const(4, "i32") + OP["i32.sub"] + memory_op("i32.load", 2)
+        return code + OP["i32.sub"] + OP["else"] + const(0, "i32") + OP["end"]
 
     def fresh_buffer_clear(self, result, ty, buffer_ty):
         """Stores clearing a reserved buffer result around its data and capacity.
@@ -2025,7 +2054,7 @@ class MemoryEmitter(FunctionEmitter):
         # The payload store that follows writes the id of the other variant.
         return b"" if tag == niche else destination + const(-1, "i32") + store(Ty("u32"))
 
-    def push_buffer(self, n, destination, item, *, full="buffer full", error_code=None):
+    def push_buffer(self, n, destination, item, *, full="allocation failed", error_code=None):
         buffer_ty = destination.attrs["resolved"]
         element = item.attrs["resolved"]
         ty = n.attrs["resolved"]
@@ -2063,7 +2092,14 @@ class MemoryEmitter(FunctionEmitter):
         result = None if error_code is not None else self.slot(ty)
         if result is not None and not status_only:
             code += self.zero(result, ty)
+        # A failed growth that writes a result skips the store by leaving this block; one that
+        # returns its code needs none, so a propagated push runs what a push without growth ran.
+        skips = full != "slab full" and error_code is None
+        if skips: code += OP["block"] + BLOCK_VOID
         code += length + capacity + OP["i64.eq"] + OP["if"] + BLOCK_VOID
+        if full != "slab full":
+            code += buffer + length + const(1, "i64") + OP["i64.add"] + const(self.layout(buffer_ty.elem).size, "i64")
+            code += self.enlarge(buffer_ty) + OP["i32.eqz"] + OP["if"] + BLOCK_VOID
         if value is not None:
             code += self.destroy(value, element) + self.clear(value, element, item)
         if error_code is not None: code += self.return_code(const(error_code, "i32"))
@@ -2071,7 +2107,10 @@ class MemoryEmitter(FunctionEmitter):
             if status_only:
                 code += self.zero(result, ty)
             code += self.write_static_failure(result, ty, full, n)
-        code += OP["else"]
+        if full != "slab full":
+            if error_code is None: code += OP["br"] + uleb(2)
+            code += OP["end"] + OP["end"]
+        else: code += OP["else"]
         if status_only:
             code += result + const(0, "i32") + store(Ty("u32"), self.layout(ty).offset("failed"))
         if value is None:
@@ -2088,7 +2127,7 @@ class MemoryEmitter(FunctionEmitter):
         if result is None and ty.elem != VOID:
             # A propagated slab push yields the new id, the old length.
             return code + OP["end"] + length + OP["i32.wrap_i64"]
-        return code + OP["end"] + (b"" if result is None else result)
+        return code + (OP["end"] if skips or full == "slab full" else b"") + (b"" if result is None else result)
 
     def scalar_record_fields(self, n):
         """(operand, offset, type) per field of a record literal of scalars that tile it, else None."""
@@ -2128,6 +2167,48 @@ class MemoryEmitter(FunctionEmitter):
         code += self.write(payload, self.read(local_get(element), ty.elem) if not is_aggregate(ty.elem) else local_get(element), ty.elem)
         code += self.clear(local_get(element), ty.elem)
         code += buffer + local_get(index) + store(Ty("usize"), self.layout(buffer_ty).offset("len"))
+        return code + OP["end"] + result
+
+    def fill_elements(self, cursor, end, seed, element):
+        """Write seed to every element from cursor up to end, which differ."""
+        code = OP["loop"] + BLOCK_VOID + self.write(local_get(cursor), local_get(seed), element)
+        code += local_get(cursor) + const(self.layout(element).size, "i32") + OP["i32.add"] + local_set(cursor)
+        return code + local_get(cursor) + local_get(end) + OP["i32.ne"] + OP["br_if"] + uleb(0) + OP["end"]
+
+    def truncate_buffer(self, n, destination, count):
+        buffer_ty = destination.attrs["resolved"]
+        code, address = self.reuse(self.place(destination), Ty("u32"))
+        part, kept = self.capture(self.expr(count), Ty("usize"))
+        buffer, kept = local_get(address), local_get(kept)
+        code += part + trap_if(kept + self.length(buffer, buffer_ty) + OP["i64.gt_u"],
+                               self.backend.trap(n, "R004", "Length is outside its buffer"))
+        return code + buffer + kept + store(Ty("usize"), self.layout(buffer_ty).offset("len"))
+
+    def extend_buffer(self, n, destination, count, value):
+        ty, buffer_ty = n.attrs["resolved"], destination.attrs["resolved"]
+        code, address = self.reuse(self.place(destination), Ty("u32"))
+        part, more = self.capture(self.expr(count), Ty("usize"))
+        code += part
+        part, seed = self.capture(self.expr(value), buffer_ty.elem)
+        code += part
+        buffer, layout, width = local_get(address), self.layout(buffer_ty), self.layout(buffer_ty.elem).size
+        part, length = self.capture(self.length(buffer, buffer_ty), Ty("usize"))
+        code += part
+        result = self.slot(ty)
+        code += self.zero(result, ty) + OP["block"] + BLOCK_VOID
+        code += local_get(more) + buffer + load(Ty("usize"), layout.offset("capacity")) + local_get(length) + OP["i64.sub"]
+        code += OP["i64.gt_u"] + OP["if"] + BLOCK_VOID
+        # A count above the limit could wrap when added to the length.
+        code += local_get(more) + const(CAP, "i64") + OP["i64.gt_u"] + OP["if"] + VALTYPE["i32"] + const(0, "i32") + OP["else"]
+        code += buffer + local_get(length) + local_get(more) + OP["i64.add"] + const(width, "i64") + self.enlarge(buffer_ty)
+        code += OP["end"] + OP["i32.eqz"] + OP["if"] + BLOCK_VOID
+        code += self.write_static_failure(result, ty, "allocation failed", n) + OP["br"] + uleb(2) + OP["end"] + OP["end"]
+        code += local_get(more) + OP["i64.eqz"] + OP["br_if"] + uleb(0)
+        cursor, end = self.local(Ty("u32")), self.local(Ty("u32"))
+        code += self.element(buffer, buffer_ty, local_get(length)) + local_tee(cursor)
+        code += local_get(more) + const(width, "i64") + OP["i64.mul"] + OP["i32.wrap_i64"] + OP["i32.add"] + local_set(end)
+        code += self.fill_elements(cursor, end, seed, buffer_ty.elem)
+        code += buffer + local_get(length) + local_get(more) + OP["i64.add"] + store(Ty("usize"), layout.offset("len"))
         return code + OP["end"] + result
 
     def take_buffer_slot(self, n, destination, index, item=None):
@@ -2238,7 +2319,8 @@ class MemoryEmitter(FunctionEmitter):
         code += capacity + buffer + load(Ty("usize"), layout.offset("capacity"))
         code += OP["i64.gt_u"] + OP["if"] + BLOCK_VOID
         original = self.data(buffer, buffer_ty) if self.backend.arena_enabled else None
-        part, fresh = self.tee(self.checked_buffer_allocation(capacity, width, original), Ty("u32"))
+        alignment = self.heap_alignment(buffer_ty)
+        part, fresh = self.tee(self.checked_buffer_allocation(capacity, width, original, alignment=alignment), Ty("u32"))
         code += part + OP["if"] + BLOCK_VOID
         part, old = self.capture(self.data(buffer, buffer_ty), Ty("u32"))
         code += part
@@ -2249,7 +2331,7 @@ class MemoryEmitter(FunctionEmitter):
         code += OP["i64.mul"] + OP["i32.wrap_i64"] + memory_copy() + OP["end"]
         code += buffer + local_get(fresh) + store(Ty("u32"), layout.offset("data"))
         code += buffer + capacity + store(Ty("usize"), layout.offset("capacity"))
-        code += local_get(old) + call(self.backend.allocator.release)
+        code += self.block_of(local_get(old), alignment) + call(self.backend.allocator.release)
         code += OP["else"] + self.write_static_failure(result, ty, "allocation failed", n)
         return code + OP["end"] + OP["end"] + result
 
@@ -2283,21 +2365,8 @@ class MemoryEmitter(FunctionEmitter):
         tail += self.data(local_get(source), slice_ty) + scaled(count) + memory_copy()
         tail += buffer + local_get(needed) + store(Ty("usize"), layout.offset("len"))
         code += local_get(needed) + local_get(capacity) + OP["i64.gt_u"] + OP["if"] + BLOCK_VOID
-        # One geometric step amortizes repeated appends; past the limit it falls back to the exact need.
-        code += local_get(capacity) + const(limit // 2, "i64") + OP["i64.le_u"]
-        code += local_get(capacity) + const(2, "i64") + OP["i64.mul"] + local_get(needed) + OP["i64.gt_u"] + OP["i32.and"]
-        code += OP["if"] + BLOCK_VOID + local_get(capacity) + const(2, "i64") + OP["i64.mul"] + local_set(capacity)
-        code += OP["else"] + local_get(needed) + local_set(capacity) + OP["end"]
-        original = self.data(buffer, buffer_ty) if self.backend.arena_enabled else None
-        part, fresh = self.tee(self.checked_buffer_allocation(local_get(capacity), width, original), Ty("u32"))
-        code += part + OP["if"] + BLOCK_VOID
-        part, old = self.capture(self.data(buffer, buffer_ty), Ty("u32"))
-        code += part
-        code += local_get(length) + OP["i64.eqz"] + OP["i32.eqz"] + OP["if"] + BLOCK_VOID
-        code += local_get(fresh) + local_get(old) + scaled(length) + memory_copy() + OP["end"]
-        code += buffer + local_get(fresh) + store(Ty("u32"), layout.offset("data"))
-        code += buffer + local_get(capacity) + store(Ty("usize"), layout.offset("capacity"))
-        code += local_get(old) + call(self.backend.allocator.release)
+        code += buffer + local_get(needed) + const(width, "i64") + self.enlarge(buffer_ty)
+        code += OP["if"] + BLOCK_VOID
         code += tail
         code += OP["else"] + self.write_static_failure(result, ty, "allocation failed", n) + OP["end"]
         code += OP["else"] + tail + OP["end"]
@@ -2479,7 +2548,7 @@ class MemoryEmitter(FunctionEmitter):
             return self.zero(result, ty) + result
         if name == "allocator_of":
             owner, result = args[0].children[0], self.slot(ty)
-            block = self.data(self.place(owner), owner.attrs["resolved"])
+            block = self.block_of(self.data(self.place(owner), owner.attrs["resolved"]), self.heap_alignment(owner.attrs["resolved"]))
             return result + block + call(self.backend.allocator.allocation_domain) + OP["i64.extend_i32_u"] + store(Ty("u64")) + result
         if name in {"arena_reserve", "allocator_reserve", "allocator_slab_reserve"}:
             buffer_ty = ty.elem
@@ -2492,9 +2561,17 @@ class MemoryEmitter(FunctionEmitter):
             clear = self.fresh_buffer_clear(result, ty, buffer_ty)
             if clear is None:
                 code += self.zero(result, ty)
-            code += local_get(count) + const(CAP // width, "i64") + OP["i64.le_u"] + OP["if"] + VALTYPE["i32"]
-            code += local_get(token) + local_get(count) + const(width, "i64") + OP["i64.mul"] + call(self.backend.allocator.allocate_from if name.startswith("allocator_") else self.backend.allocator.arena_allocate)
-            code += OP["else"] + const(0, "i32") + OP["end"]
+            alignment = self.heap_alignment(buffer_ty)
+            allocation = local_get(count) + const(CAP // width, "i64") + OP["i64.le_u"] + OP["if"] + VALTYPE["i32"]
+            allocation += local_get(token) + local_get(count) + const(width, "i64") + OP["i64.mul"]
+            if alignment and name.startswith("allocator_"):
+                # The system allocator gives nothing for an empty request, an arena a header.
+                allocation += local_get(token) + local_get(count) + OP["i64.or"] + OP["i64.eqz"] + OP["i32.eqz"]
+                allocation += OP["i64.extend_i32_u"] + const(alignment, "i64") + OP["i64.mul"] + OP["i64.add"]
+            elif alignment:
+                allocation += const(alignment, "i64") + OP["i64.add"]
+            allocation += call(self.backend.allocator.allocate_from if name.startswith("allocator_") else self.backend.allocator.arena_allocate)
+            code += self.aligned_block(allocation + OP["else"] + const(0, "i32") + OP["end"], alignment)
             pointer = self.local(Ty("u32"))
             code += local_set(pointer) + local_get(pointer)
             if name.startswith("allocator_"):
@@ -2579,6 +2656,10 @@ class MemoryEmitter(FunctionEmitter):
             return self.grow_buffer(n, args[0].children[0], args[1])
         if name == "buffer_append":
             return self.append_buffer(n, args[0].children[0], args[1])
+        if name == "buffer_extend":
+            return self.extend_buffer(n, args[0].children[0], args[1], args[2])
+        if name == "buffer_truncate":
+            return self.truncate_buffer(n, args[0].children[0], args[1])
         if name not in self.backend.functions:
             if name == "assert_eq" and is_aggregate(args[0].attrs["resolved"]):
                 code = self.equal_values(*args, n)
@@ -2735,6 +2816,7 @@ class MemoryEmitter(FunctionEmitter):
         saved = self.proven
         if not n.attrs.get("match_scope"):
             self.proven = saved | branch_facts(n, self.slice_fields, self.remaining, holds)
+            if holds: self.proven = self.proven | transitive_facts(n.children[0], saved)
         return saved
 
     def leave_branch(self, saved):
@@ -2750,6 +2832,8 @@ class MemoryEmitter(FunctionEmitter):
         self.exact_step = n if n.attrs.get("range_step") or exact_step(n, self.proven) else None
         entry = self.proven
         stepped = stepped_facts(n, self.proven, self.fact_blockers)
+        if self.slice_fields and self.proven:
+            stepped = stepped | guarded_step_facts(n, self.proven, self.slice_fields, self.remaining, self.fact_blockers)
         outer_sure, outer_learned = self.__dict__.get("sure_indexes", set()), self.__dict__.get("learned", set())
         self.sure_indexes = sure_indexes(n)
         self.learned = set()
@@ -2763,7 +2847,8 @@ class MemoryEmitter(FunctionEmitter):
         # Facts found inside a nested body never outlive it.
         saved, saved_addresses = self.proven, self.element_addresses
         if n.kind == "while":
-            self.pending_loop_facts = (n.children[0], bound_facts(n.children[0], self.slice_fields, self.remaining))
+            self.pending_loop_facts = (n.children[0], bound_facts(n.children[0], self.slice_fields, self.remaining)
+                                       | transitive_facts(n.children[0], self.proven))
         code += self.statement_body(n)
         # An index that was checked on every path through the statement stays
         # below the length until something may write it. A nested statement
@@ -2777,6 +2862,12 @@ class MemoryEmitter(FunctionEmitter):
         length = length_fact(n, self.slice_fields) or sum_fact(n, saved)
         if length is not None and length[1] not in self.fact_blockers:
             self.proven.add(length)
+        floor = floor_fact(n) if self.slice_fields else None
+        if floor is not None and floor[1] not in self.fact_blockers:
+            self.proven.add(floor)
+        copied = copy_facts(n, saved) if self.slice_fields else ()
+        if copied and next(iter(copied))[1] not in self.fact_blockers:
+            self.proven |= copied
         end = self.__dict__.get("loop_end_facts")
         if n.kind == "while" and end is not None and end[0] is n:
             self.proven |= loop_invariant_facts(n, entry, end[1], written)

@@ -21,13 +21,23 @@ fn added(a: i32, b: i32) -> Error!i32 {
 fn direct(a: i32, b: i32) -> number.Error!i32 { return try int.checked_mul(a, b) }
 
 fn pushed(n: usize) -> str {
+    let outcome = pushed_in_arena(n) catch |e| { return error_message(e) }
+    return outcome
+}
+
+// The reserved byte and its header take 32 bytes, so nothing larger fits.
+fn pushed_in_arena(n: usize) -> mem.ArenaError!str {
     mut heap = system_allocator()
-    mut b = buffer_reserve(u8, mut heap, 1) catch |e| { return error_message(e) }
+    mut space = try arena(mut heap, 48)
+    return pushed_into(mut space, n)
+}
+
+fn pushed_into(space: mut Allocator, n: usize) -> str {
+    mut b = buffer_reserve(u8, mut space, 1) catch |e| { return error_message(e) }
     for i in 0..n {
         buffer_push(mut b, i as u8) catch |e| {
             match e {
                 mem.Error.OutOfMemory { return "memory" }
-                mem.Error.BufferFull { return "full" }
             }
         }
     }

@@ -1,0 +1,49 @@
+// A map that a function only borrows can be measured and walked, also as a field.
+import "core:bytes"
+import "core:map"
+
+type Box { counts: map.Map(i32), other: i32 }
+
+fn total(counts: ref map.Map(i32)) -> i32 {
+    mut sum = 0
+    for entry in counts { sum += entry.value }
+    return sum + map.len(counts) as i32
+}
+
+fn longest(box: ref Box) -> usize {
+    mut most: usize = 0
+    for entry in box.counts {
+        let key = map.key_of(box.counts, entry)
+        if key.len > most { most = key.len }
+    }
+    return most
+}
+
+fn build() -> map.Error!Box {
+    mut heap = system_allocator()
+    mut counts = try map.new(i32, mut heap, 4)
+    try map.set(mut counts, "a", 1)
+    try map.set(mut counts, "long", 20)
+    return Box { counts: move counts, other: 1 }
+}
+
+fn main() -> map.Error!void {
+    let box = try build()
+    print(total(box.counts), longest(box), box.other)
+}
+
+test "a borrowed map" {
+    let box = try build()
+    assert_eq(total(box.counts), 23)
+    assert_eq(longest(box), 4)
+}
+
+test "the order of bytes" {
+    assert(bytes.less("a", "b"))
+    assert(bytes.less("", "a"))
+    assert(bytes.less("ab", "abc"))
+    assert(!bytes.less("abc", "ab"))
+    assert(!bytes.less("ab", "ab"))
+    assert(!bytes.less("", ""))
+    assert(bytes.less("z", [1]u8 { 200 }))
+}

@@ -258,7 +258,7 @@ def range_loops(p):
 
 
 def type_arguments(p, evidence):
-    """map.len(i32, mut m) -> map.len(mut m), where the arguments give the types"""
+    """map.len(i32, m) -> map.len(m), where the arguments give the types"""
     for start, count in sorted(evidence.explicit.items()):
         index = p.at.get(start)
         if index is None or p.tokens[index].text != "(" or p.tokens[index - 1].kind != "id": continue

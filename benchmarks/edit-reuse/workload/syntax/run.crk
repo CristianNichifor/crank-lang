@@ -7,8 +7,8 @@ pub error SyntaxError { include ParserError }
 // b'fn main() -> i32 { return 1 + 2 }\n'
 export fn syntax_digest() -> SyntaxError!u64 {
     mut result = try parse([34]u8 {102, 110, 32, 109, 97, 105, 110, 40, 41, 32, 45, 62, 32, 105, 51, 50, 32, 123, 32, 114, 101, 116, 117, 114, 110, 32, 49, 32, 43, 32, 50, 32, 125, 10})
-    let nodes = owned_list.len(Node, mut result.nodes)
-    let edges = owned_list.len(usize, mut result.edges)
+    let nodes = owned_list.len(Node, result.nodes)
+    let edges = owned_list.len(usize, result.edges)
     mut digest: u64 = nodes as u64 * 1000 + edges as u64
     if result.ok { digest += 500000 }
     return digest

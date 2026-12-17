@@ -44,15 +44,11 @@ fn say_file(output: mut Output, folder: []u8, file: []u8) -> Failure!void {
 
 fn flush(host: ref core_host.Host, output: mut Output) -> Failure!void {
     if output.held.len == 0 { return }
-    mut heap = system_allocator()
     try io.write_stream(host.stdout, output.held)
-    output.held = try buffer_reserve(u8, mut heap, HELD_BYTES)
-    return
+    buffer_truncate(mut output.held, 0)
 }
 
 fn add(output: mut Output, text: []u8) -> mem.Error!void {
-    let needed = output.held.len + text.len
-    if needed > buffer_capacity(output.held) { try buffer_grow(mut output.held, needed * 2) }
     return try buffer_append(mut output.held, text)
 }
 

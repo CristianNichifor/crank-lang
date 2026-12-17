@@ -1,7 +1,7 @@
 import "base:mem"
 
 pub error Error {
-    include mem.Error,
+    include mem.ArenaError,
     OfferedItemFailed = "offered item failed",
     MissingLeaf = "missing leaf",
 }
@@ -20,12 +20,13 @@ fn make_item(number: i32, reject: bool, calls: mut i32) -> Error!Item {
     return Item {number, parts: Parts {chunks: [2]Buffer(u8) {move a, move b}}}
 }
 fn expect_count(want: usize) { assert_eq(live_allocations(), want) }
-fn full_error() -> mem.Error!void { fail mem.Error.BufferFull }
-fn check_full(capacity: usize) -> Error!i32 {
+fn refused() -> mem.Error!void { fail mem.Error.OutOfMemory }
+// space has room for capacity items and no more.
+fn check_full(capacity: usize, bytes: usize) -> Error!i32 {
     mut heap = system_allocator()
-    mut rows = try buffer_reserve(Item, mut heap, capacity)
+    mut space = try arena(mut heap, bytes)
+    mut rows = try buffer_reserve(Item, mut space, capacity)
     assert_eq(rows.len, 0)
-    if capacity == 0 { expect_count(0) } else { expect_count(1) }
     mut calls = 0
     mut i: usize = 0
     while i < capacity {
@@ -38,7 +39,7 @@ fn check_full(capacity: usize) -> Error!i32 {
     let named = try make_item(19, false, mut calls)
     // The fallback observes cleanup before the call's statement boundary.
     buffer_push(mut rows, move named) catch expect_count(keep)
-    assert(buffer_push(mut rows, try make_item(21, false, mut calls)) == full_error())
+    assert(buffer_push(mut rows, try make_item(21, false, mut calls)) == refused())
     assert_eq(calls, (capacity as i32) + 2)
     assert_eq(rows.len, capacity)
     expect_count(keep)
@@ -92,10 +93,10 @@ fn reserve_only(count: usize) -> Error!usize {
 }
 fn alloc_error() -> Error!usize { fail Error.OutOfMemory }
 fn main() {}
-test "reserve and full push consume exactly one offered item" {
-    assert_eq(check_full(0) catch 0, 7)
+test "a refused push consumes exactly one offered item" {
+    assert_eq(check_full(0, 64) catch 0, 7)
     expect_count(0)
-    assert_eq(check_full(2) catch 0, 112)
+    assert_eq(check_full(2, 160) catch 0, 112)
     expect_count(0)
 }
 test "failed item evaluation unwinds only the committed prefix" {

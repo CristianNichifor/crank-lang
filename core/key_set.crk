@@ -25,7 +25,7 @@ fn duplicate() -> key_map.Error!void { fail key_map.Error.DuplicateKey }
 ///     mut seen = try key_set.create(i32, IntKey, mut heap, 4)
 ///     print(try key_set.insert(mut seen, 7), try key_set.insert(mut seen, 7))
 ///     let seven: i32 = 7
-///     print(key_set.has(mut seen, seven), key_set.size(mut seen))
+///     print(key_set.has(mut seen, seven), key_set.size(seen))
 /// }
 /// ```
 /// ```text
@@ -51,8 +51,8 @@ export fn remove(comptime K: Type, comptime P: Type, set: mut Set(K, P), key: re
     return key_map.take(mut set.members, key) catch false
 }
 
-export fn size(comptime K: Type, comptime P: Type, set: mut Set(K, P)) -> usize {
-    return key_map.len(mut set.members)
+export fn size(comptime K: Type, comptime P: Type, set: ref Set(K, P)) -> usize {
+    return key_map.len(set.members)
 }
 
 export fn get(comptime K: Type, comptime P: Type, set: ref Set(K, P), key: ref K) -> key_map.Error!ref K {
