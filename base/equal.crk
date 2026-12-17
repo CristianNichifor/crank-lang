@@ -1,0 +1,8 @@
+module base.equal
+
+// Equality for records and enums: a == b on them calls Equal.equal(a, b) and
+// a != b is its negation. Every module sees Equal without an import; write
+// impl Equal for T from fields to compare field by field, or write equal().
+pub trait Equal {
+    fn equal(self: ref Self, other: ref Self) -> bool
+}

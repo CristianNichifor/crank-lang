@@ -30,3 +30,4 @@ fn main() -> mem.Error!void {
 
 fn succeeded() -> mem.Error!void { }
 test "private fields local main succeeds" { assert(main() == succeeded()) }
+impl Equal for Point from fields

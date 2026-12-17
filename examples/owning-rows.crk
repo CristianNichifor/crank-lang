@@ -70,3 +70,6 @@ fn main() -> Error!void {
     }
     print("remaining rows", more.len, "capacity", buffer.capacity(more))
 }
+impl Equal for Row from fields
+impl Equal for Group from fields
+impl Equal for Cell from fields

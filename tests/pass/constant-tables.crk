@@ -111,3 +111,6 @@ fn main() {
         option.Option.None { print("none") }
     }
 }
+impl Equal for Field from fields
+impl Equal for Kind from fields
+impl Equal for Point from fields

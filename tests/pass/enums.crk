@@ -182,3 +182,7 @@ test "owning error payloads and shadowed pattern bindings clean correctly" {
     shadow() catch assert(false)
     assert(live_allocations() == 0)
 }
+impl Equal for Packet from fields
+impl Equal for Pair from fields
+impl Equal for Value from fields
+impl Equal for Holder from fields

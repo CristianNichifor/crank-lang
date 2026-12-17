@@ -1,0 +1,39 @@
+type Point { x: i32, y: i32 }
+type Line { a: Point, b: Point, name: str }
+enum Shape { Dot, Square(i32), Rect { w: i32, h: i32 }, At(Point) }
+enum Unit { Only }
+impl Equal for Point from fields
+impl Equal for Line from fields
+impl Equal for Shape from fields
+impl Equal for Unit from fields
+fn main() {
+    let p = Point { x: 1, y: 2 }
+    let q = Point { x: 1, y: 3 }
+    print(Equal.equal(p, p), Equal.equal(p, q))
+    let s = Shape.Rect { w: 2, h: 3 }
+    print(Equal.equal(s, s), Equal.equal(s, Shape.Dot))
+}
+
+test "records compare every field" {
+    let p = Point { x: 1, y: 2 }
+    let q = Point { x: 1, y: 3 }
+    assert(Equal.equal(p, p))
+    assert(Equal.equal(p, q) == false)
+    let l = Line { a: p, b: q, name: "l" }
+    assert(Equal.equal(l, l))
+    assert(Equal.equal(l, Line { a: p, b: p, name: "l" }) == false)
+    assert(Equal.equal(l, Line { a: p, b: q, name: "m" }) == false)
+}
+test "enums compare the variant, then its payload" {
+    let s = Shape.Rect { w: 2, h: 3 }
+    let a = Shape.At(Point { x: 1, y: 2 })
+    assert(Equal.equal(s, Shape.Rect { w: 2, h: 3 }))
+    assert(Equal.equal(s, Shape.Rect { w: 2, h: 4 }) == false)
+    assert(Equal.equal(Shape.Dot, Shape.Dot))
+    assert(Equal.equal(Shape.Dot, s) == false)
+    assert(Equal.equal(Shape.Square(3), Shape.Square(3)))
+    assert(Equal.equal(Shape.Square(3), Shape.Square(4)) == false)
+    assert(Equal.equal(a, Shape.At(Point { x: 1, y: 2 })))
+    assert(Equal.equal(a, Shape.At(Point { x: 2, y: 2 })) == false)
+    assert(Equal.equal(Unit.Only, Unit.Only))
+}

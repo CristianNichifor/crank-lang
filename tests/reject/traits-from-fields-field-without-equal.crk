@@ -1,0 +1,5 @@
+// expect: E237
+type Inner { n: i32 }
+type Outer { inner: Inner, count: i32 }
+impl Equal for Outer from fields
+fn main() {}
