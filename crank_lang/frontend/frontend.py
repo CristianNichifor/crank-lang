@@ -376,7 +376,8 @@ ALLOCATOR_TYPES = {"Arena", "NativeAllocator", "Allocator", "SystemAllocator"}
 # (test "..." traps index_out_of_bounds); reports keep the code. The others are
 # interpreter limits (R001, R003, R099) and interpreter-only raw pointer checks.
 PORTABLE_TRAPS = {"integer_overflow": "R002", "index_out_of_bounds": "R004", "division_by_zero": "R005",
-                  "wrong_variant": "R006", "invalid_shift": "R007", "assertion_failed": "R010", "stack_overflow": "R011",
+                  "wrong_variant": "R006", "invalid_shift": "R007",
+                  "negative_square_root": "R008", "identities_exhausted": "R009", "assertion_failed": "R010", "stack_overflow": "R011",
                   "invalid_pointer": "R030", "pointer_out_of_bounds": "R031"}
 ALLOCATOR_INTRINSICS = {"native_allocator", "system_allocator", "allocator_of", "allocator_read_stdin", "allocator_read_file"} | set(ALLOCATOR_FORMS.values())
 # Host handle primitives behind core.fs and core.io (HOST-ABI.md file_* and read imports).

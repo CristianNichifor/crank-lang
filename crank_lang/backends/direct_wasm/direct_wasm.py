@@ -320,11 +320,11 @@ class DirectWasmBackend:
         self.module.define_function(report, (), global_get(self.trap_global)
                                     + const(0, "i32") + global_set(self.trap_global))
 
-    def emit_identity_token(self):
+    def emit_identity_token(self, node):
         identity = self.identity_global
         assert identity is not None
         return (global_get(identity) + const(-1, "i64") + OP["i64.eq"]
-                + OP["if"] + BLOCK_VOID + OP["unreachable"] + OP["end"]
+                + OP["if"] + BLOCK_VOID + self.trap(node, "R009", "Identity token space exhausted") + OP["end"]
                 + global_get(identity) + const(1, "i64") + OP["i64.add"]
                 + global_set(identity) + global_get(identity))
 
@@ -1393,7 +1393,7 @@ class FunctionEmitter:
             if name == "f64_from_bits": return code + OP["f64.reinterpret_i64"]
             if name == "f32_from_bits": return code + OP["f32.reinterpret_i32"]
             if name in self.backend.functions: return code + call(self.backend.functions[name])
-            if name == "identity_token": return self.backend.emit_identity_token()
+            if name == "identity_token": return self.backend.emit_identity_token(n)
             if name == "sqrt":
                 if never_negative(args[0], self.nonnegative_bindings): return code + OP[f"{ty.name}.sqrt"]
                 return code + self.numeric("sqrt", (ty.name,), n)

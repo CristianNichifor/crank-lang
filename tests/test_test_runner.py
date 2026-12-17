@@ -101,7 +101,7 @@ class CompiledRunnerTests(unittest.TestCase):
     def test_expected_traps_pass_on_four_backends(self):
         status, out, err = crank_test("--backend", "all", TRAPS)
         self.assertEqual(status, 0, out + err)
-        self.assertEqual(out.count("8/8 tests passed"), 4, out)
+        self.assertEqual(out.count("9/9 tests passed"), 4, out)
         self.assertEqual(out.count("before the trap"), 4, out)
         self.assertNotIn("FAIL", out)
 
@@ -160,7 +160,7 @@ class CompiledRunnerTests(unittest.TestCase):
                 status, out, err = crank_test("--backend", backend, "--filter", "overflow", TRAPS)
                 self.assertEqual(status, 0, err)
                 self.assertEqual(out.splitlines(), [
-                    "selected 2 of 8 tests matching 'overflow'", f"PASS [{backend}] overflow",
+                    "selected 2 of 9 tests matching 'overflow'", f"PASS [{backend}] overflow",
                     f"PASS [{backend}] stack overflow", f"[{backend}] 2/2 tests passed"])
 
     def outcomes(self, text, timeout):

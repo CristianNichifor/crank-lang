@@ -2583,7 +2583,7 @@ class MemoryEmitter(FunctionEmitter):
             code += self.write_static_failure(result, ty, "allocation failed", n) + OP["end"]
             return code + result
         if name == "identity_token":
-            return self.backend.emit_identity_token()
+            return self.backend.emit_identity_token(n)
         if name == "live_allocations":
             return global_get(self.backend.allocator.live)
         if name in {"byte_builder_with_capacity_in", "allocator_byte_builder_with_capacity"}:
