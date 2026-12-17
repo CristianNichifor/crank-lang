@@ -2,7 +2,7 @@
 
 Status: parked 2026-12-17 — saves at most 0.81% on word-count; the map path is the larger gap.
 
-Status: proposal only; nothing here is implemented. Evidence labels as in
+Nothing here is implemented. Evidence labels as in
 [distinct types](distinct-types-design.md): **cited** (file in this tree),
 **measured** (command below), **estimate**, **proposal**.
 
