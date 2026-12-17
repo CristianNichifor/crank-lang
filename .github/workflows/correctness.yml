@@ -64,17 +64,21 @@ jobs:
           WORKFLOW: correctness.yml
           CHECKS: |
             phases=correctness (x64), correctness (arm64)
-            kernel=kernel K0 checks (x64)
+            kernel=kernel K0 checks (x64), kernel check cache (x64)
           CACHE_KEYS: |
             compiler-archives-v1-${{ runner.os }}-x64-${{ hashFiles('scripts/ci_bootstrap.sh') }}
             compiler-archives-v1-${{ runner.os }}-arm64-${{ hashFiles('scripts/ci_bootstrap.sh') }}
         run: python3 scripts/ci_reuse_tested_tree.py
   units-x64:
-    name: units (x64 shard ${{ matrix.shard }})
+    name: units (x64 shards ${{ matrix.shards }})
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2, 3, 4]
+        include:
+          - { job: 0, shards: '0 4 8' }
+          - { job: 1, shards: '1 5 9' }
+          - { job: 2, shards: '2 6 10' }
+          - { job: 3, shards: '3 7 11' }
     needs: [changes, reuse]
     if: ${{ !cancelled() && needs.changes.result == 'success' }}
     uses: ./.github/workflows/correctness-phase.yml
@@ -83,14 +87,17 @@ jobs:
       arch: x64
       machine: x86_64
       phase: units
-      shard-index: ${{ matrix.shard }}
-      shard-count: 5
+      shards: ${{ matrix.shards }}
+      shard-count: 12
+      job: ${{ matrix.job }}
   corpus-x64:
-    name: corpus (x64 shard ${{ matrix.shard }})
+    name: corpus (x64 shards ${{ matrix.shards }})
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2, 3]
+        include:
+          - { job: 0, shards: '0 2' }
+          - { job: 1, shards: '1 3' }
     needs: [changes, reuse]
     if: ${{ !cancelled() && needs.changes.result == 'success' }}
     uses: ./.github/workflows/correctness-phase.yml
@@ -99,8 +106,9 @@ jobs:
       arch: x64
       machine: x86_64
       phase: corpus
-      shard-index: ${{ matrix.shard }}
+      shards: ${{ matrix.shards }}
       shard-count: 4
+      job: ${{ matrix.job }}
   wasmtime-x64:
     name: Wasmtime (x64)
     needs: [changes, reuse]
@@ -112,11 +120,15 @@ jobs:
       machine: x86_64
       phase: wasmtime
   units-arm64:
-    name: units (arm64 shard ${{ matrix.shard }})
+    name: units (arm64 shards ${{ matrix.shards }})
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2, 3, 4]
+        include:
+          - { job: 0, shards: '0 4 8' }
+          - { job: 1, shards: '1 5 9' }
+          - { job: 2, shards: '2 6 10' }
+          - { job: 3, shards: '3 7 11' }
     needs: [changes, reuse]
     if: ${{ !cancelled() && needs.changes.result == 'success' }}
     uses: ./.github/workflows/correctness-phase.yml
@@ -125,14 +137,17 @@ jobs:
       arch: arm64
       machine: aarch64
       phase: units
-      shard-index: ${{ matrix.shard }}
-      shard-count: 5
+      shards: ${{ matrix.shards }}
+      shard-count: 12
+      job: ${{ matrix.job }}
   corpus-arm64:
-    name: corpus (arm64 shard ${{ matrix.shard }})
+    name: corpus (arm64 shards ${{ matrix.shards }})
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2, 3]
+        include:
+          - { job: 0, shards: '0 2' }
+          - { job: 1, shards: '1 3' }
     needs: [changes, reuse]
     if: ${{ !cancelled() && needs.changes.result == 'success' }}
     uses: ./.github/workflows/correctness-phase.yml
@@ -141,8 +156,9 @@ jobs:
       arch: arm64
       machine: aarch64
       phase: corpus
-      shard-index: ${{ matrix.shard }}
+      shards: ${{ matrix.shards }}
       shard-count: 4
+      job: ${{ matrix.job }}
   wasmtime-arm64:
     name: Wasmtime (arm64)
     needs: [changes, reuse]
@@ -201,12 +217,6 @@ jobs:
         with:
           path: ${{ runner.temp }}/unified-reference-archives
           key: compiler-archives-v1-${{ runner.os }}-x64-${{ hashFiles('scripts/ci_bootstrap.sh') }}
-      # Until two batches pass here, crank check keeps --cache off by default.
-      - name: Check cache agrees with the ordinary check
-        run: |
-          printf '%s\0' tests/pass/*.crk tests/reject/*.crk |
-            xargs -0 -P 4 -I{} sh -c 'python crank.py check --cache verify "$1" 2>&1 | sed "s|^|$1: |"' _ {} > "$RUNNER_TEMP/check-cache.log" || true
-          if grep -E 'the check cache|Traceback' "$RUNNER_TEMP/check-cache.log"; then exit 1; fi
       - name: Install LLVM and pinned reference compilers
         run: bash scripts/ci_bootstrap.sh
       # GCC comes from build-essential in ci_bootstrap.sh, a second compiler
@@ -215,6 +225,30 @@ jobs:
         run: python tools/checks/kernel_k0_checks.py ubsan --jobs 4
       - name: Emitted C is identical from two checkout paths
         run: python tools/checks/kernel_k0_checks.py reproducible --jobs 4
+  # Split from the kernel job so the two run side by side: about 6 and 9
+  # minutes instead of 15 to 22 minutes in one job.
+  check-cache:
+    name: kernel check cache (x64)
+    needs: [code-changes, reuse]
+    if: ${{ !cancelled() && needs.code-changes.outputs.code == 'true' && needs.reuse.outputs.kernel != 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      PYTHONUNBUFFERED: '1'
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@83679a892e2d95755f2dac6acb0bfd1e9ac5d548 # v6.1.0
+        with:
+          python-version: '3.14.0'
+      # Until two batches pass here, crank check keeps --cache off by default.
+      - name: Check cache agrees with the ordinary check
+        run: |
+          printf '%s\0' tests/pass/*.crk tests/reject/*.crk |
+            xargs -0 -P 4 -I{} sh -c 'python crank.py check --cache verify "$1" 2>&1 | sed "s|^|$1: |"' _ {} > "$RUNNER_TEMP/check-cache.log" || true
+          if grep -E 'the check cache|Traceback' "$RUNNER_TEMP/check-cache.log"; then exit 1; fi
   correctness-x64:
     name: correctness (x64)
     if: ${{ always() }}
@@ -250,7 +284,7 @@ jobs:
           test "${{ needs.corpus-x64.result }}" = success
           test "${{ needs.wasmtime-x64.result }}" = success
           if [[ $SKIP_PHASES == true ]]; then echo "Docs-only change, or a tree its pull request already tested (see the job 'reuse tested tree'); no phase receipts to aggregate."; exit 0; fi
-          python scripts/ci_aggregate.py --artifact-dir outputs/ci/x64 --arch x64 --machine x86_64 --commit "${{ github.sha }}" --run-id "${{ github.run_id }}" --attempt "${{ github.run_attempt }}" --unit-shards 5 --corpus-shards 4
+          python scripts/ci_aggregate.py --artifact-dir outputs/ci/x64 --arch x64 --machine x86_64 --commit "${{ github.sha }}" --run-id "${{ github.run_id }}" --attempt "${{ github.run_attempt }}" --unit-shards 12 --corpus-shards 4
   correctness-arm64:
     name: correctness (arm64)
     if: ${{ always() }}
@@ -286,4 +320,4 @@ jobs:
           test "${{ needs.corpus-arm64.result }}" = success
           test "${{ needs.wasmtime-arm64.result }}" = success
           if [[ $SKIP_PHASES == true ]]; then echo "Docs-only change, or a tree its pull request already tested (see the job 'reuse tested tree'); no phase receipts to aggregate."; exit 0; fi
-          python scripts/ci_aggregate.py --artifact-dir outputs/ci/arm64 --arch arm64 --machine aarch64 --commit "${{ github.sha }}" --run-id "${{ github.run_id }}" --attempt "${{ github.run_attempt }}" --unit-shards 5 --corpus-shards 4
+          python scripts/ci_aggregate.py --artifact-dir outputs/ci/arm64 --arch arm64 --machine aarch64 --commit "${{ github.sha }}" --run-id "${{ github.run_id }}" --attempt "${{ github.run_attempt }}" --unit-shards 12 --corpus-shards 4
