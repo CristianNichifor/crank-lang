@@ -82,7 +82,7 @@ class Origins:
         return self.view_record(ty) or self.view_enum(ty)
 
     def drops_view(self, ty):
-        """Whether destroying a value of type ty runs a Drop body that can read a view."""
+        """Whether destroying a value of type ty runs a Cleanup body that can read a view."""
         if ty not in self.drops:
             found, seen, pending = False, set(), [ty]
             while pending and not found:
@@ -96,9 +96,9 @@ class Origins:
         return self.drops[ty]
 
     def undropped(self, live):
-        """The values among the uses live, and behind them, whose Drop has still to run.
+        """The values among the uses live, and behind them, whose Cleanup has still to run.
         insert_last_use_drops destroys a value after the last statement of its block that
-        retains it, so every path through that statement ends in its Drop."""
+        retains it, so every path through that statement ends in its Cleanup."""
         return effective_live(self.ir, live) & self.guards if self.guards else set()
 
     def live_at(self, node):
@@ -106,12 +106,12 @@ class Origins:
         return live | self.pinned | self.undropped(live) if self.guards else live
 
     def keep_temporary(self, node, roots):
-        """A temporary with such a Drop is destroyed after its whole statement."""
+        """A temporary with such a Cleanup is destroyed after its whole statement."""
         while node.kind in {"member", "index", "slice", "enum_borrow"}: node = node.children[0]
         if node.kind not in {"name", "deref", "static_table"} and self.drops_view(node.attrs["resolved"]): self.kept_temporaries |= roots
 
     def wait(self, node, roots):
-        """A value with such a Drop, made or moved for a call, an operator or a literal, waits there for
+        """A value with such a Cleanup, made or moved for a call, an operator or a literal, waits there for
         the later parts. If one of them leaves through try, the value is destroyed before the defers
         (SPEC "Destruction order" rule 7); a return keeps it until after them, so both are covered."""
         if self.ir_drops and node.kind not in {"name", "member", "index", "slice", "enum_borrow", "deref", "static_table"} and not (
@@ -915,7 +915,7 @@ class Origins:
 
     def check_defers(self, start, live=(), undropped=None):
         # live: what the code this exit reaches still uses, beside later defers.
-        # undropped: the values whose Drop runs after the defers of their scope.
+        # undropped: the values whose Cleanup runs after the defers of their scope.
         if undropped is None: undropped = (self.live & self.guards | self.pinned) - self.given
         saved = self.active, self.forced_loans, self.iterations, self.live, self.assigned, self.task_loans
         self.assigned = None  # an exit leaves the statement before it stores

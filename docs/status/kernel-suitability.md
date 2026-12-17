@@ -180,7 +180,7 @@ decision.
   `trap_handler` called before the abort (docs/status/language-gaps.md:307-321).
   Numerics is to add saturating and overflow-reporting forms
   (docs/status/language-gaps.md:144-146). Cleanup keeps "traps bypass all cleanup"
-  because running `Drop` on a trap would need unwinding (docs/design/cleanup-design.md:348-352).
+  because running `Cleanup` on a trap would need unwinding (docs/design/cleanup-design.md:348-352).
 - **Gap.** R4. An abort in a driver is `BUG()`: with a lock held and
   cleanup skipped it takes the machine down. A handler called "before the
   abort" does not change that.
@@ -410,7 +410,7 @@ decision.
     element. A violation is **E727**. A record containing a pinned field
     is pinned.
   - Fields are reached through `mut` borrows as today.
-  - Destruction is `Drop` or `MustConsume` in place.
+  - Destruction is `Cleanup` or `MustConsume` in place.
   This is simpler than Rust's `Pin` because Crank has no generic "move out
   of a mutable reference" to defend against; the rule is on the type, not
   on a pointer wrapper. Intrusive containers themselves live in

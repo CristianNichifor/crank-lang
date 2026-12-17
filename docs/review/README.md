@@ -6,7 +6,7 @@ for attacking it. The current state is in
 
 ## Scope
 
-- Ownership: moves, partial moves, values that must be consumed, `Drop`.
+- Ownership: moves, partial moves, values that must be consumed, `Cleanup`.
 - Origins: read-only views, stored views, redirected `mut` slices, arena and
   allocator origins.
 - Cleanup: `defer`, destruction order, failure in the middle of construction.

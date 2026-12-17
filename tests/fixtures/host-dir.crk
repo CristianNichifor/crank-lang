@@ -8,7 +8,7 @@ error Failure {
     include fs.Error,
 }
 
-fn open_file(root: ref core_host.DirCap, name: []u8) -> Failure!void {
+fn open_file(root: ref core_host.DirectoryAccess, name: []u8) -> Failure!void {
     mut space = system_allocator()
     let at = try path.parse(mut space, name)
     let file = try dir.open_read(root, at)
@@ -16,7 +16,7 @@ fn open_file(root: ref core_host.DirCap, name: []u8) -> Failure!void {
     return
 }
 
-fn open_dir(root: ref core_host.DirCap, name: []u8) -> Failure!void {
+fn open_dir(root: ref core_host.DirectoryAccess, name: []u8) -> Failure!void {
     mut space = system_allocator()
     let at = try path.parse(mut space, name)
     let child = try dir.open_dir(root, at)

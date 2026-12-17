@@ -391,7 +391,7 @@ class CleanupSchedulerTests(unittest.TestCase):
             results = fuzz.execute(source, folder)
         self.assertEqual(set(results), {'interpreter', 'native', 'clang-wasm', 'direct-wasm'})
         self.assertFalse(fuzz.divergence(results), results)
-        # The buffer between the two Drop arguments is released between their drops.
+        # The buffer between the two Cleanup arguments is released between their drops.
         self.assertEqual(results['interpreter']['output'].decode().splitlines(),
                          ['drop 2 live 1', 'drop 1 live 0', 'defer live 0', 'caught', '0'])
 

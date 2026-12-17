@@ -24,7 +24,7 @@ terms and each link is mapped to the Crank mechanism that breaks it.
 
 | Link | What goes wrong | Crank answer | Where |
 | --- | --- | --- | --- |
-| 1. Path differential | a checker and the OS parse one path string differently (separators, `..`, encodings), so a path that passed the check opens a file outside the intended tree | a parsed `Path` with no parent or root segment, opened only beneath a `DirCap`; the host receives segments, never a string to re-parse | section 5 |
+| 1. Path differential | a checker and the OS parse one path string differently (separators, `..`, encodings), so a path that passed the check opens a file outside the intended tree | a parsed `Path` with no parent or root segment, opened only beneath a `DirectoryAccess`; the host receives segments, never a string to re-parse | section 5 |
 | 2. String-built code | attacker bytes are concatenated into source text | `UntrustedText` cannot be concatenated; code builders accept only comptime fragments | docs/design/distinct-types-design.md sections 5 (C4) and 8.3 |
 | 3. Runtime compilation | the built text is compiled and run in process | Crank has no runtime `eval` and no API that compiles or loads code (SPEC.md:804-805, cited); spawning an external compiler needs `ProcessCap`, visible in every signature on the path | sections 4, 6 |
 
@@ -98,7 +98,7 @@ effect polymorphism beyond what section 6 needs, async effects.
 | H7 | No process or network capability exists; `Host` has `stdin`, `stdout`, `stderr`, `files` (core/host.crk:18-23). SPEC.md:752 still lists only the three streams. | cited; SPEC line is stale |
 
 docs/status/language-gaps.md:226 says only docs/design/tooling-design.md mentions
-`DirCap` or `openat`; neither word appears there at 9b601f41. The existing
+`DirectoryAccess` or `openat`; neither word appears there at 9b601f41. The existing
 openat design is docs/STDLIB-DESIGN.md on branch `docs/design-stdlib`
 (section 3, "Path rules", and section 6, native `openat` with `O_NOFOLLOW`
 per component). This design adopts those path rules and makes them a type.
@@ -109,8 +109,8 @@ per component). This design adopts those path rules and makes them a type.
 
 | Kind | Capability types | Root |
 | --- | --- | --- |
-| `files` | `DirCap`, `FileCap` | `host.files` (a `DirCap` on the program's directory) |
-| `anywhere` | `AnywhereCap` | `host.anywhere` (any path of the host, as the user names it) |
+| `files` | `DirectoryAccess`, `FileAccess` | `host.files` (a `DirectoryAccess` on the program's directory) |
+| `anywhere` | `AnywhereAccess` | `host.anywhere` (any path of the host, as the user names it) |
 | `process` | `ProcessCap` | `host.process` |
 | `net` | `NetCap` | `host.net` |
 | `clock` | `MonotonicClock`, `WallClock` | `host.clock`, `host.wall_clock` |
@@ -133,7 +133,7 @@ the fixed point of crank_lang/semantics/function_effects.py:148-178:
   `may_io` (crank_lang/semantics/function_effects.py:136) by kind.
 - **authority(F)**: the kinds of every capability type reachable through the
   type graph of F's parameters, its `using` context and, for a closure, its
-  captured environment. A record with a `DirCap` field contributes `fs`;
+  captured environment. A record with a `DirectoryAccess` field contributes `fs`;
   `Host` contributes every kind.
 
 **Rule E410.** reach(F) must be a subset of authority(F) for every function
@@ -196,7 +196,7 @@ anyway. Function values passed to `extern` callbacks keep the D5 rules
 a whole `Host` below `main` gives warning W410 ("pass the leaf"), because a
 signature taking `ref Host` grants every kind and says nothing to a reviewer.
 
-## 5. DirCap, FileCap and the parsed Path (proposal)
+## 5. DirectoryAccess, FileAccess and the parsed Path (proposal)
 
 ### 5.1 Path
 
@@ -231,18 +231,18 @@ export fn segments(p: ref Path) -> PathSegments   // iterator of Segment
   no segment contains `/`, NUL, `\` or `:`, the joined form has exactly one
   reading on POSIX, Windows and WASI.
 
-### 5.2 DirCap and FileCap
+### 5.2 DirectoryAccess and FileAccess
 
 ```
 // core/fs.crk
-export fn open_dir(d: ref DirCap, p: ref Path) -> fs.Error!DirCap
-export fn open_read(d: ref DirCap, p: ref Path) -> fs.Error!FileCap
-export fn create(d: ref DirCap, p: ref Path) -> fs.Error!FileCap
-export fn read_file(d: ref DirCap, space: mut Allocator, p: ref Path) -> fs.Error!Buffer(u8)
-export fn read_only(d: DirCap) -> DirCap
+export fn open_dir(d: ref DirectoryAccess, p: ref Path) -> fs.Error!DirectoryAccess
+export fn open_read(d: ref DirectoryAccess, p: ref Path) -> fs.Error!FileAccess
+export fn create(d: ref DirectoryAccess, p: ref Path) -> fs.Error!FileAccess
+export fn read_file(d: ref DirectoryAccess, space: mut Allocator, p: ref Path) -> fs.Error!Buffer(u8)
+export fn read_only(d: DirectoryAccess) -> DirectoryAccess
 ```
 
-- F1. Every operation takes a `DirCap` and a `Path`, never bytes. The result
+- F1. Every operation takes a `DirectoryAccess` and a `Path`, never bytes. The result
   is beneath the directory or the call fails.
 - F2. Rights are `read`, `write`, `create`, `list`, as bits that only shrink
   (the `rights & mask` rule of core/host.crk:35-49).
@@ -255,22 +255,22 @@ export fn read_only(d: DirCap) -> DirCap
 - F4. The host receives segments. The native runtime walks them with one
   `openat` each; the private Wasm ABI gains `dir_open(handle, ptr, len)`
   over the joined `SafePath` bytes, which P5 makes unambiguous.
-- F5. `host.files` is a `DirCap` on the process's working directory, minted
+- F5. `host.files` is a `DirectoryAccess` on the process's working directory, minted
   once. What the user names on the command line, an absolute path or one with
   `..`, opens only through `host.anywhere`, a capability of its own under the
   permission `anywhere`: a program without it stays beneath its directory, and
   the check is E410. Under `--wasi` such a path must be in a directory that the
   embedder gave.
 
-Built: section "Directories" of SPEC.md. The operations that take a `DirCap` are in
+Built: section "Directories" of SPEC.md. The operations that take a `DirectoryAccess` are in
 `core:dir`, rights are read and write, and `Files` was removed with no deprecation
 (M5 without M3's W413, and no E416): nothing is kept for old sources before launch.
 
 ### 5.3 ProcessCap and NetCap
 
 - `ProcessCap` (`core:process`, docs/status/language-gaps.md:341-342 placement):
-  `spawn(ref ProcessCap, program: ref Path, dir: ref DirCap, args: ref
-  ArgVector)`. The program is a `Path` resolved beneath a `DirCap`, never
+  `spawn(ref ProcessCap, program: ref Path, dir: ref DirectoryAccess, args: ref
+  ArgVector)`. The program is a `Path` resolved beneath a `DirectoryAccess`, never
   `$PATH`; arguments are a vector, never a shell line. Attenuation:
   `process.only(cap, ref allowed)` narrows to a fixed program list.
 - `NetCap` (`core:net`) is named and reserved; its operations wait for
@@ -282,7 +282,7 @@ Built: section "Directories" of SPEC.md. The operations that take a `DirCap` are
 ```
 error ServeError { include path.Error, include fs.Error }
 
-fn serve(root: ref DirCap, request: ref UntrustedText, space: mut Arena) -> ServeError!void {
+fn serve(root: ref DirectoryAccess, request: ref UntrustedText, space: mut Arena) -> ServeError!void {
     let rel = try path.parse(mut space, untrusted.bytes_for_path(request))
     let page = try fs.read_file(root, mut space, ref rel)
     ...
@@ -304,7 +304,7 @@ fn serve(root: ref DirCap, request: ref UntrustedText, space: mut Arena) -> Serv
 | --- | --- | --- |
 | M1 | `crank dev effects` reports kinds (`fs`, `process`, `net`, `clock`, `stdio`) and authority; schema `uni.function_effects` version 2 | nothing; version 1 fields stay |
 | M2 | E410 and E412 as warnings W411 for one release; `extern` without an `effects` clause warns W412 | nothing |
-| M3 | `core:path`, `DirCap`, `host.files` as a `DirCap` (done) | nothing |
+| M3 | `core:path`, `DirectoryAccess`, `host.files` as a `DirectoryAccess` (done) | nothing |
 | M4 | W411 becomes E410/E412; `time.monotonic(host)` becomes `time.monotonic(ref host.clock)` | sources that ignored M2 warnings |
 | M5 | `Files`, `file_open` and the raw-path intrinsics removed (done) | every source with `Files` |
 
@@ -329,10 +329,10 @@ start. Existing tests in `tests/reject/host-*.crk` keep their codes
 
 ## 9. Lowering per backend (proposal)
 
-| Backend | Path and DirCap | Effect check |
+| Backend | Path and DirectoryAccess | Effect check |
 | --- | --- | --- |
-| Interpreter | `DirCap` holds a host directory fd in the fixture host; same parser | checker only |
-| Native C | `openat`/`openat2` per F3; `DirCap` is an fd | checker only |
+| Interpreter | `DirectoryAccess` holds a host directory fd in the fixture host; same parser | checker only |
+| Native C | `openat`/`openat2` per F3; `DirectoryAccess` is an fd | checker only |
 | Clang Wasm | WASI `path_open` beneath the preopen, or `env.dir_open` (F4) | checker only |
 | Direct Wasm | same imports as Clang Wasm | checker only |
 
@@ -345,7 +345,7 @@ gains a path-escape fixture per backend.
 | --- | --- | --- |
 | 1 | per-kind reach in crank_lang/semantics/function_effects.py, authority from types, report version 2 (M1) | unchanged outputs for version 1 fields; new golden reports |
 | 2 | E410, E412, `extern ... effects(...)`, W410-W412 (M2) | tests/reject fixture per code; `core/` and `examples/` clean |
-| 3 | `core:path` with E415; `DirCap`, `FileCap`, `host.fs` on all four backends (M3) | four-backend differential with escape attempts (`..`, absolute, symlink out, `\`, NUL) |
+| 3 | `core:path` with E415; `DirectoryAccess`, `FileAccess`, `host.fs` on all four backends (M3) | four-backend differential with escape attempts (`..`, absolute, symlink out, `\`, NUL) |
 | 4 | `effects()` assertions E413; `host.clock` leaf (M4) | count gate flat |
 | 5 | `ProcessCap` and `core:process` | spawn fixture native and WASI-less Wasm reject |
 
@@ -378,8 +378,8 @@ E141, E143, E144, E204 and E206 keep their meanings (SPEC.md:757-772).
 
 ## 12. Open questions for the owner
 
-1. **Names: `DirCap` or `Dir`?** docs/STDLIB-DESIGN.md (branch) uses `Dir` and
-   `File`; docs/status/language-gaps.md:338 names the process root `host.exec`. *Recommendation:* `DirCap`, `FileCap`, `ProcessCap`, `NetCap`: the
+1. **Names: `DirectoryAccess` or `Dir`?** docs/STDLIB-DESIGN.md (branch) uses `Dir` and
+   `File`; docs/status/language-gaps.md:338 names the process root `host.exec`. *Recommendation:* `DirectoryAccess`, `FileAccess`, `ProcessCap`, `NetCap`: the
    suffix says it is authority, which is the point of the type, and keeps
    `Dir` free for a directory listing value.
 2. **Does `print` count as an effect?** It writes to stdout with no token
@@ -395,11 +395,11 @@ E141, E143, E144, E204 and E206 keep their meanings (SPEC.md:757-772).
    `effects()` once; this matches the conservative analysis today
    (crank_lang/semantics/function_effects.py:125-127).
 5. **Absolute paths.** *Recommendation:* never parseable; the embedder grants
-   extra preopens as additional `DirCap` roots, as WASI does.
+   extra preopens as additional `DirectoryAccess` roots, as WASI does.
 6. **Windows reserved names (`CON`, `NUL`, trailing dots).** *Recommendation:*
    reject them in `parse` on every target, so the accepted set does not
    depend on the host (parity over permissiveness); measure nothing, it is a
    rule.
 7. **Fix docs/status/language-gaps.md:226.** It points to TOOLING-DESIGN for
-   `DirCap`/`openat`, which has neither. *Recommendation:* point the row at
+   `DirectoryAccess`/`openat`, which has neither. *Recommendation:* point the row at
    this document and docs/STDLIB-DESIGN.md (branch `docs/design-stdlib`).

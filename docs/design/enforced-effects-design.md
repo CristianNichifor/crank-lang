@@ -13,7 +13,7 @@ touch. The compiler refuses a program that goes beyond it. The language gets no
 new syntax, and a project without the table compiles as before.
 
 This replaces sections 4.2 to 4.5 of docs/design/capability-effects-design.md (the
-`effects(...)` clause). Its token, `Path` and `DirCap` parts stand.
+`effects(...)` clause). Its token, `Path` and `DirectoryAccess` parts stand.
 
 ## 1. What exists today
 
@@ -47,9 +47,9 @@ and says it is informational (crank.py:85). It cannot carry enforcement yet:
    (crank_lang/semantics/function_effects.py:19).
 2. A clock read sets every flag, as "unknown" (probe). Its name is in the
    observation list (line 21) but not in the known list (lines 37-46).
-3. **Cleanup code is missed.** A function that drops a value whose `Drop`
+3. **Cleanup code is missed.** A function that drops a value whose `Cleanup`
    prints is reported without `may_io` (probe). The same gap is a bug in two
-   working features: `--threads 4` ran tasks whose `Drop` prints on the pool, so
+   working features: `--threads 4` ran tasks whose `Cleanup` prints on the pool, so
    the output was `3 2 1` and not `1 2 3` (probe, 3 of 3 runs; the pass promises
    "no output", crank_lang/frontend/task_forms.py:751-753), and `--profile freestanding` crashes with
    a Python `KeyError` instead of refusing (probe).
@@ -91,7 +91,7 @@ third option, a token argument on every `extern`, was rejected: C ignores it.
 **Rule 1. A function asks for what it touches.** This is today's rule.
 
 ```
-fn load(files: ref host.DirCap, space: mut Allocator, at: ref path.Path) -> fs.Error!Buffer(u8) {
+fn load(files: ref host.DirectoryAccess, space: mut Allocator, at: ref path.Path) -> fs.Error!Buffer(u8) {
     return dir.read_file(files, mut space, at)
 }
 ```
@@ -114,7 +114,7 @@ sqlite = ["extern", "unsafe"]
 
 | Name | Covers |
 | --- | --- |
-| `files` | `core:dir` beneath a `DirCap`, `core:fs` on an open file |
+| `files` | `core:dir` beneath a `DirectoryAccess`, `core:fs` on an open file |
 | `anywhere` | `fs.open_path`, `dir.open_path`: any path of the host |
 | `input` | standard input |
 | `output` | standard output and error, `print` included |
@@ -159,7 +159,7 @@ So each function is charged to its own library and to everyone who names it.
 | `own fn` returned by a library | the library, and whoever names the function that made it |
 | trait call | concrete type: a direct call (SPEC.md:2494). Type parameter: charged to the code that chose the type |
 | generic code | checked per use, after the types are known; unused generics are not checked |
-| `Drop` | counts where a value of that type is cleaned up; for a type parameter, the code that chose the type. It takes no token (docs/design/cleanup-design.md:223-224) |
+| `Cleanup` | counts where a value of that type is cleaned up; for a type parameter, the code that chose the type. It takes no token (docs/design/cleanup-design.md:223-224) |
 | tasks | a spawn is a call; the same with and without `--threads` |
 | C callback | code passed to C counts where it is named |
 | token in a record | the file call still counts, whatever the signature looks like |
@@ -193,7 +193,7 @@ table: an unknown permission or library, a duplicate or a wrong type.
   (docs/reference/c-interop.md:172-175). The list says C is used, never what it does.
 - **`unsafe`**: a wrong pointer can break any rule, this one included. The
   strong promise holds only when no list contains `extern` or `unsafe`.
-- **Which file**: `files` is yes or no; the `DirCap` a library gets limits where.
+- **Which file**: `files` is yes or no; the `DirectoryAccess` a library gets limits where.
 - **Resources and secrets**: a library with `[]` can still loop forever, trap,
   use memory or return a secret. Bugs in the compiler or `core:` stay bugs.
 
@@ -228,8 +228,8 @@ edits an existing table.
 
 | # | Content | Accepted when | Size (**estimate**, with tests) |
 | --- | --- | --- | --- |
-| 1 | Fix the three `Drop` gaps and the clock entry | `effects` shows `may_io` for a printing `Drop`; `--threads 4` prints in sequential order; freestanding gives P001; a clock read is not "unknown" | 150-250 lines, 1-2 PRs |
-| 2 | Report names and chains per library in `crank effects`, version 2; mark calls made through a parameter | golden reports for closure, `fn`, `own fn`, trait, `Drop`, task and C; version 1 flags unchanged; every host function has a name | 300-450 lines, 1 PR |
+| 1 | Fix the three `Cleanup` gaps and the clock entry | `effects` shows `may_io` for a printing `Cleanup`; `--threads 4` prints in sequential order; freestanding gives P001; a clock read is not "unknown" | 150-250 lines, 1-2 PRs |
+| 2 | Report names and chains per library in `crank effects`, version 2; mark calls made through a parameter | golden reports for closure, `fn`, `own fn`, trait, `Cleanup`, task and C; version 1 flags unchanged; every host function has a name | 300-450 lines, 1 PR |
 | 3 | The table, E410, E414, cache key, SPEC.md | one reject fixture per name and per row of section 3; same message on four backends; output bytes equal with and without the table; editing the table invalidates a warm session | 300-400 lines, 1 PR |
 | 4 | `crank fix permissions` | table written for both applications; a second run changes nothing; the result compiles | 100-200 lines, 1 PR |
 | 5 | Narrow tokens `host.args`, `host.env` | a helper reads the environment without holding `Files`; old calls still compile | 150-300 lines, 1 PR |

@@ -219,7 +219,7 @@ fn print_summary(output: ref core_host.Stream, summary: ref Summary) -> Failure!
     return
 }
 
-fn summarise_file(anywhere: ref core_host.AnywhereCap, path: []u8) -> Failure!Summary {
+fn summarise_file(anywhere: ref core_host.AnywhereAccess, path: []u8) -> Failure!Summary {
     mut file = try fs.open_path(anywhere, path)
     defer fs.discard(move file)
     return summarise(mut file)

@@ -1,7 +1,7 @@
 // A record, an enum and an error union may hold a value that holds read-only views, at any
 // depth. The whole value borrows what its parts borrow (docs/reference/stored-views.md, slice 7).
 import "core:option"
-import "base:drop"
+import "base:cleanup"
 import "base:mem"
 
 error Bad { Empty }
@@ -109,8 +109,8 @@ test "an option of an option" {
 
 type Guard { entry: Entry }
 
-impl drop.Drop for Guard {
-    fn drop(self: mut Self) { print("drop", self.entry.name.len) }
+impl cleanup.Cleanup for Guard {
+    fn cleanup(self: mut Self) { print("drop", self.entry.name.len) }
 }
 
 type Job { guard: Guard, bytes: Buffer(u8), n: u64 }

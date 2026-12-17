@@ -48,7 +48,7 @@ stopped or a file or folder could not be read. That is named on standard error, 
 | Guard | What it stops |
 | --- | --- |
 | `[permissions]` in `crank.toml` | `matching/`, which goes through the untrusted files, uses nothing of the host; the rest uses files, what the user names (`anywhere`), output and arguments. Anything more is E410 at compile time. |
-| `DirCap` and `Path` | No name found in the folder leads out of it, by `..`, an absolute path or a link. |
+| `DirectoryAccess` and `Path` | No name found in the folder leads out of it, by `..`, an absolute path or a link. |
 | `host.anywhere` | Only `open_place` and `search_file` in `main.crk` use it, for the path that the user gives. |
 | The imports of the module | Twelve WASI calls: write output, read, list, open, look, close, arguments and end. None makes, renames or removes a file, and none asks for environment or time. |
 | The host | The module reaches only the folders after `--dir`. A path in none of them ends with status 2 and `the host gives the program no access to this path`. |

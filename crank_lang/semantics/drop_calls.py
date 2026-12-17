@@ -1,6 +1,6 @@
-"""Drop bodies as call-graph edges.
+"""Cleanup bodies as call-graph edges.
 
-Destroying a value runs the Drop body of its type and of every value it holds.
+Destroying a value runs the Cleanup body of its type and of every value it holds.
 No node of the lowered program spells that call, so each analysis that follows
 calls asks this module for the missing edges. They are may-edges: ownership ends
 on some path, so a function counts as destroying every owner it holds, also one
@@ -25,13 +25,13 @@ def _nodes(function):
 
 
 class DropCalls:
-    """The Drop functions each function of one lowered program may run by destroying a value."""
+    """The Cleanup functions each function of one lowered program may run by destroying a value."""
     def __init__(self, ir):
         self.ir = ir
         self.known = {}
         self.chosen = {}
         self.plans = None
-        # A program without a Drop impl pays this one pass over its records.
+        # A program without a Cleanup impl pays this one pass over its records.
         if any(isinstance(record.attrs.get("drop"), str) for record in ir.records.values()):
             from crank_lang.backends.shared.backend_cleanup import DestructionPlans
             self.plans = DestructionPlans(ir.records)
@@ -41,7 +41,7 @@ class DropCalls:
         return self.plans.drop_functions(ty)
 
     def of_function(self, function):
-        """Drop function name -> the first node that may run it, in source order."""
+        """Cleanup function name -> the first node that may run it, in source order."""
         if self.plans is None: return {}
         if function.value not in self.known:
             found = self.known[function.value] = {}
@@ -96,7 +96,7 @@ def keep_effects_on_caller(ir):
 
     task_forms chooses the spawns that may gain from the pool before types are known, by the
     names in the source. This decides on the lowered program, where every call names the
-    function it runs, also the calls of a trait method, an iteration, a closure and a Drop.
+    function it runs, also the calls of a trait method, an iteration, a closure and a Cleanup.
     It runs before the batches are closed (task_forms.end_batch); a spawn without the mark is
     an ordinary call at its place in the source."""
     drops, verdicts = DropCalls(ir), {}
@@ -142,7 +142,7 @@ def why_on_caller(roots, drops, verdicts):
                 reason = _node_on_caller(node, drops.ir, reached)
                 if reason is not None: break
             if reason is not None and destroyed is not None:
-                reason = f"it may destroy a value on line {destroyed}, and {reason} in its Drop body"
+                reason = f"it may destroy a value on line {destroyed}, and {reason} in its Cleanup body"
             for name, line in reached:
                 if name not in seen: seen.add(name); pending.append((name, line if line is not None else destroyed))
         verdicts[roots] = reason

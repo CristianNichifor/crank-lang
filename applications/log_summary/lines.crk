@@ -24,8 +24,8 @@ impl Source for core_host.Stream {
     fn fill(self: mut core_host.Stream, into: mut []u8) -> Error!usize { return try io.read(self, mut into) }
 }
 
-impl Source for core_host.FileCap {
-    fn fill(self: mut core_host.FileCap, into: mut []u8) -> Error!usize { return try fs.read(mut self, mut into) }
+impl Source for core_host.FileAccess {
+    fn fill(self: mut core_host.FileAccess, into: mut []u8) -> Error!usize { return try fs.read(mut self, mut into) }
 }
 
 // Lines of a source, held one chunk at a time. A line that does not fit the

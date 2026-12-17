@@ -29,7 +29,7 @@ their behavior.
 return the stored value, inserting `value` first when the key is absent. A
 value (and, for key_map, a key) that is not inserted is dropped once. Bound with
 `let x = mut try map.get_or_add(...)`, the result is written through, also for
-a `Drop` value. While it is live the map is lent to it: reading the map is
+a `Cleanup` value. While it is live the map is lent to it: reading the map is
 allowed, changing it or lending it `mut` again is E715. A plain `let` or a
 value position reads it without writing.
 

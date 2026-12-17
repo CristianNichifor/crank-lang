@@ -39,7 +39,7 @@ fn apply(step: ref fn(u64) -> u64, rounds: u64) -> u64 {
     return sum
 }
 fn cell(cells: ref Slab(Cell), id: Id(Cell)) -> u64 { return cells[id].value }
-fn may_read(files: ref host.DirCap) -> bool { return host.dir_can_read(files) }
+fn may_read(files: ref host.DirectoryAccess) -> bool { return host.dir_can_read(files) }
 fn may_write(out: ref host.Stream) -> bool { return host.can_write(out) }
 
 // Any number of tasks, and the caller, read the same storage.

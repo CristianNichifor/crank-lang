@@ -785,8 +785,8 @@ class CBackend(NativeBoundsFacts):
             functions, drops = self.ir.functions, DropCalls(self.ir)
             calls, referenced_values, destroying = {}, set(), set()
             for caller in functions.values():
-                # Destroying a value runs its Drop body, so what that body calls is reachable.
-                # One function may destroy at many places, so a Drop body never counts as called once.
+                # Destroying a value runs its Cleanup body, so what that body calls is reachable.
+                # One function may destroy at many places, so a Cleanup body never counts as called once.
                 bodies = drops.of_function(caller)
                 destroying.update(bodies)
                 calls.setdefault(caller.value, []).extend(bodies)

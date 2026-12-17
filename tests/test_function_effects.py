@@ -53,12 +53,12 @@ class FunctionEffectsTests(unittest.TestCase):
         summaries = self.effects('''
             import "base:mem"
             error Error { include task.Error, include mem.ArenaError, include mem.Error }
-            import "base:drop"
+            import "base:cleanup"
             type Noisy {id:i32}
-            impl drop.Drop for Noisy {fn drop(self:mut Self) {report(self.id)}}
+            impl cleanup.Cleanup for Noisy {fn cleanup(self:mut Self) {report(self.id)}}
             fn report(id:i32) {print(id)}
             type Quiet {id:i32}
-            impl drop.Drop for Quiet {fn drop(self:mut Self) {self.id=0}}
+            impl cleanup.Cleanup for Quiet {fn cleanup(self:mut Self) {self.id=0}}
             type Box(comptime T:Type) {value:T}
             enum Slot {
                 Empty
@@ -91,7 +91,7 @@ class FunctionEffectsTests(unittest.TestCase):
             self.assertTrue(summaries[name]['may_io'], name)
         for name in ('soft', 'reads', 'lends'):
             self.assertFalse(summaries[name]['may_io'], name)
-        self.assertIn('callee:drop__Drop__Noisy__drop', summaries['nested']['reasons'])
+        self.assertIn('callee:cleanup__Cleanup__Noisy__cleanup', summaries['nested']['reasons'])
 
     def test_every_system_allocation_is_known(self):
         summaries = self.effects('''

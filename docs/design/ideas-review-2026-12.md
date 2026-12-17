@@ -39,8 +39,8 @@ These are small or already planned. They do not move in front of the open rows o
 
 | The text says | What is true |
 | --- | --- |
-| `@align`, `@packed`, `@must_use`, `@kernel`, `SoA[T]` | No attribute syntax and no square brackets for types: `@` is E001, `Buffer[i32]` is E002 (probe). Crank writes `Buffer(i32)`, `extern "C" type`, `impl drop.MustConsume for T {}` |
-| Crank has no destructors, only arenas and `defer` | Crank has `Drop`, one fixed destruction order and automatic release (SPEC.md "Destruction order"). An arena is destroyed on every exit (E9) |
+| `@align`, `@packed`, `@must_use`, `@kernel`, `SoA[T]` | No attribute syntax and no square brackets for types: `@` is E001, `Buffer[i32]` is E002 (probe). Crank writes `Buffer(i32)`, `extern "C" type`, `impl cleanup.MustConsume for T {}` |
+| Crank has no destructors, only arenas and `defer` | Crank has `Cleanup`, one fixed destruction order and automatic release (SPEC.md "Destruction order"). An arena is destroyed on every exit (E9) |
 | A self-hosted "Stage-1" single-process compiler | The compiler is Python and calls Clang. Self-hosting waits for the completeness list |
 | A `crank.lock` with hashes exists | Designed only. A `crank.toml` table other than `[collections]` and `[permissions]` is E414 |
 | `NetCap` and `ProcessCap` exist | `process`, `network` and `random` are unknown permissions (SPEC.md "Permissions per library") |
@@ -101,7 +101,7 @@ These are small or already planned. They do not move in front of the open rows o
 | --- | --- | --- | --- |
 | C header to Crank | No code; designed ([interop-design](interop-design.md) C6, E324) | "Safe wrappers" cannot be generated: a header does not say who owns a pointer or how long it is. Only declarations are safe to generate; people write the wrapper | **Add now** as designed (number 4 above). M |
 | Crank to C | **Yes**: `module.h`, error enums, C types, `--emit c`, static library | | **Have** |
-| Crank to Rust, Go, Python, TypeScript | Tested recipes for Rust, Zig, Go and Python (docs/guides/calling-crank.md); written by hand | Each generator is a product to maintain. Owned handles do not cross yet, so `Drop` guards have nothing to guard | **Add later**: Python file first (direction item 11), after owned handles (item 9). S-M each |
+| Crank to Rust, Go, Python, TypeScript | Tested recipes for Rust, Zig, Go and Python (docs/guides/calling-crank.md); written by hand | Each generator is a product to maintain. Owned handles do not cross yet, so `Cleanup` guards have nothing to guard | **Add later**: Python file first (direction item 11), after owned handles (item 9). S-M each |
 | Skills file for agents | No `AGENTS.md` or skill in the repository | Useful: models do not know Crank and guess Rust, as the texts show. It must be tested or it goes stale | **Add now, small**: one page of short programs that `crank test` runs. S |
 | `--perf-hints`: allocation or constant work in loops | No. `crank profile --alloc` counts by site | Clang moves constant work out of loops itself. "Allocation in a loop" is often right | **Add later**: start from the checks report, then one allocation hint with measured false alarms. M |
 | libtcc for fast runs | No | **Wrong place.** Clang takes 1.8 of 7.7 s for a debug build of `log_summary`; the Python compiler takes most of the rest (E4). The emitted C uses `__int128`, overflow builtins and `__atomic` builtins, which tcc does not fully have (general knowledge, tcc was not tried). It would be a fifth code path to keep equal. `crank run` already interprets | **Reject**. Compiled interfaces (direction item 8) attack the larger part |
@@ -128,7 +128,7 @@ These are small or already planned. They do not move in front of the open rows o
 | MLIR and LLVM as C++ libraries | Agreed. Crank uses Clang as a program and has its own Wasm emitter |
 | Lifetime annotations | Agreed and met: origins are inferred |
 | Coloured async | Agreed ([concurrency-design](concurrency-design.md)) |
-| Implicit destructors | **Not agreed.** `Drop`, automatic release and one destruction order are decided and shipped. Removing them would bring leaks back |
+| Implicit destructors | **Not agreed.** `Cleanup`, automatic release and one destruction order are decided and shipped. Removing them would bring leaks back |
 | Inheritance, garbage collection, virtual calls by default | Agreed; `dyn` stays explicit if it comes |
 
 ## 9. Dangerous if copied as written

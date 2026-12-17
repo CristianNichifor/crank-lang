@@ -1,7 +1,7 @@
 // expect: E331
 import "core:host" as core_host
 import "core:fs"
-fn check(file: core_host.FileCap, n: i32) -> fs.Error!void {
+fn check(file: core_host.FileAccess, n: i32) -> fs.Error!void {
     if n == 0 { fail fs.Error.ReadFailed }
     return fs.close(move file)
 }

@@ -38,7 +38,7 @@ The `core.owned_list` append policy skips growth while a slot is available. When
 | --- | --- |
 | Partial initialization | Abort after zero, one and several pushes, including a failure after constructing the first nested owner of the next item. Observe the committed length in a defer and zero live allocations after unwind. |
 | Full insertion | Count both argument evaluations, inspect allocation count from the catch branch, and check the existing prefix. Test a moved named item, a fresh item, and zero capacity. |
-| Move and cleanup | Move a populated buffer through a returned aggregate or error result and recover the same values. Drop a nonzero empty reservation and reuse dirty backing storage without touching the tail. |
+| Move and cleanup | Move a populated buffer through a returned aggregate or error result and recover the same values. Cleanup a nonzero empty reservation and reuse dirty backing storage without touching the tail. |
 | Bounds and restrictions | Index into spare capacity must trap. Reject use after failed push, duplicate owners, nested loans and mutation through projections, plus overlap between the held destination and a later call. |
 | Allocation and ABI | Check oversized and wrapping counts, bounded Wasm growth failure, repeated instance recovery after ordinary errors and independent layouts for owning and copyable buffers. |
 | Backend agreement | Run accepted source on interpreter, native, Clang Wasm and direct Wasm. Run native leak, address and undefined-behavior checks after compiler freeze. |

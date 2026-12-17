@@ -513,7 +513,7 @@ artifacts and Python needs no extra parser):
 import "base:c"
 import "vendor:zlib/raw"
 
-// Owner of one inflate state. One word: the C pointer. Drop calls inflateEnd.
+// Owner of one inflate state. One word: the C pointer. Cleanup calls inflateEnd.
 pub type Inflater { state: c.MutPtr(raw.z_stream) }
 
 // The allocator is an argument. zlib's zalloc/zfree are routed to it through

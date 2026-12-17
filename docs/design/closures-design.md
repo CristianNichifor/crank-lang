@@ -126,7 +126,7 @@ direct calls and none has closure-specific code:
   `try buffer.reserve(ClosureEnv_n, mut space, 1)`, push the captures, build the
   variant. Exhaustion fails at the creating `try` line; the charge is the
   arena's own (16-byte header plus the 16-byte-rounded record).
-- Drop is the buffer's element drop: `move` captures drop exactly once, in
+- Cleanup is the buffer's element drop: `move` captures drop exactly once, in
   capture order, when the value's last owner goes out of scope. Arena reset
   with a live environment is rejected statically (E230) as before.
 - The full dispatcher `closure_call_k(f, args...)` matches the code word; each
@@ -183,7 +183,7 @@ reach yet (a second table entry per literal, or a drop word), and function
 values pass only scalars (E711). A closure still cannot own a closure of its
 own signature (E232).
 
-### 3.5 Drop
+### 3.5 Cleanup
 
 The environment drops its `move` captures exactly once, at the closure's
 last use, in capture-list order, like a record's fields. `own fn` is an

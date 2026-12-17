@@ -1,7 +1,7 @@
 // expect: E332
-import "base:drop"
+import "base:cleanup"
 enum Handle { Closed, Open { fd: i32 } }
-impl drop.Drop for Handle { fn drop(self: mut Handle) { print(0) } }
+impl cleanup.Cleanup for Handle { fn cleanup(self: mut Handle) { print(0) } }
 fn main() {
     let h = Handle.Open { fd: 3 }
     match move h { Handle.Open { fd } { print(fd) } Handle.Closed {} }

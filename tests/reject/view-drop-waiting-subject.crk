@@ -1,14 +1,14 @@
 // expect: E172
 // The same holds in the subject of a match.
-import "base:drop"
+import "base:cleanup"
 import "base:mem"
 
 error Error { include mem.Error, No = "no" }
 
 type Guard { name: []u8, n: u64 }
 
-impl drop.Drop for Guard {
-    fn drop(self: mut Self) { print("drop", self.name[0]) }
+impl cleanup.Cleanup for Guard {
+    fn cleanup(self: mut Self) { print("drop", self.name[0]) }
 }
 
 fn guard_of(text: []u8) -> Guard { return Guard { name: text, n: 1 } }

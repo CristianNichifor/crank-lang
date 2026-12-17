@@ -484,7 +484,7 @@ fn main(host: Host) {
 
     def test_effects_behind_calls_that_the_source_hides_stay_on_the_caller(self):
         """A trait method with the name of a function or a builtin, the methods of an iteration, a
-        bounded generic, a closure and a Drop open an arena: only the batch without one is pooled."""
+        bounded generic, a closure and a Cleanup open an arena: only the batch without one is pooled."""
         expected = ["300 600 300 600", "1200 1500 300 600", "300 600 300 600", "300 600"]
         self.agree(HIDDEN, expected)
         with tempfile.TemporaryDirectory() as folder:

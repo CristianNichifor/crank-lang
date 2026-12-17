@@ -62,7 +62,7 @@ number.**
 | Attack surface | Why it holds |
 | --- | --- |
 | Lifetime, arena reset, tasks, closures, generics | no storage ends, so there is nothing to pin or to track |
-| Move and Drop | a `str` owns nothing. A constant of a type with a `Drop` impl or an owner stays E708, or every read would make a second owner |
+| Move and Cleanup | a `str` owns nothing. A constant of a type with a `Cleanup` impl or an owner stays E708, or every read would make a second owner |
 | Writes | `str` bytes have no writable route (E110, E170, E171); a constant is E110 |
 | `[]u8` fields of a constant | the read has the existing origin `STATIC`, which already refuses `mut []u8` |
 
@@ -89,7 +89,7 @@ before the value, so it outlives it. An extra entry costs precision only: two fi
 | --- | --- |
 | Closures, tasks | a view capture stays E713; a view in the result of `task.join` has no known origin and stays E171 |
 | Move | moving the record keeps its origins; moving a **source** while the value is live is E715 |
-| Drop | a value is dropped at its last use, and `eat(g.entry.n, move source)` in that same statement is E715 |
+| Cleanup | a value is dropped at its last use, and `eat(g.entry.n, move source)` in that same statement is E715 |
 | Arena reset | liveness follows origins through every edge (`effective_live`), so a reset under a live value is E172 |
 | Generic code | checks run per concrete copy; an uncalled template uses the same recursive test on its substituted fields |
 | `mut []T` inside a nested value; contexts | stay E713: a copy of the inner record would be a second writer, and a context is not tracked by binding |
@@ -125,7 +125,7 @@ try lex(text, mut tokens)
 - The set is per function, not per statement: a loop that refills a buffer after pushing a view of it is refused
   without a fixed point over the loop. Declare the container after the code that fills its source.
 - "Declared before" is the rule that arena owners have already (`check_store_order`). Owners that die together go in
-  reverse declaration order (SPEC, "Destruction"), so an element whose `Drop` reads its view still finds the bytes.
+  reverse declaration order (SPEC, "Destruction"), so an element whose `Cleanup` reads its view still finds the bytes.
 - The summary has the same shape as `Summary.stores` in `arena_provenance.py`: destination parameter to source
   parameters, solved with the return summaries. Removing elements never shrinks the set.
 
@@ -137,7 +137,7 @@ try lex(text, mut tokens)
 | Indirect calls | function values take scalars (E711) and traits are resolved statically, so every store has a known summary. Foreign functions cannot take such a container |
 | Closures, tasks | capturing such a container is E713. A `spawn` whose callee stores a view into a `mut` argument is refused at first; reading the container in tasks is sound, since its sources are pinned until the join |
 | Move, return | origins move with the container; the result borrows read-only parameters only, or E713 |
-| Drop, arena reset | the container owns only its slab. Source arenas are found through origins, the slab's arena through `arena_provenance.py`, as today |
+| Cleanup, arena reset | the container owns only its slab. Source arenas are found through origins, the slab's arena through `arena_provenance.py`, as today |
 | Generic code | `push(T, ..)` gets its summary per copy: empty for `u64`, "list borrows item" for `Token` |
 
 The same rule lifts E245 for a `mut` local: `mut last = Token.End` may later hold a view, because a local is a
@@ -156,7 +156,7 @@ of rule B with the codes shown; the codes of K1 to K9 are proposals.
 | R1 | return `Out` built over a local, or over a `mut` parameter | E713 |
 | R2 | write `t[0]` while `Out` is live; the same with `Out` in an enum in a record, after `let e = o.entry`, after `let Out { entry, tag } = o` | E715 |
 | R3 | `o.entry = Entry { name: t[0..] }` with `t` from an inner scope; from another parameter; in a generic `keep(T, box: mut Box(T), v: T)`; rebinding `o` over a loop local; `o.entry.name = t[0..]` | E245 |
-| R4 | `eat(move source)` while `Out` is live; in the statement of the last use of a `Drop` type that reads its nested view | E715 |
+| R4 | `eat(move source)` while `Out` is live; in the statement of the last use of a `Cleanup` type that reads its nested view | E715 |
 | R5 | a nested record with `mut []u8`; an enum with `Out` and an owner; `Out` captured in an own fn; `Out` in a context | E713 |
 | R6 | return a view of an inline array two levels down (E171); write it while viewed (E172) | E171, E172 |
 | R7 | arena reset under a live `Out` (E172); `Out` out of `task.join` (E171) | E172, E171 |
@@ -169,7 +169,7 @@ of rule B with the codes shown; the codes of K1 to K9 are proposals.
 | K6 | pop or index an element, end the source, read the element | E715 |
 | K7 | store a new source through `for mut e in rows` or a `mut []Entry` parameter | E245 |
 | K8 | `spawn` a call that stores a view into a lent container; a recursive function that stores on its second call only | E713 |
-| K9 | constant with an owner or a `Drop` type; write to a constant's text | E708, E110 |
+| K9 | constant with an owner or a `Cleanup` type; write to a constant's text | E708, E110 |
 
 ## 7. Cost
 
@@ -244,6 +244,6 @@ is ever accepted.
 | V2 | Name fields in examples and `core:`: `str` or `[]u8`? | `str` when the text is always a literal, `[]u8` when it is a piece of input |
 | V3 | One origin set per value, or one per field? | Per value. Per field is more precise but makes summaries and messages much larger; revisit with a program that needs it |
 | V4 | Stores inferred from the body, not shown in the signature? | Yes, as for returned views today; show them in `crank effects` and in editor hover |
-| V5 | Source must be declared before its container? | Yes. Same rule as arenas, and it keeps `Drop` of elements simple. Relax later for elements without `Drop` |
+| V5 | Source must be declared before its container? | Yes. Same rule as arenas, and it keeps `Cleanup` of elements simple. Relax later for elements without `Cleanup` |
 | V6 | Nest records with `mut []T` (a parser holding a `Writer`)? | Not in these slices; pass the writer as a parameter |
 | V7 | Error payloads now? | No. Document `fail stop(..)` in the guide |

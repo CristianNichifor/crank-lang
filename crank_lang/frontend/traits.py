@@ -311,12 +311,12 @@ def index(checker):
         tag = fn.attrs.get("trait_dispatch")
         if tag: dispatch[tag] = fn
     checker.trait_methods, checker.trait_dispatch = methods, dispatch
-    if "drop" in methods:
-        # A Drop type owns even with no owning field, and every ownership question
+    if "cleanup" in methods:
+        # A Cleanup type owns even with no owning field, and every ownership question
         # the body checker asks (copy, replace, capture, element kind) needs to know.
         from crank_lang.semantics.ownership import cleanup_trait
-        trait = cleanup_trait(checker, "Drop")
-        for fn in methods["drop"]:
+        trait = cleanup_trait(checker, "Cleanup")
+        for fn in methods["cleanup"]:
             record = checker.records.get(impl_self_type(fn).name)
             if trait is not None and fn.attrs["trait_impl"][0] == trait and record is not None:
                 record.attrs.setdefault("drop", True)
@@ -456,8 +456,8 @@ def resolve_call(checker, n):
         checker.fail("E228", f"A trait method is called through its trait: {named}", n,
                      "value.method() is not a trait call form.")
     dispatcher = dispatch[owner.value]
-    if dispatcher.attrs.get("trait_module") == "base.drop" and method == "drop":
-        checker.fail("E333", "Drop.drop is called by the compiler only; end the value by its last use or move it into a consuming function", n)
+    if dispatcher.attrs.get("trait_module") == "base.cleanup" and method == "cleanup":
+        checker.fail("E333", "Cleanup.cleanup is called by the compiler only; end the value by its last use or move it into a consuming function", n)
     if dispatcher.attrs.get("trait_associated"):
         # The type is the first operand; the generic call proves the bound and
         # lowering picks the impl.

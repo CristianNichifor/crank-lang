@@ -10,9 +10,9 @@ error Failure {
     include path.Error,
 }
 
-// stdin holds a path: write it in two pieces through a FileCap, read it back in
-// 4-byte chunks, then read from a FileCap opened only for writing.
-fn fill(out: mut core_host.FileCap) -> fs.Error!void {
+// stdin holds a path: write it in two pieces through a FileAccess, read it back in
+// 4-byte chunks, then read from a FileAccess opened only for writing.
+fn fill(out: mut core_host.FileAccess) -> fs.Error!void {
     try fs.write(mut out, view("hello "))
     return fs.write(mut out, view("world\n"))
 }
@@ -40,7 +40,7 @@ fn main(host: core_host.Host) -> Failure!void {
         pieces = pieces + 1
     }
     print(total, pieces)
-    // A FileCap carries only the right it was opened with.
+    // A FileAccess carries only the right it was opened with.
     mut again = try dir.create(folder, at)
     let denied = fs.read(mut again, mut chunk)
     try fs.close(move again)

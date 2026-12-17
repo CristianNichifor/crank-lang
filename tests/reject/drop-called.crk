@@ -1,6 +1,6 @@
 // expect: E333
-import "base:drop"
+import "base:cleanup"
 type Handle { fd: i32 }
-impl drop.Drop for Handle { fn drop(self: mut Handle) { print(self.fd) } }
+impl cleanup.Cleanup for Handle { fn cleanup(self: mut Handle) { print(self.fd) } }
 fn main() { let h = Handle { fd: 3 }
-    drop.Drop.drop(h) }
+    cleanup.Cleanup.cleanup(h) }

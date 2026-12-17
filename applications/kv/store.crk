@@ -50,7 +50,7 @@ pub type Store {
 type Window { room: Buffer(u8), start: usize, end: usize }
 
 // Whether the window has so many bytes, after reading what it needs.
-fn reach(window: mut Window, file: mut host.FileCap, size: usize) -> fs.Error!bool {
+fn reach(window: mut Window, file: mut host.FileAccess, size: usize) -> fs.Error!bool {
     while window.end - window.start < size {
         if window.room.len - window.start < size {
             bytes.copy_within(mut window.room, window.start, window.end, 0)
@@ -66,7 +66,7 @@ fn reach(window: mut Window, file: mut host.FileCap, size: usize) -> fs.Error!bo
 
 // Whether there are only zeros to the end of the file: a file system may make a file
 // longer before it writes the bytes, and a power cut can come in between.
-fn blank(window: mut Window, file: mut host.FileCap) -> fs.Error!bool {
+fn blank(window: mut Window, file: mut host.FileAccess) -> fs.Error!bool {
     while true {
         for byte in window.room[window.start..window.end] { if byte != 0 { return false } }
         window.start = window.end
@@ -75,7 +75,7 @@ fn blank(window: mut Window, file: mut host.FileCap) -> fs.Error!bool {
 }
 
 // Read the whole log and check every record.
-pub fn scan(tables: ref checksum.Tables, file: mut host.FileCap) -> Error!Store {
+pub fn scan(tables: ref checksum.Tables, file: mut host.FileAccess) -> Error!Store {
     mut heap = system_allocator()
     mut window = Window { room: try buffer.fill(mut heap, WINDOW, 0 as u8), start: 0, end: 0 }
     let magic = view(record.MAGIC)
@@ -111,7 +111,7 @@ pub fn scan(tables: ref checksum.Tables, file: mut host.FileCap) -> Error!Store 
 }
 
 // Fill into from a position of the file.
-fn read_whole(file: mut host.FileCap, into: mut []u8, at: u64) -> fs.Error!void {
+fn read_whole(file: mut host.FileAccess, into: mut []u8, at: u64) -> fs.Error!void {
     mut done: usize = 0
     while done < into.len {
         let got = try fs.read_at(mut file, mut into[done..into.len], at + done as u64)
@@ -123,7 +123,7 @@ fn read_whole(file: mut host.FileCap, into: mut []u8, at: u64) -> fs.Error!void 
 
 // Append the value of key to out, and tell whether there is one. A value that is in
 // the file passes through space, which needs record.LONGEST_VALUE bytes and a little.
-pub fn get(store: ref Store, file: mut host.FileCap, space: mut Allocator, key: []u8, out: mut Buffer(u8)) -> Error!bool {
+pub fn get(store: ref Store, file: mut host.FileAccess, space: mut Allocator, key: []u8, out: mut Buffer(u8)) -> Error!bool {
     let place = map.get(store.places, key) catch { return false }
     let skipped = record.HEADER + key.len
     let length = place.value as usize
@@ -145,14 +145,14 @@ pub fn has(store: ref Store, key: []u8) -> bool {
 
 // Give key a value. It is in the file only after flush, and on the disk only after
 // fs.sync of end.
-pub fn set(store: mut Store, tables: ref checksum.Tables, end: mut host.FileCap, key: []u8, value: []u8) -> Error!void {
+pub fn set(store: mut Store, tables: ref checksum.Tables, end: mut host.FileAccess, key: []u8, value: []u8) -> Error!void {
     let at = store.whole + store.held.len as u64
     try add(mut store, tables, key, value, false)
     try map.set(mut store.places, key, Place { at, value: value.len as u32 })
     if store.held.len >= HELD { try flush(mut store, mut end) }
 }
 
-pub fn delete(store: mut Store, tables: ref checksum.Tables, end: mut host.FileCap, key: []u8) -> Error!void {
+pub fn delete(store: mut Store, tables: ref checksum.Tables, end: mut host.FileAccess, key: []u8) -> Error!void {
     try add(mut store, tables, key, "", true)
     map.remove(mut store.places, key)
     if store.held.len >= HELD { try flush(mut store, mut end) }
@@ -164,7 +164,7 @@ fn add(store: mut Store, tables: ref checksum.Tables, key: []u8, value: []u8, de
     try record.write(tables, mut store.held, key, value, deleted)
 }
 
-pub fn flush(store: mut Store, end: mut host.FileCap) -> Error!void {
+pub fn flush(store: mut Store, end: mut host.FileAccess) -> Error!void {
     if store.held.len == 0 { return }
     if store.broken { fail Error.WriteFailed }
     store.broken = true
@@ -229,7 +229,7 @@ pub fn count(all: ref Keys) -> usize { return all.rows.len }
 pub fn name(all: ref Keys, at: usize) -> []u8 { return all.names[all.rows[at].start..all.rows[at].end] }
 
 // Write the store again with one record for each key, sorted by key.
-pub fn compact(all: ref Keys, file: mut host.FileCap, folder: ref host.DirCap, at: ref path.Path) -> Error!void {
+pub fn compact(all: ref Keys, file: mut host.FileAccess, folder: ref host.DirectoryAccess, at: ref path.Path) -> Error!void {
     let magic = view(record.MAGIC)
     mut size = magic.len
     for row in all.rows { size += record_size(row) }
@@ -250,7 +250,7 @@ pub fn compact(all: ref Keys, file: mut host.FileCap, folder: ref host.DirCap, a
 fn record_size(row: ref Row) -> usize { return record.HEADER + (row.end - row.start) + row.place.value as usize }
 
 // Write the store again without the unfinished record at its end.
-pub fn repair(store: ref Store, file: mut host.FileCap, folder: ref host.DirCap, at: ref path.Path) -> Error!void {
+pub fn repair(store: ref Store, file: mut host.FileAccess, folder: ref host.DirectoryAccess, at: ref path.Path) -> Error!void {
     mut heap = system_allocator()
     mut whole = try buffer.fill(mut heap, store.whole as usize, 0 as u8)
     try read_whole(mut file, mut whole, 0)
@@ -258,6 +258,6 @@ pub fn repair(store: ref Store, file: mut host.FileCap, folder: ref host.DirCap,
 }
 
 // Make an empty store.
-pub fn make(folder: ref host.DirCap, at: ref path.Path) -> Error!void {
+pub fn make(folder: ref host.DirectoryAccess, at: ref path.Path) -> Error!void {
     return try dir.replace_file(folder, at, view(record.MAGIC))
 }
