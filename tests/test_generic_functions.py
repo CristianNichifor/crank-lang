@@ -160,6 +160,7 @@ export extern "C" fn sample()->i32 { if yes() {return read()} return 0 }''',
         source = '''
             type Pair(comptime A:Type,comptime B:Type){first:A,second:B}
             enum Flag { No, Yes }
+            impl Equal for Flag from fields
             fn flip(comptime A:Type,comptime B:Type,p:Pair(A,B))->Pair(B,A){
                 return Pair(B,A){first:p.second,second:p.first}
             }

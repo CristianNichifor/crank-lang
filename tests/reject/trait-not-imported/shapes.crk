@@ -1,2 +1,2 @@
-pub trait Equal { fn equal(self: ref Self, other: ref Self) -> bool }
+pub trait Same { fn same(self: ref Self, other: ref Self) -> bool }
 pub type Tag { raw: u8 }

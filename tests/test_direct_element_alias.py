@@ -14,6 +14,7 @@ from test_wasm_stable_views import copy_counts
 ELEMENTS = '''
 type Node { left: usize, right: usize }
 type Padded { tag: u8, value: u32 }
+impl Equal for Padded from fields
 fn check(nodes:[]Node,index:usize)->i64 {
     let node=nodes[index]
     if node.left==0 {return 1}

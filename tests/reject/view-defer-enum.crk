@@ -16,3 +16,5 @@ fn work() -> mem.Error!void {
 }
 
 fn main() { work() catch |e| { print("error", e) } print(live_allocations()) }
+impl Equal for Next from fields
+impl Equal for Rec from fields
