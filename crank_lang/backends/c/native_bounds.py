@@ -227,6 +227,23 @@ class NativeBoundsFacts:
             self.operand_facts = {key: value for key, value in self.operand_facts.items() if key != id(operand)}
         return extra
 
+    def note_loop_end(self, n):
+        """Record the facts at the end of the body of the while `n`."""
+        self.__dict__.setdefault("loop_end_facts", {})[id(n)] = self.proven
+
+    def learn_after_loop(self, n, entry):
+        """Add the facts past the while `n` that held at its entry and at its body's end (see loop_invariant_facts)."""
+        end = self.__dict__.get("loop_end_facts", {}).pop(id(n), None)
+        if end is not None and entry and self.stable_views:
+            self.proven = self.proven | facts_rules.loop_invariant_facts(n, entry, end, self.may_write_index)
+
+    def proven_range(self, base, start, end):
+        """True when facts put `base[start..end]` in range (see bounds_facts.range_proven)."""
+        view = base.attrs.get("binding") if base.kind == "name" else None
+        if view is None or view not in self.stable_views or not self.proven:
+            return False
+        return facts_rules.range_proven(self.proven, view, start, end)
+
     def proven_array_index(self, index, size):
         """True when `index` is below a fixed array's `size` (see bounds_facts.array_index_proven)."""
         return facts_rules.array_index_proven(self.proven, index, size, getattr(self, "address_taken", ()))

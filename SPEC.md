@@ -1256,6 +1256,10 @@ Past `if c { i += k }` with no else, a fact `i + b < s.len` from before it and a
 guard `i + g < s.len` in `c` leave `i + min(b, max(b, g) - k) < s.len`.
 A true `i + k < j` between usize names, where `j + m < s.len` holds, gives
 `i + (k + m + 1) < s.len` (`<=` gives one less); the new fact rests on `i` alone.
+`let j = i` also gives `j <= i`, which lasts while `j` is only lowered and `i` only
+raised by checked steps; with `i <= s.len` it proves `s[j..i]`, so the C emitter drops
+that range check. Past a while loop without break or continue, a fact on its index that held
+at entry and at the end of its body holds (`loop_invariant_facts`), in C as in Direct Wasm.
 The native build also keeps upper bounds over a slice or buffer whose length
 may change, held in a name or in a field of a record name: such a fact ends
 at the first statement that uses the name as anything but the base of an
