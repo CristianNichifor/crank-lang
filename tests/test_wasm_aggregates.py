@@ -153,10 +153,11 @@ class WasmAggregateTests(unittest.TestCase):
         source = '''
         type Empty {}
         type Box { empty: Empty, values: [2][2]i32 }
-        fn bump(value: mut i32) { value += 7 }
-        fn change(value: mut [2]i32) { bump(mut value[1]) }
-        fn empty(value: Empty) -> Empty { return value }
-        fn nothing(value: [0]i32) -> [0]i32 { return value }
+        impl Equal for Empty from fields
+        fn bump(number: mut i32) { number += 7 }
+        fn change(pair: mut [2]i32) { bump(mut pair[1]) }
+        fn empty(nothing_inside: Empty) -> Empty { return nothing_inside }
+        fn nothing(none: [0]i32) -> [0]i32 { return none }
         export extern "C" fn value() -> i32 {
             mut box = Box {empty: Empty {}, values: [2][2]i32 {[2]i32 {1,2}, [2]i32 {3,4}}}
             change(mut box.values[1])
@@ -173,6 +174,9 @@ class WasmAggregateTests(unittest.TestCase):
         type Payload { byte: u8, value: f64 }
         enum Choice { Empty, Number(i32), Data(Payload), Values([2]i32) }
         enum Outer { None, Inner(Choice) }
+        impl Equal for Payload from fields
+        impl Equal for Choice from fields
+        impl Equal for Outer from fields
         fn select(count: mut i32) -> Choice { count += 1 return Choice.Number(count) }
         fn score(choice: Choice) -> i32 {
             match choice {
@@ -249,6 +253,7 @@ class WasmAggregateTests(unittest.TestCase):
     def test_active_enum_nan_payload_is_not_equal(self):
         source = """
         enum Value { Empty, Number(f64) }
+        impl Equal for Value from fields
         export extern "C" fn same(number: f64) -> bool {
             let value = Value.Number(number)
             return value == value

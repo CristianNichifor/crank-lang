@@ -5,6 +5,9 @@ extern "C" type R { z: i8, a: bool, b: [2]bool, c: In, d: [2]In }
 type Own { on: bool, pair: [2]bool }
 enum Flag { Held(bool), None }
 
+impl Equal for Own from fields
+impl Equal for In from fields
+
 fn flip(x: mut bool) { x = x == false }
 fn flip_all(xs: mut [2]bool) { for mut x in xs { x = !x } }
 fn peek(x: ref bool) -> bool { return x == true }
@@ -102,5 +105,3 @@ test "bool fields of a C record" {
     let on = [1]R { make(true) }
     assert_equal(ways(on[0..]), 28671)
 }
-impl Equal for Own from fields
-impl Equal for In from fields

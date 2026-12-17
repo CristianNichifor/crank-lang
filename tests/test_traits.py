@@ -183,7 +183,8 @@ class CrossModuleTraitTests(unittest.TestCase):
         extra = {"shapes.crk": LIB}
         cases = {
             "E204": "module main\nimport shapes.{Hidden}\nfn main() {}\n",
-            "E220": "module main\nimport shapes.{Tag}\ntype Uid { raw: u32 }\n" + ID_IMPL + "fn main() {}\n",
+            "E220": "module main\nimport shapes.{Tag}\ntype Uid { raw: u32 }\n"
+                    "impl Same for Uid { fn same(self: ref Uid, other: ref Uid) -> bool { return true } }\nfn main() {}\n",
             "E221": MAIN + "impl Equal for Uid { fn equal(self: ref Uid, other: ref Tag) -> bool { return true } }\nfn main() {}\n",
             "E222": MAIN + "impl Equal for Uid { }\nfn main() {}\n",
             "E223": MAIN + "fn main() { let a = Uid { raw: 1 }\n print(same(Uid, a, a)) }\n",
