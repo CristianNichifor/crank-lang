@@ -74,6 +74,7 @@ Decisions and proposals. A design can be ahead of the implementation.
 - [Design order, interface locks and diagnostic registry](design/design-order.md)
 - [Distinct types: zero-cost nominal wrappers (design)](design/distinct-types-design.md)
 - [Enforced permissions (design)](design/enforced-effects-design.md)
+- [Final syntax: one readable form for Crank 1.0 (proposal)](design/final-syntax.md)
 - [Generics design: inference, integer parameters, dyn, closures, code size](design/generics-design.md)
 - [Handles, boxes and stored views: design](design/handles-design.md)
 - [Interop design, phase 5: full C interop and library packages at zero overhead](design/interop-design.md)
