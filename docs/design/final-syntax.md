@@ -104,7 +104,7 @@ impl Shape for Square {
 }
 
 type Point { x: i32, y: i32 }
-impl Equal for Point from fields          // (not built) field by field
+impl Equal for Point from fields          // field by field
 impl Hash for Point from fields       // (not built)
 
 fn log_line(out: ref dynamic Writer, line: []u8) -> io.Error!void {   // (not built)
@@ -313,7 +313,7 @@ does not change; only library and builtin names do.
 | `mem`, `fs`, `ptr`, `Ptr`, `CFn`, `dir`, `stdio` | keep | short, learned, no collision | no |
 | `len`, `os.args`, `os.env`, `sqrt`, `mul_wide`, `add_carry` | keep | short, universal | no |
 | `->`, `fn [copy x](y)`, `'0'` literals, `"..."` as `[]u8` | keep | approved 2026-12-12 | no |
-| `keeps cb`, `impl X for T from fields` (design) | keep | read test 2/2 and 4/4 | not built |
+| `keeps cb`, `impl X for T from fields` (design) | keep | read test 2/2 and 4/4 | `from fields` built for `Equal` |
 
 ## 4. Decisions
 

@@ -78,3 +78,7 @@ test "discarded payloads and nested inactive unions clean and compare" {
     inactive_nested_equality() catch assert(false)
     assert(live_allocations() == 0)
 }
+impl Equal for Nested from fields
+impl Equal for Choice from fields
+impl Equal for Singleton from fields
+impl Equal for Toggle from fields

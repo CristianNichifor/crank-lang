@@ -61,6 +61,14 @@ def parse_impl(parser, token):
     trait = trait_path(parser)
     parser.expect("for")
     self_type = parser.typ()
+    if parser.t.text == "from":
+        # impl Equal for Point from fields: the compiler writes the body; from and fields are contextual.
+        parser.take()
+        if parser.t.text != "fields":
+            raise Fault("E220", "Malformed impl declaration: expected from fields", parser.t)
+        parser.take(); parser.accept(";")
+        return Node("impl", token, trait, [], {"self_type": self_type, "generics": generics, "bounds": bounds,
+                                               "from_fields": True})
     if parser.accept("where"):
         parse_bound(parser, bounds)
         while parser.accept(","): parse_bound(parser, bounds)
@@ -194,6 +202,91 @@ def _marker(impl, head):
     return m
 
 
+DERIVABLE = {"Equal"}
+
+
+def _lacks_equal(ty, decls, equal_types):
+    """The named type inside ty that is declared here without an Equal impl, or None."""
+    while ty is not None and ty.elem is not None and ty.name in {"array", "slice", "buffer"}: ty = ty.elem
+    if ty is None or ty.name not in decls or ty.name in equal_types: return None
+    return ty.name
+
+
+def _equal_body(decl, head, decls, equal_types, report, written=frozenset()):
+    """The text of equal() for a record or enum, or None after reporting E237."""
+    name = str(head)
+    def field_check(owner, field):
+        missing = _lacks_equal(field.attrs["type"], decls, equal_types)
+        if missing is not None:
+            report("E237", f"Field {field.value} of {owner} has type {missing}, which does not implement Equal; "
+                           f"add impl Equal for {missing} from fields, or write equal() by hand", field.token)
+            return False
+        return True
+    if decl.kind == "type":
+        fields = decl.children
+        if not all([field_check(name, f) for f in fields]): return None
+        compared = " and ".join(f"self.{f.value} == other.{f.value}" for f in fields) or "true"
+        return f"return {compared}"
+    arms, ok, custom = [], True, False
+    for v in decl.children:
+        payload, tag = v.attrs["type"], f"{name}.{v.value}"
+        types = [f.attrs["type"] for f in decls[payload.name].children] if "named_fields" in v.attrs else [payload]
+        custom = custom or any(_lacks_equal(t, decls, equal_types - written) is not None for t in types)
+        if payload == VOID:
+            left, right, compared = tag, tag, "true"
+        elif "named_fields" in v.attrs:
+            fields = decls[payload.name].children
+            ok = all([field_check(f"{name}.{v.value}", f) for f in fields]) and ok
+            left = tag + " { " + ", ".join(f"{f.value}: left_{f.value}" for f in fields) + " }"
+            right = tag + " { " + ", ".join(f"{f.value}: right_{f.value}" for f in fields) + " }"
+            compared = " and ".join(f"left_{f.value} == right_{f.value}" for f in fields)
+        else:
+            missing = _lacks_equal(payload, decls, equal_types)
+            if missing is not None:
+                report("E237", f"Variant {v.value} of {name} carries {missing}, which does not implement Equal; "
+                               f"add impl Equal for {missing} from fields, or write equal() by hand", v.token)
+                ok = False
+            left, right, compared = f"{tag}(left)", f"{tag}(right)", "left == right"
+        other = f"{right} {{ return {compared} }}" + (" _ { return false }" if len(decl.children) > 1 else "")
+        arms.append(f"{left} {{ match other {{ {other} }} }}")
+    if not ok: return None
+    # No payload has a written equal(): the variant-then-payload walk is the built-in ==.
+    if not custom: return "return self == other"
+    return f"match self {{ {' '.join(arms)} }}"
+
+
+def _from_fields(n, decls, equal_types, report, written=frozenset()):
+    """Give an impl written from fields its generated methods; False after a diagnostic."""
+    from crank_lang.frontend.frontend import Parser
+    trait, head = n.value.rsplit(".", 1)[-1], n.attrs["self_type"]
+    if trait not in DERIVABLE:
+        report("E220", f"Only {', '.join(sorted(DERIVABLE))} can be implemented from fields", n.token); return False
+    decl = decls.get(head.name)
+    if n.attrs["generics"] or decl is None or head != Ty(head.name) or decl.attrs.get("type_params"):
+        report("E220", f"impl {n.value} for {head} from fields needs a non-generic record or enum declared in this module",
+               n.token); return False
+    body = _equal_body(decl, head, decls, equal_types, report, written)
+    if body is None: return False
+    text = f"fn equal(self: ref {head}, other: ref {head}) -> bool {{ {body} }}"
+    method = Parser(text, internal=True).program().children[0]
+    _retarget(method, n.token)
+    method.attrs["from_fields"] = True
+    n.children = [method]
+    return True
+
+
+def _retarget(root, token):
+    """Point every generated node at the impl line: offsets into the generated text mean nothing here."""
+    stack = [root]
+    while stack:
+        v = stack.pop()
+        if isinstance(v, Node):
+            v.token = token
+            stack.extend(v.children); stack.extend(v.attrs.values())
+        elif isinstance(v, (list, tuple)): stack.extend(v)
+        elif isinstance(v, dict): stack.extend(v.values())
+
+
 def expand(nodes, diagnostics, attrs):
     """Check one module's traits and impls and replace them with functions.
 
@@ -213,6 +306,11 @@ def expand(nodes, diagnostics, attrs):
         if n.value in n.attrs["supers"]: report("E230", f"Trait {n.value} is its own supertrait", n.token)
         traits[n.value] = n
     out, implemented = [], set()
+    decls = {n.value: n for n in nodes if n.kind in {"type", "enum"}}
+    equal_types = {n.attrs["self_type"].name for n in nodes
+                   if n.kind == "impl" and n.value.rsplit(".", 1)[-1] == "Equal"}
+    written = {n.attrs["self_type"].name for n in nodes
+               if n.kind == "impl" and n.value.rsplit(".", 1)[-1] == "Equal" and not n.attrs.get("from_fields")}
     for n in nodes:
         if n.kind == "trait":
             # One generic dispatcher per method types calls on a bounded
@@ -237,6 +335,7 @@ def expand(nodes, diagnostics, attrs):
                     report("E220", f"Bound on {name}, which is not a compile-time type parameter", n.token)
         if n.kind != "impl":
             out.append(n); continue
+        if n.attrs.get("from_fields") and not _from_fields(n, decls, equal_types, report, written): continue
         trait, self_type = traits.get(n.value), n.attrs["self_type"]
         generics = [g.text for g in n.attrs["generics"]]
         if generics:

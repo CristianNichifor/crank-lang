@@ -1,0 +1,5 @@
+// expect: E237
+type Inner { n: i32 }
+enum Slot { Free, Held(Inner) }
+impl Equal for Slot from fields
+fn main() {}

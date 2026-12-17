@@ -90,3 +90,6 @@ test "enum payloads, views and empty values" {
     assert(empty_values())
 }
 test "recursive aggregate returns restore the stack" { assert_equal(repeated(100), 2900) }
+impl Equal for Choice from fields
+impl Equal for Item from fields
+impl Equal for Empty from fields

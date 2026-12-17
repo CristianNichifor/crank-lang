@@ -452,6 +452,7 @@ NICHE_EQUAL = '''
 import "base:mem"
 pub error Error { include mem.Error, include mem.SlabError }
 enum Link { None, Some(Id(u32)) }
+impl Equal for Link from fields
 fn run()->Error!usize {
     mut heap = system_allocator()
     mut s=try slab_reserve(u32,mut heap,2)
