@@ -15,7 +15,7 @@ section "What to refuse"). Rules that hold for every item below:
   standard library on `base:`; `vendor:` holds audited, content-pinned C
   or Wasm wrappers, none written before they are needed.
 - **Surface.** File = module, private by default, `pub` to export;
-  qualified imports and calls only (`Eq.eq(a, b)`, never `a.eq(b)`); one
+  qualified imports and calls only (`Equal.equal(a, b)`, never `a.equal(b)`); one
   trait method rather than per-type names; explicit allocators and
   capability tokens; no value `if`/`match`.
 - **Shipping.** Each feature lands with a benchmark program under the
@@ -29,112 +29,128 @@ section "What to refuse"). Rules that hold for every item below:
 
 ## 1. Field-wise impls (`derive`) for static traits
 
-**Problem.** Records used as map keys, sort keys or log lines need `Eq`,
-`Hash`, `Ord` and a printable form. Writing each impl by hand is
-mechanical, easy to get wrong when a field is added, and the field-order
-choice is invisible in review. SPEC.md lists `= derive` as not provided.
+**Problem.** Map keys, sort keys and log lines need equality, hashing,
+ordering and a printable form; hand-written impls drift when a field is
+added. SPEC.md lists `= derive` as not provided.
 
-**Proposal.** A closed, compiler-known list of derivable traits, written on
-the impl, not on the type (no attributes exist):
+**Proposal.** A closed list of derivable traits, written on the impl:
 
 | Spelling | Read aloud: what a newcomer thinks |
 |---|---|
-| `impl Eq for Point = derive` | "Eq equals derive?" jargon, looks like assignment |
-| `derive Eq for Point` | "derive" is a Rust term; a second way to start an impl |
-| **`impl Eq for Point from fields`** | "implement Eq for Point from its fields": says how |
+| `impl Equal for Point = derive` | "Equal equals derive?" jargon, looks like assignment |
+| `derive Equal for Point` | "derive" is a Rust term; a second way to start an impl |
+| **`impl Equal for Point from fields`** | "implement Equal for Point from its fields": says how |
 
-Chosen: `impl Eq for Point from fields`, one impl per line. It stays an
-`impl` (same grep, same coherence rules) and `from fields` names the rule
-the body follows. `from` is contextual after an impl head, not a keyword.
+Chosen: `impl Equal for Point from fields`, one impl per line: still an
+`impl` (same grep, coherence rules); `from` is contextual, not a keyword.
 
-- **Derivable set (closed):** `Eq` (field-wise, declaration order),
-  `Hash` (feeds each field in declaration order to the hasher of
-  docs/design/keyed-hash.md), `Ord` (lexicographic in declaration order;
-  requires `Eq`, E229 as today), `Debug` (from
-  docs/design/text-format-design.md 4.3; field names and values, no
-  allocation). `Display` is **not** derivable: it is stable program output
-  and must be written by a person. Enums derive by tag first, then payload.
-- **Not a macro.** The compiler synthesises the impl body as ordinary IR
-  from the type's field list; nothing user-written runs at compile time and
-  no syntax is generated. The derived impl is checked like a written one
-  (each field's type must implement the trait, E223 naming the field), so
-  errors appear at the impl line. Compiled module interfaces record "derived"
-  plus the field list hash, so an interface change is visible.
-- **Coherence unchanged.** `from fields` is an impl, so E226/E227 apply: only
-  the type's module or the trait's module may write it.
-- **Interaction with built-in `==`.** Today `==` on records is structural
-  and built in. Recommendation: keep `==` as the built-in for types without
-  an `Eq` impl, and make `==` call `Eq.eq` when one exists, so a derived
-  impl and `==` are the same function (one rule, no second equality).
-- **Placement.** `Eq`, `Hash` and `Ord` (moved from `core:sort`) in
-  `base:`, as they need no OS; `Debug` in `core:format`.
+**Trait names in full words (owner: "What is Eq?").** `Eq` becomes
+`Equal` (`Equal.equal(a, b)`), `Ord` becomes `Order` (`Order.less(a, b)`,
+today `Ord` in core/sort.crk), `Hash` stays (already a word; `Hashable`
+read no better), `Debug` becomes `Describe`. `Iter`/`IterMut`
+(base/iter.crk) follow the same rule; candidate `Iterate`/`IterateMut`,
+read-tested before the rename. No compatibility before 1.0: old names deleted.
 
-**Cost.** Zero when unused: no derive, no code. A derived `Eq` must emit
-the same instructions as the hand-written one; the benchmark is a map keyed
-by a three-field record, gated against its hand-written twin (equal counts
-on all backends).
+- **Derivable set (closed), all in declaration order:** `Equal`, `Hash`
+  (hasher of docs/design/keyed-hash.md), `Order` (lexicographic; requires
+  `Equal`, E229), `Describe` (docs/design/text-format-design.md 4.3).
+  `Display` is **not** derivable: it is stable output a person writes. Enums derive by tag first, then payload.
+- **Not a macro.** The compiler builds the body as ordinary IR from the
+  field list; nothing user-written runs at compile time. It is checked like
+  a written impl (E223 names the field lacking the trait). Compiled module
+  interfaces record "derived" plus the field list hash.
+- **Coherence unchanged.** It is an impl, so E226/E227 apply.
+- **One equality rule.** `==` on a record or enum compiles only when the
+  type implements `Equal` (written or `from fields`), and `a == b` always
+  means `Equal.equal(a, b)`; `!=` is its negation. The built-in structural
+  `==` on records is deleted (no compatibility before 1.0): each record
+  compared today gains one `impl Equal for T from fields` line, and a
+  missing impl is a compile error naming the type. Scalars, slices of
+  scalars and text keep their built-in `==`. This gives `from fields` its
+  first users (map keys, sorting, every existing record comparison).
+- **Placement.** `Equal`, `Hash`, `Order` (from `core:sort`) in `base:`;
+  `Describe` in `core:format`.
 
-**Why not comptime reflection instead.** A comptime `fields(T)` loop would
-let users write their own derives (Zig's way), which is the "types computed
-by running code" path the direction refuses. A closed list is smaller,
-gives better errors and keeps interfaces simple. It can open later without
-breaking anything written against the closed list.
+**Cost.** Zero when unused. A derived `Equal` emits the same instructions
+as a hand-written one and today's structural `==`; benchmark: a map keyed
+by a three-field record against its hand-written twin, equal counts.
+
+**Why not comptime reflection.** A `fields(T)` loop (Zig's way) is the
+"types computed by running code" path the direction refuses; a closed list
+gives better errors and can open later without breaking anything.
 
 **Open questions for the owner.**
-1. Closed list `Eq, Hash, Ord, Debug`? *Recommended: yes; `Default` added
-   only when a program needs it.*
-2. `==` dispatches to `Eq.eq` when an impl exists? *Recommended: yes.*
+1. Closed list `Equal, Hash, Order, Describe`? *Recommended: yes; `Default`
+   added only when a program needs it.*
+2. `Describe` or keep `Debug`? Readers named neither's purpose (read test).
+   *Recommended: `Describe`, the word for what it does.*
 3. Field order fixed to declaration order, no per-field skip attribute?
    *Recommended: yes; a field that must be skipped means a hand-written impl.*
 
-## 2. `any`: runtime trait views (`dyn` in G3)
+### Read test (2026-12-17)
+
+One fresh Haiku and one Sonnet reader per snippet, no Crank context, asked
+"what does it do?"; intended meanings written first. Correct readings:
+
+| Item | Candidates (correct) |
+|---|---|
+| derive | `from fields` 4/4, `= derive` 2/2, `derive Eq for` 2/2 |
+| view type | `ref dyn W` 2/2, `ref any W` 0/2 (2 partly), `ref impl W` 0/2 (read as static) |
+| view creation | `dyn(W, ref f)` 2/2, `any(W, ref f)` 2/2, `impl(W, ref f)` 1/2 |
+| C keeps pointer | `keeps cb` 2/2, `retained CFn` 2/2 |
+| trait names | `Eq`/`Equal`/`Equality`, `Ord`/`Order`, `Hash`/`Hashable` all 2/2; `Debug`/`Describe` 0/2 |
+
+No reader took `any` as an untyped top type, but in a type it was read as
+"any type implementing Writer" without the run-time choice. **The evidence
+favours `dyn` over `any`, so section 2 keeps G3's `dyn`.** Derive and
+`keeps` tie, so the choices stand. Names tie for these Rust-trained
+readers; full words follow the owner's newcomer test, not this evidence.
+Readers are models that know Rust, so this measures agents, not people.
+
+## 2. `dyn`: runtime trait views (G3)
 
 **State.** generics-design G3 already fixes the cost of a runtime trait
 view: two words, one lean read-only vtable per (trait, type) pair actually
 coerced, one load plus one indirect call per call, no downcast, owning form
 deferred. None of it is built.
 
-**Spelling (amends G3's `dyn`; Readability rule).**
+**Spelling (G3's `dyn` kept; read test above).**
 
 | Type / creation | Read aloud: what a newcomer thinks |
 |---|---|
-| `ref dyn Writer`, `dyn(Writer, ref f)` | "dyn"? dynamite, dynamic what? needs Rust |
+| **`ref dyn Writer`, `dyn(Writer, ref f)`** | "dynamic Writer": both readers named run-time dispatch |
 | `ref impl Writer` | "some fixed impl": wrong, reads as static |
-| **`ref any Writer`, `any(Writer, ref f)`** | "a reference to any Writer": chosen at run time |
+| `ref any Writer`, `any(Writer, ref f)` | "any type implementing Writer": run time not seen |
 
-Chosen: `ref any Writer` / `mut any Writer`, made only by
-`any(Writer, ref f)` (`mut f` for the writable view), owning form
-`try any_in(Writer, mut alloc, move v)`. `any` reads as Swift's
-existential and is not yet a word in Crank. Calls stay qualified:
-`Writer.write(out, bytes)` for either a `ref File` or a `ref any Writer`.
+Chosen: `ref dyn Writer` / `mut dyn Writer`, made only by
+`dyn(Writer, ref f)` (`mut f` for the writable view), owning form
+`try dyn_in(Writer, mut alloc, move v)`. Calls stay qualified:
+`Writer.write(out, bytes)` for either a `ref File` or a `ref dyn Writer`.
 
-**Is it needed?** Compare the three ways to call "some code chosen at run
-time":
+**Is it needed?** Ways to call code chosen at run time:
 
 | Form | Data address | Per call | Per value | When it fits |
 |---|---|---|---|---|
 | `fn` value | none | indirect call | 1 word | stateless strategy |
 | record of `fn` fields + state (G3.7) | typed, known | indirect call | 1 word per method + state | one state type, few methods |
-| `ref any Trait` | erased | load + indirect call | 2 words; table shared | many types behind one trait |
+| `ref dyn Trait` | erased | load + indirect call | 2 words; table shared | many types behind one trait |
 | generic `T: Trait` | typed | direct, inlinable | none | type known at the call site |
 
-The record-of-closures form cannot hold "any type implementing `Writer`"
-without an erased data address, which safe code cannot form (G3.7). The
-cases that need that are heterogeneous lists (plugins, a `Writer` chosen
-from configuration, compiler passes in a self-hosted Crank), and code-size
-limits where specialising every caller is too much.
+A record of closures cannot hold "any type implementing `Writer`" without
+an erased data address, which safe code cannot form (G3.7). Needed for
+heterogeneous lists (plugins, configured sinks, compiler passes) and code size.
 
-**Recommendation.** Build `ref any` / `mut any` with G3's costs, as one
+**Recommendation.** Build `ref dyn` / `mut dyn` with G3's costs, as one
 slice, but only after a first real user exists in `core:` (candidate:
 `core:format` `Writer` sinks, or `core:io` streams), and keep owning
-`any_in` deferred. Generics stay the default; `any` must be written in a
-type to exist. Benchmark: 1M calls through `ref any` against the same loop
-with a `fn` field, counts gated; a program without `any` byte-identical.
+`dyn_in` deferred. Generics stay the default; `dyn` must be written in a
+type to exist. Benchmark: 1M calls through `ref dyn` against the same loop
+with a `fn` field, counts gated; a program without `dyn` byte-identical.
 
 **Open questions.**
-1. Gate `any` on a first `core:` user rather than build it now?
+1. Gate `dyn` on a first `core:` user rather than build it now?
    *Recommended: yes; the user decides the first object-safe trait.*
-2. Upcast `ref any Sub` to `ref any Super`? *Recommended: not in slice 1
+2. Upcast `ref dyn Sub` to `ref dyn Super`? *Recommended: not in slice 1
    (generics-design open question 4).*
 
 ## 3. Aliasing and provenance rules for `unsafe`
@@ -182,7 +198,7 @@ No user-written `noalias`.
 2. Let a `vendor:` extern declare that C keeps a pointer, rather than say
    it in prose? Candidates: `#[retains(cb)]` (an attribute; Crank has
    none), `cb: retained CFn(...)` (reads as a type), **`... keeps cb`**
-   after the signature ("C keeps cb"). *Recommended: `keeps cb`, when the
+   after the signature ("C keeps cb"); both words read correctly in the read test. *Recommended: `keeps cb`, when the
    first `vendor:` binding needs it.*
 
 ## 4. Parallel tasks on Wasm
@@ -194,12 +210,10 @@ threads"). The Clang Wasm design for threads exists (shared memory,
 per-thread shadow stack, allocator lock, host "start worker" import in the
 wasi-threads shape); Direct Wasm needs atomic opcodes and a locked free list.
 
-**Outside status (to verify before building).** The Wasm threads proposal
-(shared memory, atomics) is shipped in browsers behind cross-origin
-isolation and in Wasmtime; wasi-threads is a legacy proposal that the WASI
-group has said will be replaced by a component-model threading design
-(shared-everything threads), not yet stable. Building on wasi-threads now
-risks a host contract that changes.
+**Outside status (to verify before building).** Wasm threads (shared
+memory, atomics) ship in browsers behind cross-origin isolation and in
+Wasmtime; wasi-threads is legacy, to be replaced by component-model
+shared-everything threads, not yet stable, so its host contract may change.
 
 **Recommendation.** Keep Wasm sequential for now. Programs stay portable
 because parallelism is chosen explicitly (`task.parallel(host)` needs the
@@ -217,7 +231,8 @@ each with differential tests against native `--threads` results.
 
 ## Order
 
-1. `from fields` impls (Eq, Hash, Ord, Debug): needed by `core:` maps and sorting.
+1. Full-word trait names, then `from fields` impls (Equal, Hash, Order, Describe)
+   with the one `==` rule: needed by `core:` maps and sorting.
 2. Unsafe contract P1-P5 into SPEC.md: text and fixtures, no codegen change.
-3. `ref any`, once a `core:` user is chosen.
+3. `ref dyn`, once a `core:` user is chosen.
 4. Wasm threads: parked behind the conditions of section 4.
