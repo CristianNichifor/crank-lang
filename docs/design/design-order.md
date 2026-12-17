@@ -247,6 +247,7 @@ Python source has no row here and falls in no "Assigned" cell above.
 | E234 | closure or function argument does not match the parameter's function type |
 | E235 | duplicate capture, or a capture that is not a local of the enclosing function |
 | E236 | name internal to the closure lowering used in source |
+| E237 | `impl task.Givable` or `impl task.Shareable` outside a module that ships with the compiler: both are derived from the fields |
 | E246 | `slab_reserve` element type not copyable |
 | E247 | slab operation applied to a value that is not a `Slab` (or a `Buffer` where required) |
 | E248 | `id_index` applied to a value that is not an `Id` |

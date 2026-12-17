@@ -1,0 +1,8 @@
+// expect: E237
+// task.Givable is derived from the fields; a program does not implement it.
+import "base:c"
+import "base:task"
+
+type Handle { p: Ptr(u8) }
+impl task.Givable for Handle {}
+fn main() { print(1) }

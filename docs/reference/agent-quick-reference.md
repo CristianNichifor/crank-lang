@@ -214,7 +214,8 @@ test "structured tasks" { assert_equal(try total(), 10) }
 build with `--threads N`. What a spawn passes must be `task.Givable` (no C pointer
 or `CFn` in any field, E304); what two tasks hold by `ref` at once must be
 `task.Shareable` (no host token with a position, E172). The compiler derives both
-from the fields; you never write `impl` for them.
+from the fields; you never write `impl` for them (E237). After
+`import "base:task"` they are bounds: `where T: task.Givable`.
 
 ## Tests and traps
 

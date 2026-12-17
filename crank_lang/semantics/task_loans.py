@@ -23,8 +23,9 @@ def spelled(ty):
 
 class TaskTypes:
     """Which types hold something that two tasks cannot share."""
-    def __init__(self, records, environments):
+    def __init__(self, records, environments, givable=()):
         self.records = records
+        self.givable = frozenset(givable)  # records a shipped module declares task.Givable: holds stops at them
         self.environments = environments  # a closure signature -> the types its closures capture
         self.known = {}
 
@@ -39,10 +40,15 @@ class TaskTypes:
             seen.add(held)
             if wanted(self, held): found = held
             pending += [held.elem, *(part for part in held.args if isinstance(part, Ty))]
+            if wanted is TaskTypes.pointer and self.declared_givable(held): continue
             if held.name in self.records: pending += [field.attrs.get("type") for field in self.records[held.name].children]
             pending += [Ty(name) for name in self.environments.get(held.name, ())]
         self.known[key] = found
         return found
+
+    def declared_givable(self, ty):
+        record = self.records.get(ty.name)
+        return ty.name in self.givable or record is not None and bool(record.attrs.get("givable"))
 
     def pointer(self, ty):
         return is_c_pointer(ty) or is_c_function(ty)
@@ -82,12 +88,14 @@ def not_givable(types, ty, found):
 
 
 def mark_shareable(checker, records):
-    """Mark the host tokens whose module says that tasks may share them: impl Shareable in core/host.crk."""
-    from crank_lang.frontend.traits import impl_self_type, source_name
+    """Mark the types a shipped module declares task.Shareable (host tokens, core/host.crk) or task.Givable."""
+    from crank_lang.frontend.traits import impl_self_type, task_property
     for fn in getattr(checker, "trait_methods", {}).get("", []):
         trait, head = fn.attrs["trait_impl"][0], impl_self_type(fn)
-        if source_name(trait) == "Shareable" and head.name in records and records[head.name].attrs.get("capability"):
+        property = task_property(checker, trait)
+        if property == "Shareable" and head.name in records and records[head.name].attrs.get("capability"):
             records[head.name].attrs["shareable"] = True
+        if property == "Givable" and head.name in records: records[head.name].attrs["givable"] = True
 
 
 def spawned_calls(roots):
@@ -198,15 +206,15 @@ def lend(origins, node, function, arguments, roots):
         actual = argument
         while actual.kind == "prefix" and actual.value in {"mut", "ref", "move"}: actual = actual.children[0]
         if CONTEXT in reached:
-            raise Fault("E304", "A context value cannot be lent to a task", argument.token, "Copy it to a local with let and pass that.")
+            raise Fault("E304", "A context value is not task.Givable: it belongs to the code that set it", argument.token, "Copy it to a local with let and pass that.")
         if UNSAFE_BLOCK in reached:
-            raise Fault("E304", "A slice from c.slice_from cannot be passed to a task: nothing says what other code does with that memory",
+            raise Fault("E304", "A slice from c.slice_from is not task.Givable: nothing says what other code does with that memory",
                         argument.token, "Copy the data into a Buffer and pass that.")
         place, owner = place_of(origins, actual), origins.place_identity(actual)
         held = {root for root in reached if root >= 0}
         if by_address and owner is not None: held.add(owner)
         if not held and STATIC not in reached and (ty.name == "slice" or origins.view_value(ty) or by_address and origins.keeps_storage(actual)):
-            raise Fault("E304", "This value ends with the statement, before the task does", argument.token,
+            raise Fault("E304", "This value is not task.Givable: it ends with the statement, before the task does", argument.token,
                         "Bind it with let first and pass the local.")
         exclusive = (lent or origins.writes_through(ty)
                      or origins.task_types.holds(ty, TaskTypes.host_token) is not None)

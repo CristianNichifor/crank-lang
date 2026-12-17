@@ -292,6 +292,22 @@ def expand(nodes, diagnostics, attrs):
     return out
 
 
+def refuse_task_property_impls(checker):
+    """E237 for an impl of task.Givable or task.Shareable outside the modules that ship with the
+    compiler: the compiler derives both from the fields, and only a shipped module that wraps a
+    C pointer may promise more (T-5 of docs/design/threads-and-task-io.md)."""
+    from pathlib import Path
+    from crank_lang.frontend.modules import in_bundled_folder
+    for fns in checker.trait_methods.values():
+        for fn in fns:
+            property = task_property(checker, fn.attrs["trait_impl"][0])
+            if property is None or (fn.token.file and in_bundled_folder(Path(fn.token.file).resolve())): continue
+            checker.diagnostics.append(Diagnostic(
+                "E237", f"task.{property} is derived by the compiler from the fields of {show(checker, impl_self_type(fn))}; "
+                "a program does not implement it", fn.token,
+                "Remove the impl. A type that holds a C pointer cannot cross into a task; copy the data into a Buffer."))
+
+
 def index(checker):
     """Impl and dispatcher tables, built once module resolution is done."""
     methods, dispatch, heads = {}, {}, {}
@@ -311,6 +327,7 @@ def index(checker):
         tag = fn.attrs.get("trait_dispatch")
         if tag: dispatch[tag] = fn
     checker.trait_methods, checker.trait_dispatch = methods, dispatch
+    refuse_task_property_impls(checker)
     if "cleanup" in methods:
         # A Cleanup type owns even with no owning field, and every ownership question
         # the body checker asks (copy, replace, capture, element kind) needs to know.
@@ -388,10 +405,53 @@ def bind_associated(checker, fn, param, ty, mapping, site):
             mapping[name] = checker.substitute(returned, bindings)
 
 
+TASK_PROPERTIES = ("Givable", "Shareable")
+
+
+def task_property(checker, trait):
+    """"Givable" or "Shareable" when trait is that property of base:task, found by the module
+    that declares it and never by spelling alone; else None."""
+    fn = getattr(checker, "trait_dispatch", {}).get((trait, ""))
+    if fn is None or fn.attrs.get("trait_module") != "base.task": return None
+    name = source_name(trait)
+    return name if name in TASK_PROPERTIES else None
+
+
+def task_property_holds(checker, property, ty):
+    return task_property_breaker(checker, property, ty) is None
+
+
+def task_property_breaker(checker, property, ty):
+    """The compiler derives task.Givable and task.Shareable from the fields of a type
+    (T-5 of docs/design/threads-and-task-io.md); an impl in a shipped module only adds to them.
+    None when ty has the property, else the message that names the field that breaks it."""
+    from crank_lang.semantics.task_loans import not_givable, spelled
+    from crank_lang.semantics.task_loans import TaskTypes
+    declared = {name: {impl_self_type(fn).name for fns in checker.trait_methods.values() for fn in fns
+                       if task_property(checker, fn.attrs["trait_impl"][0]) == name} for name in TASK_PROPERTIES}
+    records = {name: node for name, node in checker.records.items() if getattr(node, "kind", None) in {"type", "enum"}}
+    types = TaskTypes(records, {}, givable=declared["Givable"])
+    pointer = types.holds(ty, TaskTypes.pointer)
+    if pointer is not None: return not_givable(types, ty, pointer)
+    if property == "Givable": return None
+    def position(types, held):
+        record = types.records.get(held.name)
+        return (record is not None and bool(record.attrs.get("capability")) and held.name not in declared["Shareable"]
+                and any(field.attrs.get("private") for field in record.children))
+    token = types.holds(ty, position)
+    if token is None: return None
+    if token == ty: return f"{spelled(ty)} is not task.Shareable: it has a position"
+    path = types.field_path(ty, token)
+    return (f"{spelled(ty)} is not task.Shareable: " + (f"field {'.'.join(path)} is " if path else "it holds ")
+            + f"{spelled(token)}, which has a position")
+
+
 def implements(checker, trait, ty):
     """True when ty has an impl of trait and of its supertraits whose own bounds hold for ty's arguments."""
     if ty.name in getattr(checker, "generics", ()):
         return trait in bound_traits(checker, ty.name)
+    property = task_property(checker, trait)
+    if property is not None: return task_property_holds(checker, property, ty)
     return all(_has_impl(checker, each, ty) for each in implied(checker, [trait]))
 
 
@@ -423,7 +483,9 @@ def check_bound(checker, fn, param, ty, site):
     """A call proves every bound of the callee for its type argument."""
     for trait in fn.attrs.get("bounds", {}).get(param.value, []):
         if not implements(checker, trait, ty):
-            checker.fail("E223", f"{show(checker, ty)} does not implement {source_name(trait)}", site)
+            property = task_property(checker, trait)
+            checker.fail("E223", task_property_breaker(checker, property, ty) if property else
+                         f"{show(checker, ty)} does not implement {source_name(trait)}", site)
 
 
 def _type_node(ty, token, site):

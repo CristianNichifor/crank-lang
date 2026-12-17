@@ -716,6 +716,34 @@ class TaskPropertyTest(unittest.TestCase):
                 done = uni("check", reject / f"{name}.crk", check=False)
                 self.assertIn(message, done.stdout + done.stderr)
 
+    def test_bounds_and_hand_written_impls(self):
+        done = uni("test", ROOT / "tests" / "pass" / "task-property-bounds.crk", "--backend", "all")
+        self.assertEqual(done.stdout.count("1/1 tests passed"), 4, done.stdout)
+        reject = ROOT / "tests" / "reject"
+        expected = {"task-givable-bound": "E223]: Handle is not task.Givable: field p is a C pointer",
+                    "task-shareable-bound": "E223]: Log is not task.Shareable: field out is Stream, which has a position",
+                    "task-givable-hand-written": "E237]: task.Givable is derived by the compiler from the fields of Handle",
+                    "spawn-context-lent": "E304]: A context value is not task.Givable",
+                    "spawn-view-of-temporary": "E304]: This value is not task.Givable",
+                    "spawn-c-slice": "E304]: A slice from c.slice_from is not task.Givable"}
+        for name, message in expected.items():
+            with self.subTest(name):
+                done = uni("check", reject / f"{name}.crk", check=False)
+                self.assertIn(message, done.stdout + done.stderr)
+
+    def test_shipped_givable_impl_stops_the_pointer_search(self):
+        from crank_lang.frontend.c_interop import NON_NULL_POINTER_TYPES
+        from crank_lang.frontend.frontend import Node, Ty
+        from crank_lang.semantics.task_loans import TaskTypes
+        pointer = Ty(sorted(NON_NULL_POINTER_TYPES)[0], args=(Ty("u8"),))
+        field = Node("field", None, "p", [], {"type": pointer})
+        records = {"Handle": Node("type", None, "Handle", [field], {}), "Outer": Node("type", None, "Outer", [
+            Node("field", None, "inner", [], {"type": Ty("Handle")})], {})}
+        self.assertEqual(TaskTypes(records, {}).holds(Ty("Outer"), TaskTypes.pointer), pointer)
+        self.assertIsNone(TaskTypes(records, {}, givable={"Handle"}).holds(Ty("Outer"), TaskTypes.pointer))
+        records["Handle"].attrs["givable"] = True  # what mark_shareable sets for impl task.Givable in core: or base:
+        self.assertIsNone(TaskTypes(records, {}).holds(Ty("Outer"), TaskTypes.pointer))
+
     def test_host_marks_its_shareable_tokens_in_base_task(self):
         host = (ROOT / "core" / "host.crk").read_text()
         self.assertIn("impl task.Shareable for DirectoryAccess {}", host)

@@ -742,9 +742,14 @@ class ModuleLoader:
                 if "non_null" in source or f"{namespace}.Error" in enums_read:
                     module, symbols, package_only, scope = namespaces[namespace]
                     namespaces[namespace] = module, {**symbols, **self.compiler_enum("c")}, package_only, scope
-            task_enum = "task" not in namespaces and "task" in enums_read
-            if task_enum: namespaces["task"] = "task", self.compiler_enum("task"), frozenset(), ""
-        else: task_enum = False
+            # import "base:task" names task.Givable and task.Shareable; the task forms keep the
+            # compiler-known members of the same namespace (task_forms.py).
+            task_traits = frozenset(namespaces["task"][1]) if namespaces.get("task", ("",))[0] == "base:task" else frozenset()
+            task_enum = ("task" not in namespaces or task_traits) and "task" in enums_read
+            if task_enum:
+                module, symbols, package_only, scope = namespaces.get("task", ("task", {}, frozenset(), ""))
+                namespaces["task"] = module, {**symbols, **self.compiler_enum("task")}, package_only, scope
+        else: task_enum, task_traits = False, frozenset()
         self.scopes[str(path)] = namespaces, imported
         mapping = {**imported, **renamed}
         def qualified(namespace, member, token):
@@ -764,7 +769,7 @@ class ModuleLoader:
         def bind_namespace_members(n):
             """Replace every namespace.member expression by the symbol it names."""
             if (n.kind == "member" and n.children[0].kind == "name" and n.children[0].value in namespaces
-                    and (n.value == "Error" or n.children[0].value != "task" or not task_enum)):
+                    and (n.value == "Error" or n.children[0].value != "task" or not task_enum or n.value in task_traits)):
                 symbol = qualified(n.children[0].value, n.value, n.token)
                 resolved_symbols.add(symbol)
                 n.kind, n.value, n.children = "name", symbol, []

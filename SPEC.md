@@ -3449,6 +3449,14 @@ derives both from the fields; a program does not write `impl` for them:
   while a task holds it is E172, and the message names the field:
   "Log is not task.Shareable, field out is Stream, which has a position".
 
+After `import "base:task"` both are bounds, as in `where T: task.Givable`; the type
+argument meets them by its fields, and one that does not is E223 with the same message.
+The import keeps `task.scope`, `task.join` and the other task forms. An
+`impl task.Givable` or `impl task.Shareable` in a program is E237. Only a module that
+ships with the compiler (`core:`, `base:`, and `vendor:` once it has bindings) may
+write one, for a record that wraps a C pointer it has proved safe, with the reason in a
+comment; the search for a C pointer then stops at that record.
+
 - A `base:atomic` cell is the one type whose `ref` allows a change: every
   operation of `base:atomic` takes `ref AtomicCell(T)`, so any number of tasks and
   the spawner may hold one cell at once, and each access is one atomic
