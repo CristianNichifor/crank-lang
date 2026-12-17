@@ -727,6 +727,11 @@ class ModuleLoader:
             declared = program.attrs.get("traits", {})
             wanted = [name for name in PRELUDE_NAMES if name not in imported and name not in renamed
                       and name not in declared and re.search(rf"\b{name}\b", source)]
+        else:
+            # Core modules see Equal without an import too; Host and stdio stay outside core.
+            declared = program.attrs.get("traits", {})
+            wanted = [] if "Equal" in imported or "Equal" in declared or not re.search(r"\bEqual\b", source) else ["Equal"]
+        if wanted:
             token = program.children[0].token if program.children else None
             for module in dict.fromkeys(PRELUDE_MODULES[name] for name in wanted):
                 prelude = self.resolve_import(path, module)

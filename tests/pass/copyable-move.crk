@@ -47,3 +47,7 @@ test "a complete copyable unit enum can be moved and stays live" {
     let g = move f
     assert(g == f)
 }
+impl Equal for Choice from fields
+impl Equal for Outer from fields
+impl Equal for Inner from fields
+impl Equal for Flag from fields

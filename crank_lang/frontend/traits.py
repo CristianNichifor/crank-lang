@@ -212,7 +212,7 @@ def _lacks_equal(ty, decls, equal_types):
     return ty.name
 
 
-def _equal_body(decl, head, decls, equal_types, report):
+def _equal_body(decl, head, decls, equal_types, report, written=frozenset()):
     """The text of equal() for a record or enum, or None after reporting E237."""
     name = str(head)
     def field_check(owner, field):
@@ -227,9 +227,11 @@ def _equal_body(decl, head, decls, equal_types, report):
         if not all([field_check(name, f) for f in fields]): return None
         compared = " and ".join(f"self.{f.value} == other.{f.value}" for f in fields) or "true"
         return f"return {compared}"
-    arms, ok = [], True
+    arms, ok, custom = [], True, False
     for v in decl.children:
         payload, tag = v.attrs["type"], f"{name}.{v.value}"
+        types = [f.attrs["type"] for f in decls[payload.name].children] if "named_fields" in v.attrs else [payload]
+        custom = custom or any(_lacks_equal(t, decls, equal_types - written) is not None for t in types)
         if payload == VOID:
             left, right, compared = tag, tag, "true"
         elif "named_fields" in v.attrs:
@@ -247,10 +249,13 @@ def _equal_body(decl, head, decls, equal_types, report):
             left, right, compared = f"{tag}(left)", f"{tag}(right)", "left == right"
         other = f"{right} {{ return {compared} }}" + (" _ { return false }" if len(decl.children) > 1 else "")
         arms.append(f"{left} {{ match other {{ {other} }} }}")
-    return f"match self {{ {' '.join(arms)} }}" if ok else None
+    if not ok: return None
+    # No payload has a written equal(): the variant-then-payload walk is the built-in ==.
+    if not custom: return "return self == other"
+    return f"match self {{ {' '.join(arms)} }}"
 
 
-def _from_fields(n, decls, equal_types, report):
+def _from_fields(n, decls, equal_types, report, written=frozenset()):
     """Give an impl written from fields its generated methods; False after a diagnostic."""
     from crank_lang.frontend.frontend import Parser
     trait, head = n.value.rsplit(".", 1)[-1], n.attrs["self_type"]
@@ -260,11 +265,12 @@ def _from_fields(n, decls, equal_types, report):
     if n.attrs["generics"] or decl is None or head != Ty(head.name) or decl.attrs.get("type_params"):
         report("E220", f"impl {n.value} for {head} from fields needs a non-generic record or enum declared in this module",
                n.token); return False
-    body = _equal_body(decl, head, decls, equal_types, report)
+    body = _equal_body(decl, head, decls, equal_types, report, written)
     if body is None: return False
     text = f"fn equal(self: ref {head}, other: ref {head}) -> bool {{ {body} }}"
     method = Parser(text, internal=True).program().children[0]
     _retarget(method, n.token)
+    method.attrs["from_fields"] = True
     n.children = [method]
     return True
 
@@ -303,6 +309,8 @@ def expand(nodes, diagnostics, attrs):
     decls = {n.value: n for n in nodes if n.kind in {"type", "enum"}}
     equal_types = {n.attrs["self_type"].name for n in nodes
                    if n.kind == "impl" and n.value.rsplit(".", 1)[-1] == "Equal"}
+    written = {n.attrs["self_type"].name for n in nodes
+               if n.kind == "impl" and n.value.rsplit(".", 1)[-1] == "Equal" and not n.attrs.get("from_fields")}
     for n in nodes:
         if n.kind == "trait":
             # One generic dispatcher per method types calls on a bounded
@@ -327,7 +335,7 @@ def expand(nodes, diagnostics, attrs):
                     report("E220", f"Bound on {name}, which is not a compile-time type parameter", n.token)
         if n.kind != "impl":
             out.append(n); continue
-        if n.attrs.get("from_fields") and not _from_fields(n, decls, equal_types, report): continue
+        if n.attrs.get("from_fields") and not _from_fields(n, decls, equal_types, report, written): continue
         trait, self_type = traits.get(n.value), n.attrs["self_type"]
         generics = [g.text for g in n.attrs["generics"]]
         if generics:

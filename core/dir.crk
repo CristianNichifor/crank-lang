@@ -450,3 +450,5 @@ fn sift(bytes: []u8, starts: mut []usize, from: usize, end: usize) {
         root = child
     }
 }
+impl Equal for Kind from fields
+impl Equal for Hidden from fields

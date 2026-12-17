@@ -3649,6 +3649,12 @@ A function bounded by `where T: Iterable` may name the trait's associated types 
 `T.Item`; each instance binds them from the impl for its `T`. A name the bounds
 do not declare is E392. See docs/reference/iteration.md.
 
+One equality: `a == b` on a record or enum calls its `Equal` impl and `a != b`
+is the negation; a type without one is E223 (`impl Equal for T from fields`
+fixes it). A derived impl compiles to the built-in structural comparison, so
+its operands need no place. Scalars, text, slices and instances of generic data
+such as `Option(i32)` keep the built-in `==`.
+
 `Equal` (`base:equal`, `trait Equal { fn equal(self: ref Self, other: ref Self) -> bool }`)
 needs no import: like `Host` and `stdio`, every module outside `core` sees it
 unless it declares or imports its own `Equal`.

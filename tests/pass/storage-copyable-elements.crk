@@ -102,3 +102,5 @@ fn main() -> Error!void {
 
 fn succeeded() -> Error!void { }
 test "storage copyable elements main succeeds" { assert(main() == succeeded()) }
+impl Equal for Tone from fields
+impl Equal for Point from fields

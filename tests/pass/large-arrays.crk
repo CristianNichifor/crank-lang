@@ -94,3 +94,4 @@ test "a large array is filled, copied and compared" {
     assert(a != b)
     assert_equal(sum(b), 2049)
 }
+impl Equal for Pixel from fields

@@ -102,3 +102,5 @@ test "bool fields of a C record" {
     let on = [1]R { make(true) }
     assert_equal(ways(on[0..]), 28671)
 }
+impl Equal for Own from fields
+impl Equal for In from fields
