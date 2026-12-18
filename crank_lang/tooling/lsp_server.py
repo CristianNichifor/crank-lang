@@ -27,10 +27,12 @@ default) unless the client offers UTF-32 or UTF-8.
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 import re
 import sys
-from urllib.parse import unquote, urlparse
+from urllib.parse import urlparse
+from urllib.request import url2pathname
 
 from crank_lang.frontend.frontend import Fault
 from crank_lang.frontend.modules import SOURCE_SUFFIX, ModuleLoader, ParseCache
@@ -54,7 +56,15 @@ _SEMANTIC_TOKEN_TYPES = ["function", "variable", "property", "type", "enum", "en
 
 
 def path_from_uri(uri):
-    return str(Path(unquote(urlparse(uri).path)).resolve())
+    parsed = urlparse(uri)
+    path = parsed.path
+    if os.name == "nt":
+        if parsed.netloc and parsed.netloc.lower() != "localhost":
+            path = f"//{parsed.netloc}{path}"
+        else:
+            # Some editors percent-encode the colon of the drive letter.
+            path = re.sub(r"^/([A-Za-z])%3[aA](?=/|$)", r"/\1:", path)
+    return str(Path(url2pathname(path)).resolve())
 
 
 def uri_from_path(path):
@@ -551,10 +561,10 @@ class Server:
                 declarations.setdefault(short_name(node.attrs.get("display_name", node.value)), []).append((file, node))
         for file, source in list(index.sources.items()):
             for listed in _IMPORT_LIST.finditer(source):
-                module_file = "/" + listed.group(1).replace(".", "/") + "."
+                module_file = "/" + listed.group(1).replace(".", "/")
                 for name in re.finditer(r"[A-Za-z_][A-Za-z0-9_]*", listed.group(2)):
                     node = next((node for declared, node in declarations.get(name.group(), ())
-                                 if declared.rpartition(".")[0].endswith(module_file[:-1])), None)
+                                 if Path(declared).as_posix().rpartition(".")[0].endswith(module_file)), None)
                     site = None if node is None else index.site(node.token, node.value)
                     if site is None:
                         continue
