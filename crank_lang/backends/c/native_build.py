@@ -100,6 +100,12 @@ class NativeTarget:
     def math_library(self):
         return [] if self.format == "coff" else ["-lm"]
 
+    def thread_options(self, threads):
+        """The Windows task pool uses Win32 calls, so its driver needs no -pthread."""
+        options = [f"-DUNI_THREADS={threads}"]
+        if self.format != "coff": options.append("-pthread")
+        return options
+
 
 ELF, MACHO, COFF = NativeTarget("elf"), NativeTarget("macho"), NativeTarget("coff")
 

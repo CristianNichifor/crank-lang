@@ -70,6 +70,11 @@ class NativeTargetTests(unittest.TestCase):
         self.assertEqual([t.math_library() for t in (ELF, MACHO, COFF)], [["-lm"], ["-lm"], []])
         self.assertEqual([t.system_linker for t in (ELF, MACHO, COFF)], ["ld", "ld", "lld-link"])
 
+    def test_thread_options_per_format(self):
+        self.assertEqual(ELF.thread_options(4), ["-DUNI_THREADS=4", "-pthread"])
+        self.assertEqual(MACHO.thread_options(4), ["-DUNI_THREADS=4", "-pthread"])
+        self.assertEqual(COFF.thread_options(4), ["-DUNI_THREADS=4"])
+
     def test_windows_has_no_lto_yet(self):
         with mock.patch.object(native_build, "host_target", return_value=COFF):
             with self.assertRaisesRegex(ValueError, "Windows"):
@@ -108,6 +113,51 @@ class WindowsDriverTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         [link] = [line for line in result.stderr.splitlines() if "lld-link" in line]
         self.assertIn('"-out:program.exe"', link)
+
+    def test_a_threaded_program_links_with_lld_link(self):
+        result = self.driver("-Werror", *COFF.thread_options(4), *COFF.link_options(),
+                             "main.o", "-o", COFF.program_name)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+
+@unittest.skipUnless(shutil.which("clang"), "Clang required")
+class NativeProgramTests(unittest.TestCase):
+    """Exercise the actual host's compiler, linker and executable loader in platform CI."""
+
+    def test_build_and_run_program(self):
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder) / "main.crk"
+            source.write_text(PROGRAM)
+            # Native builds and crank run both need the executable on Windows,
+            # where the fork-based native test runner is still unavailable.
+            program_name = "program.exe" if sys.platform == "win32" else "program"
+            for options, name in (([], "debug"), (["--release"], "release")):
+                with self.subTest(mode=name):
+                    output = Path(folder) / name
+                    result = subprocess.run([sys.executable, ROOT / "crank", "build", source, "-o", output,
+                                             "--target", "native", "--native-artifact", "exe", *options],
+                                            capture_output=True, text=True, timeout=120)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertIn(program_name, {Path(line).name for line in result.stdout.splitlines()})
+                    self.assertTrue((output / program_name).is_file())
+                    self.assertEqual(subprocess.run([output / program_name], timeout=10).returncode, 7)
+            result = subprocess.run([sys.executable, ROOT / "crank", "run", source, "--backend", "native"],
+                                    capture_output=True, text=True, timeout=120)
+            self.assertEqual(result.returncode, 7, result.stdout + result.stderr)
+
+    def test_build_and_run_threaded_program(self):
+        source = ROOT / "tests/pass/task-parallel.crk"
+        with tempfile.TemporaryDirectory() as folder:
+            output = Path(folder)
+            result = subprocess.run([sys.executable, ROOT / "crank", "build", source, "-o", output,
+                                     "--target", "native", "--native-artifact", "exe", "--threads", "4"],
+                                    capture_output=True, text=True, timeout=120)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("uni_task_group(u_task_group", (output / "module.c").read_text())
+            program_name = "program.exe" if sys.platform == "win32" else "program"
+            result = subprocess.run([output / program_name], capture_output=True, text=True, timeout=10)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout.splitlines(), ["fan 4359862068", "failing -1", "many 80630561998"])
 
 
 @unittest.skipUnless(sys.platform.startswith("linux") and shutil.which("clang") and shutil.which("readelf"),

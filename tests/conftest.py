@@ -43,6 +43,7 @@ PLATFORM_GAPS = {
     "win32": {
         # imports a POSIX-only module or forks
         "tests/test_c_exports.py": "imports the POSIX resource module to turn off core dumps",
+        "tests/test_ci_reuse_tested_inputs.py": "fakes gh with a POSIX shell script on a ':'-separated PATH; the script runs only on Linux runners",
         "tests/test_lsp_server.py": ("hangs: the LSP client blocks reading the server's pipe on Windows "
                                      "(probably CRLF text mode breaks Content-Length; not yet confirmed)"),
         "tests/test_dir_changes.py": "imports the POSIX resource module to limit file size",
@@ -275,6 +276,12 @@ PLATFORM_GAPS = {
         "tests/test_semantic_dependencies.py::DependencyManifestTests::test_executable_digest_is_reused_while_metadata_is_unchanged":
             WINDOWS_STAT_ID,
         "tests/test_semantic_dependencies.py::DependencyManifestTests::test_executable_digest_rehashes_after_stat_failure":
+            WINDOWS_STAT_ID,
+        "tests/test_semantic_dependencies.py::DependencyManifestTests::test_strict_mode_always_rehashes_and_leaves_reuse_untouched":
+            WINDOWS_STAT_ID,
+        "tests/test_semantic_dependencies.py::DependencyManifestTests::test_executable_digest_rehashes_on_resolved_path_change":
+            WINDOWS_STAT_ID,
+        "tests/test_semantic_dependencies.py::DependencyManifestTests::test_executable_digest_is_not_reused_for_recent_or_unstable_metadata":
             WINDOWS_STAT_ID,
         "tests/test_trap_reports.py": WINDOWS_SHORT + "; also the native build, CRLF checkout digests",
         # WSL: 1 entries, 12 failing tests

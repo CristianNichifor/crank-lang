@@ -4051,7 +4051,7 @@ def _build_native(emitter, source, manifest, compiler, output, target, optimize,
     native_common += target_cpu_option(target_cpu, target, optimize)
     native_common += hardening.compile_options(program_only=native_artifact == "exe")
     if NATIVE_ALLOC_PROFILE: native_common.append("-DUNI_ALLOC_PROFILE")
-    if NATIVE_THREADS: native_common += [f"-DUNI_THREADS={NATIVE_THREADS}", "-pthread"]
+    if NATIVE_THREADS: native_common += native.thread_options(NATIVE_THREADS)
     link_options = lto_link_options(native_lto)
     if native_lto != "none":
         native_common.append("-flto=" + native_lto)

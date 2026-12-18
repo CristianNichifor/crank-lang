@@ -31,8 +31,9 @@ compatibility: an old form is deleted when its replacement lands.
 - **Executors.** `task.sequential()` runs each task at its spawn. `task.parallel(host)`
   borrows the `Host`, uses the permission `threads`, and in a native build with
   `--threads N` runs consecutive spawns on up to N threads; in every other build it is
-  `task.sequential()`. The pool is pthreads in `runtime/c/c_runtime.h`
-  (`uni_pool_worker`), so Windows has no threaded build yet.
+  `task.sequential()`. The pool in `runtime/c/c_runtime.h` (`uni_pool_worker`) runs on
+  pthreads, and on Windows on a slim reader-writer lock, condition variables and
+  `CreateThread` (slice T1; `tests/test_windows_thread_pool.py`).
 - **Which tasks run beside others.** Only a task whose every effect the compiler knows
   and no other task can see: computation and storage from the system heap or a lent
   allocator. A task that may print, use the host, open an arena of its own, call a
@@ -55,7 +56,7 @@ compatibility: an old form is deleted when its replacement lands.
   because no Wasm memory is shared.
 - **Missing.** Tasks that do I/O never run on a thread; the number of tasks at a scope is
   fixed in the source (`spawn` in a loop is E309, parallel-parts B); there is no channel;
-  no Wasm build has a second thread; there is no Windows pool.
+  no Wasm build has a second thread.
 
 ### 1.2 Proposed thread model (proposal)
 

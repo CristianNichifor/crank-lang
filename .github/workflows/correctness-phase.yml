@@ -11,8 +11,8 @@ on:
       shard-count: { required: false, type: number, default: 0 }
       # Names the evidence artifact of a sharded job.
       job: { required: false, type: number, default: -1 }
-      # True for a docs-only pull request, or a push of a tree its pull request
-      # already tested: the job reports success, runs nothing.
+      # True for a docs-only pull request, or when an earlier run passed this
+      # phase on the same inputs: the job reports success, runs nothing.
       skip: { required: false, type: boolean, default: false }
 permissions: { contents: read }
 jobs:
@@ -27,7 +27,7 @@ jobs:
     steps:
       - name: Skip unneeded phase
         if: ${{ inputs.skip }}
-        run: echo "Docs-only change, or a tree its pull request already tested (see the job 'reuse tested tree'); phase not needed."
+        run: echo "Docs-only change, or this phase passed on the same inputs before (see the job 'reuse tested inputs'); phase not needed."
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         if: ${{ !inputs.skip }}
         with:
