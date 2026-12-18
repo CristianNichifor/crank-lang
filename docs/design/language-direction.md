@@ -2,6 +2,10 @@
 
 Status: **research and proposal**, 2026-12-12, base a8dfd900. No compiler change.
 
+Scheduling update (2026-12-18): the [roadmap](../../ROADMAP.md#phases-ahead)
+supersedes the performance-first recommendations below. Explicit SIMD comes
+in phase A2; dedicated optimization follows phase E and precedes self-hosting.
+
 How to read the evidence:
 
 - **Probe**: a small program built and run for this document on that commit (Linux x86-64, Clang 22.1.8, GCC 16.2.1,

@@ -2,6 +2,7 @@
 import json
 from pathlib import Path
 import os
+import platform
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -87,13 +88,17 @@ class NativeUnitMaterializationTests(unittest.TestCase):
                     include + "int zeta(void) { return 2; }\n",
                     include + "int main(void) { return alpha() + zeta() - 3; }\n",
                 ]
+                expected_command = ["cc", "-o", "program"]
+                if platform.system() != "Windows":
+                    expected_command.append("-fPIC")
+                expected_command.append(native_build.DEBUG_FOLDER)
                 for unit, source in zip(receipt["units"], expected_sources):
                     name = native_build.content_key([unit["module"], source]) + ".c"
                     self.assertEqual((output / ".native-cache" / name).read_text(), source)
                     expected_key = native_build.content_key({
                         "base": {
                             "format": native_build.FORMAT,
-                            "command": ["cc", "-o", "program", "-fPIC", native_build.DEBUG_FOLDER],
+                            "command": expected_command,
                             "tool": {"tool": "test"}, "link": {"options": []},
                             "dependencies": [],
                         },

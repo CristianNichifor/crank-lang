@@ -37,8 +37,6 @@ WINDOWS_GH = "calls gh, which has no token in this job"
 WINDOWS_OTHER = "fails on Windows (not yet traced)"
 WINDOWS_SHORT = "the temporary folder is an 8.3 short path (RUNNER~1) and the compiler reports the long one"
 WINDOWS_POSIX = "uses Linux-only os calls, signals or instruction counters"
-WINDOWS_STAT_ID = ("never reuses the interpreter digest: os.stat and os.fstat probably report "
-                   "different file ids on Windows (not yet confirmed)")
 PLATFORM_GAPS = {
     "win32": {
         # imports a POSIX-only module or forks
@@ -85,9 +83,6 @@ PLATFORM_GAPS = {
         "tests/test_c_interop.py": WINDOWS_NATIVE + "; also not yet traced",
         "tests/test_call_count_sums.py": WINDOWS_NATIVE,
         "tests/test_checked_arithmetic.py": WINDOWS_NATIVE,
-        "tests/test_closures.py::ClosureTests::test_aggregate_and_error_signatures": WINDOWS_NATIVE,
-        "tests/test_closures.py::ClosureTests::test_four_backends_agree": WINDOWS_NATIVE,
-        "tests/test_closures.py::ClosureTests::test_short_form_runs_on_four_backends": WINDOWS_NATIVE,
         "tests/test_closures_escaping.py": WINDOWS_NATIVE,
         "tests/test_collection_imports.py": WINDOWS_NATIVE + "; also the resource module",
         "tests/test_collection_removal.py": WINDOWS_NATIVE,
@@ -109,14 +104,11 @@ PLATFORM_GAPS = {
         "tests/test_direct_try_push_contract.py": WINDOWS_NATIVE,
         "tests/test_drop_matrix.py": WINDOWS_NATIVE,
         "tests/test_extern_pointer_address.py": WINDOWS_NATIVE,
-        "tests/test_field_borrows.py": WINDOWS_NATIVE,
         "tests/test_field_bounds_facts.py": WINDOWS_NATIVE,
         "tests/test_fixed_region.py": WINDOWS_NATIVE,
-        "tests/test_float_bits.py": WINDOWS_NATIVE,
         "tests/test_float_print_cost.py": WINDOWS_NATIVE,
         "tests/test_format_float.py::FormatFloat32Tests::test_native_and_direct_wasm_print_shortest_f32":
             WINDOWS_NATIVE,
-        "tests/test_function_values.py": WINDOWS_NATIVE,
         "tests/test_fuzz_differential.py": WINDOWS_NATIVE,
         "tests/test_gcc_emitted_c.py": WINDOWS_NATIVE,
         "tests/test_generic_data.py::GenericDataTests::test_examples_have_exact_output_including_plain_type_names":
@@ -176,7 +168,6 @@ PLATFORM_GAPS = {
         "tests/test_slice_chunks.py": WINDOWS_NATIVE,
         "tests/test_small_integers.py": WINDOWS_NATIVE,
         "tests/test_sqrt_domain_check.py": WINDOWS_NATIVE,
-        "tests/test_static_tables.py": WINDOWS_NATIVE,
         "tests/test_syntax_control.py::LevelReportTests::test_both_versions_print_the_same_report": WINDOWS_NATIVE,
         "tests/test_syntax_literals.py": WINDOWS_NATIVE,
         "tests/test_target_files.py::CommandTests::test_builds_for_both_targets_in_one_folder": WINDOWS_NATIVE,
@@ -271,16 +262,6 @@ PLATFORM_GAPS = {
             WINDOWS_SHORT,
         "tests/test_semantic_dependencies.py::DependencyManifestTests::test_resolution_probes_are_ordered_frozen_and_detached":
             WINDOWS_SHORT,
-        "tests/test_semantic_dependencies.py::DependencyManifestTests::test_executable_digest_is_reused_while_metadata_is_unchanged":
-            WINDOWS_STAT_ID,
-        "tests/test_semantic_dependencies.py::DependencyManifestTests::test_executable_digest_rehashes_after_stat_failure":
-            WINDOWS_STAT_ID,
-        "tests/test_semantic_dependencies.py::DependencyManifestTests::test_strict_mode_always_rehashes_and_leaves_reuse_untouched":
-            WINDOWS_STAT_ID,
-        "tests/test_semantic_dependencies.py::DependencyManifestTests::test_executable_digest_rehashes_on_resolved_path_change":
-            WINDOWS_STAT_ID,
-        "tests/test_semantic_dependencies.py::DependencyManifestTests::test_executable_digest_is_not_reused_for_recent_or_unstable_metadata":
-            WINDOWS_STAT_ID,
         "tests/test_trap_reports.py": WINDOWS_SHORT + "; also the native build, CRLF checkout digests",
         # WSL: 1 entries, 12 failing tests
         "tests/test_recipes.py": WINDOWS_WSL,
@@ -325,7 +306,6 @@ PLATFORM_GAPS = {
         "tests/test_field_alignment.py::HeaderTest::test_c_and_cxx_hosts_agree_on_the_layout": WINDOWS_NATIVE,
         "tests/test_hash_primitives.py": WINDOWS_NATIVE,
         "tests/test_identity_token.py": WINDOWS_NATIVE,
-        "tests/test_ieee_float_division.py": WINDOWS_NATIVE,
         "tests/test_imported_tests.py": WINDOWS_NATIVE + "; also not yet traced",
         "tests/test_missing_checks.py": WINDOWS_NATIVE,
         "tests/test_monotone_offsets.py": WINDOWS_NATIVE,
@@ -343,13 +323,11 @@ PLATFORM_GAPS = {
         "tests/test_unsafe_scope.py": WINDOWS_NATIVE + "; also not yet traced",
         "tests/test_utf8.py": WINDOWS_NATIVE,
         "tests/test_wasmtime_runner.py": WINDOWS_NATIVE,
-        # not yet traced: 7 entries, 23 failing tests
+        # not yet traced: 6 entries, 22 failing tests
         "tests/test_config_program.py": WINDOWS_OTHER + "; also the native build",
         "tests/test_fs_metadata.py": WINDOWS_OTHER,
         "tests/test_parse.py": WINDOWS_OTHER,
         "tests/test_run_folders.py": WINDOWS_OTHER + "; also the native build",
-        "tests/test_semantic_dependencies.py::DependencyManifestTests::test_executable_digest_rehashes_on_each_metadata_field_change":
-            WINDOWS_OTHER,
         "tests/test_unsafe_report.py": WINDOWS_OTHER + "; also backslash paths",
         "tests/test_wasi.py": WINDOWS_OTHER,
         # the resource module: 13 entries, 22 failing tests

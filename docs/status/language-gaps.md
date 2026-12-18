@@ -2,6 +2,10 @@
 
 Status: inventory and design index, 2026-12-10; rows of section 3 refreshed 2026-12-14
 against batch 8 (#182). Checklist and lanes: [docs/status/completeness.md](completeness.md).
+The numbered phases and priorities here record the original inventory; the
+[roadmap](../../ROADMAP.md#phases-ahead) gives the current implementation order
+(revised 2026-12-18). Explicit SIMD is required during feature work, and
+dedicated performance optimization follows portability before self-hosting.
 Design only; no code changes. Every statement about current behaviour cites
 `file:line` at the 2026-12-10 base 3db5a65 unless a PR number, a branch or
 "2026-12-11" is named; rows refreshed on 2026-12-11 cite the PR that changed
@@ -146,7 +150,7 @@ overloading; the last is decision D1-1 in docs/design/design-order.md section 5)
 | --- | --- | --- | --- |
 | Wrapping, saturating and checked arithmetic exist | `int.wrapping_*`, `int.saturating_*`, `int.checked_*` for every width (#178; SPEC.md "Integer functions") | `docs/design/small-integers-design.md` | met |
 | Bit intrinsics exist | counts, rotates and `int.byte_swap` (#178; SPEC.md "Integer functions"), reads and writes of 16 to 64 bits in `core:bytes` | `docs/design/small-integers-design.md` | met |
-| No 128-bit integers, no SIMD; atomics exist single-threaded | `base:atomic` (`base/atomic.crk`: `AtomicCell(T)`, `MemoryOrder` with acquire, release and acquire_release needing `unsafe`, E763-E764) merged by #122; native lowers to `__atomic` builtins. 128-bit and SIMD still absent from `NUMBERS` (`crank_lang/frontend/frontend.py:248`) | `docs/design/atomics-design.md`; `feat/atomics-s1`, `feat/atomics-s2` (merged by #122); numerics for the rest | L (SIMD: Q4) |
+| No 128-bit integers, no SIMD; atomics exist single-threaded | `base:atomic` (`base/atomic.crk`: `AtomicCell(T)`, `MemoryOrder` with acquire, release and acquire_release needing `unsafe`, E763-E764) merged by #122; native lowers to `__atomic` builtins. 128-bit and SIMD still absent from `NUMBERS` (`crank_lang/frontend/frontend.py:248`) | `docs/design/atomics-design.md`; `feat/atomics-s1`, `feat/atomics-s2` (merged by #122); numerics for the rest | L for 128-bit integers; SIMD required in A2 (F24 in [completeness](completeness.md)) |
 | Float maths library (beyond IEEE operators); float formatting exists | Float printing: `core.format_float` (#121). nbody uses a `sqrt` domain check and float facts (#128: `crank_lang/ir/float_facts.py`). No wider maths library | `docs/design/numerics-design.md`, `docs/design/text-format-design.md` | X3 (formatting met) |
 | Shifts are checked multiplications | SPEC.md:567-568; `int.wrapping_shift_left` exists in `crank_lang/frontend/frontend.py` | `docs/design/numerics-design.md` | L |
 
@@ -630,7 +634,7 @@ Each has a recommendation; the document above assumes it.
 | Q1 | X1 (several contexts per function, E270-E279) has no design. Is it still wanted now that allocators and capabilities are explicit arguments? | Withdraw X1 and keep `using` at one context. Mark E270-E279 withdrawn. Explicit arguments already cover every use the designs name. |
 | Q2 | Who owns labelled `break`/`continue` and the character type: this inventory or the iteration and text designs? | Iteration owns labels; text formatting owns the character type. If either design omits it, take it as a G-slice here. |
 | Q3 | Record fields are public by default while declarations are private by default (SPEC.md:542). Flip to private fields? | Keep. Flipping touches every record in six queued branches; revisit once, at the first numbered release, with a count of `private` uses. |
-| Q4 | SIMD: language vectors or rely on clang auto-vectorisation? | Rely on auto-vectorisation until a benchmark under the count gate loses to C because of it; Direct Wasm has no vectoriser, so adding vectors there is a backend project, not a language one. |
+| Q4 | SIMD: language vectors or rely on clang auto-vectorisation? | Original recommendation: rely on auto-vectorisation until a benchmark loses to C because of it. Owner decision (2026-12-17, reordered 2026-12-18): add explicit SIMD on all four backends in A2, before dedicated optimization. Direct Wasm vector lowering remains to be decided. |
 | Q5 | A 32-bit native target (embedded) changes `usize` and every layout assertion. In scope before 1.0? | No. State it in docs/guides/versioning.md as out of the 1.0 scope; wasm32 with 64-bit `usize` stays the only 32-bit address space. |
 | Q6 | 4.1 rule 4 refuses guards and rule 5 keeps `match` a statement. Both differ from Rust and Zig. | Accept for now; reopen only if G1-G2 show the self-hosted parser growing by more than 10% in lines against a guard-based rewrite (estimate threshold). |
 | Q7 | 4.6 rule 5: a trap handler in freestanding builds is the one place user code runs after a trap. | Accept with E750's restrictions; without it an embedded host cannot log the trap code. |
