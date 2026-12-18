@@ -50,6 +50,10 @@ from crank_lang.backends.shared.resource_profile import (MEMORY_ARTIFACT, PROFIL
                               verify_freestanding_wasm, verify_wasm_memory, write_memory_evidence,
                               write_profile_evidence)
 
+# Local evidence only. Keep the public scheduler unchanged until the read-pair
+# semantic boundary has been approved. Focused tests may patch this constant.
+TASK_FILE_PAIR_EXPERIMENT = False
+
 CTYPES = {name: scalar.ctype for name, scalar in SCALARS.items()} | {"str": "uni_str"}
 # Marks a helper set whose bodies need __multi3 on wasm32. It lives in the
 # helper set so a reused cached body brings it along with its other helpers.
@@ -241,6 +245,7 @@ class CBackend(NativeBoundsFacts):
         self.native_providers = getattr(self.ir, "native_providers", {})
         self.provider_enabled = uses_native_providers(self.ir)
         self.profile = profile
+        self.task_file_pair_experiment = TASK_FILE_PAIR_EXPERIMENT and profile == "hosted"
         self.reachability = None
         check_base_modules(self.ir)
         if profile == "freestanding":
@@ -2687,7 +2692,7 @@ class CBackend(NativeBoundsFacts):
                     self.env, self.caps, self.proven = old_env, old_caps, old_proven
             else:
                 self.destroy(action.value, action.ty)
-    def block(self, body, initial=None):
+    def block(self, body, initial=None, file_pair=None):
         old_env = self.env
         self.env = dict(old_env)
         if initial: self.env.update(initial)
@@ -2709,11 +2714,12 @@ class CBackend(NativeBoundsFacts):
             for node, pointer in getattr(self, "raw_backings", ()):
                 self.line(f"unsigned char *{pointer} = __builtin_alloca_with_align(sizeof({self.ctype(node.attrs['resolved'])}), 128);")
         previous = None
+        pair_context = (file_pair, []) if file_pair is not None else None
         for n in body:
             key = self.scalar_element_store(n)
             self.repeated_indexes = frozenset({key[2]}) if key is not None and key[:2] == previous else frozenset()
             previous = key and key[:2]
-            self.stmt(n)
+            self.stmt(n, file_pair=pair_context)
             self.repeated_indexes = frozenset()
         # A block ending in return/break/continue already ran its cleanup on
         # that exit; cleanup emitted after it could never execute.
@@ -2749,11 +2755,12 @@ class CBackend(NativeBoundsFacts):
         counters = ["uni_live_allocations", *(["uni_native_provider_runtime.live_allocations"] if self.provider_enabled else [])]
         return " + ".join(map(self.counter_value, counters))
 
-    def task_spawn(self, n):
+    def task_spawn(self, n, pair_executor=None):
         """A spawn a threaded native build (UNI_THREADS) submits to the pool; elsewhere a direct call.
 
-        Its callee makes no observable effect (semantics/drop_calls.why_on_caller): it may allocate from the
-        system heap and return an owned value, so the result is the same on any thread. A read-only
+        An ordinary pooled callee makes no observable effect (semantics/drop_calls.why_on_caller): it may
+        allocate from the system heap and return an owned value, so the result is the same on any thread.
+        A validated experimental file pair instead supplies its executor and waits on the runtime guard. A read-only
         or mut parameter, such as a capture of a closure specialisation, travels as a pointer into
         the caller's frame, which outlives the task. The frame lives in the caller's block, which waits for
         the task before any statement that can leave it (the task_wait attribute)."""
@@ -2764,12 +2771,19 @@ class CBackend(NativeBoundsFacts):
         params = [p.attrs["type"] for p in fn.attrs["params"]]
         readonly = [bool(p.attrs.get("readonly")) for p in fn.attrs["params"]]
         lent = [p.attrs["mutable"] for p in fn.attrs["params"]]
-        values = [self.lent_address(arg.children[0], param) if mutable else self.readonly_address(arg, param) if by_address
+        # The experimental file pair can capture a whole fixed array or Buffer
+        # as a slice; the borrowed descriptor points at the original storage.
+        values = [self.borrow(arg.children[0]) if pair_executor is not None and mutable and param.name == "slice"
+                  else self.lent_address(arg.children[0], param) if mutable else self.readonly_address(arg, param) if by_address
                   else self.adapt(self.expr(arg), self.ty(arg), param)
                   for arg, param, by_address, mutable in zip(args, params, readonly, lent)]
         local = self.fresh(n.value)
         frame = self.fresh("task_frame")
-        key = sha256(f"{self.lines[0].partition(LINE_MARK)[0]}|{frame}".encode()).hexdigest()[:12]
+        # Earlier spawns insert their thunks before the function signature.
+        # The experimental frames keep the unmodified signature as their key,
+        # so equal frame counters in two functions cannot share a thunk name.
+        origin = self.current_signature if pair_executor is not None else self.lines[0].partition(LINE_MARK)[0]
+        key = sha256(f"{origin}|{frame}".encode()).hexdigest()[:12]
         symbol = self.function_symbols[name]
         fields = "".join(f" const {self.ctype(param)} *a{i};" if by_address else
                          f" {self.ctype(param)} *a{i};" if mutable and param.name != "slice" else f" {self.ctype(param)} a{i};"
@@ -2778,14 +2792,15 @@ class CBackend(NativeBoundsFacts):
             passed = (self.passed_argument(fn, p, argument) for p, argument in zip(fn.attrs["params"], arguments))
             return self.internal_call(name, f"{symbol}({', '.join(passed)})")
         forwarded = call([f"f->a{i}" for i in range(len(params))])
+        condition = "#if UNI_THREADS" if pair_executor is None else "#if UNI_TASK_FILE_PAIR_ENABLED"
         self.lines.insert(0, "\n".join([
-            "#if UNI_THREADS",
+            condition,
             f"typedef struct {{ uni_task task;{fields} {self.ctype(ty)} result; }} uni_task_frame_{key};",
             f"static void uni_task_run_{key}(uni_task *t) {{ uni_task_frame_{key} *f = (uni_task_frame_{key} *)t; "
             f"f->result = {forwarded}; }}",
             TASK_THUNK_END]))
         self.line(f"{self.ctype(ty)} {local};")
-        self.line("#if UNI_THREADS")
+        self.line(condition)
         initial = "".join(f", .a{i}={value}" for i, value in enumerate(values))
         self.line(f"uni_task_frame_{key} {frame} = {{.task={{uni_task_run_{key}, 0}}{initial}}};")
         self.line("#else")
@@ -2794,6 +2809,8 @@ class CBackend(NativeBoundsFacts):
         for value, param, by_address, mutable in zip(values, params, readonly, lent):
             if not by_address and not mutable: self.clear(value, param)  # the frame or the callee owns a moved argument now
         self.env[n.value] = local
+        if pair_executor is not None:
+            return frame, local, pair_executor
         self.__dict__.setdefault("task_frames", {})[n.value] = (frame, local, self.env[n.attrs["task_parallel"]])
 
     def lent_address(self, node, target):
@@ -2814,7 +2831,36 @@ class CBackend(NativeBoundsFacts):
             self.line(f"{local} = {frame}.result;")
         self.line("#endif")
 
-    def stmt(self, n):
+    def file_pair_candidate(self, n):
+        if (not self.task_file_pair_experiment or self.memory_limit is not None
+                or len(self.scopes) != 1 or n.attrs.get("latched")):
+            return None
+        from crank_lang.semantics.task_file_candidates import file_read_pair
+        pair = file_read_pair(n, self.ir)
+        if pair is None: return None
+        # Validate the private FileAccess ABI before loading its held native
+        # descriptor. The query already verifies the record's bundled identity.
+        for spawn in pair[1:]:
+            target, _ = self.ir.call_parts(spawn.children[0])
+            record = self.ir.records[self.ir.functions[target].attrs["params"][0].attrs["type"].name]
+            if (not record.attrs.get("capability") or record.kind != "type"
+                    or [(field.value, field.attrs.get("type"), field.attrs.get("private")) for field in record.children]
+                    != [("handle", Ty("i32"), True), ("rights", Ty("u32"), True)]):
+                return None
+        return pair
+
+    def task_file_wait(self, frames):
+        """Both source-order results become available before either implicit join."""
+        (first, left, executor), (second, right, _) = frames
+        self.line("#if UNI_TASK_FILE_PAIR_ENABLED")
+        left_fd = self.temporary(Ty("i32"), f"{first}.a0->f_handle")
+        right_fd = self.temporary(Ty("i32"), f"{second}.a0->f_handle")
+        self.line(f"uni_task_file_pair(&{first}.task, {left_fd}, &{second}.task, {right_fd}, {executor});")
+        self.line(f"{left} = {first}.result;")
+        self.line(f"{right} = {second}.result;")
+        self.line("#endif")
+
+    def stmt(self, n, file_pair=None):
         enclosing = self.trap_site
         if self.no_trap or self.trap_reports: self.trap_site = n
         # A loop that only steps keeps its check, which Clang removes itself. Without one, Clang makes
@@ -2827,7 +2873,7 @@ class CBackend(NativeBoundsFacts):
         scope = self.scopes.current
         start = scope.mark()
         try:
-            self.emit_statement(n)
+            self.emit_statement(n, file_pair=file_pair)
             if n.kind not in {"return", "break", "continue"}:
                 self.release_temporaries(scope, start)
         finally:
@@ -2839,7 +2885,15 @@ class CBackend(NativeBoundsFacts):
         if n.kind == "while":
             self.learn_after_loop(n, entry)
 
-    def emit_statement(self, n):
+    def emit_statement(self, n, file_pair=None):
+        if file_pair is not None:
+            (executor, first, second), frames = file_pair
+            if n is first or n is second:
+                frames.append(self.task_spawn(n, pair_executor=self.env[executor.value]))
+                return
+            if len(frames) == 2:
+                self.task_file_wait(frames)
+                frames.clear()
         k = n.kind
         if n.attrs.get("task_wait"):
             self.task_wait(n.attrs["task_wait"])
@@ -2932,7 +2986,7 @@ class CBackend(NativeBoundsFacts):
         elif k == "if" and n.attrs.get("match_scope"):
             latched = n.attrs.get("latched")
             if latched: self.loops[-1].latch = (len(self.scopes), self.fresh("loop_latch"))
-            self.block(n.attrs["body"])
+            self.block(n.attrs["body"], file_pair=self.file_pair_candidate(n))
             if latched: self.line(f"{self.loops[-1].latch[1]}: ;")
         elif k == "if":
             condition = self.expr(n.children[0]); self.line(f"if ({condition})")
@@ -3260,7 +3314,8 @@ class CBackend(NativeBoundsFacts):
                 self.profile, self.region_enabled, self.region_only,
                 self.arena_enabled, self.authority_enabled, self.provider_enabled,
                 tuple(self.function_symbols.items()), tuple(sorted(self.external_functions)), self.passed_positions(),
-                self.trap_reports, self.release_reports, self.source_folder, self.concurrent)
+                self.trap_reports, self.release_reports, self.source_folder, self.concurrent,
+                self.task_file_pair_experiment)
             self._function_emission_reuse.set_environment(emission_environment)
         for index, fn in enumerate(self.ir.functions.values()):
             helper_accumulator = self.helpers
@@ -3325,6 +3380,7 @@ class CBackend(NativeBoundsFacts):
                 self.public_entry = fn.value in self.external_functions
                 if self.debug_lines: self.trap_site = fn
                 self.line(signature)
+                self.current_signature = signature
                 header = self.lines[-1]
                 self.joined, self.joined_exit = self.joined_arm(fn.children), None
                 self.block(fn.children)
@@ -3469,6 +3525,13 @@ class CBackend(NativeBoundsFacts):
             if getattr(self, "changes_dirs", False): header = "#define UNI_DIR_CHANGES 1\n" + header
             if getattr(self, "reads_at", False): header = "#define UNI_FILE_AT 1\n" + header
             header += "\n" + self.runtime_text("c_files_runtime.h")
+        if self.task_file_pair_experiment and any(re.search(r"(?m)^[ \t]*uni_task_file_pair\(", body) for body in bodies):
+            # Keep the no-pair source unchanged, including on an emitted-body
+            # cache hit. The alternate branch at each spawn is an immediate call.
+            header += ("\n#if !defined(_WIN32) && !defined(__wasm__) && (defined(__linux__) || defined(__APPLE__))"
+                       " && UNI_THREADS >= 2 && !defined(UNI_MEMORY_LIMIT)\n"
+                       "#define UNI_TASK_FILE_PAIR_ENABLED 1\n" + self.runtime_text("c_task_file_identity.h")
+                       + "\n#else\n#define UNI_TASK_FILE_PAIR_ENABLED 0\n#endif\n")
         if getattr(self, "uses_dirs", False):
             header += "\n" + self.runtime_text("c_dir_runtime.h")
         if getattr(self, "uses_process", False):
@@ -3801,6 +3864,7 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
     if profile == "freestanding" and target == "native" and no_trap:
         reject_kernel_atomics(emitter.ir)
     emitter.memory_limit = memory_limit
+    if target == "wasm": emitter.task_file_pair_experiment = False
     emitter.export_source = (getattr(checker, "source_folder", None), getattr(checker, "source_collections", ()))
     if component and target != "wasm": raise ValueError("--component requires --target wasm")
     emitter.component = component
