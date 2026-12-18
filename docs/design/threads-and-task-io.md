@@ -77,10 +77,12 @@ whether the program may also lower it.
 **T-3. A task may run beside others when its effects go only through what it holds alone.**
 Today any host effect keeps a task on the caller. The new rule: a task runs beside others
 when every effect it has goes through a capability that was moved to it or lent `mut` to
-it, or through a `Shareable` capability whose operations do not depend on order (opening
-a path under a `DirectoryAccess`). Writing to a `mut host.FileAccess` that no other task
-holds cannot be seen by another task of the program, so the program result is still the
-sequential result. The shared standard streams stay as today: a task that writes to
+it, or through a `Shareable` capability whose operations do not depend on order.
+Opening a path under a `DirectoryAccess` can still conflict with a rename. An exclusive
+`mut host.FileAccess` protects the handle's position. Two handles can still refer to
+one file, even through different paths.
+
+The shared standard streams stay as today. A task that writes to
 `host.stdout` through `print` runs on the caller. A task that wants to report text
 builds it in a lent `mut` byte builder and the caller prints it after the join, in spawn
 order. Outside observers (another process watching two files) may see the writes of two
@@ -141,9 +143,9 @@ in exactly one of these cases:
 5. **Allocator state.** An arena is reached by one task only (rule of SPEC.md "An arena
    has no lock"); the system heap and the runtime counters (`live_allocations`, identity
    tokens, arena slot table) are locked or atomic in builds that link the pool.
-6. **Host state behind a token.** A token with a position is exclusive (case 3); a
-   `Shareable` token has no position and its operations are host calls that the host
-   serialises.
+6. **Host state behind a token.** A token with a position is exclusive (case 3).
+   Host calls through different tokens can still affect the same resource. Conflicting
+   operations must run in spawn order even when the host serialises individual calls.
 7. **Constants.** Never written.
 
 Loans end only at a join that surely runs, and the pool completes a task with a release
@@ -275,8 +277,15 @@ phase C library breadth.
 
 ### 3.2 Two ways to wait (proposal)
 
-**Blocking host calls on pool threads (first).** Under T-3 a task that holds its file
-alone runs on a pool thread and blocks that thread in the host call. Nothing yields; the
+**Blocking host calls on pool threads (first).** Before dispatching a group of file
+tasks, establish that the handles refer to distinct regular files using the host's
+file identity. Keep calls on the caller when independence is unknown. Complete earlier
+writes before evaluating a later spawn argument or running an inline task that could
+observe them. The [file ordering fixture](../../tests/fixtures/task-file-order.crk)
+covers independent writes, appends through hard links and a size query in a spawn
+argument. The current implementation keeps file calls on the caller.
+
+Once these conditions hold, a pool thread blocks in the host call. Nothing yields; the
 other threads keep running. This needs no compiler transform, works the same natively
 and on threaded Wasm, and covers the common case: read or write a handful of files in
 parallel. Its limit is concurrency-design P11: a blocked worker is not replaced, so N
