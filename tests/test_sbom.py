@@ -149,6 +149,31 @@ class SbomTests(unittest.TestCase):
         values = [p['value'] for p in json.loads(sbom_text(self.root / 'app', 'cyclonedx', linked=linked))['properties']]
         self.assertIn('--link-library c in project; allowed; permission: none', values)
 
+    def test_malformed_lock_fields_are_refused_in_both_formats(self):
+        from contextlib import redirect_stderr, redirect_stdout
+        from io import StringIO
+        self.lock()
+        lock = self.root / 'app/crank.lock'
+        original = lock.read_text()
+        tree = next(line for line in original.splitlines() if line.startswith("tree = "))
+        cases = (
+            (original.replace('path = "../lib"', 'path = 42'), 'root lib path must be a string'),
+            (original.replace(tree, 'tree = true'), 'root lib tree must be a string'),
+            (original.replace('path = "../lib"', 'path = "../lib"\norigin = 2026-12-18'),
+             'root lib origin must be a string'),
+        )
+        for malformed, message in cases:
+            lock.write_bytes(malformed.encode('utf-8'))
+            for format in ('spdx', 'cyclonedx'):
+                with self.subTest(message=message, format=format):
+                    out, error = StringIO(), StringIO()
+                    with redirect_stdout(out), redirect_stderr(error):
+                        status = sbom_command(self.root / 'app', format)
+                    self.assertEqual(status, 2)
+                    self.assertEqual(out.getvalue(), '')
+                    self.assertIn(message, error.getvalue())
+                    self.assertEqual(lock.read_text(), malformed)
+
     def test_a_project_without_a_lock_is_refused(self):
         self.assertEqual(sbom_command(self.root / 'app'), 2)
 
