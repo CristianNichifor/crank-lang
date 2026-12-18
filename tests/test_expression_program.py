@@ -7,6 +7,7 @@ import tempfile
 import unittest
 
 from crank_lang.backends.c.backend import build
+from crank_lang.backends.c.native_build import host_target
 from tools.checks.conformance import checked
 from crank_lang.backends.direct_wasm.direct_wasm import build as build_direct
 
@@ -32,7 +33,8 @@ def vectors():
         ('stray close', b'1)'), ('empty group', b'()'), ('unary plus', b'+1'),
         ('multiple literals', b'12 34'), ('unsupported operator', b'3/2'),
         ('newline in group', b'(1\n+2)'), ('early valid line', b'42\n1*\n'),
-        ('binary NUL', b'1\0'), ('non-ASCII', b'\xff'), ('missing unary operand', b'-'),
+        ('binary NUL', b'1\0'), ('binary Ctrl-Z', b'1\x1a'),
+        ('non-ASCII', b'\xff'), ('missing unary operand', b'-'),
         ('excess parentheses', b'(' * 33 + b'1' + b')' * 33),
         ('excess unary depth', b'-' * 33 + b'1'),
         ('combined nesting overflow', b'-(' * 16 + b'-1' + b')' * 16),
@@ -66,10 +68,10 @@ class ExpressionProgramTests(unittest.TestCase):
     @unittest.skipUnless(shutil.which('clang'), 'Clang required for native Unified')
     def test_native(self):
         dest = self.folder / 'native'
-        build(self.ir, dest, target='native', optimize=True)
+        build(self.ir, dest, target='native', optimize=True, native_artifact='exe')
         # A scalar mut parameter is exclusive for the call (SPEC.md static rules).
         self.assertIn('uni_u64 *restrict arg_pos', (dest / 'module.c').read_text())
-        self.verify_protocol([dest / 'program'])
+        self.verify_protocol([dest / host_target().program_name])
 
     @unittest.skipUnless(shutil.which('clang') and shutil.which('node'), 'Clang and Node required')
     def test_clang_wasm(self):
@@ -88,19 +90,22 @@ class ExpressionProgramTests(unittest.TestCase):
         if not tool:
             self.skipTest(f'{name} is unavailable')
         subprocess.run([tool, *args], check=True, timeout=120)
-        self.verify_protocol([self.folder / name])
+        self.verify_protocol([self.port_path(name)])
+
+    def port_path(self, name):
+        return self.folder / (name + ('.exe' if sys.platform == 'win32' else ''))
 
     def test_c(self):
         self.check_port('clang', ['-std=c11', '-O3', '-Wall', '-Wextra', '-Werror',
-                                  PORTS / 'main.c', '-o', self.folder / 'clang'])
+                                  *host_target().link_options(), PORTS / 'main.c', '-o', self.port_path('clang')])
 
     def test_rust(self):
         self.check_port('rustc', ['--edition=2021', '-C', 'opt-level=3', '-C', 'overflow-checks=yes',
-                                  PORTS / 'main.rs', '-o', self.folder / 'rustc'])
+                                  PORTS / 'main.rs', '-o', self.port_path('rustc')])
 
     def test_go(self):
-        self.check_port('go', ['build', '-trimpath', '-o', self.folder / 'go', PORTS / 'main.go'])
+        self.check_port('go', ['build', '-trimpath', '-o', self.port_path('go'), PORTS / 'main.go'])
 
     def test_zig(self):
         self.check_port('zig', ['build-exe', PORTS / 'main.zig', '-O', 'ReleaseSafe', '-lc',
-                                '--cache-dir', self.folder / 'zig-cache', f'-femit-bin={self.folder}/zig'])
+                                '--cache-dir', self.folder / 'zig-cache', f'-femit-bin={self.port_path("zig")}'])
