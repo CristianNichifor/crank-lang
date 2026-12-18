@@ -95,6 +95,25 @@ This checksum is a simple byte sum, not a cryptographic checksum.
 ./crank fmt --check examples/telemetry.crk
 ```
 
+Run the differential fuzzer on generated programs with a reproducible seed.
+Each seed compares printed bytes and outcomes across the interpreter, native
+C, Clang Wasm and Direct Wasm. Matching traps count as agreement.
+
+```sh
+./crank fuzz --seed 17 --count 4
+./crank fuzz --seed 17 --profile elision --release --json
+```
+
+The command defaults to one seed starting at zero. `--count` accepts 1–100
+consecutive unsigned 64-bit seeds. The default `mixed` profile generates a
+mix of language features, and `elision` exercises check-elision boundaries.
+Clang, wasm-ld and Node are required. Generated source and build artifacts
+live in temporary directories, which are cleaned up after each seed.
+Run a reported replay command with the same compiler to regenerate a failing
+case. The exit status is 1 if any seed diverges, errors, or is inconclusive
+(for example, because it exceeded the interpreter step budget). `--json`
+prints a report including each outcome and the replay commands for failures.
+
 `fmt` rewrites files in the one canonical layout and `fmt --check` only
 reports files that differ (exit 1); see [docs/guides/formatter.md](formatter.md).
 

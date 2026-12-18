@@ -195,9 +195,9 @@ def no_core_dump():
     except ImportError: return  # not a Unix system
     resource.setrlimit(resource.RLIMIT_CORE, (0, resource.getrlimit(resource.RLIMIT_CORE)[1]))
 
-def command(args, input=b"", timeout=15, env=None):
+def command(args, input=b"", timeout=15, env=None, cwd=None):
     return subprocess.run([str(a) for a in args],input=input,capture_output=True,timeout=timeout,
-                          preexec_fn=no_core_dump if os.name == "posix" else None,env=env)
+                          preexec_fn=no_core_dump if os.name == "posix" else None,env=env,cwd=cwd)
 
 def checked(path):
     ast,checker,diagnostics,_=compile_path(path)
