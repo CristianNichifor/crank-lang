@@ -226,6 +226,7 @@ class Ty:
         return self  # Types and their affine lengths are immutable.
 
     def __str__(self):
+        if self.name == "@simd.Vector": return f"simd.Vector({self.elem}, {self.size})"
         if self.name == "array": return f"[{self.size}]{self.elem}"
         if self.name == "slice": return f"[]{self.elem}"
         if self.name == "buffer": return f"{'Slab' if self.size == 'slab' else 'Buffer'}({self.elem})"
@@ -674,12 +675,19 @@ def type_operand(node, qualified=False):
     The parser passes qualified=True to accept namespace.Type before module
     resolution; afterwards a namespace member is already a plain name.
     """
+    if "simd_type_operand" in node.attrs:
+        return node.attrs["simd_type_operand"]
     if node.kind == "name":
         return Ty(node.value)
     if qualified and qualified_name(node):
         return Ty(qualified_name(node))
     if node.kind == "call" and (node.children[0].kind == "name" or qualified and qualified_name(node.children[0])):
         name = qualified_name(node.children[0]) if node.children[0].kind == "member" else node.children[0].value
+        if name == "@simd.Vector":
+            if len(node.children) != 3:
+                raise Fault("E108", "simd.Vector expects two arguments", node.token)
+            size = affine.expression(node.children[2])
+            return Ty(name, type_operand(node.children[1], qualified), size if size.symbols else size.constant)
         args = tuple(type_operand(arg, qualified) for arg in node.children[1:])
         if name == "Buffer" and len(args) == 1:
             return Ty("buffer", args[0])
@@ -1389,6 +1397,15 @@ def resolve_aliases_and_constants(nodes, diagnostics, exports=None):
             exports["local_constants"] = {name: (values[name], declarations[name].attrs["type"]) for name in values}
         if constants: exports["exported_constants"] = constants
         if aliases: exports["exported_aliases"] = aliases
+        # Retain candidate vector aliases even when unused. The loader binds
+        # their namespace before checking the compiler-known shape.
+        def has_vector(ty):
+            return (ty.name.endswith(".Vector")
+                    or ty.elem is not None and has_vector(ty.elem)
+                    or any(has_vector(arg) for arg in ty.args))
+        vector_aliases = {name: target for name, target in resolved_aliases.items() if has_vector(target)}
+        if vector_aliases:
+            exports["vector_aliases"] = vector_aliases
         package_only = tuple(sorted(n.value for n in nodes if n.kind in _MODULE_CONSTANT_KINDS and n.attrs.get("export_core")))
         if package_only: exports["package_constants"] = package_only
     return kept
@@ -1523,9 +1540,27 @@ class Parser:
             return slab_type(element) if name == "Slab" else id_type(element)
         if self.accept("("):
             args = [self.typ()]
-            while self.accept(","): args.append(self.typ())
+            size = None
+            if name.endswith(".Vector") and self.accept(","):
+                # Keep the second argument's type spelling if it has one.
+                # Only namespace binding determines whether it is a lane count.
+                start = self.pos
+                try:
+                    operand = self.typ()
+                    if self.t.text not in {")", ","}: raise Fault("E002", "Expected ')'", self.t)
+                    args.append(operand)
+                    if operand.elem is None and not operand.args and operand.size is None:
+                        size = affine.Affine(0, ((operand.name, 1),))
+                except Fault:
+                    self.pos = start
+                    length = affine.expression(self.expr(record=False))
+                    size = length if length.symbols else length.constant
+                    args.append(Ty("@simd.count"))
+                while self.accept(","): args.append(self.typ())
+            else:
+                while self.accept(","): args.append(self.typ())
             self.expect(")")
-            return Ty(name, args=tuple(args))
+            return Ty(name, size=size, args=tuple(args))
         if self.accept("!"):
             if result and self.accept("mut"):
                 self.mut_result_parsed = True
@@ -2759,8 +2794,16 @@ class Checker(ViewTypes):
                 self.fail("E711", f"Function type {ty} may only take and return scalar values", node,
                           "Function values pass numbers and bool; wrap other data in a direct call.")
             return
+        if ty.name == "@simd.Vector":
+            if ty.elem.name not in self.generics and ty.elem not in self.data.valid_vector_elements():
+                self.fail("E385", f"Unsupported SIMD element {ty.elem}", node)
+            if not affine.as_affine(ty.size).symbols <= self.integer_params:
+                self.fail("E385", "Vector lane count must be a comptime usize", node)
+            return
         if ty.name == "CFn":
-            from crank_lang.frontend.c_interop import valid_c_function_type, c_layout_records
+            from crank_lang.frontend.c_interop import valid_c_function_type, c_layout_records, contains_vector
+            if contains_vector(ty, self.records):
+                self.fail("E389", "A SIMD vector cannot occur in a C function type", node)
             if not valid_c_function_type(ty, c_layout_records(self.records)):
                 self.fail("E215", f"CFn({', '.join(map(str, ty.args))}) is not a C function type", node,
                           "CFn(fn(A..) -> R) takes C scalars, pointers, CFn and extern C types.")
@@ -2902,7 +2945,7 @@ class Checker(ViewTypes):
                 return "done", None
             if ty.name in NUMBERS or ty == BOOL or ty == STRING:
                 return "done", ("copy", 0)  # the bytes of a str are static (SPEC.md): a copy needs no origin
-            if ty.name in self.generics:
+            if ty.name in self.generics or ty.name == "@simd.Vector":
                 return "done", ("dependent", 0)
             if (ty, binders) in memo:
                 return "done", memo[(ty, binders)]
@@ -3000,6 +3043,10 @@ class Checker(ViewTypes):
     def number_operand(self, ty, node, operation):
         """Refuse an operator or a builtin for numbers on a value that only its own operations may make."""
         self.reject_token(ty, node)
+        if ty.name.startswith("@data_") or ty.name == "@simd.Vector":
+            from crank_lang.frontend.simd import shape_of
+            if shape_of(self, ty):
+                self.fail("E387", f"{operation} is unavailable for SIMD vectors", node)
         if self.distinct:
             self.reject_distinct_operand(ty, node, operation)
             if ty.name in self.generics: self.generic_numbers.setdefault(self.current.value, {}).setdefault(ty.name, (node, operation))
@@ -3242,6 +3289,11 @@ class Checker(ViewTypes):
                 fn.attrs.update({"return": Ty("ref", fn.attrs["return"]), "mut_result": True})
             if fn.attrs.get("mut_result") and sum(1 for p in fn.attrs["params"] if p.attrs.get("mutable")) != 1:
                 self.diagnostics.append(Diagnostic("E393", f"{fn.value} returns mut and needs exactly one mut parameter to borrow from", fn.token, ""))
+        from crank_lang.frontend.c_interop import validate_vector_boundaries
+        try: validate_vector_boundaries(self)
+        except Fault as error:
+            self.diagnostics.append(error.diagnostic)
+            return self.diagnostics
         foreign_symbols = {}
         from crank_lang.frontend.c_interop import resolve_long_long
         for fn in self.functions.values():
@@ -4182,6 +4234,9 @@ class Checker(ViewTypes):
         for child in n.attrs.get("fields", {}).values(): self.check_repeated(child)
     def _expr(self, n):
         k = n.kind
+        if k == "simd":
+            from crank_lang.frontend.simd import check_lowered
+            return check_lowered(self, n)
         if k == "call":
             from crank_lang.frontend.error_handlers import builtin_result
             return builtin_result(self, n, self.call(n))
@@ -4460,6 +4515,10 @@ class Checker(ViewTypes):
                 bt = n.value not in {"catch", "and", "or"} and not literal_arithmetic(a) and self.typed_constant(b, peer(at, {"*", "/"})) or self.expr(b)
             if n.value != "catch":
                 at = self.read_through(a, at); bt = self.read_through(b, bt)
+                if self.program.attrs.get("has_simd") or at.name.startswith("@data_") or bt.name.startswith("@data_") or at.name == "@simd.Vector" or bt.name == "@simd.Vector":
+                    from crank_lang.frontend.simd import check_binary
+                    simd = check_binary(self, n, at, bt)
+                    if simd is not None: return simd
                 # A literal beside a span counts in i64: span * 2, span / 2, 2 * span.
                 if at == TIME_DURATION and n.value in {"*", "/"} and not is_token(bt): self.expect_type(_TIME_COUNT, bt, b); bt = _TIME_COUNT
                 elif bt == TIME_DURATION and n.value == "*" and not is_token(at): self.expect_type(_TIME_COUNT, at, a); at = _TIME_COUNT
@@ -4798,10 +4857,10 @@ class Checker(ViewTypes):
         size = ty.size
         if isinstance(size, affine.Affine):
             size = size.substitute(mapping, self.current.token)
-            if not size.terms: size = affine.concrete(size,self.current.token,affine.MAX_ARRAY)
+            if not size.terms: size = size.constant if ty.name == "@simd.Vector" else affine.concrete(size,self.current.token,affine.MAX_ARRAY)
         result = Ty(ty.name, self.substitute(ty.elem, mapping) if ty.elem else None, size,
                     tuple(self.substitute(arg, mapping) for arg in ty.args))
-        return self.resolve_data_type(result, self.current) if result.args else result
+        return self.resolve_data_type(result, self.current) if result.args or result.name == "@simd.Vector" else result
     def allocation_authority(self, target):
         """Check the allocator of a call, written `mut name`, and note its provider for the IR."""
         if target.kind != "prefix" or target.value != "mut" or target.children[0].kind != "name":
@@ -4840,8 +4899,9 @@ class Checker(ViewTypes):
 
     def element_operand(self, name, operand):
         """The element type a storage builtin is given: T, Item or an applied type such as Buffer(u8)."""
-        if operand.kind == "call":
+        if operand.kind == "call" or "simd_type_operand" in operand.attrs:
             element = self.resolve_data_type(type_operand(operand), operand)
+            operand.attrs.pop("simd_type_operand", None)
             self.valid_type(element, operand, allow_slice=True)
             operand.kind, operand.value, operand.children = "name", element.name, []
             operand.attrs["comptime_type"] = element
@@ -5008,6 +5068,9 @@ class Checker(ViewTypes):
             return check_text_call(self, n, name, args)
         from crank_lang.frontend.key_policies import INTRINSICS, check_call
         if name in INTRINSICS: return check_call(self, n, name, args)
+        if name.startswith("@simd."):
+            from crank_lang.frontend.simd import check_call
+            return check_call(self, n, name.removeprefix("@simd."), args)
         if name.startswith(PTR_INTRINSIC_PREFIX): return self.check_ptr_operation(n, name[len(PTR_INTRINSIC_PREFIX):], args)
         if name.startswith("@c."):
             from crank_lang.frontend.c_interop import check_c_operation
@@ -5360,6 +5423,15 @@ class Checker(ViewTypes):
                 types.append(self.value_expr(a))
             if any(borrowed_type(t) for t in types):
                 self.fail('E172', 'Inspect a borrowed result before formatting or comparing it', n)
+            if name == "assert_equal" and len(args) == 2:
+                from crank_lang.frontend.simd import check_binary, shape_of
+                if any(shape_of(self, ty) for ty in types):
+                    comparison = Node("binary", n.token, "==", args)
+                    check_binary(self, comparison, *types)
+                    comparison.attrs["resolved"] = BOOL
+                    n.children = [Node("name", n.token, "assert"), comparison]
+                    n.attrs["callee"] = "assert"
+                    return VOID
             if name in {"print", "assert_equal"}:
                 if self.distinct:
                     from crank_lang.frontend.distinct_types import mentions
@@ -5637,9 +5709,11 @@ class Checker(ViewTypes):
                 for inner, actual in zip(declared.args, arguments):
                     self.infer_comptime(inner, actual, mapping, unbound, sources, source, name, arg, fn)
             return
+        if declared.name == "@simd.Vector" and got.name in self.data.concrete:
+            got = self.data.concrete[got.name].attrs.get("simd_shape", got)
         if declared.name != got.name or got.elem is None: return
         size = declared.size
-        if declared.name == "array":
+        if declared.name in {"array", "@simd.Vector"}:
             if isinstance(size, affine.Affine) and size.constant == 0 and len(size.terms) == 1 and size.terms[0][1] == 1 \
                     and (size.terms[0][0] in unbound or size.terms[0][0] in sources):
                 bind(size.terms[0][0], affine.as_affine(got.size))
@@ -5673,7 +5747,9 @@ class Checker(ViewTypes):
             return node
         if value.elem is None and not value.args:
             return Node("name", token, value.name) if value.size is None else None
-        if value.args: head, inner = value.name, value.args
+        if value.name == "@simd.Vector":
+            head, inner = value.name, (value.elem, affine.as_affine(value.size))
+        elif value.args: head, inner = value.name, value.args
         elif value.name == "buffer" and value.size in (None, "slab"): head, inner = "Slab" if value.size == "slab" else "Buffer", (value.elem,)
         elif value.size == "id": head, inner = "Id", (value.elem,)
         elif value.name == "slice": head, inner = "[]", (value.elem,)

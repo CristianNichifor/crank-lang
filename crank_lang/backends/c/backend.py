@@ -1328,12 +1328,59 @@ class CBackend(NativeBoundsFacts):
         return self.sequence(steps, operands,
                              construct=lambda values: self.temporary(ty, build(values)))[0]
 
+    def simd(self, node):
+        """Scalar operations on the shared, aligned aggregate vector representation."""
+        shape = node.attrs["simd_shape"]
+        element, length = shape.elem, shape.size
+        operation = node.value
+        ty = self.ty(node)
+        values = self.eager(node.children)
+        a = values[0]
+        if operation in {"equal", "not_equal"}:
+            b = values[1]
+            comparison = " && ".join(f"({a}.f_lanes.data[{lane}] == {b}.f_lanes.data[{lane}])"
+                                      for lane in range(length))
+            if operation == "not_equal":
+                comparison = f"!({comparison})"
+            return self.temporary(ty, comparison)
+        result = self.temporary(ty, f"({self.ctype(ty)}){{0}}", track=False)
+        if operation == "from_array":
+            self.line(f"__builtin_memcpy(&{result}.f_lanes, &{a}, sizeof {a});")
+        elif operation == "to_array":
+            self.line(f"__builtin_memcpy(&{result}, &{a}.f_lanes, sizeof {result});")
+        elif operation == "extract":
+            lane = node.attrs["lane"]
+            self.line(f"__builtin_memcpy(&{result}, &{a}.f_lanes.data[{lane}], sizeof {result});")
+        elif operation == "replace":
+            lane = node.attrs["lane"]
+            b = values[1]
+            self.line(f"__builtin_memcpy(&{result}, &{a}, sizeof {result});")
+            self.line(f"__builtin_memcpy(&{result}.f_lanes.data[{lane}], &{b}, sizeof {b});")
+        elif operation == "splat":
+            for lane in range(length):
+                self.line(f"__builtin_memcpy(&{result}.f_lanes.data[{lane}], &{a}, sizeof {a});")
+        elif operation == "wrapping_add":
+            b = values[1]
+            unsigned = Ty(f"u{INTEGER_TYPES[element.name].bits}")
+            ctype = self.ctype(unsigned)
+            # Unsigned arithmetic wraps; copying the lane bits avoids signed
+            # overflow and implementation-defined unsigned-to-signed conversions.
+            # C promotes the narrow lanes to int, which fits the sum of two u16s.
+            for lane in range(length):
+                x, y = f"{a}.f_lanes.data[{lane}]", f"{b}.f_lanes.data[{lane}]"
+                value = self.temporary(unsigned, f"({ctype})(({ctype}){x} + ({ctype}){y})")
+                self.line(f"__builtin_memcpy(&{result}.f_lanes.data[{lane}], &{value}, sizeof {value});")
+        else:
+            self.fail(node, f"Unsupported SIMD operation {operation}")
+        return result
+
     def expr(self, n):
         k, ty = n.kind, n.attrs.get("resolved", VOID)
         attrs = n.attrs
         if "raw_address" in attrs or "raw_read" in attrs or "raw_write" in attrs:
             lowered = self.raw_pointer(n, ty)
             if lowered is not None: return lowered
+        if k == "simd": return self.simd(n)
         if k == "c_null": return "NULL"
         if k == "c_errno": return "((int32_t)errno)"
         if k == "cast" and n.attrs.get("c_pointer_of"):

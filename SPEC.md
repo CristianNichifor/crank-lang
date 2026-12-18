@@ -196,6 +196,57 @@ a type or a value that is not an integer is E380.
 `f32_from_bits` do the same between `f32` and `u32`. Neither direction changes a
 bit or fails, so a NaN keeps its payload.
 
+### Explicit SIMD (experimental first slice)
+
+Import `"base:simd"` to use `simd.Vector(T, N)`. The element type and lane count
+are compile-time arguments. The admitted shapes are:
+
+| Lane type `T` | Count `N` |
+| --- | ---: |
+| `i8`, `u8` | 16 |
+| `i16`, `u16` | 8 |
+| `i32`, `u32`, `f32` | 4 |
+| `i64`, `u64`, `f64` | 2 |
+
+Other shapes are E385. The lane count uses the affine integer expression
+rules below. Generic functions may infer a type and lane count from a vector
+parameter, and concrete specializations recheck the shape. Generic records
+and enums still accept only type parameters.
+
+A vector is a copyable nominal value whose identity includes both arguments.
+Every vector occupies 16 bytes with alignment 16. Lane zero is first in memory,
+followed by increasing lane indices, each using its scalar representation.
+Vectors can be passed by Crank functions and stored in records, arrays and
+buffers. Construction, projection and indexing of the compiler-owned storage
+are private. A vector or composite containing a vector cannot cross the C ABI
+(E389).
+
+The following operations evaluate their runtime arguments in order, copying
+their values. None needs an allocator or can fail for admitted inputs.
+
+| Operation | Result |
+| --- | --- |
+| `simd.splat(T, N, x)` | A vector whose every lane is `x: T` |
+| `simd.from_array(a)` | A vector formed from the elements of a fixed array `[N]T` |
+| `simd.to_array(v)` | A copy of the vector's lanes as a fixed array `[N]T` |
+| `simd.extract(v, lane)` | A copy of the indexed lane as `T` |
+| `simd.replace(v, lane, x)` | A copy with lane `lane` replaced by `x: T`, leaving `v` usable |
+| `simd.wrapping_add(a, b)` | Corresponding integer lanes added modulo the lane width |
+
+The lane index in `extract` and `replace` must be a compile-time integer
+in `0..N-1` (E386), including after specialization. Vector arithmetic is
+through qualified functions. Unsupported operators or floating-point
+`wrapping_add` are E387. Equality `a == b` compares each corresponding
+lane with scalar equality, and `a != b` is its complement. NaN compares
+unequal to itself and positive and negative zero compare equal. Both
+equality and `wrapping_add` require the same vector shape (E388). Direct
+vector equality is supported in this slice. Conformance to the generic
+`Equal` trait is pending.
+
+The experimental implementation uses scalar lane operations on all backends.
+Hardware SIMD instruction emission and its Wasm instruction costs remain
+pending.
+
 Array lengths and integer compile-time arguments accept literals, integer comptime
 parameters, addition, subtraction, and multiplication with a constant operand.
 Canonical affine forms establish shape equality, e.g. `N + N + 1 == 2 * N + 1`.

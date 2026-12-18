@@ -960,6 +960,7 @@ class Interpreter:
                 # Wraps like the compiled backends; unreachable below 2^63 calls.
                 return wrap(a + b, self.resolve(n.attrs["resolved"]).name)
             return self.binary(n.value, a, b, n)
+        if k == "simd": return self.simd(n)
         if k == "call":
             if "raw_write" in n.attrs: return self.raw_write(n)
             return self.call(n)
@@ -1274,6 +1275,27 @@ class Interpreter:
             for index, byte in enumerate(raw): result.value.data[index] = byte
             result.value.initialized = len(raw)
         return result
+
+    def simd(self, node):
+        """Operate on value copies of the private, aligned lane-array record."""
+        shape = node.attrs["simd_shape"]
+        operands = [self.snapshot(child) for child in node.children]
+        operation = node.value
+        if operation == "splat": return {"lanes": [operands[0]] * shape.size}
+        if operation == "from_array": return {"lanes": operands[0]}
+        lanes = operands[0]["lanes"]
+        if operation == "to_array": return lanes
+        if operation == "extract": return lanes[node.attrs["lane"]]
+        if operation == "replace":
+            lanes[node.attrs["lane"]] = operands[1]
+            return {"lanes": lanes}
+        if operation in {"equal", "not_equal"}:
+            equal = all(a == b for a, b in zip(lanes, operands[1]["lanes"]))
+            return equal if operation == "equal" else not equal
+        if operation == "wrapping_add":
+            return {"lanes": [self.numeric_intrinsic("int.wrapping_add", (a, b), shape.elem.name, node)
+                              for a, b in zip(lanes, operands[1]["lanes"])]}
+        raise Fault("R099", f"Unsupported SIMD operation {operation}", node.token)
 
     def numeric_intrinsic(self, name, values, type_name, n):
         """base:int and base:float operations on Python values."""

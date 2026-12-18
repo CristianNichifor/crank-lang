@@ -455,7 +455,7 @@ class DirectWasmBackend:
         statements = {"bind", "destructure", "assign", "return", "expr", "with", "defer", "drop", "if", "while", "for", "break", "continue", "unsafe"}
         expressions = {"literal", "name", "function_ref", "binary", "prefix", "cast", "call",
                        "array", "record", "variant", "member", "index", "slice",
-                       "enum_is", "enum_take", "enum_borrow", "deref", "static_table"}
+                       "enum_is", "enum_take", "enum_borrow", "deref", "static_table", "simd"}
         allocation_calls = having("wasm_allocates")
         supported = having("wasm_direct")
         def expression(n):

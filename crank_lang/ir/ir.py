@@ -199,10 +199,12 @@ class Lowerer:
                 return value
             size = value.size
             if isinstance(size, affine.Affine):
-                size = affine.concrete(size.substitute(mapping,self.token),self.token,affine.MAX_ARRAY)
+                size = size.substitute(mapping, self.token)
+                if value.name != "@simd.Vector":
+                    size = affine.concrete(size, self.token, affine.MAX_ARRAY)
             ty = Ty(value.name, self.subst(value.elem, mapping), size,
                     tuple(self.subst(argument, mapping) for argument in value.args))
-            return self.data.resolve(ty, Node("type_use", self.token), {}, frozenset()) if ty.args else ty
+            return self.data.resolve(ty, Node("type_use", self.token), {}, frozenset()) if ty.args or ty.name == "@simd.Vector" else ty
         if isinstance(value, list): return [self.subst(v, mapping) for v in value]
         if isinstance(value, dict): return {k: self.subst(v, mapping) for k, v in value.items()}
         return value
@@ -385,7 +387,21 @@ class Lowerer:
         # Only the code that chose T answers for its Cleanup body (semantics/host_uses.py).
         supplied = mapping and self._has_drop_impls and _is_parameter(
             n.attrs.get("type") if n.kind == "param" else n.attrs.get("resolved"), mapping)
-        n.attrs = self.subst(n.attrs, mapping)
+        if n.kind == "simd":
+            # Shape metadata describes the lanes of the operation.
+            shape = n.attrs.pop("simd_shape")
+            size = affine.as_affine(shape.size).substitute(mapping, n.token)
+            if size.terms:
+                raise Fault("E385", "Vector lane count was not fully specialized", n.token)
+            n.attrs = self.subst(n.attrs, mapping)
+            n.attrs["simd_shape"] = Ty(shape.name, self.subst(shape.elem, mapping), size.constant)
+            if isinstance(n.attrs.get("lane"), affine.Affine):
+                lane = n.attrs["lane"].substitute(mapping, n.token)
+                if lane.terms:
+                    raise Fault("E386", "Vector lane index was not fully specialized", n.token)
+                n.attrs["lane"] = lane.constant
+        else:
+            n.attrs = self.subst(n.attrs, mapping)
         if supplied: n.attrs["supplied_type"] = True
         if n.kind == "call" and "key_policy_operation" in n.attrs:
             from crank_lang.frontend.key_policies import lower_call

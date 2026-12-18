@@ -162,7 +162,7 @@ overlap. A design takes new codes only from its own range.
 | E350-E359 | field layout (SPEC.md "Field alignment") | E350 | new; E350 is an invalid `align(N)` |
 | E360-E369, W360-W369 | generics and function values (`docs/generics-design`) | E360-E364, W360, W361 | new |
 | E370-E379, W370-W379 | unsafe model (`docs/unsafe-model-design`) | E370-E378, W370 | new |
-| E380-E389, W380-W389 | numerics (`docs/numerics-design`) | E380-E388, W380 | new |
+| E380-E389, W380-W389 | numerics (`docs/numerics-design`) | E380-E389, W380 | new |
 | E390-E399 | iteration | none yet | reserved |
 | E410-E419, W410-W419 | permissions and effects (SPEC.md "Permissions per library"; `docs/design/capability-effects-design.md`) | E410, E414 | new |
 | E700-E719, W700 | language gaps (`docs/language-gaps`) | E700-E712, E715-E719, W700 | new; E710 and E711 are function values (SPEC.md); E712 is a function that calls itself on every path; E713 and E714 are stored views (D2, `feat/stored-views`) |

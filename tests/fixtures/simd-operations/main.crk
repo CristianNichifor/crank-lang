@@ -1,0 +1,74 @@
+import "base:simd"
+import family.{Quad, roundtrip, lane_at}
+
+type Box(comptime T: Type) { value: T }
+type Embedded {
+    tag: u8
+    vectors: [2]Quad
+}
+
+fn copy(v: Embedded) -> Embedded {
+    return v
+}
+
+test "generic calls and nested storage retain lane values" {
+    let a: Quad = simd.from_array([4]i32 { 3, 5, 7, 11 })
+    let b = roundtrip(a)
+    let c = roundtrip(i32, 4, simd.replace(b, 2, 13))
+    assert(a == b)
+    assert(c != a)
+    assert_equal(lane_at(i32, 4, 2, c), 13)
+    let boxed = Box(Quad) { value: c }
+    let record = copy(Embedded { tag: 9, vectors: [2]Quad { a, boxed.value } })
+    assert_equal(record.tag, 9)
+    assert(record.vectors[0] == a)
+    assert(record.vectors[1] == c)
+
+    mut heap = system_allocator()
+    mut stored = try buffer.reserve(Embedded, mut heap, 1)
+    try buffer.push(mut stored, record)
+    try buffer.push(mut stored, copy(record))
+    assert(stored[1].vectors[0] == a)
+    assert(stored[0].vectors[1] == c)
+
+    mut vectors = try buffer.reserve(Quad, mut heap, 1)
+    try buffer.push(mut vectors, a)
+    try buffer.push(mut vectors, c)
+    assert(vectors[0] == a)
+    assert(vectors[1] == c)
+}
+
+fn replace_source(source: mut Quad) -> Quad {
+    source = simd.splat(i32, 4, 5)
+    return source
+}
+
+fn replaced_lane(source: mut Quad) -> i32 {
+    source = simd.splat(i32, 4, 5)
+    return 17
+}
+
+test "operands and conversions are copied" {
+    mut source = simd.splat(i32, 4, 1)
+    let summed = simd.wrapping_add(source, replace_source(mut source))
+    assert_equal(simd.extract(summed, 0), 6)
+    assert_equal(simd.extract(source, 0), 5)
+
+    source = simd.splat(i32, 4, 1)
+    assert(source != replace_source(mut source))
+    source = simd.splat(i32, 4, 1)
+    let replaced = simd.replace(source, 0, replaced_lane(mut source))
+    assert_equal(simd.extract(replaced, 0), 17)
+    assert_equal(simd.extract(replaced, 1), 1)
+    assert_equal(simd.extract(source, 1), 5)
+
+    mut values = [4]i32 { -1, 2, 3, 4 }
+    let vector = simd.from_array(values)
+    values[0] = 100
+    mut array_copy = simd.to_array(vector)
+    array_copy[0] = 99
+    let changed = simd.replace(vector, 1, -8)
+    assert_equal(simd.extract(changed, 1), -8)
+    assert_equal(simd.extract(vector, 1), 2)
+    assert_equal(simd.extract(vector, 0), -1)
+}

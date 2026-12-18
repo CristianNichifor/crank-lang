@@ -9,6 +9,10 @@ from crank_lang.frontend.frontend import Fault, Node, Ty, clone_ast, TYPES, VOID
 
 
 _DATA_SCALARS = TYPES - {"void", "Type", "ByteBuilder"}
+_SIMD_LANES = {Ty(lane): count for count, lanes in [
+    (16, ("i8", "u8")), (8, ("i16", "u16")),
+    (4, ("i32", "u32", "f32")), (2, ("i64", "u64", "f64"))
+] for lane in lanes}
 _DATA_DECLARATIONS = {"type", "enum"}
 _MAX_STORAGE_DEPTH = 64
 _MAX_DISPLAY_LENGTH = 4096
@@ -67,6 +71,7 @@ class GenericData(ViewTypes):
 
     def check_argument(self, ty, parameters, node):
         if ty.name in _MACHINE_WORD_TYPES: return
+        if ty.name == "@simd.Vector": return
         if mentions_ref(ty): self.fail("E172", "Borrowed results cannot be generic storage arguments", node)
         if ty.name in {"Arena", "NativeAllocator", "Allocator", "SystemAllocator"}:
             self.fail("E172", "Allocation authorities cannot be generic storage arguments", node)
@@ -84,6 +89,7 @@ class GenericData(ViewTypes):
                 self.fail("E130", f"{ty} is not an admitted generic data argument", node)
 
     def check_field_type(self, ty, parameters, node, view_ok=False):
+        if ty.name == "@simd.Vector": return
         if mentions_ref(ty): self.fail("E172", "Borrowed results cannot be stored in fields or variant payloads", node)
         if ty.name in {"Arena", "NativeAllocator", "Allocator", "SystemAllocator"}:
             self.fail("E172", f"{ty.name} cannot be stored in generic records or enums", node)
@@ -328,6 +334,7 @@ class GenericData(ViewTypes):
 
     def depends(self, ty, symbolic):
         return (ty.name in symbolic
+                or (ty.name == "@simd.Vector" and isinstance(ty.size, affine.Affine))
                 or (ty.elem is not None and self.depends(ty.elem, symbolic))
                 or any(self.depends(arg, symbolic) for arg in ty.args))
 
@@ -343,7 +350,42 @@ class GenericData(ViewTypes):
         return Node(declaration.kind, declaration.token, declaration.value, fields,
                     {"module_id": declaration.attrs.get("module_id", 0), **_atomic_mark(declaration), **_variant_mark(declaration)})
 
+    @staticmethod
+    def valid_vector_elements():
+        return _SIMD_LANES.keys()
+
+    def vector(self, shape, node, mapping, symbolic):
+        element = self.resolve(shape.elem, node, mapping, symbolic)
+        length = shape.size
+        if isinstance(length, affine.Affine):
+            length = length.substitute(mapping, node.token)
+            if not length.terms:
+                length = length.constant
+        shape = Ty("@simd.Vector", element, length)
+        if isinstance(length, affine.Affine):
+            return shape
+        if self.depends(element, symbolic):
+            return shape
+        if _SIMD_LANES.get(element) != length:
+            self.fail("E385", f"Unsupported SIMD shape {shape}", node)
+        identity = ("@simd.Vector", shape)
+        if identity in self.instances:
+            return self.instances[identity]
+        instance = Ty(f"@data_{len(self.instances)}")
+        self.instances[identity] = instance
+        self.levels[instance.name] = 2
+        self.sites[instance.name] = node
+        field = Node("field", node.token, "lanes", attrs={
+            "type": Ty("array", element, length), "private": True, "mutable": False, "align": 16,
+        })
+        self.concrete[instance.name] = Node("type", node.token, instance.name, [field], {
+            "display_name": str(shape), "module_id": -1, "simd_shape": shape,
+        })
+        return instance
+
     def resolve(self, ty, node, mapping, symbolic):
+        if ty.name == "@simd.Vector":
+            return self.vector(ty, node, mapping, symbolic)
         if ty.name in ("Ptr", "MutPtr") and ty.name not in self.templates:
             return Ty(ty.name, args=tuple(self.resolve(arg, node, mapping, symbolic) for arg in ty.args))
         if ty.name in _MACHINE_WORD_TYPES:
@@ -484,7 +526,7 @@ class GenericData(ViewTypes):
         return result
 
     def run(self, reserved_names, *, _owned=False):
-        if not self.templates:
+        if not self.templates and not self.program.attrs.get("has_simd"):
             return self.program, ()
         self.check_templates(reserved_names)
         for _ in self.declaration_order(self.declarations, self.dependencies):
