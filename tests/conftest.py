@@ -277,6 +277,12 @@ PLATFORM_GAPS = {
             WINDOWS_STAT_ID,
         "tests/test_semantic_dependencies.py::DependencyManifestTests::test_executable_digest_rehashes_after_stat_failure":
             WINDOWS_STAT_ID,
+        "tests/test_semantic_dependencies.py::DependencyManifestTests::test_strict_mode_always_rehashes_and_leaves_reuse_untouched":
+            WINDOWS_STAT_ID,
+        "tests/test_semantic_dependencies.py::DependencyManifestTests::test_executable_digest_rehashes_on_resolved_path_change":
+            WINDOWS_STAT_ID,
+        "tests/test_semantic_dependencies.py::DependencyManifestTests::test_executable_digest_is_not_reused_for_recent_or_unstable_metadata":
+            WINDOWS_STAT_ID,
         "tests/test_trap_reports.py": WINDOWS_SHORT + "; also the native build, CRLF checkout digests",
         # WSL: 1 entries, 12 failing tests
         "tests/test_recipes.py": WINDOWS_WSL,
