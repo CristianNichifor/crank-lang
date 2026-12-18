@@ -304,6 +304,80 @@ PLATFORM_GAPS = {
             WINDOWS_DIGEST,
         # go and zig: 1 entries, 2 failing tests
         "tests/test_config_benchmarks.py": WINDOWS_TOOL,
+        # shards 2 and 3 of run 50260339071
+        # the native build: 30 entries, 85 failing tests
+        "tests/test_allocator_of.py": WINDOWS_NATIVE,
+        "tests/test_borrowing_benchmark.py": WINDOWS_NATIVE + "; also not yet traced",
+        "tests/test_borrowing_workload.py": WINDOWS_NATIVE,
+        "tests/test_c_buffer_interop.py::CBufferInteropTests::test_checksum_write_order_zero_length_and_owner_cleanup":
+            WINDOWS_NATIVE,
+        "tests/test_c_types.py": WINDOWS_NATIVE,
+        "tests/test_config_hashed.py": WINDOWS_NATIVE,
+        "tests/test_core_float.py": WINDOWS_NATIVE,
+        "tests/test_direct_push_literal.py": WINDOWS_NATIVE,
+        "tests/test_distinct_types.py::DistinctTypeTests::test_fixture_agrees_on_four_backends": WINDOWS_NATIVE,
+        "tests/test_drop.py": WINDOWS_NATIVE,
+        "tests/test_field_alignment.py::HeaderTest::test_c_and_cxx_hosts_agree_on_the_layout": WINDOWS_NATIVE,
+        "tests/test_hash_primitives.py": WINDOWS_NATIVE,
+        "tests/test_identity_token.py": WINDOWS_NATIVE,
+        "tests/test_ieee_float_division.py": WINDOWS_NATIVE,
+        "tests/test_imported_tests.py": WINDOWS_NATIVE + "; also not yet traced",
+        "tests/test_missing_checks.py": WINDOWS_NATIVE,
+        "tests/test_monotone_offsets.py": WINDOWS_NATIVE,
+        "tests/test_named_allocators.py": WINDOWS_NATIVE,
+        "tests/test_native_bounds_facts.py": WINDOWS_NATIVE,
+        "tests/test_native_byte_equality.py": WINDOWS_NATIVE,
+        "tests/test_process.py": WINDOWS_NATIVE + "; also not yet traced",
+        "tests/test_read_stdin_growth.py": WINDOWS_NATIVE,
+        "tests/test_self_recursion.py::MutualRecursionTests::test_legal_cycle_runs_and_traps_alike_on_four_backends":
+            WINDOWS_NATIVE,
+        "tests/test_source_fixes.py::CommandTests::test_every_backend_runs_the_result": WINDOWS_NATIVE,
+        "tests/test_standard_programs.py": WINDOWS_NATIVE,
+        "tests/test_stored_views.py": WINDOWS_NATIVE,
+        "tests/test_text.py::TextTests::test_strict_oracle_interpreter_and_native": WINDOWS_NATIVE,
+        "tests/test_unsafe_scope.py": WINDOWS_NATIVE + "; also not yet traced",
+        "tests/test_utf8.py": WINDOWS_NATIVE,
+        "tests/test_wasmtime_runner.py": WINDOWS_NATIVE,
+        # not yet traced: 7 entries, 23 failing tests
+        "tests/test_config_program.py": WINDOWS_OTHER + "; also the native build",
+        "tests/test_fs_metadata.py": WINDOWS_OTHER,
+        "tests/test_parse.py": WINDOWS_OTHER,
+        "tests/test_run_folders.py": WINDOWS_OTHER + "; also the native build",
+        "tests/test_semantic_dependencies.py::DependencyManifestTests::test_executable_digest_rehashes_on_each_metadata_field_change":
+            WINDOWS_OTHER,
+        "tests/test_unsafe_report.py": WINDOWS_OTHER + "; also backslash paths",
+        "tests/test_wasi.py": WINDOWS_OTHER,
+        # the resource module: 13 entries, 22 failing tests
+        "tests/test_c_export_errors.py": WINDOWS_RESOURCE,
+        "tests/test_c_exports_wasm.py": WINDOWS_RESOURCE,
+        "tests/test_generic_compact_parity.py": WINDOWS_RESOURCE,
+        "tests/test_incremental_functions.py::IncrementalFunctionTests::test_leaf_edit_reuses_unrelated_snapshot_and_skips_lowering":
+            WINDOWS_RESOURCE,
+        "tests/test_liveness_sidecar.py": WINDOWS_RESOURCE,
+        "tests/test_liveness_sidecar_project.py": WINDOWS_RESOURCE,
+        "tests/test_owned_lowering.py": WINDOWS_RESOURCE,
+        "tests/test_quick_semantic_benchmark.py": WINDOWS_RESOURCE,
+        "tests/test_scalar_analysis_reuse.py": WINDOWS_RESOURCE,
+        "tests/test_semantic_session_profile.py": WINDOWS_RESOURCE,
+        "tests/test_session_connected_fixture.py": WINDOWS_RESOURCE,
+        "tests/test_session_native_evidence.py": WINDOWS_RESOURCE,
+        "tests/test_wasm_component.py": WINDOWS_RESOURCE,
+        # backslash paths: 3 entries, 15 failing tests
+        "tests/test_emitted_c_session_profile.py": WINDOWS_SEP + "; also the resource module",
+        "tests/test_hash_seed_determinism.py": WINDOWS_SEP,
+        "tests/test_kv.py": WINDOWS_SEP,
+        # Linux-only os calls: 3 entries, 9 failing tests
+        "tests/test_library_trap_reports.py": WINDOWS_POSIX + "; also the native build, 8.3 short temp path",
+        "tests/test_search.py": WINDOWS_POSIX,
+        "tests/test_wasi_files.py": WINDOWS_POSIX,
+        # 8.3 short temp path: 3 entries, 5 failing tests
+        "tests/test_atomics.py::AArch64LoweringTest::test_armv8_1_uses_lse_with_the_requested_ordering": WINDOWS_SHORT,
+        "tests/test_atomics.py::AArch64LoweringTest::test_armv8_uses_acquire_release_loads_stores_and_exclusives":
+            WINDOWS_SHORT,
+        "tests/test_doc_tests.py": WINDOWS_SHORT + "; also the native build",
+        # CRLF output: 1 entries, 1 failing tests
+        "tests/test_semantic_identity.py::SemanticIdentityTests::test_loader_source_text_identity_separates_newline_bytes_from_semantic_pins":
+            WINDOWS_CRLF,
     },
     "darwin": {
         # foreign objects need a Linux ELF target: 61 tests
