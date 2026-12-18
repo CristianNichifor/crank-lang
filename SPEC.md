@@ -468,6 +468,32 @@ declared `const uint8_t *`.
   E380: one byte is `data[at]`. They are the intrinsics `load_little_endian(data, T, at)`
   and `store_little_endian(mut data, T, at, value)`, with `int.byte_swap` for `be`.
 
+### Numeric network addresses (`core:net_address`)
+
+`IPv4Address` holds four `u8` octets and `IPv4Endpoint` holds an address
+and a `u16` port. These are ordinary copyable values. They carry no authority
+to open sockets, perform DNS lookup or access the host.
+
+- `parse_ipv4(data: []u8) -> Error!IPv4Address` accepts four nonempty ASCII
+  decimal octets (0..255) separated by dots. An octet has no leading zero
+  unless it is zero. Any other input is `Error.InvalidAddress`.
+- `parse_ipv4_endpoint(data: []u8) -> Error!IPv4Endpoint` accepts that
+  address followed by a colon and an ASCII decimal port (0..65535), again
+  with no leading zero unless it is zero. A missing colon is
+  `Error.InvalidEndpoint`; an invalid address or port is
+  `Error.InvalidAddress` or `Error.InvalidPort`, respectively, with the
+  address checked first. Whitespace, signs, hostnames and IPv6 are refused.
+- `encode_ipv4_endpoint(endpoint)` returns a `[6]u8`: the four address
+  octets in order, then the port in big-endian byte order.
+  `decode_ipv4_endpoint(data: []u8) -> Error!IPv4Endpoint` decodes exactly
+  six bytes; every other length is `Error.InvalidEncoding`. All six-byte
+  sequences represent numeric endpoints. This encoding is independent of
+  OS socket address layouts.
+
+These functions allocate no storage, retain no view into their inputs and
+have the same behavior on every backend. Actual network I/O remains
+behind the future capability-bearing `core:net` API.
+
 ### Views (`core:views`)
 
 - `chunks(values, size)` is a value that `for` walks, bound to a name first (a

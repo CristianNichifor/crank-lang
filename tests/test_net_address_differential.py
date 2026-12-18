@@ -1,0 +1,170 @@
+"""Compare the portable numeric endpoints to Python's independent IPv4 and wire codecs."""
+
+import ipaddress
+import random
+import re
+import shutil
+import struct
+import tempfile
+import unittest
+
+from tools.checks.fuzz_differential import execute
+
+
+SOURCE = '''
+import "core:net_address"
+
+fn address(input: []u8) {
+    let value = net_address.parse_ipv4(input) catch |why| {
+        print(error_name(why))
+        return
+    }
+    let octets = value.octets
+    print(octets[0], octets[1], octets[2], octets[3])
+}
+
+fn endpoint_value(value: net_address.IPv4Endpoint) {
+    let octets = value.address.octets
+    let encoded = net_address.encode_ipv4_endpoint(value)
+    print(octets[0], octets[1], octets[2], octets[3], value.port,
+          encoded[0], encoded[1], encoded[2], encoded[3], encoded[4], encoded[5])
+}
+
+fn endpoint(input: []u8) {
+    let value = net_address.parse_ipv4_endpoint(input) catch |why| {
+        print(error_name(why))
+        return
+    }
+    endpoint_value(value)
+}
+
+fn decode(input: []u8) {
+    let value = net_address.decode_ipv4_endpoint(input) catch |why| {
+        print(error_name(why))
+        return
+    }
+    endpoint_value(value)
+}
+
+fn main() {
+'''
+
+
+def oracle_address(raw):
+    try:
+        return ipaddress.IPv4Address(raw.decode("ascii")).packed
+    except (UnicodeDecodeError, ipaddress.AddressValueError):
+        return None
+
+
+def endpoint_line(address, port):
+    wire = struct.pack(">4sH", address, port)
+    return " ".join(map(str, (*address, port, *wire)))
+
+
+def oracle(kind, raw):
+    if kind == "address":
+        address = oracle_address(raw)
+        return "Error.InvalidAddress" if address is None else " ".join(map(str, address))
+    if kind == "endpoint":
+        address_text, separator, port_text = raw.partition(b":")
+        if not separator:
+            return "Error.InvalidEndpoint"
+        address = oracle_address(address_text)
+        if address is None:
+            return "Error.InvalidAddress"
+        if not re.fullmatch(rb"(0|[1-9][0-9]{0,4})", port_text):
+            return "Error.InvalidPort"
+        port = int(port_text)
+        if port > 65535:
+            return "Error.InvalidPort"
+        return endpoint_line(address, port)
+    if len(raw) != struct.calcsize(">4sH"):
+        return "Error.InvalidEncoding"
+    address, port = struct.unpack(">4sH", raw)
+    return endpoint_line(address, port)
+
+
+def cases():
+    rng = random.Random(238)
+    addresses = [
+        b"0.0.0.0", b"255.255.255.255", b"127.0.0.1",
+        b"1.2.3.4", b"128.0.255.1", b"192.0.2.1",
+    ]
+    addresses += [
+        str(ipaddress.IPv4Address(rng.getrandbits(32))).encode("ascii")
+        for _ in range(48)
+    ]
+    for index, address in enumerate(addresses):
+        yield "address", address
+        ports = (rng.randrange(65536),)
+        if index < 6:
+            ports += (0, 1, 255, 256, 32767, 32768, 65534, 65535)
+        for port in ports:
+            yield "endpoint", address + b":" + str(port).encode("ascii")
+
+        # Mutate both valid addresses and endpoints, including raw non-text
+        # bytes. The oracle decides whether each mutation remains valid.
+        for kind, original in (
+            ("address", address), ("endpoint", address + b":8080")
+        ):
+            at = rng.randrange(len(original) + 1)
+            byte = bytes([rng.choice(b".:+-0 \x00\xff")])
+            yield kind, original[:at] + byte + original[at:]
+            if at < len(original):
+                yield kind, original[:at] + original[at + 1:]
+
+    for raw in (
+        b"", b"1.2.3", b"1.2.3.4.5", b"000.2.3.4", b"1.2.3.256",
+        b"1.2.3.4\n", b"1.2.3.\xff", b"1.2.3.999999999999999999999",
+    ):
+        yield "address", raw
+    for raw in (
+        b"", b"127.0.0.1", b":80", b":", b"127.0.0.1:",
+        b"127.0.0.1:000", b"127.0.0.1:65536", b"127.0.0.1:99999999999999",
+        b"127.0.0.1:+80", b"127.0.0.1:80:90", b"127.0.0.1:80\x00",
+        b"localhost:80", b"[::1]:80",
+    ):
+        yield "endpoint", raw
+    yield "decode", bytes(6)
+    yield "decode", b"\xff" * 6
+    for _ in range(64):
+        yield "decode", rng.randbytes(6)
+    for length in range(13):
+        if length != 6:
+            yield "decode", rng.randbytes(length)
+
+
+def literal(raw):
+    if not raw:
+        return '""'
+    return f"[{len(raw)}]u8 {{ {', '.join(map(str, raw))} }}"
+
+
+@unittest.skipUnless(shutil.which("node") and shutil.which("clang"), "Node and Clang are required")
+class NetAddressDifferentialTests(unittest.TestCase):
+    def test_numeric_addresses_and_wire_bytes_against_python(self):
+        inputs = list(cases())
+        # Keep each program comfortably within the interpreter's execution budget.
+        for start in range(0, len(inputs), 64):
+            batch = inputs[start:start + 64]
+            source = SOURCE + "".join(
+                f"    {kind}({literal(raw)})\n" for kind, raw in batch
+            ) + "}\n"
+            with tempfile.TemporaryDirectory(prefix="net-address-") as directory:
+                results = execute(source, directory)
+
+            self.assertEqual(set(results), {"interpreter", "native", "clang-wasm", "direct-wasm"})
+            expected = [oracle(kind, raw) for kind, raw in batch]
+            for backend, result in results.items():
+                with self.subTest(backend=backend, start=start):
+                    self.assertEqual(result["status"], "exit:0", result)
+                    lines = result["output"].decode("ascii").splitlines()
+                    self.assertEqual(len(lines), len(batch))
+                    for (kind, raw), want, got in zip(batch, expected, lines, strict=True):
+                        with self.subTest(kind=kind, raw=raw):
+                            self.assertEqual(got, want)
+
+
+if __name__ == "__main__":
+    unittest.main()
