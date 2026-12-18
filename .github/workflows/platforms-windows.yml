@@ -1,0 +1,84 @@
+name: platforms Windows
+# Builds and tests Crank on Windows, beside the Linux correctness jobs. One
+# workflow per system, so each run ends, and shows its logs, on its own. Not a
+# required check: docs/guides/ci.md lists what cannot run there yet.
+on:
+  push: { branches: [dev] }
+  pull_request:
+  workflow_dispatch:
+permissions: { contents: read }
+concurrency:
+  group: platforms-windows-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  platform:
+    name: ${{ matrix.part }}${{ matrix.part == 'units' && format(' {0}/4', matrix.shard) || '' }} (windows-latest)
+    strategy:
+      fail-fast: false
+      # The whole unit suite outruns the 60-minute limit on Windows and then
+      # leaves no report, so it runs as four shards of test files.
+      matrix:
+        include:
+          - { part: units, shard: 0 }
+          - { part: units, shard: 1 }
+          - { part: units, shard: 2 }
+          - { part: units, shard: 3 }
+          - { part: corpus, shard: 0 }
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    env:
+      PYTHONUNBUFFERED: '1'
+      PYTHONDONTWRITEBYTECODE: '1'
+      PYTHONUTF8: '1'
+      UNI_UNIT_TEST_TIMEOUT_SECONDS: '1800'
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@83679a892e2d95755f2dac6acb0bfd1e9ac5d548 # v6.1.0
+        with:
+          python-version: '3.14.0'
+      - uses: actions/setup-node@395ad3262231945c25e8478fd5baf05154b1d79f # v6.1.0
+        with:
+          node-version: '24.11.1'
+          package-manager-cache: false
+      # The Windows image ships LLVM with clang, wasm-ld and lld-link.
+      - name: Use the preinstalled LLVM
+        run: echo 'C:\Program Files\LLVM\bin' >> "$GITHUB_PATH"
+      - name: Show the tools
+        run: |
+          clang --version
+          wasm-ld --version
+          node --version
+          python --version
+      - name: Install the test runner
+        if: matrix.part == 'units'
+        run: >-
+          python -m pip install --require-hashes --only-binary=:all: -r scripts/ci_platform_requirements.txt
+      # -rs prints every skip with its reason; platform gaps are listed at the end.
+      # A test that hangs is killed by the step limit, before the job limit, so
+      # the report step still runs; faulthandler prints the hung test's stack.
+      - name: Unit tests
+        if: matrix.part == 'units'
+        timeout-minutes: 20
+        env:
+          PLATFORM_UNIT_SHARD: ${{ matrix.shard }}/4
+        run: |
+          mkdir -p outputs/platform
+          python -m pytest -n auto -q -rfEs -p no:cacheprovider -o faulthandler_timeout=240 --junitxml=outputs/platform/junit.xml tests
+      - name: crank test over the pass corpus
+        if: matrix.part == 'corpus'
+        run: |
+          mkdir -p outputs/platform
+          python scripts/ci_platform_corpus.py | tee outputs/platform/corpus.log
+      - name: Keep the report
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: platform-${{ matrix.part }}-${{ matrix.shard }}-windows-${{ github.run_id }}-${{ github.run_attempt }}
+          path: outputs/platform/
+          if-no-files-found: warn
+          retention-days: 14

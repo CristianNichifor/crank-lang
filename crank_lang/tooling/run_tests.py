@@ -197,7 +197,11 @@ def _lines(stream, timeout):
     """Yield the lines of a pipe, then None if the next one is not complete in time."""
     import os
     import select as waiting
+    import sys
     import time
+    if sys.platform == "win32":
+        yield from _lines_by_thread(stream, timeout)
+        return
     buffered, deadline = b"", time.monotonic() + timeout
     while True:
         ready, _, _ = waiting.select([stream], [], [], max(0, deadline - time.monotonic()))
@@ -210,6 +214,26 @@ def _lines(stream, timeout):
         for line in complete:
             yield line
             deadline = time.monotonic() + timeout
+
+
+def _lines_by_thread(stream, timeout):
+    """_lines for Windows, whose select() takes sockets only: a thread reads the pipe."""
+    import queue
+    import threading
+    lines, end = queue.Queue(), object()
+    def read():
+        for line in iter(stream.readline, b""):
+            # A line that is not complete when the pipe ends is dropped, as _lines does.
+            if line.endswith(b"\n"): lines.put(line[:-1])
+        lines.put(end)
+    threading.Thread(target=read, daemon=True).start()
+    while True:
+        try: line = lines.get(timeout=timeout)
+        except queue.Empty:
+            yield None
+            return
+        if line is end: return
+        yield line
 
 
 RUNNERS = {"native": run_native, "wasm": run_wasm, "direct-wasm": run_wasm}

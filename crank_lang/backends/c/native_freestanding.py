@@ -102,7 +102,9 @@ def build_freestanding_native(emitter, source, manifest, compiler, output, optim
     # The preprocessor's dependency list names every header the build includes.
     depends = subprocess.run([compiler, "-std=gnu11", "-ffreestanding", "-M", str(cfile)], check=True,
                              capture_output=True, text=True, timeout=60).stdout
-    headers = sorted(Path(path).name for path in rule_prerequisites(depends, [str(cfile)]) if path != str(cfile))
+    # Clang on macOS lists the SDK's SDKSettings.json, which its driver reads for the target version: not a header.
+    headers = sorted(Path(path).name for path in rule_prerequisites(depends, [str(cfile)])
+                     if path != str(cfile) and Path(path).name != "SDKSettings.json")
     if headers:
         raise ValueError("E721: hosted header reachable in a native freestanding build: " + ", ".join(headers))
     (output / "module.json").write_text(json.dumps(manifest, indent=2) + "\n")
