@@ -1,6 +1,7 @@
 # Explicit SIMD, first slice
 
-Proposal dated 2026-12-18, pending owner decisions in section 5. This
+Proposal dated 2026-12-18, with pricing evidence added after #235.
+Owner decisions remain pending in section 5. This
 refines [numerics design, sections 7–8 and 12](numerics-design.md#7-simd) for
 [roadmap phase A2](../../ROADMAP.md#phases-ahead). SPEC.md remains the
 language authority until the implementation and its specification land.
@@ -142,6 +143,47 @@ pseudo-export. Build facts and artifact/cache identities must record the
 selected feature configuration. The switch and metadata form await approval.
 Relaxed SIMD is excluded.
 
+### Wasm instruction pricing
+
+PR #235 landed the standard SIMD128 binary decoder in the
+[execution-count profiler](../../tools/profiling/wasm_instruction_profile.py).
+Its tests cover immediate decoding, opcode coverage against engine validation,
+and refusal to instrument unpriced instructions even in unreachable code.
+There are no production SIMD prices yet. The profiler decoder is independent
+of Direct Wasm lowering, which still needs its own v128 implementation.
+
+An isolated C probe on Linux x86-64 with Clang and LLVM 22.1.8 and Node 25.1.0
+modeled the proposed aligned aggregate and operations for all ten shapes,
+plus three ordinary scalar loops. The 81 functions used runtime inputs.
+Debug and release builds (`-O0` and `-O2`) with `-msimd128` contained 41
+distinct standard SIMD subopcodes between them. The profiler decoder and
+LLVM disassembly agreed on the static instruction inventory. Both builds
+were rejected for unpriced instructions. The builds without `-msimd128`
+contained zero SIMD instructions and the profiler accepted them for
+instrumentation. All four validated in Node and passed representative
+wrapping, replacement and extraction, signed-zero and NaN equality checks.
+
+The module-wide SIMD flag also lets Clang vectorize ordinary scalar code.
+Of the 41 distinct subopcodes, 39 appeared in explicit vector operations
+and two (`f32x4.div`, `f64x2.div`) appeared only in scalar division loops.
+Disabling Clang's loop and SLP vectorization in the same release probe
+removed all 12 static SIMD occurrences from those ordinary loops. It also
+increased static explicit SIMD occurrences from 208 to 314, because equality
+reductions used individual lane extraction instead of `v128.any_true`.
+These are encoded instruction counts from representative C functions on one
+toolchain. Executed counts, Crank code generation, native lowering and
+platform parity still require their own evidence.
+
+Retain normal optimization for modules that enable SIMD and review all
+standard opcodes they emit, including those from automatic vectorization.
+The candidate pricing policy is to price ordinary vector primitives
+consistently with ordinary scalar instructions, and to review the sum of
+existing per-lane scalar prices for expensive operations such as floating-point
+division. The estimates in numerics section 8 and this policy require
+owner approval. Actual approved prices belong in the explicit opcode table.
+These are guest-instruction model weights. Hardware latency and throughput
+vary by machine and require separate measurements.
+
 ## 4. Acceptance
 
 The following proof is required for the first public implementation after
@@ -170,14 +212,19 @@ gates apply to each slice, including preparatory compiler work.
   emitted code. The SIMD-disabled and Direct fallback builds must give the
   same checksum. This is a feature benchmark under the existing count gate.
   Broader competitive throughput optimization belongs to phase A.
-- Before enabling SIMD emission, the execution-count profiler must decode
-  each emitted standard SIMD opcode and require an explicitly approved
-  price for it, including price 1. Unknown, unsupported, relaxed and unpriced
-  instructions must still fail count enforcement. Keep all existing scalar
-  weights and thresholds. The weights suggested in numerics section 8 are
-  estimates awaiting review. Prices are pending. Evidence
-  that vector instructions are actually used is required, together with the
-  existing differential and count-gate checks.
+- Before enabling SIMD emission, inventory every standard SIMD opcode in
+  actual Crank-emitted debug and release Wasm on the supported CI toolchains,
+  including ordinary code in a SIMD-enabled module. Cover Clang Wasm and
+  the later Direct Wasm lowering. Compare decoder results with disassembly
+  and engine validation. The C probe's 41-opcode set is an initial inventory
+  and further compiler outputs may require additional reviewed prices.
+- Require an explicitly approved price for every emitted SIMD opcode,
+  including price 1. Keep unknown, unsupported, relaxed and unpriced
+  instruction rejection, including in dead code. Preserve existing scalar
+  weights and thresholds. Add focused profiler checks for the approved
+  prices and classes, including repeated execution of priced instructions
+  with known results and exact raw and weighted counts. Run the existing
+  differential and count-gate checks before enabling emission.
 - A program with no reachable SIMD operations must keep its emitted C and
   Wasm behavior and instruction counts unchanged, with no added vector
   helper or feature flag. Check emitted artifact identity for an unaffected
@@ -199,10 +246,10 @@ when the agreed vector scope has four-backend evidence.
 | Wasm feature selection | Approve `--wasm-simd off` for both Wasm backends, with SIMD use enabled only for modules that actually emit explicit vector operations. | Set a global Clang Wasm SIMD default after a measured decision as described in the earlier ideas review. |
 | Feature metadata | Keep `module.json` as the export map and write `module.features.json` containing `{"required": ["simd128"]}` for a SIMD-requiring Wasm binary. Both build paths remove stale feature metadata when building a scalar module into the same output. Host tooling can read it before loading. | Version the `module.json` schema and update every consumer to a new envelope containing exports and required features. |
 | Whole-value equality and traits | Approve `==`/`!=` with the scalar rules in section 2. Decide whether this supplies `Equal` automatically for generic constraints and derived equality in the initial slice. Recommend supplying it through the existing `Equal` implementation machinery. | Defer trait conformance separately while supporting only direct vector equality. |
-| Opcode prices | Review the full standard SIMD128 instructions emitted by the selected Clang toolchain and Direct Wasm. Approve explicit prices with evidence before the first SIMD-producing slice. | Leave emission disabled until a cost model is agreed. Existing unpriced-opcode rejection remains in force. |
+| Opcode prices | Review the pricing policy in section 3 and approve explicit per-opcode prices for all emitted standard SIMD128 instructions, including automatic vectorization and expensive operations. Keep normal Clang optimization and validate the inventory against actual compiler outputs before emission. | Leave emission disabled pending an agreed cost model. Existing unpriced-opcode rejection remains in force. |
 
 Once these choices are approved, implement the shared type contract first,
 then the interpreter and C operations, and the Direct fallback against that
-contract. The profiler decoding prerequisite can land independently. Keep
-one code PR in review at a time and publish the first vector surface only
-after all four backend fixtures and the approved SIMD count gate are ready.
+contract. The profiler decoding prerequisite landed in #235. The pricing
+prerequisite is open. Keep one code PR in review at a time and publish the
+first vector surface only after all four backend fixtures and the approved SIMD count gate are ready.
