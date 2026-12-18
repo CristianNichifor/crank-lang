@@ -238,17 +238,13 @@ PLATFORM_GAPS = {
         "tests/test_resolver_freshness.py::ResolverFreshnessTests::test_deterministic_source_edit_between_discoveries_publishes_no_record":
             WINDOWS_OTHER,
         "tests/test_trap_status.py": WINDOWS_OTHER + "; also the native build",
-        # backslash paths: 10 entries, 30 failing tests
+        "tests/test_module_cache.py::CacheTests::test_the_key_is_private_and_made_once":
+            "Windows stat permission bits cannot verify the cache key's POSIX 0600 privacy",
+        # backslash paths
         "tests/test_ci_phase_driver.py": WINDOWS_SEP,
         "tests/test_config_resident.py": WINDOWS_SEP,
-        "tests/test_crank_lock.py::LockFileTests::test_check_names_a_changed_added_and_removed_file": WINDOWS_SEP,
-        "tests/test_crank_lock.py::VerifyOnReadTests::test_one_changed_byte_is_e802_naming_the_file_and_both_digests":
-            WINDOWS_SEP,
         "tests/test_edit_reuse.py": WINDOWS_SEP + "; also the native build, CRLF checkout digests",
         "tests/test_link_check.py": WINDOWS_SEP + "; also not yet traced, CRLF checkout digests",
-        "tests/test_module_cache.py::CacheTests::test_the_key_is_private_and_made_once": WINDOWS_SEP,
-        "tests/test_module_store.py::ModuleStoreTests::test_a_table_of_permissions_gives_the_verdict_of_the_whole_program":
-            WINDOWS_SEP,
         "tests/test_stable_c_names.py": WINDOWS_SEP + "; also the native build",
         "tests/test_test_coverage.py": WINDOWS_SEP + "; also not yet traced",
         # 8.3 short temp path: 8 entries, 23 failing tests
