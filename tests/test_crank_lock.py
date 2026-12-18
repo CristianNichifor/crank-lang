@@ -125,6 +125,35 @@ files = [["text/wrap.crk", "sha256:wrong"], ["text/wrap.crk", "{digest}"]]
                 self.assertEqual(self.run_lock(check=True)[0], 0)
                 compile_path(self.app / "main.crk")
 
+    def test_malformed_field_types_are_rejected_on_check_and_read(self):
+        self.assertEqual(self.run_lock()[0], 0)
+        original = self.lock.read_text()
+        compiler = next(line for line in original.splitlines() if line.startswith("compiler = "))
+        tree = next(line for line in original.splitlines() if line.startswith("tree = "))
+        cases = (
+            (original.replace("lock = 1", "lock = true"), "lock = 1 is the only format"),
+            (original.replace("lock = 1", "lock = 1.0"), "lock = 1 is the only format"),
+            (original.replace(compiler, "compiler = {}"), "compiler must be a string"),
+            (original.replace('path = "../shared"', 'path = 42'), "root shared path must be a string"),
+            (original.replace(tree, "tree = true"), "root other tree must be a string"),
+            (original.replace('path = "../shared"', 'path = "../shared"\norigin = 2026-12-18'),
+             "root shared origin must be a string"),
+        )
+        for text, message in cases:
+            with self.subTest(message=message):
+                malformed = text.encode("utf-8")
+                self.lock.write_bytes(malformed)
+                status, output = self.run_lock(check=True)
+                self.assertEqual(status, 2)
+                self.assertIn(message, output)
+                found = self.fault()
+                self.assertEqual(found.code, "E802")
+                self.assertIn(message, found.message)
+                self.assertEqual(self.lock.read_bytes(), malformed)
+                self.assertEqual(self.run_lock()[0], 0)
+                self.assertEqual(self.lock.read_text(), original)
+                self.assertEqual(self.run_lock(check=True)[0], 0)
+
     def test_origin_is_copied_from_the_previous_lock(self):
         self.run_lock()
         self.lock.write_text(self.lock.read_text().replace('path = "../shared"', 'path = "../shared"\norigin = "https://git.example/shared#3ddf8b8"'))
