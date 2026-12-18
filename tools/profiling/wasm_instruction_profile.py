@@ -28,7 +28,8 @@ host start-up costs, which no round-count export can measure.
     python3 tools/profiling/wasm_instruction_profile.py PROGRAM --main [--input FILE] [--engine E] [--json]
 v8_summary() runs the unmodified module under default tiering and reports
 which functions reached TurboFan and what --trace-wasm-inlining decided.
-Unknown opcodes (SIMD, GC, exceptions) raise instead of being guessed.
+Unknown opcodes (including GC and exceptions) and unpriced SIMD instructions
+raise instead of being guessed.
 """
 import argparse
 import base64
@@ -61,7 +62,8 @@ CLASSES = ('memory_copy', 'memory_fill', 'load', 'store', 'frame_setup', 'sp_get
 # branch to a call. memory.grow leaves the guest for the engine and may map or
 # move memory. The values are deliberately round and fixed: they rank a
 # division far above an add without modelling one processor, and changing them
-# moves every executed cost.
+# moves every executed cost. Every SIMD instruction requires an explicit entry
+# before it can be counted, including those with weight 1.
 OP_WEIGHTS = {
     **dict.fromkeys((0x6d, 0x6e, 0x6f, 0x70), 12),  # i32.div_s, div_u, rem_s, rem_u
     **dict.fromkeys((0x7f, 0x80, 0x81, 0x82), 20),  # i64.div_s, div_u, rem_s, rem_u
@@ -191,6 +193,79 @@ def _memarg(reader):
     reader.leb()
 
 
+# The gate loads this profiler against both measured compiler trees. Keep SIMD
+# decoding here so the base compiler need not provide a new module.
+# Instruction encodings and immediate operands:
+# https://webassembly.github.io/spec/core/binary/instructions.html#vector-instructions
+_SIMD_RESERVED = frozenset((0x9a, 0xa2, 0xa5, 0xa6, 0xaf, 0xb0, 0xb2, 0xb3,
+                            0xb4, 0xbb, 0xc2, 0xc5, 0xc6, 0xcf, 0xd0, 0xd2,
+                            0xd3, 0xd4, 0xe2, 0xee))
+_SIMD_MEMORY_ALIGNMENT = dict(enumerate((4, 3, 3, 3, 3, 3, 3, 0, 1, 2, 3, 4)))
+_SIMD_MEMORY_ALIGNMENT.update(enumerate((0, 1, 2, 3, 0, 1, 2, 3, 2, 3), 0x54))
+_SIMD_LANE_COUNTS = dict(enumerate((16, 16, 16, 8, 8, 8, 4, 4, 2, 2, 4, 4, 2, 2), 0x15))
+_SIMD_LANE_COUNTS.update(enumerate((16, 8, 4, 2, 16, 8, 4, 2), 0x54))
+
+
+def _unsigned_leb(reader, bits):
+    value = 0
+    for shift in range(0, bits, 7):
+        byte = reader.byte()
+        value |= (byte & 0x7f) << shift
+        if not byte & 0x80:
+            if value >= 1 << bits:
+                raise ValueError(f'Unsigned LEB128 exceeds {bits} bits in SIMD instruction')
+            return value
+    raise ValueError(f'Overlong {bits}-bit LEB128 in SIMD instruction')
+
+
+def _simd_memarg(reader, subopcode):
+    flags = _unsigned_leb(reader, 32)
+    alignment = flags & 0x3f
+    if flags & ~0x7f or alignment > _SIMD_MEMORY_ALIGNMENT[subopcode]:
+        raise ValueError(f'Invalid SIMD memory alignment flags {flags:#x}')
+    if flags & 0x40:
+        _unsigned_leb(reader, 32)  # explicit memory index
+    _unsigned_leb(reader, 64)  # the offset is encoded as u64
+
+
+def decode_simd(reader):
+    """Consume a standard SIMD subopcode and immediates after the prefix byte."""
+    subopcode = _unsigned_leb(reader, 32)
+    if subopcode > 0xff or subopcode in _SIMD_RESERVED:
+        raise ValueError(f'Unsupported 0xfd SIMD instruction {subopcode:#x}')
+    if subopcode in _SIMD_MEMORY_ALIGNMENT:
+        _simd_memarg(reader, subopcode)
+    if subopcode == 0x0c:  # v128.const
+        reader.take(16)
+    elif subopcode == 0x0d:  # i8x16.shuffle
+        if any(lane >= 32 for lane in reader.take(16)):
+            raise ValueError('SIMD shuffle index outside 0..31')
+    elif subopcode in _SIMD_LANE_COUNTS:
+        count = _SIMD_LANE_COUNTS[subopcode]
+        if reader.byte() >= count:
+            raise ValueError(f'SIMD lane index outside 0..{count - 1}')
+    return subopcode
+
+
+def _simd_class(subopcode):
+    """Classify a decoded SIMD instruction using the existing count classes."""
+    if subopcode <= 0x0a or 0x54 <= subopcode <= 0x57 or subopcode in (0x5c, 0x5d):
+        return 'load'
+    if subopcode == 0x0b or 0x58 <= subopcode <= 0x5b:
+        return 'store'
+    if subopcode == 0x0c:
+        return 'const'
+    if subopcode <= 0x22 or subopcode in (0x64, 0x84, 0xa4, 0xc4):
+        return 'other'  # lane movement, splats, shuffles, bitmasks
+    if (0x23 <= subopcode <= 0x4c or 0xd6 <= subopcode <= 0xdb
+            or subopcode in (0x53, 0x63, 0x83, 0xa3, 0xc3)):
+        return 'compare'
+    if (subopcode in (0x5e, 0x5f, 0x65, 0x66) or 0x85 <= subopcode <= 0x8a
+            or 0xa7 <= subopcode <= 0xaa or 0xc7 <= subopcode <= 0xca or subopcode >= 0xf8):
+        return 'conversion'
+    return 'arithmetic'
+
+
 def _instruction(reader, stack_global):
     """Consume one instruction; return (class or None, opcode, immediate)."""
     op = reader.byte()
@@ -250,6 +325,12 @@ def _instruction(reader, stack_global):
         if sub == 9:
             reader.leb(); return 'other', (op, sub), None
         raise ValueError(f'Unsupported 0xfc instruction {sub}')
+    if op == 0xfd:
+        sub = decode_simd(reader)
+        opcode = (op, sub)
+        if opcode not in OP_WEIGHTS:
+            raise ValueError(f'Unpriced SIMD instruction 0xfd {sub:#x}')
+        return _simd_class(sub), opcode, None
     raise ValueError(f'Unsupported Wasm opcode 0x{op:02x}')
 
 

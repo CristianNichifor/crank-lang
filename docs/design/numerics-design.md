@@ -246,6 +246,11 @@ literal outside its type, or a malformed one, is E381.
 
 ## 7. SIMD
 
+The [first-slice proposal](simd-first-slice.md) refines S1 and S2 into one
+public four-backend increment, pending the owner decisions listed there.
+The larger operation set, scalar fallback and later slices below still
+describe the intended A2 scope.
+
 **S1. One portable type, in `base:simd`.**
 `simd.Vector(comptime T: Type, comptime N: usize)` using the existing
 comptime parameters (SPEC.md:69). `T` is any integer or float type except
@@ -316,7 +321,9 @@ promises it.
 | vectors | tuple of lane values through the scalar rules | Clang vector extension types, `__builtin_shufflevector`, `__builtin_convertvector`; SSE2 and NEON are baseline; other targets scalarise in Clang | same C with `-msimd128` added only when the module uses `base:simd`; `--wasm-simd off` omits the flag and Clang scalarises | slice S2: N scalar locals per vector. Slice S3: `v128` (type 0x7B, 0xFD opcodes), which needs crank_lang/backends/direct_wasm/wasm_code.py and crank_lang/backends/direct_wasm/wasm_binary.py to accept them |
 
 The module manifest (`module.json`) records `simd128` as a required feature
-when it is used, so a host can refuse early. `--target-cpu` stays opt-in
+when it is used, so a host can refuse early. The [first-slice proposal](simd-first-slice.md#5-owner-decisions-before-implementation)
+asks the owner to place feature metadata in a separate artifact to preserve
+the current flat export manifest. `--target-cpu` stays opt-in
 (crank_lang/backends/c/backend.py:1544-1556) and never changes results. The count gate
 (ROADMAP.md:34-36) needs weights for vector opcodes before slice S3: 1 for
 lane arithmetic and 16 for `f64x2.div/sqrt` (estimate, two scalar f64 ops).
@@ -477,7 +484,9 @@ counts, `crank_lang/tooling/native_instruction_profile.py` for native totals and
 | S4 | 256-bit shapes | same results as two 128-bit halves; `--target-cpu x86-64-v3` counts as secondary evidence |
 
 N1 and N3 are independent and can start now. S1 depends on N1 for naming and
-on N2 for the 16-bit lanes.
+on N2 for the 16-bit lanes. The [first-slice proposal](simd-first-slice.md#5-owner-decisions-before-implementation)
+asks the owner to approve releasing a subset of S1 together with S2, then
+completing S3 and the remaining SIMD operations during A2.
 
 ## 13. Diagnostic codes
 

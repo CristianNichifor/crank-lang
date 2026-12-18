@@ -85,7 +85,7 @@ phases 3 to 5 became C, B and D, and phase 6 became F.
 
 | Phase | Scope |
 | --- | --- |
-| A2. SIMD | Explicit vector types, tested on all four backends (Wasm vectors need a decision on the Direct Wasm side); available before the dedicated speed work |
+| A2. SIMD | Explicit vector types, tested on all four backends, available before the dedicated speed work. [First-slice proposal](docs/design/simd-first-slice.md) covers the initial type, operations, backend representation and pending Direct Wasm and count-gate decisions |
 | B. Language core depth | generics and traits (`derive`, `dyn`); pattern matching limits only if the owner reopens them; `unsafe` aliasing and provenance rules; parallel tasks on Wasm; threads beyond `task.parallel`, with a written decision and plan for Wasm threads; file and network I/O inside tasks |
 | C. Library breadth | process, net, random, JSON and regex modules; fs truncate, locks and metadata; small helpers |
 | D. Interop and tooling | WASI 0.2, lockfile, debugger variables and Direct Wasm DWARF, `crank fuzz`, ctypes generator, PGO measurement |
