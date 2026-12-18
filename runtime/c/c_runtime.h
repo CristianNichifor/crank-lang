@@ -373,17 +373,17 @@ typedef struct uni_task {
     struct uni_task **batch, *outer; unsigned index; int ended;
 } uni_task;
 /* The task this thread runs. */
-__attribute__((weak, visibility("hidden"))) _Thread_local uni_task *uni_running;
+UNI_RUNTIME_STORAGE _Thread_local uni_task *uni_running UNI_RUNTIME_INIT(= 0);
 #define UNI_TASK_QUEUE 256
 /* One pool per program: every C unit includes this header, so the state is a
-   weak hidden definition the linker merges into one, and only the first submit
-   anywhere starts the workers. The functions stay static; they reach the
-   same state from any unit. */
+   definition in the runtime unit and a declaration elsewhere. Only the first
+   submit anywhere starts the workers. The functions stay static; they reach
+   the same state from any unit. */
 struct uni_pool_state {
     uni_pool_lock_t lock; uni_pool_cond_t work, done;
     uni_task *queue[UNI_TASK_QUEUE]; unsigned head, count; int started;
 };
-__attribute__((weak, visibility("hidden"))) struct uni_pool_state uni_pool = UNI_POOL_INIT;
+UNI_RUNTIME_STORAGE struct uni_pool_state uni_pool UNI_RUNTIME_INIT(= UNI_POOL_INIT);
 static void uni_run_task(uni_task *task) {
     uni_task *outer = uni_running;
     uni_running = task;
