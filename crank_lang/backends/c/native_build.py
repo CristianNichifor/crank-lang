@@ -46,29 +46,72 @@ class Hardening:
     non_executable_stack: bool = True
     branch_protection: bool = True       # aarch64 only: return-address signing and landing pads
 
-    def compile_options(self, *, program_only):
+    def compile_options(self, *, program_only, target=None):
         """Options of every object. Only a build that links no library may use -fPIE:
-        module.so links the same objects, and those must be -fPIC."""
+        module.so links the same objects, and those must be -fPIC. COFF code takes
+        neither: a PE image is relocatable as it is."""
+        target = target or host_target()
         options = ["-fstack-protector-strong"] if self.stack_protector else ["-fno-stack-protector"]
-        options.append("-fPIE" if self.position_independent and program_only else "-fPIC")
-        if self.branch_protection and platform.machine().lower() in {"aarch64", "arm64"} and elf_host():
+        if target != COFF:
+            options.append("-fPIE" if self.position_independent and program_only else "-fPIC")
+        if self.branch_protection and platform.machine().lower() in {"aarch64", "arm64"} and target == ELF:
             options.append("-mbranch-protection=standard")
         return options
 
-    def link_options(self, *, program):
-        """Options of one link; the -z options belong to ELF linkers."""
-        options = []
-        if program and elf_host():
-            options.append("-pie" if self.position_independent else "-no-pie")
-        if not elf_host():
-            return options
+    def link_options(self, *, program, target=None):
+        """Options of one link; the -z options belong to ELF linkers. lld-link marks
+        every image for ASLR and a non-executable stack unless told not to."""
+        target = target or host_target()
+        if target == COFF:
+            return [*([] if self.position_independent else ["-Wl,/dynamicbase:no"]),
+                    *([] if self.non_executable_stack else ["-Wl,/nxcompat:no"])]
+        if target != ELF:
+            return []
+        options = ["-pie" if self.position_independent else "-no-pie"] if program else []
         if self.read_only_relocations: options.append("-Wl,-z,relro,-z,now")
         if self.non_executable_stack: options.append("-Wl,-z,noexecstack")
         return options
 
 
-def elf_host():
-    return platform.system() not in {"Darwin", "Windows"}
+@dataclass(frozen=True)
+class NativeTarget:
+    """The object format of a native build and the options that follow from it.
+
+    Clang's default target is the host's, so the host decides: ELF on Linux and
+    the BSDs, Mach-O on macOS, COFF on Windows, where the LLVM build targets MSVC.
+    That Clang rejects -fPIC and -fPIE, would link with link.exe, has no libm
+    (the C library holds the math functions) and runs only a program named .exe.
+    """
+    format: str  # "elf", "macho" or "coff"
+
+    @property
+    def program_name(self):
+        return "program.exe" if self.format == "coff" else "program"
+
+    @property
+    def system_linker(self):
+        """The linker a link runs, part of the key of a reused link."""
+        return "lld-link" if self.format == "coff" else "ld"
+
+    def link_options(self):
+        """Options every link starts with: LLVM's own linker on Windows."""
+        return ["-fuse-ld=lld"] if self.format == "coff" else []
+
+    def math_library(self):
+        return [] if self.format == "coff" else ["-lm"]
+
+    def thread_options(self, threads):
+        """The Windows task pool uses Win32 calls, so its driver needs no -pthread."""
+        options = [f"-DUNI_THREADS={threads}"]
+        if self.format != "coff": options.append("-pthread")
+        return options
+
+
+ELF, MACHO, COFF = NativeTarget("elf"), NativeTarget("macho"), NativeTarget("coff")
+
+
+def host_target():
+    return {"Darwin": MACHO, "Windows": COFF}.get(platform.system(), ELF)
 
 
 def content_key(value):
@@ -203,7 +246,7 @@ def release_thinlto_linker():
     `release_thinlto_linker.cache_clear()`. ld.lld links ELF only, so a
     macOS or Windows build keeps its own linker.
     """
-    return shutil.which("ld.lld") if elf_host() else None
+    return shutil.which("ld.lld") if host_target() == ELF else None
 
 
 def resolve_native_lto(mode, *, optimize, target):
@@ -228,6 +271,9 @@ def lto_link_options(mode):
         raise ValueError("native_lto must be none, thin, or full")
     if mode == "none":
         return []
+    if host_target() == COFF:
+        # The link and cache options below are ld.lld's; lld-link spells them differently.
+        raise ValueError("Native LTO on Windows is not supported yet")
     linker = shutil.which("ld.lld")
     if linker is None:
         raise ValueError("Native LTO requires ld.lld on PATH")
@@ -317,7 +363,8 @@ def build_objects(emitter, output, command, *, cache_output=None, link_options=(
     # The folder of the build stays out of objects, so equal sources give equal files anywhere.
     # A prefix map would also rewrite the source paths that a debug build names for debuggers.
     # The caller chose -fPIE for a build that links only a program (Hardening.compile_options).
-    command = [*command, *([] if "-fPIE" in command or "-fPIC" in command else ["-fPIC"]), DEBUG_FOLDER]
+    position = "-fPIE" in command or "-fPIC" in command or host_target() == COFF
+    command = [*command, *([] if position else ["-fPIC"]), DEBUG_FOLDER]
     header_text = ("#ifdef UNI_NATIVE_RUNTIME\n"
                    '#define UNI_RUNTIME_STORAGE __attribute__((visibility("hidden")))\n'
                    '#else\n#define UNI_RUNTIME_STORAGE extern __attribute__((visibility("hidden")))\n'
