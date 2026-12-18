@@ -183,6 +183,72 @@ class HostCapabilityTests(unittest.TestCase):
                 self.assertEqual(run.returncode, 1, run.stderr.decode())
                 self.assertEqual(run.stdout, b'the host gives the program no file access\n')
 
+    def test_node_host_without_directory_support_still_reads_files(self):
+        # The Node adapter has no race-free descriptor-relative operations on
+        # macOS. A file opened by its host path still has a usable handle.
+        script = """
+            Object.defineProperty(process, 'platform', {value: 'darwin'});
+            const {nodeFiles} = await import(process.argv[1]);
+            const path = Buffer.from(process.argv[2]);
+            const file = nodeFiles.openPath(path, false);
+            if (file < 0) throw new Error(`open failed: ${file}`);
+            const bytes = new Uint8Array(3);
+            const count = nodeFiles.read(file, bytes);
+            const closed = nodeFiles.close(file);
+            // Handle -1 is the working directory. Opening an existing file
+            // relative to it would succeed on a host with directory support.
+            console.log(JSON.stringify([count, [...bytes], closed,
+                nodeFiles.openBeneath(-1, Buffer.from('in.bin'), false),
+                nodeFiles.create(-1, Buffer.from('new.txt'), 0)]));
+        """
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder) / 'in.bin'
+            source.write_bytes(b'abc')
+            run = subprocess.run(['node', '--input-type=module', '-e', script,
+                                  (ROOT / 'runtime/js/wasm-node-files.mjs').as_uri(), str(source)],
+                                 cwd=folder, capture_output=True, timeout=60)
+            self.assertEqual(run.returncode, 0, run.stderr.decode())
+            self.assertEqual(json.loads(run.stdout), [3, [97, 98, 99], 0, -2, -2])
+            self.assertFalse((Path(folder) / 'new.txt').exists())
+
+    def test_wasm_host_without_directory_support_still_reads_files(self):
+        # Exercise the guest's direct file API with the directory-limited adapter,
+        # for both emitters even when the tests run on Linux.
+        script = """
+            import {readFile} from 'node:fs/promises';
+            const [runtime, adapter, wasm, path] = process.argv.slice(1);
+            Object.defineProperty(process, 'platform', {value: 'darwin'});
+            const {instantiate} = await import(runtime);
+            const {nodeFiles} = await import(adapter);
+            const input = new TextEncoder().encode(path);
+            let offset = 0;
+            const out = data => { process.stdout.write(data); return 0; };
+            const instance = await instantiate(await readFile(wasm), t => process.stdout.write(t), {
+                files: nodeFiles,
+                read(data) {
+                    const count = Math.min(data.length, input.length - offset);
+                    data.set(input.subarray(offset, offset + count));
+                    offset += count;
+                    return count;
+                },
+                write: out, error: out,
+            });
+            process.exitCode = instance.exports.uni_run();
+        """
+        for backend in ('clang', 'direct'):
+            with self.subTest(backend=backend), tempfile.TemporaryDirectory() as folder:
+                source = Path(folder) / 'in.bin'
+                source.write_bytes(b'abc\x00\xff')
+                subprocess.run([sys.executable, ROOT / 'crank', 'build', '--target', 'wasm', '--wasm-backend', backend,
+                                '-o', folder, FILE_READ], check=True, capture_output=True, timeout=300)
+                run = subprocess.run(['node', '--input-type=module', '-e', script,
+                                      (ROOT / 'runtime/js/wasm-runtime.mjs').as_uri(),
+                                      (ROOT / 'runtime/js/wasm-node-files.mjs').as_uri(),
+                                      str(Path(folder) / 'module.wasm'), str(source)],
+                                     capture_output=True, timeout=60)
+                self.assertEqual(run.returncode, 0, run.stderr.decode())
+                self.assertEqual(run.stdout, source.read_bytes())
+
     def test_files_missing_write_right_fails(self):
         for backend in FILE_BACKENDS:
             with self.subTest(backend=backend):

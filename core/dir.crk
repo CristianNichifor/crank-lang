@@ -403,7 +403,7 @@ fn listing(dir: ref host.DirectoryAccess, space: mut Allocator) -> fs.Error!Buff
 // The full length of the listing; at most into.len bytes of it are copied.
 fn list_into(dir: ref host.DirectoryAccess, into: mut []u8) -> fs.Error!usize {
     let total = host_dir_list(host.dir_handle(dir), mut into)
-    if total < 0 { fail fs.Error.ReadFailed }
+    if total < 0 { fail fs.cause(total, fs.Error.ReadFailed) }
     return total as usize
 }
 

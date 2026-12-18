@@ -385,7 +385,9 @@ export async function instantiate(bytes, write = text => console.log(text), io =
       return io.files?.openBeneath ? status(io.files.openBeneath(handle, view(ptr, length).slice(), directory !== 0)) : -2;
     },
     dir_list(handle, ptr, capacity) {
-      const payload = io.files?.list?.(handle);
+      if (!io.files?.list) return -2;
+      const payload = synchronous(io.files.list(handle));
+      if (typeof payload === 'number' && payload < 0) return status(payload);
       if (!payload) return -1;
       view(ptr, Math.min(payload.length, capacity >>> 0)).set(payload.subarray(0, capacity >>> 0));
       return payload.length;

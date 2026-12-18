@@ -156,6 +156,46 @@ fn main(host: core_host.Host) -> Error!void {
                 self.assertEqual(run.returncode, 1, run.stderr.decode())
                 self.assertEqual(run.stdout, b'the host gives the program no file access\n')
 
+    def test_wasm_host_with_path_access_but_no_listing_reports_unavailable(self):
+        # An explicitly opened directory reaches dir_list without first using
+        # descriptor-relative dir_open. Exercise the Node adapter and custom
+        # hosts that omit listing, report a failure, or become unavailable
+        # between sizing the listing and reading it.
+        script = """
+            import {readFile} from 'node:fs/promises';
+            const [runtime, adapter, wasm, mode] = process.argv.slice(1);
+            Object.defineProperty(process, 'platform', {value: 'darwin'});
+            const {instantiate} = await import(runtime);
+            const {nodeFiles} = await import(adapter);
+            const files = {...nodeFiles};
+            if (mode === 'missing') delete files.list;
+            if (mode === 'failure') files.list = () => null;
+            if (mode === 'denied') files.list = () => -5;
+            if (mode === 'late-unavailable') {
+                let calls = 0;
+                files.list = () => ++calls === 1 ? new Uint8Array(0) : -2;
+            }
+            const instance = await instantiate(await readFile(wasm),
+                t => process.stdout.write(t), {files});
+            process.exitCode = instance.exports.uni_run();
+        """
+        unavailable = b'the host gives the program no file access\n'
+        for backend in ('clang', 'direct'):
+            with tempfile.TemporaryDirectory() as folder:
+                built = crank('build', '--target', 'wasm', '--wasm-backend', backend, '-o', folder, FIXTURE)
+                self.assertEqual(built.returncode, 0, built.stderr.decode())
+                for mode, expected in (('node', unavailable), ('missing', unavailable),
+                                       ('failure', b'input read failed\n'),
+                                       ('denied', b'permission denied\n'), ('late-unavailable', unavailable)):
+                    with self.subTest(backend=backend, mode=mode):
+                        run = subprocess.run(['node', '--input-type=module', '-e', script,
+                                              (ROOT / 'runtime/js/wasm-runtime.mjs').as_uri(),
+                                              (ROOT / 'runtime/js/wasm-node-files.mjs').as_uri(),
+                                              str(Path(folder) / 'module.wasm'), mode],
+                                             cwd=folder, capture_output=True, timeout=60)
+                        self.assertEqual(run.returncode, 1, run.stderr.decode())
+                        self.assertEqual(run.stdout, expected)
+
     def test_forging_and_raw_paths_are_rejected(self):
         for name, code in REJECTED.items():
             with self.subTest(name=name):
