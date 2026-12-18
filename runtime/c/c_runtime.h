@@ -327,9 +327,46 @@ static __attribute__((unused)) uni_u64 uni_find(const uni_u8 *data, uni_u64 leng
    queue, caller-runs when the queue is full. A waiter takes its own task back
    if no worker has started it, so nested scopes cannot deadlock. The task
    state is read and written only under the lock, so a frame is never touched
-   after its waiter returns. */
+   after its waiter returns. The lock, the two wake-ups, the yield and the
+   worker start are pthreads, or on Windows a slim reader-writer lock, condition
+   variables and CreateThread. */
+#ifdef _WIN32
+/* Declared by hand so the runtime does not pull in windows.h. An SRWLOCK and a
+   CONDITION_VARIABLE are one pointer each, all zero when fresh. */
+typedef struct { void *opaque; } uni_pool_lock_t;
+typedef struct { void *opaque; } uni_pool_cond_t;
+__declspec(dllimport) void __stdcall AcquireSRWLockExclusive(uni_pool_lock_t *lock);
+__declspec(dllimport) void __stdcall ReleaseSRWLockExclusive(uni_pool_lock_t *lock);
+__declspec(dllimport) int __stdcall SleepConditionVariableSRW(uni_pool_cond_t *cond, uni_pool_lock_t *lock, unsigned long milliseconds, unsigned long flags);
+__declspec(dllimport) void __stdcall WakeConditionVariable(uni_pool_cond_t *cond);
+__declspec(dllimport) void __stdcall WakeAllConditionVariable(uni_pool_cond_t *cond);
+__declspec(dllimport) void *__stdcall CreateThread(void *attributes, size_t stack, unsigned long (__stdcall *start)(void *), void *argument, unsigned long flags, unsigned long *id);
+__declspec(dllimport) int __stdcall CloseHandle(void *handle);
+__declspec(dllimport) int __stdcall SwitchToThread(void);
+#define UNI_POOL_INIT {{0}, {0}, {0}}
+#define UNI_POOL_LOCK() AcquireSRWLockExclusive(&uni_pool.lock)
+#define UNI_POOL_UNLOCK() ReleaseSRWLockExclusive(&uni_pool.lock)
+#define UNI_POOL_WAIT(cond) SleepConditionVariableSRW(&uni_pool.cond, &uni_pool.lock, 0xffffffffUL /* INFINITE */, 0)
+#define UNI_POOL_WAKE_ONE(cond) WakeConditionVariable(&uni_pool.cond)
+#define UNI_POOL_WAKE_ALL(cond) WakeAllConditionVariable(&uni_pool.cond)
+#define UNI_POOL_YIELD() SwitchToThread()
+#define UNI_POOL_WORKER_RESULT unsigned long __stdcall
+#define UNI_WORKER_STACK ((size_t)8 << 20)
+#define UNI_STACK_RESERVATION 0x10000UL /* STACK_SIZE_PARAM_IS_A_RESERVATION */
+#else
 #include <pthread.h>
 #include <sched.h>
+typedef pthread_mutex_t uni_pool_lock_t;
+typedef pthread_cond_t uni_pool_cond_t;
+#define UNI_POOL_INIT {PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER, PTHREAD_COND_INITIALIZER}
+#define UNI_POOL_LOCK() pthread_mutex_lock(&uni_pool.lock)
+#define UNI_POOL_UNLOCK() pthread_mutex_unlock(&uni_pool.lock)
+#define UNI_POOL_WAIT(cond) pthread_cond_wait(&uni_pool.cond, &uni_pool.lock)
+#define UNI_POOL_WAKE_ONE(cond) pthread_cond_signal(&uni_pool.cond)
+#define UNI_POOL_WAKE_ALL(cond) pthread_cond_broadcast(&uni_pool.cond)
+#define UNI_POOL_YIELD() sched_yield()
+#define UNI_POOL_WORKER_RESULT void *
+#endif
 typedef struct uni_task {
     void (*run)(struct uni_task *); int state;
     /* Its place, for uni_trap_turn: the batch, the task that started the batch, and the end of the run. */
@@ -343,10 +380,10 @@ __attribute__((weak, visibility("hidden"))) _Thread_local uni_task *uni_running;
    anywhere starts the workers. The functions stay static; they reach the
    same state from any unit. */
 struct uni_pool_state {
-    pthread_mutex_t lock; pthread_cond_t work, done;
+    uni_pool_lock_t lock; uni_pool_cond_t work, done;
     uni_task *queue[UNI_TASK_QUEUE]; unsigned head, count; int started;
 };
-__attribute__((weak, visibility("hidden"))) struct uni_pool_state uni_pool = {PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER, PTHREAD_COND_INITIALIZER};
+__attribute__((weak, visibility("hidden"))) struct uni_pool_state uni_pool = UNI_POOL_INIT;
 static void uni_run_task(uni_task *task) {
     uni_task *outer = uni_running;
     uni_running = task;
@@ -355,24 +392,24 @@ static void uni_run_task(uni_task *task) {
     __atomic_store_n(&task->ended, 1, __ATOMIC_RELEASE);
 }
 #define UNI_WORKER_GUARD (64UL * 1024UL * 1024UL) /* a larger frame could step over it into other memory */
-static void *uni_pool_worker(void *unused) {
+static UNI_POOL_WORKER_RESULT uni_pool_worker(void *unused) {
     (void)unused;
 #ifdef UNI_WATCH_STACK
     _Alignas(16) unsigned char handler_stack[65536];
     UNI_WATCH_WORKER(handler_stack, sizeof handler_stack);
 #endif
-    pthread_mutex_lock(&uni_pool.lock);
+    UNI_POOL_LOCK();
     for (;;) {
-        while (!uni_pool.count) pthread_cond_wait(&uni_pool.work, &uni_pool.lock);
+        while (!uni_pool.count) UNI_POOL_WAIT(work);
         uni_task *task = uni_pool.queue[uni_pool.head];
         uni_pool.head = (uni_pool.head + 1) % UNI_TASK_QUEUE; uni_pool.count--;
         if (!task) continue;
         task->state = 1;
-        pthread_mutex_unlock(&uni_pool.lock);
+        UNI_POOL_UNLOCK();
         uni_run_task(task);
-        pthread_mutex_lock(&uni_pool.lock);
+        UNI_POOL_LOCK();
         task->state = 2;
-        pthread_cond_broadcast(&uni_pool.done);
+        UNI_POOL_WAKE_ALL(done);
     }
     return 0;
 }
@@ -387,9 +424,17 @@ static void uni_task_group(uni_task **tasks, unsigned n, uni_u8 executor) {
     }
     unsigned queued = 0;
     for (unsigned i = 0; i < n; i++) { tasks[i]->batch = tasks; tasks[i]->index = i; tasks[i]->outer = uni_running; }
-    pthread_mutex_lock(&uni_pool.lock);
+    UNI_POOL_LOCK();
     if (!uni_pool.started) {
         uni_pool.started = 1;
+#ifdef _WIN32
+        /* Reserved as large as the usual 8 MiB of a pthread; Windows guards every
+           stack and probes each page of a larger frame, so no guard to add. */
+        for (int i = 0; i < UNI_THREADS - 1; i++) {
+            void *thread = CreateThread(0, UNI_WORKER_STACK, uni_pool_worker, 0, UNI_STACK_RESERVATION, 0);
+            if (thread) CloseHandle(thread);
+        }
+#else
         pthread_attr_t guarded;
         int plain = pthread_attr_init(&guarded) || pthread_attr_setguardsize(&guarded, UNI_WORKER_GUARD);
         for (int i = 0; i < UNI_THREADS - 1; i++) {
@@ -398,14 +443,15 @@ static void uni_task_group(uni_task **tasks, unsigned n, uni_u8 executor) {
             if ((!plain && !pthread_create(&thread, &guarded, uni_pool_worker, 0))
                 || !pthread_create(&thread, 0, uni_pool_worker, 0)) pthread_detach(thread);
         }
+#endif
     }
     for (unsigned i = 1; i < n && uni_pool.count < UNI_TASK_QUEUE; i++, queued++) {
         uni_pool.queue[(uni_pool.head + uni_pool.count) % UNI_TASK_QUEUE] = tasks[i];
         uni_pool.count++;
     }
-    if (queued == 1) pthread_cond_signal(&uni_pool.work);
-    else if (queued) pthread_cond_broadcast(&uni_pool.work);
-    pthread_mutex_unlock(&uni_pool.lock);
+    if (queued == 1) UNI_POOL_WAKE_ONE(work);
+    else if (queued) UNI_POOL_WAKE_ALL(work);
+    UNI_POOL_UNLOCK();
     uni_run_task(tasks[0]);
     for (unsigned i = 1 + queued; i < n; i++) uni_run_task(tasks[i]);
     if (!queued) return;
@@ -413,7 +459,7 @@ static void uni_task_group(uni_task **tasks, unsigned n, uni_u8 executor) {
        short first task must not let the caller claim the whole batch before a worker wakes. */
     for (uni_task *finished = 0;;) {
         uni_task *mine = 0;
-        pthread_mutex_lock(&uni_pool.lock);
+        UNI_POOL_LOCK();
         if (finished) finished->state = 2;
         for (unsigned i = queued; i >= 1 && !mine; i--) {
             if (tasks[i]->state) continue;
@@ -426,11 +472,11 @@ static void uni_task_group(uni_task **tasks, unsigned n, uni_u8 executor) {
         }
         if (!mine) {
             for (unsigned i = 1; i <= queued; i++)
-                while (tasks[i]->state != 2) pthread_cond_wait(&uni_pool.done, &uni_pool.lock);
-            pthread_mutex_unlock(&uni_pool.lock);
+                while (tasks[i]->state != 2) UNI_POOL_WAIT(done);
+            UNI_POOL_UNLOCK();
             return;
         }
-        pthread_mutex_unlock(&uni_pool.lock);
+        UNI_POOL_UNLOCK();
         uni_run_task(mine);
         finished = mine;
     }
@@ -443,14 +489,14 @@ static __attribute__((unused, noinline, cold)) void uni_trap_turn(void) {
         for (unsigned i = 0; i < task->index; i++) {
             uni_task *earlier = task->batch[i];
             int mine = 0;
-            pthread_mutex_lock(&uni_pool.lock);
+            UNI_POOL_LOCK();
             for (unsigned j = 0; j < uni_pool.count && !mine; j++) {
                 unsigned slot = (uni_pool.head + j) % UNI_TASK_QUEUE;
                 if (uni_pool.queue[slot] == earlier) { uni_pool.queue[slot] = 0; earlier->state = 1; mine = 1; }
             }
-            pthread_mutex_unlock(&uni_pool.lock);
+            UNI_POOL_UNLOCK();
             if (mine) uni_run_task(earlier);
-            while (!__atomic_load_n(&earlier->ended, __ATOMIC_ACQUIRE)) sched_yield();
+            while (!__atomic_load_n(&earlier->ended, __ATOMIC_ACQUIRE)) UNI_POOL_YIELD();
         }
 }
 #endif
