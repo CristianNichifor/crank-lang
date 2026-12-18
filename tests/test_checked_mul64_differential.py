@@ -7,13 +7,19 @@ Wasm on overflow and non-overflow products.
 
 Run: python3 -m unittest tests.test_checked_mul64_differential -v
 """
+from contextlib import redirect_stderr
+import faulthandler
+import io
 import json
 import os
 from pathlib import Path
+import signal
 import subprocess
 import sys
 import tempfile
+import traceback
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_wasm_checked_numeric_differential import (  # noqa: E402
@@ -41,26 +47,83 @@ CASES = [
 ]
 
 
-def native_outcomes(directory, cases):
+def native_outcomes(directory, cases, expected):
     """Call each export in a forked child, so a trap ends only that child."""
     from crank_lang.backends.c.backend import native_call
+    from tools.checks.conformance import no_core_dump
     outcomes = []
-    for name, args in cases:
-        read, write = os.pipe()
-        pid = os.fork()
-        if pid == 0:
-            os.close(read)
-            try:
-                value = native_call(directory, name, [str(a) for a in args])
-                os.write(write, str(value).encode())
-            finally:
+    for (name, args), want in zip(cases, expected, strict=True):
+        with tempfile.TemporaryFile(mode='w+') as faults:
+            read, write = os.pipe()
+            pid = os.fork()
+            if pid == 0:
+                os.close(read)
+                try:
+                    no_core_dump()
+                    # Pytest's inherited handler prints a traceback for every trap.
+                    # Keep it for unexpected faults, including traps on valid inputs.
+                    faulthandler.enable(file=faults)
+                    value = native_call(directory, name, [str(a) for a in args])
+                    os.write(write, str(value).encode())
+                except BaseException:
+                    traceback.print_exc(file=faults)
+                    faults.flush()
+                    os._exit(1)
                 os._exit(0)
-        os.close(write)
-        with os.fdopen(read) as pipe:
-            text = pipe.read()
-        _, status = os.waitpid(pid, 0)
-        outcomes.append({'trap': True} if os.WIFSIGNALED(status) else {'value': text})
+            os.close(write)
+            with os.fdopen(read) as pipe:
+                text = pipe.read()
+            _, status = os.waitpid(pid, 0)
+            code = os.waitstatus_to_exitcode(status)
+            if code in (-signal.SIGILL, -signal.SIGTRAP):
+                outcome = {'trap': True}
+            elif code == 0:
+                outcome = {'value': text}
+            else:
+                outcome = {'exit': code}
+            if outcome != want:
+                faults.seek(0)
+                sys.stderr.write(faults.read())
+            outcomes.append(outcome)
     return outcomes
+
+
+@unittest.skipUnless(hasattr(os, 'fork'), 'Native outcomes require os.fork')
+class NativeOutcomeTests(unittest.TestCase):
+    def test_child_signals(self):
+        cases = [
+            (signal.SIGILL, {'trap': True}, {'trap': True}, False),
+            (signal.SIGTRAP, {'trap': True}, {'trap': True}, False),
+            (signal.SIGILL, {'value': '7'}, {'trap': True}, True),
+            (signal.SIGSEGV, {'trap': True}, {'exit': -signal.SIGSEGV}, True),
+        ]
+        for sig, want, expected, diagnostic in cases:
+            with self.subTest(signal=sig, want=want):
+                stderr = io.StringIO()
+                with patch('crank_lang.backends.c.backend.native_call',
+                           side_effect=lambda *args: os.kill(os.getpid(), sig)), redirect_stderr(stderr):
+                    got = native_outcomes(None, [('test', ())], [want])
+                self.assertEqual(got, [expected])
+                if diagnostic:
+                    self.assertIn('Fatal Python error', stderr.getvalue())
+                else:
+                    self.assertEqual(stderr.getvalue(), '')
+
+    def test_child_python_exception(self):
+        stderr = io.StringIO()
+        with patch('crank_lang.backends.c.backend.native_call',
+                   side_effect=ValueError('injected exception')), redirect_stderr(stderr):
+            got = native_outcomes(None, [('test', ())], [{'trap': True}])
+        self.assertEqual(got, [{'exit': 1}])
+        self.assertIn('ValueError: injected exception', stderr.getvalue())
+
+    def test_successful_child(self):
+        stderr = io.StringIO()
+        with patch('crank_lang.backends.c.backend.native_call',
+                   return_value=7), redirect_stderr(stderr):
+            got = native_outcomes(None, [('test', ())], [{'value': '7'}])
+        self.assertEqual(got, [{'value': '7'}])
+        self.assertEqual(stderr.getvalue(), '')
 
 
 @unittest.skipUnless(NODE and CLANG, 'Node and Clang are required for Wasm differential execution')
@@ -73,19 +136,19 @@ class CheckedMul64DifferentialTests(unittest.TestCase):
         if diagnostics:
             raise AssertionError('\n'.join(d.message for d in diagnostics))
         cls.cases = [(name, name, None, args) for name, args in CASES]
+        cls.interpreter = interpret(lower(checker), cls.cases)
         calls = json.dumps([(name, [js_number(a) for a in args]) for name, args in CASES])
         with tempfile.TemporaryDirectory() as temp:
             direct, clang = Path(temp, 'direct'), Path(temp, 'clang')
             direct_build(checker, direct)
             clang_build(checker, clang, target='both', optimize=True, native_artifact='shared')
-            cls.native = native_outcomes(clang, CASES)
+            cls.native = native_outcomes(clang, CASES, cls.interpreter)
             runs = [subprocess.run(
                 [NODE, '--input-type=module', '-e', RUNNER,
                  (ROOT / 'runtime/js/wasm-runtime.mjs').as_uri(), str(directory)],
                 input=calls, capture_output=True, text=True, timeout=120, check=True)
                 for directory in (direct, clang)]
         cls.direct, cls.clang = (json.loads(run.stdout) for run in runs)
-        cls.interpreter = interpret(lower(checker), cls.cases)
 
     def test_backends_agree(self):
         expected = self.interpreter
