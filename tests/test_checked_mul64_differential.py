@@ -60,8 +60,12 @@ def native_outcomes(directory, cases, expected):
                 os.close(read)
                 try:
                     no_core_dump()
-                    # Pytest's inherited handler prints a traceback for every trap.
-                    # Keep it for unexpected faults, including traps on valid inputs.
+                    # faulthandler re-raises through the previous disposition.
+                    # An inherited runtime handler can swallow that signal.
+                    # Reset only the child before capturing fault diagnostics.
+                    faulthandler.disable()
+                    for sig in (signal.SIGILL, signal.SIGTRAP, signal.SIGSEGV):
+                        signal.signal(sig, signal.SIG_DFL)
                     faulthandler.enable(file=faults)
                     value = native_call(directory, name, [str(a) for a in args])
                     os.write(write, str(value).encode())
@@ -108,6 +112,18 @@ class NativeOutcomeTests(unittest.TestCase):
                     self.assertIn('Fatal Python error', stderr.getvalue())
                 else:
                     self.assertEqual(stderr.getvalue(), '')
+
+    def test_inherited_signal_dispositions(self):
+        from tools.checks.conformance import no_core_dump
+
+        def prepare_child():
+            no_core_dump()
+            faulthandler.disable()
+            for sig in (signal.SIGILL, signal.SIGTRAP, signal.SIGSEGV):
+                signal.signal(sig, signal.SIG_IGN)
+
+        with patch('tools.checks.conformance.no_core_dump', side_effect=prepare_child):
+            self.test_child_signals()
 
     def test_child_python_exception(self):
         stderr = io.StringIO()
