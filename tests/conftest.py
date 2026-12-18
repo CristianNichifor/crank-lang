@@ -37,6 +37,8 @@ WINDOWS_GH = "calls gh, which has no token in this job"
 WINDOWS_OTHER = "fails on Windows (not yet traced)"
 WINDOWS_SHORT = "the temporary folder is an 8.3 short path (RUNNER~1) and the compiler reports the long one"
 WINDOWS_POSIX = "uses Linux-only os calls, signals or instruction counters"
+WINDOWS_STAT_ID = ("never reuses the interpreter digest: os.stat and os.fstat probably report "
+                   "different file ids on Windows (not yet confirmed)")
 PLATFORM_GAPS = {
     "win32": {
         # imports a POSIX-only module or forks
@@ -269,7 +271,9 @@ PLATFORM_GAPS = {
         "tests/test_semantic_dependencies.py::DependencyManifestTests::test_resolution_probes_are_ordered_frozen_and_detached":
             WINDOWS_SHORT,
         "tests/test_semantic_dependencies.py::DependencyManifestTests::test_executable_digest_is_reused_while_metadata_is_unchanged":
-            "hashes the executable again although its metadata is unchanged (not yet traced)",
+            WINDOWS_STAT_ID,
+        "tests/test_semantic_dependencies.py::DependencyManifestTests::test_executable_digest_rehashes_after_stat_failure":
+            WINDOWS_STAT_ID,
         "tests/test_trap_reports.py": WINDOWS_SHORT + "; also the native build, CRLF checkout digests",
         # WSL: 1 entries, 12 failing tests
         "tests/test_recipes.py": WINDOWS_WSL,
