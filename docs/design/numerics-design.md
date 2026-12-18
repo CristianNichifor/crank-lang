@@ -4,6 +4,11 @@ Status: design only, 2026-12-10. Nothing here is implemented unless a
 "Today" paragraph says so with a file and line. Line numbers refer to
 origin/dev at 3db5a65.
 
+Scheduling update (2026-12-18): explicit vectors are roadmap phase A2, a
+feature to complete on all four backends before dedicated performance phase A
+(after portability, phase E). The slice dependencies and measurable exits
+below still apply. See [the roadmap](../../ROADMAP.md#phases-ahead).
+
 Evidence labels: **measured** has a command and an artifact path in
 section 11; **verified** means the cited page was fetched on 2026-12-10;
 **unverified** means the claim is from memory and the URL is where to check
