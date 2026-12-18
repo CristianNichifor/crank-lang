@@ -90,22 +90,24 @@ class NativeTargetTests(unittest.TestCase):
         outcome = {"status": "exit:0", "output": b""}
         wasm_output = b'[{"status": "exit:0", "output": ""}, {"status": "exit:0", "output": ""}]'
         with tempfile.TemporaryDirectory() as folder:
-            for release, build_mode in ((False, "debug"), (True, "release")):
-                with self.subTest(release=release), \
-                        mock.patch.object(native_build, "host_target", return_value=COFF), \
-                        mock.patch.object(conformance, "checked"), \
-                        mock.patch.object(fuzz, "interpret", return_value=outcome), \
-                        mock.patch.object(backend, "build"), \
-                        mock.patch.object(direct_wasm, "build"), \
-                        mock.patch.object(fuzz.subprocess, "run", side_effect=[
-                            subprocess.CompletedProcess([], 0, stdout=b""),
-                            subprocess.CompletedProcess([], 0, stdout=wasm_output),
-                        ]) as run:
-                    results = fuzz.execute("fn main() {}", folder, release=release)
-                    self.assertEqual(run.call_args_list[0].args[0],
-                                     [Path(folder) / build_mode / "program.exe"])
-                    self.assertEqual(set(results), {"interpreter", "native", "clang-wasm", "direct-wasm"})
-                    self.assertIsNone(fuzz.divergence(results))
+            for target, expected in ((ELF, "program"), (MACHO, "program"), (COFF, "program.exe")):
+                for release, build_mode in ((False, "debug"), (True, "release")):
+                    with self.subTest(target=target.format, release=release), \
+                            mock.patch.object(native_build, "host_target", return_value=target), \
+                            mock.patch.object(conformance, "checked") as checked, \
+                            mock.patch.object(fuzz, "interpret", return_value=outcome), \
+                            mock.patch.object(backend, "build") as build, \
+                            mock.patch.object(direct_wasm, "build"), \
+                            mock.patch.object(fuzz.subprocess, "run", side_effect=[
+                                subprocess.CompletedProcess([], 0, stdout=b""),
+                                subprocess.CompletedProcess([], 0, stdout=wasm_output),
+                            ]) as run:
+                        results = fuzz.execute("fn main() {}", folder, release=release)
+                        output = Path(folder) / build_mode
+                        build.assert_called_once_with(checked.return_value, output, optimize=release)
+                        self.assertEqual(run.call_args_list[0].args[0], [output / expected])
+                        self.assertEqual(set(results), {"interpreter", "native", "clang-wasm", "direct-wasm"})
+                        self.assertIsNone(fuzz.divergence(results))
 
     def test_thread_options_per_format(self):
         self.assertEqual(ELF.thread_options(4), ["-DUNI_THREADS=4", "-pthread"])
