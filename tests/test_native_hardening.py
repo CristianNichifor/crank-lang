@@ -70,6 +70,19 @@ class NativeTargetTests(unittest.TestCase):
         self.assertEqual([t.math_library() for t in (ELF, MACHO, COFF)], [["-lm"], ["-lm"], []])
         self.assertEqual([t.system_linker for t in (ELF, MACHO, COFF)], ["ld", "ld", "lld-link"])
 
+    def test_allocation_profile_uses_target_program_name(self):
+        from crank_lang.backends.c import backend
+        from crank_lang.tooling import alloc_profile
+        from crank_lang.frontend import modules
+        with tempfile.TemporaryDirectory() as folder:
+            for target, expected in ((ELF, "program"), (MACHO, "program"), (COFF, "program.exe")):
+                with self.subTest(target=target.format), \
+                        mock.patch.object(native_build, "host_target", return_value=target), \
+                        mock.patch.object(modules, "compile_path", return_value=(None, None, [], {})), \
+                        mock.patch.object(backend, "build"):
+                    program = alloc_profile.build_native(Path(folder) / "main.crk", folder)
+                    self.assertEqual(program, Path(folder) / expected)
+
     def test_thread_options_per_format(self):
         self.assertEqual(ELF.thread_options(4), ["-DUNI_THREADS=4", "-pthread"])
         self.assertEqual(MACHO.thread_options(4), ["-DUNI_THREADS=4", "-pthread"])
@@ -158,6 +171,16 @@ class NativeProgramTests(unittest.TestCase):
             result = subprocess.run([output / program_name], capture_output=True, text=True, timeout=10)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(result.stdout.splitlines(), ["fan 4359862068", "failing -1", "many 80630561998"])
+
+    def test_allocation_profile_runs_native_program(self):
+        from crank_lang.tooling import alloc_profile
+        source = ROOT / "tests/fixtures/alloc-profile.crk"
+        with tempfile.TemporaryDirectory() as folder:
+            report = alloc_profile.profile_native(source, folder)
+            self.assertTrue((Path(folder) / native_build.host_target().program_name).is_file())
+            self.assertEqual(report["totals"], {"allocations": 3, "bytes_allocated": 58, "frees": 3,
+                                                "reallocs": None, "peak_live_bytes": 58,
+                                                "live_allocations_at_exit": 0})
 
     def test_program_streams_preserve_bytes(self):
         source = ROOT / "tests/fixtures/host-streams.crk"
