@@ -12,11 +12,18 @@ concurrency:
   cancel-in-progress: true
 jobs:
   platform:
-    name: ${{ matrix.part }} (windows-latest)
+    name: ${{ matrix.part }}${{ matrix.part == 'units' && format(' {0}/4', matrix.shard) || '' }} (windows-latest)
     strategy:
       fail-fast: false
+      # The whole unit suite outruns the 60-minute limit on Windows and then
+      # leaves no report, so it runs as four shards of test files.
       matrix:
-        part: [units, corpus]
+        include:
+          - { part: units, shard: 0 }
+          - { part: units, shard: 1 }
+          - { part: units, shard: 2 }
+          - { part: units, shard: 3 }
+          - { part: corpus, shard: 0 }
     runs-on: windows-latest
     timeout-minutes: 60
     defaults:
@@ -54,6 +61,8 @@ jobs:
       # -rs prints every skip with its reason; platform gaps are listed at the end.
       - name: Unit tests
         if: matrix.part == 'units'
+        env:
+          PLATFORM_UNIT_SHARD: ${{ matrix.shard }}/4
         run: |
           mkdir -p outputs/platform
           python -m pytest -n auto -q -rfEs -p no:cacheprovider --junitxml=outputs/platform/junit.xml tests
@@ -66,7 +75,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
-          name: platform-${{ matrix.part }}-windows-${{ github.run_id }}-${{ github.run_attempt }}
+          name: platform-${{ matrix.part }}-${{ matrix.shard }}-windows-${{ github.run_id }}-${{ github.run_attempt }}
           path: outputs/platform/
           if-no-files-found: warn
           retention-days: 14

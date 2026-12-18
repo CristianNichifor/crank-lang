@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 import sys
 import tempfile
+import zlib
 
 import pytest
 
@@ -220,11 +221,20 @@ PLATFORM_GAPS = {
 }
 GAPS = PLATFORM_GAPS.get(sys.platform, {})
 
+# PLATFORM_UNIT_SHARD="index/count" keeps the test files whose path checksum,
+# modulo count, is index, so a platform job can split the suite.
+SHARD = os.environ.get("PLATFORM_UNIT_SHARD")
+if SHARD: SHARD_INDEX, SHARD_COUNT = map(int, SHARD.split("/"))
+
 
 def pytest_ignore_collect(collection_path, config):
-    """Leave out a file that cannot be imported on this platform."""
+    """Leave out a file that cannot be imported on this platform, or that belongs to another shard."""
     name = collection_path.relative_to(ROOT).as_posix() if collection_path.is_relative_to(ROOT) else None
-    return True if name in GAPS else None
+    if name in GAPS: return True
+    if SHARD and name and collection_path.name.startswith("test_") and collection_path.suffix == ".py" \
+            and zlib.crc32(name.encode()) % SHARD_COUNT != SHARD_INDEX:
+        return True
+    return None
 
 
 def pytest_collection_modifyitems(config, items):
