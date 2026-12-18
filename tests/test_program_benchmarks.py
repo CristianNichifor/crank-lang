@@ -42,6 +42,19 @@ class ProgramBenchmarkTests(unittest.TestCase):
         self.assertEqual({c.stdout for c in cases if c.status},
                          {b'truncated frame\n', b'checksum mismatch\n', b'invalid tag\n'})
 
+    def test_split_once_workload_uses_the_first_separator(self):
+        cases = {case.name: case for case in benchmark_programs.GENERATORS['split-once']()}
+        self.assertEqual(cases['edges'].stdout, b'5 2 6 9 524 1055\n')
+        self.assertEqual(cases['empty'].stdout, b'0 1 0 0 0 0\n')
+        self.assertEqual(cases['trailing-newline'].stdout, b'1 1 3 5 329 541\n')
+        self.assertLess(len(cases['small'].data), len(cases['medium'].data))
+        self.assertLess(len(cases['medium'].data), len(cases['large'].data))
+        repeated = benchmark_programs.GENERATORS['split-once']()
+        self.assertEqual([c.metadata() for c in cases.values()], [c.metadata() for c in repeated])
+        source = benchmark_programs.source_path('split-once')
+        self.assertTrue(source.is_file())
+        self.assertTrue(source.with_name('main.c').is_file())
+
     def test_standard_oracles_match_published_values(self):
         # Benchmarks Game reference: -0.169075164 and, after 1000 steps, -0.169087605.
         self.assertEqual(nbody_energies(1000), (-169075163, -169087605))
