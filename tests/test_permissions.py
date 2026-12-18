@@ -137,7 +137,7 @@ class PermissionsTests(unittest.TestCase):
                 found = [self.fault(use) for use in ((lower, CBackend) if name == 'extern' else (lower, CBackend, DirectWasmBackend))]
                 self.assertEqual(found[0].code, 'E410')
                 self.assertIn(f'{refused} uses {name}, which its permissions do not allow; call chain: ', found[0].message)
-                self.assertTrue(found[0].token.file.endswith('lib/lib.crk' if refused == 'lib' else 'app/main.crk'))
+                self.assertEqual(Path(found[0].token.file), self.root / ('lib/lib.crk' if refused == 'lib' else 'app/main.crk'))
                 self.assertEqual({d.render('', 'x') for d in found}, {found[0].render('', 'x')})
                 self.limit(project=known, lib=known if refused == 'lib' else [])
                 lower(self.checker())
@@ -223,7 +223,9 @@ class PermissionsTests(unittest.TestCase):
             with self.subTest(case=case):
                 for path in ('impl', 'other', 'app/deps'): (self.root / path).mkdir(exist_ok=True)
                 for path in ('lib/far.crk', 'lib/sub', 'again'): (self.root / path).unlink(missing_ok=True)
-                if link: (self.root / link[0]).symlink_to(link[1])
+                if link:
+                    path = self.root / link[0]
+                    path.symlink_to(link[1], target_is_directory=(path.parent / link[1]).is_dir())
                 self.collections(('lib', folder), project=['output'], lib=[])
                 found = self.own(main, **files)
                 self.assertEqual(found.code, 'E410')
