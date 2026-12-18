@@ -154,6 +154,20 @@ gaps on Windows:
 - The C runtime has no Windows forms of `core:process` (`posix_spawn`,
   `runtime/c/c_process_runtime.h`), the stack watch (Linux only) or the
   native thread pool (pthreads, off by default).
+- Most failures have one cause: the native back end cannot build at all. It
+  passes ELF options (`-fPIC`, `-fPIE`, `ld.lld`) that Clang for
+  `x86_64-pc-windows-msvc` rejects, so every test that builds or runs a
+  native program fails. Those files are left out whole.
+- More test helpers import the POSIX `resource` module.
+- Host differences: the temporary folder is an 8.3 short path (`RUNNER~1`)
+  while the compiler reports the long one; paths print with backslashes and
+  output with CRLF; git checks text files out with CRLF, so file digests
+  differ; `sh` and `make` start WSL; `gh` has no token; some command
+  lines pass the length limit; `go` and `zig` are missing.
+- Entries marked "not yet traced" still need a look.
+
+The `WINDOWS_*` names in `tests/conftest.py` hold these causes; the unit job
+runs as four shards (`PLATFORM_UNIT_SHARD`).
 
 Known gaps on macOS, grouped by cause (reasons marked "not yet traced" or
 "possible bug" still need a look):

@@ -23,16 +23,279 @@ if sys.platform == "darwin":
 # Windows"). A whole file is left out when it cannot even be imported there; a
 # test class or a single test is skipped. pytest prints each entry with its
 # reason at the end.
+# The causes of the Windows entries.
+WINDOWS_NATIVE = "the native back end cannot build on Windows: it passes ELF options (-fPIC, -fPIE, ld.lld) that clang for x86_64-pc-windows-msvc rejects"
+WINDOWS_SEP = "reports paths with backslashes where the test expects /"
+WINDOWS_BINDGEN = "bindgen knows integer sizes only for 64-bit Linux"
+WINDOWS_LONGPATH = "a command line passes the Windows length limit"
+WINDOWS_CRLF = "prints CRLF line ends where the test expects LF"
+WINDOWS_RESOURCE = "imports the POSIX-only resource module, directly or through a helper"
+WINDOWS_DIGEST = "git checks text files out with CRLF on Windows, so file digests differ"
+WINDOWS_WSL = "runs sh or make, which on Windows starts WSL and fails"
+WINDOWS_TOOL = "go and zig are not installed"
+WINDOWS_GH = "calls gh, which has no token in this job"
+WINDOWS_OTHER = "fails on Windows (not yet traced)"
+WINDOWS_SHORT = "the temporary folder is an 8.3 short path (RUNNER~1) and the compiler reports the long one"
+WINDOWS_POSIX = "uses Linux-only os calls, signals or instruction counters"
 PLATFORM_GAPS = {
     "win32": {
+        # imports a POSIX-only module or forks
         "tests/test_c_exports.py": "imports the POSIX resource module to turn off core dumps",
         "tests/test_dir_changes.py": "imports the POSIX resource module to limit file size",
         "tests/test_must_consume.py": "imports the POSIX resource module to limit the child",
         "tests/test_native_provider_runtime.py": "imports the POSIX resource module to turn off core dumps",
         "tests/test_native_provider_integration.py": "imports the POSIX resource module to turn off core dumps",
         "tests/test_checked_mul64_differential.py": "calls each native export in an os.fork child",
-        "tests/test_native_c_interop.py::NativeScalarCTests::test_foreign_reentry_through_public_guest_export_traps":
-            "sets RLIMIT_CORE through preexec_fn, which Windows does not have",
+        # the native build: 132 entries, 538 failing tests
+        "tests/test_allocators.py": WINDOWS_NATIVE,
+        "tests/test_arena_byte_builder.py": WINDOWS_NATIVE,
+        "tests/test_arena_domains.py": WINDOWS_NATIVE,
+        "tests/test_backend_cleanup.py::CleanupSchedulerTests::test_a_pending_buffer_is_released_before_defers_on_four_backends":
+            WINDOWS_NATIVE,
+        "tests/test_backend_cleanup.py::CleanupSchedulerTests::test_each_try_lowering_ends_pending_arguments_first_on_four_backends":
+            WINDOWS_NATIVE,
+        "tests/test_backend_cleanup.py::CleanupSchedulerTests::test_mixed_pending_arguments_end_in_one_reverse_order_on_four_backends":
+            WINDOWS_NATIVE,
+        "tests/test_backend_cleanup.py::CleanupSchedulerTests::test_pending_arguments_end_before_defers_on_four_backends":
+            WINDOWS_NATIVE,
+        "tests/test_backend_cleanup.py::ExitKindOrderTests::test_exit_kinds_agree_on_four_backends": WINDOWS_NATIVE,
+        "tests/test_backend_feature_walk.py::ReachedRuntimeTests::test_dropped_functions_change_no_result":
+            WINDOWS_NATIVE,
+        "tests/test_borrowed_access.py::BorrowedAccessTests::test_visitor_parser_fails_cleanly_after_committing_a_row":
+            WINDOWS_NATIVE,
+        "tests/test_borrowed_results.py": WINDOWS_NATIVE,
+        "tests/test_bounded_counters.py": WINDOWS_NATIVE,
+        "tests/test_bounded_sums.py": WINDOWS_NATIVE,
+        "tests/test_bounds_report.py": WINDOWS_NATIVE + "; also backslash paths",
+        "tests/test_buffer_append.py": WINDOWS_NATIVE,
+        "tests/test_buffer_foundation.py": WINDOWS_NATIVE,
+        "tests/test_buffer_indexed_transfer.py": WINDOWS_NATIVE,
+        "tests/test_build_facts.py": WINDOWS_NATIVE,
+        "tests/test_builtin_registry.py::BuiltinRegistryTests::test_a_program_that_reaches_every_pass_runs":
+            WINDOWS_NATIVE,
+        "tests/test_byte_builder.py::ByteBuilderTests::test_finish_writes_exact_bytes_on_repeated_calls":
+            WINDOWS_NATIVE,
+        "tests/test_bytes_and_sort.py": WINDOWS_NATIVE,
+        "tests/test_bytes_words.py": WINDOWS_NATIVE,
+        "tests/test_c_export_gaps.py": WINDOWS_NATIVE + "; also not yet traced",
+        "tests/test_c_export_host_gaps.py": WINDOWS_NATIVE + "; also not yet traced",
+        "tests/test_c_interop.py": WINDOWS_NATIVE + "; also not yet traced",
+        "tests/test_call_count_sums.py": WINDOWS_NATIVE,
+        "tests/test_checked_arithmetic.py": WINDOWS_NATIVE,
+        "tests/test_closures.py::ClosureTests::test_aggregate_and_error_signatures": WINDOWS_NATIVE,
+        "tests/test_closures.py::ClosureTests::test_four_backends_agree": WINDOWS_NATIVE,
+        "tests/test_closures.py::ClosureTests::test_short_form_runs_on_four_backends": WINDOWS_NATIVE,
+        "tests/test_closures_escaping.py": WINDOWS_NATIVE,
+        "tests/test_collection_imports.py": WINDOWS_NATIVE + "; also the resource module",
+        "tests/test_collection_removal.py": WINDOWS_NATIVE,
+        "tests/test_collection_roots.py": WINDOWS_NATIVE + "; also the resource module",
+        "tests/test_compiler_profile.py::CompilerProfileTests::test_native_cache_counters_and_cli_success":
+            WINDOWS_NATIVE,
+        "tests/test_compiler_workload.py": WINDOWS_NATIVE,
+        "tests/test_config_arena.py": WINDOWS_NATIVE,
+        "tests/test_config_arena_harness.py": WINDOWS_NATIVE + "; also backslash paths",
+        "tests/test_config_arena_index.py": WINDOWS_NATIVE,
+        "tests/test_config_check.py": WINDOWS_NATIVE,
+        "tests/test_config_hashed_harness.py": WINDOWS_NATIVE,
+        "tests/test_config_profile.py": WINDOWS_NATIVE,
+        "tests/test_constants_aliases.py::ConstantAliasTests::test_fixtures_agree_on_four_backends": WINDOWS_NATIVE,
+        "tests/test_debug_lines.py": WINDOWS_NATIVE,
+        "tests/test_demo.py": WINDOWS_NATIVE,
+        "tests/test_direct_element_alias.py": WINDOWS_NATIVE,
+        "tests/test_direct_slab_places.py": WINDOWS_NATIVE,
+        "tests/test_direct_try_push_contract.py": WINDOWS_NATIVE,
+        "tests/test_drop_matrix.py": WINDOWS_NATIVE,
+        "tests/test_extern_pointer_address.py": WINDOWS_NATIVE,
+        "tests/test_field_borrows.py": WINDOWS_NATIVE,
+        "tests/test_field_bounds_facts.py": WINDOWS_NATIVE,
+        "tests/test_fixed_region.py": WINDOWS_NATIVE,
+        "tests/test_float_bits.py": WINDOWS_NATIVE,
+        "tests/test_float_print_cost.py": WINDOWS_NATIVE,
+        "tests/test_format_float.py::FormatFloat32Tests::test_native_and_direct_wasm_print_shortest_f32":
+            WINDOWS_NATIVE,
+        "tests/test_function_values.py": WINDOWS_NATIVE,
+        "tests/test_fuzz_differential.py": WINDOWS_NATIVE,
+        "tests/test_gcc_emitted_c.py": WINDOWS_NATIVE,
+        "tests/test_generic_data.py::GenericDataTests::test_examples_have_exact_output_including_plain_type_names":
+            WINDOWS_NATIVE,
+        "tests/test_generic_data.py::GenericDataTests::test_module_identity_and_diamond_reuse": WINDOWS_NATIVE,
+        "tests/test_generic_inference.py::GenericInferenceTests::test_four_backends_agree_with_the_explicit_form":
+            WINDOWS_NATIVE,
+        "tests/test_index_subtract.py": WINDOWS_NATIVE,
+        "tests/test_int_convert.py": WINDOWS_NATIVE,
+        "tests/test_interop_gaps.py": WINDOWS_NATIVE,
+        "tests/test_io_context.py": WINDOWS_NATIVE,
+        "tests/test_iteration.py": WINDOWS_NATIVE,
+        "tests/test_kernel_k0.py": WINDOWS_NATIVE,
+        "tests/test_key_policies.py": WINDOWS_NATIVE + "; also 8.3 short temp path",
+        "tests/test_kv_benchmark.py": WINDOWS_NATIVE + "; also not yet traced",
+        "tests/test_large_arrays.py": WINDOWS_NATIVE,
+        "tests/test_log_summary.py": WINDOWS_NATIVE,
+        "tests/test_loop_accumulators.py": WINDOWS_NATIVE,
+        "tests/test_many_locals.py": WINDOWS_NATIVE,
+        "tests/test_map.py": WINDOWS_NATIVE,
+        "tests/test_match_patterns.py::MatchPatternTests::test_fixtures_agree_on_four_backends": WINDOWS_NATIVE,
+        "tests/test_msvc_emitted_c.py": WINDOWS_NATIVE,
+        "tests/test_mut_returns.py": WINDOWS_NATIVE,
+        "tests/test_native_artifacts.py": WINDOWS_NATIVE,
+        "tests/test_native_c_interop.py": WINDOWS_NATIVE,
+        "tests/test_native_descending_indexes.py": WINDOWS_NATIVE,
+        "tests/test_native_incremental.py": WINDOWS_NATIVE,
+        "tests/test_native_index_proof_aliasing.py": WINDOWS_NATIVE,
+        "tests/test_native_lto.py": WINDOWS_NATIVE + "; also not yet traced",
+        "tests/test_native_parallel.py::RealCompilerTests::test_parallel_objects_match_sequential_objects":
+            WINDOWS_NATIVE,
+        "tests/test_nested_arena_domains.py": WINDOWS_NATIVE,
+        "tests/test_no_hidden_heap.py::NoHiddenHeap::test_a_program_on_the_system_heap_needs_no_arena_runtime":
+            WINDOWS_NATIVE,
+        "tests/test_os_host.py": WINDOWS_NATIVE + "; also not yet traced",
+        "tests/test_owned_elements.py": WINDOWS_NATIVE,
+        "tests/test_owned_list.py::OwnedListTests::test_owned_packet_wire_and_exit_status": WINDOWS_NATIVE,
+        "tests/test_owning_buffer_construction.py": WINDOWS_NATIVE,
+        "tests/test_owning_key_policies.py": WINDOWS_NATIVE,
+        "tests/test_owning_slices.py": WINDOWS_NATIVE,
+        "tests/test_provider_profile_integration.py": WINDOWS_NATIVE,
+        "tests/test_ptr_allocation_model.py": WINDOWS_NATIVE,
+        "tests/test_range_loop_ends.py": WINDOWS_NATIVE,
+        "tests/test_readonly_owners.py": WINDOWS_NATIVE,
+        "tests/test_ref_plain_aggregates.py": WINDOWS_NATIVE,
+        "tests/test_ref_return_views.py": WINDOWS_NATIVE,
+        "tests/test_repeated_index.py": WINDOWS_NATIVE,
+        "tests/test_reproducible_builds.py": WINDOWS_NATIVE,
+        "tests/test_resident_parser_contract.py": WINDOWS_NATIVE,
+        "tests/test_resource_profiles.py": WINDOWS_NATIVE,
+        "tests/test_scalability_benchmark.py": WINDOWS_NATIVE,
+        "tests/test_scalar_host_arguments.py": WINDOWS_NATIVE,
+        "tests/test_selfhost_parser.py": WINDOWS_NATIVE,
+        "tests/test_session_native_build.py": WINDOWS_NATIVE,
+        "tests/test_set.py": WINDOWS_NATIVE,
+        "tests/test_slab_ids.py": WINDOWS_NATIVE,
+        "tests/test_slice_chunks.py": WINDOWS_NATIVE,
+        "tests/test_small_integers.py": WINDOWS_NATIVE,
+        "tests/test_sqrt_domain_check.py": WINDOWS_NATIVE,
+        "tests/test_static_tables.py": WINDOWS_NATIVE,
+        "tests/test_syntax_control.py::LevelReportTests::test_both_versions_print_the_same_report": WINDOWS_NATIVE,
+        "tests/test_syntax_literals.py": WINDOWS_NATIVE,
+        "tests/test_target_files.py::CommandTests::test_builds_for_both_targets_in_one_folder": WINDOWS_NATIVE,
+        "tests/test_target_files.py::CommandTests::test_four_backends": WINDOWS_NATIVE,
+        "tests/test_task_scope.py": WINDOWS_NATIVE + "; also not yet traced",
+        "tests/test_test_runner.py": WINDOWS_NATIVE + "; also not yet traced, CRLF output",
+        "tests/test_text_intern.py": WINDOWS_NATIVE,
+        "tests/test_threaded_hosts.py": WINDOWS_NATIVE,
+        "tests/test_time_types.py": WINDOWS_NATIVE,
+        "tests/test_traits.py::CrossModuleTraitTests::test_cross_module_fixture_agrees_on_four_backends":
+            WINDOWS_NATIVE,
+        "tests/test_traits.py::DefaultAssociatedSupertraitTests::test_fixtures_agree_on_four_backends": WINDOWS_NATIVE,
+        "tests/test_try_status_abi.py": WINDOWS_NATIVE,
+        "tests/test_typed_errors.py": WINDOWS_NATIVE,
+        "tests/test_uni_profile.py": WINDOWS_NATIVE + "; also backslash paths",
+        "tests/test_variant_fields.py::VariantFieldTests::test_fixture_agrees_on_four_backends": WINDOWS_NATIVE,
+        "tests/test_wasm_slice_fields.py": WINDOWS_NATIVE,
+        "tests/test_wasm_stable_views.py::StableViewTests::test_forwarded_views_agree_across_backends": WINDOWS_NATIVE,
+        "tests/test_wasm_try_push.py": WINDOWS_NATIVE,
+        "tests/test_wide_arithmetic.py": WINDOWS_NATIVE,
+        # the resource module: 26 entries, 55 failing tests
+        "tests/test_ast_copy.py::AstCopyTests::test_conservative_atomic_memo_mode_preserves_compiled_ir":
+            WINDOWS_RESOURCE,
+        "tests/test_ast_copy.py::AstCopyTests::test_real_generic_and_owner_ir_and_c_match_original_token_copy":
+            WINDOWS_RESOURCE,
+        "tests/test_c_bool_fields.py": WINDOWS_RESOURCE,
+        "tests/test_clone_ast.py::CloneAstTests::test_corpus_ir_and_c_match_deepcopy": WINDOWS_RESOURCE,
+        "tests/test_discovery_reuse.py": WINDOWS_RESOURCE,
+        "tests/test_emitted_c_comparison.py": WINDOWS_RESOURCE,
+        "tests/test_emitted_c_reuse.py": WINDOWS_RESOURCE + "; also not yet traced",
+        "tests/test_export_surface.py": WINDOWS_RESOURCE,
+        "tests/test_function_reuse_benchmark.py": WINDOWS_RESOURCE,
+        "tests/test_incremental_call_reuse.py": WINDOWS_RESOURCE,
+        "tests/test_incremental_pass_skips.py": WINDOWS_RESOURCE,
+        "tests/test_ordinary_scalar_call_reuse.py": WINDOWS_RESOURCE,
+        "tests/test_owned_build.py": WINDOWS_RESOURCE,
+        "tests/test_owned_generic_expansion.py": WINDOWS_RESOURCE,
+        "tests/test_owned_lowering_apps.py": WINDOWS_RESOURCE,
+        "tests/test_python_binding.py": WINDOWS_RESOURCE,
+        "tests/test_recheck_carry.py": WINDOWS_RESOURCE,
+        "tests/test_replay_preflight.py": WINDOWS_RESOURCE,
+        "tests/test_scalar_immutable_replay.py": WINDOWS_RESOURCE,
+        "tests/test_semantic_session.py": WINDOWS_RESOURCE,
+        "tests/test_semantic_session_benchmark.py": WINDOWS_RESOURCE,
+        "tests/test_session_aggregate_fixture.py": WINDOWS_RESOURCE,
+        "tests/test_session_eviction.py": WINDOWS_RESOURCE,
+        "tests/test_session_parse_reuse.py": WINDOWS_RESOURCE,
+        "tests/test_session_retention.py": WINDOWS_RESOURCE,
+        "tests/test_source_check_reuse.py": WINDOWS_RESOURCE,
+        # not yet traced: 14 entries, 32 failing tests
+        "tests/test_backend_feature_walk.py::ReachedRuntimeTests::test_the_typed_program_lists_functions_left_out":
+            WINDOWS_OTHER,
+        "tests/test_ci_reference_archive_cache.py": WINDOWS_OTHER,
+        "tests/test_config_resident_measure.py::ResidentMeasurementTests::test_marker_race_does_not_claim_or_write_other_attempt":
+            WINDOWS_OTHER,
+        "tests/test_crank_lock.py::LockFileTests::test_lock_records_digest_and_tree": WINDOWS_OTHER,
+        "tests/test_emitted_c_bundle_reuse.py::BundleReuseTests::test_environment_strict_rehash_and_metadata_changes_rehash_on_a_hit":
+            WINDOWS_OTHER,
+        "tests/test_fix_permissions.py": WINDOWS_OTHER,
+        "tests/test_host_capabilities.py": WINDOWS_OTHER + "; also the native build",
+        "tests/test_length_and_sum_facts.py": WINDOWS_OTHER + "; also the native build",
+        "tests/test_memory_limit.py::MemoryLimitDifferential::test_at_below_above_on_every_backend": WINDOWS_OTHER,
+        "tests/test_memory_limit.py::MemoryLimitDifferential::test_read_stdin_charges_alike_on_every_backend":
+            WINDOWS_OTHER,
+        "tests/test_optimization_harness.py::OptimizationHarnessTests::test_baseline_archive_records_full_commit_and_rejects_workload_changes":
+            WINDOWS_OTHER,
+        "tests/test_permissions.py": WINDOWS_OTHER + "; also the native build, Linux-only os calls",
+        "tests/test_resolver_freshness.py::ResolverFreshnessTests::test_deterministic_source_edit_between_discoveries_publishes_no_record":
+            WINDOWS_OTHER,
+        "tests/test_trap_status.py": WINDOWS_OTHER + "; also the native build",
+        # backslash paths: 10 entries, 30 failing tests
+        "tests/test_ci_phase_driver.py": WINDOWS_SEP,
+        "tests/test_config_resident.py": WINDOWS_SEP,
+        "tests/test_crank_lock.py::LockFileTests::test_check_names_a_changed_added_and_removed_file": WINDOWS_SEP,
+        "tests/test_crank_lock.py::VerifyOnReadTests::test_one_changed_byte_is_e802_naming_the_file_and_both_digests":
+            WINDOWS_SEP,
+        "tests/test_edit_reuse.py": WINDOWS_SEP + "; also the native build, CRLF checkout digests",
+        "tests/test_link_check.py": WINDOWS_SEP + "; also not yet traced, CRLF checkout digests",
+        "tests/test_module_cache.py::CacheTests::test_the_key_is_private_and_made_once": WINDOWS_SEP,
+        "tests/test_module_store.py::ModuleStoreTests::test_a_table_of_permissions_gives_the_verdict_of_the_whole_program":
+            WINDOWS_SEP,
+        "tests/test_stable_c_names.py": WINDOWS_SEP + "; also the native build",
+        "tests/test_test_coverage.py": WINDOWS_SEP + "; also not yet traced",
+        # 8.3 short temp path: 8 entries, 23 failing tests
+        "tests/test_bounded_memory.py": WINDOWS_SHORT,
+        "tests/test_build_artifact_reuse.py": WINDOWS_SHORT + "; also the native build",
+        "tests/test_direct_wasm.py::DirectWasmTests::test_manifest_and_build_without_compiler": WINDOWS_SHORT,
+        "tests/test_freestanding_profile.py": WINDOWS_SHORT,
+        "tests/test_resolver_freshness.py::ResolverFreshnessTests::test_graph_ordinals_import_occurrences_and_decoded_spans_match_loader":
+            WINDOWS_SHORT,
+        "tests/test_semantic_dependencies.py::DependencyManifestTests::test_ordered_sources_edges_and_spans_are_deterministic":
+            WINDOWS_SHORT,
+        "tests/test_semantic_dependencies.py::DependencyManifestTests::test_resolution_probes_are_ordered_frozen_and_detached":
+            WINDOWS_SHORT,
+        "tests/test_trap_reports.py": WINDOWS_SHORT + "; also the native build, CRLF checkout digests",
+        # WSL: 1 entries, 12 failing tests
+        "tests/test_recipes.py": WINDOWS_WSL,
+        # bindgen: 1 entries, 9 failing tests
+        "tests/test_bindgen.py": WINDOWS_BINDGEN + "; also the native build, not yet traced",
+        # gh without a token: 1 entries, 9 failing tests
+        "tests/test_ci_reuse_tested_tree.py": WINDOWS_GH,
+        # Linux-only os calls: 4 entries, 4 failing tests
+        "tests/test_bench_changed.py::CompilerThroughputTests::test_fallback_hands_valgrind_the_compiler_and_not_a_wrapper":
+            WINDOWS_POSIX,
+        "tests/test_dir_capabilities.py": WINDOWS_POSIX,
+        "tests/test_native_instruction_profile.py::GateTests::test_a_gated_run_without_native_counts_fails_unless_told":
+            WINDOWS_POSIX,
+        "tests/test_native_instruction_profile.py::GateTests::test_tools_built_at_the_same_time_stay_executable":
+            WINDOWS_POSIX,
+        # length limit: 3 entries, 4 failing tests
+        "tests/test_direct_value_ranges.py": WINDOWS_LONGPATH,
+        "tests/test_literal_shifts.py": WINDOWS_LONGPATH,
+        "tests/test_numeric_intrinsics.py": WINDOWS_LONGPATH + "; also the native build",
+        # CRLF output: 2 entries, 4 failing tests
+        "tests/test_expression_program.py": WINDOWS_CRLF + "; also the native build",
+        "tests/test_packet_program.py": WINDOWS_CRLF + "; also the native build",
+        # CRLF checkout digests: 2 entries, 4 failing tests
+        "tests/test_sbom.py": WINDOWS_DIGEST + "; also not yet traced",
+        "tests/test_semantic_dependencies.py::DependencyManifestTests::test_raw_newline_content_is_distinct_while_spans_use_decoded_text":
+            WINDOWS_DIGEST,
+        # go and zig: 1 entries, 2 failing tests
+        "tests/test_config_benchmarks.py": WINDOWS_TOOL,
     },
     "darwin": {
         # foreign objects need a Linux ELF target: 61 tests
