@@ -1,0 +1,77 @@
+# Byte regular expressions (`core:regex`)
+
+Compile a byte pattern once and use it to test multiple byte slices. Patterns
+are case-sensitive. Compilation copies the pattern into a bounded value, so the
+input can be released or modified immediately afterwards. Matching needs no
+allocator, host capability or mutable pattern.
+
+| Call | Result |
+| --- | --- |
+| `regex.compile(raw: []u8)` | `regex.Error!regex.Pattern` |
+| `regex.is_match(ref pattern, input)` | whether any contiguous substring matches |
+| `regex.full_match(ref pattern, input)` | whether the entire input matches |
+
+A substring can be empty, including at the end of the input. The empty pattern
+matches every input in `is_match` and only an empty input in `full_match`.
+
+```crk test
+import "core:regex"
+
+test "validate an identifier" {
+    let identifier = try regex.compile("[A-Za-z_][A-Za-z0-9_]*")
+    assert(regex.full_match(ref identifier, "value_42"))
+    assert(!regex.full_match(ref identifier, "42value"))
+    assert(regex.is_match(ref identifier, "42value"))
+}
+```
+
+## Syntax
+
+Patterns are sequences of atoms, each optionally followed by one quantifier.
+
+| Syntax | Meaning |
+| --- | --- |
+| `a` | literal byte `a` |
+| `.` | any byte except line feed (10) |
+| `[abc]` | any listed byte |
+| `[a-z]` | inclusive unsigned byte range |
+| `[^a-z]` | any byte outside the class |
+| `a?` | zero or one occurrence |
+| `a*` | zero or more occurrences |
+| `a+` | one or more occurrences |
+| `^` at the start | require the beginning of the input |
+| `$` at the end | require the end of the input, including after any final line feed |
+
+Classes can combine ranges and literal bytes. Escape `-` and `]` to include
+them in a class. A leading unescaped `^` in a class negates it, and other
+positions treat `^` as a literal. Class membership and negation cover all 256
+byte values. The unescaped `.` in a class is a literal period.
+
+A backslash followed by one of `\.*+?[]^$()|{}-` denotes that literal byte.
+The escapes `\n`, `\r` and `\t` denote line feed, carriage return and tab.
+These are pattern escapes. In a Crank string literal the backslash itself must
+also be escaped. Raw pattern bytes can contain any byte, including NUL and
+non-UTF-8 data.
+
+## Limits and errors
+
+- `TooLarge` rejects patterns above 1024 raw bytes or 64 consuming atoms.
+- `Malformed` rejects an unescaped quantifier without an atom, a second
+  quantifier, a misplaced anchor, an unmatched or empty class, a descending
+  range, an unescaped hyphen outside a range within a class, and a trailing
+  backslash.
+- `Unsupported` rejects grouping, alternation, counted repetition, nested
+  classes and unknown escapes (including shorthand classes and backreferences).
+
+Captures, match offsets, replacement, Unicode character classes and flags are
+outside the current API. No syntax for these features is accepted implicitly.
+
+The matcher maintains one reachability state per atom boundary. Each input
+byte visits at most 64 atoms, keeping competing matches in the same state set.
+For `m` atoms and `n` input bytes, matching takes O((m + 1)(n + 1)) time and
+uses a fixed array of 65 boolean states. Compilation takes linear time in the
+raw pattern length (byte-range expansion is bounded by the 256-byte alphabet).
+Neither operation allocates or recurses. The compiled pattern's size is bounded
+by the fixed 64-atom representation.
+
+Cases: `tests/pass/regex.crk`.

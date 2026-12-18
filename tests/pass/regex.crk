@@ -1,0 +1,132 @@
+import "core:regex"
+
+fn matches(raw: []u8, input: []u8) -> regex.Error!bool {
+    let pattern = try regex.compile(raw)
+    return regex.is_match(ref pattern, input)
+}
+
+fn full(raw: []u8, input: []u8) -> regex.Error!bool {
+    let pattern = try regex.compile(raw)
+    return regex.full_match(ref pattern, input)
+}
+
+fn rejected(raw: []u8, expected: regex.Error) -> bool {
+    let pattern = regex.compile(raw) catch |why| { return why == expected }
+    return false
+}
+
+test "substring and whole input" {
+    let pattern = try regex.compile("ab")
+    assert(regex.is_match(ref pattern, "xxabyy"))
+    assert(!regex.full_match(ref pattern, "xxabyy"))
+    assert(regex.full_match(ref pattern, "ab"))
+    assert(!regex.is_match(ref pattern, "aXb"))
+    assert(!(try matches("ab", "a")))
+}
+
+test "compiled patterns own their source bytes" {
+    mut raw = [2]u8 { 'a', 'b' }
+    let pattern = try regex.compile(raw)
+    raw[0] = 'c'
+    assert(regex.full_match(ref pattern, "ab"))
+    assert(!regex.full_match(ref pattern, raw))
+}
+
+test "strict anchors and empty matches" {
+    assert(try matches("^ab", "abcd"))
+    assert(!(try matches("^ab", "zab")))
+    assert(try matches("ab$", "zab"))
+    assert(!(try matches("ab$", "ab\n")))
+    assert(!(try matches("^ab$", "zab")))
+    assert(try full("^ab$", "ab"))
+    assert(try matches("", "abc"))
+    assert(try matches("^", "abc"))
+    assert(try matches("$", "abc"))
+    assert(!(try matches("^$", "abc")))
+    assert(try matches("^$", ""))
+    assert(try full("", ""))
+    assert(!(try full("", "abc")))
+}
+
+test "quantifiers and competing transitions" {
+    assert(try full("a*a", "a"))
+    assert(try full("a*a", "aaaa"))
+    assert(try full("a?a", "a"))
+    assert(try full("a?a", "aa"))
+    assert(!(try full("a?a", "aaa")))
+    assert(try full("a+b?c*", "aabccc"))
+    assert(try full("a+b?c*", "a"))
+    assert(!(try full("a+b?c*", "b")))
+    assert(try full("a?b*c?", ""))
+    assert(try matches("ab?c", "xxacyy"))
+    assert(try matches("a+b$", "zaaab"))
+    assert(!(try matches("a+b$", "zaaaba")))
+}
+
+test "byte classes ranges and escapes" {
+    assert(try full("[A-Z][a-z0-9_]+", "Hello17_a"))
+    assert(!(try full("[A-Z][a-z0-9_]+", "Hello17-A")))
+    assert(try full("[^a-c]+", "xyz8"))
+    assert(!(try full("[^a-c]+", "xby")))
+    assert(try full("[\\]\\-]+", "]--]"))
+    assert(try full("\\[a\\]\\?\\.\\+\\*\\^\\$\\\\", "[a]?.+*^$\\"))
+    assert(try full("\\n\\r\\t", "\n\r\t"))
+    assert(try full("[a-c\\n]", "\n"))
+    assert(try full(".", "\r"))
+    assert(!(try full(".", "\n")))
+    let raw = [5]u8 { '[', 0, '-', 255, ']' }
+    let input = [3]u8 { 0, 128, 255 }
+    let class = try regex.compile(raw)
+    for i in 0..3 { assert(regex.full_match(ref class, input[i..i + 1])) }
+    let literal = try regex.compile(input)
+    assert(regex.full_match(ref literal, input))
+    assert(try full("...", input))
+}
+
+test "unsupported syntax and malformed expressions are rejected" {
+    assert(rejected("(ab)", regex.Error.Unsupported))
+    assert(rejected("a|b", regex.Error.Unsupported))
+    assert(rejected("a{2}", regex.Error.Unsupported))
+    assert(rejected("\\d", regex.Error.Unsupported))
+    assert(rejected("\\1", regex.Error.Unsupported))
+    assert(rejected("[[:digit:]]", regex.Error.Unsupported))
+    assert(rejected("a*?", regex.Error.Malformed))
+    assert(rejected("a++", regex.Error.Malformed))
+    assert(rejected("*a", regex.Error.Malformed))
+    assert(rejected("a^b", regex.Error.Malformed))
+    assert(rejected("a$b", regex.Error.Malformed))
+    assert(rejected("\\", regex.Error.Malformed))
+    assert(rejected("[", regex.Error.Malformed))
+    assert(rejected("[]", regex.Error.Malformed))
+    assert(rejected("[^]", regex.Error.Malformed))
+    assert(rejected("[z-a]", regex.Error.Malformed))
+    assert(rejected("[a-]", regex.Error.Malformed))
+    assert(rejected("[a\\", regex.Error.Malformed))
+    assert(rejected("]", regex.Error.Malformed))
+}
+
+test "pattern size limits" {
+    let bytes = [65]u8 { repeat 'a' }
+    let max = try regex.compile(bytes[0..64])
+    assert(!regex.full_match(ref max, ""))
+    assert(rejected(bytes, regex.Error.TooLarge))
+    let long = [1025]u8 { repeat 'a' }
+    assert(rejected(long, regex.Error.TooLarge))
+}
+
+test "maximum raw pattern length" {
+    mut raw = [1024]u8 { repeat 'a' }
+    raw[0] = '['
+    raw[1023] = ']'
+    assert(try full(raw, "a"))
+}
+
+test "adversarial repetitions" {
+    mut input = [40]u8 { repeat 'a' }
+    let pattern = try regex.compile("a*a*a*a*a*a*a*a*a*a*a*a*b$")
+    assert(!regex.full_match(ref pattern, input))
+    assert(!regex.is_match(ref pattern, input))
+    input[39] = 'b'
+    assert(regex.full_match(ref pattern, input))
+    assert(regex.is_match(ref pattern, input))
+}

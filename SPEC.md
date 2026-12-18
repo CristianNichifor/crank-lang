@@ -3270,6 +3270,31 @@ not for cryptography; OS entropy is a later slice behind a `Host` capability.
 See [docs/reference/random.md](docs/reference/random.md). Cases:
 `tests/pass/random.crk`.
 
+## Byte regular expressions library
+
+`core:regex` compiles a bounded, case-sensitive byte pattern with
+`compile(raw: []u8) -> regex.Error!regex.Pattern`. The private pattern
+representation owns its contents and has no lifetime dependency on `raw`.
+`is_match(ref pattern, input)` reports whether a contiguous substring matches;
+`full_match(ref pattern, input)` requires the whole input. Empty matches are
+allowed, including at the end of the input. No UTF-8 validation or decoding is
+performed.
+
+The grammar is a concatenation of literals, dot (any byte except LF), byte
+classes (inclusive ranges and leading-`^` negation), and escaped punctuation
+or `n`, `r`, `t`. Each atom may have one of `?`, `*`, `+` as its quantifier.
+The optional outer anchors `^` and `$` require strict input boundaries.
+`regex.Error` is `Malformed` for invalid syntax, `Unsupported` for unsupported
+constructs, and `TooLarge` above 1024 pattern bytes or 64 consuming atoms.
+Grouping, alternation, counted repetition, shorthand classes and captures are
+outside this slice.
+
+For `m` atoms and `n` input bytes, matching visits at most `m` states per input
+byte, taking O((m + 1)(n + 1)) time with 65 fixed boolean states. No backtracking,
+recursion, allocation or host effects occur in either compilation or matching.
+See [docs/reference/regex.md](docs/reference/regex.md) for precise byte syntax
+and errors. Cases: `tests/pass/regex.crk`.
+
 ## Float sum and dot library
 
 `core:float` adds up `f32` or `f64` slices in one fixed order, so the result has
