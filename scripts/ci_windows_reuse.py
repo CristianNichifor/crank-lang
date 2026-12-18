@@ -1,0 +1,146 @@
+#!/usr/bin/env python3
+"""Offline shadow comparison of complete Windows platform run evidence.
+
+Use only authenticated Actions metadata and job-scoped receipts. The verdict
+is diagnostic and cannot control a workflow job.
+"""
+import json
+import re
+import subprocess
+import xml.etree.ElementTree as ET
+
+WORKFLOW = '.github/workflows/platforms-windows.yml'
+JOBS = {f'units {shard}/4 (windows-latest)': 'Unit tests' for shard in range(4)}
+JOBS['corpus (windows-latest)'] = 'crank test over the pass corpus'
+TOOLS = {'image_os', 'image_version', 'runner_arch', 'windows_version',
+         'python', 'node', 'clang', 'wasm_ld', 'lld_link', 'git', 'bash',
+         'pip_freeze', 'environment_digest', 'checkout_digest'}
+EXECUTABLES = {'python', 'node', 'clang', 'wasm_ld', 'lld_link', 'git', 'bash'}
+
+
+def require(condition, reason):
+    if not condition:
+        raise ValueError(reason)
+
+
+def git_object(commit, suffix):
+    require(isinstance(commit, str) and re.fullmatch(r'[0-9a-f]{40}', commit), 'invalid commit')
+    return subprocess.check_output(['git', 'rev-parse', '--verify', commit + suffix],
+                                   text=True, timeout=30).strip()
+
+
+def check_run(run, repository_id):
+    require(run['repository']['id'] == repository_id == run['head_repository']['id'], 'repository differs')
+    require(run['path'] == WORKFLOW, 'workflow differs')
+    require(run['event'] == 'pull_request' or
+            (run['event'] == 'push' and run['head_branch'] == 'dev'), 'unsupported event')
+    require(run['run_attempt'] == 1, 'reruns require new tests')
+
+
+def checked_tree(run, commit, trusted_commit):
+    if run['event'] == 'push':
+        require(commit == run['head_sha'], 'push did not test its head')
+    else:
+        require(git_object(commit, '^2') == run['head_sha'], 'PR checkout parent differs')
+    tree = git_object(commit, '^{tree}')
+    require(tree == git_object(run['head_sha'], '^{tree}'), 'head and tested tree differ')
+    require(git_object(commit, ':' + WORKFLOW) == git_object(trusted_commit, ':' + WORKFLOW),
+            'workflow differs from trusted revision')
+    return tree
+
+
+def check_tools(tools):
+    require(set(tools) == TOOLS and all(isinstance(value, str) and value.strip()
+                                        for value in tools.values()), 'incomplete tool evidence')
+    require(tools['runner_arch'] == 'X64', 'runner architecture differs')
+    for key in ('checkout_digest', 'environment_digest', 'pip_freeze'):
+        require(re.fullmatch(r'[0-9a-f]{64}', tools[key]), f'invalid {key}')
+    for key in EXECUTABLES:
+        require(re.fullmatch(r'[0-9a-f]{64} [0-9a-f]{64}', tools[key]), f'invalid {key} fingerprint')
+
+
+def check_report(name, report):
+    if name.startswith('units '):
+        root = ET.fromstring(report)
+        suites = [root] if root.tag == 'testsuite' else list(root.findall('testsuite'))
+        require(suites and all(int(suite.attrib['tests']) == len(suite.findall('testcase'))
+                               and int(suite.attrib['failures']) == 0 and int(suite.attrib['errors']) == 0
+                               for suite in suites), 'incomplete or failed JUnit report')
+        cases = [case for suite in suites for case in suite.findall('testcase')]
+        require(any(case.find('skipped') is None for case in cases) and
+                all(case.find('failure') is None and case.find('error') is None for case in cases),
+                'no successful unit test or failed report')
+    else:
+        lines = report.strip().splitlines()
+        plan = re.fullmatch(r'(\d+) files with tests on win32; backends: interpreter, wasm, direct-wasm', lines[0])
+        complete = re.fullmatch(r'(\d+) of (\d+) runs passed; (\d+) file runs skipped by named backend gaps', lines[-2])
+        require(plan and complete and lines[-1] == 'failed: none', 'incomplete or failed corpus report')
+        files = int(plan[1])
+        require(files > 0 and tuple(map(int, complete.groups())) == (files * 3, files * 3, files),
+                'corpus totals differ')
+        pairs = [re.fullmatch(r'ok\s+(\S.*) \[(interpreter|wasm|direct-wasm)\]\s+\d+\.\d+s', line)
+                 for line in lines if line.startswith('ok   ')]
+        require(len(pairs) == files * 3 and all(pairs), 'missing corpus results')
+        for backend in ('interpreter', 'wasm', 'direct-wasm'):
+            paths = [pair[1] for pair in pairs if pair[2] == backend]
+            require(len(set(paths)) == len(paths) == files, 'duplicate or missing corpus results')
+        require({pair[1] for pair in pairs} == {pair[1] for pair in pairs if pair[2] == 'interpreter'},
+                'corpus backends tested different files')
+
+
+def verify(evidence, repository_id, trusted_commit):
+    """Return a diagnostic eligibility verdict; uncertainty requires fresh tests."""
+    try:
+        prior, current = evidence['prior'], evidence['current']
+        for data in (prior, current):
+            check_run(data['run'], repository_id)
+        require(prior['run']['id'] != current['run']['id'], 'same run')
+        require(prior['run']['status'] == 'completed' and prior['run']['conclusion'] == 'success',
+                'prior run did not succeed')
+        require(checked_tree(prior['run'], prior['commit'], trusted_commit) ==
+                checked_tree(current['run'], current['commit'], trusted_commit), 'tracked tree differs')
+        jobs = prior['jobs']['jobs']
+        require(prior['jobs']['total_count'] == len(jobs) == len(JOBS) and
+                {job['name'] for job in jobs} == set(JOBS) and
+                len({job['id'] for job in jobs}) == len(JOBS), 'incomplete or duplicate job inventory')
+        require(set(prior['receipts']) == set(current['tools']) == set(JOBS), 'incomplete job evidence')
+        for job in jobs:
+            name = job['name']
+            require(job['run_id'] == prior['run']['id'] and job['run_attempt'] == 1 and
+                    job['status'] == 'completed' and job['conclusion'] == 'success', 'job did not succeed')
+            require(job['labels'] == ['windows-latest'], 'job runner label differs')
+            steps = [step for step in job['steps'] if step['name'] in (JOBS[name], 'Keep the report')]
+            require(len(steps) == 2 and {step['name'] for step in steps} == {JOBS[name], 'Keep the report'} and
+                    all(step['status'] == 'completed' and step['conclusion'] == 'success' for step in steps),
+                    'test or report step did not succeed')
+            receipt = prior['receipts'][name]
+            require(receipt['run_id'] == job['run_id'] and receipt['job_id'] == job['id'] and
+                    receipt['attempt'] == 1 and receipt['commit'] == prior['commit'], 'receipt provenance differs')
+            check_tools(receipt['tools'])
+            check_tools(current['tools'][name])
+            require(receipt['tools'] == current['tools'][name], 'job tool or checkout evidence differs')
+            check_report(name, receipt['report'])
+        return True, 'identical complete Windows evidence (shadow only)'
+    except (ValueError, KeyError, IndexError, TypeError, AttributeError, OSError,
+            subprocess.SubprocessError, ET.ParseError) as error:
+        return False, f'test afresh: {error}'
+
+
+def main():
+    import argparse
+    from pathlib import Path
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('evidence', type=Path)
+    parser.add_argument('--repository-id', type=int, required=True)
+    parser.add_argument('--trusted-commit', required=True)
+    args = parser.parse_args()
+    try:
+        eligible, reason = verify(json.loads(args.evidence.read_text(encoding='utf-8')),
+                                  args.repository_id, args.trusted_commit)
+    except (OSError, ValueError) as error:
+        eligible, reason = False, str(error)
+    print(json.dumps({'shadow_eligible': eligible, 'reason': reason}))
+
+
+if __name__ == '__main__':
+    main()
