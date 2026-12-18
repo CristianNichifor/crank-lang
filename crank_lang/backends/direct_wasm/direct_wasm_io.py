@@ -15,6 +15,8 @@ IMPORTS = {
     "read": (("i32", "i32"), "i32"),
     "write_bytes": (("i32", "i32"), "i32"),
     "monotonic_ns": ((), "i64"),
+    "wall_ns": ((), "i64"),
+    "sleep_ns": (("i64",), None),
     "write_error": (("i32", "i32"), "i32"),
     "path_open": (("i32", "i32", "i32"), "i32"),
     "file_read": (("i32", "i32", "i32"), "i32"),
@@ -99,6 +101,10 @@ def install_io_imports(backend):
             needed.add("read")
         elif name == "__time_monotonic_ns":
             needed.add("monotonic_ns")
+        elif name == "__time_wall_ns":
+            needed.add("wall_ns")
+        elif name == "__time_sleep_ns":
+            needed.add("sleep_ns")
         elif name in FILE_IMPORTS:
             needed.add(FILE_IMPORTS[name])
         elif name in {"write_stdout", "write_stderr"}:
@@ -535,6 +541,11 @@ def emit_io(emitter, node, into=None):
     name, args = backend.ir.call_parts(node)
     if name == "__time_monotonic_ns":
         return call(backend.io_imports["monotonic_ns"])
+    if name == "__time_wall_ns":
+        return call(backend.io_imports["wall_ns"])
+    if name == "__time_sleep_ns":
+        code, nanos = emitter.capture(emitter.expr(args[0]), Ty("i64"))
+        return code + local_get(nanos) + call(backend.io_imports["sleep_ns"])
     if name == "print":
         code, slots = emitter.eager_slots(args)
         for i, (arg, slot) in enumerate(zip(args, slots, strict=True)):

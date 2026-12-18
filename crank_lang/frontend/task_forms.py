@@ -12,7 +12,7 @@ from copy import deepcopy
 from crank_lang.frontend.builtin_registry import having
 from crank_lang.frontend.closures import is_ref_fn_param
 from crank_lang.frontend.error_handlers import _bundled_module
-from crank_lang.frontend.frontend import BOOL, NUMBERS, TASK_CANCEL, TASK_EXECUTOR, TIME_CLOCK, TIME_DURATION, TIME_INSTANT, Fault, Node, Ty, is_host
+from crank_lang.frontend.frontend import BOOL, NUMBERS, TASK_CANCEL, TASK_EXECUTOR, TIME_CLOCK, TIME_DURATION, TIME_INSTANT, VOID, Fault, Node, Ty, is_host
 
 CANCELLED = "task cancelled"
 DEADLINE = "deadline exceeded"
@@ -631,6 +631,39 @@ class _Rewriter:
         name = self.helper("__time_now", [("clock", TIME_CLOCK)], Ty("i64"), body)
         return Node("call", token, children=[Node("name", token, name), clock])
 
+    def since_epoch(self, token, clock):
+        """time.since_epoch(clock) -> time.Duration: the wall clock of the host, the span since 1970-01-01 UTC; the test clock reads 0."""
+        def body(t):
+            raw = Node("cast", t, None, [Node("name", t, "clock")], {"type": Ty("u8"), "task_internal": True})
+            wall = Node("cast", t, None, [Node("call", t, children=[Node("name", t, "__time_wall_ns")])], {"type": TIME_DURATION, "task_internal": True})
+            zero = Node("cast", t, None, [Node("cast", t, None, [Node("literal", t, 0)], {"type": Ty("i64")})], {"type": TIME_DURATION, "task_internal": True})
+            return [Node("if", t, children=[Node("binary", t, "==", [raw, Node("literal", t, 1)])],
+                         attrs={"else": [], "body": [Node("return", t, children=[wall])]}),
+                    Node("return", t, children=[zero])]
+        name = self.helper("__time_since_epoch", [("clock", TIME_CLOCK)], TIME_DURATION, body)
+        return Node("call", token, children=[Node("name", token, name), clock])
+
+    def sleep(self, token, clock, span):
+        """time.sleep(clock, span): wait at least span on the host clock; a span of zero or less returns at once, and the test clock never waits."""
+        def body(t):
+            raw = Node("cast", t, None, [Node("name", t, "clock")], {"type": Ty("u8"), "task_internal": True})
+            I64 = Ty("i64")
+            name = lambda value: Node("name", t, value)
+            clock_now = lambda: Node("call", t, children=[name("__time_monotonic_ns")])
+            nanos = Node("cast", t, None, [name("span")], {"type": I64, "task_internal": True})
+            # A host may wake early (a millisecond timer, a signal): sleep again for what is left.
+            left = Node("binary", t, "-", [name("nanos"), Node("binary", t, "-", [clock_now(), name("start")])])
+            loop = Node("while", t, children=[Node("binary", t, ">", [name("left"), Node("literal", t, 0)])],
+                        attrs={"body": [Node("expr", t, children=[Node("call", t, children=[name("__time_sleep_ns"), name("left")])]),
+                                        Node("assign", t, "=", [name("left"), left])]})
+            wait = [Node("bind", t, "nanos", [nanos], {"mutable": False, "type": I64}),
+                    Node("bind", t, "start", [clock_now()], {"mutable": False, "type": I64}),
+                    Node("bind", t, "left", [name("nanos")], {"mutable": True, "type": I64}), loop]
+            return [Node("if", t, children=[Node("binary", t, "==", [raw, Node("literal", t, 1)])],
+                         attrs={"else": [], "body": wait})]
+        name = self.helper("__time_sleep", [("clock", TIME_CLOCK), ("span", TIME_DURATION)], VOID, body)
+        return Node("call", token, children=[Node("name", token, name), clock, span])
+
     def host_type(self, token, use):
         """The Host record of core.host."""
         for declaration in self.program.children:
@@ -668,13 +701,16 @@ class _Rewriter:
         if _time_call(node, "monotonic", 1): return self.host_clock(token, self.expression(node.children[1], scope, top))
         if _time_call(node, "test_clock", 0): return self.clock(token, 0)
         if _time_call(node, "now", 1): return self.instant(token, self.expression(node.children[1], scope, top))
+        if _time_call(node, "since_epoch", 1): return self.since_epoch(token, self.expression(node.children[1], scope, top))
+        if _time_call(node, "sleep", 2):
+            return self.sleep(token, self.expression(node.children[1], scope, top), self.expression(node.children[2], scope, top))
         for unit in _TIME_UNITS:
             if _time_call(node, f"from_{unit}", 1): return self.duration_from(token, unit, self.expression(node.children[1], scope, top))
             if _time_call(node, f"as_{unit}", 1): return self.duration_as(token, unit, self.expression(node.children[1], scope, top))
         if _time_call(node, "cancel_after", 3):
             raise Fault("E309", "time.cancel_after(scope, clock, span) is a statement at the top level of that scope's block", token)
         raise Fault("E309", f"time.{node.children[0].value} is not a function of this slice", token,
-                    "The time functions are time.monotonic(host), time.test_clock, time.now, time.cancel_after, "
+                    "The time functions are time.monotonic(host), time.test_clock, time.now, time.since_epoch, time.sleep, time.cancel_after, "
                     "time.from_nanos, from_millis, from_seconds and time.as_nanos, as_millis, as_seconds.")
 
     def cancel_after(self, statement, scope, top):

@@ -110,7 +110,7 @@ fn main(host: core_host.Host) -> i32 {
             scratch = Path(scratch)
             (scratch / "clock.crk").write_text(clock)
             programs = {scratch / "clock.crk": b"true true\n"}
-            for name in ("task-deadline", "task-deadline-live", "task-errors"):
+            for name in ("task-deadline", "task-deadline-live", "task-errors", "time-wall-sleep"):
                 source = ROOT / "tests" / "pass" / f"{name}.crk"
                 self.assertEqual(build(source, scratch / name, "--target", "native").returncode, 0)
                 programs[source] = subprocess.run([str(scratch / name / "program")], capture_output=True).stdout

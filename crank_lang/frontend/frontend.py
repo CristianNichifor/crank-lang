@@ -5216,6 +5216,13 @@ class Checker(ViewTypes):
         if name == "__time_monotonic_ns":
             if args: self.fail("E108", "__time_monotonic_ns takes no arguments", n)
             return Ty("i64")
+        if name == "__time_wall_ns":
+            if args: self.fail("E108", "__time_wall_ns takes no arguments", n)
+            return Ty("i64")
+        if name == "__time_sleep_ns":
+            if len(args) != 1: self.fail("E108", "__time_sleep_ns takes the nanoseconds to sleep", n)
+            self.check_as(Ty("i64"), args[0])
+            return VOID
         if name == "live_allocations":
             if args: self.fail("E108", "live_allocations takes no arguments", n)
             return Ty("usize")
