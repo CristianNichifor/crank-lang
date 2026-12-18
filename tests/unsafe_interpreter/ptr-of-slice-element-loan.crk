@@ -1,0 +1,22 @@
+// expect: R035
+import "base:ptr"
+
+fn bump(cell: mut i32, p: MutPtr(i32)) -> i32 {
+    unsafe {
+        return ptr.read(p)
+    }
+}
+
+fn visit(values: mut []i32) {
+    unsafe {
+        let p = ptr.of_mut(mut values)
+        values = values[1..]
+        print(bump(mut values[0], ptr.offset(p, 1)))
+    }
+}
+
+fn main() -> i32 {
+    mut values = [3]i32 {1, 2, 3}
+    visit(mut values[0..3])
+    return 0
+}

@@ -1025,16 +1025,43 @@ class Interpreter:
                 return allocation
         return None
     @staticmethod
+    def raw_element_position(place):
+        storage, index = place.container, place.key
+        if isinstance(storage, Slice):
+            index += storage.start
+            storage = storage.storage
+        return storage, index
+    @staticmethod
+    def raw_contains_container(value, container):
+        """Whether inline record/array storage contains the accessed container."""
+        if value is container: return True
+        if isinstance(value, dict):
+            children = value.values()
+        elif isinstance(value, list):
+            children = value
+        else:
+            return False
+        return any(Interpreter.raw_contains_container(child, container) for child in children)
+    @staticmethod
     def raw_overlaps(loan, place):
         if loan is place: return True
         if type(place) is not Ref: return False
-        if type(loan) is Ref and loan.container is place.container and loan.key == place.key: return True
-        # An element of a lent array or field of a lent record.
-        return isinstance(place.container, (list, dict)) and loan.get() is place.container
+        storage, index = Interpreter.raw_element_position(place)
+        if isinstance(loan, Slice):
+            # Compare absolute element positions even when the pointer was
+            # derived from another slice descriptor of the same backing.
+            if storage is loan.storage:
+                return loan.start <= index < loan.start + loan.length
+            return any(Interpreter.raw_contains_container(element, storage) for element in loan)
+        if type(loan) is Ref:
+            loan_storage, loan_index = Interpreter.raw_element_position(loan)
+            if storage is loan_storage and index == loan_index: return True
+        # An element of a lent array or field of a lent record, at any inline depth.
+        return Interpreter.raw_contains_container(loan.get(), storage)
     def raw_check_loans(self, allocation, place, write, n):
         """R035: raw access to storage a live checked loan holds (A1, A2).
 
-        A loan is a mut or ref parameter of a running call. Pointers derived
+        A loan is a slice, mut or ref parameter of a running call. Pointers derived
         inside that call reach the storage through the loan and do not
         conflict; older pointers do, for any access under a mut loan and for
         writes under a read-only one.
@@ -1781,9 +1808,12 @@ class Interpreter:
         for value in moved: self.consume(value)
         if self.__dict__.get("_raw_allocations"):
             # Raw pointers exist, so record this call's checked loans (R035).
-            loans = [(bindings[p.value], bool(p.attrs["mutable"])) for p in fn.attrs["params"]
-                     if p.value in bindings and p.attrs["type"].name != "slice"
-                     and (p.attrs["mutable"] or p.attrs.get("readonly"))]
+            # A slice lends its original element range, even if the callee
+            # rebinds its local descriptor.
+            loans = [(bindings[p.value].get() if p.attrs["type"].name == "slice" else bindings[p.value],
+                      bool(p.attrs["mutable"])) for p in fn.attrs["params"]
+                     if p.value in bindings and (p.attrs["type"].name == "slice"
+                                                or p.attrs["mutable"] or p.attrs.get("readonly"))]
             if loans:
                 stack = self.__dict__.setdefault("_raw_loans", [])
                 stack.append((self.depth, loans))
