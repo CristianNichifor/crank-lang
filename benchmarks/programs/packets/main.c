@@ -2,6 +2,10 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#endif
 
 #define INPUT_LIMIT (64u * 1024u * 1024u)
 
@@ -59,6 +63,10 @@ static const char *summarize(const uint8_t *data, size_t size, struct report *r)
 }
 
 int main(void) {
+#ifdef _WIN32
+    (void)_setmode(_fileno(stdin), _O_BINARY);
+    (void)_setmode(_fileno(stdout), _O_BINARY);
+#endif
     uint8_t *data = NULL;
     size_t size = 0;
     struct report r = {0};

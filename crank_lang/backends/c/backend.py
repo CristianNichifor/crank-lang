@@ -3385,11 +3385,13 @@ class CBackend(NativeBoundsFacts):
             guard = ("uni_provider_entry_guard(&uni_native_provider_runtime); " if self.provider_enabled else
                      "if (uni_foreign_depth) uni_trap(); " if self.foreign_functions else "")
             bodies.append("int uni_run(void) { " + guard + entry + " }")
-            watch = "UNI_WATCH_MAIN(0); " if self.watch_stack else ""
+            startup = "UNI_WATCH_MAIN(0); " if self.watch_stack else ""
+            if self.profile == "hosted":
+                startup += "\n#ifdef _WIN32\n    uni_binary_stdio();\n#endif\n"
             if uses_os_host(bodies):
-                bodies.append("#ifndef __wasm__\nint main(int argc, char **argv) { " + watch + "uni_os_argc = argc; uni_os_argv = argv; return uni_run(); }\n#endif")
+                bodies.append("#ifndef __wasm__\nint main(int argc, char **argv) { " + startup + "uni_os_argc = argc; uni_os_argv = argv; return uni_run(); }\n#endif")
             else:
-                bodies.append("#ifndef __wasm__\nint main(void) { " + watch + "return uni_run(); }\n#endif")
+                bodies.append("#ifndef __wasm__\nint main(void) { " + startup + "return uni_run(); }\n#endif")
             manifest["__run"]={"symbol":"uni_run","params":[],"return":"i32"}
         for i,fn in enumerate(self.ir.tests):
             manifest[f"__test_{i}"]={"symbol":"uni_"+fn.value,"params":[],"return":"void","test_name":fn.attrs["test_name"]}
