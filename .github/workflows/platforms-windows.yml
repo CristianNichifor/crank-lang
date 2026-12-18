@@ -63,12 +63,12 @@ jobs:
       # the report step still runs; faulthandler prints the hung test's stack.
       - name: Unit tests
         if: matrix.part == 'units'
-        timeout-minutes: 40
+        timeout-minutes: 20
         env:
           PLATFORM_UNIT_SHARD: ${{ matrix.shard }}/4
         run: |
           mkdir -p outputs/platform
-          python -m pytest -n auto -q -rfEs -p no:cacheprovider -o faulthandler_timeout=600 --junitxml=outputs/platform/junit.xml tests
+          python -m pytest -n auto -q -rfEs -p no:cacheprovider -o faulthandler_timeout=240 --junitxml=outputs/platform/junit.xml tests
       - name: crank test over the pass corpus
         if: matrix.part == 'corpus'
         run: |
