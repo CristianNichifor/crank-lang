@@ -1,0 +1,27 @@
+import {workerData, parentPort, threadId} from 'node:worker_threads';
+
+const {module, memory, argument, workerStackTop, mode} = workerData;
+if (mode === 'stall') {
+    // Accepted startup deliberately never completes guest work.
+    setInterval(() => {}, 1000);
+} else {
+    const guest = new WebAssembly.Instance(module, {
+        env: {memory, start_worker: () => -1},
+    }).exports;
+    // Each instance owns its mutable stack pointer, but stack regions in
+    // linear memory must be disjoint before entering its C functions.
+    guest.__stack_pointer.value = workerStackTop;
+    const slotAddress = workerStackTop - 2 * 16384;
+    guest.stack_slot(slotAddress);
+    const slot = new Uint32Array(memory.buffer, slotAddress, 1)[0];
+    if (mode === 'late') {
+        // Wait until the caller has timed out, even if this worker started early.
+        const gate = new Int32Array(memory.buffer, argument + 6 * 4, 1);
+        if (Atomics.wait(gate, 0, 0, 5000) === 'timed-out')
+            throw new Error('Late-start test gate was never released');
+    }
+    const iterations = new Uint32Array(memory.buffer, argument + 4, 1)[0];
+    const pauseAfter = mode === 'running' ? 1 : mode === 'finishing' ? iterations : 0;
+    const completed = guest.worker_entry(argument, pauseAfter);
+    parentPort.postMessage({threadId, stack: guest.__stack_pointer.value, slot, completed});
+}
