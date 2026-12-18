@@ -611,6 +611,19 @@ void *memset(void *dst, int value, __SIZE_TYPE__ n) {
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+/* Crank streams carry bytes. The Windows CRT otherwise translates newlines
+   and treats Ctrl-Z as end of input. Only the executable owns these streams. */
+static __attribute__((unused)) void uni_binary_stdio(void) {
+    FILE *streams[] = {stdin, stdout, stderr};
+    for (unsigned i=0; i<3; ++i) {
+        int descriptor = _fileno(streams[i]);
+        if (descriptor >= 0) (void)_setmode(descriptor, _O_BINARY);
+    }
+}
+#endif
 #if defined(UNI_ALLOC_PROFILE) && !defined(__wasm__)
 /* Opt-in allocation profile (crank profile --alloc). Domain 0 is the system
    heap, 1 is arena blocks. Preprocessed away unless the flag is given. */
