@@ -324,6 +324,8 @@ class Interpreter:
         self.live = 0
         import time
         self.monotonic_ns = time.monotonic_ns  # the clock hook of time.monotonic; a test may replace it
+        self.wall_ns = time.time_ns  # time.since_epoch
+        self.sleep_ns = lambda nanos: time.sleep(nanos / 1e9) if nanos > 0 else None  # time.sleep
         # Live heap bytes, each block rounded to 16 as in the C runtime: the --memory-limit
         # bound and the size of a leak in crank test.
         self.memory_limit = memory_limit
@@ -1480,6 +1482,10 @@ class Interpreter:
             return self.identity_counter
         if name == "live_allocations": return self.live
         if name == "__time_monotonic_ns": return self.monotonic_ns()
+        if name == "__time_wall_ns": return self.wall_ns()
+        if name == "__time_sleep_ns":
+            self.sleep_ns(self.expr(args[0]))
+            return None
         if name == "byte_builder.with_capacity_in":
             arena = self.ref(args[0].children[0]).get()
             if arena.released: raise ValueError("Released arena")

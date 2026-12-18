@@ -2067,6 +2067,11 @@ class CBackend(NativeBoundsFacts):
             return token
         if name == "__time_monotonic_ns":
             return self.temporary(ty, "uni_monotonic_ns()")
+        if name == "__time_wall_ns":
+            return self.temporary(ty, "uni_wall_ns()")
+        if name == "__time_sleep_ns":
+            self.line(f"uni_sleep_ns({self.expr(args[0])});")
+            return "0"
         if name == "live_allocations":
             return self.temporary(ty, self.live_count())
         if name in {"byte_builder.with_capacity_in", "allocator_byte_builder_with_capacity"}:

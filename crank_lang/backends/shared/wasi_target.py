@@ -18,8 +18,11 @@ WASI_IMPORTS = {
 # Imported only by a program that reads the clock: id, precision, address of the u64 result.
 CLOCK_IMPORT = ("clock_time_get", ("i32", "i64", "i32"), "i32")
 MONOTONIC_CLOCK = 1
+WALL_CLOCK = 0
+# Imported only by a program that sleeps: subscriptions, events, count, address of the u32 events written.
+POLL_IMPORT = ("poll_oneoff", ("i32", "i32", "i32", "i32"), "i32")
 # The private host functions that WASI calls can serve.
-SERVED = frozenset({"write", "integer", "read", "write_bytes", "write_error", "monotonic_ns", "args", "env",
+SERVED = frozenset({"write", "integer", "read", "write_bytes", "write_error", "monotonic_ns", "wall_ns", "sleep_ns", "args", "env",
                     "path_open", "file_read", "file_read_at", "file_write", "file_close", "file_sync", "file_size", "file_truncate",
                     "dir_open", "dir_list", "dir_create", "dir_change", "dir_rename", "dir_mode"})
 
@@ -159,6 +162,29 @@ static uni_i64 uni_host_monotonic_ns(void) {
     return (uni_i64)now;
 }
 """
+C_ENV_WALL = """__attribute__((import_module("env"), import_name("wall_ns")))
+extern uni_i64 uni_host_wall_ns(void);
+"""
+C_WASI_WALL = """__attribute__((import_module("wasi_snapshot_preview1"), import_name("clock_time_get")))
+extern int uni_wasi_wall_clock_get(int, uni_i64, uni_u64 *);
+static uni_i64 uni_host_wall_ns(void) {
+    uni_u64 now = 0;
+    if (uni_wasi_wall_clock_get(0, 1, &now)) __builtin_trap();
+    return (uni_i64)now;
+}
+"""
+C_ENV_SLEEP = """__attribute__((import_module("env"), import_name("sleep_ns")))
+extern void uni_host_sleep_ns(uni_i64);
+"""
+# One relative clock subscription of 48 bytes: tag 0 (clock) at 8, clock id at 16, timeout at 24,
+# precision at 32, flags at 40; the event it answers with takes 32.
+C_WASI_SLEEP = """__attribute__((import_module("wasi_snapshot_preview1"), import_name("poll_oneoff")))
+extern int uni_wasi_poll_oneoff(const void *, void *, uni_u32, uni_u32 *);
+static void uni_host_sleep_ns(uni_i64 nanos) {
+    uni_u64 subscription[6] = { 0, 0, 1, (uni_u64)nanos, 0, 0 }, event[4]; uni_u32 count = 0;
+    if (uni_wasi_poll_oneoff(subscription, event, 1, &count)) __builtin_trap();
+}
+"""
 C_WASI_START = """#ifdef __wasm__
 __attribute__((export_name("_start"))) void uni_wasi_start(void) { uni_wasi_proc_exit(uni_run()); }
 #endif
@@ -222,6 +248,8 @@ def wasi_c_source(source, manifest):
         if C_ENV_DIRS in source: replacements += ((C_ENV_DIRS, ""),)
     # One definition per kind of host; the rest are calls.
     if source.count("uni_monotonic_ns(") > 3: replacements += ((C_ENV_CLOCK, C_WASI_CLOCK),)
+    if source.count("uni_wall_ns(") > 2: replacements += ((C_ENV_WALL, C_WASI_WALL),)
+    if source.count("uni_sleep_ns(") > 3: replacements += ((C_ENV_SLEEP, C_WASI_SLEEP),)
     for old, new in replacements:
         if source.count(old) != 1:
             raise AssertionError(f"WASI adapter anchor not found once: {old.splitlines()[0]}")
@@ -243,7 +271,7 @@ def _op(code):
     return bytes([code])
 
 
-I32_EQZ, I32_ADD, I32_SUB, I64_EQZ, I64_LT_S, I64_SUB = 0x45, 0x6a, 0x6b, 0x50, 0x53, 0x7d
+I32_EQZ, I32_ADD, I32_SUB, I64_EQZ, I64_LT_S, I64_LE_S, I64_SUB = 0x45, 0x6a, 0x6b, 0x50, 0x53, 0x57, 0x7d
 I64_DIV_U, I64_REM_U, I32_WRAP_I64 = 0x80, 0x82, 0xa7
 
 
@@ -256,9 +284,14 @@ def install_wasi_io(backend, needed, node):
     base, _ = backend.intern_string("\0" * (_SCRATCH + 8) + "uni-wasi-scratch", node)
     base = (base + 7) & ~7
     imports = backend.wasi_imports
-    if "monotonic_ns" in needed:  # before the first declared function
+    if needed & {"monotonic_ns", "wall_ns"}:  # before the first declared function
         name, *signature = CLOCK_IMPORT
         imports[name] = backend.module.import_function(WASI_MODULE, name, *signature)
+    if "sleep_ns" in needed:
+        name, *signature = POLL_IMPORT
+        imports[name] = backend.module.import_function(WASI_MODULE, name, *signature)
+        sleep_base, _ = backend.intern_string("\0" * (48 + 32 + 8 + 8) + "uni-wasi-sleep", node)
+        sleep_base = (sleep_base + 7) & ~7
 
     def define_write_all(descriptor):
         """write_all(data, count) -> 0 or -1: fd_write until every byte is accepted."""
@@ -307,6 +340,24 @@ def install_wasi_io(backend, needed, node):
                 + const(base + _DONE, "i32") + memory_op("i64.load"))
         backend.module.define_function(clock, (), code)
         functions["monotonic_ns"] = clock
+    if "wall_ns" in needed:
+        wall = backend.module.declare_function((), "i64")
+        code = (const(WALL_CLOCK, "i32") + const(1, "i64") + const(base + _DONE, "i32") + call(imports["clock_time_get"])
+                + OP["if"] + BLOCK_VOID + OP["unreachable"] + OP["end"]
+                + const(base + _DONE, "i32") + memory_op("i64.load"))
+        backend.module.define_function(wall, (), code)
+        functions["wall_ns"] = wall
+    if "sleep_ns" in needed:
+        # One relative subscription to the monotonic clock (C_WASI_SLEEP); the rest of it stays zero.
+        sleep = backend.module.declare_function(("i64",), None)
+        code = (local_get(0) + const(0, "i64") + _op(I64_LE_S) + OP["if"] + BLOCK_VOID + OP["return"] + OP["end"]
+                + const(sleep_base + 16, "i32") + const(MONOTONIC_CLOCK, "i32") + memory_op("i32.store")
+                + const(sleep_base + 24, "i32") + local_get(0) + memory_op("i64.store")
+                + const(sleep_base, "i32") + const(sleep_base + 48, "i32") + const(1, "i32") + const(sleep_base + 80, "i32")
+                + call(imports["poll_oneoff"])
+                + OP["if"] + BLOCK_VOID + OP["unreachable"] + OP["end"])
+        backend.module.define_function(sleep, (), code)
+        functions["sleep_ns"] = sleep
     if "integer" in needed:
         integer = backend.module.declare_function(("i64", "i32"), None)
         # params: value(0) is_unsigned(1); locals: at(2) magnitude(3) negative(4)
