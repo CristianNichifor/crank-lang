@@ -77,9 +77,9 @@ def concurrent_runtime(text, memory_limit):
     name = "c_runtime.h"
     text = replace_once(name, text, "#if UNI_THREADS\n/* Process-wide",
                         COUNT_READ + "#ifndef __wasm__\n/* Process-wide")
-    start = "struct uni_pool_state uni_pool = {PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER, PTHREAD_COND_INITIALIZER};\n"
-    text = replace_once(name, text, '__attribute__((weak, visibility("hidden"))) ' + start,
-                        "UNI_RUNTIME_STORAGE " + start.replace("= {", "UNI_RUNTIME_INIT(= {").replace("};", "});"))
+    start = "struct uni_pool_state uni_pool"
+    text = replace_once(name, text, '__attribute__((weak, visibility("hidden"))) ' + start + " = UNI_POOL_INIT;\n",
+                        "UNI_RUNTIME_STORAGE " + start + " UNI_RUNTIME_INIT(= UNI_POOL_INIT);\n")
     running = "_Thread_local uni_task *uni_running"
     text = replace_once(name, text, '__attribute__((weak, visibility("hidden"))) ' + running + ";",
                         "UNI_RUNTIME_STORAGE " + running + " UNI_RUNTIME_INIT(= 0);")
