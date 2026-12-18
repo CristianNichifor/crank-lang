@@ -30,15 +30,16 @@ The implementation history up to 2026-12-10 is in
   threads, SIMD and three platforms.
 
 What is left before self-hosting: [docs/status/completeness.md](docs/status/completeness.md)
-and the phases A to F below.
+and the phases below.
 
 ## Performance
 
+Dedicated optimization is deferred to phase A, after portability (phase E).
 The bar, all numbers and their runs are in section 5 of
 [docs/status/completeness.md](docs/status/completeness.md). Source: competitor
 runs 49303788959 (4cb6ae52) and 49342811500 (c4e259a8), both 2026-12-14, shared
 runners, median of per-round ratios (41 rounds medium, 21 large). They predate
-the merges listed above from #193 on, so a new run
+the merges listed above from #193 on, so for phase A a new run
 (`gh workflow run "benchmark competitors" --ref dev`) is due.
 
 - Native against C on large input: 0.83x (binary-trees) to 1.09x (json) on both
@@ -47,7 +48,7 @@ the merges listed above from #193 on, so a new run
   (group-by); also above 1.3x: config-arena 1.44x, word-count 1.39x, sort 1.33x.
 - Build, native release: 0.96-1.13 s for eight programs, against 0.08-0.13 s for C.
 
-Next, in this order:
+When phase A begins, in this order:
 
 1. json, word-count: a wall-time profile.
 2. sort and group-by: the D3 lever of completeness.md.
@@ -57,7 +58,7 @@ Next, in this order:
 Also, measured first: `sum` and `dot` for float slices in a fixed pairwise
 order ([numerics F2a](docs/design/numerics-design.md)).
 
-Later, on one condition:
+Also in phase A, on one condition:
 
 - `restrict` on `mut` slices, when a benchmark loses to C and the cause is that
   Clang cannot rule out overlap. Measured gain: at most 0.03% of the instructions
@@ -77,22 +78,25 @@ program under the count gate and differential tests on all four backends
 (interpreter, native, Clang Wasm, Direct Wasm), and costs nothing when
 unused.
 
-Historical: the numbered phases 2 to 6 are replaced by A to F below. Phase 2
+Historical: the numbered phases 2 to 6 are replaced by the phases below. Phase 2
 (runtime and resource profiles) is met, see [resource profiles](docs/reference/resource-profiles.md),
 [bounded memory](docs/reference/bounded-memory.md) and [host ABI](HOST-ABI.md);
 phases 3 to 5 became C, B and D, and phase 6 became F.
 
 | Phase | Scope |
 | --- | --- |
-| A. Performance | 1.0x C on every workload, instructions and wall time (native instructions today: kv 1.068x, word-count 1.042x, log-summary 1.019x, group-by 0.94x, json 0.98x); win back perf-debt rows; Direct Wasm against Clang Wasm lane; competitor run; SIMD measurement |
-| A2. SIMD | Explicit vector types, placed right after A, so the speed work shows what vectors gain; tested on all four backends (Wasm vectors need a decision on the Direct Wasm side) |
+| A2. SIMD | Explicit vector types, tested on all four backends (Wasm vectors need a decision on the Direct Wasm side); available before the dedicated speed work |
 | B. Language core depth | generics and traits (`derive`, `dyn`); pattern matching limits only if the owner reopens them; `unsafe` aliasing and provenance rules; parallel tasks on Wasm; threads beyond `task.parallel`, with a written decision and plan for Wasm threads; file and network I/O inside tasks |
 | C. Library breadth | process, net, random, JSON and regex modules; fs truncate, locks and metadata; small helpers |
 | D. Interop and tooling | WASI 0.2, lockfile, debugger variables and Direct Wasm DWARF, `crank fuzz`, ctypes generator, PGO measurement |
 | E. Portability | Linux, macOS and Windows, built and tested in CI on the free GitHub-hosted runners (`macos-latest`, `windows-latest`); then cross targets |
-| F. Self-hosting | starts only after concurrency, threads, SIMD and the three platforms are done and tested on all four backends (owner, 2026-12-17), and only once we are confident it benefits the language: adding features is easier in the Python compiler now; the switch is incremental; CrankOS after (kernel step K5, [kernel suitability](docs/status/kernel-suitability.md)) |
+| A. Performance | 1.0x C on every workload, instructions and wall time (native instructions today: kv 1.068x, word-count 1.042x, log-summary 1.019x, group-by 0.94x, json 0.98x); win back perf-debt rows; Direct Wasm against Clang Wasm lane; competitor run; SIMD measurement |
+| F. Self-hosting | starts after phase A and only after concurrency, threads, SIMD and the three platforms are done and tested on all four backends (owner, 2026-12-17), and only once we are confident it benefits the language: adding features is easier in the Python compiler now; the switch is incremental; CrankOS after (kernel step K5, [kernel suitability](docs/status/kernel-suitability.md)) |
 
-A runs in parallel with B and C. These phases are owner-approved (2026-12-17).
+Owner-approved order (revised 2026-12-18): A2, B, C, D, E, A, F.
+Dedicated optimization waits until the language features, libraries, tooling and
+portability are complete, so phase A can optimize the full language before
+self-hosting. The standing performance and correctness gates apply throughout.
 Starting points for F: [lexer](docs/internals/selfhost-lexer.md),
 [parser](docs/internals/selfhost-parser.md).
 

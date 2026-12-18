@@ -37,15 +37,11 @@ WINDOWS_GH = "calls gh, which has no token in this job"
 WINDOWS_OTHER = "fails on Windows (not yet traced)"
 WINDOWS_SHORT = "the temporary folder is an 8.3 short path (RUNNER~1) and the compiler reports the long one"
 WINDOWS_POSIX = "uses Linux-only os calls, signals or instruction counters"
-WINDOWS_STAT_ID = ("never reuses the interpreter digest: os.stat and os.fstat probably report "
-                   "different file ids on Windows (not yet confirmed)")
 PLATFORM_GAPS = {
     "win32": {
         # imports a POSIX-only module or forks
         "tests/test_c_exports.py": "imports the POSIX resource module to turn off core dumps",
         "tests/test_ci_reuse_tested_inputs.py": "fakes gh with a POSIX shell script on a ':'-separated PATH; the script runs only on Linux runners",
-        "tests/test_lsp_server.py": ("hangs: the LSP client blocks reading the server's pipe on Windows "
-                                     "(probably CRLF text mode breaks Content-Length; not yet confirmed)"),
         "tests/test_dir_changes.py": "imports the POSIX resource module to limit file size",
         "tests/test_must_consume.py": "imports the POSIX resource module to limit the child",
         "tests/test_native_provider_runtime.py": "imports the POSIX resource module to turn off core dumps",
@@ -266,16 +262,6 @@ PLATFORM_GAPS = {
             WINDOWS_SHORT,
         "tests/test_semantic_dependencies.py::DependencyManifestTests::test_resolution_probes_are_ordered_frozen_and_detached":
             WINDOWS_SHORT,
-        "tests/test_semantic_dependencies.py::DependencyManifestTests::test_executable_digest_is_reused_while_metadata_is_unchanged":
-            WINDOWS_STAT_ID,
-        "tests/test_semantic_dependencies.py::DependencyManifestTests::test_executable_digest_rehashes_after_stat_failure":
-            WINDOWS_STAT_ID,
-        "tests/test_semantic_dependencies.py::DependencyManifestTests::test_strict_mode_always_rehashes_and_leaves_reuse_untouched":
-            WINDOWS_STAT_ID,
-        "tests/test_semantic_dependencies.py::DependencyManifestTests::test_executable_digest_rehashes_on_resolved_path_change":
-            WINDOWS_STAT_ID,
-        "tests/test_semantic_dependencies.py::DependencyManifestTests::test_executable_digest_is_not_reused_for_recent_or_unstable_metadata":
-            WINDOWS_STAT_ID,
         "tests/test_trap_reports.py": WINDOWS_SHORT + "; also the native build, CRLF checkout digests",
         # WSL: 1 entries, 12 failing tests
         "tests/test_recipes.py": WINDOWS_WSL,
@@ -337,13 +323,11 @@ PLATFORM_GAPS = {
         "tests/test_unsafe_scope.py": WINDOWS_NATIVE + "; also not yet traced",
         "tests/test_utf8.py": WINDOWS_NATIVE,
         "tests/test_wasmtime_runner.py": WINDOWS_NATIVE,
-        # not yet traced: 7 entries, 23 failing tests
+        # not yet traced: 6 entries, 22 failing tests
         "tests/test_config_program.py": WINDOWS_OTHER + "; also the native build",
         "tests/test_fs_metadata.py": WINDOWS_OTHER,
         "tests/test_parse.py": WINDOWS_OTHER,
         "tests/test_run_folders.py": WINDOWS_OTHER + "; also the native build",
-        "tests/test_semantic_dependencies.py::DependencyManifestTests::test_executable_digest_rehashes_on_each_metadata_field_change":
-            WINDOWS_OTHER,
         "tests/test_unsafe_report.py": WINDOWS_OTHER + "; also backslash paths",
         "tests/test_wasi.py": WINDOWS_OTHER,
         # the resource module: 13 entries, 22 failing tests
