@@ -2,11 +2,10 @@ name: platforms macOS
 # Builds and tests Crank on macOS, beside the Linux correctness jobs. One
 # workflow per system, so each run ends, and shows its logs, on its own. Not a
 # required check: docs/guides/ci.md lists what cannot run there yet.
-# GitHub's macOS runners are scarce: a pull request runs only the short corpus
-# job; the unit shards run on pushes to dev, nightly and on demand.
+# GitHub's macOS runners are scarce, so jobs queued on pull requests never
+# started: macOS runs on pushes to dev, nightly and on demand, not on PRs.
 on:
   push: { branches: [dev] }
-  pull_request:
   schedule:
     - cron: '17 2 * * *'
   workflow_dispatch:
@@ -20,7 +19,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: ${{ fromJSON(github.event_name == 'pull_request' && '["corpus"]' || '["units", "corpus"]') }}
+        part: [units, corpus]
         shard: [0, 1, 2, 3]
         exclude:
           - { part: corpus, shard: 1 }
