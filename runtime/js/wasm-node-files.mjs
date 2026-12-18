@@ -55,6 +55,22 @@ function checked(opened, check) {
 }
 const regular = found => found.isFile() ? 0 : found.isDirectory() ? DIRECTORY : NOT_REGULAR;
 
+// Private timestamp adapter prototype, not mapped into Wasm imports yet.
+// A successful signed timestamp may itself be negative; the status is separate.
+export function fileModifiedNs(handle, stat = fstatSync) {
+  if (!Number.isInteger(handle) || handle < 0 || handle > 0x7fffffff) return {status: FAILED};
+  try {
+    const info = stat(handle, {bigint: true});
+    const nanos = info.mtimeNs;
+    if (!info.isFile() || typeof nanos !== 'bigint' || nanos < -(1n << 63n) || nanos >= 1n << 63n)
+      return {status: UNAVAILABLE};
+    return {status: 0, nanos};
+  } catch (error) {
+    if (['ENOSYS', 'ENOTSUP', 'EOPNOTSUPP'].includes(error.code)) return {status: UNAVAILABLE};
+    return {status: failure(error) === -5 ? -5 : FAILED};
+  }
+}
+
 export const nodeFiles = {
   // What a path of the host names, links followed.
   openPath(path, directory) {

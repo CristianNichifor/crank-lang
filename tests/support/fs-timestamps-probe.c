@@ -1,0 +1,102 @@
+#include "c_file_time_runtime.h"
+#ifdef __wasm__
+#define WASI(name) __attribute__((import_module("wasi_snapshot_preview1"), import_name(#name)))
+WASI(path_open) extern int path_open(int, int, const char *, int, int, uint64_t, uint64_t, int, int *);
+WASI(fd_filestat_get) extern int fd_filestat_get(int, uint64_t *);
+WASI(fd_read) extern int fd_read(int, const void *, int, uint32_t *);
+WASI(fd_write) extern int fd_write(int, const void *, int, uint32_t *);
+WASI(fd_close) extern int fd_close(int);
+struct iovec { const void *data; uint32_t len; };
+static void check_byte(int fd, char expected) {
+    char byte=0;
+    uint32_t count=0;
+    struct iovec iov={&byte,1};
+    if (fd_read(fd,&iov,1,&count) || count!=1 || byte!=expected) __builtin_trap();
+}
+void _start(void) {
+    int fd=-1, cause=path_open(3,0,"held",4,0,(UINT64_C(1)<<21)|(UINT64_C(1)<<1),0,0,&fd);
+    uint64_t data[8]={0};
+    if (!cause) {
+        check_byte(fd,'a');
+        cause=fd_filestat_get(fd,data);
+        check_byte(fd,'b');
+        if (fd_close(fd)) __builtin_trap();
+    }
+    int64_t nanos=42;
+    int status=uni_file_time_from_wasi(cause,(uint8_t)data[2],data[6],&nanos);
+    if (fd>=0) {
+        uint64_t closed[8]={0};
+        int64_t untouched=42;
+        int closed_cause=fd_filestat_get(fd,closed);
+        if (!closed_cause || uni_file_time_from_wasi(closed_cause,0,0,&untouched)==0 || untouched!=42)
+            __builtin_trap();
+    }
+    uint64_t result[4]={(uint64_t)cause,data[6],(uint64_t)(int64_t)status,(uint64_t)nanos};
+    struct iovec iov={result,sizeof(result)};
+    uint32_t count;
+    fd_write(1,&iov,1,&count);
+}
+#else
+#include <assert.h>
+#include <stdio.h>
+#include <stdlib.h>
+#ifndef _WIN32
+#include <fcntl.h>
+#endif
+
+static void conversions(void) {
+    int64_t nanos=42;
+    assert(uni_file_time_from_parts(-1,999999999,&nanos)==0 && nanos==-1);
+    assert(uni_file_time_from_parts(-1,876543211,&nanos)==0 && nanos==-123456789);
+    assert(uni_file_time_from_parts(-9223372037LL,145224192,&nanos)==0 && nanos==INT64_MIN);
+    assert(uni_file_time_from_parts(-9223372037LL,145224191,&nanos)==-2 && nanos==INT64_MIN);
+    assert(uni_file_time_from_parts(9223372036LL,854775807,&nanos)==0 && nanos==INT64_MAX);
+    assert(uni_file_time_from_parts(9223372036LL,854775808,&nanos)==-2 && nanos==INT64_MAX);
+    assert(uni_file_time_from_parts(0,1000000000,&nanos)==-1 && nanos==INT64_MAX);
+    assert(uni_file_time_from_parts(0,-1,&nanos)==-1 && nanos==INT64_MAX);
+    assert(uni_file_time_from_parts(0,0,&nanos)==0 && nanos==0);
+    assert(uni_file_time_from_wasi(0,4,INT64_MAX,&nanos)==0 && nanos==INT64_MAX);
+    assert(uni_file_time_from_wasi(0,4,UINT64_MAX,&nanos)==-2 && nanos==INT64_MAX);
+    assert(uni_file_time_from_wasi(0,0,0,&nanos)==-2 && nanos==INT64_MAX);
+    assert(uni_file_time_from_wasi(0,3,0,&nanos)==-2 && nanos==INT64_MAX);
+    assert(uni_file_time_from_wasi(8,4,0,&nanos)==-1 && nanos==INT64_MAX);
+    assert(uni_file_time_from_wasi(76,4,0,&nanos)==-5 && nanos==INT64_MAX);
+    assert(uni_file_time_from_wasi(58,4,0,&nanos)==-2 && nanos==INT64_MAX);
+}
+
+#ifndef _WIN32
+static void held_file(int64_t expected) {
+    int rd=open("held",O_RDONLY), wr=open("held",O_WRONLY), dir=open(".",O_RDONLY);
+    int64_t nanos=42;
+    char byte;
+    assert(rd>=0 && wr>=0 && dir>=0);
+    assert(read(rd,&byte,1)==1 && byte=='a');
+    assert(lseek(wr,1,SEEK_SET)==1);
+    assert(uni_file_modified_ns(rd,&nanos)==0 && nanos==expected);
+    assert(uni_file_modified_ns(wr,&nanos)==0 && nanos==expected);
+    assert(lseek(wr,0,SEEK_CUR)==1);
+    assert(rename("held","old")==0);
+    FILE *replacement=fopen("held","wb");
+    assert(replacement);
+    assert(fputs("replacement",replacement)>=0 && fclose(replacement)==0);
+    assert(uni_file_modified_ns(rd,&nanos)==0 && nanos==expected);
+    assert(read(rd,&byte,1)==1 && byte=='b');
+    assert(uni_file_modified_ns(dir,&nanos)==-2 && nanos==expected);
+    assert(close(dir)==0 && close(rd)==0 && close(wr)==0);
+    assert(uni_file_modified_ns(rd,&nanos)==-1 && nanos==expected);
+    assert(uni_file_modified_ns(-1,&nanos)==-1 && nanos==expected);
+}
+#endif
+
+int main(int argc, char **argv) {
+    conversions();
+#ifndef _WIN32
+    if (argc>1) held_file(strtoll(argv[1],0,10));
+#else
+    (void)argc;
+    (void)argv;
+#endif
+    puts("ok");
+    return 0;
+}
+#endif

@@ -43,6 +43,25 @@ def kind(handle):
     return UNAVAILABLE
 
 
+def modified_ns(handle):
+    """Private timestamp prototype: status and signed Unix nanoseconds."""
+    if handle < 0:
+        return FAILED, None
+    try:
+        info = os.fstat(handle)
+    except OSError as error:
+        if error.errno in {errno.ENOSYS, getattr(errno, "ENOTSUP", errno.ENOSYS),
+                           getattr(errno, "EOPNOTSUPP", errno.ENOSYS)}:
+            return UNAVAILABLE, None
+        return (DENIED if status(error) == DENIED else FAILED), None
+    except OverflowError:
+        return FAILED, None
+    nanos = getattr(info, "st_mtime_ns", None)
+    if not stat.S_ISREG(info.st_mode) or type(nanos) is not int or not -(1 << 63) <= nanos < 1 << 63:
+        return UNAVAILABLE, None
+    return 0, nanos
+
+
 def open_path(path, directory):
     """Open what a path of the host names for reading, links followed."""
     if 0 in path:
