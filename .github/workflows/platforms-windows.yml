@@ -59,13 +59,16 @@ jobs:
         run: >-
           python -m pip install --require-hashes --only-binary=:all: -r scripts/ci_platform_requirements.txt
       # -rs prints every skip with its reason; platform gaps are listed at the end.
+      # A test that hangs is killed by the step limit, before the job limit, so
+      # the report step still runs; faulthandler prints the hung test's stack.
       - name: Unit tests
         if: matrix.part == 'units'
+        timeout-minutes: 40
         env:
           PLATFORM_UNIT_SHARD: ${{ matrix.shard }}/4
         run: |
           mkdir -p outputs/platform
-          python -m pytest -n auto -q -rfEs -p no:cacheprovider --junitxml=outputs/platform/junit.xml tests
+          python -m pytest -n auto -q -rfEs -p no:cacheprovider -o faulthandler_timeout=600 --junitxml=outputs/platform/junit.xml tests
       - name: crank test over the pass corpus
         if: matrix.part == 'corpus'
         run: |
