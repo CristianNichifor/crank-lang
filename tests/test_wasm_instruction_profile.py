@@ -1,12 +1,17 @@
 """Exact executed-instruction counts from the Wasm block-counter profile."""
+import base64
 from fractions import Fraction
+import json
 from pathlib import Path
 import shutil
+import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from crank_lang.backends.direct_wasm.wasm_binary import (Module, OP, BLOCK_VOID, call, const, global_get, global_set, local_get,
                          local_set, memory_copy, memory_fill, memory_op, uleb)
+from crank_lang.backends.direct_wasm.wasm_simd import decode as decode_simd
 from tools.profiling import wasm_instruction_profile as profile
 from test_borrowing_workload import SOURCE, expected_digest
 
@@ -49,6 +54,130 @@ class OpWeightTests(unittest.TestCase):
         self.assertEqual(sum(sum(block['classes'].values()) for block in blocks), 14)
 
 
+class SimdDecodingTests(unittest.TestCase):
+    def test_instruction_boundaries(self):
+        # The decoder consumes the entire subopcode and every immediate, so
+        # the following scalar opcode is read without losing synchronization.
+        cases = (
+            (0x00, b'\x04\x80\x01'),             # v128.load with offset 128
+            (0x0b, b'\x40\x02\x81\x01'),        # v128.store, memory index 2
+            (0x0c, bytes(range(16))),          # v128.const
+            (0x0d, bytes(range(16, 32))),      # i8x16.shuffle
+            (0x11, b''),                       # i32x4.splat
+            (0x15, b'\x0f'),                  # i8x16.extract_lane_s
+            (0x1a, b'\x07'),                  # i16x8.replace_lane
+            (0x1c, b'\x03'),                  # i32x4.replace_lane
+            (0x1d, b'\x01'),                  # i64x2.extract_lane
+            (0x20, b'\x03'),                  # f32x4.replace_lane
+            (0x21, b'\x01'),                  # f64x2.extract_lane
+            (0x54, b'\x00\x00\x0f'),          # v128.load8_lane
+            (0x5b, b'\x03\x00\x01'),          # v128.store64_lane
+            (0x5c, b'\x02\x00'),              # v128.load32_zero
+            (0xae, b''),                       # i32x4.add
+            (0xff, b''),                       # f64x2.convert_low_i32x4_u
+        )
+        for opcode, immediate in cases:
+            with self.subTest(opcode=hex(opcode)):
+                instruction = uleb(opcode) + immediate
+                reader = profile.Reader(instruction + b'\x41\x01')
+                self.assertEqual(decode_simd(reader), opcode)
+                self.assertEqual(reader.position, len(instruction))
+                self.assertEqual(profile._instruction(reader, 0), ('const', 0x41, None))
+        # A padded but width-valid u32 LEB is also legal.
+        self.assertEqual(decode_simd(profile.Reader(b'\x91\x00')), 0x11)
+
+    def test_malformed_and_unsupported_instructions(self):
+        cases = (
+            (b'', 'Truncated'),
+            (b'\x80', 'Truncated'),
+            (b'\x80' * 5 + b'\x00', 'Overlong'),
+            (b'\x80' * 4 + b'\x10', 'exceeds 32 bits'),
+            (b'\x0c' + bytes(15), 'Truncated'),
+            (b'\x0d' + bytes(15), 'Truncated'),
+            (b'\x0d' + bytes(15) + b'\x20', 'shuffle index'),
+            (b'\x1b', 'Truncated'),
+            (b'\x1b\x04', 'lane index'),
+            (b'\x54\x00\x00', 'Truncated'),
+            (b'\x5b\x03\x00\x02', 'lane index'),
+            (b'\x00\x40', 'Truncated'),       # missing memory index
+            (b'\x00\x00\x80', 'Truncated'), # unterminated offset
+            (b'\x00\x05\x00', 'alignment flags'),
+            (b'\x00\x80\x01\x00', 'alignment flags'),
+            (b'\x00\x00' + b'\x80' * 9 + b'\x02', 'exceeds 64 bits'),
+            (uleb(0x9a), 'Unsupported 0xfd SIMD instruction'),
+            (uleb(0xff + 1), 'Unsupported 0xfd SIMD instruction'),  # relaxed SIMD
+            (uleb(0xffffffff), 'Unsupported 0xfd SIMD instruction'),
+        )
+        for binary, error in cases:
+            with self.subTest(binary=binary.hex()):
+                with self.assertRaisesRegex(ValueError, error):
+                    decode_simd(profile.Reader(binary))
+
+    @unittest.skipUnless(NODE, 'Node is not installed')
+    def test_standard_opcode_coverage_matches_the_engine(self):
+        binaries, decoded = [], []
+        for opcode in range(0x100):
+            # Unreachable code still requires valid opcodes and immediates,
+            # but the engine accepts polymorphic stack operand types there.
+            if opcode <= 0x0b or opcode in (0x5c, 0x5d):
+                immediate = bytes(2)
+            elif opcode in (0x0c, 0x0d):
+                immediate = bytes(16)
+            elif 0x15 <= opcode <= 0x22:
+                immediate = bytes(1)
+            elif 0x54 <= opcode <= 0x5b:
+                immediate = bytes(3)
+            else:
+                immediate = b''
+            instruction = uleb(opcode) + immediate
+            module = Module()
+            module.declare_memory(1)
+            index = module.declare_function((), None)
+            module.define_function(index, (), OP['unreachable'] + b'\xfd' + instruction + OP['unreachable'])
+            binaries.append(base64.b64encode(module.encode()).decode('ascii'))
+            reader = profile.Reader(instruction)
+            try:
+                decoded.append(decode_simd(reader) == opcode and reader.position == len(instruction))
+            except ValueError:
+                decoded.append(False)
+        done = subprocess.run([NODE, '-e', '''
+const modules = JSON.parse(require('fs').readFileSync(0, 'utf8'));
+console.log(JSON.stringify(modules.map(binary => WebAssembly.validate(Buffer.from(binary, 'base64')))));
+'''], input=json.dumps(binaries), capture_output=True, text=True, timeout=30, check=True)
+        validated = json.loads(done.stdout)
+        for opcode, (ours, engine) in enumerate(zip(decoded, validated, strict=True)):
+            with self.subTest(opcode=hex(opcode)):
+                self.assertEqual(ours, engine)
+
+    def test_counting_rejects_unpriced_simd_even_in_dead_code(self):
+        vector = b'\xfd\x0c' + bytes(16)
+        for prefix in (b'', OP['return']):
+            with self.subTest(dead=bool(prefix)):
+                module = Module()
+                index = module.declare_function((), None)
+                module.define_function(index, (), prefix + vector + OP['drop'])
+                with patch.dict(profile.OP_WEIGHTS, clear=True):
+                    with self.assertRaisesRegex(ValueError, 'Unpriced SIMD instruction'):
+                        profile.instrument(module.encode())
+
+    def test_counting_requires_an_explicit_weight_for_each_simd_instruction(self):
+        vector = b'\xfd\x0c' + bytes(16)
+        add = b'\xfd' + uleb(0xae)
+        module = Module()
+        index = module.declare_function((), None)
+        module.define_function(index, (), vector + vector + add + OP['drop'])
+        binary = module.encode()
+        # Synthetic weights used only to test pricing and classification, never
+        # added to the production cost model.
+        with patch.dict(profile.OP_WEIGHTS, {(0xfd, 0x0c): 2}, clear=True):
+            with self.assertRaisesRegex(ValueError, 'Unpriced SIMD instruction 0xfd 0xae'):
+                profile.instrument(binary)
+            with patch.dict(profile.OP_WEIGHTS, {(0xfd, 0xae): 3}):
+                _, blocks, _ = profile.instrument(binary)
+        self.assertEqual(blocks[0]['classes'], {'const': 2, 'arithmetic': 1, 'other': 1})
+        self.assertEqual(blocks[0]['op_weight'], 2 * (2 - 1) + (3 - 1))
+
+
 @unittest.skipUnless(NODE, 'Node is not installed')
 class InstructionProfileTests(unittest.TestCase):
     def test_counts_every_class_exactly_per_round(self):
@@ -86,8 +215,8 @@ class InstructionProfileTests(unittest.TestCase):
         self.assertEqual(only['functions'][index]['classes'], {'const': 1, 'control': 1})
         broken = Module()
         index = broken.declare_function((), None)
-        broken.define_function(index, (), b'\xfd\x0c')
-        with self.assertRaisesRegex(ValueError, 'Unsupported Wasm opcode 0xfd'):
+        broken.define_function(index, (), b'\xfd' + uleb(0x9a))
+        with self.assertRaisesRegex(ValueError, 'Unsupported 0xfd SIMD instruction'):
             profile.instrument(broken.encode())
         with self.assertRaisesRegex(ValueError, 'increasing rounds'):
             profile.per_iteration(only, only)

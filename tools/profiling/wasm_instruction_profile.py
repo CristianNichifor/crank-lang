@@ -28,7 +28,8 @@ host start-up costs, which no round-count export can measure.
     python3 tools/profiling/wasm_instruction_profile.py PROGRAM --main [--input FILE] [--engine E] [--json]
 v8_summary() runs the unmodified module under default tiering and reports
 which functions reached TurboFan and what --trace-wasm-inlining decided.
-Unknown opcodes (SIMD, GC, exceptions) raise instead of being guessed.
+Unknown opcodes (including GC and exceptions) and unpriced SIMD instructions
+raise instead of being guessed.
 """
 import argparse
 import base64
@@ -44,6 +45,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from crank_lang.backends.direct_wasm.wasm_binary import sleb, uleb
+from crank_lang.backends.direct_wasm.wasm_simd import decode as decode_simd
 
 ROOT = Path(__file__).resolve().parents[2]
 RUNNER = ROOT / 'tools/profiling/wasm_instruction_profile.mjs'
@@ -61,7 +63,8 @@ CLASSES = ('memory_copy', 'memory_fill', 'load', 'store', 'frame_setup', 'sp_get
 # branch to a call. memory.grow leaves the guest for the engine and may map or
 # move memory. The values are deliberately round and fixed: they rank a
 # division far above an add without modelling one processor, and changing them
-# moves every executed cost.
+# moves every executed cost. Every SIMD instruction requires an explicit entry
+# before it can be counted, including those with weight 1.
 OP_WEIGHTS = {
     **dict.fromkeys((0x6d, 0x6e, 0x6f, 0x70), 12),  # i32.div_s, div_u, rem_s, rem_u
     **dict.fromkeys((0x7f, 0x80, 0x81, 0x82), 20),  # i64.div_s, div_u, rem_s, rem_u
@@ -191,6 +194,25 @@ def _memarg(reader):
     reader.leb()
 
 
+def _simd_class(subopcode):
+    """Classify a decoded SIMD instruction using the existing count classes."""
+    if subopcode <= 0x0a or 0x54 <= subopcode <= 0x57 or subopcode in (0x5c, 0x5d):
+        return 'load'
+    if subopcode == 0x0b or 0x58 <= subopcode <= 0x5b:
+        return 'store'
+    if subopcode == 0x0c:
+        return 'const'
+    if subopcode <= 0x22 or subopcode in (0x64, 0x84, 0xa4, 0xc4):
+        return 'other'  # lane movement, splats, shuffles, bitmasks
+    if (0x23 <= subopcode <= 0x4c or 0xd6 <= subopcode <= 0xdb
+            or subopcode in (0x53, 0x63, 0x83, 0xa3, 0xc3)):
+        return 'compare'
+    if (subopcode in (0x5e, 0x5f, 0x65, 0x66) or 0x85 <= subopcode <= 0x8a
+            or 0xa7 <= subopcode <= 0xaa or 0xc7 <= subopcode <= 0xca or subopcode >= 0xf8):
+        return 'conversion'
+    return 'arithmetic'
+
+
 def _instruction(reader, stack_global):
     """Consume one instruction; return (class or None, opcode, immediate)."""
     op = reader.byte()
@@ -250,6 +272,12 @@ def _instruction(reader, stack_global):
         if sub == 9:
             reader.leb(); return 'other', (op, sub), None
         raise ValueError(f'Unsupported 0xfc instruction {sub}')
+    if op == 0xfd:
+        sub = decode_simd(reader)
+        opcode = (op, sub)
+        if opcode not in OP_WEIGHTS:
+            raise ValueError(f'Unpriced SIMD instruction 0xfd {sub:#x}')
+        return _simd_class(sub), opcode, None
     raise ValueError(f'Unsupported Wasm opcode 0x{op:02x}')
 
 
