@@ -295,9 +295,6 @@ PLATFORM_GAPS = {
         "tests/test_direct_value_ranges.py": WINDOWS_LONGPATH,
         "tests/test_literal_shifts.py": WINDOWS_LONGPATH,
         "tests/test_numeric_intrinsics.py": WINDOWS_LONGPATH + "; also the native build",
-        # CRLF output: 2 entries, 4 failing tests
-        "tests/test_expression_program.py": WINDOWS_CRLF + "; also the native build",
-        "tests/test_packet_program.py": WINDOWS_CRLF + "; also the native build",
         # CRLF checkout digests: 2 entries, 4 failing tests
         "tests/test_sbom.py": WINDOWS_DIGEST + "; also not yet traced",
         "tests/test_semantic_dependencies.py::DependencyManifestTests::test_raw_newline_content_is_distinct_while_spans_use_decoded_text":
