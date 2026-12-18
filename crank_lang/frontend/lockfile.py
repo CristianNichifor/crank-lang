@@ -129,15 +129,22 @@ def read_lock(path):
     except OSError as error: raise LockError(f"{path} cannot be read: {error.strerror}") from None
     except (UnicodeDecodeError, tomllib.TOMLDecodeError) as error: raise LockError(f"{path}: {error}") from None
     if document.get("lock") != LOCK_FORMAT: raise LockError(f"{path}: lock = {LOCK_FORMAT} is the only format this compiler reads")
+    entries = document.get("root", [])
+    if not isinstance(entries, list): raise LockError(f"{path}: root must be an array of tables")
     roots = {}
-    for entry in document.get("root", ()):
+    for entry in entries:
         files = entry.get("files") if isinstance(entry, dict) else None
         if (not isinstance(entry, dict) or type(entry.get("name")) is not str or not isinstance(files, list)
                 or not all(isinstance(pair, list) and len(pair) == 2 and all(type(part) is str for part in pair) for pair in files)):
             raise LockError(f"{path}: a [[root]] needs a name and files = [[path, digest], ...]")
         if entry["name"] in roots: raise LockError(f"{path}: root {entry['name']} is listed twice")
+        digests = {}
+        for relative, digest in files:
+            if relative in digests:
+                raise LockError(f"{path}: root {entry['name']} lists {relative} twice")
+            digests[relative] = digest
         roots[entry["name"]] = {"path": entry.get("path"), "tree": entry.get("tree"), "origin": entry.get("origin"),
-                                "files": dict(map(tuple, files))}
+                                "files": digests}
     return roots
 
 

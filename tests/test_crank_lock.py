@@ -101,6 +101,30 @@ class LockFileTests(LockCase):
         self.lock.write_text("lock = 2\n")
         self.assertEqual(self.run_lock(check=True)[0], 2)
 
+    def test_malformed_root_entries_are_rejected_on_check_and_read(self):
+        digest = lockfile.bytes_digest((self.top / "shared/text/wrap.crk").read_bytes())
+        duplicate = f'''lock = 1
+[[root]]
+name = "shared"
+files = [["text/wrap.crk", "sha256:wrong"], ["text/wrap.crk", "{digest}"]]
+'''
+        for text, message in (("lock = 1\nroot = 42\n", "root must be an array of tables"),
+                              ("lock = 1\nroot = {}\n", "root must be an array of tables"),
+                              (duplicate, "root shared lists text/wrap.crk twice")):
+            with self.subTest(text=text):
+                original = text.encode("utf-8")
+                self.lock.write_bytes(original)
+                status, output = self.run_lock(check=True)
+                self.assertEqual(status, 2)
+                self.assertIn(message, output)
+                found = self.fault()
+                self.assertEqual(found.code, "E802")
+                self.assertIn(message, found.message)
+                self.assertEqual(self.lock.read_bytes(), original)
+                self.assertEqual(self.run_lock()[0], 0)
+                self.assertEqual(self.run_lock(check=True)[0], 0)
+                compile_path(self.app / "main.crk")
+
     def test_origin_is_copied_from_the_previous_lock(self):
         self.run_lock()
         self.lock.write_text(self.lock.read_text().replace('path = "../shared"', 'path = "../shared"\norigin = "https://git.example/shared#3ddf8b8"'))
