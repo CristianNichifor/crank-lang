@@ -279,7 +279,8 @@ class Continue(LoopExit): pass
 CALL_DEPTH = 1000
 # Calls deeper than this continue on a thread with room for CALL_DEPTH.
 SHALLOW_CALLS = 32
-DEEP_STACK_BYTES = 256 * 1024 * 1024
+# Windows takes a thread stack below 256 MiB only (CPython thread_nt.h).
+DEEP_STACK_BYTES = 256 * 1024 * 1024 - (1 << 20 if sys.platform == "win32" else 0)
 DEEP_PYTHON_FRAMES = 200_000
 
 
@@ -298,7 +299,9 @@ class Interpreter:
         import os as host_os
         # Host data for os.args / os.env; embedders may replace both before run().
         self.program_args = ()
-        self.environment = dict(host_os.environb)
+        # Windows has no bytes view of the environment; its names and values are text.
+        self.environment = (dict(host_os.environb) if hasattr(host_os, "environb") else
+                            {host_os.fsencode(name): host_os.fsencode(value) for name, value in host_os.environ.items()})
         self.scopes = [{}]
         self.capabilities = []
         self.type_maps = [{}]

@@ -177,6 +177,74 @@ Wasmtime 51.0.0 is installed using the two Linux wheel SHA-256 hashes in
 `scripts/ci_requirements.txt`; pip must refuse source builds or unmatched wheels.
 [Wasmtime release metadata](https://pypi.org/pypi/wasmtime/51.0.0/json)
 
+## macOS and Windows
+
+`.github/workflows/platforms-macos.yml` and `platforms-windows.yml` build
+and test Crank on the free GitHub-hosted `macos-latest` and `windows-latest`
+runners, on every pull request and push to `dev`. One workflow per OS, so
+each run ends and shows its logs on its own; two jobs each, well inside the
+free job limits (macOS allows five at once). Every job keeps its report
+(`junit.xml` or `corpus.log` in `outputs/platform/`) as an artifact, also
+when it fails:
+
+- `units (OS)`: the unit suite through pytest-xdist on all runner cores
+  (`python -m pytest -n auto -rfEs tests`); pytest and its plugins come from
+  `scripts/ci_platform_requirements.txt`, hash-pinned.
+- `corpus (OS)`: `scripts/ci_platform_corpus.py` runs `crank test FILE` over
+  every `tests/pass` file that has tests, with `--backend all` and
+  `--backend direct-wasm` (Linux: 350 runs, about 4 minutes on 14 cores).
+
+Both use bash on Windows too. macOS takes LLVM and lld from Homebrew, since
+Apple Clang has no wasm32 target or wasm-ld; Windows uses the LLVM the image
+ships in `C:\Program Files\LLVM\bin`, whose Clang targets MSVC. These jobs
+are not required checks.
+
+What cannot run there yet is skipped by name, with its reason, and counted at
+the end of the run: `PLATFORM_GAPS` in `tests/conftest.py` for the unit
+suite and `GAPS` in `scripts/ci_platform_corpus.py` for the corpus. Known
+gaps on Windows:
+
+- `crank test --backend native` runs each test in a forked child
+  (`crank_lang/tooling/run_tests.py` `run_native`) and loads `module.so`
+  with `ctypes.CDLL(None)`: no fork on Windows. The corpus skips native there.
+- Five test files import the POSIX `resource` module, one forks
+  (`test_checked_mul64_differential.py`) and one test sets `preexec_fn`.
+- The C runtime has no Windows forms of `core:process` (`posix_spawn`,
+  `runtime/c/c_process_runtime.h`) or the stack watch (Linux only). The
+  native task pool has a Win32 branch, but it can only run once the native
+  back end builds on Windows (below).
+- Most failures have one cause: the native back end cannot build at all. It
+  passes ELF options (`-fPIC`, `-fPIE`, `ld.lld`) that Clang for
+  `x86_64-pc-windows-msvc` rejects, so every test that builds or runs a
+  native program fails. Those files are left out whole.
+- More test helpers import the POSIX `resource` module.
+- Host differences: the temporary folder is an 8.3 short path (`RUNNER~1`)
+  while the compiler reports the long one; paths print with backslashes and
+  output with CRLF; git checks text files out with CRLF, so file digests
+  differ; `sh` and `make` start WSL; `gh` has no token; some command
+  lines pass the length limit; `go` and `zig` are missing.
+- Entries marked "not yet traced" still need a look.
+
+The `WINDOWS_*` names in `tests/conftest.py` hold these causes; the unit job
+runs as four shards (`PLATFORM_UNIT_SHARD`).
+
+Known gaps on macOS, grouped by cause (reasons marked "not yet traced" or
+"possible bug" still need a look):
+
+- The native back end links for Linux ELF: foreign objects, `--link-library c`
+  (looks for `libc.so`), `ld.lld` LTO, `clang -shared -nostdlib` and
+  Mach-O symbol names all differ, and `bindgen` knows integer sizes only for
+  64-bit Linux.
+- Native executables differ between two builds, and native compile-job counts
+  differ by one (not yet traced).
+- Programs built with Homebrew Clang for Wasm get no file access from the host
+  (possible bug).
+- Linux-only host tools: peak RSS in KiB, `linux/perf_event.h`,
+  `os.sched_getaffinity`, GNU `sha256sum`, `gcc` (Apple Clang on macOS),
+  `go` and `zig`.
+
+Remove an entry in the same change that makes it pass.
+
 ## Local checks
 
 The full serial command remains:
