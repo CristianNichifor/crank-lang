@@ -16,6 +16,12 @@ from crank_lang.incremental import semantic_dependencies as dependencies
 from crank_lang.incremental.semantic_dependencies import capture_manifest, DependencyChanged
 
 
+def handle_status(path, fstat=os.fstat):
+    """Status as the digest cache sees it: fstat of an open handle, unpatched."""
+    with open(path, 'rb') as stream:
+        return fstat(stream.fileno())
+
+
 class DependencyManifestTests(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
@@ -248,7 +254,7 @@ class DependencyManifestTests(unittest.TestCase):
     def hashes(self, executable, *, now=None, strict=False):
         """Return (executable digests, full hashes) for one identity check."""
         if now is None:
-            status = Path(executable).resolve().lstat()
+            status = handle_status(Path(executable).resolve())
             now = max(status.st_mtime_ns, status.st_ctime_ns) + dependencies._SETTLED_NS + 1_000
         with patch('crank_lang.incremental.semantic_dependencies.sys.executable', str(executable)), \
              patch('crank_lang.incremental.semantic_dependencies.time_ns', lambda: now), \
@@ -280,7 +286,7 @@ class DependencyManifestTests(unittest.TestCase):
 
     def test_executable_digest_rehashes_on_each_metadata_field_change(self):
         executable = self.executable_image()
-        real_stat, real_fstat = os.stat, os.fstat
+        real_fstat = os.fstat
         for field in ('st_dev', 'st_ino', 'st_size', 'st_mtime_ns', 'st_ctime_ns'):
             with self.subTest(field=field):
                 self.assertEqual(self.hashes(executable)[1], 0 if field != 'st_dev' else 1)
@@ -289,8 +295,7 @@ class DependencyManifestTests(unittest.TestCase):
                               ('st_dev', 'st_ino', 'st_size', 'st_mtime_ns', 'st_ctime_ns')}
                     fields[field] += 1
                     return SimpleNamespace(**fields)
-                with patch.object(dependencies.os, 'stat', lambda *a, **k: changed(real_stat(*a, **k))), \
-                     patch.object(dependencies.os, 'fstat', lambda *a: changed(real_fstat(*a))):
+                with patch.object(dependencies.os, 'fstat', lambda *a: changed(real_fstat(*a))):
                     self.assertEqual(self.hashes(executable)[1], 1)
                     # The changed key is cached in turn and reused while it holds.
                     self.assertEqual(self.hashes(executable)[1], 0)
@@ -310,7 +315,7 @@ class DependencyManifestTests(unittest.TestCase):
         self.assertEqual(self.hashes(executable)[1], 1)
         def unavailable(*args, **kwargs):
             raise PermissionError('stat denied')
-        with patch.object(dependencies.os, 'stat', unavailable):
+        with patch.object(dependencies.os, 'fstat', unavailable):
             self.assertEqual(self.hashes(executable)[1], 1)
             self.assertEqual(self.hashes(executable)[1], 1)
         # A failed stat discards the earlier digest; it is not trusted again.
@@ -319,7 +324,8 @@ class DependencyManifestTests(unittest.TestCase):
 
     def test_executable_digest_is_not_reused_for_recent_or_unstable_metadata(self):
         executable = self.executable_image()
-        recent = max(executable.stat().st_mtime_ns, executable.stat().st_ctime_ns)
+        status = handle_status(executable)
+        recent = max(status.st_mtime_ns, status.st_ctime_ns)
         self.assertEqual(self.hashes(executable, now=recent)[1], 1)
         self.assertEqual(self.hashes(executable, now=recent)[1], 1)
         real_fstat = os.fstat
