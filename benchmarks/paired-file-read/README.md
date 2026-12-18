@@ -29,3 +29,25 @@ python3 benchmarks/paired-file-read/attribute.py \
 This recompiles copies of the benchmark's emitted C as whole units with identical `-O3` flags. The guarded version is unmodified. Three diagnostic versions retain the same frame-producing function body and alter only the dispatch helper. One runs the pool without the file guard, one requires the guard to succeed and then invokes both thunks on the caller, and one invokes both thunks on the caller without the guard. The default sequential Crank version supplies the direct-call control. The experiment checks that both inputs are the originally generated distinct regular files before and after the runs, and validates every counted output. These executables are diagnostic artifacts for these particular files only.
 
 Compare the caller-thunk and direct-call controls to see the cost of the statically selected caller path. Compare the guard-and-caller and caller-thunk cases for identity-check user-space instructions. Compare the guarded and guardless pool cases for a guard estimate under worker scheduling. The difference between pool and caller cases includes pool initialization, task frames that escape to the pool, synchronization and scheduling, so these deltas are estimates rather than an additive function profile. Kernel work from `fstat`, read and synchronization syscalls is outside the user-space counter. Whole-unit compilation also differs from the original benchmark's release linking and stack-watch setup, so compare only the counts within this experiment.
+
+## Completion publication experiment
+
+After running `run.py`, use the following command on Linux with Valgrind installed.
+
+```sh
+python3 benchmarks/paired-file-read/attribute.py --completion --cachegrind --samples 5
+```
+
+The two additional variants modify only benchmark copies of the emitted C.
+Both keep the identity guard. In `published`, the worker publishes state 2
+with a release store as its last frame access, before taking the pool lock
+to broadcast. The caller checks completion with an acquire load. The earlier
+`ended` flag remains for trap ordering and cannot authorize frame reuse.
+The lock still protects queue claims and condition-variable notifications.
+
+In `published-fast-join`, when exactly one task was queued, the caller can
+return immediately if it observes completion or finishes the task itself
+after removing it from the queue. Otherwise it uses the usual locked join.
+Compare both variants to `guarded` within the same run. Cachegrind serializes
+thread execution and changes scheduling. Its instruction counts cannot
+establish a native speedup or predict how often a worker wins the race.

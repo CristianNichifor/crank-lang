@@ -1,5 +1,6 @@
 """Exercise the local file-pair dispatch seam with the actual native pool."""
 from pathlib import Path
+import runpy
 import shutil
 import subprocess
 import sys
@@ -22,6 +23,10 @@ static int fail_pthread_create(pthread_t *thread, const pthread_attr_t *attr,
     return EAGAIN;
 }
 #define pthread_create fail_pthread_create
+#endif
+#ifdef PAUSE_PUBLICATION
+static int pause_worker, published, resumed;
+static _Thread_local int pause_this_task;
 #endif
 #include "c_runtime.h"
 #undef pthread_create
@@ -103,6 +108,10 @@ static void run_read(uni_task *task) {
         assert(!!pthread_equal(pthread_self(),caller)==(frame->ordinal==0));
         __atomic_store_n(&frame->started,1,__ATOMIC_RELEASE);
         if (!frame->ordinal) wait_for(&frame->peer->started);
+#ifdef PAUSE_PUBLICATION
+        if (frame->ordinal) pause_this_task=pause_worker;
+        else if (pause_worker) wait_for(&published);
+#endif
         if (frame->wait_for_peer) wait_for(&frame->peer->task.ended);
 #endif
     } else
@@ -196,6 +205,20 @@ int main(void) {
     dispatch(&c,&d,1,1);
     assert(c.result==-1 && d.result==-2 && c.task.ended && d.task.ended);
     assert(file_close(unreadable)==0);
+#ifdef PAUSE_PUBLICATION
+    /* With the worker paused before reacquiring the mutex, join must already
+       see its result. Reuse its frame before allowing the broadcast. */
+    pause_worker=1;
+    read_frame e={.file=left,.may_read=1}, f={.file=right,.may_read=1};
+    dispatch(&e,&f,1,1);
+    assert(e.result==1 && e.byte=='a' && f.result==1 && f.byte=='y');
+    assert(f.task.ended && f.task.state==2);
+    f.task.state=42;
+    __atomic_store_n(&pause_worker,0,__ATOMIC_RELEASE);
+    wait_for(&resumed);
+    assert(f.task.state==42);
+    assert(file_seek(left,0,SEEK_SET)==0);
+#endif
 
     /* An existing pool must not admit aliased or invalid descriptors either,
        or change how a disabled executor is handled. */
@@ -223,6 +246,26 @@ int main(void) {
 
 class TaskFileDispatchTests(unittest.TestCase):
     def test_guarded_pair_uses_pool_only_when_allowed(self):
+        self.check_dispatch()
+
+    @unittest.skipUnless(sys.platform == 'linux', 'Linux benchmark experiment')
+    def test_completion_experiment(self):
+        publish = runpy.run_path(str(ROOT / 'benchmarks/paired-file-read/completion.py'))['publish_completion']
+        source = (ROOT / 'runtime/c/c_runtime.h').read_text(encoding='utf-8')
+        for fast in (False, True):
+            with self.subTest(fast=fast):
+                self.check_dispatch(publish(source, fast_join=fast))
+        release = '__atomic_store_n(&task->state, 2, __ATOMIC_RELEASE);'
+        paused = publish(source, fast_join=True).replace(release, release + """
+        if (pause_this_task) {
+            __atomic_store_n(&published, 1, __ATOMIC_RELEASE);
+            while (__atomic_load_n(&pause_worker, __ATOMIC_ACQUIRE)) UNI_POOL_YIELD();
+        }""").replace('UNI_POOL_WAKE_ALL(done);', """UNI_POOL_WAKE_ALL(done);
+        if (__atomic_load_n(&published, __ATOMIC_ACQUIRE))
+            __atomic_store_n(&resumed, 1, __ATOMIC_RELEASE);""")
+        self.check_dispatch(paused, pause=True)
+
+    def check_dispatch(self, runtime=None, pause=False):
         compiler = shutil.which('clang') or shutil.which('cc')
         if not compiler:
             self.skipTest('native C compiler unavailable')
@@ -232,9 +275,13 @@ class TaskFileDispatchTests(unittest.TestCase):
         if posix:
             variants.extend([('-DUNI_THREADS=2', '-DFAIL_WORKER_START'),
                              ('-DUNI_THREADS=2', '-DSIMULATE_UNSUPPORTED_IDENTITY')])
+        if pause:
+            variants = [('-DUNI_THREADS=2', '-DPAUSE_PUBLICATION')]
         for flags in variants:
             with self.subTest(flags=flags), tempfile.TemporaryDirectory() as temp:
                 folder = Path(temp)
+                if runtime:
+                    (folder / 'c_runtime.h').write_text(runtime, encoding='utf-8')
                 (folder / 'left').write_bytes(b'abc')
                 (folder / 'right').write_bytes(b'xyz')
                 if posix:

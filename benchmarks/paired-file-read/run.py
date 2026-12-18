@@ -137,14 +137,17 @@ def instructions(binaries, folder, expected, orders):
         return {**perf_result, 'alternative': 'valgrind is not installed'}
     result = {}
     for name, binary in binaries.items():
-        cachegrind = folder / f'{name}.cachegrind'
-        counted = run(['valgrind', '--tool=cachegrind', f'--cachegrind-out-file={cachegrind}', binary], cwd=folder)
-        check(counted, expected)
-        lines = cachegrind.read_text().splitlines()
-        events = next(line.split()[1:] for line in lines if line.startswith('events:'))
-        counts = next(line.split()[1:] for line in lines if line.startswith('summary:'))
-        result[name] = int(counts[events.index('Ir')])
+        result[name] = cachegrind_count(binary, folder, expected, folder / f'{name}.cachegrind')
     return {'cachegrind_Ir': result, 'perf_event_open_unavailable': perf_result['unavailable']}
+
+
+def cachegrind_count(binary, folder, expected, cachegrind):
+    counted = run(['valgrind', '--tool=cachegrind', f'--cachegrind-out-file={cachegrind}', binary], cwd=folder)
+    check(counted, expected)
+    lines = cachegrind.read_text().splitlines()
+    events = next(line.split()[1:] for line in lines if line.startswith('events:'))
+    counts = next(line.split()[1:] for line in lines if line.startswith('summary:'))
+    return int(counts[events.index('Ir')])
 
 
 def summary(values):

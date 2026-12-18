@@ -8,7 +8,8 @@ import random
 import stat
 import sys
 
-from run import ROOT, run, summary
+from completion import publish_completion
+from run import ROOT, cachegrind_count, run, summary
 
 GUARD = '    if (executor && !uni_task_files_independent(left,right)) executor=0;'
 DISPATCH = '    uni_task_group(pair,2,executor);'
@@ -45,7 +46,7 @@ def sources(folder):
     }
 
 
-def measure(folder, output, samples):
+def measure(folder, output, samples, completion=False, cachegrind=False):
     sys.path.insert(0, str(ROOT))
     try:
         from crank_lang.tooling import native_instruction_profile as profile
@@ -56,7 +57,11 @@ def measure(folder, output, samples):
     verify_inputs(folder, report)
     output.mkdir(parents=True, exist_ok=True)
     commands, binaries, hashes = {}, {}, {}
-    for name, source in sources(folder).items():
+    variants = sources(folder)
+    if completion:
+        variants['published'] = publish_completion(variants['guarded'])
+        variants['published-fast-join'] = publish_completion(variants['guarded'], fast_join=True)
+    for name, source in variants.items():
         path, binary = output / f'{name}.c', output / name
         path.write_text(source, encoding='utf-8')
         commands[name] = ['clang', '-std=c11', '-O3', '-gline-tables-only', '-ffp-contract=off',
@@ -75,12 +80,17 @@ def measure(folder, output, samples):
         rng.shuffle(order)
         orders.append(order)
         for name in order:
+            if cachegrind:
+                path = output / f'{name}.cachegrind'
+                counts[name].append(cachegrind_count(binaries[name], folder, expected, path))
+                continue
             found = profile.count(binaries[name], cwd=folder)
             if found['status'] != 0 or found['stdout'] != expected.encode() or not found['instructions']:
                 raise AssertionError(f'Counted program {name} did not match the output oracle')
             counts[name].append(found['instructions'])
     verify_inputs(folder, report)
-    result = {'expected_stdout': expected, 'inputs': report['inputs'], 'commands': commands,
+    result = {'method': 'Cachegrind Ir' if cachegrind else 'perf_event_open',
+              'expected_stdout': expected, 'inputs': report['inputs'], 'commands': commands,
               'generated_source_sha256': hashes, 'orders': orders, 'counts': counts,
               'summary': {name: summary(values) for name, values in counts.items()}}
     (output / 'attribution.json').write_text(json.dumps(result, indent=2) + '\n', encoding='utf-8')
@@ -92,10 +102,12 @@ def main():
     parser.add_argument('--benchmark-output', type=Path, default=ROOT / 'outputs/paired-file-read')
     parser.add_argument('--output', type=Path, default=ROOT / 'outputs/paired-file-read-attribution')
     parser.add_argument('--samples', type=int, default=9)
+    parser.add_argument('--completion', action='store_true', help='include guarded completion experiments')
+    parser.add_argument('--cachegrind', action='store_true', help='use Valgrind Cachegrind Ir instead of perf')
     args = parser.parse_args()
     if sys.platform != 'linux' or args.samples < 2:
-        parser.error('Linux perf_event_open and two or more samples are required')
-    measure(args.benchmark_output.resolve(), args.output.resolve(), args.samples)
+        parser.error('Linux and two or more samples are required')
+    measure(args.benchmark_output.resolve(), args.output.resolve(), args.samples, args.completion, args.cachegrind)
 
 
 if __name__ == '__main__':
