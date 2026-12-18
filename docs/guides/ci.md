@@ -152,8 +152,9 @@ gaps on Windows:
 - Five test files import the POSIX `resource` module, one forks
   (`test_checked_mul64_differential.py`) and one test sets `preexec_fn`.
 - The C runtime has no Windows forms of `core:process` (`posix_spawn`,
-  `runtime/c/c_process_runtime.h`), the stack watch (Linux only) or the
-  native thread pool (pthreads, off by default).
+  `runtime/c/c_process_runtime.h`) or the stack watch (Linux only). The
+  native task pool has a Win32 branch, but it can only run once the native
+  back end builds on Windows (below).
 - Most failures have one cause: the native back end cannot build at all. It
   passes ELF options (`-fPIC`, `-fPIE`, `ld.lld`) that Clang for
   `x86_64-pc-windows-msvc` rejects, so every test that builds or runs a
