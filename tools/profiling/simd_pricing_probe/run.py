@@ -77,10 +77,14 @@ def coverage(reports, prices):
 
 def binary_counts(binary):
     names = profile.function_names(binary)
+    return {names[index]: counts for index, counts in body_counts(binary)}
+
+
+def body_counts(binary):
+    """Yield instruction counts by function index, including modules without names."""
     sections = dict(profile.sections(binary))
     imported, _ = profile._imports(sections.get(2, b'\x00'))
     reader = profile.Reader(sections[10])
-    functions = {}
     for index in range(reader.leb()):
         body = profile.Reader(reader.take(reader.leb()))
         for _ in range(body.leb()):
@@ -93,8 +97,7 @@ def binary_counts(binary):
                 counts[profile.decode_simd(body)] += 1
             else:
                 profile._instruction(body, -1)
-        functions[names[len(imported) + index]] = counts
-    return functions
+        yield len(imported) + index, counts
 
 
 def llvm_counts(disassembly):
