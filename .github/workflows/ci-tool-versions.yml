@@ -1,0 +1,40 @@
+name: tool versions
+# The versions of the tools a job on this runner would use, without installing
+# them; scripts/ci_reuse_tested_inputs.py hashes them into each group key.
+on:
+  workflow_call:
+    inputs:
+      arch: { required: true, type: string }
+      extra-packages: { required: false, type: string, default: '' }
+    outputs:
+      versions:
+        value: ${{ jobs.versions.outputs.versions }}
+permissions: { contents: read }
+jobs:
+  versions:
+    name: tool versions
+    runs-on: ${{ inputs.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    timeout-minutes: 10
+    outputs:
+      versions: ${{ steps.versions.outputs.versions }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@83679a892e2d95755f2dac6acb0bfd1e9ac5d548 # v6.1.0
+        with:
+          python-version: '3.14.0'
+          architecture: "${{ inputs.arch }}"
+      - uses: actions/setup-node@395ad3262231945c25e8478fd5baf05154b1d79f # v6.1.0
+        with:
+          node-version: '24.11.1'
+          architecture: "${{ inputs.arch }}"
+          package-manager-cache: false
+      - name: Record tool versions
+        id: versions
+        env:
+          EXTRA_PACKAGES: ${{ inputs.extra-packages }}
+        run: |
+          bash scripts/ci_tool_versions.sh > "$RUNNER_TEMP/versions.txt"
+          cat "$RUNNER_TEMP/versions.txt"
+          { echo 'versions<<END_OF_VERSIONS'; cat "$RUNNER_TEMP/versions.txt"; echo END_OF_VERSIONS; } >> "$GITHUB_OUTPUT"

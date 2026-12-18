@@ -262,14 +262,21 @@ def validate_shard_unions(phase, receipts):
             raise ValueError('corpus: required direct-Wasm coverage is missing across shards')
 
 
-def validate(root, *, arch, machine, commit, run_id, attempt, unit_shards=1, corpus_shards=1):
+def validate(root, *, arch, machine, commit, run_id, attempt, unit_shards=1, corpus_shards=1, reused=()):
     if type(unit_shards) is not int or unit_shards < 1 or type(corpus_shards) is not int or corpus_shards < 1:
         raise ValueError('shard counts must be positive integers')
+    # A phase whose inputs already passed in an earlier run (scripts/ci_reuse_tested_inputs.py)
+    # ran nothing here and leaves no receipts; at least one phase must have run.
+    if not set(reused) <= set(PHASES):
+        raise ValueError(f'unknown reused phases: {sorted(set(reused) - set(PHASES))}')
+    ran=tuple(phase for phase in PHASES if phase not in reused)
+    if not ran:
+        raise ValueError('every phase was reused: nothing to aggregate')
     counts={'units':unit_shards,'corpus':corpus_shards}
-    groups={phase:load_receipts(root,phase,counts.get(phase,1)) for phase in PHASES}
-    receipts=[receipt for phase in PHASES for receipt in groups[phase]]
+    groups={phase:load_receipts(root,phase,counts.get(phase,1)) for phase in ran}
+    receipts=[receipt for phase in ran for receipt in groups[phase]]
     errors=[]
-    for expected in PHASES:
+    for expected in ran:
       for receipt in groups[expected]:
         label=f'{expected}: '
         if receipt['phase'] != expected: errors.append(label+'wrong phase')
@@ -306,7 +313,7 @@ def validate(root, *, arch, machine, commit, run_id, attempt, unit_shards=1, cor
             if inventory_hash(receipt['sources']) != receipt['source_hash']:
                 errors.append(label+'source hash does not match receipt inventory')
     for phase in SHARD_COUNTS:
-        if counts[phase] == 1:
+        if counts[phase] == 1 or phase not in ran:
             continue
         try:
             validate_shard_unions(phase,groups[phase])
@@ -327,7 +334,8 @@ def validate(root, *, arch, machine, commit, run_id, attempt, unit_shards=1, cor
     return {'format':'unified.ci-aggregate.v1','arch':arch,'machine':machine,
             'commit':commit,'source_hash':receipts[0]['source_hash'],
             'run_id':run_id,'attempt':attempt,
-            'phases':list(PHASES),'status':'passed','completed':True}
+            'phases':list(ran),'reused':[phase for phase in PHASES if phase in reused],
+            'status':'passed','completed':True}
 
 
 def main(argv=None):
@@ -340,12 +348,15 @@ def main(argv=None):
     parser.add_argument('--attempt',required=True)
     parser.add_argument('--unit-shards',type=int,default=1)
     parser.add_argument('--corpus-shards',type=int,default=1)
+    parser.add_argument('--reused',nargs='*',default=[],choices=PHASES,
+                        help='phases whose inputs passed in an earlier run; they leave no receipts')
     parser.add_argument('--output',type=Path)
     args=parser.parse_args(argv)
     try:
         result=validate(args.artifact_dir,arch=args.arch,machine=args.machine,
                         commit=args.commit,run_id=args.run_id,attempt=args.attempt,
-                        unit_shards=args.unit_shards,corpus_shards=args.corpus_shards)
+                        unit_shards=args.unit_shards,corpus_shards=args.corpus_shards,
+                        reused=args.reused)
         destination=args.output or args.artifact_dir/'aggregate.json'
         destination.parent.mkdir(parents=True,exist_ok=True)
         destination.write_text(json.dumps(result,indent=2)+'\n')

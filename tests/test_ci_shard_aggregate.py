@@ -92,6 +92,19 @@ class ShardReceiptAggregateTests(unittest.TestCase):
                 run_id='run', attempt='1', unit_shards=5, corpus_shards=4)
             self.assertEqual(passed['status'], 'passed')
 
+            loaded = []
+            load.side_effect = lambda _root, phase, _expected: loaded.append(phase) or groups[phase]
+            partial = ci_aggregate.validate(
+                Path('.'), arch='x64', machine='x86_64', commit='commit', run_id='run',
+                attempt='1', unit_shards=5, corpus_shards=4, reused=('units', 'wasmtime'))
+            self.assertEqual((partial['phases'], partial['reused'], loaded),
+                             (['corpus'], ['units', 'wasmtime'], ['corpus']))
+            with self.assertRaisesRegex(ValueError, 'nothing to aggregate'):
+                ci_aggregate.validate(
+                    Path('.'), arch='x64', machine='x86_64', commit='commit', run_id='run',
+                    attempt='1', unit_shards=5, corpus_shards=4, reused=ci_aggregate.PHASES)
+            load.side_effect = lambda _root, phase, _expected: groups[phase]
+
             for key, wrong in (('commit', 'other-commit'), ('run_id', 'other-run'),
                                ('attempt', '2')):
                 groups['corpus'][2][key] = wrong
