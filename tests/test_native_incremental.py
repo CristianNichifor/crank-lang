@@ -153,10 +153,26 @@ class NativeIncrementalTests(unittest.TestCase):
         """The kill takes effect a moment later; a dead process may still wait for its parent."""
         state = Path(f"/proc/{int(child.read_text())}/stat")
         deadline = time.monotonic() + 10
-        while state.exists() and state.read_text().rsplit(")", 1)[1].split()[0] != "Z":
+        while True:
+            try:
+                status = state.read_text().rsplit(")", 1)[1].split()[0]
+            except (FileNotFoundError, ProcessLookupError):
+                break  # The child has been reaped, possibly during the procfs read.
+            if status == "Z":
+                break
             self.assertLess(time.monotonic(), deadline, "a child of the compiler still runs")
             time.sleep(0.05)
         child.unlink()
+
+    def test_assert_ended_accepts_a_child_reaped_during_proc_stat_read(self):
+        child = self.root / "child"
+        for error in (FileNotFoundError, ProcessLookupError):
+            with self.subTest(error=error):
+                child.write_text("123")
+                with patch.object(Path, "exists", return_value=True), \
+                        patch.object(Path, "read_text", side_effect=["123", error]):
+                    self.assert_ended(child)
+                self.assertFalse(child.exists())
 
     def test_a_compiler_that_does_not_end_is_stopped_and_its_work_named(self):
         for work, slow, target in (
