@@ -6,10 +6,12 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 from crank_lang.frontend.frontend import Fault, compile_source  # noqa: E402
+from crank_lang.frontend import frontend  # noqa: E402
 from crank_lang.ir.ir import lower  # noqa: E402
 from crank_lang.tooling.source_formatter import format_source, significant  # noqa: E402
 
@@ -67,6 +69,43 @@ class FormatterTests(unittest.TestCase):
     def test_syntax_errors_are_left_alone(self):
         self.assertIsNone(format_source("fn main( {"))
         self.assertIsNone(format_source("fn main() { $ }"))
+
+    def test_scoped_writable_result_does_not_mark_a_readonly_reference(self):
+        program = frontend.Parser("fn main() {}").program()
+        checker = frontend.Checker(program)
+        checker.current = program.children[0]
+        reference = frontend.Ty("ref", frontend.Ty("i32"))
+        token = program.token
+        def name(value): return frontend.Node("name", token, value)
+
+        # Model reuse of one Binding address after a scope ends, independently
+        # of which addresses the Python allocator happens to hand out.
+        def binding_id(value): return 1 if isinstance(value, frontend.Binding) else id(value)
+        with mock.patch.object(frontend, "id", binding_id, create=True):
+            checker.scopes.append({})
+            bind = frontend.Node("bind", token, "writable", [name("result")],
+                                 {"type": None, "mutable": False, "writable_result": True})
+            with mock.patch.object(checker, "expr", return_value=reference):
+                checker.stmt(bind)
+            writable = name("writable")
+            self.assertEqual(checker.expr(writable), reference.elem)
+            self.assertTrue(writable.attrs.get("alias_mut"))
+            checker.scopes.pop()
+
+            checker.scopes.append({"readonly": frontend.Binding(reference, False)})
+            readonly = name("readonly")
+            self.assertFalse(checker.writable_result(readonly))
+            self.assertEqual(checker.expr(readonly), reference)
+            self.assertNotIn("alias_mut", readonly.attrs)
+            self.assertNotIn("mut_through", readonly.attrs)
+
+    def test_mutable_iteration_followed_by_readonly_iteration_keeps_ir(self):
+        source = (ROOT / "tests/pass/iteration-map-mut.crk").read_text()
+        formatted = format_source(source)
+        self.assertIsNotNone(formatted)
+        expected = _meaning(source)
+        self.assertEqual(expected[0], "ir")
+        self.assertEqual(_meaning(formatted), expected)
 
     def test_contracts_hold_for_every_repository_source(self):
         files = subprocess.run(["git", "ls-files", "*.crk"], cwd=ROOT, capture_output=True, text=True, check=True).stdout.split()
