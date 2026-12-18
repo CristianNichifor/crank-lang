@@ -4037,8 +4037,9 @@ def _build_native(emitter, source, manifest, compiler, output, target, optimize,
     """Compile, cache and link the native objects; returns the native artifacts."""
     artifacts = []
     cfile = output/"module.c"
-    from crank_lang.backends.c.native_build import Hardening, build_objects, lto_link_options
+    from crank_lang.backends.c.native_build import ELF, Hardening, build_objects, host_target, lto_link_options
     if hardening is None: hardening = Hardening()
+    native = host_target()
     native_common = common.copy()
     native_common.remove(str(cfile))
     if optimize:
@@ -4102,12 +4103,12 @@ def _build_native(emitter, source, manifest, compiler, output, target, optimize,
     if native_artifact != "exe":
         dest=output/"module.so"
         # The pool's workers never end, so dlclose must not unmap their code.
-        resident = ["-Wl,-z,nodelete"] if NATIVE_THREADS and platform.system() not in {"Darwin", "Windows"} else []
-        links.append([*native_common,*link_options,*map(str,objects),"-shared",*hardening.link_options(program=False),*resident,*library_options,*(["-Wl,--no-undefined"] if foreign_inputs or foreign_bitcode or libraries else []),"-lm","-o",str(dest)])
+        resident = ["-Wl,-z,nodelete"] if NATIVE_THREADS and native == ELF else []
+        links.append([*native_common,*native.link_options(),*link_options,*map(str,objects),"-shared",*hardening.link_options(program=False),*resident,*library_options,*(["-Wl,--no-undefined"] if foreign_inputs or foreign_bitcode or libraries else []),*native.math_library(),"-o",str(dest)])
         artifacts.append(dest)
     if native_artifact != "shared" and "__run" in manifest:
-        dest=output/"program"
-        links.append([*native_common,*link_options,*map(str,objects),*hardening.link_options(program=True),*library_options,"-lm","-o",str(dest)])
+        dest=output/native.program_name
+        links.append([*native_common,*native.link_options(),*link_options,*map(str,objects),*hardening.link_options(program=True),*library_options,*native.math_library(),"-o",str(dest)])
         artifacts.append(dest)
     # The shared and executable links read the same objects and write
     # distinct files, so they run concurrently; errors surface in order.
@@ -4163,14 +4164,14 @@ def _link_reusing(command, output, *, reusable):
     """
     import os
     from crank_lang.backends.c.native_build import (COMPILER_SECONDS, TOOL_ENV, compiler_limit, content_key, digest_file,
-                                                    write_atomic)
+                                                    host_target, write_atomic)
     dest = Path(command[command.index("-o") + 1])
     def link():
         with compiler_limit(f"linking {dest.name}"):
             compiler_process.run(command, check=True, capture_output=True, text=True, timeout=COMPILER_SECONDS)
     if not reusable: return link()
     compiler = Path(shutil.which(command[0]) or command[0]).resolve()
-    linker = shutil.which("ld")
+    linker = shutil.which(host_target().system_linker)
     key = content_key({"format": "unified.native-link.v1", "command": command,
                        "compiler": [str(compiler), digest_file(compiler)],
                        "linker": [str(Path(linker).resolve()), digest_file(Path(linker).resolve())] if linker else None,

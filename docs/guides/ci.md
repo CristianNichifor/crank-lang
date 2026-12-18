@@ -154,10 +154,14 @@ gaps on Windows:
 - The C runtime has no Windows forms of `core:process` (`posix_spawn`,
   `runtime/c/c_process_runtime.h`), the stack watch (Linux only) or the
   native thread pool (pthreads, off by default).
-- Most failures have one cause: the native back end cannot build at all. It
-  passes ELF options (`-fPIC`, `-fPIE`, `ld.lld`) that Clang for
-  `x86_64-pc-windows-msvc` rejects, so every test that builds or runs a
-  native program fails. Those files are left out whole.
+- Most failures had one cause: the native back end passed ELF options
+  (`-fPIC`, `-fPIE`, `-lm`, `ld.lld`) that Clang for
+  `x86_64-pc-windows-msvc` rejects. `NativeTarget` in
+  `crank_lang/backends/c/native_build.py` now picks the options per object
+  format, and on Windows a build links `program.exe` with lld-link. Still
+  missing there: C exports from `module.so` (no `dllexport`), native
+  LTO, and tests that run `output/program` by that name. The entries stay
+  until a Windows run shows which pass.
 - More test helpers import the POSIX `resource` module.
 - Host differences: the temporary folder is an 8.3 short path (`RUNNER~1`)
   while the compiler reports the long one; paths print with backslashes and

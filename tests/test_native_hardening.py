@@ -7,7 +7,10 @@ import sys
 import tempfile
 import unittest
 
-from crank_lang.backends.c.native_build import Hardening
+from unittest import mock
+
+from crank_lang.backends.c import native_build
+from crank_lang.backends.c.native_build import COFF, ELF, MACHO, Hardening
 
 ROOT = Path(__file__).resolve().parents[1]
 PROGRAM = "fn main() -> i32 { return 7 }"
@@ -24,13 +27,87 @@ class HardeningRecordTests(unittest.TestCase):
                                                 branch_protection=True))
 
     def test_objects_shared_with_a_library_stay_pic(self):
-        self.assertIn("-fPIC", Hardening().compile_options(program_only=False))
-        self.assertIn("-fPIE", Hardening().compile_options(program_only=True))
-        self.assertIn("-fstack-protector-strong", Hardening().compile_options(program_only=True))
+        self.assertIn("-fPIC", Hardening().compile_options(program_only=False, target=ELF))
+        self.assertIn("-fPIE", Hardening().compile_options(program_only=True, target=ELF))
+        self.assertIn("-fstack-protector-strong", Hardening().compile_options(program_only=True, target=ELF))
 
     def test_a_field_turned_off_is_passed_explicitly(self):
-        self.assertIn("-fno-stack-protector", Hardening(stack_protector=False).compile_options(program_only=True))
-        self.assertNotIn("-fPIE", Hardening(position_independent=False).compile_options(program_only=True))
+        self.assertIn("-fno-stack-protector",
+                      Hardening(stack_protector=False).compile_options(program_only=True, target=ELF))
+        self.assertNotIn("-fPIE", Hardening(position_independent=False).compile_options(program_only=True, target=ELF))
+
+
+class NativeTargetTests(unittest.TestCase):
+    """Each object format gets its own options, chosen in one place."""
+
+    def test_the_host_decides_the_format(self):
+        for system, target in (("Linux", ELF), ("FreeBSD", ELF), ("Darwin", MACHO), ("Windows", COFF)):
+            with mock.patch.object(native_build.platform, "system", return_value=system):
+                self.assertEqual(native_build.host_target(), target, system)
+
+    @mock.patch.object(native_build.platform, "machine", return_value="x86_64")
+    def test_compile_options_per_format(self, _):
+        for target, program, library in (
+                (ELF, ["-fstack-protector-strong", "-fPIE"], ["-fstack-protector-strong", "-fPIC"]),
+                (MACHO, ["-fstack-protector-strong", "-fPIE"], ["-fstack-protector-strong", "-fPIC"]),
+                (COFF, ["-fstack-protector-strong"], ["-fstack-protector-strong"])):
+            self.assertEqual(Hardening().compile_options(program_only=True, target=target), program, target)
+            self.assertEqual(Hardening().compile_options(program_only=False, target=target), library, target)
+
+    def test_link_options_per_format(self):
+        elf = ["-Wl,-z,relro,-z,now", "-Wl,-z,noexecstack"]
+        self.assertEqual(Hardening().link_options(program=True, target=ELF), ["-pie", *elf])
+        self.assertEqual(Hardening().link_options(program=False, target=ELF), elf)
+        self.assertEqual(Hardening().link_options(program=True, target=MACHO), [])
+        # lld-link sets /dynamicbase and /nxcompat itself; only turning one off is passed.
+        self.assertEqual(Hardening().link_options(program=True, target=COFF), [])
+        self.assertEqual(Hardening(position_independent=False, non_executable_stack=False)
+                         .link_options(program=True, target=COFF), ["-Wl,/dynamicbase:no", "-Wl,/nxcompat:no"])
+
+    def test_program_name_linker_and_math_library(self):
+        self.assertEqual([t.program_name for t in (ELF, MACHO, COFF)], ["program", "program", "program.exe"])
+        self.assertEqual([t.link_options() for t in (ELF, MACHO, COFF)], [[], [], ["-fuse-ld=lld"]])
+        self.assertEqual([t.math_library() for t in (ELF, MACHO, COFF)], [["-lm"], ["-lm"], []])
+        self.assertEqual([t.system_linker for t in (ELF, MACHO, COFF)], ["ld", "ld", "lld-link"])
+
+    def test_windows_has_no_lto_yet(self):
+        with mock.patch.object(native_build, "host_target", return_value=COFF):
+            with self.assertRaisesRegex(ValueError, "Windows"):
+                native_build.lto_link_options("thin")
+            self.assertEqual(native_build.lto_link_options("none"), [])
+
+
+@unittest.skipUnless(shutil.which("clang"), "Clang required")
+class WindowsDriverTests(unittest.TestCase):
+    """Clang for x86_64-pc-windows-msvc takes the COFF options; -### runs no tool, so no Windows SDK is needed."""
+    TRIPLE = "--target=x86_64-pc-windows-msvc"
+
+    def driver(self, *arguments):
+        with tempfile.TemporaryDirectory() as folder:
+            # The driver only checks that its inputs exist.
+            (Path(folder) / "main.c").touch()
+            (Path(folder) / "main.o").touch()
+            return subprocess.run(["clang", self.TRIPLE, "-###", *arguments], capture_output=True, text=True,
+                                  timeout=60, cwd=folder)
+
+    def test_compile_options_are_accepted(self):
+        for program_only in (True, False):
+            result = self.driver(*Hardening().compile_options(program_only=program_only, target=COFF),
+                                 native_build.DEBUG_FOLDER, "-c", "-x", "c", "main.c", "-o", "main.o")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertNotIn("unsupported option", result.stderr)
+
+    def test_the_elf_options_are_what_it_rejects(self):
+        result = self.driver("-fPIC", "-c", "-x", "c", "main.c")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("unsupported option '-fPIC'", result.stderr)
+
+    def test_a_program_links_with_lld_link(self):
+        result = self.driver(*COFF.link_options(), *Hardening().link_options(program=True, target=COFF),
+                             *COFF.math_library(), "main.o", "-o", COFF.program_name)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        [link] = [line for line in result.stderr.splitlines() if "lld-link" in line]
+        self.assertIn('"-out:program.exe"', link)
 
 
 @unittest.skipUnless(sys.platform.startswith("linux") and shutil.which("clang") and shutil.which("readelf"),
