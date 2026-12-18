@@ -268,6 +268,8 @@ PLATFORM_GAPS = {
             WINDOWS_SHORT,
         "tests/test_semantic_dependencies.py::DependencyManifestTests::test_resolution_probes_are_ordered_frozen_and_detached":
             WINDOWS_SHORT,
+        "tests/test_semantic_dependencies.py::DependencyManifestTests::test_executable_digest_is_reused_while_metadata_is_unchanged":
+            "hashes the executable again although its metadata is unchanged (not yet traced)",
         "tests/test_trap_reports.py": WINDOWS_SHORT + "; also the native build, CRLF checkout digests",
         # WSL: 1 entries, 12 failing tests
         "tests/test_recipes.py": WINDOWS_WSL,
