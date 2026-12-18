@@ -1,0 +1,213 @@
+#!/usr/bin/env python3
+"""Compile an isolated SIMD pricing probe and compare static opcode inventories.
+
+Run from any directory with Python, Clang, LLD, llvm-objdump and Node available.
+The candidate table is review data only. Production pricing is never modified.
+The probe writes tool versions, disassemblies, inventories and semantic smoke
+results under the repository's ignored outputs/simd-pricing-probe directory.
+"""
+import csv
+import json
+import re
+import subprocess
+import sys
+from collections import Counter
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parents[2]
+sys.path.insert(0, str(ROOT))
+from tools.profiling import wasm_instruction_profile as profile
+
+
+def run(*args):
+    completed = subprocess.run(args, capture_output=True, text=True)
+    if completed.returncode:
+        sys.stderr.write(completed.stderr)
+        completed.check_returncode()
+    return completed.stdout
+
+
+# Proposed division prices retain the existing scalar model's lane cost.
+# All other rows in this particular review table have an explicit unit price.
+DIVISION_LANES = {0xe7: (0x95, 4), 0xf3: (0xa3, 2)}
+
+
+def candidate_prices(path=HERE / 'candidate-prices.tsv'):
+    prices, mnemonics = {}, set()
+    with path.open(newline='') as source:
+        rows = csv.DictReader(source, delimiter='\t')
+        if rows.fieldnames != ['subopcode', 'mnemonic', 'class', 'weight']:
+            raise ValueError(f'Invalid candidate table header: {path}')
+        for row in rows:
+            if None in row or not all(row.values()):
+                raise ValueError(f'Incomplete candidate row: {row}')
+            subopcode = int(row['subopcode'], 16)
+            weight = int(row['weight'])
+            mnemonic, op_class = row['mnemonic'], row['class']
+            if not 0 <= subopcode <= 0xff or subopcode in prices or mnemonic in mnemonics:
+                raise ValueError(f'Invalid or duplicate candidate: {row}')
+            # Zero immediates suffice to validate which standard subopcodes
+            # are admitted by the same decoder used in the count gate.
+            profile.decode_simd(profile.Reader(profile.uleb(subopcode) + bytes(16)))
+            if op_class != profile._simd_class(subopcode):
+                raise ValueError(f'Invalid candidate class: {row}')
+            expected = 1
+            if subopcode in DIVISION_LANES:
+                scalar, lanes = DIVISION_LANES[subopcode]
+                expected = profile.OP_WEIGHTS[scalar] * lanes
+            if weight != expected:
+                raise ValueError(f'Candidate disagrees with proposed price policy: {row}')
+            prices[subopcode] = (mnemonic, op_class, weight)
+            mnemonics.add(mnemonic)
+    if not prices:
+        raise ValueError(f'Empty candidate table: {path}')
+    return prices
+
+
+def coverage(reports, prices):
+    """Return missing emitted rows and candidates not observed in these builds."""
+    observed = {int(opcode.split()[0], 16): opcode
+                for report in reports.values() for opcode in report['opcodes']}
+    missing = [observed[subopcode] for subopcode in sorted(observed.keys() - prices.keys())]
+    unobserved = [f'{subopcode:#04x} {prices[subopcode][0]}'
+                  for subopcode in sorted(prices.keys() - observed.keys())]
+    return missing, unobserved
+
+
+def binary_counts(binary):
+    names = profile.function_names(binary)
+    sections = dict(profile.sections(binary))
+    imported, _ = profile._imports(sections.get(2, b'\x00'))
+    reader = profile.Reader(sections[10])
+    functions = {}
+    for index in range(reader.leb()):
+        body = profile.Reader(reader.take(reader.leb()))
+        for _ in range(body.leb()):
+            body.leb()
+            body.byte()
+        counts = Counter()
+        while body.position < body.end:
+            if body.data[body.position] == 0xfd:
+                body.byte()
+                counts[profile.decode_simd(body)] += 1
+            else:
+                profile._instruction(body, -1)
+        functions[names[len(imported) + index]] = counts
+    return functions
+
+
+def llvm_counts(disassembly):
+    functions, mnemonics, current = {}, {}, None
+    for line in disassembly.splitlines():
+        header = re.match(r'^\w+ <([^>]+)>:', line)
+        if header:
+            current = header[1]
+            continue
+        instruction = re.match(r'^\s*[0-9a-f]+:\s+((?:[0-9a-f]{2}\s+)+)\s*([\w.]+)', line)
+        if instruction is None:
+            continue
+        raw = bytes.fromhex(instruction[1])
+        if raw[0] != 0xfd:
+            continue
+        reader = profile.Reader(raw, 1)
+        subopcode = profile.decode_simd(reader)
+        if reader.position != len(raw):
+            raise ValueError(f'Decoder disagrees with LLVM instruction boundary: {line}')
+        mnemonic = instruction[2]
+        if subopcode in mnemonics and mnemonics[subopcode] != mnemonic:
+            raise ValueError(f'Conflicting LLVM mnemonics: {line}')
+        mnemonics[subopcode] = mnemonic
+        functions.setdefault(current, Counter())[subopcode] += 1
+    return functions, mnemonics
+
+
+def inventory(path, disassembly, enabled, prices):
+    binary = path.read_bytes()
+    functions = binary_counts(binary)
+    llvm, mnemonics = llvm_counts(disassembly)
+    if {name: counts for name, counts in functions.items() if counts} != llvm:
+        raise ValueError(f'Decoder and LLVM inventories disagree: {path}')
+    explicit, ambient = Counter(), Counter()
+    for name, counts in functions.items():
+        (ambient if name.startswith('ambient_') else explicit).update(counts)
+    combined = explicit + ambient
+    if bool(combined) != enabled or (enabled and not explicit):
+        raise ValueError(f'Unexpected SIMD emission: {path}')
+    # Test the real enforcement path without installing any candidate weights.
+    try:
+        profile.instrument(binary)
+    except ValueError as error:
+        if not combined or 'Unpriced SIMD instruction' not in str(error):
+            raise
+        enforcement = str(error)
+    else:
+        if combined:
+            raise ValueError(f'SIMD accepted without approved pricing: {path}')
+        enforcement = 'accepted (scalar-only)'
+    rows = {}
+    for subopcode in sorted(combined):
+        mnemonic = mnemonics[subopcode]
+        op_class = profile._simd_class(subopcode)
+        candidate = prices.get(subopcode)
+        if candidate is not None and candidate[:2] != (mnemonic, op_class):
+            raise ValueError(f'Candidate mnemonic/class disagrees with inventory: {subopcode:#x}')
+        rows[f'{subopcode:#04x} {mnemonic}'] = {
+            'class': op_class,
+            'explicit': explicit[subopcode],
+            'ambient': ambient[subopcode],
+            'candidate_weight': candidate[2] if candidate else None,
+            'functions': {name: counts[subopcode] for name, counts in functions.items()
+                          if counts[subopcode]},
+        }
+    static_cost = (sum(row['candidate_weight'] * (row['explicit'] + row['ambient'])
+                       for row in rows.values())
+                   if all(row['candidate_weight'] is not None for row in rows.values()) else None)
+    return {'enforcement': enforcement, 'functions': len(functions),
+            'distinct_opcodes': len(combined), 'static_occurrences': sum(combined.values()),
+            'candidate_simd_static_cost': static_cost, 'opcodes': rows}
+
+
+def main():
+    output = ROOT / 'outputs' / 'simd-pricing-probe'
+    output.mkdir(parents=True, exist_ok=True)
+    versions = '\n'.join(run(command, '--version') for command in
+                         ('clang', 'wasm-ld', 'llvm-objdump', 'node'))
+    (output / 'tool-versions.txt').write_text(versions)
+    common = ['--target=wasm32', '-std=c11', '-ffp-contract=off', '-fno-fast-math',
+              '-Wall', '-Werror', '-ffreestanding', '-fno-builtin', '-nostdlib',
+              '-Wl,--no-entry', '-Wl,--export-memory']
+    debug = ['-O0', '-g']
+    release = ['-O2', '-gline-tables-only']
+    builds = {
+        'debug-off': (False, debug),
+        'debug-on': (True, debug),
+        'release-off': (False, release),
+        'release-on': (True, release),
+        'release-on-no-autovec': (True, release + ['-fno-vectorize', '-fno-slp-vectorize']),
+    }
+    prices = candidate_prices()
+    reports, binaries = {}, []
+    for name, (enabled, optimization) in builds.items():
+        path = output / f'{name}.wasm'
+        simd = ['-msimd128'] if enabled else []
+        run('clang', *common, *optimization, *simd, str(HERE / 'probe.c'), '-o', str(path))
+        disassembly = run('llvm-objdump', '-d', str(path))
+        path.with_suffix('.disassembly.txt').write_text(disassembly)
+        reports[name] = inventory(path, disassembly, enabled, prices)
+        binaries.append(str(path))
+    (output / 'observations.json').write_text(json.dumps(reports, indent=2) + '\n')
+    (output / 'smoke.log').write_text(run('node', str(HERE / 'smoke.mjs'), *binaries))
+    missing, unobserved = coverage(reports, prices)
+    (output / 'coverage.json').write_text(json.dumps({
+        'candidate_rows': len(prices), 'missing': missing, 'unobserved': unobserved,
+    }, indent=2) + '\n')
+    if missing:
+        raise SystemExit('Emitted opcodes missing candidate prices: ' + ', '.join(missing))
+    if unobserved:
+        print('Candidate rows unobserved with these tools: ' + ', '.join(unobserved))
+    print(f'Probe passed. Reports: {output}')
+
+
+if __name__ == '__main__':
+    main()
