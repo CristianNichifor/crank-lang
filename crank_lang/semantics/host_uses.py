@@ -6,6 +6,7 @@ Lowering turns calls through a parameter into direct ones and marks them, so the
 report per library can leave them to the code that supplied the argument.
 """
 from collections import deque
+from pathlib import Path
 import re
 
 from crank_lang.frontend.frontend import Node, expression_children
@@ -167,13 +168,17 @@ def library_roots(ir):
 class Libraries:
     """Which library owns a source file (frontend/modules.module_owners)."""
     def __init__(self, owners, bundled):
-        self.owners, self.bundled = owners, tuple(sorted(str(folder) + "/" for folder in bundled))
+        self.owners = owners
+        self.bundled = frozenset(Path(folder) for folder in bundled)
 
     def owner(self, file):
         """The library name; None for base: and core:, whose uses count for the code that calls them;
         UNOWNED, which no table can allow anything, for a file that no import explains."""
-        # A bundled folder owns every file below it: import "core:a/b" reads core/a/b.crk.
-        return self.owners.get(file) or (None if file and file.startswith(self.bundled) else UNOWNED)
+        # Source paths are resolved by the module loader. Compare their path
+        # components, so a bundled folder also owns its files on Windows.
+        owner = self.owners.get(file)
+        if owner is not None: return owner
+        return None if file and not self.bundled.isdisjoint(Path(file).parents) else UNOWNED
 
 
 def readable(name):

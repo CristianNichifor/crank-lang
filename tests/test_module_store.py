@@ -1,6 +1,6 @@
 """Each module is checked against the interfaces of its imports, with the diagnostics of the whole program."""
 import random
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 import sys
 import tempfile
 import unittest
@@ -14,6 +14,7 @@ from crank_lang.frontend.modules import compile_path  # noqa: E402
 from crank_lang.incremental.module_store import ModuleStore, WholeProgram  # noqa: E402
 from crank_lang.incremental.module_unit import CheckedModule, ModuleUnit  # noqa: E402
 from crank_lang.ir.ir import lower  # noqa: E402
+from crank_lang.semantics import host_uses  # noqa: E402
 from crank_lang.semantics.module_interface import Interface, compiled_by_importers  # noqa: E402
 from tests import test_permissions  # noqa: E402
 
@@ -92,6 +93,23 @@ def alone(path):
 
 
 from crank_lang.frontend.lockfile import lock_command
+
+
+class LibraryOwnershipTests(unittest.TestCase):
+    def test_bundled_ownership_uses_platform_path_components(self):
+        for path_type, root in ((PurePosixPath, "/compiler"), (PureWindowsPath, r"C:\compiler")):
+            with self.subTest(path_type=path_type), patch.object(host_uses, "Path", path_type):
+                root = path_type(root)
+                core, base = root / "core", root / "base"
+                named = str(root / "project/main.crk")
+                unclear = str(core / "unclear.crk")
+                libraries = host_uses.Libraries({named: "project", unclear: host_uses.UNOWNED}, [core, base])
+                self.assertIsNone(libraries.owner(str(core / "dir.crk")))
+                self.assertIsNone(libraries.owner((core / "dir.crk").as_posix()))
+                self.assertIsNone(libraries.owner(str(base / "nested/mem.crk")))
+                self.assertEqual(libraries.owner(named), "project")
+                for file in (str(root / "core-other/dir.crk"), str(core), unclear, ""):
+                    self.assertEqual(libraries.owner(file), host_uses.UNOWNED)
 
 
 class ModuleStoreTests(unittest.TestCase):
