@@ -76,14 +76,14 @@ class DirChangeTests(DirChangeBase):
 
     def test_tasks_keep_file_effects_in_spawn_order(self):
         fixture = ROOT / 'tests/fixtures/task-file-order.crk'
-        expected = b'A' * 128 + b'B' * 64 + b'C' * 32
+        expected = b'A' * 128 + b'B' * 64 + b'C' * 32 + b'D' * 64 + b'E' * 16
 
         def prepare(root):
             (root / 'original').write_bytes(b'')
             os.link(root / 'original', root / 'alias')
 
         def verify(root, run):
-            self.assertEqual((run.returncode, run.stdout), (0, b'size 224\n'), run.stderr.decode())
+            self.assertEqual((run.returncode, run.stdout), (0, b'size 224\ninline size 288\n'), run.stderr.decode())
             self.assertEqual((root / 'left').read_bytes(), b'L' * 64)
             self.assertEqual((root / 'right').read_bytes(), b'R' * 64)
             self.assertEqual((root / 'original').read_bytes(), expected)
