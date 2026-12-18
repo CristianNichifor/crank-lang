@@ -1,0 +1,10 @@
+// expect: E171
+import "core:bytes"
+import "core:option"
+
+fn escape() -> option.Option(bytes.SplitPair) {
+    let input = [3]u8 { 'a', '=', 'b' }
+    return bytes.split_once(view(input), '=')
+}
+
+fn main() { escape() }

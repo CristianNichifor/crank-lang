@@ -43,6 +43,32 @@ export fn index_of_from(data: []u8, byte: u8, from: usize) -> option.Option(usiz
     return option.Option(usize).Some(at)
 }
 
+// The two parts of a byte slice around its first separator, as borrowed views.
+pub type SplitPair { left: []u8, right: []u8 }
+
+/// Splits at the first matching byte. Both parts may be empty; no match gives
+/// `None`. Further separators remain in the right part.
+///
+/// ```crk test
+/// import "core:bytes"
+/// import "core:option"
+///
+/// fn main() {
+///     match bytes.split_once("key=part=rest", '=') {
+///         option.Option.Some(parts) { print(parts.left.len, parts.right.len) }
+///         option.Option.None { print("missing separator") }
+///     }
+/// }
+/// ```
+/// ```text
+/// 3 9
+/// ```
+export fn split_once(data: []u8, separator: u8) -> option.Option(SplitPair) {
+    let at = bytes_find(data, separator, 0)
+    if at >= data.len { return option.Option(SplitPair).None }
+    return option.Option(SplitPair).Some(SplitPair { left: data[0..at], right: data[at + 1..data.len] })
+}
+
 export fn starts_with(data: []u8, prefix: []u8) -> bool {
     return data.len >= prefix.len and data[0..prefix.len] == prefix
 }

@@ -449,6 +449,12 @@ declared `const uint8_t *`.
 - `split(data, separator)` is a value that `for` walks, bound to a name first:
   each part is a view of `data`, and `n` separators give `n + 1` parts, some
   of which may be empty.
+- `split_once(data, separator)` gives `Option(bytes.SplitPair)`. Its `Some`
+  payload holds two read-only views, `left` before the first matching byte and
+  `right` after it. Either view may be empty, and later separators stay in
+  `right`. `None` means no match, including empty input. The separator is any
+  `u8`, including NUL. The views retain the origin of `data` and allocate no
+  storage.
 - `copy_within(mut data, start, end, to)` copies `data[start..end]` to begin at
   `to`, as if through a second buffer when the ranges overlap. It traps (R004)
   unless `start <= end <= data.len` and `to + (end - start) <= data.len`, and
