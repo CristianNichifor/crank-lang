@@ -99,17 +99,25 @@ class InputKeyTests(Repository):
         self.assertFalse(reuse.selected('README.md', reuse.FILES))
         self.assertTrue(reuse.selected('examples/README.md', reuse.FILES))
         self.assertFalse(reuse.selected('docs/a/b.md', reuse.FILES))
-        self.assertTrue(reuse.selected('docs/guides/portability.md', reuse.INPUTS['wasmtime']))
+        self.assertTrue(reuse.selected('docs/guide.md', reuse.INPUTS['everything']))
+        self.assertFalse(reuse.selected('docs/guide.md', reuse.INPUTS['cachegrind']))
 
-    def test_only_docs_and_top_level_markdown_are_left_out(self):
+    def test_correctness_groups_read_every_file(self):
         everything = sorted(self.GROUPS)
         for name in ('crank_lang/compiler.py', 'tests/test_compiler.py', 'benchmarks/kv.crk', 'examples/README.md',
-                     '.github/workflows/correctness.yml'):
+                     '.github/workflows/correctness.yml', 'docs/guide.md', 'README.md',
+                     'docs/guides/portability.md'):
             with self.subTest(name):
                 self.assertEqual(self.changed_groups(name), everything)
-        self.assertEqual(self.changed_groups('docs/guide.md'), [])
-        self.assertEqual(self.changed_groups('README.md'), [])
-        self.assertEqual(self.changed_groups('docs/guides/portability.md'), ['wasmtime-x64'])
+
+    def test_cachegrind_leaves_out_only_docs_and_top_level_markdown(self):
+        for name, changes in (('docs/guide.md', False), ('README.md', False), ('examples/README.md', True),
+                              ('tests/test_compiler.py', True)):
+            with self.subTest(name):
+                before = reuse.key('cachegrind', base=self.head)
+                self.write(name, os.urandom(4).hex())
+                self.commit_all()
+                self.assertEqual(reuse.key('cachegrind', base=self.head) != before, changes)
 
     def test_tool_versions_are_in_the_key_of_their_architecture(self):
         before = self.keys()
@@ -276,9 +284,9 @@ class ReuseDecisionTests(Repository):
         self.content['commit'] = 'e' * 40
         self.assert_runs('cannot fetch')
 
-    def test_a_docs_only_difference_in_the_head_is_accepted(self):
+    def test_a_docs_difference_in_the_head_is_rejected_for_units(self):
         self.run['head_sha'] = self.side_commit('docs/guide.md')
-        self.assertEqual(self.decide(), dict.fromkeys(NAMES.split(), 'true'), self.log)
+        self.assert_runs('its head')
 
     def test_an_unreadable_marker_is_rejected(self):
         self.extra = {'repos/o/r/actions/artifacts/70/zip': {'base64': base64.b64encode(b'not a zip').decode()}}

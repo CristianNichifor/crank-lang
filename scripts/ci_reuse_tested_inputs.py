@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Decide which job groups of a workflow may reuse an earlier green run.
 
-Each group in GROUPS has a key: a hash of the tracked files it reads (all but
-docs/ and top-level *.md, see INPUTS), of the tool versions its runner would
+Each group in GROUPS has a key: a hash of the tracked files it reads (see
+INPUTS), of the tool versions its runner would
 use (TOOLS_<ARCH>, from ci_tool_versions.sh), and for a group that compares
 with a base commit, of the same files at that base.
 
@@ -45,9 +45,13 @@ PAGE = 100
 # A pattern's * stays within one directory, ** crosses directories.
 FILES = ['+**', '-docs/**', '-*.md']
 INPUTS = {
-    'files': FILES,
-    # check_wasmtime.py hashes the portability guide.
-    'wasmtime': [*FILES, '+docs/guides/portability.md'],
+    # Unit tests run documentation examples; every phase receipt inventories
+    # every tracked file (ci_verify.py), check_wasmtime.py hashes the
+    # portability guide and the kernel check copies the whole checkout.
+    'everything': ['+**'],
+    # bench_cachegrind.py and the compiler name documentation only in comments
+    # and write their own reports; nothing they run opens docs/ or *.md.
+    'cachegrind': FILES,
 }
 
 
@@ -59,11 +63,11 @@ class Group:
 GROUPS = {
     **{f'{phase}-{arch}': Group([f'{name} ({arch}{shards}*'], inputs, arch)
        for arch in ('x64', 'arm64')
-       for phase, name, shards, inputs in (('units', 'units', ' shards ', 'files'),
-                                           ('corpus', 'corpus', ' shards ', 'files'),
-                                           ('wasmtime', 'Wasmtime', ')', 'wasmtime'))},
-    'kernel': Group(['kernel K0 checks (x64)', 'kernel check cache (x64)'], 'files', 'x64'),
-    'cachegrind': Group(['cachegrind and paired timing (x64)'], 'files', 'x64', compares_base=True),
+       for phase, name, shards in (('units', 'units', ' shards '), ('corpus', 'corpus', ' shards '),
+                                   ('wasmtime', 'Wasmtime', ')'))
+       for inputs in ('everything',)},
+    'kernel': Group(['kernel K0 checks (x64)', 'kernel check cache (x64)'], 'everything', 'x64'),
+    'cachegrind': Group(['cachegrind and paired timing (x64)'], 'cachegrind', 'x64', compares_base=True),
 }
 
 
@@ -138,7 +142,7 @@ def key(name, commit='HEAD', base=''):
 
 
 def index(workflow, names):
-    """The marker name: the files and tools every group shares."""
+    """The marker name: the files and tools every group shares; only a locator."""
     arches = sorted({GROUPS[name].arch for name in names})
     shared = [os.environ.get(f'TOOLS_{arch.upper()}', '').strip() for arch in arches]
     parts = [VERSION, workflow, files_hash('HEAD', FILES), *arches, *shared]

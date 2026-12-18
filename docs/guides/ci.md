@@ -73,10 +73,13 @@ when an earlier run passed the same key.
 
 A key hashes the group name, a version and:
 
-- the mode, git object and path of every tracked file except `docs/` and
-  top-level `*.md` (`docs/guides/portability.md` stays in the Wasmtime
-  key: `check_wasmtime.py` hashes it). Workflows, scripts and pinned
-  requirements are files like any other;
+- the mode, git object and path of every tracked file. Only `cachegrind`
+  leaves out `docs/` and top-level `*.md`: nothing it runs opens them. The
+  correctness groups keep them, since unit tests run documentation examples,
+  every phase receipt inventories every tracked file (`ci_verify.py`),
+  `check_wasmtime.py` hashes the portability guide and the kernel check
+  copies the whole checkout. Workflows, scripts and pinned requirements are
+  files like any other;
 - the tool versions of the group's runner, printed by
   `scripts/ci_tool_versions.sh` in the called workflow
   `ci-tool-versions.yml` (jobs `tools (x64)`, `tools (arm64)`) without
@@ -95,12 +98,13 @@ A key hashes the group name, a version and:
 | `kernel` | `kernel K0 checks (x64)`, `kernel check cache (x64)` | x64 |
 | `cachegrind` | `cachegrind and paired timing (x64)` | x64 |
 
-So a documentation change skips every group whose inputs passed before, and
-any other change runs them all.
+So a documentation change can skip only `cachegrind`; any other change
+runs every group whose key it touches. A docs-only pull request still skips
+the correctness phases by its own rule (see above).
 
 Every run uploads one marker artifact, `tested-inputs-<index>`, holding the
-commit it tested, its base and every group key. The index hashes the files and
-tools all groups share, so the exact-name search (every page) finds candidate
+commit it tested, its base and every group key. The index hashes the tools and every
+file except `docs/` and top-level `*.md`, so the exact-name search (every page) finds candidate
 runs; nothing in the marker is trusted. A docs-only pull request uploads none,
 since its jobs pass without testing. A group is reused only when one candidate
 run passes every check:
@@ -138,9 +142,8 @@ runner, and a `reuse tested inputs` job with `WORKFLOW`, `GROUP_NAMES`,
 `tests/test_ci_reuse_tested_inputs.py` checks the wiring.
 
 Limits: the tool versions come from a probe that runs before the jobs, so a
-package published between the probe and a job's install is not in the key;
-the test suite and corpus can read `docs/` and top-level `*.md`, as for
-docs-only pull requests. Markers last 14 days.
+package published between the probe and a job's install is not in the key.
+Markers last 14 days.
 
 ## Runner and tool contract
 
