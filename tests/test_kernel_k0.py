@@ -187,6 +187,28 @@ class ReproducibleEmissionTests(unittest.TestCase):
 
 
 class NativeFreestandingTests(unittest.TestCase):
+    def test_integer_matrix(self):
+        from test_kernel_k0_integers import matrix
+        source, cases = matrix()
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        output = Path(folder.name).resolve()
+        path = output / "case.crk"
+        path.write_text(source)
+        result = build(path, output, "--no-trap")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        evidence = json.loads((output / "module.freestanding.json").read_text())
+        self.assertEqual(evidence["trap_instructions"], 0)
+        self.assertEqual(evidence["undefined_symbols"], [])
+        library = output / "module.so"
+        subprocess.run(["clang", "-shared", str(output / "module.o"), "-o", str(library)],
+                       check=True, capture_output=True)
+        lib = ctypes.CDLL(str(library))
+        for name, ctype, x, expected in cases:
+            f = getattr(lib, name)
+            f.argtypes, f.restype = [ctype], ctype
+            self.assertEqual(f(x), expected, (name, x))
+
     def test_range_loop_step_is_proven_on_every_no_trap_target(self):
         expected = [4, 1, 1, 1, 0, 1, 1, 0]
         with tempfile.TemporaryDirectory() as directory:
