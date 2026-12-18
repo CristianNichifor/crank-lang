@@ -83,6 +83,8 @@ class LockFileTests(LockCase):
 
     def test_check_names_a_changed_added_and_removed_file(self):
         self.write("other/gone.crk", "pub fn gone() {}\n")
+        wrap = self.top / "shared/text/wrap.crk"
+        original_digest = lockfile.bytes_digest(wrap.read_bytes())
         self.run_lock()
         before = self.lock.read_bytes()
         self.write("shared/text/wrap.crk", WRAP.replace("return 3", "return 4"))
@@ -90,7 +92,7 @@ class LockFileTests(LockCase):
         (self.top / "other/gone.crk").unlink()
         status, text = self.run_lock(check=True)
         self.assertEqual(status, 1)
-        self.assertIn("shared:text/wrap.crk: lock has " + lockfile.bytes_digest((WRAP).encode()), text)
+        self.assertIn(f"shared:text/wrap.crk: lock has {original_digest}, disk has {lockfile.bytes_digest(wrap.read_bytes())}", text)
         self.assertIn("shared:new.crk: on disk, not in the lock", text)
         self.assertIn("other:gone.crk: in the lock, not on disk", text)
         self.assertEqual(self.lock.read_bytes(), before)
@@ -119,11 +121,12 @@ class VerifyOnReadTests(LockCase):
         self.assertEqual((found.token.line, Path(found.token.file).name), (1, "main.crk"))
 
     def test_one_changed_byte_is_e802_naming_the_file_and_both_digests(self):
+        original_digest = lockfile.bytes_digest((self.top / "shared/text/wrap.crk").read_bytes())
         self.run_lock()
         changed = self.write("shared/text/wrap.crk", WRAP.replace("return 3", "return 4"))
         found = self.fault()
         self.assertEqual(found.code, "E802")
-        for part in (str(changed), lockfile.bytes_digest((WRAP).encode()), lockfile.bytes_digest((WRAP.replace("return 3", "return 4")).encode())):
+        for part in (str(changed), original_digest, lockfile.bytes_digest(changed.read_bytes())):
             self.assertIn(part, found.message)
 
     def test_file_missing_from_the_lock_is_e802(self):
