@@ -244,8 +244,10 @@ Known gaps on macOS, grouped by cause (reasons marked "not yet traced" or
   64-bit Linux.
 - Native executables differ between two builds, and native compile-job counts
   differ by one (not yet traced).
-- Programs built with Homebrew Clang for Wasm get no file access from the host
-  (possible bug).
+- Both Wasm backends use the Node host, whose descriptor-relative directory
+  operations require Linux's `/proc/self/fd`. Direct file reads remain available
+  on macOS. Opening or creating a file beneath a directory capability is
+  unavailable because Node has no `openat`.
 - Linux-only host tools: peak RSS in KiB, `linux/perf_event.h`,
   `os.sched_getaffinity`, `gcc` (Apple Clang on macOS), `go` and `zig`.
 

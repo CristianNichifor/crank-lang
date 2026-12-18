@@ -101,7 +101,7 @@ class NativeIndexProofAliasingTests(unittest.TestCase):
                         wanted.append({'trap': True})
                 with tempfile.TemporaryDirectory() as temp:
                     build(checker, Path(temp), target='native', optimize=True, native_artifact='shared')
-                    got = native_outcomes(Path(temp), [('at', (start,)) for start in STARTS])
+                    got = native_outcomes(Path(temp), [('at', (start,)) for start in STARTS], wanted)
                 self.assertEqual(got, wanted)
 
 
