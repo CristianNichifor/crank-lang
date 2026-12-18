@@ -66,6 +66,17 @@ print on line 8` or `line 22 waits for it, and no other task is spawned before
 that`. The result of the program is the same in both cases (SPEC.md, "Structured
 tasks").
 
+Some entries also have `file_read`, describing a call of the bundled `fs.read`
+or `fs.read_at` with simple arguments, possibly through functions that only
+forward their parameters and return the call's result. The object names the
+`operation` and the zero-based `file_argument` and `buffer_argument` positions
+in the spawn call. It describes a possible read of the open file through a
+mutable `FileAccess` parameter. The read can advance the file position and
+write into the buffer. Calls with other effects, complex arguments or forwarding
+that the analysis cannot recognize omit the field. The report does not establish
+that the handles name distinct regular files, and these spawns still run on the
+caller. The analysis changes neither scheduling nor permissions.
+
 ## Command
 
 Run `python crank effects FILE` to print a deterministic JSON report with

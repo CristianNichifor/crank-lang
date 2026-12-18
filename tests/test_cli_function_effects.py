@@ -79,6 +79,63 @@ fn main(host: Host) { work(ref host) catch |e| print(error_message(e)) }
             'h': 'the scope has the executor task.sequential()'})
         self.assertEqual({tasks[name]['runs'] for name in 'cdefgh'}, {'caller'})
 
+    def test_file_read_resources_are_reported_without_changing_execution(self):
+        result = self.run_cli('''import "core:host" as core_host
+import "core:fs" as files
+error Error { include files.Error, include task.Error }
+fn forwarding(file: mut core_host.FileAccess, room: mut []u8) -> files.Error!usize {
+    return files.read(mut file, mut room)
+}
+fn relay(file: mut core_host.FileAccess, room: mut []u8) -> files.Error!usize {
+    return forwarding(mut file, mut room)
+}
+fn at(file: mut core_host.FileAccess, room: mut []u8, offset: u64) -> files.Error!usize {
+    return files.read_at(mut file, mut room, offset)
+}
+fn changed_offset(file: mut core_host.FileAccess, room: mut []u8, offset: u64) -> files.Error!usize {
+    return files.read_at(mut file, mut room, offset + 1)
+}
+fn read(file: mut core_host.FileAccess, room: mut []u8) -> files.Error!usize {
+    return 0
+}
+fn printed(file: mut core_host.FileAccess, room: mut []u8) -> files.Error!usize {
+    print("reading")
+    return files.read(mut file, mut room)
+}
+fn position() -> u64 { print("position") return 1 }
+fn work(host: ref Host, file: mut core_host.FileAccess, room: mut []u8) -> Error!void {
+    try task_scope tasks = task.scope(task.parallel(host), task.Policy.join_all) {
+        let a = try spawn tasks, files.read(mut file, mut room)
+        let n = try task.join(move a)
+        let b = try spawn tasks, relay(mut file, mut room)
+        let m = try task.join(move b)
+        let c = try spawn tasks, files.read_at(mut file, mut room, 1)
+        let p = try task.join(move c)
+        let d = try spawn tasks, read(mut file, mut room)
+        let q = try task.join(move d)
+        let e = try spawn tasks, printed(mut file, mut room)
+        let r = try task.join(move e)
+        let f = try spawn tasks, files.write(mut file, room)
+        try task.join(move f)
+        let g = try spawn tasks, files.read_at(mut file, mut room, position())
+        let s = try task.join(move g)
+        let h = try spawn tasks, at(mut file, mut room, 1)
+        let t = try task.join(move h)
+        let i = try spawn tasks, changed_offset(mut file, mut room, 1)
+    }
+}
+fn main() {}
+''')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        report = json.loads(result.stdout)
+        tasks = {entry['task']: entry for entry in report['tasks']}
+        self.assertEqual({name: entry['file_read'] for name, entry in tasks.items() if 'file_read' in entry}, {
+            name: {'operation': operation, 'file_argument': 0, 'buffer_argument': 1}
+            for name, operation in [('a', 'read'), ('b', 'read'), ('c', 'read_at'), ('h', 'read_at')]})
+        self.assertEqual({entry['runs'] for entry in tasks.values()}, {'caller'})
+        self.assertIn('files', report['functions']['work']['uses'])
+        self.assertIn('output', report['functions']['work']['uses'])
+
     def test_malformed_source_keeps_checker_error_status(self):
         result = self.run_cli('fn main( {')
         self.assertEqual(result.returncode, 1)
