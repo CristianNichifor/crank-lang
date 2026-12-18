@@ -1,0 +1,48 @@
+import "core:bytes"
+import "core:option"
+
+fn expect_split(data: []u8, separator: u8, left: []u8, right: []u8) {
+    match bytes.split_once(data, separator) {
+        option.Option.Some(parts) {
+            assert(parts.left == left)
+            assert(parts.right == right)
+        }
+        option.Option.None { assert(false) }
+    }
+}
+
+fn cases() {
+    expect_split("a=b=c", '=', "a", "b=c")
+    expect_split("=right", '=', "", "right")
+    expect_split("left=", '=', "left", "")
+    expect_split("=", '=', "", "")
+    expect_split("==", '=', "", "=")
+    assert(!option.is_some(bytes.split_once("", '=')))
+    assert(!option.is_some(bytes.split_once("absent", '=')))
+
+    let data = [5]u8 { 255, 0, 17, 0, 128 }
+    expect_split(data, 0, data[0..1], data[2..5])
+    expect_split(data[2..], 0, data[2..3], data[4..5])
+    assert_equal(live_allocations(), 0)
+}
+
+fn borrowing() {
+    mut data = [3]u8 { 'a', '=', 'b' }
+    let found = bytes.split_once(view(data), '=')
+    match found {
+        option.Option.Some(parts) { assert(parts.left == "a" and parts.right == "b") }
+        option.Option.None { assert(false) }
+    }
+    // The result is no longer live, so the backing storage can change.
+    data[0] = 'x'
+    expect_split(data, '=', "x", "b")
+    assert_equal(live_allocations(), 0)
+}
+
+fn main() {
+    cases()
+    borrowing()
+}
+
+test "the first separator splits into two views" { cases() }
+test "a split pins its backing storage until the last use" { borrowing() }

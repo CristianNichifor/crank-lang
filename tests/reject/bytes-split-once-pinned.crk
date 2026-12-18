@@ -1,0 +1,13 @@
+// expect: E715
+import "core:bytes"
+import "core:option"
+
+fn main() {
+    mut input = [3]u8 { 'a', '=', 'b' }
+    let found = bytes.split_once(view(input), '=')
+    input[0] = 'x'
+    match found {
+        option.Option.Some(parts) { print(parts.left[0]) }
+        option.Option.None { print("none") }
+    }
+}
