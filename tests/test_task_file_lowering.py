@@ -15,7 +15,7 @@ FIXTURE = ROOT / 'tests/fixtures/task-file-read-parallel.crk'
 RIGHTS_FIXTURE = ROOT / 'tests/fixtures/task-file-read-errors.crk'
 OPT_IN = ('import sys; sys.path.insert(0, ' + repr(str(ROOT)) + '); '
           'import crank; from crank_lang.backends.c import backend; '
-          'backend.TASK_FILE_PAIR_EXPERIMENT=True; crank.main()')
+          'backend.TASK_FILE_PAIR_EXPERIMENT=True; sys.exit(crank.main())')
 EXPECTED = '''97 120
 98 122
 99 121
@@ -156,7 +156,7 @@ class TaskFileLoweringTests(unittest.TestCase):
                     (2, (), sys.platform in ('linux', 'darwin'))]
         for threads, extra, trace in variants:
             with self.subTest(threads=threads, extra=extra), tempfile.TemporaryDirectory() as temp:
-                folder = Path(temp)
+                folder = Path(temp).resolve()
                 code, binary = folder / 'program.c', folder / target.program_name
                 code.write_text(self.instrument(source) if trace else source, encoding='utf-8')
                 result = subprocess.run(['clang', '-std=c11', '-O0', *target.thread_options(threads),
@@ -174,7 +174,7 @@ class TaskFileLoweringTests(unittest.TestCase):
             variants.append((RIGHTS_FIXTURE, (), RIGHTS_EXPECTED))
         for fixture, extra, wanted in variants:
             with self.subTest(fixture=fixture.name, extra=extra), tempfile.TemporaryDirectory() as temp:
-                folder = Path(temp)
+                folder = Path(temp).resolve()
                 output = folder / 'build'
                 result = subprocess.run([sys.executable, '-c', OPT_IN, 'build', str(fixture),
                                          '--target', 'native', '--threads', '2', '-o', str(output), *extra],
@@ -196,7 +196,7 @@ class TaskFileLoweringTests(unittest.TestCase):
         for name in ('interpreter', 'native', 'wasm', 'direct-wasm'):
             with self.subTest(backend=name), tempfile.TemporaryDirectory() as temp:
                 expected = WINDOWS_EXPECTED if sys.platform == 'win32' and name == 'native' else EXPECTED
-                folder = Path(temp)
+                folder = Path(temp).resolve()
                 fixture = FIXTURE
                 if sys.platform == 'win32' and name == 'interpreter':
                     fixture = folder / 'read-pairs.crk'

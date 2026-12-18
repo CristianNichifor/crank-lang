@@ -130,3 +130,8 @@ test "adversarial repetitions" {
     assert(regex.full_match(ref pattern, input))
     assert(regex.is_match(ref pattern, input))
 }
+
+fn main() -> regex.Error!void {
+    assert(try full("ab+c", "abbc"))
+    assert(!try matches("ab+c", "ac"))
+}
