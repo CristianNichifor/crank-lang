@@ -83,6 +83,13 @@ def _file_key(path, status):
             status.st_mtime_ns, status.st_ctime_ns)
 
 
+def _handle_key(path, stream):
+    try:
+        return _file_key(path, os.fstat(stream.fileno()))
+    except OSError:
+        return None
+
+
 def _strict_rehash(verify_executable_hash):
     return bool(verify_executable_hash) or os.environ.get(STRICT_REHASH_ENV) == "1"
 
@@ -97,6 +104,10 @@ def _executable_sha256(executable, *, strict=False):
     least one key field; ctime cannot be set through utime. Any key difference,
     a stat failure, or metadata changing while the file is read forces a full
     rehash, and a key that was not observed stably is never reused.
+
+    Every observation is an fstat of the one open handle: on Windows os.stat by
+    path and os.fstat fill st_ctime differently (creation time against change
+    time), so mixing the two never yields an equal key there.
     """
     global _EXECUTABLE_DIGEST
     if strict:
@@ -104,19 +115,15 @@ def _executable_sha256(executable, *, strict=False):
             return file_digest(stream, 'sha256').hexdigest()
     path = str(executable)
     started = time_ns()
-    try:
-        key = _file_key(path, os.stat(executable))
-    except OSError:
-        key = None
-    cached = _EXECUTABLE_DIGEST
-    if key is not None and cached is not None and cached[0] == key:
-        return cached[1]
-    _EXECUTABLE_DIGEST = None
     with executable.open('rb') as stream:
-        before = _file_key(path, os.fstat(stream.fileno()))
+        key = _handle_key(path, stream)
+        cached = _EXECUTABLE_DIGEST
+        if key is not None and cached is not None and cached[0] == key:
+            return cached[1]
+        _EXECUTABLE_DIGEST = None
         digest = file_digest(stream, 'sha256').hexdigest()
-        after = _file_key(path, os.fstat(stream.fileno()))
-    if (key is not None and key == before == after
+        after = _handle_key(path, stream)
+    if (key is not None and key == after
             and max(key[4], key[5]) + _SETTLED_NS <= started):
         _EXECUTABLE_DIGEST = (key, digest)
     return digest

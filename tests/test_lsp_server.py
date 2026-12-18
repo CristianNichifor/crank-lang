@@ -1,3 +1,6 @@
+import io
+import json
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -7,7 +10,62 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from tools.bench.benchmark_lsp import BROKEN, CLEAN, Client, copy_workload
-from crank_lang.tooling.lsp_server import LineIndex, Server, uri_from_path
+from crank_lang.tooling.lsp_server import LineIndex, Server, path_from_uri, uri_from_path
+
+
+class ProtocolTests(unittest.TestCase):
+    def test_file_uri_round_trip(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = (Path(directory) / "space # % \u00e6.crk").resolve()
+            path.touch()
+            uri = uri_from_path(path)
+            self.assertEqual(Path(path_from_uri(uri)), path)
+            self.assertEqual(uri_from_path(path_from_uri(uri)), uri)
+            if sys.platform == "win32" and path.drive.endswith(":"):
+                encoded_drive = uri.replace(path.drive + "/", path.drive[:-1] + "%3A/", 1)
+                self.assertEqual(Path(path_from_uri(encoded_drive)), path)
+            elif sys.platform != "win32":
+                # Double leading slashes are valid POSIX paths, not a URI authority.
+                double_slash_uri = uri.replace("file:///", "file:////", 1)
+                self.assertEqual(Path(path_from_uri(double_slash_uri)), path)
+
+    def test_stdio_preserves_binary_framing(self):
+        messages = [
+            {"id": 1, "method": "initialize", "params": {"capabilities": {}, "clientInfo": {"name": "Cr\u00e4nk"}}},
+            {"id": 2, "method": "shutdown", "params": None},
+            {"method": "exit", "params": None},
+        ]
+        frames = []
+        for message in messages:
+            body = json.dumps({"jsonrpc": "2.0", **message}, ensure_ascii=False).encode("utf-8")
+            frames.append(b"Content-Length: %d\r\n\r\n" % len(body) + body)
+        result = subprocess.run([sys.executable, str(ROOT / "crank"), "lsp"], input=b"".join(frames),
+                                capture_output=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        output = io.BytesIO(result.stdout)
+        replies = []
+        for _ in range(2):
+            header = output.readline()
+            self.assertRegex(header, rb"^Content-Length: [0-9]+\r\n$")
+            self.assertEqual(output.readline(), b"\r\n")
+            length = int(header.split(b":")[1])
+            body = output.read(length)
+            self.assertEqual(len(body), length)
+            replies.append(json.loads(body))
+        self.assertEqual(output.read(), b"")
+        self.assertEqual([reply["id"] for reply in replies], [1, 2])
+        self.assertTrue(replies[0]["result"]["capabilities"]["definitionProvider"])
+        self.assertIsNone(replies[1]["result"])
+
+    def test_client_times_out_waiting_for_diagnostics(self):
+        client = Client()
+        self.addCleanup(client.stop)
+        client.request("initialize", {"capabilities": {}})
+        client.timeout = 0.1
+        uri = "file:///no-diagnostics-requested.crk"
+        with self.assertRaisesRegex(TimeoutError, "diagnostics for " + uri):
+            client.diagnostics_for(uri)
+        self.assertIsNone(client.process.poll())
 
 
 class LanguageServerTests(unittest.TestCase):
@@ -19,12 +77,10 @@ class LanguageServerTests(unittest.TestCase):
         self.client = Client()
 
     def tearDown(self):
-        if self.client.process.poll() is None:
-            self.client.process.kill()
-            self.client.process.wait()
-        self.client.process.stdin.close()
-        self.client.process.stdout.close()
-        self.directory.cleanup()
+        try:
+            self.client.stop()
+        finally:
+            self.directory.cleanup()
 
     def open(self, text):
         reply = self.client.request("initialize", {"processId": None, "capabilities": {}})

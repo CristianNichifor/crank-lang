@@ -2,7 +2,11 @@
 
 Status: cross-check of the six phase designs against
 `docs/PRINCIPLES.md` (branch `docs/principles`) and [ROADMAP.md](../../ROADMAP.md), 2026-12-10.
-Design only. The designs live on their own branches until merged:
+Design only. The designs live on their own branches until merged. The numbered
+roadmap references below record the 2026-12-10 plan. For current scheduling,
+see the [revised phase order](../../ROADMAP.md#phases-ahead) (2026-12-18):
+feature work and portability precede dedicated performance optimization, which
+precedes self-hosting.
 
 | Id | Design | Branch | ROADMAP phase |
 | --- | --- | --- | --- |
@@ -69,8 +73,9 @@ Blocking facts behind the arrows:
 - **D4 is last** of the language designs: it needs X1, a `Host`-minted
   `Spawn` (section 4, item 3) and thread-safe runtime variants, and it adds
   rows to its type table for every D2 and D3 type (item 6).
-- **ROADMAP entry criterion.** Phase 2 starts after the performance
-  close-out, and D3.1 changes `main` and `IO`: the owner opens it (D3-6).
+- **Original ROADMAP entry criterion (superseded).** Phase 2 was to start
+  after the performance close-out. The current roadmap places performance
+  after phase E; D3.1 changes `main` and `IO` (D3-6).
 
 ### First wave (can start now, in parallel worktrees)
 
@@ -370,7 +375,7 @@ the decision. Each names the principle (P1-P8) that decides it.
 | D3-3 | Windows, seek, memory-mapped files | Out of scope; record as not designed (P8) |
 | D3-4 | WASI version | WASI 0.2 is the interface; preview 1 imports are an interim lowering removed at D5.8 (P7) |
 | D3-5 | `print` stays capability-free | Accept as a diagnostic channel only, as HOST-ABI.md states; freestanding keeps rejecting it (recorded exception to P5) |
-| D3-6 | Start D3.1 before the performance close-out ends | After the performance close-out, as ROADMAP says |
+| D3-6 | Start D3.1 before the performance close-out ends | Original decision: after the performance close-out. Superseded by the 2026-12-18 roadmap order |
 
 **D4 concurrency** (decided on the superseded design; the new D4 on
 `docs/concurrency-design`, section 10, keeps D4-1 to D4-6 in substance and
