@@ -5,13 +5,13 @@ import json
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
 
 from crank_lang.backends.direct_wasm.wasm_binary import (Module, OP, BLOCK_VOID, call, const, global_get, global_set, local_get,
                          local_set, memory_copy, memory_fill, memory_op, uleb)
-from crank_lang.backends.direct_wasm.wasm_simd import decode as decode_simd
 from tools.profiling import wasm_instruction_profile as profile
 from test_borrowing_workload import SOURCE, expected_digest
 
@@ -55,6 +55,39 @@ class OpWeightTests(unittest.TestCase):
 
 
 class SimdDecodingTests(unittest.TestCase):
+    def test_candidate_profiler_imports_with_an_older_compiler(self):
+        # bench_changed measures both arms with the candidate profiler, but the
+        # measured tree's compiler package is already imported at that point.
+        # Model a base tree whose binary helpers exist but SIMD support does not.
+        root = Path(__file__).resolve().parents[1]
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            for name in ('crank_lang/__init__.py', 'crank_lang/backends/__init__.py',
+                         'crank_lang/backends/direct_wasm/__init__.py',
+                         'crank_lang/backends/direct_wasm/wasm_binary.py'):
+                destination = base / name
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(root / name, destination)
+            script = """
+import importlib.util, sys
+sys.path.insert(0, sys.argv[1])
+from crank_lang.backends.direct_wasm import wasm_binary
+spec = importlib.util.spec_from_file_location('gate_profile', sys.argv[2])
+gate = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(gate)
+assert gate.uleb is wasm_binary.uleb
+assert gate._instruction(gate.Reader(b'\\x41\\x01'), 0) == ('const', 0x41, None)
+try:
+    gate._instruction(gate.Reader(b'\\xfd\\x11'), 0)
+except ValueError as error:
+    assert 'Unpriced SIMD instruction' in str(error)
+else:
+    raise AssertionError('unpriced SIMD instruction was counted')
+"""
+            done = subprocess.run([sys.executable, '-I', '-c', script, str(base), profile.__file__],
+                                  capture_output=True, text=True, timeout=30)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+
     def test_instruction_boundaries(self):
         # The decoder consumes the entire subopcode and every immediate, so
         # the following scalar opcode is read without losing synchronization.
@@ -80,11 +113,11 @@ class SimdDecodingTests(unittest.TestCase):
             with self.subTest(opcode=hex(opcode)):
                 instruction = uleb(opcode) + immediate
                 reader = profile.Reader(instruction + b'\x41\x01')
-                self.assertEqual(decode_simd(reader), opcode)
+                self.assertEqual(profile.decode_simd(reader), opcode)
                 self.assertEqual(reader.position, len(instruction))
                 self.assertEqual(profile._instruction(reader, 0), ('const', 0x41, None))
         # A padded but width-valid u32 LEB is also legal.
-        self.assertEqual(decode_simd(profile.Reader(b'\x91\x00')), 0x11)
+        self.assertEqual(profile.decode_simd(profile.Reader(b'\x91\x00')), 0x11)
 
     def test_malformed_and_unsupported_instructions(self):
         cases = (
@@ -111,7 +144,7 @@ class SimdDecodingTests(unittest.TestCase):
         for binary, error in cases:
             with self.subTest(binary=binary.hex()):
                 with self.assertRaisesRegex(ValueError, error):
-                    decode_simd(profile.Reader(binary))
+                    profile.decode_simd(profile.Reader(binary))
 
     @unittest.skipUnless(NODE, 'Node is not installed')
     def test_standard_opcode_coverage_matches_the_engine(self):
@@ -137,7 +170,7 @@ class SimdDecodingTests(unittest.TestCase):
             binaries.append(base64.b64encode(module.encode()).decode('ascii'))
             reader = profile.Reader(instruction)
             try:
-                decoded.append(decode_simd(reader) == opcode and reader.position == len(instruction))
+                decoded.append(profile.decode_simd(reader) == opcode and reader.position == len(instruction))
             except ValueError:
                 decoded.append(False)
         done = subprocess.run([NODE, '-e', '''
