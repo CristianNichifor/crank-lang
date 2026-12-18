@@ -24,6 +24,10 @@ class ProtocolTests(unittest.TestCase):
             if sys.platform == "win32" and path.drive.endswith(":"):
                 encoded_drive = uri.replace(path.drive + "/", path.drive[:-1] + "%3A/", 1)
                 self.assertEqual(Path(path_from_uri(encoded_drive)), path)
+            elif sys.platform != "win32":
+                # Double leading slashes are valid POSIX paths, not a URI authority.
+                double_slash_uri = uri.replace("file:///", "file:////", 1)
+                self.assertEqual(Path(path_from_uri(double_slash_uri)), path)
 
     def test_stdio_preserves_binary_framing(self):
         messages = [

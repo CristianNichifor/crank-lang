@@ -31,7 +31,7 @@ import os
 from pathlib import Path
 import re
 import sys
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 from urllib.request import url2pathname
 
 from crank_lang.frontend.frontend import Fault
@@ -64,7 +64,10 @@ def path_from_uri(uri):
         else:
             # Some editors percent-encode the colon of the drive letter.
             path = re.sub(r"^/([A-Za-z])%3[aA](?=/|$)", r"/\1:", path)
-    return str(Path(url2pathname(path)).resolve())
+        path = url2pathname(path)
+    else:
+        path = unquote(path)
+    return str(Path(path).resolve())
 
 
 def uri_from_path(path):
