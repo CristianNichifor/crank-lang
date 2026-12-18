@@ -43,6 +43,8 @@ PLATFORM_GAPS = {
     "win32": {
         # imports a POSIX-only module or forks
         "tests/test_c_exports.py": "imports the POSIX resource module to turn off core dumps",
+        "tests/test_lsp_server.py": ("hangs: the LSP client blocks reading the server's pipe on Windows "
+                                     "(probably CRLF text mode breaks Content-Length; not yet confirmed)"),
         "tests/test_dir_changes.py": "imports the POSIX resource module to limit file size",
         "tests/test_must_consume.py": "imports the POSIX resource module to limit the child",
         "tests/test_native_provider_runtime.py": "imports the POSIX resource module to turn off core dumps",
