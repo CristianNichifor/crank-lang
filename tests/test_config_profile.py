@@ -111,6 +111,21 @@ class ConfigProfileTests(unittest.TestCase):
 
 
 class ConfigNativeAnchorTests(unittest.TestCase):
+    def test_native_profile_preserves_the_program_startup(self):
+        for watch in (False, True):
+            with self.subTest(watch=watch):
+                emitter = profile_config_native.CBackend(profile_config_native.checked(profile_config_native.PROGRAM))
+                emitter.watch_stack = watch
+                source, _ = emitter.generate()
+                startup = ("UNI_WATCH_MAIN(0); " if watch else "") + "\n#ifdef _WIN32\n    uni_binary_stdio();\n#endif\n"
+                variants = profile_config_native.derive_sources(emitter, source)
+                for mode in ('counters', 'phases'):
+                    wrapper = "int main(void) { " + startup + "int status = uni_run(); config_profile_report(); return status; }"
+                    self.assertEqual(variants[mode].count(wrapper), 1)
+                malformed = source.replace("    uni_binary_stdio();\n", "    uni_binary_stdio( );\n", 1)
+                with self.assertRaisesRegex(ValueError, 'native main wrapper: expected 1 generated C anchors, found 0'):
+                    profile_config_native.derive_sources(emitter, malformed)
+
     def test_native_profile_requires_exact_readonly_prior_entry_anchor(self):
         emitter = profile_config_native.CBackend(profile_config_native.checked(profile_config_native.PROGRAM))
         source, _ = emitter.generate()

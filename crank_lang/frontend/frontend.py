@@ -2309,6 +2309,8 @@ class Binding:
     loop_index: bool = False
     # The start of a range loop over two literals, which counts in usize for want of a type.
     literal_start: object = None
+    # A local bound with let x = mut to a mut-result call.
+    writable_result: bool = False
 
 # The hint of E316, the string error of !T and fail "text".
 NAME_THE_ERROR = "Declare the errors with error Error { ... } and write Error!T, or use an enum of the library such as mem.Error."
@@ -2402,8 +2404,6 @@ class Checker(ViewTypes):
         self._source_body_reuse = _source_body_reuse
         self._owned_generic_data = _owned_generic_data
         self.functions, self.records, self.contexts = {}, {}, {}
-        # Locals bound with let x = mut to a mut-result call, by id of their Binding.
-        self.writable_results = set()
         self.native_providers = {}
         # Cell element types already reported as E760 where a type was written.
         self.reported_cell_elements = set()
@@ -3727,7 +3727,7 @@ class Checker(ViewTypes):
         """A value written through: the result of a mut-result call, or a local bound with let x = mut to one."""
         if node.kind == "name":
             binding = next((scope[node.value] for scope in reversed(self.scopes) if node.value in scope), None)
-            return binding is not None and id(binding) in self.writable_results
+            return binding is not None and binding.writable_result
         return self.mut_result_call(node)
     def writes_through_result(self, n):
         place = n
@@ -3841,15 +3841,13 @@ class Checker(ViewTypes):
                     # let x = mut f(...) catch { ... }: the result held for the handler; x takes its value.
                     if n.value in self.scopes[-1]: self.fail("E104", f"Duplicate local binding {n.value}", n)
                     n.children[0] = init
-                    held = self.scopes[-1][n.value] = Binding(ty, False)
-                    self.writable_results.add(id(held))
+                    self.scopes[-1][n.value] = Binding(ty, False, writable_result=True)
                     n.attrs.update({"resolved": ty, "writable_result": True})
                     return
                 if ty.name != "ref": self.fail("E151", "Handle the error of a mut result with try or catch first", init)
                 if n.value in self.scopes[-1]: self.fail("E104", f"Duplicate local binding {n.value}", n)
                 n.children[0] = init
-                bound = self.scopes[-1][n.value] = Binding(ty, False)
-                self.writable_results.add(id(bound))
+                bound = self.scopes[-1][n.value] = Binding(ty, False, writable_result=True)
                 n.attrs.update({"resolved": ty, "mut_result": True, "writable_result": True})
                 if self.index_sink is not None: self.index_declaration(n.value, bound, n)
                 return
@@ -3879,7 +3877,7 @@ class Checker(ViewTypes):
             if want.name == "ref" and (n.attrs.get("writable_take") or init.kind == "enum_take" and init.attrs.get("tag") == "value"
                                        and self.writable_result(init.children[0])):
                 # The value of a mut result whose catch handler leaves: written through like let x = mut try.
-                self.writable_results.add(id(bound))
+                bound.writable_result = True
                 n.attrs.update({"mut_result": True, "writable_take": True})
         elif n.kind == "destructure":
             self.check_destructure(n)
@@ -4156,7 +4154,7 @@ class Checker(ViewTypes):
 
     def expr(self, n, projection_base=False, readonly_slice=False):
         ty = self._expr(n)
-        if ty.name == "ref" and n.kind == "name" and self.writable_results and self.writable_result(n):
+        if ty.name == "ref" and n.kind == "name" and self.writable_result(n):
             # A local bound with let x = mut to a mut result names the stored place.
             ty = self.read_through(n, ty, owning=True)
             n.attrs.update({"alias_mut": True, "mut_through": True})

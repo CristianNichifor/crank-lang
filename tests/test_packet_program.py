@@ -7,6 +7,7 @@ import tempfile
 import unittest
 
 from crank_lang.backends.c.backend import build as build_clang
+from crank_lang.backends.c.native_build import host_target
 from tools.checks.conformance import checked
 from crank_lang.backends.direct_wasm.direct_wasm import build as build_direct
 
@@ -71,8 +72,8 @@ class PacketProgramTests(unittest.TestCase):
     @unittest.skipUnless(shutil.which('clang'), 'Clang required for native Uni')
     def test_native(self):
         folder = self.folder / 'native'
-        build_clang(self.ir, folder, target='native', optimize=True)
-        self.compare([folder / 'program'])
+        build_clang(self.ir, folder, target='native', optimize=True, native_artifact='exe')
+        self.compare([folder / host_target().program_name])
 
     @unittest.skipUnless(shutil.which('clang') and shutil.which('node'), 'Clang and Node required')
     def test_clang_wasm(self):
@@ -90,18 +91,22 @@ class PacketProgramTests(unittest.TestCase):
         if not shutil.which(compiler):
             self.skipTest(f'{compiler} required for standalone port')
         subprocess.run([compiler, *args], check=True, timeout=90)
-        self.compare([self.folder / compiler])
+        self.compare([self.port_path(compiler)])
+
+    def port_path(self, name):
+        return self.folder / (name + ('.exe' if sys.platform == 'win32' else ''))
 
     def test_c(self):
-        self.check_port('cc', ['-std=c11', '-O3', '-Wall', '-Wextra', '-Werror',
-                               PORTS / 'main.c', '-o', self.folder / 'cc'])
+        compiler = 'clang' if sys.platform == 'win32' else 'cc'
+        self.check_port(compiler, ['-std=c11', '-O3', '-Wall', '-Wextra', '-Werror',
+                                   *host_target().link_options(), PORTS / 'main.c', '-o', self.port_path(compiler)])
 
     def test_rust(self):
-        self.check_port('rustc', ['-O', PORTS / 'main.rs', '-o', self.folder / 'rustc'])
+        self.check_port('rustc', ['-O', PORTS / 'main.rs', '-o', self.port_path('rustc')])
 
     def test_go(self):
-        self.check_port('go', ['build', '-o', self.folder / 'go', PORTS / 'main.go'])
+        self.check_port('go', ['build', '-o', self.port_path('go'), PORTS / 'main.go'])
 
     def test_zig(self):
         self.check_port('zig', ['build-exe', PORTS / 'main.zig', '-O', 'ReleaseSafe',
-                                f'-femit-bin={self.folder / "zig"}'])
+                                f'-femit-bin={self.port_path("zig")}'])

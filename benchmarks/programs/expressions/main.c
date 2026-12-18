@@ -2,6 +2,10 @@
 #include <stdint.h>
 #include <inttypes.h>
 #include <stdio.h>
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#endif
 
 enum { INPUT_LIMIT = 1024 * 1024, DEPTH_LIMIT = 32 };
 typedef struct { const uint8_t *data; size_t len, pos; } Parser;
@@ -85,6 +89,10 @@ static bool evaluate(Parser *p, int32_t *count, int32_t *sum) {
 }
 
 int main(void) {
+#ifdef _WIN32
+    (void)_setmode(_fileno(stdin), _O_BINARY);
+    (void)_setmode(_fileno(stdout), _O_BINARY);
+#endif
     static uint8_t data[INPUT_LIMIT + 1];
     size_t len = fread(data, 1, sizeof(data), stdin);
     Parser parser = {data, len, 0};
