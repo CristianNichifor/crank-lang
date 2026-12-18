@@ -155,6 +155,21 @@ gaps on Windows:
   `runtime/c/c_process_runtime.h`), the stack watch (Linux only) or the
   native thread pool (pthreads, off by default).
 
+Known gaps on macOS, grouped by cause (reasons marked "not yet traced" or
+"possible bug" still need a look):
+
+- The native back end links for Linux ELF: foreign objects, `--link-library c`
+  (looks for `libc.so`), `ld.lld` LTO, `clang -shared -nostdlib` and
+  Mach-O symbol names all differ, and `bindgen` knows integer sizes only for
+  64-bit Linux.
+- Native executables differ between two builds, and native compile-job counts
+  differ by one (not yet traced).
+- Programs built with Homebrew Clang for Wasm get no file access from the host
+  (possible bug).
+- Linux-only host tools: peak RSS in KiB, `linux/perf_event.h`,
+  `os.sched_getaffinity`, GNU `sha256sum`, `gcc` (Apple Clang on macOS),
+  `go` and `zig`.
+
 Remove an entry in the same change that makes it pass.
 
 ## Local checks
