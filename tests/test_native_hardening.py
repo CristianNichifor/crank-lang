@@ -70,6 +70,45 @@ class NativeTargetTests(unittest.TestCase):
         self.assertEqual([t.math_library() for t in (ELF, MACHO, COFF)], [["-lm"], ["-lm"], []])
         self.assertEqual([t.system_linker for t in (ELF, MACHO, COFF)], ["ld", "ld", "lld-link"])
 
+    def test_allocation_profile_uses_target_program_name(self):
+        from crank_lang.backends.c import backend
+        from crank_lang.tooling import alloc_profile
+        from crank_lang.frontend import modules
+        with tempfile.TemporaryDirectory() as folder:
+            for target, expected in ((ELF, "program"), (MACHO, "program"), (COFF, "program.exe")):
+                with self.subTest(target=target.format), \
+                        mock.patch.object(native_build, "host_target", return_value=target), \
+                        mock.patch.object(modules, "compile_path", return_value=(None, None, [], {})), \
+                        mock.patch.object(backend, "build"):
+                    program = alloc_profile.build_native(Path(folder) / "main.crk", folder)
+                    self.assertEqual(program, Path(folder) / expected)
+
+    def test_differential_runner_uses_target_program_name(self):
+        from crank_lang.backends.c import backend
+        from crank_lang.backends.direct_wasm import direct_wasm
+        from tools.checks import conformance, fuzz_differential as fuzz
+        outcome = {"status": "exit:0", "output": b""}
+        wasm_output = b'[{"status": "exit:0", "output": ""}, {"status": "exit:0", "output": ""}]'
+        with tempfile.TemporaryDirectory() as folder:
+            for target, expected in ((ELF, "program"), (MACHO, "program"), (COFF, "program.exe")):
+                for release, build_mode in ((False, "debug"), (True, "release")):
+                    with self.subTest(target=target.format, release=release), \
+                            mock.patch.object(native_build, "host_target", return_value=target), \
+                            mock.patch.object(conformance, "checked") as checked, \
+                            mock.patch.object(fuzz, "interpret", return_value=outcome), \
+                            mock.patch.object(backend, "build") as build, \
+                            mock.patch.object(direct_wasm, "build"), \
+                            mock.patch.object(fuzz.subprocess, "run", side_effect=[
+                                subprocess.CompletedProcess([], 0, stdout=b""),
+                                subprocess.CompletedProcess([], 0, stdout=wasm_output),
+                            ]) as run:
+                        results = fuzz.execute("fn main() {}", folder, release=release)
+                        output = Path(folder) / build_mode
+                        build.assert_called_once_with(checked.return_value, output, optimize=release)
+                        self.assertEqual(run.call_args_list[0].args[0], [output / expected])
+                        self.assertEqual(set(results), {"interpreter", "native", "clang-wasm", "direct-wasm"})
+                        self.assertIsNone(fuzz.divergence(results))
+
     def test_thread_options_per_format(self):
         self.assertEqual(ELF.thread_options(4), ["-DUNI_THREADS=4", "-pthread"])
         self.assertEqual(MACHO.thread_options(4), ["-DUNI_THREADS=4", "-pthread"])
@@ -158,6 +197,16 @@ class NativeProgramTests(unittest.TestCase):
             result = subprocess.run([output / program_name], capture_output=True, text=True, timeout=10)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(result.stdout.splitlines(), ["fan 4359862068", "failing -1", "many 80630561998"])
+
+    def test_allocation_profile_runs_native_program(self):
+        from crank_lang.tooling import alloc_profile
+        source = ROOT / "tests/fixtures/alloc-profile.crk"
+        with tempfile.TemporaryDirectory() as folder:
+            report = alloc_profile.profile_native(source, folder)
+            self.assertTrue((Path(folder) / native_build.host_target().program_name).is_file())
+            self.assertEqual(report["totals"], {"allocations": 3, "bytes_allocated": 58, "frees": 3,
+                                                "reallocs": None, "peak_live_bytes": 58,
+                                                "live_allocations_at_exit": 0})
 
     def test_program_streams_preserve_bytes(self):
         source = ROOT / "tests/fixtures/host-streams.crk"

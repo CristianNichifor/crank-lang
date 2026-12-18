@@ -165,13 +165,14 @@ def profile_interpreter(path, steps=50_000_000, input_reader=None):
 def build_native(path, folder):
     """Build PATH with the allocation hook compiled in; return the program."""
     from crank_lang.backends.c import backend
+    from crank_lang.backends.c.native_build import host_target
     from crank_lang.frontend.modules import compile_path
     _, checker, diagnostics, _ = compile_path(Path(path))
     if diagnostics: raise ValueError(diagnostics[0].render(Path(path).read_text(), str(path)))
     previous, backend.NATIVE_ALLOC_PROFILE = backend.NATIVE_ALLOC_PROFILE, True
     try: backend.build(checker, folder, target="native")
     finally: backend.NATIVE_ALLOC_PROFILE = previous
-    return Path(folder) / "program"
+    return Path(folder) / host_target().program_name
 
 
 def profile_native(path, folder, data=b"", timeout=300):

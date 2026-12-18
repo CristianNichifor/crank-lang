@@ -632,14 +632,26 @@ UNI_RUNTIME_STORAGE uni_u64 uni_alloc_profile_counts[2][3] UNI_RUNTIME_INIT(= {{
 UNI_RUNTIME_STORAGE uni_u64 uni_alloc_profile_live UNI_RUNTIME_INIT(= 0);
 UNI_RUNTIME_STORAGE uni_u64 uni_alloc_profile_peak UNI_RUNTIME_INIT(= 0);
 static __attribute__((unused)) void uni_alloc_profile_dump(void) {
+#ifdef _WIN32
+    /* Use the wide CRT throughout so the profiler can write to a Unicode temp directory. */
+    wchar_t *path=NULL;
+    FILE *f=stderr;
+    if (_wdupenv_s(&path,NULL,L"UNI_ALLOC_PROFILE_OUT")) return;
+    if (path) {
+        int failed=_wfopen_s(&f,path,L"w");
+        free(path);
+        if (failed) return;
+    }
+#else
     const char *path=getenv("UNI_ALLOC_PROFILE_OUT");
     FILE *f=path ? fopen(path,"w") : stderr;
     if (!f) return;
+#endif
     fprintf(f,"uni-alloc-profile 1 %llu %llu %llu %llu %llu %llu %llu %llu\n",
         (unsigned long long)uni_alloc_profile_counts[0][0],(unsigned long long)uni_alloc_profile_counts[0][1],(unsigned long long)uni_alloc_profile_counts[0][2],
         (unsigned long long)uni_alloc_profile_counts[1][0],(unsigned long long)uni_alloc_profile_counts[1][1],(unsigned long long)uni_alloc_profile_counts[1][2],
         (unsigned long long)uni_alloc_profile_peak,(unsigned long long)uni_alloc_profile_live);
-    if (path) fclose(f);
+    if (f!=stderr) fclose(f);
 }
 /* A threaded build serialises the profile with a spin lock: the peak needs
    the live total and the maximum updated together. */

@@ -632,6 +632,7 @@ def interpret(typed):
 def execute(source, workdir, release=False):
     """Return {backend: {'status', 'output'}} for the four executions of source."""
     from crank_lang.backends.c.backend import build
+    from crank_lang.backends.c.native_build import host_target
     from tools.checks.conformance import checked
     from crank_lang.backends.direct_wasm.direct_wasm import build as build_direct
     workdir = Path(workdir)
@@ -643,7 +644,7 @@ def execute(source, workdir, release=False):
     clang = workdir / ('release' if release else 'debug')
     build(typed, clang, optimize=release)
     build_direct(typed, workdir / 'direct')
-    native = subprocess.run([clang / 'program'], capture_output=True, timeout=30)
+    native = subprocess.run([clang / host_target().program_name], capture_output=True, timeout=30)
     results['native'] = {'status': 'trap' if native.returncode < 0 else f'exit:{native.returncode}',
                          'output': native.stdout}
     runner = workdir / 'runner.mjs'
