@@ -1,0 +1,229 @@
+module core.json
+
+import "core:utf8"
+
+pub error Error {
+    include utf8.Error,
+    InvalidSyntax = "invalid JSON syntax",
+    NestingLimit = "JSON nesting limit exceeded",
+    NoRoom = "JSON output buffer full",
+}
+
+pub enum Kind { Null, Boolean, Number, String, Array, Object }
+impl Equal for Kind from fields
+
+// A complete JSON value, with its spelling borrowed from the input.
+pub type Value { kind: Kind, raw: []u8 }
+
+fn whitespace(byte: u8) -> bool { return byte == 32 or byte == 9 or byte == 10 or byte == 13 }
+
+fn skip(data: []u8, from: usize) -> usize {
+    mut at = from
+    while at < data.len and whitespace(data[at]) { at += 1 }
+    return at
+}
+
+fn digit(byte: u8) -> bool { return byte >= '0' and byte <= '9' }
+
+fn hex(byte: u8) -> bool {
+    return digit(byte) or (byte >= 'a' and byte <= 'f') or (byte >= 'A' and byte <= 'F')
+}
+
+fn at_byte(data: []u8, at: usize, byte: u8) -> bool { return at < data.len and data[at] == byte }
+
+fn expect(data: []u8, at: usize, byte: u8) -> Error!usize {
+    if !at_byte(data, at, byte) { fail Error.InvalidSyntax }
+    return at + 1
+}
+
+fn literal(data: []u8, at: usize, text: []u8) -> Error!usize {
+    if text.len > data.len - at or data[at..at + text.len] != text { fail Error.InvalidSyntax }
+    return at + text.len
+}
+
+// The input has already been checked for well-formed UTF-8. Escapes are
+// scanned as syntax, preserving even escaped surrogate code units.
+fn string_end(data: []u8, start: usize) -> Error!usize {
+    mut at = try expect(data, start, '"')
+    while at < data.len {
+        let byte = data[at]
+        at += 1
+        if byte == '"' { return at }
+        if byte < 32 { fail Error.InvalidSyntax }
+        if byte == 92 {
+            if at >= data.len { fail Error.InvalidSyntax }
+            let escaped = data[at]
+            at += 1
+            if escaped == 'u' {
+                if data.len - at < 4 { fail Error.InvalidSyntax }
+                for i in 0..4 {
+                    if !hex(data[at + i]) { fail Error.InvalidSyntax }
+                }
+                at += 4
+            } else if escaped != '"' and escaped != 92 and escaped != '/' and escaped != 'b' and escaped != 'f'
+            and escaped != 'n' and escaped != 'r' and escaped != 't' {
+                fail Error.InvalidSyntax
+            }
+        }
+    }
+    fail Error.InvalidSyntax
+}
+
+fn digits_end(data: []u8, start: usize) -> Error!usize {
+    mut at = start
+    while at < data.len and digit(data[at]) { at += 1 }
+    if at == start { fail Error.InvalidSyntax }
+    return at
+}
+
+fn number_end(data: []u8, start: usize) -> Error!usize {
+    mut at = start
+    if at_byte(data, at, '-') { at += 1 }
+    if at_byte(data, at, '0') { at += 1 }
+    else { at = try digits_end(data, at) }
+    if at_byte(data, at, '.') {
+        at = try digits_end(data, at + 1)
+    }
+    if at_byte(data, at, 'e') or at_byte(data, at, 'E') {
+        at += 1
+        if at_byte(data, at, '+') or at_byte(data, at, '-') { at += 1 }
+        at = try digits_end(data, at)
+    }
+    return at
+}
+
+fn classify(byte: u8) -> Error!Kind {
+    if byte == 'n' { return Kind.Null }
+    if byte == 't' or byte == 'f' { return Kind.Boolean }
+    if byte == '-' or digit(byte) { return Kind.Number }
+    if byte == '"' { return Kind.String }
+    if byte == '[' { return Kind.Array }
+    if byte == '{' { return Kind.Object }
+    fail Error.InvalidSyntax
+}
+
+fn member_start(data: []u8, at: usize) -> Error!usize {
+    let colon = skip(data, try string_end(data, at))
+    return skip(data, try expect(data, colon, ':'))
+}
+
+// Each occupied slot holds the close byte for one nonempty container.
+// This fixed stack keeps nesting checks independent of a backend's call stack.
+fn value_end(data: []u8, start: usize) -> Error!usize {
+    mut closes = [64]u8 { repeat 0 }
+    mut depth: usize = 0
+    mut at = start
+    while true {
+        if at >= data.len { fail Error.InvalidSyntax }
+        let byte = data[at]
+        if byte == '[' or byte == '{' {
+            if depth == closes.len { fail Error.NestingLimit }
+            mut close: u8 = ']'
+            if byte == '{' { close = '}' }
+            at = skip(data, at + 1)
+            if at_byte(data, at, close) {
+                at += 1
+            } else {
+                closes[depth] = close
+                depth += 1
+                if close == '}' { at = try member_start(data, at) }
+                continue
+            }
+        } else if byte == '"' {
+            at = try string_end(data, at)
+        } else if byte == '-' or digit(byte) {
+            at = try number_end(data, at)
+        } else if byte == 'n' {
+            at = try literal(data, at, "null")
+        } else if byte == 't' {
+            at = try literal(data, at, "true")
+        } else if byte == 'f' {
+            at = try literal(data, at, "false")
+        } else {
+            fail Error.InvalidSyntax
+        }
+        // One value is complete. Close as many containers as needed, or
+        // consume the separator and prepare the next member or element.
+        while depth > 0 {
+            at = skip(data, at)
+            let close = closes[depth - 1]
+            if at_byte(data, at, close) {
+                depth -= 1
+                at += 1
+                continue
+            }
+            at = skip(data, try expect(data, at, ','))
+            if close == '}' { at = try member_start(data, at) }
+            break
+        }
+        if depth == 0 { return at }
+    }
+    fail Error.InvalidSyntax
+}
+
+/// Validates one complete JSON value of at most 64 nested arrays or objects.
+/// The returned spelling excludes surrounding whitespace, allocates nothing,
+/// and retains its input's origin.
+///
+/// ```crk test
+/// import "core:json"
+///
+/// fn main() -> json.Error!void {
+///     let value = try json.parse("  [true, null, 2.5e3]  ")
+///     print(value.kind == json.Kind.Array, value.raw.len)
+/// }
+/// ```
+/// ```text
+/// true 19
+/// ```
+export fn parse(data: []u8) -> Error!Value {
+    try utf8.validate(data)
+    let start = skip(data, 0)
+    if start == data.len { fail Error.InvalidSyntax }
+    let kind = try classify(data[start])
+    let end = try value_end(data, start)
+    if skip(data, end) != data.len { fail Error.InvalidSyntax }
+    return Value { kind, raw: data[start..end] }
+}
+
+fn hex_digit(value: u8) -> u8 {
+    if value < 10 { return '0' + value }
+    return 'a' + value - 10
+}
+
+// Writes a JSON string including quotes. Validate and size before any store,
+// so errors leave the entire caller-provided output unchanged.
+export fn write_string(data: []u8, out: mut []u8) -> Error!usize {
+    try utf8.validate(data)
+    if out.len < 2 { fail Error.NoRoom }
+    mut needed: usize = 2
+    for byte in data {
+        mut width: usize = 1
+        if byte < 32 { width = 6 }
+        else if byte == '"' or byte == 92 { width = 2 }
+        if width > out.len - needed { fail Error.NoRoom }
+        needed += width
+    }
+    out[0] = '"'
+    mut at: usize = 1
+    for byte in data {
+        if byte < 32 {
+            out[at] = 92
+            out[at + 1] = 'u'
+            out[at + 2] = '0'
+            out[at + 3] = '0'
+            out[at + 4] = hex_digit(byte >> 4)
+            out[at + 5] = hex_digit(byte & 15)
+            at += 6
+        } else {
+            if byte == '"' or byte == 92 {
+                out[at] = 92
+                at += 1
+            }
+            out[at] = byte
+            at += 1
+        }
+    }
+    out[at] = '"'
+    return needed
+}

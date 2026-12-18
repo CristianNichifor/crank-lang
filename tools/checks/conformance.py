@@ -129,7 +129,7 @@ DIRECT_REQUIRED = {
     "tests/pass/text-str-bytes.crk",
     "tests/pass/selfhost-lexer.crk",
     "tests/pass/selfhost-parser.crk",
-    "tests/pass/config-parser.crk", "examples/config-report.crk",
+    "tests/pass/config-parser.crk", "examples/config-report.crk", "tests/pass/json.crk",
     "tests/pass/owning-buffer-pop-grow.crk",
     "tests/pass/owning-buffer-construction.crk",
     "tests/pass/owning-buffer-transfer.crk",

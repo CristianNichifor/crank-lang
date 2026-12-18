@@ -3181,6 +3181,30 @@ What `print` writes for a supported value parses back to that value. Importing
 the module costs the code of the parsed types only: programs that parse no
 float carry no float tables. Cases: `tests/pass/parse.crk`, `tests/test_parse.py`.
 
+## JSON library
+
+`core:json` validates complete UTF-8 JSON values without allocating.
+
+- `parse(data: []u8) -> json.Error!json.Value` returns the top-level `kind`
+  (`Null`, `Boolean`, `Number`, `String`, `Array`, `Object`) and `raw`, a
+  read-only view of the input excluding surrounding JSON whitespace (space,
+  tab, CR and LF). The entire value, including any nested values, is checked.
+- Strings accept UTF-8, the JSON escapes and four hexadecimal digits after
+  an escaped `u`. Escape sequences retain their spelling, including individual
+  escaped surrogate code units. Numbers accept optional minus, the JSON
+  integer grammar, fraction and exponent, preserving their spelling without
+  imposing a numeric range. Duplicate object keys are syntactically valid.
+- At most 64 arrays or objects may be open simultaneously, including empty
+  containers. A fixed stack holds their closing delimiters. Excess nesting
+  fails with `NestingLimit`, malformed grammar with `InvalidSyntax`, and
+  malformed UTF-8 with `InvalidUtf8`.
+- `write_string(data: []u8, out: mut []u8) -> json.Error!usize` writes the
+  quoted JSON representation of UTF-8 bytes and returns the number of bytes
+  written. It escapes quotes, backslashes and control bytes (as lowercase
+  hexadecimal `\u00xx` escapes). Invalid UTF-8 or insufficient space
+  (`NoRoom`) leaves the output unchanged, and success leaves bytes beyond the
+  returned count unchanged.
+
 ## Sorting library
 
 `core:sort` sorts `mut []T` in place in the order of `T: Ordered`, without
