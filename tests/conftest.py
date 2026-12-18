@@ -498,9 +498,6 @@ PLATFORM_GAPS = {
         "tests/test_test_runner.py::CompiledRunnerTests::test_filter_on_compiled_backends": "native stack overflow is a SIGSEGV without an R011 report on macOS",
         # cross-compiling to aarch64-linux-gnu needs Linux headers: 2 tests
         "tests/test_atomics.py::AArch64LoweringTest": "cross-compiling to aarch64-linux-gnu needs Linux headers",
-        # the helper calls GNU sha256sum; macOS has the BSD one: 2 tests
-        "tests/test_ci_reference_archive_cache.py::ReferenceArchiveCacheTests::test_invalid_cached_archive_is_redownloaded_and_reverified": "the helper calls GNU sha256sum; macOS has the BSD one",
-        "tests/test_ci_reference_archive_cache.py::ReferenceArchiveCacheTests::test_valid_cached_archive_is_rehashed_without_download": "the helper calls GNU sha256sum; macOS has the BSD one",
         # go and zig are not installed on the macOS runner: 2 tests
         "tests/test_config_benchmarks.py::ConfigBenchmarkTests": "go and zig are not installed on the macOS runner",
         # gcc on macOS is Apple clang: 2 tests

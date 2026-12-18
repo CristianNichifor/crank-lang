@@ -60,6 +60,28 @@ class ReferenceArchiveCacheTests(unittest.TestCase):
             self.assertEqual(archive.read_bytes(), fixture)
             self.assertEqual((root / "curl.log").read_text(), "called")
 
+    def test_cache_verification_without_gnu_sha256sum(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            # A backslash is a literal POSIX filename byte, not checksum-line escaping.
+            root = Path(temporary) / "cache path\\name"
+            root.mkdir()
+            fixture = b"binary archive\x00\xff\r\n"
+            archive = root / "cache/archive.tar"
+            archive.parent.mkdir()
+            archive.write_bytes(fixture)
+            bin_dir = root / "bin"
+            bin_dir.mkdir()
+            missing = bin_dir / "sha256sum"
+            missing.write_text("#!/bin/sh\nexit 127\n")
+            missing.chmod(0o755)
+            curl = bin_dir / "curl"
+            curl.write_text("#!/bin/sh\nexit 99\n")
+            curl.chmod(0o755)
+            result = self.run_fetch(root, hashlib.sha256(fixture).hexdigest())
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("SHA-256 verified reference archive cache", result.stderr)
+            self.assertEqual(archive.read_bytes(), fixture)
+
     def test_bad_download_fails_closed_and_is_not_cached(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

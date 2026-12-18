@@ -247,8 +247,7 @@ Known gaps on macOS, grouped by cause (reasons marked "not yet traced" or
 - Programs built with Homebrew Clang for Wasm get no file access from the host
   (possible bug).
 - Linux-only host tools: peak RSS in KiB, `linux/perf_event.h`,
-  `os.sched_getaffinity`, GNU `sha256sum`, `gcc` (Apple Clang on macOS),
-  `go` and `zig`.
+  `os.sched_getaffinity`, `gcc` (Apple Clang on macOS), `go` and `zig`.
 
 Remove an entry in the same change that makes it pass.
 
