@@ -2,9 +2,12 @@ name: platforms macOS
 # Builds and tests Crank on macOS, beside the Linux correctness jobs. One
 # workflow per system, so each run ends, and shows its logs, on its own. Not a
 # required check: docs/guides/ci.md lists what cannot run there yet.
+# GitHub's macOS runners are scarce, so jobs queued on pull requests never
+# started: macOS runs on pushes to dev, nightly and on demand, not on PRs.
 on:
   push: { branches: [dev] }
-  pull_request:
+  schedule:
+    - cron: '17 2 * * *'
   workflow_dispatch:
 permissions: { contents: read }
 concurrency:
@@ -12,11 +15,16 @@ concurrency:
   cancel-in-progress: true
 jobs:
   platform:
-    name: ${{ matrix.part }} (macos-latest)
+    name: ${{ matrix.part }}${{ matrix.part == 'units' && format(' {0}/4', matrix.shard) || '' }} (macos-latest)
     strategy:
       fail-fast: false
       matrix:
         part: [units, corpus]
+        shard: [0, 1, 2, 3]
+        exclude:
+          - { part: corpus, shard: 1 }
+          - { part: corpus, shard: 2 }
+          - { part: corpus, shard: 3 }
     runs-on: macos-latest
     timeout-minutes: 60
     defaults:
@@ -59,6 +67,8 @@ jobs:
       # -rs prints every skip with its reason; platform gaps are listed at the end.
       - name: Unit tests
         if: matrix.part == 'units'
+        env:
+          PLATFORM_UNIT_SHARD: ${{ matrix.shard }}/4
         run: |
           mkdir -p outputs/platform
           python -m pytest -n auto -q -rfEs -p no:cacheprovider --junitxml=outputs/platform/junit.xml tests
@@ -71,7 +81,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
-          name: platform-${{ matrix.part }}-macos-${{ github.run_id }}-${{ github.run_attempt }}
+          name: platform-${{ matrix.part }}-${{ matrix.shard }}-macos-${{ github.run_id }}-${{ github.run_attempt }}
           path: outputs/platform/
           if-no-files-found: warn
           retention-days: 14

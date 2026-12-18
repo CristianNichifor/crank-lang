@@ -181,9 +181,12 @@ Wasmtime 51.0.0 is installed using the two Linux wheel SHA-256 hashes in
 
 `.github/workflows/platforms-macos.yml` and `platforms-windows.yml` build
 and test Crank on the free GitHub-hosted `macos-latest` and `windows-latest`
-runners, on every pull request and push to `dev`. One workflow per OS, so
-each run ends and shows its logs on its own; two jobs each, well inside the
-free job limits (macOS allows five at once). Every job keeps its report
+runners. One workflow per OS, so each run ends and shows its logs on its
+own. Windows runs everything on every pull request and push to `dev`, its
+units in four shards. GitHub's macOS runners are scarce (jobs queued on
+pull requests never started), so macOS runs only on pushes to `dev`,
+nightly (02:17 UTC) and on manual dispatch: the corpus and four unit
+shards. A macOS-only failure therefore shows up after the merge. Every job keeps its report
 (`junit.xml` or `corpus.log` in `outputs/platform/`) as an artifact, also
 when it fails:
 
