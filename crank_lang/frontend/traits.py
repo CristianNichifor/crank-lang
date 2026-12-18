@@ -468,6 +468,46 @@ def implied(checker, traits):
     return out
 
 
+def _mentions_erased_type(ty, names):
+    """Whether a signature type depends on the erased Self or its associated types."""
+    if not isinstance(ty, Ty):
+        return False
+    return (ty.name.split(".", 1)[0] in names
+            or _mentions_erased_type(ty.elem, names)
+            or _mentions_erased_type(ty.size, names)
+            or any(_mentions_erased_type(arg, names) for arg in ty.args))
+
+
+def _object_safety_violations(checker, trait):
+    """Return (declaring trait, method, reason) for an ineligible borrowed view.
+
+    This is an analysis of resolved trait dispatch signatures, including all
+    supertraits. The first parameter of each dispatcher is the compiler's own
+    comptime Self, followed by the source parameters. Associated types used in
+    a signature are unresolved in a view named by the trait alone.
+    """
+    reachable = set(implied(checker, [trait]))
+    violations = []
+    for (owner, method), fn in checker.trait_dispatch.items():
+        if owner not in reachable or not method:
+            continue
+        params = fn.attrs["params"][1:]
+        if fn.attrs.get("trait_associated"):
+            reason = "associated function"
+        elif any(param.attrs["comptime"] for param in params):
+            reason = "comptime parameter"
+        elif not (params[0].attrs.get("readonly") or params[0].attrs["mutable"]):
+            reason = "receiver must be ref Self or mut Self"
+        else:
+            erased = {"Self", *fn.attrs.get("trait_types", ())}
+            if not any(_mentions_erased_type(ty, erased) for ty in
+                       [*(param.attrs["type"] for param in params[1:]), fn.attrs["return"]]):
+                continue
+            reason = "signature depends on Self or an associated type outside the receiver"
+        violations.append((owner, method, reason))
+    return violations
+
+
 def bound_traits(checker, name):
     """The bounds of a type parameter of the current function, supertraits included."""
     return implied(checker, checker.current.attrs.get("bounds", {}).get(name, []))
