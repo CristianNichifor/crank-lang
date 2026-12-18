@@ -74,6 +74,39 @@ class DirChangeTests(DirChangeBase):
                 os.umask(umask)
                 self.assertEqual(stat.S_IMODE((root / 'plain.txt').stat().st_mode), 0o666 & ~umask)
 
+    def test_tasks_keep_file_effects_in_spawn_order(self):
+        fixture = ROOT / 'tests/fixtures/task-file-order.crk'
+        expected = b'A' * 128 + b'B' * 64 + b'C' * 32
+
+        def prepare(root):
+            (root / 'original').write_bytes(b'')
+            os.link(root / 'original', root / 'alias')
+
+        def verify(root, run):
+            self.assertEqual((run.returncode, run.stdout), (0, b'size 224\n'), run.stderr.decode())
+            self.assertEqual((root / 'left').read_bytes(), b'L' * 64)
+            self.assertEqual((root / 'right').read_bytes(), b'R' * 64)
+            self.assertEqual((root / 'original').read_bytes(), expected)
+            self.assertEqual((root / 'alias').read_bytes(), expected)
+
+        for backend in BACKENDS:
+            with self.subTest(backend=backend), tempfile.TemporaryDirectory() as folder:
+                root = Path(folder)
+                prepare(root)
+                verify(root, crank('run', '--backend', backend, fixture, cwd=root))
+
+        with tempfile.TemporaryDirectory() as folder:
+            build = Path(folder) / 'threaded'
+            built = crank('build', fixture, '-o', build, '--target', 'native', '--threads', '4')
+            self.assertEqual(built.returncode, 0, built.stderr.decode())
+            for round in range(10):
+                with self.subTest(backend='threaded native', round=round):
+                    root = Path(folder) / str(round)
+                    root.mkdir()
+                    prepare(root)
+                    run = subprocess.run([build / 'program'], cwd=root, capture_output=True, timeout=60)
+                    verify(root, run)
+
     def test_a_host_path_reaches_anything(self):
         for backend in BACKENDS:
             with self.subTest(backend=backend):

@@ -1,0 +1,73 @@
+import "core:host" as core_host
+import "core:dir"
+import "core:fs"
+import "core:path"
+
+error Error { include task.Error, include fs.Error, include path.Error }
+
+fn chunks(file: mut core_host.FileAccess, data: []u8, count: usize) -> Error!void {
+    for i in 0..count { try fs.write(mut file, data) }
+}
+
+fn owned_chunks(file: core_host.FileAccess, data: []u8, count: usize) -> Error!void {
+    mut held = move file
+    defer fs.discard(move held)
+    try chunks(mut held, data, count)
+}
+
+fn size_or_zero(file: ref core_host.FileAccess) -> u64 { return fs.size(file) catch 0 }
+fn report(size: u64) -> u64 { return size }
+
+// Different files may be written independently. Exercise both a lent and a moved token.
+fn separate(files: ref core_host.DirectoryAccess, executor: task.Executor) -> Error!void {
+    mut heap = system_allocator()
+    let left_path = try path.parse(mut heap, "left")
+    let right_path = try path.parse(mut heap, "right")
+    mut left = try dir.create_new(files, left_path)
+    defer fs.discard(move left)
+    let right = try dir.create_new(files, right_path)
+    try task_scope tasks = task.scope(executor, task.Policy.join_all) {
+        let a = try spawn tasks, chunks(mut left, "L", 64)
+        let b = try spawn tasks, owned_chunks(move right, "R", 64)
+    }
+}
+
+// The host prepared two different paths to one inode. Two exclusive handles may
+// still reach the same file, so these appends must keep their spawn order.
+fn aliases(files: ref core_host.DirectoryAccess, executor: task.Executor) -> Error!void {
+    mut heap = system_allocator()
+    let original = try path.parse(mut heap, "original")
+    let alias = try path.parse(mut heap, "alias")
+    mut first = try dir.append(files, original)
+    defer fs.discard(move first)
+    mut second = try dir.append(files, alias)
+    defer fs.discard(move second)
+    try task_scope tasks = task.scope(executor, task.Policy.join_all) {
+        let a = try spawn tasks, chunks(mut first, "A", 128)
+        let b = try spawn tasks, chunks(mut second, "B", 64)
+    }
+}
+
+// Evaluating a later spawn argument can observe an earlier spawn's effects, even
+// when the actual task makes no host call and the handles occupy different places.
+fn argument_order(files: ref core_host.DirectoryAccess, executor: task.Executor) -> Error!void {
+    mut heap = system_allocator()
+    let original = try path.parse(mut heap, "original")
+    let alias = try path.parse(mut heap, "alias")
+    mut writer = try dir.append(files, original)
+    defer fs.discard(move writer)
+    let reader = try dir.open_read(files, alias)
+    defer fs.discard(move reader)
+    try task_scope tasks = task.scope(executor, task.Policy.join_all) {
+        let a = try spawn tasks, chunks(mut writer, "C", 32)
+        let b = try spawn tasks, report(size_or_zero(reader))
+        print("size", try task.join(move b))
+    }
+}
+
+fn main(host: core_host.Host) -> Error!void {
+    let executor = task.parallel(host)
+    try separate(host.files, executor)
+    try aliases(host.files, executor)
+    try argument_order(host.files, executor)
+}
