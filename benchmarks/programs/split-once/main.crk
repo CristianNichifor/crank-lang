@@ -1,0 +1,36 @@
+import "core:bytes"
+import "core:io"
+import "core:option"
+
+fn checksum(data: []u8) -> u64 {
+    mut total: u64 = 0
+    for byte in data { total += byte as u64 }
+    return total
+}
+
+// First '=' of each LF-separated line. Count missing separators and fold
+// both borrowed parts, including empty parts and more '=' bytes on the right.
+fn main(host: Host) -> io.Error!void {
+    mut heap = system_allocator()
+    let data = try io.read_stream(host.stdin, mut heap)
+    let lines = bytes.split(view(data), 10)
+    mut matched: u64 = 0
+    mut missing: u64 = 0
+    mut left_bytes: u64 = 0
+    mut right_bytes: u64 = 0
+    mut left_sum: u64 = 0
+    mut right_sum: u64 = 0
+    for line in lines {
+        match bytes.split_once(line, '=') {
+            option.Option.Some(parts) {
+                matched += 1
+                left_bytes += parts.left.len as u64
+                right_bytes += parts.right.len as u64
+                left_sum += checksum(parts.left)
+                right_sum += checksum(parts.right)
+            }
+            option.Option.None { missing += 1 }
+        }
+    }
+    print(matched, missing, left_bytes, right_bytes, left_sum, right_sum)
+}

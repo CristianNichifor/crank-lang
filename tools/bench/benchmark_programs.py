@@ -36,12 +36,12 @@ STANDARD = {'nbody': 'nbody', 'binary-trees': 'binary-trees', 'word-count': 'wor
 WORKLOADS = {**SOURCES, **STANDARD}
 # Library workloads: count-gated (bench_changed.py) against a C port only; no
 # Rust, Go or Zig port, so the competitor run leaves them out.
-LIBRARY = {'identifier-intern': 'identifier-intern'}
+LIBRARY = {'identifier-intern': 'identifier-intern', 'split-once': 'split-once'}
 # Applications measured here, with a C port only, by their directory.
 APPLICATIONS = {'log-summary': 'log_summary', 'config-check': 'config_check', 'kv': 'kv'}
 # Workloads that reject empty stdin live beside their ports, outside the
 # examples corpus, which runs every example without input.
-PORT_SOURCES = {'nbody', 'binary-trees', 'hash-mix', 'read-input', 'json', 'sort', 'group-by', 'fmt-ints', 'fmt-mixed', 'typed-errors', 'random'}
+PORT_SOURCES = {'nbody', 'binary-trees', 'hash-mix', 'read-input', 'json', 'sort', 'group-by', 'fmt-ints', 'fmt-mixed', 'typed-errors', 'random', 'split-once'}
 
 
 def source_path(workload: str) -> Path:
@@ -801,13 +801,47 @@ def kv():
     return cases
 
 
+def split_once_case(name, data):
+    matched = missing = left_bytes = right_bytes = left_sum = right_sum = 0
+    for line in data.split(b'\n'):
+        left, separator, right = line.partition(b'=')
+        if not separator:
+            missing += 1
+            continue
+        matched += 1
+        left_bytes += len(left)
+        right_bytes += len(right)
+        left_sum += sum(left)
+        right_sum += sum(right)
+    output = f'{matched} {missing} {left_bytes} {right_bytes} {left_sum} {right_sum}\n'.encode()
+    return Case(name, data, output)
+
+
+def split_once_workload():
+    cases = []
+    for i, (name, count) in enumerate(zip(SIZES, (32, 2048, 32768))):
+        rng = random.Random(SEED + i)
+        lines = []
+        for line in range(count):
+            key = rng.randbytes(rng.randrange(1, 17)).replace(b'\n', b'\x00').replace(b'=', b'\xff')
+            value = rng.randbytes(rng.randrange(1, 65)).replace(b'\n', b'\x00').replace(b'=', b'\xff')
+            forms = (key + b'=' + value, key, b'=' + value, key + b'=',
+                     key + b'=' + value + b'=tail', b'=')
+            lines.append(forms[line % len(forms)])
+        cases.append(split_once_case(name, b'\n'.join(lines)))
+    cases += [split_once_case('empty', b''),
+              split_once_case('edges', b'a=b=c\n=right\nleft=\n=\nmissing\n\n\x00=\xff'),
+              split_once_case('trailing-newline', b'key=value\n')]
+    return cases
+
+
 GENERATORS = {'expressions': expressions, 'packets': packets, 'nbody': nbody,
               'binary-trees': binary_trees, 'word-count': word_count,
               'identifier-intern': identifier_intern, 'read-input': read_input, 'hash-mix': hash_mix,
               'json': json_workload, 'sort': sort_workload, 'group-by': group_by,
               'fmt-ints': fmt_ints, 'fmt-mixed': fmt_mixed,
               'log-summary': log_summary, 'config-check': config_check, 'kv': kv,
-              'typed-errors': typed_errors, 'random': random_workload}
+              'typed-errors': typed_errors, 'random': random_workload, 'split-once': split_once_workload}
 
 
 # Two Crank frames per JSON level exhaust the tree-walking interpreter's
