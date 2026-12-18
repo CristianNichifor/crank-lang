@@ -37,14 +37,14 @@ themselves; the low-level instance facade does not have manifest type informatio
 | `dir_mode` | `(i32 handle, i32 path, i32 length) -> i32` | The nine permission bits of the regular file at the path beneath an open directory, 0 from a host that has none, or a status: -3 for a link, -7 for a directory, -9 for anything else that is not a regular file. |
 | `dir_change` | `(i32 handle, i32 path, i32 length, i32 change) -> i32` | Make a directory (change 0), delete a file or link (1) or delete an empty directory (2) beneath an open directory. Return zero or a status. |
 | `dir_rename` | `(i32 handle, i32 from, i32 from_length, i32 to, i32 to_length) -> i32` | Rename beneath an open directory, over an existing file or empty directory, as POSIX `rename` does. Return zero or a status. |
-| `dir_list` | `(i32 handle, i32 pointer, i32 capacity) -> i32` | List an open directory without `.` and `..`: for each entry a kind byte (`f` file, `d` directory, `l` symbolic link, `o` other), the raw name and a NUL, in any order. Return the full length (negative for failure) and copy at most capacity bytes. |
+| `dir_list` | `(i32 handle, i32 pointer, i32 capacity) -> i32` | List an open directory without `.` and `..`. Each entry contains a kind byte (`f` file, `d` directory, `l` symbolic link, `o` other), the raw name and a NUL. Entries may appear in any order. Return the full length or a negative status and copy at most capacity bytes. Return -2 when directory listing is unavailable. |
 
 Statuses, shared by `path_open` and the `dir_*` calls. `core.fs` turns each into
 the `fs.Error` variant, so hosts must agree on them:
 
 | Status | POSIX cause | `fs.Error` |
 |---|---|---|
-| -1, and any status not listed | any other | `OpenFailed`, `CreateFailed`, `RenameFailed` or `DeleteFailed`, by the call |
+| -1, and any status not listed | any other | `OpenFailed`, `ReadFailed`, `CreateFailed`, `RenameFailed` or `DeleteFailed`, by the call |
 | -2 | no file system or directory support | `Unavailable` |
 | -3 | `ELOOP`, or a symbolic link in the path of a `dir_*` call | `SymbolicLink` |
 | -4 | `ENOENT` | `NotFound` |
@@ -214,7 +214,9 @@ optional `io.read(view)` / `io.write(view)` / `io.error(view)` callbacks and an
 `sync(handle)`, `close(handle)`, and for `core.dir` `openBeneath(handle, pathBytes, directory)`,
 `list(handle)`, `create(handle, pathBytes, how)`, `mode(handle, pathBytes)`, `change(handle, pathBytes, change)` and
 `rename(handle, fromBytes, toBytes)`; a missing one of these is `Unavailable`; `runtime/js/wasm-node-files.mjs` is the Node adapter, whose
-directory calls need Linux's `/proc/self/fd` because Node has no `openat`). Without `io.files`,
+descriptor-relative directory calls and listings need Linux's `/proc/self/fd` because Node has no `openat`).
+`list(handle)` returns the listing bytes, null for a generic failure, or a negative status (-2 when unavailable).
+Without `io.files`,
 as in the browser worker (`runtime/js/wasm-worker.mjs`), `path_open` returns -2 and every
 `core.fs` call fails with `fs.Error.Unavailable` (`the host gives the program no file access`). It returns an instance facade
 whose exports guard against synchronous same-instance reentry. Every entry releases

@@ -120,9 +120,10 @@ export const nodeFiles = {
       try { renameSync(inside(source, old), inside(target, name)); return 0; } catch (error) { return failure(error); }
     }));
   },
-  // One kind byte, the name and a NUL per entry, in host order; null on failure.
+  // One kind byte, the name and a NUL per entry, in host order.
+  // Return null on failure or UNAVAILABLE when directory support is absent.
   list(handle) {
-    if (!openat) return null;
+    if (!openat) return UNAVAILABLE;
     try {
       const entries = readdirSync(`/proc/self/fd/${handle}/`, {withFileTypes: true, encoding: 'buffer'});
       return Buffer.concat(entries.flatMap(entry => [Buffer.from(
