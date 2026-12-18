@@ -1415,6 +1415,9 @@ class Interpreter:
                 os.ftruncate(handle, size)
             except (OSError, OverflowError): return -1
             return 0
+        if name == "host_file_kind":
+            from crank_lang.interpreter import os_dirs
+            return os_dirs.kind(self.expr(args[0]))
         if name == "host_file_sync":
             from crank_lang.interpreter import os_dirs
             return os_dirs.sync(self.expr(args[0]))

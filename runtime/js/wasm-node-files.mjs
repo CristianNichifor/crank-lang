@@ -71,6 +71,20 @@ export const nodeFiles = {
   },
   sync(handle) { try { fsyncSync(handle); return 0; } catch { return -1; } },
   size(handle) { try { return fstatSync(handle, {bigint: true}).size; } catch { return -1n; } },
+  kind(handle) {
+    if (!Number.isInteger(handle) || handle < 0) return FAILED;
+    try {
+      const found = fstatSync(handle);
+      if (found.isFile()) return 0;
+      if (found.isDirectory() || found.isCharacterDevice() || found.isBlockDevice() ||
+          found.isFIFO() || found.isSocket() || found.isSymbolicLink()) return 1;
+      return UNAVAILABLE;
+    } catch (error) {
+      if (failure(error) === -5) return -5;
+      if (error.code === 'ENOSYS' || error.code === 'ENOTSUP' || error.code === 'EOPNOTSUPP') return UNAVAILABLE;
+      return FAILED;
+    }
+  },
   truncate(handle, size) { try { if (size >= 1n << 63n) return -1; ftruncateSync(handle, Number(size)); return 0; } catch { return -1; } },
   close(handle) { try { closeSync(handle); return 0; } catch { return -1; } },
   // An empty path opens the directory itself, afresh.

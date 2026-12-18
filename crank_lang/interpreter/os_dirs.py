@@ -22,6 +22,27 @@ def status(error):
     return CAUSES.get(error.errno, FAILED)
 
 
+def kind(handle):
+    """Classify the object held by a descriptor. Unknown modes are unavailable."""
+    if handle < 0:
+        return FAILED
+    try:
+        mode = os.fstat(handle).st_mode
+    except OSError as error:
+        if error.errno in {errno.ENOSYS, getattr(errno, "ENOTSUP", errno.ENOSYS),
+                           getattr(errno, "EOPNOTSUPP", errno.ENOSYS)}:
+            return UNAVAILABLE
+        return DENIED if status(error) == DENIED else FAILED
+    except OverflowError:
+        return FAILED
+    if stat.S_ISREG(mode):
+        return 0
+    if (stat.S_ISDIR(mode) or stat.S_ISCHR(mode) or stat.S_ISBLK(mode)
+            or stat.S_ISFIFO(mode) or stat.S_ISSOCK(mode) or stat.S_ISLNK(mode)):
+        return 1
+    return UNAVAILABLE
+
+
 def open_path(path, directory):
     """Open what a path of the host names for reading, links followed."""
     if 0 in path:

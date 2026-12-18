@@ -364,6 +364,10 @@ export async function instantiate(bytes, write = text => console.log(text), io =
     file_size(handle) {
       return io.files?.size ? BigInt(io.files.size(handle)) : -1n;
     },
+    file_kind(handle) {
+      if (handle < 0) return -1;
+      return io.files?.kind ? status(io.files.kind(handle)) : -2;
+    },
     file_truncate(handle, size) {
       return io.files?.truncate ? status(io.files.truncate(handle, BigInt.asUintN(64, size))) : -1;
     },

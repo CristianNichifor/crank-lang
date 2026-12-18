@@ -104,6 +104,7 @@ BUILTINS = {
     'host_file_close': _row('reserved effect_summary io no_native_callback no_owner_effect profile_host'),
     'host_file_read': _row('reserved effect_summary io no_native_callback no_owner_effect profile_host'),
     'host_file_read_at': _row('reserved effect_summary io no_native_callback no_owner_effect profile_host'),
+    'host_file_kind': _row('reserved effect_summary io no_native_callback no_owner_effect profile_host'),
     'host_file_size': _row('reserved effect_summary io no_native_callback no_owner_effect profile_host'),
     'host_file_sync': _row('reserved effect_summary io no_native_callback no_owner_effect profile_host'),
     'host_file_truncate': _row('reserved effect_summary io no_native_callback no_owner_effect profile_host'),

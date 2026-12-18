@@ -28,6 +28,8 @@ __attribute__((import_module("env"), import_name("file_sync")))
 extern int uni_host_file_sync(int);
 __attribute__((import_module("env"), import_name("file_size")))
 extern uni_i64 uni_host_file_size(int);
+__attribute__((import_module("env"), import_name("file_kind")))
+extern int uni_host_file_kind(int);
 __attribute__((import_module("env"), import_name("file_truncate")))
 extern int uni_host_file_truncate(int, uni_u64);
 #ifdef UNI_FILE_AT
@@ -47,12 +49,14 @@ static int uni_file_output(uni_i32 file, const uni_u8 *data, uni_u64 count) {
 static int uni_file_close(uni_i32 file) { return uni_host_file_close(file); }
 static int uni_file_sync(uni_i32 file) { return uni_host_file_sync(file); }
 static uni_i64 uni_file_size(uni_i32 file) { return uni_host_file_size(file); }
+static int uni_file_kind(uni_i32 file) { return uni_host_file_kind(file); }
 static int uni_file_truncate(uni_i32 file, uni_u64 size) { return uni_host_file_truncate(file,size); }
 #else
 #include <errno.h>
 #include <fcntl.h>
 #ifdef _WIN32
 #include <io.h>
+#include <stdint.h>
 #include <sys/stat.h>
 #define UNI_OPEN_READ (_O_RDONLY|_O_BINARY)
 #define UNI_OPEN_DIRECTORY UNI_OPEN_READ
@@ -177,6 +181,56 @@ static uni_i64 uni_file_size(uni_i32 file) {
     struct stat info;
     return fstat(file,&info) ? -1 : (uni_i64)info.st_size;
 #endif
+}
+#if defined(_WIN32) && defined(_MSC_VER)
+/* The CRT invokes its invalid-parameter handler for a closed descriptor.
+   Suppress that only around fstat on this thread, so the call returns EBADF. */
+static void uni_kind_invalid_parameter(const wchar_t *expression, const wchar_t *function,
+                                       const wchar_t *file, unsigned line, uintptr_t reserved) {
+    (void)expression; (void)function; (void)file; (void)line; (void)reserved;
+}
+#endif
+/* Classify the held object, without consulting its path or moving its cursor. */
+static int uni_file_kind(uni_i32 file) {
+    if (file<0) return UNI_FILE_FAILED;
+    int failed;
+#ifdef _WIN32
+    struct _stat64 info;
+#ifdef _MSC_VER
+    _invalid_parameter_handler previous=_set_thread_local_invalid_parameter_handler(uni_kind_invalid_parameter);
+#endif
+    do failed=_fstat64(file,&info); while (failed && errno==EINTR);
+#ifdef _MSC_VER
+    int cause=errno;
+    _set_thread_local_invalid_parameter_handler(previous);
+    errno=cause;
+#endif
+    if (!failed) {
+        switch (info.st_mode&_S_IFMT) {
+        case _S_IFREG: return 0;
+        case _S_IFDIR: case _S_IFCHR: case _S_IFIFO: return 1;
+        default: return UNI_FILE_UNAVAILABLE;
+        }
+    }
+#else
+    struct stat info;
+    do failed=fstat(file,&info); while (failed && errno==EINTR);
+    if (!failed) {
+        if (S_ISREG(info.st_mode)) return 0;
+        if (S_ISDIR(info.st_mode) || S_ISCHR(info.st_mode) || S_ISBLK(info.st_mode) ||
+            S_ISFIFO(info.st_mode) || S_ISLNK(info.st_mode) || S_ISSOCK(info.st_mode)) return 1;
+        return UNI_FILE_UNAVAILABLE;
+    }
+#endif
+    if (uni_file_failure(errno)==UNI_FILE_DENIED) return UNI_FILE_DENIED;
+    if (errno==ENOSYS) return UNI_FILE_UNAVAILABLE;
+#ifdef ENOTSUP
+    if (errno==ENOTSUP) return UNI_FILE_UNAVAILABLE;
+#endif
+#ifdef EOPNOTSUPP
+    if (errno==EOPNOTSUPP) return UNI_FILE_UNAVAILABLE;
+#endif
+    return UNI_FILE_FAILED;
 }
 /* Cut or grow an open file to size bytes: 0, or -1 on failure. */
 static int uni_file_truncate(uni_i32 file, uni_u64 size) {

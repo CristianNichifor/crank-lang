@@ -30,6 +30,7 @@ WASI_FILE_IMPORTS = {
     "file_close": {"fd_close": _OPENS["fd_close"]},
     "file_sync": {"fd_sync": (("i32",), "i32")},
     "file_size": {"fd_filestat_get": _OPENS["fd_filestat_get"]},
+    "file_kind": {"fd_filestat_get": _OPENS["fd_filestat_get"]},
     "file_truncate": {"fd_filestat_set_size": (("i32", "i64"), "i32")},
 }
 # A program with one of these can change a directory.
@@ -222,6 +223,18 @@ def install_wasi_files(backend, needed):
             local_get(0) + i32(base + _OPENED) + call(imports["fd_filestat_get"]) + OP["if"] + BLOCK_VOID
             + const(FAILED, "i64") + OP["return"] + OP["end"]
             + i32(base + _OPENED) + memory_op("i64.load", offset=32)))
+    if "file_kind" in needed:
+        file, cause, type_ = range(3)
+        functions["file_kind"] = define(1, 2, (
+            when(local_get(file) + i32(0) + OP["i32.lt_s"], answer(FAILED))
+            + local_get(file) + i32(base + _OPENED) + call(imports["fd_filestat_get"]) + local_set(cause)
+            + b"".join(when(equal(cause, errno), answer(DENIED)) for errno in (2, 63, 69, 76))
+            + b"".join(when(equal(cause, errno), answer(UNAVAILABLE)) for errno in (52, 58))
+            + when(local_get(cause), answer(FAILED))
+            + i32(base + _OPENED) + memory_op("i32.load8_u", offset=16) + local_set(type_)
+            + when(equal(type_, 4), answer(0))
+            + i32(1) + i32(UNAVAILABLE) + local_get(type_) + i32(1) + OP["i32.ge_u"]
+            + local_get(type_) + i32(7) + OP["i32.le_u"] + OP["i32.and"] + OP["select"]))
     if "file_truncate" in needed:
         index = functions["file_truncate"] = backend.module.declare_function(("i32", "i64"), "i32")
         backend.module.define_function(index, (), (
