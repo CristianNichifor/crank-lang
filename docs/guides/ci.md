@@ -62,30 +62,88 @@ dispatch or an unexpected checkout writes `false`, and everything runs.
 Workflow-level `paths-ignore` is not used: a required check that never
 reports blocks the merge.
 
-## Pushes to dev reuse the pull request's run
+## Jobs reuse earlier runs of the same inputs
 
-GitHub tests a pull request on the merge commit of its head and base. When dev
-has not moved since, the squash commit has the same git tree, and running the
-checks again proves nothing new. Each pull-request run therefore uploads a
-small marker artifact, `tested-tree-<tree>`, and on a push to `dev` the
-job `reuse tested tree` (`scripts/ci_reuse_tested_tree.py`) looks for it. The
-phases report success without running only when all of this holds:
+Running a job again on inputs it already passed proves nothing new: a re-push
+of the same content, a rerun after a cancelled job, a dev merge that leaves the
+tested files unchanged, or the squash push to `dev` of a pull request tested
+on the same tree. Each job group therefore has a key, and the job
+`reuse tested inputs` (`scripts/ci_reuse_tested_inputs.py`) skips a group
+when an earlier run passed the same key.
 
-- the pushed commit is the merge commit of a pull request into `dev`;
-- a run on that pull request's final head carries the marker of the same tree;
-- `correctness (x64)` and `correctness (arm64)` succeeded in that run;
-- `dev` already has the compiler archive caches. Pull requests read only their
-  own caches and those of their base branch, so a full run must fill them.
+A key hashes the group name, a version and:
 
-Otherwise, and on any API error, everything runs. The job log names the reused
-run or the reason. `kernel K0 checks (x64)` and `kernel check cache (x64)` are
-judged together on their own, so they run alone when they had not finished at
-merge time. `benchmark cachegrind` does the
-same with its own marker, which also names the base commit it compared with.
-A docs-only pull request leaves no marker, since it tested nothing.
+- the mode, git object and path of every tracked file. Only `cachegrind`
+  leaves out `docs/` and top-level `*.md`: nothing it runs opens them. The
+  correctness groups keep them, since unit tests run documentation examples,
+  every phase receipt inventories every tracked file (`ci_verify.py`),
+  `check_wasmtime.py` hashes the portability guide and the kernel check
+  copies the whole checkout. Workflows, scripts and pinned requirements are
+  files like any other;
+- the tool versions of the group's runner, printed by
+  `scripts/ci_tool_versions.sh` in the called workflow
+  `ci-tool-versions.yml` (jobs `tools (x64)`, `tools (arm64)`) without
+  installing anything: `ImageOS`, `ImageVersion`, the architecture, the
+  Python and Node versions, the pinned Wasmtime, every package apt would
+  install for `ci_bootstrap.sh` (Clang, LLD, compiler-rt, build-essential,
+  plus Valgrind for cachegrind) and the installed version of each, gcc, make,
+  libc and binutils;
+- for `cachegrind`, the same files at the base it compares with.
 
-The job reads pull requests and Actions data; pull requests skip it, so none of
-their jobs gets those permissions.
+| Group | Jobs | Tools of |
+| --- | --- | --- |
+| `units-x64`, `units-arm64` | unit shards of one architecture | that architecture |
+| `corpus-x64`, `corpus-arm64` | corpus shards | that architecture |
+| `wasmtime-x64`, `wasmtime-arm64` | Wasmtime | that architecture |
+| `kernel` | `kernel K0 checks (x64)`, `kernel check cache (x64)` | x64 |
+| `cachegrind` | `cachegrind and paired timing (x64)` | x64 |
+
+So a documentation change can skip only `cachegrind`; any other change
+runs every group whose key it touches. A docs-only pull request still skips
+the correctness phases by its own rule (see above).
+
+Every run uploads one marker artifact, `tested-inputs-<index>`, holding the
+commit it tested, its base and every group key. The index hashes the tools and every
+file except `docs/` and top-level `*.md`, so the exact-name search (every page) finds candidate
+runs; nothing in the marker is trusted. A docs-only pull request uploads none,
+since its jobs pass without testing. A group is reused only when one candidate
+run passes every check:
+
+- it belongs to this repository, not a fork, ran the same workflow file, and
+  was a pull request or a push to `dev`;
+- every job of the group concluded in success there (a job of a called
+  workflow is listed as `<caller job> / <called job>`);
+- the key recomputed with git at its head commit, and at the commit its marker
+  says it tested (for a push, that must be the head itself), equals this run's.
+  The commits are fetched when the checkout lacks them.
+
+This run must itself be a pull request or a push to `dev` (a manual dispatch
+and other pushes test afresh); on a push, `dev` must already have the
+compiler archive caches, because pull requests read only their own caches and
+those of their base branch. A failed check runs the group; an API error runs
+every group. The job log names, for each group, the reused run with its link,
+or every reason it runs.
+
+A pull request run is found again only if its head has the same files as the
+tested merge commit, which holds when the head contains its base. Keep pull
+requests up to date with `dev` for their squash push to reuse them.
+
+Skipped phases still report success, so the required checks pass:
+`correctness (x64)` and `correctness (arm64)` aggregate the receipts of the
+phases that ran (`ci_aggregate.py --reused`) and skip the aggregation when all
+three were reused. A reused `cachegrind and paired timing (x64)` is skipped,
+which counts as passing.
+
+To let another workflow opt in (for example `platforms-macos.yml` or
+`platforms-windows.yml`), add its groups to `GROUPS`, a tools job for its
+runner, and a `reuse tested inputs` job with `WORKFLOW`, `GROUP_NAMES`,
+`TOOLS_<ARCH>` and the marker upload, then skip each job when its output is
+`true`. A non-Linux runner needs its own version script.
+`tests/test_ci_reuse_tested_inputs.py` checks the wiring.
+
+Limits: the tool versions come from a probe that runs before the jobs, so a
+package published between the probe and a job's install is not in the key.
+Markers last 14 days.
 
 ## Runner and tool contract
 
@@ -250,7 +308,7 @@ complete module or fixture boundaries and coverage accounting.
 
 ## Permissions and limits
 
-Workflows use `contents: read` (plus the read access of `reuse tested tree`),
+Workflows use `contents: read` (plus the Actions read access of `reuse tested inputs`),
 GitHub-hosted runners and checkouts without
 persisted credentials. They do not publish packages or deploy the project.
 External actions remain pinned to full commit SHAs. Correctness CI does not
