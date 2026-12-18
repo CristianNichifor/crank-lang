@@ -22,12 +22,20 @@ concurrency:
   group: benchmark-cachegrind-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 jobs:
-  # The job's key hashes the files it reads, at the candidate and at the base
-  # it compares with. This job uploads the marker and skips the job when an
-  # earlier run of the same key passed it. Read access to Actions data lives in
-  # this job alone.
+  tools-x64:
+    name: tools (x64)
+    uses: ./.github/workflows/ci-tool-versions.yml
+    with:
+      arch: x64
+      extra-packages: valgrind
+  # The job's key: the files and tools it uses, and the files at its base. This
+  # job uploads one marker per run and skips the job when an earlier run of the
+  # same key passed it, after checking that run. Read access to Actions data
+  # lives here alone.
   reuse:
     name: reuse tested inputs
+    needs: [tools-x64]
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions: { contents: read, actions: read }
@@ -45,6 +53,8 @@ jobs:
         id: reuse
         env:
           GH_TOKEN: ${{ github.token }}
+          MARKER_FILE: ${{ runner.temp }}/tested-inputs.json
+          TOOLS_X64: ${{ needs.tools-x64.outputs.versions }}
           WORKFLOW: benchmark-cachegrind.yml
           DOCS_ONLY: ${{ steps.docs.outputs.docs-only }}
           # The base the job compares with; other events have none and run.
@@ -52,17 +62,15 @@ jobs:
           GROUP_NAMES: cachegrind
           CACHE_KEYS: |
             compiler-archives-v1-${{ runner.os }}-x64-${{ hashFiles('scripts/ci_bootstrap.sh') }}
-        run: |
-          python3 scripts/ci_reuse_tested_inputs.py
-          : > "$RUNNER_TEMP/tested-inputs.txt"
+        run: python3 scripts/ci_reuse_tested_inputs.py
       # A docs-only pull request tests nothing and leaves no marker.
-      - name: Mark the inputs of cachegrind
-        if: steps.reuse.outputs.marker-cachegrind != ''
+      - name: Mark the tested inputs
+        if: steps.reuse.outputs.marker != ''
         continue-on-error: true
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
-          name: ${{ steps.reuse.outputs.marker-cachegrind }}
-          path: ${{ runner.temp }}/tested-inputs.txt
+          name: ${{ steps.reuse.outputs.marker }}
+          path: ${{ runner.temp }}/tested-inputs.json
           retention-days: 14
           overwrite: true
   cachegrind:

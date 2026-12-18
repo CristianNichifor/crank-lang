@@ -1,5 +1,7 @@
 """Offline checks of when a job group may reuse an earlier run of the same inputs."""
+import base64
 import fnmatch
+import io
 import json
 import os
 from pathlib import Path
@@ -8,42 +10,53 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
+import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / 'scripts/ci_reuse_tested_inputs.py'
 WORKFLOWS = ROOT / '.github/workflows'
+API = json.loads((ROOT / 'tests/fixtures/ci_reuse/api.json').read_text())
 sys.path.insert(0, str(SCRIPT.parent))
 import ci_reuse_tested_inputs as reuse  # noqa: E402
 
 CACHE = 'compiler-archives-v1-Linux-x64-abc'
-NAMES = 'units-x64 kernel'
-FILES = ('crank_lang/compiler.py', 'tests/test_compiler.py', 'tests/pass/a.crk', 'docs/guide.md',
-         'docs/guides/portability.md', 'README.md', 'benchmarks/kv.crk', 'tools/bench/programs.py',
-         'scripts/bench_cachegrind.py', '.github/workflows/correctness.yml',
-         '.github/workflows/benchmark-cachegrind.yml', '.github/workflows/format.yml')
+NAMES = 'units-x64 units-arm64 kernel'
+TOOLS = {'TOOLS_X64': 'image ubuntu24 20261201 x86_64\ninstall clang-22 22.1.0', 'TOOLS_ARM64': 'image ubuntu24 20261201 aarch64'}
+FILES = ('crank_lang/compiler.py', 'tests/test_compiler.py', 'docs/guide.md', 'docs/guides/portability.md',
+         'README.md', 'benchmarks/kv.crk', 'examples/README.md', '.github/workflows/correctness.yml')
 
 # Answers "gh api --method GET URL" from a table; an unknown URL fails like a 404.
 FAKE_GH = '''#!{python} -IS
-import json, os, sys
+import base64, json, os, sys
 assert sys.argv[1:4] == ["api", "--method", "GET"], sys.argv
 answers = json.load(open(os.environ["GH_ANSWERS"]))
 if sys.argv[4] not in answers:
     sys.exit("HTTP 404: " + sys.argv[4])
-print(json.dumps(answers[sys.argv[4]]))
+answer = answers[sys.argv[4]]
+if isinstance(answer, dict) and "base64" in answer:
+    sys.stdout.buffer.write(base64.b64decode(answer["base64"]))
+else:
+    print(json.dumps(answer))
 '''
 
 
-class InputKeyTests(unittest.TestCase):
+class Repository(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
-        self.repo = Path(temporary.name)
+        self.root = Path(temporary.name)
+        self.repo = self.root / 'repo'
+        self.repo.mkdir()
         self.git('init', '-q')
         for name in FILES:
             self.write(name, 'first\n')
-        self.commit_all()
+        self.head = self.commit_all()
         self.addCleanup(os.chdir, os.getcwd())
         os.chdir(self.repo)
+        patcher = mock.patch.dict(os.environ, {**TOOLS, 'GH_TOKEN': ''})
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def git(self, *arguments):
         return subprocess.run(['git', '-c', 'user.name=t', '-c', 'user.email=t@example.invalid',
@@ -59,8 +72,20 @@ class InputKeyTests(unittest.TestCase):
         self.git('commit', '-q', '-m', 'change')
         return self.git('rev-parse', 'HEAD')
 
-    def keys(self, base=''):
-        return {name: reuse.key(name, base=base) for name in ('units-x64', 'corpus-x64', 'wasmtime-x64', 'kernel')}
+    def side_commit(self, name):
+        """A commit beside HEAD that changes NAME; HEAD stays."""
+        self.git('checkout', '-q', '-b', f'side-{len(name)}-{os.urandom(2).hex()}')
+        self.write(name, 'other\n')
+        commit = self.commit_all()
+        self.git('checkout', '-q', '-')
+        return commit
+
+
+class InputKeyTests(Repository):
+    GROUPS = ('units-x64', 'corpus-x64', 'wasmtime-x64', 'units-arm64', 'kernel')
+
+    def keys(self):
+        return {name: reuse.key(name) for name in self.GROUPS}
 
     def changed_groups(self, name):
         before = self.keys()
@@ -70,38 +95,38 @@ class InputKeyTests(unittest.TestCase):
         return sorted(group for group in before if before[group] != after[group])
 
     def test_patterns_keep_single_stars_in_one_directory(self):
-        self.assertTrue(reuse.selected('README.md', ['-**', '+*.md']))
-        self.assertFalse(reuse.selected('docs/guide.md', ['-**', '+*.md']))
-        self.assertTrue(reuse.selected('docs/a/b.md', ['+docs/**']))
-        self.assertFalse(reuse.selected('docs/a/b.md', ['+**', '-docs/**']))
-        self.assertTrue(reuse.selected('scripts/bench_x.py', ['-**', '+scripts/bench_*']))
+        self.assertTrue(reuse.selected('README.md', reuse.FILES[:1]))
+        self.assertFalse(reuse.selected('README.md', reuse.FILES))
+        self.assertTrue(reuse.selected('examples/README.md', reuse.FILES))
+        self.assertFalse(reuse.selected('docs/a/b.md', reuse.FILES))
+        self.assertTrue(reuse.selected('docs/guides/portability.md', reuse.INPUTS['wasmtime']))
 
-    def test_compiler_change_changes_every_key(self):
-        self.assertEqual(self.changed_groups('crank_lang/compiler.py'),
-                         ['corpus-x64', 'kernel', 'units-x64', 'wasmtime-x64'])
+    def test_only_docs_and_top_level_markdown_are_left_out(self):
+        everything = sorted(self.GROUPS)
+        for name in ('crank_lang/compiler.py', 'tests/test_compiler.py', 'benchmarks/kv.crk', 'examples/README.md',
+                     '.github/workflows/correctness.yml'):
+            with self.subTest(name):
+                self.assertEqual(self.changed_groups(name), everything)
+        self.assertEqual(self.changed_groups('docs/guide.md'), [])
+        self.assertEqual(self.changed_groups('README.md'), [])
+        self.assertEqual(self.changed_groups('docs/guides/portability.md'), ['wasmtime-x64'])
 
-    def test_docs_and_benchmarks_change_only_what_reads_them(self):
-        self.assertEqual(self.changed_groups('docs/guide.md'), ['units-x64'])
-        self.assertEqual(self.changed_groups('README.md'), ['units-x64'])
-        self.assertEqual(self.changed_groups('benchmarks/kv.crk'), ['units-x64'])
-        self.assertEqual(self.changed_groups('scripts/bench_cachegrind.py'), ['units-x64'])
-        self.assertEqual(self.changed_groups('.github/workflows/benchmark-cachegrind.yml'), ['units-x64'])
-        self.assertEqual(self.changed_groups('docs/guides/portability.md'), ['units-x64', 'wasmtime-x64'])
-
-    def test_own_workflow_and_tests_are_inputs(self):
-        self.assertEqual(self.changed_groups('.github/workflows/correctness.yml'),
+    def test_tool_versions_are_in_the_key_of_their_architecture(self):
+        before = self.keys()
+        os.environ['TOOLS_X64'] += '\ninstall valgrind 1:3.22.0'
+        after = self.keys()
+        self.assertEqual(sorted(group for group in before if before[group] != after[group]),
                          ['corpus-x64', 'kernel', 'units-x64', 'wasmtime-x64'])
-        self.assertEqual(self.changed_groups('tests/test_compiler.py'),
-                         ['corpus-x64', 'kernel', 'units-x64', 'wasmtime-x64'])
+        os.environ['TOOLS_ARM64'] = ''
+        with self.assertRaisesRegex(reuse.Doubt, 'no tool versions for arm64'):
+            reuse.key('units-arm64')
 
     def test_each_group_and_architecture_has_its_own_key(self):
-        self.assertEqual(len(set(self.keys().values())), 4)
-        self.assertNotEqual(reuse.key('units-x64'), reuse.key('units-arm64'))
+        self.assertEqual(len(set(self.keys().values())), len(self.GROUPS))
 
-    def test_cachegrind_key_reads_benchmarks_and_the_base_but_not_tests(self):
-        base = self.git('rev-parse', 'HEAD')
+    def test_cachegrind_key_reads_the_base(self):
+        base = self.head
         first = reuse.key('cachegrind', base=base)
-        self.write('tests/test_compiler.py', 'second\n')
         self.write('docs/guide.md', 'second\n')
         self.commit_all()
         self.assertEqual(reuse.key('cachegrind', base=base), first)
@@ -112,140 +137,170 @@ class InputKeyTests(unittest.TestCase):
         self.assertNotEqual(reuse.key('cachegrind', base=candidate), second)
         with self.assertRaisesRegex(reuse.Doubt, 'no base'):
             reuse.key('cachegrind')
-        with self.assertRaisesRegex(reuse.Doubt, 'not in the checkout'):
+        with self.assertRaisesRegex(reuse.Doubt, 'cannot fetch'):
             reuse.key('cachegrind', base='d' * 40)
 
 
-class ReuseDecisionTests(InputKeyTests):
+def zipped(content):
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, 'w') as archive:
+        archive.writestr('tested-inputs.json', json.dumps(content))
+    return {'base64': base64.b64encode(buffer.getvalue()).decode()}
+
+
+class ReuseDecisionTests(Repository):
+    """The recorded shapes of tests/fixtures/ci_reuse/api.json, one run that passed."""
+
     def setUp(self):
         super().setUp()
-        self.root = self.repo.parent / (self.repo.name + '-tools')
-        (self.root / 'bin').mkdir(parents=True)
-        self.addCleanup(subprocess.run, ['rm', '-rf', str(self.root)])
+        (self.root / 'bin').mkdir()
         gh = self.root / 'bin/gh'
         gh.write_text(FAKE_GH.replace('{python}', sys.executable))
         gh.chmod(0o755)
-        self.jobs = [{'name': name, 'status': 'completed', 'conclusion': 'success'}
-                     for name in ('units (x64 shards 0 4 8) / phase', 'units (x64 shards 1 5 9) / phase',
-                                  'kernel K0 checks (x64)', 'kernel check cache (x64)')]
+        self.marker = reuse.index('correctness.yml', NAMES.split())
+        self.run = json.loads(json.dumps(API['run']).replace('HEAD_SHA', self.head))
+        self.jobs = json.loads(json.dumps(API['jobs']))
+        self.artifacts = json.loads(json.dumps(API['artifacts']).replace('HEAD_SHA', self.head)
+                                    .replace('MARKER', self.marker))
+        self.content = {'version': reuse.VERSION, 'commit': self.head, 'base': ''}
         self.caches_url = f'repos/o/r/actions/caches?key={CACHE}&ref=refs%2Fheads%2Fdev'
-        self.answers = {self.caches_url: {'actions_caches': [{'key': CACHE}]}}
-        self.run_with(7)
+        self.listing_url = f'repos/o/r/actions/artifacts?name={self.marker}&per_page=100&page=1'
 
-    def run_with(self, run_id, path='.github/workflows/correctness.yml', jobs=None, **origin):
-        """Run RUN_ID of PATH left both markers of this checkout and lists JOBS."""
-        for name in NAMES.split():
-            url = f'repos/o/r/actions/artifacts?name={reuse.marker(name, reuse.key(name))}&per_page=100'
-            artifacts = self.answers.setdefault(url, {'artifacts': []})['artifacts']
-            artifacts.append({'name': reuse.marker(name, reuse.key(name)), 'expired': False,
-                              'workflow_run': {'id': run_id, 'repository_id': 1, 'head_repository_id': 1,
-                                               **origin}})
-        self.answers[f'repos/o/r/actions/runs/{run_id}'] = {
-            'id': run_id, 'path': path, 'html_url': f'https://example.invalid/runs/{run_id}'}
-        self.answers[f'repos/o/r/actions/runs/{run_id}/jobs?per_page=100'] = {
-            'total_count': len(jobs or self.jobs), 'jobs': jobs or self.jobs}
+    def answers(self):
+        return {self.caches_url: {'actions_caches': [{'key': CACHE}]},
+                self.listing_url: self.artifacts,
+                'repos/o/r/actions/runs/7': self.run,
+                'repos/o/r/actions/runs/7/jobs?filter=latest&per_page=100': self.jobs,
+                'repos/o/r/actions/artifacts/70/zip': zipped(self.content),
+                **getattr(self, 'extra', {})}
 
-    def decide(self, **overrides):
+    def decide(self, drop=(), **overrides):
         answers, output = self.root / 'answers.json', self.root / 'output'
-        answers.write_text(json.dumps(self.answers))
+        table = {url: value for url, value in self.answers().items() if url not in drop}
+        answers.write_text(json.dumps(table))
         output.write_text('')
         environment = {**os.environ, 'PATH': f"{self.root / 'bin'}:{os.environ['PATH']}", 'GH_ANSWERS': str(answers),
-                       'GITHUB_OUTPUT': str(output), 'GITHUB_REPOSITORY': 'o/r', 'GITHUB_EVENT_NAME': 'push',
-                       'GITHUB_REF': 'refs/heads/dev', 'GITHUB_RUN_ID': '99', 'WORKFLOW': 'correctness.yml',
-                       'GROUP_NAMES': NAMES, 'CACHE_KEYS': CACHE + '\n', 'DOCS_ONLY': 'false', 'BASE': '',
-                       **overrides}
+                       'GITHUB_OUTPUT': str(output), 'GITHUB_REPOSITORY': 'o/r', 'GITHUB_REPOSITORY_ID': '1',
+                       'GITHUB_EVENT_NAME': 'pull_request', 'GITHUB_REF': 'refs/pull/3/merge', 'GITHUB_RUN_ID': '99',
+                       'WORKFLOW': 'correctness.yml', 'GROUP_NAMES': NAMES, 'CACHE_KEYS': CACHE + '\n',
+                       'DOCS_ONLY': 'false', 'BASE': '', 'MARKER_FILE': str(self.root / 'marker.json'), **overrides}
         result = subprocess.run([sys.executable, str(SCRIPT)], cwd=self.repo, env=environment,
-                                capture_output=True, text=True, timeout=30)
+                                capture_output=True, text=True, timeout=60)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.log = result.stdout
         written = dict(line.split('=', 1) for line in output.read_text().splitlines())
-        self.markers = {name: written.pop(f'marker-{name}') for name in environment['GROUP_NAMES'].split()}
+        self.written_marker = written.pop('marker')
         return written
 
-    def assert_runs_everything(self, reason, **overrides):
-        self.assertEqual(self.decide(**overrides), {'units-x64': 'false', 'kernel': 'false'}, self.log)
+    def assert_runs(self, reason, groups=NAMES, **overrides):
+        written = self.decide(**overrides)
+        for group in groups.split():
+            self.assertEqual(written[group], 'false', (group, self.log))
         self.assertIn(reason, self.log)
 
-    def test_same_inputs_with_passed_jobs_are_reused_and_named(self):
-        for event in ('push', 'pull_request'):
-            with self.subTest(event):
-                self.assertEqual(self.decide(GITHUB_EVENT_NAME=event), {'units-x64': 'true', 'kernel': 'true'})
-                self.assertIn('reused from run 7, https://example.invalid/runs/7', self.log)
-                self.assertEqual(self.markers['kernel'], reuse.marker('kernel', reuse.key('kernel')))
+    def test_a_checked_run_is_reused_and_named(self):
+        self.assertEqual(self.decide(), dict.fromkeys(NAMES.split(), 'true'), self.log)
+        self.assertIn('units-x64: reused from run 7, https://github.com/o/r/actions/runs/7', self.log)
+        self.assertEqual(self.written_marker, self.marker)
+        written = json.loads((self.root / 'marker.json').read_text())
+        self.assertEqual((written['commit'], set(written['keys'])), (self.head, set(NAMES.split())))
+
+    def test_called_workflow_jobs_are_matched_by_caller_name(self):
+        names = [job['name'] for job in self.jobs['jobs']]
+        self.assertIn('units (x64 shards 0 4 8) / phase', names)
+        for name in NAMES.split():
+            for pattern in reuse.GROUPS[name].jobs:
+                self.assertTrue(any(fnmatch.fnmatchcase(job, pattern) for job in names), pattern)
+        self.assertFalse(fnmatch.fnmatchcase('units (x64 shards 0 4 8) / phase', 'units (arm64 shards *'))
+
+    def test_a_push_to_dev_reuses_once_dev_has_the_caches(self):
+        self.assertEqual(self.decide(GITHUB_EVENT_NAME='push', GITHUB_REF='refs/heads/dev'),
+                         dict.fromkeys(NAMES.split(), 'true'), self.log)
+        self.extra = {self.caches_url: {'actions_caches': [{'key': CACHE + '-other'}]}}
+        self.assert_runs('dev has no cache', GITHUB_EVENT_NAME='push', GITHUB_REF='refs/heads/dev')
 
     def test_only_a_pull_request_or_a_push_to_dev_reuses(self):
-        self.assert_runs_everything('tests afresh', GITHUB_EVENT_NAME='workflow_dispatch')
-        self.assert_runs_everything('only a push to dev', GITHUB_REF='refs/heads/bench/x')
+        self.assert_runs('tests afresh', GITHUB_EVENT_NAME='workflow_dispatch')
+        self.assert_runs('only a push to dev', GITHUB_EVENT_NAME='push', GITHUB_REF='refs/heads/bench/x')
 
     def test_a_docs_only_pull_request_leaves_no_marker(self):
-        self.decide(GITHUB_EVENT_NAME='pull_request', DOCS_ONLY='true')
-        self.assertEqual(self.markers, {'units-x64': '', 'kernel': ''})
+        self.decide(DOCS_ONLY='true')
+        self.assertEqual(self.written_marker, '')
 
-    def test_other_inputs_run(self):
-        self.write('crank_lang/compiler.py', 'second\n')
-        self.commit_all()
-        self.assert_runs_everything('HTTP 404')
+    def test_a_missing_marker_runs(self):
+        self.artifacts = {'total_count': 0, 'artifacts': []}
+        self.assert_runs('no run left')
 
-    def test_a_group_needs_every_job_present_and_successful(self):
-        for conclusion, status in (('failure', 'completed'), ('skipped', 'completed'), ('cancelled', 'completed'),
-                                   (None, 'in_progress')):
+    def test_a_fork_run_is_rejected(self):
+        self.run['head_repository']['id'] = 2
+        self.assert_runs('comes from a fork')
+        self.setUp()
+        self.assert_runs('comes from a fork', GITHUB_REPOSITORY_ID='5')
+
+    def test_another_workflow_is_rejected(self):
+        self.run['path'] = '.github/workflows/other.yml'
+        self.assert_runs('ran .github/workflows/other.yml')
+
+    def test_other_events_are_rejected(self):
+        self.run['event'] = 'workflow_dispatch'
+        self.assert_runs('was a workflow_dispatch')
+        self.run.update(event='push', head_branch='feature')
+        self.assert_runs('was a push of feature')
+
+    def test_a_push_run_must_have_tested_its_head(self):
+        self.run.update(event='push', head_branch='dev')
+        self.content['commit'] = self.side_commit('tests/test_compiler.py')
+        self.assert_runs('but its marker names')
+
+    def test_every_job_of_the_group_must_succeed(self):
+        for conclusion in ('failure', 'skipped', 'cancelled', None):
             with self.subTest(conclusion=conclusion):
-                self.jobs[1].update(conclusion=conclusion, status=status)
-                self.run_with(7)
-                self.assertEqual(self.decide(), {'units-x64': 'false', 'kernel': 'true'}, self.log)
-        self.run_with(7, jobs=self.jobs[2:])
-        self.assertEqual(self.decide(), {'units-x64': 'false', 'kernel': 'true'}, self.log)
+                job = next(job for job in self.jobs['jobs'] if job['name'] == 'units (arm64 shards 2 6 10) / phase')
+                job.update(conclusion=conclusion, status='completed' if conclusion else 'in_progress')
+                written = self.decide()
+                self.assertEqual(written, {'units-x64': 'true', 'units-arm64': 'false', 'kernel': 'true'}, self.log)
+                self.assertIn('jobs of run 7', self.log)
+        self.jobs['jobs'] = [job for job in self.jobs['jobs'] if not job['name'].startswith('kernel check cache')]
+        self.jobs['total_count'] = len(self.jobs['jobs'])
+        self.assertEqual(self.decide()['kernel'], 'false', self.log)
+        self.jobs['total_count'] += 100
+        self.assert_runs('more jobs than one page')
 
-    def test_an_older_green_run_is_found_past_a_red_one(self):
-        red = [{**job, 'conclusion': 'failure'} for job in self.jobs]
-        for url, value in self.answers.items():
-            if 'artifacts?' in url:
-                value['artifacts'].reverse()
-        self.run_with(8, jobs=red)
-        for url, value in self.answers.items():
-            if 'artifacts?' in url:
-                value['artifacts'].reverse()
-        self.assertEqual(self.decide(), {'units-x64': 'true', 'kernel': 'true'}, self.log)
-        self.assertIn('runs/7', self.log)
+    def test_a_head_with_other_inputs_is_rejected(self):
+        self.run['head_sha'] = self.side_commit('crank_lang/compiler.py')
+        self.assert_runs('its head')
 
-    def test_untrusted_or_unrelated_runs_are_ignored(self):
-        for change in ({'head_repository_id': 2}, {'id': 99}):
-            with self.subTest(change):
-                self.setUp()
-                for url, value in self.answers.items():
-                    if 'artifacts?' in url:
-                        value['artifacts'][0]['workflow_run'].update(change)
-                self.assert_runs_everything('no green run left')
+    def test_a_tested_commit_with_other_inputs_is_rejected(self):
+        self.content['commit'] = self.side_commit('tests/test_compiler.py')
+        self.assert_runs('its tested commit')
+        self.content['commit'] = 'e' * 40
+        self.assert_runs('cannot fetch')
+
+    def test_a_docs_only_difference_in_the_head_is_accepted(self):
+        self.run['head_sha'] = self.side_commit('docs/guide.md')
+        self.assertEqual(self.decide(), dict.fromkeys(NAMES.split(), 'true'), self.log)
+
+    def test_an_unreadable_marker_is_rejected(self):
+        self.extra = {'repos/o/r/actions/artifacts/70/zip': {'base64': base64.b64encode(b'not a zip').decode()}}
+        self.assert_runs('unreadable')
+
+    def test_expired_markers_and_this_run_are_skipped(self):
+        self.artifacts['artifacts'][0]['expired'] = True
+        self.assert_runs('no candidate run')
         self.setUp()
-        for url, value in self.answers.items():
-            if 'artifacts?' in url:
-                value['artifacts'][0]['expired'] = True
-        self.assert_runs_everything('no green run left')
-        self.setUp()
-        self.run_with(7, path='.github/workflows/other.yml')
-        self.assert_runs_everything('no green run left')
+        self.assert_runs('no candidate run', GITHUB_RUN_ID='7')
 
-    def test_a_cut_job_list_runs_the_group(self):
-        self.answers['repos/o/r/actions/runs/7/jobs?per_page=100']['total_count'] = 101
-        self.assert_runs_everything('more jobs than one page')
-
-    def test_a_push_needs_the_caches_only_dev_can_fill(self):
-        self.answers[self.caches_url] = {'actions_caches': [{'key': CACHE + '-longer'}]}
-        self.assert_runs_everything('dev has no cache')
-        self.assertEqual(self.decide(GITHUB_EVENT_NAME='pull_request'), {'units-x64': 'true', 'kernel': 'true'})
+    def test_every_page_of_markers_is_searched(self):
+        stale = {**self.artifacts['artifacts'][0], 'expired': True}
+        self.extra = {self.listing_url: {'total_count': 101, 'artifacts': [stale] * 100},
+                      self.listing_url.removesuffix('&page=1') + '&page=2': {'total_count': 101,
+                                                                     'artifacts': self.artifacts['artifacts']}}
+        self.assertEqual(self.decide(), dict.fromkeys(NAMES.split(), 'true'), self.log)
 
     def test_any_api_error_runs_everything(self):
-        for url in list(self.answers):
+        for url in self.answers():
             with self.subTest(url):
-                answer = self.answers.pop(url)
-                self.assert_runs_everything('HTTP 404')
-                self.answers[url] = answer
-
-    def test_a_group_without_a_base_runs_and_leaves_no_marker(self):
-        written = self.decide(GROUP_NAMES='cachegrind kernel', GITHUB_EVENT_NAME='pull_request')
-        self.assertEqual(written, {'cachegrind': 'false', 'kernel': 'true'}, self.log)
-        self.assertEqual(self.markers['cachegrind'], '')
-        self.assertIn('no base commit', self.log)
+                self.assert_runs('HTTP 404', drop=(url,), GITHUB_EVENT_NAME='push', GITHUB_REF='refs/heads/dev')
 
 
 class WorkflowTests(unittest.TestCase):
@@ -253,14 +308,16 @@ class WorkflowTests(unittest.TestCase):
         for workflow in ('correctness.yml', 'benchmark-cachegrind.yml'):
             text = (WORKFLOWS / workflow).read_text()
             self.assertIn(f'WORKFLOW: {workflow}', text)
+            self.assertEqual(text.count('name: ${{ steps.reuse.outputs.marker }}\n'), 1, 'one marker artifact per run')
             names = re.search(r'GROUP_NAMES: (.*)\n', text).group(1).split()
             # A matrix name such as "units (x64 shards ${{ matrix.shards }})" stands for any shard list.
             job_names = [re.sub(r'\$\{\{.*?\}\}', 'X', name) for name in re.findall(r'\n    name: (.*)\n', text)]
             for name in names:
+                group = reuse.GROUPS[name]
                 self.assertIn(f'      {name}: ${{{{ steps.reuse.outputs.{name} }}}}\n', text)
-                self.assertIn(f'name: ${{{{ steps.reuse.outputs.marker-{name} }}}}\n', text)
                 self.assertIn(f'needs.reuse.outputs.{name} ', text)
-                for pattern in reuse.GROUPS[name].jobs:
+                self.assertIn(f'TOOLS_{group.arch.upper()}: ${{{{ needs.tools-{group.arch}.outputs.versions }}}}', text)
+                for pattern in group.jobs:
                     self.assertTrue(any(fnmatch.fnmatchcase(job, pattern) or fnmatch.fnmatchcase(f'{job} / phase', pattern)
                                         for job in job_names), (name, pattern))
 
@@ -273,13 +330,13 @@ class WorkflowTests(unittest.TestCase):
         for arch in ('x64', 'arm64'):
             self.assertIn(f'            {prefix}{arch}{suffix}', text)
 
-    def test_input_rules_name_paths_that_exist(self):
-        tracked = subprocess.run(['git', 'ls-files'], cwd=ROOT, check=True, capture_output=True,
-                                 text=True).stdout.splitlines()
-        for name, rules in reuse.INPUTS.items():
-            for rule in rules:
-                with self.subTest(name=name, rule=rule):
-                    self.assertTrue(any(reuse.pattern_regex(rule[1:]).match(path) for path in tracked))
+    def test_tool_versions_cover_what_bootstrap_installs(self):
+        bootstrap = (ROOT / 'scripts/ci_bootstrap.sh').read_text()
+        versions = (ROOT / 'scripts/ci_tool_versions.sh').read_text()
+        installed = re.search(r'apt-get install --no-install-recommends -y (.*)\n', bootstrap).group(1).split()
+        for package in installed:
+            self.assertIn(package, versions)
+        self.assertIn('extra-packages: valgrind', (WORKFLOWS / 'benchmark-cachegrind.yml').read_text())
 
 
 if __name__ == '__main__':

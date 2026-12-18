@@ -25,11 +25,23 @@ jobs:
       # The unit suite is skipped for a docs-only change, so the examples run here.
       - name: Run the documentation examples
         run: ./crank test docs --docs && ./crank test SPEC.md --docs && ./crank test core --docs
-  # Each job group has a key, the hash of the files it reads. This job uploads
-  # the group's marker and skips the group when an earlier run of the same
-  # key passed it. Read access to Actions data lives in this job alone.
+  tools-x64:
+    name: tools (x64)
+    uses: ./.github/workflows/ci-tool-versions.yml
+    with:
+      arch: x64
+  tools-arm64:
+    name: tools (arm64)
+    uses: ./.github/workflows/ci-tool-versions.yml
+    with:
+      arch: arm64
+  # Each job group has a key: the files and tools it uses. This job uploads one
+  # marker per run and skips a group when an earlier run of the same key passed
+  # it, after checking that run. Read access to Actions data lives here alone.
   reuse:
     name: reuse tested inputs
+    needs: [tools-x64, tools-arm64]
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions: { contents: read, actions: read }
@@ -53,77 +65,24 @@ jobs:
         id: reuse
         env:
           GH_TOKEN: ${{ github.token }}
+          MARKER_FILE: ${{ runner.temp }}/tested-inputs.json
+          TOOLS_X64: ${{ needs.tools-x64.outputs.versions }}
+          TOOLS_ARM64: ${{ needs.tools-arm64.outputs.versions }}
           WORKFLOW: correctness.yml
           DOCS_ONLY: ${{ steps.docs.outputs.docs-only }}
           GROUP_NAMES: units-x64 corpus-x64 wasmtime-x64 units-arm64 corpus-arm64 wasmtime-arm64 kernel
           CACHE_KEYS: |
             compiler-archives-v1-${{ runner.os }}-x64-${{ hashFiles('scripts/ci_bootstrap.sh') }}
             compiler-archives-v1-${{ runner.os }}-arm64-${{ hashFiles('scripts/ci_bootstrap.sh') }}
-        run: |
-          python3 scripts/ci_reuse_tested_inputs.py
-          : > "$RUNNER_TEMP/tested-inputs.txt"
+        run: python3 scripts/ci_reuse_tested_inputs.py
       # A docs-only pull request tests nothing and leaves no marker.
-      - name: Mark the inputs of units-x64
-        if: steps.reuse.outputs.marker-units-x64 != ''
+      - name: Mark the tested inputs
+        if: steps.reuse.outputs.marker != ''
         continue-on-error: true
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
-          name: ${{ steps.reuse.outputs.marker-units-x64 }}
-          path: ${{ runner.temp }}/tested-inputs.txt
-          retention-days: 14
-          overwrite: true
-      - name: Mark the inputs of corpus-x64
-        if: steps.reuse.outputs.marker-corpus-x64 != ''
-        continue-on-error: true
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
-        with:
-          name: ${{ steps.reuse.outputs.marker-corpus-x64 }}
-          path: ${{ runner.temp }}/tested-inputs.txt
-          retention-days: 14
-          overwrite: true
-      - name: Mark the inputs of wasmtime-x64
-        if: steps.reuse.outputs.marker-wasmtime-x64 != ''
-        continue-on-error: true
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
-        with:
-          name: ${{ steps.reuse.outputs.marker-wasmtime-x64 }}
-          path: ${{ runner.temp }}/tested-inputs.txt
-          retention-days: 14
-          overwrite: true
-      - name: Mark the inputs of units-arm64
-        if: steps.reuse.outputs.marker-units-arm64 != ''
-        continue-on-error: true
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
-        with:
-          name: ${{ steps.reuse.outputs.marker-units-arm64 }}
-          path: ${{ runner.temp }}/tested-inputs.txt
-          retention-days: 14
-          overwrite: true
-      - name: Mark the inputs of corpus-arm64
-        if: steps.reuse.outputs.marker-corpus-arm64 != ''
-        continue-on-error: true
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
-        with:
-          name: ${{ steps.reuse.outputs.marker-corpus-arm64 }}
-          path: ${{ runner.temp }}/tested-inputs.txt
-          retention-days: 14
-          overwrite: true
-      - name: Mark the inputs of wasmtime-arm64
-        if: steps.reuse.outputs.marker-wasmtime-arm64 != ''
-        continue-on-error: true
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
-        with:
-          name: ${{ steps.reuse.outputs.marker-wasmtime-arm64 }}
-          path: ${{ runner.temp }}/tested-inputs.txt
-          retention-days: 14
-          overwrite: true
-      - name: Mark the inputs of kernel
-        if: steps.reuse.outputs.marker-kernel != ''
-        continue-on-error: true
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
-        with:
-          name: ${{ steps.reuse.outputs.marker-kernel }}
-          path: ${{ runner.temp }}/tested-inputs.txt
+          name: ${{ steps.reuse.outputs.marker }}
+          path: ${{ runner.temp }}/tested-inputs.json
           retention-days: 14
           overwrite: true
   units-x64:

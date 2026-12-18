@@ -1,0 +1,230 @@
+{
+ "_comment": "Shaped after GitHub's REST responses for GET actions/runs/{id}, actions/runs/{id}/jobs and actions/artifacts?name=; fields the script does not read are trimmed. A job of a called workflow is listed as '<caller job name> / <called job name>'.",
+ "run": {
+  "id": 7,
+  "name": "compiler correctness",
+  "event": "pull_request",
+  "status": "completed",
+  "conclusion": "success",
+  "head_branch": "feat/example",
+  "head_sha": "HEAD_SHA",
+  "path": ".github/workflows/correctness.yml",
+  "run_attempt": 1,
+  "html_url": "https://github.com/o/r/actions/runs/7",
+  "repository": {
+   "id": 1,
+   "full_name": "o/r"
+  },
+  "head_repository": {
+   "id": 1,
+   "full_name": "o/r"
+  }
+ },
+ "jobs": {
+  "total_count": 23,
+  "jobs": [
+   {
+    "id": 700,
+    "run_id": 7,
+    "run_attempt": 1,
+    "name": "detect docs-only change",
+    "status": "completed",
+    "conclusion": "success"
+   },
+   {
+    "id": 701,
+    "run_id": 7,
+    "run_attempt": 1,
+    "name": "tools (x64) / tool versions",
+    "status": "completed",
+    "conclusion": "success"
+   },
+   {
+    "id": 702,
+    "run_id": 7,
+    "run_attempt": 1,
+    "name": "tools (arm64) / tool versions",
+    "status": "completed",
+    "conclusion": "success"
+   },
+   {
+    "id": 703,
+    "run_id": 7,
+    "run_attempt": 1,
+    "name": "reuse tested inputs",
+    "status": "completed",
+    "conclusion": "success"
+   },
+   {
+    "id": 704,
+    "run_id": 7,
+    "run_attempt": 1,
+    "name": "units (x64 shards 0 4 8) / phase",
+    "status": "completed",
+    "conclusion": "success"
+   },
+   {
+    "id": 705,
+    "run_id": 7,
+    "run_attempt": 1,
+    "name": "units (x64 shards 1 5 9) / phase",
+    "status": "completed",
+    "conclusion": "success"
+   },
+   {
+    "id": 706,
+    "run_id": 7,
+    "run_attempt": 1,
+    "name": "units (x64 shards 2 6 10) / phase",
+    "status": "completed",
+    "conclusion": "success"
+   },
+   {
+    "id": 707,
+    "run_id": 7,
+    "run_attempt": 1,
+    "name": "units (x64 shards 3 7 11) / phase",
+    "status": "completed",
+    "conclusion": "success"
+   },
+   {
+    "id": 708,
+    "run_id": 7,
+    "run_attempt": 1,
+    "name": "corpus (x64 shards 0 2) / phase",
+    "status": "completed",
+    "conclusion": "success"
+   },
+   {
+    "id": 709,
+    "run_id": 7,
+    "run_attempt": 1,
+    "name": "corpus (x64 shards 1 3) / phase",
+    "status": "completed",
+    "conclusion": "success"
+   },
+   {
+    "id": 710,
+    "run_id": 7,
+    "run_attempt": 1,
+    "name": "Wasmtime (x64) / phase",
+    "status": "completed",
+    "conclusion": "success"
+   },
+   {
+    "id": 711,
+    "run_id": 7,
+    "run_attempt": 1,
+    "name": "units (arm64 shards 0 4 8) / phase",
+    "status": "completed",
+    "conclusion": "success"
+   },
+   {
+    "id": 712,
+    "run_id": 7,
+    "run_attempt": 1,
+    "name": "units (arm64 shards 1 5 9) / phase",
+    "status": "completed",
+    "conclusion": "success"
+   },
+   {
+    "id": 713,
+    "run_id": 7,
+    "run_attempt": 1,
+    "name": "units (arm64 shards 2 6 10) / phase",
+    "status": "completed",
+    "conclusion": "success"
+   },
+   {
+    "id": 714,
+    "run_id": 7,
+    "run_attempt": 1,
+    "name": "units (arm64 shards 3 7 11) / phase",
+    "status": "completed",
+    "conclusion": "success"
+   },
+   {
+    "id": 715,
+    "run_id": 7,
+    "run_attempt": 1,
+    "name": "corpus (arm64 shards 0 2) / phase",
+    "status": "completed",
+    "conclusion": "success"
+   },
+   {
+    "id": 716,
+    "run_id": 7,
+    "run_attempt": 1,
+    "name": "corpus (arm64 shards 1 3) / phase",
+    "status": "completed",
+    "conclusion": "success"
+   },
+   {
+    "id": 717,
+    "run_id": 7,
+    "run_attempt": 1,
+    "name": "Wasmtime (arm64) / phase",
+    "status": "completed",
+    "conclusion": "success"
+   },
+   {
+    "id": 718,
+    "run_id": 7,
+    "run_attempt": 1,
+    "name": "code changes",
+    "status": "completed",
+    "conclusion": "success"
+   },
+   {
+    "id": 719,
+    "run_id": 7,
+    "run_attempt": 1,
+    "name": "kernel K0 checks (x64)",
+    "status": "completed",
+    "conclusion": "success"
+   },
+   {
+    "id": 720,
+    "run_id": 7,
+    "run_attempt": 1,
+    "name": "kernel check cache (x64)",
+    "status": "completed",
+    "conclusion": "success"
+   },
+   {
+    "id": 721,
+    "run_id": 7,
+    "run_attempt": 1,
+    "name": "correctness (x64)",
+    "status": "completed",
+    "conclusion": "success"
+   },
+   {
+    "id": 722,
+    "run_id": 7,
+    "run_attempt": 1,
+    "name": "correctness (arm64)",
+    "status": "completed",
+    "conclusion": "success"
+   }
+  ]
+ },
+ "artifacts": {
+  "total_count": 1,
+  "artifacts": [
+   {
+    "id": 70,
+    "name": "MARKER",
+    "size_in_bytes": 120,
+    "expired": false,
+    "workflow_run": {
+     "id": 7,
+     "repository_id": 1,
+     "head_repository_id": 1,
+     "head_branch": "feat/example",
+     "head_sha": "HEAD_SHA"
+    }
+   }
+  ]
+ }
+}

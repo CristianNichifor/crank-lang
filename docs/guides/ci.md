@@ -65,47 +65,64 @@ reports blocks the merge.
 ## Jobs reuse earlier runs of the same inputs
 
 Running a job again on inputs it already passed proves nothing new: a re-push
-of the same content, a dev merge that leaves the files a job reads unchanged,
-the squash push to `dev` of a pull request tested on the same tree, or a
-documentation or benchmark change to a job that reads neither. Each job group
-therefore has a key, and the job `reuse tested inputs`
-(`scripts/ci_reuse_tested_inputs.py`) skips a group when an earlier run of the
-same key passed it.
+of the same content, a rerun after a cancelled job, a dev merge that leaves the
+tested files unchanged, or the squash push to `dev` of a pull request tested
+on the same tree. Each job group therefore has a key, and the job
+`reuse tested inputs` (`scripts/ci_reuse_tested_inputs.py`) skips a group
+when an earlier run passed the same key.
 
-A key hashes the mode, git object and path of every tracked file the group
-reads, its group name and a version. `INPUTS` in the script lists the rules:
-everything, minus the paths no job of the group reads; when unsure, a path
-stays. The workflow files, the scripts, `ci_bootstrap.sh` and
-`ci_requirements.txt` (pinned tools) are files like any other.
+A key hashes the group name, a version and:
 
-| Group | Jobs | Reads |
+- the mode, git object and path of every tracked file except `docs/` and
+  top-level `*.md` (`docs/guides/portability.md` stays in the Wasmtime
+  key: `check_wasmtime.py` hashes it). Workflows, scripts and pinned
+  requirements are files like any other;
+- the tool versions of the group's runner, printed by
+  `scripts/ci_tool_versions.sh` in the called workflow
+  `ci-tool-versions.yml` (jobs `tools (x64)`, `tools (arm64)`) without
+  installing anything: `ImageOS`, `ImageVersion`, the architecture, the
+  Python and Node versions, the pinned Wasmtime, every package apt would
+  install for `ci_bootstrap.sh` (Clang, LLD, compiler-rt, build-essential,
+  plus Valgrind for cachegrind) and the installed version of each, gcc, make,
+  libc and binutils;
+- for `cachegrind`, the same files at the base it compares with.
+
+| Group | Jobs | Tools of |
 | --- | --- | --- |
-| `units-x64`, `units-arm64` | unit shards of one architecture | everything: tests read documentation, benchmarks and workflows |
-| `corpus-x64`, `corpus-arm64` | corpus shards of one architecture | everything except `docs/`, top-level `*.md`, `benchmarks/`, `tools/bench/`, `scripts/bench_*` and `.github/` other than `correctness.yml` and `correctness-phase.yml` |
-| `wasmtime-x64`, `wasmtime-arm64` | Wasmtime of one architecture | as corpus, plus `docs/guides/portability.md` |
-| `kernel` | `kernel K0 checks (x64)`, `kernel check cache (x64)` | as corpus |
-| `cachegrind` | `cachegrind and paired timing (x64)` | everything except `docs/`, top-level `*.md`, `tests/` and `.github/` other than `benchmark-cachegrind.yml`, at the candidate and at the base it compares with |
+| `units-x64`, `units-arm64` | unit shards of one architecture | that architecture |
+| `corpus-x64`, `corpus-arm64` | corpus shards | that architecture |
+| `wasmtime-x64`, `wasmtime-arm64` | Wasmtime | that architecture |
+| `kernel` | `kernel K0 checks (x64)`, `kernel check cache (x64)` | x64 |
+| `cachegrind` | `cachegrind and paired timing (x64)` | x64 |
 
-So a documentation or benchmark change skips corpus, Wasmtime and kernel
-checks once their inputs passed, a test-only change skips cachegrind when an
-earlier run compared the same benchmark inputs, and the unit phases run.
+So a documentation change skips every group whose inputs passed before, and
+any other change runs them all.
 
-Every run uploads one empty marker artifact per group,
-`tested-inputs-<group>-<key>`, before its jobs finish; a docs-only pull
-request uploads none, since its jobs pass without testing. A group is reused
-only when all of this holds:
+Every run uploads one marker artifact, `tested-inputs-<index>`, holding the
+commit it tested, its base and every group key. The index hashes the files and
+tools all groups share, so the exact-name search (every page) finds candidate
+runs; nothing in the marker is trusted. A docs-only pull request uploads none,
+since its jobs pass without testing. A group is reused only when one candidate
+run passes every check:
 
-- the run is a pull request, or a push to `dev` (a manual dispatch and other
-  pushes test afresh);
-- another run of the same workflow file in this repository, not a fork, left
-  the marker of the same key, and every job of the group concluded in success
-  there (the five newest such runs are checked);
-- on a push, `dev` already has the compiler archive caches. Pull requests read
-  only their own caches and those of their base branch, so a full run must fill
-  them.
+- it belongs to this repository, not a fork, ran the same workflow file, and
+  was a pull request or a push to `dev`;
+- every job of the group concluded in success there (a job of a called
+  workflow is listed as `<caller job> / <called job>`);
+- the key recomputed with git at its head commit, and at the commit its marker
+  says it tested (for a push, that must be the head itself), equals this run's.
+  The commits are fetched when the checkout lacks them.
 
-A missing marker runs the group; an API error runs every group. The job log
-names, for each group, the reused run with its link, or why it runs.
+This run must itself be a pull request or a push to `dev` (a manual dispatch
+and other pushes test afresh); on a push, `dev` must already have the
+compiler archive caches, because pull requests read only their own caches and
+those of their base branch. A failed check runs the group; an API error runs
+every group. The job log names, for each group, the reused run with its link,
+or every reason it runs.
+
+A pull request run is found again only if its head has the same files as the
+tested merge commit, which holds when the head contains its base. Keep pull
+requests up to date with `dev` for their squash push to reuse them.
 
 Skipped phases still report success, so the required checks pass:
 `correctness (x64)` and `correctness (arm64)` aggregate the receipts of the
@@ -114,16 +131,16 @@ three were reused. A reused `cachegrind and paired timing (x64)` is skipped,
 which counts as passing.
 
 To let another workflow opt in (for example `platforms-macos.yml` or
-`platforms-windows.yml`), add its groups to `GROUPS` and their rules to
-`INPUTS`, add a `reuse tested inputs` job with `WORKFLOW`, `GROUP_NAMES`,
-one marker upload per group, and skip each job when its output is `true`.
-`tests/test_ci_reuse_tested_inputs.py` checks that every named group has its
-output, marker upload and jobs.
+`platforms-windows.yml`), add its groups to `GROUPS`, a tools job for its
+runner, and a `reuse tested inputs` job with `WORKFLOW`, `GROUP_NAMES`,
+`TOOLS_<ARCH>` and the marker upload, then skip each job when its output is
+`true`. A non-Linux runner needs its own version script.
+`tests/test_ci_reuse_tested_inputs.py` checks the wiring.
 
-Limits: a marker trusts that a run of this repository uploaded it honestly;
-anyone who can push a branch here could forge one. Runner images and apt
-package revisions are not part of any key, as they are not pinned. Markers
-last 14 days.
+Limits: the tool versions come from a probe that runs before the jobs, so a
+package published between the probe and a job's install is not in the key;
+the test suite and corpus can read `docs/` and top-level `*.md`, as for
+docs-only pull requests. Markers last 14 days.
 
 ## Runner and tool contract
 
