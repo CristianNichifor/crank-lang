@@ -299,6 +299,7 @@ class Interpreter:
         import os as host_os
         # Host data for os.args / os.env; embedders may replace both before run().
         self.program_args = ()
+        self.random_bytes = getattr(host_os, "urandom", None)  # injectable host random provider
         # Windows has no bytes view of the environment; its names and values are text.
         self.environment = (dict(host_os.environb) if hasattr(host_os, "environb") else
                             {host_os.fsencode(name): host_os.fsencode(value) for name, value in host_os.environ.items()})
@@ -1462,6 +1463,19 @@ class Interpreter:
             except OSError: return -1
             for index in range(min(len(raw), len(into))): into[index] = raw[index]
             return len(raw)
+        if name == "host_random_fill":
+            import errno
+            into = self.expr(args[0].children[0])
+            if len(into) > 65536: return -1
+            if not len(into): return 0
+            if self.random_bytes is None: return -2
+            try: raw = self.random_bytes(len(into))
+            except PermissionError: return -5
+            except NotImplementedError: return -2
+            except OSError as error: return -2 if error.errno == errno.ENOSYS else -1
+            if len(raw) != len(into): return -1
+            for index, byte in enumerate(raw): into[index] = byte
+            return 0
         if name == "host_stdin_read":
             into = self.expr(args[0].children[0])
             if self.input_reader is None: return -1

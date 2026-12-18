@@ -1,0 +1,44 @@
+module benchmarks.programs.random_fill
+import "core:host" as core_host
+import "core:io"
+import "core:random"
+
+error Error { include io.Error, include random.Error, Invalid = "error" }
+
+// The round count arrives on stdin. Each round fills a 4096-byte interior
+// slice of the same buffer, checking that its surrounding bytes are intact.
+fn rounds(data: []u8) -> Error!i64 {
+    mut end = data.len
+    if end > 0 and data[end - 1] == 10 { end -= 1 }
+    if end == 0 or end > 4 { fail Error.Invalid }
+    mut n: i64 = 0
+    for byte in data[0..end] {
+        if byte < 48 or byte > 57 { fail Error.Invalid }
+        n = n * 10 + ((byte - 48) as i64)
+    }
+    if n > 2048 { fail Error.Invalid }
+    return n
+}
+
+fn fill_rounds(access: ref core_host.RandomAccess) -> Error!void using IO {
+    mut heap = system_allocator()
+    let input = try io.read_all(mut heap)
+    let n = try rounds(input)
+    mut bytes = [4098]u8 { repeat 0 }
+    bytes[0] = 17
+    bytes[4097] = 29
+    mut total: u64 = 0
+    for i in 0..n {
+        try random.fill(ref access, mut bytes[1..4097])
+        if bytes[0] != 17 or bytes[4097] != 29 { fail Error.Invalid }
+        total += 4096
+    }
+    print(total)
+}
+
+fn main(host: Host) -> Error!void {
+    let access = random.access(ref host)
+    with IO = stdio(host) {
+        try fill_rounds(ref access)
+    }
+}

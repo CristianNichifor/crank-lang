@@ -21,10 +21,11 @@ MONOTONIC_CLOCK = 1
 WALL_CLOCK = 0
 # Imported only by a program that sleeps: subscriptions, events, count, address of the u32 events written.
 POLL_IMPORT = ("poll_oneoff", ("i32", "i32", "i32", "i32"), "i32")
+RANDOM_IMPORT = ("random_get", ("i32", "i32"), "i32")
 # The private host functions that WASI calls can serve.
 SERVED = frozenset({"write", "integer", "read", "write_bytes", "write_error", "monotonic_ns", "wall_ns", "sleep_ns", "args", "env",
                     "path_open", "file_read", "file_read_at", "file_write", "file_close", "file_sync", "file_size", "file_kind", "file_truncate",
-                    "dir_open", "dir_list", "dir_create", "dir_change", "dir_rename", "dir_mode"})
+                    "dir_open", "dir_list", "dir_create", "dir_change", "dir_rename", "dir_mode", "random_fill"})
 
 
 def float_output_error():
@@ -185,6 +186,25 @@ static void uni_host_sleep_ns(uni_i64 nanos) {
     if (uni_wasi_poll_oneoff(subscription, event, 1, &count)) __builtin_trap();
 }
 """
+# WASI preview 1 errno: ACCES, PERM, NOTCAPABLE; NOSYS, NOTSUP.
+_RANDOM_DENIED = (2, 63, 76)
+_RANDOM_UNAVAILABLE = (52, 58)
+C_ENV_RANDOM = """__attribute__((import_module("env"), import_name("random_fill")))
+extern int uni_host_random_fill(uni_u8 *, uni_u32);
+"""
+C_WASI_RANDOM = """__attribute__((import_module("wasi_snapshot_preview1"), import_name("random_get")))
+extern int uni_wasi_random_get(uni_u8 *, uni_u32);
+static int uni_host_random_fill(uni_u8 *data, uni_u32 count) {
+    if (count > 65536) __builtin_trap();
+    if (!count) return 0;
+    switch (uni_wasi_random_get(data, count)) {
+    case 0: return 0;
+    case 2: case 63: case 76: return -5;
+    case 52: case 58: return -2;
+    default: return -1;
+    }
+}
+"""
 C_WASI_START = """#ifdef __wasm__
 __attribute__((export_name("_start"))) void uni_wasi_start(void) { uni_wasi_proc_exit(uni_run()); }
 #endif
@@ -252,6 +272,7 @@ def wasi_c_source(source, manifest):
     if source.count("uni_monotonic_ns(") > 3: replacements += ((C_ENV_CLOCK, C_WASI_CLOCK),)
     if source.count("uni_wall_ns(") > 2: replacements += ((C_ENV_WALL, C_WASI_WALL),)
     if source.count("uni_sleep_ns(") > 3: replacements += ((C_ENV_SLEEP, C_WASI_SLEEP),)
+    if C_ENV_RANDOM in source: replacements += ((C_ENV_RANDOM, C_WASI_RANDOM),)
     for old, new in replacements:
         if source.count(old) != 1:
             raise AssertionError(f"WASI adapter anchor not found once: {old.splitlines()[0]}")
@@ -295,6 +316,10 @@ def install_wasi_io(backend, needed, node):
         sleep_base, _ = backend.intern_string("\0" * (48 + 32 + 8 + 8) + "uni-wasi-sleep", node)
         sleep_base = (sleep_base + 7) & ~7
 
+    if "random_fill" in needed:
+        name, *signature = RANDOM_IMPORT
+        imports[name] = backend.module.import_function(WASI_MODULE, name, *signature)
+
     def define_write_all(descriptor):
         """write_all(data, count) -> 0 or -1: fd_write until every byte is accepted."""
         write_all = backend.module.declare_function(("i32", "i32"), "i32")
@@ -317,6 +342,19 @@ def install_wasi_io(backend, needed, node):
     write_all = define_write_all(1)
     from crank_lang.backends.direct_wasm.wasi_files import install_wasi_files
     functions = install_wasi_files(backend, needed)
+    if "random_fill" in needed:
+        random_fill = backend.module.declare_function(("i32", "i32"), "i32")
+        code = (local_get(1) + const(65536, "i32") + OP["i32.gt_u"]
+                + OP["if"] + BLOCK_VOID + OP["unreachable"] + OP["end"]
+                + local_get(1) + OP["i32.eqz"] + OP["if"] + BLOCK_VOID
+                + const(0, "i32") + OP["return"] + OP["end"]
+                + local_get(0) + local_get(1) + call(imports["random_get"]) + local_set(2))
+        for statuses, result in (((0,), 0), (_RANDOM_DENIED, -5), (_RANDOM_UNAVAILABLE, -2)):
+            for status in statuses:
+                code += (local_get(2) + const(status, "i32") + OP["i32.eq"]
+                         + OP["if"] + BLOCK_VOID + const(result, "i32") + OP["return"] + OP["end"])
+        backend.module.define_function(random_fill, ("i32",), code + const(-1, "i32"))
+        functions["random_fill"] = random_fill
     if "write_error" in needed:
         functions["write_error"] = define_write_all(2)
     if "write" in needed or "integer" in needed:

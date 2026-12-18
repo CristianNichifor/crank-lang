@@ -4,6 +4,7 @@ from hashlib import sha256
 import collections
 import ctypes
 from functools import cached_property
+from dataclasses import replace
 import json
 import os
 import platform
@@ -23,7 +24,7 @@ from crank_lang.ir.call_count_sums import call_count_additions
 from crank_lang.ir.loop_accumulators import bounded_accumulator_operations
 from crank_lang.ir.monotone_offsets import monotone_offsets
 from crank_lang.ir.stable_names import StableNames
-from crank_lang.backends.shared.backend_arena import uses_arena, uses_regions_and_authority, uses_native_providers, without_unused_arena
+from crank_lang.backends.shared.backend_arena import uses_arena, uses_regions_and_authority, uses_native_providers, without_unused_arena, reached_program
 from crank_lang.backends.shared.backend_layouts import BackendLayouts, Scalar, Pointer, Reference, Array, Struct, Union, SCALARS, niche_tag, NICHE_EMPTY
 from crank_lang.backends.shared.backend_cleanup import (DestructionPlans, ReleaseArena, ReleaseNativeProvider, ReleaseBuffer, OnSuccess, ForEach, ForEachBuffer,
                              DestroyField, OnVariant, ClearTag, CallDrop, CleanupScheduler, Deferred, join_owners)
@@ -217,6 +218,37 @@ class LoopFrame:
         return self.targets[kind]
 
 
+def without_unused_random(ir):
+    """Remove dead callers of the reserved entropy intrinsic before emitting C.
+
+    Other unused functions keep their existing native emission behavior. A
+    rootless library or a reachable callback must retain its implementation.
+    """
+    from crank_lang.frontend.error_handlers import nodes_of
+    random_functions = {name for name, fn in ir.functions.items()
+                        if fn.attrs.get("core_module") and any(
+                            node.kind == "call" and not node.attrs.get("indirect")
+                            and ir.call_parts(node)[0] == "host_random_fill" for node in nodes_of(fn))}
+    if not random_functions:
+        return ir
+    from crank_lang.semantics.host_uses import HostUses
+    graph = HostUses(ir)
+    unreachable = ir.functions.keys() - reached_program(ir, graph=graph).functions.keys()
+    removed = random_functions & unreachable
+    if not removed:
+        return ir
+    callers = collections.defaultdict(set)
+    for name in unreachable:
+        for edge in graph.direct(name)[1]:
+            callers[edge.target].add(name)
+    pending = list(removed)
+    while pending:
+        for caller in callers[pending.pop()] - removed:
+            removed.add(caller)
+            pending.append(caller)
+    return replace(ir, functions={name: fn for name, fn in ir.functions.items() if name not in removed})
+
+
 class CBackend(NativeBoundsFacts):
     # --memory-limit in bytes; build() sets it before generate().
     memory_limit = None
@@ -255,6 +287,8 @@ class CBackend(NativeBoundsFacts):
         if self.arena_enabled and not self.provider_enabled and not whole:
             used = without_unused_arena(self.ir)
             if used is not self.ir: self.ir, self.arena_enabled = used, False
+        if not whole:
+            self.ir = without_unused_random(self.ir)
         if _producer_owned and not self.arena_enabled:
             # On compiler-owned IR, uses_arena covers every authority type and
             # authority/fixed-region call the narrower walks would recognize.
@@ -2004,6 +2038,9 @@ class CBackend(NativeBoundsFacts):
             self.line(f"{result}.failed=!{error}.len ? 0 : {error}.data[0]=='i' ? {failed} : {too_large};")
             self.line(f"{result}.value.capacity={result}.value.len;")
             return result
+        if name == "host_random_fill":
+            into=self.expr(args[0].children[0]); length=self.length(into,self.ty(args[0].children[0]))
+            return self.temporary(ty, f"uni_random_fill({into}.data,{length})")
         if name == "host_process_run":
             self.uses_files = self.uses_process = True
             words=self.expr(args[0]); into=self.place(args[1].children[0])
@@ -3581,6 +3618,10 @@ class CBackend(NativeBoundsFacts):
                        + "\n#else\n#define UNI_TASK_FILE_PAIR_ENABLED 0\n#endif\n")
         if getattr(self, "uses_dirs", False):
             header += "\n" + self.runtime_text("c_dir_runtime.h")
+        # Inspect emitted bodies so cached function emission retains the dependency.
+        self.uses_random = any("uni_random_fill(" in body for body in bodies)
+        if self.uses_random:
+            header += "\n" + self.runtime_text("c_random_runtime.h")
         if getattr(self, "uses_process", False):
             header += "\n" + self.runtime_text("c_process_runtime.h")
         if any("uni_enlarge(" in body for body in bodies):
@@ -4213,6 +4254,8 @@ def _build_native(emitter, source, manifest, compiler, output, target, optimize,
     link_options = [*link_options, *cache_options]
     # After the objects that need them, in command-line order.
     library_options = [f"-l{item['name']}" for item in libraries]
+    if getattr(emitter, "uses_random", False):
+        library_options += native.random_library()
     if native_artifact != "exe":
         dest=output/"module.so"
         # The pool's workers never end, so dlclose must not unmap their code.

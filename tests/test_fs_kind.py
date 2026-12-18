@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from crank_lang.backends.shared.wasi_target import wasm_imports
+from crank_lang.backends.shared.wasi_target import WASI_MODULE, wasm_imports
 from scripts.check_wasi import wasi_command
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -75,6 +75,20 @@ class FileKindTests(unittest.TestCase):
                     with self.subTest(host=host):
                         self.assertEqual(self.run_ok(command, root), b'ok\n')
                         self.assertEqual(list(root.iterdir()), [])
+
+    def test_wasi_file_kind_and_entropy_share_one_module(self):
+        for backend in ('clang', 'direct'):
+            with self.subTest(backend=backend), tempfile.TemporaryDirectory() as folder:
+                root = Path(folder) / 'root'
+                root.mkdir()
+                (root / 'held').write_bytes(b'abc')
+                module = self.build(FIXTURE.with_name('fs-kind-entropy.crk'),
+                                    Path(folder) / 'out', backend, '--wasi')
+                imports = wasm_imports(module.read_bytes())
+                self.assertIn((WASI_MODULE, 'fd_filestat_get'), imports)
+                self.assertIn((WASI_MODULE, 'random_get'), imports)
+                self.run_ok(wasi_command(module, folder=root), root)
+                self.assertEqual((root / 'held').read_bytes(), b'abc')
 
     def test_node_adapter_classifies_held_objects_and_refuses_invalid_handles(self):
         script = """

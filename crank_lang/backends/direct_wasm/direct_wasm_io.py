@@ -13,6 +13,7 @@ IMPORTS = {
     "number": (("f64", "i32"), None),
     "integer": (("i64", "i32"), None),
     "read": (("i32", "i32"), "i32"),
+    "random_fill": (("i32", "i32"), "i32"),
     "write_bytes": (("i32", "i32"), "i32"),
     "monotonic_ns": ((), "i64"),
     "wall_ns": ((), "i64"),
@@ -101,6 +102,8 @@ def install_io_imports(backend):
                 visit(arg.attrs["resolved"], node)
         elif name in {"read_stdin", "allocator_read_stdin"}:
             needed.add("read")
+        elif name == "host_random_fill":
+            needed.add("random_fill")
         elif name == "__time_monotonic_ns":
             needed.add("monotonic_ns")
         elif name == "__time_wall_ns":
@@ -541,6 +544,9 @@ def emit_io(emitter, node, into=None):
     """into: where a read of READ_ALL_INTRINSICS builds its result, instead of a slot of this frame."""
     backend = emitter.backend
     name, args = backend.ir.call_parts(node)
+    if name == "host_random_fill":
+        code, destination = emit_into(emitter, args[0].children[0])
+        return code + destination + call(backend.io_imports["random_fill"])
     if name == "__time_monotonic_ns":
         return call(backend.io_imports["monotonic_ns"])
     if name == "__time_wall_ns":

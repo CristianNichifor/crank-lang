@@ -381,8 +381,8 @@ PORTABLE_TRAPS = {"integer_overflow": "R002", "index_out_of_bounds": "R004", "di
                   "negative_square_root": "R008", "identities_exhausted": "R009", "assertion_failed": "R010", "stack_overflow": "R011",
                   "invalid_pointer": "R030", "pointer_out_of_bounds": "R031"}
 ALLOCATOR_INTRINSICS = {"native_allocator", "system_allocator", "allocator_of", "allocator_read_stdin", "allocator_read_file"} | set(ALLOCATOR_FORMS.values())
-# Host handle primitives behind core.fs and core.io (HOST-ABI.md file_* and read imports).
-HOST_FILE_INTRINSICS = frozenset({"host_path_open", "host_file_sync", "host_file_size", "host_file_kind", "host_file_truncate", "host_dir_create", "host_dir_change", "host_dir_rename", "host_dir_mode", "host_file_read", "host_file_read_at", "host_file_write", "host_file_close", "host_stdin_read",
+# Core-only host I/O primitives (HOST-ABI.md).
+HOST_FILE_INTRINSICS = frozenset({"host_path_open", "host_file_sync", "host_file_size", "host_file_kind", "host_file_truncate", "host_dir_create", "host_dir_change", "host_dir_rename", "host_dir_mode", "host_file_read", "host_file_read_at", "host_file_write", "host_file_close", "host_stdin_read", "host_random_fill",
                                   "host_dir_open", "host_dir_open_file", "host_dir_list", "host_process_run", "host_process_read", "host_process_close"})
 HOST_LEAVES = {"stdin", "stdout", "stderr", "files", "anywhere", "process"}
 def is_host(declaration):
@@ -5620,16 +5620,15 @@ class Checker(ViewTypes):
         if mapping: self.instances.add((name, tuple(str(mapping.get(p.value, "")) for p in params if p.attrs["comptime"])))
         return self.substitute(fn.attrs["return"], mapping)
     def host_file_call(self, name, args, n):
-        """File handle primitives behind core.fs: the handle is a host descriptor
-        that only core.host can wrap in a File token, so these are core-only.
-        Each returns the host's status (HOST-ABI.md); core.fs, core.dir and
-        core.io turn it into their error enums."""
+        """Core-only host I/O primitives return host statuses (HOST-ABI.md).
+        Core wrappers check the capability and translate the result into
+        their respective error enums."""
         if not (self.current is not None and self.current.attrs.get("core_module")):
-            self.fail("E204", f"{name} is reserved to core.* modules", n, "Use core.fs or core.io with a host capability.")
-        arity = {"host_file_close": 1, "host_process_close": 1, "host_file_sync": 1, "host_file_size": 1, "host_file_kind": 1, "host_stdin_read": 1, "host_dir_create": 3, "host_dir_change": 3,
+            self.fail("E204", f"{name} is reserved to core.* modules", n, "Use core.fs, core.io or core.random with a host capability.")
+        arity = {"host_file_close": 1, "host_process_close": 1, "host_file_sync": 1, "host_file_size": 1, "host_file_kind": 1, "host_stdin_read": 1, "host_random_fill": 1, "host_dir_create": 3, "host_dir_change": 3,
                  "host_dir_rename": 3, "host_file_read_at": 3}.get(name, 2)
         if len(args) != arity: self.fail("E108", f"{name} expects {arity} argument{'s' if arity != 1 else ''}", n)
-        if name == "host_stdin_read": return self.read_into_view(name, args[0])
+        if name in {"host_stdin_read", "host_random_fill"}: return self.read_into_view(name, args[0])
         # The program and its arguments, each ended by a zero byte; the two handles of its captured output.
         if name == "host_process_run":
             self.expect_type(Ty("slice", Ty("u8")), self.expr(args[0], readonly_slice=True), args[0])

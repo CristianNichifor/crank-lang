@@ -2470,6 +2470,7 @@ codec = []
 | `files` | `core:dir` beneath a `DirectoryAccess`, `core:fs` on an open file |
 | `anywhere` | `fs.open_path`, `fs.read_path`, `dir.open_path`: what any path of the host names |
 | `process` | `process.run`: starting another program of the host (`core:process`) |
+| `random` | `random.fill`: filling a mutable byte slice from the host random source (`core:random`) |
 | `input` | standard input |
 | `output` | standard output and error, `print` included |
 | `args`, `env` | `os.args`, `os.env` |
@@ -2502,8 +2503,7 @@ codec = []
   `core`, a duplicate, a wrong type, or a `crank.toml` that does not parse, is not a
   readable file or is spelled in another case (`Crank.toml`). So is a
   table other than `[collections]`, `[package]` and `[permissions]`, because a misspelled
-  `[permission]` would limit nothing. `process`, `network` and `random` do not
-  exist yet, so they are unknown permissions.
+  `[permission]` would limit nothing. `network` does not exist yet, so it is an unknown permission.
 - The check runs once, on the lowered program: the four backends report the same
   error, and an accepted program has the same output bytes as without the table.
   An edited table is a new input of the incremental sessions and of the language
@@ -3319,14 +3319,40 @@ not stable.
 
 ## Random numbers library
 
-`core:random` is a deterministic, seedable generator (xoshiro256** seeded
-through splitmix64). It is pure library code on `core:`: no OS, no allocation
-and no global state. The caller owns the `random.Random` value and passes it
+`core:random` supplies a deterministic, seedable generator (xoshiro256** seeded
+through splitmix64). The generator is pure library code on `core:`: no OS, no
+allocation and no global state. The caller owns the `random.Random` value and passes it
 as `mut`; the same seed gives the same sequence on every backend.
 `from_seed(seed)` makes one, `next_u64` returns 64 bits, `below(mut rng, bound)`
 a value in `0..bound` without modulo bias (R005 for a bound of 0), `next_f64` an
 `f64` in [0, 1) and `shuffle(T, mut rng, mut items)` a uniform permutation. It is
-not for cryptography; OS entropy is a later slice behind a `Host` capability.
+not for cryptography.
+
+`random.access(system: ref Host) -> host.RandomAccess` derives a narrow,
+affine capability from the root without reaching the host. The token carries
+one right, to fill bytes, and owns no resource. Multiple leaves may be derived
+from a full root. Only `core:host` constructs the token or reads its private
+rights. Derivation does not change `Host` layout or minting.
+
+`random.fill(source: ref host.RandomAccess, into: mut []u8) -> random.Error!void`
+borrows the destination exclusively and fills it entirely from the host
+random source, without Crank allocation or any change to the slice length.
+An authorized empty request succeeds without contacting the host. Missing
+rights fail with `PermissionDenied` before touching memory, even for an empty
+request. The wrapper issues requests of at most 65,536 bytes, stopping at the
+first failure. No successful short fill or replacement source is allowed.
+On provider failure the requested bytes are unspecified; bytes outside the
+slice remain unchanged. `PermissionDenied` also covers explicit provider
+refusal, `Unavailable` an absent or unsupported provider, and `Failed` other
+provider failures.
+
+Reachable calls to `fill` use the `random` permission and are host I/O effects
+(ineligible for native parallel task execution or freestanding builds).
+Capability derivation alone and seeded generator operations have no such
+effect. The core-only intrinsic `host_random_fill(mut into: []u8) -> i32`
+reports 0 on complete fill, -2 for unavailable, -5 for denial and -1 for other
+failures. Any other nonzero status is a failure. The operation makes no
+changes to existing deterministic generator or map seeding semantics.
 See [docs/reference/random.md](docs/reference/random.md). Cases:
 `tests/pass/random.crk`.
 

@@ -22,6 +22,7 @@ themselves; the low-level instance facade does not have manifest type informatio
 | `integer` | `(i64 value, i32 unsigned) -> void` | Append signed or unsigned decimal text. |
 | `number` | `(f64 value, i32 precision) -> void` | Append the shortest text that reads back to the same f32 or f64, laid out as `core/format_float` writes it (`0.1`, `100.0`, `1e+16`, `-0.0`, `inf`, `nan`); precision is 32 or 64. Modules from `crank build` format floats themselves and do not import it; Direct Wasm modules built by other drivers still do. |
 | `read` | `(i32 pointer, i32 capacity) -> i32` | Fill at most capacity bytes; return a count, zero for EOF, or a negative status for failure. |
+| `random_fill` | `(i32 pointer, i32 length) -> i32` | Fill all requested bytes from the host random source; 0 for success, -2 for unavailable, -5 for denial, -1 for other failure. Maximum length 65,536. |
 | `write_bytes` | `(i32 pointer, i32 length) -> i32` | Write all supplied bytes; return zero for success or nonzero for failure. |
 | `write_error` | `(i32 pointer, i32 length) -> i32` | As `write_bytes`, for standard error. Imported only by `core.io.write_stream` on the `stderr` Stream. |
 | `path_open` | `(i32 path, i32 length, i32 directory) -> i32` | Open what the raw-byte path of the host names, links followed, as a directory (directory 1) or as a file for reading (directory 0). Return a non-negative handle or a status (below). A directory must not open as a file: -7. |
@@ -39,6 +40,12 @@ themselves; the low-level instance facade does not have manifest type informatio
 | `dir_change` | `(i32 handle, i32 path, i32 length, i32 change) -> i32` | Make a directory (change 0), delete a file or link (1) or delete an empty directory (2) beneath an open directory. Return zero or a status. |
 | `dir_rename` | `(i32 handle, i32 from, i32 from_length, i32 to, i32 to_length) -> i32` | Rename beneath an open directory, over an existing file or empty directory, as POSIX `rename` does. Return zero or a status. |
 | `dir_list` | `(i32 handle, i32 pointer, i32 capacity) -> i32` | List an open directory without `.` and `..`. Each entry contains a kind byte (`f` file, `d` directory, `l` symbolic link, `o` other), the raw name and a NUL. Entries may appear in any order. Return the full length or a negative status and copy at most capacity bytes. Return -2 when directory listing is unavailable. |
+
+For `random_fill`, the pointer and length are unsigned Wasm offsets and counts.
+A request beyond current memory or over 65,536 bytes is a contract violation.
+A valid zero-length request succeeds without contacting the provider. On failure
+the contents of the requested range are unspecified; other bytes remain
+unchanged. Unexpected nonzero statuses map to `random.Error.Failed`.
 
 Statuses, shared by `path_open` and the `dir_*` calls. `core.fs` turns each into
 the `fs.Error` variant, so hosts must agree on them:
@@ -216,7 +223,8 @@ component form yet. The `LIBRARY_E_message` functions stay core exports only.
 ## JavaScript integration
 
 `instantiate(bytes, write, io)` in `runtime/js/wasm-runtime.mjs` accepts a text callback and
-optional `io.read(view)` / `io.write(view)` / `io.error(view)` callbacks and an
+optional `io.read(view)` / `io.write(view)` / `io.error(view)` /
+`io.randomFill(view)` callbacks and an
 `io.files` object (`openPath(pathBytes, directory)`, `read(handle, view)`, `readAt(handle, view, position)` with a BigInt, `write(handle, view)`,
 `sync(handle)`, `close(handle)`, optional `kind(handle)` returning the `file_kind` status (missing callback returns -2), and for `core.dir` `openBeneath(handle, pathBytes, directory)`,
 `list(handle)`, `create(handle, pathBytes, how)`, `mode(handle, pathBytes)`, `change(handle, pathBytes, change)` and
@@ -237,6 +245,10 @@ guest memory, or grow guest memory. Copy bytes to retain them. The adapter creat
 a fresh view on each call because guest memory growth can invalidate old views.
 Callbacks must complete synchronously; Promise results are rejected. I/O statuses
 must be signed i32 integers, and read counts exceeding capacity are rejected.
+
+The random callback fills the entire view synchronously and returns a status
+from the `random_fill` contract. The host must provide a real random source.
+An absent callback gives -2 (`random.Error.Unavailable`).
 
 Missing read/write-byte callbacks return a failure status, producing `input read
 failed` or `output write failed` language errors. A malformed callback result,
@@ -366,6 +378,10 @@ package, else the `wasmtime` CLI, else Node's `node:wasi` through
 `os.args` and `os.env` map onto `args_sizes_get`/`args_get` and
 `environ_sizes_get`/`environ_get`, imported only when a program calls them; the
 scratch copy of the host tables is released before the call returns.
+`random_fill` maps onto `random_get`, imported only when a reachable fill
+requires it. Both adapters map WASI preview 1 `SUCCESS` (0) to 0, `ACCES` (2),
+`PERM` (63), and `NOTCAPABLE` (76) to -5, `NOSYS` (52) and `NOTSUP` (58)
+to -2, and all other nonzero errno values to -1.
 
 Files (`runtime/c/c_wasi_files_runtime.h`, `crank_lang/backends/direct_wasm/wasi_files.py`)
 are imported only by a module with file calls:

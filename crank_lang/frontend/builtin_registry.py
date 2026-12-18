@@ -113,6 +113,7 @@ BUILTINS = {
     'host_process_read': _row('reserved effect_summary io no_native_callback no_owner_effect profile_host'),
     'host_process_run': _row('reserved effect_summary io no_native_callback no_owner_effect profile_host'),
     'host_path_open': _row('reserved effect_summary io no_native_callback no_owner_effect profile_host'),
+    'host_random_fill': _row('reserved effect_summary io no_native_callback no_owner_effect profile_host'),
     'host_stdin_read': _row('reserved effect_summary io no_native_callback no_owner_effect profile_host'),
     'id_index': _row('reserved effect_summary'),
     'identity_token': _row('reserved effect_summary observes_state no_native_callback no_owner_effect wasm_direct'),

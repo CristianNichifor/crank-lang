@@ -10,7 +10,7 @@ import {fileURLToPath, pathToFileURL} from 'node:url';
 const argv=process.argv.slice(2);
 const mainMode=argv[0]==='--main';
 const runtimePath=mainMode && argv[1] ? argv[1] : fileURLToPath(new URL('../../runtime/js/wasm-runtime.mjs', import.meta.url));
-const {instantiate}=await import(pathToFileURL(runtimePath).href);
+const {instantiate, nodeRandomFill}=await import(pathToFileURL(runtimePath).href);
 const read=(guest,prefix,keys)=>keys.map(key=>guest.exports[prefix+key].value);
 const counters=(guest,blocks,functions)=>[read(guest,'__profile_block_',Array.from({length:blocks},(_,i)=>i)),
   read(guest,'__profile_copy_bytes_',functions),read(guest,'__profile_fill_bytes_',functions)];
@@ -23,6 +23,7 @@ if (mainMode) {
   let offset=0;
   const output=[];
   const guest=await instantiate(new WebAssembly.Module(readFileSync(filename)),text=>{output.push(Buffer.from(text));},{
+    randomFill: nodeRandomFill,
     read(target){const n=Math.min(input.length-offset,target.length);
       target.set(input.subarray(offset,offset+n)); offset+=n; return n;},
     write(bytes){output.push(Buffer.from(bytes)); return 0;},
@@ -38,6 +39,7 @@ if (mainMode) {
   const [filename,symbol,blocksText,functionsText,...roundsText]=argv;
   const blocks=Number(blocksText), functions=functionsText ? functionsText.split(',') : [];
   const guest=await instantiate(new WebAssembly.Module(readFileSync(filename)),()=>{},{
+    randomFill: nodeRandomFill,
     read(){throw new Error('Profiled workload must not read input');},
     write(){throw new Error('Profiled workload must not write bytes');}
   });
