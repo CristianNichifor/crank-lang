@@ -632,7 +632,7 @@ UNI_RUNTIME_STORAGE uni_u64 uni_alloc_profile_counts[2][3] UNI_RUNTIME_INIT(= {{
 UNI_RUNTIME_STORAGE uni_u64 uni_alloc_profile_live UNI_RUNTIME_INIT(= 0);
 UNI_RUNTIME_STORAGE uni_u64 uni_alloc_profile_peak UNI_RUNTIME_INIT(= 0);
 static __attribute__((unused)) void uni_alloc_profile_dump(void) {
-#if defined(_WIN32) && defined(_MSC_VER)
+#ifdef _WIN32
     /* Use the wide CRT throughout so the profiler can write to a Unicode temp directory. */
     wchar_t *path=NULL;
     FILE *f=stderr;
