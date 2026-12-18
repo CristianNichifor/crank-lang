@@ -230,7 +230,7 @@ static __attribute__((unused)) uni_u64 uni_arena_create(uni_u64 bytes) {
 }
 #endif
 static __attribute__((unused)) uni_u64 uni_arena_from_slice(unsigned char *backing, uni_u64 bytes) {
-    if (!bytes || bytes>UNI_ALLOCATION_LIMIT || !backing || ((unsigned long)backing & 15)) return 0;
+    if (!bytes || bytes>UNI_ALLOCATION_LIMIT || !backing || ((__SIZE_TYPE__)backing & 15)) return 0;
     for (uni_u32 i=0; i<8; ++i) {
         uni_arena_slot *slot=&uni_arenas[i];
         if (!UNI_ARENA_TAKE(i)) continue;

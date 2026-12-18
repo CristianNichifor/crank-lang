@@ -21,6 +21,12 @@ PRELUDE = r"""
 #include <stddef.h>
 #include <stdint.h>
 typedef uint8_t uni_u8;
+#ifndef UNI_RUNTIME_STORAGE
+#define UNI_RUNTIME_STORAGE static __attribute__((unused))
+#endif
+#ifndef UNI_RUNTIME_INIT
+#define UNI_RUNTIME_INIT(...) __VA_ARGS__
+#endif
 """
 
 # Before the block: the Windows spellings it uses, as on a GNU compiler.
@@ -153,6 +159,35 @@ class WindowsPoolTests(unittest.TestCase):
             symbols = subprocess.run([nm, "-u", str(objects)], capture_output=True, text=True, check=True).stdout
             for call in WIN32_CALLS: self.assertIn(f"__imp_{call}", symbols)
             self.assertNotIn("pthread", symbols)
+
+    @unittest.skipIf(windows_clang() is None or shutil.which("lld-link") is None,
+                     "needs clang with the x86_64-pc-windows-msvc target and lld-link")
+    def test_split_objects_share_the_pool_and_thread_local_state(self):
+        # Link two COFF objects with the same storage rules as native_build.py.
+        # Taking the addresses needs no Windows SDK or runtime library.
+        with tempfile.TemporaryDirectory() as folder:
+            folder = Path(folder)
+            storage = '#define UNI_RUNTIME_STORAGE __attribute__((visibility("hidden")))\n'
+            block = PRELUDE + "#define UNI_THREADS 4\n" + pool_block()
+            units = {
+                "runtime": storage + block + "unsigned long _tls_index;\n"
+                           "void *runtime_pool(void) { return &uni_pool; }\n"
+                           "void *runtime_task(void) { return &uni_running; }\n",
+                "module": storage.replace("__attribute__", "extern __attribute__")
+                          + "#define UNI_RUNTIME_INIT(...)\n" + block
+                          + "void *module_pool(void) { return &uni_pool; }\n"
+                            "void *module_task(void) { return &uni_running; }\n",
+            }
+            objects = []
+            for name, text in units.items():
+                source, obj = folder / f"{name}.c", folder / f"{name}.o"
+                source.write_text(text)
+                subprocess.run([windows_clang(), "--target=x86_64-pc-windows-msvc", "-std=c11", "-O2", "-Wall", "-Werror",
+                                "-Wno-unused-function", "-c", str(source), "-o", str(obj)], check=True)
+                objects.append(obj)
+            subprocess.run(["lld-link", "/dll", "/noentry", "/nodefaultlib", f"/out:{folder / 'pool.dll'}",
+                            "/export:runtime_pool", "/export:runtime_task", "/export:module_pool", "/export:module_task",
+                            *map(str, objects)], check=True)
 
     @unittest.skipIf(shutil.which("cc") is None, "needs a C compiler")
     def test_the_windows_branch_runs_every_batch_on_stand_in_calls(self):

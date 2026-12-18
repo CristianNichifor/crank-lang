@@ -12,11 +12,13 @@ from __future__ import annotations
 import argparse
 import json
 from pathlib import Path
+from queue import Empty, Queue
 import shutil
 import statistics
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
@@ -28,17 +30,30 @@ BROKEN = "fn evaluated(nodes: []Node) -> Error!u64 { return (try evaluate(nodes)
 
 class Client:
     """Minimal scripted JSON-RPC client over the server's stdio."""
-    def __init__(self, cwd=ROOT):
+    def __init__(self, cwd=ROOT, timeout=30):
         self.process = subprocess.Popen([sys.executable, str(ROOT / "crank"), "lsp"], cwd=cwd,
                                         stdin=subprocess.PIPE, stdout=subprocess.PIPE)
         self.next_id = 0
+        self.timeout = timeout
+        self.messages = Queue()
+        self.reader = threading.Thread(target=self._receive, daemon=True)
+        self.reader.start()
 
     def write(self, message):
         data = json.dumps({"jsonrpc": "2.0", **message}).encode("utf-8")
         self.process.stdin.write(b"Content-Length: %d\r\n\r\n" % len(data) + data)
         self.process.stdin.flush()
 
-    def read(self):
+    def _receive(self):
+        # Pipe reads block on Windows as well as Unix. Keep them off the waiting
+        # client's thread so a lost response fails with a bounded timeout.
+        try:
+            while True:
+                self.messages.put(self._read_frame())
+        except Exception as error:
+            self.messages.put(error)
+
+    def _read_frame(self):
         length = None
         while True:
             line = self.process.stdout.readline()
@@ -49,29 +64,57 @@ class Client:
             name, _, value = line.decode("ascii").partition(":")
             if name.lower() == "content-length":
                 length = int(value)
-        return json.loads(self.process.stdout.read(length))
+        if length is None:
+            raise ValueError("LSP response without Content-Length")
+        data = self.process.stdout.read(length)
+        if len(data) != length:
+            raise EOFError("server closed its output mid-response")
+        return json.loads(data)
+
+    def _wait_for(self, matches, description):
+        deadline = time.monotonic() + self.timeout
+        while time.monotonic() < deadline:
+            try:
+                message = self.messages.get(timeout=max(0, deadline - time.monotonic()))
+            except Empty:
+                break
+            if isinstance(message, Exception):
+                raise message
+            if matches(message):
+                return message
+        raise TimeoutError(f"LSP server did not send {description} in {self.timeout} s")
 
     def request(self, method, params):
         self.next_id += 1
         self.write({"id": self.next_id, "method": method, "params": params})
-        while True:
-            message = self.read()
-            if message.get("id") == self.next_id:
-                return message
+        return self._wait_for(lambda message: message.get("id") == self.next_id,
+                             f"a response to {method}")
 
     def notify(self, method, params):
         self.write({"method": method, "params": params})
 
     def diagnostics_for(self, uri):
-        while True:
-            message = self.read()
-            if message.get("method") == "textDocument/publishDiagnostics" and message["params"]["uri"] == uri:
-                return message["params"]["diagnostics"]
+        message = self._wait_for(lambda message: message.get("method") == "textDocument/publishDiagnostics"
+                                and message["params"]["uri"] == uri, f"diagnostics for {uri}")
+        return message["params"]["diagnostics"]
+
+    def stop(self):
+        if self.process.poll() is None:
+            self.process.kill()
+        self.process.wait(timeout=30)
+        self.reader.join(timeout=30)
+        if self.reader.is_alive():
+            raise TimeoutError("LSP reader did not stop after the server ended")
+        self.process.stdin.close()
+        self.process.stdout.close()
 
     def close(self):
-        self.request("shutdown", None)
-        self.notify("exit", None)
-        return self.process.wait(timeout=30)
+        try:
+            self.request("shutdown", None)
+            self.notify("exit", None)
+            return self.process.wait(timeout=self.timeout)
+        finally:
+            self.stop()
 
 
 def copy_workload(directory):
@@ -91,24 +134,27 @@ def measure(samples):
             raise ValueError("edit anchor missing from the workload")
         uri = uri_from_path(main)
         client = Client()
-        client.request("initialize", {"processId": None, "rootUri": uri_from_path(workload), "capabilities": {}})
-        client.notify("initialized", {})
-        start = time.perf_counter()
-        client.notify("textDocument/didOpen", {"textDocument": {"uri": uri, "languageId": "crank", "version": 1, "text": clean}})
-        if client.diagnostics_for(uri):
-            raise AssertionError("clean workload reported diagnostics")
-        open_seconds = time.perf_counter() - start
-        timings = []
-        for version in range(2, samples + 2):
-            text = broken if version % 2 == 0 else clean
+        try:
+            client.request("initialize", {"processId": None, "rootUri": uri_from_path(workload), "capabilities": {}})
+            client.notify("initialized", {})
             start = time.perf_counter()
-            client.notify("textDocument/didChange", {"textDocument": {"uri": uri, "version": version},
-                                                    "contentChanges": [{"text": text}]})
-            found = client.diagnostics_for(uri)
-            timings.append(time.perf_counter() - start)
-            if bool(found) != (text is broken):
-                raise AssertionError(f"edit {version}: unexpected diagnostics {found}")
-        exit_code = client.close()
+            client.notify("textDocument/didOpen", {"textDocument": {"uri": uri, "languageId": "crank", "version": 1, "text": clean}})
+            if client.diagnostics_for(uri):
+                raise AssertionError("clean workload reported diagnostics")
+            open_seconds = time.perf_counter() - start
+            timings = []
+            for version in range(2, samples + 2):
+                text = broken if version % 2 == 0 else clean
+                start = time.perf_counter()
+                client.notify("textDocument/didChange", {"textDocument": {"uri": uri, "version": version},
+                                                        "contentChanges": [{"text": text}]})
+                found = client.diagnostics_for(uri)
+                timings.append(time.perf_counter() - start)
+                if bool(found) != (text is broken):
+                    raise AssertionError(f"edit {version}: unexpected diagnostics {found}")
+            exit_code = client.close()
+        finally:
+            client.stop()
     milliseconds = [t * 1000 for t in timings]
     return {"format": "crank.lsp-latency.v1", "workload": "examples/compiler-workload/main.crk",
             "samples": samples, "open_ms": round(open_seconds * 1000, 3),
