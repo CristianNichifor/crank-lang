@@ -25,50 +25,107 @@ jobs:
       # The unit suite is skipped for a docs-only change, so the examples run here.
       - name: Run the documentation examples
         run: ./crank test docs --docs && ./crank test SPEC.md --docs && ./crank test core --docs
-      # A later push of the same tree to dev finds this run by the marker's name.
-      - name: Name the tested tree
-        id: tree
-        continue-on-error: true
-        if: github.event_name == 'pull_request' && steps.docs.outputs.docs-only != 'true'
-        run: |
-          name=$(python3 scripts/ci_reuse_tested_tree.py --marker)
-          echo "$name" > "$RUNNER_TEMP/tested-tree.txt"
-          echo "name=$name" >> "$GITHUB_OUTPUT"
-      - name: Mark the tested tree
-        if: steps.tree.outcome == 'success'
-        continue-on-error: true
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
-        with:
-          name: ${{ steps.tree.outputs.name }}
-          path: ${{ runner.temp }}/tested-tree.txt
-          retention-days: 14
-          overwrite: true
-  # Read-only API access lives in this job alone, which pull requests skip.
+  # Each job group has a key, the hash of the files it reads. This job uploads
+  # the group's marker and skips the group when an earlier run of the same
+  # key passed it. Read access to Actions data lives in this job alone.
   reuse:
-    name: reuse tested tree
-    if: github.event_name == 'push' && github.ref == 'refs/heads/dev'
+    name: reuse tested inputs
     runs-on: ubuntu-24.04
     timeout-minutes: 5
-    permissions: { contents: read, pull-requests: read, actions: read }
+    permissions: { contents: read, actions: read }
     outputs:
-      phases: ${{ steps.reuse.outputs.phases }}
+      units-x64: ${{ steps.reuse.outputs.units-x64 }}
+      corpus-x64: ${{ steps.reuse.outputs.corpus-x64 }}
+      wasmtime-x64: ${{ steps.reuse.outputs.wasmtime-x64 }}
+      units-arm64: ${{ steps.reuse.outputs.units-arm64 }}
+      corpus-arm64: ${{ steps.reuse.outputs.corpus-arm64 }}
+      wasmtime-arm64: ${{ steps.reuse.outputs.wasmtime-arm64 }}
       kernel: ${{ steps.reuse.outputs.kernel }}
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
+          fetch-depth: 2
           persist-credentials: false
-      - name: Look for a pull-request run of this tree
+      - name: Detect docs-only change
+        id: docs
+        run: bash scripts/ci_docs_only.sh
+      - name: Look for earlier runs of the same inputs
         id: reuse
         env:
           GH_TOKEN: ${{ github.token }}
           WORKFLOW: correctness.yml
-          CHECKS: |
-            phases=correctness (x64), correctness (arm64)
-            kernel=kernel K0 checks (x64), kernel check cache (x64)
+          DOCS_ONLY: ${{ steps.docs.outputs.docs-only }}
+          GROUP_NAMES: units-x64 corpus-x64 wasmtime-x64 units-arm64 corpus-arm64 wasmtime-arm64 kernel
           CACHE_KEYS: |
             compiler-archives-v1-${{ runner.os }}-x64-${{ hashFiles('scripts/ci_bootstrap.sh') }}
             compiler-archives-v1-${{ runner.os }}-arm64-${{ hashFiles('scripts/ci_bootstrap.sh') }}
-        run: python3 scripts/ci_reuse_tested_tree.py
+        run: |
+          python3 scripts/ci_reuse_tested_inputs.py
+          : > "$RUNNER_TEMP/tested-inputs.txt"
+      # A docs-only pull request tests nothing and leaves no marker.
+      - name: Mark the inputs of units-x64
+        if: steps.reuse.outputs.marker-units-x64 != ''
+        continue-on-error: true
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: ${{ steps.reuse.outputs.marker-units-x64 }}
+          path: ${{ runner.temp }}/tested-inputs.txt
+          retention-days: 14
+          overwrite: true
+      - name: Mark the inputs of corpus-x64
+        if: steps.reuse.outputs.marker-corpus-x64 != ''
+        continue-on-error: true
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: ${{ steps.reuse.outputs.marker-corpus-x64 }}
+          path: ${{ runner.temp }}/tested-inputs.txt
+          retention-days: 14
+          overwrite: true
+      - name: Mark the inputs of wasmtime-x64
+        if: steps.reuse.outputs.marker-wasmtime-x64 != ''
+        continue-on-error: true
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: ${{ steps.reuse.outputs.marker-wasmtime-x64 }}
+          path: ${{ runner.temp }}/tested-inputs.txt
+          retention-days: 14
+          overwrite: true
+      - name: Mark the inputs of units-arm64
+        if: steps.reuse.outputs.marker-units-arm64 != ''
+        continue-on-error: true
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: ${{ steps.reuse.outputs.marker-units-arm64 }}
+          path: ${{ runner.temp }}/tested-inputs.txt
+          retention-days: 14
+          overwrite: true
+      - name: Mark the inputs of corpus-arm64
+        if: steps.reuse.outputs.marker-corpus-arm64 != ''
+        continue-on-error: true
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: ${{ steps.reuse.outputs.marker-corpus-arm64 }}
+          path: ${{ runner.temp }}/tested-inputs.txt
+          retention-days: 14
+          overwrite: true
+      - name: Mark the inputs of wasmtime-arm64
+        if: steps.reuse.outputs.marker-wasmtime-arm64 != ''
+        continue-on-error: true
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: ${{ steps.reuse.outputs.marker-wasmtime-arm64 }}
+          path: ${{ runner.temp }}/tested-inputs.txt
+          retention-days: 14
+          overwrite: true
+      - name: Mark the inputs of kernel
+        if: steps.reuse.outputs.marker-kernel != ''
+        continue-on-error: true
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: ${{ steps.reuse.outputs.marker-kernel }}
+          path: ${{ runner.temp }}/tested-inputs.txt
+          retention-days: 14
+          overwrite: true
   units-x64:
     name: units (x64 shards ${{ matrix.shards }})
     strategy:
@@ -83,7 +140,7 @@ jobs:
     if: ${{ !cancelled() && needs.changes.result == 'success' }}
     uses: ./.github/workflows/correctness-phase.yml
     with:
-      skip: ${{ needs.changes.outputs.docs-only == 'true' || needs.reuse.outputs.phases == 'true' }}
+      skip: ${{ needs.changes.outputs.docs-only == 'true' || needs.reuse.outputs.units-x64 == 'true' }}
       arch: x64
       machine: x86_64
       phase: units
@@ -102,7 +159,7 @@ jobs:
     if: ${{ !cancelled() && needs.changes.result == 'success' }}
     uses: ./.github/workflows/correctness-phase.yml
     with:
-      skip: ${{ needs.changes.outputs.docs-only == 'true' || needs.reuse.outputs.phases == 'true' }}
+      skip: ${{ needs.changes.outputs.docs-only == 'true' || needs.reuse.outputs.corpus-x64 == 'true' }}
       arch: x64
       machine: x86_64
       phase: corpus
@@ -115,7 +172,7 @@ jobs:
     if: ${{ !cancelled() && needs.changes.result == 'success' }}
     uses: ./.github/workflows/correctness-phase.yml
     with:
-      skip: ${{ needs.changes.outputs.docs-only == 'true' || needs.reuse.outputs.phases == 'true' }}
+      skip: ${{ needs.changes.outputs.docs-only == 'true' || needs.reuse.outputs.wasmtime-x64 == 'true' }}
       arch: x64
       machine: x86_64
       phase: wasmtime
@@ -133,7 +190,7 @@ jobs:
     if: ${{ !cancelled() && needs.changes.result == 'success' }}
     uses: ./.github/workflows/correctness-phase.yml
     with:
-      skip: ${{ needs.changes.outputs.docs-only == 'true' || needs.reuse.outputs.phases == 'true' }}
+      skip: ${{ needs.changes.outputs.docs-only == 'true' || needs.reuse.outputs.units-arm64 == 'true' }}
       arch: arm64
       machine: aarch64
       phase: units
@@ -152,7 +209,7 @@ jobs:
     if: ${{ !cancelled() && needs.changes.result == 'success' }}
     uses: ./.github/workflows/correctness-phase.yml
     with:
-      skip: ${{ needs.changes.outputs.docs-only == 'true' || needs.reuse.outputs.phases == 'true' }}
+      skip: ${{ needs.changes.outputs.docs-only == 'true' || needs.reuse.outputs.corpus-arm64 == 'true' }}
       arch: arm64
       machine: aarch64
       phase: corpus
@@ -165,7 +222,7 @@ jobs:
     if: ${{ !cancelled() && needs.changes.result == 'success' }}
     uses: ./.github/workflows/correctness-phase.yml
     with:
-      skip: ${{ needs.changes.outputs.docs-only == 'true' || needs.reuse.outputs.phases == 'true' }}
+      skip: ${{ needs.changes.outputs.docs-only == 'true' || needs.reuse.outputs.wasmtime-arm64 == 'true' }}
       arch: arm64
       machine: aarch64
       phase: wasmtime
@@ -254,7 +311,13 @@ jobs:
     if: ${{ always() }}
     needs: [changes, reuse, units-x64, corpus-x64, wasmtime-x64]
     env:
-      SKIP_PHASES: ${{ needs.changes.outputs.docs-only == 'true' || needs.reuse.outputs.phases == 'true' }}
+      SKIP_PHASES: >-
+        ${{ needs.changes.outputs.docs-only == 'true' || (needs.reuse.outputs.units-x64 == 'true' &&
+        needs.reuse.outputs.corpus-x64 == 'true' && needs.reuse.outputs.wasmtime-x64 == 'true') }}
+      REUSED: >-
+        ${{ needs.reuse.outputs.units-x64 == 'true' && 'units' || '' }}
+        ${{ needs.reuse.outputs.corpus-x64 == 'true' && 'corpus' || '' }}
+        ${{ needs.reuse.outputs.wasmtime-x64 == 'true' && 'wasmtime' || '' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -283,14 +346,21 @@ jobs:
           test "${{ needs.units-x64.result }}" = success
           test "${{ needs.corpus-x64.result }}" = success
           test "${{ needs.wasmtime-x64.result }}" = success
-          if [[ $SKIP_PHASES == true ]]; then echo "Docs-only change, or a tree its pull request already tested (see the job 'reuse tested tree'); no phase receipts to aggregate."; exit 0; fi
-          python scripts/ci_aggregate.py --artifact-dir outputs/ci/x64 --arch x64 --machine x86_64 --commit "${{ github.sha }}" --run-id "${{ github.run_id }}" --attempt "${{ github.run_attempt }}" --unit-shards 12 --corpus-shards 4
+          if [[ $SKIP_PHASES == true ]]; then echo "Docs-only change, or every phase passed on the same inputs before (see the job 'reuse tested inputs'); no phase receipts to aggregate."; exit 0; fi
+          if [[ -n ${REUSED// } ]]; then echo "Reused phases, no receipts here (see the job 'reuse tested inputs'): $REUSED"; fi
+          python scripts/ci_aggregate.py --artifact-dir outputs/ci/x64 --arch x64 --machine x86_64 --commit "${{ github.sha }}" --run-id "${{ github.run_id }}" --attempt "${{ github.run_attempt }}" --unit-shards 12 --corpus-shards 4 --reused $REUSED
   correctness-arm64:
     name: correctness (arm64)
     if: ${{ always() }}
     needs: [changes, reuse, units-arm64, corpus-arm64, wasmtime-arm64]
     env:
-      SKIP_PHASES: ${{ needs.changes.outputs.docs-only == 'true' || needs.reuse.outputs.phases == 'true' }}
+      SKIP_PHASES: >-
+        ${{ needs.changes.outputs.docs-only == 'true' || (needs.reuse.outputs.units-arm64 == 'true' &&
+        needs.reuse.outputs.corpus-arm64 == 'true' && needs.reuse.outputs.wasmtime-arm64 == 'true') }}
+      REUSED: >-
+        ${{ needs.reuse.outputs.units-arm64 == 'true' && 'units' || '' }}
+        ${{ needs.reuse.outputs.corpus-arm64 == 'true' && 'corpus' || '' }}
+        ${{ needs.reuse.outputs.wasmtime-arm64 == 'true' && 'wasmtime' || '' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -319,5 +389,6 @@ jobs:
           test "${{ needs.units-arm64.result }}" = success
           test "${{ needs.corpus-arm64.result }}" = success
           test "${{ needs.wasmtime-arm64.result }}" = success
-          if [[ $SKIP_PHASES == true ]]; then echo "Docs-only change, or a tree its pull request already tested (see the job 'reuse tested tree'); no phase receipts to aggregate."; exit 0; fi
-          python scripts/ci_aggregate.py --artifact-dir outputs/ci/arm64 --arch arm64 --machine aarch64 --commit "${{ github.sha }}" --run-id "${{ github.run_id }}" --attempt "${{ github.run_attempt }}" --unit-shards 12 --corpus-shards 4
+          if [[ $SKIP_PHASES == true ]]; then echo "Docs-only change, or every phase passed on the same inputs before (see the job 'reuse tested inputs'); no phase receipts to aggregate."; exit 0; fi
+          if [[ -n ${REUSED// } ]]; then echo "Reused phases, no receipts here (see the job 'reuse tested inputs'): $REUSED"; fi
+          python scripts/ci_aggregate.py --artifact-dir outputs/ci/arm64 --arch arm64 --machine aarch64 --commit "${{ github.sha }}" --run-id "${{ github.run_id }}" --attempt "${{ github.run_attempt }}" --unit-shards 12 --corpus-shards 4 --reused $REUSED

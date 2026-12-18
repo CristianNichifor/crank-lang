@@ -22,30 +22,49 @@ concurrency:
   group: benchmark-cachegrind-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 jobs:
-  # Read-only API access lives in this job alone, which pull requests skip.
+  # The job's key hashes the files it reads, at the candidate and at the base
+  # it compares with. This job uploads the marker and skips the job when an
+  # earlier run of the same key passed it. Read access to Actions data lives in
+  # this job alone.
   reuse:
-    name: reuse tested tree
-    if: github.event_name == 'push' && github.ref == 'refs/heads/dev'
+    name: reuse tested inputs
     runs-on: ubuntu-24.04
     timeout-minutes: 5
-    permissions: { contents: read, pull-requests: read, actions: read }
+    permissions: { contents: read, actions: read }
     outputs:
       cachegrind: ${{ steps.reuse.outputs.cachegrind }}
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
+          fetch-depth: 0
           persist-credentials: false
-      - name: Look for a pull-request run of this tree
+      - name: Detect docs-only change
+        id: docs
+        run: bash scripts/ci_docs_only.sh
+      - name: Look for earlier runs of the same inputs
         id: reuse
         env:
           GH_TOKEN: ${{ github.token }}
           WORKFLOW: benchmark-cachegrind.yml
-          COMPARED_BASE: ${{ github.event.before }}
-          CHECKS: |
-            cachegrind=cachegrind and paired timing (x64)
+          DOCS_ONLY: ${{ steps.docs.outputs.docs-only }}
+          # The base the job compares with; other events have none and run.
+          BASE: ${{ github.event.pull_request.base.sha || (github.ref == 'refs/heads/dev' && github.event.before) || '' }}
+          GROUP_NAMES: cachegrind
           CACHE_KEYS: |
             compiler-archives-v1-${{ runner.os }}-x64-${{ hashFiles('scripts/ci_bootstrap.sh') }}
-        run: python3 scripts/ci_reuse_tested_tree.py
+        run: |
+          python3 scripts/ci_reuse_tested_inputs.py
+          : > "$RUNNER_TEMP/tested-inputs.txt"
+      # A docs-only pull request tests nothing and leaves no marker.
+      - name: Mark the inputs of cachegrind
+        if: steps.reuse.outputs.marker-cachegrind != ''
+        continue-on-error: true
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: ${{ steps.reuse.outputs.marker-cachegrind }}
+          path: ${{ runner.temp }}/tested-inputs.txt
+          retention-days: 14
+          overwrite: true
   cachegrind:
     name: cachegrind and paired timing (x64)
     needs: reuse
@@ -65,26 +84,6 @@ jobs:
       - name: Detect docs-only change
         id: docs
         run: bash scripts/ci_docs_only.sh
-      # A later push of the same tree to dev finds this run by the marker's name.
-      - name: Name the tested tree
-        id: tree
-        continue-on-error: true
-        if: github.event_name == 'pull_request' && steps.docs.outputs.docs-only != 'true'
-        env:
-          COMPARED_BASE: ${{ github.event.pull_request.base.sha }}
-        run: |
-          name=$(python3 scripts/ci_reuse_tested_tree.py --marker)
-          echo "$name" > "$RUNNER_TEMP/tested-tree.txt"
-          echo "name=$name" >> "$GITHUB_OUTPUT"
-      - name: Mark the tested tree
-        if: steps.tree.outcome == 'success'
-        continue-on-error: true
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
-        with:
-          name: ${{ steps.tree.outputs.name }}
-          path: ${{ runner.temp }}/tested-tree.txt
-          retention-days: 14
-          overwrite: true
       - uses: actions/setup-python@83679a892e2d95755f2dac6acb0bfd1e9ac5d548 # v6.1.0
         if: steps.docs.outputs.docs-only != 'true'
         with:
