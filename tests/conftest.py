@@ -37,6 +37,7 @@ WINDOWS_GH = "calls gh, which has no token in this job"
 WINDOWS_OTHER = "fails on Windows (not yet traced)"
 WINDOWS_SHORT = "the temporary folder is an 8.3 short path (RUNNER~1) and the compiler reports the long one"
 WINDOWS_POSIX = "uses Linux-only os calls, signals or instruction counters"
+MACOS_NODE_DIR = "the Node Wasm host requires Linux /proc/self/fd for descriptor-relative directory operations"
 PLATFORM_GAPS = {
     "win32": {
         # imports a POSIX-only module or forks
@@ -432,28 +433,28 @@ PLATFORM_GAPS = {
         "tests/test_reproducible_builds.py::ReproducibleBuilds::test_full_lto": "ld.lld LTO not on macOS: ld.lld cannot link Mach-O, and release builds pick it up",
         "tests/test_reproducible_builds.py::ReproducibleBuilds::test_thin_lto": "ld.lld LTO not on macOS: ld.lld cannot link Mach-O, and release builds pick it up",
         "tests/test_task_scope.py::TaskScopeTest::test_a_spin_on_a_shared_cell_ends": "ld.lld LTO not on macOS: ld.lld cannot link Mach-O, and release builds pick it up",
-        # host gives the program no file access on macOS Clang Wasm (possible bug): 23 tests
-        "tests/test_dir_capabilities.py::DirCapabilityTests::test_a_walk_agrees_on_all_backends": "host gives the program no file access on macOS Clang Wasm (possible bug)",
-        "tests/test_dir_capabilities.py::DirCapabilityTests::test_hosts_refuse_an_unparsed_path": "host gives the program no file access on macOS Clang Wasm (possible bug)",
-        "tests/test_dir_capabilities.py::DirCapabilityTests::test_listing_and_escapes_agree_on_all_backends": "host gives the program no file access on macOS Clang Wasm (possible bug)",
-        "tests/test_dir_capabilities.py::DirCapabilityTests::test_listing_lands_in_the_callers_arena": "host gives the program no file access on macOS Clang Wasm (possible bug)",
-        "tests/test_dir_changes.py::CapabilityTests::test_a_directory_for_reading_gives_no_write": "host gives the program no file access on macOS Clang Wasm (possible bug)",
-        "tests/test_dir_changes.py::DirChangeTests": "host gives the program no file access on macOS Clang Wasm (possible bug)",
-        "tests/test_fs_metadata.py::FileMetadataTests::test_size_and_resize_agree_on_all_backends": "host gives the program no file access on macOS Clang Wasm (possible bug)",
-        "tests/test_host_capabilities.py::HostCapabilityTests::test_file_handles_stream_in_chunks_on_all_backends": "host gives the program no file access on macOS Clang Wasm (possible bug)",
-        "tests/test_host_capabilities.py::HostCapabilityTests::test_files_write_read_back_and_missing_file": "host gives the program no file access on macOS Clang Wasm (possible bug)",
-        "tests/test_kv.py::StoreTests::test_a_cut_at_every_byte_of_the_last_record_loses_that_record_alone": "host gives the program no file access on macOS Clang Wasm (possible bug)",
-        "tests/test_kv.py::StoreTests::test_every_changed_byte_is_damage_and_nothing_is_written": "host gives the program no file access on macOS Clang Wasm (possible bug)",
-        "tests/test_kv.py::StoreTests::test_every_command_and_the_same_bytes_on_every_backend": "host gives the program no file access on macOS Clang Wasm (possible bug)",
-        "tests/test_kv.py::StoreTests::test_one_writer_at_a_time_and_readers_at_any": "host gives the program no file access on macOS Clang Wasm (possible bug)",
-        "tests/test_kv.py::StoreTests::test_zeros_at_the_end_are_an_unfinished_write": "host gives the program no file access on macOS Clang Wasm (possible bug)",
-        "tests/test_link_check.py::LinkCheckTests::test_a_tree_with_links_and_odd_names": "host gives the program no file access on macOS Clang Wasm (possible bug)",
-        "tests/test_link_check.py::LinkCheckTests::test_every_backend_prints_the_same": "host gives the program no file access on macOS Clang Wasm (possible bug)",
-        "tests/test_must_consume.py::MustConsumeTests::test_every_exit_releases_a_host_handle_on_four_backends": "host gives the program no file access on macOS Clang Wasm (possible bug)",
-        "tests/test_search.py::SearchTests::test_a_place_that_the_user_names": "host gives the program no file access on macOS Clang Wasm (possible bug)",
-        "tests/test_search.py::SearchTests::test_a_tree_with_unreadable_and_odd_files": "host gives the program no file access on macOS Clang Wasm (possible bug)",
-        "tests/test_search.py::SearchTests::test_output_larger_than_one_piece": "host gives the program no file access on macOS Clang Wasm (possible bug)",
-        "tests/test_search.py::SearchTests::test_the_sample": "host gives the program no file access on macOS Clang Wasm (possible bug)",
+        # the Node Wasm host requires Linux /proc/self/fd for descriptor-relative directory operations: 23 tests
+        "tests/test_dir_capabilities.py::DirCapabilityTests::test_a_walk_agrees_on_all_backends": MACOS_NODE_DIR,
+        "tests/test_dir_capabilities.py::DirCapabilityTests::test_hosts_refuse_an_unparsed_path": MACOS_NODE_DIR,
+        "tests/test_dir_capabilities.py::DirCapabilityTests::test_listing_and_escapes_agree_on_all_backends": MACOS_NODE_DIR,
+        "tests/test_dir_capabilities.py::DirCapabilityTests::test_listing_lands_in_the_callers_arena": MACOS_NODE_DIR,
+        "tests/test_dir_changes.py::CapabilityTests::test_a_directory_for_reading_gives_no_write": MACOS_NODE_DIR,
+        "tests/test_dir_changes.py::DirChangeTests": MACOS_NODE_DIR,
+        "tests/test_fs_metadata.py::FileMetadataTests::test_size_and_resize_agree_on_all_backends": MACOS_NODE_DIR,
+        "tests/test_host_capabilities.py::HostCapabilityTests::test_file_handles_stream_in_chunks_on_all_backends": MACOS_NODE_DIR,
+        "tests/test_host_capabilities.py::HostCapabilityTests::test_files_write_read_back_and_missing_file": MACOS_NODE_DIR,
+        "tests/test_kv.py::StoreTests::test_a_cut_at_every_byte_of_the_last_record_loses_that_record_alone": MACOS_NODE_DIR,
+        "tests/test_kv.py::StoreTests::test_every_changed_byte_is_damage_and_nothing_is_written": MACOS_NODE_DIR,
+        "tests/test_kv.py::StoreTests::test_every_command_and_the_same_bytes_on_every_backend": MACOS_NODE_DIR,
+        "tests/test_kv.py::StoreTests::test_one_writer_at_a_time_and_readers_at_any": MACOS_NODE_DIR,
+        "tests/test_kv.py::StoreTests::test_zeros_at_the_end_are_an_unfinished_write": MACOS_NODE_DIR,
+        "tests/test_link_check.py::LinkCheckTests::test_a_tree_with_links_and_odd_names": MACOS_NODE_DIR,
+        "tests/test_link_check.py::LinkCheckTests::test_every_backend_prints_the_same": MACOS_NODE_DIR,
+        "tests/test_must_consume.py::MustConsumeTests::test_every_exit_releases_a_host_handle_on_four_backends": MACOS_NODE_DIR,
+        "tests/test_search.py::SearchTests::test_a_place_that_the_user_names": MACOS_NODE_DIR,
+        "tests/test_search.py::SearchTests::test_a_tree_with_unreadable_and_odd_files": MACOS_NODE_DIR,
+        "tests/test_search.py::SearchTests::test_output_larger_than_one_piece": MACOS_NODE_DIR,
+        "tests/test_search.py::SearchTests::test_the_sample": MACOS_NODE_DIR,
         # the benchmark needs Linux peak RSS in KiB (macOS ru_maxrss is in bytes): 14 tests
         "tests/test_emitted_c_comparison.py::EmittedCComparisonTests::test_artifact_only_worker_matches_full_fresh_bundle_without_ir_claim": "the benchmark needs Linux peak RSS in KiB (macOS ru_maxrss is in bytes)",
         "tests/test_emitted_c_comparison.py::EmittedCComparisonTests::test_exact_generator_worker_matches_full_ir_and_emitted_bundle": "the benchmark needs Linux peak RSS in KiB (macOS ru_maxrss is in bytes)",
