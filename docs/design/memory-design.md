@@ -329,8 +329,10 @@ counts come from `d70cb4f:benchmarks/programs/reserve-proof-proto/wasm_counts.py
 ## Phase 2 exit criteria
 
 `ROADMAP.md:64` sets the exit: allocator and memory bounds selectable per
-profile, and `IO {}` a real capability. Entry is the performance close-out
-(`ROADMAP.md:44`). The standing rule applies to each item: a benchmark under
+profile, and `IO {}` a real capability. The original entry criterion was the
+performance close-out (`ROADMAP.md:44` at the time). Phase 2 is now met;
+[the current roadmap](../../ROADMAP.md#phases-ahead) places dedicated optimization
+after portability (2026-12-18). The standing rule applies to each item: a benchmark under
 the count gate, differential tests on four backends, no cost when unused
 (`ROADMAP.md:57`).
 

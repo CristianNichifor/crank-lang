@@ -4,10 +4,12 @@ Status: decided gate, 2026-12-11, approved by the owner. Statuses checked
 2026-12-14 against batch 8 (#182, merged into `dev` as c2b6b394; its tests passed
 in CI run 49266294049). This page turns the gap inventory
 ([docs/status/language-gaps.md](language-gaps.md)) and the [roadmap](../../ROADMAP.md)
-phases 2-5 into one checkable list.
+into one checkable list. The original numbered phases 2–5 are now organized
+under the roadmap phases, in the owner-approved order revised 2026-12-18:
+A2 (SIMD), B, C, D, E, A (performance), then F (self-hosting).
 
-**Rule: self-hosting (ROADMAP phase 6) starts only after every item in the
-checklist below is met.** Until then the compiler stays in Python and
+**Rule: self-hosting (ROADMAP phase F) starts only after phase A and every
+item in the checklist below is met.** Until then the compiler stays in Python and
 selfhost work stays parked.
 
 Evidence labels: a status cites SPEC.md, a file, a PR or a branch. A branch
@@ -45,13 +47,13 @@ merged), **designed** (a design, no code), **open** (no design or no work).
 | F16 | Per-target file variants for `core` modules | A WASI and a native `core:fs` | **met**: `name.native.crk` and `name.wasm.crk` with one compared interface (SPEC.md, "Files for one target"); `crank api` prints it for each target. No `core` module uses it yet: `core:fs` is one text, whose host calls each target serves |
 | F17 | Diagnostic registry on `dev`, with a test that fails on a missing code | Stable codes before a second compiler emits them | **met**: registry in docs/design/design-order.md section 3, `tests/test_diagnostic_registry.py` #155 |
 | F18 | The five showcase programs (section 4) build and agree on four backends | End-to-end proof that the pieces fit | **met**: b `applications/log_summary` #171 and c `applications/config_check` #177, a `applications/search`, d `applications/link_check` and e `applications/kv` run on four backends (`tests/test_search.py`, `tests/test_link_check.py`, `tests/test_kv.py`); a, d and e also run under Wasmtime in CI with one folder. e reads values and keys into arenas (the index and the waiting records stay on the heap, because they grow) and has a C port, `benchmarks/programs/kv/main.c`, that agrees with it on every case of the workload (`tests/test_kv_benchmark.py`). `Cleanup` fits nowhere in e: the handles are `MustConsume`, and a guard for the lock would hold `ref DirectoryAccess`, which E172 refuses (`tests/reject/capability-drop-guard.crk`), so `defer` is the right form. First count, one run each on the medium batch (100,000 lines, 10,000 keys) on a laptop without Valgrind, user-space instructions of the processor through `tools/icount.c`: 76,779,381 for e and 67,438,009 for C, 1.14x, with the same output and the same store left behind. The Cachegrind job fails when e executes more than 1.25 times the instructions (`Ir`) of its C port (`MAX_C_RATIO` in `scripts/bench_cachegrind.py`; a local dry run of that gate with the processor counter gave 1.1386x). The first CI count, cachegrind job of run 49897287853 (PR #191, x64), was kv 79,442,050 `Ir` against C 68,386,536, 1.1617x, under the 1.25x limit. |
-| F19 | Performance bar met (section 5) | Speed is a stated goal, not a later phase | **met** for the starter gate: no workload is above 1.11x C on any input size, in two competitor runs on two processors (49303788959 and 49342811500, section 5). The target of 1.0x C is not reached yet: word-count 1.08x and json 1.06x on large input |
+| F19 | Performance bar met (section 5) | The starter gate applies throughout; dedicated optimization follows phase E | **met** for the starter gate: no workload is above 1.11x C on any input size, in two competitor runs on two processors (49303788959 and 49342811500, section 5). The target of 1.0x C is not reached yet: word-count 1.08x and json 1.06x on large input |
 | F20 | Specialisation limits (256 functions, 256 data instances) measured on a compiler-sized program | LANGUAGE-GAPS 3.2, X6 | **met** in batch 10: measured (section 6), and the limits are gone: a compiler needs about 1,000 function and 250 data instances, at most about 4,300 and 650 (estimates). Only a chain of copies without end is refused, E183 (SPEC.md, "Copies without end"; tests/test_endless_copies.py, `tests/pass/many-copies.crk`, `tests/reject/endless-copies-*.crk`) |
 | F21 | Another language can call a Crank library with slices, records and errors: `export extern "C" fn`, then error enums across the border | Replacing a program step by step starts at a C symbol; decided ahead of components (docs/design/language-direction.md section 8, Q1) | **met**: C exports with slices, records and typed errors, on native and both Wasm backends, #180 (SPEC.md, "C exports"; tests/test_c_exports.py, tests/test_c_exports_wasm.py, tests/test_c_export_errors.py); emitted C, static library and recipes, #180 (docs/guides/calling-crank.md, tests/test_recipes.py); trap reports with the hook `LIBRARY_on_trap`, #181 (tests/test_library_trap_reports.py). Not part of this item: owned handles for C, and a trap still ends the process |
 | F22 | Concurrency: file and network I/O inside tasks, on all four backends | Owner gate before any self-hosting step (2026-12-17); a compiler reads many files | **open**: tasks, cancellation and deadlines are met (F14), but I/O on threads is not (docs/design/concurrency-design.md, section 5.2) |
 | F23 | Multi-threading beyond `task.parallel`, and a decision and plan for Wasm threads | Owner gate before any self-hosting step (2026-12-17) | **partial**: `task.parallel(host)` runs tasks on threads in a native build with `--threads N` and a thread-safe system heap (F14). Other thread use and Wasm threads are open: nothing is decided or planned yet |
-| F24 | Explicit SIMD vector types, tested on all four backends | Owner gate before any self-hosting step (2026-12-17); placed after phase A so speed work shows what vectors gain | **open**: only SIMD measurement is listed in phase A; no vector types exist. Wasm vectors for Direct Wasm are to be decided |
-| F25 | Portability: Linux, macOS and Windows built and tested in CI on `macos-latest` and `windows-latest` | Owner gate before any self-hosting step (2026-12-17); ROADMAP phase E | **open**: CI runs on Linux only |
+| F24 | Explicit SIMD vector types, tested on all four backends | Owner gate before any self-hosting step (2026-12-17); phase A2 supplies vector types before dedicated optimization | **open**: no vector types exist. Wasm vectors for Direct Wasm are to be decided |
+| F25 | Portability: Linux, macOS and Windows built and tested in CI on `macos-latest` and `windows-latest` | Owner gate before any self-hosting step (2026-12-17); ROADMAP phase E | **partial**: macOS and Windows CI workflows added in #218; macOS runs on pushes to `dev`, nightly and by hand (#224). Windows native executables enabled in #225 with coverage in #226; platform gaps remain (see [CI platform coverage](../guides/ci.md#macos-and-windows)) |
 
 ## 2. Lanes
 
@@ -61,6 +63,9 @@ review at a time. Showcase tags: **a** to **e**, see section 4.
 
 Done: A1-A5, A7, A8, B1, B2, B6, C2, C5, C6, D1 (dense map, #181), D2 (range proof), D5, D7.
 Started: B4, C1, C8, D4, D6. The other steps are open. Section 1 has the evidence.
+Remaining performance optimization in lane D (D1–D4) is deferred to phase A,
+after portability. The test runner, task and diagnostic work in D5–D7 remains
+feature work. Existing benchmarks and count gates apply to every slice.
 
 ### Lane A: language core (`crank_lang/frontend/frontend.py`, SPEC.md grammar, `tests/reject`)
 
@@ -135,16 +140,17 @@ in the C, Rust, Go, Zig, Odin and Swift columns is **(general knowledge)**.
 | Profiler | have | `crank profile --alloc / --functions / --compiler` | perf | perf | pprof | perf | external | Instruments |
 | Standard library breadth | partial | map, set, list, pool, option, sort, text, parse, format, path, dir, fs, io, host; no process, net, random, JSON or regex module | libc | large | very large | large | large | large |
 | Compile speed | missing | 0.96-1.15 s per native build against 0.08-0.34 s for C (run 49266380539, 2026-12-14) | fast | slow | very fast | slow | fast | slow |
-| Portability and targets | partial | x86_64 and arm64 Linux in CI (`correctness.yml`), wasm32; no macOS, Windows or cross-target list | everywhere | tiered | many | cross by default | several | Apple, Linux |
+| Portability and targets | partial | x86_64 and arm64 Linux in CI (`correctness.yml`), wasm32; macOS and Windows workflows exist, with platform gaps (F25) | everywhere | tiered | many | cross by default | several | Apple, Linux |
 
 ### Phase map
 
-Each partial row above belongs to a phase of the [roadmap](../../ROADMAP.md#phases-ahead)
-(A perf, B language core, C library, D interop and tooling, E portability,
-F self-hosting; approved 2026-12-17).
+Each partial row above, along with explicit SIMD, belongs to a phase of the [roadmap](../../ROADMAP.md#phases-ahead)
+(A2 SIMD, B language core, C library, D interop and tooling, E portability,
+A performance, F self-hosting; revised 2026-12-18).
 
 | Row | Phase |
 | --- | --- |
+| SIMD vector types | A2 |
 | Memory safety (`unsafe` aliasing and provenance) | B |
 | Generics and traits (`derive`, `dyn`) | B |
 | Pattern matching | B, only if the owner reopens the decision |
@@ -156,7 +162,7 @@ F self-hosting; approved 2026-12-17).
 | Packaging and build (lockfile) | D |
 | Debugger (variables, Direct Wasm DWARF) | D |
 | Portability and targets | E |
-| Compile speed (missing) | A |
+| Compile speed (missing) | A, after E |
 
 ## 4. Showcase programs
 
@@ -176,8 +182,9 @@ backends (F18).
 - **Starter gate for "complete":** every workload in the competitor job is
   at most **1.25x C** natively (wall time in CI, confirmed by instructions
   under the count gate).
-- **Target:** **1.0x C or better on every workload.** The starter gate does
-  not change this target. It only decides when self-hosting may start.
+- **Target:** **1.0x C or better on every workload.** Pursue this target in phase A after the language features and portability
+  are complete, before self-hosting. The starter gate remains the threshold
+  for F19, and per-change count gates retain their thresholds.
 
 **Wall time.** Two competitor runs of 2026-12-14: 49303788959 (4cb6ae52, batch 11,
 AMD EPYC 7763) and 49342811500 (c4e259a8, batch 12, Xeon 6975P-C). Each number is
