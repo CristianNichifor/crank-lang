@@ -3,7 +3,7 @@
 Status: decided gate, 2026-12-11, approved by the owner. Statuses checked
 2026-12-14 against batch 8 (#182, merged into `dev` as c2b6b394; its tests passed
 in CI run 49266294049). Selected status rows were checked against `dev` at
-8d5e9694 (#238) on 2026-12-18. All current capability statements refer to merged
+4719c9f6 (#239) on 2026-12-18. All current capability statements refer to merged
 work on `dev`; designs and queued implementation are identified separately.
 This page turns the gap inventory
 ([docs/status/language-gaps.md](language-gaps.md)) and the [roadmap](../../ROADMAP.md)
@@ -134,7 +134,7 @@ in the C, Rust, Go, Zig, Odin and Swift columns is **(general knowledge)**.
 | Generics and traits | partial | static traits, bounds, associated types, defaults (SPEC.md, "Static traits"); inference #148 and `impl Equal for T from fields` (#219). Other field-derived traits, bounds on data declarations and `dyn` remain open | macros | full | type parameters | `comptime` | parametric polymorphism | protocols |
 | Pattern matching | partial, by decision | wildcard, literal, range, several payload-free variants or literals per arm, named fields, one nesting level; no guards or match expressions (SPEC.md, "Enums and exhaustive matching") | `switch` | full | `switch` | `switch` with ranges | `switch` | full |
 | Concurrency | partial | `task_scope`, cancellation, deadlines (SPEC.md), `base:atomic`, native `--threads` and `task.Givable` / `task.Shareable`. File and network I/O on threads and Wasm threads remain open (F22, F23) | threads | threads, async | goroutines | threads | threads | structured async, actors |
-| I/O and filesystem | partial | streaming files, `core:path`, `DirectoryAccess`, directory listing, `fs.size` and `fs.resize` (`core/fs.crk`, `core/dir.crk`); no file locks, file kind or times | libc | `std::fs` | `os`, `io` | `std.fs.Dir` | `core:os` | Foundation |
+| I/O and filesystem | partial | streaming files, `core:path`, `DirectoryAccess`, directory listing (missing Wasm listing support reports `fs.Error.Unavailable` since #239), `fs.size` and `fs.resize` (`core/fs.crk`, `core/dir.crk`); no file locks, file kind or times | libc | `std::fs` | `os`, `io` | `std.fs.Dir` | `core:os` | Foundation |
 | Networking | missing | LANGUAGE-GAPS 4.5 rule 5 | sockets | `std::net` | `net` | `std.net` | `core:net` | Network |
 | FFI and C interop | partial | imports of every C number type and `[]u8`, `base:c` pointers, records behind them, callbacks, `.o`/`.a`/bitcode and system library linking. C exports with slices, records, typed errors and a trap hook (F21). Native library builds generate `module_ctypes.py` for Python on supported targets ([Calling Crank](../guides/calling-crank.md)). Variadic functions, owned handles and header import remain missing | native | `extern`, bindgen | cgo | C import | `foreign` | Clang importer |
 | WASI and components | partial | WASI preview 1 streams, arguments, environment, exit and files; one given directory. One component world of the C exports (`--component`); no WASI 0.2 imports, resources or strings | wasi-libc | WASI targets | `wasip1` | WASI target | WASI target | partial |
