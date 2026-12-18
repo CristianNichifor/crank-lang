@@ -159,6 +159,23 @@ class NativeProgramTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(result.stdout.splitlines(), ["fan 4359862068", "failing -1", "many 80630561998"])
 
+    def test_program_streams_preserve_bytes(self):
+        source = ROOT / "tests/fixtures/host-streams.crk"
+        # CRLF and Ctrl-Z exercise Windows CRT text-mode transformations.
+        payload = b"\r\n\x1a\n" + bytes(range(256))
+        with tempfile.TemporaryDirectory() as folder:
+            for options, name in (([], "debug"), (["--release"], "release")):
+                with self.subTest(mode=name):
+                    output = Path(folder) / name
+                    built = subprocess.run([sys.executable, ROOT / "crank", "build", source, "-o", output,
+                                            "--target", "native", "--native-artifact", "exe", *options],
+                                           capture_output=True, timeout=120)
+                    self.assertEqual(built.returncode, 0, built.stderr.decode(errors="replace"))
+                    program = output / native_build.host_target().program_name
+                    result = subprocess.run([program], input=payload, capture_output=True, timeout=10)
+                    self.assertEqual((result.returncode, result.stdout, result.stderr),
+                                     (0, payload + b"out\n", b"err\n"))
+
 
 @unittest.skipUnless(sys.platform.startswith("linux") and shutil.which("clang") and shutil.which("readelf"),
                      "Linux, Clang and readelf required")
