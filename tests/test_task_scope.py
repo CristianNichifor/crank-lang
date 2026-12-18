@@ -187,7 +187,8 @@ class TaskScopeTest(unittest.TestCase):
                 self.assertEqual(run(native / "program").stdout.splitlines(), interpreter, threads)
                 symbols = subprocess.run(["nm", native / "program"], capture_output=True, text=True, check=True).stdout
                 pools = [line.split()[1] for line in symbols.splitlines() if line.endswith(" uni_pool")]
-                self.assertEqual(pools, ["V"], "one weak pool per program")
+                self.assertEqual(len(pools), 1, "one pool definition per program")
+                self.assertIn(pools[0], ("B", "b"))
             for fixture in (FIXTURE, SELECTED, ARGUMENTS):
                 plain = build(fixture, Path(folder) / "plain", "--target", "native")
                 threaded = build(fixture, Path(folder) / "threaded", "--target", "native", "--threads", "4")

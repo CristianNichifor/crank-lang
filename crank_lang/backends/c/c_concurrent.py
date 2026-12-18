@@ -77,16 +77,6 @@ def concurrent_runtime(text, memory_limit):
     name = "c_runtime.h"
     text = replace_once(name, text, "#if UNI_THREADS\n/* Process-wide",
                         COUNT_READ + "#ifndef __wasm__\n/* Process-wide")
-    start = "struct uni_pool_state uni_pool"
-    text = replace_once(name, text, '__attribute__((weak, visibility("hidden"))) ' + start + " = UNI_POOL_INIT;\n",
-                        "UNI_RUNTIME_STORAGE " + start + " UNI_RUNTIME_INIT(= UNI_POOL_INIT);\n")
-    running = "_Thread_local uni_task *uni_running"
-    text = replace_once(name, text, '__attribute__((weak, visibility("hidden"))) ' + running + ";",
-                        "UNI_RUNTIME_STORAGE " + running + " UNI_RUNTIME_INIT(= 0);")
-    text = replace_once(name, text, "   weak hidden definition the linker merges into one, and only the first submit\n"
-                                    "   anywhere starts the workers.",
-                        "   one definition of the runtime unit, and only the first submit anywhere\n"
-                        "   starts the workers.")
     text = replace_once(name, text, "#if UNI_THREADS\nstatic volatile char uni_alloc_profile_busy;\n",
                         "#ifndef __wasm__\nstatic volatile char uni_alloc_profile_busy;\n")
     writer = "static __attribute__((unused)) void uni_write(uni_str s) { fwrite("
