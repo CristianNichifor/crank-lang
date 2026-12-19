@@ -1,0 +1,78 @@
+"""COFF shared links expose the Crank ABI, including non-manifest helpers."""
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+from crank_lang.backends.c.backend import CBackend, _shared_link_options, build
+from crank_lang.backends.c.native_build import COFF, ELF, MACHO
+from tools.checks.conformance import checked
+
+FIXTURE = Path(__file__).parent / "fixtures/profiles/base-views.crk"
+
+
+class SharedExports(unittest.TestCase):
+    def test_require_defined_only_adds_the_existing_unix_flag_on_unix(self):
+        for target in ELF, MACHO:
+            for required in False, True:
+                self.assertEqual(_shared_link_options(target, None, {}, require_defined=required),
+                                 ["-Wl,--no-undefined"] if required else [])
+
+    def test_hosted_export_helpers_match_the_build(self):
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder) / "digits.crk"
+            source.write_text('''error Parse { Invalid }
+export extern "C" fn digit(n: i32) -> Parse!i32 {
+    if n < 0 { fail Parse.Invalid }
+    return n
+}
+test "digit" { assert_equal(try digit(2), 2) }
+''')
+            emitter = CBackend(checked(source))
+            emitter.trap_hook = True
+            emitter.memory_limit = 65536
+            _, manifest = emitter.generate()
+            options = _shared_link_options(COFF, emitter, manifest, require_defined=True)
+            self.assertCountEqual(options, ["-Wl,/noimplib", "-Wl,/export:digit",
+                "-Wl,/export:digits_Parse_message", "-Wl,/export:digits_on_trap",
+                "-Wl,/export:uni___test_0", "-Wl,/export:crank_watch_stack",
+                "-Wl,/export:crank_live_allocations", "-Wl,/export:crank_live_bytes"])
+
+    @unittest.skipUnless(shutil.which("clang") and shutil.which("llvm-objdump"), "requires Clang and LLVM objdump")
+    def test_coff_export_table_without_windows_sdk(self):
+        # The freestanding fixture uses no Windows headers, import libraries or CRT.
+        linker = subprocess.run(["clang", "--target=x86_64-pc-windows-msvc", "-print-prog-name=lld-link"],
+                                capture_output=True, text=True, check=True, timeout=30).stdout.strip()
+        if not (shutil.which(linker) or shutil.which("lld-link")):
+            self.skipTest("cross-linking requires lld-link")
+        emitter = CBackend(checked(FIXTURE), profile="freestanding")
+        source, manifest = emitter.generate()
+        options = _shared_link_options(COFF, emitter, manifest, require_defined=False)
+        with tempfile.TemporaryDirectory() as folder:
+            run = subprocess.run(["clang", "--target=x86_64-pc-windows-msvc", *COFF.link_options(),
+                                  "-shared", "-ffreestanding", "-O2", "-Wl,/nodefaultlib,/noentry",
+                                  *options, "-x", "c", "-", "-o", "module.so"],
+                                 input=source, cwd=folder, capture_output=True, text=True, timeout=60)
+            self.assertEqual(run.returncode, 0, run.stderr)
+            table = subprocess.run(["llvm-objdump", "-p", "module.so"], cwd=folder,
+                                   capture_output=True, text=True, check=True, timeout=30).stdout
+            self.assertEqual([line.split()[-1] for line in table.split("Export Table:")[-1].splitlines()
+                              if line.strip() and line.split()[0].isdigit() and "0x" in line],
+                             ["probe", "uni___test_0"])
+            self.assertFalse((Path(folder) / "module.lib").exists())
+
+    @unittest.skipUnless(shutil.which("clang"), "requires Clang")
+    def test_load_shared_library_and_call_export(self):
+        # A separate process releases the library before Windows removes the folder.
+        with tempfile.TemporaryDirectory() as folder:
+            build(checked(FIXTURE), folder, target="native", native_artifact="shared")
+            result = subprocess.run([sys.executable, "-c", """
+import ctypes, sys
+module = ctypes.CDLL(sys.argv[1])
+module.probe.restype = ctypes.c_size_t
+print(module.probe())
+""", str(Path(folder).resolve() / "module.so")], capture_output=True, text=True, timeout=30)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout.strip(), "2")

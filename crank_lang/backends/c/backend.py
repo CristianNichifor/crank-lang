@@ -4203,6 +4203,28 @@ def _record_native_facts(emitter, output, command, links, hardening, native_arti
                                        optimize=optimize, native_lto=native_lto)
 
 
+def _shared_link_options(native, emitter, manifest, *, require_defined):
+    """COFF DLLs need explicit exports. Keep those names in the link cache key."""
+    from crank_lang.backends.c.native_build import COFF
+    if native != COFF:
+        return ["-Wl,--no-undefined"] if require_defined else []
+    # lld-link already rejects unresolved symbols. Publish just module.so,
+    # without generating an untracked import library next to it.
+    names = [entry["symbol"] for entry in manifest.values()]
+    if emitter.c_exports:
+        names.extend(f"{error.c_name}_message" for error in emitter.surface.errors)
+        if emitter.surface.trap_hook:
+            names.append(f"{emitter.surface.library}_on_trap")
+    if emitter.ir.tests:
+        if emitter.profile != "freestanding":
+            names.append("crank_live_allocations")
+            if emitter.memory_limit is not None:
+                names.append("crank_live_bytes")
+        if emitter.watch_stack:
+            names.append("crank_watch_stack")
+    return ["-Wl,/noimplib", *(f"-Wl,/export:{name}" for name in names)]
+
+
 def _build_native(emitter, source, manifest, compiler, output, target, optimize, common, native_artifact,
                   debug_dir, native_lto, foreign_objects, foreign_inputs, target_cpu,
                   foreign_bitcode, bitcode_pin, libraries=(), hardening=None):
@@ -4282,7 +4304,9 @@ def _build_native(emitter, source, manifest, compiler, output, target, optimize,
         dest=output/"module.so"
         # The pool's workers never end, so dlclose must not unmap their code.
         resident = ["-Wl,-z,nodelete"] if NATIVE_THREADS and native == ELF else []
-        links.append([*native_common,*native.link_options(),*link_options,*map(str,objects),"-shared",*hardening.link_options(program=False),*resident,*library_options,*(["-Wl,--no-undefined"] if foreign_inputs or foreign_bitcode or libraries else []),*native.math_library(),"-o",str(dest)])
+        shared = _shared_link_options(native, emitter, manifest,
+                                      require_defined=bool(foreign_inputs or foreign_bitcode or libraries))
+        links.append([*native_common,*native.link_options(),*link_options,*map(str,objects),"-shared",*hardening.link_options(program=False),*resident,*library_options,*shared,*native.math_library(),"-o",str(dest)])
         artifacts.append(dest)
     if native_artifact != "shared" and "__run" in manifest:
         dest=output/native.program_name
