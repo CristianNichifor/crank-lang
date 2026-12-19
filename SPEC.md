@@ -4321,6 +4321,9 @@ An immutable local may borrow a named record in a non-generic function
 with `let s: ref dyn Shape = dyn(Shape, ref c)`. The annotation and direct
 constructor are required. The shared loan prevents writes and exclusive
 borrows of `c` through the last use of `s`, including deferred uses (E172).
+For each exit, deferred uses count in the order the deferred statements
+run. A deferred write can follow the final deferred read if no other live
+loan prevents the write. A returned reference remains live during cleanup.
 An exclusive view lasts only for the synchronous call. Neither kind of view
 can be copied into another binding, stored in a container, returned,
 captured or sent to a task (E171).
