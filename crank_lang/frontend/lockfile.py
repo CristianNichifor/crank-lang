@@ -319,13 +319,14 @@ def unsafe_word(source):
     return next((token for token in tokens if token.kind == "id" and token.text in ("unsafe", "extern")), None)
 
 
-def check_pinned(entry, imports, roots, sources, digests=None):
+def check_pinned(entry, imports, roots, sources, digests=None, *, interfaces=None):
     """E802 and E805 for the files this build read from named roots.
 
     imports lists (importer, module spelling, file, token) in the order of discovery; sources holds
     the text that was parsed and digests the digest of the bytes it was decoded from, so a file costs
     no second read. A file without a digest (an editor buffer, a check from the cache) is read again.
-    Files never imported are not hashed."""
+    interfaces maps each sibling read for E299 to (source, import token). These bytes
+    are pinned too, but the other target's bodies are not part of this build."""
     from crank_lang.frontend.modules import PROJECT_COLLECTION
     pinned = pinned_roots(roots)
     if not pinned: return
@@ -335,6 +336,10 @@ def check_pinned(entry, imports, roots, sources, digests=None):
         path = Path(path)
         owner = pinned_owner(path, pinned, project_root)
         if owner is not None and all(path != seen for seen, _, _ in reached): reached.append((path, owner, token))
+    if interfaces and not _unlocked:
+        for path, (_, token) in interfaces.items():
+            owner = pinned_owner(path, pinned, project_root)
+            if owner is not None: reached.append((path, owner, token))
     if not reached: return
     project, lock_path, config = lock_place(entry)
     package = read_package(config, roots) if config is not None else None
@@ -346,6 +351,7 @@ def check_pinned(entry, imports, roots, sources, digests=None):
         except LockError as error: raise Fault("E802", str(error), first, hint) from None
         for path, (name, relative), token in reached:
             source = sources.get(str(path))
+            if source is None and interfaces and path in interfaces: source = interfaces[path][0]
             if source is None: continue
             if name not in lock: raise Fault("E802", f"root {name} is not in {lock_path}; {path} is read from it", token, hint)
             wanted, found = lock[name]["files"].get(relative), (digests or {}).get(str(path)) or _digest_again(path, source)
@@ -353,6 +359,7 @@ def check_pinned(entry, imports, roots, sources, digests=None):
             if wanted != found: raise Fault("E802", f"{path} differs from {lock_path}: the lock has {wanted}, the file has {found}", token, hint)
     if config is None: return
     allowed = package.allow_unsafe if package is not None else ()
+    # Only selected bodies are in sources. E299 reads sibling interfaces only.
     for path, (name, _), token in reached:
         if name in allowed: continue
         word = unsafe_word(sources.get(str(path)) or "")
