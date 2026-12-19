@@ -50,18 +50,19 @@ _SLOT_TYPES = {
 }
 
 
-# Source types whose values occupy the entire Wasm slot.
+# Carrier, DW_AT_encoding and source byte size. Wasm keeps narrow scalars
+# in the low bits of an i32. DW_OP_stack_value uses the declared value size.
 _SOURCE_TYPES = {
-    name: (VALTYPE[row.wasm_value][0], 0x05 if row.signed else 0x07)
-    for name, row in INTEGER_TYPES.items() if row.bits in (32, 64)
+    name: (VALTYPE[row.wasm_value][0], 0x05 if row.signed else 0x07, row.bits // 8)
+    for name, row in INTEGER_TYPES.items()
 }
-_SOURCE_TYPES.update({'f32': (0x7d, 0x04), 'f64': (0x7c, 0x04)})
+_SOURCE_TYPES.update({'f32': (0x7d, 0x04, 4), 'f64': (0x7c, 0x04, 8), 'bool': (0x7f, 0x02, 1)})
 
 
 def _source_type(ty, carrier):
     source = _SOURCE_TYPES.get(ty)
     if source and source[0] == carrier:
-        return ty.encode(), source[1], _SLOT_TYPES[carrier][2]
+        return ty.encode(), source[1], source[2]
 
 
 def source_bindings(backend):
@@ -80,7 +81,7 @@ def source_bindings(backend):
 
 
 def _scope_bindings(statements, allocated):
-    # Match only ordinary statement-level branches. Lowered ranges
+    # Match only simple statement-level branches and while loops. Lowered ranges
     # and matches can omit or replace the corresponding Wasm if.
     scopes = [(None, statements)]
     for node in statements:
@@ -88,8 +89,10 @@ def _scope_bindings(statements, allocated):
             if node.attrs.get('range_scope') or node.attrs.get('match_scope'):
                 return {}
             scopes.extend(((IF, node.attrs['body']), (ELSE, node.attrs['else'] or ())))
+        elif node.kind == 'while':
+            scopes.append((LOOP, node.attrs['body']))
     for arm, body in scopes:
-        if any(n.kind not in ('bind', 'assign', 'return') and not (arm is None and n.kind == 'if')
+        if any(n.kind not in ('bind', 'assign', 'return') and not (arm is None and n.kind in ('if', 'while'))
                for n in body):
             return {}
     targets = [n.children[0] for _, body in scopes for n in body if n.kind == 'assign']
@@ -143,11 +146,13 @@ def _slots(body, arity, names, wasm_locals, bindings):
                     machine[index] = ty
             if opcode in (LOCAL_SET, LOCAL_TEE) and index in bindings:
                 # Every write must be unconditional within the same source
-                # scope. Use the arm PC to distinguish consecutive ifs.
+                # scope. Use the scope PC to distinguish consecutive ifs or loops.
                 expected_arm = bindings[index][3]
                 low, count, scope = writes.get(index, (pc + len(raw), 0, arm))
                 if expected_arm is None:
                     matches = not blocks
+                elif expected_arm == LOOP:
+                    matches = len(blocks) == 2 and arm is not None and arm[0] == LOOP
                 else:
                     matches = len(blocks) == 1 and arm is not None and arm[0] == expected_arm
                 if not matches or not arity <= index < total or scope != arm:
@@ -155,6 +160,13 @@ def _slots(body, arity, names, wasm_locals, bindings):
                 writes[index] = low, count + 1, scope
             if opcode == IF and not blocks:
                 arm = (IF, pc)
+            # A first-level while emits block + loop. Its backedge jumps
+            # before the initializer, outside the local's location range.
+            elif opcode == LOOP and blocks == [None] and arm is None:
+                arm = (LOOP, pc)
+            elif opcode == END and len(blocks) == 2 and arm and arm[0] == LOOP:
+                arm_ends[arm] = pc
+                arm = None
             elif opcode in (ELSE, END) and len(blocks) == 1 and arm:
                 arm_ends[arm] = pc
                 arm = (ELSE, pc) if opcode == ELSE else None
@@ -397,7 +409,7 @@ def _debug_info(subprograms):
                 info += uleb(len(location)) + location
             else:
                 info += location_list(start, index, span)
-        # A branch ends at its else/end opcode. Siblings have distinct
+        # A branch or loop ends at its else/end opcode. Siblings have distinct
         # ends, so they can never acquire each other's locals.
         scopes = {}
         for index, (variable, ty, span) in sorted(variables.items()):
