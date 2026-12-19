@@ -23,6 +23,13 @@ C_PROBE = r'''
 #endif
 #include "c_file_locks_runtime.h"
 int main(int argc, char **argv) {
+#if defined(__linux__) || defined(__APPLE__)
+    /* Node passes an inherited copy of the held file as descriptor 3. */
+    if (argc == 1) {
+        printf("%d\n", uni_file_try_lock(3));
+        return 0;
+    }
+#endif
     if (argc != 2 && argc != 3) return 2;
     FILE *file = fopen(argv[1], "r+b");
     if (!file) return 2;
@@ -145,6 +152,45 @@ assert.equal(probe(0), -2);
 assert.equal(probe(4), -2);
 """
         subprocess.run(['node', '-e', script, wasm], check=True, timeout=15)
+
+    @unittest.skipUnless(SUPPORTED, 'requires POSIX descriptor inheritance')
+    def test_node_provider_locks_the_inherited_description(self):
+        exe = self.compile_probe()
+        adapter = ROOT / 'runtime/js/wasm-node-locks.mjs'
+        script = """
+import assert from 'node:assert/strict';
+import {spawnSync} from 'node:child_process';
+import {openSync, closeSync, readSync} from 'node:fs';
+const {tryFileLock} = await import(process.argv[1]);
+const lock = fd => {
+    const run = spawnSync(process.argv[2], [], {stdio: ['ignore', 'pipe', 'pipe', fd]});
+    assert.equal(run.status, 0);
+    assert.match(run.stdout.toString(), /^(0|1)$/m);
+    return Number(run.stdout);
+};
+const a = openSync('file.bin', 'r+'), b = openSync('file.bin', 'r+');
+const byte = Buffer.alloc(1);
+assert.equal(readSync(a, byte), 1);
+assert.equal(tryFileLock(a), -2);
+assert.equal(tryFileLock(-1, lock), -1);
+assert.equal(tryFileLock(a, () => false), -1);
+assert.equal(tryFileLock(a, () => 17), -1);
+for (const [code, expected] of [['EACCES', -5], ['ENOSYS', -2], ['EIO', -1]]) {
+    assert.equal(tryFileLock(a, () => { throw {code}; }), expected);
+}
+assert.equal(tryFileLock(a, lock), 0);
+assert.equal(tryFileLock(a, lock), 0);
+assert.equal(tryFileLock(b, lock), 1);
+assert.equal(readSync(a, byte), 1);
+assert.equal(byte.toString(), 'b');
+closeSync(a);
+assert.equal(tryFileLock(a, lock), -1);
+assert.equal(tryFileLock(b, lock), 0);
+closeSync(b);
+"""
+        subprocess.run(['node', '--input-type=module', '-e', script, adapter.as_uri(), exe],
+                       cwd=self.root, check=True, timeout=20)
+        self.assertEqual(self.probe(exe, self.path), [b'0', b'closed'])
 
     def test_native_close_releases_before_process_exit(self):
         exe = self.compile_probe()
