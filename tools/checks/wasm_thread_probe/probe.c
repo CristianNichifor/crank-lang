@@ -3,8 +3,20 @@
 #define EXPORT(name) __attribute__((export_name(#name)))
 
 #ifdef THREADED
+#ifdef WASI_THREADS
+__attribute__((import_module("wasi"), import_name("thread-spawn")))
+extern int thread_spawn(unsigned argument);
+static int spawned_id;
+static int start_worker(int start, unsigned argument) {
+    if (start != 1)
+        __builtin_trap();
+    spawned_id = thread_spawn(argument);
+    return spawned_id;
+}
+#else
 __attribute__((import_module("env"), import_name("start_worker")))
 extern int start_worker(int start, unsigned argument);
+#endif
 #define ADD(ptr, value) __atomic_fetch_add(ptr, value, __ATOMIC_SEQ_CST)
 #define LOAD(ptr) __atomic_load_n(ptr, __ATOMIC_SEQ_CST)
 #define STORE(ptr, value) __atomic_store_n(ptr, value, __ATOMIC_SEQ_CST)

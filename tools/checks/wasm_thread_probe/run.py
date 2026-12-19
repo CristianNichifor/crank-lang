@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Build and exercise an isolated Clang Wasm/Node worker handshake offline."""
+import argparse
 from pathlib import Path
 import subprocess
 
@@ -18,6 +19,9 @@ def run(*args, timeout=30):
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--wasmtime', help='also run the legacy WASI threads guest with this CLI')
+    args = parser.parse_args()
     OUTPUT.mkdir(parents=True, exist_ok=True)
     versions = '\n'.join(run(command, '--version') for command in
                          ('clang', 'wasm-ld', 'llvm-objdump', 'node'))
@@ -26,10 +30,10 @@ def main():
               '-ffreestanding', '-nostdlib', '-Wl,--no-entry',
               '-Wl,--initial-memory=262144', '-Wl,--max-memory=262144',
               '-Wl,-z,stack-size=16384', '-Wl,--export=__stack_pointer']
+    shared = ['-matomics', '-mbulk-memory', '-Wl,--shared-memory', '-Wl,--import-memory']
     variants = {
         'scalar': ['-Wl,--export-memory'],
-        'threaded': ['-DTHREADED', '-matomics', '-mbulk-memory',
-                     '-Wl,--shared-memory', '-Wl,--import-memory'],
+        'threaded': ['-DTHREADED', *shared],
     }
     for name, flags in variants.items():
         path = OUTPUT / f'{name}.wasm'
@@ -43,6 +47,12 @@ def main():
                     raise ValueError(f'Missing {opcode} in {path}')
         elif 'atomic.' in disassembly:
             raise ValueError(f'Unexpected atomic instructions in {path}')
+    if args.wasmtime:
+        path = OUTPUT / 'wasi.wasm'
+        run('clang', *common, *shared, str(HERE / 'wasi.c'), '-o', str(path))
+        version = run(args.wasmtime, '--version').strip()
+        run(args.wasmtime, '-S', 'threads=y', '-W', 'threads=y', str(path))
+        print(f'WASI thread-spawn passed with {version}')
     receipt = run('node', str(HERE / 'host.test.mjs'))
     receipt += run('node', str(HERE / 'browser.test.mjs'))
     (OUTPUT / 'tests.log').write_text(receipt)
