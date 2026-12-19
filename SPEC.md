@@ -3296,6 +3296,15 @@ float carry no float tables. Cases: `tests/pass/parse.crk`, `tests/test_parse.py
   containers. A fixed stack holds their closing delimiters. Excess nesting
   fails with `NestingLimit`, malformed grammar with `InvalidSyntax`, and
   malformed UTF-8 with `InvalidUtf8`.
+- `write_array(data, values, mut out)` takes a slice of `json.Span` records.
+  Each span selects the half-open byte range `data[start..end]` containing
+  one complete JSON value. `write_object(data, members, mut out)` takes a
+  slice of `json.Member` records with `key` and `value` spans. Keys must be
+  quoted JSON strings. Both operations preserve the selected bytes, order
+  and duplicate keys, including when spans repeat. The enclosing container
+  counts toward the nesting limit. Reversed or out-of-bounds spans fail with
+  `InvalidSyntax`. All errors leave the output unchanged. Success returns
+  the byte count and leaves subsequent bytes unchanged.
 - `visit(data, visitor)` validates a complete array or object, then calls
   `visitor(key, child)` for each immediate child in source order until it
   returns false. The callback has type `ref fn([]u8, Value) -> bool`.
