@@ -70,10 +70,28 @@ EXPORT(worker_entry) int worker_entry(State *state, unsigned pause_after) {
     return 1;
 }
 
+/* Only cancel the peer job for the current submission. The host must
+ * join all cancellation sources before making the slot idle again. */
+static int claim_cancel(State *state) {
+    return transition(state, PENDING, CANCELLED) || transition(state, RUNNING, CANCELLED);
+}
+
+EXPORT(cancel_peer) int cancel_peer(State *state) {
+    if (!claim_cancel(state))
+        return 0;
+    /* Publish a sticky wake before notifying. The caller or a peer waiting
+       at a test barrier may not have entered atomic.wait yet. */
+    STORE(&state->done, 2);
+    __builtin_wasm_memory_atomic_notify((int *)&state->done, 1);
+    STORE(&state->gate, 1);
+    __builtin_wasm_memory_atomic_notify((int *)&state->gate, 1);
+    return 1;
+}
+
 static int completed_or_cancel(State *state) {
     /* Only the winner of the completion/cancellation transition owns the
      * result. There are at most two nonterminal phases to race with. */
-    if (transition(state, PENDING, CANCELLED) || transition(state, RUNNING, CANCELLED))
+    if (claim_cancel(state))
         return 0;
     return LOAD(&state->phase) == COMPLETED;
 }

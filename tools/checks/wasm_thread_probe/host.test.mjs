@@ -55,7 +55,7 @@ async function runThreaded(mode, wait = timeout, memory = sharedMemory()) {
                         worker.once('exit', code => resolve({error: `Worker exited before report (${code})`}));
                     }));
                 }
-                if (mode === 'running' || mode === 'finishing') {
+                if (mode === 'running' || mode === 'finishing' || mode === 'cancel-running') {
                     // Ensure the worker has actually performed its chosen effects before
                     // timing out its accepted job. The barrier is test-only.
                     assert.notEqual(Atomics.wait(words, partialReady, 0, 5000), 'timed-out');
@@ -65,6 +65,8 @@ async function runThreaded(mode, wait = timeout, memory = sharedMemory()) {
                     const busy = [...words];
                     assert.equal(guest.run_jobs(argument, 9, 0n), -2);
                     assert.deepEqual([...words], busy);
+                    if (mode === 'cancel-running')
+                        assert.equal(guest.cancel_peer(argument), 1);
                 }
                 return worker.threadId;
             },
@@ -105,6 +107,7 @@ async function runThreaded(mode, wait = timeout, memory = sharedMemory()) {
     assert.deepEqual(errors, []);
     assert.ok(workers.every(worker => worker.threadId === -1));
     const terminal = [...words];
+    assert.equal(guest.cancel_peer(stateAddress), 0);
     assert.equal(guest.worker_entry(stateAddress, 0), 0);
     assert.equal(guest.run_jobs(stateAddress, 9, 0n), -2);
     assert.deepEqual([...words], terminal);
@@ -151,6 +154,35 @@ test('claimed work is joined even if the host reports refusal', () => {
     assert.equal(guest.worker_entry(stateAddress, 0), 0);
     assert.equal(guest.run_jobs(stateAddress, iterations, timeout), expected);
     assert.deepEqual([...state(memory)], [expected, iterations, iterations, iterations, 1, phase.completed, 0, 0]);
+});
+
+test('cancellation wins over a simultaneous host refusal', () => {
+    const memory = sharedMemory();
+    const guest = new WebAssembly.Instance(threaded, {env: {
+        memory,
+        start_worker(_, argument) {
+            assert.equal(guest.cancel_peer(argument), 1);
+            assert.equal(guest.cancel_peer(argument), 0);
+            return -1;
+        },
+    }}).exports;
+    assert.equal(guest.cancel_peer(stateAddress), 0);
+    assert.equal(guest.run_jobs(stateAddress, iterations, timeout), -1);
+    assert.deepEqual([...state(memory)], [expected / 2, iterations, 0, iterations, 2, phase.cancelled, 1, 0]);
+});
+
+test('accepted startup failure wakes the caller without replay', async () => {
+    const run = await runThreaded('startup-failure');
+    assert.equal(run.result, -1);
+    assert.deepEqual(run.state, [expected / 2, iterations, 0, iterations, 2, phase.cancelled, 1, 0]);
+    assert.equal(run.workerReports[0].completed, 0);
+});
+
+test('host cancellation wakes a running peer and survives early notification', async () => {
+    const run = await runThreaded('cancel-running');
+    assert.equal(run.result, -1);
+    assert.deepEqual(run.state, [expected / 2 + 1, iterations, 1, iterations, 2, phase.cancelled, 1, 1]);
+    assert.equal(run.workerReports[0].completed, 0);
 });
 
 test('accepted but stalled worker times out without replaying work', async () => {
@@ -216,6 +248,7 @@ test('shared memory compatibility and scalar fallback', () => {
         ...env, memory: sharedMemory(pages + 1),
     }}), WebAssembly.LinkError);
     assert.deepEqual(WebAssembly.Module.imports(scalar), []);
+    assert.ok(!WebAssembly.Module.exports(scalar).some(entry => entry.name === 'cancel_peer'));
     const guest = new WebAssembly.Instance(scalar).exports;
     assert.ok(guest.memory.buffer instanceof ArrayBuffer);
     assert.equal(guest.run_jobs(stateAddress, iterations, timeout), expected);

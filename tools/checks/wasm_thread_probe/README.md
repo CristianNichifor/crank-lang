@@ -13,7 +13,7 @@ C fixture. It records compiler versions, disassemblies and test results in
 `outputs/wave2/wasm-thread-probe/`. The Node process has a 30-second watchdog.
 There are no language, runtime, CLI or build-default changes.
 
-The nine Node handshake tests cover the following cases.
+The twelve Node handshake tests cover the following cases.
 
 - A positive start result creates a real Node worker. Both instances use the
   same imported shared memory. Each performs 1,000 atomic additions and the
@@ -26,6 +26,12 @@ The nine Node handshake tests cover the following cases.
 - A host that claims the pending job and then reports refusal cannot trigger
   duplicate work. The caller joins a claimed job. A real refusal closes the
   pending slot before running the second job locally.
+- After accepting startup, a worker can report failure before job entry by
+  calling `cancel_peer`. The caller wakes without replay. A simultaneous host
+  refusal cannot reclaim an already cancelled job.
+- An explicit host cancellation after the first addition releases a paused
+  peer and preserves its first effect. The cancellation is visible even
+  when it arrives before the caller starts waiting.
 - An accepted worker deliberately stalls. The caller waits on the completion
   word for at most 200 ms and reports failure with only its own job in the
   shared counter. The host terminates the worker and verifies that it has
@@ -61,6 +67,15 @@ An in-flight atomic effect can race with the cancellation check, so the
 cancelled state cannot by itself authorize memory reuse or replay. The
 partial-effect tests use controlled barriers rather than assuming a worker
 will start at a particular time.
+
+The threaded fixture exports `cancel_peer(state)` for the current peer job.
+Only the caller or a participating instance with its own stack can enter it.
+It returns 1 for the transition from pending or running to cancelled, and 0
+otherwise. The winning instance writes 2 to the completion word (1 means
+success), wakes the caller, and releases the test barrier. The caller still
+executes its own job and returns -1 on cancellation or timeout. All potential
+cancellation sources must exit before slot reuse. The probe has no generation
+token to protect a subsequent submission from a stale cancellation request.
 
 The sum measures correctness and worker participation. No speed or scheduling
 claim follows from the test.
