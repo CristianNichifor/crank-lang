@@ -1,0 +1,60 @@
+import "core:json"
+import "core:json_number"
+
+fn bad_signed(data: []u8, expected: json.Error) {
+    let number = json_number.read_i64(data) catch |why| {
+        assert(why == expected)
+        return
+    }
+    assert(false)
+}
+
+test "JSON numeric extraction preserves grammar and exact integer limits" {
+    assert_equal(try json_number.read_i64(" \t-9223372036854775808\n"), int.min_value(i64))
+    assert_equal(try json_number.read_i64("9223372036854775807"), int.max_value(i64))
+    assert_equal(try json_number.read_u64("18446744073709551615"), int.max_value(u64))
+    assert_equal(try json_number.read_u64("-0"), 0)
+    assert_equal(try json_number.read_f64("1.125e2"), 112.5)
+    bad_signed("9223372036854775808", json.Error.OutOfRange)
+    bad_signed("-9223372036854775809", json.Error.OutOfRange)
+    for data in [9]str { "+1", "01", "1.0", "1e2", "1 2", "null", "true", "\"42\"", "[1]" } {
+        bad_signed(view(data), json.Error.InvalidSyntax)
+    }
+    assert_equal(json_number.read_u64("-1") catch 7, 7)
+    assert_equal(json_number.read_u64("18446744073709551616") catch 7, 7)
+    assert_equal(json_number.read_f64("1e9999") catch 7.0, 7.0)
+    assert_equal(json_number.read_f64("nan") catch 7.0, 7.0)
+}
+
+test "JSON integer serialization is atomic and round trips" {
+    mut out = [21]u8 { repeat 33 }
+    let signed = try json_number.write_i64(int.min_value(i64), mut out)
+    assert_equal(signed, 20)
+    assert_equal(try json_number.read_i64(view(out)[0..signed]), int.min_value(i64))
+    let unsigned = try json_number.write_u64(int.max_value(u64), mut out)
+    assert_equal(unsigned, 20)
+    assert_equal(try json_number.read_u64(view(out)[0..unsigned]), int.max_value(u64))
+    assert_equal(out[20], 33)
+    mut short = [2]u8 { repeat 33 }
+    assert_equal(json_number.write_i64(-10, mut short) catch 0, 0)
+    assert_equal(json_number.write_u64(100, mut short) catch 0, 0)
+    assert(view(short) == "!!")
+}
+
+test "JSON binary64 rounding and signed zero" {
+    assert_equal(f64_to_bits(try json_number.read_f64("-0")), 0x8000000000000000)
+    assert_equal(f64_to_bits(try json_number.read_f64("-0e+99999")), 0x8000000000000000)
+    assert_equal(f64_to_bits(try json_number.read_f64("1e-9999")), 0)
+    assert_equal(f64_to_bits(try json_number.read_f64("5e-324")), 1)
+    assert_equal(f64_to_bits(try json_number.read_f64("0.1")), 0x3fb999999999999a)
+    assert_equal(f64_to_bits(try json_number.read_f64("1.7976931348623157e308")), 0x7fefffffffffffff)
+    let unused = json_number.read_f64("1.7976931348623159e308") catch |why| {
+        assert(why == json.Error.OutOfRange)
+        return
+    }
+    assert(false)
+}
+
+fn main() -> json.Error!void {
+    assert_equal(try json_number.read_i64("-1"), -1)
+}

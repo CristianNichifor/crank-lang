@@ -1,5 +1,7 @@
 module core.regex
 
+import "core:option"
+
 pub error Error {
     Malformed = "malformed regular expression",
     Unsupported = "unsupported regular expression syntax",
@@ -10,14 +12,18 @@ type Atom {
     members: [4]u64,
     optional: bool,
     repeatable: bool,
+    // Only the first atom of each branch uses these fields.
+    stop: u8,
+    start_anchor: bool,
+    end_anchor: bool,
 }
 
 /// A compiled byte pattern. Construct it with compile.
 pub type Pattern {
     private atoms: [64]Atom,
     private len: usize,
-    private start: bool,
-    private end: bool,
+    private empty_start: bool,
+    private empty_end: bool,
 }
 
 fn include_byte(atom: mut Atom, byte: u8) {
@@ -81,29 +87,47 @@ fn read_class(raw: []u8, at: mut usize, atom: mut Atom) -> Error!void {
     }
 }
 
+fn finish_branch(pattern: mut Pattern, first: usize, start: bool, end: bool) -> Error!void {
+    if pattern.len == first { fail Error.Malformed }
+    pattern.atoms[first].stop = pattern.len as u8
+    pattern.atoms[first].start_anchor = start
+    pattern.atoms[first].end_anchor = end
+}
+
 /// Compile at most 1024 pattern bytes and 64 consuming atoms. Supports literals,
 /// dot (any byte except LF), byte classes and ranges, ?, *, +, and the optional
-/// outer anchors ^ and $. Matching operates on bytes, with no Unicode decoding.
+/// anchors ^ and $ on each | alternative. Matching operates on bytes.
 export fn compile(raw: []u8) -> Error!Pattern {
     if raw.len > 1024 { fail Error.TooLarge }
-    let empty = Atom { members: [4]u64 { repeat 0 }, optional: false, repeatable: false }
-    mut result = Pattern { atoms: [64]Atom { repeat empty }, len: 0, start: false, end: false }
+    let empty = Atom { members: [4]u64 { repeat 0 }, optional: false, repeatable: false, stop: 0, start_anchor: false, end_anchor: false }
+    mut result = Pattern { atoms: [64]Atom { repeat empty }, len: 0, empty_start: false, empty_end: false }
     mut at: usize = 0
+    mut first: usize = 0
+    mut start = false
+    mut end = false
     if raw.len > 0 and raw[0] == '^' {
-        result.start = true
+        start = true
         at += 1
     }
     while at < raw.len {
         let byte = raw[at]
         at += 1
-        if byte == '$' and at == raw.len {
-            result.end = true
-            break
+        if byte == '$' and (at == raw.len or raw[at] == '|') {
+            end = true
+            continue
+        }
+        if byte == '|' {
+            try finish_branch(mut result, first, start, end)
+            first = result.len
+            start = at < raw.len and raw[at] == '^'
+            if start { at += 1 }
+            end = false
+            continue
         }
         if byte == '*' or byte == '+' or byte == '?' or byte == '^' or byte == '$' or byte == ']' {
             fail Error.Malformed
         }
-        if byte == '(' or byte == ')' or byte == '|' or byte == '{' or byte == '}' {
+        if byte == '(' or byte == ')' or byte == '{' or byte == '}' {
             fail Error.Unsupported
         }
         if result.len == 64 { fail Error.TooLarge }
@@ -129,6 +153,12 @@ export fn compile(raw: []u8) -> Error!Pattern {
         result.atoms[result.len] = atom
         result.len += 1
     }
+    if result.len == 0 {
+        result.empty_start = start
+        result.empty_end = end
+    } else {
+        try finish_branch(mut result, first, start, end)
+    }
     return result
 }
 
@@ -136,20 +166,20 @@ export fn compile(raw: []u8) -> Error!Pattern {
 // input boundary. Scan left to right to propagate zero-width transitions.
 // Carry the old previous state while replacing this row in place: consuming
 // transitions use the old row and optional transitions use the new row.
-fn run(pattern: ref Pattern, input: []u8, anchored: bool) -> bool {
+fn branch(pattern: ref Pattern, input: []u8, anchored: bool, first: usize, stop: usize) -> bool {
     mut states = [65]bool { repeat false }
-    states[0] = true
-    for i in 0..pattern.len {
+    states[first] = true
+    for i in first..stop {
         states[i + 1] = states[i] and pattern.atoms[i].optional
     }
-    let require_end = anchored or pattern.end
-    let require_start = anchored or pattern.start
-    if states[pattern.len] and !require_end { return true }
+    let require_end = anchored or pattern.atoms[first].end_anchor
+    let require_start = anchored or pattern.atoms[first].start_anchor
+    if states[stop] and !require_end { return true }
     for byte in input {
-        mut previous = states[0]
-        states[0] = !require_start
-        mut live = states[0]
-        for i in 0..pattern.len {
+        mut previous = states[first]
+        states[first] = !require_start
+        mut live = states[first]
+        for i in first..stop {
             let old = states[i + 1]
             let consumed = (previous or (pattern.atoms[i].repeatable and old)) and includes(ref pattern.atoms[i], byte)
             states[i + 1] = consumed or (pattern.atoms[i].optional and states[i])
@@ -158,9 +188,20 @@ fn run(pattern: ref Pattern, input: []u8, anchored: bool) -> bool {
         }
         // Only an unanchored search can restart at a later boundary.
         if !live { return false }
-        if states[pattern.len] and !require_end { return true }
+        if states[stop] and !require_end { return true }
     }
-    return states[pattern.len]
+    return states[stop]
+}
+
+fn run(pattern: ref Pattern, input: []u8, anchored: bool) -> bool {
+    if pattern.len == 0 { return input.len == 0 or (!anchored and !(pattern.empty_start and pattern.empty_end)) }
+    mut first: usize = 0
+    while first < pattern.len {
+        let stop = pattern.atoms[first].stop as usize
+        if branch(ref pattern, input, anchored, first, stop) { return true }
+        first = stop
+    }
+    return false
 }
 
 /// True if the pattern matches any contiguous substring, including an empty one.
@@ -171,4 +212,68 @@ export fn is_match(pattern: ref Pattern, input: []u8) -> bool {
 /// True if the pattern matches the entire input.
 export fn full_match(pattern: ref Pattern, input: []u8) -> bool {
     return run(ref pattern, input, true)
+}
+
+pub type Match { start: usize, end: usize }
+
+type Origin { live: bool, start: usize }
+
+fn earlier(a: Origin, b: Origin) -> Origin {
+    if !a.live or (b.live and b.start < a.start) { return b }
+    return a
+}
+
+// Competing paths at one boundary have identical futures. Keeping only
+// the earliest start at each state preserves the leftmost-longest match.
+fn locate(pattern: ref Pattern, input: []u8, first: usize, stop: usize, best: mut Match, found: mut bool) {
+    let dead = Origin { live: false, start: 0 }
+    mut states = [65]Origin { repeat dead }
+    states[first] = Origin { live: true, start: 0 }
+    for i in first..stop {
+        if pattern.atoms[i].optional { states[i + 1] = states[i] }
+    }
+    mut at: usize = 0
+    while true {
+        let last = states[stop]
+        if last.live and (at == input.len or !pattern.atoms[first].end_anchor) {
+            if !found or last.start < best.start or (last.start == best.start and at > best.end) {
+                best = Match { start: last.start, end: at }
+                found = true
+            }
+        }
+        if at == input.len { return }
+        let byte = input[at]
+        at += 1
+        mut previous = states[first]
+        states[first] = Origin { live: !pattern.atoms[first].start_anchor, start: at }
+        for i in first..stop {
+            let old = states[i + 1]
+            mut next = dead
+            if pattern.atoms[i].repeatable { previous = earlier(previous, old) }
+            if previous.live and includes(ref pattern.atoms[i], byte) { next = previous }
+            if pattern.atoms[i].optional { next = earlier(next, states[i]) }
+            states[i + 1] = next
+            previous = old
+        }
+    }
+}
+
+/// Return half-open byte offsets for the earliest match, preferring the
+/// longest match at that position regardless of alternative order.
+export fn find(pattern: ref Pattern, input: []u8) -> option.Option(Match) {
+    mut best = Match { start: 0, end: 0 }
+    if pattern.len == 0 {
+        if pattern.empty_start and pattern.empty_end and input.len != 0 { return option.Option(Match).None }
+        if pattern.empty_end { best = Match { start: input.len, end: input.len } }
+        return option.Option(Match).Some(best)
+    }
+    mut found = false
+    mut first: usize = 0
+    while first < pattern.len {
+        let stop = pattern.atoms[first].stop as usize
+        locate(ref pattern, input, first, stop, mut best, mut found)
+        first = stop
+    }
+    if !found { return option.Option(Match).None }
+    return option.Option(Match).Some(best)
 }

@@ -8,6 +8,7 @@ pub error Error {
     InvalidSyntax = "invalid JSON syntax",
     NestingLimit = "JSON nesting limit exceeded",
     NoRoom = "JSON output buffer full",
+    OutOfRange = "JSON number out of range",
 }
 
 pub enum Kind { Null, Boolean, Number, String, Array, Object }
@@ -110,7 +111,7 @@ fn member_start(data: []u8, at: usize) -> Error!usize {
 
 // Each occupied slot holds the close byte for one nonempty container.
 // This fixed stack keeps nesting checks independent of a backend's call stack.
-fn value_end(data: []u8, start: usize) -> Error!usize {
+fn value_end(data: []u8, start: usize, limit: usize) -> Error!usize {
     mut closes = [64]u8 { repeat 0 }
     mut depth: usize = 0
     mut at = start
@@ -118,7 +119,7 @@ fn value_end(data: []u8, start: usize) -> Error!usize {
         if at >= data.len { fail Error.InvalidSyntax }
         let byte = data[at]
         if byte == '[' or byte == '{' {
-            if depth == closes.len { fail Error.NestingLimit }
+            if depth == limit { fail Error.NestingLimit }
             mut close: u8 = ']'
             if byte == '{' { close = '}' }
             at = skip(data, at + 1)
@@ -182,9 +183,73 @@ export fn parse(data: []u8) -> Error!Value {
     let start = skip(data, 0)
     if start == data.len { fail Error.InvalidSyntax }
     let kind = try classify(data[start])
-    let end = try value_end(data, start)
+    let end = try value_end(data, start, 64)
     if skip(data, end) != data.len { fail Error.InvalidSyntax }
     return Value { kind, raw: data[start..end] }
+}
+
+// Reserve one level for the enclosing array or object. Copy each complete
+// spelling verbatim so duplicate keys and high-precision numbers survive.
+fn child_size(data: []u8, available: usize, key: bool) -> Error!usize {
+    try utf8.validate(data)
+    let start = skip(data, 0)
+    if key and !at_byte(data, start, '"') { fail Error.InvalidSyntax }
+    let end = try value_end(data, start, 63)
+    if skip(data, end) != data.len { fail Error.InvalidSyntax }
+    if data.len >= available { fail Error.NoRoom }
+    // Reserve a separator or the closing delimiter with each spelling.
+    return data.len + 1
+}
+
+fn copy_part(data: []u8, out: mut []u8, at: mut usize, separator: u8) {
+    for byte in data {
+        out[at] = byte
+        at += 1
+    }
+    out[at] = separator
+    at += 1
+}
+
+// Offsets allow the caller to reuse or reorder parts of one byte buffer
+// without storing borrowed slices in arrays.
+pub type Span { start: usize, end: usize }
+pub type Member { key: Span, value: Span }
+
+fn part(data: []u8, span: Span) -> Error![]u8 {
+    if span.start > span.end or span.end > data.len { fail Error.InvalidSyntax }
+    return data[span.start..span.end]
+}
+
+/// Write complete JSON values as an array, preserving their source bytes.
+export fn write_array(data: []u8, values: []Span, out: mut []u8) -> Error!usize {
+    if out.len < 2 { fail Error.NoRoom }
+    mut needed: usize = 1
+    for value in values { needed += try child_size(try part(data, value), out.len - needed, false) }
+    out[0] = '['
+    mut at: usize = 1
+    for value in values { copy_part(data[value.start..value.end], mut out, mut at, ',') }
+    if at == 1 { at += 1 }
+    out[at - 1] = ']'
+    return at
+}
+
+/// Each key is a quoted JSON string. Entries are emitted in input order.
+export fn write_object(data: []u8, members: []Member, out: mut []u8) -> Error!usize {
+    if out.len < 2 { fail Error.NoRoom }
+    mut needed: usize = 1
+    for member in members {
+        needed += try child_size(try part(data, member.key), out.len - needed, true)
+        needed += try child_size(try part(data, member.value), out.len - needed, false)
+    }
+    out[0] = '{'
+    mut at: usize = 1
+    for member in members {
+        copy_part(data[member.key.start..member.key.end], mut out, mut at, ':')
+        copy_part(data[member.value.start..member.value.end], mut out, mut at, ',')
+    }
+    if at == 1 { at += 1 }
+    out[at - 1] = '}'
+    return at
 }
 
 fn hex_digit(value: u8) -> u8 {
@@ -244,7 +309,7 @@ export fn visit(data: []u8, visitor: ref fn([]u8, Value) -> bool) -> Error!void 
             key_end = try string_end(raw, at)
             at = skip(raw, try expect(raw, skip(raw, key_end), ':'))
         }
-        let end = try value_end(raw, at)
+        let end = try value_end(raw, at, 63)
         let child = Value { kind: try classify(raw[at]), raw: raw[at..end] }
         if !visitor(raw[start..key_end], child) { return }
         at = skip(raw, end)

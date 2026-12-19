@@ -60,6 +60,19 @@ def decoded_record(raw):
     return f'{len(text)}\n'.encode() + text + b'\n'
 
 
+def integer_records(raw):
+    if any(c in raw for c in b'.eE'):
+        return b'Error.InvalidSyntax\n' * 2
+    # Valid JSON has no redundant leading zeros. Bound the conversion before
+    # Python's own decimal digit limit can reject a valid long integer.
+    if len(raw.lstrip(b'-')) > 20:
+        return b'Error.OutOfRange\n' * 2
+    value = int(raw)
+    decimal = f'{value}\n'.encode()
+    return b''.join(decimal if low <= value < high else b'Error.OutOfRange\n'
+                    for low, high in ((-(1 << 63), 1 << 63), (0, 1 << 64)))
+
+
 def child_records(raw):
     # raw_decode returns character offsets. Slice before encoding so multibyte
     # characters and escaped spellings both retain their exact source bytes.
@@ -109,6 +122,10 @@ def cases():
         b'"\xf0\x80\x80\x80"', b'"\xf4\x90\x80\x80"', b'"\xf5\x80\x80\x80"',
     ]
     yield from seeds
+    for limit in (-(1 << 63), 0, 1 << 63, 1 << 64):
+        for delta in range(-2, 3):
+            yield str(limit + delta).encode()
+    yield b'-0'
     yield b'{"a":1,"\\u0061":2,"a":3, "a:b\\\"":-1.30e-02}'
     yield '{"é":[1,2], "🙂": "é🙂"}'.encode()
     for code in (0, 0x7f, 0x80, 0x7ff, 0x800, 0xd7ff, 0xd800, 0xdbff,
@@ -185,6 +202,19 @@ def cases():
 
 
 class JsonDifferentialTests(unittest.TestCase):
+    def test_syntax_import_avoids_numeric_tables(self):
+        from crank_lang.frontend.modules import BUNDLED_CORE, ModuleLoader
+        loader = ModuleLoader()
+        entry = ROOT / 'json-syntax-only.crk'
+        loader.inline_sources[entry] = ('import "core:json"\n'
+                                        'fn main() -> json.Error!void { let value = try json.parse("1") }')
+        _, _, diagnostics, sources = loader.load(entry)
+        self.assertEqual(diagnostics, [])
+        paths = {Path(path) for path in sources}
+        self.assertIn(BUNDLED_CORE / 'json.crk', paths)
+        for name in ('parse.crk', 'pow5.crk', 'json_number.crk'):
+            self.assertNotIn(BUNDLED_CORE / name, paths)
+
     def test_strict_grammar_and_raw_spelling(self):
         inputs = list(dict.fromkeys(cases()))
         expected = [oracle(data) for data in inputs]
@@ -213,7 +243,10 @@ class JsonDifferentialTests(unittest.TestCase):
                         kind, raw = result
                         self.assertEqual(line, f'Kind.{kind} {len(raw)}\n'.encode(), message)
                         self.assertEqual(output.read(len(raw) + 1), raw + b'\n', message)
-                        if kind == 'String':
+                        if kind == 'Number':
+                            record = integer_records(raw)
+                            self.assertEqual(output.read(len(record)), record, message)
+                        elif kind == 'String':
                             record = decoded_record(raw)
                             self.assertEqual(output.read(len(record)), record, message)
                         elif kind in ('Array', 'Object'):

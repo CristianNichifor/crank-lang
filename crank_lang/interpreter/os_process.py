@@ -1,6 +1,5 @@
 """core:process for the interpreter: what runtime/c/c_process_runtime.h does, statuses included."""
 import os
-import signal
 import subprocess
 import tempfile
 
@@ -16,16 +15,25 @@ def run(words, handles):
     if len(handles) < 8 or not words or words[-1] != 0: return FAILED
     argv = words[:-1].split(b"\0")
     if not argv[0]: return NOT_FOUND
-    with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
-        try: done = subprocess.run(argv, stdout=out, stderr=err, check=False)
-        except FileNotFoundError: return NOT_FOUND
-        except PermissionError: return PERMISSION_DENIED
-        except (OSError, ValueError): return FAILED
-        captured = []
-        for stream in (out, err):
-            stream.seek(0)
-            captured.append(os.dup(stream.fileno()))
-    for at, handle in zip((0, 4), captured):
-        for index, byte in enumerate(handle.to_bytes(4, "little", signed=True)): handles[at + index] = byte
-    status = done.returncode
-    return 128 + signal.Signals(-status).value if status < 0 else status
+    captured = []
+    try:
+        with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
+            try: done = subprocess.run(argv, stdout=out, stderr=err, check=False)
+            except (FileNotFoundError, NotADirectoryError): return NOT_FOUND
+            except PermissionError: return PERMISSION_DENIED
+            for stream in (out, err):
+                stream.seek(0)
+                captured.append(os.dup(stream.fileno()))
+        for at, handle in zip((0, 4), captured):
+            for index, byte in enumerate(handle.to_bytes(4, "little", signed=True)):
+                handles[at + index] = byte
+        # Ownership transfers only once both descriptors are ready.
+        captured.clear()
+        status = done.returncode
+        return 128 - status if status < 0 else status
+    except (OSError, ValueError):
+        return FAILED
+    finally:
+        for handle in captured:
+            try: os.close(handle)
+            except OSError: pass

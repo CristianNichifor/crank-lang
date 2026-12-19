@@ -3296,6 +3296,15 @@ float carry no float tables. Cases: `tests/pass/parse.crk`, `tests/test_parse.py
   containers. A fixed stack holds their closing delimiters. Excess nesting
   fails with `NestingLimit`, malformed grammar with `InvalidSyntax`, and
   malformed UTF-8 with `InvalidUtf8`.
+- `write_array(data, values, mut out)` takes a slice of `json.Span` records.
+  Each span selects the half-open byte range `data[start..end]` containing
+  one complete JSON value. `write_object(data, members, mut out)` takes a
+  slice of `json.Member` records with `key` and `value` spans. Keys must be
+  quoted JSON strings. Both operations preserve the selected bytes, order
+  and duplicate keys, including when spans repeat. The enclosing container
+  counts toward the nesting limit. Reversed or out-of-bounds spans fail with
+  `InvalidSyntax`. All errors leave the output unchanged. Success returns
+  the byte count and leaves subsequent bytes unchanged.
 - `visit(data, visitor)` validates a complete array or object, then calls
   `visitor(key, child)` for each immediate child in source order until it
   returns false. The callback has type `ref fn([]u8, Value) -> bool`.
@@ -3312,6 +3321,23 @@ float carry no float tables. Cases: `tests/pass/parse.crk`, `tests/test_parse.py
   hexadecimal `\u00xx` escapes). Invalid UTF-8 or insufficient space
   (`NoRoom`) leaves the output unchanged, and success leaves bytes beyond the
   returned count unchanged.
+
+### JSON numeric conversions (`core:json_number`)
+
+Import `core:json_number` for numeric conversions. These functions allocate
+nothing and return errors from `json.Error`. Importing `core:json` alone
+does not load the numeric parser or its floating-point tables.
+
+- `read_i64(data)`, `read_u64(data)` and `read_f64(data)` validate a complete
+  JSON number and convert it with the corresponding `core:parse` conversion.
+  Integer reads reject fractions and exponents with `InvalidSyntax`. Negative
+  zero converts to zero for both integer types. Integer overflow and binary64
+  overflow fail with `OutOfRange`. Floating-point underflow follows
+  `core:parse`, including signed zero. Syntax validation alone imposes no
+  numeric range limit.
+- `write_i64(value, mut out)` and `write_u64(value, mut out)` write decimal
+  digits with a leading minus for negative values and return the byte count.
+  A short buffer fails with `NoRoom` without modifying any bytes.
 
 ## Sorting library
 
@@ -3385,20 +3411,25 @@ See [docs/reference/random.md](docs/reference/random.md). Cases:
 representation owns its contents and has no lifetime dependency on `raw`.
 `is_match(ref pattern, input)` reports whether a contiguous substring matches;
 `full_match(ref pattern, input)` requires the whole input. Empty matches are
-allowed, including at the end of the input. No UTF-8 validation or decoding is
-performed.
+allowed, including at the end of the input. `find(ref pattern, input)` returns
+`option.Option(regex.Match)`. The `start` and `end` fields are half-open byte
+offsets of the longest match at the earliest start position, independent of
+alternative order. No UTF-8 validation or decoding is performed.
 
-The grammar is a concatenation of literals, dot (any byte except LF), byte
+The grammar allows alternatives separated by `|`. Each concatenates literals,
+dot (any byte except LF), byte
 classes (inclusive ranges and leading-`^` negation), and escaped punctuation
 or `n`, `r`, `t`. Each atom may have one of `?`, `*`, `+` as its quantifier.
-The optional outer anchors `^` and `$` require strict input boundaries.
+The optional anchors `^` and `$` require strict input boundaries for their
+own alternative. If there is a separator, each alternative must contain at
+least one consuming atom. The 64-atom limit applies across all alternatives.
 `regex.Error` is `Malformed` for invalid syntax, `Unsupported` for unsupported
 constructs, and `TooLarge` above 1024 pattern bytes or 64 consuming atoms.
-Grouping, alternation, counted repetition, shorthand classes and captures are
+Grouping, counted repetition, shorthand classes and captures are
 outside this slice.
 
 For `m` atoms and `n` input bytes, matching visits at most `m` states per input
-byte, taking O((m + 1)(n + 1)) time with 65 fixed boolean states. No backtracking,
+byte, taking O((m + 1)(n + 1)) time with 65 fixed states. Offset queries also retain the earliest start per state. No backtracking,
 recursion, allocation or host effects occur in either compilation or matching.
 See [docs/reference/regex.md](docs/reference/regex.md) for precise byte syntax
 and errors. Cases: `tests/pass/regex.crk`.
