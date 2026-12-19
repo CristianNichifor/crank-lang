@@ -1,4 +1,4 @@
-/* Private host for the two compiler-emitted spawn frames in spawn_pair.crk.
+/* Private host for compiler-emitted pairs of spawn frames.
  * Included after the scalar C runtime, before the generated task thunks.
  * One owner submits consecutive groups, with at most one peer. */
 #ifdef PROBE_TASKS

@@ -127,13 +127,16 @@ the same number of groups and every accepted submission returned an
 ordered completion report from the peer.
 
 The supported subset has `main(host: Host) -> i32`, a reachable
-`task.parallel(host)` and one group site with two adjacent spawns eligible
-for the compiler's pool. That site may execute repeatedly. Use direct,
+`task.parallel(host)` and one or more group sites. Each site must have
+two adjacent spawns eligible for the compiler's pool. Groups may repeat
+and alternate on one worker and shared memory. Each group must join before
+the next submission, so a spawned job cannot start another group, even
+through helper functions. Use direct,
 nonrecursive functions on integers, booleans, fixed arrays and slices.
 The runner checks the lowered call graph and task report. It rejects
 host effects beyond thread selection, foreign code, user exports,
 unsupported instructions and types, and programs whose generated C
-does not contain exactly two task thunks and one group site. Clang must
+does not contain one submission and two task thunks per site. Clang must
 report static stack use totaling at most 16 KiB per build. The host checks
 that static storage and the caller stack fit below the join word.
 
