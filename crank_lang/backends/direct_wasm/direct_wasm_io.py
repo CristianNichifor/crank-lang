@@ -4,7 +4,7 @@ from crank_lang.frontend.frontend import HOST_FILE_INTRINSICS, Ty, VOID
 from crank_lang.backends.direct_wasm.wasm_abi import SCALARS
 from crank_lang.backends.shared.backend_layouts import niche_tag
 from crank_lang.backends.direct_wasm.wasm_allocator import CAP
-from crank_lang.backends.direct_wasm.wasm_binary import (BLOCK_VOID, OP, VALTYPE, call, const, local_get, local_set,
+from crank_lang.backends.direct_wasm.wasm_binary import (BLOCK_VOID, OP, call, const, local_get, local_set,
                          local_tee, memory_copy, memory_fill, memory_op, uleb, global_get, global_set)
 
 
@@ -350,6 +350,22 @@ def read_error(backend, out, ty, codes, message):
     return out + const(code, "i32") + memory_op("i32.store", offset=backend.layouts.layout(ty, "wasm32").offset("failed"))
 
 
+def _read_chunk(source, read, data, used, capacity, count, failed):
+    """Read into the unused tail and finish the enclosing block and loop."""
+    code = source + local_get(data) + local_get(used) + OP["i32.add"]
+    code += local_get(capacity) + local_get(used) + OP["i32.sub"] + read + local_tee(count)
+    code += OP["i32.eqz"] + OP["br_if"] + uleb(1)
+    # Room is bounded by CAP, below 2^31. One unsigned comparison catches
+    # both a negative error and a host reporting more than it was offered.
+    code += local_get(count) + local_get(capacity) + local_get(used) + OP["i32.sub"] + OP["i32.gt_u"]
+    code += OP["if"] + BLOCK_VOID
+    code += local_get(count) + const(0, "i32") + OP["i32.lt_s"] + OP["if"] + BLOCK_VOID + failed + OP["end"]
+    code += OP["unreachable"] + OP["end"]
+    code += local_get(used) + local_get(count) + OP["i32.add"] + local_set(used)
+    code += OP["br"] + uleb(0) + OP["end"] + OP["end"]
+    return code
+
+
 def read_arena_helper(backend, with_handle, ty, codes):
     # read_arena(zeroed result pointer, EOF probe byte[, host file handle], arena token).
     # An arena is a fixed bump region and nothing else allocates during the
@@ -391,14 +407,7 @@ def read_arena_helper(backend, with_handle, ty, codes):
     code += local_get(count) + const(1, "i32") + OP["i32.gt_s"] + OP["if"] + BLOCK_VOID + OP["unreachable"] + OP["end"]
     code += local_get(count) + const(0, "i32") + OP["i32.lt_s"] + OP["if"] + BLOCK_VOID
     code += fail("input read failed") + OP["end"] + fail("allocation failed") + OP["end"]
-    code += source + local_get(data) + local_get(used) + OP["i32.add"]
-    code += local_get(capacity) + local_get(used) + OP["i32.sub"] + read + local_tee(count)
-    code += const(0, "i32") + OP["i32.lt_s"] + OP["if"] + BLOCK_VOID + fail("input read failed") + OP["end"]
-    code += local_get(count) + OP["i32.eqz"] + OP["br_if"] + uleb(1)
-    code += local_get(count) + local_get(capacity) + local_get(used) + OP["i32.sub"] + OP["i32.gt_u"]
-    code += OP["if"] + BLOCK_VOID + OP["unreachable"] + OP["end"]
-    code += local_get(used) + local_get(count) + OP["i32.add"] + local_set(used)
-    code += OP["br"] + uleb(0) + OP["end"] + OP["end"]
+    code += _read_chunk(source, read, data, used, capacity, count, fail("input read failed"))
 
     # No room for even an empty block: the input ended, the allocation fails.
     code += local_get(data) + OP["i32.eqz"] + OP["if"] + BLOCK_VOID + fail("allocation failed") + OP["end"]
@@ -430,32 +439,29 @@ def read_all_helper(backend, with_handle, ty, codes):
     read = call(backend.io_imports["file_read" if with_handle else "read"])
     release = local_get(data) + call(alloc.release)
 
-    def fail(message):
-        return release + read_error(backend, local_get(out), ty, codes, message) + OP["return"]
+    input_failed = release + read_error(backend, local_get(out), ty, codes, "input read failed") + OP["return"]
 
-    code = OP["block"] + BLOCK_VOID + OP["loop"] + BLOCK_VOID
+    # Allocate the first slab once. Growth then always has a nonempty
+    # predecessor to copy and release, and always doubles its capacity.
+    # All three allocation failure paths branch out of this outer block.
+    code = OP["block"] + BLOCK_VOID
+    code += const(4096, "i32") + local_tee(capacity) + OP["i64.extend_i32_u"]
+    code += call(alloc.allocate) + local_tee(data) + OP["i32.eqz"] + OP["br_if"] + uleb(0)
+    code += OP["block"] + BLOCK_VOID + OP["loop"] + BLOCK_VOID
     code += local_get(used) + local_get(capacity) + OP["i32.eq"] + OP["if"] + BLOCK_VOID
     code += local_get(capacity) + const(CAP, "i32") + OP["i32.eq"] + OP["if"] + BLOCK_VOID
     code += source + local_get(probe) + const(1, "i32") + read + local_tee(count) + OP["i32.eqz"] + OP["br_if"] + uleb(3)
     code += local_get(count) + const(1, "i32") + OP["i32.gt_s"] + OP["if"] + BLOCK_VOID + OP["unreachable"] + OP["end"]
     code += local_get(count) + const(0, "i32") + OP["i32.lt_s"] + OP["if"] + BLOCK_VOID
-    code += fail("input read failed") + OP["end"] + fail("allocation failed") + OP["end"]
+    code += input_failed + OP["end"] + OP["br"] + uleb(4) + OP["end"]
 
-    code += local_get(capacity) + OP["if"] + VALTYPE["i32"]
-    code += local_get(capacity) + const(2, "i32") + OP["i32.mul"] + OP["else"] + const(4096, "i32") + OP["end"]
+    code += local_get(capacity) + const(2, "i32") + OP["i32.mul"]
     code += local_tee(capacity) + OP["i64.extend_i32_u"] + call(alloc.allocate) + local_tee(fresh)
-    code += OP["i32.eqz"] + OP["if"] + BLOCK_VOID + fail("allocation failed") + OP["end"]
+    code += OP["i32.eqz"] + OP["br_if"] + uleb(3)
     code += local_get(fresh) + local_get(data) + local_get(used) + memory_copy()
     code += release + local_get(fresh) + local_set(data) + OP["end"]
 
-    code += source + local_get(data) + local_get(used) + OP["i32.add"]
-    code += local_get(capacity) + local_get(used) + OP["i32.sub"] + read + local_tee(count)
-    code += const(0, "i32") + OP["i32.lt_s"] + OP["if"] + BLOCK_VOID + fail("input read failed") + OP["end"]
-    code += local_get(count) + OP["i32.eqz"] + OP["br_if"] + uleb(1)
-    code += local_get(count) + local_get(capacity) + local_get(used) + OP["i32.sub"] + OP["i32.gt_u"]
-    code += OP["if"] + BLOCK_VOID + OP["unreachable"] + OP["end"]
-    code += local_get(used) + local_get(count) + OP["i32.add"] + local_set(used)
-    code += OP["br"] + uleb(0) + OP["end"] + OP["end"]
+    code += _read_chunk(source, read, data, used, capacity, count, input_failed)
 
     layout = backend.layouts.layout(buffer_ty, "wasm32")
     payload = backend.layouts.layout(ty, "wasm32").offset("value")
@@ -464,6 +470,8 @@ def read_all_helper(backend, with_handle, ty, codes):
     code += local_get(out) + local_get(used) + OP["i64.extend_i32_u"] + memory_op("i64.store", offset=payload + layout.offset("len"))
     code += local_get(out) + local_get(used) + OP["i64.extend_i32_u"] + memory_op("i64.store", offset=payload + layout.offset("capacity"))
     code += OP["else"] + release + OP["end"]
+    code += OP["return"] + OP["end"]
+    code += release + read_error(backend, local_get(out), ty, codes, "allocation failed")
     helper = backend.module.declare_function(("i32",) * (2 + extra), None)
     backend.module.define_function(helper, ("i32",) * 5, code)
     return helper
