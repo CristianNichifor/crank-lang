@@ -1,7 +1,9 @@
 """Real shared-memory workers with isolated Direct Wasm stack frames."""
 import base64
+from pathlib import Path
 import shutil
 import subprocess
+import tempfile
 import unittest
 
 from crank_lang.backends.direct_wasm.wasm_abi import STACK_BOTTOM, STACK_TOP
@@ -9,6 +11,7 @@ from crank_lang.backends.direct_wasm.wasm_binary import (
     BLOCK_VOID, Module, OP, call, const, global_get, local_get, memory_op,
 )
 from crank_lang.backends.direct_wasm.wasm_worker_stack import WorkerStacks
+from tools.checks.wasm_thread_probe import direct
 from tools.profiling import wasm_instruction_profile as profile
 
 
@@ -43,6 +46,37 @@ class WorkerStackTests(unittest.TestCase):
         for size in (-1, True, STACK_TOP - STACK_BOTTOM + 1):
             with self.subTest(size=size), self.assertRaises(ValueError):
                 stacks.enter(size, 0)
+
+    def test_initial_image_stays_below_frames_and_above_claim(self):
+        for initial in (bytearray(4), None, bytes(STACK_BOTTOM - 3)):
+            module = Module()
+            with self.subTest(initial=type(initial)), self.assertRaisesRegex(ValueError, 'image'):
+                WorkerStacks(module, 2, initial=initial)
+            self.assertEqual(module.encode(), Module().encode())
+        module = Module()
+        WorkerStacks(module, 2, initial=bytes(STACK_BOTTOM - 4))
+        sections = dict(profile.sections(module.encode()))
+        self.assertEqual(sections[12], b'\x01')
+        self.assertEqual(sections[11][:2], b'\x01\x01')  # one passive segment
+
+    def test_worker_refuses_a_job_with_its_own_memory(self):
+        with tempfile.TemporaryDirectory() as folder:
+            output = Path(folder)
+            source = output / 'contribution.crk'
+            source.write_text('export extern "C" fn contribution(index: u32) -> u32 {\n'
+                              '    let data = [2]u32 { 3, 5 }\n'
+                              '    return data[index as usize]\n}\n')
+            with self.assertRaisesRegex(ValueError, 'memory-free'):
+                direct.build(output, source)
+            self.assertFalse((output / 'direct-threaded.wasm').exists())
+
+    @unittest.skipUnless(shutil.which('node'), 'requires Node')
+    def test_direct_caller_worker_probe(self):
+        with tempfile.TemporaryDirectory() as folder:
+            direct.build(Path(folder))
+            script = Path(direct.__file__).with_name('direct.test.mjs')
+            result = subprocess.run(['node', script, folder], capture_output=True, text=True, timeout=30)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_atomic_claim_still_requires_profiler_support(self):
         with self.assertRaisesRegex(ValueError, 'Unsupported Wasm opcode 0xfe'):
