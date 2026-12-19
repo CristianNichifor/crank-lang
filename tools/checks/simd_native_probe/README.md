@@ -10,7 +10,10 @@ aligned aggregate ABI.
 - `through32` combines the narrow option with `experimental_add32=True`.
   This independent option selects i32 and u32 wrapping addition in both
   `CBackend` and the internal hosted native build. It has its own cache flag.
-- `vector` extends the experiment to 64-bit lanes in the probe only.
+- `vector` also enables `experimental_add64=True`. This internal option
+  selects i64 and u64 separately from the other widths, with a distinct
+  object cache flag. It stays off by default. Both measured targets spend
+  more instructions on these 64-bit aggregate wrappers than on scalar code.
 
 Clang uses unsigned `vector_size(16)` lanes and byte copies at the storage
 boundary. The generated C keeps the scalar path for Wasm and other compilers.
