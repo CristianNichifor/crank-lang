@@ -418,12 +418,38 @@ class CancelFileReadTests(unittest.TestCase):
                     run = subprocess.run([str(binary)], capture_output=True, text=True, timeout=5)
                     self.assertEqual(run.returncode, 0, run.stderr)
 
+    @unittest.skipUnless(sys.platform in ('linux', 'darwin'), 'POSIX cancel and identity probes')
+    def test_guarded_cancel_pair(self):
+        compiler = shutil.which('clang')
+        if not compiler:
+            self.skipTest('clang unavailable')
+        source = ROOT / 'tests/support/cancel-file-pair.c'
+        variants = [('-DUNI_THREADS=0',), ('-DUNI_THREADS=1',), ('-DUNI_THREADS=2',),
+                    ('-DUNI_THREADS=2', '-DFAIL_WORKER_START'),
+                    ('-DUNI_THREADS=2', '-DUNI_MEMORY_LIMIT=65536ULL')]
+        if sys.platform == 'linux':
+            variants.append(('-DUNI_THREADS=2', '-DUNI_CANCEL_TEST_PIPE'))
+        for flags in variants:
+            with self.subTest(flags=flags), tempfile.TemporaryDirectory() as temp:
+                folder = Path(temp)
+                (folder / 'left').write_bytes(b'abc')
+                (folder / 'right').write_bytes(b'xyz')
+                binary = folder / 'pair'
+                command = [compiler, '-std=c11', '-O2', '-pthread', '-Wall', '-Werror', *flags,
+                           '-I', str(HEADER.parent), '-I', str(ROOT / 'benchmarks/paired-file-read'),
+                           str(source), '-o', str(binary)]
+                built = subprocess.run(command, capture_output=True, text=True, timeout=30)
+                self.assertEqual(built.returncode, 0, built.stderr)
+                result = subprocess.run([binary], cwd=folder, capture_output=True, text=True, timeout=15)
+                self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_unused_cancellation_runtime_is_absent(self):
         for fixture in ('tests/pass/task-parallel.crk', 'tests/fixtures/host-file-stream.crk'):
             with self.subTest(fixture=fixture):
                 emitter = CBackend(checked(ROOT / fixture))
                 source, _ = emitter.generate()
                 for part in (source, emitter.native_header, *emitter.native_modules.values()):
+                    self.assertNotIn('probe_pair(', part)
                     self.assertNotIn('uni_cancel_file_read(', part)
                     self.assertNotIn('uni_cancel_file_read_until(', part)
                     self.assertNotIn('eventfd(', part)
