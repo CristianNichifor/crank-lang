@@ -50,10 +50,53 @@ def decode(code):
     return list(cached)
 
 
-def _decode(code):
+def decode_structure(code):
+    """Walk calls and source locations even in bodies containing Direct SIMD.
+
+    Scalar optimizers continue to use decode() and decline such bodies. Never
+    put vector instructions in their cache or infer scalar stack effects.
+    """
+    try:
+        return decode(code)
+    except Unsupported:
+        return _decode(bytes(code), vectors=True)
+
+
+# Only the subset emitted by direct_wasm_memory. The lane immediate is one
+# byte even when the subopcode occupies multiple bytes.
+_VECTOR_LANES = (16, 16, 16, 8, 8, 8, 4, 4, 2, 2, 4, 4, 2, 2)
+_VECTOR_BARE = frozenset((0x0f, 0x10, 0x11, 0x12, 0x13, 0x14,  # splat
+                          0x24, 0x2e, 0x38, 0xd7, 0x42, 0x48,  # ne
+                          0x53, 0x6e, 0x8e, 0xae, 0xce))        # any_true, add
+
+
+def _vector_u32(code, position):
+    value, end = _leb(code, position)
+    if end - position > 5 or value > 0xffffffff:
+        raise Unsupported('Invalid SIMD u32 operand')
+    return value, end
+
+
+def _vector(code, position):
+    sub, position = _vector_u32(code, position)
+    if sub in (0x00, 0x0b):  # v128.load and v128.store on memory 0
+        alignment, position = _vector_u32(code, position)
+        _, position = _vector_u32(code, position)
+        if alignment > 4:
+            raise Unsupported('Invalid SIMD memory operand')
+    elif 0x15 <= sub <= 0x22:
+        if code[position] >= _VECTOR_LANES[sub - 0x15]:
+            raise Unsupported('Invalid SIMD lane')
+        position += 1
+    elif sub not in _VECTOR_BARE:
+        raise Unsupported(f'Unsupported 0xfd instruction {sub}')
+    return 0xfd00 | sub, position
+
+
+def _decode(code, vectors=False):
     """Return [opcode, immediate, raw bytes] per instruction.
 
-    0xfc-prefixed opcodes are reported as 0xfc00 | subopcode. The immediate is
+    Prefixed opcodes are reported as (prefix << 8) | subopcode. The immediate is
     the index of local, global, call and branch instructions, the block type
     byte of block/loop/if (None for a type index), and None otherwise.
     """
@@ -97,6 +140,8 @@ def _decode(code):
             elif op == 0x1c:
                 count, position = _leb(code, position)
                 position += count
+            elif op == 0xfd and vectors:
+                op, position = _vector(code, position)
             elif op == 0xfc:
                 sub, position = _leb(code, position)
                 op = 0xfc00 | sub
