@@ -71,21 +71,27 @@ The latest merged changes on `dev` include the following.
   floating-point arithmetic and comparisons. Scalar execution remains the
   default. Wasm instruction prices still require review.
 - [Borrowed dispatch](docs/reference/borrowed-dispatch.md) supports
-  `ref dyn Trait` and `mut dyn Trait` on all four backends. A view lasts for
-  one call and supports multiple methods, including inherited methods,
-  with scalar arguments and scalar or void results.
+  `ref dyn Trait` and `mut dyn Trait` on all four backends. Shared views can
+  be bound to explicitly typed locals through their last use. Mutable
+  views remain call-scoped. Both support inherited methods with scalar
+  arguments and scalar or void results.
 - [Clang Wasm workers](docs/reference/wasm-workers.md) run compute groups
-  with up to eight Node workers alongside the caller. Wasm I/O stays sequential.
+  with up to eight Node workers alongside the caller. Workers support
+  shared atomic cells. Wasm I/O stays sequential.
   Hosted Linux and macOS builds can opt into [parallel reads](docs/reference/function-effects.md)
-  for eligible pairs of stable regular files. Writes stay sequential.
-- [Bounded channels](docs/reference/sync.md) send `u64` values between
+  for eligible pairs of stable regular files. A separate
+  [deadline option](docs/design/threads-and-task-io.md) bounds waits for
+  eligible single-task reads from an exclusively held pipe. Writes stay sequential.
+- [Bounded channels](docs/reference/sync.md) send integer and boolean values between
   a single sender and receiver. The caller supplies capacity and storage.
   A full or empty channel returns a checked error without blocking.
 - [TCP streams](tools/connected_stream/README.md) require explicit grants.
   Windows and POSIX support outbound connections, inherited connections and
   listeners. The host can shut down TCP writes after a bounded request
   while continuing to receive. `io.read_exact` reports progress on short
-  input and errors.
+  input and errors. Native and interpreter guests can use `core:net` to
+  claim one preconnected stream with an explicit `--network` grant.
+  Guest-initiated dial and listen operations remain open.
 - [Process capture](docs/reference/process.md) supports Windows and POSIX
   on native and interpreter targets. `process.run_limited` bounds retained
   output per stream. Temporary disk usage and runtime remain unbounded.
@@ -93,7 +99,7 @@ The latest merged changes on `dev` include the following.
   streams with explicit stdin and stdout grants on both Wasm backends.
 - Direct Wasm emits DWARF lexical scopes for nested blocks and tracks
   changes to outer locals across those blocks. The debugger can locate
-  function-scope scalars stored in the frame.
+  frame-backed scalars in functions and nested blocks.
 
 The
 [completeness checklist](docs/status/completeness.md) tracks these gates.
