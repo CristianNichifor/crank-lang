@@ -293,13 +293,17 @@ ships in `C:\Program Files\LLVM\bin`, whose Clang targets MSVC. These jobs
 are not required checks.
 
 Windows runs each native test in a fresh Python subprocess that loads
-the DLL. A timeout or trap ends only that child. The corpus now requires
-native results alongside interpreter, Clang Wasm and Direct Wasm results.
+the DLL. A timeout or trap ends only that child. Checked multiplication
+and index aliasing tests also isolate each call to a native export. They
+require a runtime trap report before accepting a Windows exception as an
+expected trap. The corpus requires native results alongside interpreter,
+Clang Wasm and Direct Wasm results.
 The unit suite records its remaining exclusions in `PLATFORM_GAPS` in
 `tests/conftest.py`. Known Windows gaps include the following.
 
-- Five test files import the POSIX `resource` module, one forks
-  (`test_checked_mul64_differential.py`) and one test sets `preexec_fn`.
+- Five test files import the POSIX `resource` module and one test sets
+  `preexec_fn`. Tests specific to POSIX fork and signal handling still
+  require a host with `os.fork`.
 - The C runtime has no Windows forms of `core:process` (`posix_spawn`,
   `runtime/c/c_process_runtime.h`) or the stack watch (Linux only). The
   native task pool has a Win32 branch, and its executable build can now

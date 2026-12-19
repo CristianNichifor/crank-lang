@@ -47,7 +47,6 @@ PLATFORM_GAPS = {
         "tests/test_must_consume.py": "imports the POSIX resource module to limit the child",
         "tests/test_native_provider_runtime.py": "imports the POSIX resource module to turn off core dumps",
         "tests/test_native_provider_integration.py": "imports the POSIX resource module to turn off core dumps",
-        "tests/test_checked_mul64_differential.py": "calls each native export in an os.fork child",
         # Remaining native build gaps
         "tests/test_allocators.py": WINDOWS_NATIVE,
         "tests/test_arena_byte_builder.py": WINDOWS_NATIVE,
@@ -137,7 +136,6 @@ PLATFORM_GAPS = {
             "uses a shell compiler wrapper, SIGINT and /proc",
         "tests/test_native_incremental.py::NativeIncrementalTests::test_staged_mixed_target_builds_reuse_the_persistent_native_cache":
             "debug links embed PDB paths and identifiers that vary between staging directories",
-        "tests/test_native_index_proof_aliasing.py": WINDOWS_NATIVE,
         "tests/test_native_lto.py::NativeLTOTests::test_lld_symlink_preserves_invocation_flavor_and_hashes_resolved_binary":
             "exercises the ELF ld.lld symlink and absolute -fuse-ld path",
         "tests/test_native_lto.py::NativeLTOTests::test_thin_lto_objects_preserve_sanitized_owner_cleanup":
