@@ -1,0 +1,23 @@
+type Box(comptime T: Type) { value: T }
+enum Reply(comptime T: Type) { Empty, Value(T) }
+type Entry { key: Box(usize), payload: Reply(usize) }
+impl Equal for Entry from fields
+
+export extern "C" fn verify(rounds: usize) -> u64 {
+    mut hits: u64 = 0
+    mut i: usize = 0
+    while i < rounds {
+        let key = Box(usize) { value: i % 8 }
+        let left = Entry { key: key, payload: Reply(usize).Value(i % 5) }
+        let right = Entry { key: Box(usize) { value: 3 }, payload: Reply(usize).Value(1) }
+        if Equal.equal(left, right) { hits += 1 }
+        i += 1
+    }
+    return hits
+}
+fn main() { print(verify(4000)) }
+test "both generic fields match once per forty entries" {
+    assert_equal(verify(0), 0)
+    assert_equal(verify(40), 1)
+    assert_equal(verify(400), 10)
+}

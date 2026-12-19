@@ -4,6 +4,21 @@ const {module, memory, argument, workerStackTop, mode, token} = workerData;
 if (mode === 'stall') {
     // Accepted startup deliberately never completes guest work.
     setInterval(() => {}, 1000);
+} else if (mode === 'spawn-group') {
+    const guest = new WebAssembly.Instance(module, {
+        env: {memory, start_worker: () => -1},
+    }).exports;
+    guest.__stack_pointer.value = workerStackTop;
+    parentPort.on('message', function handle({ticket, shutdown}) {
+        if (shutdown) {
+            parentPort.off('message', handle);
+            parentPort.close();
+            return;
+        }
+        const completed = guest.run_peer(ticket);
+        const duplicate = guest.run_peer(ticket);
+        parentPort.postMessage({threadId, ticket, completed, duplicate, stack: guest.__stack_pointer.value});
+    });
 } else {
     const guest = new WebAssembly.Instance(module, {
         env: {memory, start_worker: () => -1},
@@ -42,6 +57,9 @@ if (mode === 'stall') {
         const iterations = new Uint32Array(memory.buffer, argument + 4, 1)[0];
         const pauseAfter = mode === 'running' || mode === 'cancel-running' ? 1 : mode === 'finishing' ? iterations : 0;
         const completed = guest.worker_entry(argument, token, pauseAfter);
-        parentPort.postMessage({threadId, stack: guest.__stack_pointer.value, slot, completed});
+        // Simulate clean worker exit after publishing completion but before
+        // handing its final report to the host.
+        if (mode !== 'exit-before-report')
+            parentPort.postMessage({threadId, stack: guest.__stack_pointer.value, slot, completed});
     }
 }

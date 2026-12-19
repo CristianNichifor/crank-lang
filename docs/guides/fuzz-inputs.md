@@ -1,0 +1,97 @@
+# Compare binary inputs across four backends
+
+The developer tool `tools/checks/fuzz_differential.py` runs a trusted Crank
+program with the same stdin on the interpreter, native, Clang Wasm and Direct
+Wasm. It checks stdout byte for byte and compares exit codes or traps.
+An identical trap on all four backends counts as agreement. Stderr, trap
+messages and signals are outside the comparison.
+
+Run from the repository root with Python, Clang, wasm-ld and Node available.
+Use a trusted project with a `main` function. Replay checks imports and
+permissions using the original project and refuses reachable host effects
+beyond standard streams. Compilation and execution use a temporary build
+directory. This tool runs native code and provides no security sandbox.
+
+## Run a campaign
+
+For example, use the repository's stream-reading fixture and a small seed
+file in a fresh directory.
+
+```sh
+work=$(mktemp -d)
+printf 'abc' > "$work/seed.bin"
+python3 tools/checks/fuzz_differential.py \
+  --replay tests/fixtures/host-stream-read.crk --input "$work/seed.bin" \
+  --mutations 16 --mutation-seed 9 > "$work/report.json"
+```
+
+The baseline is case 0. Each later case edits the original input independently
+by flipping a bit, deleting or inserting bytes, or replacing a span with a
+boundary byte. An empty baseline gets new bytes. The seed defaults to zero
+and fits an unsigned 64-bit integer. The input and each mutation are limited
+to 65,536 bytes. Omitting `--input` starts with empty stdin.
+
+A campaign tries at most 100 mutations after the baseline. It builds once and
+starts fresh interpreter, native and Wasm executions for each input. A complete
+run above reports 17 agreements. Use `--release` for optimized Clang builds.
+
+## Replay a finding
+
+The first divergence, execution error or inconclusive case ends the campaign
+with exit status 1. Its JSON report includes `case` and the exact binary input
+as `input_base64`. A divergence also includes backend groups, statuses and
+base64 stdout. Setup errors, such as a permission refusal, have no input case.
+
+Replay a divergence directly from a saved JSON report of up to 2 MiB.
+Supply the trusted program explicitly. The tool ignores the program path
+in the report and checks the current project's permissions again.
+
+```sh
+python3 tools/checks/fuzz_differential.py \
+  --replay tests/fixtures/host-stream-read.crk --case "$work/report.json"
+```
+
+The tool restores the exact stdin bytes and the original debug or release
+mode. It runs one case without regenerating mutations. The new report sets
+`reproduced` when the same backends disagree with the same exit codes or
+trap statuses. `exact_match` also requires identical stdout for each backend.
+The command exits 0 if all four backends now agree and 1 if any divergence
+remains, even if it differs from the original finding.
+
+For a larger report or a campaign that ended in an execution error or an
+inconclusive case, extract the input manually. Use the same project, compiler
+and release setting.
+
+```sh
+python3 - "$work/report.json" "$work/failed.bin" <<'PY'
+import base64, json, pathlib, sys
+report = json.loads(pathlib.Path(sys.argv[1]).read_text())
+data = base64.b64decode(report["input_base64"], validate=True)
+with open(sys.argv[2], "xb") as file:
+    file.write(data)
+PY
+python3 tools/checks/fuzz_differential.py \
+  --replay tests/fixtures/host-stream-read.crk --input "$work/failed.bin"
+```
+
+## Reduce a divergent input
+
+Add `--minimize` to a single replay or a mutation campaign to shrink the
+first input on which the backends disagree. The tool reruns the original
+case, tries at most 32 byte-range deletions and verifies any shorter result.
+It reuses the same build. Each accepted deletion preserves the groups of
+agreeing backends and every backend's exit code or trap status. Output bytes
+may change. The original seed file stays untouched.
+
+The JSON report retains the original results and `input_base64`. It adds
+`minimized_input_base64`, `minimized_input_bytes` and `reduction_trials`.
+To replay the reduced case, add `--reduced` to the `--case` command.
+This compares backend groups and statuses and omits `exact_match` because
+stdout may change during reduction. For manual extraction use
+`minimized_input_base64` and choose a fresh output file. An empty string represents
+zero bytes. The reduced input can equal the original if no deletion worked.
+If the disagreement changes during verification or execution fails, the
+report includes `reduction_error` and keeps the original finding. A
+divergence still exits with status 1.
+
+For generated Crank programs, see [the compiler guide](compiler-guide.md).

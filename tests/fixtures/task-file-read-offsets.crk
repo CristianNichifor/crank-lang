@@ -1,0 +1,32 @@
+import "core:fs"
+
+error Error { include task.Error, include fs.Error }
+
+fn path(offset: u64) -> str {
+    if offset == 1 { return "alias" }
+    return "right"
+}
+
+fn read_offsets(host: ref Host) -> Error!void {
+    mut left = try fs.open_path(host.anywhere, "left")
+    defer fs.discard(move left)
+    mut a = [1]u8 { 0 }
+    mut b = [1]u8 { 0 }
+    let offsets = [3]u64 { 2, 0, 1 }
+    for offset in offsets {
+        mut right = try fs.open_path(host.anywhere, view(path(offset)))
+        defer fs.discard(move right)
+        try task_scope tasks = task.scope(task.parallel(host), task.Policy.join_all) {
+            let first = try spawn tasks, fs.read(mut left, mut a)
+            let second = try spawn tasks, fs.read_at(mut right, mut b, offset)
+        }
+        print(a[0], b[0])
+        try fs.read(mut right, mut b)
+        print(b[0])
+    }
+}
+
+fn main(host: Host) {
+    let result = read_offsets(ref host)
+    result catch |why| { print(error_name(why)) }
+}

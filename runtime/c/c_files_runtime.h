@@ -146,15 +146,44 @@ static int uni_file_input(uni_i32 file, uni_u8 *data, uni_u32 capacity) {
     do count=(long)uni_sys_read(file,data,capacity); while (count<0 && errno==EINTR);
     return count<0 ? -1 : (int)count;
 }
+#if defined(_WIN32) && defined(_MSC_VER)
+/* The CRT invokes its invalid-parameter handler for a closed descriptor.
+   Suppress that only around descriptor lookup on this thread, so the call returns EBADF. */
+static void uni_kind_invalid_parameter(const wchar_t *expression, const wchar_t *function,
+                                       const wchar_t *file, unsigned line, uintptr_t reserved) {
+    (void)expression; (void)function; (void)file; (void)line; (void)reserved;
+}
+#endif
 #ifdef UNI_FILE_AT
+#ifdef _WIN32
+/* Match kernel32 without bringing windows.h macros into generated C. */
+__declspec(dllimport) unsigned long __stdcall GetFileType(void *);
+__declspec(dllimport) void *__stdcall ReOpenFile(void *,unsigned long,unsigned long,unsigned long);
+__declspec(dllimport) int __stdcall CloseHandle(void *);
+#endif
 /* The same from a position, which leaves that of uni_file_input alone. */
 static int uni_file_input_at(uni_i32 file, uni_u8 *data, uni_u32 capacity, uni_u64 at) {
-#ifdef _WIN32
-    (void)file; (void)data; (void)capacity; (void)at;
-    return -1;
-#else
     if (at>>63) return -1;
     if (capacity>0x40000000u) capacity=0x40000000u;
+#ifdef _WIN32
+    if (file<0) return -1;
+#ifdef _MSC_VER
+    _invalid_parameter_handler previous=_set_thread_local_invalid_parameter_handler(uni_kind_invalid_parameter);
+#endif
+    intptr_t raw=_get_osfhandle(file);
+#ifdef _MSC_VER
+    _set_thread_local_invalid_parameter_handler(previous);
+#endif
+    if (raw==-1 || raw==-2 || GetFileType((void *)raw)!=1) return -1; /* FILE_TYPE_DISK */
+    /* A duplicate would share the cursor. ReOpenFile gives the held object
+       an independent cursor, GENERIC_READ, and share read/write/delete. */
+    void *reopened=ReOpenFile((void *)raw,0x80000000UL,7,0);
+    if (reopened==(void *)(intptr_t)-1) return -1;
+    int temporary=_open_osfhandle((intptr_t)reopened,_O_RDONLY|_O_BINARY);
+    if (temporary<0) { CloseHandle(reopened); return -1; }
+    int got=_lseeki64(temporary,(long long)at,0)<0 ? -1 : uni_file_input(temporary,data,capacity);
+    return _close(temporary) ? -1 : got;
+#else
     long count;
     do count=(long)pread(file,data,capacity,(off_t)at); while (count<0 && errno==EINTR);
     return count<0 ? -1 : (int)count;
@@ -188,14 +217,6 @@ static uni_i64 uni_file_size(uni_i32 file) {
     return fstat(file,&info) ? -1 : (uni_i64)info.st_size;
 #endif
 }
-#if defined(_WIN32) && defined(_MSC_VER)
-/* The CRT invokes its invalid-parameter handler for a closed descriptor.
-   Suppress that only around fstat on this thread, so the call returns EBADF. */
-static void uni_kind_invalid_parameter(const wchar_t *expression, const wchar_t *function,
-                                       const wchar_t *file, unsigned line, uintptr_t reserved) {
-    (void)expression; (void)function; (void)file; (void)line; (void)reserved;
-}
-#endif
 /* Classify the held object, without consulting its path or moving its cursor. */
 static int uni_file_kind(uni_i32 file) {
     if (file<0) return UNI_FILE_FAILED;

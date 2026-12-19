@@ -498,9 +498,10 @@ def run_command(folders):
     s = sub.add_parser("fuzz", help="Compare all four backends on seeded generated programs", formatter_class=DeferredColorHelpFormatter)
     s.add_argument("--seed", type=int, default=0, help="First seed (unsigned 64-bit, default: 0)")
     s.add_argument("--count", type=int, default=1, help="Consecutive seeds to run (1–100, default: 1)")
-    s.add_argument("--profile", choices=["mixed", "elision"], default="mixed",
-                   help="Mixed programs or boundary values for check-elision rules")
+    s.add_argument("--profile", choices=["mixed", "elision", "simd"], default="mixed",
+                   help="Mixed programs, check-elision boundaries, or integer SIMD operations")
     s.add_argument("--release", action="store_true", help="Use optimized Clang builds")
+    s.add_argument("--minimize", action="store_true", help="Reduce one divergent seed with up to 32 deletion trials")
     s.add_argument("--json", action="store_true", help="Emit a machine-readable report and replay commands")
     s = sub.add_parser("profile", help="Measure a program's allocations or the compiler's phases", formatter_class=DeferredColorHelpFormatter)
     s.add_argument("file")
@@ -598,7 +599,7 @@ def run_command(folders):
             return verify(args.phase, args.shard_index, args.shard_count, args.output_dir)
         if args.command == "fuzz":
             from tools.checks.fuzz_differential import run_cli
-            return run_cli(args.seed, args.count, args.profile, args.release, args.json)
+            return run_cli(args.seed, args.count, args.profile, args.release, args.json, args.minimize)
         if args.command == "profile": return profile(args)
         if args.command == "fix":
             from crank_lang.tooling.source_fixes import fix, list_rules

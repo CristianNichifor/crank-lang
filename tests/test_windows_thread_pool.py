@@ -40,7 +40,7 @@ STANDIN_HEAD = r"""
 """
 
 # After the block: the Win32 calls on pthreads, checking how the pool calls them.
-STANDIN_TAIL = r"""
+STANDIN_API = r"""
 static pthread_mutex_t standin_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t standin_work = PTHREAD_COND_INITIALIZER, standin_done = PTHREAD_COND_INITIALIZER;
 static int standin_bad, standin_threads, standin_closed;
@@ -67,6 +67,10 @@ static void *standin_trampoline(void *start) {
 }
 void *CreateThread(void *attributes, size_t stack, unsigned long (*start)(void *), void *argument, unsigned long flags, unsigned long *id) {
     if (attributes || id || stack != (size_t)8 << 20 || flags != 0x10000UL || !pthread_equal(pthread_self(), standin_main)) standin_bad = 1;
+#ifdef REFUSE_WORKERS
+    attempts++;
+    return 0;
+#endif
     standin_start *begin = malloc(sizeof *begin);
     pthread_t thread;
     begin->start = start; begin->argument = argument;
@@ -78,6 +82,9 @@ void *CreateThread(void *attributes, size_t stack, unsigned long (*start)(void *
 int CloseHandle(void *handle) { if (handle != &standin_threads) standin_bad = 1; standin_closed++; return 1; }
 int SwitchToThread(void) { return !sched_yield(); }
 
+"""
+
+STANDIN_TAIL = STANDIN_API + r"""
 typedef struct { uni_task task; unsigned long long from, to, sum; int nested; } work;
 static void sum_range(uni_task *task) {
     work *w = (work *)task;
@@ -188,6 +195,63 @@ class WindowsPoolTests(unittest.TestCase):
             subprocess.run(["lld-link", "/dll", "/noentry", "/nodefaultlib", f"/out:{folder / 'pool.dll'}",
                             "/export:runtime_pool", "/export:runtime_task", "/export:module_pool", "/export:module_task",
                             *map(str, objects)], check=True)
+
+    @unittest.skipIf(shutil.which("cc") is None, "needs a C compiler")
+    def test_refused_workers_leave_no_queue_and_run_in_source_order(self):
+        posix = r"""
+static int attempts, destroyed;
+#define pthread_create(...) (++attempts, 1)
+#define pthread_attr_destroy(p) (++destroyed, pthread_attr_destroy(p))
+#if FAIL_INIT
+#define pthread_attr_init(p) 1
+#endif
+#if FAIL_GUARD
+#define pthread_attr_setguardsize(p, n) 1
+#elif defined(_WIN32)
+/* MinGW winpthreads may not support guard sizes. Exercise the successful
+   setup path as well as the injected failure, without starting a worker. */
+#define pthread_attr_setguardsize(p, n) (assert((p) && (n) == UNI_WORKER_GUARD), 0)
+#endif
+/* The compiler may predefine _WIN32. Select the pthread branch only after
+   the host headers have been read with their original platform macros. */
+#undef _WIN32
+"""
+        main = r"""
+static unsigned next;
+static void check(uni_task *task) {
+    assert(task == uni_running && task->index == next);
+    next++;
+}
+int main(void) {
+#ifdef _WIN32
+    standin_main = pthread_self();
+#endif
+    for (unsigned round = 0; round < UNI_TASK_QUEUE; round++) {
+        uni_task tasks[4] = {{check}, {check}, {check}, {check}};
+        uni_task *batch[] = {tasks, tasks+1, tasks+2, tasks+3};
+        next = 0;
+        uni_task_group(batch, 4, 1);
+        assert(next == 4 && !uni_pool.count && !uni_running);
+        for (int i = 0; i < 4; i++) assert(tasks[i].ended);
+    }
+#ifdef _WIN32
+    assert(attempts == 3 && !standin_bad);
+#else
+    assert(attempts == (FAIL_INIT || FAIL_GUARD ? 3 : 6));
+    assert(destroyed == !FAIL_INIT);
+#endif
+}
+"""
+        for mode in ("windows", "posix", "init", "guard"):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as folder:
+                source, binary = Path(folder) / "pool.c", Path(folder) / "pool"
+                win = mode == "windows"
+                defines = ("#define _WIN32 1\nstatic int attempts;\n#define REFUSE_WORKERS 1\n" if win else
+                           f"#define FAIL_INIT {int(mode == 'init')}\n#define FAIL_GUARD {int(mode == 'guard')}\n" + posix)
+                source.write_text(STANDIN_HEAD + PRELUDE + "#include <assert.h>\n#define UNI_THREADS 4\n" + defines
+                                  + pool_block() + (STANDIN_API if win else "") + main)
+                subprocess.run(["cc", "-std=gnu11", "-O1", "-w", "-pthread", str(source), "-o", str(binary)], check=True)
+                subprocess.run([str(binary)], check=True, timeout=10)
 
     @unittest.skipIf(shutil.which("cc") is None, "needs a C compiler")
     def test_the_windows_branch_runs_every_batch_on_stand_in_calls(self):

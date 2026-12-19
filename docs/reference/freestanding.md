@@ -49,12 +49,45 @@ and no `main`. The build checks the artifact and writes
 
 `--no-trap` (every backend) makes every operation whose emitted check could
 trap a compile error, E720, reported at the operator, unless the compiler
-proves it safe. Proven today: an operation the backend already emits without
-a check, a right shift by an integer literal below the width, a division or
-remainder by a positive integer literal (not `-1` for signed types), and an
-`int.wrapping_shift_left`/`rotate_*` count given as a literal. A shift left
-that may lose bits is spelled `int.wrapping_shift_left`. A no-trap native
-object must then hold zero trap instructions; the build fails otherwise.
+proves it safe. In addition to operations emitted without a check, the
+compiler accepts these cases.
+
+- Checked `+`, `-` and `*` expressions built from integer literals and
+  operands masked with nonnegative literals. Every intermediate result must
+  fit the type. For example, for `x: u8`, `(x & 63) * 4 + 3` ranges from 3
+  to 255. Adding 4 instead can overflow, so the compiler rejects that form.
+- Fixed-array indexing when the index range lies entirely inside the
+  declared length. For example, `TABLE[(x & 1) * 2 + 1]` selects element
+  1 or 3 of a four-element table. This proof works for signed and unsigned
+  indices. For a stable slice parameter, a dominating length guard can
+  supply the same lower bound. After `if xs.len < 4 { return 0 }`, the
+  compiler accepts `xs[(x & 1) * 2 + 1]`. A guard on a different slice or
+  a length of only three elements leaves the lookup unproven.
+- A right shift by a nonnegative literal below the width or by a count
+  masked with such a literal, for example `x >> (n & 31)` for `i32`.
+- A checked left shift when both operands are nonnegative literals or
+  values masked by nonnegative literals, the largest count is below the
+  width, and the largest result fits. For example, `(x & 15) << 4` fits a
+  `u8`. For an `i8`, `(x & 7) << 4` fits, but `(x & 15) << 4` can overflow.
+- Division or remainder by an integer literal other than zero or `-1`.
+  For unsigned operands, `x / (d | 1)` is safe because the divisor has
+  a set bit. For signed operands the compiler also requires the sign bit
+  to be clear, as in `x % ((d & 127) | 1)` for `i8`. Both masks must be
+  literals, with a positive OR mask and a nonnegative AND mask.
+  These proofs also apply to `int.floor_div` and `int.floor_rem`. For signed
+  values, `int.floor_rem(x, -1)` is always zero, even at the minimum value.
+  The corresponding `int.floor_div(x, -1)` still requires an overflow check
+  and is rejected with E720 when `x` is an unknown signed input.
+- An `int.wrapping_shift_left`, `int.rotate_left` or `int.rotate_right` count
+  given as a valid literal or masked with one. For example,
+  `int.rotate_left(x, n & 15)` keeps the low four bits of the count for a
+  16-bit value. The count expression still runs exactly once.
+
+Masks prove only the outer operation. For example, the addition in
+`x >> ((n + 1) & 31)` can still overflow. A shift left that may lose bits
+is spelled `int.wrapping_shift_left`.
+
+A no-trap native build fails if the object contains a trap instruction.
 Direct Wasm applies the same rule (the C emitter decides what is proven, so
 both backends accept the same programs) and writes `module.no-trap.json`
 with its remaining `unreachable` and integer division instruction counts;

@@ -35,6 +35,9 @@ static inline void uni_task_file_pair(uni_task *first, int left, uni_task *secon
     uni_task *pair[2]={first,second};
 #if UNI_TASK_FILE_IDENTITY_SUPPORTED && UNI_THREADS >= 2 && !defined(UNI_MEMORY_LIMIT)
     if (executor && !uni_task_files_independent(left,right)) executor=0;
+#ifdef UNI_TASK_FILE_CANCEL_ENABLED
+    if (executor && uni_task_file_stop_after_guard()) executor=0;
+#endif
 #else
     (void)left; (void)right;
     executor=0;

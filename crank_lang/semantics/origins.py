@@ -982,6 +982,7 @@ class Origins:
                     self.forced_loans.update(roots)
         head = entry
         while True:
+            rebound = self.rebound_task_loans
             self.redirects, static, lent, locks = head.copy(), self.static_views(), self.lent_by.copy(), self.locks.copy()
             self.live = self.live_at(node)
             if node.kind == "while":
@@ -993,11 +994,18 @@ class Origins:
             reaches_back = self.block(node.attrs["body"], initial)
             self.loop_exits.pop()
             back = self.join_redirects(jumps["continue"], self.redirects if reaches_back else None)
+            if not reaches_back: self.rebound_task_loans = rebound
+            if "rebound_continue" in jumps:
+                self.rebound_task_loans |= jumps["rebound_continue"].intersection(self.task_loans)
             next_head = self.join_redirects(entry, back)
             # A binding from before the loop may lose its lender in the body, for the next step too.
             settled = all(self.lent_by.get(held) == places for held, places in lent.items())
-            if next_head == head and self.static_views() == static and settled and self.locks == locks:
+            # Shifting a slice can keep its root but change the next iteration's indices.
+            if (next_head == head and self.static_views() == static and settled and self.locks == locks
+                    and self.rebound_task_loans == rebound):
                 self.redirects = self.join_redirects(head, jumps["break"])
+                if "rebound_break" in jumps:
+                    self.rebound_task_loans |= jumps["rebound_break"].intersection(self.task_loans)
                 break
             head = next_head
         self.forced_loans, self.iterations = outer_loans, outer_iterations
@@ -1072,6 +1080,10 @@ class Origins:
                         roots = roots - {STATIC} | {TEMPORARY}
                     self.validate_view(roots, right)
                     self.redirects[identity] = (roots, self.writable_backing(right))
+                    if self.task_loans:
+                        # The task kept the old element, even if the new slice shares its root.
+                        self.rebound_task_loans |= {loan for loan in self.task_loans
+                                                    if loan.place and loan.place[0] == identity}
                     # What was taken from it before is another name for the old storage.
                     self.lent_by = {held: lender for held, lender in self.lent_by.items() if all(place[0] != identity for place in lender[0].values())}
                     if self.redirects[identity][1] and any(roots & backing for backing in self.iterations.values()):
@@ -1119,6 +1131,7 @@ class Origins:
             elif node.kind == "if":
                 self.expression(node.children[0])
                 before, given_before = self.redirects.copy(), self.given
+                rebound_before = self.rebound_task_loans
                 test = node.children[0]
                 failed = {test.children[0].attrs.get("binding")} if test.kind == "enum_is" and test.attrs["tag"] == "error" else set()
                 # In the branch of a failed result there is no value to destroy, at any depth.
@@ -1127,7 +1140,10 @@ class Origins:
                 yes = self.redirects if self.block(node.attrs["body"]) else None
                 self.guards, self.pinned = guards, pinned
                 self.redirects, given_then, self.given = before, self.given, given_before
+                rebound_yes, self.rebound_task_loans = self.rebound_task_loans, rebound_before
                 no = self.redirects if self.block(node.attrs["else"]) else None
+                if no is None: self.rebound_task_loans = rebound_yes
+                elif yes is not None: self.rebound_task_loans |= rebound_yes
                 self.given = self.given | given_then
                 joined = self.join_redirects(yes, no)
                 if joined is None:
@@ -1147,6 +1163,9 @@ class Origins:
                 scope, active, jumps, _ = next(frame for frame in reversed(self.loop_exits) if node.value in {None, frame[3]})
                 self.check_defers(scope, node.attrs["live_before"])
                 jumps[node.kind] = self.join_redirects(jumps[node.kind], self.leave_scope(active))
+                if self.rebound_task_loans:
+                    key = "rebound_" + node.kind
+                    jumps[key] = jumps.get(key, frozenset()) | self.rebound_task_loans
                 falls_through = False
                 break
             else:
@@ -1161,6 +1180,7 @@ class Origins:
         self.redirects = self.leave_scope(outer_active)
         self.active, self.forced_loans, self.iterations = outer_active, outer_loans, outer_iterations
         self.task_loans = outer_task_loans
+        if self.rebound_task_loans: self.rebound_task_loans &= frozenset(outer_task_loans)
         return falls_through
 
     def analyze_function(self, function):
@@ -1196,6 +1216,7 @@ class Origins:
         self.loop_exits = []
         self.assigned = None
         self.task_loans = ()
+        self.rebound_task_loans = frozenset()
         for parameter in function.attrs["params"]:
             identity = parameter.attrs["binding"]
             self.active.add(identity)

@@ -277,17 +277,14 @@ class Lowerer:
     def _with_associated_types(self, original, mapping, site):
         """Bind T.Item of each bounded parameter to the type its impl fixes for this instance."""
         if not mapping or not original.attrs.get("bounds"): return mapping
-        from crank_lang.frontend.traits import associated_types, impl_for
-        found = associated_types(self.checker, original)
+        from crank_lang.frontend.traits import associated_binding, associated_types
+        found = associated_types(self.checker, original, concrete_self=original.attrs.get("trait_default"))
         if not found: return mapping
         mapping = dict(mapping)
-        for name, (param, trait, method) in found.items():
-            impl, bindings = impl_for(self.checker, (trait, method), mapping[param], site or original.token)
-            fn = self.checker.functions[impl]
-            returned = fn.attrs["return"]
-            # MutableIterable.item returns mut Item: a reference to the item type.
-            if fn.attrs.get("mut_result") and fn.attrs.get("mut_return"): returned = returned.elem
-            mapping[name] = self.subst(returned, bindings)
+        for name, (param, trait, method, index, path) in found.items():
+            actual, bindings = associated_binding(self.checker, mapping[param], trait, method, index, path,
+                                                  site or original.token)
+            mapping[name] = self.subst(actual, bindings)
         return mapping
 
     def _record_reuse_recipe(self, original, mapping, site, generated_name):
@@ -449,8 +446,8 @@ class Lowerer:
                 dispatch = self.checker.functions[name].attrs.get("trait_dispatch") if name in self.checker.functions else None
                 if dispatch:
                     # Static trait dispatch: the bounded call becomes a direct call to the impl.
-                    from crank_lang.frontend.traits import impl_for
-                    name, bindings = impl_for(self.checker, dispatch, bindings["Self"], self.active_instantiation or n.token)
+                    from crank_lang.frontend.traits import dispatch_call
+                    name, bindings = dispatch_call(self.checker, dispatch, bindings, self.active_instantiation or n.token)
                     if forwards: n.attrs["supplied"] = "type"
                 elif forwards: n.attrs["forwards_types"] = True
                 name = self.specialize(name, bindings, self.active_instantiation or n.token)

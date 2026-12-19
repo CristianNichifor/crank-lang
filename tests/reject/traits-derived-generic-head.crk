@@ -1,0 +1,4 @@
+// expect: E220
+type Box(comptime T: Type) { value: T }
+impl(comptime T: Type) Equal for Box(T) from fields
+fn main() {}

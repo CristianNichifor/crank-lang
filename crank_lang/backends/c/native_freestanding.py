@@ -25,18 +25,137 @@ HOSTED_MAIN = "#ifndef __wasm__\nint main(void) { return uni_run(); }\n#endif"
 TRAP_SITE = re.compile(r"\buni_trap\(|\buni_index\(|\buni_range\(|\buni_checked_(\w+?)_(\w+)\(")
 
 
+def _integer_literal(right):
+    negative = right.kind == "prefix" and right.value == "-"
+    literal = right.children[0] if negative else right
+    if literal.kind != "literal" or type(literal.value) is not int:
+        return None
+    return -literal.value if negative else literal.value
+
+
 def proven_operator(node, type_name):
     """True when a literal right operand proves a shift or division cannot trap.
 
-    Only a no-trap build asks, so hosted emission is unchanged."""
+    Shared by no-trap builds and Direct Wasm debug division checks."""
     right = node.children[1]
-    if type_name not in INTEGER_TYPES or right.kind != "literal" or type(right.value) is not int:
+    if type_name not in INTEGER_TYPES:
         return False
+    value = _integer_literal(right)
+    if value is None:
+        return False
+    integer = INTEGER_TYPES[type_name]
     if node.value == ">>":
-        return 0 <= right.value < INTEGER_TYPES[type_name].bits
+        return 0 <= value < integer.bits
     if node.value in {"/", "%"}:
-        return right.value > 0 and (not INTEGER_TYPES[type_name].signed or right.value != -1)
+        # Exclude zero and signed MIN / -1 (also undefined for C remainder).
+        return integer.low <= value <= integer.high and value not in (0, -1)
     return False
+
+
+def _mask_bound(node):
+    """AND with a nonnegative literal bounds the result regardless of the other bits."""
+    if node.kind == "binary" and node.value == "&":
+        return min((arg.value for arg in node.children
+                    if arg.kind == "literal" and type(arg.value) is int and arg.value >= 0), default=None)
+    return None
+
+
+def _masked_below(node, limit):
+    bound = _mask_bound(node)
+    return bound is not None and bound < limit
+
+
+def _nonnegative_bound(node):
+    value = _integer_literal(node)
+    if value is None:
+        return _mask_bound(node)
+    return value if value >= 0 else None
+
+
+def _checked_range(node, integer):
+    """Inclusive bounds for arithmetic built from literal and masked operands.
+
+    Require each intermediate result to fit before using its bounds. The
+    emitter separately checks expressions evaluated inside the masks.
+    """
+    value = _integer_literal(node)
+    if value is not None:
+        return (value, value) if integer.low <= value <= integer.high else None
+    mask = _mask_bound(node)
+    if mask is not None:
+        return (0, mask) if mask <= integer.high else None
+    if node.kind != "binary" or node.value not in {"+", "-", "*"}:
+        return None
+    a, b = (_checked_range(child, integer) for child in node.children)
+    if a is None or b is None:
+        return None
+    if node.value == "+":
+        low, high = a[0] + b[0], a[1] + b[1]
+    elif node.value == "-":
+        low, high = a[0] - b[1], a[1] - b[0]
+    else:
+        products = [x * y for x in a for y in b]
+        low, high = min(products), max(products)
+    return (low, high) if integer.low <= low and high <= integer.high else None
+
+
+def proven_no_trap_index(index, size):
+    """Prove both bounds against a fixed array size or a stable slice length floor."""
+    if size <= 0:
+        return False
+    integer = INTEGER_TYPES.get(index.attrs["resolved"].name)
+    if integer is None:
+        return False
+    bounds = _checked_range(index, integer)
+    return bounds is not None and 0 <= bounds[0] and bounds[1] < size
+
+
+def proven_no_trap_operator(node, type_name):
+    """Extend literal proofs to masks without changing ordinary debug checks."""
+    if proven_operator(node, type_name):
+        return True
+    if type_name not in INTEGER_TYPES:
+        return False
+    integer = INTEGER_TYPES[type_name]
+    if node.value in {"+", "-", "*"}:
+        return _checked_range(node, integer) is not None
+    right = node.children[1]
+    if node.value == ">>":
+        return _masked_below(right, integer.bits)
+    if node.value == "<<":
+        # C requires a nonnegative signed lhs even for a shift by zero.
+        # Bound the count before using it, then check the largest possible product.
+        count = _nonnegative_bound(right)
+        value = _nonnegative_bound(node.children[0])
+        return (count is not None and count < integer.bits and value is not None
+                and value <= integer.high >> count)
+    return node.value in {"/", "%"} and _positive_masked_divisor(right, integer)
+
+
+def _positive_masked_divisor(right, integer):
+    if right.kind == "binary" and right.value == "|":
+        # A set bit rules out zero. Signed divisors must also exclude -1,
+        # so require both sides of the OR to have a clear sign bit.
+        for i, arg in enumerate(right.children):
+            if arg.kind == "literal" and type(arg.value) is int and 0 < arg.value <= integer.high:
+                if not integer.signed or _masked_below(right.children[1 - i], integer.high + 1):
+                    return True
+    return False
+
+
+def proven_floor_divisor(name, divisor, type_name):
+    """Floor remainder handles MIN and -1 without evaluating C's undefined MIN % -1."""
+    integer = INTEGER_TYPES[type_name]
+    value = _integer_literal(divisor)
+    if value is None:
+        return _positive_masked_divisor(divisor, integer)
+    return (integer.low <= value <= integer.high and value != 0
+            and (value != -1 or name == "int.floor_rem"))
+
+
+def masked_count(args, bits):
+    """The count still needs evaluation. Only the range check is redundant."""
+    return len(args) == 2 and _masked_below(args[1], bits)
 
 
 def literal_count(args, bits):

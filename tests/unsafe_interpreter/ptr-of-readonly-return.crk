@@ -1,0 +1,19 @@
+// expect: true 42 R035
+import "base:ptr"
+
+fn borrow(xs: ref [2]i32) -> Ptr(i32) {
+    unsafe { return ptr.offset(ptr.of(ref xs), 1) }
+}
+
+fn main() {
+    mut xs = [2]i32 { 4, 5 }
+    let shared = borrow(ref xs)
+    unsafe {
+        let own = ptr.offset(ptr.of_mut(mut xs), 1)
+        let rebuilt = ptr.from_address(i32, ptr.address(shared))
+        print(ptr.equal(own, rebuilt))
+        ptr.write(own, 42)
+        print(ptr.read(rebuilt))
+        ptr.write(rebuilt, 9)
+    }
+}

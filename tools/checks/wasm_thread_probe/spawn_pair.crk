@@ -1,0 +1,39 @@
+fn accumulate(part: mut []u32, rounds: u32) -> u32 {
+    for i in 0..rounds {
+        part[0] += i
+        part[1] += 1
+    }
+    return part[0] + part[1]
+}
+
+fn pair(executor: task.Executor, left: mut []u32, right: mut []u32, rounds: u32) -> task.Error!u32 {
+    mut total: u32 = 0
+    try task_scope tasks = task.scope(executor, task.Policy.join_all) {
+        let a = try spawn tasks, accumulate(mut left, rounds)
+        let b = try spawn tasks, accumulate(mut right, rounds)
+        total = try task.join(move a) + try task.join(move b)
+    }
+    return total
+}
+
+fn check(executor: task.Executor) -> i32 {
+    mut values = [6]u32 { 99, 1, 2, 3, 4, 99 }
+    let first = pair(executor, mut values[1..3], mut values[3..5], 1000) catch return 1
+    if first != 1001010 { return 2 }
+    if values != [6]u32 { 99, 499501, 1002, 499503, 1004, 99 } { return 3 }
+
+    mut expected = first
+    mut rounds: u32 = 10
+    while rounds <= 150 {
+        let total = pair(executor, mut values[1..3], mut values[3..5], rounds) catch return 1
+        expected += rounds * (rounds + 1)
+        if total != expected { return 2 }
+        rounds += 10
+    }
+    if values != [6]u32 { 99, 560901, 2202, 560903, 2204, 99 } { return 3 }
+    return 0
+}
+
+fn main(host: Host) -> i32 { return check(task.parallel(host)) }
+
+test "spawn and join two borrowed slices" { assert_equal(check(task.sequential()), 0) }

@@ -16,6 +16,29 @@ The separate untimed worker observation counts reads performed by a second worke
 
 The executable output remains under the chosen directory. Results describe this specific workload and machine under a warm cache. Cold storage latency, other file sizes and general host-effect scheduling need their own measurements.
 
+## Private build for another program
+
+To try the same guarded lowering on a hosted Crank executable, supply its
+entry file and a dedicated output directory. This builds the executable
+without running it.
+
+```sh
+python3 benchmarks/paired-file-read/build.py benchmarks/paired-file-read/main.crk outputs/guarded-build
+```
+
+The driver calls the native Python builder with `experimental_file_threads=2`
+for this build only. Normal permission checks still apply. The private
+option uses the existing bounded pool. Only statically eligible paired reads
+can reach the guard. Use stable regular files and keep both descriptors
+exclusively held until the pair returns. Concurrent reads can reorder
+external observations such as access-time updates. Writes stay sequential.
+
+In `build.json`, `guarded_file_reads` lists conditional candidates. The
+untimed benchmark records actual worker reads. Missing read rights, failed
+identity checks or aliases keep the pair on the caller. A one-thread budget, memory limit or unsupported
+host omits the guarded path. The ordinary `crank build` command does not
+enable this experiment.
+
 ## Attributing executed instructions
 
 After the benchmark produces its output directory, run the separate Linux-only counter experiment:

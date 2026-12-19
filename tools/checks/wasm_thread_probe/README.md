@@ -8,14 +8,14 @@ Run it offline with Python, Clang, LLD, LLVM objdump and Node available.
 python3 tools/checks/wasm_thread_probe/run.py
 ```
 
-The script builds one plain and one shared-memory wasm32 module from the same
-C fixture. It records compiler versions, disassemblies and test results in
+The script builds plain and shared-memory Wasm modules from the same C
+fixture, including a pair linked with a compiled Crank export. It records compiler versions, disassemblies and test results in
 `outputs/wave2/wasm-thread-probe/`. The Node process has a 30-second watchdog.
 The Linux x64 and arm64 Wasmtime jobs also run these Node checks and
 archive their outputs with the correctness evidence. Live Chromium and
 legacy WASI runs require separate executables and remain local checks.
 
-The fifteen Node handshake tests cover the following cases.
+The twenty-three Node handshake tests cover the following cases.
 
 - A positive start result creates a real Node worker. Both instances use the
   same imported shared memory. Each performs 1,000 atomic additions and the
@@ -23,6 +23,26 @@ The fifteen Node handshake tests cover the following cases.
   the expected sum and a per-participant count. The worker reports its Node
   thread ID, instance stack pointer and address of a live C stack slot.
   The caller checks that the stack slots lie in separate reserved regions.
+- A separate pair of modules invokes the same freestanding Crank function
+  in each job. A real worker, caller-only fallback and a scalar module all
+  agree with an independent sum. Cancellation after the first peer effect
+  isolates the worker's first Crank result.
+- Two separately compiled Crank jobs update disjoint borrowed slices.
+  A scalar oracle checks every word and surrounding guards during fallback,
+  cancellation before entry, partial completion and reuse.
+- A generated Crank task group captures disjoint slices on the caller's
+  stack. A Node peer runs the second compiler-generated thunk and publishes
+  its result. A duplicate claim fails. The same program passes on startup
+  refusal and with an ordinary scalar Wasm build.
+- Consecutive groups reuse one peer and the same frame addresses. Stale
+  requests cannot claim a later group. After the last generation completes,
+  all later pairs execute in source order on the caller.
+- A claimed final ticket still prevents submission and serial fallback.
+- A complete counter cycle exercises 65,535 refusals, followed by 65,537
+  serial groups without resetting shared memory.
+- A worker exits cleanly after publishing completion but before sending its
+  report. The host rejects the operation after teardown, preserves both
+  participants' effects exactly once and allows a new generation to run.
 - A negative start result means startup was refused. The guest runs both jobs
   on the caller, with the same sum and no worker participation.
 - A host that claims the pending job and then reports refusal cannot trigger
@@ -59,17 +79,19 @@ The fifteen Node handshake tests cover the following cases.
   the job. A third request runs locally when both worker stacks are occupied.
   A shutdown drains an earlier message, then a replacement worker reuses the
   retired stack while the other peer continues running.
+- A persistent peer pauses with a live guest stack marker while its caller
+  grows shared memory twice. The second job is cancelled. A third job
+  completes after the host reaches the memory limit and further growth fails.
 - The last available generation succeeds once. Further submissions return
   `-3` without modifying the retired slot.
 - Import checks verify rejection of unshared memory and a shared memory with
   an incompatible maximum. The scalar module has no imports, a plain memory
   and the same result. LLVM disassembly confirms that atomics are emitted only
-  for the threaded fixture.
+  for the threaded fixtures.
 
 The local run passed on Linux x86-64 with Clang/LLVM/LLD 22.1.8 and Node
 25.1.0. The evidence establishes the Node handshake and shared-memory
-compatibility of this fixture. It uses a fixed start selector, fixed memory
-and stack regions, up to two Node peers, and bounded synchronous guest waits.
+compatibility of this fixture. It uses a fixed start selector, fixed stack regions, up to two Node peers, and bounded synchronous guest waits.
 Each submission uses pending, running, completed and cancelled
 states, with atomic compare-exchange for ownership and terminal transitions.
 The caller and worker can independently observe completion, but the host
@@ -79,6 +101,119 @@ An in-flight atomic effect can race with the cancellation check, so the
 cancelled state cannot by itself authorize memory reuse or replay. The
 partial-effect tests use controlled barriers rather than assuming a worker
 will start at a particular time.
+
+## Try a local Crank program
+
+The optional [program runner](program.py) accepts a trusted local entry
+file. From the repository root, substitute your program for the example
+path. Use `--run` for one execution. It compiles only the threaded module
+and prints its signed result, submission count and worker thread ID as JSON.
+The exit code reports host success even for a nonzero Crank result.
+
+```sh
+python3 tools/checks/wasm_thread_probe/program.py --run tools/checks/wasm_thread_probe/spawn_pair.crk
+python3 tools/checks/wasm_thread_probe/test_program.py
+```
+
+Without `--run`, the runner compiles the program in a temporary directory, then executes
+three independent runs with fresh memory. It compares ordinary scalar Wasm,
+a shared module with every worker start refused, and the same shared module
+with a real Node worker. A successful comparison prints JSON containing
+the three i32 results, the number of submitted groups and the worker thread
+ID. The command returns zero for agreement even when the program's own
+result is nonzero. A refusal, trap, timeout or mismatch fails the command.
+The runtime checks that at least one group ran, both shared paths submitted
+the same number of groups and every accepted submission returned an
+ordered completion report from the peer.
+
+The supported subset has `main(host: Host) -> i32`, a reachable
+`task.parallel(host)` and one group site with two adjacent spawns eligible
+for the compiler's pool. That site may execute repeatedly. Use direct,
+nonrecursive functions on integers, booleans, fixed arrays and slices.
+The runner checks the lowered call graph and task report. It rejects
+host effects beyond thread selection, foreign code, user exports,
+unsupported instructions and types, and programs whose generated C
+does not contain exactly two task thunks and one group site. Clang must
+report static stack use totaling at most 16 KiB per build. The host checks
+that static storage and the caller stack fit below the join word.
+
+This is a local compiler experiment for trusted inputs. It does not sandbox
+source code, provide a general task scheduler or change `crank run`.
+
+## Compiled Crank work
+
+The runner uses the freestanding C backend to emit [contribution.crk](contribution.crk)
+and links the generated translation unit with the harness in
+`crank-scalar.wasm` and `crank-threaded.wasm`. Each participant calls the
+Crank export once per index from 1 through 1,000. The C harness adds each
+result to the shared total atomically in the threaded build. The independent
+sum of squares plus one per index is 333,834,500 per participant. The
+cancellation case expects the full caller contribution plus exactly 2 from
+the worker. The fixture's own four-backend check can also run separately.
+
+```sh
+./crank test tools/checks/wasm_thread_probe/contribution.crk --backend all
+```
+
+The buffer variants compile [left_job.crk](left_job.crk) and
+[right_job.crk](right_job.crk) independently. Each freestanding C unit
+defines three libc helpers. The probe gives the second copy distinct
+names at compile time. The caller and peer each borrow up to 1,000
+mutable u32 values at fixed offsets 73,728 and 77,824. The harness
+rejects an oversized count or a different state address before dispatch.
+It keeps the loans until worker teardown. Each job adds an index-dependent
+value to its own slice so duplicate execution changes the result. A Node
+test verifies every word, including untouched gap and edge guards.
+
+The four-backend fixture submits the same functions through sequential
+Crank tasks on adjacent slices. In the threaded Wasm probe the C harness
+still owns dispatch, synchronization and cancellation. A production
+threaded Crank scheduler and a shared allocator remain open.
+
+```sh
+./crank test tools/checks/wasm_thread_probe/buffer_pair.crk --backend all
+```
+
+### Generated task group
+
+[spawn_pair.crk](spawn_pair.crk) calls `task.parallel(host)` and joins two
+spawns. The runner compiles the same hosted C output twice. The scalar build
+keeps the usual Wasm runtime. In the threaded build, the probe includes
+[spawn_group.h](spawn_group.h) after the runtime to select the compiler's
+existing task frames and provide a private two-task implementation of
+`uni_task_group`. The compiler emits the capture, task thunks and join code.
+The probe checks for both thunks in generated C and indirect dispatch in
+the threaded Wasm disassembly.
+
+The caller runs the first task. An atomic word at offset 65,536 publishes
+the second task's address in the low 16 bits and its generation in the
+high 16 bits. The compiler-generated frame lies in the caller's first
+memory page. The peer must claim the exact address and generation before
+reading the frame. It publishes completion after its final frame access.
+A refusal lets the caller attempt the same claim. Delayed notifications
+cannot complete a wait for another generation.
+
+Each Crank invocation joins 16 groups over the same pair of slices,
+checking the cumulative sum at every join. Node invokes it twice in each
+of three modes. One refuses every request, one sends all 32 to the same
+worker, and one interleaves worker execution with 11 refusals. The host
+queues earlier tickets ahead of valid requests for reused addresses,
+checks the order of every reply and drains the worker before teardown.
+
+The bridge permits one outstanding group with two tasks. After the 65,535th
+ticket completes, the join word stays at its terminal value. Both tasks in
+every subsequent pair run on the caller in source order, including across
+later calls with the same memory. This holds whether the worker accepted
+the final ticket or the caller reclaimed it after refusal. A pending or
+claimed ticket cannot enable fallback. A failed join traps and the host
+discards the memory after teardown. The fixture has no
+allocation, guest cancellation, nested submission or host effects in the
+task bodies. It exercises compiler lowering with a dedicated test runtime.
+Production Wasm builds remain sequential.
+
+```sh
+./crank test tools/checks/wasm_thread_probe/spawn_pair.crk --backend all
+```
 
 ## Node peer stacks and shutdown
 
@@ -94,8 +229,23 @@ Persistent peers process a shutdown request on the same ordered channel as
 job requests. A peer returns from each earlier Wasm call and publishes its
 report before closing the port. The owner waits for exit, with forced
 termination as a last resort in this isolated test. The browser and WASI
-fixtures use their own memory layouts. None of these probes detects stack
-overflow or tests stack relocation during memory growth.
+fixtures use their own memory layouts.
+
+The separate `growable.wasm` fixture imports four shared pages with a
+six-page maximum. The owner grows memory after the worker publishes the
+address of a local variable and reaches its first addition. Both instances
+retain the same stack reservations. The owner keeps the original shared
+views for synchronization and takes a fresh view for the new extent. The
+worker uses a zero-page `memory.grow` after the barrier to refresh its
+instance's view of shared growth. It checks the returned extent and
+`memory.size` against the page count the owner published before waking
+it. This covers a race observed in Node where the resumed instance still
+reported four pages after the owner grew to five. The worker checks its
+live marker and atomically increments a sentinel in the last word of memory. This also runs on the cancelled
+path as test instrumentation, independently of the job counter. The
+host verifies release of the original stack reservation through the enlarged
+view after worker exit. This covers host-driven growth with fixed stack
+addresses. Stack overflow detection and stack relocation remain open.
 
 ## Reusing a peer slot
 

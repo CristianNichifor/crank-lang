@@ -39,9 +39,30 @@ typedef struct {
     unsigned partial_ready;
 } State;
 
-static void job(State *state) {
+/* Each freestanding Crank export is compiled in its own translation unit. */
+#ifdef BUFFER_JOBS
+extern unsigned uni_export_add_index(unsigned *out, unsigned length, unsigned index);
+extern unsigned uni_export_add_odd(unsigned *out, unsigned length, unsigned index);
+#elif defined(CRANK_JOB)
+extern unsigned uni_export_contribution(unsigned index);
+#endif
+
+static unsigned element(State *state, int peer, unsigned index) {
+#ifdef BUFFER_JOBS
+    /* Fixed loans in page 1. Leave a gap between the outputs for canaries. */
+    if (peer)
+        return uni_export_add_odd((unsigned *)77824, state->iterations, index);
+    return uni_export_add_index((unsigned *)73728, state->iterations, index);
+#elif defined(CRANK_JOB)
+    return uni_export_contribution(index + 1);
+#else
+    return index + 1;
+#endif
+}
+
+static void job(State *state, int peer) {
     for (unsigned i = 0; i < state->iterations; ++i)
-        ADD(&state->total, i + 1);
+        ADD(&state->total, element(state, peer, i));
 }
 
 /* Record an actual live C stack slot as an integer, without dereferencing
@@ -84,15 +105,35 @@ EXPORT(worker_entry) int worker_entry(State *state, unsigned token, unsigned pau
         return 0;
     unsigned count = 0;
     while (count < state->iterations && LOAD(&state->phase) == ((token << PHASE_BITS) | RUNNING)) {
-        ADD(&state->total, ++count);
+        ADD(&state->total, element(state, 1, count));
+        ++count;
         STORE(&state->worker_count, count);
         if (pause_after && count == pause_after) {
+#ifdef GROWABLE
+            /* The owner grows shared memory while this frame is live. Publish
+               the stack address before signaling the test barrier. */
+            volatile unsigned marker = token;
+            STORE((unsigned *)65616, (unsigned)&marker);
+#endif
             STORE(&state->partial_ready, 1);
             __builtin_wasm_memory_atomic_notify((int *)&state->partial_ready, 1);
             if (!LOAD(&state->gate))
                 __builtin_wasm_memory_atomic_wait32((int *)&state->gate, 0, 5000000000LL);
             if (!LOAD(&state->gate))
                 return -1;  /* The test did not release its barrier. */
+#ifdef GROWABLE
+            /* The owner grew the shared backing store in a different
+               instance. Refresh this instance's extent before reading
+               the new tail, without requesting another page. */
+            unsigned extent = __builtin_wasm_memory_grow(0, 0);
+            unsigned pages = __builtin_wasm_memory_size(0);
+            if (pages <= 4 || pages != extent || pages != LOAD((unsigned *)65620) || marker != token)
+                __builtin_trap();
+            /* Exchange a sentinel with the host at the new upper bound. */
+            unsigned *last = (unsigned *)(pages * 65536 - sizeof(unsigned));
+            if (ADD(last, 1) != marker)
+                __builtin_trap();
+#endif
         }
     }
     if (count != state->iterations || !transition(state, token, RUNNING, COMPLETED))
@@ -130,6 +171,10 @@ static int completed_or_cancel(State *state, unsigned token) {
 #endif
 
 EXPORT(run_jobs) int run_jobs(State *state, unsigned iterations, long long timeout_ns) {
+#ifdef BUFFER_JOBS
+    if ((unsigned)state != 65536 || iterations > 1000)
+        return -4;
+#endif
 #ifdef THREADED
     unsigned previous = LOAD(&state->phase);
     if (previous & PHASE_MASK)
@@ -161,10 +206,10 @@ EXPORT(run_jobs) int run_jobs(State *state, unsigned iterations, long long timeo
     STORE(&state->phase, LOCAL);
     (void)timeout_ns;
 #endif
-    job(state);
+    job(state, 0);
     STORE(&state->caller_count, iterations);
     if (local) {
-        job(state);
+        job(state, 1);
         STORE(&state->caller_count, 2 * iterations);
     }
 #ifdef THREADED

@@ -15,8 +15,8 @@ from crank_lang.backends.direct_wasm.direct_wasm import build as direct_build
 from crank_lang.frontend.frontend import Fault, compile_source
 from crank_lang.ir.ir import lower
 from crank_lang.frontend.modules import compile_path
-from crank_lang.backends.shared.resource_profile import verify_freestanding_wasm
-from crank_lang.backends.direct_wasm.wasm_binary import BLOCK_VOID, Module, OP, const
+from crank_lang.backends.shared.resource_profile import verify_freestanding_wasm, wasm_opcode_counts
+from crank_lang.backends.direct_wasm.wasm_binary import BLOCK_VOID, Module, OP, const, memory_init, uleb
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -267,6 +267,26 @@ export extern "C" fn probe() -> i32 { return leaf() }
                 for path, data in before.items():
                     self.assertEqual(path.read_bytes(), data, path.name)
                 self.assertEqual(self.inspect(out, [('original', [])]), {'imports': [], 'values': [12]})
+
+    def test_opcode_counter_consumes_passive_data_indices(self):
+        module = Module()
+        module.declare_memory(1)
+        # The index takes two LEB bytes. The following memory index is zero.
+        for _ in range(128):
+            module.add_data(0, b'x')
+        module.set_passive_data(b'y')
+        index = module.passive_segment()
+        self.assertEqual(index, 128)
+        entry = module.declare_function((), None)
+        body = const(0, 'i32') * 3 + memory_init(index) + b'\xfc\x09' + uleb(index)
+        module.define_function(entry, (), body + const(0, 'i32') + OP['memory.grow'] + b'\x00' + OP['drop'])
+        binary = module.encode()
+        counts = wasm_opcode_counts(binary)
+        self.assertEqual(counts, {0x41: 4, 0xfc: 2, 0x40: 1, 0x1a: 1, 0x0b: 1})
+        with self.assertRaisesRegex(ValueError, 'unsupported Wasm memory index'):
+            wasm_opcode_counts(binary.replace(memory_init(index), memory_init(index)[:-1] + b'\x01'))
+        with self.assertRaisesRegex(ValueError, 'unsupported Wasm 0xfc opcode 8'):
+            verify_freestanding_wasm(binary)
 
     def test_instruction_boundaries_and_unexported_code(self):
         def artifact(*, grow=False, imported=False):

@@ -12,10 +12,11 @@ from crank_lang.frontend.frontend import Ty, VOID, BOOL, INT_CHECKED_INTRINSICS,
 from crank_lang.frontend.error_handlers import failure_code
 from crank_lang.semantics.liveness import expression_children
 from crank_lang.ir.bounds_facts import (bound_facts, remaining_alias, sure_indexes, refuted_indexes, may_write,
-                          may_write_index, view_index_proven, array_index_proven, exact_step,
+                          may_write_index, view_index_proven, minimum_view_length, array_index_proven, exact_step,
                           stepped_facts, branch_facts, facts_after_statement,
                           call_result_facts, callee_result_bounds, call_index_proven, fact_survives, fact_written,
                           length_fact, sum_fact, copy_facts, floor_fact, guarded_step_facts, transitive_facts, descriptor_untouched, loop_invariant_facts)
+from crank_lang.backends.c.native_freestanding import proven_no_trap_index
 from crank_lang.backends.shared.backend_sequence import plan_call, Parameter, StepKind
 from crank_lang.integer_types import INTEGER_TYPES, UNSIGNED_INTEGERS
 from crank_lang.backends.direct_wasm.wasm_abi import SCALARS, is_aggregate, value_type, signature, align, STACK_BOTTOM, STACK_TOP, ALIGNMENT
@@ -216,15 +217,15 @@ def cacheable_mutable_scalar(fn, binding):
     return True
 
 
-def loop_slice_bindings(fn):
-    """Find direct slice descriptor reads repeated by a lexical loop."""
+def loop_slice_bindings(fn, *, no_trap=False):
+    """Cache repeated reads and, under --no-trap, track slice guards outside loops."""
     used = set()
     pending = [(node, False) for node in fn.children]
     while pending:
         node, in_loop = pending.pop()
         in_loop = in_loop or node.kind in {"while", "for"}
         source = None
-        if in_loop and (node.kind == "index" or (node.kind == "member" and node.value == "len")):
+        if (in_loop or no_trap) and (node.kind == "index" or (node.kind == "member" and node.value == "len")):
             source = node.children[0]
         elif node.kind == "for" and not (node.attrs["mutable"] or node.attrs.get("borrow_alias")):
             source = node.children[0]
@@ -395,7 +396,7 @@ class MemoryEmitter(FunctionEmitter):
         self.element_addresses = {}
         # Immutable usize lets bound to `x & K`: binding -> K (see masked_limit).
         self.masked_bindings = {}
-        loop_slices = loop_slice_bindings(fn)
+        loop_slices = loop_slice_bindings(fn, no_trap=self.backend.no_trap)
         self.stable_views = {binding for binding, ty in stable_view_bindings(fn, self.address_taken).items()
                              if not self.owns(ty)}
         # Immutable slice parameters: the caller's shared borrow lasts for the
@@ -2994,7 +2995,10 @@ class MemoryEmitter(FunctionEmitter):
         """The unchecked i64 index when a fact puts it below the length, else None."""
         if call_index_proven(source.attrs.get("binding"), index, self.result_below_parameters):
             return self.index_value(index)
-        parsed = view_index_proven(self.proven, source.attrs.get("binding"), index)
+        view = source.attrs.get("binding")
+        if self.backend.no_trap and proven_no_trap_index(index, minimum_view_length(self.proven, view)):
+            return self.index_value(index)
+        parsed = view_index_proven(self.proven, view, index)
         if parsed is None:
             return None
         # `index + offset < len` holds, so the checked addition cannot overflow;
@@ -3056,6 +3060,8 @@ class MemoryEmitter(FunctionEmitter):
         if mask is None and index.kind == "name":
             mask = self.masked_bindings.get(index.attrs.get("binding"))
         if mask is not None and mask < size:
+            return self.index_value(index)
+        if self.backend.no_trap and proven_no_trap_index(index, size):
             return self.index_value(index)
         if not array_index_proven(self.proven, index, size, self.fact_blockers):
             return None

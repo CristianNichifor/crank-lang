@@ -64,8 +64,15 @@ class RawAllocation:
     size: int
     places: list
     root: object
-    live: bool = True
     align: int = 1
+    backing: object = None
+    slab: object = None
+    ended: bool = False
+    @property
+    def live(self):
+        # A buffer keeps its identity across growth, but its old slab ends.
+        return not self.ended and (self.slab is None or (
+            not self.backing.released and self.backing.data is self.slab))
     @property
     def end(self): return self.base + self.size * len(self.places)
 
@@ -90,6 +97,7 @@ class Cell:
 class Ref:
     container: object
     key: object
+    root: Cell | None = None
     def get(self): return self.container[self.key]
     def set(self, value): self.container[self.key] = value
 
@@ -857,7 +865,7 @@ class Interpreter:
         k = n.kind
         if k == "deref": return self.ref(n).get()
         if k == "prefix" and n.value == "ref":
-            return (MutReference if n.attrs.get("mut_place") else ReadonlyReference)(self.ref(n.children[0]))
+            return (MutReference if n.attrs.get("mut_place") else ReadonlyReference)(self.borrow_place(n.children[0]))
         if k == "literal": return n.value
         if k == "function_ref": return FunctionValue(n.value)
         if k == "static_table":
@@ -990,15 +998,28 @@ class Interpreter:
     def raw_trap(self, code, n):
         raise Fault(code, RAW_ACCESS_TRAPS[code], n.token)
     def raw_root(self, place):
-        while place.kind in {"member", "index"}: place = place.children[0]
-        if place.kind != "name": return None
+        while place.kind in {"member", "index"}:
+            place = place.children[0]
+            # An indexed view does not own the storage behind its descriptor.
+            if place.attrs["resolved"].name == "slice": return None
+        if place.kind != "name" or place.value == "context": return None
         cell = self.cell(place.value, place)
+        while isinstance(cell, ReadonlyReference): cell = cell.place
         # Only owned storage ends with its scope; a by-reference parameter
         # aliases its caller's storage, which outlives the callee.
+        if type(cell) is Ref: return cell.root
         return cell if type(cell) is Cell else None
+    def borrow_place(self, arg):
+        place = self.ref(arg)
+        # A field or element passed by reference may first be addressed
+        # inside the callee. Keep its caller's owner across further reborrows.
+        if type(place) is Ref and arg.kind in {"member", "index"}:
+            place.root = self.raw_root(arg)
+        return place
     def raw_source(self, n):
         place_node = n.children[0]
         place = self.ref(place_node)
+        while isinstance(place, ReadonlyReference): place = place.place
         size = n.attrs["raw_element_size"]
         if n.attrs["raw_aggregate"]:
             storage = place.get()
@@ -1015,14 +1036,37 @@ class Interpreter:
             allocations = self.raw_allocations
             base = allocations[-1].end + RAW_ALLOCATION_GAP if allocations else RAW_FIRST_ADDRESS
             base += -base % max(16, self.raw_field_alignment(place_node))
-            allocation = RawAllocation(base, size, places, self.raw_root(place_node),
-                                       align=n.attrs.get("raw_element_align", size))
+            root = self.raw_root(place_node)
+            backing = None
+            if isinstance(storage, Slice):
+                # The slice descriptor can die before the backing array.
+                root, backing = None, storage.storage
+            elif type(place) is Ref:
+                backing, _ = self.raw_element_position(place)
+            if isinstance(backing, (dict, list)):
+                backing = self.raw_projection_backing(backing)
+            if isinstance(backing, Buffer): root = None
+            allocation = RawAllocation(base, size, places, root,
+                                       align=n.attrs.get("raw_element_align", size), backing=backing,
+                                       slab=backing.data if isinstance(backing, Buffer) else None)
             allocations.append(allocation)
             memo[key] = (allocation, storage)  # storage keeps the id stable
         # A3: new derivations through a live loan do not grant rights to
         # an older pointer with identical bits. Each new loan frame gets a
         # greater generation, including siblings at the same stack depth.
         return RawAddress(base, self._raw_generation, n.attrs["raw_source"] == "of_mut")
+    def raw_projection_backing(self, container):
+        # A reborrow can name only the innermost dict or list. Growth moves
+        # those objects into a fresh slab without changing their Python ids.
+        # Resolve the current slab once, when a raw allocation is created.
+        for scope in reversed(self.resource_scopes):
+            for buffer in scope:
+                if not isinstance(buffer, Buffer) or buffer.owner is not scope or buffer.released: continue
+                if buffer.prefix_length is not None: continue
+                if buffer.element_type is not None and buffer.element_type.name in NUMBERS | {"bool"}: continue
+                if any(self.raw_contains_container(item, container) for item in buffer):
+                    return buffer
+        return container
     def raw_field_alignment(self, place):
         """align(N) of the record field a place names: the compiled backends place it at a multiple of N."""
         if place.kind != "member": return 1
@@ -1035,7 +1079,14 @@ class Interpreter:
     def end_raw_allocations(self, ended):
         cells = {id(cell) for cell in ended.values()}
         for allocation in self.raw_allocations:
-            if allocation.live and id(allocation.root) in cells: allocation.live = False
+            if not allocation.live: continue
+            if allocation.root is not None:
+                allocation.ended = id(allocation.root) in cells
+            elif isinstance(allocation.backing, (list, dict)):
+                # For projections through a view the owning cell can belong to
+                # an outer call. Follow inline storage only, never other views.
+                allocation.ended = any(type(cell) is Cell and self.raw_contains_container(cell.get(), allocation.backing)
+                                       for cell in ended.values())
     def raw_find(self, address, one_past=False):
         for allocation in self.raw_allocations:
             if allocation.base <= address < allocation.end or (one_past and address == allocation.end):
@@ -1049,18 +1100,18 @@ class Interpreter:
             storage = storage.storage
         return storage, index
     @staticmethod
-    def raw_contains_container(value, container):
-        """Whether inline record/array storage contains the accessed container."""
-        if value is container: return True
+    def raw_contains_container(value, container, buffer=None):
+        """Whether inline storage contains the accessed container or its buffer owner."""
+        if value is container or (buffer is not None and value is buffer): return True
         if isinstance(value, dict):
             children = value.values()
         elif isinstance(value, list):
             children = value
         else:
             return False
-        return any(Interpreter.raw_contains_container(child, container) for child in children)
+        return any(Interpreter.raw_contains_container(child, container, buffer) for child in children)
     @staticmethod
-    def raw_overlaps(loan, place):
+    def raw_overlaps(loan, place, buffer):
         # Explicit ref arguments and borrowed results wrap the underlying
         # place. Compare storage identities, never wrapper or scalar values.
         while isinstance(loan, ReadonlyReference): loan = loan.place
@@ -1073,13 +1124,13 @@ class Interpreter:
             # derived from another slice descriptor of the same backing.
             if storage is loan.storage:
                 return loan.start <= index < loan.start + loan.length
-            return any(Interpreter.raw_contains_container(element, storage) for element in loan)
+            return any(Interpreter.raw_contains_container(element, storage, buffer) for element in loan)
         if type(loan) is Ref:
             loan_storage, loan_index = Interpreter.raw_element_position(loan)
             if storage is loan_storage and index == loan_index: return True
         # An element of a lent array or field of a lent record, at any inline depth.
-        return Interpreter.raw_contains_container(loan.get(), storage)
-    def raw_check_loans(self, address, place, write, n):
+        return Interpreter.raw_contains_container(loan.get(), storage, buffer)
+    def raw_check_loans(self, address, place, allocation, write, n):
         """R035: raw access to storage a live checked loan holds (A1, A2).
 
         A loan is a slice, mut or ref parameter of a running call. Pointers derived
@@ -1087,12 +1138,15 @@ class Interpreter:
         conflict; older pointers do, for any access under a mut loan and for
         writes under a read-only one.
         """
+        # A loan of an entire buffer covers fields of its elements. Compare
+        # the known owner without scanning the slab or widening a slice loan.
+        buffer = allocation.backing if isinstance(allocation.backing, Buffer) else None
         for held, generation in self._raw_loans:
             through = isinstance(address, RawAddress) and address.generation >= generation
             for loan, mutable in held:
                 if not write and (not mutable or through): continue
                 if write and mutable and through and address.writable: continue
-                if self.raw_overlaps(loan, place): self.raw_trap("R035", n)
+                if self.raw_overlaps(loan, place, buffer): self.raw_trap("R035", n)
     def raw_place(self, address, n, write=False):
         if address == 0: self.raw_trap("R030", n)
         allocation = self.raw_find(address)
@@ -1107,9 +1161,15 @@ class Interpreter:
         if between: self.raw_trap("R031", n)
         place = allocation.places[index]
         # A fixed region lends its backing to the arena until the arena is destroyed (A1).
-        if type(place) is Ref and any(arena is not None and arena.backing is place.container for arena in self.arena_slots):
+        if type(place) is Ref:
+            # A pointer derived from a subslice still addresses the original array.
+            storage, _ = self.raw_element_position(place)
+            if any(arena is not None and arena.backing is storage for arena in self.arena_slots):
+                self.raw_trap("R035", n)
+        # A3 applies even after the call that derived a shared pointer returns.
+        if write and isinstance(address, RawAddress) and not address.writable:
             self.raw_trap("R035", n)
-        if self.__dict__.get("_raw_loans"): self.raw_check_loans(address, place, write, n)
+        if self.__dict__.get("_raw_loans"): self.raw_check_loans(address, place, allocation, write, n)
         return place
     def raw_read(self, n):
         # cast(T)[1 / address] or (1 / address) != 0 for bool
@@ -1472,7 +1532,9 @@ class Interpreter:
             handle = self.expr(args[0]); into = self.expr(args[1].children[0])
             try:
                 if name == "host_file_read": raw = os.read(handle, len(into)) if len(into) else b""
-                else: raw = os.pread(handle, len(into), self.expr(args[2]))
+                else:
+                    from crank_lang.interpreter import os_dirs
+                    raw = os_dirs.read_at(handle, len(into), self.expr(args[2]))
             except (OSError, OverflowError): return -1
             for index, byte in enumerate(raw): into[index] = byte
             return len(raw)
@@ -1866,10 +1928,10 @@ class Interpreter:
             elif p.attrs.get("readonly"):
                 synthetic = (arg.kind == "member" and arg.value == "len"
                              and self.resolve(arg.children[0].attrs["resolved"]).name in {"array", "slice", "buffer", "str"})
-                bindings[p.value] = self.ref(arg) if arg.kind in {"name", "member", "index", "enum_borrow", "deref"} and not synthetic else Cell(copy.deepcopy(self.expr(arg)))
+                bindings[p.value] = self.borrow_place(arg) if arg.kind in {"name", "member", "index", "enum_borrow", "deref"} and not synthetic else Cell(copy.deepcopy(self.expr(arg)))
                 loans.append((bindings[p.value], False))
             elif p.attrs["mutable"]:
-                bindings[p.value] = self.ref(arg.children[0])
+                bindings[p.value] = self.borrow_place(arg.children[0])
                 loans.append((bindings[p.value], True))
             else:
                 moved.append(self.expr(arg))

@@ -17,8 +17,6 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 CHUNK = 262144
 PAIRS = 128
-OPT_IN = ('import crank; from crank_lang.backends.c import backend; '
-          'backend.TASK_FILE_PAIR_EXPERIMENT=True; crank.main()')
 
 
 def run(command, cwd=ROOT, timeout=120):
@@ -50,11 +48,13 @@ def data(folder):
 def build(folder):
     commands = {}
     binaries = {}
-    for name, prefix in (('crank-sequential', [sys.executable, ROOT / 'crank']),
-                         ('crank-guarded', [sys.executable, '-c', OPT_IN])):
+    for name in ('crank-sequential', 'crank-guarded'):
         dest = folder / name
-        commands[name] = [*prefix, 'build', HERE / 'main.crk', '--target', 'native',
-                          '--native-artifact', 'exe', '--release', '--threads', '2', '-o', dest]
+        if name == 'crank-guarded':
+            commands[name] = [sys.executable, HERE / 'build.py', HERE / 'main.crk', dest]
+        else:
+            commands[name] = [sys.executable, ROOT / 'crank', 'build', HERE / 'main.crk', '--target', 'native',
+                              '--native-artifact', 'exe', '--release', '--threads', '2', '-o', dest]
         run(commands[name])
         binaries[name] = dest / 'program'
         source = (dest / 'module.c').read_text(encoding='utf-8')
@@ -203,7 +203,7 @@ def measure(folder, samples):
     report = {
         'machine': machine(),
         'source_sha256': {name: hashlib.sha256((HERE / name).read_bytes()).hexdigest()
-                          for name in ('main.crk', 'main.c', 'run.py')},
+                          for name in ('main.crk', 'main.c', 'run.py', 'build.py')},
         'binary_sha256': {name: hashlib.sha256(binary.read_bytes()).hexdigest()
                           for name, binary in binaries.items()},
         'clang': run(['clang', '--version']).stdout,

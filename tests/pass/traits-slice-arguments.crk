@@ -1,0 +1,29 @@
+trait Source {
+    type Item
+    fn read(self: Self) -> Item
+    fn active(self: Self) -> bool { return true }
+}
+trait Ready: Source {}
+type Packet(comptime U: Type) { value: U }
+impl(comptime U: Type) Source for Packet(U) {
+    fn read(self: Self) -> U { return self.value }
+}
+impl(comptime U: Type) Ready for Packet(U) {}
+fn forward(comptime T: Type, box: T) -> T.Item where T: Ready {
+    return Source.read(box)
+}
+fn main() {
+    let bytes = [3]u8 { 1, 2, 3 }
+    let packet = Packet([]u8) { value: bytes[1..] }
+    print(Source.read(packet)[0], forward(packet)[1], Source.active(packet))
+    let words = [2]i32 { -7, 42 }
+    let other = Packet([]i32) { value: words[0..] }
+    print(Source.read(other)[0], forward(Packet([]i32), other)[1])
+}
+test "slice arguments survive direct and bounded dispatch" {
+    let bytes = [3]u8 { 4, 5, 6 }
+    let packet = Packet([]u8) { value: bytes[1..] }
+    assert_equal(Source.read(packet)[0], 5)
+    assert_equal(forward(packet)[1], 6)
+    assert(Source.active(packet))
+}

@@ -1,4 +1,5 @@
 """Exercise the experimental native lowering with real files and generated C."""
+import json
 from pathlib import Path
 import subprocess
 import sys
@@ -8,12 +9,15 @@ from unittest.mock import patch
 
 from crank_lang.backends.c import backend
 from crank_lang.backends.c.native_build import host_target
+from crank_lang.frontend.modules import compile_path
 from crank_lang.semantics.task_report import report
 from tools.checks.conformance import checked
 
 ROOT = Path(__file__).resolve().parents[1]
+PRIVATE_BUILD = ROOT / 'benchmarks/paired-file-read/build.py'
 FIXTURE = ROOT / 'tests/fixtures/task-file-read-parallel.crk'
 BRANCH_FIXTURE = ROOT / 'tests/fixtures/task-file-read-branches.crk'
+OFFSETS_FIXTURE = ROOT / 'tests/fixtures/task-file-read-offsets.crk'
 RIGHTS_FIXTURE = ROOT / 'tests/fixtures/task-file-read-errors.crk'
 OPT_IN = ('import sys; sys.path.insert(0, ' + repr(str(ROOT)) + '); '
           'import crank; from crank_lang.backends.c import backend; '
@@ -29,36 +33,6 @@ EXPECTED = '''97 120
 99 98
 Error.ReadFailed
 0 120
-'''
-# The native Windows host currently returns ReadFailed for every read_at.
-WINDOWS_EXPECTED = '''97 120
-Error.ReadFailed
-98 120
-99 121
-97 97
-Error.ReadFailed
-98 97
-99 98
-97 97
-Error.ReadFailed
-98 97
-99 98
-Error.ReadFailed
-0 120
-'''
-
-# Windows Python has no os.pread. Its interpreter still executes every pair
-# in the same fixture with sequential reads in both slots.
-READS_EXPECTED = '''97 120
-98 121
-99 122
-97 97
-98 98
-99 99
-97 97
-98 98
-99 99
-97 120
 '''
 RIGHTS_EXPECTED = '''Error.NoReadRight
 0 120
@@ -166,12 +140,11 @@ class TaskFileLoweringTests(unittest.TestCase):
     def test_experimental_generated_c(self):
         source = self.generated(True)
         self.generated(False)
-        expected = WINDOWS_EXPECTED if sys.platform == 'win32' else EXPECTED
         variants = [(0, (), 0), (1, (), 0), (2, ('-DUNI_MEMORY_LIMIT=1048576ULL',), 0),
                     (2, (), 7 if sys.platform in ('linux', 'darwin') else 0)]
         for threads, extra, pairs in variants:
             with self.subTest(threads=threads, extra=extra):
-                self.run_generated(source, expected, threads, ('-O0', *extra), pairs)
+                self.run_generated(source, EXPECTED, threads, ('-O0', *extra), pairs)
 
     def test_guarded_reads_in_selected_branches(self):
         ir = checked(BRANCH_FIXTURE)
@@ -182,14 +155,83 @@ class TaskFileLoweringTests(unittest.TestCase):
         source = self.generated(True, BRANCH_FIXTURE)
         self.assertEqual(source.count('uni_task_file_pair('), 3)  # helper and one dispatch per arm
         expected = '98 121\n99 120\n97 120\n'
-        if sys.platform == 'win32':
-            expected = 'Error.ReadFailed\n0 0\nError.ReadFailed\n0 0\n97 120\n'
         self.run_generated(source, expected, 2, ('-O2',), 2 if sys.platform in ('linux', 'darwin') else 0)
 
+    def test_read_pair_rechecks_held_identity_each_iteration(self):
+        ir = checked(OFFSETS_FIXTURE)
+        self.assertFalse(any('conditional' in entry for entry in report(ir)))
+        preview = report(ir, experimental_file_pairs=True)
+        self.assertEqual([entry['conditional']['companion'] for entry in preview], ['second', 'first'])
+        ordinary = self.generated(False, OFFSETS_FIXTURE)
+        source = self.generated(True, OFFSETS_FIXTURE)
+        self.assertEqual(source.count('uni_task_file_pair('), 2)  # helper and one static site
+        # The third open uses a hardlink to the first file. Trace requires
+        # worker dispatch twice, then source-order caller fallback. The last
+        # byte on each iteration checks that read_at left the cursor alone.
+        expected = '97 122\n120\n98 120\n120\n99 98\n97\n'
+        self.run_generated(ordinary, expected, 2, ('-O2',), 0)
+        self.run_generated(source, expected, 2, ('-O2',), 3 if sys.platform in ('linux', 'darwin') else 0)
+
+    def test_private_driver_keeps_capability_checks(self):
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp)
+            entry = folder / 'main.crk'
+            entry.write_text(FIXTURE.read_text())
+            for allowed, denied in (('files', 'threads'), ('threads', 'files')):
+                with self.subTest(denied=denied):
+                    (folder / 'crank.toml').write_text(f'[permissions]\nproject = ["output","anywhere","{allowed}"]\n')
+                    result = subprocess.run([sys.executable, PRIVATE_BUILD, entry, folder / 'out'],
+                                            cwd=folder, capture_output=True, text=True, timeout=60)
+                    self.assertEqual(result.returncode, 1)
+                    self.assertIn(f'error[E410]: project uses {denied}', result.stderr)
+                    self.assertFalse((folder / 'out').exists())
+
+    def test_private_build_rejects_bad_budgets_and_targets(self):
+        _, checker, diagnostics, _ = compile_path(FIXTURE, target='native')
+        self.assertFalse(diagnostics)
+        with tempfile.TemporaryDirectory() as temp:
+            for threads in (True, '2', -1, 2**31):
+                with self.subTest(threads=threads), self.assertRaisesRegex(ValueError, 'experimental_file_threads'):
+                    backend.build(checker, temp, target='native', experimental_file_threads=threads)
+            for options in ({'target': 'both'}, {'target': 'wasm'}, {'target': 'native', 'emit': 'c'},
+                            {'target': 'native', 'profile': 'freestanding'}):
+                with self.subTest(options=options), self.assertRaisesRegex(ValueError, 'hosted native'):
+                    backend.build(checker, temp, experimental_file_threads=2, **options)
+            self.assertFalse(list(Path(temp).iterdir()))
+
+    def test_private_build_is_scoped_and_falls_back_in_same_cache(self):
+        _, checker, diagnostics, _ = compile_path(FIXTURE, target='native')
+        self.assertFalse(diagnostics)
+        supported = sys.platform in ('linux', 'darwin')
+        with tempfile.TemporaryDirectory() as temp, patch.object(backend, 'NATIVE_THREADS', 0):
+            output = Path(temp) / 'build'
+            for index, options in enumerate(({'experimental_file_threads': 2},
+                                             {'experimental_file_threads': 1},
+                                             {'experimental_file_threads': 2, 'memory_limit': 1048576},
+                                             {}, {'experimental_file_threads': 2})):
+                with self.subTest(index=index):
+                    backend.build(checker, output, target='native', native_artifact='exe', build_facts=True, **options)
+                    self.assertEqual(backend.NATIVE_THREADS, 0)
+                    self.assertFalse(backend.TASK_FILE_PAIR_EXPERIMENT)
+                    source = (output / 'module.c').read_text()
+                    facts = json.loads((output / 'build.json').read_text())
+                    enabled = supported and index in (0, 4)
+                    self.assertEqual('guarded_file_reads' in facts, enabled)
+                    self.assertEqual('uni_task_file_pair(' in source, enabled)
+                    threads = options.get('experimental_file_threads', 0)
+                    commands = [flag for flag in facts['compile'] if flag.startswith('-DUNI_THREADS=')]
+                    self.assertEqual(commands, [f'-DUNI_THREADS={threads}'] if threads else [])
+                    folder = Path(temp) / str(index)
+                    folder.mkdir()
+                    self.run_program([str(output / host_target().program_name)], folder, EXPECTED)
+                    if enabled and index == 0:
+                        # Recompile an instrumented copy of this exact module
+                        # to require worker reads and same-file caller fallback.
+                        self.run_generated(source, EXPECTED, 2, ('-O2',), 7)
+
     def test_native_build_modes(self):
-        expected = WINDOWS_EXPECTED if sys.platform == 'win32' else EXPECTED
-        variants = [(FIXTURE, (), expected), (FIXTURE, ('--release',), expected),
-                    (FIXTURE, ('--memory-limit', '1MiB'), expected)]
+        variants = [(FIXTURE, (), EXPECTED), (FIXTURE, ('--release',), EXPECTED),
+                    (FIXTURE, ('--memory-limit', '1MiB'), EXPECTED)]
         # The rights case needs core:dir, which is unsupported on Windows.
         if sys.platform in ('linux', 'darwin'):
             variants.append((RIGHTS_FIXTURE, (), RIGHTS_EXPECTED))
@@ -198,13 +240,20 @@ class TaskFileLoweringTests(unittest.TestCase):
                 folder = Path(temp).resolve()
                 output = folder / 'build'
                 result = subprocess.run([sys.executable, '-c', OPT_IN, 'build', str(fixture),
-                                         '--target', 'native', '--threads', '2', '-o', str(output), *extra],
+                                         '--target', 'native', '--threads', '2', '--build-facts', '-o', str(output), *extra],
                                         cwd=ROOT, capture_output=True, text=True, timeout=120)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 pair_calls = (4 if fixture == FIXTURE else 2) if '--memory-limit' not in extra else 0
                 marker = 'uni_task_file_pair('
                 source = (output / 'module.c').read_text(encoding='utf-8')
                 self.assertEqual(source.count(marker), pair_calls + bool(pair_calls))
+                facts = json.loads((output / 'build.json').read_text())
+                if pair_calls and sys.platform in ('linux', 'darwin'):
+                    entries = facts['guarded_file_reads']
+                    self.assertEqual(len(entries), 2 * pair_calls)
+                    self.assertEqual(entries, report(checked(fixture), experimental_file_pairs=True))
+                else:
+                    self.assertNotIn('guarded_file_reads', facts)
                 if not extra:
                     cache = output / '.native-cache'
                     headers = [path.read_text(encoding='utf-8') for path in cache.glob('*.h')]
@@ -213,28 +262,61 @@ class TaskFileLoweringTests(unittest.TestCase):
                     self.assertEqual(sum(text.count(marker) for text in units), pair_calls)
                 self.run_program([str(output / host_target().program_name)], folder, wanted)
 
+    def test_conditional_facts_filter_the_compiler_target(self):
+        with patch.object(backend, 'TASK_FILE_PAIR_EXPERIMENT', True):
+            emitter = backend.CBackend(checked(BRANCH_FIXTURE))
+        facts = {'compile': ['clang', '-DUNI_THREADS=2']}
+        for target in ('x86_64-pc-linux-gnu', 'arm64-apple-darwin25.0.0'):
+            with self.subTest(target=target):
+                entries = backend._guarded_file_read_facts(emitter, dict(facts, target=target))
+                self.assertEqual(len(entries), 4)
+        for target in ('', 'wasm32-unknown-wasi', 'x86_64-pc-windows-msvc', 'aarch64-unknown-freebsd'):
+            with self.subTest(target=target):
+                self.assertEqual(backend._guarded_file_read_facts(emitter, dict(facts, target=target)), [])
+
+    def test_build_facts_follow_selected_variant_in_reused_directory(self):
+        ordinary = report(checked(BRANCH_FIXTURE))
+        controlled = OPT_IN.replace('sys.exit', 'backend.TASK_FILE_CANCEL_EXPERIMENT=True; sys.exit')
+        with tempfile.TemporaryDirectory() as temp:
+            output = Path(temp)
+            for program, threads in ((controlled, 2), (OPT_IN, 1), ('import crank, sys; sys.exit(crank.main())', 2)):
+                with self.subTest(program=program, threads=threads):
+                    result = subprocess.run([sys.executable, '-c', program, 'build', str(BRANCH_FIXTURE),
+                                             '--target', 'native', '--threads', str(threads), '--build-facts',
+                                             '-o', temp], cwd=ROOT, capture_output=True, text=True, timeout=120)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    facts = json.loads((output / 'build.json').read_text())
+                    if program != controlled or sys.platform not in ('linux', 'darwin'):
+                        self.assertNotIn('guarded_file_reads', facts)
+                        continue
+                    entries = facts['guarded_file_reads']
+                    self.assertEqual(len(entries), 4)
+                    # Both branches reuse the handle names. Each entry must
+                    # identify its own peer and preserve the ordinary report.
+                    for index, entry in enumerate(entries):
+                        metadata = entry.pop('conditional')
+                        peer = entries[index ^ 1]
+                        self.assertEqual(metadata['companion'], peer['task'])
+                        self.assertEqual(metadata['companion_line'], peer['line'])
+                        self.assertIn('read rights', metadata['condition'])
+                        self.assertIn('cancellation', metadata['condition'])
+                    self.assertEqual(entries, ordinary)
+
     def test_ordinary_backends(self):
         for name in ('interpreter', 'native', 'wasm', 'direct-wasm'):
             with self.subTest(backend=name), tempfile.TemporaryDirectory() as temp:
-                expected = WINDOWS_EXPECTED if sys.platform == 'win32' and name == 'native' else EXPECTED
                 folder = Path(temp).resolve()
-                fixture = FIXTURE
-                if sys.platform == 'win32' and name == 'interpreter':
-                    fixture = folder / 'read-pairs.crk'
-                    fixture.write_text(FIXTURE.read_text().replace('fs.read_at(mut right, mut b, offset)',
-                                                                  'fs.read(mut right, mut b)').replace(
-                        'fs.read_at(mut left, mut a, offset)', 'fs.read(mut left, mut a)'), encoding='utf-8')
-                    expected = READS_EXPECTED
                 # Even with the experiment selected, the ordinary run path
                 # retains its existing scheduling and output on every backend.
-                self.run_program([sys.executable, '-c', OPT_IN, 'run', '--backend', name, str(fixture)],
-                                 folder, expected)
+                self.run_program([sys.executable, '-c', OPT_IN, 'run', '--backend', name, str(FIXTURE)],
+                                 folder, EXPECTED)
 
     def test_wasm_build_omits_the_private_runtime(self):
         with tempfile.TemporaryDirectory() as temp:
             output = Path(temp)
             result = subprocess.run([sys.executable, '-c', OPT_IN, 'build', str(FIXTURE),
-                                     '--target', 'wasm', '-o', str(output)], cwd=ROOT,
+                                     '--target', 'wasm', '--build-facts', '-o', str(output)], cwd=ROOT,
                                     capture_output=True, text=True, timeout=120)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertNotIn('uni_task_file_pair(', (output / 'module.c').read_text(encoding='utf-8'))
+            self.assertNotIn('guarded_file_reads', json.loads((output / 'build.json').read_text()))

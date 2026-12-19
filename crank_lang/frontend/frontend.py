@@ -663,7 +663,10 @@ def construct_units(program):
         if node.kind == "member" and not callee or node.kind == "call" and len(node.children) == 1:
             construct_unit(node, enums.__contains__)
         pending.extend((child, node.kind == "call" and i == 0) for i, child in enumerate(node.children))
-        for value in node.attrs.values():
+        # Trait declarations share their bodies with the expanded dispatchers.
+        # Visit those bodies only through the executable program children.
+        for key, value in node.attrs.items():
+            if node is program and key == "traits": continue
             if isinstance(value, dict): value = list(value.values())
             elif isinstance(value, Node): value = [value]
             if isinstance(value, list): pending.extend((item, False) for item in value if isinstance(item, Node))
@@ -3439,6 +3442,7 @@ class Checker(ViewTypes):
                     # T.Item of a bounded parameter is opaque here and fixed per instance.
                     from crank_lang.frontend.traits import associated_types
                     self.generics |= set(associated_types(self, n))
+                    if n.attrs.get("trait_default"): self.generics.update(n.attrs.get("trait_types", ()))
                 self.integer_params = {p.value for p in params if p.attrs["comptime"] and p.attrs["type"] == _USIZE}
                 self.assumptions = []
                 try:
@@ -5525,9 +5529,6 @@ class Checker(ViewTypes):
                               "A cell holds bool or an integer of at most 64 bits.")
                 arg.attrs["comptime_type"] = argument_type
                 mapping[p.value] = argument_type
-                if p.value == "Self" and argument_type.name in self.generics:
-                    for associated in fn.attrs.get("trait_types", ()):
-                        mapping[associated] = Ty(f"{argument_type.name}.{associated}")
                 if fn.attrs.get("bounds"):
                     from crank_lang.frontend.traits import bind_associated, check_bound
                     check_bound(self, fn, p, argument_type, arg)
@@ -5732,9 +5733,6 @@ class Checker(ViewTypes):
                 and value not in self.reported_cell_elements:
             self.fail("E760", f"atomic.AtomicCell({value}) is not allowed", arg,
                       "A cell holds bool or an integer of at most 64 bits.")
-        if parameter == "Self" and value.name in self.generics:
-            for associated in fn.attrs.get("trait_types", ()):
-                mapping[associated] = Ty(f"{value.name}.{associated}")
         if fn.attrs.get("bounds"):
             from crank_lang.frontend.traits import bind_associated, check_bound
             check_bound(self, fn, p, value, arg)

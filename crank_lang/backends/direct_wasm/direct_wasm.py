@@ -11,7 +11,7 @@ import math
 import struct
 from tempfile import TemporaryDirectory
 from crank_lang.frontend.builtin_registry import having
-from crank_lang.frontend.frontend import expression_children, BUFFER_TYPE_OPERANDS, Fault, Ty, VOID, BOOL, NUMERIC_INTRINSICS, INT_CHECKED_INTRINSICS, INT_WIDE_INTRINSICS, entry_result, error_messages
+from crank_lang.frontend.frontend import expression_children, BUFFER_TYPE_OPERANDS, Fault, Ty, VOID, BOOL, NUMERIC_INTRINSICS, INT_CHECKED_INTRINSICS, INT_COUNT_INTRINSICS, INT_WIDE_INTRINSICS, entry_result, error_messages
 from crank_lang.ir.ir import lower, _lower_owned_fresh
 from crank_lang.backends.shared.backend_ops import report_path
 from crank_lang.backends.shared.backend_cleanup import join_owners
@@ -35,7 +35,8 @@ from crank_lang.backends.direct_wasm.wasm_frame import forward_frame_cells, merg
 from crank_lang.backends.direct_wasm.wasm_code import (drop_masked_range_checks, flatten_or, fold_offsets, forward_loads, mask_tests,
                        reuse_checked_byte_loads, tee_pairs, thread_width_chains)
 from crank_lang.backends.direct_wasm import wasm_inline
-from crank_lang.backends.c.native_freestanding import NO_TRAP_ARTIFACT, literal_count, no_trap_wasm_evidence, proven_operator
+from crank_lang.backends.c.native_freestanding import (NO_TRAP_ARTIFACT, literal_count, masked_count, proven_floor_divisor,
+                                                       no_trap_wasm_evidence, proven_no_trap_operator, proven_operator)
 from crank_lang.ir.call_count_sums import module_call_count_additions
 from crank_lang.ir.loop_accumulators import module_bounded_accumulator_operations
 from crank_lang.ir.monotone_offsets import module_monotone_offsets
@@ -1004,7 +1005,7 @@ class FunctionEmitter:
         return code + self.reported(body, wasm_numeric.failures(category, *args), node)
 
     EXACT_OPS = {"+": "add", "-": "sub", "*": "mul"}
-    PROVEN_OPS = {">>": "shr", "/": "div", "%": "rem"}
+    PROVEN_OPS = {"<<": "shl", ">>": "shr", "/": "div", "%": "rem"}
 
     def value_range(self, n):
         """Inclusive (low, high) of an integer expression, or None.
@@ -1193,7 +1194,9 @@ class FunctionEmitter:
                 code += local_get(x) + c(shift) + op("shr_u") + c(mask) + op("and")
                 code += local_get(x) + c(mask) + op("and") + c(shift) + op("shl") + op("or") + local_set(x)
             return code + local_get(x) + c(bits // 2) + op("rotl")
-        if name == "int.wrapping_shift_left" and literal_count(args, bits) is not None:
+        count_proven = name in INT_COUNT_INTRINSICS and (
+            literal_count(args, bits) is not None or (self.backend.no_trap and masked_count(args, bits)))
+        if name == "int.wrapping_shift_left" and count_proven:
             return self.eager(args) + op("shl") + self.narrowed(ty)
         if name == "int.wrapping_shift_left":
             code, (value, count) = self.eager_slots(args)
@@ -1203,7 +1206,8 @@ class FunctionEmitter:
         minimum = -(1 << (bits - 1)) if signed else 0
         if name in {"int.floor_div", "int.floor_rem"}:
             code, (a, b) = self.eager_slots(args)
-            if self.backend.trap_reports:
+            proven = self.backend.no_trap and proven_floor_divisor(name, args[1], ty.name)
+            if self.backend.trap_reports and not proven:
                 check = wasm_numeric.explicit_division(wasm_numeric.Helper((carrier, carrier), carrier, (), b""),
                                                        "/" if name == "int.floor_div" else "%", ty.name)
                 code += self.reported(wasm_numeric.inline(check, (a, b), None),
@@ -1217,7 +1221,7 @@ class FunctionEmitter:
                 code += local_get(a) + local_get(b) + op("div_s")
                 code += local_get(a) + local_get(b) + op("rem_s") + local_set(r) + adjust
                 code += (OP["i64.extend_i32_u"] if carrier == "i64" else b"") + op("sub")
-                if bits >= 32: return code
+                if bits >= 32 or proven: return code
                 # MIN / -1 is one above the range, which the i32 division returns without a trap.
                 return (code + local_tee(r) + c(maximum + 1) + op("eq") + OP["if"] + BLOCK_VOID
                         + self.backend.trap(node, "R002", f"Integer overflow for {ty.name}") + OP["end"] + local_get(r))
@@ -1265,13 +1269,13 @@ class FunctionEmitter:
             return code + clamp + local_get(r) + overflow + OP["select"]
         if name in {"int.rotate_left", "int.rotate_right"} and bits < 32:
             code, (value, count) = self.eager_slots(args)
-            if literal_count(args, bits) is None:
+            if not count_proven:
                 code += local_get(count) + c(bits) + op("ge_u") + OP["if"] + BLOCK_VOID + self.shift_count_trap(node, bits) + OP["end"]
             if signed: code += local_get(value) + low_bits + local_set(value)
             out, back = ("shl", "shr_u") if name == "int.rotate_left" else ("shr_u", "shl")
             return (code + local_get(value) + local_get(count) + op(out) + local_get(value) + c(bits) + local_get(count)
                     + op("sub") + op(back) + op("or") + self.narrowed(ty))
-        if name in {"int.rotate_left", "int.rotate_right"} and literal_count(args, bits) is not None:
+        if name in {"int.rotate_left", "int.rotate_right"} and count_proven:
             return self.eager(args) + op("rotl" if name == "int.rotate_left" else "rotr")
         if name in {"int.rotate_left", "int.rotate_right"}:
             code, (value, count) = self.eager_slots(args)
@@ -1352,6 +1356,11 @@ class FunctionEmitter:
                 else: code += const(1, "i32") + OP["else"] + self.expr(right)
                 self.labels.pop()
                 return code + OP["end"]
+            if self.backend.no_trap and n.value in self.PROVEN_OPS and proven_no_trap_operator(n, ty.name):
+                # Prove both shift bounds before the checked literal lowering below.
+                width, signed = self.backend.type(ty, n), ty.name.startswith("i")
+                instruction = self.PROVEN_OPS[n.value] + ("" if n.value == "<<" else "_s" if signed else "_u")
+                return self.expr(left) + self.expr(right) + OP[f"{width}.{instruction}"]
             if n.value in {"<<", ">>"} and right.kind == "literal":
                 shift = wasm_numeric.literal_shift(n.value, ty.name, right.value,
                                                    lambda: self.local(ty))
@@ -1367,12 +1376,8 @@ class FunctionEmitter:
             if n.value == "+" and id(n) in self.backend.call_count_sums():
                 # Counts completed calls (SPEC "Additions bounded by call count").
                 return self.expr(left) + self.expr(right) + OP["i64.add"]
-            if self.backend.no_trap and n.value in self.PROVEN_OPS and proven_operator(n, ty.name):
-                # A literal operand proves the check; the instruction cannot trap.
-                width, signed = self.backend.type(ty, n), ty.name.startswith("i")
-                instruction = self.PROVEN_OPS[n.value] + ("" if n.value == "<<" else "_s" if signed else "_u")
-                return self.expr(left) + self.expr(right) + OP[f"{width}.{instruction}"]
-            if n.value in {"+", "-", "*"} and (self.exact(n) or id(n) in self.backend.accumulator_operations()):
+            if n.value in self.EXACT_OPS and (self.exact(n) or id(n) in self.backend.accumulator_operations()
+                                              or (self.backend.no_trap and proven_no_trap_operator(n, ty.name))):
                 # The operand ranges keep the exact result inside the type,
                 # so the wrapping instruction cannot wrap.
                 width = self.backend.type(ty, n)

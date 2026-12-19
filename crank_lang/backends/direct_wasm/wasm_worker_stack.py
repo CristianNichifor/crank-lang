@@ -1,0 +1,56 @@
+"""Private W3 stack experiment for the Direct Wasm binary encoder.
+
+One instance claims one fixed 64 KiB page in fresh, zeroed shared memory.
+The first word is the claim flag. Remaining bytes below STACK_BOTTOM stay
+reserved. No allocator, static data, or production worker entry uses this
+layout. Discard trapped instances and never recycle a slot in live memory.
+"""
+from crank_lang.backends.direct_wasm.wasm_abi import STACK_BOTTOM, STACK_TOP, align
+from crank_lang.backends.direct_wasm.wasm_binary import (
+    BLOCK_VOID, OP, const, global_get, global_set, local_get, local_tee,
+)
+
+
+def _i32(value):
+    return const(value, 'i32')
+
+
+class WorkerStacks:
+    """Install after function imports. Only a successful claim enables frames."""
+
+    def __init__(self, module, slots):
+        # Even the last exclusive top must fit the i32 stack pointer.
+        if type(slots) is not int or slots < 1 or slots * STACK_TOP >= 1 << 32:
+            raise ValueError('Worker stacks must fit the wasm32 address space')
+        module.declare_memory(slots, slots, experimental_shared_import=True)
+        self.pointer = module.declare_global('i32', 0)
+        self.bottom = module.declare_global('i32', 0)
+        claim = module.declare_function(('i32',), 'i32', export='claim_stack')
+        reject = OP['if'] + BLOCK_VOID + _i32(0) + OP['return'] + OP['end']
+        # Check before computing the address. A second call must never reset
+        # an existing instance's pointer, including during a nested call.
+        code = global_get(self.pointer) + reject
+        code += local_get(0) + _i32(slots) + OP['i32.ge_u'] + reject
+        code += local_get(0) + _i32(STACK_TOP) + OP['i32.mul'] + local_tee(1)
+        # i32.atomic.rmw.cmpxchg at page offset zero. Only one instance can
+        # observe a previous value of zero, even when workers race to start.
+        code += _i32(0) + _i32(1) + b'\xfe\x48\x02\x00' + reject
+        code += local_get(1) + _i32(STACK_BOTTOM) + OP['i32.add'] + global_set(self.bottom)
+        code += local_get(1) + _i32(STACK_TOP) + OP['i32.add'] + global_set(self.pointer)
+        module.define_function(claim, ('i32',), code + _i32(1))
+
+    def enter(self, size, saved):
+        """Save the incoming pointer in an i32 local and reserve an aligned frame."""
+        size = max(align(size), align(1))
+        if size > STACK_TOP - STACK_BOTTOM:
+            raise ValueError('Worker frame exceeds one stack')
+        # bottom + size cannot wrap. Before claim both globals are zero, so
+        # even an empty recursive frame fails before touching shared memory.
+        return (global_get(self.pointer) + local_tee(saved)
+                + global_get(self.bottom) + _i32(size) + OP['i32.add'] + OP['i32.lt_u']
+                + OP['if'] + BLOCK_VOID + OP['unreachable'] + OP['end']
+                + local_get(saved) + _i32(size) + OP['i32.sub'] + global_set(self.pointer))
+
+    def leave(self, saved):
+        """Restore the saved pointer on normal return."""
+        return local_get(saved) + global_set(self.pointer)

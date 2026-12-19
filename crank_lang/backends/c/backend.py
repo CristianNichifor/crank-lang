@@ -37,8 +37,8 @@ from crank_lang.backends.direct_wasm.wasm_abi import STACK_TOP
 from crank_lang.backends.shared.backend_ops import CheckKind, OperationKind, plan_arithmetic, plan_cast, report_path
 from crank_lang.ir.float_facts import never_negative, record_binding
 from crank_lang.tooling.compiler_profile import phase
-from crank_lang.backends.c.native_freestanding import (build_freestanding_native, literal_count, proven_operator, reject_trap_site,
-                                 reject_kernel_atomics, reject_kernel_providers)
+from crank_lang.backends.c.native_freestanding import (build_freestanding_native, literal_count, masked_count, proven_floor_divisor,
+                                 proven_no_trap_operator, reject_trap_site, reject_kernel_atomics, reject_kernel_providers)
 from crank_lang.backends.shared.build_files import release_source_name
 from crank_lang.backends.c.c_memory_limit import apply_memory_limit
 from crank_lang.backends.c import c_concurrent, compiler_process
@@ -54,6 +54,7 @@ from crank_lang.backends.shared.resource_profile import (MEMORY_ARTIFACT, PROFIL
 # Local evidence only. Keep the public scheduler unchanged until the read-pair
 # semantic boundary has been approved. Focused tests may patch this constant.
 TASK_FILE_PAIR_EXPERIMENT = False
+TASK_FILE_CANCEL_EXPERIMENT = False
 
 CTYPES = {name: scalar.ctype for name, scalar in SCALARS.items()} | {"str": "uni_str"}
 # Marks a helper set whose bodies need __multi3 on wasm32. It lives in the
@@ -309,6 +310,7 @@ class CBackend(NativeBoundsFacts):
         self.provider_enabled = uses_native_providers(self.ir)
         self.profile = profile
         self.task_file_pair_experiment = TASK_FILE_PAIR_EXPERIMENT and profile == "hosted"
+        self.task_file_cancel_experiment = self.task_file_pair_experiment and TASK_FILE_CANCEL_EXPERIMENT
         self.reachability = None
         check_base_modules(self.ir)
         if profile == "freestanding":
@@ -1115,8 +1117,8 @@ class CBackend(NativeBoundsFacts):
                 self.note_kept_check(n, base, index)
                 return f"{raw}[{checked}]"
             value = self.base_place(base)
-            if fixed:
-                # A literal or a guard keeps the index below the array size.
+            if fixed or (self.no_trap and self.proven_slice_offset(base, index)):
+                # Evaluate the complete bounded expression, including any calls inside a mask.
                 return f"({value}).data[(uni_u64){self.expr(index)}]"
             if index.kind == "binary" and self.proven_element_index(base, index):
                 # `i + k < len` holds, so the addition cannot overflow either;
@@ -1707,7 +1709,7 @@ class CBackend(NativeBoundsFacts):
                 # told Clang: without it sort's digit loop lost its trip bound.
                 self.line(f"UNI_ASSUME({a} >= {b});")
                 result = self.unchecked(n.value, a, b, ty)
-            elif self.no_trap and proven_operator(n, ty.name): result = f"({a} {n.value} {b})"
+            elif self.no_trap and proven_no_trap_operator(n, ty.name): result = f"({a} {n.value} {b})"
             else: result = self.arithmetic(n.value, a, b, ty)
             return self.temporary(ty, result)
         if k == "call": return self.call(n)
@@ -2053,10 +2055,13 @@ class CBackend(NativeBoundsFacts):
             return result
         if name in {"int.floor_div", "int.floor_rem"}:
             x, y = self.temporary(ty, values[0]), self.temporary(ty, values[1])
-            self.line(f"if ({y} == 0) {self.trap('R005', 'Division by zero')};")
+            proven = self.no_trap and proven_floor_divisor(name, args[1], ty.name)
+            if not proven:
+                self.line(f"if ({y} == 0) {self.trap('R005', 'Division by zero')};")
             if ty.name.startswith("u"): return self.temporary(ty, f"{x} {'/' if name == 'int.floor_div' else '%'} {y}")
             if name == "int.floor_div":
-                self.line(f"if ({x} == ({ctype})(-{maximum} - 1) && {y} == -1) {self.trap('R002', f'Integer overflow for {ty.name}')};")
+                if not proven:
+                    self.line(f"if ({x} == ({ctype})(-{maximum} - 1) && {y} == -1) {self.trap('R002', f'Integer overflow for {ty.name}')};")
                 quotient = self.temporary(ty, f"{x} / {y}")
                 self.line(f"if ({x} % {y} != 0 && (({x} ^ {y}) < 0)) {quotient} -= 1;")
                 return quotient
@@ -2068,7 +2073,8 @@ class CBackend(NativeBoundsFacts):
         count = literal_count(args, bits)
         if count is None and name in INT_COUNT_INTRINSICS:
             count = self.temporary(Ty(f"u{bits}"), b)
-            self.line(f"if ({count} >= {bits}) {self.trap('R007', f'Shift amount must be in 0..{bits - 1}')};")
+            if not (self.no_trap and masked_count(args, bits)):
+                self.line(f"if ({count} >= {bits}) {self.trap('R007', f'Shift amount must be in 0..{bits - 1}')};")
         if name == "int.wrapping_shift_left":
             return self.temporary(ty, f"({ctype})(({unsigned}){a} << {count})")
         if name in {"int.rotate_left", "int.rotate_right"}:
@@ -2978,11 +2984,16 @@ class CBackend(NativeBoundsFacts):
             return self.internal_call(name, f"{symbol}({', '.join(passed)})")
         forwarded = call([f"f->a{i}" for i in range(len(params))])
         condition = "#if UNI_THREADS" if pair_executor is None else "#if UNI_TASK_FILE_PAIR_ENABLED"
+        invoke = f"f->result = {forwarded};"
+        if pair_executor is not None and self.task_file_cancel_experiment:
+            fields += " uni_task_file_slot slot;"
+            invoke = ("uni_task_file_slot previous = uni_task_file_active; uni_task_file_active = f->slot; "
+                      + invoke + " uni_task_file_active = previous;")
         self.lines.insert(0, "\n".join([
             condition,
             f"typedef struct {{ uni_task task;{fields} {self.ctype(ty)} result; }} uni_task_frame_{key};",
             f"static void uni_task_run_{key}(uni_task *t) {{ uni_task_frame_{key} *f = (uni_task_frame_{key} *)t; "
-            f"f->result = {forwarded}; }}",
+            f"{invoke} }}",
             TASK_THUNK_END]))
         self.line(f"{self.ctype(ty)} {local};")
         self.line(condition)
@@ -3022,6 +3033,11 @@ class CBackend(NativeBoundsFacts):
         self.line("#if UNI_TASK_FILE_PAIR_ENABLED")
         left_fd = self.temporary(Ty("i32"), f"{first}.a0->f_handle")
         right_fd = self.temporary(Ty("i32"), f"{second}.a0->f_handle")
+        # Only readable FileAccess values may trigger the extra identity
+        # lookups. The bundled calls still enforce their own rights in order.
+        executor = f"({executor} && ({first}.a0->f_rights & {second}.a0->f_rights & 1u))"
+        if self.task_file_cancel_experiment:
+            executor = f"uni_task_file_prepare(&{first}.slot, &{second}.slot, {executor})"
         self.line(f"uni_task_file_pair(&{first}.task, {left_fd}, &{second}.task, {right_fd}, {executor});")
         self.line(f"{left} = {first}.result;")
         self.line(f"{right} = {second}.result;")
@@ -3482,7 +3498,7 @@ class CBackend(NativeBoundsFacts):
                 self.arena_enabled, self.authority_enabled, self.provider_enabled,
                 tuple(self.function_symbols.items()), tuple(sorted(self.external_functions)), self.passed_positions(),
                 self.trap_reports, self.release_reports, self.source_folder, self.concurrent,
-                self.task_file_pair_experiment)
+                self.task_file_pair_experiment, self.task_file_cancel_experiment)
             self._function_emission_reuse.set_environment(emission_environment)
         for index, fn in enumerate(self.ir.functions.values()):
             helper_accumulator = self.helpers
@@ -3704,8 +3720,12 @@ class CBackend(NativeBoundsFacts):
             # cache hit. The alternate branch at each spawn is an immediate call.
             header += ("\n#if !defined(_WIN32) && !defined(__wasm__) && (defined(__linux__) || defined(__APPLE__))"
                        " && UNI_THREADS >= 2 && !defined(UNI_MEMORY_LIMIT)\n"
-                       "#define UNI_TASK_FILE_PAIR_ENABLED 1\n" + self.runtime_text("c_task_file_identity.h")
-                       + "\n#else\n#define UNI_TASK_FILE_PAIR_ENABLED 0\n#endif\n")
+                       "#define UNI_TASK_FILE_PAIR_ENABLED 1\n")
+            if self.task_file_cancel_experiment:
+                header += "\n" + self.runtime_text("c_cancel_file_read.h")
+                header += "\n" + self.runtime_text("c_task_file_cancel.h")
+            header += self.runtime_text("c_task_file_identity.h")
+            header += "\n#else\n#define UNI_TASK_FILE_PAIR_ENABLED 0\n#endif\n"
         if getattr(self, "uses_dirs", False):
             header += "\n" + self.runtime_text("c_dir_runtime.h")
         # Inspect emitted bodies so cached function emission retains the dependency.
@@ -3936,7 +3956,7 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
           foreign_headers=(), foreign_bitcode=(), no_trap=False, memory_limit=None, wasi=False,
           trap_reports=None, link_libraries=(), emit=None, hardening=None, component=False, build_facts=None,
           experimental_simd=False, experimental_narrow_compare=False, experimental_wide_compare=False,
-          experimental_add32=False, experimental_add64=False, experimental_simd_int=False):
+          experimental_add32=False, experimental_add64=False, experimental_simd_int=False, experimental_file_threads=None):
     """Compile a checked program into output; returns the files written and the export manifest.
 
     build_facts writes build.json; by default a release (optimize) build writes it and
@@ -3945,6 +3965,13 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
     emit="c" writes module.c, module.h and the dependency file module.d, and runs no C
     compiler: the build system that asked compiles them (docs/guides/calling-crank.md).
     """
+    # Private, build-local read-pair experiment. No change to CLI defaults or
+    # to the thread budget of a later build in the same process.
+    if experimental_file_threads is not None:
+        if type(experimental_file_threads) is not int or not 0 <= experimental_file_threads <= 0x7fffffff:
+            raise ValueError("experimental_file_threads must be a nonnegative signed 32-bit integer")
+        if target != "native" or emit is not None or profile != "hosted":
+            raise ValueError("experimental file reads require hosted native compilation")
     if type(experimental_simd) is not bool:
         raise ValueError("experimental_simd must be a bool")
     if type(experimental_narrow_compare) is not bool:
@@ -4065,6 +4092,11 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
     if profile == "freestanding" and target == "native" and no_trap:
         reject_kernel_atomics(emitter.ir)
     emitter.memory_limit = memory_limit
+    if experimental_file_threads is not None:
+        emitter.experimental_file_threads = experimental_file_threads
+        emitter.task_file_pair_experiment = (experimental_file_threads >= 2 and memory_limit is None
+                                             and sys.platform in ("linux", "darwin"))
+        emitter.task_file_cancel_experiment = emitter.task_file_pair_experiment and TASK_FILE_CANCEL_EXPERIMENT
     if target == "wasm": emitter.task_file_pair_experiment = False
     emitter.export_source = (getattr(checker, "source_folder", None), getattr(checker, "source_collections", ()))
     if component and target != "wasm": raise ValueError("--component requires --target wasm")
@@ -4202,11 +4234,35 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
     return artifacts, manifest
 
 
+def _guarded_file_read_facts(emitter, facts):
+    """Report only the native arm compiled by the recorded driver command.
+
+    The generated source also contains an immediate-call fallback. Its mere
+    presence does not mean the preprocessor enabled the threaded path.
+    """
+    target = facts["target"]
+    if target.startswith("wasm") or not re.search(r"-(?:linux(?:-|$)|apple-(?:darwin|macos))", target): return []
+    threads = next((flag.partition("=")[2] for flag in facts["compile"] if flag.startswith("-DUNI_THREADS=")), "")
+    if not threads.isdecimal() or int(threads) < 2: return []
+    from crank_lang.semantics.task_report import report
+    # Pruning unused runtime features may remove functions from the emitted IR.
+    ir = emitter.ir
+    emitted = replace(ir, task_functions=ir.task_functions & ir.functions.keys())
+    entries = [entry for entry in report(emitted, experimental_file_pairs=True) if "conditional" in entry]
+    if emitter.task_file_cancel_experiment:
+        for entry in entries:
+            entry["conditional"]["condition"] += ", no observed cancellation or expired deadline"
+    return entries
+
+
 def _with_build_facts(emitter, output, artifacts, sources):
     """artifacts and build.json of a native build: its tool and flags, and the digest of every module read,
     every runtime file held and every file written. sources maps a path to its text, or to None to read it."""
     facts, wasm = getattr(emitter, "build_facts", None), getattr(emitter, "wasm_facts", None)
     if facts is None and wasm is None: return artifacts
+    if facts is not None and "c_task_file_identity.h" in getattr(emitter, "runtime_headers", ()):
+        reads = _guarded_file_read_facts(emitter, facts)
+        if reads: facts = {**facts, "guarded_file_reads": reads}
     from crank_lang.backends.c.build_facts import input_digests, wasm_only_facts, write_build_facts
     if facts is None: facts = wasm_only_facts(wasm)
     elif wasm is not None: facts = {**facts, "wasm": wasm}
@@ -4334,7 +4390,8 @@ def _build_native(emitter, source, manifest, compiler, output, target, optimize,
         native_common.append("-DUNI_EXPERIMENTAL_SIMD_INT=1")
     native_common += hardening.compile_options(program_only=native_artifact == "exe")
     if NATIVE_ALLOC_PROFILE: native_common.append("-DUNI_ALLOC_PROFILE")
-    if NATIVE_THREADS: native_common += native.thread_options(NATIVE_THREADS)
+    threads = getattr(emitter, "experimental_file_threads", NATIVE_THREADS)
+    if threads: native_common += native.thread_options(threads)
     link_options = lto_link_options(native_lto)
     if native_lto != "none":
         native_common.append("-flto=" + native_lto)
@@ -4388,7 +4445,7 @@ def _build_native(emitter, source, manifest, compiler, output, target, optimize,
     if native_artifact != "exe":
         dest=output/"module.so"
         # The pool's workers never end, so dlclose must not unmap their code.
-        resident = ["-Wl,-z,nodelete"] if NATIVE_THREADS and native == ELF else []
+        resident = ["-Wl,-z,nodelete"] if threads and native == ELF else []
         links.append([*native_common,*native.link_options(),*link_options,*map(str,objects),"-shared",*hardening.link_options(program=False),*resident,*library_options,*(["-Wl,--no-undefined"] if foreign_inputs or foreign_bitcode or libraries else []),*native.math_library(),"-o",str(dest)])
         artifacts.append(dest)
     if native_artifact != "shared" and "__run" in manifest:

@@ -8,13 +8,18 @@ Trap text and exit signals are not compared.
 
     python3 tools/checks/fuzz_differential.py --seeds 0:200 --jobs 2 [--release]
     python3 tools/checks/fuzz_differential.py --seed 17 --minimize
+    python3 tools/checks/fuzz_differential.py --replay main.crk --input case.bin
+    python3 tools/checks/fuzz_differential.py --replay main.crk --case finding.json
+    python3 tools/checks/fuzz_differential.py --replay main.crk --input case.bin --mutations 16 --mutation-seed 7
     python3 tools/checks/fuzz_differential.py --profile elision --seeds 0:100 --jobs 2
 """
 import argparse
 import base64
+import io
 import json
 import time
 import random
+import re
 import shutil
 import subprocess
 import sys
@@ -581,7 +586,38 @@ def generate_elision(seed):
     return ElisionGen(seed).program()
 
 
-GENERATORS = {'mixed': generate, 'elision': generate_elision}
+def generate_simd(seed):
+    """Eight consecutive seeds span every signed and unsigned 128-bit integer shape."""
+    rng = random.Random(seed)
+    bits = 8 << ((seed // 2) % 4)
+    signed = seed % 2 == 0
+    kind = ('i' if signed else 'u') + str(bits)
+    count = 128 // bits
+    low = -(1 << (bits - 1)) if signed else 0
+    high = low + (1 << bits) - 1
+
+    def value():
+        return rng.choice((low, low + 1, high, high - 1, 0, 1, rng.randint(low, high)))
+
+    def array():
+        return f'[{count}]{kind} {{ ' + ', '.join(str(value()) for _ in range(count)) + ' }'
+
+    lines = ['import "base:simd"', '', 'fn main() {',
+             f'    mut x = simd.from_array({array()})',
+             f'    let y = simd.from_array({array()})',
+             '    x = simd.wrapping_add(x, y)']
+    for _ in range(8):
+        lane = rng.randrange(count)
+        rhs = rng.choice(('x', 'y', f'simd.splat({kind}, {count}, {value()})'))
+        operation = rng.choice((f'simd.wrapping_add(x, {rhs})',
+                                f'simd.replace(x, {lane}, {value()})',
+                                f'simd.replace(x, {lane}, simd.extract({rhs}, {rng.randrange(count)}))'))
+        lines += [f'    x = {operation}', f'    print(simd.extract(x, {lane}), x == y)']
+    lines += ['    for item in simd.to_array(x) { print(item) }', '}']
+    return '\n'.join(lines) + '\n'
+
+
+GENERATORS = {'mixed': generate, 'elision': generate_elision, 'simd': generate_simd}
 
 
 # Runs __run in each artifact directory with the production host adapter.
@@ -589,13 +625,21 @@ NODE_RUNNER = r'''
 import {readFile} from 'node:fs/promises';
 import path from 'node:path';
 const {instantiate} = await import(process.argv[2]);
+const input = [];
+for await (const chunk of process.stdin) input.push(chunk);
+const bytes = Buffer.concat(input);
 const results = [];
 for (const directory of process.argv.slice(3)) {
   const manifest = JSON.parse(await readFile(path.join(directory, 'module.json'), 'utf8'));
   const output = [];
+  let offset = 0;
   const instance = await instantiate(await readFile(path.join(directory, 'module.wasm')),
     text => output.push(Buffer.from(text)),
-    {read: () => 0, write: bytes => { output.push(Buffer.from(bytes)); return 0; }});
+    {read: view => {
+       const count = bytes.copy(view, 0, offset, offset + view.length);
+       offset += count;
+       return count;
+     }, write: bytes => { output.push(Buffer.from(bytes)); return 0; }, error: () => 0});
   let status;
   try { status = 'exit:' + Number(instance.exports[manifest.__run.symbol]()); }
   catch (error) {
@@ -612,14 +656,21 @@ class Inconclusive(Exception):
     """The program exceeded an interpreter budget; it says nothing about parity."""
 
 
-def interpret(typed):
-    from crank_lang.frontend.frontend import Fault
-    from crank_lang.interpreter.runtime import Interpreter
+def interpret(typed, stdin=b''):
+    from crank_lang.frontend.frontend import Fault, error_messages
+    from crank_lang.interpreter.runtime import Interpreter, Result
     chunks = []
     vm = Interpreter(typed, lambda text: chunks.append((text + '\n').encode()),
-                     input_reader=lambda n: b'', byte_writer=chunks.append)
+                     input_reader=io.BytesIO(stdin).read, byte_writer=chunks.append)
     try:
         value = vm.run()
+        if isinstance(value, Result):
+            if value.error is None:
+                value = value.value
+            else:
+                messages = error_messages(typed.records, typed.functions['main'].attrs['return'])
+                vm.output(value.error if messages is None else messages[value.error.tag - 1])
+                value = 1
         status = f'exit:{value if isinstance(value, int) else 0}'
     except Fault as error:
         if error.diagnostic.code == 'R001':
@@ -632,26 +683,31 @@ def interpret(typed):
 
 def execute(source, workdir, release=False):
     """Return {backend: {'status', 'output'}} for the four executions of source."""
-    from crank_lang.backends.c.backend import build
-    from crank_lang.backends.c.native_build import host_target
-    from tools.checks.conformance import checked, command
-    from crank_lang.backends.direct_wasm.direct_wasm import build as build_direct
+    from tools.checks.conformance import checked
     workdir = Path(workdir).resolve()
     workdir.mkdir(parents=True, exist_ok=True)
     path = workdir / 'main.crk'
     path.write_text(source, encoding='utf-8')
-    typed = checked(path)
-    results = {'interpreter': interpret(typed)}
+    return execute_checked(checked(path), workdir, release)
+
+
+def execute_checked(typed, workdir, release, stdin=b'', *, reuse_build=False):
+    from crank_lang.backends.c.backend import build
+    from crank_lang.backends.c.native_build import host_target
+    from tools.checks.conformance import command
+    from crank_lang.backends.direct_wasm.direct_wasm import build as build_direct
+    results = {'interpreter': interpret(typed, stdin)}
     clang = workdir / ('release' if release else 'debug')
-    build(typed, clang, optimize=release)
-    build_direct(typed, workdir / 'direct')
-    native = command([clang / host_target().program_name], timeout=30, cwd=workdir)
+    if not reuse_build:
+        build(typed, clang, optimize=release)
+        build_direct(typed, workdir / 'direct')
+    native = command([clang / host_target().program_name], input=stdin, timeout=30, cwd=workdir)
     results['native'] = {'status': 'trap' if native.returncode < 0 else f'exit:{native.returncode}',
                          'output': native.stdout}
     runner = workdir / 'runner.mjs'
     runner.write_text(NODE_RUNNER, encoding='utf-8')
     wasm = command(['node', runner, (ROOT / 'runtime/js/wasm-runtime.mjs').as_uri(), clang, workdir / 'direct'],
-                   timeout=60, cwd=workdir)
+                   input=stdin, timeout=60, cwd=workdir)
     wasm.check_returncode()
     clang_wasm, direct = json.loads(wasm.stdout)
     for name, result in (('clang-wasm', clang_wasm), ('direct-wasm', direct)):
@@ -692,8 +748,10 @@ def check_seed(seed, release=False, keep=None, profile='mixed'):
     return entry
 
 
-def run_cli(seed, count, profile, release, as_json):
+def run_cli(seed, count, profile, release, as_json, reduce_failure=False):
     """Run a bounded serial campaign from the public command line."""
+    if reduce_failure and count != 1:
+        raise ValueError('--minimize requires --count 1')
     if not 1 <= count <= 100:
         raise ValueError('--count must be between 1 and 100')
     if not 0 <= seed <= (1 << 64) - count:
@@ -705,12 +763,25 @@ def run_cli(seed, count, profile, release, as_json):
         # A compiler or host diagnostic must not corrupt the JSON report.
         with redirect_stdout(sys.stderr):
             entry = check_seed(current, release, profile=profile)
+            if reduce_failure and entry['outcome'] == 'diverged':
+                try:
+                    source = GENERATORS[profile](current)
+                    statuses = {name: result['status'] for name, result in entry['results'].items()}
+                    entry['reproducer'] = minimize(source, release, trials=32, expected=entry['groups'],
+                                                   expected_statuses=statuses)
+                except Exception as error:
+                    # A reduction failure must never hide the original finding.
+                    entry['reduction_error'] = str(error)[:2000] or type(error).__name__
         if entry['outcome'] != 'agreed':
             entry['replay'] = f'crank fuzz --seed {current} --profile {profile}' + (' --release' if release else '')
         entries.append(entry)
         if not as_json:
             detail = entry.get('detail') or entry.get('groups') or entry.get('status')
             print(f"seed {current}: {entry['outcome']} ({detail})", flush=True)
+            if 'reproducer' in entry:
+                print(entry['reproducer'], flush=True)
+            if 'reduction_error' in entry:
+                print(f"Reduction failed: {entry['reduction_error']}", flush=True)
             if 'replay' in entry:
                 print(f"Replay: {entry['replay']}", flush=True)
     agreed = sum(entry['outcome'] == 'agreed' for entry in entries)
@@ -725,10 +796,13 @@ def run_cli(seed, count, profile, release, as_json):
 
 def signature(results):
     groups = divergence(results)
-    return None if groups is None else tuple(tuple(g) for g in groups)
+    if groups is None:
+        return None
+    # The same backend can disagree on output in one run and trap in another.
+    return groups, {name: result['status'] for name, result in results.items()}
 
 
-def minimize(source, release=False):
+def minimize(source, release=False, *, trials=None, expected=None, expected_statuses=None):
     """Greedy line/block deletion that keeps the program valid and the divergence shape."""
     from crank_lang.frontend.frontend import Fault
 
@@ -742,6 +816,10 @@ def minimize(source, release=False):
     target = shape(source)
     if target is None:
         raise ValueError('source does not diverge')
+    groups, statuses = target
+    if ((expected is not None and groups != expected)
+            or (expected_statuses is not None and statuses != expected_statuses)):
+        raise ValueError('divergence changed during replay')
     lines = source.splitlines()
     changed = True
     while changed:
@@ -755,12 +833,206 @@ def minimize(source, release=False):
                     depth += lines[end].count('{') - lines[end].count('}')
                     if depth <= 0:
                         break
+            if trials is not None:
+                if trials == 0:
+                    return '\n'.join(lines) + '\n'
+                trials -= 1
             candidate = lines[:index] + lines[end + 1:]
             if shape('\n'.join(candidate) + '\n') == target:
                 lines = candidate
                 changed = True
             index = min(index, len(lines)) - 1
     return '\n'.join(lines) + '\n'
+
+
+MAX_INPUT = 65536
+
+
+def mutate_inputs(original, count, seed):
+    """Yield the baseline, then bounded edits of the same original, never a growing chain."""
+    rng = random.Random(seed)
+    yield original
+    for index in range(count):
+        data = bytearray(original)
+        if not data:
+            data.extend(rng.randbytes(1 + index % 16))
+        else:
+            offset = rng.randrange(len(data))
+            width = rng.randint(1, min(16, len(data) - offset))
+            operation = index % 4
+            if operation == 1:
+                del data[offset:offset + width]
+            elif operation == 2 and len(data) < MAX_INPUT:
+                at = rng.randrange(len(data) + 1)
+                data[at:at] = rng.randbytes(min(width, MAX_INPUT - len(data)))
+            elif operation == 3:
+                byte = rng.choice((0, 10, 127, 128, 255))
+                data[offset:offset + width] = bytes([byte]) * width
+            if data == original:
+                data[offset] ^= 1 << rng.randrange(8)
+        yield bytes(data)
+
+
+def minimize_input(data, expected, run, *, trials=32):
+    """Delete byte ranges while preserving each backend's status and agreement group."""
+    if expected is None or signature(run(data)) != expected:
+        raise ValueError('divergence changed during replay')
+    original = data
+    width = len(data)
+    attempts = 0
+    while width and attempts < trials:
+        for start in range(0, len(data), width):
+            if attempts >= trials:
+                break
+            candidate = data[:start] + data[start + width:]
+            attempts += 1
+            if signature(run(candidate)) == expected:
+                data = candidate
+                # Restart at the new midpoint after a successful deletion.
+                width = (len(data) + 1) // 2
+                break
+        else:
+            width //= 2
+    if data != original and signature(run(data)) != expected:
+        raise ValueError('divergence changed after reduction')
+    return data, attempts
+
+
+def replay_error(path, error):
+    diagnostic = getattr(error, 'diagnostic', None)
+    detail = f'{diagnostic.code}: {diagnostic.message}' if diagnostic else str(error)
+    return {'program': str(path), 'detail': detail,
+            'outcome': 'inconclusive' if isinstance(error, Inconclusive) else 'error'}
+
+
+def saved_case(path, reduced):
+    """Read only the input, build mode and expected results. Never select code from the report."""
+    if not path.is_file():
+        raise ValueError('--case requires a regular JSON file')
+    limit = 2 * 1024 * 1024
+    with path.open('rb') as stream:
+        raw = stream.read(limit + 1)
+    if len(raw) > limit:
+        raise ValueError('--case exceeds 2 MiB')
+    report = json.loads(raw)
+    if not isinstance(report, dict) or report.get('outcome') != 'diverged' or type(report.get('release')) is not bool:
+        raise ValueError('--case requires a saved divergence with a release setting')
+
+    def decode(data, key):
+        value = data.get(key)
+        if not isinstance(value, str):
+            raise ValueError(f'--case requires {key}')
+        return base64.b64decode(value, validate=True)
+
+    prefix = 'minimized_' if reduced else ''
+    stdin = decode(report, prefix + 'input_base64')
+    size = report.get(prefix + 'input_bytes')
+    if type(size) is not int or len(stdin) != size or size > MAX_INPUT:
+        raise ValueError('invalid saved input size')
+    entries = report.get('results')
+    backends = ('interpreter', 'native', 'clang-wasm', 'direct-wasm')
+    if not isinstance(entries, dict) or set(entries) != set(backends):
+        raise ValueError('--case requires results from all four backends')
+    expected = {}
+    for name in backends:
+        entry = entries[name]
+        status = entry.get('status') if isinstance(entry, dict) else None
+        if not isinstance(status, str) or not re.fullmatch(r'trap|exit:-?[0-9]+', status):
+            raise ValueError(f'invalid saved status for {name}')
+        expected[name] = {'status': status, 'output': decode(entry, 'stdout_base64')}
+    groups = divergence(expected)
+    if not groups or groups != report.get('groups'):
+        raise ValueError('saved divergence groups do not match backend results')
+    return stdin, report['release'], expected
+
+
+def replay(path, input_path, release, *, mutations=0, mutation_seed=0, reduce_failure=False,
+           case_path=None, reduced=False):
+    """Compile in place to honor project permissions and imports. Run trusted code only."""
+    from crank_lang.semantics.host_uses import HostUses
+    from tools.checks.conformance import checked
+
+    if reduced and case_path is None:
+        raise ValueError('--reduced requires --case')
+    if case_path is not None and (input_path is not None or mutations):
+        raise ValueError('--case selects one saved input and cannot be combined with --input or --mutations')
+    if not 0 <= mutations <= 100:
+        raise ValueError('--mutations must be between 0 and 100')
+    if not 0 <= mutation_seed < 1 << 64:
+        raise ValueError('--mutation-seed must fit an unsigned 64-bit integer')
+    if path.suffix != '.crk' or not path.is_file():
+        raise ValueError('--replay requires a .crk file')
+    typed = checked(path)
+    if 'main' not in typed.functions:
+        raise ValueError('replay requires a main function')
+    graph = HostUses(typed)
+    uses = {use for name in graph.reachable(['main']) for use in graph.direct(name)[0]}
+    refused = sorted(uses - {'input', 'output'})
+    if refused:
+        raise ValueError('replay supports standard streams only, found: ' + ', '.join(refused))
+    stdin = b''
+    if case_path is not None:
+        stdin, saved_release, expected = saved_case(case_path, reduced)
+        if release and not saved_release:
+            raise ValueError('--release conflicts with the saved debug build')
+        release = saved_release
+    elif input_path is not None:
+        if not input_path.is_file():
+            raise ValueError('--input requires a regular file')
+        with input_path.open('rb') as stream:
+            stdin = stream.read(MAX_INPUT + 1)
+        if len(stdin) > MAX_INPUT:
+            raise ValueError('--input exceeds 65536 bytes')
+    with tempfile.TemporaryDirectory(prefix='fuzz-replay-') as temp:
+        def rerun(candidate):
+            return execute_checked(typed, Path(temp), release, candidate, reuse_build=True)
+
+        reduce_with = rerun if reduce_failure else None
+        if not mutations:
+            results = execute_checked(typed, Path(temp), release, stdin)
+            entry = replay_report(path, release, stdin, results, reduce_with)
+            if case_path is not None:
+                # A reduction preserves backend groups and statuses, but stdout may change.
+                entry['reproduced'] = signature(results) == signature(expected)
+                if not reduced:
+                    entry['exact_match'] = results == expected
+            return entry
+        report = {'program': str(path), 'release': release, 'mutation_seed': mutation_seed,
+                  'mutations': mutations, 'outcome': 'agreed', 'agreed': 0}
+        for index, data in enumerate(mutate_inputs(stdin, mutations, mutation_seed)):
+            try:
+                # The build belongs exclusively to this checked program and temporary directory.
+                results = execute_checked(typed, Path(temp), release, data, reuse_build=index > 0)
+                if divergence(results) is None:
+                    report['agreed'] += 1
+                    continue
+                report.update(replay_report(path, release, data, results, reduce_with))
+            except Exception as error:
+                report.update(replay_error(path, error))
+            # Save the exact input even if execution stopped before all backends returned.
+            report.update(case=index, input_base64=base64.b64encode(data).decode('ascii'))
+            break
+        return report
+
+
+def replay_report(path, release, stdin, results, reduce_with=None):
+    groups = divergence(results)
+    entry = {'program': str(path), 'release': release, 'input_bytes': len(stdin),
+             'outcome': 'diverged' if groups else 'agreed', 'groups': groups,
+             'results': {name: {'status': result['status'],
+                                'stdout_base64': base64.b64encode(result['output']).decode('ascii')}
+                         for name, result in results.items()}}
+    if groups:
+        entry['input_base64'] = base64.b64encode(stdin).decode('ascii')
+    if groups and reduce_with:
+        try:
+            reduced, attempts = minimize_input(stdin, signature(results), reduce_with)
+            entry.update(minimized_input_base64=base64.b64encode(reduced).decode('ascii'),
+                         minimized_input_bytes=len(reduced), reduction_trials=attempts)
+        except Exception as error:
+            # Even a failed or unstable reduction must keep the original finding.
+            entry['reduction_error'] = str(error)[:2000] or type(error).__name__
+    return entry
 
 
 def parse_seeds(text):
@@ -772,17 +1044,47 @@ def parse_seeds(text):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument('--seeds', default='0:50', help='START:STOP range or comma list')
-    parser.add_argument('--seed', type=int, help='print and run one seed')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--replay', type=Path, help='execute a trusted Crank program with standard streams only')
+    inputs = parser.add_mutually_exclusive_group()
+    inputs.add_argument('--case', type=Path, help='replay the stdin and build mode of a saved divergence report')
+    parser.add_argument('--reduced', action='store_true', help='use the minimized stdin in --case')
+    inputs.add_argument('--input', type=Path, help='stdin bytes for --replay (up to 65536 bytes)')
+    parser.add_argument('--mutations', type=int, help='try up to 100 stdin edits after the --replay baseline')
+    parser.add_argument('--mutation-seed', type=int, help='unsigned 64-bit seed for --mutations (default 0)')
+    mode.add_argument('--seeds', default='0:50', help='START:STOP range or comma list')
+    mode.add_argument('--seed', type=int, help='print and run one seed')
     parser.add_argument('--release', action='store_true', help='optimized Clang builds')
     parser.add_argument('--jobs', type=int, default=1)
-    parser.add_argument('--minimize', action='store_true', help='minimize --seed before printing')
+    parser.add_argument('--minimize', action='store_true', help='reduce a divergent --seed program or --replay stdin')
     parser.add_argument('--report', type=Path, help='write a JSON report')
     parser.add_argument('--profile', choices=sorted(GENERATORS), default='mixed',
-                        help='mixed programs, or boundary values for the check-elision rules')
+                        help='mixed programs, check-elision boundaries, or integer SIMD operations')
     args = parser.parse_args(argv)
     if not (shutil.which('node') and shutil.which('clang')):
         parser.error('node and clang are required')
+    if args.case is not None and args.replay is None:
+        parser.error('--case requires --replay')
+    if args.reduced and args.case is None:
+        parser.error('--reduced requires --case')
+    if args.input is not None and args.replay is None:
+        parser.error('--input requires --replay')
+    if args.mutations is not None and args.replay is None:
+        parser.error('--mutations requires --replay')
+    if args.mutation_seed is not None and not args.mutations:
+        parser.error('--mutation-seed requires --mutations')
+    if args.replay is not None:
+        if args.report or args.jobs != 1 or args.profile != 'mixed':
+            parser.error('--replay cannot use --report, multiple jobs or generator profiles')
+        try:
+            with redirect_stdout(sys.stderr):
+                entry = replay(args.replay, args.input, args.release, mutations=args.mutations or 0,
+                               mutation_seed=args.mutation_seed or 0, reduce_failure=args.minimize,
+                               case_path=args.case, reduced=args.reduced)
+        except Exception as error:
+            entry = replay_error(args.replay, error)
+        print(json.dumps(entry, indent=2))
+        return 0 if entry['outcome'] == 'agreed' else 1
     if args.seed is not None:
         source = GENERATORS[args.profile](args.seed)
         if args.minimize:
