@@ -14,11 +14,11 @@ from crank_lang.frontend.frontend import Fault
 from crank_lang.frontend.modules import compile_path
 
 
-def build(path, output, *, worker_only=False):
+def build(path, output, *, worker_only=False, workers=1):
     _, checker, diagnostics, _ = compile_path(path, target='wasm')
     if diagnostics:
         raise ValueError('\n'.join(f'{d.code} line {d.token.line}: {d.message}' for d in diagnostics))
-    compile_tasks(checker, output, worker_only=worker_only)
+    compile_tasks(checker, output, worker_only=worker_only, workers=workers)
     for mode in (('threaded',) if worker_only else ('scalar', 'threaded')):
         binary = output / f'spawn-{mode}.wasm'
         threaded = mode == 'threaded'

@@ -456,11 +456,13 @@ def run_command(folders):
             s.add_argument("--link-library", action="append", default=[], metavar="NAME",
                            help="Link a system library, as -lNAME does; c is libc (repeatable, ordered, --backend native only)")
     s = sub.add_parser("run-wasm-workers", help="Run a trusted compute-only program on a Wasm worker (experimental)",
-                       description="Run once with Clang Wasm and one Node worker. Requires task.parallel(host), groups of "
+                       description="Run once with Clang Wasm and up to two Node workers. Requires task.parallel(host), groups of "
                                    "at least two adjacent spawns and no I/O, allocation, recursion or nested groups. "
                                    "Print JSON with the signed result, submission count and thread ID. See docs/reference/wasm-workers.md.",
                        formatter_class=DeferredColorHelpFormatter)
     s.add_argument("file", help="Trusted local Crank program with main(host: Host) -> i32")
+    s.add_argument("--workers", type=int, choices=(1, 2), default=1,
+                   help="Maximum Node workers besides the caller (default 1). Groups of three or more can use two")
     s.add_argument("--timeout-ms", type=int, default=30000,
                    help="Stop the Node invocation after 1 to 30000 milliseconds (default 30000, excludes compilation)")
     collection_arguments(s)
@@ -733,7 +735,7 @@ def run_command(folders):
             if diagnostics:
                 for d in diagnostics: print(d.render(source, args.file), file=sys.stderr)
                 return 1
-            print(run_wasm_workers(checker, timeout_ms=args.timeout_ms), end="")
+            print(run_wasm_workers(checker, timeout_ms=args.timeout_ms, workers=args.workers), end="")
             return 0
         if args.command == "api":
             from crank_lang.tooling.module_api import api

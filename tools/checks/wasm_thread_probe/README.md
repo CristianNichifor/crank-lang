@@ -37,7 +37,11 @@ The Node handshake tests cover the following cases.
 - Consecutive groups reuse one peer and the same frame addresses. Stale
   requests cannot claim a later group. After the last generation completes,
   all later pairs execute in source order on the caller.
-- A claimed final ticket still prevents submission and serial fallback.
+- In two-worker builds each slot has its own generation-tagged ticket.
+  A 1,024-group test alternates all four refusal combinations and rejects
+  stale and wrong-slot deliveries. Cancellation of either pending peer
+  retires both pending tickets, including at the final generation.
+- A claimed final ticket in either slot still prevents submission and serial fallback.
 - A complete counter cycle exercises 65,535 refusals, followed by 65,537
   serial groups without resetting shared memory.
 - A worker exits cleanly after publishing completion but before sending its
