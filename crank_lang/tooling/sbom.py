@@ -22,7 +22,10 @@ def gather(path, target=None, linked=()):
     """What both formats print: (name, compiler identity, {root: lock entry}, places with files below the project,
     {path: (SHA-1, SHA-256)} of the source files of the project, which no lock pins,
     the same of the base: and core: files the program read, by "folder/path")."""
-    from crank_lang.frontend.lockfile import LockError, compiler_identity, lock_place, read_lock, read_package, root_files
+    from crank_lang.frontend.lockfile import (
+        LockError, compiler_identity, lock_place, pinned_roots, read_lock, read_package,
+        relative_root, root_files, tree_digest,
+    )
     from crank_lang.frontend.modules import compile_path, named_collections
     from crank_lang.tooling.unsafe_report import collect
     path = Path(path)
@@ -34,13 +37,20 @@ def gather(path, target=None, linked=()):
     if not lock.is_file(): raise LockError(f"{lock} is missing; run crank lock")
     roots = read_lock(lock)
     # SPDX wants a SHA-1 of each file, which the lock does not hold.
+    # Resolve collections exactly as the build does. A lock path is a hint
+    # from the machine that wrote it, and can still point to a stale copy.
     locations = {}
-    configured = named_collections(entry)
+    configured = pinned_roots(named_collections(entry))
     for root, locked in roots.items():
-        folder = project / locked["path"] if locked["path"] else configured.get(root)
+        folder = configured.get(root)
         if folder is None: raise LockError(f"no configured directory for locked root {root}")
-        locations[root] = folder.resolve()
+        locations[root] = folder
+        locked["path"] = relative_root(folder, project)
         locked["sha1"] = _sha1_files(folder, locked["files"], f"{root}:")
+        tree = tree_digest(locked["files"])
+        if locked["tree"] is not None and locked["tree"] != tree:
+            raise LockError(f"root {root} tree differs from its file list in crank.lock; run crank lock")
+        locked["tree"] = tree
     # A root below the project folder is listed under its own name.
     inside = [folder for folder in locations.values() if project in folder.parents]
     own = {}

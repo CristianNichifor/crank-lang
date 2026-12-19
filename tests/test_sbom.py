@@ -49,6 +49,66 @@ class SbomTests(unittest.TestCase):
         with self.assertRaises(LockError):
             sbom_text(self.entry)
 
+    def test_moved_root_uses_current_location_and_avoids_project_duplicates(self):
+        self.lock()
+        original = (self.root / "app/crank.lock").read_bytes()
+        (self.root / "lib").rename(self.root / "app/moved")
+        config = self.root / "app/crank.toml"
+        config.write_text(config.read_text().replace("../lib", "moved"))
+        spdx = json.loads(sbom_text(self.entry))
+        self.assertEqual([f["fileName"] for f in spdx["files"]], ["./project/main.crk", "./lib/lib.crk"])
+        lib = next(p for p in spdx["packages"] if p["name"] == "lib")
+        self.assertEqual(lib["sourceInfo"], "named root lib at moved")
+        cyclone = json.loads(sbom_text(self.entry, "cyclonedx"))
+        self.assertEqual([f["name"] for f in cyclone["metadata"]["component"]["components"]], ["main.crk"])
+        self.assertEqual(cyclone["components"][1]["properties"], [{"name": "crank:root:path", "value": "moved"}])
+        self.assertEqual((self.root / "app/crank.lock").read_bytes(), original)
+
+    def test_moved_root_checks_even_unused_files_in_the_active_copy(self):
+        from shutil import copytree
+        unused = self.root / "lib/unused.crk"
+        unused.write_bytes((self.root / "lib/lib.crk").read_bytes())
+        self.lock()
+        copytree(self.root / "lib", self.root / "replacement")
+        (self.root / "replacement/unused.crk").write_bytes(b"")
+        config = self.root / "app/crank.toml"
+        config.write_text(config.read_text().replace("../lib", "../replacement"))
+        for fmt in ("spdx", "cyclonedx"):
+            with self.subTest(fmt=fmt), self.assertRaisesRegex(ValueError, "lib:unused.crk differs from crank.lock"):
+                sbom_text(self.entry, fmt)
+
+    def test_tree_digest_must_match_the_locked_files(self):
+        roots = self.lock()
+        lock = self.root / "app/crank.lock"
+        original = lock.read_text()
+        tree = roots["lib"]["tree"]
+        lock.write_text(original.replace(tree, "sha256:" + "0" * 64))
+        for fmt in ("spdx", "cyclonedx"):
+            with self.subTest(fmt=fmt), self.assertRaisesRegex(ValueError, "root lib tree"):
+                sbom_text(self.entry, fmt)
+
+    def test_omitted_tree_digest_is_derived_from_verified_files(self):
+        tree = self.lock()["lib"]["tree"]
+        lock = self.root / "app/crank.lock"
+        lock.write_text(lock.read_text().replace(f'tree = "{tree}"\n', ""))
+        self.assertIsNone(read_lock(lock)["lib"]["tree"])
+        spdx = json.loads(sbom_text(self.entry))
+        lib = next(p for p in spdx["packages"] if p["name"] == "lib")
+        self.assertEqual(lib["checksums"][0]["checksumValue"], tree.removeprefix("sha256:"))
+        cyclone = json.loads(sbom_text(self.entry, "cyclonedx"))
+        self.assertEqual(cyclone["components"][1]["hashes"][0]["content"], tree.removeprefix("sha256:"))
+        self.assertIsNone(read_lock(lock)["lib"]["tree"])
+
+    def test_stale_path_is_dropped_when_the_root_moves_across_volumes(self):
+        from unittest.mock import patch
+        self.assertEqual(self.lock()["lib"]["path"], "../lib")
+        with patch("os.path.relpath", side_effect=ValueError("different volume")):
+            for fmt in ("spdx", "cyclonedx"):
+                with self.subTest(fmt=fmt):
+                    text = sbom_text(self.entry, fmt)
+                    self.assertNotIn("../lib", text)
+                    self.assertIn("lib:lib.crk", text)
+
     def test_spdx_lists_roots_files_compiler_and_places(self):
         lock = self.lock()
         text = sbom_text(self.root / 'app')
