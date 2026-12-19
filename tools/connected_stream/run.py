@@ -194,7 +194,7 @@ def granted_stream(fd, peer, accept_local, timeout, shared_mode=None):
             yield accepted
 
 
-def program(path, target):
+def program(path, target, network=False):
     _, checker, diagnostics, _ = compile_path(path, target=target)
     if diagnostics:
         raise ValueError(f'{diagnostics[0].code}: {diagnostics[0].message}')
@@ -205,18 +205,22 @@ def program(path, target):
         raise ValueError('a main function is required')
     graph = HostUses(typed)
     used = {effect for fn in graph.reachable(['main']) for effect in graph.direct(fn)[0]}
-    denied = used - {'input', 'output'}
+    if network and 'network' not in used:
+        raise PermissionError('--network requires a program using core:net')
+    if not network and 'network' in used:
+        raise PermissionError('core:net requires an explicit --network grant')
+    denied = used - {'input', 'output', 'network'}
     if denied or typed.source_native_only_token is not None:
-        raise PermissionError('stream programs may only use input and output: ' +
+        raise PermissionError('stream program has forbidden effects: ' +
                               ', '.join(sorted(denied) or ['native-only feature']))
     return typed
 
 
-def command(path, backend, folder):
+def command(path, backend, folder, pipes=None):
     if backend == 'interpreter':
-        return [sys.executable, '-I', HERE / 'interpret.py', path]
+        return [sys.executable, '-I', HERE / 'interpret.py', path, *map(str, pipes or ())]
     target = 'native' if backend == 'native' else 'wasm'
-    typed = program(path, target)
+    typed = program(path, target, pipes is not None)
     if backend == 'direct-wasm':
         from crank_lang.backends.direct_wasm.direct_wasm import build
         build(typed, folder)
@@ -224,10 +228,46 @@ def command(path, backend, folder):
         from crank_lang.backends.c.backend import build
         if backend == 'native':
             from crank_lang.backends.c.native_build import host_target
-            build(typed, folder, target='native')
+            build(typed, folder, target='native', _network_pipes=pipes)
             return [folder / host_target().program_name]
         build(typed, folder, target='wasm')
     return ['node', HERE / 'stream.mjs', (ROOT / 'runtime/js/wasm-runtime.mjs').as_uri(), folder]
+
+
+class NetworkPipes:
+    """The guest gets only two pipe ends, separate from stdio and TCP."""
+    def __init__(self, resources):
+        def pipe():
+            source, sink = os.pipe()
+            return (resources.enter_context(os.fdopen(source, 'rb', buffering=0)),
+                    resources.enter_context(os.fdopen(sink, 'wb', buffering=0)))
+        self.reader, self.into_guest = pipe()
+        self.from_guest, self.writer = pipe()
+        self.handles = self.reader.fileno(), self.writer.fileno()
+        if os.name == 'nt':
+            import msvcrt
+            self.handles = tuple(map(msvcrt.get_osfhandle, self.handles))
+
+    def launch(self, argv, folder):
+        options = {}
+        with ExitStack() as temporary:
+            if os.name == 'nt':
+                info = subprocess.STARTUPINFO()
+                info.lpAttributeList = {'handle_list': list(self.handles)}
+                for handle in self.handles:
+                    os.set_handle_inheritable(handle, True)
+                    temporary.callback(os.set_handle_inheritable, handle, False)
+                options['startupinfo'] = info
+            else:
+                options['pass_fds'] = self.handles
+            child = subprocess.Popen(argv, cwd=folder, stdin=subprocess.DEVNULL,
+                                     close_fds=True, **options)
+        self.reader.close()
+        self.writer.close()
+        # The relay treats these two parent-side files as its transfer pair.
+        # The child's actual stdout stays local for diagnostics.
+        child.stdin, child.stdout = self.into_guest, self.from_guest
+        return child
 
 
 class RequestBody:
@@ -446,6 +486,8 @@ def main():
     transport.add_argument('--shared-socket', choices=('blocking', 'nonblocking'),
                            help='read socket.share bytes from stdin and restore this mode (Windows only)')
     transport.add_argument('--connect', help='connect once to this numeric IPv4:port or [IPv6]:port')
+    parser.add_argument('--network', action='store_true',
+                        help='grant core:net a dedicated connection instead of relaying stdio')
     parser.add_argument('--peer', required=True, help='exact IPv4:port or [IPv6]:port')
     parser.add_argument('--accept-local', help='accept once on a listener bound to this exact IP:port')
     parser.add_argument('--backend', choices=['interpreter', 'native', 'wasm', 'direct-wasm'], default='interpreter')
@@ -465,6 +507,8 @@ def main():
         transfer = relay
     else:
         parser.error('requires Windows or POSIX with poll and MSG_DONTWAIT')
+    if args.network and args.backend not in ('native', 'interpreter'):
+        parser.error('--network requires the interpreter or native backend')
     if args.accept_local is not None and args.connect is not None:
         parser.error('--accept-local requires --fd or --shared-socket')
     # POSIX descriptors are signed C ints. Reject overflow before socket()
@@ -488,16 +532,18 @@ def main():
             else:
                 policy = peer_grant(args.peer)
                 destination = policy.connect(endpoint(args.connect))
-                # The interpreter normally checks the source in its child. Also
-                # check here so a rejected program never triggers a connection.
-                if args.backend == 'interpreter':
-                    program(path, 'native')
+            # Reject a missing grant or forbidden effect before initiating
+            # an outbound connection or relaying any inherited peer bytes.
+            if args.backend == 'interpreter':
+                program(path, 'native', args.network)
             tmp = session.enter_context(tempfile.TemporaryDirectory(prefix='crank-stream-'))
-            argv = command(path, args.backend, Path(tmp))
+            pipes = NetworkPipes(session) if args.network else None
+            argv = command(path, args.backend, Path(tmp), pipes.handles if pipes else None)
             if args.connect is not None:
                 stream = session.enter_context(outbound_stream(destination, policy, args.timeout))
-            with subprocess.Popen(argv, cwd=tmp, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                  bufsize=0, close_fds=True) as child:
+            guest = pipes.launch(argv, tmp) if pipes else subprocess.Popen(
+                argv, cwd=tmp, stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0, close_fds=True)
+            with guest as child:
                 try:
                     status = transfer(stream, child, args.timeout, args.idle_timeout, args.request_bytes)
                     return status if status >= 0 else 128 - status

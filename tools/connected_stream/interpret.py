@@ -1,4 +1,5 @@
 """Private child process. The interpreter gets byte pipes only."""
+from contextlib import ExitStack
 from pathlib import Path
 import os
 import sys
@@ -16,10 +17,23 @@ def write(data):
 
 
 def main(path):
-    typed = program(path, 'native')
+    pipes = tuple(map(int, sys.argv[2:]))
+    if pipes and (len(pipes) != 2 or min(pipes) <= 2 or pipes[0] == pipes[1]):
+        raise ValueError('invalid network pipe grant')
+    typed = program(path, 'native', bool(pipes))
     vm = Interpreter(typed, lambda text: write((text + '\n').encode()), limit=50_000_000,
                      input_reader=lambda n: os.read(0, n), byte_writer=write)
-    result = vm.run()
+    with ExitStack() as resources:
+        if pipes:
+            def opened(handle, mode):
+                if os.name == 'nt':
+                    import msvcrt
+                    flags = os.O_BINARY | (os.O_RDONLY if mode == 'rb' else os.O_WRONLY)
+                    handle = msvcrt.open_osfhandle(handle, flags)
+                os.set_inheritable(handle, False)
+                return resources.enter_context(os.fdopen(handle, mode, buffering=0))
+            vm.network_grant = opened(pipes[0], 'rb'), opened(pipes[1], 'wb')
+        result = vm.run()
     if isinstance(result, Result):
         if result.error is not None:
             messages = error_messages(typed.records, typed.functions['main'].attrs['return'])
