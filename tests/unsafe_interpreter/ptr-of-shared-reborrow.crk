@@ -1,0 +1,18 @@
+// expect: 1 R035
+import "base:ptr"
+
+fn inspect(x: ref i32, older: MutPtr(i32)) {
+    unsafe {
+        let own = ptr.of(ref x)
+        print(ptr.read(own))
+        ptr.write(older, 9)
+    }
+}
+
+fn main() {
+    mut value = 1
+    unsafe {
+        let p = ptr.of_mut(mut value)
+        inspect(ref value, p)
+    }
+}

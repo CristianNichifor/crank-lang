@@ -1,0 +1,16 @@
+// expect: 7 R035
+import "base:ptr"
+
+fn check(x: mut i32) {
+    unsafe {
+        let shared = ptr.of(ref x)
+        let rebuilt = ptr.from_address(i32, ptr.address(shared))
+        print(ptr.read(rebuilt))
+        ptr.write(rebuilt, 9)
+    }
+}
+
+fn main() {
+    mut value = 7
+    check(mut value)
+}
