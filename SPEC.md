@@ -3411,8 +3411,10 @@ See [docs/reference/random.md](docs/reference/random.md). Cases:
 representation owns its contents and has no lifetime dependency on `raw`.
 `is_match(ref pattern, input)` reports whether a contiguous substring matches;
 `full_match(ref pattern, input)` requires the whole input. Empty matches are
-allowed, including at the end of the input. No UTF-8 validation or decoding is
-performed.
+allowed, including at the end of the input. `find(ref pattern, input)` returns
+`option.Option(regex.Match)`. The `start` and `end` fields are half-open byte
+offsets of the longest match at the earliest start position, independent of
+alternative order. No UTF-8 validation or decoding is performed.
 
 The grammar allows alternatives separated by `|`. Each concatenates literals,
 dot (any byte except LF), byte
@@ -3427,7 +3429,7 @@ Grouping, counted repetition, shorthand classes and captures are
 outside this slice.
 
 For `m` atoms and `n` input bytes, matching visits at most `m` states per input
-byte, taking O((m + 1)(n + 1)) time with 65 fixed boolean states. No backtracking,
+byte, taking O((m + 1)(n + 1)) time with 65 fixed states. Offset queries also retain the earliest start per state. No backtracking,
 recursion, allocation or host effects occur in either compilation or matching.
 See [docs/reference/regex.md](docs/reference/regex.md) for precise byte syntax
 and errors. Cases: `tests/pass/regex.crk`.

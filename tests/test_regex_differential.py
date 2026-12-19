@@ -47,6 +47,22 @@ def literal(data):
     return f'[{len(data)}]u8 {{ ' + ', '.join(map(str, data)) + ' }'
 
 
+def leftmost_longest(oracle, data):
+    # Force each candidate end with a lookahead on the original input. Slicing
+    # would move strict anchors and Python's search prefers earlier branches.
+    candidates = []
+    for end in range(len(data) + 1):
+        suffix = rb'(?=[\s\S]{%d}\Z)' % (len(data) - end)
+        hit = re.search(b'(?:' + oracle.pattern + b')' + suffix, data)
+        if hit:
+            candidates.append((hit.start(), -hit.end()))
+    if not candidates:
+        return 255
+    start, negative_end = min(candidates)
+    assert len(data) < 15
+    return 16 * start - negative_end
+
+
 def fixture():
     corpus = list(cases())
     inputs = corpus[0][2]
@@ -54,13 +70,17 @@ def fixture():
     width = max(map(len, inputs))
     samples = ', '.join(literal(data.ljust(width, b'\0')) for data in inputs)
     lengths = ', '.join(str(len(data)) for data in inputs)
-    lines = ['import "core:regex"',
-             f'fn verify(pattern: ref regex.Pattern, expected: [{count}]u8) {{',
+    lines = ['import "core:regex"', 'import "core:option"',
+             f'fn verify(pattern: ref regex.Pattern, expected: [{count}]u8, offsets: [{count}]u8) {{',
              f'    let samples = [{count}][{width}]u8 {{ {samples} }}',
              f'    let lengths = [{count}]usize {{ {lengths} }}',
              f'    for i in 0..{count} {{',
              '        let sample = samples[i]',
              '        let input = sample[0..lengths[i]]',
+             '        match regex.find(ref pattern, input) {',
+             '            option.Option.None { assert_equal(offsets[i], 255) }',
+             '            option.Option.Some(hit) { assert_equal(hit.start * 16 + hit.end, offsets[i] as usize) }',
+             '        }',
              '        let search = regex.is_match(ref pattern, input)',
              '        let full = regex.full_match(ref pattern, input)',
              '        if search != (expected[i] & 1 != 0) or full != (expected[i] & 2 != 0) {',
@@ -72,7 +92,8 @@ def fixture():
                          for data in inputs)
         lines.append(f'test "pattern {index}: {raw.hex()}" {{')
         lines.append(f'    let pattern = try regex.compile({literal(raw)})')
-        lines.append(f'    verify(ref pattern, {literal(expected)})')
+        offsets = bytes(leftmost_longest(oracle, data) for data in inputs)
+        lines.append(f'    verify(ref pattern, {literal(expected)}, {literal(offsets)})')
         lines.append('}')
     return '\n'.join(lines) + '\n'
 
