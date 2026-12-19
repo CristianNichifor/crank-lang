@@ -10,10 +10,26 @@ from contextlib import contextmanager
 from crank_lang.frontend.frontend import Fault, VOID, _PLAIN_SCALARS
 from crank_lang.frontend.traits import _shape, impl_for, impl_self_type, implied
 from crank_lang.integer_types import INTEGER_RANGES
-from crank_lang.interpreter.runtime import Cell, InlineRef, Ref, view_of
+from crank_lang.interpreter.runtime import Cell, InlineRef, Interpreter, Ref, view_of
+from crank_lang.ir.ir import Lowerer
 
 
-def _target(table, slot):
+class _DispatchVM(Interpreter):
+    """Lower the selected targets, including defaults a static call never used."""
+
+    def __init__(self, table, *others):
+        self.source = table.checker
+        lowerer = Lowerer(self.source)
+        self.targets = {}
+        for layout in (table, *others):
+            if layout.checker is not self.source:
+                raise ValueError("table belongs to another checked program")
+            for slot in layout.slots:
+                self.targets[slot] = lowerer.specialize(slot.function, dict(slot.bindings))
+        super().__init__(lowerer.lower())
+
+
+def _validate_target(table, slot):
     """Check the target against its declaring trait before binding any cells."""
     checker = table.checker
     dispatcher = checker.trait_dispatch.get(slot.method)
@@ -38,12 +54,15 @@ def _target(table, slot):
     params, result, using = expected
     if params[0][1] != slot.requires_mut:
         raise ValueError("receiver mode mismatch")
+    # Inspect the payload only. The lowered method retains every typed
+    # result boundary, including outer successes wrapping inner failures.
+    while result.name == "error":
+        result = result.elem
     if using or (result != VOID and result.name not in _PLAIN_SCALARS):
-        raise ValueError("probe requires a scalar or void result without capabilities")
+        raise ValueError("probe requires a scalar or void payload without capabilities")
     for ty, mutable, readonly, comptime in params[1:]:
         if mutable or readonly or comptime or ty.name not in _PLAIN_SCALARS:
             raise ValueError("probe requires by-value scalar arguments")
-    return fn, fn.attrs["params"][len(bindings):], bindings
 
 
 def _scalar(vm, param, value):
@@ -167,13 +186,16 @@ class _View:
             raise ValueError("expired loan")
         index = self.table.index(owner, method, mutable=self.mutable)
         slot = self.table.slots[index]
-        if vm.checker is not self.table.checker:
+        if vm.source is not self.table.checker:
             raise ValueError("table belongs to another checked program")
-        fn, params, bindings = _target(self.table, slot)
-        receiver, *values = params
+        _validate_target(self.table, slot)
+        if slot not in vm.targets:
+            raise ValueError("slot was not lowered for this interpreter")
+        fn = vm.checker.functions[vm.targets[slot]]
+        receiver, *values = fn.attrs["params"]
         if len(values) != len(args):
             raise ValueError(f"expected {len(values)} arguments, got {len(args)}")
         cells = {receiver.value: self.cell}
         for param, value in zip(values, args):
             cells[param.value] = _scalar(vm, param, value)
-        return vm.invoke(fn, cells, bindings)
+        return vm.invoke(fn, cells)

@@ -7,8 +7,8 @@ import unittest
 
 from crank_lang.frontend._borrowed_dispatch import _Layouts
 from crank_lang.frontend.frontend import Ty, compile_source
-from crank_lang.interpreter.runtime import Interpreter
-from tools.checks.borrowed_dispatch_probe import _Place
+from crank_lang.interpreter.runtime import EnumValue, Result
+from tools.checks.borrowed_dispatch_probe import _DispatchVM, _Place
 from tools.checks.fuzz_differential import execute
 
 
@@ -62,9 +62,9 @@ class BorrowedDispatchTests(unittest.TestCase):
     def setUp(self):
         checker = self.checked(PROGRAM)
         self.layouts = _Layouts(checker)
-        self.vm = Interpreter(checker)
         self.single = self.layouts.table("Counter", Ty("Single"))
         self.double = self.layouts.table("Counter", Ty("Double"))
+        self.vm = _DispatchVM(self.single, self.double)
 
     def test_parent_order_diamond_and_modes(self):
         table = self.single
@@ -77,6 +77,14 @@ class BorrowedDispatchTests(unittest.TestCase):
         self.assertEqual(table.index("Counter", "limit", mutable=True), 4)
         with self.assertRaisesRegex(ValueError, "outside"):
             table.index("Counter", "get", mutable=True)
+
+    def test_only_selected_tables_supply_lowered_targets(self):
+        vm = _DispatchVM(self.single)
+        place = _Place(self.double.concrete, {"value": 7})
+        with place.borrow(self.double, mutable=True) as view:
+            with self.assertRaisesRegex(ValueError, "not lowered"):
+                view.call(vm, "Counter", "step")
+        self.assertEqual(place.cell.get(), {"value": 7})
 
     def test_calls_update_the_original_place_and_defaults(self):
         for table, offsets, result in [(self.single, (1, 2), 8), (self.double, (3, 4), 18)]:
@@ -92,8 +100,8 @@ class BorrowedDispatchTests(unittest.TestCase):
 
     def test_qualified_scalar_calls_and_defaults(self):
         checker = self.checked(ARGUMENTS)
-        vm = Interpreter(checker)
         table = _Layouts(checker).table("Scale", Ty("Item"))
+        vm = _DispatchVM(table)
         place = _Place(table.concrete, {"value": 7})
         self.assertEqual([table.index(parent, "adjust", mutable=False)
                           for parent in ("Left", "Right")], [0, 1])
@@ -110,10 +118,53 @@ class BorrowedDispatchTests(unittest.TestCase):
             self.assertEqual(write.call(vm, "Left", "adjust", 2), 14)
         self.assertEqual(place.cell.get(), {"value": 12})
 
+    def test_typed_failures_and_nested_success_results(self):
+        checker = self.checked("""
+error Input { Negative }
+error Limit { Full }
+error Write { include Limit, include Input }
+fn checked(delta: i32) -> Input!i32 {
+    if delta < 0 { fail Input.Negative }
+    return delta
+}
+trait Writer {
+    fn push(self: mut Self, delta: i32) -> Write!i32
+    fn validate(self: ref Self, delta: i32) -> Write!void { let n = try checked(delta) }
+    fn nested(self: ref Self, delta: i32) -> Write!Input!i32 {
+        return checked(delta)
+    }
+}
+type Item { value: i32 }
+impl Writer for Item {
+    fn push(self: mut Self, delta: i32) -> Write!i32 {
+        let n = try checked(delta)
+        if n > 10 - self.value { fail Write.Full }
+        self.value += n
+        return self.value
+    }
+}
+""")
+        table = _Layouts(checker).table("Writer", Ty("Item"))
+        vm = _DispatchVM(table)
+        place = _Place(table.concrete, {"value": 3})
+        # Propagation remaps Input.Negative (1) into Write.Negative (2).
+        negative = Result(error=EnumValue(2))
+        full = Result(error=EnumValue(1))
+        with place.borrow(table, mutable=False) as read:
+            self.assertEqual(read.call(vm, "Writer", "validate", 0), Result())
+            self.assertEqual(read.call(vm, "Writer", "validate", -1), negative)
+            self.assertEqual(read.call(vm, "Writer", "nested", -1), Result(Result(error=EnumValue(1))))
+            self.assertEqual(read.call(vm, "Writer", "nested", 2), Result(Result(2)))
+        with place.borrow(table, mutable=True) as write:
+            self.assertEqual(write.call(vm, "Writer", "push", -1), negative)
+            self.assertEqual(write.call(vm, "Writer", "push", 8), full)
+            self.assertEqual(write.call(vm, "Writer", "push", 7), Result(10))
+        self.assertEqual(place.cell.get(), {"value": 10})
+
     def test_bad_arguments_are_refused_before_mutation(self):
         checker = self.checked(ARGUMENTS)
-        vm = Interpreter(checker)
         table = _Layouts(checker).table("Scale", Ty("Item"))
+        vm = _DispatchVM(table)
         place = _Place(table.concrete, {"value": 7})
         with place.borrow(table, mutable=True) as write:
             for args, reason in [((1,), "expected 2 arguments"), ((1, True, 2), "expected 2 arguments"),
@@ -126,16 +177,19 @@ class BorrowedDispatchTests(unittest.TestCase):
                     write.call(vm, "Scale", "narrow", value)
             with self.assertRaisesRegex(ValueError, "expected f32"):
                 write.call(vm, "Scale", "rounded", 1)
+            foreign = _Layouts(self.checked(ARGUMENTS)).table("Scale", Ty("Item"))
             with self.assertRaisesRegex(ValueError, "another checked program"):
-                write.call(Interpreter(self.checked(ARGUMENTS)), "Scale", "apply", 1, True)
+                write.call(_DispatchVM(foreign), "Scale", "apply", 1, True)
+            with self.assertRaisesRegex(ValueError, "another checked program"):
+                _DispatchVM(table, foreign)
             self.assertEqual(place.cell.get(), {"value": 7})
         with self.assertRaisesRegex(ValueError, "expired"):
             write.call(vm, "Scale", "apply", 1, True)
 
     def test_slot_target_and_signature_must_match(self):
         checker = self.checked(ARGUMENTS)
-        vm = Interpreter(checker)
         table = _Layouts(checker).table("Scale", Ty("Item"))
+        vm = _DispatchVM(table)
         place = _Place(table.concrete, {"value": 7})
         left, right, *_ = table.slots
         wrong = replace(table, slots=(replace(left, function=right.function),))
@@ -161,8 +215,8 @@ trait Update { fn step(self: mut Self) { } }
 type Item { value: i32 }
 impl Update for Item { fn step(self: mut Self) { self.value += 1 } }
 """)
-        vm = Interpreter(checker)
         table = _Layouts(checker).table("Update", Ty("Item"))
+        vm = _DispatchVM(table)
         place = _Place(table.concrete, {"value": 7})
         slot, = table.slots
         default = checker.trait_dispatch[slot.method]
@@ -177,23 +231,26 @@ impl Update for Item { fn step(self: mut Self) { self.value += 1 } }
     def test_secondary_loans_and_aggregate_values_are_outside_the_probe(self):
         checker = self.checked("""
 type Item { value: i32 }
+error Failed { Empty }
 trait Other {
     fn read(self: ref Self, n: ref i32) -> i32 { return n }
     fn change(self: ref Self, n: mut i32) { n += 1 }
     fn take(self: ref Self, n: Item) -> i32 { return n.value }
     fn consume(self: ref Self, data: Buffer(u8)) {}
     fn produce(self: ref Self) -> Item { return Item { value: 1 } }
+    fn attempt(self: ref Self) -> Failed!Item { return Item { value: 1 } }
 }
 impl Other for Item {}
 """)
         table = _Layouts(checker).table("Other", Ty("Item"))
-        vm = Interpreter(checker)
+        vm = _DispatchVM(table)
         with _Place(table.concrete, {"value": 7}).borrow(table, mutable=False) as read:
             for method in ("read", "change", "take", "consume"):
                 with self.subTest(method=method), self.assertRaisesRegex(ValueError, "by-value scalar"):
                     read.call(vm, "Other", method, 1)
-            with self.assertRaisesRegex(ValueError, "scalar or void"):
-                read.call(vm, "Other", "produce")
+            for method in ("produce", "attempt"):
+                with self.subTest(method=method), self.assertRaisesRegex(ValueError, "scalar or void"):
+                    read.call(vm, "Other", method)
 
     def test_overlap_expiry_and_read_only(self):
         place = _Place(Ty("Single"), {"value": 7})
@@ -228,11 +285,11 @@ type Box { pair: Pair }
 impl Read for Pair { fn get(self: ref Self) -> i32 { return self.first.value + self.second.value } }
 impl Read for Box { fn get(self: ref Self) -> i32 { return Read.get(ref self.pair) } }
 """)
-        vm = Interpreter(checker)
         layouts = _Layouts(checker)
         root = layouts.table("Read", Ty("Box"))
         pair = layouts.table("Read", Ty("Pair"))
         item = layouts.table("Counter", Ty("Single"))
+        vm = _DispatchVM(root, pair, item)
         first, second = ("pair", "first"), ("pair", "second")
         seed = {"value": 7}
         place = _Place(root.concrete, {"pair": {"first": seed, "second": seed}})
@@ -275,7 +332,7 @@ impl Read for Box { fn get(self: ref Self) -> i32 { return Read.get(ref self.pai
             with self.assertRaisesRegex(ValueError, "another checked program"):
                 with place.borrow(foreign.table("Counter", Ty("Double")), mutable=True, path=("second",)):
                     self.fail()
-            vm = Interpreter(checker)
+            vm = _DispatchVM(table)
             with self.assertRaisesRegex(ValueError, "expired"):
                 old.call(vm, "Counter", "step")
             fresh.call(vm, "Counter", "step")
@@ -288,8 +345,8 @@ type Rack { items: [2]Pair, spare: [1]Single }
 fn bump(a: mut Single, b: mut Single) { a.value += 1 b.value += 1 }
 """
         checker = self.checked(source)
-        vm = Interpreter(checker)
         table = _Layouts(checker).table("Counter", Ty("Single"))
+        vm = _DispatchVM(table)
         seed = {"value": 7}
         pair = {"first": seed, "second": seed}
         place = _Place(Ty("Rack"), {"items": [pair, pair], "spare": [seed]})
@@ -443,12 +500,12 @@ impl(comptime T: Type) Read for Box(T) {
         self.assertEqual(dict(table.slots[0].bindings), {"T": Ty("u8")})
         place = _Place(ty, {"value": 2, "count": 9})
         with place.borrow(table, mutable=False) as read:
-            self.assertEqual(read.call(Interpreter(checker), "Read", "get", 2), 11)
+            self.assertEqual(read.call(_DispatchVM(table), "Read", "get", 2), 11)
         slot, = table.slots
         duplicate = replace(slot, bindings=slot.bindings * 2)
         with place.borrow(replace(table, slots=(duplicate,)), mutable=False) as read:
             with self.assertRaisesRegex(ValueError, "signature mismatch"):
-                read.call(Interpreter(checker), "Read", "get", 2)
+                read.call(_DispatchVM(table), "Read", "get", 2)
 
     @unittest.skipUnless(shutil.which("node") and shutil.which("clang"), "Node and Clang required")
     def test_indirect_slots_on_every_backend(self):
