@@ -10,7 +10,7 @@ import struct
 
 from crank_lang.backends.direct_wasm.wasm_binary import VALTYPE, sleb, uleb
 from crank_lang.backends.direct_wasm.wasm_code import (
-    BLOCK, END, IF, LOCAL_GET, LOCAL_SET, LOCAL_TEE, LOOP, Unsupported, decode,
+    BLOCK, ELSE, END, IF, LOCAL_GET, LOCAL_SET, LOCAL_TEE, LOOP, Unsupported, decode,
 )
 from crank_lang.backends.shared.resource_profile import _Reader
 from crank_lang.integer_types import INTEGER_TYPES
@@ -63,29 +63,43 @@ def source_bindings(backend):
     bindings = {}
     for name in backend.functions:
         fn = backend.ir.functions[name]
-        if any(n.kind not in ('bind', 'assign', 'return') for n in fn.children):
-            continue
-        if not any(n.kind == 'bind' and n.attrs['resolved'].name in _SOURCE_TYPES for n in fn.children):
-            continue
-        targets = [n.children[0] for n in fn.children if n.kind == 'assign']
-        if any(n.kind != 'name' or 'binding' not in n.attrs for n in targets):
-            continue
-        # Count assignments by source binding identity, never just spelling.
-        updates = Counter(n.attrs['binding'] for n in targets)
-        found = {}
-        for node in fn.children:
+        found = _scope_bindings(fn.children, backend.dwarf_slots)
+        if found:
+            bindings[name.encode()] = found
+    return bindings
+
+
+def _scope_bindings(statements, allocated):
+    # Match only ordinary statement-level branches. Lowered ranges
+    # and matches can omit or replace the corresponding Wasm if.
+    scopes = [(None, statements)]
+    for node in statements:
+        if node.kind == 'if':
+            if node.attrs.get('range_scope') or node.attrs.get('match_scope'):
+                return {}
+            scopes.extend(((IF, node.attrs['body']), (ELSE, node.attrs['else'] or ())))
+    for arm, body in scopes:
+        if any(n.kind not in ('bind', 'assign', 'return') and not (arm is None and n.kind == 'if')
+               for n in body):
+            return {}
+    targets = [n.children[0] for _, body in scopes for n in body if n.kind == 'assign']
+    if any(n.kind != 'name' or 'binding' not in n.attrs for n in targets):
+        return {}
+    # Count assignments by source binding identity, never just spelling.
+    updates = Counter(n.attrs['binding'] for n in targets)
+    found = {}
+    for arm, body in scopes:
+        for node in body:
             if node.kind == 'return':
                 break
-            if id(node) not in backend.dwarf_slots:
+            if id(node) not in allocated:
                 continue
             ty = node.attrs['resolved'].name
             if (ty in _SOURCE_TYPES and 'binding' in node.attrs
                     and node.value == node.token.text and node.value != '_'):
                 count = updates[node.attrs['binding']] if node.attrs.get('mutable') else 0
-                found[backend.dwarf_slots[id(node)]] = (node.value.encode(), ty, 1 + count)
-        if found:
-            bindings[name.encode()] = found
-    return bindings
+                found[allocated[id(node)]] = (node.value.encode(), ty, 1 + count, arm)
+    return found
 
 
 def _slots(body, arity, names, wasm_locals, bindings):
@@ -108,6 +122,7 @@ def _slots(body, arity, names, wasm_locals, bindings):
     # write's PC. Stop at the outermost enclosing loop in that case.
     pc = reader.pos
     limits, blocks, writes = {}, [], {}
+    arm, arm_ends = None, {}
     try:
         for opcode, index, raw in decode(body[reader.pos:]):
             if wasm_locals and opcode in (LOCAL_GET, LOCAL_SET, LOCAL_TEE) and index >= arity:
@@ -117,12 +132,22 @@ def _slots(body, arity, names, wasm_locals, bindings):
                 if ty in _SLOT_TYPES:
                     machine[index] = ty
             if opcode in (LOCAL_SET, LOCAL_TEE) and index in bindings:
-                # The initializer must dominate later instructions. Reject the
-                # entire location if any write is conditional or inside a loop.
-                low, count = writes.get(index, (pc + len(raw), 0))
-                if blocks or not arity <= index < total:
+                # Every write must be unconditional within the same source
+                # scope. Use the arm PC to distinguish consecutive ifs.
+                expected_arm = bindings[index][3]
+                low, count, scope = writes.get(index, (pc + len(raw), 0, arm))
+                if expected_arm is None:
+                    matches = not blocks
+                else:
+                    matches = len(blocks) == 1 and arm is not None and arm[0] == expected_arm
+                if not matches or not arity <= index < total or scope != arm:
                     low = None
-                writes[index] = low, count + 1
+                writes[index] = low, count + 1, scope
+            if opcode == IF and not blocks:
+                arm = (IF, pc)
+            elif opcode in (ELSE, END) and len(blocks) == 1 and arm:
+                arm_ends[arm] = pc
+                arm = (ELSE, pc) if opcode == ELSE else None
             if opcode in (BLOCK, IF, LOOP):
                 outer = blocks[-1] if blocks else None
                 blocks.append(pc if opcode == LOOP and outer is None else outer)
@@ -135,15 +160,16 @@ def _slots(body, arity, names, wasm_locals, bindings):
     except Unsupported:
         return {}, {}, {}
     variables = {}
-    for index, (low, count) in writes.items():
-        name, ty, expected = bindings[index]
+    for index, (low, count, scope) in writes.items():
+        name, ty, expected, _ = bindings[index]
+        high = arm_ends.get(scope, 0) if scope else pc
         # Missing or additional writes could indicate a rewrite or slot reuse.
         if low is None or count != expected:
             continue
         carrier, encoding = _SOURCE_TYPES[ty]
-        if low < pc and types[bisect_right(bounds, index)] == carrier:
+        if low < high and types[bisect_right(bounds, index)] == carrier:
             source_type = (ty.encode(), encoding, _SLOT_TYPES[carrier][2])
-            variables[index] = (name, source_type, (low, pc))
+            variables[index] = (name, source_type, (low, high))
     # Relative to the body start. None denotes a whole-body location.
     return {i: (name, (reader.pos, limits[i]) if i in limits else None)
             for i, name in slots.items() if limits.get(i, pc) > reader.pos}, machine, variables
@@ -319,6 +345,9 @@ def _debug_info(subprograms):
             0x0b, 0x0b,  # DW_AT_byte_size, DW_FORM_data1
             0, 0,
         ])
+    if any(span[1] < end - start for _, start, end, _, _, variables in subprograms
+           for _, _, span in variables.values()):
+        abbrev += bytes([9, 0x0b, 1, 0x11, 1, 0x12, 1, 0, 0])  # DW_TAG_lexical_block
     abbrev += b'\0'
     locations = bytearray()
     base = subprograms[0][1]
@@ -350,9 +379,21 @@ def _debug_info(subprograms):
                 info += b'\x04' + parameter + b'\0' + uleb(len(location)) + location
             else:
                 info += b'\x05' + parameter + b'\0' + location_list(start, index, span)
+        # A branch ends at its else/end opcode. Siblings have distinct
+        # ends, so they can never acquire each other's locals.
+        scopes = {}
         for index, (variable, ty, span) in sorted(variables.items()):
-            info += b'\x08' + variable + b'\0' + struct.pack('<I', references[ty])
-            info += location_list(start, index, span)
+            scopes.setdefault(span[1], []).append((index, variable, ty, span))
+        for high, entries in scopes.items():
+            nested = high < end - start
+            if nested:
+                low = min(span[0] for _, _, _, span in entries)
+                info += b'\x09' + struct.pack('<II', start + low, start + high)
+            for index, variable, ty, span in entries:
+                info += b'\x08' + variable + b'\0' + struct.pack('<I', references[ty])
+                info += location_list(start, index, span)
+            if nested:
+                info += b'\0'
         for index, ty in sorted(machine.items()):
             # Wasm locals are always initialized and retain their index and
             # storage type across all assignments, even across control flow.

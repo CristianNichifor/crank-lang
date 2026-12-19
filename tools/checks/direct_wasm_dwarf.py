@@ -14,14 +14,15 @@ variables show current storage, including zero initialization and slot reuse.
 Integer slots display unsigned bits because Wasm integer types lack signedness.
 
 Pass --source PATH.crk to recompile a matching debug module and show
-32/64-bit numeric bindings in straight-line function bodies. A mutable local
-becomes visible after initialization and tracks updates in its dedicated
-slot only if all expected stores survive as unconditional writes.
+32/64-bit numeric bindings in straight-line code and first-level if/else arms.
+A mutable local becomes visible after initialization and tracks updates in
+its dedicated slot only if all expected stores survive unconditionally
+within that scope.
 The explicitly provided source supplies the local names and signedness.
 The rebuild must match byte for byte. Source-only changes such as renaming
 a binding can leave the binary unchanged, so use the same revision.
 Memory-backed modules expose only promoted scalar slots. Frame addresses,
-aliases and functions with nested statements omit source locals.
+aliases and functions with loops or deeper nesting omit source locals.
 """
 import argparse
 from pathlib import Path

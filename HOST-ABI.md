@@ -339,7 +339,9 @@ For a debugger, build with
 `./crank build main.crk --target wasm --wasm-backend direct --dwarf -o out`.
 This implies `--line-table` and adds DWARF 4 line and function information
 and locations for scalar locals with a verified slot and live range.
-Reused slots, aliases and values with no reliable location may be omitted.
+For a scalar declared inside a first-level `if` or `else` arm, the location
+starts after the initializer writes its slot and ends at the arm boundary.
+Reused slots, aliases, frame storage and deeper scopes may be omitted.
 Source paths and names are visible in the output. Use
 `llvm-dwarfdump --verify out/module.wasm` to validate the sections.
 The option supports hosted debug core modules, including WASI, and rejects

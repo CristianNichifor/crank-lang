@@ -279,7 +279,7 @@ class DirectWasmDwarfTests(unittest.TestCase):
         # Slot 0 has one initializer, plus one store per source assignment.
         def variables(code, ty='i32', writes=1):
             body = bytes.fromhex('01 01 7f ' + code + ' 0b')
-            return _slots(body, 0, {}, False, {0: (b'value', ty, writes)})[2]
+            return _slots(body, 0, {}, False, {0: (b'value', ty, writes, None)})[2]
 
         write = '41 07 21 00'
         self.assertEqual(variables(write), {0: (b'value', (b'i32', 5, 4), (7, 8))})
@@ -295,7 +295,7 @@ class DirectWasmDwarfTests(unittest.TestCase):
         self.assertEqual(variables(write + ' 41 01 04 40 ' + write + ' 0b', writes=2), {})
         self.assertEqual(variables('03 40 ' + write + ' 0b ' + write, writes=2), {})
 
-    def test_unmodified_mutable_is_visible_but_nested_bindings_are_omitted(self):
+    def test_branch_local_is_visible_but_cross_scope_mutation_is_omitted(self):
         source = self.root / 'main.crk'
         source.write_text("""export extern "C" fn pick(x: u64) -> u64 {
     mut changed = x
@@ -317,8 +317,66 @@ export extern "C" fn branch(x: u64) -> u64 {
         self.assertIn(b'\x08saved\0', info)
         self.assertIn(b'\x07u64\0\x07\x08', info)
         self.assertIn(b'\x08changed\0', info)
-        self.assertNotIn(b'nested', info)
+        self.assertIn(b'\x08nested\0', info)
         self.assertNotIn(b'conditional', info)
+
+    def test_branch_location_requires_all_writes_in_the_same_arm(self):
+        def variables(code, arm=4, writes=1):
+            body = bytes.fromhex('01 01 7f ' + code + ' 0b')
+            return _slots(body, 0, {}, False, {0: (b'value', 'i32', writes, arm)})[2]
+
+        init = '41 07 21 00 01'
+        then = '41 01 04 40 ' + init
+        self.assertEqual(variables(then + ' 0b'), {0: (b'value', (b'i32', 5, 4), (11, 12))})
+        self.assertEqual(variables(then + ' 0b', arm=5), {})
+        self.assertEqual(variables(init), {})
+        self.assertEqual(variables('03 40 ' + init + ' 0b'), {})
+        self.assertEqual(variables(then + ' 05 ' + init + ' 0b', writes=2), {})
+        self.assertEqual(variables(then + ' 0b ' + then + ' 0b', writes=2), {})
+
+    @unittest.skipUnless(DUMP, 'requires llvm-dwarfdump')
+    def test_compiled_lexical_blocks_stop_at_else_and_end(self):
+        source = self.root / 'main.crk'
+        source.write_text("""export extern "C" fn choose(x: i32) -> i32 {
+    if x > 0 {
+        let positive = int.wrapping_add(x, 2)
+        mut raised = int.wrapping_add(positive, x)
+        raised = int.wrapping_add(raised, x)
+        return raised
+    } else {
+        let negative = int.wrapping_sub(x, 1)
+        return negative
+    }
+}
+""")
+        build(checked(source), self.root / 'out', trap_reports=True, line_table=True)
+        plain = self.original.read_bytes()
+        build(checked(source), self.root / 'out', trap_reports=True, line_table=True, dwarf=True)
+        binary = self.original.read_bytes()
+        self.assertTrue(binary.startswith(plain))
+        self.assertEqual(binary, append_debug_line(plain, source=source))
+        subprocess.run([DUMP, '--verify', self.original], capture_output=True, check=True, timeout=20)
+        info = subprocess.run([DUMP, '--debug-info', self.original], capture_output=True,
+                              text=True, check=True, timeout=20).stdout
+        code = dict(sections(binary))[10]
+        arms = info.split('DW_TAG_lexical_block')[1:]
+        self.assertEqual(len(arms), 2)
+        previous = 0
+        for arm, names, boundary in zip(arms, [('positive', 'raised'), ('negative',)], [0x05, 0x0b]):
+            low = int(re.search(r'DW_AT_low_pc\s+\((0x[0-9a-f]+)\)', arm)[1], 16)
+            high = int(re.search(r'DW_AT_high_pc\s+\((0x[0-9a-f]+)\)', arm)[1], 16)
+            self.assertTrue(previous < low < high)
+            self.assertEqual(code[high], boundary)
+            variables = arm.split('DW_TAG_variable')[1:]
+            self.assertEqual(len(variables), len(names))
+            for variable, name in zip(variables, names):
+                self.assertIn(f'"{name}"', variable)
+                match = re.search(r'\[(0x[0-9a-f]+), (0x[0-9a-f]+)\): DW_OP_WASM_location 0x0 (0x[0-9a-f]+)', variable)
+                start, stop, index = (int(value, 16) for value in match.groups())
+                self.assertTrue(low <= start < high)
+                self.assertEqual(stop, high)
+                self.assertEqual(code[start - 2:start], bytes([0x22, index]))
+            previous = high
 
     def memory_probe(self):
         source = self.root / 'main.crk'
