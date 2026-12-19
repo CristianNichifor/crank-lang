@@ -8,9 +8,9 @@ buffers and dereferences remain outside the probe.
 from contextlib import contextmanager
 
 from crank_lang.frontend._borrowed_dispatch import _Layouts
-from crank_lang.frontend.frontend import Fault, VOID, _PLAIN_SCALARS
+from crank_lang.frontend.frontend import Fault, Ty, VOID, _PLAIN_SCALARS
 from crank_lang.frontend.traits import _shape, impl_for, impl_self_type, implied
-from crank_lang.integer_types import INTEGER_RANGES
+from crank_lang.integer_types import INTEGER_RANGES, INTEGER_TYPES
 from crank_lang.interpreter.runtime import Cell, InlineRef, Interpreter, Ref, view_of
 from crank_lang.ir.ir import Lowerer
 
@@ -66,6 +66,53 @@ def _validate_target(table, slot):
             raise ValueError("probe requires by-value scalar arguments")
 
 
+def _fallible_adapter(layout, index, field, params, arguments, call):
+    """Carry the error code above a 32-bit payload or the updated receiver.
+
+    Function values require scalar returns. A typed caller decodes the word,
+    writing back mutable state even when the implementation failed.
+    """
+    slot = layout.slots[index]
+    result = layout.checker.trait_dispatch[slot.method].attrs["return"]
+    state = field.attrs["type"]
+    if slot.requires_mut and result.elem != VOID:
+        raise ValueError("mutable error unions need room for both state and payload")
+    low = state if slot.requires_mut else result.elem
+    integer = INTEGER_TYPES.get(low.name)
+    if low != VOID and (integer is None or integer.bits > 32):
+        raise ValueError("error unions require a void or at most 32-bit integer payload or state")
+    variants = layout.checker.records[result.size.name].children
+
+    def bits(value):
+        if low == VOID:
+            return "0"
+        if integer.signed:
+            return f"int.truncate(u32, {value} as i32) as u64"
+        return f"{value} as u64"
+
+    bind = "" if result.elem == VOID else "let answer = "
+    body = [f"    {bind}{call} catch |err| {{", "        match err {"]
+    state_bits = bits(f"item.{field.value}") if slot.requires_mut else "0"
+    mode = "mut" if slot.requires_mut else "ref"
+    signature = ", ".join(["table: ref Dispatch", f"x: {mode} {state}", *params[1:]])
+    actuals = ", ".join(["x", *arguments[1:]])
+    decoder = [f"fn dispatch{index}({signature}) -> {result} {{",
+               f"    let invoke = table.slot{index}", f"    let word = invoke({actuals})"]
+    if slot.requires_mut:
+        decoder.append(f"    x = int.truncate({state}, word)")
+    decoder.append("    let code = word >> 32")
+    for code, variant in enumerate(variants, 1):
+        name = f"{result.size}.{variant.value}"
+        body.append(f"            {name} {{ return ({code} as u64 << 32) | {state_bits} }}")
+        decoder.append(f"    if code == {code} {{ fail {name} }}")
+    body.extend(["        }", "    }", "    return " + (state_bits if slot.requires_mut else bits("answer"))])
+    decoder.append("    assert(code == 0)")
+    if result.elem != VOID:
+        decoder.append(f"    return int.truncate({result.elem}, word)")
+    decoder.append("}")
+    return body, decoder
+
+
 def _scalar_adapters(table, *others):
     """Emit Crank function tables for concrete records with one scalar field.
 
@@ -77,7 +124,7 @@ def _scalar_adapters(table, *others):
     layouts = _Layouts(checker)
     if not table.slots:
         raise ValueError("adapter needs at least one method")
-    fields, functions, emitted = [], [], set()
+    fields, functions, decoders, emitted = [], [], [], set()
     for layout in (table, *others):
         if layout.checker is not checker or layout.trait != table.trait:
             raise ValueError("expected one checked trait")
@@ -97,13 +144,15 @@ def _scalar_adapters(table, *others):
         for i, slot in enumerate(layout.slots):
             _validate_target(layout, slot)
             method = checker.trait_dispatch[slot.method]
-            result = method.attrs["return"]
-            if result.name == "error":
-                raise ValueError("function values cannot return error unions")
-            if slot.requires_mut and result != VOID:
-                raise ValueError("cannot return both state and a result")
-            if slot.requires_mut:
+            declared = method.attrs["return"]
+            if declared.name == "error":
+                result = Ty("u64")
+            elif slot.requires_mut:
+                if declared != VOID:
+                    raise ValueError("cannot return both state and a result")
                 result = state
+            else:
+                result = declared
             args = [p.attrs["type"] for p in method.attrs["params"][2:]]
             signature = ", ".join(map(str, [state, *args]))
             suffix = "" if result == VOID else f" -> {result}"
@@ -123,13 +172,18 @@ def _scalar_adapters(table, *others):
             call = f"{'.'.join(slot.method)}({', '.join(arguments)})"
             functions.append(f"fn {name}({', '.join(params)}){suffix} {{")
             functions.append(f"    {binding} item = {ty} {{ {field.value}: x }}")
-            if slot.requires_mut:
+            if declared.name == "error":
+                body, decoder = _fallible_adapter(layout, i, field, params, arguments, call)
+                functions.extend(body)
+                if layout is table:
+                    decoders.extend(decoder)
+            elif slot.requires_mut:
                 functions.extend([f"    {call}", f"    return item.{field.value}"])
             else:
                 functions.append(f"    {call}" if result == VOID else f"    return {call}")
             functions.append("}")
         functions.append(f"fn make{ty}() -> Dispatch {{ return Dispatch {{ {', '.join(entries)} }} }}")
-    return f"type Dispatch {{ {', '.join(fields)} }}\n" + "\n".join(functions) + "\n"
+    return f"type Dispatch {{ {', '.join(fields)} }}\n" + "\n".join(functions + decoders) + "\n"
 
 
 def _scalar(vm, param, value):

@@ -148,7 +148,7 @@ impl Writer for Item {
 """)
         table = _Layouts(checker).table("Writer", Ty("Item"))
         vm = _DispatchVM(table)
-        with self.assertRaisesRegex(ValueError, "error unions"):
+        with self.assertRaisesRegex(ValueError, "both state and payload"):
             _scalar_adapters(table)
         place = _Place(table.concrete, {"value": 3})
         # Propagation remaps Input.Negative (1) into Write.Negative (2).
@@ -164,6 +164,80 @@ impl Writer for Item {
             self.assertEqual(write.call(vm, "Writer", "push", 8), full)
             self.assertEqual(write.call(vm, "Writer", "push", 7), Result(10))
         self.assertEqual(place.cell.get(), {"value": 10})
+
+    @unittest.skipUnless(shutil.which("node") and shutil.which("clang"), "Node and Clang required")
+    def test_typed_indirect_results_and_mutation_on_failure(self):
+        source = """
+error Input { Negative }
+error Limit { Full }
+error Write { include Limit, include Input }
+fn checked(delta: i32) -> Input!i32 {
+    if delta < 0 { fail Input.Negative }
+    return delta
+}
+trait Writer {
+    fn push(self: mut Self, delta: i32) -> Write!void
+    fn read(self: ref Self, offset: i32) -> Write!i32
+    fn high(self: ref Self, n: u32) -> Write!u32 { return n }
+    fn validate(self: ref Self, delta: i32) -> Write!void { let n = try checked(delta) }
+}
+type Item { value: i32 }
+impl Writer for Item {
+    fn push(self: mut Self, delta: i32) -> Write!void {
+        self.value += 1
+        let n = try checked(delta)
+        if n > 10 { fail Write.Full }
+        self.value += n
+    }
+    fn read(self: ref Self, offset: i32) -> Write!i32 {
+        return self.value + try checked(offset)
+    }
+}
+"""
+        checker = self.checked(source)
+        table = _Layouts(checker).table("Writer", Ty("Item"))
+        vm = _DispatchVM(table)
+        place = _Place(table.concrete, {"value": -20})
+        expected = []
+
+        def observe(result):
+            if result.error is not None:
+                expected.append(vm.format(result.error, Ty("Write")))
+            elif result.value is not None:
+                expected.append(str(result.value))
+
+        with place.borrow(table, mutable=True) as view:
+            for delta in (-1, 11, 2):
+                observe(view.call(vm, "Writer", "push", delta))
+                expected.append(str(place.cell.get()["value"]))
+                observe(view.call(vm, "Writer", "read", delta))
+            for delta in (-1, 1):
+                observe(view.call(vm, "Writer", "validate", delta))
+            observe(view.call(vm, "Writer", "high", 4294967295))
+        output = ("\n".join(expected) + " 0\n").encode()
+        source += _scalar_adapters(table) + f"""
+fn run(table: ref Dispatch, x: mut i32, delta: i32) {{
+    dispatch{table.index("Writer", "push", mutable=True)}(ref table, mut x, delta) catch |err| {{ print(error_name(err)) }}
+    print(x)
+    let n = dispatch{table.index("Writer", "read", mutable=False)}(ref table, ref x, delta) catch |err| {{
+        print(error_name(err))
+        return
+    }}
+    print(n)
+}}
+fn main() {{
+    let table = makeItem()
+    mut x: i32 = -20
+    run(ref table, mut x, -1)
+    run(ref table, mut x, 11)
+    run(ref table, mut x, 2)
+    dispatch{table.index("Writer", "validate", mutable=False)}(ref table, ref x, -1) catch |err| {{ print(error_name(err)) }}
+    dispatch{table.index("Writer", "validate", mutable=False)}(ref table, ref x, 1) catch |err| {{ print(error_name(err)) }}
+    let high = dispatch{table.index("Writer", "high", mutable=False)}(ref table, ref x, 4294967295) catch 0
+    print(high, live_allocations())
+}}
+"""
+        self.assert_dispatch_output(source, output, 9)
 
     def test_bad_arguments_are_refused_before_mutation(self):
         checker = self.checked(ARGUMENTS)
@@ -563,6 +637,15 @@ impl Update for Item {
 """)
         with self.assertRaisesRegex(ValueError, "both state and a result"):
             _scalar_adapters(_Layouts(checker).table("Update", Ty("Item")))
+        for payload in ("u64", "Failed!i32"):
+            checker = self.checked(f"""
+error Failed {{ Empty }}
+trait Read {{ fn get(self: ref Self) -> Failed!{payload} }}
+type Item {{ value: i32 }}
+impl Read for Item {{ fn get(self: ref Self) -> Failed!{payload} {{ fail Failed.Empty }} }}
+""")
+            with self.subTest(payload=payload), self.assertRaisesRegex(ValueError, "32-bit integer"):
+                _scalar_adapters(_Layouts(checker).table("Read", Ty("Item")))
 
     @unittest.skipUnless(shutil.which("node") and shutil.which("clang"), "Node and Clang required")
     def test_mixed_indirect_signatures_match_dispatch_vm(self):
@@ -609,6 +692,9 @@ fn main() {{
     print(live_allocations())
 }}
 """
+        self.assert_dispatch_output(source, output, 2 * len(first.slots))
+
+    def assert_dispatch_output(self, source, output, calls):
         with tempfile.TemporaryDirectory() as directory:
             results = execute(source, directory)
             profile = run_main((Path(directory) / "direct/module.wasm").read_bytes())
@@ -618,6 +704,6 @@ fn main() {{
                 self.assertEqual(result, {"status": "exit:0", "output": output})
         self.assertEqual(profile["stdout"], output)
         # The profiler records direct calls by callee. The remaining calls
-        # are call_indirect, one for each slot on each receiver.
+        # are the executed call_indirect instructions.
         indirect = sum(f["classes"]["call"] - sum(f["callees"].values()) for f in profile["functions"].values())
-        self.assertEqual(indirect, 2 * len(first.slots))
+        self.assertEqual(indirect, calls)
