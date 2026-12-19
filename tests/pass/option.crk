@@ -43,3 +43,33 @@ fn probe() -> i32 {
 }
 fn main() { print(probe()) }
 test "option lookups and owned payloads" { assert_equal(probe(), 9) }
+
+test "optional operations evaluate only the chosen branch" {
+    mut calls = 0
+    let some = option.Option(i32).Some(7)
+    let none = option.Option(i32).None
+    assert_equal(option.unwrap_or_else(some, fn [mut calls]() { calls += 1 return 99 }), 7)
+    assert_equal(calls, 0)
+    assert_equal(option.unwrap_or_else(none, fn [mut calls]() { calls += 1 return 99 }), 99)
+    let doubled = option.map(i32, u64, some, fn [mut calls](x) { calls += 1 return (x * 2) as u64 })
+    let absent = option.map(i32, u64, none, fn [mut calls](x) { calls += 1 return x as u64 })
+    assert_equal(option.unwrap_or(doubled, 0), 14)
+    assert(option.is_some(absent) == false)
+    let hit = option.and_then(i32, i32, some, fn [mut calls](x) { calls += 1 return option.Option.Some(x + 1) })
+    let miss = option.and_then(i32, i32, none, fn [mut calls](x) { calls += 1 return option.Option.Some(x) })
+    assert_equal(option.unwrap_or(hit, 0), 8)
+    assert(option.is_some(miss) == false)
+    assert_equal(calls, 3)
+}
+
+fn consume_payload() -> map.Error!usize {
+    mut heap = system_allocator()
+    let bytes = option.Option(Buffer(u8)).Some(try buffer(u8, mut heap, 5))
+    let size = option.map(Buffer(u8), usize, move bytes, fn (items) { return items.len })
+    return option.unwrap_or(size, 0)
+}
+
+test "map moves an owning payload once" {
+    assert_equal(consume_payload() catch 0, 5)
+    assert_equal(live_allocations(), 0)
+}
