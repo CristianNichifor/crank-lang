@@ -591,3 +591,48 @@ test('two compiled Crank jobs borrow disjoint outputs across fallback and cancel
         if (mode === 'refused') assert.equal(run.started, 0);
     }
 });
+
+test('compiler-emitted spawn frames join on a worker and on startup refusal', async () => {
+    const plain = new WebAssembly.Module(readFileSync(new URL('spawn-scalar.wasm', output)));
+    const module = new WebAssembly.Module(readFileSync(new URL('spawn-threaded.wasm', output)));
+    assert.deepEqual(WebAssembly.Module.imports(plain), []);
+    const scalarGuest = new WebAssembly.Instance(plain).exports;
+    assert.equal(scalarGuest.uni_run(), 0);
+    for (const refuse of [true, false]) {
+        const memory = sharedMemory();
+        const join = new Int32Array(memory.buffer, stateAddress, 1);
+        let worker, workerId, report, submissions = 0;
+        const guest = new WebAssembly.Instance(module, {env: {
+            memory,
+            start_worker(selector, frame) {
+                ++submissions;
+                assert.equal(selector, 1);
+                assert.equal(Atomics.load(join, 0), frame);
+                assert(frame >= guest.__stack_pointer.value && frame < top);
+                if (refuse) return -1;
+                worker = startPeer(memory, 'spawn-group', frame, module);
+                workerId = worker.threadId;
+                report = once(worker, 'message', {signal: AbortSignal.timeout(10000)});
+                return worker.threadId;
+            },
+        }}).exports;
+        const top = guest.__stack_pointer.value;
+        try {
+            // The Crank program checks both joined results, the contents of
+            // both mutable slices and the untouched ends of the backing array.
+            assert.equal(guest.uni_run(), 0);
+            assert.equal(submissions, 1);
+            assert.equal(guest.__stack_pointer.value, top);
+            assert.equal(Atomics.load(join, 0), 2);
+            if (!refuse) {
+                const [reply] = await report;
+                assert.equal(reply.threadId, workerId);
+                assert.equal(reply.completed, 1);
+                assert.equal(reply.duplicate, 0);
+                assert.equal(reply.stack, workerStackTop);
+            }
+        } finally {
+            await worker?.terminate();
+        }
+    }
+});

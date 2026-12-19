@@ -15,7 +15,7 @@ The Linux x64 and arm64 Wasmtime jobs also run these Node checks and
 archive their outputs with the correctness evidence. Live Chromium and
 legacy WASI runs require separate executables and remain local checks.
 
-The nineteen Node handshake tests cover the following cases.
+The twenty Node handshake tests cover the following cases.
 
 - A positive start result creates a real Node worker. Both instances use the
   same imported shared memory. Each performs 1,000 atomic additions and the
@@ -30,6 +30,10 @@ The nineteen Node handshake tests cover the following cases.
 - Two separately compiled Crank jobs update disjoint borrowed slices.
   A scalar oracle checks every word and surrounding guards during fallback,
   cancellation before entry, partial completion and reuse.
+- A generated Crank task group captures disjoint slices on the caller's
+  stack. A Node peer runs the second compiler-generated thunk and publishes
+  its result. A duplicate claim fails. The same program passes on startup
+  refusal and with an ordinary scalar Wasm build.
 - A worker exits cleanly after publishing completion but before sending its
   report. The host rejects the operation after teardown, preserves both
   participants' effects exactly once and allows a new generation to run.
@@ -124,6 +128,34 @@ threaded Crank scheduler and a shared allocator remain open.
 
 ```sh
 ./crank test tools/checks/wasm_thread_probe/buffer_pair.crk --backend all
+```
+
+### Generated task group
+
+[spawn_pair.crk](spawn_pair.crk) calls `task.parallel(host)` and joins two
+spawns. The runner compiles the same hosted C output twice. The scalar build
+keeps the usual Wasm runtime. In the threaded build, the probe includes
+[spawn_group.h](spawn_group.h) after the runtime to select the compiler's
+existing task frames and provide a private two-task implementation of
+`uni_task_group`. The compiler emits the capture, task thunks and join code.
+The probe checks for both thunks in generated C and indirect dispatch in
+the threaded Wasm disassembly.
+
+The first task runs on the caller. The host passes the second task's
+stack-frame address to the peer. An atomic word at offset 65,536 publishes
+the address, records the winning claim and signals completion after the
+last frame access. The caller waits before reading results or reclaiming
+the stack. A refusal lets the caller claim the peer task. The Crank program
+checks the joined sum, both slice updates and the guard elements.
+
+This bridge allows one submission per fresh memory. A failed join traps
+and the host discards the memory after teardown. The fixture has no
+allocation, guest cancellation, nested submission or host effects in the
+task bodies. It exercises compiler lowering with a dedicated test runtime.
+Production Wasm builds remain sequential.
+
+```sh
+./crank test tools/checks/wasm_thread_probe/spawn_pair.crk --backend all
 ```
 
 ## Node peer stacks and shutdown

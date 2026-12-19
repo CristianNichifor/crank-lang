@@ -33,6 +33,39 @@ def emit_job(name):
     return str(path)
 
 
+def build_spawn_pair(common, shared):
+    from crank_lang.backends.c.backend import CBackend
+    from crank_lang.frontend.modules import compile_path
+
+    class ProbeBackend(CBackend):
+        def runtime_text(self, name):
+            text = super().runtime_text(name)
+            if name == 'c_runtime.h':
+                text += '\n#include "spawn_group.h"\n'
+            return text
+
+    _, checker, diagnostics, _ = compile_path(HERE / 'spawn_pair.crk')
+    if diagnostics:
+        raise RuntimeError(diagnostics)
+    source, _ = ProbeBackend(checker).generate()
+    if source.count('static void uni_task_run_') != 2 or 'uni_task_group(u_task_group_' not in source:
+        raise ValueError('Expected two compiler-emitted task thunks and a group submission')
+    path = OUTPUT / 'spawn_pair.c'
+    path.write_text(source, encoding='utf-8')
+    # Match the hosted backend's warning options for unused runtime functions
+    # and the executor local that only the threaded branch consumes.
+    for mode, flags in [('scalar', ['-Wl,--export-memory']), ('threaded', ['-DPROBE_TASKS', *shared])]:
+        binary = OUTPUT / f'spawn-{mode}.wasm'
+        run('clang', *common, '-Wl,--max-memory=262144', '-Wl,--export=uni_run',
+            '-Wno-unused-variable', '-Wno-unused-function', '-I', str(HERE), *flags, str(path), '-o', str(binary))
+        text = run('llvm-objdump', '-d', str(binary))
+        binary.with_suffix('.disassembly.txt').write_text(text)
+        if mode == 'threaded' and 'call_indirect' not in text:
+            raise ValueError('Missing task thunk invocation')
+        if ('atomic.' in text) != (mode == 'threaded'):
+            raise ValueError(f'Unexpected atomic instruction selection in {binary}')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--wasmtime', help='also run the legacy WASI threads guest with this CLI')
@@ -47,6 +80,7 @@ def main():
               '-Wl,-z,stack-size=16384', '-Wl,--export=__stack_pointer']
     atomics = ['-matomics', '-mbulk-memory']
     shared = [*atomics, '-Wl,--shared-memory', '-Wl,--import-memory']
+    build_spawn_pair(common, shared)
     contribution = emit_job('contribution')
     left, right = emit_job('left_job'), emit_job('right_job')
 
