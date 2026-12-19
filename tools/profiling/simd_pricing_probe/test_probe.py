@@ -47,7 +47,9 @@ class PricingProbeTests(unittest.TestCase):
         self.assertEqual(off['static_occurrences'], 0)
         on = probe.direct_inventory(vector, True, prices)
         self.assertIn('Unpriced SIMD instruction', on['enforcement'])
-        self.assertEqual(on['candidate_simd_static_cost'], 32)
+        # Per shape: two array inputs and one array output (load/store
+        # each), plus two loads, one add and a store for wrapping_add.
+        self.assertEqual(on['candidate_simd_static_cost'], 8 * 10)
         self.assertEqual(on['distinct_opcodes'], 6)
         log = probe.run('node', str(probe.HERE / 'direct-smoke.mjs'), str(scalar), str(vector))
         self.assertEqual(log.count('8 integer shapes passed'), 2)

@@ -38,6 +38,20 @@ fn main() {}
             _, blocks, _ = profile.instrument(binary)
         self.assertTrue(blocks)
 
+    def test_integer_opt_in_keeps_float_operations_scalar(self):
+        for lane, count in (("f32", 4), ("f64", 2)):
+            with self.subTest(lane=lane):
+                source = f'''import "base:simd"
+export extern "C" fn lane(x: {lane}) -> {lane} {{
+    let a = simd.splat({lane}, {count}, x)
+    let b = simd.replace(a, 1, 0.0)
+    if a == b {{ return x }}
+    return simd.extract(simd.from_array(simd.to_array(b)), 0)
+}}
+fn main() {{}}
+'''
+                self.assertEqual(self.generate(source), self.generate(source, experimental_v128=True))
+
     def test_unused_simd_import_keeps_the_scalar_module_identical(self):
         scalar = '''export extern "C" fn add(a: u32, b: u32) -> u32 {
     return int.wrapping_add(a, b)
