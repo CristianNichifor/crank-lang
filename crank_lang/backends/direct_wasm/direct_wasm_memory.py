@@ -995,6 +995,12 @@ class MemoryEmitter(FunctionEmitter):
         size = align(max(self.frame_size, 1), ALIGNMENT) + self.frame_alignment - ALIGNMENT
         if size >= 1 << 32:
             self.backend.fail(self.fn, "aligned function frame exceeds wasm32 address space")
+        if self.backend.worker_stacks is not None:
+            if self.frame_alignment > ALIGNMENT:
+                self.backend.fail(self.fn, "over-aligned worker frame")
+            # The normal epilogue restores the same instance-local pointer.
+            frame = self.frame if self.frame_used else None
+            return self.backend.worker_stacks.enter(size, self.saved_sp, frame=frame) + self.setup + body
         prologue = global_get(self.backend.stack_global) + local_tee(self.saved_sp)
         # Release reports R011 too, but names no source (SPEC.md, "Trap reports").
         overflow = self.backend.trap(self.fn if self.backend.trap_reports else None, "R011", "Stack overflow")

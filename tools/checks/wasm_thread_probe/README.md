@@ -437,6 +437,30 @@ A checked overflow on either participant leaves exactly one contribution
 from that job. The host stops the worker and discards both instances and
 their memory after failure, with no replay.
 
+### Compiled recursive frames
+
+`run.py` also builds [framed.crk](framed.crk) twice. The ordinary module
+supplies a sequential reference. In the shared module every compiled
+function that takes a frame checks the bottom of its claimed page before
+lowering the instance's stack pointer. The module exports only
+`claim_stack` and the ticketed `entry`. An ordinary C export wrapper would
+reset the worker's pointer to the top of page zero.
+
+The recursive helper keeps three 64-word arrays live. Every 31st index
+propagates a typed error through the frames and recovers at the caller.
+After both replies the test checks the arrays in each page and compares
+the sum with the ordinary export and an independent formula. Special
+inputs exercise stack exhaustion, out-of-bounds indexing and checked
+multiplication on either participant after the first addition. The guard
+area stays intact, and a trapped ticket prevents another submission.
+
+The private path accepts a single trusted freestanding `u32` to `u32`
+job. It rejects active data, allocation, host effects, extra entry points
+and frames requiring alignment above 16 bytes or more than one stack.
+Only the structural decoder recognizes the probe's six atomic encodings
+for call renumbering and branch hints. The scalar optimizers and instruction
+profiler still decline them.
+
 ## Remaining W1–W3 work
 
 - Specify the production entry selector, import return semantics, and stack
@@ -455,6 +479,6 @@ their memory after failure, with no replay.
 - Decide which hosts can support production worker startup given the
   legacy WASI interface's limited availability.
 - W2 still needs browser verification in hosted CI and validation on other engines.
-- W3 still needs general Direct Wasm task and atomic lowering, worker
-  frames for functions that use linear memory, and a synchronized allocator.
+- W3 still needs general Direct Wasm task and atomic lowering, shared
+  static storage, over-aligned frames and a synchronized allocator.
   The private pair has no public runner and leaves ordinary builds unchanged.

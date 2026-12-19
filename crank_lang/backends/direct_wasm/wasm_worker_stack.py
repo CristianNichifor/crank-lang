@@ -58,7 +58,7 @@ class WorkerStacks:
         code += local_get(1) + _i32(STACK_TOP) + OP['i32.add'] + global_set(self.pointer)
         module.define_function(claim, ('i32',), code + _i32(1))
 
-    def enter(self, size, saved):
+    def enter(self, size, saved, *, frame=None):
         """Save the incoming pointer in an i32 local and reserve an aligned frame."""
         size = max(align(size), align(1))
         if size > STACK_TOP - STACK_BOTTOM:
@@ -68,7 +68,8 @@ class WorkerStacks:
         return (global_get(self.pointer) + local_tee(saved)
                 + global_get(self.bottom) + _i32(size) + OP['i32.add'] + OP['i32.lt_u']
                 + OP['if'] + BLOCK_VOID + OP['unreachable'] + OP['end']
-                + local_get(saved) + _i32(size) + OP['i32.sub'] + global_set(self.pointer))
+                + local_get(saved) + _i32(size) + OP['i32.sub']
+                + (local_tee(frame) if frame is not None else b'') + global_set(self.pointer))
 
     def leave(self, saved):
         """Restore the saved pointer on normal return."""

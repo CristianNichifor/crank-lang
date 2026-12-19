@@ -150,6 +150,10 @@ class DirectWasmBackend:
     dwarf_slots = None
     # A hosted release module with a stack: trap_report tells an exhausted stack and nothing else.
     stack_report = False
+    # Only the private W3 probe installs a shared memory and its stack
+    # globals during validation. Its ticketed entry replaces C wrappers,
+    # whose fixed stack reset would put every instance on page zero.
+    worker_stacks = None
     def __init__(self, checker, *, profile="hosted", wasm_memory_pages=None, memory_limit=None, fuse_try_push=True,
                  inline_numeric=True, elide_frames=True, inline_calls=True, _owned_lowering=False,
                  borrowed_dispatch=None, wasi=False, whole=False, experimental_v128=False, experimental_float_v128=False):
@@ -624,7 +628,8 @@ class DirectWasmBackend:
             # Static data ends at pool_end, above the stack below STACK_TOP.
             self.wasm_memory_pages = memory_limit_pages(self.memory_limit, static_pages(align(self.pool_end)))
         # WASI preview 1 hosts read and write through the exported "memory".
-        if self.memory or self.wasm_memory_pages is not None or self.wasi or self.trap_reports:
+        if self.worker_stacks is None and (
+                self.memory or self.wasm_memory_pages is not None or self.wasi or self.trap_reports):
             pages = max(MEMORY_PAGES, (self.pool_end + WASM_PAGE_BYTES - 1) // WASM_PAGE_BYTES)
             maximum = None if self.needs_allocator and not self.region_only else pages
             if self.ir.exports and not self.region_only:
@@ -640,7 +645,8 @@ class DirectWasmBackend:
         if self.trap_reports or self.stack_report:
             self.declare_trap_report()
         if self.memory:
-            self.stack_global = self.module.declare_global("i32", STACK_TOP)
+            self.stack_global = (self.module.declare_global("i32", STACK_TOP) if self.worker_stacks is None
+                                 else self.worker_stacks.pointer)
             from crank_lang.backends.direct_wasm.wasm_abi import internal_result
             reserved = set(self.ir.exports.values()) | {fn.value for fn in self.ir.tests} | {"main"}
             # Table targets retain the ordinary caller-provided result address.
@@ -726,7 +732,7 @@ class DirectWasmBackend:
                 self.module.define_function(index, locals_, code, lines=lines)
             else:
                 self.module.define_function(index, locals_, code)
-        if self.ir.exports:
+        if self.ir.exports and self.worker_stacks is None:
             from crank_lang.backends.direct_wasm.wasm_c_exports import define_c_exports
             define_c_exports(self)
         for i, fn in enumerate(self.ir.tests):

@@ -62,6 +62,9 @@ def main():
     from tools.checks.wasm_thread_probe.direct import build as build_direct
     from tools.checks.wasm_thread_probe.program import build
     build_direct(OUTPUT)
+    framed = OUTPUT / 'framed'
+    framed.mkdir(exist_ok=True)
+    build_direct(framed, HERE / 'framed.crk', framed=True)
     build(HERE / 'spawn_pair.crk', OUTPUT)
     triple = OUTPUT / 'triple'
     triple.mkdir(exist_ok=True)
@@ -106,8 +109,9 @@ def main():
         maximum = 393216 if name == 'growable' else 262144
         run('clang', *common, f'-Wl,--max-memory={maximum}', *flags, str(HERE / 'probe.c'), '-o', str(path))
         check_instructions(path, '-DTHREADED' in flags)
-    check_instructions(OUTPUT / 'direct-scalar.wasm', False)
-    check_instructions(OUTPUT / 'direct-threaded.wasm', True, extra=('memory.init',))
+    for directory in (OUTPUT, framed):
+        check_instructions(directory / 'direct-scalar.wasm', False)
+        check_instructions(directory / 'direct-threaded.wasm', True, extra=('memory.init',))
     if args.wasmtime:
         path = OUTPUT / 'wasi.wasm'
         run('clang', *common, '-Wl,--max-memory=262144', *shared, str(HERE / 'wasi.c'), '-o', str(path))
@@ -117,6 +121,7 @@ def main():
     receipt = run('node', str(HERE / 'host.test.mjs'))
     receipt += run('node', str(HERE / 'browser.test.mjs'))
     receipt += run('node', str(HERE / 'direct.test.mjs'), str(OUTPUT))
+    receipt += run('node', str(HERE / 'direct.test.mjs'), str(framed), 'framed')
     (OUTPUT / 'tests.log').write_text(receipt)
     print(receipt, end='')
 

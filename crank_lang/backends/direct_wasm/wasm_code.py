@@ -52,15 +52,15 @@ def decode(code):
 
 
 def decode_structure(code):
-    """Walk calls and source locations even in bodies containing Direct SIMD.
+    """Walk calls and source locations across Direct SIMD and worker atomics.
 
     Scalar optimizers continue to use decode() and decline such bodies. Never
-    put vector instructions in their cache or infer scalar stack effects.
+    cache these instructions or infer scalar stack effects for them.
     """
     try:
         return decode(code)
     except Unsupported:
-        return _decode(bytes(code), vectors=True)
+        return _decode(bytes(code), structural=True)
 
 
 # Only the subset emitted by direct_wasm_memory. The lane immediate is one
@@ -94,7 +94,7 @@ def _vector(code, position):
     return 0xfd00 | sub, position
 
 
-def _decode(code, vectors=False):
+def _decode(code, structural=False):
     """Return [opcode, immediate, raw bytes] per instruction.
 
     Prefixed opcodes are reported as (prefix << 8) | subopcode. The immediate is
@@ -141,8 +141,16 @@ def _decode(code, vectors=False):
             elif op == 0x1c:
                 count, position = _leb(code, position)
                 position += count
-            elif op == 0xfd and vectors:
+            elif op == 0xfd and structural:
                 op, position = _vector(code, position)
+            elif op == 0xfe and structural:
+                # The private worker probe emits only i32 notify, wait32,
+                # load, store, add and cmpxchg with natural alignment and
+                # no displacement. Decline all other encodings.
+                sub = code[position]
+                if sub not in (0x00, 0x01, 0x10, 0x17, 0x1e, 0x48) or code[position + 1:position + 3] != b'\x02\x00':
+                    raise Unsupported('Unsupported worker atomic instruction')
+                op, position = 0xfe00 | sub, position + 3
             elif op == 0xfc:
                 sub, position = _leb(code, position)
                 op = 0xfc00 | sub

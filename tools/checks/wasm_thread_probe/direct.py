@@ -1,4 +1,4 @@
-"""Private W3 pair. Extend a memory-free Direct Wasm export with two jobs.
+"""Private W3 pair. Compare two Direct Wasm jobs with the ordinary scalar export.
 
 The worker module imports only fixed shared memory. Page zero holds the
 iteration count, barrier and sum at offsets 4, 8 and 12. Each page holds
@@ -25,7 +25,25 @@ def i32(n):
     return const(n, 'i32')
 
 
-def build(output, path=Path(__file__).with_name('contribution.crk')):
+class _FramedBackend(DirectWasmBackend):
+    """Compile the trusted job with per-instance frames and no public reset."""
+
+    def __init__(self, checker):
+        super().__init__(checker, profile='freestanding')
+
+    def validate(self):
+        super().validate()
+        if self.left_out is not None:
+            return  # The separate diagnostic module is never shared.
+        if (not self.memory or self.needs_allocator or self.arena_enabled or self.region_enabled
+                or self.strings or self.tables or self.dyn_tables or self.identity_global is not None):
+            raise ValueError('Direct framed worker requires stack storage only')
+        if self.io_calls or any(self.graph.direct(name)[0] for name in self.ir.functions):
+            raise ValueError('Direct framed worker refuses host effects')
+        self.worker_stacks = WorkerStacks(self.module, 2, initial=(256).to_bytes(4, 'little'))
+
+
+def build(output, path=Path(__file__).with_name('contribution.crk'), *, framed=False):
     _, checker, diagnostics, _ = compile_path(path, target='wasm')
     if diagnostics:
         raise ValueError(diagnostics)
@@ -33,16 +51,23 @@ def build(output, path=Path(__file__).with_name('contribution.crk')):
     emitter = DirectWasmBackend(checker, profile='freestanding')
     scalar, manifest = emitter.generate()
     job = manifest.get('contribution')
-    if (not job or emitter.memory or emitter.needs_allocator or emitter.io_calls
-            or job['params'] != ['u32'] or job['return'] != 'u32'):
-        raise ValueError('Direct worker probe requires a pure memory-free u32 contribution')
-    (output / 'direct-scalar.wasm').write_bytes(scalar)
+    if (set(manifest) != {'contribution'} or job['params'] != ['u32'] or job['return'] != 'u32'):
+        raise ValueError('Direct worker probe requires only a u32 contribution export')
+    if framed:
+        emitter = _FramedBackend(checker)
+        emitter.generate()
+        stacks = emitter.worker_stacks
+    else:
+        if emitter.memory or emitter.needs_allocator or emitter.io_calls:
+            raise ValueError('Direct worker probe requires a pure memory-free u32 contribution')
+        stacks = WorkerStacks(emitter.module, 2, initial=(256).to_bytes(4, 'little'))
     module = emitter.module
-    stacks = WorkerStacks(module, 2, initial=(256).to_bytes(4, 'little'))
     entry = module.declare_function(('i32', 'i32', 'i64'), 'i32', export='entry')
     code = pair_job(stacks, emitter.functions[emitter.ir.exports['contribution']])
     module.define_function(entry, ('i32', 'i32', 'i32'), code)
-    (output / 'direct-threaded.wasm').write_bytes(module.encode())
+    threaded = module.encode()
+    (output / 'direct-scalar.wasm').write_bytes(scalar)
+    (output / 'direct-threaded.wasm').write_bytes(threaded)
 
 
 def pair_job(stacks, contribution):

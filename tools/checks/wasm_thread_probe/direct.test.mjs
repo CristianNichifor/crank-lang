@@ -33,15 +33,23 @@ if (!isMainThread) {
     const load = name => new WebAssembly.Module(readFileSync(join(process.argv[2], name)));
     const scalar = load('direct-scalar.wasm');
     const module = load('direct-threaded.wasm');
+    const framed = process.argv[3] === 'framed';
+    const job = {name: 'contribution', kind: 'function'};
     assert.deepEqual(WebAssembly.Module.imports(scalar), []);
-    assert.deepEqual(WebAssembly.Module.exports(scalar), [{name: 'contribution', kind: 'function'}]);
+    assert.deepEqual(WebAssembly.Module.exports(scalar), framed ? [{name: 'memory', kind: 'memory'}, job] : [job]);
+    if (framed) {
+        // No public reset wrapper can send a worker back onto page zero.
+        assert.deepEqual(WebAssembly.Module.exports(module), [
+            {name: 'claim_stack', kind: 'function'}, {name: 'entry', kind: 'function'},
+        ]);
+    }
     assert.deepEqual(WebAssembly.Module.imports(module), [{module: 'env', name: 'memory', kind: 'memory'}]);
     const {contribution} = new WebAssembly.Instance(scalar).exports;
     function sequential(first, n) {
         let total = 0;
         for (let i = first; i < first + n; i++) {
             const value = contribution(i);
-            assert.equal(value >>> 0, i * i + 1);
+            assert.equal(value >>> 0, framed && i % 31 === 0 ? 1 : i * i + 1);
             total += value;
         }
         return total;
@@ -115,6 +123,18 @@ if (!isMainThread) {
                 assert.equal(await peer(generation, 0), 0);
                 assert.equal(words[arrivals], 2);
                 assert.equal(words[sum], sequential(start, 2 * n));
+                if (framed) {
+                    // Inspect after both replies. The last call left three
+                    // 64-word arrays below the ticket wrapper on each page.
+                    for (const [top, last] of [[page, start + n - 1], [2 * page, start + 2 * n - 1]]) {
+                        const stack = words.subarray((top - page + 1024) / 4, (top - 16) / 4);
+                        let end = stack.lastIndexOf(last + 2) + 1;
+                        assert(end >= 3 * 64);
+                        for (let depth = 2; depth >= 0; depth--, end -= 64) {
+                            assert(stack.subarray(end - 64, end).every(x => x === last + depth));
+                        }
+                    }
+                }
                 previous = generation;
             }
             assert.equal(words[callerTicket], ticket(65535, done));
@@ -135,24 +155,38 @@ if (!isMainThread) {
             assert.equal(words[sum], contribution(7));
         }));
 
-    for (const trapOn of ['caller', 'worker']) {
-        test(`Direct Wasm checked overflow on the ${trapOn} preserves partial effects`, () =>
-            pair(async ({words, guest, submit, peer}) => {
-                submit(1);
-                // The checked square overflows at 65536. Both live frames have
-                // reached the barrier before either can attempt the next value.
-                const onWorker = trapOn === 'worker';
-                const right = peer(1, onWorker ? 65535 : 7);
-                if (onWorker) {
-                    assert.equal(guest.entry(1, 7, timeout), page - 16);
-                    assert.equal(await right, 'trap');
-                } else {
-                    assert.throws(() => guest.entry(1, 65535, timeout), WebAssembly.RuntimeError);
-                    assert.equal(await right, 2 * page - 16);
-                }
-                assert.equal(words[onWorker ? workerTicket : callerTicket], ticket(1, running));
-                assert.equal(words[onWorker ? callerTicket : workerTicket], ticket(1, done));
-                assert.equal(words[sum], (sequential(7, words[count]) + contribution(65535)) | 0);
-            }));
+    const traps = [['overflow', 65536]];
+    if (framed) traps.push(['bounds', 61000], ['stack exhaustion', 60000]);
+    for (const [kind, bad] of traps) {
+        for (const trapOn of ['caller', 'worker']) {
+            test(`Direct Wasm checked ${kind} on the ${trapOn} preserves partial effects`, () =>
+                pair(async ({words, guest, submit, peer}) => {
+                    // Both jobs publish one effect before either attempts
+                    // its second call. Failure retires the whole pair.
+                    assert.throws(() => contribution(bad), WebAssembly.RuntimeError);
+                    const onWorker = trapOn === 'worker';
+                    const base = onWorker ? page / 4 : 0;
+                    words.fill(-1, base + 6, base + 1024 / 4);
+                    submit(1);
+                    const right = peer(1, onWorker ? bad - 1 : 7);
+                    if (onWorker) {
+                        assert.equal(guest.entry(1, 7, timeout), page - 16);
+                        assert.equal(await right, 'trap');
+                    } else {
+                        assert.throws(() => guest.entry(1, bad - 1, timeout), WebAssembly.RuntimeError);
+                        assert.equal(await right, 2 * page - 16);
+                    }
+                    assert.equal(words[onWorker ? workerTicket : callerTicket], ticket(1, running));
+                    assert.equal(words[onWorker ? callerTicket : workerTicket], ticket(1, done));
+                    assert.throws(() => submit(2));
+                    assert.equal(words[sum], (sequential(7, words[count]) + contribution(bad - 1)) | 0);
+                    assert(words.subarray(base + 6, base + 1024 / 4).every(x => x === -1));
+                    if (kind === 'stack exhaustion') {
+                        // The guard stopped the next 256-byte array. Recursion
+                        // really did reach the last complete frame on this page.
+                        assert(words[base + 1280 / 4] > bad);
+                    }
+                }));
+        }
     }
 }
