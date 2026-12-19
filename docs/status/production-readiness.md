@@ -13,12 +13,16 @@ The file-pair tests cover identity, fallback and cancellation in the guarded
 implementation. Reads run on the caller by default. Hosted Linux and macOS
 builds with `--parallel-file-reads --threads 2 --target native` can schedule
 eligible read pairs. Verify refusal and alias fallback in spawn order. Writes
-stay sequential. For Clang Wasm, check both workers on groups of three and
-the single worker used for pairs.
+stay sequential. For Clang Wasm, check eight workers on groups of nine
+and the single worker used for pairs. For [channels](../reference/sync.md),
+verify ordered delivery after sender cleanup and checked failures on
+closed, full and empty channels.
 
 ```sh
 python3 -m pytest -rs tests/test_task_file_*.py tests/test_parallel_file_reads_cli.py tests/test_native_parallel.py tests/test_wasm_workers_cli.py
 python3 tools/checks/wasm_thread_probe/run.py
+./crank test tests/pass/sync-channel.crk --backend all
+./crank test tests/pass/sync-channel-tasks.crk --backend all
 ```
 
 ## Borrowed dispatch
@@ -62,6 +66,8 @@ decoder does not authorize instruction weights for the performance gate.
 
 ```sh
 python3 -m pytest -rs tests/test_simd_*.py
+# On Linux with QEMU, Zig, Clang and LLVM objdump
+python3 tools/checks/simd_native_probe/arm64.py
 ```
 
 ## Platform parity
