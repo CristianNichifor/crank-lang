@@ -508,6 +508,19 @@ def _object_safety_violations(checker, trait):
     return violations
 
 
+def _borrowed_view_methods(checker, trait, *, mutable):
+    """Analyze the callable methods of a proposed view, without emitting dispatch.
+
+    Return None for an ineligible trait, an empty tuple for a marker. Retain
+    declaring identities so two parents with the same method name stay distinct.
+    """
+    if _object_safety_violations(checker, trait):
+        return None
+    owners = set(implied(checker, [trait]))
+    return tuple((owner, method) for (owner, method), fn in checker.trait_dispatch.items()
+                 if method and owner in owners and (mutable or fn.attrs["params"][1].attrs.get("readonly")))
+
+
 def bound_traits(checker, name):
     """The bounds of a type parameter of the current function, supertraits included."""
     return implied(checker, checker.current.attrs.get("bounds", {}).get(name, []))
