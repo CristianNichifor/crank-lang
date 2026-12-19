@@ -36,6 +36,8 @@ if (!isMainThread) {
             }
             postMessage(data, transfer) {
                 if (mode === 'clone-failure') throw new Error('Cannot clone module');
+                if (data.run && mode === 'run-clone-failure')
+                    return this.worker.postMessage({...data, uncloneable: () => {}});
                 if (data.run && mode === 'after-start') {
                     this.worker.postMessage(data, transfer);
                     this.onerror(new Error('Lost worker after submission'));
@@ -74,7 +76,7 @@ if (!isMainThread) {
     });
 
     for (const mode of ['unisolated', 'insecure', 'no-worker', 'no-shared-memory', 'refuse',
-                        'worker-unisolated', 'clone-failure']) {
+                        'worker-unisolated', 'clone-failure', 'run-clone-failure']) {
         test('browser scalar fallback on ' + mode, async t => {
             const run = await probe(t, mode);
             assert.equal(run.mode, 'scalar');
