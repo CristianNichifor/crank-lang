@@ -120,10 +120,17 @@ attempt. The capture error stays separate from the cleanup result.
 An internal `CBackend(..., experimental_windows_process=True)` option
 connects the argument encoder and launcher to the ordinary
 [`process.run` host calls](../../runtime/c/c_process_windows_runtime.h).
-It requires a hosted, uncached, single-threaded build. It uses the existing
+The private native `build` and `CEmissionSession.build` paths accept the
+same option for hosted programs, including threaded builds. When a program
+uses the launcher, the native cache tracks the selected runtime and its
+headers. Programs without process calls can reuse the same objects with
+either setting.
+
+The launcher uses the existing
 process permission, selects an explicit executable from the given path or
 nonempty `PATH` entries and rejects scripts. It creates two exclusive,
-delete-on-close files and returns rewound binary descriptors for the
+delete-on-close files. The child gets write-only duplicates for stdout
+and stderr. The parent returns rewound binary descriptors for the
 existing builder drains. It waits for the child without a timeout and
 rejects exit codes above 2,147,483,647. Bounded pipe capture and cancellation
 remain separate experiments.

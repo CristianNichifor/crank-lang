@@ -331,6 +331,7 @@ static __attribute__((unused)) uni_u64 uni_find(const uni_u8 *data, uni_u64 leng
    worker start are pthreads, or on Windows a slim reader-writer lock, condition
    variables and CreateThread. */
 #ifdef _WIN32
+#include <stddef.h>
 /* Declared by hand so the runtime does not pull in windows.h. An SRWLOCK and a
    CONDITION_VARIABLE are one pointer each, all zero when fresh. */
 typedef struct { void *opaque; } uni_pool_lock_t;

@@ -18,7 +18,11 @@ static HANDLE uni_process_windows_spawn(const WCHAR *application, WCHAR *line,
     if (!application || !*application || !line || !*line) goto done;
     for (; copied<3; ++copied) {
         if (!streams[copied] || streams[copied]==INVALID_HANDLE_VALUE) goto done;
-        if (!DuplicateHandle(current,streams[copied],current,&inherited[copied],0,TRUE,DUPLICATE_SAME_ACCESS)) {
+        /* Preserve the caller's stdin access. The two captures are our
+           files or write pipes. The child never needs their read access. */
+        DWORD access=copied ? FILE_GENERIC_WRITE : 0;
+        DWORD options=copied ? 0 : DUPLICATE_SAME_ACCESS;
+        if (!DuplicateHandle(current,streams[copied],current,&inherited[copied],access,TRUE,options)) {
             error=GetLastError();
             goto done;
         }

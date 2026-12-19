@@ -23,6 +23,7 @@ from crank_lang.incremental.incremental_functions import FunctionReuseSession, _
 class _Body:
     text: str
     helpers: frozenset
+    uses_process: bool = False
 
 
 class _EmissionTransaction:
@@ -70,11 +71,11 @@ class _EmissionTransaction:
         self.body_hits += 1
         return entry
 
-    def capture(self, function, signature, body, helpers, *, disabled=False):
+    def capture(self, function, signature, body, helpers, *, disabled=False, uses_process=False):
         key = self._key(function, signature, disabled)
         if key is None:
             return
-        self.staged[key] = _Body(body, frozenset(helpers))
+        self.staged[key] = _Body(body, frozenset(helpers), uses_process)
         self.eligible_bodies_emitted += 1
 
 
@@ -209,7 +210,8 @@ class CEmissionSession:
             self.close()
             raise
 
-    def _emit(self, entry, *, profile, snapshot_mode, _allow_parser_replay=False):
+    def _emit(self, entry, *, profile, snapshot_mode, _allow_parser_replay=False,
+              experimental_windows_process=False):
         from crank_lang.backends.c.backend import CBackend
         with self._guard_runtime():
             functions = self._functions
@@ -227,6 +229,7 @@ class CEmissionSession:
                 # replayed bodies. Staging reads it without publishing it, so
                 # this factory can initialize the emitter before it escapes.
                 backend = object.__new__(CBackend)
+                backend._windows_process = experimental_windows_process
                 with phase("C backend setup"):
                     backend._initialize(stage.ir, profile=profile,
                                         _function_emission_reuse=transaction,
@@ -327,17 +330,20 @@ class CEmissionSession:
                                      _allow_parser_replay=True)
 
     def build(self, entry, output, *, native_artifact, optimize=False,
-              native_lto="none", target_cpu=None, build_facts=None):
+              native_lto="none", target_cpu=None, build_facts=None, experimental_windows_process=False):
         """Build hosted native artifacts while keeping the emitter private.
 
         This entry is intended for repeated builds in one strict-bootstrap
         client. The supported transaction is native-only and requires an
         explicit executable/shared selection.
         """
+        if type(experimental_windows_process) is not bool:
+            raise ValueError("experimental_windows_process must be a bool")
         if native_artifact not in {"exe", "shared", "both"}:
             raise ValueError("native_artifact must be exe, shared, or both")
         stage, backend, source, manifest, transaction = self._emit(
-            entry, profile="hosted", snapshot_mode=_SnapshotMode.OMIT)
+            entry, profile="hosted", snapshot_mode=_SnapshotMode.OMIT,
+            experimental_windows_process=experimental_windows_process)
         from crank_lang.backends.c.backend import _build_emitted_native
         with self._guard_runtime():
             artifacts, native_objects_reused = _build_emitted_native(
