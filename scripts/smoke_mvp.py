@@ -46,6 +46,15 @@ def main():
         evidence['artifacts'][key]={'sha256':hashlib.sha256(program.read_bytes()).hexdigest(),
                                     'bytes':program.stat().st_size,'checked_cases':len(cases)}
         print(key+': sample and error passed')
+    # Exercise the lazy tools.checks import in the unpacked source tree.
+    fuzz = run([sys.executable, str(ROOT / 'crank'), 'fuzz', '--seed', '0', '--json'])
+    if fuzz.returncode:
+        raise RuntimeError(fuzz.stderr.decode(errors='replace') + fuzz.stdout.decode(errors='replace'))
+    report = json.loads(fuzz.stdout)
+    if not report['ok'] or [(e['seed'], e['outcome']) for e in report['entries']] != [(0, 'agreed')]:
+        raise AssertionError(f'packaged fuzz failed: {report!r}')
+    evidence['fuzz'] = report
+    print('fuzz: seed 0 agreed')
     (dest/'smoke.json').write_text(json.dumps(evidence,indent=2)+'\n')
 
 
