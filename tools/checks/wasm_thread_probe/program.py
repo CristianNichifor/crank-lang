@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
-"""Compare trusted local Crank task pairs on scalar and experimental threaded Wasm."""
+"""Compare trusted local Crank task groups on scalar and experimental threaded Wasm."""
 import argparse
+from collections import Counter
 from graphlib import CycleError, TopologicalSorter
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -27,7 +29,7 @@ class ProbeBackend(CBackend):
 
 
 def validate(ir):
-    """Restrict the bridge to nonrecursive, allocation-free task pairs."""
+    """Restrict the bridge to nonrecursive, allocation-free task groups."""
     if 'main' not in ir.functions or ir.functions['main'].attrs['return'].name != 'i32':
         raise ValueError('expected main(host: Host) -> i32')
     if ir.foreign_functions or ir.native_providers or ir.exports:
@@ -53,18 +55,22 @@ def validate(ir):
 
     tasks = [entry for entry in report(ir) if entry['function'] in live]
     if not tasks or len(spawned) != len(tasks):
-        raise ValueError('expected complete pairs of direct task calls reachable from main')
+        raise ValueError('expected groups of direct task calls reachable from main')
     # The single join word can be reused only after the previous group
-    # returns. Neither generated thunk may reach a group, even via helpers.
+    # returns. No generated thunk may reach a group, even via helpers.
     nested = uses.reachable(spawned) & {entry['function'] for entry in tasks}
     if nested:
         raise ValueError('nested task groups are unsupported in ' + ', '.join(sorted(nested)))
+    # The report lists each group once per task, with every other handle
+    # in beside. Check widths independently so mixed groups cannot mask a
+    # missing thunk or a mis-sized compiler submission.
+    counts = Counter()
     for entry in tasks:
-        if entry.get('runs') != 'pool' or len(entry['beside']) != 1:
-            raise ValueError(f"{entry['function']} line {entry['line']}: expected exactly two adjacent pool-eligible spawns")
-
-    if len(tasks) % 2:
-        raise ValueError('incomplete task pair')
+        if entry.get('runs') != 'pool' or not entry['beside']:
+            raise ValueError(f"{entry['function']} line {entry['line']}: expected at least two adjacent pool-eligible spawns")
+        counts[len(entry['beside']) + 1] += 1
+    if any(total % width for width, total in counts.items()):
+        raise ValueError('incomplete task group')
 
     def check_type(ty):
         if ty is None:
@@ -96,7 +102,7 @@ def validate(ir):
             pending.extend(expression_children(node))
             for key in ('body', 'else'):
                 pending.extend(node.attrs.get(key, ()))
-    return len(tasks) // 2
+    return {width: total // width for width, total in counts.items()}
 
 
 def command(*args):
@@ -113,8 +119,10 @@ def build(path, output, *, worker_only=False):
     backend = ProbeBackend(checker)
     sites = validate(backend.ir)
     source, _ = backend.generate()
-    if source.count('static void uni_task_run_') != 2 * sites or source.count('uni_task_group(u_task_group_') != sites:
-        raise ValueError(f'expected two compiler-emitted task thunks per site and {sites} group submissions')
+    widths = Counter(map(int, re.findall(r'uni_task_group\(u_task_group_\w+, (\d+),', source)))
+    thunks = sum(width * count for width, count in sites.items())
+    if source.count('static void uni_task_run_') != thunks or widths != sites:
+        raise ValueError(f'expected {thunks} compiler-emitted task thunks and group counts by width {sites}')
     c_file = output / 'tasks.c'
     c_file.write_text(source, encoding='utf-8')
     modes = ('threaded',) if worker_only else ('scalar', 'threaded')

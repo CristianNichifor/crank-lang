@@ -49,6 +49,9 @@ def main():
     shared = [*atomics, '-Wl,--shared-memory', '-Wl,--import-memory']
     from tools.checks.wasm_thread_probe.program import build
     build(HERE / 'spawn_pair.crk', OUTPUT)
+    triple = OUTPUT / 'triple'
+    triple.mkdir(exist_ok=True)
+    build(HERE / 'spawn_three.crk', triple, worker_only=True)
     contribution = emit_job('contribution')
     left, right = emit_job('left_job'), emit_job('right_job')
 
