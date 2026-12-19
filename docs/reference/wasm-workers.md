@@ -48,6 +48,15 @@ timeout or missing completion report fails the command. On a join timeout the
 caller cancels any still-pending ticket before trapping. A worker that
 already claimed the task can continue until the host stops it. The runner
 discards the memory and never retries a failed invocation on the caller.
+If a worker traps, it wakes the waiting caller and the command reports the
+failed group number, starting at one. A caller trap cancels a pending peer
+before teardown.
+
+Use `./crank run-wasm-workers sum.crk --timeout-ms 2000` to limit the entire
+Node invocation to two seconds, including startup, execution and shutdown.
+The compiler accepts 1 through 30000 milliseconds. The default is 30000.
+This deadline excludes compilation. It stops both participants even when
+the caller is busy inside Wasm. A timeout produces no JSON result.
 
 ## Which programs can run
 

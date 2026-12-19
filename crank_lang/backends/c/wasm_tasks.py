@@ -101,8 +101,8 @@ def validate(ir):
     return {width: total // width for width, total in counts.items()}
 
 
-def command(*args):
-    result = subprocess.run(args, capture_output=True, text=True, timeout=30)
+def command(*args, timeout=30):
+    result = subprocess.run(args, capture_output=True, text=True, timeout=timeout)
     if result.returncode:
         raise ValueError(result.stderr.strip() or f'{args[0]} exited with {result.returncode}')
     return result.stdout
@@ -142,8 +142,15 @@ def build(checker, output, *, worker_only=True):
                 '-Wl,--export=__heap_base', '-Wl,--export=uni_run', *memory, str(obj), '-o', str(binary))
 
 
-def run(checker):
+def run(checker, *, timeout_ms=30000):
     """Compile and run the shared module once. A failed launch is terminal."""
+    if not 1 <= timeout_ms <= 30000:
+        raise ValueError('--timeout-ms must be between 1 and 30000')
     with tempfile.TemporaryDirectory() as directory:
         build(checker, Path(directory))
-        return command('node', str(RUNTIME / 'js/wasm-task-run.mjs'), directory)
+        # A timer in Node cannot interrupt a caller stuck inside synchronous
+        # Wasm. Supervise the process and its worker together from Python.
+        try:
+            return command('node', str(RUNTIME / 'js/wasm-task-run.mjs'), directory, timeout=timeout_ms / 1000)
+        except subprocess.TimeoutExpired as error:
+            raise ValueError(f'Wasm worker invocation exceeded {timeout_ms} ms') from error
