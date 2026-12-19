@@ -65,13 +65,14 @@ flags and requires no SIMD opcode prices. The normal compiler continues
 using scalar lowering. The experiment covers only native integer
 wrapping addition, with x86-64 and arm64 native instruction matchers.
 
-## Narrow integer equality
+## Integer equality
 
 The separate internal option `experimental_narrow_compare=True` selects
 Clang vector comparison for `==` and `!=` on i8, u8, i16 and u16 vectors.
-Each true comparison lane contains all ones. Reducing the mask by bitwise
+The independent option `experimental_wide_compare=True` selects i32, u32,
+i64 and u64. Each true comparison lane contains all ones. Reducing the mask by bitwise
 AND tests whether every lane matched. The hosted native build records
-this option separately from addition in its object cache and build facts.
+each option separately from addition in its object cache and build facts.
 
 ```sh
 python3 tools/checks/simd_native_probe/compare.py
@@ -84,12 +85,14 @@ It also checks for vector comparisons in the aggregate equality wrappers.
 Clang 22.1.8 at `-O2` gave the static instruction counts below. The arm64
 run covers disassembly only.
 
-| Target | Mode | i8 | u8 | i16 | u16 |
-| --- | --- | ---: | ---: | ---: | ---: |
-| x86-64 | Scalar | 49 | 14 | 25 | 14 |
-| x86-64 | Vector | 12 | 12 | 12 | 12 |
-| arm64 | Scalar | 16 | 12 | 17 | 12 |
-| arm64 | Vector | 11 | 11 | 11 | 11 |
+| Target | Mode | i8 | u8 | i16 | u16 | i32, u32 | i64, u64 |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| x86-64 | Scalar | 49 | 14 | 25 | 14 | 6 | 6 |
+| x86-64 | Vector | 12 | 12 | 12 | 12 | 12 | 12 |
+| arm64 | Scalar | 16 | 12 | 17 | 12 | 4 | 4 |
+| arm64 | Vector | 11 | 11 | 11 | 11 | 11 | 11 |
 
-LLVM can use a byte comparison for the entire 16-bit equality mask on
-x86-64. The runtime checks exercise both bytes of every lane.
+On x86-64, LLVM can compare bytes to test all 16-bit lanes or compare
+32-bit halves to test all 64-bit lanes. The runtime checks exercise every
+bit of every lane. For both targets, the scalar wrappers use fewer
+instructions for 32- and 64-bit lanes. Wide comparison stays opt-in.

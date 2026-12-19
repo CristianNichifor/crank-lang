@@ -22,5 +22,9 @@ int main(void) {
     CHECK(uint8_t, compare_u8, 16);
     CHECK(int16_t, compare_i16, 8);
     CHECK(uint16_t, compare_u16, 8);
+    CHECK(int32_t, compare_i32, 4);
+    CHECK(uint32_t, compare_u32, 4);
+    CHECK(int64_t, compare_i64, 2);
+    CHECK(uint64_t, compare_u64, 2);
     return 0;
 }
