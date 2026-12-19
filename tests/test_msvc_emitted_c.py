@@ -175,7 +175,11 @@ class MsvcBlockTests(unittest.TestCase):
                                 "-o", str(out)], check=True, capture_output=True)
                 (tmp_path / "intrin.h").write_text(INTRIN)
                 outputs = []
-                for name, flags in (("gnu", []), ("msvc", ["-D_MSC_VER=1940", "-D_GNU_SOURCE", "-U__linux__", f"-I{tmp_path}", "-include", "time.h"])):
+                # Parse host libc declarations before the stand-in MSVC block
+                # remaps GNU attributes in the emitted code.
+                msvc = ["-D_MSC_VER=1940", "-D_GNU_SOURCE", "-U__linux__", f"-I{tmp_path}",
+                        "-include", "time.h", "-include", "errno.h", "-include", "unistd.h"]
+                for name, flags in (("gnu", []), ("msvc", msvc)):
                     binary = tmp_path / name
                     subprocess.run(["gcc", "-std=c11", "-O1", "-w", *flags, str(out / "module.c"), "-o", str(binary), "-lm"], check=True)
                     outputs.append(subprocess.run([str(binary)], capture_output=True, text=True).stdout)
