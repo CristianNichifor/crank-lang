@@ -4081,8 +4081,6 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
             raise ValueError("--parallel-file-reads requires --threads N with 2 <= N <= 2147483647")
         if memory_limit is not None:
             raise ValueError("--parallel-file-reads cannot be combined with --memory-limit")
-        if sys.platform not in ("linux", "darwin"):
-            raise ValueError("--parallel-file-reads requires Linux or macOS")
     # Private, build-local read-pair experiment. No change to CLI defaults or
     # to the thread budget of a later build in the same process.
     if experimental_file_threads is not None:
@@ -4225,6 +4223,9 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
         reject_kernel_atomics(emitter.ir)
     emitter.memory_limit = memory_limit
     if parallel_file_threads is not None:
+        # Lowering checks manifest permissions first, including on unsupported hosts.
+        if sys.platform not in ("linux", "darwin"):
+            raise ValueError("--parallel-file-reads requires Linux or macOS")
         emitter.file_threads = parallel_file_threads
         emitter.task_file_pair_experiment = True
         emitter.task_file_cancel_experiment = False
