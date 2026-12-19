@@ -1,0 +1,28 @@
+import "base:simd"
+
+export extern "C" fn narrow(seed: u16, rounds: u32) -> u32 {
+    mut v = simd.splat(u16, 8, seed)
+    let step = simd.from_array([8]u16 { 1, 3, 7, 11, 23, 71, 4097, 32769 })
+    for i in 0 as u32..rounds {
+        v = simd.wrapping_add(v, step)
+    }
+    let a = simd.to_array(v)
+    mut result: u32 = 0
+    for i in 0..8 {
+        result += (a[i] as u32) * ((i as u32) + 1)
+    }
+    return result
+}
+
+export extern "C" fn verify(rounds: u64) -> u64 {
+    return narrow(32768, rounds as u32) as u64
+}
+
+test "narrow checksum" {
+    assert_equal(narrow(0, 0), 0)
+    assert_equal(narrow(1, 1), 291480)
+    assert_equal(narrow(123, 257), 456640)
+    assert_equal(narrow(65535, 1), 291408)
+    assert_equal(narrow(65532, 65), 331492)
+    assert_equal(narrow(32768, 1024), 1429504)
+}
