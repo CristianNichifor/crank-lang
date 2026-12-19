@@ -8,7 +8,7 @@ buffers and dereferences remain outside the probe.
 from contextlib import contextmanager
 
 from crank_lang.frontend._borrowed_dispatch import _Layouts
-from crank_lang.frontend.frontend import Fault, Ty, VOID, _PLAIN_SCALARS
+from crank_lang.frontend.frontend import Fault, Ty, VOID, _PLAIN_SCALARS, function_type
 from crank_lang.frontend.traits import _shape, impl_for, impl_self_type, implied
 from crank_lang.integer_types import INTEGER_RANGES, INTEGER_TYPES
 from crank_lang.interpreter.runtime import Cell, InlineRef, Interpreter, Ref, view_of
@@ -184,6 +184,86 @@ def _scalar_adapters(table, *others):
             functions.append("}")
         functions.append(f"fn make{ty}() -> Dispatch {{ return Dispatch {{ {', '.join(entries)} }} }}")
     return f"type Dispatch {{ {', '.join(fields)} }}\n" + "\n".join(functions + decoders) + "\n"
+
+
+def _record_adapters(table):
+    """Emit checked receiver shims and pointer thunks for one concrete layout.
+
+    Each scalar field travels by its own address. The thunk loads a local
+    record and writes back every field after a mutable call. No field pointer
+    outlives the checked receiver loan. This is not a one-address trait ABI.
+    """
+    checker, ty = table.checker, table.concrete
+    if not table.slots or table != _Layouts(checker).table(table.trait, ty):
+        raise ValueError("invalid dispatch layout")
+    record = checker.records.get(ty.name)
+    if (ty.args or record is None or record.kind != "type" or not record.children
+            or any(f.attrs["type"].name not in _PLAIN_SCALARS for f in record.children)):
+        raise ValueError("record adapter requires plain scalar fields")
+    slots, entries, functions = [], [], []
+    for i, slot in enumerate(table.slots):
+        _validate_target(table, slot)
+        method = checker.trait_dispatch[slot.method]
+        result = method.attrs["return"]
+        if result.name == "error":
+            raise ValueError("record adapter requires an infallible result")
+        suffix = "" if result == VOID else f" -> {result}"
+        args = [p.attrs["type"] for p in method.attrs["params"][2:]]
+        params = [f"arg{j}: {arg}" for j, arg in enumerate(args)]
+        values = [f"arg{j}" for j in range(len(args))]
+        mode, pointer, source = ("mut", "MutPtr", "of_mut") if slot.requires_mut else ("ref", "Ptr", "of")
+        pointers, addresses, loads, stores = [], [], [], []
+        for j, field in enumerate(record.children):
+            pointers.append(f'p{j}: {pointer}({field.attrs["type"]})')
+            addresses.append(f"ptr.address(ptr.{source}({mode} item.{field.value}))")
+            loads.append(f"{field.value}: ptr.read(p{j})")
+            if slot.requires_mut:
+                stores.append(f"        ptr.write(p{j}, local.{field.value})")
+        words = ["usize"] * len(pointers)
+        signature = ", ".join([*words, *map(str, args)])
+        slots.append(f"slot{i}: fn({signature}){suffix}")
+        entries.append(f"slot{i}: unbound{i}")
+        # E711 excludes pointer parameters from source function values.
+        # Bind the pointer thunk only after lowering erases them to usize.
+        erased = [f"p{j}: usize" for j in range(len(words))]
+        fallback = {"bool": "false", "f32": "0.0", "f64": "0.0"}.get(result.name, "0")
+        tail = "" if result == VOID else f" return {fallback}"
+        functions.append(f"fn unbound{i}({', '.join(erased + params)}){suffix} {{ assert(false){tail} }}")
+        functions.append(f"fn thunk{i}({', '.join(pointers + params)}){suffix} {{")
+        functions.append("    unsafe {")
+        binding = "mut" if slot.requires_mut else "let"
+        functions.append(f"        {binding} local = {ty} {{ {', '.join(loads)} }}")
+        call = f"{'.'.join(slot.method)}({', '.join([mode + ' local', *values])})"
+        functions.append("        " + ("" if result == VOID else "let answer = ") + call)
+        functions.extend(stores)
+        if result != VOID:
+            functions.append("        return answer")
+        functions.extend(["    }", "}"])
+        formal = ", ".join(["table: ref Dispatch", f"item: {mode} {ty}", *params])
+        functions.append(f"fn dispatch{i}({formal}){suffix} {{")
+        functions.append(f"    let invoke = table.slot{i}")
+        functions.append(f"    unsafe {{ return invoke({', '.join(addresses + values)}) }}")
+        functions.append("}")
+    functions.append(f"fn makeDispatch() -> Dispatch {{ return Dispatch {{ {', '.join(entries)} }} }}")
+    return f"type Dispatch {{ {', '.join(slots)} }}\n" + "\n".join(functions) + "\n"
+
+
+def _bind_record_slots(ir):
+    """Link only exact lowered signatures, without changing any call operands."""
+    factory = ir.functions["makeDispatch"]
+    fields = factory.children[0].children[0].attrs["fields"]
+    bindings = []
+    for i in range(len(fields)):
+        ref = fields[f"slot{i}"]
+        thunk = ir.functions[f"thunk{i}"]
+        params = thunk.attrs["params"]
+        signature = function_type(tuple(p.attrs["type"] for p in params), thunk.attrs["return"])
+        if (ref.kind != "function_ref" or ref.value != f"unbound{i}" or ref.attrs["resolved"] != signature
+                or thunk.attrs["using"] or any(p.attrs["mutable"] or p.attrs.get("readonly") for p in params)):
+            raise ValueError("incompatible lowered dispatch slot")
+        bindings.append((ref, thunk.value))
+    for ref, target in bindings:
+        ref.value = target
 
 
 def _scalar(vm, param, value):

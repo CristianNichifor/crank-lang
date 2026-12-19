@@ -7,10 +7,13 @@ import tempfile
 import unittest
 
 from crank_lang.frontend._borrowed_dispatch import _Layouts
-from crank_lang.frontend.frontend import Ty, compile_source
+from crank_lang.frontend.frontend import Fault, Ty, compile_source
 from crank_lang.interpreter.runtime import EnumValue, Result
-from tools.checks.borrowed_dispatch_probe import _DispatchVM, _Place, _scalar_adapters
-from tools.checks.fuzz_differential import execute
+from tools.checks.borrowed_dispatch_probe import (
+    _DispatchVM, _Place, _bind_record_slots, _record_adapters, _scalar_adapters,
+)
+from tools.checks.conformance import checked
+from tools.checks.fuzz_differential import execute, execute_checked
 from tools.profiling.wasm_instruction_profile import run_main
 
 
@@ -51,6 +54,25 @@ impl Scale for Item {
         self.value += delta
         if twice { self.value += delta }
     }
+}
+"""
+
+
+RECORD = """
+type Meter { total: i32, hits: u32 }
+trait Track {
+    fn add(self: mut Self, delta: i32) -> i32
+    fn count(self: ref Self) -> u32
+    fn reset(self: mut Self)
+}
+impl Track for Meter {
+    fn add(self: mut Self, delta: i32) -> i32 {
+        self.total += delta
+        self.hits += 1
+        return self.total - self.hits as i32
+    }
+    fn count(self: ref Self) -> u32 { return self.hits }
+    fn reset(self: mut Self) { self.total = 0 self.hits = 0 }
 }
 """
 
@@ -694,10 +716,72 @@ fn main() {{
 """
         self.assert_dispatch_output(source, output, 2 * len(first.slots))
 
+    def test_record_receiver_loans_checked_before_erasure(self):
+        table = _Layouts(self.checked(RECORD)).table("Track", Ty("Meter"))
+        source = 'import "base:ptr"\n' + RECORD + _record_adapters(table)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "main.crk"
+            for code, invalid in [
+                ("E110", "fn bad(x: ref Meter, t: ref Dispatch) { dispatch2(ref t, mut x) }"),
+                ("E112", "fn bad(x: mut Meter, t: ref Dispatch) { "
+                         "let n = dispatch0(ref t, mut x, dispatch0(ref t, mut x, 1)) }"),
+            ]:
+                path.write_text(source + invalid + "\nfn main() {}")
+                with self.subTest(code=code), self.assertRaises(Fault) as caught:
+                    checked(path)
+                self.assertEqual(caught.exception.diagnostic.code, code)
+            path.write_text(source + "fn main() {}")
+            ir = checked(path)
+        # A late mismatch must leave the entire table unbound.
+        ir.functions["thunk2"].attrs["params"][0].attrs["type"] = Ty("i32")
+        with self.assertRaisesRegex(ValueError, "incompatible lowered dispatch slot"):
+            _bind_record_slots(ir)
+        fields = ir.functions["makeDispatch"].children[0].children[0].attrs["fields"]
+        self.assertEqual(fields["slot0"].value, "unbound0")
+
+    @unittest.skipUnless(shutil.which("node") and shutil.which("clang"), "Node and Clang required")
+    def test_indirect_record_receivers_write_back_live_fields(self):
+        table = _Layouts(self.checked(RECORD)).table("Track", Ty("Meter"))
+        vm = _DispatchVM(table)
+        place = _Place(table.concrete, {"total": 7, "hits": 1})
+        expected = []
+        with place.borrow(table, mutable=True) as view:
+            for delta in (5, -17):
+                result = view.call(vm, "Track", "add", delta)
+                count = view.call(vm, "Track", "count")
+                expected.append(f"{result} {count} {place.cell.get()['total']}")
+            view.call(vm, "Track", "reset")
+            expected.append(f"{place.cell.get()['total']} {place.cell.get()['hits']} 0")
+        source = 'import "base:ptr"\n' + RECORD + _record_adapters(table) + """
+fn main() {
+    let table = makeDispatch()
+    mut x = Meter { total: 7, hits: 1 }
+    let changes = [2]i32 { 5, -17 }
+    for delta in changes {
+        let result = dispatch0(ref table, mut x, delta)
+        let count = dispatch1(ref table, ref x)
+        print(result, count, x.total)
+    }
+    dispatch2(ref table, mut x)
+    print(x.total, x.hits, live_allocations())
+}
+"""
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "main.crk"
+            path.write_text(source)
+            ir = checked(path)
+            _bind_record_slots(ir)
+            results = execute_checked(ir, path.parent, False)
+            profile = run_main((path.parent / "direct/module.wasm").read_bytes())
+        self.assert_dispatch_results(results, profile, ("\n".join(expected) + "\n").encode(), 5)
+
     def assert_dispatch_output(self, source, output, calls):
         with tempfile.TemporaryDirectory() as directory:
             results = execute(source, directory)
             profile = run_main((Path(directory) / "direct/module.wasm").read_bytes())
+        self.assert_dispatch_results(results, profile, output, calls)
+
+    def assert_dispatch_results(self, results, profile, output, calls):
         self.assertEqual(set(results), {"interpreter", "native", "clang-wasm", "direct-wasm"})
         for backend, result in results.items():
             with self.subTest(backend=backend):
