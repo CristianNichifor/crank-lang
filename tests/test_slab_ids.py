@@ -215,6 +215,42 @@ class SlabTests(unittest.TestCase):
         expected = 7 + 4 * 10 + 5 * 100 + 2 * 1000 + 3 * 10000 + 4 * 100000 + 1000000 + 10000000 + 2 * 1000000000
         self.compare(SLAB, expected)
 
+    def test_slab_push_bound_with_forwarded_allocators(self):
+        source = '''
+import "base:mem"
+error Error { include mem.Error, include mem.ArenaError, include mem.SlabError }
+
+fn push(items: mut Slab(u8), value: u8) -> mem.SlabError!usize {
+    let id = try slab_push(mut items, value)
+    return id_index(id)
+}
+
+fn check(space: mut Allocator) -> Error!usize {
+    mut empty = try slab_reserve(u8, mut space, 0)
+    assert_equal(push(mut empty, 3) catch 9, 9)
+    assert_equal(empty.len, 0)
+    mut items = try slab_reserve(u8, mut space, 2)
+    assert_equal(try push(mut items, 7), 0)
+    let last = try slab_push(mut items, 11 as u8)
+    assert_equal(push(mut items, 13) catch 9, 9)
+    assert_equal(items.len, 2)
+    assert_equal(items[last], 11 as u8)
+    return id_index(last)
+}
+
+fn run() -> Error!usize {
+    mut heap = system_allocator()
+    mut space = try arena(mut heap, 256)
+    return try check(mut heap) + try check(mut space)
+}
+
+export extern "C" fn probe() -> usize { return run() catch 0 }
+'''
+        self.compare(source, 2)
+        with tempfile.TemporaryDirectory() as directory:
+            build(self.compile(source), directory, target='native', optimize=False)
+            self.assertEqual(helpers.native_probes(directory), [2] * 3)
+
     def test_node_links_itself_through_ids(self):
         # Id(Node) is fixed-size, so Node is not a recursive value type (E121).
         self.compare(TREE, 31 + 31 * 1000)
@@ -338,6 +374,13 @@ fn main() -> Error!void { print(try run()) }
         self.assertEqual(len(calls), 1, calls)
         self.assertNotIn('arg_nodes', calls[0])
         self.assertEqual(c.count('.data[(uni_u64)u_v_'), 4)
+        # Only the slab push, inside its success arm, gets the bound. The
+        # ordinary buffer push above may grow and keeps its original path.
+        c = re.sub(r'(?m)^#line .*\n', '', c)
+        self.assertEqual(c.count(' < UNI_ALLOCATION_LIMIT);'), 1)
+        self.assertRegex(c, r'} else \{\s+uni_u64 (u_v_\d+) = (u_buffer_\d+)->len;\s+'
+                            r'#ifndef __wasm__\s+UNI_ASSUME\(\1 < UNI_ALLOCATION_LIMIT\);\s+'
+                            r'#endif\s+\2->data\[\1\] = ')
         # Direct Wasm: the same module built without the proof is larger by the four checks.
         sizes = []
         for proven in (True, False):

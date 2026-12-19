@@ -2744,6 +2744,12 @@ class CBackend(NativeBoundsFacts):
             # One read serves the store, the id and the increment; the store
             # could otherwise alias the length. Measured slower for buffer.push.
             length = self.temporary(Ty("usize"), length)
+            # Both reserve paths cap capacity at UNI_ALLOCATION_LIMIT / sizeof(T).
+            # A slab never grows, so on success the old length is below that
+            # limit. Clang can reuse it when the u32 id widens back to usize.
+            self.line("#ifndef __wasm__")
+            self.line(f"UNI_ASSUME({length} < UNI_ALLOCATION_LIMIT);")
+            self.line("#endif")
         self.line(f"{buffer}->data[{length}] = {offered};")
         self.clear(offered, element)
         if ty.elem != VOID:
