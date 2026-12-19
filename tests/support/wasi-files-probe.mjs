@@ -4,7 +4,8 @@
 // SWAP is "NAME=TARGET" or "": just before NAME is opened it becomes a link to
 // TARGET; with "NAME=TARGET!N" the old file is back right after the open, and
 // that for the first N opens of NAME. With a number N the first N calls of fd_readdir fail as Wasmtime does when an entry
-// goes away while it lists.
+// goes away while it lists. "posix-delete" injects alternate POSIX errors
+// for directory operations, leaving any subsequent metadata lookup real.
 import { existsSync, readFileSync, renameSync, symlinkSync, unlinkSync, writeSync } from 'node:fs';
 import { join } from 'node:path';
 import { WASI } from 'node:wasi';
@@ -15,8 +16,23 @@ const wasi = new WASI({ version: 'preview1', args: [path, ...args], preopens: { 
 const host = wasi.wasiImport;
 const open = new Set(), opened = [];
 let swapped = 0, listings = 0, memory;
+const lookups = [];
 const imports = {
   ...host,
+  path_unlink_file(...args) {
+    return swap === 'posix-delete' ? 63 : host.path_unlink_file(...args); // EPERM
+  },
+  path_remove_directory(...args) {
+    return swap === 'posix-delete' ? 20 : host.path_remove_directory(...args); // EEXIST
+  },
+  path_rename(...args) {
+    return swap === 'posix-delete' ? 20 : host.path_rename(...args); // EEXIST
+  },
+  path_filestat_get(dir, follow, name, length, out) {
+    if (swap === 'posix-delete')
+      lookups.push([Buffer.from(memory.buffer, name, length).toString(), follow]);
+    return host.path_filestat_get(dir, follow, name, length, out);
+  },
   path_open(dir, follow, name, length, how, rights, inheriting, flags, out) {
     const text = Buffer.from(memory.buffer, name, length).toString();
     const now = text === target && swapped < (back ?? 1);
@@ -48,4 +64,4 @@ const imports = {
 const instance = new WebAssembly.Instance(new WebAssembly.Module(readFileSync(path)), { wasi_snapshot_preview1: imports });
 memory = instance.exports.memory;
 process.exitCode = wasi.start(instance);
-writeSync(2, JSON.stringify({ left: open.size, opened, swapped, listings }) + '\n');
+writeSync(2, JSON.stringify({ left: open.size, opened, swapped, listings, lookups }) + '\n');

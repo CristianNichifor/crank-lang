@@ -7,6 +7,7 @@ import zipfile
 import unittest
 from unittest.mock import patch
 
+from scripts import ci_windows_audit as audit
 from scripts import ci_windows_reuse as reuse
 
 
@@ -24,12 +25,12 @@ class WindowsReuseTests(unittest.TestCase):
         tools.update(runner_arch='X64', checkout_digest='a' * 64, environment_digest='b' * 64,
                      pip_freeze='e' * 64)
         unit = '<testsuites><testsuite tests="1" failures="0" errors="0"><testcase name="test"/></testsuite></testsuites>'
-        corpus = ('1 files with tests on win32; backends: interpreter, wasm, direct-wasm\n'
-                  'SKIP backend native for 1 files: known gap\n'
-                  'ok   tests/pass/a.crk [interpreter]  0.1s\n'
-                  'ok   tests/pass/a.crk [wasm]  0.1s\n'
-                  'ok   tests/pass/a.crk [direct-wasm]  0.1s\n'
-                  '3 of 3 runs passed; 1 file runs skipped by named backend gaps\nfailed: none')
+        corpus = ('1 files with tests on win32; backends: interpreter, native, wasm, direct-wasm\n'
+                  'ok   tests/pass/a.crk [native] 0.1 s\n'
+                  'ok   tests/pass/a.crk [interpreter] 0.1 s\n'
+                  'ok   tests/pass/a.crk [wasm] 0.1 s\n'
+                  'ok   tests/pass/a.crk [direct-wasm] 0.1 s\n'
+                  '4 of 4 runs passed; 0 file runs skipped by named backend gaps')
         jobs, receipts = [], {}
         for index, (name, step) in enumerate(reuse.JOBS.items()):
             jobs.append(dict(name=name, id=index, run_id=1, run_attempt=1, status='completed', conclusion='success',
@@ -86,6 +87,65 @@ class WindowsReuseTests(unittest.TestCase):
                                 dict(artifact, workflow_run=dict(artifact['workflow_run'], id=2))):
                     with self.assertRaisesRegex(ValueError, 'provenance'):
                         read(metadata=changed)
+
+    def audit_responses(self, *, fingerprints=True):
+        prior = self.evidence['prior']
+        path = 'repos/owner/repo/actions/runs/1'
+        files = []
+        responses = {'repos/owner/repo': {'id': 42}, path: prior['run'],
+                     path + '/jobs?per_page=100': prior['jobs'],
+                     path + '/artifacts?per_page=100': dict(total_count=5, artifacts=files)}
+        for aid, (name, receipt) in enumerate(prior['receipts'].items(), 1):
+            stream = io.BytesIO()
+            with zipfile.ZipFile(stream, 'w') as bundle:
+                if fingerprints:
+                    stamp = dict(format='crank.windows-fingerprint.v1', job=name, run_id=1,
+                                 attempt=1, commit=self.tested, tools=receipt['tools'])
+                    bundle.writestr('fingerprint.json', json.dumps(stamp))
+                bundle.writestr('junit.xml' if name.startswith('units') else 'corpus.log', receipt['report'])
+            archive = stream.getvalue()
+            responses[f'repos/owner/repo/actions/artifacts/{aid}/zip'] = archive
+            files.append(dict(id=aid, name=reuse.artifact_name(prior['run'], name), expired=False,
+                              size_in_bytes=len(archive), digest='sha256:' + hashlib.sha256(archive).hexdigest(),
+                              workflow_run=dict(id=1, head_sha=self.head, repository_id=42, head_repository_id=42)))
+        return responses
+
+    def audit(self, responses):
+        def gh(command, **kwargs):
+            self.assertEqual(command[:-1], ['gh', 'api', '--hostname', 'github.com', '--method', 'GET'])
+            value = responses[command[-1]]
+            return value if isinstance(value, bytes) else json.dumps(value).encode()
+
+        with patch.object(audit.subprocess, 'check_output', side_effect=gh):
+            return audit.audit('owner/repo', 1)
+
+    def test_audit_never_authorizes_reuse(self):
+        result = self.audit(self.audit_responses())
+        self.assertFalse(result['reuse_authorized'])
+        self.assertEqual(result['issues'], [])
+        self.assertEqual(set(result['jobs']), set(reuse.JOBS))
+        for row in result['jobs'].values():
+            self.assertTrue(row['digest_verified'] and row['report_verified'])
+            self.assertEqual(row['issues'], [])
+            self.assertEqual(row['claimed_commit'], self.tested)
+
+    def test_audit_reports_missing_stamp_and_bad_totals_together(self):
+        self.evidence['prior']['receipts'][self.unit_name]['report'] = (
+            '<testsuite tests="3" errors="0" failures="0"><testcase/></testsuite>')
+        rows = self.audit(self.audit_responses(fingerprints=False))['jobs']
+        self.assertEqual(rows[self.unit_name]['issues'],
+                         ['missing fingerprint.json', 'JUnit report declares 3 tests but lists 1 cases'])
+        self.assertTrue(all('missing fingerprint.json' in row['issues'] for row in rows.values()))
+
+    def test_audit_checks_inventory_and_digest_before_unzipping(self):
+        responses = self.audit_responses()
+        responses['repos/owner/repo/actions/artifacts/1/zip'] = b'changed'
+        row = self.audit(responses)['jobs'][self.unit_name]
+        self.assertFalse(row['digest_verified'])
+        self.assertEqual(row['issues'], ['artifact digest differs'])
+        self.evidence['prior']['jobs']['jobs'].pop()
+        with self.assertRaisesRegex(ValueError, 'job inventory'):
+            self.audit(responses)
 
     def test_exact_pr_to_dev_shadow_match(self):
         self.verdict(True, 'shadow only')
@@ -162,9 +222,35 @@ class WindowsReuseTests(unittest.TestCase):
         receipt['report'] = report.replace('tests="1"', 'tests="1" skipped="1"')
         self.verdict(False, 'skip count differs')
 
+    def test_corpus_rejects_unexpected_lines_and_wrong_skips(self):
+        receipt = self.evidence['prior']['receipts']['corpus (windows-latest)']
+        report = receipt['report']
+        for changed in (report + '\nfailed: tests/pass/b.crk [wasm]',
+                        report.replace('ok   tests/pass/a.crk [wasm]', 'FAIL tests/pass/a.crk [wasm]'),
+                        report.replace('[native]', '[wasm]'),
+                        report.replace('0 file runs skipped', '1 file runs skipped'),
+                        report.replace('a.crk [native]', 'b.crk [native]'),
+                        report.replace('4 of 4', '3 of 4')):
+            receipt['report'] = changed
+            with self.subTest(report=changed):
+                self.verdict(False, 'test afresh')
+
+    def test_windows_corpus_requires_native_and_all_other_backends(self):
+        from scripts import ci_platform_corpus as corpus
+        path = corpus.ROOT / 'tests/pass/a.crk'
+        log = io.StringIO()
+        with (patch.object(corpus.sys, 'platform', 'win32'),
+              patch.object(corpus.sys, 'argv', ['corpus', '--jobs', '1']),
+              patch.object(corpus, 'files_with_tests', return_value=[path]),
+              patch.object(corpus, 'run', side_effect=lambda f, b: (f, b, unittest.mock.Mock(returncode=0), 0.1)),
+              patch('sys.stdout', log)):
+            self.assertEqual(corpus.main(), 0)
+        reuse.check_report('corpus (windows-latest)', log.getvalue())
+        self.assertIn('[native]', log.getvalue())
+
     def test_corpus_missing_result(self):
         receipt = self.evidence['prior']['receipts']['corpus (windows-latest)']
-        receipt['report'] = receipt['report'].replace('ok   tests/pass/a.crk [wasm]  0.1s\n', '')
+        receipt['report'] = receipt['report'].replace('ok   tests/pass/a.crk [wasm] 0.1 s\n', '')
         self.verdict(False, 'missing corpus results')
 
 

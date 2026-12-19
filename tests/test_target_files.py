@@ -96,8 +96,33 @@ class SelectionTests(TargetFileCase):
         self.assertEqual(lock_command(self.root, out=lambda line: None), 0)
         self.refused(main, "E297", "os.wasm.crk")
         (library / "os.native.crk").write_text(named("n"))
+        self.refused(main, "E802", "os.native.crk", "not in", target="wasm")
         self.assertEqual(lock_command(self.root, out=lambda line: None), 0)
         self.assertEqual(self.chosen(main)[0], {"main.crk", "os.native.crk"})
+
+    def test_named_root_pins_other_target_files_read_for_interface_checks(self):
+        from crank_lang.frontend.lockfile import lock_command, set_unlocked
+        library = self.root / "library"
+        library.mkdir()
+        (self.root / "crank.toml").write_text('[collections]\nlib = "library"\n')
+        main = self.files(main='import "lib:os"\nfn main() { print(os.name()) }\n')
+        for target in TARGETS:
+            (library / f"os.{target}.crk").write_bytes(named(target).encode())
+        self.assertEqual(lock_command(self.root, out=lambda line: None), 0)
+        for target, sibling in (("native", "wasm"), ("wasm", "native")):
+            with self.subTest(target=target):
+                other = library / f"os.{sibling}.crk"
+                original = other.read_bytes()
+                other.write_bytes(original.replace(b"\n", b"\r\n"))
+                try:
+                    found = self.refused(main, "E802", other.name, "differs from", target=target)
+                    self.assertEqual((found.token.file, found.token.line), (str(main), 1))
+                    set_unlocked(True)
+                    self.assertEqual(self.chosen(main, target)[0], {"main.crk", f"os.{target}.crk"})
+                finally:
+                    set_unlocked(False)
+                    other.write_bytes(original)
+                self.assertIsNone(self.outcome(main, target))
 
     def test_the_entry_file_names_its_target(self):
         self.files(os_native=named("n"), os_wasm='import other.{name_of}\nexport fn name() -> str { return name_of() }\n',

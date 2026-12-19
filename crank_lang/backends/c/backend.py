@@ -3652,7 +3652,7 @@ class CBackend(NativeBoundsFacts):
                               f"uni_u64 {reader}(void) {{ return {value}; }}")
         if self.watch_stack and self.ir.tests:
             # A test runs inside its host, not under main, and crank test asks for the same watch.
-            bodies.append("#ifndef __wasm__\nvoid crank_watch_stack(void) { UNI_WATCH_MAIN(1); }\n#endif")
+            bodies.append("#if !defined(__wasm__) && !defined(UNI_MACOS_TEST_WATCH)\nvoid crank_watch_stack(void) { UNI_WATCH_MAIN(1); }\n#endif")
         header=self.runtime_text("c_runtime.h")
         if self.memory_limit is not None:
             header = apply_memory_limit("c_runtime.h", header)
@@ -3748,10 +3748,10 @@ class CBackend(NativeBoundsFacts):
         if self.foreign_functions:
             if not self.provider_enabled:
                 header += "\n#include <stdint.h>\n#include <errno.h>\n#if defined(__wasm__) && !defined(__wasm_atomics__)\n#define UNI_FOREIGN_DEPTH_STORAGE UNI_RUNTIME_STORAGE\n#else\n#define UNI_FOREIGN_DEPTH_STORAGE UNI_RUNTIME_STORAGE _Thread_local\n#endif\n/* Foreign calls this runtime is inside on this thread (INTEROP-DESIGN A.3). */\nUNI_FOREIGN_DEPTH_STORAGE unsigned uni_foreign_depth UNI_RUNTIME_INIT(= 0);\n"
-            from crank_lang.frontend.c_interop import import_declaration, import_name
-            prototypes = {import_name(fn): import_declaration(fn) for fn in self.foreign_functions.values()}
-            if any("size_t" in line for line in prototypes.values()): header += "#include <stddef.h>\n"
-            header += structs + "\n".join(prototypes.values()) + "\n"
+            from crank_lang.frontend.c_interop import import_declarations
+            prototypes = import_declarations(self.foreign_functions.values())
+            if "size_t" in prototypes: header += "#include <stddef.h>\n"
+            header += structs + prototypes
         elif structs and self.profile == "freestanding":
             header += "\n" + FREESTANDING_C_TYPES + structs.removeprefix("#include <stddef.h>")
         elif structs:
@@ -4358,6 +4358,36 @@ def _record_native_facts(emitter, output, command, links, hardening, native_arti
                                        optimize=optimize, native_lto=native_lto)
 
 
+def _shared_link_options(native, emitter, manifest, *, require_defined, published_dir):
+    """Keep target-specific shared library options in the link cache key."""
+    from crank_lang.backends.c.native_build import COFF, MACHO
+    if native == MACHO:
+        # ld64 otherwise records the temporary output path in LC_ID_DYLIB.
+        # Each published library needs its own identity, even when two
+        # module.so files are linked into one host without any run paths.
+        options = ["-install_name", str(published_dir / "module.so")]
+        if require_defined:
+            options.append("-Wl,-undefined,error")
+        return options
+    if native != COFF:
+        return ["-Wl,--no-undefined"] if require_defined else []
+    # lld-link already rejects unresolved symbols. Publish just module.so,
+    # without generating an untracked import library next to it.
+    names = [entry["symbol"] for entry in manifest.values()]
+    if emitter.c_exports:
+        names.extend(f"{error.c_name}_message" for error in emitter.surface.errors)
+        if emitter.surface.trap_hook:
+            names.append(f"{emitter.surface.library}_on_trap")
+    if emitter.ir.tests:
+        if emitter.profile != "freestanding":
+            names.append("crank_live_allocations")
+            if emitter.memory_limit is not None:
+                names.append("crank_live_bytes")
+        if emitter.watch_stack:
+            names.append("crank_watch_stack")
+    return ["-Wl,/noimplib", *(f"-Wl,/export:{name}" for name in names)]
+
+
 def _build_native(emitter, source, manifest, compiler, output, target, optimize, common, native_artifact,
                   debug_dir, native_lto, foreign_objects, foreign_inputs, target_cpu,
                   foreign_bitcode, bitcode_pin, libraries=(), hardening=None):
@@ -4405,9 +4435,14 @@ def _build_native(emitter, source, manifest, compiler, output, target, optimize,
         # A static library is always one unit: only its exports are global then, so
         # two of them link into one program.
         whole = native_artifact == "static" or (optimize and native_lto == "none")
+        watch = stack_watch_source() if emitter.watch_stack and sys.platform == "linux" else None
+        if emitter.watch_stack and emitter.ir.tests and sys.platform == "darwin":
+            # The isolated child installs its own hook. No signal handlers in macOS programs.
+            native_common.append("-DUNI_MACOS_TEST_WATCH=1")
+            watch = emitter.runtime_text("c_macos_test_stack.h")
         objects = build_objects(emitter, debug_dir or output, native_common,
                                 whole_program=source if whole else None,
-                                stack_watch=stack_watch_source() if emitter.watch_stack and sys.platform == "linux" else None,
+                                stack_watch=watch,
                                 cache_output=output if debug_dir is not None else None,
                                 link_options=link_options)
     if native_artifact == "static":
@@ -4434,11 +4469,9 @@ def _build_native(emitter, source, manifest, compiler, output, target, optimize,
     if native_lto == "thin" and debug_dir is not None:
         seed_thinlto_cache(debug_dir, output)
     cache_options = thinlto_cache_options(native_lto, output)
-    if cache_options:
-        # Backend jobs honour the same bound as object compiles.
-        from crank_lang.backends.c.native_build import native_jobs
-        cache_options.append(f"-Wl,--thinlto-jobs={native_jobs()}")
     cached_before = thinlto_cache_entries(output) if cache_options else set()
+    # Explicit LTO already selects a linker, including lld-link for COFF.
+    driver_options = [] if link_options else native.link_options()
     link_options = [*link_options, *cache_options]
     # After the objects that need them, in command-line order.
     library_options = [f"-l{item['name']}" for item in libraries]
@@ -4448,11 +4481,13 @@ def _build_native(emitter, source, manifest, compiler, output, target, optimize,
         dest=output/"module.so"
         # The pool's workers never end, so dlclose must not unmap their code.
         resident = ["-Wl,-z,nodelete"] if threads and native == ELF else []
-        links.append([*native_common,*native.link_options(),*link_options,*map(str,objects),"-shared",*hardening.link_options(program=False),*resident,*library_options,*(["-Wl,--no-undefined"] if foreign_inputs or foreign_bitcode or libraries else []),*native.math_library(),"-o",str(dest)])
+        shared = _shared_link_options(native, emitter, manifest, published_dir=debug_dir or output,
+                                      require_defined=bool(foreign_inputs or foreign_bitcode or libraries))
+        links.append([*native_common,*driver_options,*link_options,*map(str,objects),"-shared",*hardening.link_options(program=False),*resident,*library_options,*shared,*native.math_library(),"-o",str(dest)])
         artifacts.append(dest)
     if native_artifact != "shared" and "__run" in manifest:
         dest=output/native.program_name
-        links.append([*native_common,*native.link_options(),*link_options,*map(str,objects),*hardening.link_options(program=True),*library_options,*native.math_library(),"-o",str(dest)])
+        links.append([*native_common,*driver_options,*link_options,*map(str,objects),*hardening.link_options(program=True),*library_options,*native.math_library(),"-o",str(dest)])
         artifacts.append(dest)
     # The shared and executable links read the same objects and write
     # distinct files, so they run concurrently; errors surface in order.

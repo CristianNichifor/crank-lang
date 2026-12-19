@@ -13,9 +13,12 @@ ENGINES = ('unified-release', 'c')
 class CaseTests(unittest.TestCase):
     def test_a_case_with_arguments_and_files_runs_in_a_folder_of_its_own(self):
         case = bench.Case('named', b'in', b'', 0, ('f', 'g'), (('f', b'one '), ('g', b'two ')))
-        run = bench.run_case(['/bin/sh', '-c', 'cat "$1" "$2" -; ls | wc -l; echo made > h', 'sh'], case)
-        self.assertEqual((run.returncode, run.stdout.split()), (0, [b'one', b'two', b'in2']))
-        self.assertEqual(bench.run_case(['/bin/sh', '-c', 'ls | wc -l'], case).stdout.strip(), b'2')
+        # Check file names directly. BSD wc pads its count, so appending
+        # that count to stdin makes the result depend on the host.
+        run = bench.run_case(['/bin/sh', '-ec', 'cat "$1" "$2" -; printf "\\n"; ls -1; echo made > h', 'sh'], case)
+        self.assertEqual((run.returncode, run.stdout), (0, b'one two in\nf\ng\n'))
+        again = bench.run_case(['/bin/sh', '-ec', 'ls -1'], case)
+        self.assertEqual((again.returncode, again.stdout), (0, b'f\ng\n'))
         self.assertEqual(case.metadata()['args'], ['f', 'g'])
         self.assertEqual(sorted(case.metadata()['files']), ['f', 'g'])
         self.assertNotIn('args', bench.Case('plain', b'', b'').metadata())

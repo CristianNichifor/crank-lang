@@ -82,13 +82,24 @@ def pinned_owner(path, pinned, project):
 def root_files(root, project=None):
     """{path below root: digest} of every source file under root, hidden folders left out."""
     from crank_lang.frontend.modules import SOURCE_SUFFIX
+    from stat import S_ISREG
+
+    def scan_error(error):
+        # A partial scan must never publish an apparently complete lock.
+        raise LockError(f"cannot scan {root}: {error}") from None
+
     files = {}
-    for path in sorted(root.rglob("*" + SOURCE_SUFFIX)):
-        relative = path.relative_to(root)
-        if any(part.startswith(".") for part in relative.parts) or not path.is_file(): continue
-        if project is not None and root in project.parents and project in path.parents: continue
-        try: files[relative.as_posix()] = bytes_digest(path.read_bytes())
-        except OSError as error: raise LockError(f"{path} cannot be read: {error}") from None
+    for folder, directories, names in os.walk(root, onerror=scan_error):
+        folder = Path(folder)
+        directories[:] = sorted(name for name in directories
+                                if not name.startswith(".") and folder / name != project)
+        for name in sorted(names):
+            path = folder / name
+            if name.startswith(".") or not path.match("*" + SOURCE_SUFFIX): continue
+            try:
+                if S_ISREG(path.stat().st_mode):
+                    files[path.relative_to(root).as_posix()] = bytes_digest(path.read_bytes())
+            except OSError as error: raise LockError(f"{path} cannot be read: {error}") from None
     return files
 
 
@@ -103,7 +114,22 @@ def compiler_identity():
 
 
 def _quote(text):
-    return json.dumps(text, ensure_ascii=False)
+    # TOML basic strings also require escaping DEL, which JSON leaves literal.
+    return json.dumps(text, ensure_ascii=False).replace("\x7f", "\\u007f")
+
+
+def relative_root(root, project):
+    """Only store a hint when a relative UTF-8 path is available."""
+    if root.anchor.lower() != project.anchor.lower():
+        return None
+    try:
+        relative = Path(os.path.relpath(root, project)).as_posix()
+        relative.encode("utf-8")
+        return relative
+    except ValueError:
+        # Windows can reject distinct mounts. POSIX paths decoded with
+        # surrogateescape may not be representable in a UTF-8 lock.
+        return None
 
 
 def lock_text(project, roots, origins=None):
@@ -112,8 +138,9 @@ def lock_text(project, roots, origins=None):
     lines = [HEADER, f"lock = {LOCK_FORMAT}", f"compiler = {_quote(compiler_identity())}"]
     for name, root in sorted(pinned_roots(roots).items()):
         files = root_files(root, project)
-        lines += ["", "[[root]]", f"name = {_quote(name)}",
-                  f"path = {_quote(Path(os.path.relpath(root, project)).as_posix())}"]
+        lines += ["", "[[root]]", f"name = {_quote(name)}"]
+        relative = relative_root(root, project)
+        if relative is not None: lines.append(f"path = {_quote(relative)}")
         if origins.get(name): lines.append(f"origin = {_quote(origins[name])}")
         lines.append(f"tree = {_quote(tree_digest(files))}")
         lines.append("files = [")
@@ -209,9 +236,16 @@ def lock_command(path, *, check=False, out=print):
             for line in differences: out(line)
             out(f"{lock}: stale; run crank lock")
         return 1
-    temporary = lock.with_name(lock.name + ".tmp")
-    temporary.write_bytes(new_text.encode("utf-8"))
-    os.replace(temporary, lock)
+    # Stage on the same volume, with a private name for each writer.
+    from tempfile import TemporaryDirectory
+    try:
+        with TemporaryDirectory(dir=lock.parent, prefix=".crank-lock-") as folder:
+            temporary = Path(folder) / lock.name
+            temporary.write_bytes(new_text.encode("utf-8"))
+            os.replace(temporary, lock)
+    except OSError as error:
+        out(f"crank lock: cannot write {lock}: {error}")
+        return 2
     out(f"{lock}: written, {len(pinned_roots(roots))} root(s)")
     return 0
 
@@ -285,13 +319,14 @@ def unsafe_word(source):
     return next((token for token in tokens if token.kind == "id" and token.text in ("unsafe", "extern")), None)
 
 
-def check_pinned(entry, imports, roots, sources, digests=None):
+def check_pinned(entry, imports, roots, sources, digests=None, *, interfaces=None):
     """E802 and E805 for the files this build read from named roots.
 
     imports lists (importer, module spelling, file, token) in the order of discovery; sources holds
     the text that was parsed and digests the digest of the bytes it was decoded from, so a file costs
     no second read. A file without a digest (an editor buffer, a check from the cache) is read again.
-    Files never imported are not hashed."""
+    interfaces maps each sibling read for E299 to (source, import token). These bytes
+    are pinned too, but the other target's bodies are not part of this build."""
     from crank_lang.frontend.modules import PROJECT_COLLECTION
     pinned = pinned_roots(roots)
     if not pinned: return
@@ -301,6 +336,10 @@ def check_pinned(entry, imports, roots, sources, digests=None):
         path = Path(path)
         owner = pinned_owner(path, pinned, project_root)
         if owner is not None and all(path != seen for seen, _, _ in reached): reached.append((path, owner, token))
+    if interfaces and not _unlocked:
+        for path, (_, token) in interfaces.items():
+            owner = pinned_owner(path, pinned, project_root)
+            if owner is not None: reached.append((path, owner, token))
     if not reached: return
     project, lock_path, config = lock_place(entry)
     package = read_package(config, roots) if config is not None else None
@@ -312,6 +351,7 @@ def check_pinned(entry, imports, roots, sources, digests=None):
         except LockError as error: raise Fault("E802", str(error), first, hint) from None
         for path, (name, relative), token in reached:
             source = sources.get(str(path))
+            if source is None and interfaces and path in interfaces: source = interfaces[path][0]
             if source is None: continue
             if name not in lock: raise Fault("E802", f"root {name} is not in {lock_path}; {path} is read from it", token, hint)
             wanted, found = lock[name]["files"].get(relative), (digests or {}).get(str(path)) or _digest_again(path, source)
@@ -319,6 +359,7 @@ def check_pinned(entry, imports, roots, sources, digests=None):
             if wanted != found: raise Fault("E802", f"{path} differs from {lock_path}: the lock has {wanted}, the file has {found}", token, hint)
     if config is None: return
     allowed = package.allow_unsafe if package is not None else ()
+    # Only selected bodies are in sources. E299 reads sibling interfaces only.
     for path, (name, _), token in reached:
         if name in allowed: continue
         word = unsafe_word(sources.get(str(path)) or "")

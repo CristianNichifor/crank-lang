@@ -5,7 +5,7 @@ import json
 import unittest
 from unittest.mock import patch
 
-from crank_lang.backends.c.backend import build, native_call
+from crank_lang.backends.c.backend import build
 from crank_lang.backends.direct_wasm.direct_wasm import build as build_direct
 from tools.checks.conformance import checked
 from crank_lang.backends.shared.resource_profile import prepare_freestanding, verify_freestanding_wasm
@@ -50,7 +50,7 @@ class FixedRegionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             out=Path(temporary)
             build(ir,out/'native',target='native',optimize=False)
-            for _ in range(3): self.assertEqual(native_call(out/'native','probe',[]),expected)
+            self.assertEqual(helpers.native_probes(out/'native'), [expected] * 3)
             build_direct(ir,out/'direct',wasm_memory_pages=4)
             build(ir,out/'clang',target='wasm',optimize=False,wasm_memory_pages=4)
             for engine in ('direct','clang'):

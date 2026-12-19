@@ -13,7 +13,10 @@ from crank_lang.backends.c import native_build
 from tests import test_native_incremental as support
 
 
-@unittest.skipUnless(shutil.which("clang") and shutil.which("ld.lld"), "Clang and LLD required")
+LINKER = "lld-link" if sys.platform == "win32" else "ld.lld"
+
+
+@unittest.skipUnless(shutil.which("clang") and shutil.which(LINKER), "Clang and LLD required")
 class NativeLTOTests(unittest.TestCase):
     setUp = support.NativeIncrementalTests.setUp
     checker = support.NativeIncrementalTests.checker
@@ -26,7 +29,7 @@ class NativeLTOTests(unittest.TestCase):
         self.compile(optimize=True)
         for mode in ("thin", "full"):
             with self.subTest(mode=mode):
-                self.assertEqual(len(self.compile(optimize=True, native_lto=mode)), 5)
+                self.assertEqual(len(self.compile(optimize=True, native_lto=mode)), self.split_units)
                 self.assertIn("-flto=" + mode, self.report["command"])
                 self.assertIn("binary", self.report["link"]["linker"])
                 self.execute(22)
@@ -36,7 +39,7 @@ class NativeLTOTests(unittest.TestCase):
         self.assertEqual(self.compile(optimize=True, native_lto="thin"), [])
         self.dep.write_text('export fn twice(n:i64)->i32{return (n*2) as i32}')
         self.main.write_text('import dep.{twice}\nfn main()->i32{return twice(11 as i64)}')
-        self.assertEqual(len(self.compile(optimize=True, native_lto="thin")), 5)
+        self.assertEqual(len(self.compile(optimize=True, native_lto="thin")), self.split_units)
         self.execute(22)
 
     def test_lto_flags_do_not_reach_wasm_and_debug_flags_remain(self):
@@ -66,7 +69,7 @@ class NativeLTOTests(unittest.TestCase):
         def changed_linker(path):
             return "changed-linker-content" if Path(path).resolve() == linker.resolve() else digest_file(path)
         with patch("crank_lang.backends.c.native_build.digest_file", side_effect=changed_linker):
-            self.assertEqual(len(self.compile(optimize=True, native_lto="thin")), 5)
+            self.assertEqual(len(self.compile(optimize=True, native_lto="thin")), self.split_units)
             self.assertEqual(self.compile(optimize=True, native_lto="thin"), [])
         self.execute(22)
 
@@ -85,7 +88,7 @@ class NativeLTOTests(unittest.TestCase):
             with self.assertRaises(subprocess.CalledProcessError):
                 build(self.checker(), self.output, target="both", native_lto="thin")
         self.assertEqual(snapshot(), before)
-        self.assertEqual(len(self.compile(target="both", native_lto="thin")), 5)
+        self.assertEqual(len(self.compile(target="both", native_lto="thin")), self.split_units)
         self.assertEqual(self.compile(native_lto="thin"), [])
 
     def test_thin_link_reuses_cached_backends_of_unchanged_modules(self):
@@ -221,8 +224,8 @@ class NativeLTOTests(unittest.TestCase):
 
     def test_thin_cache_options_stay_out_of_object_keys(self):
         self.compile(optimize=True, native_lto="thin")
-        self.assertFalse(any("thinlto-cache" in option for option in self.report["link"]["options"]))
-        self.assertFalse(any("thinlto-cache" in option for option in self.report["command"]))
+        for options in (self.report["link"]["options"], self.report["command"]):
+            self.assertFalse(any("thinlto-cache" in option or "lldltocache" in option for option in options))
         self.assertEqual(native_build.thinlto_cache_options("full", self.output), [])
         self.assertEqual(native_build.thinlto_cache_options("none", self.output), [])
 
@@ -232,7 +235,7 @@ class NativeLTOTests(unittest.TestCase):
                 build(self.checker(), self.output, target=target, native_lto=mode)
         self.assertFalse(self.output.exists())
         with patch("crank_lang.backends.c.native_build.shutil.which", return_value=None):
-            with self.assertRaisesRegex(ValueError, "ld.lld"):
+            with self.assertRaisesRegex(ValueError, LINKER):
                 build(self.checker(), self.output, target="native", native_lto="thin")
         self.assertFalse(self.output.exists())
 
@@ -342,11 +345,12 @@ class DefaultReleaseLTOTests(unittest.TestCase):
         with patch("crank_lang.backends.c.native_build.shutil.which", return_value="/usr/bin/ld.lld") as which:
             for _ in range(3):
                 native_build.resolve_native_lto("auto", optimize=True, target="native")
-        self.assertEqual(which.call_count, 1)
+        # Auto never probes for ELF LLD on Windows.
+        self.assertEqual(which.call_count, 0 if sys.platform == "win32" else 1)
 
     @unittest.skipUnless(shutil.which("ld.lld"), "LLD required")
     def test_auto_release_links_thin_with_the_persistent_cache(self):
-        self.assertEqual(len(self.compile(optimize=True, native_lto="auto")), 5)
+        self.assertEqual(len(self.compile(optimize=True, native_lto="auto")), self.split_units)
         self.assertIn("-flto=thin", self.report["command"])
         self.assertTrue(native_build.thinlto_cache_directory(self.output).is_dir())
         self.execute(22)
@@ -354,13 +358,13 @@ class DefaultReleaseLTOTests(unittest.TestCase):
 
     def test_auto_release_without_lld_compiles_one_unit(self):
         with patch("crank_lang.backends.c.native_build.release_thinlto_linker", return_value=None):
-            self.assertEqual(len(self.compile(optimize=True, native_lto="auto")), 2)
+            self.assertEqual(len(self.compile(optimize=True, native_lto="auto")), self.whole_units)
         self.assertFalse(any(arg.startswith("-flto") for arg in self.report["command"]))
         self.assertFalse(native_build.thinlto_cache_directory(self.output).exists())
         self.execute(22)
 
     def test_auto_debug_and_wasm_builds_do_not_use_lto(self):
-        self.assertEqual(len(self.compile(native_lto="auto")), 5)
+        self.assertEqual(len(self.compile(native_lto="auto")), self.split_units)
         self.assertIn("-O0", self.report["command"])
         self.assertFalse(any(arg.startswith("-flto") for arg in self.report["command"]))
         build(self.checker(), self.root / "wasm", target="wasm", optimize=True, native_lto="auto")
@@ -370,6 +374,6 @@ class DefaultReleaseLTOTests(unittest.TestCase):
         subprocess.run([sys.executable, root / "crank", "build", self.main, "--target", "native",
                         "--release", "-o", self.output], check=True, capture_output=True, timeout=60)
         report = json.loads((self.output / ".native-cache/build.json").read_text())
-        thin = shutil.which("ld.lld") is not None
+        thin = sys.platform != "win32" and shutil.which("ld.lld") is not None
         self.assertEqual("-flto=thin" in report["command"], thin)
         self.execute(22)

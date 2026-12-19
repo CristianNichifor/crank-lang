@@ -1152,7 +1152,18 @@ class ModuleLoader:
         if self._named_collections and self._entry not in self.inline_sources:
             # Only a program that imported from a named root pays for the lock and [package].
             from crank_lang.frontend.lockfile import check_pinned
-            try: check_pinned(self._entry, self.imports, self._named_collections, self.sources, self.byte_digests)
+            interfaces = None
+            if self.target_files:
+                interfaces = {}
+                # Charge each sibling interface read to the first import of its module.
+                tokens = {target: at for _, _, target, at in reversed(self.imports)}
+                for selected, others in self.target_files.items():
+                    at = tokens.get(self.real(selected), token)
+                    for file, text in others.items():
+                        interfaces[file] = (text, at)
+            try:
+                check_pinned(self._entry, self.imports, self._named_collections, self.sources,
+                             self.byte_digests, interfaces=interfaces)
             except ConfigError as error: raise error.fault(token) from None
         program=Node("program",token,children=self.units)
         if getattr(self, "has_simd", False): program.attrs["has_simd"] = True

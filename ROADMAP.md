@@ -5,9 +5,49 @@ cases, checked runtime failures, and ownership/lifetime sanitizer coverage.
 The implementation history up to 2026-12-10 is in
 [docs/history/roadmap-history.md](docs/history/roadmap-history.md).
 
-## Status (2026-12-17)
+## Status through #249 (2026-12-19)
 
-`dev` is at #214 (6b197024). Merged since #183 (1c715d88, batch 9):
+The latest merged changes on `dev` include the following.
+
+- [#242](https://github.com/CristianNichifor/crank-lang/pull/242) added
+  experimental integer vectors with scalar execution, OS entropy, open-file
+  kind, JSON validation and string output, byte regular expressions, numeric
+  IPv4 endpoints and `crank fuzz` for generated programs.
+- [#243](https://github.com/CristianNichifor/crank-lang/pull/243) added
+  derived equality for records containing vectors, an opt-in Direct Wasm
+  vector addition experiment, JSON traversal and decoding, and numeric IPv6
+  endpoint parsing.
+- [#244](https://github.com/CristianNichifor/crank-lang/pull/244) extended
+  JSON number parsing and serialization, added regex alternatives and
+  leftmost-longest byte offsets, and fixed process argument rollback.
+- [#245](https://github.com/CristianNichifor/crank-lang/pull/245) tightened
+  interpreter checks for raw pointer derivations, active loans and the
+  lifetime of by-value parameters.
+- [#246](https://github.com/CristianNichifor/crank-lang/pull/246) added
+  internal opt-in integer SIMD lowering for Direct Wasm and native wrapping
+  addition on 8-bit and 16-bit lanes.
+- [#247](https://github.com/CristianNichifor/crank-lang/pull/247) added
+  opt-in Direct Wasm floating-point vector lowering, module feature
+  metadata and a checksum workload. Scalar builds remain the default.
+  The 51 experimental instruction prices still require review.
+- [#248](https://github.com/CristianNichifor/crank-lang/pull/248) added
+  private tests for guarded native file reads, cancellation and deadlines.
+  The [Wasm worker probe](tools/checks/wasm_thread_probe/README.md) exercises
+  shared memory, worker startup, refusal and cancellation.
+- [#249](https://github.com/CristianNichifor/crank-lang/pull/249) tested
+  positioned reads with cancellation and separate Wasm worker stacks
+  during cooperative shutdown. Its private WASI input component reads
+  bounded byte lists.
+
+The scheduler still runs host effects on the caller. File timestamps,
+locking and dynamic trait dispatch remain experimental. Production vector lowering, reviewed
+instruction prices and cross-platform evidence remain open. The
+[completeness checklist](docs/status/completeness.md) tracks these gates.
+
+## Earlier milestones through #214 (2026-12-17)
+
+Selected changes since #183 (1c715d88, batch 9) through #214 (6b197024)
+include the following.
 
 - Batches 10-15 (#184-#192): files under WASI, debugger lines and reproducible
   builds; named allocators and checked shared storage; `ref` cells in atomic

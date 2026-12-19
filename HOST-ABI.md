@@ -417,6 +417,12 @@ are imported only by a module with file calls:
 | `file_kind` | filetype field of `fd_filestat_get` (4 regular, 0 unknown) |
 | `dir_list` | `fd_readdir` from the start into 4096 bytes, then 16 times as many while they fill; again from the start on `noent`, at most 16 times |
 
+If `path_unlink_file` returns `perm`, the guest calls `path_filestat_get`
+on the final name relative to the same parent without following links.
+A directory yields `IsDirectory`. A failed lookup or any other type keeps
+`PermissionDenied`. For `path_remove_directory` and `path_rename`, `exist`
+means `NotEmpty`, as on POSIX hosts.
+
 The guest refuses `..` and links itself, and a path that no given directory holds. `path_open` gets one name
 and no `symlink_follow`, and what it opened must have the device and inode of the
 name itself, because `node:wasi` follows a last link all the same. A missing file is

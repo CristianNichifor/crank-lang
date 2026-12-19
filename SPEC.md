@@ -2440,7 +2440,7 @@ The interpreter traps with R011 when a call would be the 1001st one active, coun
 `main`. Compiled backends have no counter: they reach that depth on functions
 with small frames, and how far they go beyond it depends on frame size and on
 the host's stack. In a hosted Linux executable on x86-64 or AArch64, debug or
-release, and in a test that `crank test` runs natively, running out of stack on
+release, and in a native test on the same hosts, running out of stack on
 the main thread or on a pool worker writes `error[R011]: Stack overflow` and
 aborts like any other trap. A debug build puts the place of the function that
 overflowed in front (`main.crk:1:1: error[R011]: Stack overflow`); a release
@@ -2448,9 +2448,14 @@ build names no source. Programs with C imports report it too, except in C for
 another build system (`--emit c`). A `SIGSEGV` handler that a C library
 installed before `main` is kept, and then the program has no watch. Static,
 `--no-trap` and AddressSanitizer builds end with the plain segmentation fault,
-as does a frame large enough to step past the guard below its stack. Both Wasm
-backends give the same line when their stack in linear memory or the engine's
-call stack runs out; a release Clang Wasm module is told apart only in the
+as does a frame large enough to step past the guard below its stack.
+
+On macOS, `crank test` reports R011 without a source location when the main
+thread of an isolated native test exhausts its stack. This watch does not
+cover pool workers, standalone executables or AddressSanitizer builds.
+
+Both Wasm backends give the same line when their stack in linear memory or the
+engine's call stack runs out. A release Clang Wasm module is told apart only in the
 second case. A program that recurses deeper than 1000 calls is therefore
 not portable across backends.
 

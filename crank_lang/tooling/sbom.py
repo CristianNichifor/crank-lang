@@ -22,8 +22,11 @@ def gather(path, target=None, linked=()):
     """What both formats print: (name, compiler identity, {root: lock entry}, places with files below the project,
     {path: (SHA-1, SHA-256)} of the source files of the project, which no lock pins,
     the same of the base: and core: files the program read, by "folder/path")."""
-    from crank_lang.frontend.lockfile import LockError, compiler_identity, lock_place, read_lock, read_package, root_files
-    from crank_lang.frontend.modules import compile_path
+    from crank_lang.frontend.lockfile import (
+        LockError, compiler_identity, lock_place, pinned_roots, read_lock, read_package,
+        relative_root, root_files, tree_digest,
+    )
+    from crank_lang.frontend.modules import compile_path, named_collections
     from crank_lang.tooling.unsafe_report import collect
     path = Path(path)
     entry = path / "main.crk" if path.is_dir() else path
@@ -34,9 +37,22 @@ def gather(path, target=None, linked=()):
     if not lock.is_file(): raise LockError(f"{lock} is missing; run crank lock")
     roots = read_lock(lock)
     # SPDX wants a SHA-1 of each file, which the lock does not hold.
-    for root, locked in roots.items(): locked["sha1"] = _sha1_files(project / (locked["path"] or "."), locked["files"], f"{root}:")
+    # Resolve collections exactly as the build does. A lock path is a hint
+    # from the machine that wrote it, and can still point to a stale copy.
+    locations = {}
+    configured = pinned_roots(named_collections(entry))
+    for root, locked in roots.items():
+        folder = configured.get(root)
+        if folder is None: raise LockError(f"no configured directory for locked root {root}")
+        locations[root] = folder
+        locked["path"] = relative_root(folder, project)
+        locked["sha1"] = _sha1_files(folder, locked["files"], f"{root}:")
+        tree = tree_digest(locked["files"])
+        if locked["tree"] is not None and locked["tree"] != tree:
+            raise LockError(f"root {root} tree differs from its file list in crank.lock; run crank lock")
+        locked["tree"] = tree
     # A root below the project folder is listed under its own name.
-    inside = [(project / locked["path"]).resolve() for locked in roots.values() if locked["path"] not in (None, ".")]
+    inside = [folder for folder in locations.values() if project in folder.parents]
     own = {}
     for relative, digest in root_files(project).items():
         file = project / relative
@@ -46,7 +62,15 @@ def gather(path, target=None, linked=()):
     if diagnostics: raise LockError("\n".join(d.render(entry.read_text(), str(entry)) for d in diagnostics))
     places = []
     for place in collect(checker, linked)["places"]:
-        file = Path(os.path.relpath(place["file"], project)).as_posix() if place["line"] else place["file"]
+        file = place["file"]
+        if place["line"]:
+            try:
+                file = Path(os.path.relpath(file, project)).as_posix()
+            except ValueError:
+                from crank_lang.frontend.lockfile import pinned_owner
+                owner = pinned_owner(Path(file), locations, project)
+                if owner is None: raise LockError("cannot identify the root of an unsafe place") from None
+                file = f"{owner[0]}:{owner[1]}"
         places.append({**place, "file": file})
     from crank_lang.frontend.lockfile import bytes_digest
     from crank_lang.frontend.modules import BUNDLED_CORE
@@ -136,7 +160,7 @@ def spdx(name, compiler, roots, places, own, bundled):
         package = _ref("Root", root)
         packages.append({"SPDXID": package, "name": root, "downloadLocation": entry["origin"] or "NOASSERTION", "filesAnalyzed": True,
                          "packageVerificationCode": {"packageVerificationCodeValue": verification_code(entry["sha1"].values())},
-                         "sourceInfo": f"named root {root} at {entry['path']}",
+                         "sourceInfo": f"named root {root}" + (f" at {entry['path']}" if entry["path"] else ""),
                          "checksums": [{"algorithm": "SHA256", "checksumValue": _hex(entry["tree"])}]})
         relationships.append({"spdxElementId": main, "relationshipType": "DEPENDS_ON", "relatedSpdxElement": package})
         for path, digest in sorted(entry["files"].items()):

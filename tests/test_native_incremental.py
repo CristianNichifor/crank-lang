@@ -22,7 +22,12 @@ class NativeIncrementalTests(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
-        self.root = Path(temporary.name)
+        self.root = Path(temporary.name).resolve()
+        # One runtime unit, main and dep, and one entry unit. Only Linux
+        # adds a separate stack watch, also present in whole-program builds.
+        self.split_units = 4 + int(sys.platform == "linux")
+        self.whole_units = 1 + int(sys.platform == "linux")
+        self.executable = native_build.host_target().program_name
         self.output = self.root / "out"
         self.main = self.root / "main.crk"
         self.dep = self.root / "dep.crk"
@@ -44,12 +49,13 @@ class NativeIncrementalTests(unittest.TestCase):
         return {unit["module"]: unit for unit in self.report["units"]}
 
     def execute(self, expected):
-        self.assertEqual(subprocess.run([self.output / "program"], timeout=10).returncode, expected)
+        self.assertEqual(subprocess.run([self.output / self.executable], timeout=10).returncode, expected)
 
     def test_unchanged_reuses_real_objects_body_edit_rebuilds_only_its_module(self):
         first = self.compile()
-        self.assertEqual(len(first), 5)  # runtime, two source modules, entry, stack watch
-        self.assertTrue(all("-fPIC" in command for command in first))
+        self.assertEqual(len(first), self.split_units)
+        for command in first:
+            self.assertEqual("-fPIC" in command, sys.platform != "win32")
         original = self.units()
         self.assertEqual(self.compile(), [])
         self.assertTrue(all(unit["reused"] for unit in self.units().values()))
@@ -65,8 +71,7 @@ class NativeIncrementalTests(unittest.TestCase):
         self.dep.write_text('export fn twice(n:i64)->i32 {return (n * 2) as i32}')
         self.main.write_text('import dep.{twice}\nfn main()->i32 {return twice(11 as i64)}')
         self.assertEqual(len(self.compile()), 2)  # not the runtime and the entry
-        # A release build without LTO compiles the program as one unit, beside the stack watch.
-        self.assertEqual(len(self.compile(optimize=True)), 2)
+        self.assertEqual(len(self.compile(optimize=True)), self.whole_units)
         self.assertEqual(self.compile(optimize=True), [])
         self.execute(22)
 
@@ -74,13 +79,13 @@ class NativeIncrementalTests(unittest.TestCase):
         self.compile()
         identity = native_build.tool_identity(shutil.which("clang"))
         with patch("crank_lang.backends.c.native_build.tool_identity", return_value={**identity, "target": "changed"}):
-            self.assertEqual(len(self.compile()), 5)
+            self.assertEqual(len(self.compile()), self.split_units)
         self.assertEqual(self.compile(), [])
         real_dependencies = native_build.dependency_identity
         def changed_dependencies(command, header):
             return real_dependencies(command, header) + [("toolchain-header", "changed")]
         with patch("crank_lang.backends.c.native_build.dependency_identity", side_effect=changed_dependencies):
-            self.assertEqual(len(self.compile()), 5)
+            self.assertEqual(len(self.compile()), self.split_units)
 
     def test_tool_identity_overlaps_dependency_scan(self):
         started = threading.Event()
@@ -94,7 +99,7 @@ class NativeIncrementalTests(unittest.TestCase):
             return real_dependencies(command, header)
         with patch("crank_lang.backends.c.native_build.tool_identity", side_effect=identity), \
                 patch("crank_lang.backends.c.native_build.dependency_identity", side_effect=dependencies):
-            self.assertEqual(len(self.compile()), 5)
+            self.assertEqual(len(self.compile()), self.split_units)
         self.assertEqual(self.compile(), [])
         self.execute(22)
 
@@ -114,7 +119,7 @@ class NativeIncrementalTests(unittest.TestCase):
                 self.assertFalse([call for call in compiler.call_args_list if "-c" in call.args[0]
                                   and "-###" not in call.args[0] and "-M" not in call.args[0]])
                 self.assertFalse(list((self.output / ".native-cache").glob("*.o")))
-                self.assertFalse((self.output / "program").exists())
+                self.assertFalse((self.output / self.executable).exists())
 
     def test_corrupt_object_or_receipt_is_recompiled(self):
         self.compile()
@@ -131,13 +136,13 @@ class NativeIncrementalTests(unittest.TestCase):
         generate = CBackend.generate
         def with_header(emitter):
             result = generate(emitter)
-            emitter.native_header += f'#include "{header}"\n'
+            emitter.native_header += f'#include "{header.as_posix()}"\n'
             return result
         with patch.object(CBackend, "generate", with_header):
-            self.assertEqual(len(self.compile()), 5)
+            self.assertEqual(len(self.compile()), self.split_units)
             self.assertEqual(self.compile(), [])
             header.write_text("#define EXTERNAL_HEADER_VERSION 2\n")
-            self.assertEqual(len(self.compile()), 5)
+            self.assertEqual(len(self.compile()), self.split_units)
             self.assertEqual(self.compile(), [])
 
     def slow_compiler(self, slow):
@@ -207,8 +212,8 @@ class NativeIncrementalTests(unittest.TestCase):
 
     def test_staged_mixed_target_builds_reuse_the_persistent_native_cache(self):
         build(self.checker(), self.output, target="wasm", wasm_memory_pages=3)
-        self.assertEqual(len(self.compile(target="both")), 5)
-        binaries = {name: (self.output / name).read_bytes() for name in ("program", "module.so")}
+        self.assertEqual(len(self.compile(target="both")), self.split_units)
+        binaries = {name: (self.output / name).read_bytes() for name in (self.executable, "module.so")}
         build(self.checker(), self.output, target="wasm", wasm_memory_pages=3)
         self.assertEqual(self.compile(target="both"), [])
         for name, binary in binaries.items():
@@ -238,7 +243,7 @@ class NativeIncrementalTests(unittest.TestCase):
 
     def test_failed_compile_publishes_no_cache_entry_and_keeps_old_program(self):
         self.compile()
-        previous = (self.output / "program").read_bytes()
+        previous = (self.output / self.executable).read_bytes()
         previous_receipts = set((self.output / ".native-cache").glob("*.json"))
         self.dep.write_text('export fn twice(n:i32)->i32 {return n * 3}')
         real_run = subprocess.run
@@ -251,7 +256,7 @@ class NativeIncrementalTests(unittest.TestCase):
             with self.assertRaises(subprocess.CalledProcessError):
                 build(self.checker(), self.output, target="native")
         self.assertEqual(set((self.output / ".native-cache").glob("*.json")), previous_receipts)
-        self.assertEqual((self.output / "program").read_bytes(), previous)
+        self.assertEqual((self.output / self.executable).read_bytes(), previous)
         self.assertEqual(len(self.compile()), 1)
         self.execute(33)
 

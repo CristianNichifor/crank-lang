@@ -1,7 +1,7 @@
 """crank test: which tests run, what each outcome means, and the compiled runners.
 
 A trap ends the process or the Wasm instance it happens in, so on native every
-test is a forked child and on Wasm an instance of its own in one Node process.
+test is a separate process and on Wasm an instance of its own in one Node process.
 """
 from dataclasses import dataclass, replace
 import json
@@ -9,6 +9,7 @@ from pathlib import Path
 import re
 import signal
 import subprocess
+import sys
 import tempfile
 
 from crank_lang.frontend.error_handlers import TRY_FAILED, TRY_FAILED_END
@@ -103,29 +104,58 @@ def _native_child(library, symbol, output, errors, leaks):
     faulthandler.disable()
     null = os.open(os.devnull, os.O_RDONLY)
     for source, target in ((null, 0), (output, 1), (errors, 2)): os.dup2(source, target)
-    module = ctypes.CDLL(library)
-    # Only a build that can tell a stack overflow from another fault has it.
-    watch = getattr(module, "crank_watch_stack", None)
-    if watch is not None: watch()
-    test = getattr(module, symbol)
-    test.restype = None
-    # The bytes have a reader only under --memory-limit.
-    readers = [getattr(module, name, None) for name in ("crank_live_allocations", "crank_live_bytes")]
-    for read in readers:
-        if read is not None: read.restype = ctypes.c_int64  # a count below zero wraps
-    before = [read and read() for read in readers]
-    test()
-    os.write(leaks, json.dumps([read and read() - start for read, start in zip(readers, before)]).encode())
+    from crank_lang.tooling.native_test_child import invoke
+    os.write(leaks, json.dumps(invoke(library, symbol)).encode())
     ctypes.CDLL(None).fflush(None)
 
 
+def _subprocess_outcome(status, timeout, output, errors, receipt):
+    # A native trap may escape ctypes (including one in another thread).
+    # These are Windows illegal instruction and breakpoint exceptions.
+    exception = status in (0xC000001D, 0x80000003) or (status == 1 and receipt == "null")
+    if exception:
+        return _reported_trap(output, errors) or Outcome("native exception without a trap report", None, output, errors)
+    outcome = _native_outcome(status, timeout, output, errors)
+    if outcome.ended is not None: return outcome
+    if not receipt: return replace(outcome, ended="native test exited without returning")
+    return replace(outcome, **_leaks(json.loads(receipt)))
+
+
+def _run_native_subprocess(library, manifest, selected, timeout):
+    """No fork or inherited descriptors. Reap each child before reusing its DLL."""
+    runner = Path(__file__).with_name("native_test_child.py").resolve()
+    for case in selected:
+        symbol = manifest[f"__test_{case.index}"]["symbol"]
+        with tempfile.TemporaryDirectory() as folder:
+            receipt = Path(folder) / "counts.json"
+            with tempfile.TemporaryFile() as output, tempfile.TemporaryFile() as errors:
+                try:
+                    status = subprocess.run([sys.executable, "-I", "-S", runner, library, symbol, receipt],
+                                            stdin=subprocess.DEVNULL, stdout=output, stderr=errors,
+                                            timeout=timeout).returncode
+                except subprocess.TimeoutExpired:
+                    status = None
+                output.seek(0)
+                errors.seek(0)
+                stdout, stderr = output.read(), errors.read()
+            if sys.platform == "win32":
+                # DLL entry points bypass the executable's binary stdio setup.
+                stdout = stdout.replace(b"\r\n", b"\n")
+                stderr = stderr.replace(b"\r\n", b"\n")
+            counts = receipt.read_text(encoding="ascii") if receipt.exists() else ""
+        yield case, _subprocess_outcome(status, timeout, stdout.decode(errors="replace"),
+                                        stderr.decode(errors="replace"), counts)
+
+
 def run_native(folder, manifest, selected, timeout=TIMEOUT):
-    """Yield (case, outcome), each test in a forked child of this process."""
+    """Yield (case, outcome), each test in its own child process."""
+    library = str(Path(folder).resolve() / "module.so")
+    if sys.platform == "win32":
+        yield from _run_native_subprocess(library, manifest, selected, timeout)
+        return
     import ctypes
     import multiprocessing
-    import sys
     context = multiprocessing.get_context("fork")
-    library = str(Path(folder).resolve() / "module.so")
     # A forked child inherits what this process has buffered but not yet written,
     # in Python and in C, and would write it as the test's own output.
     sys.stdout.flush()
@@ -159,11 +189,16 @@ def _native_outcome(status, timeout, output, errors):
     if status is None: return Outcome(f"no result after {timeout} s", None, output, errors)
     if status == 0: return Outcome(None, None, output, errors)
     if status > 0: return Outcome(f"exit status {status}", None, output, errors)
+    trap = _reported_trap(output, errors)
+    if trap: return trap
+    return Outcome(f"killed by {signal.Signals(-status).name} without a trap report", None, output, errors)
+
+
+def _reported_trap(output, errors):
     # The trap report is the last thing a trapping process writes.
     lines = errors.rstrip("\n").split("\n")
     report = TRAP_REPORT.fullmatch(lines[-1])
     if report: return Outcome(lines[-1], report[1], output, "".join(line + "\n" for line in lines[:-1]))
-    return Outcome(f"killed by {signal.Signals(-status).name} without a trap report", None, output, errors)
 
 
 def run_wasm(folder, manifest, selected, timeout=TIMEOUT):

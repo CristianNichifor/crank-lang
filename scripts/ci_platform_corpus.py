@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
 """Run crank test over the tests of the pass corpus on each backend this platform has.
 
-The platforms workflow runs it on macOS and Windows. A backend that cannot run
-on this platform yet is skipped by name: the reason and the number of files
-it skips are printed, and the run never skips anything else.
+Windows reports each backend separately so the evidence checker can verify
+native execution for every file. macOS keeps its existing combined runs.
 """
 import argparse
 from concurrent.futures import ThreadPoolExecutor
@@ -16,13 +15,6 @@ import time
 
 ROOT = Path(__file__).resolve().parents[1]
 BACKENDS = ("interpreter", "native", "wasm", "direct-wasm")
-# The backends that cannot run here yet, and why; see docs/guides/ci.md.
-GAPS = {
-    "win32": {
-        "native": "crank test runs each native test in a forked child of Python "
-                  "(crank_lang/tooling/run_tests.py run_native) and Windows has no fork",
-    },
-}
 
 
 def files_with_tests(shard_index, shard_count):
@@ -44,14 +36,9 @@ def main():
     parser.add_argument("--shard-index", type=int, default=0)
     parser.add_argument("--shard-count", type=int, default=1)
     args = parser.parse_args()
-    gaps = GAPS.get(sys.platform, {})
-    backends = [backend for backend in BACKENDS if backend not in gaps]
     files = files_with_tests(args.shard_index, args.shard_count)
-    # all is the interpreter, native and Wasm from one build; direct-wasm runs on its own.
-    runs = ["all", "direct-wasm"] if not gaps else backends
-    print(f"{len(files)} files with tests on {sys.platform}; backends: {', '.join(backends)}", flush=True)
-    for backend, why in gaps.items():
-        print(f"SKIP backend {backend} for {len(files)} files: {why}", flush=True)
+    runs = BACKENDS if sys.platform == "win32" else ("all", "direct-wasm")
+    print(f"{len(files)} files with tests on {sys.platform}; backends: {', '.join(BACKENDS)}", flush=True)
     failed = []
     with ThreadPoolExecutor(max_workers=args.jobs) as pool:
         for path, backend, done, seconds in pool.map(lambda job: run(*job), [(f, b) for f in files for b in runs]):
@@ -62,7 +49,7 @@ def main():
             else:
                 print(f"ok   {name} [{backend}] {seconds:.1f} s", flush=True)
     print(f"{len(files) * len(runs) - len(failed)} of {len(files) * len(runs)} runs passed; "
-          f"{sum(len(files) for _ in gaps)} file runs skipped by named backend gaps", flush=True)
+          "0 file runs skipped by named backend gaps", flush=True)
     for line in failed: print(f"failed: {line}")
     return 1 if failed else 0
 

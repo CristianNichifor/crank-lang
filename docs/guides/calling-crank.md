@@ -28,6 +28,11 @@ where the tool is installed.
   its `.crk` line in a comment; `module.h` holds no line numbers, so it changes only when the interface does.
   An older standard is refused with `#error`. If an export or record has the name of the library, the
   namespace gets a trailing underscore.
+- On macOS, the install name of a shared library is the absolute path of the
+  published `module.so`. This lets one host link two libraries from different
+  folders without extra run paths. Build each library in its final location
+  before linking the host. Moving the output folder changes the install name
+  and therefore the library bytes. Temporary staging folders do not affect it.
 - **`module_ctypes.py` is the same interface for Python**, written beside `module.so` by a native build
   of a library with exports; `--emit c` does not write it, since it has no library to load. It needs only
   the standard library: put its folder on `sys.path` and `import module_ctypes`.

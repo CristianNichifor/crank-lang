@@ -512,10 +512,18 @@ def import_name(fn):
     return symbol if fn.attrs.get("callback") else "uni_import_" + symbol
 
 
-def import_declaration(fn):
-    symbol, name = fn.attrs["c_symbol"], import_name(fn)
-    label = "" if name == symbol else f' __asm__("{symbol}")'
-    return f"extern {foreign_prototype(fn, name)}{label};"
+def import_declarations(functions):
+    """Deduplicate by C name. An asm label needs the target's C symbol prefix
+    explicitly, even when the generated source is compiled on another host."""
+    declarations = {}
+    for fn in functions:
+        symbol, name = fn.attrs["c_symbol"], import_name(fn)
+        label = "" if name == symbol else f' __asm__(UNI_IMPORT_TEXT(__USER_LABEL_PREFIX__) "{symbol}")'
+        declarations[name] = f"extern {foreign_prototype(fn, name)}{label};"
+    return ("#define UNI_IMPORT_TEXT_OF(prefix) #prefix\n"
+            "#define UNI_IMPORT_TEXT(prefix) UNI_IMPORT_TEXT_OF(prefix)\n"
+            + "\n".join(declarations.values()) + "\n"
+            "#undef UNI_IMPORT_TEXT\n#undef UNI_IMPORT_TEXT_OF\n")
 
 
 def callback_wrapper(fn, inner_symbol):

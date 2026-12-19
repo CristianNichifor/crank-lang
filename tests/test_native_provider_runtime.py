@@ -126,13 +126,13 @@ static void success(void) {
     void *previous = owner;
     fail_alloc = 1;
     assert(!uni_provider_grow(&runtime, &owner, 49, 7));
-    assert(owner == previous && runtime.live_allocations == 1 && runtime.slots[0].live == 1);
+    assert(owner == previous && releases == 1 && runtime.live_allocations == 1 && runtime.slots[0].live == 1);
     for (unsigned i=0; i<7; ++i) assert(((unsigned char *)owner)[i] == 0x37);
     assert(!uni_provider_allocate(&runtime, authority, 1, 0));
     assert(!uni_provider_allocate(&runtime, authority, UNI_PROVIDER_ALLOCATION_LIMIT, 0));
     assert(last_bytes == UNI_PROVIDER_ALLOCATION_LIMIT+16);
     fail_alloc = 0;
-    assert(uni_provider_grow(&runtime, &owner, 49, 7) && last_bytes == 32);
+    assert(uni_provider_grow(&runtime, &owner, 49, 7) && last_bytes == 32 && releases == 2);
     for (unsigned i=0; i<7; ++i) assert(((unsigned char *)owner)[i] == 0x37);
     assert(runtime.live_allocations == 1 && uni_provider_allocation_authority(owner) == authority);
     uni_provider_release(&runtime, owner); assert(last_bytes == 80);
@@ -144,7 +144,7 @@ static void success(void) {
     assert(!uni_provider_allocate(&runtime, authority, UNI_PROVIDER_ALLOCATION_LIMIT+1, 0));
     assert(allocations == before);
     uni_provider_release(&runtime, owner); uni_provider_close(&runtime, &authority);
-    assert(closes == 1 && runtime.live_allocations == 0);
+    assert(closes == 1 && releases == 4 && runtime.live_allocations == 0);
     uni_provider_close(&runtime, &authority); assert(closes == 1);
     uni_allocator_provider_v1 custom = provider;
     custom.allocate = pool_allocate; custom.release = pool_release;
@@ -152,7 +152,7 @@ static void success(void) {
     owner = uni_provider_allocate(&runtime, authority, 19, 19);
     assert(owner == pool+16); uni_provider_release(&runtime, owner);
     uni_provider_close(&runtime, &authority);
-    assert(closes == 2);
+    assert(closes == 2 && releases == 5);
     uint64_t owners[8];
     for (unsigned i=0; i<8; ++i) assert((owners[i] = uni_provider_open(&runtime, &provider)));
     before = opens;

@@ -10,6 +10,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from crank_lang.backends.c.backend import build  # noqa: E402
+from crank_lang.backends.c.native_build import host_target  # noqa: E402
 from crank_lang.frontend.frontend import compile_source  # noqa: E402
 
 SOURCE = """module tests.range_loop_ends
@@ -57,7 +58,7 @@ class RangeLoopEndTests(unittest.TestCase):
                 with self.subTest(function=name):
                     body = re.search(rf" u_function_{name}_\w+\([^;\n]*\)\n(?:#line.*\n)*\{{.*?\n\}}", text, re.S)
                     self.assertEqual(body[0].count("UNI_LOOP_END("), expected)
-            run = subprocess.run([str(Path(temp) / "program")], capture_output=True, text=True, timeout=10)
+            run = subprocess.run([str(Path(temp) / host_target().program_name)], capture_output=True, text=True, timeout=10)
             self.assertEqual((run.returncode, run.stdout), (0, OUTPUT))
 
 

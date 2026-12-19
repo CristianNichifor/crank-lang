@@ -8,10 +8,12 @@ import tempfile
 from pathlib import Path
 
 from crank_lang.frontend.frontend import Fault, Ty, compile_source, niche_tag, NICHE_EMPTY
+from crank_lang.backends.c.native_build import host_target
 from crank_lang.backends.shared.backend_layouts import BackendLayouts
 from crank_lang.backends.direct_wasm import wasm_allocator
 
-from test_arena_domains import Interpreter, build, build_direct, native_call
+from test_arena_domains import Interpreter, build, build_direct
+from test_checked_mul64_differential import subprocess_outcomes
 
 import test_arena_domains as helpers
 
@@ -263,7 +265,7 @@ fn main() -> Error!void { print(try run()) }
                     out = directory / f'out{len(threads)}'
                     subprocess.run([sys.executable, ROOT / 'crank', 'build', directory / 'main.crk', '--target', 'native',
                                     *threads, '-o', out], check=True, capture_output=True, cwd=ROOT)
-                    run = subprocess.run([out / 'program'], check=True, capture_output=True)
+                    run = subprocess.run([out / host_target().program_name], check=True, capture_output=True)
                     self.assertEqual(run.stdout, b'13\n')
 
     def test_a_bare_id_enum_is_no_c_union(self):
@@ -279,9 +281,8 @@ fn main() -> Error!void { print(try run()) }
         self.assertNotEqual(source, READERS)
         with tempfile.TemporaryDirectory() as directory:
             build(self.compile(source), directory, target='native', optimize=True)
-            run = subprocess.run([sys.executable, '-c', 'import ctypes, sys; ctypes.CDLL(sys.argv[1]).probe()',
-                                  str(Path(directory) / 'module.so')], capture_output=True)
-        self.assertLess(run.returncode, 0, run.stderr)  # a trap signal
+            expected = [{'trap': True}]
+            self.assertEqual(subprocess_outcomes(Path(directory), [('probe', ())], expected), expected)
 
     reject = helpers.ArenaDomainTests.reject
 

@@ -94,8 +94,8 @@ class NativeTarget:
         return "lld-link" if self.format == "coff" else "ld"
 
     def link_options(self):
-        """Options every link starts with: LLVM's own linker on Windows."""
-        return ["-fuse-ld=lld"] if self.format == "coff" else []
+        """Windows uses lld-link with a fixed PE timestamp on DLLs and executables."""
+        return ["-fuse-ld=lld", "-Wl,/timestamp:0"] if self.format == "coff" else []
 
     def math_library(self):
         return [] if self.format == "coff" else ["-lm"]
@@ -275,8 +275,11 @@ def lto_link_options(mode):
     if mode == "none":
         return []
     if host_target() == COFF:
-        # The link and cache options below are ld.lld's; lld-link spells them differently.
-        raise ValueError("Native LTO on Windows is not supported yet")
+        # The MSVC driver requires the literal spelling "lld" for LTO.
+        # An absolute executable path after -fuse-ld= is rejected.
+        if not shutil.which("lld-link"):
+            raise ValueError("Native LTO on Windows requires lld-link on PATH")
+        return COFF.link_options()
     linker = shutil.which("ld.lld")
     if linker is None:
         raise ValueError("Native LTO requires ld.lld on PATH")
@@ -313,8 +316,15 @@ def thinlto_cache_options(mode, cache_root):
         return []
     directory = thinlto_cache_directory(cache_root)
     directory.mkdir(parents=True, exist_ok=True)
+    # Honour the same job bound as object compilation. Pass the COFF path
+    # separately so commas in a Windows output directory survive the driver.
+    if host_target() == COFF:
+        return ["-Xlinker", f"/lldltocache:{directory}",
+                f"-Wl,/lldltocachepolicy:{THINLTO_CACHE_POLICY}",
+                f"-Wl,/opt:lldltojobs={native_jobs()}"]
     return [f"-Wl,--thinlto-cache-dir={directory}",
-            f"-Wl,--thinlto-cache-policy={THINLTO_CACHE_POLICY}"]
+            f"-Wl,--thinlto-cache-policy={THINLTO_CACHE_POLICY}",
+            f"-Wl,--thinlto-jobs={native_jobs()}"]
 
 
 def thinlto_cache_entries(cache_root):
@@ -386,7 +396,13 @@ def build_objects(emitter, output, command, *, cache_output=None, link_options=(
         link_identity = {"options": list(link_options)}
         for option in link_options:
             if option.startswith("-fuse-ld="):
-                linker = Path(option.split("=", 1)[1])
+                if option == "-fuse-ld=lld":
+                    # Clang may prefer lld-link beside the driver to PATH.
+                    selected = run([command[0], "-print-prog-name=lld-link"], check=True,
+                                   capture_output=True, text=True, timeout=60).stdout.strip()
+                    linker = Path(shutil.which(selected) or selected)
+                else:
+                    linker = Path(option.split("=", 1)[1])
                 link_identity["linker"] = {"path": str(linker), "resolved_path": str(linker.resolve()),
                                            "binary": digest_file(linker.resolve())}
         with phase("native tool identity"):

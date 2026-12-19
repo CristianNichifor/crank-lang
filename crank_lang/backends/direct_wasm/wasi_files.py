@@ -50,7 +50,7 @@ LOOK_RIGHTS = 1 << 13 | 1 << 14 | 1 << 18 | 1 << 21  # path_open, fd_readdir, pa
 CHANGE_RIGHTS = 1 << 4 | 1 << 9 | 1 << 10 | 1 << 16 | 1 << 17 | 1 << 25 | 1 << 26
 SEEK_RIGHT = 1 << 2  # for fd_pread, and node:wasi wants it of the directory a file is opened for writing in
 TRIES = 16  # how often to start again when another program changes the tree in between
-EXIST, NOENT = 20, 44
+EXIST, ISDIR, NOENT, NOTEMPTY, PERM = 20, 31, 44, 55, 63
 # What the last name of a path opens as: FILE is a regular file or any other that is no directory,
 # WRITE empties what is there, APPEND keeps it, PARENT leaves the name and answers the folder that holds it.
 DIRECTORY, REGULAR, FILE, WRITE, APPEND, NEW, PARENT = range(7)
@@ -155,6 +155,14 @@ def install_wasi_files(backend, needed):
             + when(local_get(folder) + i32(0) + OP["i32.lt_s"], local_get(folder) + OP["return"])
             + either(equal(change, 0), act("path_create_directory"),
                      either(equal(change, 1), act("path_unlink_file"), act("path_remove_directory"))) + local_set(cause)
+            # A POSIX host may report PERM for unlink(directory). Check only
+            # the final name, without following a link. Keep PERM on lookup failure.
+            + when(equal(change, 1) + equal(cause, PERM) + OP["i32.and"],
+                   when(local_get(folder) + i32(0) + name_of(path, length, last) + i32(base + _NAMED)
+                        + call(imports["path_filestat_get"]) + OP["i32.eqz"],
+                        when(i32(base + _NAMED) + memory_op("i32.load8_u", offset=16) + i32(3) + OP["i32.eq"],
+                             i32(ISDIR) + local_set(cause))))
+            + when(equal(change, 2) + equal(cause, EXIST) + OP["i32.and"], i32(NOTEMPTY) + local_set(cause))
             + leave(folder, at) + local_get(cause) + call(status_of)))
     if "dir_mode" in needed:
         # WASI tells no permission bits and sets none, so a regular file has 0.
@@ -175,6 +183,7 @@ def install_wasi_files(backend, needed):
             + when(local_get(target) + i32(0) + OP["i32.lt_s"], leave(source, at) + local_get(target) + OP["return"])
             + local_get(source) + name_of(path, length, last) + local_get(target) + name_of(new, new_length, last)
             + call(imports["path_rename"]) + local_set(cause)
+            + when(equal(cause, EXIST), i32(NOTEMPTY) + local_set(cause))
             + leave(source, at) + leave(target, at) + local_get(cause) + call(status_of)))
     if "file_read" in needed:
         file, data, capacity = range(3)

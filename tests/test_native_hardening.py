@@ -66,7 +66,7 @@ class NativeTargetTests(unittest.TestCase):
 
     def test_program_name_linker_and_math_library(self):
         self.assertEqual([t.program_name for t in (ELF, MACHO, COFF)], ["program", "program", "program.exe"])
-        self.assertEqual([t.link_options() for t in (ELF, MACHO, COFF)], [[], [], ["-fuse-ld=lld"]])
+        self.assertEqual([t.link_options() for t in (ELF, MACHO, COFF)], [[], [], ["-fuse-ld=lld", "-Wl,/timestamp:0"]])
         self.assertEqual([t.math_library() for t in (ELF, MACHO, COFF)], [["-lm"], ["-lm"], []])
         self.assertEqual([t.system_linker for t in (ELF, MACHO, COFF)], ["ld", "ld", "lld-link"])
 
@@ -114,11 +114,16 @@ class NativeTargetTests(unittest.TestCase):
         self.assertEqual(MACHO.thread_options(4), ["-DUNI_THREADS=4", "-pthread"])
         self.assertEqual(COFF.thread_options(4), ["-DUNI_THREADS=4"])
 
-    def test_windows_has_no_lto_yet(self):
-        with mock.patch.object(native_build, "host_target", return_value=COFF):
-            with self.assertRaisesRegex(ValueError, "Windows"):
+    def test_windows_lto_requires_its_own_linker(self):
+        with mock.patch.object(native_build, "host_target", return_value=COFF), \
+                mock.patch.object(native_build.shutil, "which", return_value=None) as which:
+            with self.assertRaisesRegex(ValueError, "Windows requires lld-link"):
                 native_build.lto_link_options("thin")
+            which.assert_called_once_with("lld-link")
             self.assertEqual(native_build.lto_link_options("none"), [])
+            which.return_value = "C:/Program Files/LLVM/bin/lld-link.exe"
+            for mode in ("thin", "full"):
+                self.assertEqual(native_build.lto_link_options(mode), COFF.link_options())
 
 
 @unittest.skipUnless(shutil.which("clang"), "Clang required")

@@ -9,6 +9,8 @@ import unittest
 from test_native_bounds_facts import function_bodies
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from crank_lang.backends.c.native_build import host_target  # noqa: E402
 
 SOURCE = """module tests.field_bounds_facts
 
@@ -119,7 +121,7 @@ class FieldBoundsFactsTests(unittest.TestCase):
             self.assertNotIn('uni_index(', bodies['clamped'])
             self.assertNotIn('uni_index(', bodies['clamped_direct'])
             self.assertIn('uni_index(', bodies['unclamped_read'])
-            run = subprocess.run([str(out / 'program')], capture_output=True, timeout=60)
+            run = subprocess.run([str(out / host_target().program_name)], capture_output=True, timeout=60)
             self.assertEqual(run.stdout, EXPECTED)
             self.assertNotEqual(run.returncode, 0)
 

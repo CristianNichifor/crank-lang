@@ -54,8 +54,8 @@ includes all four requests, imports, retained snapshots and temporary
 allocations in that process's history. It is not the memory allocated by the current request, a steady-state
 heap measurement, or an exact retained-cache size. Subtracting two high-water
 values does not recover those quantities. Unit conversion must follow the
-platform. This harness requires Linux, where `ru_maxrss` is KiB, and rejects
-other unit conventions rather than guessing a conversion. Compare memory figures only under the same
+platform. The harness uses Linux `ru_maxrss` directly in KiB and converts macOS
+bytes to KiB, rounding up. It rejects unknown units. Compare memory figures only under the same
 workload, scenario history, platform and worker lifetime.
 
 Samples and their order remain available alongside min/median/max summaries.

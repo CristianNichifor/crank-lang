@@ -194,8 +194,16 @@ static int uni_host_dir_change(int dir, const uni_u8 *path, uni_u32 length, int 
     int start=uni_wasi_root(dir), folder=start<0 ? UNI_FILE_UNAVAILABLE : uni_wasi_open_path(start,path,length,UNI_WASI_PARENT,0);
     if (folder<0) return folder;
     uni_u32 last=uni_wasi_last(path,length), count=length-last; const uni_u8 *name=path+last;
-    return uni_wasi_changed(change==0 ? uni_wasi_path_create_directory(folder,name,count) : change==1
-        ? uni_wasi_path_unlink_file(folder,name,count) : uni_wasi_path_remove_directory(folder,name,count),start,folder);
+    int cause=change==0 ? uni_wasi_path_create_directory(folder,name,count) : change==1
+        ? uni_wasi_path_unlink_file(folder,name,count) : uni_wasi_path_remove_directory(folder,name,count);
+    /* POSIX hosts can report PERM for unlink(directory). Inspect only the
+       final name, without following a link, before closing its parent. */
+    if (change==1 && cause==63) {
+        uni_u64 info[8];
+        if (uni_wasi_look(folder,name,count,info)==3) cause=31; /* isdir */
+    }
+    if (change==2 && cause==20) cause=55; /* exist on rmdir means notempty */
+    return uni_wasi_changed(cause,start,folder);
 }
 /* WASI tells no permission bits and sets none, so a regular file has 0. */
 static int uni_host_dir_mode(int dir, const uni_u8 *path, uni_u32 length) {
@@ -213,7 +221,7 @@ static int uni_host_dir_rename(int dir, const uni_u8 *from, uni_u32 from_length,
     uni_u32 old=uni_wasi_last(from,from_length), last=uni_wasi_last(to,to_length);
     int cause=uni_wasi_path_rename(source,from+old,from_length-old,target,to+last,to_length-last);
     uni_wasi_changed(0,start,source);
-    return uni_wasi_changed(cause,start,target);
+    return uni_wasi_changed(cause==20 ? 55 : cause,start,target); /* exist on rename means notempty */
 }
 static int uni_host_file_read(int file, uni_u8 *data, uni_u32 capacity) {
     uni_wasi_iovec io={data,capacity}; uni_u32 done=0;
