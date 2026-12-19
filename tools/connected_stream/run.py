@@ -312,15 +312,19 @@ def relay(stream, child, timeout, idle_timeout=None, request_bytes=None):
     def timeout_error():
         return TimeoutError('idle stream timed out' if idle_end < end else 'stream session timed out')
 
-    def remaining():
-        budget = min(end, idle_end) - time.monotonic()
-        if budget <= 0:
+    def remaining(progress=False):
+        nonlocal idle_end
+        now = time.monotonic()
+        if now >= min(end, idle_end):
             raise timeout_error()
-        return budget
+        if progress and idle_timeout is not None:
+            idle_end = now + idle_timeout
+        return min(end, idle_end) - now
 
     source, sink = child.stdout.fileno(), child.stdin.fileno()
     os.set_blocking(source, False)
     os.set_blocking(sink, False)
+    remaining()
     request = RequestBody(stream, request_bytes)
     incoming = outgoing = b''
     while True:
@@ -343,9 +347,9 @@ def relay(stream, child, timeout, idle_timeout=None, request_bytes=None):
         if incoming:
             poll.register(sink, select.POLLOUT)
         ready = poll.poll(min(1000, math.ceil(budget * 1000)))
-        # A late wakeup must not let newly available bytes revive an expired session.
-        remaining()
         for fd, flags in ready:
+            # A ready descriptor can outlive the session's time budget.
+            remaining()
             try:
                 if fd == source:
                     outgoing = os.read(source, request.capacity())
@@ -363,16 +367,16 @@ def relay(stream, child, timeout, idle_timeout=None, request_bytes=None):
                         sent = stream.send(outgoing, socket.MSG_DONTWAIT)
                         if not sent:
                             raise ConnectionError('no progress writing to peer')
+                        remaining(progress=True)
                         request.sent(sent)
                         outgoing = outgoing[sent:]
-                        if idle_timeout is not None:
-                            idle_end = time.monotonic() + idle_timeout
                     if events & select.POLLIN and flags & (select.POLLIN | select.POLLERR | select.POLLHUP):
+                        remaining()
                         incoming = stream.recv(CHUNK, socket.MSG_DONTWAIT)
                         if not incoming:
                             child.stdin.close()
-                        elif idle_timeout is not None:
-                            idle_end = time.monotonic() + idle_timeout
+                        else:
+                            remaining(progress=True)
             except BlockingIOError:
                 continue
 
@@ -405,6 +409,7 @@ def threaded_relay(stream, child, timeout, idle_timeout=None, request_bytes=None
 
     def receive():
         while not stopped.is_set():
+            remaining()
             try:
                 data = stream.recv(CHUNK)
             except TimeoutError:
@@ -424,6 +429,7 @@ def threaded_relay(stream, child, timeout, idle_timeout=None, request_bytes=None
                 pending = pending[written:]
 
     def send():
+        remaining()
         request = RequestBody(stream, request_bytes)
         while not stopped.is_set():
             data = child.stdout.read(request.capacity())
@@ -434,14 +440,15 @@ def threaded_relay(stream, child, timeout, idle_timeout=None, request_bytes=None
                 return
             pending = memoryview(data)
             while pending and not stopped.is_set():
+                remaining()
                 try:
                     sent = stream.send(pending)
                 except TimeoutError:
                     continue
                 if not sent:
                     raise ConnectionError('no progress writing to peer')
-                request.sent(sent)
                 remaining(progress=True)
+                request.sent(sent)
                 pending = pending[sent:]
 
     def pump(transfer):

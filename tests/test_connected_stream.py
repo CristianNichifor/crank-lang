@@ -468,6 +468,50 @@ class RequestTests(unittest.TestCase):
         request.sent(1)
         stream.shutdown.assert_called_once_with(socket.SHUT_WR)
 
+    def test_relays_send_only_unsent_suffixes_before_half_close(self):
+        relays = [run.threaded_relay]
+        if os.name == 'posix':
+            relays.append(run.relay)
+        data = b'\x00\r\n\xff'
+        program = f'import sys; sys.stdout.buffer.write({data!r})'
+        for relay in relays:
+            with self.subTest(relay=relay.__name__), pair() as (stream, peer, _):
+                socket_calls = Mock(wraps=stream)
+                socket_calls.send.side_effect = lambda chunk, *flags: stream.send(chunk[:1], *flags)
+                with subprocess.Popen([sys.executable, '-c', program], bufsize=0,
+                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE) as guest:
+                    self.assertEqual(relay(socket_calls, guest, 5, request_bytes=len(data)), 0)
+                self.assertEqual(receive(peer, len(data)), data)
+                self.assertEqual(peer.recv(1), b'')
+                self.assertEqual([bytes(call.args[0]) for call in socket_calls.send.call_args_list],
+                                 [data[0:], data[1:], data[2:], data[3:]])
+                socket_calls.shutdown.assert_called_once_with(socket.SHUT_WR)
+
+    def test_late_send_keeps_transferred_byte_without_finishing_request(self):
+        relays = [run.threaded_relay]
+        if os.name == 'posix':
+            relays.append(run.relay)
+        for relay in relays:
+            with self.subTest(relay=relay.__name__), pair() as (stream, peer, _):
+                socket_calls = Mock(wraps=stream)
+                clock = [0]
+
+                def late_send(chunk, *flags):
+                    count = stream.send(chunk, *flags)
+                    clock[0] = 2
+                    return count
+
+                socket_calls.send.side_effect = late_send
+                program = 'import sys; sys.stdout.buffer.write(b"x")'
+                with subprocess.Popen([sys.executable, '-c', program], bufsize=0,
+                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE) as guest:
+                    with patch.object(run, 'time', Mock(monotonic=lambda: clock[0])):
+                        with self.assertRaisesRegex(TimeoutError, 'idle stream'):
+                            relay(socket_calls, guest, 10, idle_timeout=1, request_bytes=1)
+                self.assertEqual(receive(peer, 1), b'x')
+                socket_calls.send.assert_called_once()
+                socket_calls.shutdown.assert_not_called()
+
 
 class ThreadedRelayTests(unittest.TestCase):
     def test_binary_half_close_and_guest_status(self):
@@ -492,6 +536,24 @@ class ThreadedRelayTests(unittest.TestCase):
                     with self.assertRaisesRegex(TimeoutError, message):
                         run.threaded_relay(stream, guest, timeout, idle)
                     self.assertNotEqual(guest.wait(timeout=2), 0)
+
+    def test_deadline_after_guest_pipe_read_prevents_tcp_send(self):
+        clock = [0]
+        child, stream = Mock(), Mock()
+        child.poll.return_value = None
+
+        def late_read(size):
+            clock[0] = 2
+            return b'late'
+
+        child.stdout.read.side_effect = late_read
+        stream.recv.return_value = b''
+        with patch.object(run, 'time', Mock(monotonic=lambda: clock[0])):
+            with self.assertRaisesRegex(TimeoutError, 'stream session'):
+                run.threaded_relay(stream, child, timeout=1)
+        child.stdout.read.assert_called_once_with(run.CHUNK)
+        stream.send.assert_not_called()
+        child.kill.assert_called_once_with()
 
     @unittest.skipUnless(os.name == 'nt', 'Windows-specific CLI restriction')
     def test_windows_refuses_inherited_descriptors(self):
@@ -668,9 +730,15 @@ class StreamCommandTests(unittest.TestCase):
         child.stdout.fileno.return_value = 10
         child.stdin.fileno.return_value = 11
         child.stdout.closed = child.stdin.closed = False
-        with patch.object(run.time, 'monotonic', side_effect=[0, 0, 2]), \
+        clock = [0]
+
+        def late_poll(ms):
+            clock[0] = 2
+            return [(12, run.select.POLLIN)]
+
+        with patch.object(run, 'time', Mock(monotonic=lambda: clock[0])), \
                 patch.object(run.select, 'poll') as polling, patch.object(os, 'set_blocking'):
-            polling.return_value.poll.return_value = [(12, run.select.POLLIN)]
+            polling.return_value.poll.side_effect = late_poll
             with self.assertRaisesRegex(TimeoutError, 'idle stream timed out'):
                 run.relay(stream, child, timeout=30, idle_timeout=0.25)
             polling.return_value.poll.assert_called_once_with(250)

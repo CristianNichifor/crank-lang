@@ -177,8 +177,8 @@ class _CancellableTransfer:
                     except BlockingIOError:
                         # Readiness can go stale. Keep both absolute time limits.
                         continue
-                    # A completed transfer wins a racing cancellation. An exact
-                    # read returns None between fragments, keeping both budgets.
+                    # Completion wins a racing cancellation. An exact transfer
+                    # returns None between fragments, keeping both budgets.
                     if result is not None:
                         return result
             finally:
@@ -224,6 +224,28 @@ class _CancellableWriter(_CancellableTransfer):
         with self._owner._exclusive():
             stream = self._owner._write_socket(data)
             return self._transfer(stream, selectors.EVENT_WRITE, stream.send, data)
+
+    def write_all(self, data):
+        """Send a bounded buffer. Transfer errors carry bytes_written."""
+        with self._owner._exclusive():
+            stream = self._owner._write_socket(data)
+            written = 0
+
+            def fragment():
+                nonlocal written
+                count = stream.send(data[written:])
+                if count == 0:
+                    raise ConnectionError("no progress writing to peer")
+                written += count
+                if written == len(data):
+                    return written
+                return None
+
+            try:
+                return self._transfer(stream, selectors.EVENT_WRITE, fragment)
+            except (CancelledError, OSError) as error:
+                error.bytes_written = written
+                raise
 
 
 @contextmanager

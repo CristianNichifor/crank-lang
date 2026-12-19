@@ -49,3 +49,18 @@ class ExactTransferTests(unittest.TestCase):
                     finally:
                         if host.poll() is None:
                             host.kill()
+
+    def test_partial_frame_at_peer_eof_is_reported_without_echo(self):
+        for backend in ('interpreter', 'native'):
+            with self.subTest(backend=backend), pair() as (stream, peer, name):
+                with launch(stream, name, backend, GUEST, network=True) as host:
+                    stream.close()
+                    try:
+                        peer.sendall(b'\x00\xff')
+                        peer.shutdown(socket.SHUT_WR)
+                        out, err = host.communicate(timeout=15)
+                        self.assertEqual((host.returncode, out, err), (12, b'', b''))
+                        self.assertEqual(peer.recv(1), b'')
+                    finally:
+                        if host.poll() is None:
+                            host.kill()
