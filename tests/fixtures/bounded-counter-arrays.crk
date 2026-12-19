@@ -17,6 +17,16 @@ fn pairs(data: []u8) -> u32 {
     return counts[1]
 }
 
+fn wide_steps(data: []u8) -> u64 {
+    mut counts = [2]u64 { repeat 0 }
+    for byte in data {
+        if byte != 0 { counts[0] += 18446744073709551615 }
+        if byte == 1 { continue }
+        counts[0] += 1
+    }
+    return counts[0]
+}
+
 fn seed(counts: mut [2]u32, data: []u8) -> []u8 {
     counts[1] = 4294967295
     return data
@@ -64,4 +74,13 @@ test "source evaluation may write a counter" traps integer_overflow {
 
 test "intervening branch may write a counter" traps integer_overflow {
     print(changed([1]u8 { 1 }))
+}
+
+test "combined step exceeds u64 but individual paths fit" {
+    assert_equal(wide_steps([1]u8 { 0 }), 1)
+    assert_equal(wide_steps([1]u8 { 1 }), 18446744073709551615)
+}
+
+test "combined step exceeds u64 on the taken path" traps integer_overflow {
+    print(wide_steps([1]u8 { 2 }))
 }

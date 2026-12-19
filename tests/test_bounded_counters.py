@@ -57,6 +57,7 @@ class CounterArrayTests(unittest.TestCase):
         self.assertIn('<= (4294967295ULL - 4294967293ULL) / 2ULL', emitted)
         # Both the branch and the computed loop source can change the maximum.
         self.assertEqual(emitted.count('<= (4294967295ULL - u_top_'), 2)
+        self.assertNotIn('18446744073709551616ULL', emitted)
 
 
 @unittest.skipUnless(shutil.which('clang'), 'Clang is not installed')
@@ -65,7 +66,7 @@ class BoundedCounterTests(unittest.TestCase):
         run = subprocess.run([sys.executable, str(ROOT / 'crank'), 'test', str(ARRAYS), '--backend', 'native'],
                              capture_output=True, text=True, timeout=180)
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
-        self.assertIn('6/6 tests passed', run.stdout)
+        self.assertIn('8/8 tests passed', run.stdout)
 
     def test_entry_proof_keeps_overflow_trap(self):
         with TemporaryDirectory() as tmp:

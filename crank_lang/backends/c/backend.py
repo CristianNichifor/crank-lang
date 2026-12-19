@@ -2018,8 +2018,11 @@ class CBackend(NativeBoundsFacts):
                 elif hasattr(item, "kind") and hasattr(item, "attrs"): visit(item, nested)
         for statement in loop.attrs["body"]: visit(statement, False)
         spoiled.add(loop.value)
-        return {name: plan for name, plan in found.items()
-                if (name[1] if isinstance(name, tuple) else name) not in spoiled}
+        # An unsigned step larger than the entire range cannot prove even
+        # one iteration safe and may not fit the generated ULL divisor.
+        return {name: (limit, step, keys) for name, (limit, step, keys) in found.items()
+                if (limit < 0 or step <= limit)
+                and (name[1] if isinstance(name, tuple) else name) not in spoiled}
     def counter_array_maximum(self, key, previous, source):
         """Entry maximum for a bounded array of unsigned counters.
 
