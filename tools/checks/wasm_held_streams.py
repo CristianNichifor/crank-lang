@@ -34,7 +34,7 @@ _STDIO = """(component
   (func (export "output") (result (own $output)) (canon lift (core func $out))))"""
 
 
-def build_filter(source, *, backend='direct'):
+def build_filter(source, *, backend='direct', cancellable=False):
     """Compile and wrap a Crank export without exposing any host import to it."""
     if backend not in ('direct', 'clang'):
         raise ValueError('expected direct or clang')
@@ -49,7 +49,7 @@ def build_filter(source, *, backend='direct'):
         entry = json.loads((output / 'module.json').read_text(encoding='utf-8')).get('transform', {})
         if not (entry.get('c_export') and entry.get('params') == ['u8'] and entry.get('return') == 'u8'):
             raise ValueError('expected export extern "C" fn transform(byte: u8) -> u8')
-        return encode_filter((output / 'module.wasm').read_bytes())
+        return encode_filter((output / 'module.wasm').read_bytes(), cancel=cancellable)
 
 
 @dataclass(frozen=True)
@@ -73,9 +73,12 @@ class HeldFilter:
 
         self.store = store
         self.reader = linker.instantiate(store, component.Component(engine, binary))
-        self.writer = linker.instantiate(store, component.Component(engine, encode_borrowed_writer(resume_flush=True)))
+        params = self.reader.get_func(store, 'run').type(store).params
+        self.cancellable = any(name == 'cancel' for name, _ in params)
+        writer = encode_borrowed_writer(resume_flush=True, cancel=self.cancellable)
+        self.writer = linker.instantiate(store, component.Component(engine, writer))
 
-    def steps(self, source, destination, limit, timeout_ms, *, frames=1):
+    def steps(self, source, destination, limit, timeout_ms, *, frames=1, cancel=None):
         """Yield cumulative progress on backpressure and once on termination.
 
         Resume the same iterator to preserve the pending bytes and deadline.
@@ -88,6 +91,9 @@ class HeldFilter:
             raise ValueError('timeout must be 1..60000 ms')
         if type(frames) is not int or frames < 1:
             raise ValueError('frames must be a positive integer')
+        if self.cancellable != (cancel is not None):
+            raise ValueError('supply a cancellation pollable exactly when built with cancellable=True')
+        cancellation = (cancel,) if self.cancellable else ()
         deadline = monotonic_ns() + timeout_ms * 1_000_000
         consumed = accepted = 0
         for _ in range(frames):
@@ -97,7 +103,7 @@ class HeldFilter:
                 if remaining <= 0:
                     yield Progress(consumed, accepted, 'deadline')
                     return
-                read = _call(self.store, self.reader, 'run', remaining, limit - len(prefix), source)
+                read = _call(self.store, self.reader, 'run', remaining, limit - len(prefix), source, *cancellation)
                 consumed += len(read.data)
                 if read.status == 'would-block':
                     prefix.extend(read.data)
@@ -123,7 +129,7 @@ class HeldFilter:
                     if remaining <= 0:
                         yield Progress(consumed, accepted, 'deadline')
                         return
-                    sent = _call(self.store, self.writer, 'run', remaining, pending[offset:], destination)
+                    sent = _call(self.store, self.writer, 'run', remaining, pending[offset:], *cancellation, destination)
                     offset += sent.accepted
                     accepted += sent.accepted
                     if sent.status == 'would-block':
@@ -138,9 +144,9 @@ class HeldFilter:
                 return
         yield Progress(consumed, accepted, 'complete')
 
-    def transfer(self, source, destination, limit, timeout_ms, *, frames=1):
+    def transfer(self, source, destination, limit, timeout_ms, *, frames=1, cancel=None):
         """Run synchronously, backing off when a ready stream cannot progress."""
-        for progress in self.steps(source, destination, limit, timeout_ms, frames=frames):
+        for progress in self.steps(source, destination, limit, timeout_ms, frames=frames, cancel=cancel):
             if progress.status != 'would-block':
                 return progress
             sleep(0.001)

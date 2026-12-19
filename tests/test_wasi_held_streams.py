@@ -1,4 +1,5 @@
 """Crank byte transforms on borrowed WASI resources, including an already-connected TCP pair."""
+from contextlib import contextmanager
 import importlib.util
 import json
 from pathlib import Path
@@ -74,7 +75,8 @@ class HeldStreamTests(unittest.TestCase):
                     writer.drop(store)
             self.assertEqual(dst.read_bytes(), data.upper())
 
-    def test_resume_short_input_partial_write_and_pending_flush(self):
+    @contextmanager
+    def controlled_provider(self, reads, credits, *, cancel_at=None):
         import wasmtime
         from wasmtime import component
 
@@ -83,8 +85,8 @@ class HeldStreamTests(unittest.TestCase):
         engine = wasmtime.Engine()
         linker = component.Linker(engine)
         input_type, output_type, pollable, error = 77, 78, 79, 80
-        reads = iter([b'ab', b'', b'cd', b'ef', None])
-        credits = iter([2, 0, 0, 2, 0, 0, 1, 4, 1])
+        reads, credits = iter(reads), iter(credits)
+        polls = 0
         operations, drops, timers = [], [], []
 
         def drop(store, rep):
@@ -100,8 +102,12 @@ class HeldStreamTests(unittest.TestCase):
             return component.ResourceHost.own(rep + 2, pollable)
 
         def poll(store, items):
-            self.assertIn([item.to_host(store).rep for item in items], ([3, 5], [4, 5]))
-            return [0]
+            nonlocal polls
+            polls += 1
+            handles = [item.to_host(store).rep for item in items]
+            self.assertIn(handles[0], (3, 4))
+            self.assertEqual(handles[1:], [5] if cancel_at is None else [5, 6])
+            return [0, 1, 2] if polls == cancel_at else [0]
 
         def read(store, resource, limit):
             self.assertEqual(resource.to_host(store).rep, 1)
@@ -141,23 +147,60 @@ class HeldStreamTests(unittest.TestCase):
                 interface.add_func('subscribe-duration', timer)
 
         with wasmtime.Store(engine) as store:
-            adapter = HeldFilter(engine, linker, store, build_filter(FILTER))
+            binary = build_filter(FILTER, cancellable=cancel_at is not None)
+            adapter = HeldFilter(engine, linker, store, binary)
             reader = component.ResourceHost.own(1, input_type).to_any(store)
             writer = component.ResourceHost.own(2, output_type).to_any(store)
+            cancel = component.ResourceHost.own(6, pollable).to_any(store) if cancel_at is not None else None
             try:
-                steps = adapter.steps(reader, writer, 4, 5000, frames=3)
-                self.assertEqual(next(steps), Progress(2, 0, 'would-block'))
-                self.assertEqual(next(steps), Progress(4, 2, 'would-block'))
-                self.assertEqual(next(steps), Progress(4, 4, 'would-block'))
-                self.assertEqual(operations, [('read', 4), ('read', 2), ('read', 2),
-                                              ('write', b'AB'), ('write', b'CD'), 'flush'])
-                self.assertEqual(list(steps), [Progress(6, 6, 'eof')])
-                self.assertEqual(operations[6:], [('read', 4), ('read', 2), ('write', b'EF'), 'flush'])
-                self.assertEqual(drops, [5, 3, 5, 3, 5, 4, 5, 4, 5, 4, 5, 3, 5, 4])
-                self.assertEqual(timers, sorted(timers, reverse=True))
+                yield adapter, reader, writer, cancel, operations, drops, timers
             finally:
+                if cancel is not None:
+                    cancel.drop(store)
                 reader.drop(store)
                 writer.drop(store)
+
+    def test_resume_short_input_partial_write_and_pending_flush(self):
+        reads = [b'ab', b'', b'cd', b'ef', None]
+        credits = [2, 0, 0, 2, 0, 0, 1, 4, 1]
+        with self.controlled_provider(reads, credits) as provider:
+            adapter, reader, writer, _, operations, drops, timers = provider
+            steps = adapter.steps(reader, writer, 4, 5000, frames=3)
+            self.assertEqual(next(steps), Progress(2, 0, 'would-block'))
+            self.assertEqual(next(steps), Progress(4, 2, 'would-block'))
+            self.assertEqual(next(steps), Progress(4, 4, 'would-block'))
+            self.assertEqual(operations, [('read', 4), ('read', 2), ('read', 2),
+                                          ('write', b'AB'), ('write', b'CD'), 'flush'])
+            self.assertEqual(list(steps), [Progress(6, 6, 'eof')])
+            self.assertEqual(operations[6:], [('read', 4), ('read', 2), ('write', b'EF'), 'flush'])
+            self.assertEqual(drops, [5, 3, 5, 3, 5, 4, 5, 4, 5, 4, 5, 3, 5, 4])
+            self.assertEqual(timers, sorted(timers, reverse=True))
+
+    def test_cancel_during_read_write_and_flush_preserves_progress_and_owners(self):
+        # Report all three pollables ready together. Cancellation must win
+        # without another read, write, or flush, even after a partial write.
+        for at, consumed, accepted in [(1, 0, 0), (2, 2, 0), (3, 4, 0), (4, 4, 2), (5, 4, 4)]:
+            with self.subTest(poll=at), self.controlled_provider(
+                    [b'ab', b'cd'], [2, 2], cancel_at=at) as provider:
+                adapter, reader, writer, cancel, operations, drops, _ = provider
+                with self.assertRaisesRegex(ValueError, 'cancellation pollable'):
+                    adapter.transfer(reader, writer, 4, 5000)
+                invalid = _call(adapter.store, adapter.reader, 'run', 100, 0, reader, cancel)
+                self.assertEqual(invalid.status, 'invalid-length')
+                result = adapter.transfer(reader, writer, 4, 5000, frames=2, cancel=cancel)
+                self.assertEqual(result, Progress(consumed, accepted, 'cancelled'))
+                expected = [('read', 4), ('read', 2), ('write', b'AB'), ('write', b'CD')]
+                self.assertEqual(operations, expected[:at - 1] + (['flush'] if at == 5 else []))
+                self.assertEqual(drops, [5, 3] if at <= 2 else [5, 3, 5, 4])
+
+    def test_cancel_resumed_flush_does_not_replay_bytes(self):
+        with self.controlled_provider([b'abcd'], [4, 0, 0], cancel_at=5) as provider:
+            adapter, reader, writer, cancel, operations, drops, _ = provider
+            steps = adapter.steps(reader, writer, 4, 5000, frames=2, cancel=cancel)
+            self.assertEqual(next(steps), Progress(4, 4, 'would-block'))
+            self.assertEqual(list(steps), [Progress(4, 4, 'cancelled')])
+            self.assertEqual(operations, [('read', 4), ('write', b'ABCD'), 'flush'])
+            self.assertEqual(drops, [5, 3, 5, 4, 5, 4])
 
     def test_deadline_is_not_reset_between_frames(self):
         import wasmtime
