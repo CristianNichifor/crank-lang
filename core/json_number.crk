@@ -3,6 +3,7 @@ module core.json_number
 import "core:json"
 import "core:parse"
 import "core:format_digits"
+import "core:format_float"
 
 // Keep the conversion tables out of programs that only need JSON syntax.
 // Validate the JSON grammar before core:parse accepts a wider spelling.
@@ -19,6 +20,10 @@ export fn read_i64(data: []u8) -> json.Error!i64 { return numeric(i64, data) }
 
 export fn read_u64(data: []u8) -> json.Error!u64 { return numeric(u64, data) }
 
+/// Round the decimal directly to binary32, even when it is closer to a
+/// rounding boundary than binary64 can distinguish.
+export fn read_f32(data: []u8) -> json.Error!f32 { return numeric(f32, data) }
+
 export fn read_f64(data: []u8) -> json.Error!f64 { return numeric(f64, data) }
 
 export fn write_i64(value: i64, out: mut []u8) -> json.Error!usize {
@@ -27,4 +32,55 @@ export fn write_i64(value: i64, out: mut []u8) -> json.Error!usize {
 
 export fn write_u64(value: u64, out: mut []u8) -> json.Error!usize {
     return format_digits.decimal_u64(mut out, 0, value) catch |why| { fail json.Error.NoRoom }
+}
+
+// Up to 17 significant digits. Fixed notation needs at most 23 bytes
+// (-0.000 plus 17 digits), scientific at most 24 (-d.ddd...e-324).
+fn write_decimal(decimal: format_float.Decimal, negative: bool, out: mut []u8) -> json.Error!usize {
+    mut digits = [17]u8 { repeat 0 }
+    let count = format_digits.decimal_u64(mut digits, 0, decimal.value) catch |why| { fail json.Error.OutOfRange }
+    mut text = [24]u8 { repeat 0 }
+    mut at: usize = 0
+    if negative { text[at] = '-'; at += 1 }
+    let point = decimal.exponent + (count as i32)
+    if point <= 0 and point > 0 - 4 {
+        text[at] = '0'
+        text[at + 1] = '.'
+        at += 2
+        for i in 0..(0 - point) as usize { text[at] = '0'; at += 1 }
+        for i in 0..count { text[at] = digits[i]; at += 1 }
+    } else {
+        let scientific = point <= 0 - 4 or point > 16
+        mut split = point
+        if scientific { split = 1 }
+        for i in 0..count {
+            if i == split as usize { text[at] = '.'; at += 1 }
+            text[at] = digits[i]
+            at += 1
+        }
+        if scientific {
+            text[at] = 'e'
+            at += 1
+            let size = format_digits.decimal_i64(mut text, at, (point - 1) as i64) catch |why| { fail json.Error.OutOfRange }
+            at += size
+        } else {
+            mut written = count as i32
+            while written < split { text[at] = '0'; at += 1; written += 1 }
+        }
+    }
+    if out.len < at { fail json.Error.NoRoom }
+    for i in 0..at { out[i] = text[i] }
+    return at
+}
+
+export fn write_f32(value: f32, out: mut []u8) -> json.Error!usize {
+    let bits = f32_to_bits(value)
+    let decimal = format_float.decimal_f32_bits(bits) catch |why| { fail json.Error.OutOfRange }
+    return write_decimal(decimal, bits >> 31 != 0, mut out)
+}
+
+export fn write_f64(value: f64, out: mut []u8) -> json.Error!usize {
+    let bits = f64_to_bits(value)
+    let decimal = format_float.decimal_f64_bits(bits) catch |why| { fail json.Error.OutOfRange }
+    return write_decimal(decimal, bits >> 63 != 0, mut out)
 }

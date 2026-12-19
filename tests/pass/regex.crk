@@ -196,3 +196,218 @@ test "find chooses the longest match at the earliest byte" {
         option.Option.None {}
     }
 }
+
+fn next_at(pattern: ref regex.Pattern, input: []u8, position: mut regex.Cursor, start: usize, end: usize) {
+    match regex.next_match(ref pattern, input, mut position) {
+        option.Option.Some(hit) {
+            assert_equal(hit.start, start)
+            assert_equal(hit.end, end)
+        }
+        option.Option.None { assert(false) }
+    }
+}
+
+fn exhausted(pattern: ref regex.Pattern, input: []u8, position: mut regex.Cursor) {
+    for i in 0..2 {
+        match regex.next_match(ref pattern, input, mut position) {
+            option.Option.None {}
+            option.Option.Some(_) { assert(false) }
+        }
+    }
+}
+
+test "cursor preserves anchors and returns absolute non-overlapping offsets" {
+    let pattern = try regex.compile("^a|b|bb|c$")
+    mut position = regex.cursor()
+    let input = view("aacbbbc")
+    next_at(ref pattern, input, mut position, 0, 1)
+    next_at(ref pattern, input, mut position, 3, 5)
+    next_at(ref pattern, input, mut position, 5, 6)
+    next_at(ref pattern, input, mut position, 6, 7)
+    exhausted(ref pattern, input, mut position)
+    let empty_start = try regex.compile("^")
+    mut start = regex.cursor()
+    next_at(ref empty_start, "ab", mut start, 0, 0)
+    exhausted(ref empty_start, "ab", mut start)
+    assert_equal(live_allocations(), 0)
+}
+
+test "cursor advances over empty matches and terminates at the final boundary" {
+    let pattern = try regex.compile("a*")
+    let input = [3]u8 { 255, 'a', 'a' }
+    mut position = regex.cursor()
+    next_at(ref pattern, input, mut position, 0, 0)
+    next_at(ref pattern, input, mut position, 1, 3)
+    next_at(ref pattern, input, mut position, 3, 3)
+    exhausted(ref pattern, input, mut position)
+    let empty = try regex.compile("")
+    mut bytes = regex.cursor()
+    for i in 0..4 { next_at(ref empty, input, mut bytes, i, i) }
+    exhausted(ref empty, input, mut bytes)
+    let end = try regex.compile("$")
+    mut last = regex.cursor()
+    next_at(ref end, "", mut last, 0, 0)
+    exhausted(ref end, "", mut last)
+}
+
+test "escaped punctuation and arbitrary bytes compile as one literal" {
+    let literal = view("^a|b.*+?[](){}-$\\n")
+    mut out = [128]u8 { repeat 42 }
+    let count = try regex.escape_literal(literal, mut out)
+    let pattern = try regex.compile(out[0..count])
+    assert(regex.full_match(ref pattern, literal))
+    assert(!regex.is_match(ref pattern, "a"))
+    assert(!regex.is_match(ref pattern, "b\n"))
+    assert_equal(out[count], 42)
+    let raw = [6]u8 { 0, 9, 10, 13, 128, 255 }
+    assert_equal(try regex.escape_literal(raw, mut out), raw.len)
+    for i in 0..raw.len { assert_equal(out[i], raw[i]) }
+    assert_equal(try regex.escape_literal("", mut out[0..0]), 0)
+    assert_equal(live_allocations(), 0)
+}
+
+fn escape_fails(input: []u8, out: mut []u8, expected: regex.Error) -> bool {
+    let count = regex.escape_literal(input, mut out) catch |why| { return why == expected }
+    return false
+}
+
+test "literal escaping preflights atom and output bounds" {
+    let literal = [65]u8 { repeat '|' }
+    mut out = [128]u8 { repeat 42 }
+    assert(escape_fails(literal, mut out, regex.Error.TooLarge))
+    assert(escape_fails(literal[0..64], mut out[0..127], regex.Error.NoRoom))
+    assert(escape_fails("a", mut out[0..0], regex.Error.NoRoom))
+    for byte in out { assert_equal(byte, 42) }
+    assert_equal(try regex.escape_literal(literal[0..64], mut out), 128)
+    for i in 0..64 {
+        assert_equal(out[i * 2], 92)
+        assert_equal(out[i * 2 + 1], '|')
+    }
+}
+
+fn replaced(raw: []u8, input: []u8, replacement: []u8, expected: []u8) -> regex.Error!void {
+    let pattern = try regex.compile(raw)
+    mut out = [32]u8 { repeat 42 }
+    let count = try regex.replace_all(ref pattern, input, replacement, mut out[0..expected.len])
+    assert_equal(count, expected.len)
+    for i in 0..count { assert_equal(out[i], expected[i]) }
+    assert_equal(out[count], 42)
+}
+
+test "replacement uses literal bytes and original input boundaries" {
+    try replaced("a|aa", "zaaab", "a", "zaab")
+    try replaced("^a|b$", "aabb", "X", "XabX")
+    try replaced("abc", "abcabc", "", "")
+    try replaced("x", "abc", "X", "abc")
+    try replaced("a", "aa", "$1\\", "$1\\$1\\")
+    try replaced(".", [2]u8 { 255, 0 }, [2]u8 { 0, 254 }, [4]u8 { 0, 254, 0, 254 })
+    assert_equal(live_allocations(), 0)
+}
+
+test "empty matches preserve skipped bytes and the final boundary" {
+    try replaced("", "", "X", "X")
+    try replaced("", "ab", "-", "-a-b-")
+    try replaced("a*", "ba", "-", "-b--")
+    try replaced("a*", "abc", "", "bc")
+    try replaced("^", "ab", "!", "!ab")
+    try replaced("$", "ab", "!", "ab!")
+}
+
+fn no_room(pattern: ref regex.Pattern, input: []u8, replacement: []u8, out: mut []u8) -> bool {
+    let count = regex.replace_all(ref pattern, input, replacement, mut out) catch |why| { return why == regex.Error.NoRoom }
+    return false
+}
+
+test "short buffers remain unchanged even when only the suffix fails" {
+    let pattern = try regex.compile("a")
+    mut out = [8]u8 { repeat 42 }
+    for i in 0..8 {
+        assert(no_room(ref pattern, "ababc", "XYZ", mut out[0..i]))
+        for byte in out { assert_equal(byte, 42) }
+    }
+    assert(no_room(ref pattern, "a12345678", "x", mut out))
+    assert(no_room(ref pattern, "123456789", "", mut out))
+    for byte in out { assert_equal(byte, 42) }
+}
+
+test "cursor finishes short matches without scanning the remaining suffix" {
+    let pattern = try regex.compile("z+|a|aa")
+    let input = [4096]u8 { repeat 'a' }
+    mut position = regex.cursor()
+    for i in 0..16 {
+        next_at(ref pattern, input, mut position, 2 * i, 2 * i + 2)
+    }
+    let anchored = try regex.compile("^z+")
+    mut start = regex.cursor()
+    exhausted(ref anchored, input, mut start)
+}
+
+test "offset search retains every earlier or equally early contender" {
+    try offsets("b|a+b+c", "aaabbc", 0, 6)
+    try offsets("a|aa*b$", "aaaab", 0, 5)
+    try offsets("a*|b+", "bbbc", 0, 3)
+    try offsets("a?|^b*c$", "bbc", 0, 3)
+    try offsets("^z|a?b*|a+c", "aac", 0, 3)
+    try offsets("^a*|a+z", "aaabz", 0, 3)
+}
+
+test "last alternative has a distinct state at the atom limit" {
+    mut raw = [127]u8 { repeat '|' }
+    for i in 0..63 { raw[2 * i] = 'a' }
+    raw[126] = 'b'
+    try offsets(raw, "zba", 1, 2)
+}
+
+// A vertical bar after every expected field makes empty fields visible.
+fn check_fields(raw: []u8, input: []u8, expected: []u8) -> regex.Error!void {
+    let pattern = try regex.compile(raw)
+    let fields = regex.split(ref pattern, input)
+    for pass in 0..2 {
+        mut index: usize = 0
+        for field in fields {
+            assert(field == expected[index..index + field.len])
+            index += field.len
+            assert_equal(expected[index], '|')
+            index += 1
+        }
+        assert_equal(index, expected.len)
+    }
+}
+
+test "split keeps leading adjacent and trailing empty fields" {
+    try check_fields(",", ",x,,", "|x|||")
+    try check_fields(",", "", "|")
+    try check_fields(",", "x", "x|")
+    try check_fields("a|aa", "baacaaa", "b|c|||")
+    try check_fields("^a|b$", "aabb", "|ab||")
+    assert_equal(live_allocations(), 0)
+}
+
+test "split keeps bytes skipped after empty separators" {
+    try check_fields("", "ab", "|a|b||")
+    try check_fields("", "", "||")
+    try check_fields("a*", "ba", "|b|||")
+    try check_fields("^", "ab", "|ab|")
+    try check_fields("$", "ab", "ab||")
+}
+
+fn binary_fields(input: []u8) -> regex.Error!regex.Split {
+    let pattern = try regex.compile([1]u8 { 0 })
+    return regex.split(ref pattern, input)
+}
+
+test "split owns its compiled pattern and borrows binary input" {
+    let data = [4]u8 { 255, 0, 128, 0 }
+    let fields = try binary_fields(data)
+    mut index: usize = 0
+    for field in fields {
+        if index < 2 {
+            assert_equal(field.len, 1)
+            assert_equal(field[0], data[2 * index])
+        } else {
+            assert_equal(field.len, 0)
+        }
+        index += 1
+    }
+    assert_equal(index, 3)
+}

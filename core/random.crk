@@ -42,6 +42,23 @@ pub fn next_u64(rng: mut Random) -> u64 {
     return result
 }
 
+/// Write deterministic test data, low byte first, discarding unused bytes
+/// of the final word. An empty slice leaves the generator unchanged.
+pub fn next_bytes(rng: mut Random, into: mut []u8) {
+    mut at: usize = 0
+    while at < into.len {
+        mut word = next_u64(mut rng)
+        let count = into.len - at
+        mut n: usize = 0
+        while n < 8 and n < count {
+            into[at] = (word & 255) as u8
+            word = word >> 8
+            at += 1
+            n += 1
+        }
+    }
+}
+
 /// A uniform value in `0..bound` without modulo bias (Lemire 2019); `bound`
 /// must be above zero, and 0 traps division_by_zero.
 pub fn below(rng: mut Random, bound: u64) -> u64 {

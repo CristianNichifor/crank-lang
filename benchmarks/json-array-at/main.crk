@@ -1,0 +1,28 @@
+import "core:json"
+import "core:option"
+
+// Cycle through three elements and a miss. Each complete cycle contributes
+// 4 + 5 + 3 + 1, using the original spelling lengths and one for the miss.
+export extern "C" fn verify(rounds: u64) -> u64 {
+    mut sum: u64 = 0
+    for i in 0 as u32..rounds as u32 {
+        let index = (i % 4) as usize
+        let found = json.array_at("[null, [1,2], 1e2]", index) catch |why| { return 0 }
+        match found {
+            option.Option.Some(child) { sum += child.raw.len as u64 }
+            option.Option.None { sum += 1 }
+        }
+    }
+    return sum
+}
+
+fn main() { print(verify(16)) }
+
+test "array lookup checksum" {
+    assert_equal(verify(0), 0)
+    assert_equal(verify(1), 4)
+    assert_equal(verify(2), 9)
+    assert_equal(verify(3), 12)
+    assert_equal(verify(4), 13)
+    assert_equal(verify(16), 52)
+}

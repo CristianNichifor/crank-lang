@@ -39,3 +39,18 @@ test "shuffle permutes a mut slice" {
     mut empty = [0]i32 {}
     random.shuffle(i32, mut rng, mut empty)
 }
+
+test "next_bytes fills only its slice and consumes whole words" {
+    let expected = [16]u8 { 22, 199, 46, 12, 46, 11, 120, 21, 126, 58, 17, 109, 134, 217, 4, 97 }
+    for n in 0..17 {
+        mut rng = random.from_seed(42)
+        mut out = [18]u8 { repeat 33 }
+        random.next_bytes(mut rng, mut out[1..n + 1])
+        assert_equal(out[0], 33)
+        for i in 0..n { assert_equal(out[i + 1], expected[i]) }
+        assert_equal(out[n + 1], 33)
+        mut reference = random.from_seed(42)
+        for _ in 0..((n + 7) / 8) { let ignored = random.next_u64(mut reference) }
+        assert_equal(random.next_u64(mut rng), random.next_u64(mut reference))
+    }
+}

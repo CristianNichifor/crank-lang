@@ -3329,11 +3329,37 @@ float carry no float tables. Cases: `tests/pass/parse.crk`, `tests/test_parse.py
   counts toward the nesting limit. Reversed or out-of-bounds spans fail with
   `InvalidSyntax`. All errors leave the output unchanged. Success returns
   the byte count and leaves subsequent bytes unchanged.
+- `children(data) -> json.Error!json.Children` validates one entire array or
+  object before the loop starts. Bind the result to a name, then use
+  `for child in entries`. Each `json.Child` holds a `key` slice and a `value`
+  of type `json.Value`. Object keys retain their original quotes and escapes.
+  Array keys are empty slices. The view and its items borrow the input.
+  Each traversal scans forward in source order and preserves duplicate keys.
+  Empty containers yield no items. Scalars fail with `InvalidSyntax`.
+  `container_kind(ref entries)` returns `Kind.Array` or `Kind.Object` in
+  constant time, including for empty containers.
+  See [iterating JSON](docs/reference/json-children.md).
 - `visit(data, visitor)` validates a complete array or object, then calls
   `visitor(key, child)` for each immediate child in source order until it
   returns false. The callback has type `ref fn([]u8, Value) -> bool`.
   Keys are borrowed quoted strings for objects and empty slices for arrays.
   Duplicate keys are visited individually. Scalars fail with `InvalidSyntax`.
+- `array_at(data: []u8, index: usize) -> json.Error!option.Option(json.Value)`
+  validates a complete array and borrows the immediate element at the
+  zero-based index. Its `raw` view preserves the original spelling, excluding
+  surrounding whitespace. An absent index yields `None`, and a JSON null
+  yields `Some`. Non-arrays fail with `InvalidSyntax`. The usual
+  UTF-8, syntax and depth checks also apply after the selected element.
+  The outer array counts toward the 64-container limit. Each call checks
+  the whole input, so use `children` or `visit` for a full traversal.
+- `lookup(data, key) -> json.Error!option.Option(json.Value)` validates
+  a complete object and a UTF-8 search key. It returns the first immediate
+  member whose decoded name matches the key byte for byte, without Unicode
+  normalization. The value borrows its original spelling from `data`.
+  A missing key yields `None` and a JSON null yields `Some`. Non-objects
+  fail with `InvalidSyntax`. Unpaired surrogates in keys examined up to
+  the first match fail with `InvalidUtf8`. No key-sized scratch space is
+  required.
 - `decode_string(data, mut out)` validates one JSON string and returns the
   count of decoded UTF-8 bytes written. Escaped surrogate pairs combine into
   a single scalar. Unpaired surrogates fail with `InvalidUtf8`, non-strings
@@ -3352,16 +3378,24 @@ Import `core:json_number` for numeric conversions. These functions allocate
 nothing and return errors from `json.Error`. Importing `core:json` alone
 does not load the numeric parser or its floating-point tables.
 
-- `read_i64(data)`, `read_u64(data)` and `read_f64(data)` validate a complete
-  JSON number and convert it with the corresponding `core:parse` conversion.
-  Integer reads reject fractions and exponents with `InvalidSyntax`. Negative
-  zero converts to zero for both integer types. Integer overflow and binary64
-  overflow fail with `OutOfRange`. Floating-point underflow follows
-  `core:parse`, including signed zero. Syntax validation alone imposes no
-  numeric range limit.
+- `read_i64(data)`, `read_u64(data)`, `read_f32(data)` and `read_f64(data)`
+  validate a complete JSON number and convert it with the corresponding
+  `core:parse` conversion. Integer reads reject fractions and exponents with
+  `InvalidSyntax`. Negative zero converts to zero for both integer types.
+  Floating-point reads round once to the target precision, ties to even.
+  `read_f32` does not pass through `f64`. Underflow preserves the sign of
+  zero. Overflow of any target type fails with `OutOfRange`. Syntax
+  validation alone imposes no numeric range limit.
 - `write_i64(value, mut out)` and `write_u64(value, mut out)` write decimal
   digits with a leading minus for negative values and return the byte count.
   A short buffer fails with `NoRoom` without modifying any bytes.
+- `write_f32(value, mut out)` and `write_f64(value, mut out)` write a
+  finite JSON number that reads back with identical bits at the original
+  precision. Negative zero is written as `-0`. A 24-byte slice is sufficient
+  for either width. Success returns the number of bytes written and leaves
+  the remaining bytes unchanged. NaN and infinities fail with `OutOfRange`
+  and insufficient capacity fails with `NoRoom`. Errors leave the entire
+  output unchanged.
 
 ## Sorting library
 
@@ -3399,6 +3433,11 @@ as `mut`; the same seed gives the same sequence on every backend.
 a value in `0..bound` without modulo bias (R005 for a bound of 0), `next_f64` an
 `f64` in [0, 1) and `shuffle(T, mut rng, mut items)` a uniform permutation. It is
 not for cryptography.
+
+`random.next_bytes(rng: mut Random, into: mut []u8)` fills caller storage
+from successive `next_u64` words in little-endian order. Each call discards
+unused high bytes of the last word. An empty slice consumes no words.
+This deterministic operation needs no host capability.
 
 `random.access(system: ref Host) -> host.RandomAccess` derives a narrow,
 affine capability from the root without reaching the host. The token carries
@@ -3440,6 +3479,43 @@ allowed, including at the end of the input. `find(ref pattern, input)` returns
 offsets of the longest match at the earliest start position, independent of
 alternative order. No UTF-8 validation or decoding is performed.
 
+`regex.escape_literal(input, mut out) -> regex.Error!usize` writes a complete
+literal pattern for the input bytes. It prefixes each byte in `\.*+?[]^$()|{}-`
+with a backslash and copies every other byte unchanged. The result is the
+written prefix length. Bytes beyond that prefix remain unchanged. Each byte
+costs one atom, so inputs over 64 bytes fail with `TooLarge` before the
+output size check. Insufficient capacity fails with `NoRoom`. Both failures
+leave the entire output unchanged. Escaping takes linear time and fixed
+storage with no allocation or host effects.
+
+Start a non-overlapping search with `regex.cursor()`. Each call to
+`regex.next_match(ref pattern, input, mut position)` uses the same pattern
+and input and returns the same type as `find`. Anchors and byte offsets
+refer to the original input. The next search starts at the previous end,
+advancing one extra byte after an empty match. An empty match at the end
+or a failed search exhausts the cursor. Subsequent calls return `None`.
+A cursor stores no borrows. Repeated searches can take quadratic time
+in the input length for a fixed pattern.
+
+`regex.split(ref pattern, input) -> regex.Split` copies the bounded pattern
+and borrows the input. Each iteration starts a fresh match cursor and yields
+read-only `[]u8` views between successive separators, including the prefix
+and the final suffix. Each match adds one field to the initial one, even for
+empty input. Leading, adjacent and trailing separators preserve empty
+fields. A zero-width separator consumes no bytes, so the byte skipped by the
+search cursor belongs to the following field. Splitting uses fixed storage
+and requires no allocation.
+
+`regex.replace_all(ref pattern, input, replacement, mut out) -> regex.Error!usize`
+copies unmatched bytes and substitutes the literal bytes of `replacement` for
+each match that a fresh cursor would return. Empty matches insert the
+replacement without consuming the byte skipped by the cursor. The function
+only searches the original input. It returns the number of bytes written
+without a terminator. Bytes beyond the result remain unchanged. Insufficient
+space fails with `NoRoom` and leaves the entire output unchanged. Replacement
+uses fixed working storage and takes at most two cursor passes plus time
+linear in the bytes written.
+
 The grammar allows alternatives separated by `|`. Each concatenates literals,
 dot (any byte except LF), byte
 classes (inclusive ranges and leading-`^` negation), and escaped punctuation
@@ -3453,8 +3529,11 @@ Grouping, counted repetition, shorthand classes and captures are
 outside this slice.
 
 For `m` atoms and `n` input bytes, matching visits at most `m` states per input
-byte, taking O((m + 1)(n + 1)) time with 65 fixed states. Offset queries also retain the earliest start per state. No backtracking,
-recursion, allocation or host effects occur in either compilation or matching.
+byte, taking O((m + 1)(n + 1)) time with fixed storage. Boolean queries use
+up to 65 boundary states. Offset queries track the earliest viable start for
+each of up to 64 atoms across all alternatives. They can stop once no path
+can extend the selected match or begin earlier. No backtracking, recursion,
+allocation or host effects occur in either compilation or matching.
 See [docs/reference/regex.md](docs/reference/regex.md) for precise byte syntax
 and errors. Cases: `tests/pass/regex.crk`.
 

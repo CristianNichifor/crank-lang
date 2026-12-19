@@ -119,6 +119,33 @@ fn mul_shift32(m: u64, factor: u64, shift: i32) -> u64 {
     return ((low >> 32) + high) >> ((shift - 32) as u64)
 }
 
+// Signed zero and the sign bit are handled by the caller. The magnitude
+// of a finite value rounds back from value * 10^exponent.
+pub type Decimal { value: u64, exponent: i32 }
+pub error Error { NonFinite = "non-finite float" }
+
+export fn decimal_f32_bits(bits: u32) -> Error!Decimal {
+    let biased = ((bits >> 23) & 255) as i32
+    let mantissa = (bits & 8388607) as u64
+    if biased == 255 { fail Error.NonFinite }
+    if biased == 0 {
+        if mantissa == 0 { return Decimal { value: 0, exponent: 0 } }
+        return digits_f32(mantissa, 0 - 151, true)
+    }
+    return digits_f32(mantissa + 8388608, biased - 152, mantissa != 0 or biased <= 1)
+}
+
+export fn decimal_f64_bits(bits: u64) -> Error!Decimal {
+    let biased = ((bits >> 52) & 2047) as i32
+    let mantissa = bits & 4503599627370495
+    if biased == 2047 { fail Error.NonFinite }
+    if biased == 0 {
+        if mantissa == 0 { return Decimal { value: 0, exponent: 0 } }
+        return digits_f64(mantissa, 0 - 1076, true)
+    }
+    return digits_f64(mantissa + 4503599627370496, biased - 1077, mantissa != 0 or biased <= 1)
+}
+
 // Append the shortest decimal that rounds back to the f64 m2 * 2^e2, where
 // e2 already carries Ryu's extra factor of 4 and narrow_low is false only
 // for a power of two whose lower neighbour is half as far as the upper.
@@ -133,6 +160,11 @@ fn append_f64_finite(out: mut Buffer(u8), m2: u64, e2: i32, narrow_low: bool) ->
             return
         }
     }
+    let decimal = digits_f64(m2, e2, narrow_low)
+    try append_decimal(mut out, decimal.value, decimal.exponent)
+}
+
+fn digits_f64(m2: u64, e2: i32, narrow_low: bool) -> Decimal {
     let even = (m2 & 1) == 0
     let mv = 4 * m2
     mut mm_shift: u64 = 0
@@ -181,11 +213,16 @@ fn append_f64_finite(out: mut Buffer(u8), m2: u64, e2: i32, narrow_low: bool) ->
         }
     }
     let output = shortest_digits(vr, vp, vm, even, vm_trailing_zeros, vr_trailing_zeros, 0)
-    try append_decimal(mut out, output.value, e10 + output.removed)
+    return Decimal { value: output.value, exponent: e10 + output.removed }
 }
 
 // Append the shortest decimal that rounds back to the f32 m2 * 2^e2.
 fn append_f32_finite(out: mut Buffer(u8), m2: u64, e2: i32, narrow_low: bool) -> mem.Error!void {
+    let decimal = digits_f32(m2, e2, narrow_low)
+    try append_decimal(mut out, decimal.value, decimal.exponent)
+}
+
+fn digits_f32(m2: u64, e2: i32, narrow_low: bool) -> Decimal {
     let even = (m2 & 1) == 0
     let mv = 4 * m2
     mut mm_shift: u64 = 0
@@ -241,7 +278,7 @@ fn append_f32_finite(out: mut Buffer(u8), m2: u64, e2: i32, narrow_low: bool) ->
         }
     }
     let output = shortest_digits(vr, vp, vm, even, vm_trailing_zeros, vr_trailing_zeros, last_removed)
-    try append_decimal(mut out, output.value, e10 + output.removed)
+    return Decimal { value: output.value, exponent: e10 + output.removed }
 }
 
 type Shortest { value: u64, removed: i32 }

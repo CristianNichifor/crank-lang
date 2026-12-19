@@ -16,6 +16,7 @@ below.
 | --- | --- |
 | `random.from_seed(seed)` | a `random.Random`; every `u64` seed, 0 included, is valid |
 | `random.next_u64(mut rng)` | the next 64 uniform bits |
+| `random.next_bytes(mut rng, mut into)` | deterministic bytes from successive words, low byte first. Each call discards any unused high bytes of its last word. An empty slice leaves the generator unchanged |
 | `random.below(mut rng, bound)` | a uniform `u64` in `0..bound` without modulo bias (Lemire); R005 for `bound == 0` |
 | `random.next_f64(mut rng)` | a uniform `f64` in [0, 1) with 53 random bits |
 | `random.shuffle(T, mut rng, mut items)` | puts a `mut []T` in a uniform random order (Fisher-Yates) |

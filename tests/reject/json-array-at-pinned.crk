@@ -1,0 +1,13 @@
+// expect: E715
+import "core:json"
+import "core:option"
+
+fn main() -> json.Error!void {
+    mut source = [3]u8 { '[', '1', ']' }
+    let found = try json.array_at(view(source), 0)
+    source[1] = '2'
+    match found {
+        option.Option.Some(child) { print(child.raw) }
+        option.Option.None { print("missing") }
+    }
+}

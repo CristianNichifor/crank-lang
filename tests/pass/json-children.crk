@@ -1,0 +1,79 @@
+import "core:json"
+
+fn main() -> json.Error!void {
+    let entries = try json.children("{\"one\": 1, \"two\": [2,3]}")
+    mut count: usize = 0
+    for entry in entries {
+        if count == 0 {
+            assert(entry.key == "\"one\"")
+            assert(entry.value.kind == json.Kind.Number)
+            assert(entry.value.raw == "1")
+        } else {
+            assert(entry.key == "\"two\"")
+            assert(entry.value.kind == json.Kind.Array)
+            assert(entry.value.raw == "[2,3]")
+        }
+        count += 1
+    }
+    assert_equal(count, 2)
+}
+
+test "borrowed children" { try main() }
+
+test "duplicate and escaped keys survive nested and repeated iteration" {
+    let outer = try json.children(" \n{ \"a\": [1,2], \"a\" : [], \"\\u0061\": [3] }\t")
+    for pass in 0..2 {
+        mut index: usize = 0
+        mut sum: usize = 0
+        for member in outer {
+            if index < 2 { assert(member.key == "\"a\"") }
+            else { assert(member.key == "\"\\u0061\"") }
+            let inner = try json.children(member.value.raw)
+            for element in inner {
+                assert_equal(element.key.len, 0)
+                assert(element.value.kind == json.Kind.Number)
+                sum += (element.value.raw[0] - '0') as usize
+            }
+            index += 1
+        }
+        assert_equal(index, 3)
+        assert_equal(sum, 6)
+    }
+    assert_equal(live_allocations(), 0)
+}
+
+test "empty containers and loop control" {
+    for data in [2]str { "[ ]", "{}" } {
+        let empty = try json.children(view(data))
+        for item in empty { assert(false) }
+    }
+    let entries = try json.children("[null, \"x,]\", true, false]")
+    mut seen: usize = 0
+    for entry in entries {
+        if entry.value.kind == json.Kind.Null { continue }
+        if entry.value.kind == json.Kind.Boolean { break }
+        assert(entry.value.raw == "\"x,]\"")
+        seen += 1
+    }
+    assert_equal(seen, 1)
+}
+
+fn rejected(data: []u8, expected: json.Error) {
+    let unused = json.children(data) catch |why| {
+        assert(why == expected)
+        return
+    }
+    assert(false)
+}
+
+test "children rejects scalars or malformed suffixes before iteration" {
+    rejected("null", json.Error.InvalidSyntax)
+    rejected("[1,]", json.Error.InvalidSyntax)
+    rejected("{\"a\":1} {}", json.Error.InvalidSyntax)
+    rejected([5]u8 { '[', '1', ',', 255, ']' }, json.Error.InvalidUtf8)
+    mut deep = [130]u8 { repeat ']' }
+    for i in 0..65 { deep[i] = '[' }
+    rejected(view(deep), json.Error.NestingLimit)
+    let limit = try json.children(deep[1..129])
+    for entry in limit { assert_equal(entry.value.raw.len, 126) }
+}
