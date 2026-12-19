@@ -1,6 +1,6 @@
-"""Private binary adapters for two narrow WASI 0.2.3 pollable contracts.
+"""Private binary adapters for narrow WASI 0.2.3 pollable contracts.
 
-Only the clock adapter imports a timer. The consumer can borrow and drop a
+Only the clock and stdin adapters import a timer. The consumer can borrow and drop a
 caller-supplied pollable but cannot create one. Core guests are trusted test
 inputs. Validate the resulting component in the engine before linking it.
 """
@@ -24,6 +24,15 @@ class _PollableComponent(_Component):
         super().__init__()
         self.instances = 0
         self.bindings = []
+        self.poll = self._interface('wasi:io/poll@0.2.3', self._poll_types(blocking))
+        self.pollable = self._resource(self.poll, 'pollable')
+
+    def _resource(self, instance, name):
+        self.add('alias', _TYPE + b'\0' + uleb(instance) + _name(name))
+        self.types += 1
+        return self.types - 1
+
+    def _poll_types(self, blocking):
         # Instance-local type 0 is an abstract resource. Each method adds
         # borrow<0> and a function type in this instance's type index space.
         declarations = [_export('pollable', _TYPE, b'\x01')]
@@ -37,10 +46,7 @@ class _PollableComponent(_Component):
                 b'\x01' + _function([('self', sleb(borrow, 33))], result),
                 _export('[method]pollable.' + method, _FUNC, uleb(borrow + 1)),
             ])
-        self.poll = self._interface('wasi:io/poll@0.2.3', declarations)
-        self.pollable = self.types
-        self.add('alias', _TYPE + b'\0' + uleb(self.poll) + _name('pollable'))
-        self.types += 1
+        return declarations
 
     def _interface(self, name, declarations):
         index = self.define(b'\x42' + _vec(declarations))
@@ -70,13 +76,18 @@ class _PollableComponent(_Component):
         for index in range(self.funcs):
             self.add('canon', b'\x01\0' + uleb(index) + _vec([]))
         self.add('canon', b'\x03' + uleb(self.pollable))
+        return self._lift(guest, namespace, entry, params, 'bool', self.bindings + ['drop'])
+
+    def _lift(self, guest, namespace, entry, params, result, names, *, prior_modules=0):
+        # Every preceding module has one instance. The synthetic namespace
+        # and instantiated guest occupy the next two core instance indices.
         self.add('core module', bytes(guest))
-        names = self.bindings + ['drop']
-        exports = [_name(name) + b'\0' + uleb(i) for i, name in enumerate(names)]
+        exports = [_name(name) + b'\0' + uleb(i) for i, name in enumerate(names) if name is not None]
         self.add('core instance', b'\x01' + _vec(exports))
-        self.add('core instance', b'\0\0' + _vec([_name(namespace) + b'\x12\0']))
-        self.add('alias', _CORE_FUNC + b'\x01\x01' + _name(entry))
-        signature = self.define(_function(params, self.valtype('bool')))
+        imports = [_name(namespace) + b'\x12' + uleb(prior_modules)]
+        self.add('core instance', b'\0' + uleb(prior_modules) + _vec(imports))
+        self.add('alias', _CORE_FUNC + b'\x01' + uleb(prior_modules + 1) + _name(entry))
+        signature = self.define(_function(params, self.valtype(result)))
         self.add('canon', b'\0\0' + uleb(len(names)) + _vec([]) + uleb(signature))
         self.export(entry, _FUNC, self.funcs)
         return self.encode()
