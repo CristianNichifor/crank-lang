@@ -202,8 +202,15 @@ for (const path of process.argv.slice(1)) {
 
         symbolizer = shutil.which('llvm-symbolizer-22') or shutil.which('llvm-symbolizer')
         if symbolizer:
+            # DWARF PCs are relative to the code payload. LLVM 23 started
+            # using Wasm file offsets for llvm-symbolizer input addresses.
+            version = subprocess.run([symbolizer, '--version'], capture_output=True,
+                                     text=True, check=True, timeout=20).stdout
+            major = re.search(r'LLVM version (\d+)', version)
+            self.assertIsNotNone(major, version)
+            origin = base if int(major[1]) >= 23 else 0
             for address, file, line in rows:
-                output = subprocess.run([symbolizer, '--obj=' + str(self.probe), hex(address)],
+                output = subprocess.run([symbolizer, '--obj=' + str(self.probe), hex(origin + address)],
                                         capture_output=True, text=True, check=True, timeout=20).stdout
                 function = next(name for name, (low, high) in ranges.items() if low <= address < high)
                 self.assertEqual(output.splitlines()[0], function)
