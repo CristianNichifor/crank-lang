@@ -48,9 +48,21 @@ The latest merged changes on `dev` include the following.
   and floating-point arithmetic. Native integer vector products and
   differences remain opt-in.
 
-The scheduler still runs host effects on the caller. File timestamps,
-locking and dynamic trait dispatch remain experimental. Production vector lowering, reviewed
-instruction prices and cross-platform evidence remain open. The
+## Available in the integration tree
+
+- [Native integer SIMD](docs/reference/simd-int.md) is opt-in. The default
+  remains scalar. Wasm instruction prices still require review.
+- The [borrowed dispatch API](docs/reference/borrowed-dispatch.md) selects
+  indirect calls for checked trait implementations from Python. Crank source
+  still uses static trait syntax.
+- [Wasm workers](docs/reference/wasm-workers.md) run eligible compute groups
+  with one Node worker. The scheduler still runs host effects on the caller.
+  [Function effects](docs/reference/function-effects.md) show which file
+  reads could be paired and why others stay sequential.
+- [TCP streams](tools/connected_stream/README.md) require explicit grants
+  from a POSIX host. File timestamps and locking remain experimental.
+
+The
 [completeness checklist](docs/status/completeness.md) tracks these gates.
 
 ## Earlier milestones through #214 (2026-12-17)
