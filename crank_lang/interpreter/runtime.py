@@ -1158,8 +1158,11 @@ class Interpreter:
         if between: self.raw_trap("R031", n)
         place = allocation.places[index]
         # A fixed region lends its backing to the arena until the arena is destroyed (A1).
-        if type(place) is Ref and any(arena is not None and arena.backing is place.container for arena in self.arena_slots):
-            self.raw_trap("R035", n)
+        if type(place) is Ref:
+            # A pointer derived from a subslice still addresses the original array.
+            storage, _ = self.raw_element_position(place)
+            if any(arena is not None and arena.backing is storage for arena in self.arena_slots):
+                self.raw_trap("R035", n)
         # A3 applies even after the call that derived a shared pointer returns.
         if write and isinstance(address, RawAddress) and not address.writable:
             self.raw_trap("R035", n)

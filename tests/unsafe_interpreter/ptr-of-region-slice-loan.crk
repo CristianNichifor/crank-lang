@@ -1,0 +1,22 @@
+// expect: 7 11 R035
+import "base:ptr"
+import "base:mem"
+
+fn first(values: mut []u8) -> MutPtr(u8) {
+    unsafe { return ptr.of_mut(mut values) }
+}
+
+fn main() -> mem.ArenaError!void {
+    mut backing = [32]u8 { repeat 7 }
+    mut other = [32]u8 { repeat 7 }
+    let held = first(mut backing[3..5])
+    let free = first(mut other[3..5])
+    unsafe {
+        print(ptr.read(held))
+        mut space = try arena_from_slice(mut backing)
+        ptr.write(free, 11 as u8)
+        print(ptr.read(free))
+        ptr.write(held, 9 as u8)
+        print(arena_remaining(mut space))
+    }
+}

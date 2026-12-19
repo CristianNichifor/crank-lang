@@ -1,0 +1,22 @@
+// expect: 32 7 R035
+import "base:ptr"
+import "base:mem"
+
+fn second(values: []u8) -> Ptr(u8) {
+    unsafe { return ptr.of(ref values[1]) }
+}
+
+fn main() -> mem.ArenaError!void {
+    mut backing = [32]u8 { repeat 7 }
+    let p = second(backing[2..6])
+    if true {
+        mut prior = try arena_from_slice(mut backing)
+        print(arena_remaining(mut prior))
+    }
+    unsafe {
+        print(ptr.read(p))
+        mut space = try arena_from_slice(mut backing)
+        print(ptr.read(p))
+        print(arena_remaining(mut space))
+    }
+}
