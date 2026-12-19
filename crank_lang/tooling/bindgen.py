@@ -68,7 +68,9 @@ class Header:
             elif kind == "TypedefDecl" and name:
                 self.typedefs[name] = decl
             elif kind == "EnumDecl":
-                self.enums[name or decl["id"]] = decl
+                key = name or decl["id"]
+                if key not in self.enums or any(item["kind"] == "EnumConstantDecl" for item in decl.get("inner", [])):
+                    self.enums[key] = decl
             self.order.append(decl)
         # typedef struct { ... } Name; gives the unnamed record the typedef's name.
         # Every name the header declares, so that an added alias takes none of them.
@@ -205,7 +207,25 @@ class Header:
     def enum_type(self, decl):
         fixed = decl.get("fixedUnderlyingType", {}).get("qualType")
         if fixed: return self.type(fixed, "field")
-        return "i32" if any(v < 0 for _, v in self.constants(decl)) else "u32"
+        entries = decl.get("inner", [])
+        if any(item.get("kind") == "PackedAttr" for item in entries):
+            raise Unmapped("a packed enum has no verified integer representation")
+        values = [value for _, value in self.constants(decl)]
+        if not values: raise Unmapped("an incomplete enum has no verified integer representation")
+        signed = any(value < 0 for value in values)
+        narrow = INTEGER_TYPES[fixed_width(32, signed)]
+        if all(narrow.low <= value <= narrow.high for value in values): return narrow.name
+        # Clang gives every enumerator of a wide enum its chosen underlying
+        # type. Check that the entire range fits that LP64 type before using
+        # it in a record, a prototype or even a filtered set of constants.
+        wide = INTEGER_TYPES[fixed_width(64, signed)]
+        if not all(wide.low <= value <= wide.high for value in values):
+            raise Unmapped("enum values cannot be represented together in 64 bits")
+        spelling = "long" if signed else "unsigned long"
+        if self.macos or any(item["type"]["qualType"] != spelling for item in entries
+                             if item.get("kind") == "EnumConstantDecl"):
+            raise Unmapped(f"cannot verify {spelling} as the enum's underlying type")
+        return wide.name
 
     def enum(self, name):
         if name not in self.enums: raise Unmapped(f"enum {name} is not declared")
@@ -216,10 +236,18 @@ class Header:
         value, found = -1, []
         for item in decl.get("inner", []):
             if item.get("kind") != "EnumConstantDecl": continue
-            given = next((i["value"] for i in item.get("inner", []) if "value" in i), None)
-            if given is None and item.get("inner"):
-                raise Unmapped(f"the value of enum constant {item['name']} is not in Clang's tree")
-            value = int(given) if given is not None else value + 1
+            # A wide enum can wrap the folded expression in an implicit
+            # conversion. Read only Clang's result, never an operand literal.
+            nodes = [node for node in item.get("inner", []) if not node["kind"].endswith("Attr")]
+            if nodes:
+                expr = nodes[0]
+                while expr["kind"] == "ImplicitCastExpr" and expr.get("castKind") == "IntegralCast":
+                    expr = expr["inner"][0]
+                if "value" not in expr:
+                    raise Unmapped(f"the value of enum constant {item['name']} is not in Clang's tree")
+                value = int(expr["value"])
+            else:
+                value += 1
             found.append((item["name"], value))
         return found
 
@@ -265,6 +293,7 @@ class Header:
                     else: self.type(name, "field")
                     self.lines += self.pending
                 elif kind == "EnumDecl":
+                    if self.enums[name or decl["id"]] is not decl: continue
                     label = name or self.anonymous.get(decl["id"]) or ""
                     constants = [(n, v) for n, v in self.constants(decl) if wanted.search(n) or (label and wanted.search(label))]
                     crank = self.enum_type(decl)

@@ -29,6 +29,18 @@ long long tick(long long value);
         self.assertIn('extern "C" fn count(n: u64, items: NullablePtr(Counts)) -> u64;', text)
         self.assertEqual(skipped, [])
 
+    def test_wide_enum_after_a_32_bit_boundary(self):
+        self.header.write_text("""enum sequence { Initial = 0xffffffffu, Following };
+enum sequence next_value(enum sequence current);
+""")
+        for target in ('x86_64-unknown-linux-gnu', 'aarch64-unknown-linux-gnu'):
+            with self.subTest(target=target):
+                text, skipped = self.generate(target)
+                self.assertEqual(skipped, [])
+                self.assertIn('const Initial: u64 = 4294967295', text)
+                self.assertIn('const Following: u64 = 4294967296', text)
+                self.assertIn('extern "C" fn next_value(current: u64) -> u64;', text)
+
     def test_flags_cannot_silently_change_the_data_model(self):
         for target in ('x86_64-pc-windows-msvc', 'i386-unknown-linux-gnu', 'arm64-apple-macosx14.0'):
             with self.subTest(target=target), self.assertRaisesRegex(Unmapped, '64-bit Linux'):
