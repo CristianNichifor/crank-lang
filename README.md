@@ -81,6 +81,11 @@ it fails with `mem.Error.OutOfMemory`, and on Wasm it also sizes linear memory
 See the [quickstart](docs/guides/mvp-quickstart.md) and
 [compiler guide](docs/guides/compiler-guide.md) for toolchain details and more examples.
 
+For TCP programs on POSIX, use [`./crank-stream`](tools/connected_stream/README.md).
+It can connect once to an explicitly granted numeric endpoint or use an
+inherited connection or listener. Crank programs read and write through
+`core:io` on all four backends. Run `./crank-stream --help` for options.
+
 ## Repository map
 
 | Path | Contents |

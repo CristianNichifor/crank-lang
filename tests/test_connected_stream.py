@@ -3,12 +3,15 @@ from contextlib import contextmanager
 import os
 import shutil
 import socket
+import tempfile
+from pathlib import Path
 import subprocess
-import sys
 import unittest
 from unittest.mock import patch
 
 from tools.connected_stream import run
+
+HOST = run.ROOT / 'crank-stream'
 
 
 @contextmanager
@@ -37,7 +40,7 @@ def receive(sock, size):
 
 def launch(stream, peer, backend, source=run.HERE / 'reply.crk', timeout=20, accept_local=None):
     fd = stream.fileno()
-    cmd = [sys.executable, run.HERE / 'run.py', source, '--fd', str(fd), '--peer', peer,
+    cmd = [HOST, source, '--fd', str(fd), '--peer', peer,
            '--backend', backend, '--timeout', str(timeout)]
     if accept_local is not None:
         cmd.extend(['--accept-local', accept_local])
@@ -200,7 +203,7 @@ class InheritedListenerTests(unittest.TestCase):
 
 
 def outbound_command(target, grant, backend='interpreter', source=run.HERE / 'reply.crk'):
-    return [sys.executable, run.HERE / 'run.py', source, '--connect', target, '--peer', grant,
+    return [HOST, source, '--connect', target, '--peer', grant,
             '--backend', backend, '--timeout', '20']
 
 
@@ -289,3 +292,59 @@ class OutboundStreamTests(unittest.TestCase):
                         finally:
                             if child.poll() is None:
                                 child.kill()
+
+
+@unittest.skipUnless(os.name == 'posix', 'requires POSIX descriptor passing')
+class StreamCommandTests(unittest.TestCase):
+    def test_usage_and_grant_errors_do_not_start_a_session(self):
+        for args, code, message in (
+                (['--help'], 0, b'usage: crank-stream'),
+                (['absent.crk', '--fd', '3'], 2, b'--peer'),
+                (['absent.crk', '--fd', str(2**32 + 3), '--peer', '127.0.0.1:42'], 2, b'fd between'),
+                (['absent.crk', '--connect', '127.0.0.1:42', '--peer', '127.0.0.1:43'], 1,
+                 b'endpoint not granted')):
+            with self.subTest(args=args):
+                result = subprocess.run([HOST, *args], capture_output=True, timeout=10)
+                self.assertEqual(result.returncode, code)
+                self.assertIn(message, result.stderr if code else result.stdout)
+                self.assertEqual(result.stdout if code else result.stderr, b'')
+                self.assertNotIn(b'Traceback', result.stderr)
+
+    def test_termination_releases_guest_and_session(self):
+        with tempfile.TemporaryDirectory() as tmp, pair() as (stream, peer, name):
+            fd = stream.fileno()
+            cmd = [HOST, run.HERE / 'reply.crk', '--fd', str(fd), '--peer', name]
+            with subprocess.Popen(cmd, pass_fds=(fd,), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                  env={**os.environ, 'TMPDIR': tmp}) as child:
+                stream.close()
+                try:
+                    self.assertEqual(receive(peer, 6), b'ready\n')
+                    self.assertTrue(list(Path(tmp).glob('crank-stream-*')))
+                    child.terminate()
+                    out, err = child.communicate(timeout=10)
+                    self.assertEqual((child.returncode, out, err), (143, b'', b''))
+                    self.assertEqual(peer.recv(1), b'')
+                    self.assertFalse(list(Path(tmp).glob('crank-stream-*')))
+                finally:
+                    if child.poll() is None:
+                        child.kill()
+
+    @unittest.skipUnless(shutil.which('node') and shutil.which('clang'), 'requires Node and Clang')
+    def test_relocated_source_package_without_developer_checks(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            package = Path(tmp) / 'Crank checkout'
+            package.mkdir()
+            shutil.copy2(HOST, package)
+            for part in ('crank_lang', 'base', 'core', 'runtime', 'tools/connected_stream'):
+                shutil.copytree(run.ROOT / part, package / part, ignore=shutil.ignore_patterns('__pycache__'))
+            shutil.copy2(run.ROOT / 'tests/exit/direct-error-status.crk', Path(tmp) / 'app.crk')
+            env = os.environ.copy()
+            env.pop('PYTHONPATH', None)
+            for backend in ('interpreter', 'native', 'wasm', 'direct-wasm'):
+                with self.subTest(backend=backend), pair() as (stream, peer, name):
+                    fd = stream.fileno()
+                    cmd = [package / HOST.name, 'app.crk', '--fd', str(fd), '--peer', name, '--backend', backend]
+                    result = subprocess.run(cmd, pass_fds=(fd,), cwd=tmp, env=env, capture_output=True, timeout=30)
+                    stream.close()
+                    self.assertEqual((result.returncode, result.stdout, result.stderr), (7, b'', b''))
+                    self.assertEqual(peer.recv(1), b'')

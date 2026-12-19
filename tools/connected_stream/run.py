@@ -6,6 +6,7 @@ import math
 import os
 from pathlib import Path
 import select
+import signal
 import socket
 import subprocess
 import sys
@@ -208,8 +209,14 @@ def relay(stream, child, timeout):
                 continue
 
 
+def stop(signum, frame):
+    # Unwind the active session so the pipes, guest, socket and build directory
+    # are released even when a supervisor stops only the host process.
+    raise SystemExit(128 + signum)
+
+
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument('source', type=Path)
     transport = parser.add_mutually_exclusive_group(required=True)
     transport.add_argument('--fd', type=int, help='inherited TCP descriptor (3 or higher)')
@@ -223,10 +230,14 @@ def main():
         parser.error('requires POSIX descriptor passing and poll')
     if args.accept_local is not None and args.fd is None:
         parser.error('--accept-local requires --fd')
-    if args.fd is not None and args.fd < 3:
-        parser.error('use an fd >= 3')
+    # POSIX descriptors are signed C ints. Reject overflow before socket()
+    # can truncate a large argument to a different inherited descriptor.
+    if args.fd is not None and not 3 <= args.fd <= 2147483647:
+        parser.error('use an fd between 3 and 2147483647')
     if not 0 < args.timeout <= 86400:
         parser.error('use a timeout in (0, 86400]')
+    signal.signal(signal.SIGTERM, stop)
+    signal.signal(signal.SIGINT, stop)
     try:
         path = args.source.resolve()
         with ExitStack() as session:
@@ -246,7 +257,8 @@ def main():
             with subprocess.Popen(argv, cwd=tmp, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                   bufsize=0, close_fds=True) as child:
                 try:
-                    return relay(stream, child, args.timeout)
+                    status = relay(stream, child, args.timeout)
+                    return status if status >= 0 else 128 - status
                 finally:
                     if child.poll() is None:
                         child.kill()
