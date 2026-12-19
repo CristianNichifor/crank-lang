@@ -1,4 +1,5 @@
 """Exercise the experimental native lowering with real files and generated C."""
+import json
 from pathlib import Path
 import subprocess
 import sys
@@ -198,13 +199,20 @@ class TaskFileLoweringTests(unittest.TestCase):
                 folder = Path(temp).resolve()
                 output = folder / 'build'
                 result = subprocess.run([sys.executable, '-c', OPT_IN, 'build', str(fixture),
-                                         '--target', 'native', '--threads', '2', '-o', str(output), *extra],
+                                         '--target', 'native', '--threads', '2', '--build-facts', '-o', str(output), *extra],
                                         cwd=ROOT, capture_output=True, text=True, timeout=120)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 pair_calls = (4 if fixture == FIXTURE else 2) if '--memory-limit' not in extra else 0
                 marker = 'uni_task_file_pair('
                 source = (output / 'module.c').read_text(encoding='utf-8')
                 self.assertEqual(source.count(marker), pair_calls + bool(pair_calls))
+                facts = json.loads((output / 'build.json').read_text())
+                if pair_calls and sys.platform in ('linux', 'darwin'):
+                    entries = facts['guarded_file_reads']
+                    self.assertEqual(len(entries), 2 * pair_calls)
+                    self.assertEqual(entries, report(checked(fixture), experimental_file_pairs=True))
+                else:
+                    self.assertNotIn('guarded_file_reads', facts)
                 if not extra:
                     cache = output / '.native-cache'
                     headers = [path.read_text(encoding='utf-8') for path in cache.glob('*.h')]
@@ -212,6 +220,46 @@ class TaskFileLoweringTests(unittest.TestCase):
                     self.assertEqual(sum(text.count(marker) for text in headers), 1)
                     self.assertEqual(sum(text.count(marker) for text in units), pair_calls)
                 self.run_program([str(output / host_target().program_name)], folder, wanted)
+
+    def test_conditional_facts_filter_the_compiler_target(self):
+        with patch.object(backend, 'TASK_FILE_PAIR_EXPERIMENT', True):
+            emitter = backend.CBackend(checked(BRANCH_FIXTURE))
+        facts = {'compile': ['clang', '-DUNI_THREADS=2']}
+        for target in ('x86_64-pc-linux-gnu', 'arm64-apple-darwin25.0.0'):
+            with self.subTest(target=target):
+                entries = backend._guarded_file_read_facts(emitter, dict(facts, target=target))
+                self.assertEqual(len(entries), 4)
+        for target in ('', 'wasm32-unknown-wasi', 'x86_64-pc-windows-msvc', 'aarch64-unknown-freebsd'):
+            with self.subTest(target=target):
+                self.assertEqual(backend._guarded_file_read_facts(emitter, dict(facts, target=target)), [])
+
+    def test_build_facts_follow_selected_variant_in_reused_directory(self):
+        ordinary = report(checked(BRANCH_FIXTURE))
+        controlled = OPT_IN.replace('sys.exit', 'backend.TASK_FILE_CANCEL_EXPERIMENT=True; sys.exit')
+        with tempfile.TemporaryDirectory() as temp:
+            output = Path(temp)
+            for program, threads in ((controlled, 2), (OPT_IN, 1), ('import crank, sys; sys.exit(crank.main())', 2)):
+                with self.subTest(program=program, threads=threads):
+                    result = subprocess.run([sys.executable, '-c', program, 'build', str(BRANCH_FIXTURE),
+                                             '--target', 'native', '--threads', str(threads), '--build-facts',
+                                             '-o', temp], cwd=ROOT, capture_output=True, text=True, timeout=120)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    facts = json.loads((output / 'build.json').read_text())
+                    if program != controlled or sys.platform not in ('linux', 'darwin'):
+                        self.assertNotIn('guarded_file_reads', facts)
+                        continue
+                    entries = facts['guarded_file_reads']
+                    self.assertEqual(len(entries), 4)
+                    # Both branches reuse the handle names. Each entry must
+                    # identify its own peer and preserve the ordinary report.
+                    for index, entry in enumerate(entries):
+                        metadata = entry.pop('conditional')
+                        peer = entries[index ^ 1]
+                        self.assertEqual(metadata['companion'], peer['task'])
+                        self.assertEqual(metadata['companion_line'], peer['line'])
+                        self.assertIn('read rights', metadata['condition'])
+                        self.assertIn('cancellation', metadata['condition'])
+                    self.assertEqual(entries, ordinary)
 
     def test_ordinary_backends(self):
         for name in ('interpreter', 'native', 'wasm', 'direct-wasm'):
@@ -234,7 +282,8 @@ class TaskFileLoweringTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             output = Path(temp)
             result = subprocess.run([sys.executable, '-c', OPT_IN, 'build', str(FIXTURE),
-                                     '--target', 'wasm', '-o', str(output)], cwd=ROOT,
+                                     '--target', 'wasm', '--build-facts', '-o', str(output)], cwd=ROOT,
                                     capture_output=True, text=True, timeout=120)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertNotIn('uni_task_file_pair(', (output / 'module.c').read_text(encoding='utf-8'))
+            self.assertNotIn('guarded_file_reads', json.loads((output / 'build.json').read_text()))

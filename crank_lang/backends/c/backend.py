@@ -4179,11 +4179,35 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
     return artifacts, manifest
 
 
+def _guarded_file_read_facts(emitter, facts):
+    """Report only the native arm compiled by the recorded driver command.
+
+    The generated source also contains an immediate-call fallback. Its mere
+    presence does not mean the preprocessor enabled the threaded path.
+    """
+    target = facts["target"]
+    if target.startswith("wasm") or not re.search(r"-(?:linux(?:-|$)|apple-(?:darwin|macos))", target): return []
+    threads = next((flag.partition("=")[2] for flag in facts["compile"] if flag.startswith("-DUNI_THREADS=")), "")
+    if not threads.isdecimal() or int(threads) < 2: return []
+    from crank_lang.semantics.task_report import report
+    # Pruning unused runtime features may remove functions from the emitted IR.
+    ir = emitter.ir
+    emitted = replace(ir, task_functions=ir.task_functions & ir.functions.keys())
+    entries = [entry for entry in report(emitted, experimental_file_pairs=True) if "conditional" in entry]
+    if emitter.task_file_cancel_experiment:
+        for entry in entries:
+            entry["conditional"]["condition"] += ", no observed cancellation or expired deadline"
+    return entries
+
+
 def _with_build_facts(emitter, output, artifacts, sources):
     """artifacts and build.json of a native build: its tool and flags, and the digest of every module read,
     every runtime file held and every file written. sources maps a path to its text, or to None to read it."""
     facts, wasm = getattr(emitter, "build_facts", None), getattr(emitter, "wasm_facts", None)
     if facts is None and wasm is None: return artifacts
+    if facts is not None and "c_task_file_identity.h" in getattr(emitter, "runtime_headers", ()):
+        reads = _guarded_file_read_facts(emitter, facts)
+        if reads: facts = {**facts, "guarded_file_reads": reads}
     from crank_lang.backends.c.build_facts import input_digests, wasm_only_facts, write_build_facts
     if facts is None: facts = wasm_only_facts(wasm)
     elif wasm is not None: facts = {**facts, "wasm": wasm}
