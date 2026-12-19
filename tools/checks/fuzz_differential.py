@@ -692,8 +692,10 @@ def check_seed(seed, release=False, keep=None, profile='mixed'):
     return entry
 
 
-def run_cli(seed, count, profile, release, as_json):
+def run_cli(seed, count, profile, release, as_json, reduce_failure=False):
     """Run a bounded serial campaign from the public command line."""
+    if reduce_failure and count != 1:
+        raise ValueError('--minimize requires --count 1')
     if not 1 <= count <= 100:
         raise ValueError('--count must be between 1 and 100')
     if not 0 <= seed <= (1 << 64) - count:
@@ -705,12 +707,23 @@ def run_cli(seed, count, profile, release, as_json):
         # A compiler or host diagnostic must not corrupt the JSON report.
         with redirect_stdout(sys.stderr):
             entry = check_seed(current, release, profile=profile)
+            if reduce_failure and entry['outcome'] == 'diverged':
+                try:
+                    source = GENERATORS[profile](current)
+                    entry['reproducer'] = minimize(source, release, trials=32, expected=entry['groups'])
+                except Exception as error:
+                    # A reduction failure must never hide the original finding.
+                    entry['reduction_error'] = str(error)[:2000] or type(error).__name__
         if entry['outcome'] != 'agreed':
             entry['replay'] = f'crank fuzz --seed {current} --profile {profile}' + (' --release' if release else '')
         entries.append(entry)
         if not as_json:
             detail = entry.get('detail') or entry.get('groups') or entry.get('status')
             print(f"seed {current}: {entry['outcome']} ({detail})", flush=True)
+            if 'reproducer' in entry:
+                print(entry['reproducer'], flush=True)
+            if 'reduction_error' in entry:
+                print(f"Reduction failed: {entry['reduction_error']}", flush=True)
             if 'replay' in entry:
                 print(f"Replay: {entry['replay']}", flush=True)
     agreed = sum(entry['outcome'] == 'agreed' for entry in entries)
@@ -728,7 +741,7 @@ def signature(results):
     return None if groups is None else tuple(tuple(g) for g in groups)
 
 
-def minimize(source, release=False):
+def minimize(source, release=False, *, trials=None, expected=None):
     """Greedy line/block deletion that keeps the program valid and the divergence shape."""
     from crank_lang.frontend.frontend import Fault
 
@@ -742,6 +755,8 @@ def minimize(source, release=False):
     target = shape(source)
     if target is None:
         raise ValueError('source does not diverge')
+    if expected is not None and target != tuple(tuple(group) for group in expected):
+        raise ValueError('divergence changed during replay')
     lines = source.splitlines()
     changed = True
     while changed:
@@ -755,6 +770,10 @@ def minimize(source, release=False):
                     depth += lines[end].count('{') - lines[end].count('}')
                     if depth <= 0:
                         break
+            if trials is not None:
+                if trials == 0:
+                    return '\n'.join(lines) + '\n'
+                trials -= 1
             candidate = lines[:index] + lines[end + 1:]
             if shape('\n'.join(candidate) + '\n') == target:
                 lines = candidate
