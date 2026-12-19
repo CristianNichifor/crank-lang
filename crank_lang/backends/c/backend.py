@@ -2940,22 +2940,10 @@ class CBackend(NativeBoundsFacts):
         self.line("#endif")
 
     def file_pair_candidate(self, n):
-        if (not self.task_file_pair_experiment or self.memory_limit is not None
-                or len(self.scopes) != 1 or n.attrs.get("latched")):
+        if not self.task_file_pair_experiment or self.memory_limit is not None or len(self.scopes) != 1:
             return None
-        from crank_lang.semantics.task_file_candidates import file_read_pair
-        pair = file_read_pair(n, self.ir)
-        if pair is None: return None
-        # Validate the private FileAccess ABI before loading its held native
-        # descriptor. The query already verifies the record's bundled identity.
-        for spawn in pair[1:]:
-            target, _ = self.ir.call_parts(spawn.children[0])
-            record = self.ir.records[self.ir.functions[target].attrs["params"][0].attrs["type"].name]
-            if (not record.attrs.get("capability") or record.kind != "type"
-                    or [(field.value, field.attrs.get("type"), field.attrs.get("private")) for field in record.children]
-                    != [("handle", Ty("i32"), True), ("rights", Ty("u32"), True)]):
-                return None
-        return pair
+        from crank_lang.semantics.task_file_candidates import native_file_read_pair
+        return native_file_read_pair(n, self.ir)
 
     def task_file_wait(self, frames):
         """Both source-order results become available before either implicit join."""
