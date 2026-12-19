@@ -117,3 +117,59 @@ test "complete JSON values preserve spelling" { valid() }
 test "malformed JSON and UTF-8 fail explicitly" { invalid() }
 test "nesting limit applies to every container" { nesting() }
 test "strings are escaped without allocation or partial output" { writing() }
+
+test "visit preserves keys, nesting and source order" {
+    mut count: usize = 0
+    try json.visit("{\"k\": [1,2], \"k\":false}", fn [mut count](key, child) {
+            assert(key == "\"k\"")
+            if count == 0 { assert(child.raw == "[1,2]") }
+            else { assert_equal(child.kind, json.Kind.Boolean) }
+            count += 1
+            return true
+    })
+    assert_equal(count, 2)
+    try json.visit("[\"first\",2]", fn [mut count](key, child) {
+            assert_equal(key.len, 0)
+            assert(child.raw == "\"first\"")
+            count += 1
+            return false
+    })
+    assert_equal(count, 3)
+    assert_equal(live_allocations(), 0)
+}
+
+test "visit checks the full input before callbacks" {
+    json.visit("[0,]", fn [](key, child) {
+            assert(false)
+            return true
+    }) catch |why| {
+        assert(why == json.Error.InvalidSyntax)
+        return
+    }
+    assert(false)
+}
+
+fn decode_failure(data: []u8, expected: json.Error) {
+    mut out = [3]u8 { repeat 42 }
+    let unused = json.decode_string(data, mut out) catch |why| {
+        assert(why == expected)
+        assert_equal(out, [3]u8 { repeat 42 })
+        return
+    }
+    assert(false)
+}
+
+test "decode scalar escapes atomically" {
+    mut out = [24]u8 { repeat 255 }
+    let size = try json.decode_string(" \"\\u0000\\b\\f\\n\\r\\t\\/\\\\\\\"\\u00e9\\uD83D\\uDE00\" ", mut out)
+    assert_equal(size, 15)
+    assert(out[0..size] == [15]u8 { 0, 8, 12, 10, 13, 9, 47, 92, 34, 195, 169, 240, 159, 152, 128 })
+    assert_equal(out[size], 255)
+    assert_equal(try json.decode_string("\"\"", mut out), 0)
+    decode_failure("\"a\\uD800\"", json.Error.InvalidUtf8)
+    decode_failure("\"a\\ud800\\u0000\"", json.Error.InvalidUtf8)
+    decode_failure("\"a\\udfff\"", json.Error.InvalidUtf8)
+    decode_failure("\"abcd\"", json.Error.NoRoom)
+    decode_failure("false", json.Error.InvalidSyntax)
+    assert_equal(live_allocations(), 0)
+}

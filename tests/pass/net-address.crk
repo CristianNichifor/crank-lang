@@ -121,3 +121,54 @@ test "fixed big-endian endpoint encoding" {
     try encoding()
     assert_equal(live_allocations(), 0)
 }
+
+fn reject_ipv6(input: []u8) {
+    let unused = net_address.parse_ipv6(input) catch |why| {
+        assert(why == net_address.Error.InvalidAddress)
+        return
+    }
+    assert(false)
+}
+
+fn reject_ipv6_endpoint(input: []u8, expected: net_address.Error) {
+    let unused = net_address.parse_ipv6_endpoint(input) catch |why| {
+        assert(why == expected)
+        return
+    }
+    assert(false)
+}
+
+test "IPv6 compression, mapped addresses and network byte order" {
+    let endpoint = try net_address.parse_ipv6_endpoint("[2001:DB8::192.0.2.1]:443")
+    let wire = net_address.encode_ipv6_endpoint(endpoint)
+    assert_equal(wire, [18]u8 { 32, 1, 13, 184, 0, 0, 0, 0, 0, 0, 0, 0, 192, 0, 2, 1, 1, 187 })
+    let back = try net_address.decode_ipv6_endpoint(wire)
+    let expanded = try net_address.parse_ipv6("2001:db8:0:0:0:0:c000:201")
+    assert_equal(back.address.octets, expanded.octets)
+    assert_equal(back.port, 443)
+    let overlap = try net_address.parse_ipv6("::1:2:3:4:5:6:7")
+    assert_equal(overlap.octets, [16]u8 { 0, 0, 0, 1, 0, 2, 0, 3, 0, 4, 0, 5, 0, 6, 0, 7 })
+    let mapped = try net_address.parse_ipv6("::ffff:127.0.0.1")
+    assert_equal(mapped.octets, [16]u8 { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 255, 127, 0, 0, 1 })
+    let any = try net_address.parse_ipv6_endpoint("[::]:0")
+    assert_equal(any.address.octets, [16]u8 { repeat 0 })
+    assert_equal(live_allocations(), 0)
+}
+
+test "invalid IPv6 and ambiguous endpoints" {
+    for data in [16]str { "", ":", ":1", "1:", "1:::2", "1::2::3", "1:2:3:4:5:6:7",
+        "1:2:3:4:5:6:7:8::", "1:2:3:4:5:6:7:8:9", "::ffff:192.00.2.1", "::12345", "::gg",
+        "fe80::1%eth0", "127.0.0.1", "1:2:3:4:5:6:7:1.2.3.4", "::1.2.3.4:5" } {
+        reject_ipv6(view(data))
+    }
+    reject_ipv6_endpoint("::1:80", net_address.Error.InvalidEndpoint)
+    reject_ipv6_endpoint("[::1]", net_address.Error.InvalidEndpoint)
+    reject_ipv6_endpoint("[localhost]:80", net_address.Error.InvalidAddress)
+    reject_ipv6_endpoint("[::1]:080", net_address.Error.InvalidPort)
+    reject_ipv6_endpoint("[::1]:65536", net_address.Error.InvalidPort)
+    let unused = net_address.decode_ipv6_endpoint("") catch |why| {
+        assert(why == net_address.Error.InvalidEncoding)
+        return
+    }
+    assert(false)
+}

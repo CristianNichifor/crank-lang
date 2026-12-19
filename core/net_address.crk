@@ -5,10 +5,10 @@ import "core:bytes"
 import "core:option"
 
 pub error Error {
-    InvalidAddress = "invalid IPv4 address",
-    InvalidEndpoint = "missing IPv4 endpoint separator",
+    InvalidAddress = "invalid numeric address",
+    InvalidEndpoint = "invalid endpoint separator",
     InvalidPort = "invalid port",
-    InvalidEncoding = "invalid IPv4 endpoint encoding",
+    InvalidEncoding = "invalid endpoint encoding",
 }
 
 pub type IPv4Address { octets: [4]u8 }
@@ -68,4 +68,98 @@ pub fn decode_ipv4_endpoint(data: []u8) -> Error!IPv4Endpoint {
     if data.len != 6 { fail Error.InvalidEncoding }
     let address = IPv4Address { octets: [4]u8 { data[0], data[1], data[2], data[3] } }
     return IPv4Endpoint { address, port: bytes.read_be(u16, data, 4) }
+}
+
+pub type IPv6Address { octets: [16]u8 }
+pub type IPv6Endpoint { address: IPv6Address, port: u16 }
+
+fn nibble(byte: u8) -> Error!u16 {
+    if byte >= '0' and byte <= '9' { return (byte - '0') as u16 }
+    if byte >= 'A' and byte <= 'F' { return (byte - 'A' + 10) as u16 }
+    if byte >= 'a' and byte <= 'f' { return (byte - 'a' + 10) as u16 }
+    fail Error.InvalidAddress
+}
+
+/// Accept a single optional :: and a final dotted IPv4 tail. Scopes are
+/// host-specific and are never silently discarded.
+pub fn parse_ipv6(data: []u8) -> Error!IPv6Address {
+    if data.len < 2 or data.len > 45 { fail Error.InvalidAddress }
+    mut octets = [16]u8 { repeat 0 }
+    mut used: usize = 0
+    mut gap: usize = 17
+    mut at: usize = 0
+    if data[0] == ':' {
+        if data[1] != ':' { fail Error.InvalidAddress }
+        gap = 0
+        at = 2
+    }
+    while at < data.len {
+        if used == 16 { fail Error.InvalidAddress }
+        let start = at
+        mut word: u16 = 0
+        while at < data.len and data[at] != ':' and data[at] != '.' {
+            if at - start == 4 { fail Error.InvalidAddress }
+            word = word * 16 + try nibble(data[at])
+            at += 1
+        }
+        if start == at { fail Error.InvalidAddress }
+        if at < data.len and data[at] == '.' {
+            if used > 12 { fail Error.InvalidAddress }
+            let tail = try parse_ipv4(data[start..data.len])
+            for i in 0..4 { octets[used + i] = tail.octets[i] }
+            used += 4
+            break
+        }
+        bytes.write_be(u16, mut octets, used, word)
+        used += 2
+        if at == data.len { break }
+        at += 1
+        if at == data.len { fail Error.InvalidAddress }
+        if data[at] == ':' {
+            if gap != 17 { fail Error.InvalidAddress }
+            gap = used
+            at += 1
+        }
+    }
+    if gap == 17 {
+        if used != 16 { fail Error.InvalidAddress }
+    } else {
+        if used == 16 { fail Error.InvalidAddress }
+        // Move right to left so overlapping suffixes survive expansion.
+        let width = 16 - used
+        while used > gap {
+            used -= 1
+            octets[used + width] = octets[used]
+            octets[used] = 0
+        }
+    }
+    return IPv6Address { octets }
+}
+
+/// Numeric endpoints require brackets around the IPv6 address.
+pub fn parse_ipv6_endpoint(data: []u8) -> Error!IPv6Endpoint {
+    if data.len == 0 or data[0] != '[' { fail Error.InvalidEndpoint }
+    match bytes.split_once(data, ']') {
+        option.Option.Some(parts) {
+            if parts.right.len == 0 or parts.right[0] != ':' { fail Error.InvalidEndpoint }
+            let address = try parse_ipv6(parts.left[1..parts.left.len])
+            let port = (try decimal(parts.right[1..parts.right.len], 65535, Error.InvalidPort)) as u16
+            return IPv6Endpoint { address, port }
+        }
+        option.Option.None { fail Error.InvalidEndpoint }
+    }
+}
+
+pub fn encode_ipv6_endpoint(endpoint: IPv6Endpoint) -> [18]u8 {
+    mut wire = [18]u8 { repeat 0 }
+    for i in 0..16 { wire[i] = endpoint.address.octets[i] }
+    bytes.write_be(u16, mut wire, 16, endpoint.port)
+    return wire
+}
+
+pub fn decode_ipv6_endpoint(data: []u8) -> Error!IPv6Endpoint {
+    if data.len != 18 { fail Error.InvalidEncoding }
+    mut octets = [16]u8 { repeat 0 }
+    for i in 0..16 { octets[i] = data[i] }
+    return IPv6Endpoint { address: IPv6Address { octets }, port: bytes.read_be(u16, data, 16) }
 }
