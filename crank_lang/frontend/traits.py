@@ -569,6 +569,23 @@ def bound_traits(checker, name):
     return implied(checker, checker.current.attrs.get("bounds", {}).get(name, []))
 
 
+def _associated_positions(dispatcher):
+    names = dispatcher.attrs.get("trait_types", ())
+    if not names: return
+    positions = [(None, dispatcher.attrs["return"])]
+    positions.extend((i, p.attrs["type"]) for i, p in enumerate(dispatcher.attrs["params"][1:]))
+    for index, ty in positions:
+        pending = [(ty, ())]
+        while pending:
+            part, path = pending.pop()
+            if part.elem is not None:
+                pending.append((part.elem, path + (None,)))
+            for i, arg in enumerate(part.args):
+                pending.append((arg, path + (i,)))
+            if part.name in names and not part.args and part.elem is None:
+                yield part.name, index, path
+
+
 def associated_types(checker, fn, *, concrete_self=False):
     """Map T.Item to its declaring trait, method and signature position.
 
@@ -581,26 +598,18 @@ def associated_types(checker, fn, *, concrete_self=False):
         if param == "Self":
             if not concrete_self: continue
             methods = ((fn.attrs["trait_dispatch"], fn),)
+            if fn.attrs.get("trait_default"):
+                # The body may use a type absent from its own signature.
+                methods = [(tag, m) for tag, m in checker.trait_dispatch.items()
+                           if tag[0] == fn.attrs["trait_dispatch"][0]]
         else:
             methods = checker.trait_dispatch.items()
         for trait in implied(checker, traits):
             for (owner, method), dispatcher in methods:
                 if owner != trait: continue
-                names = dispatcher.attrs.get("trait_types", ())
-                if not names: continue
-                positions = [(None, dispatcher.attrs["return"])]
-                positions.extend((i, p.attrs["type"]) for i, p in enumerate(dispatcher.attrs["params"][1:]))
-                for index, ty in positions:
-                    pending = [(ty, ())]
-                    while pending:
-                        part, path = pending.pop()
-                        if part.elem is not None:
-                            pending.append((part.elem, path + (None,)))
-                        for i, arg in enumerate(part.args):
-                            pending.append((arg, path + (i,)))
-                        if part.name in names and not part.args and part.elem is None:
-                            key = part.name if param == "Self" else f"{param}.{part.name}"
-                            out.setdefault(key, (param, trait, method, index, path))
+                for name, index, path in _associated_positions(dispatcher):
+                    key = name if param == "Self" else f"{param}.{name}"
+                    out.setdefault(key, (param, trait, method, index, path))
     return out
 
 
@@ -608,6 +617,18 @@ def associated_binding(checker, ty, trait, method, index, path, token):
     """The impl type and substitutions for one associated type occurrence."""
     impl, bindings = impl_for(checker, (trait, method), ty, token)
     fn = checker.functions[impl]
+    if fn.attrs.get("trait_default"):
+        # An inherited default mentions the abstract name. Only a method
+        # written by this impl can supply its concrete type.
+        name = next(n for n, i, p in _associated_positions(fn) if (i, p) == (index, path))
+        for (owner, other), dispatcher in checker.trait_dispatch.items():
+            if owner != trait or other == method: continue
+            for n, i, p in _associated_positions(dispatcher):
+                if n != name: continue
+                target, _ = impl_for(checker, (trait, other), ty, token)
+                if not checker.functions[target].attrs.get("trait_default"):
+                    return associated_binding(checker, ty, trait, other, i, p, token)
+        raise Fault("E221", f"Impl of {source_name(trait)} for {show(checker, ty)} does not fix {name}", token)
     if index is not None:
         actual = fn.attrs["params"][len(bindings) + index].attrs["type"]
     else:
@@ -621,16 +642,28 @@ def associated_binding(checker, ty, trait, method, index, path, token):
     return actual, bindings
 
 
+def _symbolic_associated(checker, ty, trait, name):
+    # Only the declaring trait's own default uses the bare name.
+    current = checker.current.attrs
+    if ty.name == "Self" and current.get("trait_default") and current["trait_dispatch"][0] == trait:
+        return Ty(name)
+    return Ty(f"{ty.name}.{name}")
+
+
 def bind_associated(checker, fn, param, ty, mapping, site):
     """At a call, fix the callee's param.Item types from the type argument ty."""
     # A direct associated-function call names Self explicitly. Its signature
     # uses Item rather than the T.Item spelling of a bounded caller.
-    concrete = param == "Self" and ty.name not in checker.generics and bool(fn.attrs.get("trait_types"))
+    if param == "Self" and ty.name in checker.generics:
+        for name in fn.attrs.get("trait_types", ()):
+            mapping[name] = _symbolic_associated(checker, ty, fn.attrs["trait_dispatch"][0], name)
+        return
+    concrete = param == "Self" and bool(fn.attrs.get("trait_types"))
     found = associated_types(checker, fn, concrete_self=concrete)
     for name, (owner, trait, method, index, path) in found.items():
         if owner != param: continue
         if ty.name in checker.generics:
-            mapping[name] = Ty(f"{ty.name}.{name.split('.', 1)[1]}")
+            mapping[name] = _symbolic_associated(checker, ty, trait, name.split(".", 1)[1])
         else:
             actual, bindings = associated_binding(checker, ty, trait, method, index, path, site.token)
             mapping[name] = checker.substitute(actual, bindings)
