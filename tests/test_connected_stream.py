@@ -223,8 +223,41 @@ class InheritedListenerTests(unittest.TestCase):
 
 
 def outbound_command(target, grant, backend='interpreter', source=run.HERE / 'reply.crk'):
-    return [HOST, source, '--connect', target, '--peer', grant,
+    return [sys.executable, HOST, source, '--connect', target, '--peer', grant,
             '--backend', backend, '--timeout', '20']
+
+
+class ThreadedRelayTests(unittest.TestCase):
+    def test_binary_half_close_and_guest_status(self):
+        # Exercise the Windows pipe relay on every host, including Linux CI.
+        program = ('import sys; data = sys.stdin.buffer.read(); '
+                   'sys.stdout.buffer.write(data + b"!"); sys.exit(7)')
+        with pair() as (stream, peer, _):
+            data = bytes(range(256)) * 8
+            peer.sendall(data)
+            peer.shutdown(socket.SHUT_WR)
+            with subprocess.Popen([sys.executable, '-c', program], bufsize=0,
+                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE) as guest:
+                self.assertEqual(run.threaded_relay(stream, guest, 10, 5), 7)
+            self.assertEqual(receive(peer, len(data) + 1), data + b'!')
+
+    def test_deadlines_release_blocked_pumps(self):
+        for timeout, idle, message in ((0.15, None, 'stream session'), (10, 0.15, 'idle stream')):
+            with self.subTest(message=message), pair() as (stream, peer, _):
+                peer.sendall(b'x' * 32768)
+                with subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(20)'],
+                                      bufsize=0, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as guest:
+                    with self.assertRaisesRegex(TimeoutError, message):
+                        run.threaded_relay(stream, guest, timeout, idle)
+                    self.assertNotEqual(guest.wait(timeout=2), 0)
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows-specific CLI restriction')
+    def test_windows_refuses_inherited_descriptors(self):
+        for flags in ([], ['--accept-local', '127.0.0.1:8000']):
+            result = subprocess.run([sys.executable, HOST, 'absent.crk', '--fd', '3',
+                                     '--peer', '127.0.0.1:8080', *flags], timeout=10, capture_output=True)
+            self.assertEqual(result.returncode, 2)
+            self.assertIn(b'Windows supports --connect only', result.stderr)
 
 
 class OutboundStreamTests(unittest.TestCase):
@@ -280,7 +313,6 @@ class OutboundStreamTests(unittest.TestCase):
                 remote.settimeout(3)
                 self.assertEqual(remote.recv(1), b'')
 
-    @unittest.skipUnless(os.name == 'posix', 'requires POSIX poll')
     def test_invalid_cli_or_program_does_not_connect(self):
         with listening() as (server, _, local, other):
             valid = outbound_command(local, local)
@@ -297,8 +329,7 @@ class OutboundStreamTests(unittest.TestCase):
             with self.assertRaises(BlockingIOError):
                 server.accept()
 
-    @unittest.skipUnless(os.name == 'posix' and shutil.which('node') and shutil.which('clang'),
-                         'requires POSIX poll, Node and Clang')
+    @unittest.skipUnless(shutil.which('node') and shutil.which('clang'), 'requires Node and Clang')
     def test_outbound_duplex_and_half_close(self):
         for backend in ('interpreter', 'native', 'wasm', 'direct-wasm'):
             for host in ('127.0.0.1', '::1'):
@@ -311,7 +342,7 @@ class OutboundStreamTests(unittest.TestCase):
                             with server.accept()[0] as peer:
                                 peer.settimeout(15)
                                 self.assertEqual(receive(peer, 6), b'ready\n')
-                                for data in (b'a', b'\x00\xffz'):
+                                for data in (b'a', b'\x00\xffz', bytes(range(256)) * 300):
                                     peer.sendall(data)
                                     self.assertEqual(receive(peer, len(data)), data)
                                 peer.shutdown(socket.SHUT_WR)
