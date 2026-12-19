@@ -160,3 +160,45 @@ export fn receive(comptime T: Type, rx: ref TypedReceiver(T)) -> Error!T {
 // Close early without moving a view that shares its storage with the peer.
 export fn close_sender(comptime T: Type, tx: ref TypedSender(T)) -> Error!void { try enter(tx.lease.cells, TX, CLOSED) }
 export fn close_receiver(comptime T: Type, rx: ref TypedReceiver(T)) -> Error!void { try enter(rx.lease.cells, RX, CLOSED) }
+
+fn expect_busy(result: Error!void) {
+    result catch |why| {
+        assert(why == Error.Busy)
+        return
+    }
+    assert(false)
+}
+
+fn receive_is_busy(rx: ref Receiver) -> bool {
+    let value = receive(rx) catch |why| { return why == Error.Busy }
+    return false
+}
+
+test "an occupied endpoint refuses use and close while its peer progresses" {
+    mut heap = system_allocator()
+    let ch = try channel(1, mut heap)
+    let tx = try sender(ch)
+    let rx = try receiver(ch)
+    let cells = view(ch.control)
+    try send(tx, 7)
+
+    // Hold the admission state that a competing sender has just acquired.
+    try enter(cells, TX, BUSY)
+    expect_busy(send(tx, 99))
+    expect_busy(close_sender(tx))
+    assert_equal(load(cells, TX), BUSY)
+    assert_equal(try receive(rx), 7)
+    store(cells, TX, LIVE)
+
+    try enter(cells, RX, BUSY)
+    assert(receive_is_busy(rx))
+    expect_busy(close_receiver(rx))
+    assert_equal(load(cells, RX), BUSY)
+    try send(tx, 8)
+    assert(receive_is_busy(rx))
+    store(cells, RX, LIVE)
+
+    try close_sender(tx)
+    assert_equal(try receive(rx), 8)
+    try close_receiver(rx)
+}
