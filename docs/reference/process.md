@@ -57,3 +57,18 @@ fn main(host: Host) -> Error!void {
     print(status, byte_builder.len(mut output))
 }
 ```
+
+## Windows work in progress
+
+The [private argument encoder](../../runtime/c/c_process_windows_args.h)
+takes a NUL-separated command after strict conversion to UTF-16. It keeps
+the program name separate from the [Microsoft C runtime argument quoting
+rules](https://learn.microsoft.com/en-us/cpp/c-language/parsing-c-command-line-arguments),
+preserves empty arguments and rejects a line exceeding the
+[CreateProcessW limit](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-createprocessw)
+of 32,767 UTF-16 units including the terminator.
+
+This experiment assumes a child using Microsoft CRT parsing. It performs
+no shell expansion. Windows execution still needs byte conversion,
+executable lookup, controlled handle inheritance and capture cleanup before
+`process.run` can use it.
