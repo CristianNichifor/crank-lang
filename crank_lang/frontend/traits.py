@@ -330,10 +330,16 @@ def expand(nodes, diagnostics, attrs):
             # A default method is the dispatcher with a body: a generic function
             # over Self, specialised for each type whose impl leaves it out.
             for m in n.children:
+                bounds = m.attrs.get("bounds", {})
+                if bounds:
+                    generic = {p.value for p in m.attrs["params"] if p.attrs["comptime"] and p.attrs["type"] == Ty("Type")}
+                    for name in bounds:
+                        if name not in generic or name == "Self":
+                            report("E220", f"Bound on {name}, which is not a compile-time type parameter of {m.value}", m.token)
                 flags = {key: True for key in ("trait_default", "trait_associated", "mut_return") if m.attrs.get(key)}
                 out.append(Node("fn", m.token, f"{n.value}__{m.value}", m.children, {
                     "params": [_type_parameter(m.token, "Self"), *m.attrs["params"]], "return": m.attrs["return"],
-                    "using": m.attrs["using"], "constraints": [], "bounds": {"Self": [n.value]},
+                    "using": m.attrs["using"], "constraints": [], "bounds": {**bounds, "Self": [n.value]},
                     "trait_dispatch": (n.value, m.value), "trait_types": n.attrs["types"], **flags}))
             # The trait itself: its supertraits, and a name for impls without methods.
             out.append(Node("fn", n.token, f"{n.value}__", [], {
@@ -459,8 +465,12 @@ def index(checker):
     for fn in heads.values():
         trait, ty = fn.attrs["trait_impl"][0], impl_self_type(fn)
         # Check before specializing, while trait declarations are still present.
-        if trait in supers and "method_bound_counts" in fn.attrs:
-            _check_method_bounds(checker, fn)
+        if trait in supers:
+            dispatcher = dispatch.get(fn.attrs["trait_impl"])
+            if dispatcher and len(dispatcher.attrs.get("bounds", {})) > 1:
+                _inherit_method_bounds(fn, dispatcher)
+            if "method_bound_counts" in fn.attrs:
+                _check_method_bounds(checker, fn)
         if (trait, ty.name) in checked: continue
         checked.add((trait, ty.name))
         # Markers and default-only impls have no receiver signature to
@@ -489,6 +499,22 @@ def index(checker):
     return methods, dispatch
 
 
+def _inherit_method_bounds(fn, dispatcher):
+    """Check the impl body with the same method bounds its caller proves."""
+    declared = dispatcher.attrs["params"][1:]
+    actual = fn.attrs["params"][len(impl_parameters(fn)):]
+    for param, target in zip(declared, actual):
+        if not param.attrs["comptime"]: continue
+        required = dispatcher.attrs["bounds"].get(param.value)
+        if not required: continue
+        # The prefix counted by method_bound_counts is written on the impl
+        # method. Its obligations must follow from the inherited suffix.
+        bounds = fn.attrs.setdefault("bounds", {}).setdefault(target.value, [])
+        count = fn.attrs.get("method_bound_counts", {}).get(target.value, 0)
+        for trait in required:
+            if trait not in bounds[count:]: bounds.append(trait)
+
+
 def _check_method_bounds(checker, fn):
     """The impl bounds must suffice for every method, even via defaults."""
     trait, method = fn.attrs["trait_impl"]
@@ -497,6 +523,12 @@ def _check_method_bounds(checker, fn):
         provided = implied(checker, bounds[count:])
         for bound in bounds[:count]:
             if bound in provided: continue
+            if name not in impl_parameters(fn):
+                checker.diagnostics.append(Diagnostic(
+                    "E221", f"{method} requires {name}: {source_name(bound)} beyond the bounds declared by "
+                    f"{source_name(trait)}.{method}", fn.token,
+                    "Use only the bounds declared on the associated function."))
+                continue
             checker.diagnostics.append(Diagnostic(
                 "E221", f"{method} requires {name}: {source_name(bound)} beyond the bounds of the impl of "
                 f"{source_name(trait)} for {show(checker, impl_self_type(fn))}", fn.token,

@@ -1,0 +1,19 @@
+trait Key { fn number(self: ref Self) -> i32 }
+trait Read {
+    fn take(comptime T: Type, x: T) -> i32 where T: Key
+    fn other(comptime T: Type, x: T) -> i32 where T: Key { return Key.number(x) }
+}
+type Box(comptime U: Type) { value: U }
+impl(comptime U: Type) Read for Box(U) {
+    fn take(comptime T: Type, x: T) -> i32 { return Key.number(x) }
+}
+impl Key for i32 { fn number(self: ref Self) -> i32 { return self } }
+fn main() {
+    print(Read.take(Box(i32), i32, 42))
+    print(Read.other(Box(i32), i32, 7))
+}
+
+test "the impl and the default inherit the associated function bound" {
+    assert_equal(Read.take(Box(i32), i32, 42), 42)
+    assert_equal(Read.other(Box(i32), i32, 7), 7)
+}
