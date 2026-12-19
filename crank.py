@@ -461,6 +461,8 @@ def run_command(folders):
                                    "Print JSON with the signed result, submission count and thread ID. See docs/reference/wasm-workers.md.",
                        formatter_class=DeferredColorHelpFormatter)
     s.add_argument("file", help="Trusted local Crank program with main(host: Host) -> i32")
+    s.add_argument("--timeout-ms", type=int, default=30000,
+                   help="Stop the Node invocation after 1 to 30000 milliseconds (default 30000, excludes compilation)")
     collection_arguments(s)
     s = sub.add_parser("build", help="Compile a complete program and scalar exports through C/Clang", formatter_class=DeferredColorHelpFormatter)
     s.add_argument("file"); s.add_argument("-o", "--output", help="Folder for the result; without it, a folder for this source file in outputs/build")
@@ -725,7 +727,7 @@ def run_command(folders):
             if diagnostics:
                 for d in diagnostics: print(d.render(source, args.file), file=sys.stderr)
                 return 1
-            print(run_wasm_workers(checker), end="")
+            print(run_wasm_workers(checker, timeout_ms=args.timeout_ms), end="")
             return 0
         if args.command == "api":
             from crank_lang.tooling.module_api import api

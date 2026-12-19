@@ -16,8 +16,9 @@ __attribute__((import_module("env"), import_name("start_worker")))
 extern int start_worker(int selector, unsigned ticket);
 
 /* The stack is entirely within page zero. Pack its 16-bit frame address
- * and a non-wrapping generation into one atomic claim. Low values 1, 2 and 3 cannot be
- * aligned addresses and mean claimed, complete and cancelled respectively. */
+ * and a non-wrapping generation into one atomic claim. Low values 1, 2, 3 and 5
+ * cannot be aligned addresses. They mean claimed, complete, cancelled and
+ * trapped respectively. Only the peer host may publish a trap after a claim. */
 #define JOIN_WORD ((unsigned *)65536)
 #define FRAME_MASK 65535u
 #define GENERATION_STEP 65536u
@@ -75,7 +76,8 @@ static void uni_task_group(uni_task **tasks, unsigned count, uni_u8 executor) {
         __builtin_trap();
     int started = start_worker(1, ticket);
     for (unsigned i = 0; i < count - 1; ++i) {
-        if (__atomic_load_n(JOIN_WORD, __ATOMIC_SEQ_CST) == (generation | 3)) __builtin_trap();
+        unsigned observed = __atomic_load_n(JOIN_WORD, __ATOMIC_SEQ_CST);
+        if (observed == (generation | 3) || observed == (generation | 5)) __builtin_trap();
         tasks[i]->run(tasks[i]);
     }
     if (started < 0) run_peer(ticket);
@@ -85,7 +87,7 @@ static void uni_task_group(uni_task **tasks, unsigned count, uni_u8 executor) {
     for (int attempt = 0; attempt < 3; ++attempt) {
         unsigned observed = __atomic_load_n(JOIN_WORD, __ATOMIC_SEQ_CST);
         if (observed == (generation | 2)) return;
-        if (observed == (generation | 3)) __builtin_trap();
+        if (observed == (generation | 3) || observed == (generation | 5)) __builtin_trap();
         if (__builtin_wasm_memory_atomic_wait32((int *)JOIN_WORD, observed, 5000000000LL) == 2)
             break;
     }

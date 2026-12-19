@@ -36,6 +36,43 @@ class WasmWorkersCliTests(unittest.TestCase):
             self.assertNotIn(b'start_worker', module)
             self.assertNotIn(b'run_peer', module)
 
+    @unittest.skipUnless(TOOLCHAIN, 'needs Clang, wasm-ld and Node')
+    def test_peer_trap_wakes_join_and_identifies_failing_group(self):
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder) / 'peer.crk'
+            # The first pair succeeds. In the next pair only the peer sees
+            # limit == 18. No result or completion report may escape.
+            program = PROGRAM.replace('return sum', 'return 120 / (18 - limit)', 1)
+            program = program.replace('let result =', 'let warmup = compute(task.parallel(host), 14) catch return 1\n'
+                                                      '    let result =')
+            source.write_text(program)
+            result = self.cli(folder, 'run-wasm-workers', source.name)
+            self.assertEqual(result.returncode, 1)
+            self.assertEqual(result.stdout, '')
+            self.assertIn('Wasm worker trapped in task group 2', result.stderr)
+            self.assertNotIn('Traceback', result.stderr)
+
+    @unittest.skipUnless(TOOLCHAIN, 'needs Clang, wasm-ld and Node')
+    def test_invocation_timeout_discards_result_and_next_run_is_fresh(self):
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder) / 'timed.crk'
+            source.write_text(PROGRAM)
+            result = self.cli(folder, 'run-wasm-workers', source.name, '--timeout-ms', '1')
+            self.assertEqual(result.returncode, 1)
+            self.assertEqual(result.stdout, '')
+            self.assertIn('Wasm worker invocation exceeded 1 ms', result.stderr)
+            fresh = self.cli(folder, 'run-wasm-workers', source.name, '--timeout-ms', '30000')
+            self.assertEqual(fresh.returncode, 0, fresh.stderr)
+            self.assertEqual(json.loads(fresh.stdout)['result'], 0)
+
+    def test_bad_deadline_rejected_before_build(self):
+        from crank_lang.backends.c import wasm_tasks
+        with patch.object(wasm_tasks, 'build') as build:
+            for ms in (-1, 0, 30001):
+                with self.assertRaisesRegex(ValueError, '--timeout-ms'):
+                    wasm_tasks.run(object(), timeout_ms=ms)
+            build.assert_not_called()
+
     def test_refuse_io_and_invalid_source(self):
         with tempfile.TemporaryDirectory() as folder:
             source = Path(folder) / 'bad.crk'

@@ -58,6 +58,15 @@ export async function execute(module, threaded = true) {
                 throw new Error('worker report, claim or shutdown mismatch');
         }
         return {result, submissions: tickets.length, threadId};
+    } catch (error) {
+        // A caller trap can abandon an accepted but still pending group.
+        // Never allow late delivery to start that frame during teardown.
+        if (tickets.length) {
+            guest.cancel_peer(tickets.at(-1));
+            if (Atomics.load(word, 0) === tickets.length * 65536 + 5)
+                throw new Error(`Wasm worker trapped in task group ${tickets.length}`, {cause: error});
+        }
+        throw error;
     } finally {
         await worker?.terminate();
         if (workerError) throw workerError;
