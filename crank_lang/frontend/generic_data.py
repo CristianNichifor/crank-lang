@@ -34,6 +34,8 @@ class GenericData(ViewTypes):
         self.program = program
         self.declarations = {}
         self.templates = {}
+        self.trait_dispatch = {}
+        self.trait_supers = {}
         self.instances = {}
         self.applications = {}  # the template and the arguments of each instance
         self.levels = {}  # how deep the types of each instance nest, itself included
@@ -45,6 +47,10 @@ class GenericData(ViewTypes):
         for node in program.children:
             if node.kind not in _DATA_DECLARATIONS | {"context", "fn"}:
                 continue
+            tag = node.attrs.get("trait_dispatch")
+            if tag:
+                self.trait_dispatch[tag] = node
+                if not tag[1]: self.trait_supers[tag[0]] = node.attrs["trait_supers"]
             previous = self.declarations.get(node.value)
             if previous is not None and (previous.attrs.get("type_params") or node.attrs.get("type_params")):
                 self.fail("E104", f"Duplicate declaration {node.value}", node)
@@ -84,6 +90,9 @@ class GenericData(ViewTypes):
                 self.fail("E120", "Views cannot be elements of buffers or of other views", node)
             self.check_argument(ty.elem, parameters, node)
         elif ty.name not in _DATA_SCALARS and ty.name not in parameters and ty.name not in self.concrete:
+            if "." in ty.name and ty.name.split(".", 1)[0] in parameters:
+                owner, name = ty.name.split(".", 1)
+                self.fail("E392", f"{owner} has no associated type {name}", node)
             declaration = self.declarations.get(ty.name)
             if declaration is None or declaration.kind not in _DATA_DECLARATIONS or ty.name in self.templates:
                 self.fail("E130", f"{ty} is not an admitted generic data argument", node)
@@ -442,6 +451,14 @@ class GenericData(ViewTypes):
         if node.kind == "fn":
             symbolic = {p.value for p in node.attrs["params"]
                         if p.attrs["comptime"] and p.attrs["type"] == Ty("Type")}
+            # Trait signatures can wrap associated types in generic data.
+            # Their concrete arguments come from the selected impl.
+            symbolic.update(node.attrs.get("trait_types", ()))
+            # The same applies to T.Item in a bounded function, including
+            # associated types supplied by an inherited trait.
+            if node.attrs.get("bounds") and self.trait_dispatch:
+                from crank_lang.frontend.traits import associated_types
+                symbolic.update(associated_types(self, node))
         if node.attrs:  # most expression nodes carry no attributes
             for key in ("type", "return", "key_policy_type"):
                 ty = node.attrs.get(key)

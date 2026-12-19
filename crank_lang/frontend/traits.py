@@ -132,7 +132,8 @@ def impl_self_type(fn):
 
 
 def impl_parameters(fn):
-    return [p.value for p in fn.attrs["params"] if p.attrs["comptime"]]
+    """Only compiler-added parameters precede the method signature."""
+    return [p.value for p in fn.attrs["params"] if p.attrs["comptime"] and not p.attrs.get("method_comptime")]
 
 
 def _application(checker, ty):
@@ -175,10 +176,18 @@ def _generic_head(head, generics):
 
 def _finish_method(m, impl, head):
     """Turn one impl method into the function Trait__Type__method."""
-    for p in m.attrs["params"]: p.attrs["type"] = _subst(p.attrs["type"], head)
+    for p in m.attrs["params"]:
+        p.attrs["type"] = _subst(p.attrs["type"], head)
+        # Keep a method's own comptime operands in its signature. An empty
+        # marker instead has a synthetic Self that module checking skips.
+        if m.value and p.attrs["comptime"]: p.attrs["method_comptime"] = True
     m.attrs["return"] = _subst(m.attrs["return"], head)
     m.attrs["params"] = [Node("param", g, g.text, attrs={"type": Ty("Type"), "mutable": False, "comptime": True})
                          for g in impl.attrs["generics"]] + m.attrs["params"]
+    # Module resolution rewrites trait names. Remember which bounds came
+    # from the method so we can compare resolved identities afterwards.
+    if m.attrs.get("bounds"):
+        m.attrs["method_bound_counts"] = {name: len(bounds) for name, bounds in m.attrs["bounds"].items()}
     if impl.attrs["bounds"]:
         merged = m.attrs.setdefault("bounds", {})
         for name, traits in impl.attrs["bounds"].items(): merged.setdefault(name, []).extend(traits)
@@ -421,6 +430,9 @@ def index(checker):
             # A generic impl owns its whole constructor, whatever it names its parameters.
             head = (tag[0], impl_self_type(fn).name if impl_parameters(fn) else impl_self_type(fn), tag[1])
             if head in heads:
+                # Different method arguments can specialize one declaration
+                # more than once for the same concrete Self.
+                if fn.attrs.get("specialization_identity") and heads[head].token == fn.token: continue
                 checker.diagnostics.append(Diagnostic("E226", f"Conflicting impls of {source_name(tag[0])} for {show(checker, impl_self_type(fn))}", fn.token, ""))
             heads[head] = fn
         tag = fn.attrs.get("trait_dispatch")
@@ -443,18 +455,49 @@ def index(checker):
     checked = set()
     for fn in heads.values():
         trait, ty = fn.attrs["trait_impl"][0], impl_self_type(fn)
+        # Check before specializing, while trait declarations are still present.
+        if trait in supers and "method_bound_counts" in fn.attrs:
+            _check_method_bounds(checker, fn)
         if (trait, ty.name) in checked: continue
         checked.add((trait, ty.name))
+        # Markers and default-only impls have no receiver signature to
+        # validate the type application. Check the resolved head itself,
+        # before specialization removes the templates. Buffer uses elem.
+        if trait in supers and (ty.args or ty.name in checker.data.templates):
+            try:
+                checker.data.application(ty, fn)
+            except Fault as error:
+                diagnostic = error.diagnostic
+                checker.diagnostics.append(Diagnostic(diagnostic.code, source_name(diagnostic.message), fn.token, ""))
+                continue
         for required in supers.get(trait, []):
             # A generic impl needs an impl of the supertrait for its constructor;
             # each use then proves the supertrait for its own type arguments.
             if fn.attrs["trait_generic"]:
-                held = any(other.attrs["trait_impl"][0] == required and impl_self_type(other).name == ty.name for other in heads.values())
+                # Task properties have no user-written constructor impl.
+                # Each use checks the fields of the actual instance below.
+                held = task_property(checker, required) is not None or any(
+                    other.attrs["trait_impl"][0] == required and impl_self_type(other).name == ty.name
+                    for other in heads.values())
             else: held = implements(checker, required, ty)
             if not held:
                 checker.diagnostics.append(Diagnostic(
                     "E229", f"Impl of {source_name(trait)} for {show(checker, ty)} requires an impl of its supertrait {source_name(required)}", fn.token, ""))
     return methods, dispatch
+
+
+def _check_method_bounds(checker, fn):
+    """The impl bounds must suffice for every method, even via defaults."""
+    trait, method = fn.attrs["trait_impl"]
+    for name, count in fn.attrs["method_bound_counts"].items():
+        bounds = fn.attrs["bounds"][name]
+        provided = implied(checker, bounds[count:])
+        for bound in bounds[:count]:
+            if bound in provided: continue
+            checker.diagnostics.append(Diagnostic(
+                "E221", f"{method} requires {name}: {source_name(bound)} beyond the bounds of the impl of "
+                f"{source_name(trait)} for {show(checker, impl_self_type(fn))}", fn.token,
+                "Put the bound on the impl so it holds for every method."))
 
 
 def implied(checker, traits):
@@ -526,35 +569,71 @@ def bound_traits(checker, name):
     return implied(checker, checker.current.attrs.get("bounds", {}).get(name, []))
 
 
-def associated_types(checker, fn):
-    """The associated types a bounded function can name: {"T.Item": ("T", trait, method)}.
+def associated_types(checker, fn, *, concrete_self=False):
+    """Map T.Item to its declaring trait, method and signature position.
 
-    method is one whose return type is the associated type, so an impl of the
-    trait for a concrete T fixes it."""
+    A parameter index counts from the first source parameter. None denotes
+    the return type. Each path step selects an element (None) or a numbered
+    type argument. All occurrences must agree by conforms().
+    """
     out = {}
     for param, traits in fn.attrs.get("bounds", {}).items():
-        if param == "Self": continue
+        if param == "Self":
+            if not concrete_self: continue
+            methods = ((fn.attrs["trait_dispatch"], fn),)
+        else:
+            methods = checker.trait_dispatch.items()
         for trait in implied(checker, traits):
-            for (owner, method), dispatcher in checker.trait_dispatch.items():
+            for (owner, method), dispatcher in methods:
                 if owner != trait: continue
-                for name in dispatcher.attrs.get("trait_types", ()):
-                    if dispatcher.attrs["return"] == Ty(name): out.setdefault(f"{param}.{name}", (param, trait, method))
+                names = dispatcher.attrs.get("trait_types", ())
+                if not names: continue
+                positions = [(None, dispatcher.attrs["return"])]
+                positions.extend((i, p.attrs["type"]) for i, p in enumerate(dispatcher.attrs["params"][1:]))
+                for index, ty in positions:
+                    pending = [(ty, ())]
+                    while pending:
+                        part, path = pending.pop()
+                        if part.elem is not None:
+                            pending.append((part.elem, path + (None,)))
+                        for i, arg in enumerate(part.args):
+                            pending.append((arg, path + (i,)))
+                        if part.name in names and not part.args and part.elem is None:
+                            key = part.name if param == "Self" else f"{param}.{part.name}"
+                            out.setdefault(key, (param, trait, method, index, path))
     return out
+
+
+def associated_binding(checker, ty, trait, method, index, path, token):
+    """The impl type and substitutions for one associated type occurrence."""
+    impl, bindings = impl_for(checker, (trait, method), ty, token)
+    fn = checker.functions[impl]
+    if index is not None:
+        actual = fn.attrs["params"][len(bindings) + index].attrs["type"]
+    else:
+        actual = fn.attrs["return"]
+        # MutableIterable.item returns mut Item: a reference to the item type.
+        if fn.attrs.get("mut_result") and fn.attrs.get("mut_return"): actual = actual.elem
+    for step in path:
+        # A concrete generic record or enum has already been elaborated
+        # to an instance name. Recover its arguments before indexing.
+        actual = actual.elem if step is None else _application(checker, actual).args[step]
+    return actual, bindings
 
 
 def bind_associated(checker, fn, param, ty, mapping, site):
     """At a call, fix the callee's param.Item types from the type argument ty."""
-    for name, (owner, trait, method) in associated_types(checker, fn).items():
+    # A direct associated-function call names Self explicitly. Its signature
+    # uses Item rather than the T.Item spelling of a bounded caller.
+    concrete = param == "Self" and ty.name not in checker.generics and bool(fn.attrs.get("trait_types"))
+    found = associated_types(checker, fn, concrete_self=concrete)
+    for name, (owner, trait, method, index, path) in found.items():
         if owner != param: continue
         if ty.name in checker.generics:
             mapping[name] = Ty(f"{ty.name}.{name.split('.', 1)[1]}")
         else:
-            impl, bindings = impl_for(checker, (trait, method), ty, site.token)
-            fn = checker.functions[impl]
-            returned = fn.attrs["return"]
-            # MutableIterable.item returns mut Item: a reference to the item type.
-            if fn.attrs.get("mut_result") and fn.attrs.get("mut_return"): returned = returned.elem
-            mapping[name] = checker.substitute(returned, bindings)
+            actual, bindings = associated_binding(checker, ty, trait, method, index, path, site.token)
+            mapping[name] = checker.substitute(actual, bindings)
 
 
 TASK_PROPERTIES = ("Givable", "Shareable")
@@ -602,12 +681,13 @@ def implements(checker, trait, ty):
     """True when ty has an impl of trait and of its supertraits whose own bounds hold for ty's arguments."""
     if ty.name in getattr(checker, "generics", ()):
         return trait in bound_traits(checker, ty.name)
-    property = task_property(checker, trait)
-    if property is not None: return task_property_holds(checker, property, ty)
     return all(_has_impl(checker, each, ty) for each in implied(checker, [trait]))
 
 
 def _has_impl(checker, trait, ty):
+    # Derived task properties can also occur transitively as supertraits.
+    property = task_property(checker, trait)
+    if property is not None: return task_property_holds(checker, property, ty)
     for fns in checker.trait_methods.values():
         for fn in fns:
             if fn.attrs["trait_impl"][0] != trait: continue
@@ -629,6 +709,19 @@ def impl_for(checker, tag, ty, site):
     if default is not None and default.attrs.get("trait_default") and implements(checker, trait, ty):
         return default.value, {"Self": ty}
     raise Fault("E223", f"{show(checker, ty)} does not implement {source_name(trait)}", site)
+
+
+def dispatch_call(checker, tag, mapping, site):
+    """Keep method arguments when replacing the dispatcher's Self with impl arguments."""
+    name, bindings = impl_for(checker, tag, mapping["Self"], site)
+    if len(mapping) > 1:
+        # Parameter names can differ between a declaration and its impl.
+        declared = checker.trait_dispatch[tag].attrs["params"][1:]
+        actual = checker.functions[name].attrs["params"][len(bindings):]
+        for param, target in zip(declared, actual, strict=True):
+            if param.attrs["comptime"]:
+                bindings[target.value] = mapping[param.value]
+    return name, bindings
 
 
 def check_bound(checker, fn, param, ty, site):
@@ -702,6 +795,13 @@ def resolve_call(checker, n):
             return
         checker.fail("E223", f"{show(checker, actual)} does not implement {' or '.join(sorted(map(source_name, dispatch)))}", n)
     fn, found = matches[0]
+    # Direct calls bypass the dispatcher's Self bound. The impl function
+    # checks its own bounds, but a supertrait can constrain the same
+    # constructor more tightly than the selected impl.
+    if fn.attrs["trait_generic"]:
+        for required in checker.trait_supers.get(owner.value, ()):
+            if not implements(checker, required, actual):
+                checker.fail("E223", f"{show(checker, actual)} does not implement {source_name(required)}", n)
     # A generic impl is an ordinary generic function: pass its type arguments explicitly.
     types = [_type_node(found[name], callee.token, n) for name in impl_parameters(fn)]
     n.children = [Node("name", callee.token, fn.value), *types, *operands]

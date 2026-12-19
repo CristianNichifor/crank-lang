@@ -256,6 +256,19 @@ class DefaultAssociatedSupertraitTests(unittest.TestCase):
         with self.assertRaises(Fault) as raised: compile_source(source, extra)
         return raised.exception.diagnostic.code
 
+    def test_inline_trait_default_constructs_unit_error_once(self):
+        from crank_lang.frontend.frontend import compile_source as inline
+        source = """error Bad { Empty }
+trait T { fn read(self: ref Self) -> Bad!i32 { fail Bad.Empty } }
+impl T for i32 {}
+fn read(x: ref i32) -> Bad!i32 { return T.read(x) }
+fn main() {}
+"""
+        self.assertEqual(inline(source)[-1], [])
+        with self.assertRaises(Fault) as caught:
+            inline(source.replace("Bad.Empty", "Bad.Empty()"))
+        self.assertEqual(caught.exception.diagnostic.code, "E190")
+
     def test_default_method_is_specialised_only_where_it_is_called(self):
         unused = compile_source(DEFAULTS + "fn main() { print(1) }\n")
         self.assertFalse([name for name in unused.functions if name.startswith("Equal__ne") or name.endswith("__")])
@@ -282,6 +295,337 @@ class DefaultAssociatedSupertraitTests(unittest.TestCase):
         for fn in ir.functions.values(): calls(fn, found)
         self.assertIn("Default__Uid__make", found)
         self.assertNotIn("Default__make", found)
+
+    def test_derived_task_supertraits_on_concrete_and_generic_defaults(self):
+        source = """import "base:task"
+trait Transfer: task.Givable + task.Shareable + Equal {}
+trait Deliver: Transfer { fn read(self: ref Self) -> bool { return Equal.equal(self, self) } }
+type Data { value: i32 }
+impl Equal for Data from fields
+impl Transfer for Data {}
+impl Deliver for Data {}
+type Packet(comptime T: Type) { value: T }
+impl(comptime T: Type) Equal for Packet(T) where T: Equal {
+    fn equal(self: ref Self, other: ref Self) -> bool { return Equal.equal(self.value, other.value) }
+}
+impl(comptime T: Type) Transfer for Packet(T) {}
+impl(comptime T: Type) Deliver for Packet(T) {}
+fn read_packet(comptime T: Type, x: ref T) -> bool where T: Deliver { return Deliver.read(x) }
+"""
+        main = """fn main() {
+    let v = Data { value: 3 }
+    let p = Packet(Data) { value: v }
+    print(Deliver.read(v))
+    print(Deliver.read(p))
+    print(read_packet(p))
+}
+"""
+        self.assertEqual(run_main(compile_source(source + main)), ["true", "true", "true"])
+        for call in ("Deliver.read(p)", "read_packet(p)"):
+            with self.subTest(call=call):
+                invalid = 'import "base:c"\n' + source + f"""type Handle {{ p: Ptr(u8) }}
+impl Equal for Handle {{ fn equal(self: ref Self, other: ref Self) -> bool {{ return true }} }}
+fn bad(p: ref Packet(Handle)) -> bool {{ return {call} }}
+fn main() {{}}
+"""
+                self.assertEqual(self.fault(invalid), "E223")
+
+    def test_user_trait_named_givable_still_requires_a_constructor_impl(self):
+        source = """trait Givable {}
+trait Transfer: Givable {}
+type Packet(comptime T: Type) { value: T }
+impl(comptime T: Type) Transfer for Packet(T) {}
+fn main() {}
+"""
+        self.assertEqual(self.fault(source), "E229")
+
+    def test_associated_type_fixed_only_by_a_method_parameter(self):
+        traits = """pub trait Sink {
+    type Item
+    fn put(self: ref Self, value: Item)
+}
+pub trait Ready: Sink {}
+"""
+        source = """type Cell(comptime U: Type) { x: U }
+impl(comptime U: Type) Sink for Cell(U) {
+    fn put(self: ref Self, value: U) { print(value) }
+}
+impl(comptime U: Type) Ready for Cell(U) {}
+fn send(comptime T: Type, s: ref T, x: T.Item) where T: Sink { Sink.put(s, x) }
+fn forward(comptime T: Type, s: ref T, x: T.Item) where T: Ready { send(s, x) }
+fn main() {
+    let v = Cell(i32) { x: 2 }
+    send(v, 42)
+    forward(Cell(i32), v, 3)
+}
+"""
+        for header, library in ((traits, None), ("import lib.{Sink,Ready}\n", {"lib.crk": traits})):
+            with self.subTest(header=header):
+                self.assertEqual(run_main(compile_source(header + source, library)), ["42", "3"])
+                for bad in (source.replace("42", "true"), source.replace("v, 3", "v, false")):
+                    self.assertEqual(self.fault(header + bad, library), "E103")
+                self.assertEqual(self.fault(header + source.replace("T.Item", "T.Missing"), library), "E392")
+
+    def test_associated_types_inside_generic_constructor_arguments(self):
+        traits = """import "core:option"
+pub type Pair(comptime A: Type, comptime B: Type) { a: A, b: B }
+pub trait Sink {
+    type Item
+    fn put(self: ref Self, value: Pair(u8, option.Option(Item)))
+}
+pub trait Source {
+    type Item
+    fn get(self: ref Self) -> option.Option(Item)
+}
+"""
+        source = """type Cell(comptime U: Type) { x: U }
+impl(comptime U: Type) Sink for Cell(U) {
+    fn put(self: ref Self, value: Pair(u8, option.Option(U))) { print(option.unwrap_or(value.b, self.x)) }
+}
+type Number { x: i32 }
+impl Source for Number {
+    fn get(self: ref Self) -> option.Option(i32) { return option.Option(i32).Some(self.x) }
+}
+fn read(comptime T: Type, c: ref T) -> option.Option(T.Item) where T: Source {
+    return Source.get(c)
+}
+fn send(comptime T: Type, c: ref T, p: Pair(u8, option.Option(T.Item))) where T: Sink {
+    Sink.put(c, p)
+}
+fn main() {
+    let n = Number { x: 42 }
+    let v = Cell(i32) { x: 2 }
+    let p = Pair(u8, option.Option(i32)) { a: 1, b: read(n) }
+    send(v, p)
+    send(Cell(i32), v, p)
+}
+"""
+        imported = 'import "core:option"\nimport lib.{Pair,Sink,Source}\n'
+        for header, library in ((traits, None), (imported, {"lib.crk": traits})):
+            with self.subTest(header=header):
+                self.assertEqual(run_main(compile_source(header + source, library)), ["42", "42"])
+                wrong = source.replace("Cell(i32)", "Cell(u8)")
+                self.assertEqual(self.fault(header + wrong, library), "E103")
+                self.assertEqual(self.fault(header + source.replace("T.Item", "T.Missing"), library), "E392")
+                wrong = source.replace("value: Pair(u8,", "value: Pair(i32,")
+                self.assertEqual(self.fault(header + wrong, library), "E221")
+
+    def test_nested_associated_types_in_parameters_and_results(self):
+        traits = """pub trait Sink {
+    type Item
+    fn put(self: ref Self, value: []Item)
+}
+pub trait Grid {
+    type Item
+    fn cells(self: ref Self) -> [2][2]Item
+}
+"""
+        source = """type Cell(comptime U: Type) { x: U }
+impl(comptime U: Type) Sink for Cell(U) {
+    fn put(self: ref Self, value: []U) { print(value[0]) }
+}
+fn send(comptime T: Type, s: ref T, x: []T.Item) where T: Sink { Sink.put(s, x) }
+type Data { x: i32 }
+impl Grid for Data {
+    fn cells(self: ref Self) -> [2][2]i32 {
+        return [2][2]i32 { [2]i32 { 3, 5 }, [2]i32 { 7, self.x } }
+    }
+}
+fn last(comptime T: Type, s: ref T) -> T.Item where T: Grid {
+    let matrix = Grid.cells(s)
+    return matrix[1][1]
+}
+fn main() {
+    let v = Cell(i32) { x: 2 }
+    let xs = [2]i32 { 4, 5 }
+    send(v, view(xs))
+    send(Cell(i32), v, view(xs))
+    let grid = Data { x: 17 }
+    print(last(grid))
+    print(last(Data, grid))
+}
+"""
+        for header, library in ((traits, None), ("import lib.{Sink,Grid}\n", {"lib.crk": traits})):
+            with self.subTest(header=header):
+                self.assertEqual(run_main(compile_source(header + source, library)), ["4", "4", "17", "17"])
+                wrong = source.replace("[2]i32 { 4, 5 }", "[2]u8 { 4, 5 }")
+                self.assertEqual(self.fault(header + wrong, library), "E103")
+                self.assertEqual(self.fault(header + source.replace("T.Item", "T.Missing"), library), "E392")
+        self.assertEqual(self.fault(traits.replace("[2][2]Item", "[2][3]Item") + source), "E221")
+
+    def test_associated_function_binds_item_from_explicit_self(self):
+        traits = """import "core:option"
+pub trait Codec {
+    type Item
+    fn missing() -> option.Option(Item)
+    fn convert(value: Item) -> Item
+    fn optional(value: option.Option(Item)) -> option.Option(Item)
+}
+"""
+        source = """type Cell(comptime U: Type) { x: U }
+impl(comptime U: Type) Codec for Cell(U) {
+    fn missing() -> option.Option(U) { return option.Option(U).None }
+    fn convert(value: U) -> U { return move value }
+    fn optional(value: option.Option(U)) -> option.Option(U) { return move value }
+}
+fn apply(comptime T: Type, value: T.Item) -> T.Item where T: Codec {
+    return Codec.convert(T, value)
+}
+fn main() {
+    print(Codec.convert(Cell(i32), 42))
+    print(Codec.convert(Cell(bool), false))
+    let some = option.Option(i32).Some(7)
+    print(option.unwrap_or(Codec.optional(Cell(i32), some), 0))
+    print(option.unwrap_or(Codec.missing(Cell(i32)), 9))
+    print(apply(Cell(i32), 42))
+}
+"""
+        imported = 'import "core:option"\nimport lib.{Codec}\n'
+        for header, library in ((traits, None), (imported, {"lib.crk": traits})):
+            with self.subTest(header=header):
+                self.assertEqual(run_main(compile_source(header + source, library)), ["42", "false", "7", "9", "42"])
+                for bad in (source.replace("Cell(i32), 42", "Cell(i32), true", 1),
+                            source.replace("Cell(i32), some", "Cell(bool), some")):
+                    self.assertEqual(self.fault(header + bad, library), "E103")
+                self.assertEqual(self.fault(header + source.replace("Cell(i32), 42", "u32, 42", 1), library), "E223")
+
+    def test_associated_function_keeps_method_arguments_after_dispatch(self):
+        trait = """pub trait Get {
+    fn get(comptime T: Type, x: T) -> T
+    fn other(comptime T: Type, x: T) -> T { return x }
+    fn count(comptime N: usize) -> usize
+}
+"""
+        source = """type Box(comptime U: Type) { x: U }
+impl(comptime U: Type) Get for Box(U) {
+    fn get(comptime T: Type, x: T) -> T { return x }
+    fn count(comptime M: usize) -> usize { return M }
+}
+fn take(comptime V: Type) -> i32 where V: Get { return Get.get(V, i32, 24) }
+fn main() {
+    print(Get.get(Box(i32), u8, 7))
+    print(Get.other(Box(i32), i32, 8))
+    print(Get.count(Box(i32), 13))
+    print(take(Box(i32)))
+}
+"""
+        for header, library in ((trait, None), ("import lib.{Get}\n", {"lib.crk": trait})):
+            with self.subTest(header=header):
+                self.assertEqual(run_main(compile_source(header + source, library)), ["7", "8", "13", "24"])
+
+    def test_associated_function_checks_distinct_method_arguments_before_erasure(self):
+        source = """distinct type UserId = u64
+trait Calc { fn add(comptime T: Type, x: T) -> T }
+type Number { x: i32 }
+impl Calc for Number { fn add(comptime T: Type, x: T) -> T { return x + x } }
+fn main() {
+    let x = UserId.wrap(3)
+    let y = Calc.add(Number, UserId, x)
+}
+"""
+        self.assertEqual(self.fault(source), "E404")
+
+    def test_imported_trait_checks_method_comptime_parameters_like_local_trait(self):
+        trait = """pub trait Get {
+    type Item
+    fn get(self: ref Self) -> Item
+    fn active(self: ref Self) -> bool { return true }
+}
+"""
+        library = {"lib.crk": trait}
+        for params, head in (("", "Data"), ("(comptime U: Type)", "Box(U)")):
+            source = f"""type Data {{ x: i32 }}
+type Box(comptime U: Type) {{ x: U }}
+impl{params} Get for {head} {{
+    fn get(comptime T: Type, self: ref Self) -> i32 {{ return 7 }}
+}}
+fn main() {{
+    let v = {head.replace("Box(U)", "Box(i32)")} {{ x: 1 }}
+    print(Get.get(v))
+}}
+"""
+            with self.subTest(head=head):
+                self.assertEqual(self.fault(trait + source), "E221")
+                self.assertEqual(self.fault("import lib.{Get}\n" + source, library), "E221")
+                valid = source.replace("comptime T: Type, ", "")
+                self.assertEqual(run_main(compile_source("import lib.{Get}\n" + valid, library)), ["7"])
+
+    def test_impl_head_checks_generic_arity_without_a_receiver_signature(self):
+        declarations = """type Pair(comptime T: Type, comptime U: Type) { x: T, y: U }
+type Plain { x: i32 }
+"""
+        for trait in ("trait Key {}", "trait Key { fn active(self: ref Self) -> bool { return true } }"):
+            for head in ("impl Key for Pair", "impl(comptime T: Type) Key for Pair(T)",
+                         "impl(comptime T: Type) Key for Plain(T)", "impl(comptime T: Type) Key for i32(T)"):
+                with self.subTest(trait=trait, head=head):
+                    source = declarations + head + " {}\nfn main() {}\n"
+                    self.assertEqual(self.fault(trait + "\n" + source), "E130")
+        imported = {"data.crk": "pub " + declarations}
+        source = """import data.{Pair}
+trait Key {}
+trait Tagged: Key {}
+impl(comptime T: Type) Key for Pair(T) {}
+impl(comptime T: Type, comptime U: Type) Tagged for Pair(T, U) {}
+fn main() {}
+"""
+        with self.assertRaises(Fault) as raised:
+            compile_source(source, imported)
+        self.assertEqual(raised.exception.diagnostic.code, "E130")
+        self.assertIn("Pair expects 2 type arguments, found 1", raised.exception.diagnostic.message)
+        valid = source.replace("impl(comptime T: Type) Key for Pair(T)",
+                               "impl(comptime T: Type, comptime U: Type) Key for Pair(U, T)")
+        compile_source(valid + "impl(comptime T: Type) Key for Buffer(T) {}\n", imported)
+
+    def test_generic_impl_methods_cannot_strengthen_the_impl_bounds(self):
+        traits = """trait Key {}
+trait Strong: Key {}
+trait Read {
+    fn read(self: ref Self) -> i32
+    fn other(self: ref Self) -> i32
+    fn defaults(self: ref Self) -> i32 { return Read.other(self) }
+}
+"""
+        header = """type Box(comptime T: Type) { x: T }
+impl(comptime T: Type) Read for Box(T)"""
+        plain = "    fn read(self: ref Self) -> i32 { return 1 }\n"
+        extra = "    fn other(self: ref Self) -> i32 where T: Key { return 2 }\n"
+        caller = """fn checked(comptime T: Type, a: ref T) -> i32 where T: Read { return Read.other(a) }
+fn main() {
+    let v = Box(i32) { x: 2 }
+    print(checked(v))
+    print(Read.defaults(v))
+}
+"""
+        for methods in (plain + extra, extra + plain):
+            bad = header + " {\n" + methods + "}\n" + caller
+            with self.subTest(methods=methods):
+                self.assertEqual(self.fault(traits + bad), "E221")
+                library = {"lib.crk": traits.replace("trait ", "pub trait ")}
+                self.assertEqual(self.fault("import lib.{Read, Key}\n" + bad, library), "E221")
+        # A redundant bound can also follow from a supertrait of the impl bound.
+        valid = traits + "impl Key for i32 {}\nimpl Strong for i32 {}\n" + header
+        valid += " where T: Strong {\n" + plain + extra + "}\n" + caller
+        self.assertEqual(run_main(compile_source(valid)), ["2", "2"])
+
+    def test_direct_generic_method_proves_transitive_supertrait_bounds(self):
+        source = """trait Key {}
+trait Parent {}
+trait Middle: Parent {}
+trait Child: Middle { fn read(self: ref Self) -> i32 }
+type Box(comptime T: Type) { value: T }
+impl Key for i32 {}
+impl(comptime T: Type) Parent for Box(T) where T: Key {}
+impl(comptime T: Type) Middle for Box(T) {}
+impl(comptime T: Type) Child for Box(T) {
+    fn read(self: ref Self) -> i32 { return 7 }
+}
+fn read_box(comptime T: Type, x: ref T) -> i32 where T: Child { return Child.read(x) }
+"""
+        for call in ("Child.read(v)", "read_box(v)"):
+            with self.subTest(call=call):
+                main = f"fn main() {{ let v = Box(i32) {{ value: 3 }}\n print({call}) }}\n"
+                self.assertEqual(run_main(compile_source(source + main)), ["7"])
+                self.assertEqual(self.fault(source + main.replace("Box(i32)", "Box(u8)")), "E223")
 
     def test_supertrait_bound_provides_its_methods_and_proves_its_bounds(self):
         ir = compile_source(DEFAULTS + "fn same(comptime T: Type, a: ref T, b: ref T) -> bool where T: Equal { return Equal.equal(a, b) }\n"

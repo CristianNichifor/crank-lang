@@ -1,0 +1,36 @@
+enum Maybe(comptime T: Type) { Missing, Present(T) }
+
+fn convert(comptime T: Type, comptime U: Type, input: Maybe(T), f: ref fn(T) -> U) -> Maybe(U) {
+    match move input {
+        Maybe.Missing { return Maybe(U).Missing }
+        Maybe.Present(value) { return Maybe(U).Present(f(move value)) }
+    }
+}
+
+fn probe() -> u64 {
+    mut calls = 0
+    let some = Maybe(i32).Present(7)
+    let none = Maybe(i32).Missing
+    let wide = convert(i32, u64, some, fn [mut calls](x) { calls += 1 return (x * 2) as u64 })
+    let absent = convert(i32, u64, none, fn [mut calls](x) { calls += 1 return x as u64 })
+    let small = convert(i32, u8, some, fn (x) { return x as u8 })
+    match absent {
+        Maybe.Missing {}
+        Maybe.Present(_) { return 0 }
+    }
+    if calls != 1 { return 0 }
+    match small {
+        Maybe.Missing { return 0 }
+        Maybe.Present(n) { if n != 7 { return 0 } }
+    }
+    match wide {
+        Maybe.Missing { return 0 }
+        Maybe.Present(n) { return n }
+    }
+}
+
+fn main() { print(probe()) }
+
+test "generic closure hosts construct explicit enum variants" {
+    assert_equal(probe(), 14)
+}
