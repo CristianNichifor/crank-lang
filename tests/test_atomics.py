@@ -11,6 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from crank_lang.backends.c.backend import CBackend
 from crank_lang.ir.ir import lower
+from crank_lang.frontend.frontend import Fault
 from crank_lang.frontend.modules import compile_path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -147,6 +148,77 @@ class AArch64LoweringTest(unittest.TestCase):
         self.assertIn("ldaddal\t", text)   # acquire_release wrapping_add
         self.assertIn("casal\t", text)     # acquire_release compare_exchange
         self.assertIn("swplb\t", text)     # release swap of Cell(u8)
+
+
+class GenericCellTest(unittest.TestCase):
+    def checked(self, source):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "main.crk"
+            path.write_text(PRELUDE + source)
+            _, checker, diagnostics, _ = compile_path(path)
+            return checker, diagnostics
+
+    def test_nested_cell_in_generic_result_checked_once_per_element(self):
+        source = """
+import "base:mem"
+type Point { x: i32 }
+type Storage(comptime T: Type) { slots: Buffer(atomic.AtomicCell(T)) }
+fn make(comptime T: Type, heap: mut Allocator, initial: T) -> mem.Error!Storage(T) {
+    mut slots = try buffer.reserve(atomic.AtomicCell(T), mut heap, 1)
+    try buffer.push(mut slots, atomic.cell(T, initial))
+    return Storage(T) { slots: move slots }
+}
+fn main() -> mem.Error!void {
+    mut heap = system_allocator()
+    let a = try make(f64, mut heap, 0.0)
+    let b = try make(f64, mut heap, 1.0)
+    let c = try make(Point, mut heap, Point { x: 2 })
+}
+"""
+        _, diagnostics = self.checked(source)
+        self.assertEqual([(d.code, d.message) for d in diagnostics], [
+            ("E760", "atomic.AtomicCell(f64) is not allowed"),
+            ("E760", "atomic.AtomicCell(Point) is not allowed"),
+        ])
+
+    def test_invalid_annotation_precedes_initializer_mismatch(self):
+        _, diagnostics = self.checked("fn main() { let c: atomic.AtomicCell(f64) = atomic.cell(u32, 0) }")
+        self.assertEqual(diagnostics[0].code, "E760")
+
+    def test_inferred_cell_first_specialized_during_lowering(self):
+        checker, diagnostics = self.checked("""
+fn wrapped(comptime T: Type, value: T) -> T {
+    let c = atomic.cell(value)
+    return atomic.load(c, atomic.MemoryOrder.relaxed)
+}
+fn main() {
+    let value: f64 = 1.0
+    print(wrapped(value))
+}
+""")
+        self.assertEqual(diagnostics, [])
+        with self.assertRaises(Fault) as caught:
+            lower(checker)
+        self.assertEqual(caught.exception.diagnostic.code, "E760")
+        self.assertIn("atomic.AtomicCell(f64)", str(caught.exception))
+
+    def test_supported_cells_and_unrelated_names(self):
+        checker, diagnostics = self.checked("""
+type AtomicCell(comptime T: Type) { sample: T }
+type Holder(comptime T: Type) { cell: atomic.AtomicCell(T) }
+fn make(comptime T: Type, value: T) -> Holder(T) {
+    return Holder(T) { cell: atomic.cell(value) }
+}
+fn main() {
+    let a = make(true)
+    let b = make(u64, 42)
+    let c = AtomicCell(f64) { sample: 3.0 }
+    assert(atomic.load(a.cell, atomic.MemoryOrder.relaxed))
+    assert_equal(atomic.load(b.cell, atomic.MemoryOrder.relaxed), 42)
+}
+""")
+        self.assertEqual(diagnostics, [])
+        lower(checker)
 
 
 class OrderingCheckTest(unittest.TestCase):

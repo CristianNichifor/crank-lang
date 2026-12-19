@@ -326,7 +326,6 @@ ATOMIC_ORDERS = frozenset({"relaxed", "sequentially_consistent", "acquire", "rel
 ATOMIC_SAFE_ORDERS = frozenset({"relaxed", "sequentially_consistent"})
 _ATOMIC_OPERATION_NAME = re.compile(r"(load|store|swap|compare_exchange|wrapping_add)$")
 _ATOMIC_ORDER_TYPE = re.compile(r"(^|_)MemoryOrder$")
-_ATOMIC_CELL_TYPE = re.compile(r"(^|_)AtomicCell$")
 _PRINTABLE_SCALARS = frozenset(NUMBERS | {"bool", "str"})
 _NUMERIC_LITERAL_TYPES = frozenset({int, float})
 
@@ -2479,8 +2478,6 @@ class Checker(ViewTypes):
         self._owned_generic_data = _owned_generic_data
         self.functions, self.records, self.contexts = {}, {}, {}
         self.native_providers = {}
-        # Cell element types already reported as E760 where a type was written.
-        self.reported_cell_elements = set()
         # Set to check, test or run a program: only main and its tests are entered, so an
         # export that no C or Wasm caller could use stays internal instead of an error.
         self.program_only = False
@@ -2699,19 +2696,6 @@ class Checker(ViewTypes):
         if hidden.attrs.get("base_atomic"):
             self.fail("E761", f"{self.display(hidden)} cannot be copied", source,
                       "Move it with move, or borrow it as a call argument.")
-    def atomic_cell_type_diagnostics(self):
-        """Every concrete Cell(T), written as a field, local or parameter type, holds an allowed T (E760)."""
-        found, self.reported_cell_elements = [], set()
-        for (template, arguments), instance in list(self.data.instances.items()):
-            declaration = self.data.templates.get(template)
-            if declaration is None or not declaration.attrs.get("base_atomic") or not _ATOMIC_CELL_TYPE.search(template):
-                continue
-            if len(arguments) != 1 or cell_element(arguments[0]): continue
-            site = self.data.sites[instance.name]
-            self.reported_cell_elements.add(arguments[0])
-            found.append(Diagnostic("E760", f"atomic.AtomicCell({self.data.display_type(arguments[0], site)}) is not allowed",
-                                    site.token, "A cell holds bool or an integer of at most 64 bits."))
-        return found
     def check_atomic_orders(self, fn, params, args):
         """Orderings are compile-time Order members valid for the operation (E762, E763)."""
         operation = _ATOMIC_OPERATION_NAME.search(fn.value)
@@ -3380,7 +3364,8 @@ class Checker(ViewTypes):
             except Fault as error: self.diagnostics.append(error.diagnostic)
         from crank_lang.frontend.c_interop import c_layout_records, validate_c_layout
         c_records = c_layout_records(self.records)
-        self.diagnostics.extend(self.atomic_cell_type_diagnostics())
+        self.diagnostics.extend(self.data.invalid_cells.values())
+        reported_cells = len(self.data.invalid_cells)
         for n in self.records.values():
             seen = set()
             if n.attrs.get("c_layout"):
@@ -3574,6 +3559,9 @@ class Checker(ViewTypes):
                         if not self.returns(n.children): n.children.append(Node("return", end))
                         if n.kind == "test": n.attrs["test_try"] = True
                 except Fault as e: closures.report(self, e.diagnostic)
+        # Generic calls in function bodies can introduce further concrete cells.
+        if len(self.data.invalid_cells) > reported_cells:
+            self.diagnostics.extend(list(self.data.invalid_cells.values())[reported_cells:])
         closures.drop_templates(self)
         if _ERROR_TEXT_PARSED[0]:
             # A program with an error enum never skips a source body check, so
@@ -5586,7 +5574,7 @@ class Checker(ViewTypes):
                 self.valid_type(argument_type, arg, allow_slice=True)
                 if fn.attrs.get("base_atomic") and not self.same_module(fn) \
                         and not cell_element(argument_type) and argument_type.name not in self.generics \
-                        and argument_type not in self.reported_cell_elements:
+                        and argument_type not in self.data.invalid_cells:
                     self.fail("E760", f"atomic.AtomicCell({argument_type}) is not allowed", arg,
                               "A cell holds bool or an integer of at most 64 bits.")
                 arg.attrs["comptime_type"] = argument_type
@@ -5793,7 +5781,7 @@ class Checker(ViewTypes):
         if p.attrs["type"] != _TYPE_TYPE: return
         if fn.attrs.get("base_atomic") and not self.same_module(fn) \
                 and not cell_element(value) and value.name not in self.generics \
-                and value not in self.reported_cell_elements:
+                and value not in self.data.invalid_cells:
             self.fail("E760", f"atomic.AtomicCell({value}) is not allowed", arg,
                       "A cell holds bool or an integer of at most 64 bits.")
         if fn.attrs.get("bounds"):

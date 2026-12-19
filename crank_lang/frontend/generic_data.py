@@ -6,13 +6,15 @@ from crank_lang.integer_types import FIXED_WIDTH_INTEGERS, INTEGER_TYPES
 from crank_lang.semantics import affine
 # Raw pointers and C function pointers (c_interop): one word, no declaration.
 _MACHINE_WORD_TYPES = frozenset(("Ptr", "MutPtr", "NullablePtr", "NullableMutPtr", "CFn"))
-from crank_lang.frontend.frontend import Fault, Node, Ty, clone_ast, TYPES, VOID, type_operand, TYPE_OPERAND_POSITIONS, ViewTypes, mentions_ref
+from crank_lang.frontend.frontend import (Diagnostic, Fault, Node, Ty, cell_element, clone_ast, TYPES, VOID,
+                                          type_operand, TYPE_OPERAND_POSITIONS, ViewTypes, mentions_ref)
 
 
 _DATA_SCALARS = TYPES - {"void", "Type", "ByteBuilder"}
 # Only fixed-width integer lanes participate in the 128-bit vector ABI.
 _SIMD_LANES = {Ty(name): 128 // row.bits for name, row in INTEGER_TYPES.items() if name in FIXED_WIDTH_INTEGERS}
 _SIMD_LANES.update({Ty("f32"): 4, Ty("f64"): 2})
+_ATOMIC_CELL_TYPE = re.compile(r"(^|_)AtomicCell$")
 _DATA_DECLARATIONS = {"type", "enum"}
 _MAX_STORAGE_DEPTH = 64
 _MAX_DISPLAY_LENGTH = 4096
@@ -42,6 +44,7 @@ class GenericData(ViewTypes):
         self.concrete = {}
         self.sites = {}
         self.checked_arguments = []
+        self.invalid_cells = {}
         # Whether some constructor leaves out its type arguments (open_constructor).
         self.has_open = False
         for node in program.children:
@@ -422,6 +425,15 @@ class GenericData(ViewTypes):
         identity = (declaration.value, arguments)
         if identity in self.instances:
             return self.instances[identity]
+        # A cell can become concrete during inference or IR specialization.
+        # Finish interning any enclosing records before reporting the error
+        # so a second use never sees a half-built record.
+        if (declaration.attrs.get("base_atomic") and _ATOMIC_CELL_TYPE.search(declaration.value)
+                and not cell_element(arguments[0])):
+            element = self.display_type(arguments[0], site)
+            self.invalid_cells[arguments[0]] = Diagnostic(
+                "E760", f"atomic.AtomicCell({element}) is not allowed", site.token,
+                "A cell holds bool or an integer of at most 64 bits.")
         instance = Ty(f"@data_{len(self.instances)}")
         self.instances[identity] = instance
         self.applications[instance.name] = identity
@@ -540,6 +552,7 @@ class GenericData(ViewTypes):
         result.concrete = clone_ast(self.concrete)
         result.sites = self.sites.copy()
         result.checked_arguments = self.checked_arguments.copy()
+        result.invalid_cells = self.invalid_cells.copy()
         return result
 
     def run(self, reserved_names, *, _owned=False):
