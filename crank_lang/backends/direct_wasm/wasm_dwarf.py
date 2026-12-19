@@ -5,7 +5,6 @@ source binding lifetimes after inlining and local rewrites. All addresses
 are relative to the Wasm code section payload.
 """
 from bisect import bisect_right
-from collections import Counter
 import struct
 
 from crank_lang.backends.direct_wasm.wasm_binary import VALTYPE, sleb, uleb
@@ -81,38 +80,49 @@ def source_bindings(backend):
 
 
 def _scope_bindings(statements, allocated):
-    # Match only simple statement-level branches and while loops. Lowered ranges
-    # and matches can omit or replace the corresponding Wasm if.
-    scopes = [(None, statements)]
-    for node in statements:
-        if node.kind == 'if':
-            if node.attrs.get('range_scope') or node.attrs.get('match_scope'):
-                return {}
-            scopes.extend(((IF, node.attrs['body']), (ELSE, node.attrs['else'] or ())))
-        elif node.kind == 'while':
-            scopes.append((LOOP, node.attrs['body']))
-    for arm, body in scopes:
-        if any(n.kind not in ('bind', 'assign', 'return') and not (arm is None and n.kind in ('if', 'while'))
-               for n in body):
-            return {}
-    targets = [n.children[0] for _, body in scopes for n in body if n.kind == 'assign']
-    if any(n.kind != 'name' or 'binding' not in n.attrs for n in targets):
-        return {}
-    # Count assignments by source binding identity, never just spelling.
-    updates = Counter(n.attrs['binding'] for n in targets)
-    found = {}
-    for arm, body in scopes:
+    # Record the expected control path for each store in emission order.
+    # A branch may skip an assignment, but every path reaching a visible
+    # local must first execute its initializer in the declaring scope.
+    declarations, paths = {}, {}
+
+    def visit(body, path):
         for node in body:
-            if node.kind == 'return':
+            if node.kind in ('return', 'continue', 'break'):
                 break
-            if id(node) not in allocated:
+            if node.kind == 'expr':
                 continue
-            ty = node.attrs['resolved'].name
-            if (ty in _SOURCE_TYPES and 'binding' in node.attrs
-                    and node.value == node.token.text and node.value != '_'):
-                count = updates[node.attrs['binding']] if node.attrs.get('mutable') else 0
-                found[allocated[id(node)]] = (node.value.encode(), ty, 1 + count, arm)
-    return found
+            if node.kind == 'if':
+                if node.attrs.get('range_scope') or node.attrs.get('match_scope'):
+                    return False
+                if not visit(node.attrs['body'], path + (IF,)):
+                    return False
+                if not visit(node.attrs['else'] or (), path + (ELSE,)):
+                    return False
+            elif node.kind == 'while':
+                if not visit(node.attrs['body'], path + (BLOCK, LOOP)):
+                    return False
+            elif node.kind == 'assign':
+                target = node.children[0]
+                if target.kind != 'name' or 'binding' not in target.attrs:
+                    return False
+                binding = target.attrs['binding']
+                if binding in paths:
+                    paths[binding].append(path)
+            elif node.kind == 'bind':
+                if id(node) not in allocated or 'binding' not in node.attrs:
+                    continue
+                ty = node.attrs['resolved'].name
+                if ty in _SOURCE_TYPES and node.value == node.token.text and node.value != '_':
+                    slot = allocated[id(node)]
+                    if slot in declarations:
+                        return False
+                    stores = paths[node.attrs['binding']] = [path]
+                    declarations[slot] = (node.value.encode(), ty, stores)
+            else:
+                return False
+        return True
+
+    return declarations if visit(statements, ()) else {}
 
 
 def _slots(body, arity, names, wasm_locals, bindings):
@@ -135,7 +145,7 @@ def _slots(body, arity, names, wasm_locals, bindings):
     # write's PC. Stop at the outermost enclosing loop in that case.
     pc = reader.pos
     limits, blocks, writes = {}, [], {}
-    arm, arm_ends = None, {}
+    scope_ends = {}
     try:
         for opcode, index, raw in decode_structure(body[reader.pos:]):
             if wasm_locals and opcode in (LOCAL_GET, LOCAL_SET, LOCAL_TEE) and index >= arity:
@@ -145,48 +155,33 @@ def _slots(body, arity, names, wasm_locals, bindings):
                 if ty in _SLOT_TYPES:
                     machine[index] = ty
             if opcode in (LOCAL_SET, LOCAL_TEE) and index in bindings:
-                # Every write must be unconditional within the same source
-                # scope. Use the scope PC to distinguish consecutive ifs or loops.
-                expected_arm = bindings[index][3]
-                low, count, scope = writes.get(index, (pc + len(raw), 0, arm))
-                if expected_arm is None:
-                    matches = not blocks
-                elif expected_arm == LOOP:
-                    matches = len(blocks) == 2 and arm is not None and arm[0] == LOOP
-                else:
-                    matches = len(blocks) == 1 and arm is not None and arm[0] == expected_arm
-                if not matches or not arity <= index < total or scope != arm:
+                expected = bindings[index][2]
+                low, count, scope = writes.get(index, (pc + len(raw), 0, tuple(blocks)))
+                # Compare opcodes to the source, then compare actual opening
+                # PCs to reject writes in sibling branches or consecutive loops.
+                if (not arity <= index < total or count >= len(expected)
+                        or tuple(op for op, _ in blocks) != expected[count]
+                        or tuple(blocks[:len(scope)]) != scope):
                     low = None
                 writes[index] = low, count + 1, scope
-            if opcode == IF and not blocks:
-                arm = (IF, pc)
-            # A first-level while emits block + loop. Its backedge jumps
-            # before the initializer, outside the local's location range.
-            elif opcode == LOOP and blocks == [None] and arm is None:
-                arm = (LOOP, pc)
-            elif opcode == END and len(blocks) == 2 and arm and arm[0] == LOOP:
-                arm_ends[arm] = pc
-                arm = None
-            elif opcode in (ELSE, END) and len(blocks) == 1 and arm:
-                arm_ends[arm] = pc
-                arm = (ELSE, pc) if opcode == ELSE else None
             if opcode in (BLOCK, IF, LOOP):
-                outer = blocks[-1] if blocks else None
-                blocks.append(pc if opcode == LOOP and outer is None else outer)
-            elif opcode == END and blocks:
-                blocks.pop()
+                blocks.append((opcode, pc))
+            elif opcode in (ELSE, END) and blocks:
+                scope_ends[blocks.pop()] = pc
+                if opcode == ELSE:
+                    blocks.append((ELSE, pc))
             elif opcode in (LOCAL_SET, LOCAL_TEE) and index in slots:
-                limit = blocks[-1] if blocks and blocks[-1] is not None else pc
+                limit = next((start for op, start in blocks if op == LOOP), pc)
                 limits[index] = min(limits.get(index, limit), limit)
             pc += len(raw)
     except Unsupported:
         return {}, {}, {}
     variables = {}
     for index, (low, count, scope) in writes.items():
-        name, ty, expected, _ = bindings[index]
-        high = arm_ends.get(scope, 0) if scope else pc
+        name, ty, expected = bindings[index]
+        high = scope_ends.get(scope[-1], 0) if scope else pc
         # Missing or additional writes could indicate a rewrite or slot reuse.
-        if low is None or count != expected:
+        if low is None or count != len(expected):
             continue
         source_type = _source_type(ty, types[bisect_right(bounds, index)])
         if low < high and source_type:
@@ -414,16 +409,22 @@ def _debug_info(subprograms):
         scopes = {}
         for index, (variable, ty, span) in sorted(variables.items()):
             scopes.setdefault(span[1], []).append((index, variable, ty, span))
-        for high, entries in scopes.items():
-            nested = high < end - start
-            if nested:
-                low = min(span[0] for _, _, _, span in entries)
+        # Emit contained ranges as children. A debugger must be able to
+        # walk from the innermost active block to its enclosing variables.
+        ranges = sorted((min(item[3][0] for item in entries), high, entries)
+                        for high, entries in scopes.items() if high < end - start)
+        open_ends = []
+        for low, high, entries in [(0, end - start, scopes.get(end - start, ())), *ranges]:
+            while open_ends and low >= open_ends[-1]:
+                info += b'\0'
+                open_ends.pop()
+            if high < end - start:
                 info += b'\x09' + struct.pack('<II', start + low, start + high)
+                open_ends.append(high)
             for index, variable, ty, span in entries:
                 info += b'\x08' + variable + b'\0' + struct.pack('<I', references[ty])
                 info += location_list(start, index, span)
-            if nested:
-                info += b'\0'
+        info += bytes(len(open_ends))
         for index, ty in sorted(machine.items()):
             # Wasm locals are always initialized and retain their index and
             # storage type across all assignments, even across control flow.

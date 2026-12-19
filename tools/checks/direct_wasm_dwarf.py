@@ -15,16 +15,15 @@ Integer slots display unsigned bits because Wasm integer types lack signedness.
 
 Pass --source PATH.crk to recompile a matching debug module and show
 numeric and boolean parameter types for matching by-value slots. Source locals
-cover numeric and boolean bindings in straight-line code, first-level if/else
-arms and simple while bodies.
-A mutable local becomes visible after initialization and tracks updates in
-its dedicated slot only if all expected stores survive unconditionally
-within that scope.
+cover numeric and boolean bindings in straight-line code and nested
+if/else arms and while bodies. A mutable local becomes visible after
+initialization and tracks assignments in its dedicated slot only if
+every store matches its expected control path.
 The explicitly provided source supplies the local names and signedness.
 The rebuild must match byte for byte. Source-only changes such as renaming
 a binding can leave the binary unchanged, so use the same revision.
 Memory-backed modules expose only promoted scalar slots. Frame addresses,
-aliases and functions with deeper nesting omit source locals.
+aliases and lowered matches or ranges can omit source locals.
 """
 import argparse
 from pathlib import Path
