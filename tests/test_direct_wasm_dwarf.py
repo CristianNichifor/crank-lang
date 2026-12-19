@@ -4,13 +4,14 @@ import re
 import shutil
 import struct
 import subprocess
+import sys
 import tempfile
 import unittest
 
 from crank_lang.backends.direct_wasm.direct_wasm import build
 from crank_lang.backends.direct_wasm.wasm_binary import Module
 from tools.checks.conformance import checked
-from tools.checks.direct_wasm_dwarf import append_debug_line
+from tools.checks.direct_wasm_dwarf import _slots, append_debug_line
 from tools.profiling.wasm_instruction_profile import Reader, sections
 
 DUMP = shutil.which('llvm-dwarfdump-22') or shutil.which('llvm-dwarfdump')
@@ -153,6 +154,80 @@ class DirectWasmDwarfTests(unittest.TestCase):
             self.assertRegex(parameter, r'DW_AT_name\s+\("x"\)')
             self.assertRegex(parameter, r'DW_AT_location\s+\(DW_OP_WASM_location 0x0 0x0, DW_OP_stack_value\)')
 
+    def test_source_locals_require_a_matching_module(self):
+        source = self.root / 'main.crk'
+        extended = append_debug_line(self.binary, source=source)
+        self.assertTrue(extended.startswith(self.binary))
+        info = sections(extended)[-1][1]
+        for name in (b'n', b'a', b'b'):
+            self.assertIn(b'\x08' + name + b'\0', info)
+        self.assertNotIn(b'wasm.local[', extended)
+        source.write_text(SOURCE.replace('x, 1', 'x, 2'))
+        with self.assertRaisesRegex(ValueError, 'does not reproduce'):
+            append_debug_line(self.binary, source=source)
+
+    def test_source_locations_need_one_unconditional_write_and_matching_carrier(self):
+        # One i32 local, slot 0. Only a top-level single assignment qualifies.
+        def variables(code, ty='i32'):
+            body = bytes.fromhex('01 01 7f ' + code + ' 0b')
+            return _slots(body, 0, {}, False, {0: (b'value', ty)})[2]
+
+        write = '41 07 21 00'
+        self.assertEqual(variables(write), {0: (b'value', (b'i32', 5, 4), (7, 8))})
+        self.assertEqual(variables(write, 'i64'), {})
+        self.assertEqual(variables('20 00 1a'), {})
+        self.assertEqual(variables(write + ' ' + write), {})
+        self.assertEqual(variables('41 01 04 40 ' + write + ' 0b'), {})
+        self.assertEqual(variables('03 40 ' + write + ' 0b'), {})
+
+    def test_mutable_and_nested_bindings_are_not_whole_function_locals(self):
+        source = self.root / 'main.crk'
+        source.write_text("""export extern "C" fn pick(x: u64) -> u64 {
+    mut changed = x
+    let saved = int.wrapping_add(changed, 1)
+    return saved
+}
+
+export extern "C" fn branch(x: u64) -> u64 {
+    if x > 0 {
+        let nested = int.wrapping_add(x, 2)
+        return nested
+    }
+    return x
+}
+""")
+        build(checked(source), self.root / 'out', trap_reports=True, line_table=True)
+        info = sections(append_debug_line(self.original.read_bytes(), source=source))[-1][1]
+        self.assertIn(b'\x08saved\0', info)
+        self.assertIn(b'\x07u64\0\x07\x08', info)
+        self.assertNotIn(b'changed', info)
+        self.assertNotIn(b'nested', info)
+
+    @unittest.skipUnless(DUMP, 'requires llvm-dwarfdump')
+    def test_llvm_reads_immutable_let_locations_after_inlining_and_tee(self):
+        subprocess.run([sys.executable, '-m', 'tools.checks.direct_wasm_dwarf', self.original, self.probe,
+                        '--source', self.root / 'main.crk'], check=True, timeout=20)
+        subprocess.run([DUMP, '--verify', self.probe], capture_output=True, check=True, timeout=20)
+        info = subprocess.run([DUMP, '--debug-info', self.probe], capture_output=True,
+                              text=True, check=True, timeout=20).stdout
+        self.assertIn('DW_ATE_signed', info)
+        self.assertNotIn('DW_AT_artificial', info)
+        self.assertEqual(info.count('DW_TAG_variable'), 3)
+        # Each location starts immediately after its final local.tee. The
+        # optimizer can move the next statement's line row before that tee.
+        code, = [bytes(payload) for kind, payload in sections(self.binary) if kind == 10]
+        for function, values in zip(info.split('DW_TAG_subprogram')[1:], [[('n', 1), ('a', 2)], [('b', 1)]]):
+            low = int(re.search(r'DW_AT_low_pc\s+\((0x[0-9a-f]+)\)', function)[1], 16)
+            high = int(re.search(r'DW_AT_high_pc\s+\((0x[0-9a-f]+)\)', function)[1], 16)
+            variables = function.split('DW_TAG_variable')[1:]
+            self.assertEqual(len(variables), len(values))
+            for variable, (name, index) in zip(variables, values):
+                self.assertIn(f'"{name}"', variable)
+                self.assertIn('"i32"', variable)
+                match = re.search(r'\[(0x[0-9a-f]+), (0x[0-9a-f]+)\): DW_OP_WASM_location 0x0 (0x[0-9a-f]+)', variable)
+                start = code.index(bytes([0x22, index]), low, high) + 2
+                self.assertEqual(tuple(int(v, 16) for v in match.groups()), (start, high, index))
+
     def test_artificial_slots_opt_in_and_keep_machine_indices(self):
         module = Module()
         fn = module.declare_function(('i32',), None)
@@ -218,7 +293,9 @@ for (const path of process.argv.slice(1)) {
         slots = self.root / 'slots.wasm'
         slots.write_bytes(append_debug_line(self.binary, wasm_locals=True))
         self.assertIn(b'wasm.local[', slots.read_bytes())
-        subprocess.run(['node', '--input-type=module', '-e', script, self.original, self.probe, slots],
+        combined = self.root / 'combined.wasm'
+        combined.write_bytes(append_debug_line(self.binary, wasm_locals=True, source=self.root / 'main.crk'))
+        subprocess.run(['node', '--input-type=module', '-e', script, self.original, self.probe, slots, combined],
                        check=True, timeout=20)
 
     @unittest.skipUnless(DUMP, 'requires llvm-dwarfdump')

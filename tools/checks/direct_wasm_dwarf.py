@@ -12,6 +12,13 @@ are inferred from the Wasm name section.
 Pass --wasm-locals to inspect referenced scalar machine slots. These artificial
 variables show current storage, including zero initialization and slot reuse.
 Integer slots display unsigned bits because Wasm integer types lack signedness.
+
+Pass --source PATH.crk to recompile a matching scalar debug module and show
+immutable 32/64-bit numeric bindings in straight-line function bodies.
+The explicitly provided source supplies the local names and signedness.
+The rebuild must match byte for byte. Source-only changes such as renaming
+an immutable binding can leave the binary unchanged, so use the same revision.
+Memory-backed modules and functions with nested statements omit source locals.
 """
 import argparse
 from bisect import bisect_right
@@ -59,14 +66,64 @@ _SLOT_TYPES = {
 }
 
 
-def _slots(body, arity, names, wasm_locals):
+# Source types whose values occupy the entire Wasm slot.
+_SOURCE_TYPES = {
+    'i32': (0x7f, 0x05), 'u32': (0x7f, 0x07),
+    'i64': (0x7e, 0x05), 'u64': (0x7e, 0x07),
+    'f32': (0x7d, 0x04), 'f64': (0x7c, 0x04),
+}
+
+
+def _source_bindings(source, binary):
+    from crank_lang.backends.direct_wasm.direct_wasm import DirectWasmBackend, FunctionEmitter
+    from tools.checks.conformance import checked
+
+    class ProbeBackend(DirectWasmBackend):
+        def drop_functions(self, indices):
+            # Scalar emission needs the callees that were later inlined away.
+            self.original_functions = self.functions.copy()
+            super().drop_functions(indices)
+
+    backend = ProbeBackend(checked(Path(source)))
+    backend.trap_reports = backend.line_table = True
+    if backend.generate()[0] != binary:
+        raise ValueError('source does not reproduce the Direct Wasm debug module')
+    if backend.memory:
+        # MemoryEmitter may put bindings in a frame or alias an existing slot.
+        return {}
+    kept = tuple(backend.functions)
+    backend.functions = getattr(backend, 'original_functions', backend.functions)
+    bindings = {}
+    for name in kept:
+        fn = backend.ir.functions[name]
+        if any(n.kind not in ('bind', 'return') for n in fn.children):
+            continue
+        # Run the same scalar statement allocator before inlining. The
+        # inliner and later rewrites append locals after the caller's slots.
+        emitter = FunctionEmitter(backend, fn)
+        found = {}
+        for node in fn.children:
+            if node.kind == 'return':
+                break
+            emitter.statement(node)
+            emitter.learn_range(node)
+            ty = node.attrs['resolved'].name
+            if (ty in _SOURCE_TYPES and not node.attrs.get('mutable')
+                    and node.value == node.token.text and node.value != '_'):
+                found[emitter.env[node.value]] = (node.value.encode(), ty)
+        if found:
+            bindings[name.encode()] = found
+    return bindings
+
+
+def _slots(body, arity, names, wasm_locals, bindings):
     # Direct Wasm names source parameters using their actual ABI indices.
     # Hidden result and "using" slots can leave gaps. A named non-parameter
     # local has no lexical scope information, so leave it out.
     slots = {i: name for i, name in names.items() if i < arity and name}
     machine = {}
-    if not slots and not wasm_locals:
-        return {}, machine
+    if not slots and not wasm_locals and not bindings:
+        return {}, machine, {}
     reader = _Reader(body)
     # Keep run-length declarations compressed even for huge local counts.
     bounds, types, total = [], [], arity
@@ -78,7 +135,7 @@ def _slots(body, arity, names, wasm_locals):
     # such a loop can be observed on the next iteration even before that
     # write's PC. Stop at the outermost enclosing loop in that case.
     pc = reader.pos
-    limits, blocks = {}, []
+    limits, blocks, writes = {}, [], {}
     try:
         for opcode, index, raw in decode(body[reader.pos:]):
             if wasm_locals and opcode in (LOCAL_GET, LOCAL_SET, LOCAL_TEE) and index >= arity:
@@ -87,6 +144,13 @@ def _slots(body, arity, names, wasm_locals):
                 ty = types[bisect_right(bounds, index)]
                 if ty in _SLOT_TYPES:
                     machine[index] = ty
+            if opcode in (LOCAL_SET, LOCAL_TEE) and index in bindings:
+                # A unique, top-level write dominates every later instruction.
+                # Conditional writes or reused slots are not source locations.
+                if blocks or index in writes or not arity <= index < total:
+                    writes[index] = None
+                else:
+                    writes[index] = pc + len(raw)
             if opcode in (BLOCK, IF, LOOP):
                 outer = blocks[-1] if blocks else None
                 blocks.append(pc if opcode == LOOP and outer is None else outer)
@@ -97,10 +161,17 @@ def _slots(body, arity, names, wasm_locals):
                 limits[index] = min(limits.get(index, limit), limit)
             pc += len(raw)
     except Unsupported:
-        return {}, {}
+        return {}, {}, {}
+    variables = {}
+    for index, low in writes.items():
+        name, ty = bindings[index]
+        carrier, encoding = _SOURCE_TYPES[ty]
+        if low is not None and low < pc and types[bisect_right(bounds, index)] == carrier:
+            source_type = (ty.encode(), encoding, _SLOT_TYPES[carrier][2])
+            variables[index] = (name, source_type, (low, pc))
     # Relative to the body start. None denotes a whole-body location.
     return {i: (name, (reader.pos, limits[i]) if i in limits else None)
-            for i, name in slots.items() if limits.get(i, pc) > reader.pos}, machine
+            for i, name in slots.items() if limits.get(i, pc) > reader.pos}, machine, variables
 
 
 def _sections(binary):
@@ -252,7 +323,11 @@ def _debug_info(subprograms):
         0x02, 0x17,  # DW_AT_location, DW_FORM_sec_offset
         0, 0,
     ])
-    used_types = {ty for name, _, _, _, machine in subprograms if name for ty in machine.values()}
+    used_types = set()
+    for name, _, _, _, machine, variables in subprograms:
+        if name:
+            used_types.update(_SLOT_TYPES[ty] for ty in machine.values())
+            used_types.update(ty for _, ty, _ in variables.values())
     if used_types:
         abbrev += bytes([
             6, 0x34, 0,  # DW_TAG_variable
@@ -261,6 +336,8 @@ def _debug_info(subprograms):
             0x49, 0x13,  # DW_AT_type, DW_FORM_ref4
             0x02, 0x18,  # DW_AT_location, DW_FORM_exprloc
             0, 0,
+            8, 0x34, 0,  # DW_TAG_variable, source name, type and location list
+            0x03, 0x08, 0x49, 0x13, 0x02, 0x17, 0, 0,
             7, 0x24, 0,  # DW_TAG_base_type
             0x03, 0x08,  # DW_AT_name, DW_FORM_string
             0x3e, 0x0b,  # DW_AT_encoding, DW_FORM_data1
@@ -275,30 +352,39 @@ def _debug_info(subprograms):
     references = {}
     for ty in sorted(used_types):
         references[ty] = len(info) + 4  # ref4 includes the CU length field
-        label, encoding, size = _SLOT_TYPES[ty]
+        label, encoding, size = ty
         info += b'\x07' + label + b'\0' + bytes([encoding, size])
-    for name, start, end, slots, machine in subprograms:
+
+    def location_list(start, index, span):
+        low, high = span
+        location = _local_value(index)
+        offset = len(locations)
+        # DWARF 4 location list offsets are relative to the CU low_pc.
+        locations.extend(struct.pack('<IIH', start - base + low, start - base + high, len(location)))
+        locations.extend(location + bytes(8))
+        return struct.pack('<I', offset)
+
+    for name, start, end, slots, machine, variables in subprograms:
         if not name:
             continue
-        info.append(3 if slots or machine else 2)
+        info.append(3 if slots or machine or variables else 2)
         info += name + b'\0' + struct.pack('<II', start, end)
         for index, (parameter, span) in sorted(slots.items()):
             location = _local_value(index)
             if span is None:
                 info += b'\x04' + parameter + b'\0' + uleb(len(location)) + location
             else:
-                info += b'\x05' + parameter + b'\0' + struct.pack('<I', len(locations))
-                # DWARF 4 location list offsets are relative to the CU low_pc.
-                low, high = span
-                locations += struct.pack('<IIH', start - base + low, start - base + high, len(location))
-                locations += location + bytes(8)  # end of list
+                info += b'\x05' + parameter + b'\0' + location_list(start, index, span)
+        for index, (variable, ty, span) in sorted(variables.items()):
+            info += b'\x08' + variable + b'\0' + struct.pack('<I', references[ty])
+            info += location_list(start, index, span)
         for index, ty in sorted(machine.items()):
             # Wasm locals are always initialized and retain their index and
             # storage type across all assignments, even across control flow.
             location = _local_value(index)
             info += b'\x06' + f'wasm.local[{index}]'.encode() + b'\0'
-            info += struct.pack('<I', references[ty]) + uleb(len(location)) + location
-        if slots or machine:
+            info += struct.pack('<I', references[_SLOT_TYPES[ty]]) + uleb(len(location)) + location
+        if slots or machine or variables:
             info += b'\0'
     info += b'\0'
     sections = _custom(b'.debug_abbrev', abbrev)
@@ -307,9 +393,10 @@ def _debug_info(subprograms):
     return sections + _custom(b'.debug_info', _unit(info))
 
 
-def append_debug_line(binary, *, wasm_locals=False):
+def append_debug_line(binary, *, wasm_locals=False, source=None):
     """Append debug sections without moving code or existing metadata."""
     base, code, lines, metadata = _sections(binary)
+    bindings = _source_bindings(source, binary) if source is not None else {}
     # Minimum instruction length, max ops, default is_stmt, line base/range,
     # opcode base, standard opcode operand counts, empty directory table.
     header = bytearray(struct.pack('<BBBbBB', 1, 1, 1, -5, 14, 13))
@@ -326,8 +413,9 @@ def append_debug_line(binary, *, wasm_locals=False):
     for index, start, rows, end in _sequences(base, code, lines, count, metadata):
         unit += _program(rows, end)
         name, arity, local_names = metadata[index]
-        slots, machine = _slots(code.data[start:end], arity, local_names, wasm_locals)
-        subprograms.append((name, start, end, slots, machine))
+        slots, machine, variables = _slots(code.data[start:end], arity, local_names, wasm_locals,
+                                           bindings.get(name, {}))
+        subprograms.append((name, start, end, slots, machine, variables))
     result = binary + _custom(b'.debug_line', _unit(unit))
     return result + _debug_info(subprograms) if subprograms else result
 
@@ -337,7 +425,12 @@ if __name__ == '__main__':
     parser.add_argument('module', type=Path)
     parser.add_argument('output', type=Path)
     parser.add_argument('--wasm-locals', action='store_true', help='include artificial Wasm slot variables')
+    parser.add_argument('--source', type=Path, help='verify a Crank entry file and map scalar lets')
     args = parser.parse_args()
-    if args.module.resolve() == args.output.resolve():
+    if args.output.resolve() in (args.module.resolve(), args.source and args.source.resolve()):
         parser.error('choose a separate output path')
-    args.output.write_bytes(append_debug_line(args.module.read_bytes(), wasm_locals=args.wasm_locals))
+    try:
+        extended = append_debug_line(args.module.read_bytes(), wasm_locals=args.wasm_locals, source=args.source)
+    except ValueError as error:
+        parser.error(str(error))
+    args.output.write_bytes(extended)
