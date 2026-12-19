@@ -3506,8 +3506,11 @@ Grouping, counted repetition, shorthand classes and captures are
 outside this slice.
 
 For `m` atoms and `n` input bytes, matching visits at most `m` states per input
-byte, taking O((m + 1)(n + 1)) time with 65 fixed states. Offset queries also retain the earliest start per state. No backtracking,
-recursion, allocation or host effects occur in either compilation or matching.
+byte, taking O((m + 1)(n + 1)) time with fixed storage. Boolean queries use
+up to 65 boundary states. Offset queries track the earliest viable start for
+each of up to 64 atoms across all alternatives. They can stop once no path
+can extend the selected match or begin earlier. No backtracking, recursion,
+allocation or host effects occur in either compilation or matching.
 See [docs/reference/regex.md](docs/reference/regex.md) for precise byte syntax
 and errors. Cases: `tests/pass/regex.crk`.
 

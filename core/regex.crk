@@ -243,49 +243,6 @@ export fn full_match(pattern: ref Pattern, input: []u8) -> bool {
 
 pub type Match { start: usize, end: usize }
 
-type Origin { live: bool, start: usize }
-
-fn earlier(a: Origin, b: Origin) -> Origin {
-    if !a.live or (b.live and b.start < a.start) { return b }
-    return a
-}
-
-// Competing paths at one boundary have identical futures. Keeping only
-// the earliest start at each state preserves the leftmost-longest match.
-fn locate(pattern: ref Pattern, input: []u8, offset: usize, first: usize, stop: usize, best: mut Match, found: mut bool) {
-    if offset != 0 and pattern.atoms[first].start_anchor { return }
-    let dead = Origin { live: false, start: 0 }
-    mut states = [65]Origin { repeat dead }
-    states[first] = Origin { live: true, start: offset }
-    for i in first..stop {
-        if pattern.atoms[i].optional { states[i + 1] = states[i] }
-    }
-    mut at = offset
-    while true {
-        let last = states[stop]
-        if last.live and (at == input.len or !pattern.atoms[first].end_anchor) {
-            if !found or last.start < best.start or (last.start == best.start and at > best.end) {
-                best = Match { start: last.start, end: at }
-                found = true
-            }
-        }
-        if at == input.len { return }
-        let byte = input[at]
-        at += 1
-        mut previous = states[first]
-        states[first] = Origin { live: !pattern.atoms[first].start_anchor, start: at }
-        for i in first..stop {
-            let old = states[i + 1]
-            mut next = dead
-            if pattern.atoms[i].repeatable { previous = earlier(previous, old) }
-            if previous.live and includes(ref pattern.atoms[i], byte) { next = previous }
-            if pattern.atoms[i].optional { next = earlier(next, states[i]) }
-            states[i + 1] = next
-            previous = old
-        }
-    }
-}
-
 /// Return half-open byte offsets for the earliest match, preferring the
 /// longest match at that position regardless of alternative order.
 export fn find(pattern: ref Pattern, input: []u8) -> option.Option(Match) {
@@ -300,12 +257,57 @@ fn find_from(pattern: ref Pattern, input: []u8, offset: usize) -> option.Option(
         if pattern.empty_end { best = Match { start: input.len, end: input.len } }
         return option.Option(Match).Some(best)
     }
+    // Each state holds the earliest start that can consume the next byte
+    // at this atom. Later starts there have exactly the same future.
+    mut live = [64]bool { repeat false }
+    mut starts = [64]usize { repeat 0 }
     mut found = false
-    mut first: usize = 0
-    while first < pattern.len {
-        let stop = pattern.atoms[first].stop as usize
-        locate(ref pattern, input, offset, first, stop, mut best, mut found)
-        first = stop
+    mut at = offset
+    // No state can consume a byte at the initial boundary. Only optional
+    // transitions and new starts are possible on the first pass.
+    mut byte: u8 = 0
+    while true {
+        mut pending = false
+        mut earliest = at
+        mut first: usize = 0
+        while first < pattern.len {
+            let stop = pattern.atoms[first].stop as usize
+            mut path = at == 0 or !pattern.atoms[first].start_anchor
+            mut start = at
+            for i in first..stop {
+                // Consume from the old row and skip from the new row. Only
+                // a repeatable atom can consume again after a match.
+                let consumed = live[i] and includes(ref pattern.atoms[i], byte)
+                let old = starts[i]
+                let keep = consumed and (!path or old < start)
+                // Keep the old start for another repetition only when it
+                // beats the incoming path. Otherwise advance the new row.
+                if !keep or !pattern.atoms[i].repeatable {
+                    live[i] = path
+                    starts[i] = start
+                }
+                if live[i] {
+                    pending = true
+                    if starts[i] < earliest { earliest = starts[i] }
+                }
+                if keep or !pattern.atoms[i].optional {
+                    path = consumed
+                    start = old
+                }
+            }
+            if path and (at == input.len or !pattern.atoms[first].end_anchor) {
+                if !found or start <= best.start {
+                    best = Match { start: start, end: at }
+                    found = true
+                }
+            }
+            first = stop
+        }
+        // Every branch has reached this boundary. Only paths starting at
+        // or before the best start could still improve the match.
+        if at == input.len or !pending or (found and earliest > best.start) { break }
+        byte = input[at]
+        at += 1
     }
     if !found { return option.Option(Match).None }
     return option.Option(Match).Some(best)

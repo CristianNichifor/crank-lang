@@ -329,3 +329,31 @@ test "short buffers remain unchanged even when only the suffix fails" {
     assert(no_room(ref pattern, "123456789", "", mut out))
     for byte in out { assert_equal(byte, 42) }
 }
+
+test "cursor finishes short matches without scanning the remaining suffix" {
+    let pattern = try regex.compile("z+|a|aa")
+    let input = [4096]u8 { repeat 'a' }
+    mut position = regex.cursor()
+    for i in 0..16 {
+        next_at(ref pattern, input, mut position, 2 * i, 2 * i + 2)
+    }
+    let anchored = try regex.compile("^z+")
+    mut start = regex.cursor()
+    exhausted(ref anchored, input, mut start)
+}
+
+test "offset search retains every earlier or equally early contender" {
+    try offsets("b|a+b+c", "aaabbc", 0, 6)
+    try offsets("a|aa*b$", "aaaab", 0, 5)
+    try offsets("a*|b+", "bbbc", 0, 3)
+    try offsets("a?|^b*c$", "bbc", 0, 3)
+    try offsets("^z|a?b*|a+c", "aac", 0, 3)
+    try offsets("^a*|a+z", "aaabz", 0, 3)
+}
+
+test "last alternative has a distinct state at the atom limit" {
+    mut raw = [127]u8 { repeat '|' }
+    for i in 0..63 { raw[2 * i] = 'a' }
+    raw[126] = 'b'
+    try offsets(raw, "zba", 1, 2)
+}
