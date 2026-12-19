@@ -74,6 +74,21 @@ class NativeSimdTests(unittest.TestCase):
                 build(self.checker, folder, target="wasm", experimental_narrow_compare=True)
             self.assertFalse(list(Path(folder).iterdir()))
 
+    def test_wide_comparison_is_independent_of_narrow_comparison(self):
+        _, checker, diagnostics, _ = compile_path(FIXTURE / "compare.crk")
+        self.assertEqual(diagnostics, [])
+        scalar, original = CBackend(checker).generate()
+        wide, manifest = CBackend(checker, experimental_wide_compare=True).generate()
+        self.assertEqual(original, manifest)
+        self.assertNotIn("vector_size(", scalar)
+        for bits in (8, 16, 32, 64):
+            for prefix in ("i", "u"):
+                self.assertEqual(wide.count(f"typedef uni_{prefix}{bits} u_vector_"), 3 if bits >= 32 else 0)
+        with self.assertRaisesRegex(ValueError, "must be a bool"):
+            self.generate(experimental_wide_compare=1)
+        with self.assertRaisesRegex(ValueError, "uncached emission"):
+            self.generate(experimental_wide_compare=True, _function_emission_reuse=object())
+
     def test_build_rejects_other_targets_before_emission(self):
         with tempfile.TemporaryDirectory() as folder:
             for options in ({"target": "both"}, {"target": "wasm"}, {"target": "native", "emit": "c"},
@@ -84,6 +99,8 @@ class NativeSimdTests(unittest.TestCase):
                     build(self.checker, folder, experimental_add32=True, **options)
                 with self.subTest(options=options), self.assertRaisesRegex(ValueError, "hosted native"):
                     build(self.checker, folder, experimental_add64=True, **options)
+                with self.subTest(options=options), self.assertRaisesRegex(ValueError, "hosted native"):
+                    build(self.checker, folder, experimental_wide_compare=True, **options)
             with self.assertRaisesRegex(ValueError, "must be a bool"):
                 build(self.checker, folder, target="native", experimental_simd="false")
             self.assertFalse(list(Path(folder).iterdir()))
@@ -106,6 +123,7 @@ class NativeSimdTests(unittest.TestCase):
         # distinct object keys when the selected vector operations change.
         self.check_variants(checker, "compare.c", {
             "experimental_narrow_compare": ("NARROW_COMPARE", 12),
+            "experimental_wide_compare": ("WIDE_COMPARE", 12),
             "experimental_add32": ("ADD32", 0),
         })
 
@@ -113,11 +131,16 @@ class NativeSimdTests(unittest.TestCase):
     def test_comparisons_fall_back_without_vector_reduction(self):
         _, checker, diagnostics, _ = compile_path(FIXTURE / "compare.crk")
         self.assertEqual(diagnostics, [])
-        source, _ = CBackend(checker, profile="freestanding", experimental_narrow_compare=True).generate()
+        source, _ = CBackend(checker, profile="freestanding", experimental_narrow_compare=True,
+                             experimental_wide_compare=True).generate()
         check = "__has_builtin(__builtin_reduce_and)"
         self.assertIn(check, source)
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "compare.c"
+            path.write_text(source)
+            wasm = subprocess.check_output(["clang", "--target=wasm32", "-ffreestanding", "-E", "-P", path], timeout=30)
+            self.assertNotIn(b"__builtin_reduce_and", wasm)
+            self.assertNotIn(b"u_vector_", wasm)
             path.write_text(source.replace(check, "0"))
             plain = subprocess.check_output(["clang", "-E", "-P", path], timeout=30)
             self.assertNotIn(b"__builtin_reduce_and", plain)

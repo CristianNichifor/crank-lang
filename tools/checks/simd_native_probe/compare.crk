@@ -60,6 +60,66 @@ export extern "C" fn compare_u16(a: []u16, b: []u16) -> i32 {
     return -1
 }
 
+fn equal_i32(a: simd.Vector(i32, 4), b: simd.Vector(i32, 4)) -> bool {
+    return a == b
+}
+
+export extern "C" fn compare_i32(a: []i32, b: []i32) -> i32 {
+    let x = simd.from_array([4]i32 { a[0], a[1], a[2], a[3] })
+    let y = simd.from_array([4]i32 { b[0], b[1], b[2], b[3] })
+    if equal_i32(x, y) {
+        if x != y { return -1 }
+        return 1
+    }
+    if x != y { return 0 }
+    return -1
+}
+
+fn equal_u32(a: simd.Vector(u32, 4), b: simd.Vector(u32, 4)) -> bool {
+    return a == b
+}
+
+export extern "C" fn compare_u32(a: []u32, b: []u32) -> i32 {
+    let x = simd.from_array([4]u32 { a[0], a[1], a[2], a[3] })
+    let y = simd.from_array([4]u32 { b[0], b[1], b[2], b[3] })
+    if equal_u32(x, y) {
+        if x != y { return -1 }
+        return 1
+    }
+    if x != y { return 0 }
+    return -1
+}
+
+fn equal_i64(a: simd.Vector(i64, 2), b: simd.Vector(i64, 2)) -> bool {
+    return a == b
+}
+
+export extern "C" fn compare_i64(a: []i64, b: []i64) -> i32 {
+    let x = simd.from_array([2]i64 { a[0], a[1] })
+    let y = simd.from_array([2]i64 { b[0], b[1] })
+    if equal_i64(x, y) {
+        if x != y { return -1 }
+        return 1
+    }
+    if x != y { return 0 }
+    return -1
+}
+
+fn equal_u64(a: simd.Vector(u64, 2), b: simd.Vector(u64, 2)) -> bool {
+    return a == b
+}
+
+export extern "C" fn compare_u64(a: []u64, b: []u64) -> i32 {
+    let x = simd.from_array([2]u64 { a[0], a[1] })
+    let y = simd.from_array([2]u64 { b[0], b[1] })
+    if equal_u64(x, y) {
+        if x != y { return -1 }
+        return 1
+    }
+    if x != y { return 0 }
+    return -1
+}
+
 test "compare narrow signed and unsigned lanes" {
     let a = simd.splat(i8, 16, -128)
     let b = simd.splat(u8, 16, 255)
@@ -73,4 +133,19 @@ test "compare narrow signed and unsigned lanes" {
     assert(!equal_i16(c, simd.replace(c, 0, 0)))
     assert(equal_u16(d, d))
     assert(!equal_u16(d, simd.replace(d, 1, 0)))
+}
+
+test "compare wide signed and unsigned lanes" {
+    let a = simd.splat(i32, 4, -2147483648)
+    let b = simd.splat(u32, 4, 4294967295)
+    let c = simd.splat(i64, 2, -9223372036854775808)
+    let d = simd.splat(u64, 2, 18446744073709551615)
+    assert(equal_i32(a, a))
+    assert(!equal_i32(a, simd.replace(a, 3, 0)))
+    assert(equal_u32(b, b))
+    assert(!equal_u32(b, simd.replace(b, 2, 0)))
+    assert(equal_i64(c, c))
+    assert(!equal_i64(c, simd.replace(c, 0, 0)))
+    assert(equal_u64(d, d))
+    assert(!equal_u64(d, simd.replace(d, 1, 0)))
 }

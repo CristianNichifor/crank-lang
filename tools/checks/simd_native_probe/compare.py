@@ -1,4 +1,4 @@
-"""Verify native narrow integer equality and inspect static Clang codegen."""
+"""Verify native integer equality and inspect static Clang codegen."""
 import argparse
 import json
 from pathlib import Path
@@ -12,15 +12,16 @@ sys.path.insert(0, str(ROOT))
 
 from crank_lang.backends.c.backend import CBackend
 from crank_lang.frontend.modules import compile_path
-from crank_lang.integer_types import INTEGER_TYPES
+from crank_lang.integer_types import FIXED_WIDTH_INTEGERS, INTEGER_TYPES
 from tools.checks.simd_native_probe.run import execute
 
 
-SHAPES = tuple(row.name for row in INTEGER_TYPES.values() if row.bits in (8, 16))
+SHAPES = sorted(FIXED_WIDTH_INTEGERS)
 
 
 def emit(checker, enabled):
-    backend = CBackend(checker, profile="freestanding", experimental_narrow_compare=enabled)
+    backend = CBackend(checker, profile="freestanding", experimental_narrow_compare=enabled,
+                       experimental_wide_compare=enabled)
     source, _ = backend.generate()
     for ty in SHAPES:
         name = f"equal_{ty}"
@@ -36,9 +37,12 @@ def main():
     args = parser.parse_args()
     arch = args.target.split("-")[0] if args.target else platform.machine().lower()
     if arch in ("x86_64", "amd64"):
-        compare = r"\bv?pcmpeq[bw]\b"
+        # LLVM can compare bytes for 16-bit lanes or halves for 64-bit lanes.
+        compare = {8: r"\bv?pcmpeqb\b", 16: r"\bv?pcmpeq[bw]\b",
+                   32: r"\bv?pcmpeqd\b", 64: r"\bv?pcmpeq[dq]\b"}
     elif arch in ("arm64", "aarch64"):
-        compare = r"\bcmeq\s+v\d+\.(16b|8h)\b"
+        compare = {bits: rf"\bcmeq\s+v\d+\.{shape}\b"
+                   for bits, shape in ((8, "16b"), (16, "8h"), (32, "4s"), (64, "2d"))}
     else:
         parser.error("Expected x86-64 or arm64")
     output = ROOT / "outputs" / "simd-native-probe" / arch
@@ -59,7 +63,7 @@ def main():
         report[mode] = {}
         for ty in SHAPES:
             match = re.search(rf"(?m)^\s*[0-9a-f]+ <_?probe_{ty}>:\n((?:\s*[0-9a-f]+:.*\n)+)", disassembly)
-            if not match or (mode == "vector" and not re.search(compare, match[1])):
+            if not match or (mode == "vector" and not re.search(compare[INTEGER_TYPES[ty].bits], match[1])):
                 raise RuntimeError(f"Missing {mode} comparison for {ty}")
             report[mode][ty] = sum("nop" not in line for line in match[1].splitlines())
         if not args.target:
