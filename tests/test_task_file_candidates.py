@@ -223,6 +223,12 @@ fn main() {{}}
         _, arguments = ir.call_parts(second_call)
         second_call.attrs['task_holds'] = [arg.children[0].attrs['binding'] for arg in arguments[:2]]
         self.assertIsNone(file_read_pair(scope, ir))
+        before = ir.dump()
+        for entry in report(ir, explain_file_pairs=True):
+            self.assertEqual(entry['runs'], 'caller')
+            self.assertIn('complete loans', entry['file_pair_excluded'])
+            self.assertNotIn('conditional', entry)
+        self.assertEqual(ir.dump(), before)
         second_call.attrs['task_holds'] = held
         del ir.binding_info[second.attrs['binding']]['origins']
         self.assertIsNone(file_read_pair(scope, ir))

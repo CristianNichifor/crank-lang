@@ -362,11 +362,14 @@ sharing the files with concurrent modifiers must use the sequential behavior.
 The default contract and sequential fallback continue to preserve existing
 spawn and join ordering.
 
-**Reporting.** The current `crank effects` schema (version 3) reports a
-`file_read` object for recognized direct or forwarding reads. This is informational,
-and the entry's `runs` and `because` describe the default caller behavior. The
-proposal for a future public opt-in includes a backwards-compatible optional `conditional` object
-on each of the two eligible spawn entries, for example:
+**Reporting.** The version 3 `crank effects` report includes an optional
+`conditional` object on both eligible spawn entries. The
+[task report reference](../reference/function-effects.md#file-read-pairs)
+describes the fields and the `file_pair_excluded` explanation for reads
+outside a pair. The report uses the same checked-IR selector as the native
+experiment. The backend decides from checked IR and runtime guards independently
+of the report. The following excerpt shows the default scheduling and the
+private experiment's conditions.
 
 ```json
 {
@@ -374,23 +377,16 @@ on each of the two eligible spawn entries, for example:
   "conditional": {
     "kind": "guarded_file_read_pair",
     "companion": "second",
-    "condition": "experimental opt-in, supported native target, enabled threaded executor, no memory limit, distinct regular held files"
+    "companion_line": 11,
+    "condition": "private experimental opt-in, hosted Linux or macOS with at least two threads, enabled executor, no memory limit, read rights on both handles, distinct regular held files verified by device and inode, available worker",
+    "fallback": "caller in spawn order"
   }
 }
 ```
 
-The example shows the added field and existing `runs` value only. The existing
-`because`, `file_read` and identifying fields stay present with their original
-meaning. The companion names the other spawn handle within the same function and
-pair. Emit the optional object only where the complete static eligibility check
-succeeds; forwarding reads and unrelated caller or pooled tasks retain identical
-report entries. The object describes possible guarded dispatch when an experimental
-build enables it. A static report neither evaluates descriptors nor measures actual
-worker participation. The report remains observational: the backend must use the
-private checked-IR query and runtime guard, independently of JSON or reason text.
-The test-only experiment changes neither the production report nor the SPEC.
-The final field names and compatibility strategy need review before public
-activation; the reporting change must accompany any public scheduling change.
+The existing `because`, `file_read` and identifying fields retain their
+meaning. A static report neither evaluates descriptors nor measures actual
+worker participation. Public scheduling changes still require review.
 
 **Required evidence.** Demonstrate both actual worker participation on distinct
 regular files and caller fallback on aliases (including hard links) and uncertain

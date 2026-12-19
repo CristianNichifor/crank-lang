@@ -59,20 +59,32 @@ def file_read_pair(scope, ir):
             or scope.children[0].kind != "literal" or scope.children[0].value is not True):
         return None
     body = scope.attrs.get("body", ())
-    if len(body) != 5: return None
-    executor, first, second, first_join, second_join = body
-    if not _parallel_executor(executor, ir): return None
-    first_read = _read_spawn(first, first_join, ir)
-    second_read = _read_spawn(second, second_join, ir)
-    if first_read is None or second_read is None: return None
+    if file_pair_body_exclusion(body, ir) is not None: return None
+    return tuple(body[:3])
+
+
+def file_pair_body_exclusion(body, ir):
+    """First unmet requirement inside a scope. Placement and ABI are checked separately."""
+    if not body or not _parallel_executor(body[0], ir):
+        return "the scope requires an explicit task.parallel(host) executor"
+    if len(body) != 5:
+        return "the scope requires exactly two adjacent read spawns and only their implicit joins"
+    _, first, second, first_join, second_join = body
+    if (not _implicit_join(first_join, first.attrs.get("binding"))
+            or not _implicit_join(second_join, second.attrs.get("binding"))):
+        return "both reads require implicit joins in spawn order"
+    first_read = _read_spawn(first, ir)
+    second_read = _read_spawn(second, ir)
+    if first_read is None or second_read is None:
+        return "both spawns require direct bundled reads with simple arguments and complete loans"
     first_number, first_holds, first_position = first_read
     second_number, second_holds, second_position = second_read
-    locals_ = {node.attrs["binding"] for node in (executor, first, second)}
+    locals_ = {node.attrs["binding"] for node in body[:3]}
     if (len(locals_) != 3 or locals_ & (first_holds | second_holds | first_position | second_position)
             or second_number != first_number + 1 or first_holds & second_holds
             or first_position & second_holds or second_position & first_holds):
-        return None
-    return executor, first, second
+        return "the compiler could not prove independent read inputs and disjoint loans"
+    return None
 
 
 def native_file_read_pairs(body, ir):
@@ -166,9 +178,9 @@ def _parallel_executor(node, ir):
             and args[0].children[0].attrs.get("binding") in ir.binding_info)
 
 
-def _read_spawn(node, join, ir):
+def _read_spawn(node, ir):
     if (node.kind != "bind" or len(node.children) != 1 or node.attrs.get("task_wait")
-            or "task_parallel" in node.attrs or not _implicit_join(join, node.attrs.get("binding"))):
+            or "task_parallel" in node.attrs):
         return None
     call = node.children[0]
     if call.kind != "call" or "indirect" in call.attrs: return None
