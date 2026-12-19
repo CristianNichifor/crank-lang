@@ -4,7 +4,10 @@
 Use only authenticated Actions metadata and job-scoped receipts. The verdict
 is diagnostic and cannot control a workflow job.
 """
+import hashlib
+import io
 import json
+import zipfile
 import re
 import subprocess
 import xml.etree.ElementTree as ET
@@ -86,6 +89,38 @@ def check_report(name, report):
             require(len(set(paths)) == len(paths) == files, 'duplicate or missing corpus results')
         require({pair[1] for pair in pairs} == {pair[1] for pair in pairs if pair[2] == 'interpreter'},
                 'corpus backends tested different files')
+
+
+def artifact_receipt(run, job, artifact, archive, commit, repository_id):
+    """Bind downloaded bytes to caller-authenticated Actions run, job and artifact metadata.
+
+    A digest alone cannot authenticate its own source. The caller must obtain
+    these records from the trusted repository and verify the job association.
+    """
+    check_run(run, repository_id)
+    name = job['name']
+    require(name in JOBS and job['run_id'] == run['id'] and job['run_attempt'] == 1, 'job differs')
+    part = 'units-' + name.split()[1].split('/')[0] if name.startswith('units ') else 'corpus-0'
+    expected = f"platform-{part}-windows-{run['id']}-1"
+    origin = artifact['workflow_run']
+    require(artifact['name'] == expected and artifact['expired'] is False and
+            origin['id'] == run['id'] and origin['head_sha'] == run['head_sha'] and
+            origin['repository_id'] == origin['head_repository_id'] == repository_id,
+            'artifact provenance differs')
+    require(artifact['digest'] == 'sha256:' + hashlib.sha256(archive).hexdigest(), 'artifact digest differs')
+    report = 'junit.xml' if name.startswith('units ') else 'corpus.log'
+    with zipfile.ZipFile(io.BytesIO(archive)) as bundle:
+        require(sorted(bundle.namelist()) == sorted([report, 'fingerprint.json']), 'artifact entries differ')
+        require(bundle.getinfo('fingerprint.json').file_size <= 65536 and
+                bundle.getinfo(report).file_size <= 64 * 1024 * 1024, 'oversize artifact entries')
+        stamp = json.loads(bundle.read('fingerprint.json'))
+        text = bundle.read(report).decode('utf-8')
+    require(stamp['format'] == 'crank.windows-fingerprint.v1' and stamp['run_id'] == run['id'] and
+            stamp['attempt'] == 1 and stamp['commit'] == commit and stamp['job'] == name,
+            'fingerprint identity differs')
+    check_tools(stamp['tools'])
+    check_report(name, text)
+    return dict(job_id=job['id'], run_id=run['id'], attempt=1, commit=commit, tools=stamp['tools'], report=text)
 
 
 def verify(evidence, repository_id, trusted_commit):

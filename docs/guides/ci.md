@@ -190,23 +190,31 @@ validates the run commit, image, architecture, attempt, shard and fixed test
 environment. It reads the actual tracked bytes, including CRLF, and refuses a
 dirty checkout, missing executable or redirected tracked path. Its subprocesses
 use an explicit environment allowlist with optional Git index writes disabled.
-Only digests of the allowed environment values (including CPU count), tool
-version output and installed package names and versions are retained. The
-`pip_freeze` field contains the SHA-256 of sorted package metadata, never pip's
-raw output or direct package URLs. The collector does not enumerate or print
+The environment digest includes CPU count, selected variables, Windows SDK
+Include and Lib trees, DLLs next to the tools and the System32 copies of
+kernel32.dll, ntdll.dll and ucrtbase.dll. WindowsSdkDir selects the SDK root,
+defaulting to Windows Kits/10 under ProgramFiles(x86). The `pip_freeze` field
+hashes sorted package names, versions and actual installed file contents
+listed by distribution metadata, excluding .pyc and .pyo caches. Missing
+inventories fail collection. No raw file contents or package URLs are emitted. The collector does not enumerate or print
 the entire process environment and emits a generic failure on incomplete
 collection. It records run, attempt, commit and job name; the caller must
 associate that record with the authenticated REST job ID and report.
 
 The collector covers the explicit test settings, known compiler environment
-variables, runner paths and executable contents. It does not inventory system
-SDK contents, DLL dependencies, installed package file contents, or every
-possible test input. The existing pinned requirements, trusted workflow and
+variables, runner paths and executable contents. Coverage excludes implicit SDK
+selection outside the chosen root, transitive DLL resolution, unlisted package
+files and bytecode caches. The existing pinned requirements, trusted workflow and
 image identity remain part of the proof. Fingerprints have been tested with
 mocked Windows commands only, and real Windows validation is pending.
 
-This diagnostic assumes its caller has authenticated the run metadata and
-associated the artifacts and fingerprints with the actual jobs. The existing
+The offline helper `scripts.ci_windows_reuse.artifact_receipt` accepts
+caller-authenticated Actions run, job and artifact metadata, downloaded ZIP
+bytes, the tested commit and repository ID. It verifies run identity, artifact
+name, expiration and SHA-256 before reading the fingerprint and test report.
+It requires exactly `fingerprint.json` and either `junit.xml` or `corpus.log`.
+The caller still has to authenticate metadata and establish which job produced
+the artifact. Neither an artifact name nor a digest establishes that alone. The existing
 Windows workflow does not emit these fingerprints, so historical reports alone
 cannot establish eligibility. A future step must run the collector in the
 actual jobs, verify its provenance against GitHub and compare shadow results

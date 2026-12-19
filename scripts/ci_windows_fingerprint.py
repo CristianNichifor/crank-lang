@@ -27,6 +27,7 @@ ENVIRONMENT = (
     'PROCESSOR_IDENTIFIER', 'NUMBER_OF_PROCESSORS', 'LANG', 'LC_ALL', 'TZ',
     'CPATH', 'C_INCLUDE_PATH', 'CPLUS_INCLUDE_PATH', 'OBJC_INCLUDE_PATH',
     'COMPILER_PATH', 'GCC_EXEC_PREFIX', 'SDKROOT', 'MACOSX_DEPLOYMENT_TARGET',
+    'WindowsSdkDir', 'WindowsSDKVersion', 'UCRTVersion', 'VCToolsInstallDir',
     'INCLUDE', 'LIB', 'LIBPATH', 'CL', '_CL_', 'LINK', '_LINK_',
     'SOURCE_DATE_EPOCH', 'XDG_CACHE_HOME', 'UNI_STRICT_REHASH',
     'UNI_NATIVE_JOBS', 'UNI_COMPILER_PROFILE', 'UNI_ALLOC_PROFILE_OUT',
@@ -123,13 +124,51 @@ def checkout_fingerprint(root, git, environ):
     return commit, digest_json(sorted(files))
 
 
+def file_record(path):
+    require(path.is_file() and path.absolute() == path.resolve(strict=True), 'missing or redirected file')
+    return str(path), digest_file(path)
+
+
 def package_fingerprint():
-    # Package names and versions are sufficient for this shadow diagnostic.
-    # Avoid pip freeze output, which can include authenticated direct URLs.
-    packages = [(distribution.metadata['Name'], distribution.version)
-                for distribution in importlib.metadata.distributions()]
-    require(packages and all(name and version for name, version in packages), 'invalid package inventory')
+    # Hash installed bytes, never trusting the hashes recorded by the installer.
+    # Cache files are regenerated locally and may be absent.
+    packages = []
+    for distribution in importlib.metadata.distributions():
+        name, version = distribution.metadata['Name'], distribution.version
+        entries = distribution.files
+        require(name and version and entries, 'invalid package inventory')
+        files = [file_record(Path(os.path.abspath(distribution.locate_file(entry))))
+                 for entry in entries if entry.suffix.lower() not in ('.pyc', '.pyo')]
+        require(files, 'empty package inventory')
+        packages.append((name, version, digest_json(sorted(files))))
+    require(packages, 'invalid package inventory')
     return digest_json(sorted(packages))
+
+
+def windows_inputs(executables, environ):
+    sdk = environ.get('WindowsSdkDir') or Path(environ['ProgramFiles(x86)']) / 'Windows Kits' / '10'
+    require(Path(sdk).is_absolute(), 'invalid SDK path')
+    records = []
+    for folder in ('Include', 'Lib'):
+        root = Path(sdk) / folder
+        require(root.is_dir(), 'missing SDK directory')
+        before = len(records)
+        # os.walk otherwise silently ignores unreadable subdirectories.
+        def failed(error):
+            raise error
+
+        for directory, children, names in os.walk(root, onerror=failed):
+            for child in children:
+                path = Path(directory) / child
+                require(path.resolve(strict=True) == path, 'redirected SDK directory')
+            records.extend(file_record(Path(directory) / name) for name in names)
+        require(len(records) > before, 'empty SDK directory')
+    for directory in {path.parent for path in executables.values()}:
+        records.extend(file_record(path) for path in directory.iterdir() if path.suffix.lower() == '.dll')
+    system = Path(environ['SystemRoot']) / 'System32'
+    for name in ('kernel32.dll', 'ntdll.dll', 'ucrtbase.dll'):
+        records.append(file_record(system / name))
+    return digest_json(sorted(records))
 
 
 def collect(root, job, environ):
@@ -160,7 +199,8 @@ def collect(root, job, environ):
     tools.update(image_os=image, image_version=image_version, runner_arch='X64',
                  windows_version=windows_version, pip_freeze=package_fingerprint(),
                  checkout_digest=checkout_digest,
-                 environment_digest=digest_json({'environment': selected_environment(environ), 'cpu_count': cpu_count}))
+                 environment_digest=digest_json({'environment': selected_environment(environ), 'cpu_count': cpu_count,
+                                                 'windows_inputs': windows_inputs(executables, environ)}))
     check_tools(tools)
     return {'format': 'crank.windows-fingerprint.v1', 'run_id': int(environ['GITHUB_RUN_ID']),
             'attempt': 1, 'commit': commit, 'job': job, 'tools': tools}
