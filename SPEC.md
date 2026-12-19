@@ -4109,11 +4109,10 @@ implements the trait only when the impl's own bounds hold for its arguments.
 A receiver of type `ref T`, such as the parameter of a closure, calls the method
 of `T`.
 
-Dispatch is static. Each impl method is an ordinary function named
-`Trait__Type__method`, and every trait call is rewritten to a direct call to
-it before IR emission (bounded calls when the generic function is specialised),
-so the interpreter and the three compiled backends see only functions and
-direct calls.
+Dispatch on a concrete receiver or bounded parameter is static. Each impl
+method is an ordinary function named `Trait__Type__method`. The compiler
+rewrites a static call to a direct call before IR emission, specialising
+bounded calls with their generic function.
 
 Traits are module symbols: `pub trait` makes one importable, and a trait is
 identified by its declaration, not its spelling, so two modules may each declare
@@ -4202,4 +4201,28 @@ an `Equal` impl is E237, naming the field. The generated impl is an ordinary
 impl: E226 and E227 apply.
 
 Not provided yet: trait parameters, associated types of a concrete type,
-`from fields` for `Hash`, `Order` and `Describe`, bounds on data declarations and `dyn`. See docs/TRAITS-DESIGN.md.
+`from fields` for `Hash`, `Order` and `Describe`, and bounds on data declarations.
+
+## Borrowed trait parameters
+
+A non-generic ordinary function may take a shared `ref dyn Shape` parameter.
+Pass `dyn(Shape, ref c)` directly at the call site, where `c` names a plain
+record with a concrete implementation of the method (E223 for a missing
+implementation). Other arguments of a call creating a loan must be names
+or literals. Bind more complex expressions before the call. A callee may
+forward the view to the same trait parameter or call its method with the
+ordinary qualified spelling `Shape.area(s)`.
+
+The trait, including inherited methods, must have exactly one method with
+a `ref Self` receiver. Additional arguments must be by-value integers,
+floats or booleans. The result must be one of those scalars or `void`.
+A method needing a capability, another occurrence of `Self`, an associated
+type, a compile-time argument or a mutable receiver cannot be called through
+this view (E228). A concrete override is required for a default method.
+
+The view lasts only for the synchronous call. It cannot be stored, returned,
+captured or sent to a task (E171). The caller can change a mutable record
+after the call ends. A view contains two words, a borrowed address and a
+typed function reference. The latter selects the implementation at runtime.
+Constructing the view needs no allocator. See
+[borrowed dispatch](docs/reference/borrowed-dispatch.md).
