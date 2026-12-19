@@ -70,6 +70,12 @@ preserves empty arguments and rejects a line exceeding the
 of 32,767 UTF-16 units including the terminator.
 
 This experiment assumes a child using Microsoft CRT parsing. It performs
-no shell expansion. Windows execution still needs
-executable lookup, controlled handle inheritance and capture cleanup before
-`process.run` can use it.
+no shell expansion. A [private launcher](../../runtime/c/c_process_windows_spawn.h)
+borrows three stream handles and passes only inheritable duplicates through
+the [Windows handle list](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-updateprocthreadattribute).
+It requires a caller that has checked the process right and resolved an absolute
+executable path. The caller owns the returned process handle and the captures.
+
+Windows execution still needs executable lookup, temporary file management,
+exit status mapping and coordination with concurrent launches that inherit
+all handles. The public `process.run` path does not use this experiment.

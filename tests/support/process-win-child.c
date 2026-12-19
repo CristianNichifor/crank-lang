@@ -1,0 +1,60 @@
+#define _WIN32_WINNT 0x0601
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <assert.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "c_process_windows_args.h"
+#include "c_process_windows_spawn.h"
+
+static HANDLE capture(const WCHAR *name) {
+    HANDLE file=CreateFileW(name,GENERIC_READ|GENERIC_WRITE,0,NULL,CREATE_NEW,
+                            FILE_ATTRIBUTE_TEMPORARY|FILE_FLAG_DELETE_ON_CLOSE,NULL);
+    assert(file!=INVALID_HANDLE_VALUE);
+    return file;
+}
+static void check(HANDLE file, const char *expected) {
+    char text[8];
+    DWORD got, flags;
+    assert(GetHandleInformation(file,&flags) && !(flags&HANDLE_FLAG_INHERIT));
+    assert(SetFilePointer(file,0,NULL,FILE_BEGIN)==0);
+    assert(ReadFile(file,text,sizeof text,&got,NULL));
+    assert(got==strlen(expected) && !memcmp(text,expected,got));
+    assert(CloseHandle(file));
+}
+int main(int argc, char **argv) {
+    if (argc>1) {
+        assert(argc==3 && !strcmp(argv[1],"quoted word"));
+        /* If an unrelated inheritable event leaked, the parent will see it. */
+        HANDLE event=(HANDLE)(uintptr_t)strtoull(argv[2],NULL,10);
+        SetEvent(event);
+        assert(getchar()=='X');
+        assert(printf("out")==3 && fprintf(stderr,"err")==3);
+        return 17;
+    }
+    WCHAR path[32768];
+    DWORD length=GetModuleFileNameW(NULL,path,32768), count;
+    assert(length && length<32768);
+    SECURITY_ATTRIBUTES security={sizeof security,NULL,TRUE};
+    HANDLE event=CreateEventW(&security,TRUE,FALSE,NULL);
+    assert(event);
+    HANDLE files[3]={capture(L"input"),capture(L"output"),capture(L"error")};
+    assert(WriteFile(files[0],"X",1,&count,NULL) && count==1);
+    assert(SetFilePointer(files[0],0,NULL,FILE_BEGIN)==0);
+    char raw[128]="probe.exe\0quoted word";
+    size_t offset=sizeof "probe.exe\0quoted word";
+    int n=snprintf(raw+offset,sizeof raw-offset,"%llu",(unsigned long long)(uintptr_t)event);
+    assert(n>0 && (size_t)n<sizeof raw-offset);
+    uint16_t words[128], line[128];
+    assert(uni_process_windows_command((const uint8_t *)raw,offset+n+1,words,128,line,128));
+    HANDLE child=uni_process_windows_spawn(path,(WCHAR *)line,files);
+    assert(child && WaitForSingleObject(child,10000)==WAIT_OBJECT_0);
+    DWORD code;
+    assert(GetExitCodeProcess(child,&code) && code==17);
+    assert(CloseHandle(child));
+    assert(WaitForSingleObject(event,0)==WAIT_TIMEOUT && CloseHandle(event));
+    check(files[0],"X");
+    check(files[1],"out");
+    check(files[2],"err");
+}
