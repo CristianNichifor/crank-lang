@@ -137,16 +137,22 @@ class FileLockPrototypeTests(unittest.TestCase):
 
     def test_wasm_lock_unavailable_without_host_imports(self):
         source = self.root / 'lock.c'
-        source.write_text('#include "c_file_locks_runtime.h"\n'
-                          'int probe(int file) { return uni_file_try_lock(file); }\n')
+        source.write_text('#include "c_file_update_runtime.h"\n'
+                          'int probe(int file) { return uni_file_try_lock(file); }\n'
+                          'int update(int dir, int rights) { int fd=-1;\n'
+                          '    int status=uni_open_locked_update(dir,rights,0,0,&fd);\n'
+                          '    return fd==-1 ? status : 0; }\n')
         wasm = self.root / 'lock.wasm'
-        subprocess.run(['clang', '--target=wasm32', '-nostdlib', '-Wl,--no-entry', '-Wl,--export=probe',
+        subprocess.run(['clang', '--target=wasm32', '-nostdlib', '-Wl,--no-entry', '-Wl,--export=probe', '-Wl,--export=update',
                         '-I' + str(ROOT / 'runtime/c'), str(source), '-o', str(wasm)], check=True, timeout=30)
         script = """
 const assert = require('node:assert/strict');
 const mod = new WebAssembly.Module(require('node:fs').readFileSync(process.argv[1]));
 assert.deepEqual(WebAssembly.Module.imports(mod), []);
-const {probe} = new WebAssembly.Instance(mod).exports;
+const {probe, update} = new WebAssembly.Instance(mod).exports;
+assert.equal(update(3, 1), -5);
+assert.equal(update(-1, 3), -1);
+assert.equal(update(3, 3), -2);
 assert.equal(probe(-1), -1);
 assert.equal(probe(0), -2);
 assert.equal(probe(4), -2);
@@ -263,3 +269,90 @@ closeSync(b);
                     self.assertEqual(flock.call_count, 2)
             with open('/dev/null', 'rb') as device:
                 self.assertEqual(locks.try_lock(device.fileno()), locks.FAILED)
+
+
+@unittest.skipUnless(SUPPORTED, 'requires POSIX directory handles and flock')
+class LockedUpdateTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        folder = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(folder.cleanup)
+        cls.exe = Path(folder.name) / 'update'
+        subprocess.run(['clang', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-Wno-unused-function',
+                        '-I', ROOT / 'runtime/c', ROOT / 'tests/support/file-update-probe.c', '-o', cls.exe],
+                       check=True, timeout=30)
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        self.directory = os.open(self.root, os.O_RDONLY | os.O_DIRECTORY)
+        self.addCleanup(os.close, self.directory)
+        (self.root / 'sub').mkdir()
+        self.file = self.root / 'sub/file'
+        self.file.write_bytes(b'abc')
+
+    def native(self, path=b'sub/file', rights=3):
+        result = subprocess.run([self.exe, str(self.directory), str(rights), path],
+                                pass_fds=(self.directory,), capture_output=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return int(result.stdout)
+
+    def test_contended_update_preserves_bytes_and_close_releases(self):
+        status, held = locks._open_locked_update(self.directory, 3, b'sub/file')
+        self.assertEqual(status, locks.ACQUIRED)
+        with os.fdopen(held, 'r+b', buffering=0) as owner:
+            self.assertFalse(os.get_inheritable(held))
+            self.assertEqual(owner.tell(), 0)
+            self.assertEqual(owner.read(1), b'a')
+            self.assertEqual(self.native(), locks.BUSY)
+            self.assertEqual(self.file.read_bytes(), b'abc')
+            self.assertEqual(owner.tell(), 1)
+            owner.write(b'Y')
+            self.assertEqual(self.file.read_bytes(), b'aYc')
+            moved = self.root / 'moved'
+            self.file.rename(moved)
+            self.file.write_bytes(b'abc')
+            self.assertEqual(self.native(b'moved'), locks.BUSY)
+            self.assertEqual(self.native(), locks.ACQUIRED)
+            self.assertEqual(self.file.read_bytes(), b'aXc')
+            owner.write(b'Z')
+            self.assertEqual(moved.read_bytes(), b'aYZ')
+        self.assertEqual(self.native(b'moved'), locks.ACQUIRED)
+        self.assertEqual(moved.read_bytes(), b'aXZ')
+
+    def test_denial_precedes_lookup_and_never_creates_or_follows_links(self):
+        from crank_lang.interpreter import os_dirs
+        for rights in (0, 1, 2):
+            with self.subTest(rights=rights), mock.patch.object(os_dirs, 'beneath') as walk:
+                self.assertEqual(locks._open_locked_update(self.directory, rights, b'missing'), (locks.DENIED, None))
+                walk.assert_not_called()
+                self.assertEqual(self.native(b'missing', rights), locks.DENIED)
+                self.assertEqual(self.native(b'sub/file', rights), locks.DENIED)
+        self.assertEqual(locks._open_locked_update(-1, 3, b'sub/file'), (locks.FAILED, None))
+        (self.root / 'link').symlink_to(self.file)
+        (self.root / 'dir-link').symlink_to(self.file.parent)
+        for path, expected in ((b'missing', os_dirs.NOT_FOUND), (b'link', os_dirs.LINK),
+                               (b'dir-link/file', os_dirs.LINK), (b'../file', os_dirs.INVALID_PATH)):
+            with self.subTest(path=path):
+                self.assertEqual(locks._open_locked_update(self.directory, 3, path), (expected, None))
+                self.assertEqual(self.native(path), expected)
+        os.mkfifo(self.root / 'fifo')
+        for path in (b'sub', b'fifo'):
+            with self.subTest(path=path):
+                self.assertLess(self.native(path), 0)
+                status, handle = locks._open_locked_update(self.directory, 3, path)
+                self.assertLess(status, 0)
+                self.assertIsNone(handle)
+        self.assertFalse((self.root / 'missing').exists())
+        self.assertEqual(self.file.read_bytes(), b'abc')
+
+    def test_unsuccessful_lock_closes_only_the_candidate(self):
+        for status in (locks.BUSY, locks.DENIED, locks.UNAVAILABLE, locks.FAILED):
+            with self.subTest(status=status), mock.patch.object(locks, 'try_lock', return_value=status) as attempt:
+                self.assertEqual(locks._open_locked_update(self.directory, 3, b'sub/file'), (status, None))
+                with self.assertRaises(OSError) as closed:
+                    os.fstat(attempt.call_args.args[0])
+                self.assertEqual(closed.exception.errno, errno.EBADF)
+                os.fstat(self.directory)
+                self.assertEqual(self.file.read_bytes(), b'abc')

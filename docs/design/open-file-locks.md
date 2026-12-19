@@ -61,3 +61,27 @@ imports. It returns failure for negative handles and unavailable otherwise.
 The POSIX test passes a locked descriptor to a child, closes the parent's
 copy and removes the original name. A separate native process opening a
 hard link observes contention until the child exits.
+
+## Existing-file update experiment
+
+The private interpreter helper `_open_locked_update` and
+[native helper](../../runtime/c/c_file_update_runtime.h) model a trusted host
+holding a directory descriptor and both directory rights (read and write).
+Missing rights fail before lookup. Neither helper accepts the implicit
+working directory. Both reuse the directory walk that rejects links and
+parent traversal, then open the final name for reading and writing without
+creation, truncation or append. They inspect and lock that same descriptor.
+
+Only success transfers an owned descriptor at offset zero. Open failures
+use the existing file statuses. A failed lock attempt, including contention,
+closes the newly opened candidate and leaves the borrowed directory open.
+This differs from attempting a lock on a descriptor the caller already owns.
+The caller can explicitly write or truncate after acquisition and must close
+the file. The lock still follows the held object after a rename. It cannot
+protect a replacement at the old name, prevent uncooperative writes or
+guarantee crash recovery.
+
+The [tests](../../tests/test_file_locks.py) exercise cross-process contention,
+byte preservation, in-place updates, close, denial and unsupported Wasm
+behavior. Directory rights are supplied by the test harness. A public API
+would need to derive them from an actual capability and enforce consumption.

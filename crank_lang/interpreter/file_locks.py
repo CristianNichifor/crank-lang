@@ -47,3 +47,43 @@ def try_lock(handle):
             if error.errno in (errno.EAGAIN, errno.EWOULDBLOCK):
                 return BUSY
             return _failure(error)
+
+
+def _open_locked_update(directory, rights, path):
+    """Borrow a held directory and transfer an existing file only after locking."""
+    from . import os_dirs
+
+    if rights != 3:  # Both directory read and write authority.
+        return DENIED, None
+    if directory < 0:  # Never interpret a missing token as the working directory.
+        return FAILED, None
+    if fcntl is None or sys.platform not in ('linux', 'darwin'):
+        return UNAVAILABLE, None
+    if type(path) is not bytes:
+        return os_dirs.INVALID_PATH, None
+
+    def open_existing(folder, name):
+        return os_dirs.open_name(folder, name, os.O_RDWR | os.O_NONBLOCK | os.O_NOCTTY)
+
+    handle = os_dirs.beneath(directory, path, open_existing)
+    if handle < 0:
+        return handle, None
+    try:
+        # Never leave a writable file in a vacant standard stream slot.
+        if handle <= 2:
+            if not hasattr(fcntl, 'F_DUPFD_CLOEXEC'):
+                return UNAVAILABLE, None
+            try:
+                moved = fcntl.fcntl(handle, fcntl.F_DUPFD_CLOEXEC, 3)
+            except OSError as error:
+                return _failure(error), None
+            original, handle = handle, moved
+            os.close(original)
+        status = try_lock(handle)
+        if status != ACQUIRED:
+            return status, None
+        owned, handle = handle, None
+        return ACQUIRED, owned
+    finally:
+        if handle is not None:
+            os.close(handle)
