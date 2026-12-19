@@ -107,11 +107,26 @@ class FormatterTests(unittest.TestCase):
         self.assertEqual(expected[0], "ir")
         self.assertEqual(_meaning(formatted), expected)
 
-    def test_contracts_hold_for_every_repository_source(self):
-        files = subprocess.run(["git", "ls-files", "*.crk"], cwd=ROOT, capture_output=True, text=True, check=True).stdout.split()
+    # Keep each batch below the Windows worker's traceback timer. Interleave
+    # paths so large examples and rejection fixtures are spread across tests.
+    def test_repository_contracts_batch_1(self):
+        self.check_repository_sources(0)
+
+    def test_repository_contracts_batch_2(self):
+        self.check_repository_sources(1)
+
+    def test_repository_contracts_batch_3(self):
+        self.check_repository_sources(2)
+
+    def test_repository_contracts_batch_4(self):
+        self.check_repository_sources(3)
+
+    def check_repository_sources(self, batch):
+        files = subprocess.run(["git", "ls-files", "-z", "*.crk"], cwd=ROOT, capture_output=True,
+                               text=True, check=True).stdout.removesuffix("\0").split("\0")
         self.assertGreater(len(files), 300)
         formatted_count = 0
-        for name in files:
+        for name in files[batch::4]:
             source = (ROOT / name).read_text()
             out = format_source(source)
             if out is None: continue
@@ -120,7 +135,7 @@ class FormatterTests(unittest.TestCase):
                 self.assertEqual(format_source(out), out)
                 self.assertEqual(significant(out), significant(source))
                 self.assertEqual(_meaning(out), _meaning(source))
-        self.assertGreater(formatted_count, 380)
+        self.assertGreater(formatted_count, 380 // 4)
 
     def test_cli_check_and_write_on_a_copy(self):
         with tempfile.TemporaryDirectory() as d:
