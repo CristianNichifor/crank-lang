@@ -117,6 +117,34 @@ class LockFileTests(LockCase):
         self.assertEqual(self.lock.read_bytes(), original)
         self.assertEqual(set(self.app.iterdir()), before)
 
+    def test_lock_round_trips_del_in_source_names_and_origin_notes(self):
+        self.assertEqual(self.run_lock()[0], 0)
+        self.lock.write_bytes(self.lock.read_bytes().replace(
+            b'path = "../shared"', b'path = "../shared"\norigin = "release\\u007farchive"'))
+        filename = "notes\x7f.crk"
+        self.write(f"shared/{filename}", "")
+        self.assertEqual(self.run_lock(check=True)[0], 1)
+        self.assertEqual(self.run_lock()[0], 0)
+        self.assertNotIn(b"\x7f", self.lock.read_bytes())
+        shared = lockfile.read_lock(self.lock)["shared"]
+        self.assertIn(filename, shared["files"])
+        self.assertEqual(shared["origin"], "release\x7farchive")
+        self.assertEqual(self.run_lock(check=True)[0], 0)
+        compile_path(self.app / "main.crk")
+
+    def test_unencodable_root_hint_keeps_pins_without_a_path(self):
+        from unittest.mock import patch
+        self.assertEqual(self.run_lock()[0], 0)
+        # Simulate a filesystem path decoded with surrogateescape on POSIX.
+        with patch("os.path.relpath", return_value="../bad\udcff"):
+            self.assertEqual(self.run_lock(check=True)[0], 1)
+            self.assertEqual(self.run_lock()[0], 0)
+            self.assertEqual(self.run_lock(check=True)[0], 0)
+        self.assertIsNone(lockfile.read_lock(self.lock)["shared"]["path"])
+        compile_path(self.app / "main.crk")
+        self.write("shared/text/wrap.crk", WRAP + "// changed\n")
+        self.assertEqual(self.fault().code, "E802")
+
     def test_lock_is_sorted_and_stable(self):
         self.write("shared/a.crk", "pub fn a() {}\n")
         self.assertEqual(self.run_lock()[0], 0)

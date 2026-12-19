@@ -114,17 +114,21 @@ def compiler_identity():
 
 
 def _quote(text):
-    return json.dumps(text, ensure_ascii=False)
+    # TOML basic strings also require escaping DEL, which JSON leaves literal.
+    return json.dumps(text, ensure_ascii=False).replace("\x7f", "\\u007f")
 
 
 def relative_root(root, project):
-    """The location hint is optional when drives or UNC shares differ."""
+    """Only store a hint when a relative UTF-8 path is available."""
     if root.anchor.lower() != project.anchor.lower():
         return None
     try:
-        return Path(os.path.relpath(root, project)).as_posix()
+        relative = Path(os.path.relpath(root, project)).as_posix()
+        relative.encode("utf-8")
+        return relative
     except ValueError:
-        # Windows can reject a relative path across distinct mounts.
+        # Windows can reject distinct mounts. POSIX paths decoded with
+        # surrogateescape may not be representable in a UTF-8 lock.
         return None
 
 
