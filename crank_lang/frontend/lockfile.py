@@ -82,13 +82,24 @@ def pinned_owner(path, pinned, project):
 def root_files(root, project=None):
     """{path below root: digest} of every source file under root, hidden folders left out."""
     from crank_lang.frontend.modules import SOURCE_SUFFIX
+    from stat import S_ISREG
+
+    def scan_error(error):
+        # A partial scan must never publish an apparently complete lock.
+        raise LockError(f"cannot scan {root}: {error}") from None
+
     files = {}
-    for path in sorted(root.rglob("*" + SOURCE_SUFFIX)):
-        relative = path.relative_to(root)
-        if any(part.startswith(".") for part in relative.parts) or not path.is_file(): continue
-        if project is not None and root in project.parents and project in path.parents: continue
-        try: files[relative.as_posix()] = bytes_digest(path.read_bytes())
-        except OSError as error: raise LockError(f"{path} cannot be read: {error}") from None
+    for folder, directories, names in os.walk(root, onerror=scan_error):
+        folder = Path(folder)
+        directories[:] = sorted(name for name in directories
+                                if not name.startswith(".") and folder / name != project)
+        for name in sorted(names):
+            path = folder / name
+            if name.startswith(".") or not path.match("*" + SOURCE_SUFFIX): continue
+            try:
+                if S_ISREG(path.stat().st_mode):
+                    files[path.relative_to(root).as_posix()] = bytes_digest(path.read_bytes())
+            except OSError as error: raise LockError(f"{path} cannot be read: {error}") from None
     return files
 
 
@@ -221,9 +232,16 @@ def lock_command(path, *, check=False, out=print):
             for line in differences: out(line)
             out(f"{lock}: stale; run crank lock")
         return 1
-    temporary = lock.with_name(lock.name + ".tmp")
-    temporary.write_bytes(new_text.encode("utf-8"))
-    os.replace(temporary, lock)
+    # Stage on the same volume, with a private name for each writer.
+    from tempfile import TemporaryDirectory
+    try:
+        with TemporaryDirectory(dir=lock.parent, prefix=".crank-lock-") as folder:
+            temporary = Path(folder) / lock.name
+            temporary.write_bytes(new_text.encode("utf-8"))
+            os.replace(temporary, lock)
+    except OSError as error:
+        out(f"crank lock: cannot write {lock}: {error}")
+        return 2
     out(f"{lock}: written, {len(pinned_roots(roots))} root(s)")
     return 0
 

@@ -62,6 +62,61 @@ class LockFileTests(LockCase):
         self.write("shared/text/wrap.crk", WRAP + "// changed\n")
         self.assertEqual(self.fault().code, "E802")
 
+    def test_incomplete_root_scan_preserves_existing_pins(self):
+        import os
+        from unittest.mock import patch
+        self.assertEqual(self.run_lock()[0], 0)
+        original = self.lock.read_bytes()
+        denied = self.top / "shared/text"
+        scandir = os.scandir
+
+        def scan(folder):
+            if Path(folder) == denied:
+                raise PermissionError(f"cannot scan {denied}")
+            return scandir(folder)
+
+        with patch("os.scandir", side_effect=scan):
+            for check in (True, False):
+                with self.subTest(check=check):
+                    status, message = self.run_lock(check=check)
+                    self.assertEqual(status, 2)
+                    self.assertIn(str(denied), message)
+                    self.assertEqual(self.lock.read_bytes(), original)
+
+    def test_scan_prunes_project_and_hidden_directories_before_descent(self):
+        import os
+        from unittest.mock import patch
+        hidden = self.top / ".metadata"
+        hidden.mkdir()
+        scandir = os.scandir
+
+        def scan(folder):
+            self.assertNotIn(Path(folder), (hidden, self.app))
+            return scandir(folder)
+
+        with patch("os.scandir", side_effect=scan):
+            files = lockfile.root_files(self.top, self.app)
+        self.assertEqual(sorted(files), ["other/idle.crk", "shared/text/wrap.crk"])
+
+    def test_lock_does_not_consume_a_preexisting_temporary_file(self):
+        other = self.write("app/crank.lock.tmp", "unrelated")
+        self.assertEqual(self.run_lock()[0], 0)
+        self.assertEqual(other.read_text(), "unrelated")
+        self.assertEqual(self.run_lock(check=True)[0], 0)
+
+    def test_failed_replace_reports_error_and_cleans_up(self):
+        from unittest.mock import patch
+        self.assertEqual(self.run_lock()[0], 0)
+        original = self.lock.read_bytes()
+        before = set(self.app.iterdir())
+        self.write("shared/text/wrap.crk", WRAP + "// changed\n")
+        with patch("os.replace", side_effect=PermissionError("destination busy")):
+            status, message = self.run_lock()
+        self.assertEqual(status, 2)
+        self.assertIn("destination busy", message)
+        self.assertEqual(self.lock.read_bytes(), original)
+        self.assertEqual(set(self.app.iterdir()), before)
+
     def test_lock_is_sorted_and_stable(self):
         self.write("shared/a.crk", "pub fn a() {}\n")
         self.assertEqual(self.run_lock()[0], 0)
