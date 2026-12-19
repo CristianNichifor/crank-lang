@@ -35,9 +35,20 @@ export fn command(space: mut Allocator, program: []u8) -> Error!Command {
 export fn add(program: mut Command, argument: []u8) -> Error!void {
     for byte in argument {
         if byte == 0 { fail Error.Failed }
-        try buffer.push(mut program.words, byte)
     }
-    try buffer.push(mut program.words, 0)
+    // Keep push's geometric growth. A bulk append can reserve exactly
+    // the argument bytes and force another allocation for the terminator.
+    let start = program.words.len
+    for byte in argument {
+        buffer.push(mut program.words, byte) catch |why| {
+            buffer.truncate(mut program.words, start)
+            fail why
+        }
+    }
+    buffer.push(mut program.words, 0) catch |why| {
+        buffer.truncate(mut program.words, start)
+        fail why
+    }
 }
 
 // Run the command to its end. What it writes to stdout is appended to output and
