@@ -1,6 +1,7 @@
 """COFF shared links expose the Crank ABI, including non-manifest helpers."""
 from pathlib import Path
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -64,6 +65,35 @@ test "digit" { assert_equal(try digit(2), 2) }
                               if line.strip() and line.split()[0].isdigit() and "0x" in line],
                              ["probe", "uni___test_0"])
             self.assertFalse((Path(folder) / "module.lib").exists())
+
+    @unittest.skipUnless(shutil.which("clang"), "requires Clang")
+    def test_pe_relinks_use_a_fixed_timestamp_and_keep_debug_information(self):
+        # Reuse the same object and paths so the only variable is link time.
+        # Inspect the timestamp directly: back-to-back links may share a second.
+        clang = ["clang", "--target=x86_64-pc-windows-msvc"]
+        linker = subprocess.run([*clang, "-print-prog-name=lld-link"], capture_output=True, text=True,
+                                check=True, timeout=30).stdout.strip()
+        if not (shutil.which(linker) or shutil.which("lld-link")):
+            self.skipTest("cross-linking requires lld-link")
+        with tempfile.TemporaryDirectory() as folder:
+            subprocess.run([*clang, "-g", "-x", "c", "-", "-c", "-o", "entry.o"], cwd=folder,
+                           input="int entry(void) { return 73; }", text=True, timeout=60, check=True)
+            for name, options in (("program.exe", ["-Wl,/subsystem:console,/entry:entry"]),
+                                  ("module.so", ["-shared", "-Wl,/noentry,/noimplib,/export:entry"])):
+                with self.subTest(name=name):
+                    image = Path(folder) / name
+                    def link():
+                        subprocess.run([*clang, *COFF.link_options(), "-g", "-Wl,/nodefaultlib",
+                                        *options, "entry.o", "-o", name], cwd=folder, timeout=60, check=True)
+                        data = image.read_bytes()
+                        pe, = struct.unpack_from("<I", data, 0x3c)
+                        self.assertEqual(data[pe:pe + 4], b"PE\0\0")
+                        self.assertEqual(struct.unpack_from("<I", data, pe + 8)[0], 0)
+                        self.assertTrue(image.with_suffix(".pdb").is_file())
+                        return data
+                    first = link()
+                    image.unlink()
+                    self.assertEqual(link(), first)
 
     @unittest.skipUnless(shutil.which("clang"), "requires Clang")
     def test_load_shared_library_and_call_export(self):

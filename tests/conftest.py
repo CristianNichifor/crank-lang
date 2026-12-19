@@ -136,7 +136,7 @@ PLATFORM_GAPS = {
         "tests/test_native_incremental.py::NativeIncrementalTests::test_an_interrupted_build_ends_its_compilers":
             "uses a shell compiler wrapper, SIGINT and /proc",
         "tests/test_native_incremental.py::NativeIncrementalTests::test_staged_mixed_target_builds_reuse_the_persistent_native_cache":
-            "compares relinked binaries byte for byte, including PE timestamps",
+            "debug links embed PDB paths and identifiers that vary between staging directories",
         "tests/test_native_index_proof_aliasing.py": WINDOWS_NATIVE,
         "tests/test_native_lto.py::NativeLTOTests::test_lld_symlink_preserves_invocation_flavor_and_hashes_resolved_binary":
             "exercises the ELF ld.lld symlink and absolute -fuse-ld path",

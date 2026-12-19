@@ -94,8 +94,8 @@ class NativeTarget:
         return "lld-link" if self.format == "coff" else "ld"
 
     def link_options(self):
-        """Options every link starts with: LLVM's own linker on Windows."""
-        return ["-fuse-ld=lld"] if self.format == "coff" else []
+        """Windows uses lld-link with a fixed PE timestamp on DLLs and executables."""
+        return ["-fuse-ld=lld", "-Wl,/timestamp:0"] if self.format == "coff" else []
 
     def math_library(self):
         return [] if self.format == "coff" else ["-lm"]
@@ -279,7 +279,7 @@ def lto_link_options(mode):
         # An absolute executable path after -fuse-ld= is rejected.
         if not shutil.which("lld-link"):
             raise ValueError("Native LTO on Windows requires lld-link on PATH")
-        return ["-fuse-ld=lld"]
+        return COFF.link_options()
     linker = shutil.which("ld.lld")
     if linker is None:
         raise ValueError("Native LTO requires ld.lld on PATH")
