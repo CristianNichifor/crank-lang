@@ -54,6 +54,7 @@ from crank_lang.backends.shared.resource_profile import (MEMORY_ARTIFACT, PROFIL
 # Local evidence only. Keep the public scheduler unchanged until the read-pair
 # semantic boundary has been approved. Focused tests may patch this constant.
 TASK_FILE_PAIR_EXPERIMENT = False
+TASK_FILE_CANCEL_EXPERIMENT = False
 
 CTYPES = {name: scalar.ctype for name, scalar in SCALARS.items()} | {"str": "uni_str"}
 # Marks a helper set whose bodies need __multi3 on wasm32. It lives in the
@@ -291,6 +292,7 @@ class CBackend(NativeBoundsFacts):
         self.provider_enabled = uses_native_providers(self.ir)
         self.profile = profile
         self.task_file_pair_experiment = TASK_FILE_PAIR_EXPERIMENT and profile == "hosted"
+        self.task_file_cancel_experiment = self.task_file_pair_experiment and TASK_FILE_CANCEL_EXPERIMENT
         self.reachability = None
         check_base_modules(self.ir)
         if profile == "freestanding":
@@ -2931,11 +2933,16 @@ class CBackend(NativeBoundsFacts):
             return self.internal_call(name, f"{symbol}({', '.join(passed)})")
         forwarded = call([f"f->a{i}" for i in range(len(params))])
         condition = "#if UNI_THREADS" if pair_executor is None else "#if UNI_TASK_FILE_PAIR_ENABLED"
+        invoke = f"f->result = {forwarded};"
+        if pair_executor is not None and self.task_file_cancel_experiment:
+            fields += " uni_task_file_slot slot;"
+            invoke = ("uni_task_file_slot previous = uni_task_file_active; uni_task_file_active = f->slot; "
+                      + invoke + " uni_task_file_active = previous;")
         self.lines.insert(0, "\n".join([
             condition,
             f"typedef struct {{ uni_task task;{fields} {self.ctype(ty)} result; }} uni_task_frame_{key};",
             f"static void uni_task_run_{key}(uni_task *t) {{ uni_task_frame_{key} *f = (uni_task_frame_{key} *)t; "
-            f"f->result = {forwarded}; }}",
+            f"{invoke} }}",
             TASK_THUNK_END]))
         self.line(f"{self.ctype(ty)} {local};")
         self.line(condition)
@@ -2975,6 +2982,8 @@ class CBackend(NativeBoundsFacts):
         self.line("#if UNI_TASK_FILE_PAIR_ENABLED")
         left_fd = self.temporary(Ty("i32"), f"{first}.a0->f_handle")
         right_fd = self.temporary(Ty("i32"), f"{second}.a0->f_handle")
+        if self.task_file_cancel_experiment:
+            executor = f"uni_task_file_prepare(&{first}.slot, &{second}.slot, {executor})"
         self.line(f"uni_task_file_pair(&{first}.task, {left_fd}, &{second}.task, {right_fd}, {executor});")
         self.line(f"{left} = {first}.result;")
         self.line(f"{right} = {second}.result;")
@@ -3435,7 +3444,7 @@ class CBackend(NativeBoundsFacts):
                 self.arena_enabled, self.authority_enabled, self.provider_enabled,
                 tuple(self.function_symbols.items()), tuple(sorted(self.external_functions)), self.passed_positions(),
                 self.trap_reports, self.release_reports, self.source_folder, self.concurrent,
-                self.task_file_pair_experiment)
+                self.task_file_pair_experiment, self.task_file_cancel_experiment)
             self._function_emission_reuse.set_environment(emission_environment)
         for index, fn in enumerate(self.ir.functions.values()):
             helper_accumulator = self.helpers
@@ -3654,8 +3663,11 @@ class CBackend(NativeBoundsFacts):
             # cache hit. The alternate branch at each spawn is an immediate call.
             header += ("\n#if !defined(_WIN32) && !defined(__wasm__) && (defined(__linux__) || defined(__APPLE__))"
                        " && UNI_THREADS >= 2 && !defined(UNI_MEMORY_LIMIT)\n"
-                       "#define UNI_TASK_FILE_PAIR_ENABLED 1\n" + self.runtime_text("c_task_file_identity.h")
-                       + "\n#else\n#define UNI_TASK_FILE_PAIR_ENABLED 0\n#endif\n")
+                       "#define UNI_TASK_FILE_PAIR_ENABLED 1\n" + self.runtime_text("c_task_file_identity.h"))
+            if self.task_file_cancel_experiment:
+                header += "\n" + self.runtime_text("c_cancel_file_read.h")
+                header += "\n" + self.runtime_text("c_task_file_cancel.h")
+            header += "\n#else\n#define UNI_TASK_FILE_PAIR_ENABLED 0\n#endif\n"
         if getattr(self, "uses_dirs", False):
             header += "\n" + self.runtime_text("c_dir_runtime.h")
         # Inspect emitted bodies so cached function emission retains the dependency.
