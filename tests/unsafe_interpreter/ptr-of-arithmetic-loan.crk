@@ -1,0 +1,19 @@
+// expect: true 12 R035
+import "base:ptr"
+
+fn check(x: mut i32) {
+    unsafe {
+        let own = ptr.of_mut(mut x)
+        let bits = ptr.address(own)
+        let rebuilt = ptr.from_address(i32, bits + 0)
+        print(ptr.equal(own, rebuilt))
+        ptr.write(own, 12)
+        print(ptr.read(own))
+        print(ptr.read(rebuilt))
+    }
+}
+
+fn main() {
+    mut value = 1
+    check(mut value)
+}
