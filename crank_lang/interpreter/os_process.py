@@ -26,7 +26,13 @@ def run(words, handles):
             except PermissionError: return PERMISSION_DENIED
             for stream in (out, err):
                 stream.seek(0)
-                captured.append(os.dup(stream.fileno()))
+                # If all three standard streams were closed, the temporary
+                # files can occupy 0 and 1, leaving 2 as the next free slot.
+                if os.name == "posix" and stream.fileno() <= 2:
+                    import fcntl
+                    captured.append(fcntl.fcntl(stream.fileno(), fcntl.F_DUPFD_CLOEXEC, 3))
+                else:
+                    captured.append(os.dup(stream.fileno()))
         for at, handle in zip((0, 4), captured):
             for index, byte in enumerate(handle.to_bytes(4, "little", signed=True)):
                 handles[at + index] = byte

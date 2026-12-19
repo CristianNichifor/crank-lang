@@ -17,7 +17,9 @@ static int uni_process_capture(void) {
         close(handle);
         return -1;
     }
-    return handle;
+    /* Keep both dup2 sources outside the child destinations. If stdin and
+       stdout were closed, dup2(0,1) would overwrite the stderr source. */
+    return uni_file_above(handle);
 }
 static void uni_process_word(uni_u8 *into, int value) {
     for (int i=0; i<4; i++) into[i]=(uni_u8)((unsigned)value>>(8*i));
