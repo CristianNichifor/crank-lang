@@ -286,15 +286,14 @@ def _guest(*, chunks, fill=False, cancel=False, leak_subscription=False, transfo
 
     # A successful chunk is already in canonical list form at 24. Return
     # zero for that case, or the byte itself in the original scalar probe.
-    # Error codes start above the byte range and follow _READ_ERROR order.
+    # Status codes start above the byte range and share the fill enum order.
     def status(name):
-        return 256 + _READ_ERROR.labels.index(name)
+        return 256 + (_CANCEL_STATUS if cancel else _FILL_STATUS).labels.index(name)
 
     read_status = module.declare_function(('i32', 'i32', 'i32'), 'i32')
     module.define_function(read_status, (), b''.join([
         # Cancellation takes priority over an expired timer and ready data.
-        _return_if(local_get(1) + _i32(4) + OP['i32.and'],
-                   256 + _CANCEL_STATUS.labels.index('cancelled')) if cancel else b'',
+        _return_if(local_get(1) + _i32(4) + OP['i32.and'], status('cancelled')) if cancel else b'',
         _return_if(local_get(1) + _i32(2) + OP['i32.and'], status('deadline')),
         local_get(0) + local_get(2) + OP['i64.extend_i32_u'] + _i32(24) + read,
         _i32(24) + byte + OP['if'] + b'\x40',
@@ -343,17 +342,23 @@ def _guest(*, chunks, fill=False, cancel=False, leak_subscription=False, transfo
             # the request. Copy now, before the next poll reuses the bytes.
             local_get(total) + _i32(32) + load + local_tee(length) + append,
             local_get(total) + local_get(length) + OP['i32.add'] + advance,
-            _i32(256 + _FILL_STATUS.labels.index('complete')) + local_set(mask),
+            _i32(status('complete')) + local_set(mask),
             OP['end'] + OP['end'],
         ])
         finish = (_i32(40) + local_get(total) + store
                   + _i32(44) + local_get(mask) + _i32(256) + OP['i32.sub'] + store + _i32(36))
         if transform:
             # Release every host borrow before calling user code. The Crank
-            # export receives bytes in input order, including a short prefix.
+            # export receives bytes from complete, final or resumable reads.
+            # On failure the host counts the raw prefix and discards it.
             address = _i32(_FILL_OUTPUT) + local_get(index) + OP['i32.add']
+            can_transform = b''.join(
+                local_get(mask) + _i32(status(name)) + OP['i32.eq']
+                for name in ('complete', 'closed', 'would-block')
+            ) + OP['i32.or'] * 2
             finish = b''.join([
-                local_get(total) + OP['if'] + b'\x40',
+                can_transform + local_get(total) + _i32(0) + OP['i32.gt_u']
+                + OP['i32.and'] + OP['if'] + b'\x40',
                 _i32(0) + local_set(index),
                 OP['loop'] + b'\x40',
                 address + address + byte + apply + put,

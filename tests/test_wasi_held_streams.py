@@ -21,6 +21,7 @@ FILTER = Path(__file__).parent / 'fixtures/wasi-stream-filter.crk'
 ROOT = FILTER.parents[2]
 CLI = [sys.executable, str(ROOT / 'crank'), 'run-wasi-filter']
 GRANTS = ['--allow-stdin', '--allow-stdout']
+ERROR_TYPE = 80
 
 
 class FilterContractTests(unittest.TestCase):
@@ -137,7 +138,7 @@ class HeldStreamTests(unittest.TestCase):
             self.assertEqual(dst.read_bytes(), data.upper())
 
     @contextmanager
-    def controlled_provider(self, reads, credits, *, cancel_at=None, read_some=False):
+    def controlled_provider(self, reads, credits, *, cancel_at=None, deadline_at=None, read_some=False, binary=None):
         import wasmtime
         from wasmtime import component
 
@@ -145,7 +146,7 @@ class HeldStreamTests(unittest.TestCase):
         # compiler, component adapters and resource table run in Wasmtime.
         engine = wasmtime.Engine()
         linker = component.Linker(engine)
-        input_type, output_type, pollable, error = 77, 78, 79, 80
+        input_type, output_type, pollable = 77, 78, 79
         reads, credits = iter(reads), iter(credits)
         polls = 0
         operations, drops, timers = [], [], []
@@ -168,7 +169,11 @@ class HeldStreamTests(unittest.TestCase):
             handles = [item.to_host(store).rep for item in items]
             self.assertIn(handles[0], (3, 4))
             self.assertEqual(handles[1:], [5] if cancel_at is None else [5, 6])
-            return [0, 1, 2] if polls == cancel_at else [0]
+            if polls == cancel_at:
+                return [0, 1, 2]
+            if polls == deadline_at:
+                return [0, 1]
+            return [0]
 
         def read(store, resource, limit):
             self.assertEqual(resource.to_host(store).rep, 1)
@@ -194,7 +199,7 @@ class HeldStreamTests(unittest.TestCase):
                 interface.add_resource('pollable', component.ResourceType.host(pollable), drop)
                 interface.add_func('poll', poll)
             with root.add_instance('wasi:io/error@0.2.3') as interface:
-                interface.add_resource('error', component.ResourceType.host(error), drop)
+                interface.add_resource('error', component.ResourceType.host(ERROR_TYPE), drop)
             with root.add_instance('wasi:io/streams@0.2.3') as interface:
                 interface.add_resource('input-stream', component.ResourceType.host(input_type), drop)
                 interface.add_resource('output-stream', component.ResourceType.host(output_type), drop)
@@ -208,7 +213,8 @@ class HeldStreamTests(unittest.TestCase):
                 interface.add_func('subscribe-duration', timer)
 
         with wasmtime.Store(engine) as store:
-            binary = build_filter(FILTER, cancellable=cancel_at is not None, read_some=read_some)
+            if binary is None:
+                binary = build_filter(FILTER, cancellable=cancel_at is not None, read_some=read_some)
             adapter = HeldFilter(engine, linker, store, binary)
             reader = component.ResourceHost.own(1, input_type).to_any(store)
             writer = component.ResourceHost.own(2, output_type).to_any(store)
@@ -262,6 +268,37 @@ class HeldStreamTests(unittest.TestCase):
             self.assertEqual(list(steps), [Progress(4, 4, 'cancelled')])
             self.assertEqual(operations, [('read', 4), ('write', b'ABCD'), 'flush'])
             self.assertEqual(drops, [5, 3, 5, 4, 5, 4])
+
+    def test_terminal_read_failure_skips_transform_of_discarded_prefix(self):
+        from wasmtime.component import ResourceHost
+
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder) / 'filter.crk'
+            source.write_text('export extern "C" fn transform(byte: u8) -> u8 { return 1 / byte }\n')
+            for backend in ('direct', 'clang'):
+                if backend == 'clang' and not shutil.which('clang'):
+                    continue
+                binaries = {cancellable: build_filter(source, backend=backend, cancellable=cancellable)
+                            for cancellable in (True, False)}
+                for status in ('cancelled', 'deadline', 'last-operation-failed'):
+                    with self.subTest(backend=backend, status=status):
+                        cancel_at = 2 if status == 'cancelled' else None
+                        deadline_at = 2 if status == 'deadline' else None
+                        reads = [b'\0']
+                        if status == 'last-operation-failed':
+                            reads.append(ResourceHost.own(7, ERROR_TYPE))
+                        with self.controlled_provider(
+                                reads, [], cancel_at=cancel_at, deadline_at=deadline_at,
+                                binary=binaries[cancel_at is not None]) as provider:
+                            adapter, reader, writer, cancel, operations, drops, _ = provider
+                            self.assertEqual(adapter.transfer(reader, writer, 4, 5000, cancel=cancel),
+                                             Progress(1, 0, status))
+                            if status == 'last-operation-failed':
+                                self.assertEqual(operations, [('read', 4), ('read', 3)])
+                                self.assertEqual(drops, [7, 5, 3])
+                            else:
+                                self.assertEqual(operations, [('read', 4)])
+                                self.assertEqual(drops, [5, 3])
 
     def test_read_some_bounds_each_request_and_flushes_before_the_next_read(self):
         data = bytes(range(256)) * 16
