@@ -10,7 +10,7 @@ import tempfile
 import threading
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 from crank_lang.backends.c.backend import CBackend, build
 from crank_lang.frontend.modules import compile_path
@@ -149,22 +149,25 @@ class NativeIncrementalTests(unittest.TestCase):
         """A clang in front of the real one, which waits for a child where the shell test slow holds."""
         tools = self.root / "tools"
         tools.mkdir(exist_ok=True)
-        (tools / "clang").write_text(f'#!/bin/sh\nif {slow}; then sleep 60 & echo $! > {tools}/new; mv {tools}/new {tools}/child; wait; fi\n'
+        (tools / "clang").write_text(f'#!/bin/sh\nif {slow}; then sleep 60 & echo $! > {tools}/new.$$; mv {tools}/new.$$ {tools}/child; wait; fi\n'
                                      f'exec {shutil.which("clang")} "$@"\n')
         (tools / "clang").chmod(0o755)
         return {"PATH": f"{tools}:{os.environ['PATH']}"}, tools / "child"
 
     def assert_ended(self, child):
         """The kill takes effect a moment later; a dead process may still wait for its parent."""
-        state = Path(f"/proc/{int(child.read_text())}/stat")
+        pid = int(child.read_text())
         deadline = time.monotonic() + 10
         while True:
             try:
-                status = state.read_text().rsplit(")", 1)[1].split()[0]
+                if sys.platform == "darwin":
+                    # There is no procfs on macOS. Signal zero checks for the
+                    # process without sending anything, until it is reaped.
+                    os.kill(pid, 0)
+                elif Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0] == "Z":
+                    break
             except (FileNotFoundError, ProcessLookupError):
                 break  # The child has been reaped, possibly during the procfs read.
-            if status == "Z":
-                break
             self.assertLess(time.monotonic(), deadline, "a child of the compiler still runs")
             time.sleep(0.05)
         child.unlink()
@@ -174,10 +177,19 @@ class NativeIncrementalTests(unittest.TestCase):
         for error in (FileNotFoundError, ProcessLookupError):
             with self.subTest(error=error):
                 child.write_text("123")
-                with patch.object(Path, "exists", return_value=True), \
+                with patch.object(sys, "platform", "linux"), patch.object(Path, "exists", return_value=True), \
                         patch.object(Path, "read_text", side_effect=["123", error]):
                     self.assert_ended(child)
                 self.assertFalse(child.exists())
+
+    def test_assert_ended_waits_for_reaping_without_procfs_on_macos(self):
+        child = self.root / "child"
+        child.write_text("123")
+        with patch.object(sys, "platform", "darwin"), \
+                patch.object(os, "kill", side_effect=[None, ProcessLookupError]) as probe:
+            self.assert_ended(child)
+        self.assertEqual(probe.call_args_list, [call(123, 0), call(123, 0)])
+        self.assertFalse(child.exists())
 
     def test_a_compiler_that_does_not_end_is_stopped_and_its_work_named(self):
         for work, slow, target in (

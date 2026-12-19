@@ -335,8 +335,9 @@ Known gaps on macOS, grouped by cause (reasons marked "not yet traced" or
   (looks for `libc.so`), `ld.lld` LTO, `clang -shared -nostdlib` and
   Mach-O symbol names all differ, and `bindgen` knows integer sizes only for
   64-bit Linux.
-- Native executables differ between two builds, and native compile-job counts
-  differ by one (not yet traced).
+- Some native executables differ between builds. In staged native and Wasm
+  builds, Mach-O debug maps name object files in the temporary staging
+  directory on the first link and in the published cache on the next.
 - Both Wasm backends use the Node host, whose descriptor-relative directory
   operations require Linux's `/proc/self/fd`. Direct file reads remain available
   on macOS. Opening or creating a file beneath a directory capability is

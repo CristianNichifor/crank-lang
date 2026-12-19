@@ -418,14 +418,8 @@ PLATFORM_GAPS = {
         "tests/test_reproducible_builds.py::ReproducibleBuilds::test_one_unit": "native executables differ between two builds on macOS (ld64 output, not yet traced)",
         "tests/test_reproducible_builds.py::ReproducibleBuilds::test_units_without_reports": "native executables differ between two builds on macOS (ld64 output, not yet traced)",
         "tests/test_scalability_benchmark.py::ScalabilityBenchmarkTests::test_same_path_rebuild_matches_every_verified_executable": "native executables differ between two builds on macOS (ld64 output, not yet traced)",
-        # native compile-job counts differ by one on macOS (not yet traced; likely the ld.lld detection): 7 tests
-        "tests/test_native_incremental.py::NativeIncrementalTests::test_real_included_header_content_is_part_of_each_object_key": "native compile-job counts differ by one on macOS (not yet traced; likely the ld.lld detection)",
-        "tests/test_native_incremental.py::NativeIncrementalTests::test_staged_mixed_target_builds_reuse_the_persistent_native_cache": "native compile-job counts differ by one on macOS (not yet traced; likely the ld.lld detection)",
-        "tests/test_native_incremental.py::NativeIncrementalTests::test_tool_identity_overlaps_dependency_scan": "native compile-job counts differ by one on macOS (not yet traced; likely the ld.lld detection)",
-        "tests/test_native_incremental.py::NativeIncrementalTests::test_unchanged_reuses_real_objects_body_edit_rebuilds_only_its_module": "native compile-job counts differ by one on macOS (not yet traced; likely the ld.lld detection)",
-        "tests/test_native_incremental.py::NativeIncrementalTests::test_abi_change_compiles_the_users_and_flags_compile_everything": "native compile-job counts differ by one on macOS (not yet traced; likely the ld.lld detection)",
-        "tests/test_native_incremental.py::NativeIncrementalTests::test_an_interrupted_build_ends_its_compilers": "native compile-job counts differ by one on macOS (not yet traced; likely the ld.lld detection)",
-        "tests/test_native_incremental.py::NativeIncrementalTests::test_compiler_identity_and_header_dependencies_invalidate": "native compile-job counts differ by one on macOS (not yet traced; likely the ld.lld detection)",
+        "tests/test_native_incremental.py::NativeIncrementalTests::test_staged_mixed_target_builds_reuse_the_persistent_native_cache":
+            "Mach-O debug maps record the staging directory on the first link and the published cache on reuse",
         # --link-library c looks for libc.so or libc.a; macOS has libSystem: 6 tests
         "tests/test_c_types.py::CTypesTests::test_a_byte_pointer_is_not_a_char_pointer": "--link-library c looks for libc.so or libc.a; macOS has libSystem",
         "tests/test_c_types.py::CTypesTests::test_adding_native_code_needs_extern": "--link-library c looks for libc.so or libc.a; macOS has libSystem",
