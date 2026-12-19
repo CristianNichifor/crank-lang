@@ -37,8 +37,8 @@ from crank_lang.backends.direct_wasm.wasm_abi import STACK_TOP
 from crank_lang.backends.shared.backend_ops import CheckKind, OperationKind, plan_arithmetic, plan_cast, report_path
 from crank_lang.ir.float_facts import never_negative, record_binding
 from crank_lang.tooling.compiler_profile import phase
-from crank_lang.backends.c.native_freestanding import (build_freestanding_native, literal_count, proven_operator, reject_trap_site,
-                                 reject_kernel_atomics, reject_kernel_providers)
+from crank_lang.backends.c.native_freestanding import (build_freestanding_native, literal_count, proven_no_trap_operator,
+                                 reject_trap_site, reject_kernel_atomics, reject_kernel_providers)
 from crank_lang.backends.shared.build_files import release_source_name
 from crank_lang.backends.c.c_memory_limit import apply_memory_limit
 from crank_lang.backends.c import c_concurrent, compiler_process
@@ -1630,7 +1630,7 @@ class CBackend(NativeBoundsFacts):
                 # told Clang: without it sort's digit loop lost its trip bound.
                 self.line(f"UNI_ASSUME({a} >= {b});")
                 result = self.unchecked(n.value, a, b, ty)
-            elif self.no_trap and proven_operator(n, ty.name): result = f"({a} {n.value} {b})"
+            elif self.no_trap and proven_no_trap_operator(n, ty.name): result = f"({a} {n.value} {b})"
             else: result = self.arithmetic(n.value, a, b, ty)
             return self.temporary(ty, result)
         if k == "call": return self.call(n)

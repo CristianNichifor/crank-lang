@@ -49,12 +49,24 @@ and no `main`. The build checks the artifact and writes
 
 `--no-trap` (every backend) makes every operation whose emitted check could
 trap a compile error, E720, reported at the operator, unless the compiler
-proves it safe. Proven today: an operation the backend already emits without
-a check, a right shift by an integer literal below the width, a division or
-remainder by a positive integer literal (not `-1` for signed types), and an
-`int.wrapping_shift_left`/`rotate_*` count given as a literal. A shift left
-that may lose bits is spelled `int.wrapping_shift_left`. A no-trap native
-object must then hold zero trap instructions; the build fails otherwise.
+proves it safe. In addition to operations emitted without a check, the
+compiler accepts these cases.
+
+- A right shift by a nonnegative literal below the width or by a count
+  masked with such a literal, for example `x >> (n & 31)` for `i32`.
+- Division or remainder by an integer literal other than zero or `-1`.
+  For unsigned operands, `x / (d | 1)` is safe because the divisor has
+  a set bit. For signed operands the compiler also requires the sign bit
+  to be clear, as in `x % ((d & 127) | 1)` for `i8`. Both masks must be
+  literals, with a positive OR mask and a nonnegative AND mask.
+- An `int.wrapping_shift_left`, `int.rotate_left` or `int.rotate_right` count
+  given as a valid literal.
+
+Masks prove only the outer operation. For example, the addition in
+`x >> ((n + 1) & 31)` can still overflow. A shift left that may lose bits
+is spelled `int.wrapping_shift_left`.
+
+A no-trap native build fails if the object contains a trap instruction.
 Direct Wasm applies the same rule (the C emitter decides what is proven, so
 both backends accept the same programs) and writes `module.no-trap.json`
 with its remaining `unreachable` and integer division instruction counts;

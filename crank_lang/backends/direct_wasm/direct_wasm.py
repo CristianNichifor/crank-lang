@@ -35,7 +35,8 @@ from crank_lang.backends.direct_wasm.wasm_frame import forward_frame_cells, merg
 from crank_lang.backends.direct_wasm.wasm_code import (drop_masked_range_checks, flatten_or, fold_offsets, forward_loads, mask_tests,
                        reuse_checked_byte_loads, tee_pairs, thread_width_chains)
 from crank_lang.backends.direct_wasm import wasm_inline
-from crank_lang.backends.c.native_freestanding import NO_TRAP_ARTIFACT, literal_count, no_trap_wasm_evidence, proven_operator
+from crank_lang.backends.c.native_freestanding import (NO_TRAP_ARTIFACT, literal_count, no_trap_wasm_evidence,
+                                                       proven_no_trap_operator, proven_operator)
 from crank_lang.ir.call_count_sums import module_call_count_additions
 from crank_lang.ir.loop_accumulators import module_bounded_accumulator_operations
 from crank_lang.ir.monotone_offsets import module_monotone_offsets
@@ -1367,8 +1368,8 @@ class FunctionEmitter:
             if n.value == "+" and id(n) in self.backend.call_count_sums():
                 # Counts completed calls (SPEC "Additions bounded by call count").
                 return self.expr(left) + self.expr(right) + OP["i64.add"]
-            if self.backend.no_trap and n.value in self.PROVEN_OPS and proven_operator(n, ty.name):
-                # A literal operand proves the check; the instruction cannot trap.
+            if self.backend.no_trap and n.value in self.PROVEN_OPS and proven_no_trap_operator(n, ty.name):
+                # The right operand proves the check; the instruction cannot trap.
                 width, signed = self.backend.type(ty, n), ty.name.startswith("i")
                 instruction = self.PROVEN_OPS[n.value] + ("" if n.value == "<<" else "_s" if signed else "_u")
                 return self.expr(left) + self.expr(right) + OP[f"{width}.{instruction}"]

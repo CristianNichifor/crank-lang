@@ -46,6 +46,33 @@ def proven_operator(node, type_name):
     return False
 
 
+def _masked_below(node, limit):
+    """AND with a nonnegative literal bounds the result regardless of the other bits."""
+    return (node.kind == "binary" and node.value == "&"
+            and any(arg.kind == "literal" and type(arg.value) is int and 0 <= arg.value < limit
+                    for arg in node.children))
+
+
+def proven_no_trap_operator(node, type_name):
+    """Extend literal proofs to masks without changing ordinary debug checks."""
+    if proven_operator(node, type_name):
+        return True
+    if type_name not in INTEGER_TYPES:
+        return False
+    integer = INTEGER_TYPES[type_name]
+    right = node.children[1]
+    if node.value == ">>":
+        return _masked_below(right, integer.bits)
+    if node.value in {"/", "%"} and right.kind == "binary" and right.value == "|":
+        # A set bit rules out zero. Signed divisors must also exclude -1,
+        # so require both sides of the OR to have a clear sign bit.
+        for i, arg in enumerate(right.children):
+            if arg.kind == "literal" and type(arg.value) is int and 0 < arg.value <= integer.high:
+                if not integer.signed or _masked_below(right.children[1 - i], integer.high + 1):
+                    return True
+    return False
+
+
 def literal_count(args, bits):
     """The count of a base:int shift or rotate when a literal proves it below the width.
 

@@ -29,6 +29,13 @@ def operations(bits, signed, high, values):
         right = [((x & mask) >> n) | (x << (bits - n)) for x in values]
         yield f"rotl{n}", f"int.rotate_left(x, {n})", left
         yield f"rotr{n}", f"int.rotate_right(x, {n})", right
+    # The count and divisor depend on a runtime input, including MIN and -1.
+    yield "masked_shr", f"x >> (x & {bits - 1})", [x >> (x & (bits - 1)) for x in values]
+    divisor = f"({high} & x)" if signed else "x"
+    divisors = [(x & high) | 1 for x in values]
+    quotients = [(-1 if x < 0 else 1) * (abs(x) // d) for x, d in zip(values, divisors)]
+    yield "masked_div", f"x / ({divisor} | 1)", quotients
+    yield "masked_rem", f"x % (1 | {divisor})", [x - q * d for x, q, d in zip(values, quotients, divisors)]
     divisors = [1, 3, high]
     if signed:
         # The two most negative divisors differ by one. At MIN the
@@ -110,10 +117,13 @@ class KernelIntegerTests(unittest.TestCase):
             for target in TARGETS:
                 for ty, ctype in TYPES.items():
                     width = ctypes.sizeof(ctype) * 8
-                    edges = (f"x >> {width}", f"x << {width}")
+                    edges = (f"x >> {width}", f"x << {width}", f"x >> (y & {width})",
+                             f"x << (y & {width - 1})", f"x >> ((y + 1) & {width - 1})",
+                             "x / (y | 0)", "x % (y & 1)")
                     if ty.startswith("i"):
                         edges += ("x >> -1", "x << -1", "x / -1", "x % -1",
-                                  "x / -0", "x % -0", "x / -y", "x % -y")
+                                  "x / -0", "x % -0", "x / -y", "x % -y",
+                                  "x / (y | 1)", "x % (1 | y)", "x / ((y & -1) | 1)")
                     for expr in expressions + edges:
                         with self.subTest(target=target, ty=ty, expr=expr):
                             source = f'export extern "C" fn f(x: {ty}, y: {ty}) -> {ty} {{ return {expr} }}'
