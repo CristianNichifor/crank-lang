@@ -34,6 +34,7 @@ Implemented behaviour, next to [SPEC.md](../SPEC.md).
 - [Buffers of owners](reference/owning-buffer-test-contract.md)
 - [Read-only slices of owning elements](reference/owning-slices.md)
 - [Generational pools](reference/pool.md)
+- [Bounded channels](reference/sync.md)
 - [Read-only library access](reference/readonly-library-access.md)
 - [Resource profiles](reference/resource-profiles.md)
 - [core.set](reference/set.md)
