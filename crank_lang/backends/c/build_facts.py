@@ -144,10 +144,12 @@ def name_files(value, name):
 _IDENTITY_KEYS = ("source_declaration_id", "function_instance_id")
 
 
-def write_build_facts(output, facts, inputs, artifacts):
+def write_build_facts(output, facts, inputs, artifacts, *, borrowed_dispatch=None):
     """Write build.json into output and return its path; artifacts are the files the build wrote there."""
     record = {"format": FORMAT, "compiler": compiler_version(), **facts, "inputs": inputs,
               "outputs": {Path(path).name: digest_file(path) for path in artifacts if Path(path).is_file()}}
+    if borrowed_dispatch is not None:
+        record["borrowed_dispatch"] = {"trait": borrowed_dispatch.trait, "records": borrowed_dispatch.records}
     path = Path(output) / BUILD_FACTS
     write_atomic(path, json.dumps(record, indent=2, sort_keys=True) + "\n")
     return path

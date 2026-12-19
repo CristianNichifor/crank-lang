@@ -261,7 +261,7 @@ class CBackend(NativeBoundsFacts):
     _windows_process = False
 
     def __init__(self, checker, *, profile="hosted", _function_emission_reuse=None,
-                 _owned_lowering=False, whole=False, experimental_narrow_add=False,
+                 _owned_lowering=False, borrowed_dispatch=None, whole=False, experimental_narrow_add=False,
                  experimental_narrow_compare=False, experimental_wide_compare=False,
                  experimental_add32=False, experimental_add64=False, experimental_simd_int=False,
                  experimental_windows_process=False):
@@ -299,7 +299,11 @@ class CBackend(NativeBoundsFacts):
             from crank_lang.backends.c.emitted_c import _EmissionTransaction
             if type(_function_emission_reuse) is not _EmissionTransaction:
                 raise TypeError("_function_emission_reuse must be a C emission transaction")
-        if hasattr(checker, "exports"):
+        if borrowed_dispatch is not None:
+            if hasattr(checker, "exports") or _function_emission_reuse is not None:
+                raise ValueError("borrowed dispatch needs a checker and uncached emission")
+            ir = lower(checker, borrowed_dispatch=borrowed_dispatch)
+        elif hasattr(checker, "exports"):
             from crank_lang.ir.ir_verify import verify_ir
             ir = checker
             verify_ir(ir)
@@ -3979,7 +3983,7 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
           foreign_objects=(), source_inputs=None, _owned_lowering=False, target_cpu=None,
           foreign_headers=(), foreign_bitcode=(), no_trap=False, memory_limit=None, wasi=False,
           trap_reports=None, link_libraries=(), emit=None, hardening=None, component=False, build_facts=None,
-          native_simd=False,
+          native_simd=False, borrowed_dispatch=None,
           experimental_simd=False, experimental_narrow_compare=False, experimental_wide_compare=False,
           experimental_add32=False, experimental_add64=False, experimental_simd_int=False, experimental_file_threads=None,
           experimental_windows_process=False):
@@ -4117,6 +4121,7 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
         from crank_lang.backends.c.native_build import foreign_bitcode_inputs
         bitcode_inputs, bitcode_pin = foreign_bitcode_inputs(foreign_bitcode, compiler, native_lto)
     emitter=CBackend(checker, profile=profile, _owned_lowering=_owned_lowering,
+                     borrowed_dispatch=borrowed_dispatch,
                      experimental_narrow_add=native_simd or experimental_simd,
                      experimental_narrow_compare=native_simd or experimental_narrow_compare,
                      experimental_wide_compare=native_simd or experimental_wide_compare,
@@ -4124,6 +4129,7 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
                      experimental_add64=native_simd or experimental_add64,
                      experimental_simd_int=native_simd or experimental_simd_int,
                      experimental_windows_process=experimental_windows_process)
+    emitter.borrowed_dispatch = borrowed_dispatch
     emitter._native_simd = native_simd
     emitter.input_roots = (getattr(checker, "source_folder", None), getattr(checker, "source_collections", ()))
     emitter.no_trap = no_trap
@@ -4314,7 +4320,8 @@ def _with_build_facts(emitter, output, artifacts, sources):
     inputs = input_digests(sources, lambda path: release_source_name(path, folder, collections))
     runtime = Path(__file__).resolve().parents[3] / "runtime/c"
     inputs.update(("runtime:" + name, digest_file(runtime / name)) for name in getattr(emitter, "runtime_headers", ()))
-    return [*artifacts, write_build_facts(output, facts, inputs, artifacts)]
+    selection = getattr(emitter, "borrowed_dispatch", None)
+    return [*artifacts, write_build_facts(output, facts, inputs, artifacts, borrowed_dispatch=selection)]
 
 
 def _build_emitted_native(emitter, source, manifest, output, *, native_artifact,
