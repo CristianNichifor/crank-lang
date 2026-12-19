@@ -703,6 +703,76 @@ export extern "C" fn score(x: i32) -> i32 {
                 self.assertEqual(code[start - 2:start], bytes([0x22, index]))
             previous = high
 
+    def test_frame_initializer_must_remain_in_its_own_scope(self):
+        init = bytes.fromhex('20 00 41 07 36 00 00')
+        slot = FrameSlot(0, 1, 0, (init,))
+        bindings = {slot: (b'value', 'i32', [(4,)], False)}
+        setup = bytes.fromhex('01 01 7f 41 10 22 00 24 01')
+        restore = bytes.fromhex('41 20 24 01 0b')
+        arm = bytes.fromhex('41 01 04 40') + init + bytes.fromhex('01 0b')
+
+        def variables(code):
+            return _slots(setup + code + restore, 0, {}, False, bindings)[2]
+
+        self.assertEqual(variables(arm), {slot._replace(boundary=21): (b'value', (b'i32', 5, 4), (20, 21))})
+        self.assertFalse(variables(init))
+        self.assertFalse(variables(arm + arm))
+        self.assertFalse(variables(bytes.fromhex('41 01 04 40 05') + init + bytes.fromhex('01 0b')))
+        # A stack change without a return can invalidate every following arm.
+        self.assertFalse(variables(bytes.fromhex('41 00 24 01') + arm))
+
+    @unittest.skipUnless(DUMP and shutil.which('node'), 'requires llvm-dwarfdump and Node')
+    def test_debugger_reads_nested_frame_slots_across_return_and_loop_backedge(self):
+        source = self.root / 'main.crk'
+        source.write_text("""fn read(x: ref i32) -> i32 { return x }
+
+export extern "C" fn score(x: i32) -> i32 {
+    mut total: i32 = 0
+    if x < 0 {
+        let negative = x
+        return read(ref negative)
+    } else {
+        mut i: i32 = 0
+        while i < x {
+            let item = int.wrapping_add(i, 2)
+            total = int.wrapping_add(total, read(ref item))
+            if i > 0 {
+                mut bonus = i
+                bonus = int.wrapping_add(bonus, 5)
+                total = int.wrapping_add(total, read(ref bonus))
+            }
+            i = int.wrapping_add(i, 1)
+        }
+    }
+    return total
+}
+""")
+        offsets = {}
+        locations = self.debugger_locations(source, 4, offsets)
+        self.assertEqual(offsets, {'negative': 0, 'item': 4, 'bonus': 8})
+        early, restore, _ = locations['negative']
+        index, join, _ = locations['i']
+        item, loop_end, _ = locations['item']
+        bonus, arm_end, _ = locations['bonus']
+        code = dict(sections(self.original.read_bytes()))[10]
+        self.assertEqual(code[restore:restore + 3], bytes([0x24, 1, 0x0f]))
+        self.assertTrue(restore < index < item < bonus < arm_end < loop_end < join)
+        self.assertEqual([code[pc] for pc in (arm_end, loop_end, join)], [0x0b] * 3)
+        guard = code.index(b'\x03\x40', index, item) + 2
+        updated = code.index(bytes([0x36, 0, offsets['bonus']]), bonus, arm_end) + 3
+        pcs = [early, restore, guard, item, bonus, updated, arm_end + 1, join + 1]
+        results, stops, visible = self.debugger_values(locations, pcs, [-3, 2], offsets)
+        self.assertEqual(results, [-3, 11])
+        self.assertEqual(stops, [early, restore, guard, item, arm_end + 1, guard, item,
+                                 bonus, updated, arm_end + 1, guard, join + 1])
+        self.assertEqual(visible, [
+            {'total': 0, 'negative': -3}, {'total': 0},
+            {'total': 0, 'i': 0}, {'total': 0, 'i': 0, 'item': 2}, {'total': 2, 'i': 0, 'item': 2},
+            {'total': 2, 'i': 1}, {'total': 2, 'i': 1, 'item': 3},
+            {'total': 5, 'i': 1, 'item': 3, 'bonus': 1}, {'total': 5, 'i': 1, 'item': 3, 'bonus': 6},
+            {'total': 11, 'i': 1, 'item': 3}, {'total': 11, 'i': 2}, {'total': 11},
+        ])
+
     def test_frame_locations_require_unique_initializer_base_and_restore(self):
         init = bytes.fromhex('20 00 41 07 36 00 00')
         slot = FrameSlot(0, 1, 0, (init,))
