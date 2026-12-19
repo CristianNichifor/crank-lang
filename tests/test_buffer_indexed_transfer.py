@@ -2,7 +2,8 @@
 from pathlib import Path
 import tempfile
 import unittest
-from crank_lang.backends.c.backend import build, native_call
+from native_exports import native_calls
+from crank_lang.backends.c.backend import build
 from crank_lang.frontend.frontend import Fault, compile_source
 from crank_lang.ir.ir import lower
 from crank_lang.interpreter.runtime import Cell, Interpreter
@@ -40,8 +41,7 @@ class IndexedTransferTests(unittest.TestCase):
                 with self.subTest(optimize=optimize), tempfile.TemporaryDirectory() as temp:
                     build(ir, temp, target='both', optimize=optimize)
                     self.assertEqual(self.execute(Path(temp), calls), expected)
-                    for _ in range(3):
-                        self.assertEqual(native_call(temp, 'probe', []), 17)
+                    self.assertEqual(native_calls(temp, calls), [17] * 3)
 
     def test_mutability_type_move_and_overlap_rejections(self):
         for operation, tail in [('buffer.replace', ', 0, 7'), ('buffer.swap_remove', ', 0')]:
@@ -105,8 +105,7 @@ error Error { include mem.Error, OfferFailed = "offer failed" }
             with tempfile.TemporaryDirectory() as temp:
                 build(ir, temp, target='both', optimize=True)
                 self.assertEqual(self.execute(Path(temp), calls), expected)
-                for _, args in calls:
-                    self.assertEqual(native_call(temp, 'probe', args), 1)
+                self.assertEqual(native_calls(temp, calls), [1] * 3)
 
     def test_prefix_bounds_before_wasm_index_narrowing(self):
         from crank_lang.backends.direct_wasm.direct_wasm import build as build_direct

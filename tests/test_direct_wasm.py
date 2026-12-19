@@ -23,8 +23,10 @@ CLANG = shutil.which('clang')
 # engine-dependent message. Inputs are strings so JSON cannot round u64 values.
 RUNNER = r'''
 import {readFile} from 'node:fs/promises';
+import {readFileSync} from 'node:fs';
 const {instantiate} = await import(process.argv[1]);
-const [directory, casesJSON] = process.argv.slice(2);
+const directory = process.argv[2];
+const casesJSON = readFileSync(0, 'utf8');
 const bytes = await readFile(directory + '/module.wasm');
 if (!WebAssembly.validate(bytes)) throw new Error('invalid Wasm binary');
 const manifest = JSON.parse(await readFile(directory + '/module.json', 'utf8'));
@@ -71,13 +73,14 @@ class DirectWasmTests(unittest.TestCase):
         self.assertEqual(data[:8], b'\x00asm\x01\x00\x00\x00')
         return data, manifest
 
-    def execute(self, directory, cases):
+    def execute(self, directory, cases, *, timeout=20):
         if not NODE:
             self.skipTest('Node is not installed')
         result = subprocess.run(
             [NODE, '--input-type=module', '-e', RUNNER,
-             (ROOT / 'runtime/js/wasm-runtime.mjs').as_uri(), str(directory), json.dumps(cases)],
-            capture_output=True, text=True, timeout=20)
+             (ROOT / 'runtime/js/wasm-runtime.mjs').as_uri(), str(directory)],
+            # Large differential vectors exceed the Windows command line limit.
+            input=json.dumps(cases), capture_output=True, text=True, timeout=timeout)
         self.assertEqual(result.returncode, 0, result.stderr)
         return json.loads(result.stdout)
 
@@ -126,7 +129,7 @@ class DirectWasmTests(unittest.TestCase):
             with patch('shutil.which', return_value=None), patch(
                     'subprocess.run', side_effect=AssertionError('compiler invoked')):
                 artifacts, built_manifest = build(lower(checker), temp)
-            directory = Path(temp)
+            directory = Path(temp).resolve()
             self.assertEqual(built_manifest, manifest)
             self.assertEqual(json.loads((directory / 'module.json').read_text()), manifest)
             self.assertEqual((directory / 'module.wasm').read_bytes(), data)

@@ -7,6 +7,7 @@ from tools.checks.conformance import checked
 from crank_lang.frontend.frontend import Fault, Node
 from crank_lang.interpreter.runtime import Interpreter, Result
 from crank_lang.backends.c.backend import build
+from crank_lang.backends.c.native_build import host_target
 from crank_lang.backends.direct_wasm.direct_wasm import build as build_direct
 import test_direct_wasm as scalar
 
@@ -22,7 +23,7 @@ class KeyPolicies(unittest.TestCase):
     def setUp(self):
         temp=tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
-        self.folder=Path(temp.name)
+        self.folder=Path(temp.name).resolve()
 
     def source(self, text):
         path=self.folder/'main.crk'; path.write_text(text)
@@ -62,7 +63,7 @@ fn main() { print(probe()) }
             if engine=='direct':build_direct(ir,out)
             else:build(ir,out,target='native' if engine=='native' else 'wasm',optimize=True)
             if engine=='native':
-                run=subprocess.run([out/'program'],capture_output=True,check=True)
+                run=subprocess.run([out / host_target().program_name],capture_output=True,check=True)
                 self.assertEqual(run.stdout,b'2\n')
             else:self.assertEqual(scalar.DirectWasmTests.execute(self,out,[('probe',[])]),[{'value':'2'}])
 
@@ -89,7 +90,7 @@ fn main() { print(probe()) }
             out=self.folder/engine
             if engine=='direct':build_direct(ir,out)
             else:build(ir,out,target='native' if engine=='native' else 'wasm',optimize=True)
-            if engine=='native':self.assertEqual(subprocess.check_output([out/'program']),b'22\n')
+            if engine=='native':self.assertEqual(subprocess.check_output([out / host_target().program_name]),b'22\n')
             else:self.assertEqual(scalar.DirectWasmTests.execute(self,out,[('probe',[]),('probe',[])]),[{'value':'22'},{'value':'22'}])
 
     def test_effects_and_signatures_rejected(self):

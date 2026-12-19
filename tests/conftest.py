@@ -27,14 +27,11 @@ if sys.platform == "darwin":
 WINDOWS_NATIVE = "this native test still needs Windows verification after the switch to COFF linker flags and program.exe"
 WINDOWS_SEP = "reports paths with backslashes where the test expects /"
 WINDOWS_BINDGEN = "bindgen knows integer sizes only for 64-bit Linux"
-WINDOWS_LONGPATH = "a command line passes the Windows length limit"
-WINDOWS_CRLF = "prints CRLF line ends where the test expects LF"
 WINDOWS_RESOURCE = "imports the POSIX-only resource module, directly or through a helper"
 WINDOWS_WSL = "runs sh or make, which on Windows starts WSL and fails"
 WINDOWS_TOOL = "go and zig are not installed"
 WINDOWS_GH = "calls gh, which has no token in this job"
 WINDOWS_OTHER = "fails on Windows (not yet traced)"
-WINDOWS_SHORT = "the temporary folder is an 8.3 short path (RUNNER~1) and the compiler reports the long one"
 WINDOWS_POSIX = "uses Linux-only os calls, signals or instruction counters"
 MACOS_NODE_DIR = "the Node Wasm host requires Linux /proc/self/fd for descriptor-relative directory operations"
 PLATFORM_GAPS = {
@@ -47,56 +44,31 @@ PLATFORM_GAPS = {
         "tests/test_native_provider_runtime.py": "imports the POSIX resource module to turn off core dumps",
         "tests/test_native_provider_integration.py": "imports the POSIX resource module to turn off core dumps",
         # Remaining native build gaps
-        "tests/test_backend_feature_walk.py::ReachedRuntimeTests::test_dropped_functions_change_no_result":
-            WINDOWS_NATIVE,
-        "tests/test_borrowed_access.py::BorrowedAccessTests::test_visitor_parser_fails_cleanly_after_committing_a_row":
-            WINDOWS_NATIVE,
         "tests/test_bounds_report.py": WINDOWS_NATIVE + "; also backslash paths",
-        "tests/test_buffer_foundation.py": WINDOWS_NATIVE,
-        "tests/test_buffer_indexed_transfer.py": WINDOWS_NATIVE,
         "tests/test_build_facts.py": WINDOWS_NATIVE,
         "tests/test_builtin_registry.py::BuiltinRegistryTests::test_a_program_that_reaches_every_pass_runs":
             WINDOWS_NATIVE,
         "tests/test_byte_builder.py::ByteBuilderTests::test_finish_writes_exact_bytes_on_repeated_calls":
             WINDOWS_NATIVE,
-        "tests/test_bytes_and_sort.py": WINDOWS_NATIVE,
-        "tests/test_bytes_words.py": WINDOWS_NATIVE,
         "tests/test_c_export_gaps.py": WINDOWS_NATIVE + "; also not yet traced",
         "tests/test_c_export_host_gaps.py": WINDOWS_NATIVE + "; also not yet traced",
         "tests/test_c_interop.py": WINDOWS_NATIVE + "; also not yet traced",
-        "tests/test_call_count_sums.py": WINDOWS_NATIVE,
-        "tests/test_checked_arithmetic.py": WINDOWS_NATIVE,
         "tests/test_collection_imports.py": WINDOWS_NATIVE + "; also the resource module",
-        "tests/test_collection_removal.py": WINDOWS_NATIVE,
         "tests/test_collection_roots.py": WINDOWS_NATIVE + "; also the resource module",
         "tests/test_compiler_profile.py::CompilerProfileTests::test_native_cache_counters_and_cli_success":
             WINDOWS_NATIVE,
         "tests/test_compiler_workload.py": WINDOWS_NATIVE,
-        "tests/test_config_arena.py": WINDOWS_NATIVE,
         "tests/test_config_arena_harness.py": WINDOWS_NATIVE + "; also backslash paths",
-        "tests/test_config_arena_index.py": WINDOWS_NATIVE,
         "tests/test_config_hashed_harness.py": WINDOWS_NATIVE,
         "tests/test_config_profile.py": WINDOWS_NATIVE,
         "tests/test_debug_lines.py": WINDOWS_NATIVE,
-        "tests/test_demo.py": WINDOWS_NATIVE,
         "tests/test_extern_pointer_address.py": WINDOWS_NATIVE,
-        "tests/test_format_float.py::FormatFloat32Tests::test_native_and_direct_wasm_print_shortest_f32":
-            WINDOWS_NATIVE,
         "tests/test_gcc_emitted_c.py": WINDOWS_NATIVE,
-        "tests/test_generic_data.py::GenericDataTests::test_examples_have_exact_output_including_plain_type_names":
-            WINDOWS_NATIVE,
-        "tests/test_generic_data.py::GenericDataTests::test_module_identity_and_diamond_reuse": WINDOWS_NATIVE,
-        "tests/test_generic_inference.py::GenericInferenceTests::test_four_backends_agree_with_the_explicit_form":
-            WINDOWS_NATIVE,
-        "tests/test_int_convert.py": WINDOWS_NATIVE,
         "tests/test_interop_gaps.py": WINDOWS_NATIVE,
         "tests/test_io_context.py": WINDOWS_NATIVE,
         "tests/test_kernel_k0.py": WINDOWS_NATIVE,
-        "tests/test_key_policies.py": WINDOWS_NATIVE + "; also 8.3 short temp path",
         "tests/test_kv_benchmark.py": WINDOWS_NATIVE + "; also not yet traced",
-        "tests/test_large_arrays.py": WINDOWS_NATIVE,
         "tests/test_many_locals.py": WINDOWS_NATIVE,
-        "tests/test_map.py": WINDOWS_NATIVE,
         "tests/test_msvc_emitted_c.py": WINDOWS_NATIVE,
         "tests/test_native_c_interop.py": WINDOWS_NATIVE,
         "tests/test_native_incremental.py::NativeIncrementalTests::test_a_compiler_that_does_not_end_is_stopped_and_its_work_named":
@@ -110,26 +82,19 @@ PLATFORM_GAPS = {
         "tests/test_native_lto.py::DefaultReleaseLTOTests::test_auto_release_links_thin_with_the_persistent_cache":
             "automatic ThinLTO selection is ELF-only, Windows uses explicit thin or full",
         "tests/test_os_host.py": WINDOWS_NATIVE + "; also not yet traced",
-        "tests/test_owning_buffer_construction.py": WINDOWS_NATIVE,
         "tests/test_provider_profile_integration.py": WINDOWS_NATIVE,
         "tests/test_reproducible_builds.py": WINDOWS_NATIVE,
         "tests/test_resident_parser_contract.py": WINDOWS_NATIVE,
         "tests/test_resource_profiles.py": WINDOWS_NATIVE,
         "tests/test_scalability_benchmark.py": WINDOWS_NATIVE,
-        "tests/test_scalar_host_arguments.py": WINDOWS_NATIVE,
         "tests/test_selfhost_parser.py": WINDOWS_NATIVE,
-        "tests/test_set.py": WINDOWS_NATIVE,
-        "tests/test_slice_chunks.py": WINDOWS_NATIVE,
         "tests/test_small_integers.py": WINDOWS_NATIVE,
         "tests/test_syntax_control.py::LevelReportTests::test_both_versions_print_the_same_report": WINDOWS_NATIVE,
-        "tests/test_syntax_literals.py": WINDOWS_NATIVE,
         "tests/test_task_scope.py": WINDOWS_NATIVE + "; also not yet traced",
         "tests/test_test_runner.py": WINDOWS_NATIVE + "; also not yet traced, CRLF output",
-        "tests/test_text_intern.py": WINDOWS_NATIVE,
         "tests/test_threaded_hosts.py": WINDOWS_NATIVE,
         "tests/test_typed_errors.py": WINDOWS_NATIVE,
         "tests/test_uni_profile.py": WINDOWS_NATIVE + "; also backslash paths",
-        "tests/test_wide_arithmetic.py": WINDOWS_NATIVE,
         # the resource module: 26 entries, 55 failing tests
         "tests/test_ast_copy.py::AstCopyTests::test_conservative_atomic_memo_mode_preserves_compiled_ir":
             WINDOWS_RESOURCE,
@@ -187,13 +152,6 @@ PLATFORM_GAPS = {
         "tests/test_edit_reuse.py": WINDOWS_SEP + "; also the native build, CRLF checkout digests",
         "tests/test_link_check.py": WINDOWS_SEP + "; also not yet traced, CRLF checkout digests",
         "tests/test_stable_c_names.py": WINDOWS_SEP + "; also the native build",
-        # 8.3 short temp path
-        "tests/test_bounded_memory.py": WINDOWS_SHORT,
-        "tests/test_direct_wasm.py::DirectWasmTests::test_manifest_and_build_without_compiler": WINDOWS_SHORT,
-        "tests/test_freestanding_profile.py": WINDOWS_SHORT,
-        "tests/test_resolver_freshness.py::ResolverFreshnessTests::test_graph_ordinals_import_occurrences_and_decoded_spans_match_loader":
-            WINDOWS_SHORT,
-        "tests/test_trap_reports.py": WINDOWS_SHORT + "; also the native build, CRLF checkout digests",
         # WSL: 1 entries, 12 failing tests
         "tests/test_recipes.py": WINDOWS_WSL,
         # bindgen: 1 entries, 9 failing tests
@@ -208,10 +166,8 @@ PLATFORM_GAPS = {
             WINDOWS_POSIX,
         "tests/test_native_instruction_profile.py::GateTests::test_tools_built_at_the_same_time_stay_executable":
             WINDOWS_POSIX,
-        # length limit: 3 entries, 4 failing tests
-        "tests/test_direct_value_ranges.py": WINDOWS_LONGPATH,
-        "tests/test_literal_shifts.py": WINDOWS_LONGPATH,
-        "tests/test_numeric_intrinsics.py": WINDOWS_LONGPATH + "; also the native build",
+        "tests/test_numeric_intrinsics.py::NumericIntrinsicTests::test_native_matches_the_interpreter":
+            "the sanitizer harness forks to catch native traps using POSIX signals",
         # go and zig: 1 entries, 2 failing tests
         "tests/test_config_benchmarks.py": WINDOWS_TOOL,
         # shards 2 and 3 of run 50260339071
@@ -222,11 +178,8 @@ PLATFORM_GAPS = {
             WINDOWS_NATIVE,
         "tests/test_c_types.py": WINDOWS_NATIVE,
         "tests/test_config_hashed.py": WINDOWS_NATIVE,
-        "tests/test_core_float.py": WINDOWS_NATIVE,
         "tests/test_field_alignment.py::HeaderTest::test_c_and_cxx_hosts_agree_on_the_layout": WINDOWS_NATIVE,
         "tests/test_hash_primitives.py": WINDOWS_NATIVE,
-        "tests/test_identity_token.py": WINDOWS_NATIVE,
-        "tests/test_monotone_offsets.py": WINDOWS_NATIVE,
         "tests/test_native_byte_equality.py": WINDOWS_NATIVE,
         "tests/test_unsafe_scope.py": WINDOWS_NATIVE + "; also not yet traced",
         "tests/test_wasmtime_runner.py": WINDOWS_NATIVE,
@@ -260,14 +213,6 @@ PLATFORM_GAPS = {
         "tests/test_library_trap_reports.py": WINDOWS_POSIX + "; also the native build, 8.3 short temp path",
         "tests/test_search.py": WINDOWS_POSIX,
         "tests/test_wasi_files.py": WINDOWS_POSIX,
-        # 8.3 short temp path: 3 entries, 5 failing tests
-        "tests/test_atomics.py::AArch64LoweringTest::test_armv8_1_uses_lse_with_the_requested_ordering": WINDOWS_SHORT,
-        "tests/test_atomics.py::AArch64LoweringTest::test_armv8_uses_acquire_release_loads_stores_and_exclusives":
-            WINDOWS_SHORT,
-        "tests/test_doc_tests.py": WINDOWS_SHORT + "; also the native build",
-        # CRLF output: 1 entries, 1 failing tests
-        "tests/test_semantic_identity.py::SemanticIdentityTests::test_loader_source_text_identity_separates_newline_bytes_from_semantic_pins":
-            WINDOWS_CRLF,
     },
     "darwin": {
         # foreign objects need a Linux ELF target: 61 tests

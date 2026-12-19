@@ -1,12 +1,12 @@
 """Insert-only core.set over a private Map(bool) (docs/reference/operational-contract.md
 section 16). No removal or iteration in this slice."""
-import ctypes
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
 
+from native_exports import native_calls
 from crank_lang.backends.c.backend import build
 from tools.checks.conformance import checked
 from crank_lang.backends.direct_wasm.direct_wasm import build as build_direct
@@ -58,12 +58,10 @@ class SetTests(unittest.TestCase):
             results[engine] = scalar.DirectWasmTests.execute(self, out, cases)
         return results
 
-    def native(self, ir, name, export, argtypes=(), restype=ctypes.c_int64, args=()):
+    def native(self, ir, name, export):
         out = self.folder / f'{name}-native'
-        _, manifest = build(ir, out, optimize=True, target='native')
-        fn = getattr(ctypes.CDLL(str(out / 'module.so')), manifest[export]['symbol'])
-        fn.argtypes, fn.restype = list(argtypes), restype
-        return fn(*args)
+        build(ir, out, optimize=True, target='native')
+        return native_calls(out, [(export, [])])[0]
 
     def test_duplicates_return_false_without_allocating(self):
         # Every probe step returns a distinct negative code on failure.
@@ -254,7 +252,7 @@ fn main() -> maps.Error!void {
 }
 """, 'limits.crk')
         self.assertEqual(self.run_main_ir(ir), (['1'], 0))
-        self.assertEqual(self.native(ir, 'limits', 'biggest', restype=ctypes.c_int32), 1)
+        self.assertEqual(self.native(ir, 'limits', 'biggest'), 1)
         for engine, got in self.guests(ir, 'limits', [('probe', [])]).items():
             self.assertEqual(got, [{'value': '1'}], engine)
 

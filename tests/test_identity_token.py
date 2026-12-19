@@ -3,8 +3,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-import ctypes
 
+from native_exports import native_calls
 from crank_lang.backends.c.backend import build
 from tools.checks.conformance import checked
 from crank_lang.backends.direct_wasm.direct_wasm import build as build_direct
@@ -29,12 +29,9 @@ fn main() {}
             vm = Interpreter(ir)
             self.assertEqual([vm.invoke(ir.functions[ir.exports[name]]) for name in
                               ('first', 'second', 'first')], [1, 2, 3])
-            _, manifest = build(ir, path / 'native', target='native')
-            native = ctypes.CDLL(str(path / 'native' / 'module.so'))
-            f = getattr(native, manifest['first']['symbol'])
-            g = getattr(native, manifest['second']['symbol'])
-            f.restype = g.restype = ctypes.c_uint64
-            self.assertEqual((f(), g(), f()), (1, 2, 3))
+            build(ir, path / 'native', target='native')
+            calls = [(name, []) for name in ('first', 'second', 'first')]
+            self.assertEqual(native_calls(path / 'native', calls), [1, 2, 3])
 
     def test_direct_wasm_scalar_exports_share_monotonic_counter(self):
         source = '''
@@ -72,13 +69,9 @@ fn main() {}
             _, checker, diagnostics, _ = compile_path(path / 'main.crk')
             self.assertEqual(diagnostics, [])
             ir = lower(checker)
-            _, manifest = build(ir, path / 'native', target='native')
-            library = ctypes.CDLL(str(path / 'native' / 'module.so'))
-            calls = [getattr(library, manifest[name]['symbol']) for name in
-                     ('from_left', 'from_right')]
-            for call in calls:
-                call.restype = ctypes.c_uint64
-            self.assertEqual((calls[0](), calls[1](), calls[0]()), (1, 2, 3))
+            build(ir, path / 'native', target='native')
+            calls = [(name, []) for name in ('from_left', 'from_right', 'from_left')]
+            self.assertEqual(native_calls(path / 'native', calls), [1, 2, 3])
 
     def test_counter_exhaustion_traps_before_wrapping(self):
         with tempfile.TemporaryDirectory() as temp:

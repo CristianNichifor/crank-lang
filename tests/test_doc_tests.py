@@ -122,6 +122,20 @@ test "wrong" {{ assert(1 == 2) }}
         self.assertEqual(output.count("error[R010]"), 1, output)
         self.assertTrue(output.endswith("0/3 doc examples passed\n"), output)
 
+    def test_diagnostics_name_the_document_with_a_noncanonical_temp_path(self):
+        from contextlib import nullcontext
+        from unittest.mock import patch
+        from crank import compile_path, evaluate
+        path = self.document(f"{FENCE}crk test no-run\nfn main() {{ let x: i32 = \"no\" }}\n{FENCE}\n")
+        (example,) = doc_tests.examples(path)
+        scratch = self.folder / "scratch"
+        (scratch / "child").mkdir(parents=True)
+        alias = scratch / "child" / ".."
+        with patch.object(doc_tests.tempfile, "TemporaryDirectory", return_value=nullcontext(str(alias))):
+            reason = doc_tests.failure(example, evaluate, compile_path)
+        self.assertIn(f"{path}:2:26: error[E103]", reason)
+        self.assertNotIn(str(scratch.resolve()), reason)
+
     def test_missing_module_fails_the_example(self):
         path = self.document(f"{FENCE}crk test\nimport absent.{{twice}}\nfn main() {{}}\n{FENCE}\n")
         status, output = crank_docs(path)

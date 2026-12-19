@@ -72,7 +72,7 @@ class FreestandingProfileTests(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
-        self.directory = Path(temp.name)
+        self.directory = Path(temp.name).resolve()
 
     def checked(self, source):
         _, _, checker, diagnostics = compile_source(source)
@@ -147,7 +147,10 @@ export extern "C" fn probe() -> i32 { return leaf() }
             # The object links no C library, so no memchr may be left in it.
             out = self.directory / 'native'
             files, _ = clang_build(ir, out, target='native', profile='freestanding')
-            symbols = subprocess.run(['nm', '-u', *(str(file) for file in files if file.suffix == '.o')],
+            objects = [file for file in files if file.suffix == '.o']
+            self.assertTrue(objects)
+            nm = shutil.which('llvm-nm') or 'nm'
+            symbols = subprocess.run([nm, '-u', *objects],
                                      capture_output=True, text=True, check=True).stdout
             self.assertNotIn('memchr', symbols)
 

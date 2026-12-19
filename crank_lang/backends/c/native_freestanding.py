@@ -234,13 +234,15 @@ def build_freestanding_native(emitter, source, manifest, compiler, output, optim
         # Outline atomics call libgcc helpers (__aarch64_ldadd4_acq_rel), which a freestanding object may not reach.
         command.insert(-3, "-mno-outline-atomics")
     subprocess.run(command, check=True, capture_output=True, text=True, timeout=120)
-    undefined = subprocess.run(["nm", "-u", str(obj)], check=True, capture_output=True, text=True).stdout.split()
+    # The Windows LLVM distribution ships the COFF tools under their LLVM names.
+    nm, objdump = ("llvm-nm", "llvm-objdump") if platform.system() == "Windows" else ("nm", "objdump")
+    undefined = subprocess.run([nm, "-u", str(obj)], check=True, capture_output=True, text=True).stdout.split()
     undefined = sorted(set(word for word in undefined if word != "U"))
     hosted_symbols = [name for name in undefined if name not in COMPILER_ENVIRONMENT_SYMBOLS]
     if hosted_symbols:
         raise ValueError("E721: hosted symbol reachable in a native freestanding build: "
                          + ", ".join(hosted_symbols))
-    disassembly = subprocess.run(["objdump", "-d", "--no-show-raw-insn", str(obj)], check=True,
+    disassembly = subprocess.run([objdump, "-d", "--no-show-raw-insn", str(obj)], check=True,
                                  capture_output=True, text=True).stdout
     trap_instructions = len(re.findall(r"\t(ud2|brk|udf)\b", disassembly))
     if no_trap and trap_instructions:
