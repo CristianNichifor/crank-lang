@@ -16,10 +16,11 @@ FIXTURE = Path(__file__).parent / "fixtures/profiles/base-views.crk"
 class SharedExports(unittest.TestCase):
     def test_shared_library_options_follow_the_object_format(self):
         for required in False, True:
-            self.assertEqual(_shared_link_options(ELF, None, {}, require_defined=required),
+            self.assertEqual(_shared_link_options(ELF, None, {}, require_defined=required, published_dir=FIXTURE.parent),
                              ["-Wl,--no-undefined"] if required else [])
-            self.assertEqual(_shared_link_options(MACHO, None, {}, require_defined=required),
-                             ["-Wl,-install_name,@rpath/module.so"] + (["-Wl,-undefined,error"] if required else []))
+            self.assertEqual(_shared_link_options(MACHO, None, {}, require_defined=required, published_dir=FIXTURE.parent),
+                             ["-install_name", str(FIXTURE.parent / "module.so")]
+                             + (["-Wl,-undefined,error"] if required else []))
 
     def test_hosted_export_helpers_match_the_build(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -35,7 +36,7 @@ test "digit" { assert_equal(try digit(2), 2) }
             emitter.trap_hook = True
             emitter.memory_limit = 65536
             _, manifest = emitter.generate()
-            options = _shared_link_options(COFF, emitter, manifest, require_defined=True)
+            options = _shared_link_options(COFF, emitter, manifest, require_defined=True, published_dir=Path(folder))
             self.assertCountEqual(options, ["-Wl,/noimplib", "-Wl,/export:digit",
                 "-Wl,/export:digits_Parse_message", "-Wl,/export:digits_on_trap",
                 "-Wl,/export:uni___test_0", "-Wl,/export:crank_watch_stack",
@@ -50,7 +51,7 @@ test "digit" { assert_equal(try digit(2), 2) }
             self.skipTest("cross-linking requires lld-link")
         emitter = CBackend(checked(FIXTURE), profile="freestanding")
         source, manifest = emitter.generate()
-        options = _shared_link_options(COFF, emitter, manifest, require_defined=False)
+        options = _shared_link_options(COFF, emitter, manifest, require_defined=False, published_dir=FIXTURE.parent)
         with tempfile.TemporaryDirectory() as folder:
             run = subprocess.run(["clang", "--target=x86_64-pc-windows-msvc", *COFF.link_options(),
                                   "-shared", "-ffreestanding", "-O2", "-Wl,/nodefaultlib,/noentry",

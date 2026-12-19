@@ -4203,13 +4203,14 @@ def _record_native_facts(emitter, output, command, links, hardening, native_arti
                                        optimize=optimize, native_lto=native_lto)
 
 
-def _shared_link_options(native, emitter, manifest, *, require_defined):
+def _shared_link_options(native, emitter, manifest, *, require_defined, published_dir):
     """Keep target-specific shared library options in the link cache key."""
     from crank_lang.backends.c.native_build import COFF, MACHO
     if native == MACHO:
         # ld64 otherwise records the temporary output path in LC_ID_DYLIB.
-        # Clients need a stable name after the build publishes module.so.
-        options = ["-Wl,-install_name,@rpath/module.so"]
+        # Each published library needs its own identity, even when two
+        # module.so files are linked into one host without any run paths.
+        options = ["-install_name", str(published_dir / "module.so")]
         if require_defined:
             options.append("-Wl,-undefined,error")
         return options
@@ -4311,7 +4312,7 @@ def _build_native(emitter, source, manifest, compiler, output, target, optimize,
         dest=output/"module.so"
         # The pool's workers never end, so dlclose must not unmap their code.
         resident = ["-Wl,-z,nodelete"] if NATIVE_THREADS and native == ELF else []
-        shared = _shared_link_options(native, emitter, manifest,
+        shared = _shared_link_options(native, emitter, manifest, published_dir=debug_dir or output,
                                       require_defined=bool(foreign_inputs or foreign_bitcode or libraries))
         links.append([*native_common,*native.link_options(),*link_options,*map(str,objects),"-shared",*hardening.link_options(program=False),*resident,*library_options,*shared,*native.math_library(),"-o",str(dest)])
         artifacts.append(dest)

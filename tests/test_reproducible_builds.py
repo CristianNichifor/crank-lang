@@ -69,7 +69,8 @@ class ReproducibleBuilds(unittest.TestCase):
         self.assertEqual(diagnostics, [])
         emitter = CBackend(checker, profile="freestanding")
         source, manifest = emitter.generate()
-        options = _shared_link_options(MACHO, emitter, manifest, require_defined=True)
+        published = self.root / "published, library"
+        options = _shared_link_options(MACHO, emitter, manifest, require_defined=True, published_dir=published)
         command = [*driver, "-fuse-ld=lld", "-shared", "-ffreestanding", "-O2",
                    "-nostdlib", *options, "-x", "c", "-", "-o"]
         libraries = []
@@ -82,10 +83,29 @@ class ReproducibleBuilds(unittest.TestCase):
             self.assertEqual(link.returncode, 0, link.stderr)
             info = subprocess.run(["llvm-objdump", "--macho", "--dylib-id", dest],
                                   capture_output=True, text=True, check=True, timeout=30)
-            self.assertEqual(info.stdout.splitlines()[-1], "@rpath/module.so")
+            self.assertEqual(info.stdout.splitlines()[-1], str(published / "module.so"))
             libraries.append(dest.read_bytes())
-            self.assertNotIn(str(self.root).encode(), libraries[-1])
+            self.assertNotIn(str(folder).encode(), libraries[-1])
         self.assertEqual(*libraries)
+        # dyld must see distinct identities even though both names end in
+        # module.so. Use data references so the host needs no SDK stubs.
+        shared = []
+        for symbol in ("one", "two"):
+            folder = self.root / symbol
+            folder.mkdir()
+            options = _shared_link_options(MACHO, emitter, manifest, require_defined=True, published_dir=folder)
+            shared.append(folder / "module.so")
+            subprocess.run([*driver, "-fuse-ld=lld", "-shared", "-nostdlib", *options,
+                            "-x", "c", "-", "-o", shared[-1]], input=f"int {symbol} = 1;",
+                           text=True, check=True, timeout=30)
+        client = self.root / "client"
+        subprocess.run([*driver, "-fuse-ld=lld", "-nostdlib", *shared, "-x", "c", "-", "-o", client],
+                       input="extern int one, two; int main(void) { return one + two; }",
+                       text=True, check=True, timeout=30)
+        dependencies = subprocess.run(["llvm-objdump", "--macho", "--dylibs-used", client],
+                                      capture_output=True, text=True, check=True, timeout=30).stdout
+        for library in shared:
+            self.assertIn(str(library), dependencies)
         unresolved = subprocess.run([*command, self.root / "bad.so"],
                                     input="extern int missing(void); int f(void) { return missing(); }",
                                     capture_output=True, text=True, timeout=60)
