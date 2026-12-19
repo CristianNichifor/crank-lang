@@ -6,40 +6,16 @@ import shutil
 import subprocess
 import tempfile
 import unittest
-from unittest.mock import patch
 
-from crank_lang.backends.direct_wasm import direct_wasm_memory
+from crank_lang.backends.direct_wasm.direct_wasm_memory import v128_wrapping_add
 from crank_lang.backends.direct_wasm.direct_wasm import DirectWasmBackend
-from crank_lang.backends.direct_wasm.wasm_binary import Module, local_get, uleb
+from crank_lang.backends.direct_wasm.wasm_binary import Module, local_get
 from crank_lang.frontend.modules import compile_path
 from tools.profiling import wasm_instruction_profile as profile
 from tools.profiling.simd_pricing_probe.run import body_counts
 
 
-def simd_instruction(opcode):
-    return b"\xfd" + uleb(opcode)
-
-
 ADD = {8: 0x6e, 16: 0x8e, 32: 0xae, 64: 0xce}
-
-
-def wrapping_add(bits, result, left, right):
-    # Load both snapshots before writing any byte of a possibly aliased result.
-    load = simd_instruction(0x00) + uleb(4) + uleb(0)
-    store = simd_instruction(0x0b) + uleb(4) + uleb(0)
-    return result + left + load + right + load + simd_instruction(ADD[bits]) + store
-
-
-class VectorEmitter(direct_wasm_memory.MemoryEmitter):
-    """Test-only lowering. The scalar optimizer may skip bodies containing 0xfd."""
-
-    def simd(self, node):
-        if node.value != "wrapping_add":
-            return super().simd(node)
-        bits = self.layout(node.attrs["simd_shape"].elem).size * 8
-        code, operands = self.eager_slots(node.children)
-        result = self.slot(node.attrs["resolved"])
-        return code + wrapping_add(bits, result, *map(local_get, operands)) + result
 
 
 def add_probe():
@@ -47,7 +23,7 @@ def add_probe():
     module.declare_memory(1, 1, export="memory")
     for bits in ADD:
         function = module.declare_function(("i32", "i32", "i32"), None, export=f"add{bits}")
-        code = wrapping_add(bits, local_get(0), local_get(1), local_get(2))
+        code = v128_wrapping_add(bits, local_get(0), local_get(1), local_get(2))
         module.define_function(function, (), code)
     return module.encode()
 
@@ -114,11 +90,17 @@ def crank_case(bits, signed):
         return f"simd.from_array([{count}]{ty} {{ {lanes} }})"
 
     return f'''
+fn change_{ty}(a: mut simd.Vector({ty}, {count})) -> simd.Vector({ty}, {count}) {{
+    a = {vector(1, decrement)}
+    return a
+}}
+
 export extern "C" fn check_{ty}() -> i32 {{
     mut a = {vector(maximum, minimum)}
-    let b = {vector(1, decrement)}
     let original = a
-    a = simd.wrapping_add(a, b)
+    let sum = simd.wrapping_add(a, change_{ty}(mut a))
+    if a != {vector(1, decrement)} {{ return 4 }}
+    a = sum
     if a != {vector(minimum, maximum)} {{ return 1 }}
     if original != {vector(maximum, minimum)} {{ return 2 }}
     a = simd.wrapping_add(a, a)
@@ -151,8 +133,9 @@ class V128AddProbeTests(unittest.TestCase):
             path.write_text('import "base:simd"\n' + cases + 'fn main() {}\n', encoding="utf-8")
             _, checker, diagnostics, _ = compile_path(path)
             self.assertEqual(diagnostics, [])
-        with patch.object(direct_wasm_memory, "MemoryEmitter", VectorEmitter):
-            vector, manifest = DirectWasmBackend(checker).generate()
+        vector, manifest = DirectWasmBackend(checker, experimental_v128=True).generate()
+        with self.assertRaisesRegex(ValueError, "experimental_v128"):
+            DirectWasmBackend(checker, experimental_v128="false")
         scalar, original = DirectWasmBackend(checker).generate()
         self.assertEqual(manifest, original)
         with self.assertRaisesRegex(ValueError, "Unpriced SIMD instruction"):

@@ -30,6 +30,15 @@ from crank_lang.backends.direct_wasm.wasm_allocator import CAP
 from crank_lang.backends.direct_wasm.wasm_code import Unsupported, decode, LOCAL_GET, LOCAL_TEE, GLOBAL_GET, GLOBAL_SET
 
 
+def v128_wrapping_add(bits, result, left, right):
+    """Both loads precede the store, even when the destination overlaps an input."""
+    opcode = {8: 0x6e, 16: 0x8e, 32: 0xae, 64: 0xce}[bits]
+    # v128.load and v128.store, alignment 2**4, offset zero.
+    load = b"\xfd\x00\x04\x00"
+    store = b"\xfd\x0b\x04\x00"
+    return result + left + load + right + load + b"\xfd" + uleb(opcode) + store
+
+
 def add_offset(address, offset):
     return address if not offset else address + const(offset, "i32") + OP["i32.add"]
 
@@ -1683,7 +1692,7 @@ class MemoryEmitter(FunctionEmitter):
         return self.transfer(destination, node, ty)
 
     def simd(self, node):
-        """Scalar lanes over the ordinary aggregate storage and calling convention."""
+        """SIMD operations over the ordinary aggregate storage and calling convention."""
         shape = node.attrs["simd_shape"]
         lane_type, count = shape.elem, shape.size
         stride = self.layout(lane_type).size
@@ -1714,6 +1723,8 @@ class MemoryEmitter(FunctionEmitter):
                 code += result + local_get(operands[0]) + store(lane_type, lane * stride)
         elif operation == "wrapping_add":
             left, right = map(local_get, operands)
+            if self.backend.experimental_v128:
+                return code + v128_wrapping_add(8 * stride, result, left, right) + result
             for lane in range(count):
                 offset = lane * stride
                 # Narrow stores truncate the sum modulo the lane width.

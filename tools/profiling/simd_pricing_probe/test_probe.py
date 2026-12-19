@@ -23,6 +23,19 @@ class PricingProbeTests(unittest.TestCase):
         self.assertEqual(probe.profile.OP_WEIGHTS, production)
         self.assertFalse(any((0xfd, opcode) in production for opcode in prices))
 
+    def test_direct_integer_fixture_rejects_unpriced_adds(self):
+        prices = probe.candidate_prices()
+        off = probe.direct_inventory(False, prices)
+        self.assertEqual(off['static_occurrences'], 0)
+        on = probe.direct_inventory(True, prices)
+        self.assertIn('Unpriced SIMD instruction', on['enforcement'])
+        self.assertEqual(on['candidate_simd_static_cost'], 32)
+        self.assertEqual(on['distinct_opcodes'], 6)
+        del prices[0x8e]
+        partial = probe.direct_inventory(True, prices)
+        self.assertIsNone(partial['candidate_simd_static_cost'])
+        self.assertEqual(probe.coverage({'direct': partial}, prices)[0], ['0x8e i16x8.add'])
+
     def test_invalid_candidate_rows_are_refused(self):
         load = '0x00\tv128.load\tload\t1\n'
         cases = {
