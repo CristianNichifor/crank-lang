@@ -64,8 +64,15 @@ class RawAllocation:
     size: int
     places: list
     root: object
-    live: bool = True
     align: int = 1
+    backing: object = None
+    slab: object = None
+    ended: bool = False
+    @property
+    def live(self):
+        # A buffer keeps its identity across growth, but its old slab ends.
+        return not self.ended and (self.slab is None or (
+            not self.backing.released and self.backing.data is self.slab))
     @property
     def end(self): return self.base + self.size * len(self.places)
 
@@ -1029,8 +1036,18 @@ class Interpreter:
             allocations = self.raw_allocations
             base = allocations[-1].end + RAW_ALLOCATION_GAP if allocations else RAW_FIRST_ADDRESS
             base += -base % max(16, self.raw_field_alignment(place_node))
-            allocation = RawAllocation(base, size, places, self.raw_root(place_node),
-                                       align=n.attrs.get("raw_element_align", size))
+            root = self.raw_root(place_node)
+            backing = None
+            if isinstance(storage, Slice):
+                # The slice descriptor can die before the backing array.
+                root, backing = None, storage.storage
+            elif type(place) is Ref:
+                container, _ = self.raw_element_position(place)
+                if root is None or isinstance(container, Buffer):
+                    root, backing = None, container
+            allocation = RawAllocation(base, size, places, root,
+                                       align=n.attrs.get("raw_element_align", size), backing=backing,
+                                       slab=backing.data if isinstance(backing, Buffer) else None)
             allocations.append(allocation)
             memo[key] = (allocation, storage)  # storage keeps the id stable
         # A3: new derivations through a live loan do not grant rights to
@@ -1049,7 +1066,14 @@ class Interpreter:
     def end_raw_allocations(self, ended):
         cells = {id(cell) for cell in ended.values()}
         for allocation in self.raw_allocations:
-            if allocation.live and id(allocation.root) in cells: allocation.live = False
+            if not allocation.live: continue
+            if allocation.root is not None:
+                allocation.ended = id(allocation.root) in cells
+            elif isinstance(allocation.backing, (list, dict)):
+                # For projections through a view the owning cell can belong to
+                # an outer call. Follow inline storage only, never other views.
+                allocation.ended = any(type(cell) is Cell and self.raw_contains_container(cell.get(), allocation.backing)
+                                       for cell in ended.values())
     def raw_find(self, address, one_past=False):
         for allocation in self.raw_allocations:
             if allocation.base <= address < allocation.end or (one_past and address == allocation.end):

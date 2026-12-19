@@ -1,0 +1,25 @@
+// expect: 9 R032
+import "base:ptr"
+
+type Item { value: i32 }
+type Row { items: [2]Item }
+
+fn borrow(x: ref i32) -> Ptr(i32) {
+    unsafe { return ptr.of(ref x) }
+}
+
+fn last(xs: []Item) -> Ptr(i32) {
+    return borrow(ref xs[1].value)
+}
+
+fn escape(row: Row) -> Ptr(i32) {
+    let p = last(view(row.items))
+    unsafe { print(ptr.read(p)) }
+    return p
+}
+
+fn main() {
+    let row = Row { items: [2]Item { Item { value: 4 }, Item { value: 9 } } }
+    let expired = escape(row)
+    unsafe { print(ptr.read(expired)) }
+}
