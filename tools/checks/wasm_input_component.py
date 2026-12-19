@@ -62,7 +62,7 @@ def _trap_if(condition):
     return condition + OP['if'] + b'\x40' + OP['unreachable'] + OP['end']
 
 
-def _scratch(capacity, payload, *, fill=False):
+def _scratch(capacity, payload, *, fill=False, incoming=False):
     # Two or three handles at 0, poll list descriptor at 8 or 12, read result at 24.
     # 36..47 hold the optional fill result descriptor. Poll indices and
     # input bytes reuse a payload disjoint from all result descriptors.
@@ -76,6 +76,12 @@ def _scratch(capacity, payload, *, fill=False):
         module.define_function(index, (), local_get(0) + memory_op(operation))
     store = module.declare_function(('i32', 'i32'), None, 'store')
     module.define_function(store, (), local_get(0) + local_get(1) + memory_op('i32.store'))
+    if incoming:
+        # Keep the caller's byte list disjoint from subsequent poll results.
+        # Requests exceeding the single scratch page trap before guest entry.
+        data = module.declare_function(('i32',) * 4, 'i32', 'incoming')
+        module.define_function(data, (), _trap_if(local_get(0) + local_get(3) + _i32(65536 - 64)
+                                                  + OP['i32.gt_u'] + OP['i32.or']) + _i32(64))
     if fill:
         # Keep the accumulated prefix outside the reusable poll/read area.
         append = module.declare_function(('i32', 'i32'), None, 'append')
@@ -84,7 +90,7 @@ def _scratch(capacity, payload, *, fill=False):
     return module.encode()
 
 
-class _InputComponent(_PollableComponent):
+class _StreamComponent(_PollableComponent):
     def _poll_types(self, blocking):
         poll = _Interface()
         item = poll.export('pollable')
@@ -94,43 +100,34 @@ class _InputComponent(_PollableComponent):
         poll.function('poll', [('in', sleb(items, 33))], sleb(indices, 33))
         return poll.declarations
 
-    def streams(self):
+    def streams(self, direction):
         errors = self._interface('wasi:io/error@0.2.3', [_export('error', _TYPE, b'\x01')])
         self.error = self._resource(errors, 'error')
         streams = _Interface()
         item = streams.alias('pollable', self.pollable)
-        stream = streams.export('input-stream')
+        stream = streams.export(direction)
         failure = streams.alias('error', self.error)
         owned = streams.define(b'\x69' + uleb(failure))
         cases = [_name('last-operation-failed') + b'\x01' + sleb(owned, 33) + b'\0', _name('closed') + b'\0\0']
         reason = streams.export('stream-error', streams.define(b'\x71' + _vec(cases)))
         receiver = streams.define(b'\x68' + uleb(stream))
         data = streams.define(b'\x70' + self.valtype('u8'))
-        result = streams.define(b'\x6a\x01' + sleb(data, 33) + b'\x01' + sleb(reason, 33))
-        params = [('self', sleb(receiver, 33)), ('len', self.valtype('u64'))]
-        streams.function('[method]input-stream.read', params, sleb(result, 33))
+        self._methods(streams, receiver, data, reason)
         owner = streams.define(b'\x69' + uleb(item))
-        streams.function('[method]input-stream.subscribe', [('self', sleb(receiver, 33))], sleb(owner, 33))
+        streams.function(f'[method]{direction}.subscribe', [('self', sleb(receiver, 33))], sleb(owner, 33))
         index = self._interface('wasi:io/streams@0.2.3', streams.declarations)
-        self.stream = self._resource(index, 'input-stream')
+        self.stream = self._resource(index, direction)
         return index
 
-    def stdin(self):
-        stdin = _Interface()
-        stream = stdin.alias('input-stream', self.stream)
-        owner = stdin.define(b'\x69' + uleb(stream))
-        stdin.function('get-stdin', [], sleb(owner, 33))
-        return self._interface('wasi:cli/stdin@0.2.3', stdin.declarations)
+    def stdio(self, name, direction):
+        interface = _Interface()
+        stream = interface.alias(direction, self.stream)
+        owner = interface.define(b'\x69' + uleb(stream))
+        interface.function('get-' + name, [], sleb(owner, 33))
+        return self._interface(f'wasi:cli/{name}@0.2.3', interface.declarations)
 
-    def wrap_input(self, guest, *, chunks=False, fill=False, cancel=False):
-        streams = self.streams()
-        self.bind(self.stdin(), 'get-stdin', 'open')
-        self.bind(streams, '[method]input-stream.subscribe', 'subscribe')
-        self.bind(self.clock(), 'subscribe-duration', 'timer')
-        self.bind(self.poll, 'poll', 'poll')
-        self.bind(streams, '[method]input-stream.read', 'read')
-        scratch = (_scratch(MAX_CHUNK, _CHUNK_PAYLOAD, fill=fill) if chunks
-                   else _scratch(8, _SCALAR_PAYLOAD))
+
+    def _lower(self, scratch, *, fill=False, incoming=False):
         self.add('core module', scratch)
         self.add('core instance', b'\0\0\0')
         self.add('alias', _CORE_MEMORY + b'\x01\0' + _name('memory'))
@@ -139,16 +136,40 @@ class _InputComponent(_PollableComponent):
         helpers = ['realloc', 'load', 'byte', 'store']
         if fill:
             helpers.append('append')
+        if incoming:
+            self.incoming_allocator = len(helpers)
+            helpers.append('incoming')
         for name in helpers:
             self.add('alias', _CORE_FUNC + b'\x01\0' + _name(name))
-        names = [None] + helpers[1:]
+        names = [None if name in ('realloc', 'incoming') else name for name in helpers]
         for index, name in enumerate(self.bindings):
             options = [b'\x03\0', b'\x04\0'] if name in ('poll', 'read') else []
+            if name in ('check', 'write', 'flush'):
+                options = [b'\x03\0']
             self.add('canon', b'\x01\0' + uleb(index) + _vec(options))
             names.append(name)
         for name, resource in [('drop', self.pollable), ('close', self.stream), ('drop-error', self.error)]:
             self.add('canon', b'\x03' + uleb(resource))
             names.append(name)
+        return names
+
+
+class _InputComponent(_StreamComponent):
+    def _methods(self, streams, receiver, data, reason):
+        result = streams.define(b'\x6a\x01' + sleb(data, 33) + b'\x01' + sleb(reason, 33))
+        params = [('self', sleb(receiver, 33)), ('len', self.valtype('u64'))]
+        streams.function('[method]input-stream.read', params, sleb(result, 33))
+
+    def wrap_input(self, guest, *, chunks=False, fill=False, cancel=False):
+        streams = self.streams('input-stream')
+        self.bind(self.stdio('stdin', 'input-stream'), 'get-stdin', 'open')
+        self.bind(streams, '[method]input-stream.subscribe', 'subscribe')
+        self.bind(self.clock(), 'subscribe-duration', 'timer')
+        self.bind(self.poll, 'poll', 'poll')
+        self.bind(streams, '[method]input-stream.read', 'read')
+        scratch = (_scratch(MAX_CHUNK, _CHUNK_PAYLOAD, fill=fill) if chunks
+                   else _scratch(8, _SCALAR_PAYLOAD))
+        names = self._lower(scratch, fill=fill)
         if chunks:
             params = [('delay', self.valtype('u64')), ('limit', self.valtype('u32'))]
             # The guest returns the read result address. The lift copies its

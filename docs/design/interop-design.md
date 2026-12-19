@@ -965,6 +965,17 @@ and a terminal status, including partial data on timeout, EOF, an empty
 read or a host failure. Wasmtime tests check real pipe reads and use a
 controlled provider to observe timer creation and resource destruction.
 
+The separate [stdout probe](../../tools/checks/wasm_output_component.py)
+requests an output stream, two pollables and one monotonic deadline for
+the transfer. It polls before each `check-write`, sends at most the granted
+byte count and retries a zero grant once after polling again. It checks
+readiness and credit again after `flush`. The result reports the number of
+bytes accepted by successful writes even when a later operation fails or
+times out. Only `complete` confirms the flush for a nonempty transfer.
+The guest accepts up to 4096 bytes. Larger arguments return `invalid-length`
+if they fit the 65,472-byte argument area. A larger list traps during
+canonical lowering before the guest opens stdout.
+
 Diagnostics: **E217** WIT construct with no mapping (e.g. `flags` until
 implemented, `future`/`stream` before phase 4), reported by the ingestion tool and
 by the checker when a hand-written interface uses it.
