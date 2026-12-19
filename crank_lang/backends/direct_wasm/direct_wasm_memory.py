@@ -3340,26 +3340,38 @@ class MemoryEmitter(FunctionEmitter):
 
 
 def bytes_equality_code():
-    """Body of DirectWasmBackend.bytes_equality: params p (0), q (1), n (2)."""
-    p, q, n = local_get(0), local_get(1), local_get(2)
-    def advance(width):
-        return (p + const(width, "i32") + OP["i32.add"] + local_set(0)
-                + q + const(width, "i32") + OP["i32.add"] + local_set(1)
-                + n + const(width, "i64") + OP["i64.sub"] + local_set(2))
-    def differ(op, ne):
-        return (p + memory_op(op) + q + memory_op(op) + OP[ne]
-                + OP["if"] + BLOCK_VOID + const(0, "i32") + OP["return"] + OP["end"])
-    code = OP["block"] + BLOCK_VOID + OP["loop"] + BLOCK_VOID
-    code += n + const(8, "i64") + OP["i64.lt_u"] + OP["br_if"] + uleb(1)
-    code += differ("i64.load", "i64.ne") + advance(8) + OP["br"] + uleb(0)
-    code += OP["end"] + OP["end"]
-    code += n + const(4, "i64") + OP["i64.ge_u"] + OP["if"] + BLOCK_VOID
-    code += differ("i32.load", "i32.ne") + advance(4) + OP["end"]
+    """Compare n bytes at p and q, with scratch local 3 for the tail offset."""
+    p, q, n, tail = (local_get(i) for i in range(4))
+
+    def compare(load_op, cmp_op, offset=b""):
+        return p + offset + memory_op(load_op) + q + offset + memory_op(load_op) + OP[cmp_op]
+
+    def differ(load_op, ne):
+        return (compare(load_op, ne) + OP["if"] + BLOCK_VOID
+                + const(0, "i32") + OP["return"] + OP["end"])
+
+    def last(width, load_op, eq):
+        # Compare the word ending at the slice end, even when it overlaps a
+        # word already compared. The first and last words cover a short tail.
+        offset = n + const(width, "i64") + OP["i64.sub"] + OP["i32.wrap_i64"] + local_set(3)
+        return offset + compare(load_op, eq, tail + OP["i32.add"]) + OP["return"]
+
+    code = n + const(8, "i64") + OP["i64.ge_u"] + OP["if"] + BLOCK_VOID
     code += OP["block"] + BLOCK_VOID + OP["loop"] + BLOCK_VOID
-    code += n + OP["i64.eqz"] + OP["br_if"] + uleb(1)
-    code += differ("i32.load8_u", "i32.ne") + advance(1) + OP["br"] + uleb(0)
-    code += OP["end"] + OP["end"]
-    return code + const(1, "i32")
+    code += n + const(8, "i64") + OP["i64.le_u"] + OP["br_if"] + uleb(1)
+    code += differ("i64.load", "i64.ne")
+    code += (p + const(8, "i32") + OP["i32.add"] + local_set(0)
+             + q + const(8, "i32") + OP["i32.add"] + local_set(1)
+             + n + const(8, "i64") + OP["i64.sub"] + local_set(2))
+    code += OP["br"] + uleb(0) + OP["end"] + OP["end"]
+    # At least eight bytes were present on entry. If n < 8 now, the last
+    # word starts before the current cursor and still lies in the slice.
+    code += last(8, "i64.load", "i64.eq") + OP["end"]
+    for width, load_op in ((4, "i32.load"), (2, "i32.load16_u")):
+        code += n + const(width, "i64") + OP["i64.ge_u"] + OP["if"] + BLOCK_VOID
+        code += differ(load_op, "i32.ne") + last(width, load_op, "i32.eq") + OP["end"]
+    code += n + OP["i64.eqz"] + OP["if"] + BLOCK_VOID + const(1, "i32") + OP["return"] + OP["end"]
+    return code + compare("i32.load8_u", "i32.eq")
 
 
 def equality_helper(backend, left, right, node):

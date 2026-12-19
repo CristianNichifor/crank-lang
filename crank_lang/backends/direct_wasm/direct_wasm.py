@@ -879,14 +879,14 @@ class DirectWasmBackend:
     def bytes_equality(self):
         """(i32 p, i32 q, i64 n) -> i32: whether n bytes at p and q are equal.
 
-        Eight bytes compare as one i64 load pair, then four as one i32 pair,
-        then single bytes. Loads are byte-aligned, which Wasm permits."""
+        Compare eight bytes per iteration and use overlapping loads for the
+        final bytes. Loads are byte-aligned, which Wasm permits."""
         key = ("bytes_equal",)
         if key not in self.helpers:
             from crank_lang.backends.direct_wasm.direct_wasm_memory import bytes_equality_code
             index = self.module.declare_function(("i32", "i32", "i64"), "i32")
             self.helpers[key] = index
-            self.module.define_function(index, (), bytes_equality_code())
+            self.module.define_function(index, ("i32",), bytes_equality_code())
         return self.helpers[key]
 
     def accumulator_operations(self):
