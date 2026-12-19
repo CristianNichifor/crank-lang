@@ -12,10 +12,11 @@ sys.path.insert(0, str(ROOT))
 
 from crank_lang.backends.c.backend import CBackend
 from crank_lang.frontend.modules import compile_path
+from crank_lang.integer_types import INTEGER_TYPES
 from tools.checks.simd_native_probe.run import execute
 
 
-SHAPES = ("i8", "u8", "i16", "u16")
+SHAPES = tuple(row.name for row in INTEGER_TYPES.values() if row.bits in (8, 16))
 
 
 def emit(checker, enabled):

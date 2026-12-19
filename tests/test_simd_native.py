@@ -69,6 +69,23 @@ class NativeSimdTests(unittest.TestCase):
         self.assertEqual(diagnostics, [])
         self.check_variants(checker, "experimental_narrow_compare", "NARROW_COMPARE", 12, "compare.c")
 
+    @unittest.skipUnless(shutil.which("clang"), "requires Clang")
+    def test_comparisons_fall_back_without_vector_reduction(self):
+        _, checker, diagnostics, _ = compile_path(FIXTURE / "compare.crk")
+        self.assertEqual(diagnostics, [])
+        source, _ = CBackend(checker, profile="freestanding", experimental_narrow_compare=True).generate()
+        check = "__has_builtin(__builtin_reduce_and)"
+        self.assertIn(check, source)
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "compare.c"
+            path.write_text(source.replace(check, "0"))
+            plain = subprocess.check_output(["clang", "-E", "-P", path], timeout=30)
+            self.assertNotIn(b"__builtin_reduce_and", plain)
+            exe = Path(folder) / "probe.exe"
+            subprocess.run(["clang", "-std=c11", path, FIXTURE / "compare.c", "-o", exe],
+                           check=True, timeout=60)
+            subprocess.run([exe], check=True, timeout=30)
+
     def check_variants(self, checker, option, define, operations, harness):
         with tempfile.TemporaryDirectory() as folder:
             output = Path(folder)

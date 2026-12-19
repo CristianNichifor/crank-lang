@@ -1399,9 +1399,16 @@ class CBackend(NativeBoundsFacts):
                                       for lane in range(length))
             if operation == "not_equal":
                 comparison = f"!({comparison})"
-            if self._native_narrow_compare and element.name in {"i8", "u8", "i16", "u16"}:
+            if (self._native_narrow_compare and element.name in INTEGER_TYPES
+                    and INTEGER_TYPES[element.name].bits in (8, 16)):
                 result = self.temporary(ty, "0")
                 self.line("#if defined(__clang__) && !defined(__wasm__)")
+                self.line("#if __has_builtin(__builtin_reduce_and)")
+                self.line("#define UNI_USE_NARROW_REDUCTION 1")
+                self.line("#endif")
+                self.line("#endif")
+                self.line("#ifdef UNI_USE_NARROW_REDUCTION")
+                self.line("#undef UNI_USE_NARROW_REDUCTION")
                 x, y = self.native_vector_inputs(self.ctype(element), a, b)
                 # Clang comparison lanes contain all ones for true, zero for false.
                 test = "!=" if operation == "equal" else "=="
