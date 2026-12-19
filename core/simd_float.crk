@@ -49,7 +49,7 @@ fn div_lanes(comptime T: Type, comptime N: usize, a: simd.Vector(T, N), b: simd.
     return simd.from_array(lanes)
 }
 
-export fn sqrt(comptime T: Type, comptime N: usize, a: simd.Vector(T, N)) -> simd.Vector(T, N) where T: Lane {
+export fn square_root(comptime T: Type, comptime N: usize, a: simd.Vector(T, N)) -> simd.Vector(T, N) where T: Lane {
     mut lanes = simd.to_array(a)
     for i in 0..N { lanes[i] = Lane.root(lanes[i]) }
     return simd.from_array(lanes)
