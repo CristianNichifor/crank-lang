@@ -61,8 +61,10 @@ compiler accepts these cases.
   1 or 3 of a four-element table. This proof works for signed and unsigned
   indices. For a stable slice parameter, a dominating length guard can
   supply the same lower bound. After `if xs.len < 4 { return 0 }`, the
-  compiler accepts `xs[(x & 1) * 2 + 1]`. A guard on a different slice or
-  a length of only three elements leaves the lookup unproven.
+  compiler accepts `xs[(x & 1) * 2 + 1]`. This bound carries to `ys` when
+  a guard also proves `ys.len >= xs.len`, including through a chain of
+  stable slices. An unrelated guard or a length of only three elements
+  leaves the lookup unproven.
 - A right shift by a nonnegative literal below the width or by a count
   masked with such a literal, for example `x >> (n & 31)` for `i32`.
 - A checked left shift when both operands are nonnegative literals or
