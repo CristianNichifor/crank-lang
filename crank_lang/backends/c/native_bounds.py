@@ -5,6 +5,7 @@ with the Direct Wasm emitter; this mixin keeps them in CBackend's state
 while statements are emitted.
 """
 
+from crank_lang.backends.c.native_freestanding import proven_no_trap_array_index
 from crank_lang.ir import bounds_facts as facts_rules
 from crank_lang.ir.bounds_facts import may_write_wide as native_may_write  # noqa: F401 (re-exported)
 
@@ -246,7 +247,8 @@ class NativeBoundsFacts:
 
     def proven_array_index(self, index, size):
         """True when `index` is below a fixed array's `size` (see bounds_facts.array_index_proven)."""
-        return facts_rules.array_index_proven(self.proven, index, size, getattr(self, "address_taken", ()))
+        return (facts_rules.array_index_proven(self.proven, index, size, getattr(self, "address_taken", ()))
+                or (self.no_trap and proven_no_trap_array_index(index, size)))
 
     def proven_element_index(self, base, index):
         """True when a fact puts `index` below the length of the view `base`.

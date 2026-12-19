@@ -98,7 +98,14 @@ def matrix():
         high = (1 << (bits - 1 if signed else bits)) - 1
         values = [0, 1, 7, high // 2 + 1, high - 1, high]
         values.extend([-high - 1, -high, -7, -1] if signed else [(1 << (bits - 1)) + 1])
-        for operation, expression, expected in operations(bits, signed, high, values):
+        table = f"TABLE_{ty.upper()}"
+        source.append(f"const {table}: [4]{ty} = [4]{ty} {{ 11, 12, 13, 14 }}")
+        lookups = [
+            ("lookup", f"{table}[x & 3]", [11 + (x & 3) for x in values]),
+            ("stride", f"{table}[(x & 1) * 2 + 1]", [12 + (x & 1) * 2 for x in values]),
+            ("reverse_lookup", f"{table}[3 - (3 & x)]", [14 - (x & 3) for x in values]),
+        ]
+        for operation, expression, expected in [*operations(bits, signed, high, values), *lookups]:
             name = f"{ty}_{operation}"
             source.append(f'export extern "C" fn {name}(x: {ty}) -> {ty} {{ return {expression} }}')
             for x, result in zip(values, expected):
@@ -138,6 +145,21 @@ class KernelIntegerTests(unittest.TestCase):
         self.assertEqual(len(results), len(cases))
         for (name, _, x, expected), result in zip(cases, results):
             self.assertEqual(result, {"value": str(expected)}, (name, x))
+
+    def test_unproven_lookups(self):
+        # A mask does not establish a lower bound on a slice length. A fixed
+        # table still needs both index bounds and every intermediate check.
+        table = "const TABLE: [4]i32 = [4]i32 { 11, 12, 13, 14 }"
+        expressions = ("TABLE[x & 4]", "TABLE[(x & 3) - 1]", "TABLE[(x & 1) * 2 + 2]",
+                       "TABLE[(x + 1) & 3]", "TABLE[x & -1]", "TABLE[x]", "xs[x & 3]")
+        with tempfile.TemporaryDirectory() as directory:
+            for target in TARGETS:
+                for expr in expressions:
+                    with self.subTest(target=target, expr=expr):
+                        source = table + f'\nexport extern "C" fn f(x: i32, xs: []i32) -> i32 {{ return {expr} }}'
+                        with self.assertRaises(Fault) as caught:
+                            self.compile(source, Path(directory), target)
+                        self.assertEqual(caught.exception.diagnostic.code, "E720")
 
     def test_unproven_operands(self):
         expressions = ("int.wrapping_shift_left(x, y)", "int.rotate_left(x, y)", "int.rotate_right(x, y)",

@@ -99,6 +99,15 @@ def _checked_range(node, integer):
     return (low, high) if integer.low <= low and high <= integer.high else None
 
 
+def proven_no_trap_array_index(index, size):
+    """Prove both bounds against a fixed array's declared element count."""
+    integer = INTEGER_TYPES.get(index.attrs["resolved"].name)
+    if integer is None:
+        return False
+    bounds = _checked_range(index, integer)
+    return bounds is not None and 0 <= bounds[0] and bounds[1] < size
+
+
 def proven_no_trap_operator(node, type_name):
     """Extend literal proofs to masks without changing ordinary debug checks."""
     if proven_operator(node, type_name):

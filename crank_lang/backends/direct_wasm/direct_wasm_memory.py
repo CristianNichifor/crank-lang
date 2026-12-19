@@ -16,6 +16,7 @@ from crank_lang.ir.bounds_facts import (bound_facts, remaining_alias, sure_index
                           stepped_facts, branch_facts, facts_after_statement,
                           call_result_facts, callee_result_bounds, call_index_proven, fact_survives, fact_written,
                           length_fact, sum_fact, copy_facts, floor_fact, guarded_step_facts, transitive_facts, descriptor_untouched, loop_invariant_facts)
+from crank_lang.backends.c.native_freestanding import proven_no_trap_array_index
 from crank_lang.backends.shared.backend_sequence import plan_call, Parameter, StepKind
 from crank_lang.integer_types import INTEGER_TYPES, UNSIGNED_INTEGERS
 from crank_lang.backends.direct_wasm.wasm_abi import SCALARS, is_aggregate, value_type, signature, align, STACK_BOTTOM, STACK_TOP, ALIGNMENT
@@ -3056,6 +3057,8 @@ class MemoryEmitter(FunctionEmitter):
         if mask is None and index.kind == "name":
             mask = self.masked_bindings.get(index.attrs.get("binding"))
         if mask is not None and mask < size:
+            return self.index_value(index)
+        if self.backend.no_trap and proven_no_trap_array_index(index, size):
             return self.index_value(index)
         if not array_index_proven(self.proven, index, size, self.fact_blockers):
             return None

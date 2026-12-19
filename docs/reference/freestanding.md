@@ -56,6 +56,10 @@ compiler accepts these cases.
   operands masked with nonnegative literals. Every intermediate result must
   fit the type. For example, for `x: u8`, `(x & 63) * 4 + 3` ranges from 3
   to 255. Adding 4 instead can overflow, so the compiler rejects that form.
+- Fixed-array indexing when the index range lies entirely inside the
+  declared length. For example, `TABLE[(x & 1) * 2 + 1]` selects element
+  1 or 3 of a four-element table. This proof works for signed and unsigned
+  indices. A slice of unknown length still requires a separate length proof.
 - A right shift by a nonnegative literal below the width or by a count
   masked with such a literal, for example `x >> (n & 31)` for `i32`.
 - A checked left shift when both operands are nonnegative literals or
