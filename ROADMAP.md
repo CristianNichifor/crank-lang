@@ -5,9 +5,24 @@ cases, checked runtime failures, and ownership/lifetime sanitizer coverage.
 The implementation history up to 2026-12-10 is in
 [docs/history/roadmap-history.md](docs/history/roadmap-history.md).
 
-## Status (2026-12-17)
+## Status through #242 (2026-12-19)
 
-`dev` is at #214 (6b197024). Merged since #183 (1c715d88, batch 9):
+[PR #242](https://github.com/CristianNichifor/crank-lang/pull/242) landed
+on `dev` as `d7ced2e1`. Its public additions include experimental explicit
+SIMD types with scalar execution, OS entropy, open-file kind, JSON validation
+and string output, byte regular expressions, numeric IPv4 endpoints and
+`crank fuzz` for generated programs.
+
+The scheduler still runs host effects on the caller. Guarded parallel reads,
+Wasm worker startup, cancellable reads, file timestamps, locking and dynamic
+trait analysis have private experiments. Production vector lowering, reviewed
+instruction prices and cross-platform evidence remain open. The
+[completeness checklist](docs/status/completeness.md) tracks these gates.
+
+## Earlier milestones through #214 (2026-12-17)
+
+Selected changes since #183 (1c715d88, batch 9) through #214 (6b197024)
+include the following.
 
 - Batches 10-15 (#184-#192): files under WASI, debugger lines and reproducible
   builds; named allocators and checked shared storage; `ref` cells in atomic
