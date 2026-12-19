@@ -79,7 +79,16 @@ OVERLAPPED_HARNESS = r'''
 
 static HANDLE wake, input, output, completion;
 static int cancelled, drained, closed;
-static enum { CANCEL, TIMEOUT, RACE, DATA } mode;
+static enum { CANCEL, TIMEOUT, RACE, DATA, SETUP } mode;
+
+static HANDLE observe_create(LPSECURITY_ATTRIBUTES attrs, BOOL manual, BOOL initial, LPCWSTR name) {
+    HANDLE event = CreateEventW(attrs, manual, initial, name);
+    if (mode == SETUP) {
+        assert(event && SetEvent(wake));
+        completion = event;
+    }
+    return event;
+}
 
 static void send_byte(void) {
     DWORD written;
@@ -110,15 +119,17 @@ static BOOL observe_result(HANDLE file, OVERLAPPED *op, DWORD *count, BOOL wait)
 }
 static BOOL observe_close(HANDLE handle) {
     assert(handle != input && handle != wake && handle != output);
-    if (completion) assert(handle == completion && drained == 1);
+    if (completion) assert(handle == completion && drained == (mode != SETUP));
     ++closed;
     return CloseHandle(handle);
 }
+#define CreateEventW observe_create
 #define WaitForMultipleObjects observe_wait
 #define CancelIoEx observe_cancel
 #define GetOverlappedResult observe_result
 #define CloseHandle observe_close
 #include "c_cancel_windows_overlapped.h"
+#undef CreateEventW
 #undef CloseHandle
 
 int main(void) {
@@ -133,6 +144,10 @@ int main(void) {
     assert(wake);
 
     unsigned char byte = 42;
+    mode = SETUP;
+    assert(uni_win_overlapped_read_until(wake, input, &byte, 1, NULL) == UNI_WIN_PIPE_CANCELLED);
+    assert(completion && closed == 1 && !cancelled && !drained && byte == 42);
+    assert(ResetEvent(wake));
     for (int i = 0; i < 4; ++i) {
         mode = i;
         completion = NULL;
@@ -164,6 +179,21 @@ int main(void) {
     return 0;
 }
 '''
+
+
+class WindowsPipeSetupTests(unittest.TestCase):
+    def test_stop_before_dispatch_and_preserve_progress(self):
+        with tempfile.TemporaryDirectory() as folder:
+            # The probe defines the small subset of Win32 it exercises.
+            (Path(folder) / 'windows.h').touch()
+            exe = Path(folder) / 'setup.exe'
+            for flags in ([], ['-DUNI_TASK_WIN_PIPE=1']):
+                with self.subTest(flags=flags):
+                    subprocess.run(['clang', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror',
+                                    *flags, '-I', folder, '-I', ROOT / 'runtime/c',
+                                    ROOT / 'tests/support/cancel-win-setup.c', '-o', exe],
+                                   check=True, timeout=30)
+                    subprocess.run([exe], cwd=folder, check=True, timeout=10)
 
 
 @unittest.skipUnless(sys.platform == 'win32' and shutil.which('clang'), 'requires Windows and Clang')

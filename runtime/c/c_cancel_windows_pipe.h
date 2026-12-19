@@ -46,6 +46,10 @@ static inline int uni_win_pipe_read_until(HANDLE wake, HANDLE file, uint8_t *int
     if (GetFileType(file) != FILE_TYPE_PIPE) return UNI_WIN_PIPE_FAILED;
     if (!capacity) return 0;
     for (;;) {
+        /* The type query or the previous timed wait may have outlasted
+           the deadline. Check again before touching the pipe. */
+        stopped = uni_win_pipe_check(wake, deadline, &delay);
+        if (stopped) return stopped;
         DWORD available = 0;
         BOOL ok = PeekNamedPipe(file, NULL, 0, NULL, &available, NULL);
         DWORD error = ok ? ERROR_SUCCESS : GetLastError();
