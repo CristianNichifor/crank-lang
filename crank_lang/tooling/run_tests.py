@@ -99,7 +99,7 @@ def _native_child(library, symbol, output, errors, leaks):
     import ctypes
     import faulthandler
     import os
-    from tools.checks.conformance import no_core_dump
+    from crank_lang.tooling.child_process import no_core_dump
     no_core_dump()
     # An inherited handler would write after the trap report.
     faulthandler.disable()

@@ -817,7 +817,7 @@ def run_command(folders):
                 chosen, selection = select(cases([n for n in checker.program.children if n.kind=="test"], args.file),
                                            args.filter, args.file)
             from crank_lang.backends.c.backend import build
-            from tools.checks.conformance import no_core_dump
+            from crank_lang.tooling.child_process import no_core_dump
             checker.program_only = True
             checker.include_tests = args.command == "test"
             from crank_lang.tooling.run_folders import run_folder
