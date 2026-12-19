@@ -98,7 +98,7 @@ fn main(host: Host) { work(ref host) catch |e| print(error_message(e)) }
             self.assertEqual(candidate['companion'], peer['task'])
             self.assertEqual(candidate['companion_line'], peer['line'])
             self.assertEqual(candidate['fallback'], 'caller in spawn order')
-            self.assertIn('private experimental opt-in', candidate['condition'])
+            self.assertIn('--parallel-file-reads', candidate['condition'])
             self.assertIn('distinct regular held files', candidate['condition'])
 
     def test_file_pair_exclusions_name_the_missing_requirement(self):

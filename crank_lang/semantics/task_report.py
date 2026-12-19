@@ -46,7 +46,7 @@ def _block(body, function, found, ir, companions, explain_file_pairs):
                     "kind": "guarded_file_read_pair",
                     "companion": peer.value,
                     "companion_line": peer.token.line,
-                    "condition": "private experimental opt-in, hosted Linux or macOS with at least two threads, "
+                    "condition": "--parallel-file-reads, hosted Linux or macOS with at least two threads, "
                                  "enabled executor, no memory limit, read rights on both handles, "
                                  "distinct regular held files verified by device and inode, available worker",
                 }
