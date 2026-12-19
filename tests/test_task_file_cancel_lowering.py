@@ -21,22 +21,38 @@ int main(int argc, char **argv) {
     assert(argc==2);
     char mode=argv[1][0];
     trace_race=mode=='w';
+    trace_guard=mode;
     uni_cancel_read_wake wake;
     assert(uni_cancel_read_open(&wake)==0);
-    const struct timespec expired={0,0};
-    uni_task_file_control control={.wake=&wake, .deadline=mode=='d' ? &expired : NULL};
+    struct timespec deadline={0,0};
+    if (mode=='e') {
+        assert(clock_gettime(CLOCK_MONOTONIC,&deadline)==0);
+        deadline.tv_sec+=60;
+    }
+    trace_deadline=&deadline;
+    trace_wake=&wake;
+    uni_task_file_control control={.wake=&wake, .deadline=(mode=='d' || mode=='e') ? &deadline : NULL};
     if (mode=='c' || mode=='r') assert(uni_cancel_read_signal(&wake)==0);
     if (mode!='n') uni_task_file_requested=&control;
     int result=uni_run();
     assert(!uni_task_file_active.control);
     uni_task_file_requested=NULL;
-    if (mode=='c' || mode=='d' || mode=='r') {
-        int stopped=mode=='d' ? UNI_CANCEL_READ_DEADLINE : UNI_CANCEL_READ_CANCELLED;
+    if (mode=='c' || mode=='d' || mode=='r' || mode=='e' || mode=='s') {
+        int stopped=(mode=='d' || mode=='e') ? UNI_CANCEL_READ_DEADLINE : UNI_CANCEL_READ_CANCELLED;
+        assert(trace_guards==((mode=='s' || mode=='e') ? 1 : 0));
         assert(!uni_pool.started);
         assert(control.results[0]==(mode=='r' ? INT_MIN : stopped));
         assert(control.results[1]==stopped);
     }
-    if (mode=='a') assert(control.results[0]==1 && control.results[1]==1);
+    if (mode=='a') assert(trace_guards==2 && control.results[0]==1 && control.results[1]==1);
+    if (mode=='u') {
+        assert(!trace_guards && !uni_pool.started);
+        assert(control.results[0]==INT_MIN && control.results[1]==UNI_CANCEL_READ_FAILED);
+    }
+    if (mode=='v') {
+        assert(!trace_guards && !uni_pool.started);
+        assert(control.results[0]==1 && control.results[1]==INT_MIN);
+    }
     if (trace_race) {
         assert(trace_peer && trace_sent);
         assert(control.results[0]==UNI_CANCEL_READ_CANCELLED && control.results[1]==UNI_CANCEL_READ_CANCELLED);
@@ -47,6 +63,22 @@ int main(int argc, char **argv) {
 '''
 
 
+# Signal or expire the deadline after the real identity queries, while
+# the caller still owns both frames and before any worker can be started.
+GUARD = r'''
+#include <assert.h>
+#include <time.h>
+UNI_RUNTIME_STORAGE int trace_guard, trace_guards;
+UNI_RUNTIME_STORAGE struct timespec *trace_deadline;
+UNI_RUNTIME_STORAGE uni_cancel_read_wake *trace_wake;
+'''
+AFTER_GUARD = r'''
+    ++trace_guards;
+    if (trace_guard=='s') assert(uni_cancel_read_signal(trace_wake)==0);
+    if (trace_guard=='e') *trace_deadline=(struct timespec){0,0};
+'''
+
+
 # Hold the second thunk before the wake check until the first has read a
 # byte. This also proves a real worker saw the caller's control across units.
 TRACE = r'''
@@ -54,7 +86,7 @@ TRACE = r'''
 UNI_RUNTIME_STORAGE int trace_race, trace_peer, trace_sent;
 '''
 BEFORE = r'''
-    if (trace_race && !slot.stopped) {
+    if (trace_race && !slot.control->stopped) {
         assert(uni_running && uni_running->index==slot.index);
         if (slot.index==1) {
             __atomic_store_n(&trace_peer,1,__ATOMIC_RELEASE);
@@ -65,7 +97,7 @@ BEFORE = r'''
     }
 '''
 AFTER = r'''
-    if (trace_race && !slot.stopped) {
+    if (trace_race && !slot.control->stopped) {
         if (slot.index==0) {
             assert(count==1 && uni_cancel_read_signal(slot.control->wake)==0);
             __atomic_store_n(&trace_sent,1,__ATOMIC_RELEASE);
@@ -96,15 +128,27 @@ class TaskFileCancelLoweringTests(unittest.TestCase):
         normal = '98 121\n99 120\n97 120\n'
         stopped = 'Error.ReadFailed\n0 0\n' * 2 + '97 120\n'
         race = 'Error.ReadFailed\n98 0\n' * 2 + '97 120\n'
-        for fixture, cases in ((BRANCHES, {'n': normal, 'a': normal, 'c': stopped, 'd': stopped, 'w': race}),
-                               (RIGHTS, {'r': 'Error.NoReadRight\n0 0\n' * 2})):
+        for fixture, cases in (
+            (BRANCHES, {'n': normal, 'a': normal, 'c': stopped, 'd': stopped, 'w': race, 's': stopped, 'e': stopped}),
+            (RIGHTS, {'r': 'Error.NoReadRight\n0 0\n' * 2, 'u': 'Error.NoReadRight\n0 120\n' * 2}),
+            (RIGHTS, {'v': 'Error.NoReadRight\n120 0\nError.NoReadRight\n121 0\n'}),
+        ):
             with self.subTest(fixture=fixture.name), tempfile.TemporaryDirectory() as temp:
                 folder = Path(temp)
                 (folder / 'left').write_bytes(b'abc')
                 (folder / 'right').write_bytes(b'xyz')
+                if 'v' in cases:
+                    # Put the denied capability second. Its invalid offset must
+                    # still lose to NoReadRight, after the first cursor advanced.
+                    swapped = folder / 'swapped.crk'
+                    swapped.write_text(fixture.read_text().replace('host, mut left, mut right,',
+                                                                   'host, mut right, mut left,'))
+                    fixture = swapped
                 emitter, _ = self.generate(fixture)
-                for marker, code in [('static inline int uni_task_file_input(', TRACE),
-                                     ('int count = slot.stopped', BEFORE),
+                for marker, code in [('#define UNI_TASK_FILE_IDENTITY_SUPPORTED 1', GUARD),
+                                     ('errno=saved;', AFTER_GUARD),
+                                     ('static inline int uni_task_file_input(', TRACE),
+                                     ('int count = slot.control->stopped', BEFORE),
                                      ('slot.control->results[slot.index] = count;', AFTER)]:
                     self.assertEqual(emitter.native_header.count(marker), 1)
                     emitter.native_header = emitter.native_header.replace(marker, code + marker)

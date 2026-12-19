@@ -2996,6 +2996,9 @@ class CBackend(NativeBoundsFacts):
         self.line("#if UNI_TASK_FILE_PAIR_ENABLED")
         left_fd = self.temporary(Ty("i32"), f"{first}.a0->f_handle")
         right_fd = self.temporary(Ty("i32"), f"{second}.a0->f_handle")
+        # Only readable FileAccess values may trigger the extra identity
+        # lookups. The bundled calls still enforce their own rights in order.
+        executor = f"({executor} && ({first}.a0->f_rights & {second}.a0->f_rights & 1u))"
         if self.task_file_cancel_experiment:
             executor = f"uni_task_file_prepare(&{first}.slot, &{second}.slot, {executor})"
         self.line(f"uni_task_file_pair(&{first}.task, {left_fd}, &{second}.task, {right_fd}, {executor});")
@@ -3677,10 +3680,11 @@ class CBackend(NativeBoundsFacts):
             # cache hit. The alternate branch at each spawn is an immediate call.
             header += ("\n#if !defined(_WIN32) && !defined(__wasm__) && (defined(__linux__) || defined(__APPLE__))"
                        " && UNI_THREADS >= 2 && !defined(UNI_MEMORY_LIMIT)\n"
-                       "#define UNI_TASK_FILE_PAIR_ENABLED 1\n" + self.runtime_text("c_task_file_identity.h"))
+                       "#define UNI_TASK_FILE_PAIR_ENABLED 1\n")
             if self.task_file_cancel_experiment:
                 header += "\n" + self.runtime_text("c_cancel_file_read.h")
                 header += "\n" + self.runtime_text("c_task_file_cancel.h")
+            header += self.runtime_text("c_task_file_identity.h")
             header += "\n#else\n#define UNI_TASK_FILE_PAIR_ENABLED 0\n#endif\n"
         if getattr(self, "uses_dirs", False):
             header += "\n" + self.runtime_text("c_dir_runtime.h")

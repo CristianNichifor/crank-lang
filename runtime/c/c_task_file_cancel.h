@@ -2,16 +2,17 @@
    lends one control block to a pair, including its wake and optional
    monotonic deadline. Keep them live until the group returns. Only the
    signaller may signal the borrowed wake during execution. */
+#define UNI_TASK_FILE_CANCEL_ENABLED 1
 typedef struct {
     const uni_cancel_read_wake *wake;
     const struct timespec *deadline;
     int results[2];
+    int stopped;  /* written by the caller before dispatch, then read-only */
 } uni_task_file_control;
 
 typedef struct {
     uni_task_file_control *control;
     unsigned index;
-    int stopped;
 } uni_task_file_slot;
 
 /* The caller selects the control. Each dispatched thunk installs its own
@@ -27,11 +28,20 @@ static inline uni_u8 uni_task_file_prepare(uni_task_file_slot *left, uni_task_fi
     /* No host read if fs rejects the capability. Skip identity queries and
        pool startup on an observed stop, but still execute both fs checks. */
     control->results[0] = control->results[1] = INT_MIN;
-    int stopped = !control->wake || control->wake->descriptor < 0 ? UNI_CANCEL_READ_FAILED
+    control->stopped = !control->wake || control->wake->descriptor < 0 ? UNI_CANCEL_READ_FAILED
         : uni_cancel_read_check(control->wake, control->deadline);
-    *left = (uni_task_file_slot){control, 0, stopped};
-    *right = (uni_task_file_slot){control, 1, stopped};
-    return stopped ? 0 : executor;
+    *left = (uni_task_file_slot){control, 0};
+    *right = (uni_task_file_slot){control, 1};
+    return control->stopped ? 0 : executor;
+}
+
+/* The descriptor queries can outlive a deadline or race a wake. Latch an
+   observed stop for both slots before either task becomes visible. */
+static inline int uni_task_file_stop_after_guard(void) {
+    uni_task_file_control *control = uni_task_file_requested;
+    if (!control) return 0;
+    control->stopped = uni_cancel_read_check(control->wake, control->deadline);
+    return control->stopped;
 }
 
 static inline int uni_task_file_input(uni_i32 file, uni_u8 *data, uni_u64 capacity, const uni_u64 *at) {
@@ -43,7 +53,7 @@ static inline int uni_task_file_input(uni_i32 file, uni_u8 *data, uni_u64 capaci
         return uni_file_read_some(file, data, capacity);
     }
     uint64_t offset = at ? *at : 0;
-    int count = slot.stopped ? slot.stopped : uni_cancel_file_input_until(slot.control->wake, file, data,
+    int count = slot.control->stopped ? slot.control->stopped : uni_cancel_file_input_until(slot.control->wake, file, data,
         capacity > 0x40000000ULL ? 0x40000000u : (uint32_t)capacity,
         at ? &offset : NULL, slot.control->deadline);
     if (count > 0 && (uni_u64)count > capacity) uni_trap();
