@@ -39,8 +39,14 @@ Patterns are sequences of atoms, each optionally followed by one quantifier.
 | `a?` | zero or one occurrence |
 | `a*` | zero or more occurrences |
 | `a+` | one or more occurrences |
-| `^` at the start | require the beginning of the input |
-| `$` at the end | require the end of the input, including after any final line feed |
+| `a&#124;b` | either alternative |
+| `^` at the start of an alternative | require the beginning of the input |
+| `$` at the end of an alternative | require the end of the input, including after any final line feed |
+
+An unescaped `|` outside a class separates alternatives. For example, `^cat|dog$`
+matches input starting with `cat` or ending with `dog`. Every alternative must
+contain at least one atom when a separator is present. The limit of 64 atoms
+applies to the entire pattern. The matcher tries each alternative independently.
 
 Classes can combine ranges and literal bytes. Escape `-` and `]` to include
 them in a class. A leading unescaped `^` in a class negates it, and other
@@ -60,7 +66,7 @@ non-UTF-8 data.
   quantifier, a misplaced anchor, an unmatched or empty class, a descending
   range, an unescaped hyphen outside a range within a class, and a trailing
   backslash.
-- `Unsupported` rejects grouping, alternation, counted repetition, nested
+- `Unsupported` rejects grouping, counted repetition, nested
   classes and unknown escapes (including shorthand classes and backreferences).
 
 Captures, match offsets, replacement, Unicode character classes and flags are

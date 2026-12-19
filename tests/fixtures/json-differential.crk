@@ -28,6 +28,30 @@ fn children(data: []u8, output: ref host.Stream) {
     print("end")
 }
 
+fn signed_number(data: []u8, output: ref host.Stream) -> io.Error!void {
+    let n = json.read_i64(data) catch |why| {
+        print(error_name(why))
+        return
+    }
+    mut out = [20]u8 { repeat 0 }
+    let count = json.write_i64(n, mut out) catch 0
+    assert(count > 0)
+    try io.write_stream(output, out[0..count])
+    try io.write_stream(output, "\n")
+}
+
+fn unsigned_number(data: []u8, output: ref host.Stream) -> io.Error!void {
+    let n = json.read_u64(data) catch |why| {
+        print(error_name(why))
+        return
+    }
+    mut out = [20]u8 { repeat 0 }
+    let count = json.write_u64(n, mut out) catch 0
+    assert(count > 0)
+    try io.write_stream(output, out[0..count])
+    try io.write_stream(output, "\n")
+}
+
 fn report(data: []u8, output: ref host.Stream) -> io.Error!void {
     let before = live_allocations()
     let value = json.parse(data) catch |why| {
@@ -39,6 +63,10 @@ fn report(data: []u8, output: ref host.Stream) -> io.Error!void {
     print(value.kind, value.raw.len)
     try io.write_stream(output, value.raw)
     try io.write_stream(output, "\n")
+    if value.kind == json.Kind.Number {
+        try signed_number(data, output)
+        try unsigned_number(data, output)
+    }
     if value.kind == json.Kind.String { try decoded(data, output) }
     if value.kind == json.Kind.Array or value.kind == json.Kind.Object { children(data, output) }
     assert_equal(live_allocations(), before)

@@ -2,12 +2,14 @@ module core.json
 
 import "core:utf8"
 import "core:format_digits"
+import "core:parse" as numbers
 
 pub error Error {
     include utf8.Error,
     InvalidSyntax = "invalid JSON syntax",
     NestingLimit = "JSON nesting limit exceeded",
     NoRoom = "JSON output buffer full",
+    OutOfRange = "JSON number out of range",
 }
 
 pub enum Kind { Null, Boolean, Number, String, Array, Object }
@@ -310,4 +312,27 @@ export fn decode_string(data: []u8, out: mut []u8) -> Error!usize {
     let needed = try decode_pass(value.raw, mut out, false)
     if needed > out.len { fail Error.NoRoom }
     return decode_pass(value.raw, mut out, true)
+}
+
+fn numeric(comptime T: Type, data: []u8) -> Error!T where T: numbers.Parse {
+    let value = try parse(data)
+    if value.kind != Kind.Number { fail Error.InvalidSyntax }
+    return numbers.value(T, value.raw) catch |why| {
+        if why == numbers.Error.OutOfRange { fail Error.OutOfRange }
+        fail Error.InvalidSyntax
+    }
+}
+
+export fn read_i64(data: []u8) -> Error!i64 { return numeric(i64, data) }
+
+export fn read_u64(data: []u8) -> Error!u64 { return numeric(u64, data) }
+
+export fn read_f64(data: []u8) -> Error!f64 { return numeric(f64, data) }
+
+export fn write_i64(value: i64, out: mut []u8) -> Error!usize {
+    return format_digits.decimal_i64(mut out, 0, value) catch |why| { fail Error.NoRoom }
+}
+
+export fn write_u64(value: u64, out: mut []u8) -> Error!usize {
+    return format_digits.decimal_u64(mut out, 0, value) catch |why| { fail Error.NoRoom }
 }

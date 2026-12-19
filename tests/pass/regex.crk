@@ -85,7 +85,10 @@ test "byte classes ranges and escapes" {
 
 test "unsupported syntax and malformed expressions are rejected" {
     assert(rejected("(ab)", regex.Error.Unsupported))
-    assert(rejected("a|b", regex.Error.Unsupported))
+    assert(rejected("a|", regex.Error.Malformed))
+    assert(rejected("|b", regex.Error.Malformed))
+    assert(rejected("a||b", regex.Error.Malformed))
+    assert(rejected("a|^$", regex.Error.Malformed))
     assert(rejected("a{2}", regex.Error.Unsupported))
     assert(rejected("\\d", regex.Error.Unsupported))
     assert(rejected("\\1", regex.Error.Unsupported))
@@ -150,4 +153,16 @@ test "maximum ambiguous prefix and anchored rejection" {
     assert(!try full("b.*", suffix))
     assert(try matches("b.*", input))
     assert_equal(live_allocations(), 0)
+}
+
+test "alternatives have independent anchors and no cross-branch transitions" {
+    assert(try matches("^ab|cd$", "abx"))
+    assert(try matches("^ab|cd$", "xcd"))
+    assert(!try matches("^ab|cd$", "xabcdx"))
+    assert(!try full("ab|cd", "abcd"))
+    assert(try full("a|b*|cd", ""))
+    assert(try full("a|b*|cd", "bbb"))
+    assert(try full("a|b*|cd", "cd"))
+    assert(try full("[|]|a", "|"))
+    assert(try full("a\\|b|c", "a|b"))
 }

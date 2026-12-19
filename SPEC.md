@@ -3301,6 +3301,14 @@ float carry no float tables. Cases: `tests/pass/parse.crk`, `tests/test_parse.py
   returns false. The callback has type `ref fn([]u8, Value) -> bool`.
   Keys are borrowed quoted strings for objects and empty slices for arrays.
   Duplicate keys are visited individually. Scalars fail with `InvalidSyntax`.
+- `read_i64(data)`, `read_u64(data)` and `read_f64(data)` validate a complete
+  JSON number and convert it with the corresponding `core:parse` conversion.
+  Integer reads reject fractions and exponents with `InvalidSyntax`. Negative
+  zero converts to zero for both integer types. Values outside the target
+  range fail with `OutOfRange`. Syntax validation alone imposes no such limit.
+- `write_i64(value, mut out)` and `write_u64(value, mut out)` write decimal
+  digits with a leading minus for negative values and return the byte count.
+  A short buffer fails with `NoRoom` without modifying any bytes.
 - `decode_string(data, mut out)` validates one JSON string and returns the
   count of decoded UTF-8 bytes written. Escaped surrogate pairs combine into
   a single scalar. Unpaired surrogates fail with `InvalidUtf8`, non-strings
@@ -3388,13 +3396,16 @@ representation owns its contents and has no lifetime dependency on `raw`.
 allowed, including at the end of the input. No UTF-8 validation or decoding is
 performed.
 
-The grammar is a concatenation of literals, dot (any byte except LF), byte
+The grammar allows alternatives separated by `|`. Each concatenates literals,
+dot (any byte except LF), byte
 classes (inclusive ranges and leading-`^` negation), and escaped punctuation
 or `n`, `r`, `t`. Each atom may have one of `?`, `*`, `+` as its quantifier.
-The optional outer anchors `^` and `$` require strict input boundaries.
+The optional anchors `^` and `$` require strict input boundaries for their
+own alternative. If there is a separator, each alternative must contain at
+least one consuming atom. The 64-atom limit applies across all alternatives.
 `regex.Error` is `Malformed` for invalid syntax, `Unsupported` for unsupported
 constructs, and `TooLarge` above 1024 pattern bytes or 64 consuming atoms.
-Grouping, alternation, counted repetition, shorthand classes and captures are
+Grouping, counted repetition, shorthand classes and captures are
 outside this slice.
 
 For `m` atoms and `n` input bytes, matching visits at most `m` states per input
