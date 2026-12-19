@@ -1,0 +1,136 @@
+module applications.file_pipeline.main
+
+import "core:fs"
+import "core:host" as core_host
+import "core:io"
+
+const BLOCK: usize = 8192
+
+error Failure {
+    include core_host.Error,
+    include fs.Error,
+    include task.Error,
+    Usage = "usage: file_pipeline FILE",
+}
+
+type Counts {
+    bytes: u64,
+    lines: u64,
+    words: u64,
+    longest: u64,
+    prefix: u64,
+    suffix: u64,
+}
+
+fn empty() -> Counts {
+    return Counts { bytes: 0, lines: 0, words: 0, longest: 0, prefix: 0, suffix: 0 }
+}
+
+fn scan(data: []u8) -> Counts {
+    mut result = empty()
+    result.bytes = data.len as u64
+    mut leading = true
+    for byte in data {
+        if byte == 10 { result.lines += 1 }
+        if byte == 32 or (byte >= 9 and byte <= 13) {
+            leading = false
+            result.suffix = 0
+        } else {
+            if leading { result.prefix += 1 }
+            if result.suffix == 0 { result.words += 1 }
+            result.suffix += 1
+            if result.suffix > result.longest { result.longest = result.suffix }
+        }
+    }
+    return result
+}
+
+// The left suffix and right prefix form one word if both are nonempty.
+// An entire block can lie in the middle of a word.
+fn combine(left: Counts, right: Counts) -> Counts {
+    mut result = left
+    result.bytes += right.bytes
+    result.lines += right.lines
+    result.words += right.words
+    if left.suffix > 0 and right.prefix > 0 { result.words -= 1 }
+    let across = left.suffix + right.prefix
+    if right.longest > result.longest { result.longest = right.longest }
+    if across > result.longest { result.longest = across }
+    if left.prefix == left.bytes { result.prefix += right.prefix }
+    result.suffix = right.suffix
+    if right.suffix == right.bytes { result.suffix += left.suffix }
+    return result
+}
+
+fn pair(executor: task.Executor, first: []u8, second: []u8) -> task.Error!Counts {
+    mut result = empty()
+    try task_scope tasks = task.scope(executor, task.Policy.join_all) {
+        let a = try spawn tasks, scan(first)
+        let b = try spawn tasks, scan(second)
+        let left = try task.join(move a)
+        let right = try task.join(move b)
+        result = combine(left, right)
+    }
+    return result
+}
+
+fn process(executor: task.Executor, file: mut core_host.FileAccess) -> Failure!Counts {
+    mut space = system_allocator()
+    mut first = try buffer(u8, mut space, BLOCK)
+    mut second = try buffer(u8, mut space, BLOCK)
+    mut result = empty()
+    while true {
+        let n = try fs.read_up_to(mut file, mut first[0..BLOCK])
+        if n == 0 { break }
+        if n < BLOCK { return combine(result, scan(first[0..n])) }
+        let m = try fs.read_up_to(mut file, mut second[0..BLOCK])
+        if m == 0 { return combine(result, scan(first[0..n])) }
+        let batch = try pair(executor, first[0..n], second[0..m])
+        result = combine(result, batch)
+        if m < BLOCK { break }
+    }
+    return result
+}
+
+fn run(host: ref core_host.Host) -> Failure!Counts {
+    mut space = system_allocator()
+    let args = try os.args(host, mut space)
+    if args.len < 2 { fail Failure.Usage }
+    let path = args[0..args.len - 1]
+    for byte in path { if byte == 0 { fail Failure.Usage } }
+    mut file = try fs.open_path(host.anywhere, path)
+    defer fs.discard(move file)
+    return process(task.parallel(host), mut file)
+}
+
+fn main(host: core_host.Host) -> io.Error!i32 {
+    let result = run(host) catch |why| {
+        try io.write_stream(host.stderr, view(error_message(why)))
+        try io.write_stream(host.stderr, "\n")
+        return 1
+    }
+    print("bytes", result.bytes, "lines", result.lines, "words", result.words, "longest", result.longest)
+    return 0
+}
+
+test "a word can span several blocks" {
+    let batch = try pair(task.sequential(), "a bc", "def")
+    let result = combine(batch, scan("g\rh\n"))
+    assert_equal(result.bytes, 11)
+    assert_equal(result.lines, 1)
+    assert_equal(result.words, 3)
+    assert_equal(result.longest, 6)
+}
+
+test "every split preserves empty fragments and binary words" {
+    let data = [12]u8 { 0, 255, 9, 10, 11, 12, 13, 32, 97, 98, 99, 100 }
+    for i in 0..data.len + 1 {
+        let result = combine(scan(data[0..i]), scan(data[i..data.len]))
+        assert_equal(result.bytes, 12)
+        assert_equal(result.lines, 1)
+        assert_equal(result.words, 2)
+        assert_equal(result.longest, 4)
+        assert_equal(result.prefix, 2)
+        assert_equal(result.suffix, 4)
+    }
+}
