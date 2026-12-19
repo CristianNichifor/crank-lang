@@ -174,6 +174,18 @@ try {
     for (const status of [0, 1, -1, -2, -5]) {
         assert.equal(tryFileLock(fd, held => held === fd ? status : 17), status);
     }
+    for (const expected of [0, 1, -5]) {
+        let attempts = 0;
+        const result = tryFileLock(fd, held => {
+            assert.equal(held, fd);
+            if (++attempts <= 2) throw {code: 'EINTR'};
+            if (expected === 1) throw {code: 'EAGAIN'};
+            if (expected === -5) throw {code: 'EACCES'};
+            return 0;
+        });
+        assert.equal(result, expected);
+        assert.equal(attempts, 3);
+    }
     for (const invalid of [false, 17, '0', undefined]) {
         assert.equal(tryFileLock(fd, () => invalid), -1);
     }

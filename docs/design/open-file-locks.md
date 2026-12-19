@@ -46,7 +46,10 @@ Providers without this operation, including Windows in this prototype, return
 `Unavailable` for a nonnegative descriptor. A negative descriptor is always
 invalid. Neither adapter fabricates success. The private [Node adapter](../../runtime/js/wasm-node-locks.mjs)
 requires an explicit synchronous callback operating on the held descriptor.
-A missing provider returns `Unavailable`. Tests use a native helper inheriting
+The adapter retries interrupted descriptor checks and lock callbacks on the
+same handle. A provider must report `EINTR` only when the operation can be
+retried. Contention returns immediately. A missing provider returns
+`Unavailable`. Tests use a native helper inheriting
 the same open description, then verify contention and final-close release.
 This subprocess is a test provider only. No Wasm or WASI import is installed.
 
