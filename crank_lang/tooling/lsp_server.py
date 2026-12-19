@@ -478,6 +478,14 @@ class Analysis:
         self.index = index            # SymbolIndex
         self.grouped = grouped        # resolved path -> [checker diagnostics]
 
+        self._line_indexes = {}       # built on demand for this analysis's source texts
+
+    def line_index(self, path):
+        lines = self._line_indexes.get(path)
+        if lines is None and path in self.sources:
+            lines = self._line_indexes[path] = LineIndex(self.sources[path])
+        return lines
+
 
 class Server:
     def __init__(self, output):
@@ -579,8 +587,8 @@ class Server:
         return self.analyses.get(path) or self.analyse(path)
 
     def lines_of(self, analysis, path):
-        source = analysis.sources.get(path)
-        return LineIndex(self.text_of(path) if source is None else source)
+        lines = analysis.line_index(path)
+        return LineIndex(self.text_of(path)) if lines is None else lines
 
     def _diagnostic(self, lines, diagnostic):
         token = diagnostic.token
