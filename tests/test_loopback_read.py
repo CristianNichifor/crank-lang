@@ -29,6 +29,91 @@ class LoopbackReadTests(unittest.TestCase):
                     if connection._socket.fileno() != -1:
                         self.assertEqual(connection._socket.gettimeout(), probe._TIMEOUT)
 
+    def test_exact_read_joins_fragments_and_final_byte_wins_cancel(self):
+        with self.pair() as (client, peer):
+            reader = client.cancellable_reader(monotonic_ns() + 2_000_000_000)
+            buf = bytearray(b'???')
+            for byte in (b'a', b'\0', b'\xff', b'x'):
+                self.assertEqual(peer.write(byte), 1)
+            recv = socket.socket.recv_into
+
+            def one_byte(stream, out):
+                count = recv(stream, out, 1)
+                if len(out) == 1:
+                    reader.cancel()
+                return count
+
+            with patch.object(socket.socket, 'recv_into', one_byte):
+                self.assertEqual(reader.read_exact_into(buf), 3)
+            self.assertEqual(buf, b'a\0\xff')
+            with self.assertRaises(CancelledError) as stopped:
+                reader.read_exact_into(buf)
+            self.assertEqual(stopped.exception.bytes_read, 0)
+            self.assertEqual(client.read_into(buf), 1)
+            self.assertEqual(buf, b'x\0\xff')
+
+    def test_exact_read_reports_prefix_on_eof_and_releases_buffer(self):
+        with self.pair() as (client, peer):
+            reader = peer.cancellable_reader()
+            for invalid in (bytearray(), bytearray(probe._LIMIT + 1), b'x'):
+                with self.assertRaises(ValueError):
+                    reader.read_exact_into(invalid)
+            client.write(b'a')
+            client.close()
+            buf = bytearray(b'??')
+            with self.assertRaises(EOFError) as eof:
+                reader.read_exact_into(buf)
+            self.assertEqual(eof.exception.bytes_read, 1)
+            self.assertEqual(buf, b'a?')
+            buf.extend(b'b')
+            self.assertEqual(reader.read_into(buf), 0)
+
+    def test_exact_read_cancel_preserves_prefix_and_queued_suffix(self):
+        with self.pair() as (client, peer):
+            reader = peer.cancellable_reader()
+            buf = bytearray(b'??')
+            client.write(b'a')
+            client.write(b'b')
+            recv = socket.socket.recv_into
+
+            def first(stream, out):
+                count = recv(stream, out, 1)
+                reader.cancel()
+                return count
+
+            with patch.object(socket.socket, 'recv_into', first), self.assertRaises(CancelledError) as stopped:
+                reader.read_exact_into(buf)
+            self.assertEqual(stopped.exception.bytes_read, 1)
+            self.assertEqual(buf, b'a?')
+            self.assertEqual(peer.read_into(buf), 1)
+            self.assertEqual(buf, b'b?')
+
+    def test_exact_read_keeps_both_deadlines_across_fragments(self):
+        for deadline, expected in ((2_000_000_000, probe._DeadlineExceeded), (None, TimeoutError)):
+            with self.subTest(deadline=deadline), self.pair() as (client, peer):
+                reader = client.cancellable_reader(deadline)
+                buf = bytearray(b'??')
+                peer.write(b'x')
+                # Advance a running monotonic clock by the whole budget after
+                # receiving the first byte, even on a fast loopback connection.
+                start = monotonic_ns()
+                offset = 0
+                recv = socket.socket.recv_into
+
+                def first(stream, out):
+                    nonlocal offset
+                    count = recv(stream, out, 1)
+                    offset = deadline or int(probe._TIMEOUT * 1_000_000_000)
+                    return count
+
+                with (patch.object(probe, 'monotonic_ns', lambda: monotonic_ns() - start + offset),
+                      patch.object(socket.socket, 'recv_into', first),
+                      self.assertRaises(expected) as timeout):
+                    reader.read_exact_into(buf)
+                self.assertIs(type(timeout.exception), expected)
+                self.assertEqual(timeout.exception.bytes_read, 1)
+                self.assertEqual(buf, b'x?')
+
     def test_writer_checks_bounds_and_deadline_before_sending(self):
         with self.pair() as (client, peer):
             writer = client.cancellable_writer(0)

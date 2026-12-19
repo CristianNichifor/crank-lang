@@ -173,11 +173,14 @@ class _CancellableTransfer:
                         continue
                     self._remaining(timeout_ns)
                     try:
-                        # A completed transfer wins a racing cancellation.
-                        return operation(*args)
+                        result = operation(*args)
                     except BlockingIOError:
                         # Readiness can go stale. Keep both absolute time limits.
                         continue
+                    # A completed transfer wins a racing cancellation. An exact
+                    # read returns None between fragments, keeping both budgets.
+                    if result is not None:
+                        return result
             finally:
                 stream.settimeout(timeout)
 
@@ -187,6 +190,33 @@ class _CancellableReader(_CancellableTransfer):
         with self._owner._exclusive():
             stream = self._owner._read_socket(buffer)
             return self._transfer(stream, selectors.EVENT_READ, stream.recv_into, buffer)
+
+    def read_exact_into(self, buffer):
+        """Fill one bounded buffer, preserving the received prefix on failure.
+
+        EOFError, CancelledError and socket errors (including timeouts) carry
+        bytes_read so callers know how far the stream has advanced.
+        """
+        with self._owner._exclusive():
+            stream = self._owner._read_socket(buffer)
+            received = 0
+            with memoryview(buffer) as data:
+                def fragment():
+                    nonlocal received
+                    with data[received:] as rest:
+                        count = stream.recv_into(rest)
+                    if count == 0:
+                        raise EOFError("peer closed before buffer was filled")
+                    received += count
+                    if received == len(data):
+                        return received
+                    return None
+
+                try:
+                    return self._transfer(stream, selectors.EVENT_READ, fragment)
+                except (EOFError, CancelledError, OSError) as error:
+                    error.bytes_read = received
+                    raise
 
 
 class _CancellableWriter(_CancellableTransfer):
