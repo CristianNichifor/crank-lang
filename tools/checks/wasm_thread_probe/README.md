@@ -201,6 +201,27 @@ per participant. After each group of five calls, the browser reported zero
 live workers. These checks cover one browser on a local machine. They do
 not establish latency, cross-browser support or production pool safety.
 
+## Legacy WASI worker
+
+Supply a local CLI with the preview 1 threads host. The default probe keeps
+its Node-only dependency. The optional run fails if the host refuses the flag
+or the guest traps.
+
+```sh
+python3 tools/checks/wasm_thread_probe/run.py --wasmtime /path/to/wasmtime
+```
+
+The [guest](wasi.c) imports `wasi.thread-spawn` and exports
+`wasi_thread_start`. It submits one shared slot and checks the returned
+thread ID against the worker's ID, the argument address, separate live
+stack slots, 1,000 operations on each side and a sum of 1,001,000.
+A caller-only replay fails these checks. Each invocation uses fresh memory.
+
+On 2026-12-19 the guest passed 50 consecutive invocations with Wasmtime
+36.0.6 on Linux x86-64. The 51.0.0 CLI rejected `-S threads=y`. Keep the
+project's pinned component runtime unchanged. This check covers a legacy
+host and one submission without a production allocator or pool.
+
 ## Remaining W1–W3 work
 
 - Specify the production entry selector, import return semantics, and stack
@@ -216,9 +237,8 @@ not establish latency, cross-browser support or production pool safety.
   allocator locking and per-instance reentry protection. Verify all four
   backends and unchanged non-threaded production artifacts. Run allocator
   stress and actual platform tests in CI.
-- Verify the design's separate `wasi.thread-spawn`/`wasi_thread_start`
-  contract with a compatible Wasmtime. The worker probe exercises the `env` spelling
-  under Node and Chromium.
+- Decide which hosts can support production worker startup given the
+  legacy WASI interface's limited availability.
 - W2 still needs browser verification in hosted CI and validation on other engines.
 - W3 still needs Direct Wasm shared-memory imports, atomic instructions,
   stack handling and a synchronized allocator. The probe compiles C with
