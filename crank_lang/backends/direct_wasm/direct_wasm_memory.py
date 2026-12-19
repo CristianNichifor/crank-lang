@@ -10,6 +10,7 @@ guards against synchronous reentry into the same instance.
 """
 from crank_lang.frontend.frontend import Ty, VOID, BOOL, INT_CHECKED_INTRINSICS, error_messages
 from crank_lang.frontend.error_handlers import failure_code
+from crank_lang.frontend.range_loops import continues_loop
 from crank_lang.semantics.liveness import expression_children
 from crank_lang.ir.bounds_facts import (bound_facts, remaining_alias, sure_indexes, refuted_indexes, may_write,
                           may_write_index, view_index_proven, minimum_view_length, array_index_proven, exact_step,
@@ -3329,19 +3330,38 @@ class MemoryEmitter(FunctionEmitter):
             source_code = self.expr(source) if ty.name == "slice" else self.place(source) if in_place else self.expr(source)
             code, base = self.reuse(source_code, ty)
             part, length = self.capture(self.length(local_get(base), ty), Ty("usize")); code += part
+            index = self.local(Ty("usize"))
+            code += const(0, "i64") + local_set(index)
+            code += OP["block"] + BLOCK_VOID + OP["loop"] + BLOCK_VOID
+            code += local_get(index) + local_get(length) + OP["i64.ge_u"] + OP["br_if"] + uleb(1)
+            address = self.element(local_get(base), ty, local_get(index))
+            step = local_get(index) + const(1, "i64") + OP["i64.add"] + local_set(index) + OP["br"] + uleb(0)
         else:
-            code, length = b"", fields[1]
-        index = self.local(Ty("usize"))
-        code += const(0, "i64") + local_set(index)
-        # Continue targets a block around the body, then executes the increment.
-        code += OP["block"] + BLOCK_VOID + OP["loop"] + BLOCK_VOID
-        self.labels.extend([("break", n.attrs.get("label")), None])
-        code += local_get(index) + local_get(length) + OP["i64.ge_u"] + OP["br_if"] + uleb(1)
-        code += OP["block"] + BLOCK_VOID
-        self.labels.append(("continue", n.attrs.get("label")))
+            # A cached slice has fixed data and length. Even empty records
+            # and zero-length arrays have positive physical size. At round i
+            # the cursor is data + i * stride. The entire slice fits in wasm32
+            # memory, but the one-past address may be 2**32. Keep it and the
+            # cursor in i64 and narrow only for an actual element access.
+            data, length = fields
+            stride = self.layout(ty.elem).size
+            cursor, end = self.local(Ty("usize")), self.local(Ty("usize"))
+            code = OP["block"] + BLOCK_VOID + local_get(length) + OP["i64.eqz"] + OP["br_if"] + uleb(0)
+            code += local_get(data) + OP["i64.extend_i32_u"] + local_tee(cursor) + local_get(length)
+            if stride != 1:
+                code += const(stride, "i64") + OP["i64.mul"]
+            code += OP["i64.add"] + local_set(end) + OP["loop"] + BLOCK_VOID
+            address = local_get(cursor) + OP["i32.wrap_i64"]
+            step = (local_get(cursor) + const(stride, "i64") + OP["i64.add"] + local_tee(cursor)
+                    + local_get(end) + OP["i64.ne"] + OP["br_if"] + uleb(0))
+
+        label = n.attrs.get("label")
+        self.labels.extend([("break", label), None])
+        # Only a continue needs a target before the step.
+        latched = continues_loop(n.attrs["body"], label)
+        if latched:
+            code += OP["block"] + BLOCK_VOID
+            self.labels.append(("continue", label))
         previous = self.env.copy()
-        address = (self.element(local_get(base), ty, local_get(index)) if fields is None
-                   else self.cached_element(fields, ty, local_get(index)))
         if by_address:
             part, pointer = self.capture(address, Ty("u32")); code += part
             self.env[n.value] = local_get(pointer)
@@ -3355,11 +3375,11 @@ class MemoryEmitter(FunctionEmitter):
             self.env[n.value] = slot
         code += self.block(n.attrs["body"])
         self.env = previous
-        self.labels.pop()
-        code += OP["end"] + local_get(index) + const(1, "i64") + OP["i64.add"] + local_set(index)
-        code += OP["br"] + uleb(0) + OP["end"] + OP["end"]
+        if latched:
+            self.labels.pop()
+            code += OP["end"]
         self.labels.pop(); self.labels.pop()
-        return code
+        return code + step + OP["end"] + OP["end"]
 
 
 def bytes_equality_code():

@@ -217,6 +217,48 @@ class StackOperandTests(unittest.TestCase):
         }
         ''', [('propagate', []), ('complete', []), ('result_before_cleanup', [])], [1970, 1827152, 2403])
 
+    def test_slice_cursor_visits_every_empty_record_and_zero_length_array(self):
+        self.agree('''
+        type Empty {}
+        fn count(records: []Empty, arrays: [][0]Empty) -> i32 {
+            mut visits = 0
+            for record in records { visits += 1 }
+            for array in arrays { visits += 10 }
+            return visits
+        }
+        export extern "C" fn probe() -> i32 {
+            let records = [3]Empty {repeat Empty {}}
+            let arrays = [2][0]Empty {repeat [0]Empty {}}
+            return count(records, arrays)
+        }
+        ''', [('probe', [])], [23])
+
+    def test_slice_cursor_steps_after_cleanup_and_labelled_continue(self):
+        self.agree('''
+        type Entry { tag: u8, value: i32 }
+        fn walk_entries(rows: []Entry, skip: []u8) -> i32 {
+            mut log = 0
+            outer: for row in rows {
+                defer mark(mut log, row.value + 4)
+                for byte in skip {
+                    if byte == row.tag { continue outer }
+                    if row.tag == 4 { break outer }
+                }
+                mark(mut log, row.value)
+            }
+            return log
+        }
+        export extern "C" fn probe(n: usize) -> i32 {
+            let rows = [6]Entry {
+                Entry {tag: 0, value: 9}, Entry {tag: 1, value: 1},
+                Entry {tag: 2, value: 2}, Entry {tag: 3, value: 3},
+                Entry {tag: 4, value: 4}, Entry {tag: 5, value: 5}
+            }
+            let skip = [2]u8 {8, 2}
+            return walk_entries(rows[1..n], skip)
+        }
+        ''', [('probe', [str(n)]) for n in (1, 2, 4, 6, 7)], [0, 15, 15637, 156378, None])
+
     def test_owners_passed_through_stacked_operands(self):
         self.agree('''
         fn sum(bytes: []u8) -> i32 {
@@ -261,6 +303,23 @@ class StackOperandShapeTests(unittest.TestCase):
 
     def writes(self, instructions):
         return [immediate for op, immediate, _ in instructions if op in (LOCAL_SET, LOCAL_TEE)]
+
+    def test_slice_stride_is_scaled_once_before_the_loop(self):
+        _, instructions = self.bodies('''
+        export extern "C" fn fold(data: []u32) -> u32 {
+            mut bits: u32 = 0
+            for value in data { bits = bits | value }
+            return bits
+        }
+        ''')['fold']
+        ops = [raw[:1] for _, _, raw in instructions]
+        loop = ops.index(OP["loop"])
+        self.assertIn(OP["i64.mul"], ops[:loop])
+        self.assertIn(OP["br_if"], ops[:loop])  # empty slice
+        self.assertNotIn(OP["i32.mul"], ops[loop:])
+        self.assertNotIn(OP["i64.mul"], ops[loop:])
+        self.assertNotIn(OP["block"], ops[loop:])  # no continue target
+        self.assertIn(OP["i64.ne"], ops[loop:])
 
     def test_literal_overflow_checks_need_no_division(self):
         bodies = self.bodies('''
