@@ -1,0 +1,32 @@
+import "core:fs"
+import "core:host"
+import "core:io"
+
+fn expect_error(outcome: io.CopyError!u64, expected: io.CopyError) {
+    let count = outcome catch |why| {
+        assert(why == expected)
+        return
+    }
+    assert(false)
+}
+
+fn copy(system: ref host.Host) -> io.CopyError!void {
+    mut file = try fs.open_path(system.anywhere, "held")
+    defer fs.discard(move file)
+    mut block = [5]u8 { repeat '!' }
+    let before = live_allocations()
+    expect_error(io.copy_file_to_stream(mut file, system.stdin, mut block, 8), io.CopyError.NoOutputRight)
+    expect_error(io.copy_file_to_stream(mut file, system.stdout, mut block[0..0], 1), io.CopyError.EmptyScratch)
+    assert_equal(try io.copy_file_to_stream(mut file, system.stdout, mut block[0..0], 0), 0)
+    assert(block == "!!!!!")
+    assert_equal(try io.copy_file_to_stream(mut file, system.stdout, mut block[1..4], 5), 5)
+    assert_equal(try io.copy_file_to_stream(mut file, system.stderr, mut block[1..4], 18446744073709551615), 3)
+    assert_equal(try io.copy_file_to_stream(mut file, system.stdout, mut block[1..4], 1), 0)
+    assert_equal(block[0], '!')
+    assert_equal(block[4], '!')
+    assert_equal(live_allocations(), before)
+}
+
+fn main(system: host.Host) {
+    copy(system) catch |why| { print(error_name(why)) }
+}
