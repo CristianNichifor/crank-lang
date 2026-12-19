@@ -287,6 +287,14 @@ def _slice(element, value, mutable):
 '''
 
 
+_PY_LAYOUT_CHECK = '''
+def _check_layout(item, actual, expected):
+    if actual != expected:
+        from builtins import ImportError
+        raise ImportError(f"{item} is {actual}, expected {expected}")
+'''
+
+
 _PY_SLICE_CHECK = '''
 
 def _check_slices(*slices):
@@ -323,6 +331,8 @@ def python_binding(surface):
         slices = [p for p in function.params if p.type.name == "slice"]
         return len(slices) > 1 and any(p.mutable for p in slices)
 
+    layouts = any(not record.opaque and record.size is not None for record in surface.records)
+    if layouts: own.add("_check_layout")
     checked = {f.symbol for f in surface.functions if needs_slice_check(f)}
     if checked: own.add("_check_slices")
     taken = {}
@@ -356,6 +366,7 @@ def python_binding(surface):
         if ty.name in classes: return classes[ty.name]
         raise ValueError(f"{ty} has no ctypes spelling")
     lines = [_PY_PRELUDE.format(library=surface.library)]
+    if layouts: lines.append(_PY_LAYOUT_CHECK)
     if checked: lines.append(_PY_SLICE_CHECK)
     for record in records:  # every class before any field: a pointer may name a record that comes later
         lines += ["", f"class {classes[record.tag]}(ctypes.Structure):", f"    # {record.file}:{record.line}", "    pass", ""]
@@ -364,10 +375,10 @@ def python_binding(surface):
         if record.opaque or record.size is None: continue
         fields = ", ".join(f'("{field.name}", {typed(field.c_type)})' for field in record.fields)
         lines += ["", f"{name}._fields_ = [{fields}]",
-                  f"assert ctypes.sizeof({name}) == {record.size}, \"{name}: size\"",
-                  f"assert ctypes.alignment({name}) == {record.alignment}, \"{name}: alignment\"",
-                  *(f"assert getattr({name}, \"{field.name}\").offset == {offset}, \"{name}.{field.name}: offset\""
-                    for field, offset in zip(record.fields, record.offsets)), ""]
+                  f'_check_layout("{name}: size", ctypes.sizeof({name}), {record.size})',
+                  f'_check_layout("{name}: alignment", ctypes.alignment({name}), {record.alignment})',
+                  *(f'_check_layout("{name}.{field.name}: offset", getattr({name}, "{field.name}").offset, {offset})'
+                    for field, offset in zip(record.fields, record.offsets, strict=True)), ""]
     def attribute(name):
         """The class attribute of a code: one that the exception class already has gives way."""
         name = _py_name(name)

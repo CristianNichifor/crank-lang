@@ -108,6 +108,32 @@ class PythonBinding(CExportTestCase):
         self.assertEqual(self.call(BORDER, BORDER_HOST), [
             "2.0 1.0 6.0 6 12 b'\\x00\\x00\\x00' True 0", 'a mut slice needs a writable buffer, such as a bytearray'])
 
+    def test_record_layout_is_checked_even_under_optimized_python(self):
+        from crank_lang.frontend.export_surface import python_binding
+        from tests.test_export_surface import emitter
+
+        self.build(BORDER)
+        surface = emitter({'main.crk': BORDER}, 'main.crk').surface
+        point, = surface.records
+        path = str(self.out / 'module_ctypes.py')
+
+        def load(record, optimization):
+            source = python_binding(surface._replace(records=(record,)))
+            namespace = {'__file__': path}
+            exec(compile(source, path, 'exec', optimize=optimization), namespace)
+            return namespace
+
+        for optimization in (0, 1, 2):
+            module = load(point, optimization)
+            self.assertEqual(module['flip'](module['Point'](1, 2)).x, 2)
+            for record, problem in (
+                    (point._replace(size=24), 'Point: size is 16, expected 24'),
+                    (point._replace(alignment=4), 'Point: alignment is 8, expected 4'),
+                    (point._replace(offsets=(0, 4)), r'Point\.y: offset is 8, expected 4')):
+                with self.subTest(optimization=optimization, problem=problem):
+                    with self.assertRaisesRegex(ImportError, problem):
+                        load(record, optimization)
+
     def test_typed_slice_buffers_and_hidden_length_names(self):
         library = """error Bad { Empty }
 export extern "C" fn write_first(data: mut []i32, data_len: i32, ctypes: i32) -> Bad!i32 {

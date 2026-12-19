@@ -36,14 +36,17 @@ where the tool is installed.
 - **`module_ctypes.py` is the same interface for Python**, written beside `module.so` by a native build
   of a library with exports; `--emit c` does not write it, since it has no library to load. It needs only
   the standard library: put its folder on `sys.path` and `import module_ctypes`.
-  - A record is a `ctypes.Structure`; its size, alignment and field offsets are asserted at import.
+  - A record is a `ctypes.Structure`. The binding checks its size, alignment and field offsets
+    at import, including under `python -O` and `python -OO`. A mismatch raises `ImportError`
+    with the actual and expected values.
     A pointer field is a `ctypes.POINTER` of its type and a C function field a `ctypes.CFUNCTYPE`.
   - A slice takes `bytes`, a `bytearray`, a `memoryview`, a ctypes array or a sequence of values. A
     `mut` slice is written in place, so it needs a writable, C-contiguous buffer.
     Read-only or strided buffers raise `TypeError`. The start of a nonempty buffer
     passed directly to C must be aligned for the element type or the binding raises
     `ValueError`. For example, a one-byte offset into a bytearray can misalign an
-    `i32` slice.
+    `i32` slice. The binding also raises `ValueError` before the call if two nonempty byte ranges
+    passed to C overlap and at least one belongs to a `mut` slice.
   - An export that can fail returns its value or raises the class of its error enum, a subclass of
     `CrankError` with `code`, `name` and the message as its text.
   - `on_trap(hook)` gives the report of a failed check to `hook` as text before the process ends;

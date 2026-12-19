@@ -45,17 +45,23 @@ def _slice(element, value, mutable):
     return ((element * len(values))(*values) if values else None), len(values)
 
 
+def _check_layout(item, actual, expected):
+    if actual != expected:
+        from builtins import ImportError
+        raise ImportError(f"{item} is {actual}, expected {expected}")
+
+
 class Span(ctypes.Structure):
     # lib.crk:3
     pass
 
 
 Span._fields_ = [("count", ctypes.c_size_t), ("first", ctypes.c_uint8), ("half", ctypes.c_float)]
-assert ctypes.sizeof(Span) == 16, "Span: size"
-assert ctypes.alignment(Span) == 8, "Span: alignment"
-assert getattr(Span, "count").offset == 0, "Span.count: offset"
-assert getattr(Span, "first").offset == 8, "Span.first: offset"
-assert getattr(Span, "half").offset == 12, "Span.half: offset"
+_check_layout("Span: size", ctypes.sizeof(Span), 16)
+_check_layout("Span: alignment", ctypes.alignment(Span), 8)
+_check_layout("Span.count: offset", getattr(Span, "count").offset, 0)
+_check_layout("Span.first: offset", getattr(Span, "first").offset, 8)
+_check_layout("Span.half: offset", getattr(Span, "half").offset, 12)
 
 
 class ParseError(CrankError):
