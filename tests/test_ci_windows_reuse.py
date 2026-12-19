@@ -151,8 +151,16 @@ class WindowsReuseTests(unittest.TestCase):
         receipt = self.evidence['prior']['receipts'][self.unit_name]
         receipt['report'] = '<testsuite tests="1" failures="0" errors="0"/>'
         self.verdict(False, 'JUnit report')
-        receipt['report'] = '<testsuite tests="1" failures="0" errors="0"><testcase><skipped/></testcase></testsuite>'
+        receipt['report'] = '<testsuite tests="1" failures="0" errors="0" skipped="1"><testcase><skipped/></testcase></testsuite>'
         self.verdict(False, 'no successful unit test')
+
+    def test_unreconciled_junit_counts_require_fresh_tests(self):
+        receipt = self.evidence['prior']['receipts'][self.unit_name]
+        report = receipt['report']
+        receipt['report'] = report.replace('tests="1"', 'tests="2854"')
+        self.verdict(False, 'declares 2854 tests but lists 1 cases')
+        receipt['report'] = report.replace('tests="1"', 'tests="1" skipped="1"')
+        self.verdict(False, 'skip count differs')
 
     def test_corpus_missing_result(self):
         receipt = self.evidence['prior']['receipts']['corpus (windows-latest)']

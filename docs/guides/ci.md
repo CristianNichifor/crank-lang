@@ -216,7 +216,10 @@ It requires exactly `fingerprint.json` and either `junit.xml` or `corpus.log`.
 The caller still has to authenticate metadata and establish which job produced
 the artifact. Neither an artifact name nor a digest establishes that alone. The existing
 Windows workflow does not emit these fingerprints, so historical reports alone
-cannot establish eligibility. A future step must run the collector in the
+cannot establish eligibility. Some Windows pytest reports also count more
+tests than they list as individual cases. Until the runner supplies evidence
+reconciling those totals, the verifier requires fresh tests even for successful
+jobs. A future step must run the collector in the
 actual jobs, verify its provenance against GitHub and compare shadow results
 against fresh execution before any job-skipping decision. The diagnostic has
 no API collector and requires no workflow permission changes.
