@@ -102,6 +102,42 @@ cancelled state cannot by itself authorize memory reuse or replay. The
 partial-effect tests use controlled barriers rather than assuming a worker
 will start at a particular time.
 
+## Try a local Crank program
+
+The optional [program runner](program.py) accepts a trusted local entry
+file. From the repository root, substitute your program for the example
+path in the first command. The second runs the acceptance and refusal tests.
+
+```sh
+python3 tools/checks/wasm_thread_probe/program.py tools/checks/wasm_thread_probe/spawn_pair.crk
+python3 tools/checks/wasm_thread_probe/test_program.py
+```
+
+The runner compiles the program in a temporary directory, then executes
+three independent runs with fresh memory. It compares ordinary scalar Wasm,
+a shared module with every worker start refused, and the same shared module
+with a real Node worker. A successful comparison prints JSON containing
+the three i32 results, the number of submitted groups and the worker thread
+ID. The command returns zero for agreement even when the program's own
+result is nonzero. A refusal, trap, timeout or mismatch fails the command.
+The runtime checks that at least one group ran, both shared paths submitted
+the same number of groups and every accepted submission returned an
+ordered completion report from the peer.
+
+The supported subset has `main(host: Host) -> i32`, a reachable
+`task.parallel(host)` and one group site with two adjacent spawns eligible
+for the compiler's pool. That site may execute repeatedly. Use direct,
+nonrecursive functions on integers, booleans, fixed arrays and slices.
+The runner checks the lowered call graph and task report. It rejects
+host effects beyond thread selection, foreign code, user exports,
+unsupported instructions and types, and programs whose generated C
+does not contain exactly two task thunks and one group site. Clang must
+report static stack use totaling at most 16 KiB per build. The host checks
+that static storage and the caller stack fit below the join word.
+
+This is a local compiler experiment for trusted inputs. It does not sandbox
+source code, provide a general task scheduler or change `crank run`.
+
 ## Compiled Crank work
 
 The runner uses the freestanding C backend to emit [contribution.crk](contribution.crk)
