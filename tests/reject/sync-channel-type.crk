@@ -1,0 +1,10 @@
+// expect: E361
+import "core:sync"
+
+fn main() -> sync.Error!void {
+    mut heap = system_allocator()
+    let ch = try sync.channel_of(i16, 3, mut heap)
+    let tx = try sync.sender(ch)
+    let wrong: i32 = 12
+    try sync.send(tx, wrong)
+}

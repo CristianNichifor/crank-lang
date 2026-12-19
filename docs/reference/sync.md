@@ -1,6 +1,6 @@
 # Bounded channels
 
-`core:sync` provides a FIFO for `u64` messages with one sender and one
+`core:sync` provides a typed FIFO with one sender and one
 receiver. Operations return immediately with a value, success or a typed
 `sync.Error`. They never wait for another task. The same calls work in
 ordinary sequential code, in a sequential task scope and on a native pool.
@@ -23,17 +23,46 @@ test "last message survives the sender" {
 }
 ```
 
+## Choosing the message type
+
+Use `sync.channel_of(T, capacity, mut allocator)` for a `sync.TypedChannel(T)`.
+The accepted message types are `bool`, `usize`, and the signed and unsigned
+8-, 16-, 32- and 64-bit integers. Each message occupies one atomic cell
+of its own width. The constructor rejects floats, records, owners and
+other unsupported types at compile time. Sending a different type requires
+an explicit conversion.
+
+```crk test
+import "core:sync"
+
+test "signed samples" {
+    mut heap = system_allocator()
+    let ch = try sync.channel_of(i16, 8, mut heap)
+    let tx: sync.TypedSender(i16) = try sync.sender(ch)
+    let rx: sync.TypedReceiver(i16) = try sync.receiver(ch)
+    try sync.send(tx, -32768)
+    assert_equal(try sync.receive(rx), -32768)
+}
+```
+
+`sync.channel(capacity, mut allocator)` is shorthand for the `u64` case.
+`sync.Channel`, `sync.Sender` and `sync.Receiver` are aliases for the
+corresponding `u64` types. All operations infer the message type from the
+channel or endpoint. See the [signed byte task example](../../tests/pass/sync-channel-typed.crk)
+for a producer and consumer using separate endpoints.
+
 ## Capacity and lifetime
 
-`sync.channel(capacity, mut allocator)` allocates the backing storage.
+The constructor allocates the backing storage.
 Zero capacity and overflow of the slot count fail with `InvalidCapacity`.
-An allocation failure returns `OutOfMemory`. The buffer holds four control
-words, one spare slot and one slot per message, each an atomic `u64`.
+An allocation failure returns `OutOfMemory`. The channel stores four atomic
+`u64` control words inline. Its buffer holds one spare slot and one slot
+per message, each an atomic cell of the selected type.
 Operations after construction do not grow the buffer or allocate.
 
 Call `sync.sender(ch)` and `sync.receiver(ch)` in either order. The channel
 grants each end once. Further requests fail with `AlreadyTaken`, including
-after closure. The `Sender` and `Receiver` are distinct owners. Each borrows
+after closure. The two endpoints are distinct owners. Each borrows
 the backing storage for its lifetime, so the compiler rejects copying an
 end or releasing storage under a live end.
 

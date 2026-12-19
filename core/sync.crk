@@ -14,17 +14,27 @@ pub error Error {
     Closed = "channel closed",
 }
 
-// The caller owns the backing allocation. Each end pins it until that
-// end's Cleanup runs. Only atomic operations access cells after publication.
-pub type Channel {
-    private storage: Buffer(atomic.AtomicCell(u64))
+// Each endpoint owns its lease, pinning the channel's inline control
+// cells until Cleanup runs. Only atomic operations touch published cells.
+pub type TypedChannel(comptime T: Type) {
+    private control: [4]atomic.AtomicCell(u64),
+    private slots: Buffer(atomic.AtomicCell(T))
 }
-pub type Sender {
-    private cells: []atomic.AtomicCell(u64)
+type SendLease { cells: []atomic.AtomicCell(u64) }
+type ReceiveLease { cells: []atomic.AtomicCell(u64) }
+pub type TypedSender(comptime T: Type) {
+    private lease: SendLease,
+    private slots: []atomic.AtomicCell(T)
 }
-pub type Receiver {
-    private cells: []atomic.AtomicCell(u64)
+pub type TypedReceiver(comptime T: Type) {
+    private lease: ReceiveLease,
+    private slots: []atomic.AtomicCell(T)
 }
+
+// Keep the original u64 surface, with one implementation for all widths.
+pub type Channel = TypedChannel(u64)
+pub type Sender = TypedSender(u64)
+pub type Receiver = TypedReceiver(u64)
 
 // Two lifecycle words (unclaimed, live, closed, busy), followed by two cursors.
 // Only the sender publishes tail and only the receiver publishes head.
@@ -33,7 +43,6 @@ const TX: usize = 0
 const RX: usize = 1
 const HEAD: usize = 2
 const TAIL: usize = 3
-const FIRST: usize = 4
 const LIVE: u64 = 1
 const CLOSED: u64 = 2
 const BUSY: u64 = 3
@@ -46,20 +55,42 @@ fn store(cells: []atomic.AtomicCell(u64), index: usize, value: u64) {
     atomic.store(cells[index], value, atomic.MemoryOrder.sequentially_consistent)
 }
 
-impl cleanup.Cleanup for Sender {
+impl cleanup.Cleanup for SendLease {
     fn cleanup(self: mut Self) { store(self.cells, TX, CLOSED) }
 }
 
-impl cleanup.Cleanup for Receiver {
+impl cleanup.Cleanup for ReceiveLease {
     fn cleanup(self: mut Self) { store(self.cells, RX, CLOSED) }
 }
 
+// A private trait fixes the payload set to the scalar types accepted by
+// atomic cells. Only this module can supply an implementation.
+trait Payload { fn empty() -> Self }
+impl Payload for bool { fn empty() -> Self { return false } }
+impl Payload for i8 { fn empty() -> Self { return 0 } }
+impl Payload for u8 { fn empty() -> Self { return 0 } }
+impl Payload for i16 { fn empty() -> Self { return 0 } }
+impl Payload for u16 { fn empty() -> Self { return 0 } }
+impl Payload for i32 { fn empty() -> Self { return 0 } }
+impl Payload for u32 { fn empty() -> Self { return 0 } }
+impl Payload for i64 { fn empty() -> Self { return 0 } }
+impl Payload for u64 { fn empty() -> Self { return 0 } }
+impl Payload for usize { fn empty() -> Self { return 0 } }
+
+export fn channel_of(comptime T: Type, capacity: usize, allocator: mut Allocator) -> Error!TypedChannel(T) where T: Payload {
+    if capacity == 0 or capacity == 18446744073709551615 { fail Error.InvalidCapacity }
+    let count = capacity + 1
+    mut slots = try buffer.reserve(atomic.AtomicCell(T), mut allocator, count)
+    let seed = Payload.empty(T)
+    for i in 0..count { try buffer.push(mut slots, atomic.cell(T, seed)) }
+    let control = [4]atomic.AtomicCell(u64) {
+        atomic.cell(u64, 0), atomic.cell(u64, 0), atomic.cell(u64, 0), atomic.cell(u64, 0)
+    }
+    return TypedChannel(T) { control: move control, slots: move slots }
+}
+
 export fn channel(capacity: usize, allocator: mut Allocator) -> Error!Channel {
-    if capacity == 0 or capacity > 18446744073709551615 - FIRST - 1 { fail Error.InvalidCapacity }
-    let count = capacity + FIRST + 1
-    mut storage = try buffer.reserve(atomic.AtomicCell(u64), mut allocator, count)
-    for i in 0..count { try buffer.push(mut storage, atomic.cell(u64, 0)) }
-    return Channel { storage: move storage }
+    return channel_of(u64, capacity, mut allocator)
 }
 
 fn claim(cells: []atomic.AtomicCell(u64), index: usize) -> Error!void {
@@ -68,20 +99,22 @@ fn claim(cells: []atomic.AtomicCell(u64), index: usize) -> Error!void {
     if !previous.swapped { fail Error.AlreadyTaken }
 }
 
-export fn sender(ch: ref Channel) -> Error!Sender {
-    let cells = view(ch.storage)
+export fn sender(comptime T: Type, ch: ref TypedChannel(T)) -> Error!TypedSender(T) {
+    let cells = view(ch.control)
+    let slots = view(ch.slots)
     try claim(cells, TX)
-    return Sender { cells }
+    return TypedSender(T) { lease: SendLease { cells }, slots }
 }
 
-export fn receiver(ch: ref Channel) -> Error!Receiver {
-    let cells = view(ch.storage)
+export fn receiver(comptime T: Type, ch: ref TypedChannel(T)) -> Error!TypedReceiver(T) {
+    let cells = view(ch.control)
+    let slots = view(ch.slots)
     try claim(cells, RX)
-    return Receiver { cells }
+    return TypedReceiver(T) { lease: ReceiveLease { cells }, slots }
 }
 
 fn next(cursor: usize, length: usize) -> usize {
-    if cursor + 1 == length - FIRST { return 0 }
+    if cursor + 1 == length { return 0 }
     return cursor + 1
 }
 
@@ -97,33 +130,33 @@ fn enter(cells: []atomic.AtomicCell(u64), index: usize, state: u64) -> Error!voi
 }
 
 // Publish the new tail only after the slot holds its message.
-export fn send(tx: ref Sender, value: u64) -> Error!void {
-    try enter(tx.cells, TX, BUSY)
-    defer store(tx.cells, TX, LIVE)
-    if load(tx.cells, RX) == CLOSED { fail Error.Closed }
-    let tail = load(tx.cells, TAIL) as usize
-    let after = next(tail, tx.cells.len)
-    if after == load(tx.cells, HEAD) as usize { fail Error.Full }
-    store(tx.cells, FIRST + tail, value)
-    store(tx.cells, TAIL, after as u64)
+export fn send(comptime T: Type, tx: ref TypedSender(T), value: T) -> Error!void {
+    try enter(tx.lease.cells, TX, BUSY)
+    defer store(tx.lease.cells, TX, LIVE)
+    if load(tx.lease.cells, RX) == CLOSED { fail Error.Closed }
+    let tail = load(tx.lease.cells, TAIL) as usize
+    let after = next(tail, tx.slots.len)
+    if after == load(tx.lease.cells, HEAD) as usize { fail Error.Full }
+    atomic.store(T, tx.slots[tail], value, atomic.MemoryOrder.sequentially_consistent)
+    store(tx.lease.cells, TAIL, after as u64)
 }
 
 // Observe closure before the published tail. A closed sender's last message
 // must still be delivered before the receiver sees Closed.
-export fn receive(rx: ref Receiver) -> Error!u64 {
-    try enter(rx.cells, RX, BUSY)
-    defer store(rx.cells, RX, LIVE)
-    let closed = load(rx.cells, TX) == CLOSED
-    let head = load(rx.cells, HEAD) as usize
-    if head == load(rx.cells, TAIL) as usize {
+export fn receive(comptime T: Type, rx: ref TypedReceiver(T)) -> Error!T {
+    try enter(rx.lease.cells, RX, BUSY)
+    defer store(rx.lease.cells, RX, LIVE)
+    let closed = load(rx.lease.cells, TX) == CLOSED
+    let head = load(rx.lease.cells, HEAD) as usize
+    if head == load(rx.lease.cells, TAIL) as usize {
         if closed { fail Error.Closed }
         fail Error.Empty
     }
-    let value = load(rx.cells, FIRST + head)
-    store(rx.cells, HEAD, next(head, rx.cells.len) as u64)
+    let value = atomic.load(T, rx.slots[head], atomic.MemoryOrder.sequentially_consistent)
+    store(rx.lease.cells, HEAD, next(head, rx.slots.len) as u64)
     return value
 }
 
 // Close early without moving a view that shares its storage with the peer.
-export fn close_sender(tx: ref Sender) -> Error!void { try enter(tx.cells, TX, CLOSED) }
-export fn close_receiver(rx: ref Receiver) -> Error!void { try enter(rx.cells, RX, CLOSED) }
+export fn close_sender(comptime T: Type, tx: ref TypedSender(T)) -> Error!void { try enter(tx.lease.cells, TX, CLOSED) }
+export fn close_receiver(comptime T: Type, rx: ref TypedReceiver(T)) -> Error!void { try enter(rx.lease.cells, RX, CLOSED) }

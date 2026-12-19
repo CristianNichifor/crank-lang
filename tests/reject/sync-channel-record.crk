@@ -1,0 +1,9 @@
+// expect: E223
+import "core:sync"
+
+type Value { n: i32 }
+
+fn main() -> sync.Error!void {
+    mut heap = system_allocator()
+    let ch = try sync.channel_of(Value, 3, mut heap)
+}
