@@ -906,7 +906,7 @@ class ModuleLoader:
             if operand.kind == "call":
                 head = operand.children[0]
                 if head.kind == "name" and mapping.get(head.value, head.value).startswith("@template_"):
-                    ty(type_operand(operand), operand, parameters)
+                    ty(type_operand(operand, parameters=parameters), operand, parameters)
         # Trait methods resolve on the receiver type in the checker.
         trait_methods = {method for trait in trait_ids for method in self.trait_table[trait]}
         # A method of a trait this module cannot see must not resolve here.
@@ -923,7 +923,7 @@ class ModuleLoader:
                 if index < len(arguments):
                     operand = arguments[index]
                     check_vector_operand(operand, parameters)
-                    ty(type_operand(operand), operand, parameters, argument=True)
+                    ty(type_operand(operand, parameters=parameters), operand, parameters, argument=True)
         certify_node = self._certify_source_node
         certify_call = self._certify_source_call
         certifying = has_calls = False

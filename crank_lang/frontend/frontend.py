@@ -672,26 +672,30 @@ def construct_units(program):
             if isinstance(value, list): pending.extend((item, False) for item in value if isinstance(item, Node))
 
 
-def type_operand(node, qualified=False):
+def type_operand(node, qualified=False, *, parameters=()):
     """Read an explicit named type operand from call-shaped syntax.
 
     The parser passes qualified=True to accept namespace.Type before module
     resolution; afterwards a namespace member is already a plain name.
+    T.Item remains a member and is a type only for a type parameter T.
+    The caller checks the associated name against the parameter's bounds.
     """
     if "simd_type_operand" in node.attrs:
         return node.attrs["simd_type_operand"]
     if node.kind == "name":
         return Ty(node.value)
-    if qualified and qualified_name(node):
-        return Ty(qualified_name(node))
+    member = qualified_name(node)
+    if member and (qualified or node.children[0].value in parameters):
+        return Ty(member)
     if node.kind == "call" and (node.children[0].kind == "name" or qualified and qualified_name(node.children[0])):
         name = qualified_name(node.children[0]) if node.children[0].kind == "member" else node.children[0].value
         if name == "@simd.Vector":
             if len(node.children) != 3:
                 raise Fault("E108", "simd.Vector expects two arguments", node.token)
             size = affine.expression(node.children[2])
-            return Ty(name, type_operand(node.children[1], qualified), size if size.symbols else size.constant)
-        args = tuple(type_operand(arg, qualified) for arg in node.children[1:])
+            element = type_operand(node.children[1], qualified, parameters=parameters)
+            return Ty(name, element, size if size.symbols else size.constant)
+        args = tuple(type_operand(arg, qualified, parameters=parameters) for arg in node.children[1:])
         if name == "Buffer" and len(args) == 1:
             return Ty("buffer", args[0])
         if name == "[]" and len(args) == 1:
@@ -5516,7 +5520,7 @@ class Checker(ViewTypes):
                         self.fail("E181", "Cannot prove compile-time argument is within 0..2147483647; add a where constraint",arg)
                     mapping[p.value] = value
                     continue
-                argument_type = type_operand(arg)
+                argument_type = type_operand(arg, parameters=self.generics)
                 if mentions_arena(argument_type): self.fail("E172", "Allocation authorities cannot be compile-time type arguments", arg)
                 self.data.check_argument(argument_type, self.generics, arg)
                 argument_type = self.resolve_data_type(argument_type, arg)
