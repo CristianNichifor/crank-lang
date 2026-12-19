@@ -12,7 +12,7 @@ globalThis.onmessage = ({data: {role, module, memory, port}}) => {
         memory,
         start_worker(selector, address) {
             if (role !== 'caller' || selector !== 1 || address !== 65536) return -1;
-            port.postMessage(address);
+            port.postMessage({address, token: guest.generation(address)});
             return 1;
         },
     }}).exports;
@@ -35,8 +35,8 @@ globalThis.onmessage = ({data: {role, module, memory, port}}) => {
     } else {
         port.onmessage = ({data}) => {
             port.close();
-            if (data !== 65536) throw new Error('Invalid peer entry');
-            const result = guest.worker_entry(data, 0);
+            if (data.address !== 65536 || data.token !== 1) throw new Error('Invalid peer entry');
+            const result = guest.worker_entry(data.address, data.token, 0);
             globalThis.postMessage({role, top, slot, result});
         };
     }
