@@ -1780,16 +1780,23 @@ class CBackend(NativeBoundsFacts):
                 # its 32-bit size type, as every byte lies in linear memory.
                 self.line(f"if ({out} && {length} != 0) {{")
                 self.line(f"    const uni_u8 *uni_p = ({a}).data, *uni_q = ({b}).data; __SIZE_TYPE__ uni_n = (__SIZE_TYPE__){length};")
-                self.line("    if (uni_n > 16) {")
-                self.line(f"        {out} = memcmp(uni_p, uni_q, uni_n) == 0;")
-                # The leading and trailing loads cover every byte. For
-                # length 2 they coincide, for length 3 they overlap by one.
-                for width in (8, 4, 2):
-                    self.line(f"    }} else if (uni_n >= {width}) {{")
+                # Leading and trailing loads cover every byte and may overlap.
+                def compare_words(width):
                     self.line(f"        uni_u{width * 8} uni_a, uni_b, uni_c, uni_d;")
                     self.line(f"        __builtin_memcpy(&uni_a, uni_p, {width}); __builtin_memcpy(&uni_b, uni_q, {width});")
                     self.line(f"        __builtin_memcpy(&uni_c, uni_p + uni_n - {width}, {width}); __builtin_memcpy(&uni_d, uni_q + uni_n - {width}, {width});")
                     self.line(f"        {out} = ((uni_a ^ uni_b) | (uni_c ^ uni_d)) == 0;")
+                # Shorter keys can skip the long-key fallback check entirely.
+                self.line("    if (uni_n >= 8) {")
+                self.line("      if (uni_n > 16) {")
+                self.line(f"        {out} = memcmp(uni_p, uni_q, uni_n) == 0;")
+                self.line("      } else {")
+                compare_words(8)
+                self.line("      }")
+                self.line("    } else if (uni_n >= 4) {")
+                compare_words(4)
+                self.line("    } else if (uni_n >= 2) {")
+                compare_words(2)
                 self.line("    } else {")
                 self.line(f"        {out} = uni_p[0] == uni_q[0];")
                 self.line("    }")
