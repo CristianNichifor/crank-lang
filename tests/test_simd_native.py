@@ -1,4 +1,5 @@
-"""Native narrow-add emission, execution and object cache isolation."""
+"""Native integer SIMD emission, execution and object cache isolation."""
+from itertools import product
 from pathlib import Path
 import json
 import shutil
@@ -31,11 +32,62 @@ class NativeSimdTests(unittest.TestCase):
             self.assertEqual(narrow.count(f"typedef uni_u{bits} u_vector_"), 2)
         self.assertEqual(self.generate(), (scalar, original))
 
+    def test_add32_uses_unsigned_bits_without_widening_the_narrow_experiment(self):
+        word, manifest = self.generate(experimental_add32=True)
+        combined, original = self.generate(experimental_narrow_add=True, experimental_add32=True)
+        self.assertEqual(manifest, original)
+        self.assertEqual(word.count("vector_size(16)"), 2)
+        self.assertEqual(combined.count("vector_size(16)"), 6)
+        for source in (word, combined):
+            self.assertEqual(source.count("typedef uni_u32 u_vector_"), 2)
+            self.assertNotIn("typedef uni_u64 u_vector_", source)
+        with self.assertRaisesRegex(ValueError, "must be a bool"):
+            self.generate(experimental_add32=1)
+        with self.assertRaisesRegex(ValueError, "uncached emission"):
+            self.generate(experimental_add32=True, _function_emission_reuse=object())
+
+    def test_add64_is_independent_and_requires_uncached_emission(self):
+        wide, manifest = self.generate(experimental_add64=True)
+        scalar, original = self.generate()
+        self.assertEqual(manifest, original)
+        self.assertEqual(wide.count("vector_size(16)"), 2)
+        self.assertEqual(wide.count("typedef uni_u64 u_vector_"), 2)
+        self.assertEqual(self.generate(experimental_add64=False), (scalar, original))
+        with self.assertRaisesRegex(ValueError, "must be a bool"):
+            self.generate(experimental_add64=1)
+        with self.assertRaisesRegex(ValueError, "uncached emission"):
+            self.generate(experimental_add64=True, _function_emission_reuse=object())
+
     def test_emission_reuse_cannot_mix_variants(self):
         with self.assertRaisesRegex(ValueError, "must be a bool"):
             self.generate(experimental_narrow_add="false")
         with self.assertRaisesRegex(ValueError, "uncached emission"):
             self.generate(experimental_narrow_add=True, _function_emission_reuse=object())
+
+    def test_narrow_compare_requires_explicit_uncached_native_emission(self):
+        with self.assertRaisesRegex(ValueError, "must be a bool"):
+            self.generate(experimental_narrow_compare=1)
+        with self.assertRaisesRegex(ValueError, "uncached emission"):
+            self.generate(experimental_narrow_compare=True, _function_emission_reuse=object())
+        with tempfile.TemporaryDirectory() as folder:
+            with self.assertRaisesRegex(ValueError, "hosted native"):
+                build(self.checker, folder, target="wasm", experimental_narrow_compare=True)
+            self.assertFalse(list(Path(folder).iterdir()))
+
+    def test_wide_comparison_is_independent_of_narrow_comparison(self):
+        _, checker, diagnostics, _ = compile_path(FIXTURE / "compare.crk")
+        self.assertEqual(diagnostics, [])
+        scalar, original = CBackend(checker).generate()
+        wide, manifest = CBackend(checker, experimental_wide_compare=True).generate()
+        self.assertEqual(original, manifest)
+        self.assertNotIn("vector_size(", scalar)
+        for bits in (8, 16, 32, 64):
+            for prefix in ("i", "u"):
+                self.assertEqual(wide.count(f"typedef uni_{prefix}{bits} u_vector_"), 3 if bits >= 32 else 0)
+        with self.assertRaisesRegex(ValueError, "must be a bool"):
+            self.generate(experimental_wide_compare=1)
+        with self.assertRaisesRegex(ValueError, "uncached emission"):
+            self.generate(experimental_wide_compare=True, _function_emission_reuse=object())
 
     def test_build_rejects_other_targets_before_emission(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -43,6 +95,12 @@ class NativeSimdTests(unittest.TestCase):
                             {"target": "native", "profile": "freestanding"}):
                 with self.subTest(options=options), self.assertRaisesRegex(ValueError, "hosted native"):
                     build(self.checker, folder, experimental_simd=True, **options)
+                with self.subTest(options=options), self.assertRaisesRegex(ValueError, "hosted native"):
+                    build(self.checker, folder, experimental_add32=True, **options)
+                with self.subTest(options=options), self.assertRaisesRegex(ValueError, "hosted native"):
+                    build(self.checker, folder, experimental_add64=True, **options)
+                with self.subTest(options=options), self.assertRaisesRegex(ValueError, "hosted native"):
+                    build(self.checker, folder, experimental_wide_compare=True, **options)
             with self.assertRaisesRegex(ValueError, "must be a bool"):
                 build(self.checker, folder, target="native", experimental_simd="false")
             self.assertFalse(list(Path(folder).iterdir()))
@@ -50,18 +108,62 @@ class NativeSimdTests(unittest.TestCase):
     @unittest.skipUnless(shutil.which("clang") and (shutil.which("llvm-ar") or shutil.which("ar")),
                          "requires Clang and an archiver")
     def test_native_build_isolates_cache_and_executes_both_variants(self):
+        self.check_variants(self.checker, "harness.c", {
+            "experimental_simd": ("NARROW_ADD", 4),
+            "experimental_add32": ("ADD32", 2),
+            "experimental_add64": ("ADD64", 2),
+        })
+
+    @unittest.skipUnless(shutil.which("clang") and (shutil.which("llvm-ar") or shutil.which("ar")),
+                         "requires Clang and an archiver")
+    def test_native_comparisons_detect_each_bit_difference(self):
+        _, checker, diagnostics, _ = compile_path(FIXTURE / "compare.crk")
+        self.assertEqual(diagnostics, [])
+        # No additions in this fixture. Even identical generated C must use
+        # distinct object keys when the selected vector operations change.
+        self.check_variants(checker, "compare.c", {
+            "experimental_narrow_compare": ("NARROW_COMPARE", 12),
+            "experimental_wide_compare": ("WIDE_COMPARE", 12),
+            "experimental_add32": ("ADD32", 0),
+        })
+
+    @unittest.skipUnless(shutil.which("clang"), "requires Clang")
+    def test_comparisons_fall_back_without_vector_reduction(self):
+        _, checker, diagnostics, _ = compile_path(FIXTURE / "compare.crk")
+        self.assertEqual(diagnostics, [])
+        source, _ = CBackend(checker, profile="freestanding", experimental_narrow_compare=True,
+                             experimental_wide_compare=True).generate()
+        check = "__has_builtin(__builtin_reduce_and)"
+        self.assertIn(check, source)
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "compare.c"
+            path.write_text(source)
+            wasm = subprocess.check_output(["clang", "--target=wasm32", "-ffreestanding", "-E", "-P", path], timeout=30)
+            self.assertNotIn(b"__builtin_reduce_and", wasm)
+            self.assertNotIn(b"u_vector_", wasm)
+            path.write_text(source.replace(check, "0"))
+            plain = subprocess.check_output(["clang", "-E", "-P", path], timeout=30)
+            self.assertNotIn(b"__builtin_reduce_and", plain)
+            exe = Path(folder) / "probe.exe"
+            subprocess.run(["clang", "-std=c11", path, FIXTURE / "compare.c", "-o", exe],
+                           check=True, timeout=60)
+            subprocess.run([exe], check=True, timeout=30)
+
+    def check_variants(self, checker, harness, switches):
         with tempfile.TemporaryDirectory() as folder:
             output = Path(folder)
             seen = {}
-            for options in ({}, {"experimental_simd": True}, {"experimental_simd": False},
-                            {"experimental_simd": True}):
-                enabled = options.get("experimental_simd", False)
-                _, manifest = build(self.checker, output, target="native", native_artifact="static",
+            modes = list(product((False, True), repeat=len(switches)))
+            for enabled in modes * 2:
+                options = dict(zip(switches, enabled)) if seen else {}
+                operations = sum(count for flag, (_, count) in zip(enabled, switches.values()) if flag)
+                _, manifest = build(checker, output, target="native", native_artifact="static",
                                     optimize=True, **options)
                 source = (output / "module.c").read_text()
-                self.assertEqual(source.count("vector_size(16)"), 4 if enabled else 0)
+                self.assertEqual(source.count("vector_size(16)"), operations)
                 facts = json.loads((output / "build.json").read_text())
-                self.assertEqual("-DUNI_EXPERIMENTAL_SIMD_NARROW_ADD=1" in facts["compile"], enabled)
+                for flag, (define, _) in zip(enabled, switches.values()):
+                    self.assertEqual(f"-DUNI_EXPERIMENTAL_SIMD_{define}=1" in facts["compile"], flag)
                 cache = json.loads((output / ".native-cache/build.json").read_text())
                 unit, = cache["units"]
                 self.assertEqual(unit["reused"], enabled in seen)
@@ -70,19 +172,21 @@ class NativeSimdTests(unittest.TestCase):
                     continue
                 seen[enabled] = unit["key"], manifest
                 exe = output / "probe.exe"
-                subprocess.run(["clang", FIXTURE / "harness.c", output / "libmodule.a", "-o", exe],
+                subprocess.run(["clang", FIXTURE / harness, output / "libmodule.a", "-o", exe],
                                check=True, timeout=60)
                 result = subprocess.run([exe], capture_output=True, text=True, check=True, timeout=30)
-                self.assertIn("all wrapping results matched", result.stdout)
-            self.assertNotEqual(seen[True][0], seen[False][0])
-            self.assertEqual(seen[True][1], seen[False][1])
+                if harness == "harness.c":
+                    self.assertIn("all wrapping results matched", result.stdout)
+            self.assertEqual(len({key for key, _ in seen.values()}), len(modes))
+            for _, manifest in seen.values():
+                self.assertEqual(manifest, seen[modes[0]][1])
 
     @unittest.skipUnless(shutil.which("clang"), "requires Clang")
     def test_native_oracle_and_wasm_fallback(self):
-        narrow, _ = self.generate(experimental_narrow_add=True)
+        vector, _ = self.generate(experimental_narrow_add=True, experimental_add32=True, experimental_add64=True)
         with tempfile.TemporaryDirectory() as folder:
-            source = Path(folder) / "narrow.c"
-            source.write_text(narrow, encoding="utf-8")
+            source = Path(folder) / "vector.c"
+            source.write_text(vector, encoding="utf-8")
             exe = Path(folder) / "probe.exe"
             subprocess.run(["clang", "-O2", "-std=c11", source, FIXTURE / "harness.c", "-o", exe],
                            check=True, timeout=60)

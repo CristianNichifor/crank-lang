@@ -1,0 +1,27 @@
+import "base:simd"
+import "core:simd_mask"
+
+// Each round checks sixteen consecutive bytes for a newline. After sixteen
+// rounds the byte range has wrapped exactly once, with one matching lane.
+export extern "C" fn verify(rounds: u64) -> u64 {
+    mut block = simd.from_array([16]u8 { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15 })
+    let step = simd.splat(u8, 16, 16)
+    let newline = simd.splat(u8, 16, 10)
+    mut total: u64 = 0
+    for i in 0 as u32..rounds as u32 {
+        let matches = simd_mask.equal(block, newline)
+        total += int.count_ones(simd_mask.bitmask(matches)) as u64
+        block = simd.wrapping_add(block, step)
+    }
+    return total
+}
+
+fn main() { print(verify(64)) }
+
+test "one newline per 256 bytes" {
+    assert_equal(verify(0), 0)
+    assert_equal(verify(1), 1)
+    assert_equal(verify(16), 1)
+    assert_equal(verify(17), 2)
+    assert_equal(verify(64), 4)
+}

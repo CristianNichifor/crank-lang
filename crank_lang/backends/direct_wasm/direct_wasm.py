@@ -1730,19 +1730,16 @@ def _build(checker, output, *, profile, wasm_memory_pages, fuse_try_push, _owned
                 artifacts.append(write_profile_evidence(staging, "direct", emitter.reachability, binary, profile_verified))
             if wasm_memory_pages is not None:
                 artifacts.append(write_memory_evidence(staging, binary, memory_verified))
-            if uses_simd:
-                # Publish requirements before the binary. A failed sidecar write
-                # must never leave an unmarked SIMD module or follow a stale link.
-                staged_features = staging / features.name
-                staged_features.write_bytes(b'{"required": ["simd128"]}\n')
-                staged_features.replace(features)
-            artifacts = [artifact.replace(output / artifact.name) for artifact in artifacts]
+            # Publish the module and its requirements together before any
+            # later manifest or evidence failure can leave a stale marker.
+            module, *others = artifacts
+            published = _publish_module(module, features, uses_simd)
+            artifacts = [published, *(artifact.replace(output / artifact.name) for artifact in others)]
     else:
         artifacts = _write_artifacts(output, binary, manifest, emitter.program, roots)
+        features.unlink(missing_ok=True)
     if uses_simd:
         artifacts.append(features)
-    else:
-        features.unlink(missing_ok=True)
     if component:
         from crank_lang.backends.shared.wasm_component import encode_component
         artifacts.append(output / "module.component.wasm")
@@ -1771,6 +1768,28 @@ def _build(checker, output, *, profile, wasm_memory_pages, fuse_try_push, _owned
     else:
         (output / "build.json").unlink(missing_ok=True)  # left by an earlier build that asked
     return artifacts, manifest
+
+
+def _publish_module(module, features, uses_simd):
+    """Mark a vector module before publication, unmark a scalar one afterward."""
+    destination = features.parent / module.name
+    if not uses_simd:
+        module.replace(destination)
+        features.unlink(missing_ok=True)
+        return destination
+
+    # A previous SIMD module needs the same marker if replacement fails.
+    # Replace the sidecar itself without writing through a stale symlink.
+    marked = features.exists()
+    staged = module.parent / features.name
+    staged.write_bytes(b'{"required": ["simd128"]}\n')
+    staged.replace(features)
+    try:
+        return module.replace(destination)
+    except OSError:
+        if not marked:
+            features.unlink(missing_ok=True)
+        raise
 
 
 def _write_artifacts(output, binary, manifest, ir, roots=(None, ())):

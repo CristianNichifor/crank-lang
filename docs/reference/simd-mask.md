@@ -1,0 +1,45 @@
+# Lane masks for 128-bit vectors
+
+Import `core:simd_mask` alongside `base:simd` to compare and select
+individual lanes of any [supported vector shape](../../SPEC.md#explicit-simd-experimental-first-slice).
+The helpers use ordinary Crank loops over fixed-size arrays. They allocate
+no storage on the heap and require no hardware SIMD feature.
+
+```crk test
+import "base:simd"
+import "core:simd_mask"
+
+test "replace negative lanes with zero" {
+    let source = simd.from_array([4]i32 { -3, 5, -7, 0 })
+    let zeros = simd.splat(i32, 4, 0)
+    let negative = simd_mask.less(source, zeros)
+    assert_equal(simd_mask.bitmask(negative), 5)
+    assert(simd_mask.any(negative))
+    assert(!simd_mask.all(negative))
+    let result = simd_mask.select(negative, zeros, source)
+    assert_equal(simd.to_array(result), [4]i32 { 0, 5, 0, 0 })
+}
+```
+
+- `equal(a, b)`, `less(a, b)` and `less_equal(a, b)` compare corresponding
+  lanes using the scalar rules. A comparison involving NaN gives false.
+  Signed zeros compare equal. Ordinary vector `==` still gives one boolean.
+- The result is a `simd_mask.Mask(V)` where `V` is the complete vector type,
+  including the scalar type and lane count. A mask for four signed integers
+  cannot select four unsigned integers.
+- `bitmask(mask)` packs lane zero into the low bit of a `u32` and lane
+  `i` into bit `i`. All helpers ignore bits above the last lane, including
+  when a caller constructs the record directly from its `bits` field.
+- `any(mask)` and `all(mask)` test whether at least one or every lane is true.
+- `select(mask, a, b)` copies each true lane from `a` and each false lane
+  from `b`, preserving NaN payloads and signed zeros. Both vectors are
+  evaluated before the call.
+
+The [newline-count example](../../benchmarks/simd-mask/main.crk) uses
+`int.count_ones` on a packed mask. Run it on all four backends and collect
+the scalar Direct Wasm instruction counts from the repository root.
+
+```sh
+./crank test benchmarks/simd-mask/main.crk --backend all
+python3 tools/profiling/wasm_instruction_profile.py benchmarks/simd-mask/main.crk --function verify --rounds 0 64 --engine direct
+```

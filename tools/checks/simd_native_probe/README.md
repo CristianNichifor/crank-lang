@@ -1,13 +1,19 @@
 # Integer native SIMD code-generation probe
 
-The probe compares three variants of `simd.wrapping_add` across eight
+The probe compares four variants of `simd.wrapping_add` across eight
 integer shapes. All compile the same Crank fixture and retain the 16-byte
 aligned aggregate ABI.
 
 - `scalar` uses normal compiler settings.
 - `narrow` uses the internal `CBackend(..., experimental_narrow_add=True)`
   option for 8- and 16-bit lanes. It requires uncached emission.
-- `vector` extends the experiment to 32- and 64-bit lanes in the probe.
+- `through32` combines the narrow option with `experimental_add32=True`.
+  This independent option selects i32 and u32 wrapping addition in both
+  `CBackend` and the internal hosted native build. It has its own cache flag.
+- `vector` also enables `experimental_add64=True`. This internal option
+  selects i64 and u64 separately from the other widths, with a distinct
+  object cache flag. It stays off by default. Both measured targets spend
+  more instructions on these 64-bit aggregate wrappers than on scalar code.
 
 Clang uses unsigned `vector_size(16)` lanes and byte copies at the storage
 boundary. The generated C keeps the scalar path for Wasm and other compilers.
@@ -22,7 +28,7 @@ The command writes the emitted C sources, object files, disassemblies,
 sanitized host executables and `report.json` below
 `outputs/simd-native-probe`. It compiles at `-O2`, requires a width-correct
 hardware vector add in each explicitly vectorized function, and runs an independent
-unsigned arithmetic oracle for 256 runtime input cases per shape on all three
+unsigned arithmetic oracle for 256 runtime input cases per shape on all four
 variants with UBSan enabled. The aggregate ABI wrappers expose instruction
 counts independently of the scalar-slice host exports used for runtime tests.
 
@@ -38,16 +44,16 @@ Clang 22.1.8 on Linux x86-64 and cross-compilation for `aarch64-linux-gnu`
 produced these counts for both signed and unsigned lanes. The arm64 numbers
 cover disassembly only.
 
-| Target | Lane bits | Scalar | Narrow | Vector |
-| --- | ---: | ---: | ---: | ---: |
-| x86-64 | 8 | 55 | 11 | 11 |
-| x86-64 | 16 | 30 | 11 | 11 |
-| x86-64 | 32 | 14 | 14 | 11 |
-| x86-64 | 64 | 3 | 3 | 11 |
-| arm64 | 8 | 99 | 8 | 8 |
-| arm64 | 16 | 40 | 8 | 8 |
-| arm64 | 32 | 19 | 19 | 8 |
-| arm64 | 64 | 3 | 3 | 8 |
+| Target | Lane bits | Scalar | Narrow | Through 32 | Vector |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| x86-64 | 8 | 55 | 11 | 11 | 11 |
+| x86-64 | 16 | 30 | 11 | 11 | 11 |
+| x86-64 | 32 | 14 | 14 | 11 | 11 |
+| x86-64 | 64 | 3 | 3 | 3 | 11 |
+| arm64 | 8 | 99 | 8 | 8 | 8 |
+| arm64 | 16 | 40 | 8 | 8 | 8 |
+| arm64 | 32 | 19 | 19 | 8 | 8 |
+| arm64 | 64 | 3 | 3 | 3 | 8 |
 
 The recorded instruction counts are static function-body counts, including
 aggregate ABI register transfers and excluding nop padding. They are useful
@@ -58,3 +64,35 @@ This probe has no production build entry point, changes no Wasm compiler
 flags and requires no SIMD opcode prices. The normal compiler continues
 using scalar lowering. The experiment covers only native integer
 wrapping addition, with x86-64 and arm64 native instruction matchers.
+
+## Integer equality
+
+The separate internal option `experimental_narrow_compare=True` selects
+Clang vector comparison for `==` and `!=` on i8, u8, i16 and u16 vectors.
+The independent option `experimental_wide_compare=True` selects i32, u32,
+i64 and u64. Each true comparison lane contains all ones. Reducing the mask by bitwise
+AND tests whether every lane matched. The hosted native build records
+each option separately from addition in its object cache and build facts.
+
+```sh
+python3 tools/checks/simd_native_probe/compare.py
+python3 tools/checks/simd_native_probe/compare.py --target aarch64-linux-gnu
+```
+
+The host probe runs both builds with UBSan, comparing equal inputs and
+each of 128 single-bit changes per shape through the scalar-slice exports.
+It also checks for vector comparisons in the aggregate equality wrappers.
+Clang 22.1.8 at `-O2` gave the static instruction counts below. The arm64
+run covers disassembly only.
+
+| Target | Mode | i8 | u8 | i16 | u16 | i32, u32 | i64, u64 |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| x86-64 | Scalar | 49 | 14 | 25 | 14 | 6 | 6 |
+| x86-64 | Vector | 12 | 12 | 12 | 12 | 12 | 12 |
+| arm64 | Scalar | 16 | 12 | 17 | 12 | 4 | 4 |
+| arm64 | Vector | 11 | 11 | 11 | 11 | 11 | 11 |
+
+On x86-64, LLVM can compare bytes to test all 16-bit lanes or compare
+32-bit halves to test all 64-bit lanes. The runtime checks exercise every
+bit of every lane. For both targets, the scalar wrappers use fewer
+instructions for 32- and 64-bit lanes. Wide comparison stays opt-in.

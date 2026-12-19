@@ -23,7 +23,7 @@ SHIFTING = ROOT / "examples" / "freestanding-kernel.crk"
 GCC_BUILTINS = frozenset("""add_overflow alloca_with_align bswap clz clzll constant_p ctz ctzll frame_address memchr memcpy memmove
     mul_overflow offsetof popcount popcountll sqrt sqrtf sub_overflow trap trunc unreachable""".split())
 # Named only behind __has_builtin or __wasm__.
-GUARDED_BUILTINS = frozenset("assume elementwise_sqrt rotate wasm_memory_grow wasm_memory_size".split())
+GUARDED_BUILTINS = frozenset("assume elementwise_sqrt reduce_and rotate wasm_memory_grow wasm_memory_size".split())
 
 
 def build(source, output, *extra, target="native"):
@@ -400,7 +400,7 @@ class PortableBuiltinTests(unittest.TestCase):
         for source in (*(ROOT / "crank_lang/backends/c").glob("*.py"), *(ROOT / "runtime/c").glob("*.h")):
             named |= set(re.findall(r"__builtin_([a-z_]*[a-z])", source.read_text()))
         self.assertEqual(named - GCC_BUILTINS - GUARDED_BUILTINS, set(), "GCC has no such builtin, or its name is missing here")
-        for name in ("assume", "elementwise_sqrt", "rotate"):
+        for name in ("assume", "elementwise_sqrt", "reduce_and", "rotate"):
             self.assertNotIn(name, GCC_BUILTINS)
 
     def test_a_compiler_without_the_clang_builtins_gets_plain_c(self):

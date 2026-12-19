@@ -21,16 +21,12 @@ from crank_lang.ir.ir import lower
 LANES = {name: row.bits for name, row in INTEGER_TYPES.items() if name in FIXED_WIDTH_INTEGERS}
 
 
-class ProbeBackend(CBackend):
-    """Retain the all-width comparison, including widths that regress."""
-    _native_vector_add_widths = (8, 16, 32, 64)
-
-
-def emit(backend_class, *, narrow=False):
+def emit(widths):
     _, checker, diagnostics, _ = compile_path(HERE / 'integer.crk')
     if diagnostics:
         raise RuntimeError(diagnostics)
-    backend = backend_class(lower(checker), profile='freestanding', experimental_narrow_add=narrow)
+    backend = CBackend(lower(checker), profile='freestanding', experimental_narrow_add=8 in widths,
+                       experimental_add32=32 in widths, experimental_add64=64 in widths)
     source, _ = backend.generate()
     # Keep separate aggregate-ABI wrappers as disassembly boundaries. The
     # actual Crank export wrappers still use scalar slices for runtime tests.
@@ -88,18 +84,18 @@ def main():
     target = ['--target=' + args.target, '-ffreestanding'] if args.target else []
     report = {'compiler': execute([args.clang, '--version']).splitlines()[0],
               'target': args.target or arch, 'variants': {}}
-    for name, backend in [('scalar', CBackend), ('narrow', CBackend), ('vector', ProbeBackend)]:
+    variants = {'scalar': (), 'narrow': (8, 16), 'through32': (8, 16, 32), 'vector': (8, 16, 32, 64)}
+    for name, widths in variants.items():
         source = output / f'{name}.c'
-        source.write_text(emit(backend, narrow=name == 'narrow'), encoding='utf-8')
+        source.write_text(emit(widths), encoding='utf-8')
         obj = output / f'{name}.o'
         execute([args.clang, *target, *flags, '-c', str(source), '-o', str(obj)])
         disassembly = execute([args.objdump, '-d', '--no-show-raw-insn', str(obj)])
         (output / f'{name}.asm').write_text(disassembly, encoding='utf-8')
         variant = {'codegen': measure(disassembly, arch), 'runtime': 'cross target; not run'}
         for element, bits in LANES.items():
-            if name == 'vector' or (name == 'narrow' and bits in (8, 16)):
-                if not variant['codegen'][element]['full_width_adds']:
-                    raise RuntimeError(f'Expected hardware vector add missing from {name} {element}')
+            if bits in widths and not variant['codegen'][element]['full_width_adds']:
+                raise RuntimeError(f'Expected hardware vector add missing from {name} {element}')
         if not args.target:
             executable = output / f'{name}-ubsan'
             execute([args.clang, *flags, '-fsanitize=undefined', '-fno-sanitize-recover=all',

@@ -60,6 +60,33 @@ class PricingProbeTests(unittest.TestCase):
             probe.profile.instrument(binary)
 
     @unittest.skipUnless(shutil.which('node'), 'requires Node')
+    def test_division_prices_follow_executed_branch(self):
+        snapshot = probe.profile.OP_WEIGHTS.copy()
+        review = dynamic.candidate_profiler(probe.candidate_prices())
+        binary = dynamic.division_module()
+        rows = dynamic.measure_divisions(review, binary)
+        self.assertEqual([(r['value'], r['raw'], r['weighted']) for r in rows[:5]],
+                         [(0, 6, 6), (7, 27, 50), (12, 49, 87), (19, 70, 131), (1543, 5531, 10418)])
+        self.assertEqual(rows[5:], rows[:3][::-1])
+
+        # Swapping the two prices preserves the total cost of the old loop.
+        review.OP_WEIGHTS[0xfd, 0xe7], review.OP_WEIGHTS[0xfd, 0xf3] = 16, 24
+        dynamic.measure(review, dynamic.loop_module())
+        with self.assertRaisesRegex(ValueError, 'Division op_weight at rounds=1'):
+            dynamic.measure_divisions(review, binary)
+        self.assertEqual(probe.profile.OP_WEIGHTS, snapshot)
+        with self.assertRaisesRegex(ValueError, 'Unpriced SIMD instruction'):
+            probe.profile.instrument(binary)
+
+    @unittest.skipUnless(shutil.which('node'), 'requires Node')
+    def test_division_probe_checks_classes_even_when_costs_match(self):
+        review = dynamic.candidate_profiler(probe.candidate_prices())
+        classify = review._simd_class
+        review._simd_class = lambda op: 'other' if op == 0xf3 else classify(op)
+        with self.assertRaisesRegex(ValueError, 'Division arithmetic at rounds=2'):
+            dynamic.measure_divisions(review, dynamic.division_module())
+
+    @unittest.skipUnless(shutil.which('node'), 'requires Node')
     def test_candidate_counts_execute_real_direct_checksum(self):
         from crank_lang.backends.direct_wasm.direct_wasm import build
         from crank_lang.frontend.modules import compile_path
@@ -76,6 +103,73 @@ class PricingProbeTests(unittest.TestCase):
         self.assertGreater(rows[2]['raw'], rows[1]['raw'])
         with self.assertRaisesRegex(ValueError, 'Unpriced SIMD instruction'):
             probe.profile.instrument(binary)
+
+    @unittest.skipUnless(shutil.which('node'), 'requires Node')
+    def test_checksum_attribution_detects_missing_unit_price_opcode(self):
+        from crank_lang.backends.direct_wasm.direct_wasm import build
+        from crank_lang.frontend.modules import compile_path
+
+        _, checker, diagnostics, _ = compile_path(probe.ROOT / 'benchmarks/simd-checksum/narrow.crk')
+        self.assertEqual(diagnostics, [])
+        with tempfile.TemporaryDirectory() as folder:
+            build(checker, folder, experimental_simd=True)
+            binary = (Path(folder) / 'module.wasm').read_bytes()
+        prices = probe.candidate_prices()
+        review = dynamic.candidate_profiler(prices)
+        original = review.OP_WEIGHTS.copy()
+        # Omit i16x8.add. Its unit price adds no surcharge to the baseline.
+        partial = {'opcodes': ['0x00 v128.load', '0x0b v128.store', '0x10 i16x8.splat']}
+        with self.assertRaisesRegex(ValueError, 'SIMD execution counts disagree'):
+            dynamic.measure_checksum(review, binary, partial, prices)
+        self.assertEqual(review.OP_WEIGHTS, original)
+        with self.assertRaisesRegex(ValueError, 'Unpriced SIMD instruction'):
+            probe.profile.instrument(binary)
+
+    def test_direct_simd_debug_names_precede_llvm_target_features(self):
+        from crank_lang.backends.direct_wasm.direct_wasm import build
+        from crank_lang.frontend.modules import compile_path
+
+        _, checker, diagnostics, _ = compile_path(probe.ROOT / 'benchmarks/simd-checksum/narrow.crk')
+        self.assertEqual(diagnostics, [])
+        with tempfile.TemporaryDirectory() as folder:
+            build(checker, folder, trap_reports=True, line_table=True, experimental_simd=True)
+            binary = (Path(folder) / 'module.wasm').read_bytes()
+        custom = [probe.profile.Reader(data).name() for section, data in probe.profile.sections(binary)
+                  if section == 0]
+        self.assertIn('crank.lines', custom)
+        self.assertLess(custom.index('name'), custom.index('target_features'))
+
+    @unittest.skipUnless(all(shutil.which(tool) for tool in ('clang', 'wasm-ld', 'llvm-objdump', 'node')),
+                         'requires Clang Wasm, LLVM and Node')
+    def test_hosted_checksum_inventories_include_debug_and_release(self):
+        prices = probe.candidate_prices()
+        with tempfile.TemporaryDirectory() as folder:
+            reports, counts = probe.hosted_checksums(Path(folder), prices, dynamic.candidate_profiler(prices))
+        for mode in ('debug', 'release'):
+            for variant in ('clang', 'direct', 'direct-vector'):
+                name = f'hosted-{mode}-{variant}'
+                with self.subTest(name=name):
+                    self.assertEqual([row['value'] for row in counts[name]],
+                                     [1179648, 946804, 1107572, 946804, 1179648])
+                    report = reports[name]
+                    if variant == 'direct-vector':
+                        self.assertIn('0x8e i16x8.add', report['opcodes'])
+                        self.assertIn('Unpriced SIMD instruction', report['enforcement'])
+                        for row in counts[name]:
+                            n = row['rounds']
+                            # Two loads and a store per add. The initial splat
+                            # and conversion to/from arrays are loop-invariant.
+                            self.assertEqual(row['simd_executions'], {
+                                '0x00 v128.load': 2 * n + 2, '0x0b v128.store': n + 3,
+                                '0x10 i16x8.splat': 1, '0x8e i16x8.add': n,
+                            })
+                            self.assertEqual(row['simd_raw'], 4 * n + 6)
+                            self.assertEqual(row['simd_weighted'], row['simd_raw'])
+                    else:
+                        self.assertEqual(report['static_occurrences'], 0)
+                        for row in counts[name]:
+                            self.assertEqual(row['simd_executions'], {})
+                            self.assertEqual((row['simd_raw'], row['simd_weighted']), (0, 0))
 
     def test_llvm_counts_distinguish_unnamed_direct_functions(self):
         functions, names = probe.llvm_counts("""
