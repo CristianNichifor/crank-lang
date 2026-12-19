@@ -108,13 +108,60 @@ def check_listener(stream):
     raise ValueError('expected a listening TCP socket')
 
 
+def read_share(available, read, deadline):
+    """Read one bounded socket.share record from a private, EOF-terminated pipe."""
+    record = bytearray()
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError('socket handoff timed out')
+        try:
+            count = available()
+        except BrokenPipeError:
+            break
+        if not count:
+            time.sleep(min(remaining, 0.01))
+            continue
+        if len(record) + count > 4096:
+            raise ValueError('oversized socket handoff')
+        chunk = read(count)
+        if not chunk:
+            raise ValueError('truncated socket handoff')
+        record.extend(chunk)
+    if not record:
+        raise ValueError('empty socket handoff')
+    return bytes(record)
+
+
+def shared_socket(deadline):
+    # CPython on Windows. The parent targets this process with socket.share(pid)
+    # and writes the record on a dedicated pipe. Never parse a socket handle.
+    import _winapi
+    import msvcrt
+
+    handle = msvcrt.get_osfhandle(0)
+    msvcrt.setmode(0, os.O_BINARY)
+    record = read_share(lambda: _winapi.PeekNamedPipe(handle)[0], lambda n: os.read(0, n), deadline)
+    return socket.fromshare(record)
+
+
 @contextmanager
-def granted_stream(fd, peer, accept_local, timeout):
-    with socket.socket(fileno=fd) as inherited:
+def granted_stream(fd, peer, accept_local, timeout, shared_mode=None):
+    deadline = time.monotonic() + timeout
+    if shared_mode is None:
+        inherited = socket.socket(fileno=fd)
+    else:
+        inherited = shared_socket(deadline)
+    with inherited:
         inherited.set_inheritable(False)
         if accept_local is None:
             check_peer(inherited, peer_grant(peer))
-            yield inherited
+            try:
+                yield inherited
+            finally:
+                # The threaded relay changes the shared Winsock blocking mode.
+                if shared_mode is not None:
+                    inherited.setblocking(shared_mode == 'blocking')
             return
 
         local, remote = endpoint(accept_local), endpoint(peer)
@@ -123,16 +170,22 @@ def granted_stream(fd, peer, accept_local, timeout):
         check_listener(inherited)
         policy = _NetworkPolicy(local=[local], peers=[remote])
         listener = policy.listener(local, wire(inherited, inherited.getsockname()))
-        # Socket timeouts set O_NONBLOCK on the shared open file description.
-        # Restore the passing process's mode even when no peer arrived.
+        # Both O_NONBLOCK and Winsock FIONBIO affect the passing process.
+        # Windows cannot query FIONBIO, so the parent supplies its original mode.
         with ExitStack() as resources:
-            blocking = os.get_blocking(fd)
+            blocking = os.get_blocking(fd) if shared_mode is None else shared_mode == 'blocking'
             try:
-                inherited.settimeout(timeout)
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError('socket setup timed out')
+                inherited.settimeout(remaining)
                 accepted, address = inherited.accept()
                 resources.enter_context(accepted)
             finally:
-                os.set_blocking(fd, blocking)
+                if shared_mode is None:
+                    os.set_blocking(fd, blocking)
+                else:
+                    inherited.setblocking(blocking)
             inherited.close()
             if wire(accepted, accepted.getsockname()) != listener.local:
                 raise PermissionError('accepted local endpoint differs')
@@ -351,9 +404,11 @@ def main():
     parser.add_argument('source', type=Path)
     transport = parser.add_mutually_exclusive_group(required=True)
     transport.add_argument('--fd', type=int, help='inherited TCP descriptor (POSIX only, 3 or higher)')
+    transport.add_argument('--shared-socket', choices=('blocking', 'nonblocking'),
+                           help='read socket.share bytes from stdin and restore this mode (Windows only)')
     transport.add_argument('--connect', help='connect once to this numeric IPv4:port or [IPv6]:port')
     parser.add_argument('--peer', required=True, help='exact IPv4:port or [IPv6]:port')
-    parser.add_argument('--accept-local', help='accept once on a listener bound to this exact IP:port (POSIX only)')
+    parser.add_argument('--accept-local', help='accept once on a listener bound to this exact IP:port')
     parser.add_argument('--backend', choices=['interpreter', 'native', 'wasm', 'direct-wasm'], default='interpreter')
     parser.add_argument('--timeout', type=float, default=30, help='time limit in seconds for connection setup and again for the guest')
     parser.add_argument('--idle-timeout', type=float,
@@ -361,14 +416,16 @@ def main():
     args = parser.parse_args()
     if os.name == 'nt':
         if args.fd is not None:
-            parser.error('Windows supports --connect only. Inherited sockets require POSIX')
+            parser.error('Windows requires --shared-socket instead of --fd')
         transfer = threaded_relay
     elif os.name == 'posix' and hasattr(select, 'poll') and hasattr(socket, 'MSG_DONTWAIT'):
+        if args.shared_socket is not None:
+            parser.error('--shared-socket requires Windows')
         transfer = relay
     else:
         parser.error('requires Windows or POSIX with poll and MSG_DONTWAIT')
-    if args.accept_local is not None and args.fd is None:
-        parser.error('--accept-local requires --fd')
+    if args.accept_local is not None and args.connect is not None:
+        parser.error('--accept-local requires --fd or --shared-socket')
     # POSIX descriptors are signed C ints. Reject overflow before socket()
     # can truncate a large argument to a different inherited descriptor.
     if args.fd is not None and not 3 <= args.fd <= 2147483647:
@@ -383,7 +440,8 @@ def main():
         path = args.source.resolve()
         with ExitStack() as session:
             if args.connect is None:
-                stream = session.enter_context(granted_stream(args.fd, args.peer, args.accept_local, args.timeout))
+                stream = session.enter_context(granted_stream(args.fd, args.peer, args.accept_local,
+                                                              args.timeout, args.shared_socket))
             else:
                 policy = peer_grant(args.peer)
                 destination = policy.connect(endpoint(args.connect))

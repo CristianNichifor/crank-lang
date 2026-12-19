@@ -96,9 +96,10 @@ See the [quickstart](docs/guides/mvp-quickstart.md) and
 
 For TCP programs, use [`./crank-stream`](tools/connected_stream/README.md)
 on POSIX or `python crank-stream` on Windows. The host can connect once to
-an explicitly granted numeric endpoint. POSIX hosts can also use an
-inherited connection or listener. Crank programs read and write through
-`core:io` on all four backends. Run `./crank-stream --help` for options.
+an explicitly granted numeric endpoint or use a connection or listener
+passed by POSIX descriptor or Windows socket sharing. Crank programs
+read and write through `core:io` on all four backends. Run
+`./crank-stream --help` for options.
 
 ## Repository map
 
