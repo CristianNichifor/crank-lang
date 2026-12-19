@@ -43,6 +43,27 @@ class WasiTarget(unittest.TestCase):
                     run = subprocess.run(wasi_command(out / "module.wasm"), input=STDIN, capture_output=True)
                     self.assertEqual((run.returncode, run.stdout), (native.returncode, native.stdout))
 
+    def test_direct_float_print_preserves_json_formatting_of_both_widths(self):
+        # The implicit f64 print helper shares its formatter with explicit JSON calls.
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder) / "mixed.crk"
+            source.write_text('''import "core:json_number"
+
+fn main() {
+    mut out = [24]u8 { repeat 0 }
+    let a = json_number.write_f32(1.25, mut out) catch 0
+    assert(out[0..a] == "1.25")
+    let b = json_number.write_f64(0.125, mut out) catch 0
+    assert(out[0..b] == "0.125")
+    print(1.25, a, b)
+}
+''')
+            out = Path(folder) / "out"
+            result = build(source, out, "--target", "wasm", "--wasi", "--wasm-backend", "direct")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            run = subprocess.run(wasi_command(out / "module.wasm"), capture_output=True, timeout=30)
+            self.assertEqual((run.returncode, run.stdout), (0, b"1.25 4 5\n"), run.stderr)
+
     def test_float_output_matches_native_on_both_wasm_backends(self):
         with tempfile.TemporaryDirectory() as scratch:
             scratch = Path(scratch)
