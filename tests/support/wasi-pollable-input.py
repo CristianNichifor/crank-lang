@@ -17,5 +17,5 @@ fixture = Path(__file__).parents[1] / 'fixtures/wasi-pollable-input.wat'
 loaded = component.Component(engine, wasmtime.wat2wasm(fixture.read_text(encoding='utf-8')))
 run = linker.instantiate(store, loaded).get_func(store, 'run')
 for _ in range(3):
-    print(run(store, int(sys.argv[1])))
+    print(run(store, int(sys.argv[1]), '--read' in sys.argv))
     run.post_return(store)

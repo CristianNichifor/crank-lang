@@ -98,17 +98,46 @@ class WasiResourceImportTests(unittest.TestCase):
                          'needs Linux pipes and Wasmtime Python bindings')
     def test_real_input_and_deadline_poll(self):
         helper = FIXTURE.parents[1] / 'support/wasi-pollable-input.py'
-        # Keep the writer open throughout. An empty pipe must wait for the
-        # timer, while data stays ready across polls because no read occurs.
-        for data, delay, mask in ((b'', 1_000_000, '2'), (b'x', 5_000_000_000, '1')):
+        # Without a read, buffered data stays ready. A single-byte read must
+        # distinguish all byte values from a deadline or an actual stream end.
+        cases = [
+            (b'', False, False, 1_000_000, [2] * 3),
+            (b'x', False, False, 5_000_000_000, [1] * 3),
+            (b'', True, False, 1_000_000, [256] * 3),
+            (b'\x00\x80\xff', True, False, 5_000_000_000, [0, 128, 255]),
+            (b'x', True, True, 5_000_000_000, [120, 257, 257]),
+        ]
+        for data, consume, close, delay, expected in cases:
             rd, wr = os.pipe()
             with os.fdopen(rd, 'rb') as reader, os.fdopen(wr, 'wb', buffering=0) as writer:
-                with self.subTest(data=data):
+                with self.subTest(data=data, consume=consume):
                     writer.write(data)
-                    result = subprocess.run([sys.executable, str(helper), str(delay)], stdin=reader,
-                                            text=True, capture_output=True, timeout=15)
+                    if close:
+                        writer.close()
+                    command = [sys.executable, str(helper), str(delay)]
+                    if consume:
+                        command.append('--read')
+                    result = subprocess.run(command, stdin=reader, text=True, capture_output=True, timeout=15)
                     self.assertEqual(result.returncode, 0, result.stderr)
-                    self.assertEqual(result.stdout.splitlines(), [mask] * 3)
+                    self.assertEqual(result.stdout.splitlines(), list(map(str, expected)))
+
+    @unittest.skipUnless(importlib.util.find_spec('wasmtime'), 'needs the wasmtime Python bindings')
+    def test_input_stream_cannot_close_with_a_live_subscription(self):
+        import wasmtime
+        from wasmtime import component
+
+        engine = wasmtime.Engine()
+        linker = component.Linker(engine)
+        linker.add_wasip2()
+        store = wasmtime.Store(engine)
+        store.set_wasi(wasmtime.WasiConfig())
+        wat = FIXTURE.with_name('wasi-pollable-input.wat').read_text(encoding='utf-8')
+        leaked = wat.replace('(call $drop (i32.load (i32.const 0)))', '')
+        self.assertNotEqual(leaked, wat)
+        invalid = component.Component(engine, wasmtime.wat2wasm(leaked))
+        run = linker.instantiate(store, invalid).get_func(store, 'run')
+        with self.assertRaisesRegex(wasmtime.WasmtimeError, 'resource has children'):
+            run(store, 1_000_000, True)
 
     def run_guest(self, binary):
         with tempfile.TemporaryDirectory() as directory:

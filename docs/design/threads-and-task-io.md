@@ -461,8 +461,12 @@ provider. It borrows the resulting pollable for block and ready, then drops
 the owner. A stale borrow traps. The [input fixture](../../tests/fixtures/wasi-pollable-input.wat)
 polls an input subscription and timer together. Linux tests keep a pipe
 writer open and verify the returned list indices for an empty pipe and a
-readable one. Each call drops both subscriptions before closing the input
-stream. These probes are isolated from the scheduler.
+readable one. An optional one-byte read uses the real `input-stream.read`
+method when only the input is ready. A reported deadline takes priority.
+Tests distinguish binary data (including zero and 255), an expired timer
+and EOF after the pipe writer closes. Each call drops both subscriptions
+before closing the input stream. Wasmtime rejects an attempt to close a
+stream with a live subscription. These probes are isolated from the scheduler.
 
 ### 3.5 Relation to WASI 0.2 (proposal)
 
