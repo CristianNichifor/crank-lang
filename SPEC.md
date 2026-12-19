@@ -251,7 +251,11 @@ the input shape. Floating-point lanes are rejected at specialization (E380).
 [`core:simd_mask`](docs/reference/simd-mask.md) supplies per-lane
 `equal`, `less` and `less_equal` comparisons for two vectors of the same
 shape `V`. Their result is a `Mask(V)`. Lane zero occupies the low bit.
-`bitmask`, `any` and `all` ignore bits beyond the lane count.
+`bit_and`, `bit_or` and `bit_xor` combine two masks of the same shape
+lane by lane. `bit_not` inverts each lane. These operations return a
+`Mask(V)` with unused bits cleared. `count` returns the number of true
+lanes as a `usize`. All mask operations, including `bitmask`, `any`
+and `all`, ignore input bits beyond the lane count.
 `select(mask, a, b)` copies each lane from `a` when its bit is set and from
 `b` otherwise. Both inputs must have shape `V` and both are evaluated.
 

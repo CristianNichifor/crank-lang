@@ -2,7 +2,7 @@
 
 Import `core:simd_mask` alongside `base:simd` to compare and select
 individual lanes of any [supported vector shape](../../SPEC.md#explicit-simd-experimental-first-slice).
-The helpers use ordinary Crank loops over fixed-size arrays. They allocate
+The helpers use fixed-size arrays and packed integer masks. They allocate
 no storage on the heap and require no hardware SIMD feature.
 
 ```crk test
@@ -14,6 +14,7 @@ test "replace negative lanes with zero" {
     let zeros = simd.splat(i32, 4, 0)
     let negative = simd_mask.less(source, zeros)
     assert_equal(simd_mask.bitmask(negative), 5)
+    assert_equal(simd_mask.count(negative), 2)
     assert(simd_mask.any(negative))
     assert(!simd_mask.all(negative))
     let result = simd_mask.select(negative, zeros, source)
@@ -30,16 +31,25 @@ test "replace negative lanes with zero" {
 - `bitmask(mask)` packs lane zero into the low bit of a `u32` and lane
   `i` into bit `i`. All helpers ignore bits above the last lane, including
   when a caller constructs the record directly from its `bits` field.
-- `any(mask)` and `all(mask)` test whether at least one or every lane is true.
+- `bit_and(a, b)`, `bit_or(a, b)` and `bit_xor(a, b)` combine two masks
+  of the same vector type. A result lane is true if both inputs, at least
+  one input, or exactly one input are true, respectively.
+- `bit_not(mask)` flips the active lanes. It also flips false results from
+  unordered float comparisons, so `bit_not(less(a, b))` includes NaN lanes.
+  All four operations return masks with every unused bit cleared.
+- `count(mask)` returns the number of true lanes as a `usize`.
+  `any(mask)` and `all(mask)` test whether at least one or every lane is true.
 - `select(mask, a, b)` copies each true lane from `a` and each false lane
   from `b`, preserving NaN payloads and signed zeros. Both vectors are
   evaluated before the call.
 
-The [newline-count example](../../benchmarks/simd-mask/main.crk) uses
-`int.count_ones` on a packed mask. Run it on all four backends and collect
-the scalar Direct Wasm instruction counts from the repository root.
+The [mask benchmark](../../benchmarks/simd-mask/main.crk) counts newlines
+with a packed mask and hexadecimal digits with combined comparisons.
+Run it on all four backends and collect the scalar Direct Wasm instruction
+counts from the repository root.
 
 ```sh
 ./crank test benchmarks/simd-mask/main.crk --backend all
 python3 tools/profiling/wasm_instruction_profile.py benchmarks/simd-mask/main.crk --function verify --rounds 0 64 --engine direct
+python3 tools/profiling/wasm_instruction_profile.py benchmarks/simd-mask/main.crk --function verify_hex --rounds 0 64 --engine direct
 ```
