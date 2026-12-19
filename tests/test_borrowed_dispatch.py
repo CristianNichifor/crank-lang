@@ -221,6 +221,66 @@ impl Other for Item {}
             with self.assertRaisesRegex(ValueError, "expired"):
                 shared.call(self.vm, "Read", "get")
 
+    def test_nested_receiver_loans_compare_field_paths(self):
+        checker = self.checked(PROGRAM + """
+type Pair { first: Single, second: Single }
+type Box { pair: Pair }
+impl Read for Pair { fn get(self: ref Self) -> i32 { return self.first.value + self.second.value } }
+impl Read for Box { fn get(self: ref Self) -> i32 { return Read.get(ref self.pair) } }
+""")
+        vm = Interpreter(checker)
+        layouts = _Layouts(checker)
+        root = layouts.table("Read", Ty("Box"))
+        pair = layouts.table("Read", Ty("Pair"))
+        item = layouts.table("Counter", Ty("Single"))
+        first, second = ("pair", "first"), ("pair", "second")
+        seed = {"value": 7}
+        place = _Place(root.concrete, {"pair": {"first": seed, "second": seed}})
+        with place.borrow(item, mutable=True, path=first) as a:
+            for table, path in [(root, ()), (pair, ("pair",)), (item, first)]:
+                for mode in (False, True):
+                    with self.subTest(path=path, mode=mode), self.assertRaisesRegex(ValueError, "overlapping"):
+                        with place.borrow(table, mutable=mode, path=path):
+                            self.fail()
+            with place.borrow(item, mutable=True, path=second) as b:
+                a.call(vm, "Counter", "step")
+                self.assertEqual(b.call(vm, "Read", "get"), 7)
+                b.call(vm, "Counter", "step")
+            with place.borrow(item, mutable=False, path=second) as read:
+                self.assertEqual(read.call(vm, "Read", "get"), 8)
+            with self.assertRaisesRegex(ValueError, "expired"):
+                b.call(vm, "Counter", "step")
+        with place.borrow(root, mutable=False) as whole, place.borrow(pair, mutable=False, path=("pair",)) as part:
+            self.assertEqual(whole.call(vm, "Read", "get"), 16)
+            self.assertEqual(part.call(vm, "Read", "get"), 16)
+            with self.assertRaisesRegex(ValueError, "overlapping"):
+                with place.borrow(item, mutable=True, path=first):
+                    self.fail()
+
+    def test_field_loans_validate_the_declared_type_and_release_on_error(self):
+        source = PROGRAM + "type Pair { first: Single, second: Double }"
+        checker = self.checked(source)
+        layouts = _Layouts(checker)
+        table = layouts.table("Counter", Ty("Single"))
+        place = _Place(Ty("Pair"), {"first": {"value": 7}, "second": {"value": 8}})
+        for path in (("absent",), ("second",), ("first", "value"), ("first", 0), ["first"]):
+            with self.subTest(path=path), self.assertRaises(ValueError):
+                with place.borrow(table, mutable=True, path=path):
+                    self.fail()
+        with self.assertRaisesRegex(RuntimeError, "abort"):
+            with place.borrow(table, mutable=True, path=("first",)) as old:
+                raise RuntimeError("abort")
+        foreign = _Layouts(self.checked(source))
+        with place.borrow(table, mutable=True, path=("first",)) as fresh:
+            with self.assertRaisesRegex(ValueError, "another checked program"):
+                with place.borrow(foreign.table("Counter", Ty("Double")), mutable=True, path=("second",)):
+                    self.fail()
+            vm = Interpreter(checker)
+            with self.assertRaisesRegex(ValueError, "expired"):
+                old.call(vm, "Counter", "step")
+            fresh.call(vm, "Counter", "step")
+        self.assertEqual(place.cell.get()["first"]["value"], 8)
+
     def test_rejects_bad_views_and_accepts_markers(self):
         layouts = _Layouts(self.checked("""
 trait Marker {}
