@@ -64,3 +64,29 @@ This runs the same whole-unit controls in shuffled order after a validation
 warmup. The `wall_ns` samples include process startup, worker initialization
 and exit. Compare distributions within one run. Scheduling and filesystem
 cache variation can exceed the difference between completion variants.
+
+## Single-worker handoff
+
+The Linux-only `--handoff` experiment replaces the generic pool in a copy
+of the guarded two-thread benchmark. It keeps both descriptor identity
+queries and all compiler eligibility checks. Run after `run.py`.
+
+```sh
+python3 benchmarks/paired-file-read/attribute.py --handoff --completion --wall \
+  --samples 25 --output outputs/handoff-wall
+python3 benchmarks/paired-file-read/attribute.py --handoff --completion --cachegrind \
+  --samples 5 --output outputs/handoff-ir
+```
+
+A single caller owns a slot for one pair. It offers the second task through
+a request semaphore and runs the first locally. The caller can take back
+the request if the worker has yet to claim it. Otherwise it waits for the
+worker to post a separate completion semaphore after its final frame access.
+Both semaphores live for the process lifetime. Setup failure, a busy slot
+or refusal of the worker preserves source-order caller execution.
+
+The report includes a separate untimed native observation of worker reads.
+It cannot establish worker participation during individual timed or
+Cachegrind runs. Compare elapsed times separately from user instruction
+counts, which omit kernel synchronization costs. The handoff assumes the
+benchmark's single pair call site and does not implement a general scheduler.

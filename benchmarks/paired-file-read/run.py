@@ -71,10 +71,13 @@ def check(result, expected):
         raise AssertionError(f'Expected {expected!r}, got {result.returncode}: {result.stdout}{result.stderr}')
 
 
-def worker_observation(folder, expected):
+def worker_observation(folder, expected, *, source=None, output=None):
     # Count actual read calls on a worker under identical scheduling, in a
     # separate untimed native binary. No barrier or forced worker participation.
-    source = (folder / 'crank-guarded/module.c').read_text(encoding='utf-8')
+    if source is None:
+        source = (folder / 'crank-guarded/module.c').read_text(encoding='utf-8')
+    if output is None:
+        output = folder
     substitutions = (
         ('static int uni_file_read_some(',
          'static pthread_t trace_caller;\nstatic unsigned trace_worker_reads, trace_pairs;\nstatic int uni_file_read_some('),
@@ -89,8 +92,8 @@ def worker_observation(folder, expected):
         if source.count(old) != 1:
             raise AssertionError(f'Cannot locate instrumentation point {old!r}')
         source = source.replace(old, new)
-    traced = folder / 'traced.c'
-    binary = folder / 'traced'
+    traced = output / 'traced.c'
+    binary = output / 'traced'
     traced.write_text(source, encoding='utf-8')
     run(['clang', '-std=c11', '-O3', '-DUNI_THREADS=2', '-pthread', traced, '-lm', '-o', binary])
     result = run([binary], cwd=folder)
