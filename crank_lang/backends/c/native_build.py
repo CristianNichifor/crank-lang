@@ -4,7 +4,7 @@ The emitter supplies structured module bodies and a common ABI/runtime header.
 Only objects with a matching receipt and digest may be reused. Cache entries are
 published after successful compilation; linking remains the caller's job.
 """
-from crank_lang.backends.c.compiler_process import run, stop_all
+from crank_lang.backends.c.compiler_process import run, stop_all, worker
 from crank_lang.tooling.compiler_profile import phase
 from concurrent.futures import Future, ThreadPoolExecutor, wait
 from contextlib import ExitStack, contextmanager
@@ -429,24 +429,28 @@ def build_objects(emitter, output, command, *, cache_output=None, link_options=(
     # thread records profile scopes, and the executor joins before returning,
     # so a dependency failure still surfaces first and leaves no worker behind.
     with ThreadPoolExecutor(max_workers=1) as executor:
-        pending_identity = executor.submit(tool_identity, command[0])
-        with phase("native dependencies"):
-            dependencies = dependency_identity(command, header)
-        link_identity = {"options": list(link_options)}
-        for option in link_options:
-            if option.startswith("-fuse-ld="):
-                if option == "-fuse-ld=lld":
-                    # Clang may prefer the linker beside the driver to PATH.
-                    name = "ld64.lld" if host_target() == MACHO else "lld-link"
-                    selected = run([command[0], f"-print-prog-name={name}"], check=True,
-                                   capture_output=True, text=True, timeout=60).stdout.strip()
-                    linker = Path(shutil.which(selected) or selected)
-                else:
-                    linker = Path(option.split("=", 1)[1])
-                link_identity["linker"] = {"path": str(linker), "resolved_path": str(linker.resolve()),
-                                           "binary": digest_file(linker.resolve())}
-        with phase("native tool identity"):
-            compiler_identity = pending_identity.result()
+        try:
+            pending_identity = executor.submit(worker(tool_identity), command[0])
+            with phase("native dependencies"):
+                dependencies = dependency_identity(command, header)
+            link_identity = {"options": list(link_options)}
+            for option in link_options:
+                if option.startswith("-fuse-ld="):
+                    if option == "-fuse-ld=lld":
+                        # Clang may prefer the linker beside the driver to PATH.
+                        name = "ld64.lld" if host_target() == MACHO else "lld-link"
+                        selected = run([command[0], f"-print-prog-name={name}"], check=True,
+                                       capture_output=True, text=True, timeout=60).stdout.strip()
+                        linker = Path(shutil.which(selected) or selected)
+                    else:
+                        linker = Path(option.split("=", 1)[1])
+                    link_identity["linker"] = {"path": str(linker), "resolved_path": str(linker.resolve()),
+                                               "binary": digest_file(linker.resolve())}
+            with phase("native tool identity"):
+                compiler_identity = pending_identity.result()
+        except KeyboardInterrupt:
+            stop_all()
+            raise
     emitter.native_tool = compiler_identity  # build.json names the Clang of this build
     base = {"format": FORMAT, "command": command, "tool": compiler_identity,
             "link": link_identity, "dependencies": dependencies}
@@ -520,7 +524,7 @@ def build_objects(emitter, output, command, *, cache_output=None, link_options=(
                 else:
                     if pool is None:
                         pool = ThreadPoolExecutor(max_workers=jobs, thread_name_prefix="uni-native")
-                    future = pool.submit(_compile_object, name, command, source_path, cache)
+                    future = pool.submit(worker(_compile_object), name, command, source_path, cache)
                 future.add_done_callback(
                     lambda done: stop.set() if not done.cancelled() and done.exception() else None)
                 entry["future"] = future

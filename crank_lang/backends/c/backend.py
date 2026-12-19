@@ -4589,9 +4589,14 @@ def _build_native(emitter, source, manifest, compiler, output, target, optimize,
             return _link_reusing(command, output, reusable=not foreign_objects and not libraries,
                                  published=debug_dir if native == COFF else None)
         if len(links) > 1:
-            from concurrent.futures import ThreadPoolExecutor
+            from concurrent.futures import ThreadPoolExecutor, wait
             with ThreadPoolExecutor(max_workers=len(links)) as pool:
-                pending = [pool.submit(link, command) for command in links]
+                try:
+                    pending = [pool.submit(compiler_process.worker(link), command) for command in links]
+                    wait(pending)
+                except KeyboardInterrupt:
+                    compiler_process.stop_all()
+                    raise
             for future in pending:
                 future.result()
         else:
@@ -4712,7 +4717,7 @@ class _WasmBuild:
         self.key_command = command[:output_index] + command[output_index + 2:]
         self.error, self.reused = None, False
         self.stopped = threading.Event()
-        self.thread = threading.Thread(target=self._run, name="uni-wasm", daemon=True)
+        self.thread = threading.Thread(target=compiler_process.worker(self._run), name="uni-wasm", daemon=True)
         self.thread.start()
 
     def _spawn(self, command):
