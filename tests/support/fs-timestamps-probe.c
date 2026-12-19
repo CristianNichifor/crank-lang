@@ -98,8 +98,13 @@ static void held_file(int64_t expected) {
     assert(_read(rd,&byte,1)==1 && byte=='b');
     nanos=42;
     assert(uni_file_modified_ns(device,&nanos)==UNI_FILE_TIME_UNAVAILABLE && nanos==42);
-    assert(_close(device)==0 && _close(rd)==0 && _close(wr)==0);
+    /* Replace the device slot with a duplicate, then close the original. */
+    assert(_dup2(rd,device)==0 && _close(rd)==0);
     assert(uni_file_modified_ns(rd,&nanos)==UNI_FILE_TIME_FAILED && nanos==42);
+    assert(uni_file_modified_ns(device,&nanos)==0 && nanos==expected);
+    assert(_read(device,&byte,1)==1 && byte=='c');
+    assert(_close(device)==0 && _close(wr)==0);
+    nanos=42;
     assert(uni_file_modified_ns(-1,&nanos)==UNI_FILE_TIME_FAILED && nanos==42);
 }
 #elif !defined(_WIN32)
@@ -120,8 +125,12 @@ static void held_file(int64_t expected) {
     assert(uni_file_modified_ns(rd,&nanos)==0 && nanos==expected);
     assert(read(rd,&byte,1)==1 && byte=='b');
     assert(uni_file_modified_ns(dir,&nanos)==-2 && nanos==expected);
-    assert(close(dir)==0 && close(rd)==0 && close(wr)==0);
+    /* The directory slot now refers to the original file and its cursor. */
+    assert(dup2(rd,dir)==dir && close(rd)==0);
     assert(uni_file_modified_ns(rd,&nanos)==-1 && nanos==expected);
+    assert(uni_file_modified_ns(dir,&nanos)==0 && nanos==expected);
+    assert(read(dir,&byte,1)==1 && byte=='c');
+    assert(close(dir)==0 && close(wr)==0);
     assert(uni_file_modified_ns(-1,&nanos)==-1 && nanos==expected);
 }
 #endif

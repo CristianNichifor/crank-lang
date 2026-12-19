@@ -60,7 +60,15 @@ const regular = found => found.isFile() ? 0 : found.isDirectory() ? DIRECTORY : 
 export function fileModifiedNs(handle, stat = fstatSync, platform = process.platform) {
   if (!Number.isInteger(handle) || handle < 0 || handle > 0x7fffffff) return {status: FAILED};
   try {
-    const info = stat(handle, {bigint: true});
+    let info;
+    for (;;) {
+      try {
+        info = stat(handle, {bigint: true});
+        break;
+      } catch (error) {
+        if (error?.code !== 'EINTR') throw error;
+      }
+    }
     const nanos = info.mtimeNs;
     if (!info.isFile() || typeof nanos !== 'bigint' || nanos < -(1n << 63n) || nanos >= 1n << 63n)
       return {status: UNAVAILABLE};
@@ -70,6 +78,7 @@ export function fileModifiedNs(handle, stat = fstatSync, platform = process.plat
       return {status: UNAVAILABLE};
     return {status: 0, nanos};
   } catch (error) {
+    if (!error?.code) return {status: FAILED};
     if (['ENOSYS', 'ENOTSUP', 'EOPNOTSUPP', 'EOVERFLOW'].includes(error.code)) return {status: UNAVAILABLE};
     return {status: failure(error) === -5 ? -5 : FAILED};
   }

@@ -52,6 +52,18 @@ time records changes to metadata and needs its own meaning.
   filesystem's actual timestamp, allowing metadata denial for a write-only
   handle. This path still needs verification on a Windows machine.
 
+## Descriptor lifetime
+
+The interpreter and Node probe validate the descriptor as a nonnegative
+signed 32-bit integer before asking the host. An interrupted metadata call
+retries on the same descriptor, just as in the POSIX adapter. The caller
+must keep the descriptor open throughout the query, including retries.
+
+A descriptor number can refer to a different object after close or
+duplication into that slot. Each query obtains fresh metadata. The tests
+replace a live slot with a duplicate, then check the timestamp and cursor
+of the surviving description independently of its original descriptor.
+
 ## WASI preview 1 representation gap
 
 The modification time at byte 48 of `fd_filestat_get` is an unsigned
