@@ -361,6 +361,70 @@ export extern "C" fn branch(x: u64) -> u64 {
         self.assertIn(b'\x08nested\0', info)
         self.assertNotIn(b'conditional', info)
 
+    def test_loop_local_requires_dedicated_slot_and_same_loop(self):
+        def variables(code, writes=1):
+            body = bytes.fromhex('01 01 7f ' + code + ' 0b')
+            return _slots(body, 0, {}, False, {0: (b'value', 'u8', writes, 3)})[2]
+
+        init = '41 07 21 00'
+        loop = '02 40 03 40 ' + init + ' 0c 00 0b 0b'
+        self.assertEqual(variables(loop), {0: (b'value', (b'u8', 7, 1), (11, 13))})
+        self.assertEqual(variables(init), {})
+        self.assertEqual(variables('03 40 ' + init + ' 0b'), {})
+        self.assertEqual(variables(loop + ' ' + init, writes=2), {})
+        self.assertEqual(variables(loop + ' ' + loop, writes=2), {})
+
+    @unittest.skipUnless(DUMP, 'requires llvm-dwarfdump')
+    def test_llvm_reads_narrow_locals_at_their_source_width(self):
+        source = self.root / 'main.crk'
+        source.write_text("""export extern "C" fn inspect(x: i32) -> i32 {
+    let small = int.truncate(i8, x)
+    let wide = int.truncate(u16, x)
+    let negative = small < 0
+    if negative { return small as i32 }
+    return wide as i32
+}
+""")
+        build(checked(source), self.root / 'out', trap_reports=True, line_table=True, dwarf=True)
+        subprocess.run([DUMP, '--verify', self.original], capture_output=True, check=True, timeout=20)
+        info = subprocess.run([DUMP, '--debug-info', self.original], capture_output=True,
+                              text=True, check=True, timeout=20).stdout
+        for name, ty, encoding, size in [('small', 'i8', 'signed', 1), ('wide', 'u16', 'unsigned', 2),
+                                         ('negative', 'bool', 'boolean', 1)]:
+            with self.subTest(name=name):
+                self.assertRegex(info, rf'DW_AT_name\s+\("{ty}"\)\s+DW_AT_encoding\s+\(DW_ATE_{encoding}\)'
+                                       rf'\s+DW_AT_byte_size\s+\(0x0{size}\)')
+                self.assertRegex(info, rf'DW_AT_name\s+\("{name}"\)\s+DW_AT_type\s+\(0x[0-9a-f]+ "{ty}"\)')
+
+    @unittest.skipUnless(DUMP, 'requires llvm-dwarfdump')
+    def test_llvm_loop_local_begins_after_store_and_excludes_next_iteration(self):
+        source = self.root / 'main.crk'
+        source.write_text("""export extern "C" fn count(x: i32) -> i32 {
+    let bound = int.wrapping_add(x, 1)
+    mut i: i32 = 0
+    while i < bound {
+        let next = int.wrapping_add(i, 1)
+        i = next
+    }
+    return i
+}
+""")
+        build(checked(source), self.root / 'out', trap_reports=True, line_table=True, dwarf=True)
+        subprocess.run([DUMP, '--verify', self.original], capture_output=True, check=True, timeout=20)
+        info = subprocess.run([DUMP, '--debug-info', self.original], capture_output=True,
+                              text=True, check=True, timeout=20).stdout
+        outer, loop = info.split('DW_TAG_lexical_block')
+        self.assertIn('"bound"', outer)
+        self.assertNotIn('"i"', info)  # assigned across scopes
+        self.assertIn('"next"', loop)
+        code = dict(sections(self.original.read_bytes()))[10]
+        location = re.search(r'\[(0x[0-9a-f]+), (0x[0-9a-f]+)\): DW_OP_WASM_location 0x0 (0x[0-9a-f]+)', loop)
+        start, stop, index = (int(value, 16) for value in location.groups())
+        self.assertIn(code[start - 2], (0x21, 0x22))
+        self.assertEqual(code[start - 1], index)
+        self.assertEqual(code[stop - 2:stop + 1], b'\x0c\x00\x0b')  # br 0, end
+        self.assertLess(code.index(b'\x03\x40'), start)
+
     def test_branch_location_requires_all_writes_in_the_same_arm(self):
         def variables(code, arm=4, writes=1):
             body = bytes.fromhex('01 01 7f ' + code + ' 0b')
