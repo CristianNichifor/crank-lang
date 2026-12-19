@@ -2255,6 +2255,7 @@ class CBackend(NativeBoundsFacts):
             return self.temporary(ty, f"uni_file_read_some({self.expr(args[0])},{into}.data,{self.length(into,self.ty(args[1].children[0]))})")
         if name == "host_process_close": name = "host_file_close"
         if name in {"host_net_take", "host_net_read", "host_net_write", "host_net_close"}:
+            self.uses_network = self._body_uses_network = True
             if name == "host_net_take":
                 return self.temporary(ty, "uni_net_take()")
             if name == "host_net_close":
@@ -3635,11 +3636,13 @@ class CBackend(NativeBoundsFacts):
                 self.helpers.update(cached.helpers)
                 # The call ABI is identical. Select the correct process
                 # runtime for this request, even on a reused body.
+                if cached.uses_network:
+                    self.uses_network = True
                 if cached.uses_process:
                     self.uses_files = self.uses_process = True
             else:
                 if self._function_emission_reuse is not None:
-                    self._body_uses_process = False
+                    self._body_uses_process = self._body_uses_network = False
                 self.counter = 0
                 self.lines=[]; self.env={}; self.caps=[]; self.scopes=CleanupScheduler(); self.loops=[]; self.indent=0
                 self.raw_arrays = {}
@@ -3710,6 +3713,7 @@ class CBackend(NativeBoundsFacts):
                 if self._function_emission_reuse is not None:
                     self._function_emission_reuse.capture(
                         fn, signature, body, self.helpers, uses_process=self._body_uses_process,
+                        uses_network=self._body_uses_network,
                         disabled=(self.region_enabled or self.arena_enabled
                                   or self.authority_enabled or self.provider_enabled))
             if self._function_emission_reuse is not None:
@@ -3834,7 +3838,7 @@ class CBackend(NativeBoundsFacts):
         if self.arena_enabled and not self.region_only:
             arena_read = self.runtime_text("c_arena_read_runtime.h")
             header += "\n" + (c_concurrent.concurrent_arena_read_runtime(arena_read) if self.concurrent else arena_read)
-        if any("uni_net_" in body for body in bodies):
+        if getattr(self, "uses_network", False):
             # Include on cached body hits too. The launcher creates these
             # private pipe ends before compiling its temporary guest.
             if getattr(self, "_network_pipes", None) is not None:

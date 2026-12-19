@@ -24,6 +24,7 @@ class _Body:
     text: str
     helpers: frozenset
     uses_process: bool = False
+    uses_network: bool = False
 
 
 class _EmissionTransaction:
@@ -71,11 +72,11 @@ class _EmissionTransaction:
         self.body_hits += 1
         return entry
 
-    def capture(self, function, signature, body, helpers, *, disabled=False, uses_process=False):
+    def capture(self, function, signature, body, helpers, *, disabled=False, uses_process=False, uses_network=False):
         key = self._key(function, signature, disabled)
         if key is None:
             return
-        self.staged[key] = _Body(body, frozenset(helpers), uses_process)
+        self.staged[key] = _Body(body, frozenset(helpers), uses_process, uses_network)
         self.eligible_bodies_emitted += 1
 
 
