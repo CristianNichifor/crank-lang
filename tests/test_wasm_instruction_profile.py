@@ -182,6 +182,23 @@ console.log(JSON.stringify(modules.map(binary => WebAssembly.validate(Buffer.fro
             with self.subTest(opcode=hex(opcode)):
                 self.assertEqual(ours, engine)
 
+    def test_signed_extracts_decode_but_remain_unpriced(self):
+        for opcode, lanes in ((0x15, 16), (0x18, 8)):
+            with self.subTest(opcode=hex(opcode)):
+                encoded = uleb(opcode) + bytes([lanes - 1])
+                reader = profile.Reader(encoded + OP['drop'])
+                self.assertEqual(profile.decode_simd(reader), opcode)
+                self.assertEqual(reader.position, len(encoded))
+                with self.assertRaisesRegex(ValueError, 'lane index'):
+                    profile.decode_simd(profile.Reader(uleb(opcode) + bytes([lanes])))
+                # Isolate each opcode so a preceding v128.load cannot mask
+                # its rejection by the production profiler.
+                module = Module()
+                index = module.declare_function((), None)
+                module.define_function(index, (), OP['unreachable'] + b'\xfd' + encoded + OP['drop'])
+                with self.assertRaisesRegex(ValueError, f'Unpriced SIMD instruction 0xfd {opcode:#x}'):
+                    profile.instrument(module.encode())
+
     def test_counting_rejects_unpriced_simd_even_in_dead_code(self):
         vector = b'\xfd\x0c' + bytes(16)
         for prefix in (b'', OP['return']):

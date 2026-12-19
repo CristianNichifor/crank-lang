@@ -150,7 +150,18 @@ PR #235 landed the standard SIMD128 binary decoder in the
 Its tests cover immediate decoding, opcode coverage against engine validation,
 and refusal to instrument unpriced instructions even in unreachable code.
 There are no production SIMD prices yet. The profiler decoder is independent
-of Direct Wasm lowering, which still needs its own v128 implementation.
+of Direct Wasm lowering.
+
+The internal `DirectWasmBackend(..., experimental_v128=True)` option emits
+SIMD128 for all eight integer shapes and their operations in section 2.
+Function signatures still use the aggregate ABI. Float vectors and default
+builds retain scalar lowering. The [integer probe](../../tests/test_simd_v128_probe.py)
+executes both variants in Node and checks the decoded instruction inventory
+against LLVM disassembly. Two instructions used for signed extraction,
+`i8x16.extract_lane_s` and `i16x8.extract_lane_s`, are absent from the
+[review table](../../tools/profiling/simd_pricing_probe/candidate-prices.tsv).
+The probe leaves the candidate cost undefined for this module. The production
+profiler rejects both instructions independently.
 
 An isolated C probe on Linux x86-64 with Clang and LLVM 22.1.8 and Node 25.1.0
 modeled the proposed aligned aggregate and operations for all ten shapes,
