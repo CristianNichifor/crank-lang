@@ -6,8 +6,8 @@ overlapping subplaces. Only the probe creates places and passes views.
 """
 from contextlib import contextmanager
 
-from crank_lang.frontend.frontend import VOID, _PLAIN_SCALARS
-from crank_lang.frontend.traits import _shape, impl_self_type, match_impl
+from crank_lang.frontend.frontend import Fault, VOID, _PLAIN_SCALARS
+from crank_lang.frontend.traits import _shape, impl_for, impl_self_type, implied
 from crank_lang.integer_types import INTEGER_RANGES
 from crank_lang.interpreter.runtime import Cell
 
@@ -15,21 +15,24 @@ from crank_lang.interpreter.runtime import Cell
 def _target(table, slot):
     """Check the target against its declaring trait before binding any cells."""
     checker = table.checker
-    dispatcher = checker.trait_dispatch[slot.method]
-    fn = checker.functions.get(slot.function)
-    bindings = dict(slot.bindings)
-    if fn is dispatcher and dispatcher.attrs.get("trait_default"):
-        valid = bindings == {"Self": table.concrete}
-        head = table.concrete
-    elif fn is not None and fn.attrs.get("trait_impl") == slot.method:
-        valid = match_impl(checker, fn, table.concrete) == bindings
-        head = impl_self_type(fn)
-    else:
+    dispatcher = checker.trait_dispatch.get(slot.method)
+    if dispatcher is None or slot.method[0] not in implied(checker, [table.trait]):
+        raise ValueError("method outside borrowed trait")
+    # Use static resolution so a matching default cannot bypass an override.
+    try:
+        target, bindings = impl_for(checker, slot.method, table.concrete, dispatcher.token)
+    except Fault as error:
+        raise ValueError("wrong slot target") from error
+    fn = checker.functions.get(target)
+    if fn is None or slot.function != target:
         raise ValueError("wrong slot target")
+    if fn is not dispatcher and fn.attrs.get("trait_impl") != slot.method:
+        raise ValueError("wrong slot target")
+    head = table.concrete if fn is dispatcher else impl_self_type(fn)
     # The trait dispatcher has a leading comptime Self. A generic impl
     # instead has one leading parameter for each bound type argument.
     expected = _shape(dispatcher, head, skip=1)
-    if not valid or _shape(fn, head, skip=len(bindings)) != expected:
+    if slot.bindings != tuple(bindings.items()) or _shape(fn, head, skip=len(bindings)) != expected:
         raise ValueError("slot signature mismatch")
     params, result, using = expected
     if params[0][1] != slot.requires_mut:

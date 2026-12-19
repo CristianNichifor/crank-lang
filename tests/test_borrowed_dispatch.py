@@ -147,6 +147,33 @@ class BorrowedDispatchTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "signature mismatch"):
                 read.call(vm, "Left", "adjust", 1)
 
+    def test_sibling_method_cannot_be_injected_into_a_parent_table(self):
+        left = self.layouts.table("Left", self.single.concrete)
+        right = self.single.slots[self.single.index("Right", "offset", mutable=False)]
+        wrong = replace(left, slots=(*left.slots, right))
+        with _Place(left.concrete, {"value": 7}).borrow(wrong, mutable=False) as read:
+            with self.assertRaisesRegex(ValueError, "outside borrowed trait"):
+                read.call(self.vm, "Right", "offset")
+
+    def test_default_cannot_replace_an_explicit_override(self):
+        checker = self.checked("""
+trait Update { fn step(self: mut Self) { } }
+type Item { value: i32 }
+impl Update for Item { fn step(self: mut Self) { self.value += 1 } }
+""")
+        vm = Interpreter(checker)
+        table = _Layouts(checker).table("Update", Ty("Item"))
+        place = _Place(table.concrete, {"value": 7})
+        slot, = table.slots
+        default = checker.trait_dispatch[slot.method]
+        stale = replace(slot, function=default.value, bindings=(("Self", table.concrete),))
+        with place.borrow(replace(table, slots=(stale,)), mutable=True) as write:
+            with self.assertRaisesRegex(ValueError, "wrong slot target"):
+                write.call(vm, "Update", "step")
+        with place.borrow(table, mutable=True) as write:
+            write.call(vm, "Update", "step")
+        self.assertEqual(place.cell.get(), {"value": 8})
+
     def test_secondary_loans_and_aggregate_values_are_outside_the_probe(self):
         checker = self.checked("""
 type Item { value: i32 }
@@ -218,8 +245,14 @@ impl(comptime T: Type) Read for Box(T) {
         ty = Ty("Box", args=(Ty("u8"),))
         table = _Layouts(checker).table("Read", ty)
         self.assertEqual(dict(table.slots[0].bindings), {"T": Ty("u8")})
-        with _Place(ty, {"value": 2, "count": 9}).borrow(table, mutable=False) as read:
+        place = _Place(ty, {"value": 2, "count": 9})
+        with place.borrow(table, mutable=False) as read:
             self.assertEqual(read.call(Interpreter(checker), "Read", "get", 2), 11)
+        slot, = table.slots
+        duplicate = replace(slot, bindings=slot.bindings * 2)
+        with place.borrow(replace(table, slots=(duplicate,)), mutable=False) as read:
+            with self.assertRaisesRegex(ValueError, "signature mismatch"):
+                read.call(Interpreter(checker), "Read", "get", 2)
 
     @unittest.skipUnless(shutil.which("node") and shutil.which("clang"), "Node and Clang required")
     def test_indirect_slots_on_every_backend(self):
