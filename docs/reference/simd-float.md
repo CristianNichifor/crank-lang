@@ -1,0 +1,42 @@
+# Floating-point vectors
+
+Use `core:simd_float` with `base:simd` for four `f32` lanes or two `f64`
+lanes. Binary operations require matching vector shapes. Each lane uses
+its scalar precision, including intermediate arithmetic results. All
+operations use fixed storage and require no allocator.
+
+```crk test
+import "base:simd"
+import "core:simd_float" as vf
+
+test "sum of squared differences" {
+    let a = simd.from_array([4]f32 { 4.0, 3.0, 1.0, 1.0 })
+    let delta = vf.sub(a, simd.splat(f32, 4, 1.0))
+    assert_equal(vf.reduce_add(vf.mul(delta, delta)), 13.0)
+}
+```
+
+| Call | Result |
+| --- | --- |
+| `add(a, b)`, `sub(a, b)`, `mul(a, b)`, `div(a, b)` | Apply the corresponding scalar operation per lane. Division by zero follows IEEE floating-point rules. |
+| `sqrt(a)` | Per-lane `float.sqrt`. Negative values give NaN and negative zero stays negative zero. |
+| `abs(a)` | Clear only the sign bit, preserving any NaN payload. |
+| `min(a, b)`, `max(a, b)` | Propagate NaN from either operand. For opposite signed zeros, choose negative zero for the minimum and positive zero for the maximum. |
+| `select_less(a, b)` | Copy the bits of `b` where `b < a`. Keep `a` on ties and unordered comparisons. |
+| `reduce_add(a)` | Return `(a0 + a1) + (a2 + a3)` for four lanes or `a0 + a1` for two, without an initial positive zero. |
+| `reduce_min(a)`, `reduce_max(a)` | Return the minimum or maximum across all lanes with the same NaN and signed-zero rules. |
+
+The sign and payload of a computed NaN are unspecified. Integer vector
+arguments fail the floating-point bound (E223). Mismatched vector shapes
+give conflicting inferred arguments (E361). Generic callers can require
+`T: simd_float.Lane` to use all these operations.
+
+The [checksum workload](../../benchmarks/simd-float/main.crk) computes a
+two-lane dot product per round. Round `i` contributes `i`, starting at one,
+so 64 rounds give 2080. The loop uses a runtime round count in the u32
+range and an exact u64 accumulator across rounds.
+
+```sh
+./crank test benchmarks/simd-float/main.crk --backend all
+python3 tools/profiling/wasm_instruction_profile.py benchmarks/simd-float/main.crk --function verify --rounds 0 64 --engine direct
+```
