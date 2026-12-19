@@ -4,9 +4,9 @@
 Run from any directory with Python, Clang, LLD, llvm-objdump and Node available.
 The candidate table is review data only. Production pricing is never modified.
 In outputs/simd-pricing-probe, candidate-counts.json records exact dynamic
-counts on the synthetic all-opcode loop. With --include-narrow it also records
-the scalar and vector checksum results for Clang Wasm and Direct Wasm. Only
-actual compiler inventories contribute to coverage.json.
+counts on the all-opcode loop and alternating division branches. With
+--include-narrow it also records scalar and vector checksum results for
+Clang Wasm and Direct Wasm. Only compiler inventories contribute to coverage.json.
 """
 import argparse
 import csv
@@ -267,6 +267,9 @@ def main():
     loop = dynamic.loop_module()
     (output / 'candidate-loop.wasm').write_bytes(loop)
     counts = {'candidate-loop': dynamic.measure(review, loop)}
+    divisions = dynamic.division_module()
+    (output / 'candidate-divisions.wasm').write_bytes(divisions)
+    counts['candidate-divisions'] = dynamic.measure_divisions(review, divisions)
     if args.include_narrow:
         # Always rebuild with this checkout and toolchain. Never count stale
         # observations from a previous checksum run as opcode coverage.

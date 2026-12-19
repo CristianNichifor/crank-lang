@@ -1,8 +1,9 @@
 """Review-only execution counts. Never install candidate prices in the gate."""
 import importlib.util
+import struct
 import sys
 
-from crank_lang.backends.direct_wasm.wasm_binary import Module, uleb
+from crank_lang.backends.direct_wasm.wasm_binary import Module, OP, uleb
 from tools.profiling import wasm_instruction_profile as profile
 
 
@@ -20,11 +21,12 @@ def candidate_profiler(prices):
     return review
 
 
+def simd(op):
+    return b'\xfd' + uleb(op)
+
+
 def loop_module():
     """Each round executes all 51 candidates, with v128.const also supplying operands."""
-    def simd(op):
-        return b'\xfd' + uleb(op)
-
     vector = simd(0x0c) + bytes(range(16))
     address = b'\x41\x00'
     drop = b'\x1a'
@@ -48,6 +50,26 @@ def loop_module():
                0x6e, 0x8e, 0xae, 0xb5, 0xce, 0xd5, 0xd6, 0xd7, 0xe7, 0xf3):
         payload += vector * 2 + simd(op) + drop
 
+    return _countdown(payload + b'\x20\x01\x42\x01\x7c\x21\x01')  # increment completed
+
+
+def division_module():
+    """Accumulate lane quotients. Odd rounds use f32x4 and even rounds use f64x2."""
+    # The all-candidate loop cannot distinguish exchanged division prices.
+    # A branch also tests whether the untaken arm contributes to totals.
+    single = (simd(0x0c) + struct.pack('<4f', 1, 2, 3, 21)
+              + simd(0x0c) + struct.pack('<4f', 1, 1, 1, 3)
+              + simd(0xe7) + simd(0x1f) + b'\x03' + OP['i64.trunc_f32_u'])
+    double = (simd(0x0c) + struct.pack('<2d', 1, 20)
+              + OP['f64.const'] + struct.pack('<d', 4) + simd(0x14)
+              + simd(0xf3) + simd(0x21) + b'\x01' + OP['i64.trunc_f64_u'])
+    return _countdown(b'\x20\x01\x20\x00\x42\x01' + OP['i64.and'] + OP['i32.wrap_i64']
+                      + b'\x04\x7e' + single + OP['else'] + double + OP['end']
+                      + OP['i64.add'] + b'\x21\x01')
+
+
+def _countdown(payload):
+    """Run payload on each positive remaining count, then return local 1."""
     module = Module()
     module.uses_simd128 = True
     module.declare_memory(1, 1, export='memory')
@@ -56,10 +78,32 @@ def loop_module():
             b'\x20\x00\x50\x0d\x01'              # stop when rounds == 0
             + payload +
             b'\x20\x00\x42\x01\x7d\x21\x00'      # decrement rounds
-            b'\x20\x01\x42\x01\x7c\x21\x01'      # increment completed
-            b'\x0c\x00\x0b\x0b\x20\x01')         # repeat, end loop/block, return completed
+            b'\x0c\x00\x0b\x0b\x20\x01')         # repeat, end loop/block, return accumulator
     module.define_function(verify, ('i64',), code)
     return module.encode()
+
+
+def measure_divisions(review, binary):
+    rounds = [0, 1, 2, 3, 257, 2, 1, 0]
+    rows = []
+    for n, record in zip(rounds, review.run(binary, 'verify', rounds), strict=True):
+        totals = review.totals(review.whole_run(record))
+        even, odd = n // 2, (n + 1) // 2
+        # Six fixed operations and sixteen per iteration outside the arms.
+        # The double arm adds one splat to the five-operation single arm.
+        raw = 6 + 16 * n + 5 * odd + 6 * even
+        weighted = raw + 23 * odd + 15 * even
+        if record['rounds'] != n or int(record['value']) != 7 * odd + 5 * even:
+            raise ValueError(f'Incorrect division checksum for {n} rounds')
+        expected = dict(total=raw, op_weight=weighted - raw, arithmetic=4 * n,
+                        compare=n + 1, control=3 * n + 3, local=6 * n + 2,
+                        const=4 * n, conversion=2 * n, other=n + even)
+        for key, count in expected.items():
+            if totals[key] != count:
+                raise ValueError(f'Division {key} at rounds={n}: {totals[key]}, expected {count}')
+        rows.append(dict(rounds=n, value=int(record['value']), raw=int(totals['total']),
+                         weighted=int(totals['total'] + totals['op_weight'])))
+    return rows
 
 
 def measure(review, binary, *, checksum=False):
