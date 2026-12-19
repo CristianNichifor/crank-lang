@@ -320,7 +320,7 @@ export extern "C" fn pick(signed: i32, unsigned: u32, real: f64) -> i32 {
         # Slot 0 has one initializer, plus one store per source assignment.
         def variables(code, ty='i32', writes=1):
             body = bytes.fromhex('01 01 7f ' + code + ' 0b')
-            return _slots(body, 0, {}, False, {0: (b'value', ty, writes, None)})[2]
+            return _slots(body, 0, {}, False, {0: (b'value', ty, [()] * writes)})[2]
 
         write = '41 07 21 00'
         self.assertEqual(variables(write), {0: (b'value', (b'i32', 5, 4), (7, 8))})
@@ -336,7 +336,7 @@ export extern "C" fn pick(signed: i32, unsigned: u32, real: f64) -> i32 {
         self.assertEqual(variables(write + ' 41 01 04 40 ' + write + ' 0b', writes=2), {})
         self.assertEqual(variables('03 40 ' + write + ' 0b ' + write, writes=2), {})
 
-    def test_branch_local_is_visible_but_cross_scope_mutation_is_omitted(self):
+    def test_branch_local_and_cross_scope_mutation_are_visible(self):
         source = self.root / 'main.crk'
         source.write_text("""export extern "C" fn pick(x: u64) -> u64 {
     mut changed = x
@@ -359,12 +359,130 @@ export extern "C" fn branch(x: u64) -> u64 {
         self.assertIn(b'\x07u64\0\x07\x08', info)
         self.assertIn(b'\x08changed\0', info)
         self.assertIn(b'\x08nested\0', info)
-        self.assertNotIn(b'conditional', info)
+        self.assertIn(b'\x08conditional\0', info)
+
+    def test_assignment_paths_must_match_and_stay_inside_the_declaration(self):
+        def variables(code, paths):
+            body = bytes.fromhex('01 01 7f ' + code + ' 0b')
+            return _slots(body, 0, {}, False, {0: (b'value', 'i32', paths)})[2]
+
+        write = '41 07 21 00'
+        first = '41 01 04 40 ' + write + ' 0b'
+        # A same-count rewrite changing which arm contains the update is unsafe.
+        self.assertTrue(variables(write + ' ' + first, [(), (4,)]))
+        self.assertFalse(variables(write + ' ' + first, [(), (5,)]))
+        self.assertFalse(variables(first, [(), (4,)]))
+        # Equal opcode paths in separate branches still have distinct PCs.
+        self.assertFalse(variables(first + ' 41 01 04 40 ' + first + ' 0b', [(4,), (4, 4)]))
+
+    @unittest.skipUnless(DUMP and shutil.which('node'), 'requires llvm-dwarfdump and Node')
+    def test_debugger_reads_updated_values_in_nested_arms(self):
+        source = self.root / 'main.crk'
+        source.write_text("""export extern "C" fn score(x: i32) -> i32 {
+    mut total = x
+    if x > 0 {
+        mut bonus = int.wrapping_add(x, 2)
+        if x > 5 {
+            let doubled = int.wrapping_add(x, x)
+            bonus = int.wrapping_add(bonus, doubled)
+        } else {
+            let offset = int.wrapping_sub(x, 1)
+            bonus = int.wrapping_add(bonus, offset)
+        }
+        total = int.wrapping_add(total, bonus)
+    }
+    return total
+}
+""")
+        build(checked(source), self.root / 'out', trap_reports=True, line_table=True, dwarf=True)
+        subprocess.run([DUMP, '--verify', self.original], capture_output=True, check=True, timeout=20)
+        info = subprocess.run([DUMP, '--debug-info', self.original], capture_output=True,
+                              text=True, check=True, timeout=20).stdout
+        self.assertEqual(info.count('DW_TAG_lexical_block'), 3)
+        locations = {}
+        for variable in info.split('DW_TAG_variable')[1:]:
+            name = re.search(r'DW_AT_name\s+\("([^"]+)"\)', variable)[1]
+            match = re.search(r'\[(0x[0-9a-f]+), (0x[0-9a-f]+)\): DW_OP_WASM_location 0x0 (0x[0-9a-f]+)', variable)
+            locations[name] = tuple(int(v, 16) for v in match.groups())
+        # Stop just after initialization, after the inner join, and after the
+        # outer join. Use the actual Wasm stack frame, with no instrumentation.
+        pcs = [locations[name][0] for name in ('doubled', 'offset')]
+        pcs.extend(locations[name][1] + 1 for name in ('offset', 'bonus'))
+        script = """
+import {Session} from 'node:inspector';
+import {readFileSync} from 'node:fs';
+const [path, pcs] = process.argv.slice(1);
+const session = new Session();
+session.connect();
+session.post('Debugger.enable');
+const snapshots = [];
+let base;
+session.on('Debugger.scriptParsed', ({params: script}) => {
+    if (script.scriptLanguage !== 'WebAssembly') return;
+    base = script.codeOffset;
+    for (const pc of JSON.parse(pcs)) {
+        const location = {scriptId: script.scriptId, lineNumber: 0, columnNumber: base + pc};
+        session.post('Debugger.setBreakpoint', {location});
+    }
+});
+session.on('Debugger.paused', ({params: {callFrames: [frame]}}) => {
+    const {objectId} = frame.scopeChain.find(s => s.type === 'local').object;
+    const functionDeclaration = 'function(){ return Object.values(this).map(local => local.value); }';
+    session.post('Runtime.callFunctionOn', {objectId, functionDeclaration, returnByValue: true},
+                 (_, {result}) => snapshots.push([frame.location.columnNumber - base, result.value]));
+    session.post('Debugger.resume');
+});
+const {score} = new WebAssembly.Instance(new WebAssembly.Module(readFileSync(path))).exports;
+console.log(JSON.stringify([score(7), score(3), score(-1), snapshots]));
+session.disconnect();
+"""
+        result = subprocess.run(['node', '--input-type=module', '-e', script, self.original, json.dumps(pcs)],
+                                capture_output=True, text=True, check=True, timeout=20)
+        large, small, negative, snapshots = json.loads(result.stdout)
+        self.assertEqual((large, small, negative), (30, 10, -1))
+        self.assertEqual([pc for pc, _ in snapshots], [pcs[i] for i in (0, 2, 3, 1, 2, 3, 3)])
+        visible = [{name: slots[index] for name, (low, high, index) in locations.items() if low <= pc < high}
+                   for pc, slots in snapshots]
+        self.assertEqual(visible, [
+            {'total': 7, 'bonus': 9, 'doubled': 14}, {'total': 7, 'bonus': 23}, {'total': 30},
+            {'total': 3, 'bonus': 5, 'offset': 2}, {'total': 3, 'bonus': 7}, {'total': 10},
+            {'total': -1},
+        ])
+
+    def test_loop_mutations_and_nested_locals_survive_break_and_continue(self):
+        source = self.root / 'main.crk'
+        source.write_text("""export extern "C" fn counted(limit: i32) -> i32 {
+    mut sum: i32 = 0
+    mut i: i32 = 0
+    while i < limit {
+        i = int.wrapping_add(i, 1)
+        if i < 2 { continue }
+        let increment = int.wrapping_add(i, 1)
+        if increment > 4 {
+            let last = int.wrapping_sub(increment, 1)
+            sum = int.wrapping_add(sum, last)
+            break
+        }
+        sum = int.wrapping_add(sum, increment)
+    }
+    return sum
+}
+""")
+        build(checked(source), self.root / 'out', trap_reports=True, line_table=True)
+        plain = self.original.read_bytes()
+        build(checked(source), self.root / 'out', trap_reports=True, line_table=True, dwarf=True)
+        binary = self.original.read_bytes()
+        self.assertTrue(binary.startswith(plain))
+        info = sections(binary)[-1][1]
+        for name in (b'sum', b'i', b'increment', b'last'):
+            self.assertEqual(info.count(b'\x08' + name + b'\0'), 1)
+        if DUMP:
+            subprocess.run([DUMP, '--verify', self.original], capture_output=True, check=True, timeout=20)
 
     def test_loop_local_requires_dedicated_slot_and_same_loop(self):
         def variables(code, writes=1):
             body = bytes.fromhex('01 01 7f ' + code + ' 0b')
-            return _slots(body, 0, {}, False, {0: (b'value', 'u8', writes, 3)})[2]
+            return _slots(body, 0, {}, False, {0: (b'value', 'u8', [(2, 3)] * writes)})[2]
 
         init = '41 07 21 00'
         loop = '02 40 03 40 ' + init + ' 0c 00 0b 0b'
@@ -415,7 +533,7 @@ export extern "C" fn branch(x: u64) -> u64 {
                               text=True, check=True, timeout=20).stdout
         outer, loop = info.split('DW_TAG_lexical_block')
         self.assertIn('"bound"', outer)
-        self.assertNotIn('"i"', info)  # assigned across scopes
+        self.assertIn('"i"', outer)  # assigned across scopes
         self.assertIn('"next"', loop)
         code = dict(sections(self.original.read_bytes()))[10]
         location = re.search(r'\[(0x[0-9a-f]+), (0x[0-9a-f]+)\): DW_OP_WASM_location 0x0 (0x[0-9a-f]+)', loop)
@@ -428,7 +546,7 @@ export extern "C" fn branch(x: u64) -> u64 {
     def test_branch_location_requires_all_writes_in_the_same_arm(self):
         def variables(code, arm=4, writes=1):
             body = bytes.fromhex('01 01 7f ' + code + ' 0b')
-            return _slots(body, 0, {}, False, {0: (b'value', 'i32', writes, arm)})[2]
+            return _slots(body, 0, {}, False, {0: (b'value', 'i32', [(arm,)] * writes)})[2]
 
         init = '41 07 21 00 01'
         then = '41 01 04 40 ' + init

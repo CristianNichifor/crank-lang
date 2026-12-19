@@ -343,13 +343,14 @@ By-value numeric and boolean parameters carry their Crank types when
 the Wasm slot matches. Narrow integers and booleans retain their source
 byte sizes in an i32 slot. Borrowed parameters expose the raw address.
 A parameter location ends at the first possible overwrite of its slot.
-For a scalar declared inside a first-level `if` or `else` arm, the location
-starts after the initializer writes its slot and ends at the arm boundary.
-For a scalar declared inside a first-level straight-line `while` body,
-the location starts after initialization on each iteration and ends at
-the loop boundary. The location excludes the next condition check.
-Reused slots, cross-scope assignments, aliases, frame storage and deeper
-scopes may be omitted.
+A scalar declared inside a nested `if`, `else` or `while` becomes visible
+after initialization and leaves scope at the arm or loop boundary. The
+next loop condition cannot see the previous iteration's local. A mutable
+outer variable stays visible across assignments in inner scopes when every
+store matches its expected control path in the emitted code. The debugger
+reads its current value directly from its dedicated slot.
+Reused slots, aliases, frame storage and lowered matches or ranges may
+be omitted.
 Source paths and names are visible in the output. Use
 `llvm-dwarfdump --verify out/module.wasm` to validate the sections.
 The option supports hosted debug core modules, including WASI, and rejects
