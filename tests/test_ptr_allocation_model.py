@@ -14,7 +14,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = ROOT / "tests" / "unsafe_interpreter"
 FOUR_BACKEND_FIXTURES = ("ptr-of-local", "ptr-of-elements", "ptr-of-slice-parameter",
-                         "ptr-write-pointer-first-live", "ptr-of-through-loan")
+                         "ptr-write-pointer-first-live", "ptr-of-through-loan",
+                         "ptr-of-ref-slice-element")
 
 
 def fixture(name):

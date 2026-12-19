@@ -90,6 +90,7 @@ class Cell:
 class Ref:
     container: object
     key: object
+    root: Cell | None = None
     def get(self): return self.container[self.key]
     def set(self, value): self.container[self.key] = value
 
@@ -857,7 +858,7 @@ class Interpreter:
         k = n.kind
         if k == "deref": return self.ref(n).get()
         if k == "prefix" and n.value == "ref":
-            return (MutReference if n.attrs.get("mut_place") else ReadonlyReference)(self.ref(n.children[0]))
+            return (MutReference if n.attrs.get("mut_place") else ReadonlyReference)(self.borrow_place(n.children[0]))
         if k == "literal": return n.value
         if k == "function_ref": return FunctionValue(n.value)
         if k == "static_table":
@@ -990,15 +991,28 @@ class Interpreter:
     def raw_trap(self, code, n):
         raise Fault(code, RAW_ACCESS_TRAPS[code], n.token)
     def raw_root(self, place):
-        while place.kind in {"member", "index"}: place = place.children[0]
-        if place.kind != "name": return None
+        while place.kind in {"member", "index"}:
+            place = place.children[0]
+            # An indexed view does not own the storage behind its descriptor.
+            if place.attrs["resolved"].name == "slice": return None
+        if place.kind != "name" or place.value == "context": return None
         cell = self.cell(place.value, place)
+        while isinstance(cell, ReadonlyReference): cell = cell.place
         # Only owned storage ends with its scope; a by-reference parameter
         # aliases its caller's storage, which outlives the callee.
+        if type(cell) is Ref: return cell.root
         return cell if type(cell) is Cell else None
+    def borrow_place(self, arg):
+        place = self.ref(arg)
+        # A field or element passed by reference may first be addressed
+        # inside the callee. Keep its caller's owner across further reborrows.
+        if type(place) is Ref and arg.kind in {"member", "index"}:
+            place.root = self.raw_root(arg)
+        return place
     def raw_source(self, n):
         place_node = n.children[0]
         place = self.ref(place_node)
+        while isinstance(place, ReadonlyReference): place = place.place
         size = n.attrs["raw_element_size"]
         if n.attrs["raw_aggregate"]:
             storage = place.get()
@@ -1108,6 +1122,9 @@ class Interpreter:
         place = allocation.places[index]
         # A fixed region lends its backing to the arena until the arena is destroyed (A1).
         if type(place) is Ref and any(arena is not None and arena.backing is place.container for arena in self.arena_slots):
+            self.raw_trap("R035", n)
+        # A3 applies even after the call that derived a shared pointer returns.
+        if write and isinstance(address, RawAddress) and not address.writable:
             self.raw_trap("R035", n)
         if self.__dict__.get("_raw_loans"): self.raw_check_loans(address, place, write, n)
         return place
@@ -1866,10 +1883,10 @@ class Interpreter:
             elif p.attrs.get("readonly"):
                 synthetic = (arg.kind == "member" and arg.value == "len"
                              and self.resolve(arg.children[0].attrs["resolved"]).name in {"array", "slice", "buffer", "str"})
-                bindings[p.value] = self.ref(arg) if arg.kind in {"name", "member", "index", "enum_borrow", "deref"} and not synthetic else Cell(copy.deepcopy(self.expr(arg)))
+                bindings[p.value] = self.borrow_place(arg) if arg.kind in {"name", "member", "index", "enum_borrow", "deref"} and not synthetic else Cell(copy.deepcopy(self.expr(arg)))
                 loans.append((bindings[p.value], False))
             elif p.attrs["mutable"]:
-                bindings[p.value] = self.ref(arg.children[0])
+                bindings[p.value] = self.borrow_place(arg.children[0])
                 loans.append((bindings[p.value], True))
             else:
                 moved.append(self.expr(arg))
