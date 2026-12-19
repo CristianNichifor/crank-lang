@@ -38,12 +38,13 @@ time records changes to metadata and needs its own meaning.
   The difference is exactly 2³² seconds. The adapter reports unavailable for
   Windows values in [2³¹, 2³²) seconds, including genuine dates in that range,
   because it cannot distinguish them from wrapped negative seconds.
-- Native Windows currently queries size using `_fstat64`, which does not
-  preserve fractional seconds for modification time. The private C conversion
-  helper checks unsigned FILETIME ticks against both signed nanosecond limits
-  before scaling. The remaining work is to test
-  `GetFileTime` on the held OS handle, error mapping and invalid CRT descriptors on an actual Windows runner
-  before completing that adapter.
+- The Microsoft CRT probe uses `_get_osfhandle` with a temporary thread-local
+  invalid-parameter handler for closed descriptors. On disk handles it reads
+  both attributes and the last-write FILETIME using `GetFileInformationByHandle`.
+  It rejects directories and devices and checks both signed nanosecond limits
+  before scaling. The test compares read-only and write-only queries to the
+  filesystem's actual timestamp, allowing metadata denial for a write-only
+  handle. This path still needs verification on a Windows machine.
 
 ## WASI preview 1 representation gap
 

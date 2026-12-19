@@ -1,5 +1,7 @@
 /* Darwin exposes st_mtimespec in its extended stat layout. */
-#if defined(__APPLE__)
+#if defined(_WIN32)
+#define _CRT_SECURE_NO_WARNINGS 1
+#elif defined(__APPLE__)
 #define _DARWIN_C_SOURCE 1
 #elif !defined(_WIN32) && !defined(__wasm__)
 #define _POSIX_C_SOURCE 200809L
@@ -46,9 +48,7 @@ void _start(void) {
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
-#ifndef _WIN32
 #include <fcntl.h>
-#endif
 
 static void conversions(void) {
     int64_t nanos=42;
@@ -80,7 +80,28 @@ static void conversions(void) {
     assert(uni_file_time_from_wasi(58,4,0,&nanos)==-2 && nanos==INT64_MAX);
 }
 
-#ifndef _WIN32
+#if defined(_WIN32) && defined(_MSC_VER)
+static void held_file(int64_t expected) {
+    int rd=_open("held",_O_RDONLY|_O_BINARY), wr=_open("held",_O_WRONLY|_O_BINARY);
+    int device=_open("NUL",_O_RDONLY);
+    int64_t nanos=42;
+    char byte;
+    assert(rd>=0 && wr>=0 && device>=0);
+    assert(_read(rd,&byte,1)==1 && byte=='a');
+    assert(_lseek(wr,1,SEEK_SET)==1);
+    assert(uni_file_modified_ns(rd,&nanos)==0 && nanos==expected);
+    nanos=42;
+    int status=uni_file_modified_ns(wr,&nanos);
+    assert((status==0 && nanos==expected) || (status==UNI_FILE_TIME_DENIED && nanos==42));
+    assert(_lseek(wr,0,SEEK_CUR)==1);
+    assert(_read(rd,&byte,1)==1 && byte=='b');
+    nanos=42;
+    assert(uni_file_modified_ns(device,&nanos)==UNI_FILE_TIME_UNAVAILABLE && nanos==42);
+    assert(_close(device)==0 && _close(rd)==0 && _close(wr)==0);
+    assert(uni_file_modified_ns(rd,&nanos)==UNI_FILE_TIME_FAILED && nanos==42);
+    assert(uni_file_modified_ns(-1,&nanos)==UNI_FILE_TIME_FAILED && nanos==42);
+}
+#elif !defined(_WIN32)
 static void held_file(int64_t expected) {
     int rd=open("held",O_RDONLY), wr=open("held",O_WRONLY), dir=open(".",O_RDONLY);
     int64_t nanos=42;
@@ -106,11 +127,13 @@ static void held_file(int64_t expected) {
 
 int main(int argc, char **argv) {
     conversions();
-#ifndef _WIN32
+#if !defined(_WIN32) || defined(_MSC_VER)
     if (argc>1) held_file(strtoll(argv[1],0,10));
 #else
-    (void)argc;
     (void)argv;
+    (void)argc;
+    puts("conversion-only");
+    return 0;
 #endif
     puts("ok");
     return 0;

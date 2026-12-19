@@ -79,13 +79,18 @@ class FileTimestampTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             folder = Path(directory)
             probe = self.compile_probe(folder)
-            self.assertEqual(self.run_ok([probe], folder).strip(), b'ok')
-            if os.name != 'nt':  # Native Windows handle adapter is a separate unresolved route.
-                for requested in TIMES:
-                    with self.subTest(requested=requested), tempfile.TemporaryDirectory() as files:
-                        root = Path(files)
-                        path, expected = held_file(root, requested)
-                        self.assertEqual(self.run_ok([probe, str(expected)], root).strip(), b'ok')
+            result = self.run_ok([probe], folder).strip()
+            if os.name == 'nt' and result == b'conversion-only':
+                self.skipTest('Windows descriptor checks require the Microsoft CRT')
+            self.assertEqual(result, b'ok')
+            for requested in TIMES:
+                with self.subTest(requested=requested), tempfile.TemporaryDirectory() as files:
+                    root = Path(files)
+                    path, expected = held_file(root, requested)
+                    self.assertEqual(self.run_ok([probe, str(expected)], root).strip(), b'ok')
+                    if os.name == 'nt':
+                        self.assertEqual(path.read_bytes(), b'abc')
+                    else:
                         self.assertEqual(path.read_bytes(), b'replacement')
                         self.assertEqual((root / 'old').read_bytes(), b'abc')
 
