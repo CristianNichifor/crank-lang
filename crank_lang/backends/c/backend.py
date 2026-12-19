@@ -3839,9 +3839,19 @@ class CBackend(NativeBoundsFacts):
                        "#define UNI_TASK_FILE_PAIR_ENABLED 1\n")
             if self.task_file_cancel_experiment:
                 header += "\n" + self.runtime_text("c_cancel_file_read.h")
-                header += "\n" + self.runtime_text("c_task_file_cancel.h")
-            if has_pair: header += self.runtime_text("c_task_file_identity.h")
+            if has_single:
+                # The Windows adapter borrows a synchronous byte pipe. Keep
+                # pair dispatch disabled even in a module with both shapes.
+                header += ("\n#elif defined(_WIN32) && UNI_THREADS >= 1 && !defined(UNI_MEMORY_LIMIT)\n"
+                           "#define UNI_TASK_FILE_PAIR_ENABLED 0\n#define UNI_TASK_WIN_PIPE 1\n")
+                header += self.runtime_text("c_process_windows_prelude.h")
+                header += "\n" + self.runtime_text("c_cancel_windows_pipe.h")
             header += "\n#else\n#define UNI_TASK_FILE_PAIR_ENABLED 0\n#endif\n"
+            if self.task_file_cancel_experiment:
+                header += "\n#if UNI_TASK_FILE_PAIR_ENABLED || defined(UNI_TASK_WIN_PIPE)\n"
+                header += self.runtime_text("c_task_file_cancel.h") + "\n#endif\n"
+            if has_pair:
+                header += "#if UNI_TASK_FILE_PAIR_ENABLED\n" + self.runtime_text("c_task_file_identity.h") + "\n#endif\n"
         if getattr(self, "uses_dirs", False):
             header += "\n" + self.runtime_text("c_dir_runtime.h")
         # Inspect emitted bodies so cached function emission retains the dependency.

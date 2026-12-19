@@ -14,16 +14,24 @@
 
 enum { UNI_WIN_PIPE_FAILED = -1, UNI_WIN_PIPE_CANCELLED = -2, UNI_WIN_PIPE_DEADLINE = -3 };
 
-/* Absolute GetTickCount64 milliseconds, or NULL for no deadline. */
+/* Absolute GetTickCount64 milliseconds in standalone probes. Generated
+   tasks use the same performance-counter nanoseconds as time.monotonic. */
 static inline int uni_win_pipe_check(HANDLE wake, const uint64_t *deadline, DWORD *delay) {
     DWORD ready = WaitForSingleObject(wake, 0);
     if (ready == WAIT_OBJECT_0) return UNI_WIN_PIPE_CANCELLED;
     if (ready != WAIT_TIMEOUT) return UNI_WIN_PIPE_FAILED;
     *delay = 8;
     if (deadline) {
+#ifdef UNI_TASK_WIN_PIPE
+        uint64_t now = (uint64_t)uni_monotonic_ns();
+        if (now >= *deadline) return UNI_WIN_PIPE_DEADLINE;
+        uint64_t millis = (*deadline - now - 1) / 1000000 + 1;
+        if (millis < *delay) *delay = (DWORD)millis;
+#else
         uint64_t now = GetTickCount64();
         if (now >= *deadline) return UNI_WIN_PIPE_DEADLINE;
         if (*deadline - now < *delay) *delay = (DWORD)(*deadline - now);
+#endif
     }
     return 0;
 }
