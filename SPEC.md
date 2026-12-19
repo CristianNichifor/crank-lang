@@ -1683,6 +1683,12 @@ right, and `core:fs` streams through it:
   of file. `read_all(mut FileAccess, space: mut Allocator) -> fs.Error!Buffer(u8)`
   reads the rest of the file into `space`, as below. Both fail with
   `NoReadRight` without the read right, then `ReadFailed`.
+- `read_exact(mut FileAccess, into: mut []u8) -> fs.Error!void` fills the caller's
+  slice without allocating. Each short read advances the position and the next
+  call reads into the remaining space. Early EOF or a host read error fails with
+  `ReadFailed`. Bytes already read remain in the slice and the position stays
+  advanced. The read right is required even for an empty slice, which otherwise
+  succeeds without a host read.
 - `read_at(mut FileAccess, into: mut []u8, position: u64) -> fs.Error!usize` is `read` from that
   byte of the file on; 0 means that the file ends there or before. It does not move the
   place where `read` goes on. A pipe or a device that has no positions fails with `ReadFailed`.
@@ -1725,7 +1731,7 @@ the native calls. The `host_path_open`, `host_file_read`, `host_file_write`,
 modules (E204); `read_host_file` and `write_host_file` are removed (E204).
 Fixtures: `tests/fixtures/host-file-stream.crk`,
 `tests/fixtures/host-file-scope.crk`, `tests/fixtures/fs-metadata.crk`,
-`tests/fixtures/fs-kind.crk`, `tests/reject/host-file-*.crk`.
+`tests/fixtures/fs-kind.crk`, `tests/fixtures/fs-read-exact.crk`, `tests/reject/host-file-*.crk`.
 
 Why a file call failed. `core:fs` and `core:dir` fail with `fs.Error`, and the
 same cause gives the same variant on all four backends:

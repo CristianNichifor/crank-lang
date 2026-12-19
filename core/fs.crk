@@ -82,6 +82,32 @@ export fn read(file: mut host.FileAccess, into: mut []u8) -> Error!usize {
     return count as usize
 }
 
+/// Fill a fixed-size header without allocating a buffer.
+///
+/// ```crk test no-run
+/// import "core:fs"
+/// import "core:host"
+///
+/// fn main(system: host.Host) -> fs.Error!void {
+///     mut file = try fs.open_path(system.anywhere, "packet.bin")
+///     defer fs.discard(move file)
+///     mut header = [4]u8 { 0, 0, 0, 0 }
+///     try fs.read_exact(mut file, mut header)
+///     print(header[0])
+/// }
+/// ```
+// Continue short reads until the slice is full. Early EOF fails with ReadFailed.
+// Bytes already read stay in the slice and the file position stays advanced.
+export fn read_exact(file: mut host.FileAccess, into: mut []u8) -> Error!void {
+    if !host.file_can_read(file) { fail Error.NoReadRight }
+    mut filled: usize = 0
+    while filled < into.len {
+        let count = try read(mut file, mut into[filled..])
+        if count == 0 { fail Error.ReadFailed }
+        filled += count
+    }
+}
+
 // Read at most into.len bytes from a position, counted from the start; 0 means it
 // is at the end or after it. Where read goes on stays as it was.
 export fn read_at(file: mut host.FileAccess, into: mut []u8, position: u64) -> Error!usize {

@@ -1,0 +1,19 @@
+import "core:fs"
+import "core:host"
+
+fn main(system: host.Host) -> fs.Error!void {
+    mut file = try fs.open_path(system.anywhere, "held")
+    defer fs.discard(move file)
+    mut room = [5]u8 { 33, 33, 33, 33, 33 }
+    let before = live_allocations()
+    try fs.read_exact(mut file, mut room[0..0])
+    try fs.read_exact(mut file, mut room[1..4])
+    assert(room == "!abc!")
+    fs.read_exact(mut file, mut room[1..4]) catch |why| {
+        assert(room == "!dec!")
+        assert_equal(live_allocations(), before)
+        print(error_name(why))
+        return
+    }
+    assert(false)
+}
