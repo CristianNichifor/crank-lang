@@ -1,0 +1,181 @@
+module applications.mini_lang.main
+
+import "core:host" as core_host
+import "core:io"
+
+error Problem {
+    Unknown = "unknown instruction",
+    BadNumber = "invalid decimal integer",
+    Overflow = "integer out of range",
+    Zero = "division by zero",
+    Unset = "undefined variable",
+    Empty = "missing operand",
+    Full = "value stack full",
+    Result = "expected one result",
+}
+
+type Machine {
+    stack: [64]i32,
+    depth: usize,
+    values: [26]i32,
+    defined: [26]bool,
+}
+
+fn push(vm: mut Machine, value: i32) -> Problem!void {
+    if vm.depth == 64 { fail Problem.Full }
+    vm.stack[vm.depth] = value
+    vm.depth += 1
+}
+
+fn pop(vm: mut Machine) -> Problem!i32 {
+    if vm.depth == 0 { fail Problem.Empty }
+    vm.depth -= 1
+    return vm.stack[vm.depth]
+}
+
+// The product of two signed 32-bit operands fits in i64. Widening before
+// division also handles the minimum signed integer divided by minus one.
+fn narrow(value: i64) -> Problem!i32 {
+    if value < 0 - 2147483648 or value > 2147483647 { fail Problem.Overflow }
+    return value as i32
+}
+
+fn binary(op: u8, a: i64, b: i64) -> Problem!i32 {
+    if op == '+' { return narrow(a + b) }
+    if op == '-' { return narrow(a - b) }
+    if op == '*' { return narrow(a * b) }
+    if b == 0 { fail Problem.Zero }
+    return narrow(a / b)
+}
+
+fn number(word: []u8) -> Problem!i32 {
+    mut i: usize = 0
+    if word[0] == '-' { i = 1 }
+    mut magnitude: i64 = 0
+    while i < word.len {
+        let c = word[i]
+        if c < '0' or c > '9' { fail Problem.BadNumber }
+        magnitude = magnitude * 10 + (c - '0') as i64
+        if magnitude > 2147483648 { fail Problem.Overflow }
+        i += 1
+    }
+    if word[0] == '-' { return narrow(0 - magnitude) }
+    return narrow(magnitude)
+}
+
+fn letter(c: u8) -> bool { return c >= 'a' and c <= 'z' }
+
+fn step(vm: mut Machine, word: []u8) -> Problem!void {
+    let c = word[0]
+    if word.len == 2 and c == '=' and letter(word[1]) {
+        let index = (word[1] - 'a') as usize
+        let value = try pop(mut vm)
+        vm.values[index] = value
+        vm.defined[index] = true
+    } else if word.len == 1 and letter(c) {
+        let index = (c - 'a') as usize
+        if !vm.defined[index] { fail Problem.Unset }
+        let value = vm.values[index]
+        try push(mut vm, value)
+    } else if word.len == 1 and (c == '+' or c == '-' or c == '*' or c == '/') {
+        let b = try pop(mut vm)
+        let a = try pop(mut vm)
+        let result = try binary(c, a as i64, b as i64)
+        try push(mut vm, result)
+    } else if word == view("dup") {
+        let value = try pop(mut vm)
+        try push(mut vm, value)
+        try push(mut vm, value)
+    } else if word == view("choose") {
+        let otherwise = try pop(mut vm)
+        let yes = try pop(mut vm)
+        let condition = try pop(mut vm)
+        if condition != 0 { try push(mut vm, yes) } else { try push(mut vm, otherwise) }
+    } else if c == '-' or c >= '0' and c <= '9' {
+        try push(mut vm, try number(word))
+    } else {
+        fail Problem.Unknown
+    }
+}
+
+fn space(c: u8) -> bool { return c == 32 or c == 9 or c == 10 or c == 13 }
+
+fn evaluate(source: []u8, offset: mut usize) -> Problem!i32 {
+    mut vm = Machine {
+        stack: [64]i32 { repeat 0 }, depth: 0,
+        values: [26]i32 { repeat 0 }, defined: [26]bool { repeat false },
+    }
+    mut pos: usize = 0
+    while pos < source.len {
+        if space(source[pos]) { pos += 1; continue }
+        if source[pos] == '#' {
+            while pos < source.len and source[pos] != 10 { pos += 1 }
+            continue
+        }
+        offset = pos
+        while pos < source.len and !space(source[pos]) { pos += 1 }
+        try step(mut vm, source[offset..pos])
+    }
+    offset = pos
+    if vm.depth != 1 { fail Problem.Result }
+    return vm.stack[0]
+}
+
+fn main(host: core_host.Host) -> io.Error!i32 {
+    // One sentinel byte distinguishes an exact fit from excess input.
+    mut source = [4097]u8 { repeat 0 }
+    mut size: usize = 0
+    while size < 4097 {
+        let count = try io.read(host.stdin, mut source[size..4097])
+        if count == 0 { break }
+        size += count
+    }
+    if size > 4096 {
+        print("byte 4096 program too large")
+        return 1
+    }
+    mut offset: usize = 0
+    let value = evaluate(source[0..size], mut offset) catch |why| {
+        print("byte", offset, error_message(why))
+        return 1
+    }
+    print(value)
+    return 0
+}
+
+test "variables can be assigned again and choose consumes both alternatives" {
+    mut offset: usize = 0
+    assert_equal(try evaluate(view("4 =x x dup * =x # square\n 0 42 x choose"), mut offset), 16)
+    assert_equal(try evaluate(view("-1 -7 2 / 0 choose"), mut offset), -3)
+    assert_equal(try evaluate(view("12 5 -"), mut offset), 7)
+}
+
+fn rejects(source: []u8, expected: Problem, position: usize) -> bool {
+    mut offset: usize = 0
+    let value = evaluate(source, mut offset) catch |why| {
+        return why == expected and offset == position
+    }
+    return false
+}
+
+test "inclusive integer bounds and checked decimal accumulation" {
+    mut offset: usize = 0
+    assert_equal(try evaluate(view("-2147483648 2147483647 +"), mut offset), -1)
+    assert(rejects("-2147483648 1 -", Problem.Overflow, 14))
+    assert(rejects("-2147483649", Problem.Overflow, 0))
+    assert(rejects("99999999999999999999999999", Problem.Overflow, 0))
+}
+
+test "typed failures point at the first offending word or end of input" {
+    assert(rejects("1 0 /", Problem.Zero, 4))
+    assert(rejects("1 +", Problem.Empty, 2))
+    assert(rejects("1 2", Problem.Result, 3))
+    assert(rejects("", Problem.Result, 0))
+    assert(rejects("5 =x z", Problem.Unset, 5))
+    assert(rejects("12x", Problem.BadNumber, 0))
+    assert(rejects("1 drop", Problem.Unknown, 2))
+    assert(rejects("2147483648", Problem.Overflow, 0))
+    assert(rejects("-2147483648 -1 /", Problem.Overflow, 15))
+    assert(rejects("2147483647 1 +", Problem.Overflow, 13))
+    assert(rejects("65536 dup *", Problem.Overflow, 10))
+}
