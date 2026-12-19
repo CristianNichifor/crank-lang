@@ -453,6 +453,42 @@ fn main() {
                 self.assertEqual(self.fault(header + source.replace("T.Item", "T.Missing"), library), "E392")
         self.assertEqual(self.fault(traits.replace("[2][2]Item", "[2][3]Item") + source), "E221")
 
+    def test_associated_function_binds_item_from_explicit_self(self):
+        traits = """import "core:option"
+pub trait Codec {
+    type Item
+    fn missing() -> option.Option(Item)
+    fn convert(value: Item) -> Item
+    fn optional(value: option.Option(Item)) -> option.Option(Item)
+}
+"""
+        source = """type Cell(comptime U: Type) { x: U }
+impl(comptime U: Type) Codec for Cell(U) {
+    fn missing() -> option.Option(U) { return option.Option(U).None }
+    fn convert(value: U) -> U { return move value }
+    fn optional(value: option.Option(U)) -> option.Option(U) { return move value }
+}
+fn apply(comptime T: Type, value: T.Item) -> T.Item where T: Codec {
+    return Codec.convert(T, value)
+}
+fn main() {
+    print(Codec.convert(Cell(i32), 42))
+    print(Codec.convert(Cell(bool), false))
+    let some = option.Option(i32).Some(7)
+    print(option.unwrap_or(Codec.optional(Cell(i32), some), 0))
+    print(option.unwrap_or(Codec.missing(Cell(i32)), 9))
+    print(apply(Cell(i32), 42))
+}
+"""
+        imported = 'import "core:option"\nimport lib.{Codec}\n'
+        for header, library in ((traits, None), (imported, {"lib.crk": traits})):
+            with self.subTest(header=header):
+                self.assertEqual(run_main(compile_source(header + source, library)), ["42", "false", "7", "9", "42"])
+                for bad in (source.replace("Cell(i32), 42", "Cell(i32), true", 1),
+                            source.replace("Cell(i32), some", "Cell(bool), some")):
+                    self.assertEqual(self.fault(header + bad, library), "E103")
+                self.assertEqual(self.fault(header + source.replace("Cell(i32), 42", "u32, 42", 1), library), "E223")
+
     def test_associated_function_keeps_method_arguments_after_dispatch(self):
         trait = """pub trait Get {
     fn get(comptime T: Type, x: T) -> T

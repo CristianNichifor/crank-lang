@@ -569,7 +569,7 @@ def bound_traits(checker, name):
     return implied(checker, checker.current.attrs.get("bounds", {}).get(name, []))
 
 
-def associated_types(checker, fn):
+def associated_types(checker, fn, *, concrete_self=False):
     """Map T.Item to its declaring trait, method and signature position.
 
     A parameter index counts from the first source parameter. None denotes
@@ -578,9 +578,13 @@ def associated_types(checker, fn):
     """
     out = {}
     for param, traits in fn.attrs.get("bounds", {}).items():
-        if param == "Self": continue
+        if param == "Self":
+            if not concrete_self: continue
+            methods = ((fn.attrs["trait_dispatch"], fn),)
+        else:
+            methods = checker.trait_dispatch.items()
         for trait in implied(checker, traits):
-            for (owner, method), dispatcher in checker.trait_dispatch.items():
+            for (owner, method), dispatcher in methods:
                 if owner != trait: continue
                 names = dispatcher.attrs.get("trait_types", ())
                 if not names: continue
@@ -595,7 +599,8 @@ def associated_types(checker, fn):
                         for i, arg in enumerate(part.args):
                             pending.append((arg, path + (i,)))
                         if part.name in names and not part.args and part.elem is None:
-                            out.setdefault(f"{param}.{part.name}", (param, trait, method, index, path))
+                            key = part.name if param == "Self" else f"{param}.{part.name}"
+                            out.setdefault(key, (param, trait, method, index, path))
     return out
 
 
@@ -618,7 +623,11 @@ def associated_binding(checker, ty, trait, method, index, path, token):
 
 def bind_associated(checker, fn, param, ty, mapping, site):
     """At a call, fix the callee's param.Item types from the type argument ty."""
-    for name, (owner, trait, method, index, path) in associated_types(checker, fn).items():
+    # A direct associated-function call names Self explicitly. Its signature
+    # uses Item rather than the T.Item spelling of a bounded caller.
+    concrete = param == "Self" and ty.name not in checker.generics and bool(fn.attrs.get("trait_types"))
+    found = associated_types(checker, fn, concrete_self=concrete)
+    for name, (owner, trait, method, index, path) in found.items():
         if owner != param: continue
         if ty.name in checker.generics:
             mapping[name] = Ty(f"{ty.name}.{name.split('.', 1)[1]}")
