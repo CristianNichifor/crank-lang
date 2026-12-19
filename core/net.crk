@@ -1,0 +1,45 @@
+module core.net
+
+import "base:cleanup"
+import "core:host"
+
+pub error Error {
+    NotGranted = "no connected stream granted",
+    ReadFailed = "connection read failed",
+    WriteFailed = "connection write failed",
+    CloseFailed = "connection close failed",
+}
+
+pub type Connection { private access: host.NetworkAccess }
+impl cleanup.MustConsume for Connection {}
+
+/// Consume the host and claim its single preconnected stream.
+export fn take(system: host.Host) -> Error!Connection {
+    if host_net_take() != 0 { fail Error.NotGranted }
+    return Connection { access: host.take_network(move system) }
+}
+
+/// Read at most into.len bytes. A zero result on nonempty input means EOF.
+export fn read(connection: mut Connection, into: mut []u8) -> Error!usize {
+    if into.len == 0 { return 0 }
+    let count = host_net_read(mut into)
+    if count < 0 { fail Error.ReadFailed }
+    return count as usize
+}
+
+/// Write once. The caller retains responsibility for any unsent suffix.
+export fn write(connection: mut Connection, data: []u8) -> Error!usize {
+    if data.len == 0 { return 0 }
+    let count = host_net_write(data)
+    if count <= 0 { fail Error.WriteFailed }
+    return count as usize
+}
+
+/// Close consumes the connection even if the host reports an error.
+export fn close(connection: Connection) -> Error!void {
+    if host_net_close(host.network_handle(connection.access)) != 0 { fail Error.CloseFailed }
+}
+
+export fn discard(connection: Connection) {
+    let ignored = host_net_close(host.network_handle(connection.access))
+}

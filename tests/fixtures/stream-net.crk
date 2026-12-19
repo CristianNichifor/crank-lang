@@ -1,0 +1,28 @@
+import "core:host"
+import "core:net"
+
+fn send(conn: mut net.Connection, data: []u8) -> net.Error!void {
+    mut at: usize = 0
+    while at < data.len { at += try net.write(mut conn, data[at..]) }
+}
+
+fn echo(conn: mut net.Connection) -> net.Error!void {
+    mut block = [256]u8 { repeat 0 }
+    try send(mut conn, "ready\n")
+    while true {
+        let n = try net.read(mut conn, mut block)
+        if n == 0 { break }
+        try send(mut conn, block[0..n])
+    }
+    try send(mut conn, "done\n")
+}
+
+fn main(system: host.Host) -> i32 {
+    mut conn = net.take(move system) catch |why| { return 77 }
+    echo(mut conn) catch |why| {
+        net.discard(move conn)
+        return 2
+    }
+    net.close(move conn) catch |why| { return 3 }
+    return 0
+}
