@@ -233,6 +233,38 @@ class ModuleStoreTests(unittest.TestCase):
         self.assertIsNone(self.store.check().whole)
         self.assertEqual(whole(self.folder / "main.crk"), [])
 
+    def test_private_traits_in_exported_generics_keep_their_module_identity(self):
+        def library(name, ty, value):
+            return ("trait Payload { fn empty() -> Self }\n"
+                    f"impl Payload for {ty} {{ fn empty() -> Self {{ return {value} }} }}\n"
+                    f"pub fn {name}(comptime T: Type) -> T where T: Payload {{ return Payload.empty(T) }}\n")
+
+        self.write("deep.crk", library("number", "i32", "0"))
+        self.write("middle.crk", library("other", "i32", "1"))
+        self.write("main.crk", "import deep.{number}\nimport middle.{other}\n"
+                   "fn main() { print(number(i32), other(i32)) }\n")
+        self.assertEqual(self.check(), ["deep", "middle", "main"])
+        self.assertEqual(self.check(), [])
+        # Changing one private impl invalidates the caller. The other
+        # module's identically spelled trait cannot satisfy the bound.
+        self.write("deep.crk", library("number", "bool", "false"))
+        expected = whole(self.folder / "main.crk")
+        self.assertEqual(expected[0][0], "E223")
+        with self.assertRaises(WholeProgram) as caught:
+            self.store.check_modules()
+        self.assertEqual(shown([caught.exception.__cause__.diagnostic]), expected)
+        self.write("main.crk", "import deep.{Payload}\nfn main() {}\n")
+        self.assertEqual(alone(self.folder / "main.crk")[0], "E204")
+
+    def test_typed_channels_need_no_whole_program_fallback(self):
+        self.assertEqual(alone(ROOT / "tests/pass/sync-channel-typed.crk"), "ok")
+        for suffix, code in (("record", "E223"), ("float", "E223"), ("type", "E361")):
+            with self.subTest(suffix):
+                path = ROOT / f"tests/reject/sync-channel-{suffix}.crk"
+                expected = whole(path)[0]
+                self.assertEqual(expected[0], code)
+                self.assertEqual(alone(path), expected)
+
     def test_a_chain_of_copies_through_two_modules(self):
         self.write("deep.crk", "pub fn g(comptime T: Type, n: i32) -> i32 { if n == 0 { return 0 } return h(Box(T), n - 1) }\n"
                    "pub type Box(comptime T: Type) { value: T }\npub fn h(comptime T: Type, n: i32) -> i32 { return g(T, n) }\n")
