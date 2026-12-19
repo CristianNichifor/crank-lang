@@ -465,6 +465,49 @@ class BorrowedResultTests(unittest.TestCase):
             arena_reset(mut space) assert_equal(copied,7 as u8) return
         }''')
 
+    def test_returned_address_pins_its_buffer_through_all_defers(self):
+        for result in ('mut u8', 'Error!mut u8'):
+            for body in (
+                    'defer enlarge(mut xs) return mut xs[0]',
+                    'let found = view(xs) defer enlarge(mut xs) defer print(found[0]) return mut xs[0]',
+                    'defer enlarge(mut xs) if xs.len > 0 { return mut xs[0] } return mut xs[1]',
+                    'if xs.len > 0 { defer enlarge(mut xs) return mut xs[0] } return mut xs[1]'):
+                with self.subTest(result=result, body=body):
+                    self.reject('''
+                        fn enlarge(xs: mut Buffer(u8)) { buffer.grow(mut xs, 1000) catch print("full") }
+                        fn first(xs: mut Buffer(u8)) -> ''' + result + ' { ' + body + ' }', ('E172',))
+
+    def test_deferred_resize_after_copy_or_failed_return_has_no_captured_address(self):
+        self.compare('''
+            fn enlarge(xs: mut Buffer(u8)) { buffer.grow(mut xs, 1000) catch assert(false) }
+            fn copy_first(xs: mut Buffer(u8)) -> u8 {
+                defer enlarge(mut xs)
+                return xs[0]
+            }
+            fn first(xs: mut Buffer(u8), ok: bool) -> Error!mut u8 {
+                if !ok {
+                    defer enlarge(mut xs)
+                    fail Error.Missing
+                }
+                defer assert_equal(xs[0], 7 as u8)
+                return mut xs[0]
+            }
+            fn work() -> Error!i32 {
+                mut heap = system_allocator()
+                mut xs = try buffer.fill(mut heap, 1, 7 as u8)
+                let saved = copy_first(mut xs)
+                let item = mut try first(mut xs, true)
+                item += 1
+                let missing = mut first(mut xs, false) catch { return (xs[0] + saved) as i32 }
+                return 0
+            }
+            export extern "C" fn probe() -> i32 {
+                let n = work() catch -1
+                assert_equal(live_allocations(), 0)
+                return n
+            }
+        ''', 15)
+
     def test_mut_result_writes_in_place_and_pins_its_argument_until_last_use(self):
         self.compare('''
             type Pair { left: i64, right: i64 }

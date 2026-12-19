@@ -18,3 +18,49 @@ fn main() { print(run(), live_allocations()) }
 test "use the record again after the last dynamic read" {
     assert_equal(run(), 17)
 }
+
+trait Add: Read { fn inc(self: mut Self) }
+impl Add for Counter { fn inc(self: mut Self) { self.value += 1 } }
+
+fn bump(c: mut dyn Add) { Add.inc(mut c) }
+fn check(item: ref dyn Read, expected: i32) { assert_equal(Read.get(item), expected) }
+
+fn finish(c: mut Counter, early: bool) {
+    let item: ref dyn Read = dyn(Read, ref c)
+    if early {
+        bump(dyn(Add, mut c))
+        return
+    }
+    defer bump(dyn(Add, mut c))
+    defer check(item, 4)
+}
+
+test "only registered defers hold a loan and the last read precedes the write" {
+    mut c = Counter { value: 4 }
+    finish(mut c, false)
+    assert_equal(c.value, 5)
+    finish(mut c, true)
+    assert_equal(c.value, 6)
+    while true {
+        let item: ref dyn Read = dyn(Read, ref c)
+        defer bump(dyn(Add, mut c))
+        defer check(item, 6)
+        break
+    }
+    assert_equal(c.value, 7)
+}
+
+test "each iteration releases its own view before the deferred write" {
+    mut c = Counter { value: 0 }
+    for expected in 0..4 {
+        let item: ref dyn Read = dyn(Read, ref c)
+        if expected == 3 {
+            bump(dyn(Add, mut c))
+            break
+        }
+        defer bump(dyn(Add, mut c))
+        defer check(item, expected as i32)
+        if expected == 1 { continue }
+    }
+    assert_equal(c.value, 4)
+}

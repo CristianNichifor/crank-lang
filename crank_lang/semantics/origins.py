@@ -914,8 +914,9 @@ class Origins:
         return {key: (roots if roots - {UNKNOWN} <= active else (roots & active) | {EXPIRED}, writable)
                 for key, (roots, writable) in self.redirects.items()}
 
-    def check_defers(self, start, live=(), undropped=None):
-        # live: what the code this exit reaches still uses, beside later defers.
+    def check_defers(self, start, live=(), undropped=None, *, captured=()):
+        # live: what the code reached after cleanup still uses. Each defer's
+        # deferred_live includes itself and the calls still to run in LIFO order.
         # undropped: the values whose Cleanup runs after the defers of their scope.
         if undropped is None: undropped = (self.live & self.guards | self.pinned) - self.given
         saved = self.active, self.forced_loans, self.iterations, self.live, self.assigned, self.task_loans
@@ -923,6 +924,9 @@ class Origins:
         for active, loans, _, deferred, task_loans in reversed(self.scopes[start:]):
             # Every task of a scope has ended before the defers of its block run.
             self.active, self.forced_loans, self.task_loans = active, loans, task_loans
+            # Return captures the result before cleanup. Its backing must
+            # survive every exiting scope, even after the last named read.
+            if deferred and captured: self.forced_loans = loans | captured
             for node, self.iterations in reversed(deferred):
                 self.live = {*node.attrs["deferred_live"], *live, *undropped, *self.undropped(node.attrs["deferred_live"])}
                 self.expression(node.children[0])
@@ -991,8 +995,8 @@ class Origins:
                 self.expression(source)
                 self.kept_temporaries = outer_temporaries  # destroyed before the body
             jumps = {"break": None, "continue": None}
-            self.loop_exits.append((len(self.scopes), self.active, jumps, node.attrs.get("label")))
-            reaches_back = self.block(node.attrs["body"], initial)
+            self.loop_exits.append((len(self.scopes), self.active, jumps, node))
+            reaches_back = self.block(node.attrs["body"], initial, live_out=node.attrs["live_before"])
             self.loop_exits.pop()
             back = self.join_redirects(jumps["continue"], self.redirects if reaches_back else None)
             if not reaches_back: self.rebound_task_loans = rebound
@@ -1012,7 +1016,7 @@ class Origins:
         self.forced_loans, self.iterations = outer_loans, outer_iterations
         self.loan_paths = outer_loan_paths
 
-    def block(self, body, initial=()):
+    def block(self, body, initial=(), *, live_out=()):
         outer_active, outer_loans, outer_iterations = self.active, self.forced_loans, self.iterations
         self.active = outer_active.union(initial)
         self.forced_loans = outer_loans.copy()
@@ -1123,10 +1127,11 @@ class Origins:
                 if (self.view_record(result) or self.view_result(result) and self.view_record(result.elem)) and self.enforce and any(
                         root < 0 or not self.returned_parameter(root, self.info[root]) for root in roots - {STATIC}):
                     self.fail("E713", "A returned view-carrying record may borrow only from read-only slice parameters or its function's single mut []T parameter", node)
-                if result.name == "slice" or borrowed_type(result) or self.view_result(result) or self.view_value(result):
+                returns_view = result.name == "slice" or borrowed_type(result) or self.view_result(result) or self.view_value(result)
+                if returns_view:
                     if roots or result.name != "error": self.validate_view(roots, node, returned=True)
                     self.returned.update(roots)
-                self.check_defers(0)
+                self.check_defers(0, captured=roots if returns_view else ())
                 falls_through = False
                 break
             elif node.kind == "if":
@@ -1138,11 +1143,11 @@ class Origins:
                 # In the branch of a failed result there is no value to destroy, at any depth.
                 guards, pinned = self.guards, self.pinned
                 self.guards, self.pinned = guards - failed, pinned - failed
-                yes = self.redirects if self.block(node.attrs["body"]) else None
+                yes = self.redirects if self.block(node.attrs["body"], live_out=node.attrs["live_after"]) else None
                 self.guards, self.pinned = guards, pinned
                 self.redirects, given_then, self.given = before, self.given, given_before
                 rebound_yes, self.rebound_task_loans = self.rebound_task_loans, rebound_before
-                no = self.redirects if self.block(node.attrs["else"]) else None
+                no = self.redirects if self.block(node.attrs["else"], live_out=node.attrs["live_after"]) else None
                 if no is None: self.rebound_task_loans = rebound_yes
                 elif yes is not None: self.rebound_task_loans |= rebound_yes
                 self.given = self.given | given_then
@@ -1155,14 +1160,15 @@ class Origins:
                 self.loop(node)
             elif node.kind in {"with", "unsafe"}:
                 if node.kind == "with": self.expression(node.children[0])
-                if not self.block(node.attrs["body"]):
+                if not self.block(node.attrs["body"], live_out=node.attrs["live_after"]):
                     falls_through = False
                     break
             elif node.kind == "defer":
                 deferred.append((node, self.iterations))
             elif node.kind in {"break", "continue"}:
-                scope, active, jumps, _ = next(frame for frame in reversed(self.loop_exits) if node.value in {None, frame[3]})
-                self.check_defers(scope, node.attrs["live_before"])
+                scope, active, jumps, loop = next(frame for frame in reversed(self.loop_exits)
+                                                  if node.value in {None, frame[3].attrs.get("label")})
+                self.check_defers(scope, loop.attrs["live_after" if node.kind == "break" else "live_before"])
                 jumps[node.kind] = self.join_redirects(jumps[node.kind], self.leave_scope(active))
                 if self.rebound_task_loans:
                     key = "rebound_" + node.kind
@@ -1173,8 +1179,10 @@ class Origins:
                 for child in node.children:
                     self.expression(child)
         if falls_through and deferred:
-            after = body[-1].attrs["live_after"]
-            self.check_defers(len(self.scopes) - 1, after, self.pinned | self.undropped(after))
+            # A view's final deferred use can end its loan, while owners
+            # retained by that use are still awaiting destruction.
+            retained = self.pinned | self.undropped(body[-1].attrs["live_after"])
+            self.check_defers(len(self.scopes) - 1, live_out, retained)
         self.live, self.guards, self.pinned, self.kept_temporaries = outer_live, outer_guards, outer_pinned, outer_temporaries
         self.given = outer_given | given | self.given
         self.scopes.pop()

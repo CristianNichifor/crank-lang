@@ -131,10 +131,15 @@ class Bindings:
 
 def live_block(body, live_out=(), pending_deferred=(), loops=()):
     """`loops` holds (label, live after the loop, live at its head), innermost last."""
+    # Each registration adds only the bindings not already kept by an
+    # earlier (or enclosing) defer. A jump before it skips that registration.
     deferred = set(pending_deferred)
+    registrations = []
     for node in body:
         if node.kind == "defer":
-            deferred.update(uses(node))
+            added = uses(node) - deferred
+            registrations.append(added)
+            deferred.update(added)
     live = set(live_out) | deferred
     for node in reversed(body):
         node.attrs["live_after"] = sorted(live)
@@ -157,6 +162,10 @@ def live_block(body, live_out=(), pending_deferred=(), loops=()):
             live = head
         elif node.kind in {"with", "unsafe"}:
             live = live_block(node.attrs["body"], live, deferred, loops) | uses(node)
+        elif node.kind == "defer":
+            # The normal path still needs these names in live. Only an exit
+            # before this point can bypass their use during cleanup.
+            deferred.difference_update(registrations.pop())
         elif node.kind == "return":
             live = uses(node) | deferred
         elif node.kind in {"break", "continue"}:
