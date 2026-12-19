@@ -119,10 +119,11 @@ prints a report including each outcome and the replay commands for failures.
 
 For a single seed, add `--minimize` to replay a divergence and try up to
 32 line or block deletions. The reducer keeps the same groups of agreeing
-backends, though the exact output may change. The text report prints the
-reduced program. JSON includes it as `reproducer`, or records a
-`reduction_error` if replay or reduction fails. The original divergence still
-exits with status 1. Seeds that agree require no extra builds.
+backends and each backend's exit code or trap status. Output may change.
+The text report prints the reduced program. JSON includes it as
+`reproducer`, or records a `reduction_error` if replay or reduction fails.
+The original divergence still exits with status 1.
+Seeds that agree require no extra builds.
 
 `fmt` rewrites files in the one canonical layout and `fmt --check` only
 reports files that differ (exit 1); see [docs/guides/formatter.md](formatter.md).

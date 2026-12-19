@@ -741,7 +741,9 @@ def run_cli(seed, count, profile, release, as_json, reduce_failure=False):
             if reduce_failure and entry['outcome'] == 'diverged':
                 try:
                     source = GENERATORS[profile](current)
-                    entry['reproducer'] = minimize(source, release, trials=32, expected=entry['groups'])
+                    statuses = {name: result['status'] for name, result in entry['results'].items()}
+                    entry['reproducer'] = minimize(source, release, trials=32, expected=entry['groups'],
+                                                   expected_statuses=statuses)
                 except Exception as error:
                     # A reduction failure must never hide the original finding.
                     entry['reduction_error'] = str(error)[:2000] or type(error).__name__
@@ -769,10 +771,13 @@ def run_cli(seed, count, profile, release, as_json, reduce_failure=False):
 
 def signature(results):
     groups = divergence(results)
-    return None if groups is None else tuple(tuple(g) for g in groups)
+    if groups is None:
+        return None
+    # The same backend can disagree on output in one run and trap in another.
+    return groups, {name: result['status'] for name, result in results.items()}
 
 
-def minimize(source, release=False, *, trials=None, expected=None):
+def minimize(source, release=False, *, trials=None, expected=None, expected_statuses=None):
     """Greedy line/block deletion that keeps the program valid and the divergence shape."""
     from crank_lang.frontend.frontend import Fault
 
@@ -786,7 +791,9 @@ def minimize(source, release=False, *, trials=None, expected=None):
     target = shape(source)
     if target is None:
         raise ValueError('source does not diverge')
-    if expected is not None and target != tuple(tuple(group) for group in expected):
+    groups, statuses = target
+    if ((expected is not None and groups != expected)
+            or (expected_statuses is not None and statuses != expected_statuses)):
         raise ValueError('divergence changed during replay')
     lines = source.splitlines()
     changed = True
