@@ -1,0 +1,34 @@
+import "base:atomic"
+
+fn count(cell: ref atomic.AtomicCell(u64), owner: ref atomic.AtomicCell(u64), id: u64, iterations: u64) -> u64 {
+    for i in 0..iterations {
+        let old = atomic.wrapping_add(cell, 1, atomic.MemoryOrder.relaxed)
+    }
+    let claim = atomic.compare_exchange(owner, 0, id, atomic.MemoryOrder.sequentially_consistent, atomic.MemoryOrder.relaxed)
+    if claim.swapped { return id }
+    return 0
+}
+
+fn race(executor: task.Executor, iterations: u64) -> task.Error!i32 {
+    let cell = atomic.cell(u64, 0)
+    let owner = atomic.cell(u64, 0)
+    for i in 0..8 {
+        atomic.store(owner, 0, atomic.MemoryOrder.sequentially_consistent)
+        mut winner: u64 = 0
+        try task_scope group = task.scope(executor, task.Policy.join_all) {
+            let a = try spawn group, count(cell, owner, 1, iterations)
+            let b = try spawn group, count(cell, owner, 2, iterations)
+            let c = try spawn group, count(cell, owner, 3, iterations)
+            let d = try spawn group, count(cell, owner, 4, iterations)
+            winner = try task.join(move a) + try task.join(move b) + try task.join(move c) + try task.join(move d)
+        }
+        let observed = atomic.swap(owner, 0, atomic.MemoryOrder.sequentially_consistent)
+        if observed == 0 or observed != winner { return 1 }
+    }
+    if atomic.load(cell, atomic.MemoryOrder.relaxed) != 32 * iterations { return 2 }
+    return 0
+}
+
+fn main(host: Host) -> i32 { return race(task.parallel(host), 10000) catch 3 }
+
+test "shared count and one claim per group" { assert_equal(try race(task.sequential(), 2), 0) }

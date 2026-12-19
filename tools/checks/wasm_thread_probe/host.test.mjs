@@ -920,3 +920,16 @@ test('eight slots accept all 256 combinations of worker refusal without replay',
     }
     assert.equal(deliveries, 256 * 8);
 });
+
+test('shared cell updates agree on scalar, refused and three-worker builds', async () => {
+    const {execute} = await import('../../../runtime/js/wasm-tasks.mjs');
+    const scalar = new WebAssembly.Module(readFileSync(new URL('atomic/spawn-scalar.wasm', output)));
+    const module = new WebAssembly.Module(readFileSync(new URL('atomic/spawn-threaded.wasm', output)));
+    assert.equal(new WebAssembly.Instance(scalar).exports.uni_run(), 0);
+    for (const threaded of [false, true]) {
+        const run = await execute(module, threaded, 3);
+        assert.equal(run.result, 0);
+        assert.equal(run.submissions, 8);
+        assert.equal(run.threadIds.length, threaded ? 3 : 0);
+    }
+});

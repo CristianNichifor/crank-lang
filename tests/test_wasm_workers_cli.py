@@ -14,6 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 PROGRAM = examples(ROOT / 'docs/reference/wasm-workers.md')[0].source
 TRIPLE = ROOT / 'tools/checks/wasm_thread_probe/spawn_three.crk'
 WIDE = TRIPLE.with_name('spawn_nine.crk')
+ATOMIC = TRIPLE.with_name('spawn_atomic.crk')
 TOOLCHAIN = all(shutil.which(name) for name in ('clang', 'wasm-ld', 'node'))
 
 
@@ -38,6 +39,33 @@ class WasmWorkersCliTests(unittest.TestCase):
             module = (Path(folder) / 'plain/module.wasm').read_bytes()
             self.assertNotIn(b'start_worker', module)
             self.assertNotIn(b'run_peer', module)
+
+    @unittest.skipUnless(TOOLCHAIN, 'needs Clang, wasm-ld and Node')
+    def test_atomic_cells_shared_between_caller_and_three_workers(self):
+        with tempfile.TemporaryDirectory() as folder:
+            result = self.cli(folder, 'run-wasm-workers', ATOMIC, '--workers', '3')
+            self.assertEqual(result.returncode, 0, result.stderr)
+            row = json.loads(result.stdout)
+            self.assertEqual((row['result'], row['submissions']), (0, 8))
+            self.assertEqual(len(set(row['threadIds'])), 3)
+
+    def test_shared_cells_require_atomic_lowering(self):
+        from crank_lang.backends.c import wasm_tasks
+        from crank_lang.frontend.modules import compile_path
+
+        _, checker, diagnostics, _ = compile_path(ATOMIC, target='wasm')
+        self.assertEqual(diagnostics, [])
+        with tempfile.TemporaryDirectory() as folder, patch.object(wasm_tasks.CBackend, 'atomic_body', return_value=None):
+            with self.assertRaisesRegex(ValueError, 'no shared atomic lowering'):
+                wasm_tasks.build(checker, Path(folder))
+
+    def test_shared_cells_still_require_valid_orderings(self):
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder) / 'invalid.crk'
+            source.write_text(ATOMIC.read_text().replace('atomic.MemoryOrder.relaxed', 'atomic.MemoryOrder.acquire'))
+            result = self.cli(folder, 'run-wasm-workers', source.name)
+            self.assertEqual(result.returncode, 1)
+            self.assertIn('E763', result.stderr)
 
     def test_bad_worker_count_rejected_before_compilation(self):
         with tempfile.TemporaryDirectory() as folder:
