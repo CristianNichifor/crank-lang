@@ -49,7 +49,21 @@ assert.equal(fs.readSync(update.handle, first), 1);
 assert.equal(first.toString(), 'a');
 let candidate;
 const remember = fd => { candidate = fd; return lock(fd); };
-assert.deepEqual(openLockedEmpty(dir, 3, Buffer.from('alias'), remember), {status: 1});
+const close = fs.closeSync;
+let closes = 0;
+try {
+  fs.closeSync = fd => {
+    ++closes;
+    close(fd);
+    throw Object.assign(new Error(), {code: 'EINTR'});
+  };
+  syncBuiltinESMExports();
+  assert.deepEqual(openLockedEmpty(dir, 3, Buffer.from('alias'), remember), {status: 1});
+  assert.equal(closes, 1);
+} finally {
+  fs.closeSync = close;
+  syncBuiltinESMExports();
+}
 assert.throws(() => fs.fstatSync(candidate), {code: 'EBADF'});
 assert.equal(bytes(path), 'abc');
 fs.writeSync(update.handle, 'X');

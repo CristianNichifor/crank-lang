@@ -96,6 +96,9 @@ creation, truncation or append. They inspect and lock that same descriptor.
 Only success transfers an owned descriptor at offset zero. Open failures
 use the existing file statuses. A failed lock attempt, including contention,
 closes the newly opened candidate and leaves the borrowed directory open.
+After a lock or truncation refusal, cleanup attempts one close and preserves
+the original refusal even if close reports an error. The descriptor number
+may have been reused by then, so retrying close could affect another file.
 This differs from attempting a lock on a descriptor the caller already owns.
 The caller can explicitly write or truncate after acquisition and must close
 the file. The lock still follows the held object after a rename. It cannot

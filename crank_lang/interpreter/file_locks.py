@@ -54,6 +54,15 @@ def try_lock(handle):
             return _failure(error)
 
 
+def _discard_candidate(handle):
+    # Preserve the primary refusal. Never retry close on a possibly reused slot.
+    if handle is not None:
+        try:
+            os.close(handle)
+        except OSError:
+            pass
+
+
 def _open_locked_update(directory, rights, path):
     """Borrow a held directory and transfer an existing file only after locking."""
     from . import os_dirs
@@ -83,15 +92,17 @@ def _open_locked_update(directory, rights, path):
             except OSError as error:
                 return _failure(error), None
             original, handle = handle, moved
-            os.close(original)
+            try:
+                os.close(original)
+            except OSError as error:
+                return _failure(error), None
         status = try_lock(handle)
         if status != ACQUIRED:
             return status, None
         owned, handle = handle, None
         return ACQUIRED, owned
     finally:
-        if handle is not None:
-            os.close(handle)
+        _discard_candidate(handle)
 
 
 def _open_locked_empty(directory, rights, path):
@@ -107,5 +118,4 @@ def _open_locked_empty(directory, rights, path):
     except OSError as error:
         return _failure(error), None
     finally:
-        if handle is not None:
-            os.close(handle)
+        _discard_candidate(handle)

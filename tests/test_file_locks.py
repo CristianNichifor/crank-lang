@@ -452,3 +452,43 @@ class LockedUpdateTests(unittest.TestCase):
         self.assertEqual(closed.exception.errno, errno.EBADF)
         self.assertEqual(self.file.read_bytes(), b'abc')
         self.assertEqual(self.native(mode='empty'), locks.ACQUIRED)
+
+    def test_standard_slot_close_failure_discards_the_moved_candidate(self):
+        from crank_lang.interpreter import os_dirs
+        with (mock.patch.object(os_dirs, 'beneath', return_value=0),
+              mock.patch.object(locks, 'fcntl') as provider,
+              mock.patch.object(os, 'close', side_effect=[OSError(errno.EIO, 'close failed'), None]) as cleanup,
+              mock.patch.object(locks, 'try_lock') as attempt):
+            provider.fcntl.return_value = 41
+            self.assertEqual(locks._open_locked_update(self.directory, 3, b'file'), (locks.FAILED, None))
+            self.assertEqual(cleanup.call_args_list, [mock.call(0), mock.call(41)])
+            attempt.assert_not_called()
+
+    def test_refused_candidate_close_is_never_retried_on_a_reused_slot(self):
+        (self.root / 'alias').hardlink_to(self.file)
+        close = os.close
+        for refused in ('lock', 'truncate'):
+            with self.subTest(refused=refused):
+                recycled = []
+
+                def late_error(fd):
+                    close(fd)
+                    # Another opener may already own the number when close reports an error.
+                    if not recycled:
+                        recycled.append(os.dup2(self.directory, fd, inheritable=False))
+                        raise InterruptedError(errno.EINTR, 'late close failure')
+
+                expected = locks.BUSY if refused == 'lock' else locks.DENIED
+                fault = (mock.patch.object(locks, 'try_lock', return_value=locks.BUSY)
+                         if refused == 'lock' else
+                         mock.patch.object(os, 'ftruncate', side_effect=PermissionError(errno.EACCES, 'denied')))
+                try:
+                    with fault, mock.patch.object(os, 'close', side_effect=late_error) as cleanup:
+                        result = locks._open_locked_empty(self.directory, 3, b'alias')
+                    self.assertEqual(result, (expected, None))
+                    cleanup.assert_called_once_with(recycled[0])
+                    self.assertTrue(os.path.sameopenfile(self.directory, recycled[0]))
+                finally:
+                    if recycled:
+                        close(recycled[0])
+                self.assertEqual(self.file.read_bytes(), b'abc')

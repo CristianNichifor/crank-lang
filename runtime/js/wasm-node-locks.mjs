@@ -52,7 +52,10 @@ function acquire(directory, rights, path, lock, empty) {
   } catch (error) {
     return {status: failure(error)};
   } finally {
-    if (!transfer) closeSync(handle);
+    if (!transfer) {
+      // Preserve the refusal. Retrying close could affect a reused descriptor.
+      try { closeSync(handle); } catch { /* one attempt only */ }
+    }
   }
 }
 
