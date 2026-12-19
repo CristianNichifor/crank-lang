@@ -52,11 +52,24 @@ def proven_operator(node, type_name):
     return False
 
 
-def _masked_below(node, limit):
+def _mask_bound(node):
     """AND with a nonnegative literal bounds the result regardless of the other bits."""
-    return (node.kind == "binary" and node.value == "&"
-            and any(arg.kind == "literal" and type(arg.value) is int and 0 <= arg.value < limit
-                    for arg in node.children))
+    if node.kind == "binary" and node.value == "&":
+        return min((arg.value for arg in node.children
+                    if arg.kind == "literal" and type(arg.value) is int and arg.value >= 0), default=None)
+    return None
+
+
+def _masked_below(node, limit):
+    bound = _mask_bound(node)
+    return bound is not None and bound < limit
+
+
+def _nonnegative_bound(node):
+    value = _integer_literal(node)
+    if value is None:
+        return _mask_bound(node)
+    return value if value >= 0 else None
 
 
 def proven_no_trap_operator(node, type_name):
@@ -69,6 +82,13 @@ def proven_no_trap_operator(node, type_name):
     right = node.children[1]
     if node.value == ">>":
         return _masked_below(right, integer.bits)
+    if node.value == "<<":
+        # C requires a nonnegative signed lhs even for a shift by zero.
+        # Bound the count before using it, then check the largest possible product.
+        count = _nonnegative_bound(right)
+        value = _nonnegative_bound(node.children[0])
+        return (count is not None and count < integer.bits and value is not None
+                and value <= integer.high >> count)
     return node.value in {"/", "%"} and _positive_masked_divisor(right, integer)
 
 

@@ -54,6 +54,10 @@ compiler accepts these cases.
 
 - A right shift by a nonnegative literal below the width or by a count
   masked with such a literal, for example `x >> (n & 31)` for `i32`.
+- A checked left shift when both operands are nonnegative literals or
+  values masked by nonnegative literals, the largest count is below the
+  width, and the largest result fits. For example, `(x & 15) << 4` fits a
+  `u8`. For an `i8`, `(x & 7) << 4` fits, but `(x & 15) << 4` can overflow.
 - Division or remainder by an integer literal other than zero or `-1`.
   For unsigned operands, `x / (d | 1)` is safe because the divisor has
   a set bit. For signed operands the compiler also requires the sign bit

@@ -1005,7 +1005,7 @@ class FunctionEmitter:
         return code + self.reported(body, wasm_numeric.failures(category, *args), node)
 
     EXACT_OPS = {"+": "add", "-": "sub", "*": "mul"}
-    PROVEN_OPS = {">>": "shr", "/": "div", "%": "rem"}
+    PROVEN_OPS = {"<<": "shl", ">>": "shr", "/": "div", "%": "rem"}
 
     def value_range(self, n):
         """Inclusive (low, high) of an integer expression, or None.
@@ -1356,6 +1356,11 @@ class FunctionEmitter:
                 else: code += const(1, "i32") + OP["else"] + self.expr(right)
                 self.labels.pop()
                 return code + OP["end"]
+            if self.backend.no_trap and n.value in self.PROVEN_OPS and proven_no_trap_operator(n, ty.name):
+                # Prove both shift bounds before the checked literal lowering below.
+                width, signed = self.backend.type(ty, n), ty.name.startswith("i")
+                instruction = self.PROVEN_OPS[n.value] + ("" if n.value == "<<" else "_s" if signed else "_u")
+                return self.expr(left) + self.expr(right) + OP[f"{width}.{instruction}"]
             if n.value in {"<<", ">>"} and right.kind == "literal":
                 shift = wasm_numeric.literal_shift(n.value, ty.name, right.value,
                                                    lambda: self.local(ty))
@@ -1371,11 +1376,6 @@ class FunctionEmitter:
             if n.value == "+" and id(n) in self.backend.call_count_sums():
                 # Counts completed calls (SPEC "Additions bounded by call count").
                 return self.expr(left) + self.expr(right) + OP["i64.add"]
-            if self.backend.no_trap and n.value in self.PROVEN_OPS and proven_no_trap_operator(n, ty.name):
-                # The right operand proves the check; the instruction cannot trap.
-                width, signed = self.backend.type(ty, n), ty.name.startswith("i")
-                instruction = self.PROVEN_OPS[n.value] + ("" if n.value == "<<" else "_s" if signed else "_u")
-                return self.expr(left) + self.expr(right) + OP[f"{width}.{instruction}"]
             if n.value in {"+", "-", "*"} and (self.exact(n) or id(n) in self.backend.accumulator_operations()):
                 # The operand ranges keep the exact result inside the type,
                 # so the wrapping instruction cannot wrap.

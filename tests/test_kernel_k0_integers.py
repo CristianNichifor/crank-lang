@@ -29,6 +29,13 @@ def operations(bits, signed, high, values):
         right = [((x & mask) >> n) | (x << (bits - n)) for x in values]
         yield f"rotl{n}", f"int.rotate_left(x, {n})", left
         yield f"rotr{n}", f"int.rotate_right(x, {n})", right
+    # Checked left shifts need bounds on both the count and the shifted value.
+    n = bits // 2
+    field = high >> n
+    yield "field_shl", f"(x & {field}) << {n}", [(x & field) << n for x in values]
+    yield "field_dynamic", f"({field} & x) << (x & {n})", [(field & x) << (x & n) for x in values]
+    top = bits - 2 if signed else bits - 1
+    yield "field_high", f"1 << (x & {top})", [1 << (x & top) for x in values]
     # The count and divisor depend on a runtime input, including MIN and -1.
     counts = [x & (bits - 1) for x in values]
     yield "masked_shr", f"x >> (x & {bits - 1})", [x >> n for x, n in zip(values, counts)]
@@ -131,13 +138,19 @@ class KernelIntegerTests(unittest.TestCase):
             for target in TARGETS:
                 for ty, ctype in TYPES.items():
                     width = ctypes.sizeof(ctype) * 8
-                    edges = (f"x >> {width}", f"x << {width}", f"x >> (y & {width})",
+                    high = (1 << (width - 1 if ty.startswith("i") else width)) - 1
+                    limit = (high >> 1) + 1
+                    edges = (f"(x & {limit}) << 1", f"({limit} & x) << (y & 1)",
+                             f"(x & 1) << (y & {width})", "((x + 1) & 1) << 1",
+                             "(x & 1) << ((y + 1) & 1)",
+                             f"x >> {width}", f"x << {width}", f"x >> (y & {width})",
                              f"x << (y & {width - 1})", f"x >> ((y + 1) & {width - 1})",
                              f"int.wrapping_shift_left(x, y & {width})", f"int.rotate_left(x, {width} & y)",
                              f"int.rotate_right(x, y | {width - 1})", f"int.rotate_left(x, (y + 1) & {width - 1})",
                              "x / (y | 0)", "x % (y & 1)")
                     if ty.startswith("i"):
-                        edges += ("x >> -1", "x << -1", "x / -1", "x % -1",
+                        edges += ("(x & -1) << 1", "(x & 1) << (y & -1)", "(x & 1) << -1",
+                                  "x >> -1", "x << -1", "x / -1", "x % -1",
                                   "x / -0", "x % -0", "x / -y", "x % -y",
                                   "x / (y | 1)", "x % (1 | y)", "x / ((y & -1) | 1)",
                                   "int.floor_div(x, -1)", "int.floor_div(x, y | 1)")
