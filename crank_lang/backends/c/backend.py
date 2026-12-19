@@ -51,8 +51,8 @@ from crank_lang.backends.shared.resource_profile import (MEMORY_ARTIFACT, PROFIL
                               verify_freestanding_wasm, verify_wasm_memory, write_memory_evidence,
                               write_profile_evidence)
 
-# Local evidence only. Keep the public scheduler unchanged until the read-pair
-# semantic boundary has been approved. Focused tests may patch this constant.
+# Internal test switches. Public read scheduling is selected per build
+# through parallel_file_threads and never installs a cancellation adapter.
 TASK_FILE_PAIR_EXPERIMENT = False
 TASK_FILE_CANCEL_EXPERIMENT = False
 
@@ -4005,7 +4005,7 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
           foreign_objects=(), source_inputs=None, _owned_lowering=False, target_cpu=None,
           foreign_headers=(), foreign_bitcode=(), no_trap=False, memory_limit=None, wasi=False,
           trap_reports=None, link_libraries=(), emit=None, hardening=None, component=False, build_facts=None,
-          native_simd=False, borrowed_dispatch=None,
+          native_simd=False, borrowed_dispatch=None, parallel_file_threads=None,
           experimental_simd=False, experimental_narrow_compare=False, experimental_wide_compare=False,
           experimental_add32=False, experimental_add64=False, experimental_simd_int=False, experimental_file_threads=None,
           experimental_windows_process=False):
@@ -4021,6 +4021,17 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
         raise ValueError("experimental_windows_process must be a bool")
     if experimental_windows_process and (target != "native" or profile != "hosted"):
         raise ValueError("experimental_windows_process requires a hosted native build")
+    if parallel_file_threads is not None:
+        if experimental_file_threads is not None:
+            raise ValueError("--parallel-file-reads conflicts with experimental_file_threads")
+        if target != "native" or emit is not None or profile != "hosted":
+            raise ValueError("--parallel-file-reads requires hosted --target native without --emit c")
+        if type(parallel_file_threads) is not int or not 2 <= parallel_file_threads <= 0x7fffffff:
+            raise ValueError("--parallel-file-reads requires --threads N with 2 <= N <= 2147483647")
+        if memory_limit is not None:
+            raise ValueError("--parallel-file-reads cannot be combined with --memory-limit")
+        if sys.platform not in ("linux", "darwin"):
+            raise ValueError("--parallel-file-reads requires Linux or macOS")
     # Private, build-local read-pair experiment. No change to CLI defaults or
     # to the thread budget of a later build in the same process.
     if experimental_file_threads is not None:
@@ -4163,8 +4174,12 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
     if profile == "freestanding" and target == "native" and no_trap:
         reject_kernel_atomics(emitter.ir)
     emitter.memory_limit = memory_limit
-    if experimental_file_threads is not None:
-        emitter.experimental_file_threads = experimental_file_threads
+    if parallel_file_threads is not None:
+        emitter.file_threads = parallel_file_threads
+        emitter.task_file_pair_experiment = True
+        emitter.task_file_cancel_experiment = False
+    elif experimental_file_threads is not None:
+        emitter.file_threads = experimental_file_threads
         minimum = 1 if TASK_FILE_CANCEL_EXPERIMENT else 2
         emitter.task_file_pair_experiment = (experimental_file_threads >= minimum and memory_limit is None
                                              and sys.platform in ("linux", "darwin"))
@@ -4523,7 +4538,7 @@ def _build_native(emitter, source, manifest, compiler, output, target, optimize,
         native_common.append("-DUNI_EXPERIMENTAL_WINDOWS_PROCESS=1")
     native_common += hardening.compile_options(program_only=native_artifact == "exe")
     if NATIVE_ALLOC_PROFILE: native_common.append("-DUNI_ALLOC_PROFILE")
-    threads = getattr(emitter, "experimental_file_threads", NATIVE_THREADS)
+    threads = getattr(emitter, "file_threads", NATIVE_THREADS)
     if threads: native_common += native.thread_options(threads)
     link_options = lto_link_options(native_lto)
     if native_lto != "none":

@@ -502,6 +502,8 @@ def run_command(folders):
                    help="Native only: the threads of task.parallel(host), the caller's included; without it every task runs on the caller")
     s.add_argument("--borrowed-dispatch", action="append", metavar="TRAIT=RECORD[,RECORD...]",
                    help="Use indirect borrowed trait calls for the selected plain records (repeat for another trait)")
+    s.add_argument("--parallel-file-reads", action="store_true",
+                   help="Allow independent regular-file read pairs on hosted native Linux or macOS with --threads N (N >= 2). Requires stable files and permits access-time reordering")
     s.add_argument("--native-simd", action="store_true",
                    help="Use Clang vectors for 128-bit integer wrapping arithmetic and equality "
                         "(hosted --target native on x86-64 or AArch64)")
@@ -683,6 +685,9 @@ def run_command(folders):
                         raise ValueError("--borrowed-dispatch expects TRAIT=RECORD[,RECORD...]")
                     selections.append(BorrowedDispatch(trait, records))
                 selection = tuple(selections)
+            if args.parallel_file_reads and (args.target != "native" or args.wasm_backend == "direct" or platform
+                                             or args.emit or args.profile != "hosted"):
+                raise ValueError("--parallel-file-reads requires hosted --target native without --emit c")
             if args.native_simd and (args.target != "native" or args.wasm_backend == "direct" or platform):
                 raise ValueError("--native-simd requires --target native with the Clang backend")
             if platform is not None and not args.emit:
@@ -808,9 +813,11 @@ def run_command(folders):
                 from crank_lang.backends.c import backend
                 from crank_lang.backends.c.backend import build
                 if args.threads < 0: raise ValueError("--threads takes a count of at least 0")
-                backend.NATIVE_THREADS = args.threads
+                if not args.parallel_file_reads:
+                    backend.NATIVE_THREADS = args.threads
                 artifacts, _ = build(checker, args.output, args.target, args.release,
                                      native_artifact=args.native_artifact, profile=args.profile,
+                                     parallel_file_threads=args.threads if args.parallel_file_reads else None,
                                      native_simd=args.native_simd, borrowed_dispatch=selection,
                                      wasm_memory_pages=args.wasm_memory_pages, native_lto=args.native_lto,
                                      foreign_objects=args.foreign_object, source_inputs=source_inputs,
