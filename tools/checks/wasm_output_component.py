@@ -63,9 +63,9 @@ def encode_cancellable_writer():
     return _OutputComponent(blocking=False).encode_writer(cancel=True)
 
 
-def encode_borrowed_writer(*, resume_flush=False):
+def encode_borrowed_writer(*, resume_flush=False, cancel=False):
     """Use empty input to recheck a pending flush only when explicitly requested."""
-    return _OutputComponent(blocking=False).encode_writer(borrowed=True, resume_flush=resume_flush)
+    return _OutputComponent(blocking=False).encode_writer(borrowed=True, resume_flush=resume_flush, cancel=cancel)
 
 
 def _guest(cancel, borrowed, resume_flush):
