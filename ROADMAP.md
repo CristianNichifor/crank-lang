@@ -5,7 +5,7 @@ cases, checked runtime failures, and ownership/lifetime sanitizer coverage.
 The implementation history up to 2026-12-10 is in
 [docs/history/roadmap-history.md](docs/history/roadmap-history.md).
 
-## Status through #249 (2026-12-19)
+## Status through #250 (2026-12-19)
 
 The latest merged changes on `dev` include the following.
 
@@ -38,6 +38,11 @@ The latest merged changes on `dev` include the following.
   positioned reads with cancellation and separate Wasm worker stacks
   during cooperative shutdown. Its private WASI input component reads
   bounded byte lists.
+- [#250](https://github.com/CristianNichifor/crank-lang/pull/250) added
+  typed lane masks, comparisons and selection for all ten vector shapes.
+  Native integer equality and wrapping addition now have opt-in vector
+  implementations across all supported widths. Scalar builds remain the
+  default while target coverage and instruction prices are under review.
 
 The scheduler still runs host effects on the caller. File timestamps,
 locking and dynamic trait dispatch remain experimental. Production vector lowering, reviewed
