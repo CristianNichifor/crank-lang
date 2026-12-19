@@ -1,6 +1,6 @@
 /* Private host for the two compiler-emitted spawn frames in spawn_pair.crk.
  * Included after the scalar C runtime, before the generated task thunks.
- * One group per fresh memory. Only the owner calls uni_run. */
+ * One owner submits consecutive groups, with at most one peer. */
 #ifdef PROBE_TASKS
 #undef UNI_THREADS
 #define UNI_THREADS 2
@@ -10,23 +10,28 @@ typedef struct uni_task {
 } uni_task;
 
 __attribute__((import_module("env"), import_name("start_worker")))
-extern int start_worker(int selector, unsigned frame);
+extern int start_worker(int selector, unsigned ticket);
 
-/* The join word outlives the caller's stack. Its states are idle (0),
- * published (frame address), claimed (1) and complete (2). */
+/* The stack is entirely within page zero. Pack its 16-bit frame address
+ * and a non-wrapping generation into one atomic claim. Low values 1 and 2
+ * cannot be aligned addresses and mean claimed and complete respectively. */
 #define JOIN_WORD ((unsigned *)65536)
+#define FRAME_MASK 65535u
+#define GENERATION_STEP 65536u
 __attribute__((export_name("run_peer")))
-int run_peer(unsigned frame) {
-    if (frame < 4 || frame >= 65536 || (frame & 3))
+int run_peer(unsigned ticket) {
+    unsigned frame = ticket & FRAME_MASK;
+    unsigned generation = ticket & ~FRAME_MASK;
+    if (!generation || !frame || (frame & 3))
         return 0;
-    unsigned expected = frame;
-    if (!__atomic_compare_exchange_n(JOIN_WORD, &expected, 1, 0,
+    unsigned expected = ticket;
+    if (!__atomic_compare_exchange_n(JOIN_WORD, &expected, generation | 1, 0,
                                      __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST))
         return 0;
     uni_task *task = (uni_task *)frame;
     task->run(task);
     /* No further frame access after publishing the generated result. */
-    __atomic_store_n(JOIN_WORD, 2, __ATOMIC_SEQ_CST);
+    __atomic_store_n(JOIN_WORD, generation | 2, __ATOMIC_SEQ_CST);
     __builtin_wasm_memory_atomic_notify((int *)JOIN_WORD, 1);
     return 1;
 }
@@ -39,22 +44,28 @@ static void uni_task_group(uni_task **tasks, unsigned count, uni_u8 executor) {
         return;
     }
     unsigned frame = (unsigned)tasks[1];
-    unsigned idle = 0;
-    if (!__atomic_compare_exchange_n(JOIN_WORD, &idle, frame, 0,
+    if (!frame || frame > FRAME_MASK || (frame & 3)) __builtin_trap();
+    unsigned previous = __atomic_load_n(JOIN_WORD, __ATOMIC_SEQ_CST);
+    if (previous && (previous & FRAME_MASK) != 2) __builtin_trap();
+    unsigned generation = (previous & ~FRAME_MASK) + GENERATION_STEP;
+    if (!generation) __builtin_trap();  /* Never recycle a stale ticket. */
+    unsigned ticket = generation | frame;
+    if (!__atomic_compare_exchange_n(JOIN_WORD, &previous, ticket, 0,
                                      __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST))
         __builtin_trap();
-    int started = start_worker(1, frame);
+    int started = start_worker(1, ticket);
     tasks[0]->run(tasks[0]);
-    if (started < 0) run_peer(frame);
-    /* A pending -> claimed race can change the expected value just before
-       waiting. The peer always signals completion on this same word. */
-    for (int attempt = 0; attempt < 2; ++attempt) {
+    if (started < 0) run_peer(ticket);
+    /* A delayed notify from the preceding group can arrive after this
+       publication. The sole peer then claims the ticket and completes it.
+       Always check the full generation, even on a successful wake. */
+    for (int attempt = 0; attempt < 3; ++attempt) {
         unsigned observed = __atomic_load_n(JOIN_WORD, __ATOMIC_SEQ_CST);
-        if (observed == 2) return;
+        if (observed == (generation | 2)) return;
         if (__builtin_wasm_memory_atomic_wait32((int *)JOIN_WORD, observed, 5000000000LL) == 2)
             break;
     }
-    if (__atomic_load_n(JOIN_WORD, __ATOMIC_SEQ_CST) != 2)
+    if (__atomic_load_n(JOIN_WORD, __ATOMIC_SEQ_CST) != (generation | 2))
         __builtin_trap();  /* The owner must discard this memory without replay. */
 }
 #endif

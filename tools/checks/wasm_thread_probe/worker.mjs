@@ -5,14 +5,20 @@ if (mode === 'stall') {
     // Accepted startup deliberately never completes guest work.
     setInterval(() => {}, 1000);
 } else if (mode === 'spawn-group') {
-    // The one-shot task bridge sends a compiler-generated frame address.
     const guest = new WebAssembly.Instance(module, {
         env: {memory, start_worker: () => -1},
     }).exports;
     guest.__stack_pointer.value = workerStackTop;
-    const completed = guest.run_peer(token);
-    const duplicate = guest.run_peer(token);
-    parentPort.postMessage({threadId, completed, duplicate, stack: guest.__stack_pointer.value});
+    parentPort.on('message', function handle({ticket, shutdown}) {
+        if (shutdown) {
+            parentPort.off('message', handle);
+            parentPort.close();
+            return;
+        }
+        const completed = guest.run_peer(ticket);
+        const duplicate = guest.run_peer(ticket);
+        parentPort.postMessage({threadId, ticket, completed, duplicate, stack: guest.__stack_pointer.value});
+    });
 } else {
     const guest = new WebAssembly.Instance(module, {
         env: {memory, start_worker: () => -1},

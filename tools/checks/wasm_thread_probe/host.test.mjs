@@ -596,47 +596,85 @@ test('two compiled Crank jobs borrow disjoint outputs across fallback and cancel
     }
 });
 
-test('compiler-emitted spawn frames join on a worker and on startup refusal', async () => {
+test('compiler-emitted groups reuse one peer and join in order across refusals', async () => {
     const plain = new WebAssembly.Module(readFileSync(new URL('spawn-scalar.wasm', output)));
     const module = new WebAssembly.Module(readFileSync(new URL('spawn-threaded.wasm', output)));
     assert.deepEqual(WebAssembly.Module.imports(plain), []);
     const scalarGuest = new WebAssembly.Instance(plain).exports;
     assert.equal(scalarGuest.uni_run(), 0);
-    for (const refuse of [true, false]) {
+    for (const mode of ['refuse', 'accept', 'mixed']) {
         const memory = sharedMemory();
-        const join = new Int32Array(memory.buffer, stateAddress, 1);
-        let worker, workerId, report, submissions = 0;
+        const join = new Uint32Array(memory.buffer, stateAddress, 1);
+        const worker = mode === 'refuse' ? null : startPeer(memory, 'spawn-group', undefined, module);
+        const replies = [], requests = [], frames = new Map();
+        const id = worker?.threadId;
+        worker?.on('message', reply => replies.push(reply));
+        let submissions = 0, stale = 0;
+        function enqueue(ticket, completed) {
+            requests.push({threadId: id, ticket, completed, duplicate: 0, stack: workerStackTop});
+            worker.postMessage({ticket});
+        }
         const guest = new WebAssembly.Instance(module, {env: {
             memory,
-            start_worker(selector, frame) {
+            start_worker(selector, ticket) {
                 ++submissions;
+                const frame = ticket & 65535;
                 assert.equal(selector, 1);
-                assert.equal(Atomics.load(join, 0), frame);
+                assert.equal(ticket >>> 16, submissions);
+                assert.equal(Atomics.load(join, 0), ticket >>> 0);
                 assert(frame >= guest.__stack_pointer.value && frame < top);
-                if (refuse) return -1;
-                worker = startPeer(memory, 'spawn-group', frame, module);
-                workerId = worker.threadId;
-                report = once(worker, 'message', {signal: AbortSignal.timeout(10000)});
-                return worker.threadId;
+                const old = frames.get(frame);
+                frames.set(frame, ticket);
+                if (!worker || (mode === 'mixed' && submissions % 3 === 2)) return -1;
+                // Deliver a stale request while the same address is pending.
+                // A failed claim must leave all task arguments untouched.
+                if (old !== undefined) {
+                    enqueue(old, 0);
+                    ++stale;
+                }
+                enqueue(ticket, 1);
+                return id;
             },
         }}).exports;
         const top = guest.__stack_pointer.value;
         try {
-            // The Crank program checks both joined results, the contents of
-            // both mutable slices and the untouched ends of the backing array.
-            assert.equal(guest.uni_run(), 0);
-            assert.equal(submissions, 1);
-            assert.equal(guest.__stack_pointer.value, top);
-            assert.equal(Atomics.load(join, 0), 2);
-            if (!refuse) {
-                const [reply] = await report;
-                assert.equal(reply.threadId, workerId);
-                assert.equal(reply.completed, 1);
-                assert.equal(reply.duplicate, 0);
-                assert.equal(reply.stack, workerStackTop);
+            for (let call = 1; call <= 2; ++call) {
+                // Crank checks both joined results after every group, then
+                // checks the final slices and both untouched guard elements.
+                assert.equal(guest.uni_run(), 0);
+                assert.equal(submissions, 16 * call);
+                assert.equal(guest.__stack_pointer.value, top);
+                assert.equal(Atomics.load(join, 0), submissions * 65536 + 2);
+            }
+            if (worker) {
+                const exited = once(worker, 'exit', {signal: AbortSignal.timeout(5000)});
+                worker.postMessage({shutdown: true});
+                assert.deepEqual(await exited, [0]);
+                assert(stale > 0);
+                assert.equal(requests.filter(request => request.completed).length, mode === 'mixed' ? 21 : 32);
+                assert.deepEqual(replies, requests);
             }
         } finally {
             await worker?.terminate();
         }
     }
+});
+
+test('generated group tickets retire before reusing a generation', () => {
+    const module = new WebAssembly.Module(readFileSync(new URL('spawn-threaded.wasm', output)));
+    const memory = sharedMemory();
+    const join = new Uint32Array(memory.buffer, stateAddress, 1);
+    Atomics.store(join, 0, 0xfffe0002);
+    let submissions = 0;
+    const guest = new WebAssembly.Instance(module, {env: {
+        memory,
+        start_worker(_, ticket) {
+            ++submissions;
+            assert.equal(ticket >>> 16, 65535);
+            return -1;
+        },
+    }}).exports;
+    assert.throws(() => guest.uni_run(), WebAssembly.RuntimeError);
+    assert.equal(submissions, 1);
+    assert.equal(Atomics.load(join, 0), 0xffff0002);
 });

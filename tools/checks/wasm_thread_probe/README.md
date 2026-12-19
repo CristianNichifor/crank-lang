@@ -15,7 +15,7 @@ The Linux x64 and arm64 Wasmtime jobs also run these Node checks and
 archive their outputs with the correctness evidence. Live Chromium and
 legacy WASI runs require separate executables and remain local checks.
 
-The twenty Node handshake tests cover the following cases.
+The twenty-one Node handshake tests cover the following cases.
 
 - A positive start result creates a real Node worker. Both instances use the
   same imported shared memory. Each performs 1,000 atomic additions and the
@@ -34,6 +34,9 @@ The twenty Node handshake tests cover the following cases.
   stack. A Node peer runs the second compiler-generated thunk and publishes
   its result. A duplicate claim fails. The same program passes on startup
   refusal and with an ordinary scalar Wasm build.
+- Consecutive groups reuse one peer and the same frame addresses. Stale
+  requests cannot claim a later group. Exhausted generations trap before
+  another submission.
 - A worker exits cleanly after publishing completion but before sending its
   report. The host rejects the operation after teardown, preserves both
   participants' effects exactly once and allows a new generation to run.
@@ -141,15 +144,24 @@ existing task frames and provide a private two-task implementation of
 The probe checks for both thunks in generated C and indirect dispatch in
 the threaded Wasm disassembly.
 
-The first task runs on the caller. The host passes the second task's
-stack-frame address to the peer. An atomic word at offset 65,536 publishes
-the address, records the winning claim and signals completion after the
-last frame access. The caller waits before reading results or reclaiming
-the stack. A refusal lets the caller claim the peer task. The Crank program
-checks the joined sum, both slice updates and the guard elements.
+The caller runs the first task. An atomic word at offset 65,536 publishes
+the second task's address in the low 16 bits and its generation in the
+high 16 bits. The compiler-generated frame lies in the caller's first
+memory page. The peer must claim the exact address and generation before
+reading the frame. It publishes completion after its final frame access.
+A refusal lets the caller attempt the same claim. Delayed notifications
+cannot complete a wait for another generation.
 
-This bridge allows one submission per fresh memory. A failed join traps
-and the host discards the memory after teardown. The fixture has no
+Each Crank invocation joins 16 groups over the same pair of slices,
+checking the cumulative sum at every join. Node invokes it twice in each
+of three modes. One refuses every request, one sends all 32 to the same
+worker, and one interleaves worker execution with 11 refusals. The host
+queues earlier tickets ahead of valid requests for reused addresses,
+checks the order of every reply and drains the worker before teardown.
+
+The bridge permits one outstanding group with two tasks. Exhaustion after
+65,535 submissions or a failed join traps and the host discards the
+memory after teardown. The fixture has no
 allocation, guest cancellation, nested submission or host effects in the
 task bodies. It exercises compiler lowering with a dedicated test runtime.
 Production Wasm builds remain sequential.
