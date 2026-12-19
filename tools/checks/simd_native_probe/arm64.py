@@ -166,17 +166,21 @@ def main():
     corners(args.qemu, True)
     floats = floating_point(args.qemu)
     passed = []
-    for script, operations in (("run", ("add",)), ("arithmetic", ("sub", "mul")), ("compare", ("compare",))):
+    for script, operations, harness in (
+            ("run", ("add",), "harness.c"),
+            ("arithmetic", ("sub", "mul"), "harness.c"),
+            ("compare", ("compare",), "compare.c"),
+            ("masks", ("masks",), "masks.c")):
         folder = OUTPUT / script
         with (OUTPUT / f"{script}.log").open("w") as log:
             run(sys.executable, HERE / f"{script}.py", "--target", TARGET, "--output", folder, stdout=log)
         for op in operations:
             arithmetic = op in ("sub", "mul")
             flags = ["-DPROBE_WRAPPING_" + op.upper()] if arithmetic else []
-            driver = HERE / ("compare.c" if op == "compare" else "harness.c")
+            driver = HERE / harness
             for mode in ("scalar", "vector"):
                 stem = f"{op}-{mode}" if arithmetic else mode
-                if mode == "vector":
+                if mode == "vector" and op != "masks":
                     check_exports(folder / f"{stem}.asm", op)
                 execute(args.qemu, folder / f"{stem}.o", driver, flags)
                 passed.append(f"{op}-{mode}")

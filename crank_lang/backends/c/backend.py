@@ -1435,11 +1435,12 @@ class CBackend(NativeBoundsFacts):
         comparison = {"equal": "==", "less": "<", "less_equal": "<="}.get(name)
         arithmetic = {"add": "+", "sub": "-", "mul": "*", "div": "/"}.get(name)
         unary = name in {"abs", "square_root"}
+        mask_select = name == "select"
         if name in {"wrapping_sub", "wrapping_mul"}:
             module = "simd_int"
         elif not self._native_simd:
             return False
-        elif comparison:
+        elif comparison or mask_select:
             module = "simd_mask"
         elif arithmetic or unary or name in {"select_less", "min", "max"}:
             module = "simd_float"
@@ -1448,11 +1449,12 @@ class CBackend(NativeBoundsFacts):
         if core_module_path(fn.token) != module:
             return False
         params, result = fn.attrs["params"], fn.attrs["return"]
-        if (len(params) != (1 if unary else 2) or fn.attrs.get("using") or fn.value in self.external_functions
+        if (len(params) != (3 if mask_select else 1 if unary else 2)
+                or fn.attrs.get("using") or fn.value in self.external_functions
                 or any(p.attrs["mutable"] or p.attrs.get("readonly") for p in params)):
             return False
-        vector = params[0].attrs["type"]
-        if (not unary and params[1].attrs["type"] != vector) or (not comparison and result != vector):
+        vector = params[-1].attrs["type"]
+        if (not unary and params[-2].attrs["type"] != vector) or (not comparison and result != vector):
             return False
         record = self.ir.records.get(vector.name)
         shape = record.attrs.get("simd_shape") if record else None
@@ -1460,7 +1462,7 @@ class CBackend(NativeBoundsFacts):
             return False
         floating = shape.elem.name in {"f32", "f64"}
         if floating:
-            if module == "simd_int":
+            if module == "simd_int" or mask_select:
                 return False
         elif shape.elem.name not in INTEGER_TYPES or module == "simd_float":
             return False
@@ -1482,7 +1484,21 @@ class CBackend(NativeBoundsFacts):
             bits = " | ".join(f"((({lanes}[{i}]) & 1u) << {i})" for i in range(shape.size))
             self.line(f"return ({self.ctype(result)}){{.f_bits={bits}}};")
         else:
-            if name == "abs":
+            if mask_select:
+                mask, *inputs = inputs
+                width = INTEGER_TYPES[shape.elem.name].bits
+                unsigned = self.ctype(Ty(f"u{width}"))
+                x, y = self.native_vector_inputs(unsigned, *inputs)
+                # Broadcast the mask bits that fit in a lane, then compare each
+                # lane's own flag. A byte vector needs one broadcast per half.
+                bits, flags, selected = (self.fresh(kind) for kind in ("bits", "flags", "selected"))
+                broadcasts = ", ".join(f"({unsigned})({mask}.f_bits >> {i // width * width})"
+                                       for i in range(shape.size))
+                lane_flags = ", ".join(f"{1 << (i % width)}u" for i in range(shape.size))
+                self.line(f"__typeof__({x}) {bits} = {{{broadcasts}}}, {flags} = {{{lane_flags}}};")
+                self.line(f"__typeof__({x}) {selected} = (__typeof__({x}))(({bits} & {flags}) == {flags});")
+                self.line(f"{x} = ({x} & {selected}) | ({y} & ~{selected});")
+            elif name == "abs":
                 # Clear just the sign bit, including for signaling NaNs.
                 width = 32 if shape.elem.name == "f32" else 64
                 unsigned = self.ctype(Ty(f"u{width}"))
