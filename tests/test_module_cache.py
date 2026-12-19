@@ -47,6 +47,11 @@ class NewProcess:
             assert not wrong, wrong
         return found
 
+    def check_modules(self):
+        """Check edits against the saved modules without whole-program fallback."""
+        _TASK_FORMS_PARSED[0] = False
+        return CachedStore(self.entry).check_modules()
+
     def opened(self):
         """The store as the files give it, checked but for what is in them."""
         store = CachedStore(self.entry)
