@@ -341,7 +341,10 @@ This implies `--line-table` and adds DWARF 4 line and function information
 and locations for scalar locals with a verified slot and live range.
 By-value numeric and boolean parameters carry their Crank types when
 the Wasm slot matches. Narrow integers and booleans retain their source
-byte sizes in an i32 slot. Borrowed parameters expose the raw address.
+byte sizes in an i32 slot. For a shared numeric or boolean `ref`
+parameter, the debugger reads the value in linear memory at the address
+held in the wasm32 parameter slot. Mutable parameters still expose the raw
+address because writes can be cached in a local before reaching memory.
 A parameter location ends at the first possible overwrite of its slot.
 A scalar declared inside a nested `if`, `else` or `while` becomes visible
 after initialization and leaves scope at the arm or loop boundary. The

@@ -12,7 +12,7 @@ import unittest
 
 from crank_lang.backends.direct_wasm.direct_wasm import build
 from crank_lang.backends.direct_wasm.wasm_binary import Module
-from crank_lang.backends.direct_wasm.wasm_dwarf import FrameSlot, _slots, append_dwarf
+from crank_lang.backends.direct_wasm.wasm_dwarf import BorrowedScalar, FrameSlot, _slots, append_dwarf
 from tools.checks.conformance import checked
 from tools.checks.direct_wasm_dwarf import append_debug_line
 from tools.profiling.wasm_instruction_profile import Reader, sections
@@ -202,7 +202,7 @@ class DirectWasmDwarfTests(unittest.TestCase):
         self.assertNotIn(b'f32', info)
 
     @unittest.skipUnless(DUMP, 'requires llvm-dwarfdump')
-    def test_llvm_reads_scalar_parameter_types_but_not_indirect_values(self):
+    def test_llvm_reads_scalar_parameter_types_and_shared_borrows(self):
         source = self.root / 'main.crk'
         source.write_text("""fn read(borrowed: ref i32) -> i32 {
     mut n = borrowed
@@ -225,7 +225,60 @@ export extern "C" fn pick(signed: i32, unsigned: u32, real: f64) -> i32 {
                 params[re.search(r'DW_AT_name\s+\("([^"]+)"\)', entry)[1]] = entry
         for name, ty in [('signed', 'i32'), ('unsigned', 'u32'), ('real', 'f64')]:
             self.assertRegex(params[name], rf'DW_AT_type\s+\(0x[0-9a-f]+ "{ty}"\)')
-        self.assertNotIn('DW_AT_type', params['borrowed'])
+        self.assertRegex(params['borrowed'], r'DW_AT_type\s+\(0x[0-9a-f]+ "i32"\)')
+        self.assertIn('DW_OP_plus_uconst 0x0', params['borrowed'])
+        self.assertNotIn('DW_OP_stack_value', params['borrowed'])
+
+    @unittest.skipUnless(DUMP and shutil.which('node'), 'requires llvm-dwarfdump and Node')
+    def test_debugger_reads_shared_parameter_from_callers_memory(self):
+        source = self.root / 'main.crk'
+        source.write_text("""fn read(borrowed: ref i32) -> i32 {
+    mut n = borrowed
+    while n < 0 { n = 0 }
+    return n
+}
+
+export extern "C" fn score(x: i32) -> i32 {
+    return read(ref x)
+}
+""")
+        build(checked(source), self.root / 'out', trap_reports=True, line_table=True, dwarf=True)
+        subprocess.run([DUMP, '--verify', self.original], capture_output=True, check=True, timeout=20)
+        info = subprocess.run([DUMP, '--debug-info', self.original], capture_output=True,
+                              text=True, check=True, timeout=20).stdout
+        function, = [f for f in info.split('DW_TAG_subprogram') if '"borrowed"' in f]
+        parameter = function.split('DW_TAG_formal_parameter')[1].split('DW_TAG_')[0]
+        self.assertNotIn('DW_OP_stack_value', parameter)
+        match = re.search(r'DW_OP_WASM_location 0x0 (0x[0-9a-f]+), DW_OP_plus_uconst (0x[0-9a-f]+)', parameter)
+        slot, offset = (int(value, 16) for value in match.groups())
+        low, high = [int(re.search(rf'DW_AT_{attr}_pc\s+\((0x[0-9a-f]+)\)', function)[1], 16)
+                     for attr in ('low', 'high')]
+        pc = int(re.search(r'\[(0x[0-9a-f]+),', function.split('DW_TAG_variable')[1])[1], 16)
+        # Skip the structural block and loop to break at the guard.
+        code = dict(sections(self.original.read_bytes()))[10]
+        self.assertEqual(code[pc:pc + 4], bytes.fromhex('02 40 03 40'))
+        pc += 4
+        self.assertTrue(low <= pc < high)
+        results, stops, visible = self.debugger_values({'borrowed': (low, high, slot)}, [pc], [37, -5],
+                                                       {'borrowed': offset})
+        self.assertEqual(results, [37, 0])
+        self.assertEqual(stops, [pc, pc, pc])
+        # n changes to zero on the second iteration. The borrow still reads -5.
+        self.assertEqual(visible, [{'borrowed': 37}, {'borrowed': -5}, {'borrowed': -5}])
+
+    def test_shared_parameter_requires_wasm32_address_and_ends_on_overwrite(self):
+        module = Module()
+        fn = module.declare_function(('i32', 'i64'), None)
+        module.define_function(fn, (), bytes.fromhex('41 00 21 00'), [(0, 'main.crk', 2)])
+        module.set_debug_data({fn: 'entry'}, {fn: {0: 'wide', 1: 'bad'}})
+        bindings = {b'entry': ({}, {b'wide': BorrowedScalar('u64'), b'bad': BorrowedScalar('u64')})}
+        dwarf = sections(append_dwarf(module.encode(), bindings))
+        info = dwarf[-1][1]
+        self.assertIn(b'\x0bwide\0', info)
+        self.assertIn(b'\x07u64\0\x07\x08', info)
+        self.assertIn(b'\x04bad\0', info)
+        self.assertEqual(dwarf[-2][1], b'\x0a.debug_loc' + struct.pack('<IIH', 1, 3, 5)
+                         + bytes.fromhex('ed 00 00 23 00') + bytes(8))
 
     def test_only_unchanged_named_parameter_slots_have_whole_body_locations(self):
         module = Module()

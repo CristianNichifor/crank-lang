@@ -14,7 +14,9 @@ variables show current storage, including zero initialization and slot reuse.
 Integer slots display unsigned bits because Wasm integer types lack signedness.
 
 Pass --source PATH.crk to recompile a matching debug module and show
-numeric and boolean parameter types for matching by-value slots. Source locals
+numeric and boolean parameter types for matching by-value slots. Shared
+numeric and boolean borrows use the caller's memory address to show the
+current value. Mutable borrows still show their raw address. Source locals
 cover numeric and boolean bindings in straight-line code and nested
 if/else arms, while bodies, integer ranges and match arms. A range index
 requires a verified guard and step. A mutable local becomes visible after

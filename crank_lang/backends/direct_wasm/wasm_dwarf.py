@@ -66,6 +66,7 @@ def _source_type(ty, carrier):
         return ty.encode(), source[1], source[2]
 
 
+BorrowedScalar = namedtuple('BorrowedScalar', 'name')
 FrameSlot = namedtuple('FrameSlot', 'base stack offset initializers boundary', defaults=(None,))
 
 
@@ -75,10 +76,18 @@ def source_bindings(backend):
     for name in backend.functions:
         fn = backend.ir.functions[name]
         found = _scope_bindings(fn.children, backend.dwarf_slots, backend.memory)
-        # A borrowed scalar parameter is an address even when both the
-        # address and the source value would use an i32 carrier.
-        parameters = {p.value.encode(): p.attrs['type'].name for p in fn.attrs['params']
-                      if not p.attrs['mutable'] and not p.attrs.get('readonly') and p.value != '_'}
+        # A shared scalar borrow uses the caller's storage throughout
+        # the call. Mutable parameters can cache writes in a separate local.
+        parameters = {}
+        for p in fn.attrs['params']:
+            if p.attrs['mutable'] or p.value == '_':
+                continue
+            ty = p.attrs['type'].name
+            if p.attrs.get('readonly'):
+                if not backend.memory or ty not in _SOURCE_TYPES:
+                    continue
+                ty = BorrowedScalar(ty)
+            parameters[p.value.encode()] = ty
         if found or parameters:
             bindings[name.encode()] = found, parameters
     return bindings
@@ -438,6 +447,20 @@ def _local_value(index):
     return b'\xed\x00' + uleb(index) + b'\x9f'
 
 
+def _memory_location(index, offset):
+    # DW_OP_WASM_location followed by DW_OP_plus_uconst.
+    return b'\xed\x00' + uleb(index) + b'\x23' + uleb(offset)
+
+
+def _parameter(index, label, span, ty, carrier):
+    if isinstance(ty, BorrowedScalar) and carrier == 0x7f:
+        # The local holds a wasm32 address. Leave that address on the
+        # expression stack, without DW_OP_stack_value, as for frame slots.
+        _, encoding, size = _SOURCE_TYPES[ty.name]
+        return label, span, (ty.name.encode(), encoding, size), _memory_location(index, 0)
+    return label, span, _source_type(ty, carrier), _local_value(index)
+
+
 def _scope_boundary(index, span, size):
     # A stack restore can end a location before its lexical block ends.
     if isinstance(index, FrameSlot):
@@ -469,7 +492,7 @@ def _debug_info(subprograms):
     used_types = set()
     for name, _, _, slots, machine, variables in subprograms:
         if name:
-            used_types.update(ty for _, _, ty in slots.values() if ty)
+            used_types.update(ty for _, _, ty, _ in slots.values() if ty)
             used_types.update(_SLOT_TYPES[ty] for ty in machine.values())
             used_types.update(ty for _, ty, _ in variables.values())
     if used_types:
@@ -506,14 +529,8 @@ def _debug_info(subprograms):
         label, encoding, size = ty
         info += b'\x07' + label + b'\0' + bytes([encoding, size])
 
-    def location_list(start, index, span):
+    def location_list(start, location, span):
         low, high = span
-        if isinstance(index, FrameSlot):
-            # DW_OP_WASM_location selects the frame pointer. DW_OP_plus_uconst
-            # yields a linear-memory address, so omit DW_OP_stack_value.
-            location = b'\xed\x00' + uleb(index.base) + b'\x23' + uleb(index.offset)
-        else:
-            location = _local_value(index)
         offset = len(locations)
         # DWARF 4 location list offsets are relative to the CU low_pc.
         locations.extend(struct.pack('<IIH', start - base + low, start - base + high, len(location)))
@@ -525,16 +542,15 @@ def _debug_info(subprograms):
             continue
         info.append(3 if slots or machine or variables else 2)
         info += name + b'\0' + struct.pack('<II', start, end)
-        for index, (parameter, span, ty) in sorted(slots.items()):
+        for _, (parameter, span, ty, location) in sorted(slots.items()):
             info.append((10 if ty else 4) + (span is not None))
             info += parameter + b'\0'
             if ty:
                 info += struct.pack('<I', references[ty])
             if span is None:
-                location = _local_value(index)
                 info += uleb(len(location)) + location
             else:
-                info += location_list(start, index, span)
+                info += location_list(start, location, span)
         # A branch or loop ends at its else/end opcode. Siblings have distinct
         # ends, so they can never acquire each other's locals.
         scopes = {}
@@ -556,7 +572,9 @@ def _debug_info(subprograms):
                 open_ends.append(high)
             for index, variable, ty, span in entries:
                 info += b'\x08' + variable + b'\0' + struct.pack('<I', references[ty])
-                info += location_list(start, index, span)
+                location = (_memory_location(index.base, index.offset)
+                            if isinstance(index, FrameSlot) else _local_value(index))
+                info += location_list(start, location, span)
         info += bytes(len(open_ends))
         for index, ty in sorted(machine.items()):
             # Wasm locals are always initialized and retain their index and
@@ -597,7 +615,7 @@ def append_dwarf(binary, bindings, *, wasm_locals=False):
                                            locals_by_slot)
         # Match by the emitted name and actual ABI slot, including any
         # hidden result argument. A standalone probe has no source types.
-        slots = {i: (label, span, _source_type(parameters.get(label), params[i]))
+        slots = {i: _parameter(i, label, span, parameters.get(label), params[i])
                  for i, (label, span) in slots.items()}
         subprograms.append((name, start, end, slots, machine, variables))
     result = binary + _custom(b'.debug_line', _unit(unit))
