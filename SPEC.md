@@ -243,6 +243,11 @@ equality and `wrapping_add` require the same vector shape (E388). Direct
 vector equality is supported in this slice. Conformance to the generic
 `Equal` trait is pending.
 
+[`core:simd_int`](docs/reference/simd-int.md) supplies `wrapping_sub`
+and `wrapping_mul` for two integer vectors of the same shape. Each lane
+uses the corresponding scalar wrapping operation. The result retains
+the input shape. Floating-point lanes are rejected at specialization (E380).
+
 [`core:simd_mask`](docs/reference/simd-mask.md) supplies per-lane
 `equal`, `less` and `less_equal` comparisons for two vectors of the same
 shape `V`. Their result is a `Mask(V)`. Lane zero occupies the low bit.

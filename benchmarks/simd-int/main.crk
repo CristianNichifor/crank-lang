@@ -1,0 +1,26 @@
+import "base:simd"
+import "core:simd_int"
+
+// Update eight independent 16-bit sequences before a weighted checksum.
+export extern "C" fn verify(rounds: u64) -> u64 {
+    mut lanes = simd.from_array([8]u16 { 0, 1, 2, 3, 1000, 32768, 65534, 65535 })
+    let delta = simd.from_array([8]u16 { 1, 3, 5, 7, 9, 11, 13, 15 })
+    let factor = simd.from_array([8]u16 { 3, 7, 11, 15, 19, 23, 27, 31 })
+    for i in 0 as u64..rounds {
+        lanes = simd_int.wrapping_mul(simd_int.wrapping_sub(lanes, delta), factor)
+    }
+    let values = simd.to_array(lanes)
+    mut total: u64 = 0
+    for i in 0..8 { total += (i as u64 + 1) * (values[i] as u64) }
+    return total
+}
+
+fn main() { print(verify(64)) }
+
+test "eight modular sequences" {
+    assert_equal(verify(0), 1184646)
+    assert_equal(verify(1), 1920462)
+    assert_equal(verify(2), 1736822)
+    assert_equal(verify(64), 1143174)
+    assert_equal(verify(257), 1643982)
+}
