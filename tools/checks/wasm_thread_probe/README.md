@@ -90,12 +90,13 @@ Once both are ready, the caller worker enters Wasm and sends its peer the
 start request over a private message channel. Only the workers can block.
 The expected result is 1,001,000 in either mode.
 
-Setup refusal selects the scalar binary. After submission, timeout or worker
+Setup refusal, including a synchronous failure to clone the run request,
+selects the scalar binary. After submission, timeout or worker
 failure rejects the operation without replay. The page requests termination
 of both workers and never reuses their memory. The guest waits at most five
 seconds and a separate ten-second host timer covers startup and reporting.
 
-`run.py` also runs eleven offline [browser adapter tests](browser.test.mjs)
+`run.py` also runs twelve offline [browser adapter tests](browser.test.mjs)
 using Node workers, structured cloning and real message ports. The adapter
 simulates secure context and isolation flags. It cannot verify browser
 headers, browser worker loading or page responsiveness on an actual engine.

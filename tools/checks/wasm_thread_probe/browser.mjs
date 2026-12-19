@@ -34,10 +34,11 @@ export async function runBrowserProbe(scalarBytes, threadedBytes) {
                     if (!submitted && data === 'ready') {
                         ready.add(role);
                         if (ready.size !== 2) return;
-                        // Any subsequent error may follow a guest effect. Never replay.
-                        submitted = true;
                         try {
+                            // A synchronous clone failure leaves the request unqueued.
                             workers[0].postMessage({run: true, iterations, stateAddress});
+                            // Later failures may follow guest effects. Never replay.
+                            submitted = true;
                         } catch (error) {
                             reject(error);
                         }
