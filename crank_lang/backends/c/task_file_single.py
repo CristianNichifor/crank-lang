@@ -1,4 +1,4 @@
-"""Private caller-thread cancellation for a single direct, implicitly joined read."""
+"""Caller-thread cancellation for a single direct, implicitly joined read."""
 
 from crank_lang.frontend.frontend import BOOL, TASK_CANCEL, TIME_CLOCK, Ty
 from crank_lang.frontend.modules import builtin_module_name
@@ -26,7 +26,7 @@ def _deadline_read(body, ir):
     Ordinary fs.read returns fs.Error, so a deadline needs a forwarding
     function returning an error that also includes task.Error.
     """
-    _, clock, limit, live, expired, refresh, spawn, _ = body
+    clock, limit, live, expired, refresh, spawn, _ = body
     for node, ty in ((clock, TIME_CLOCK), (limit, Ty("i64")), (live, TASK_CANCEL), (expired, BOOL)):
         if node.kind != "bind" or not node.attrs.get("task_follow_up") or node.attrs.get("resolved") != ty:
             return False
@@ -61,17 +61,22 @@ def _deadline_read(body, ir):
 
 def single_read(body, emitter):
     """Only intercept a plain fs.read when its join can propagate task.Error."""
-    if len(body) not in (3, 8) or emitter.memory_limit is not None or emitter.return_type.name != "error":
+    if len(body) not in (3, 7, 8) or emitter.memory_limit is not None or emitter.return_type.name != "error":
         return None
-    executor, spawn, join = body[0], body[-2], body[-1]
     ir = emitter.ir
-    if not _parallel_executor(executor, ir) or not _implicit_join(join, spawn.attrs.get("binding")):
+    spawn, join = body[-2:]
+    if not _implicit_join(join, spawn.attrs.get("binding")): return None
+    # task.sequential() leaves no executor binding in the lowered scope.
+    if len(body) == 7:
+        if not emitter.file_read_deadlines: return None
+    elif not _parallel_executor(body[0], ir):
         return None
     scope = None
-    if len(body) == 8:
-        if not _deadline_read(body, ir): return None
-        scope = body[1].value, body[2].value
-    elif _read_spawn(spawn, ir) is None or len(ir.call_parts(spawn.children[0])[1]) != 2:
+    if len(body) >= 7:
+        if not _deadline_read(body[-7:], ir): return None
+        scope = body[-7].value, body[-6].value
+    elif (emitter.file_read_deadlines or _read_spawn(spawn, ir) is None
+          or len(ir.call_parts(spawn.children[0])[1]) != 2):
         return None
     # Look up the flattened tags in the actual return enum. Unrelated errors
     # with the same spelling must never be treated as cancellation.
@@ -94,8 +99,14 @@ def emit_single_read(emitter, candidate):
     stop = emitter.fresh("read_stop")
     emitter.line(f"uni_u32 {stop} = 0;")
     emitter.line("#if UNI_TASK_FILE_CANCEL_ENABLED")
-    emitter.line(f"uni_task_file_slot {previous} = uni_task_file_single_enter();")
-    if scope:
+    if emitter.file_read_deadlines:
+        clock, limit = (emitter.env[name] for name in scope)
+        control = emitter.fresh("read_control")
+        emitter.line(f"uni_task_file_control {control} = {{0}};")
+        emitter.line(f"uni_task_file_slot {previous} = uni_task_file_deadline_enter(&{control}, {clock}, {limit});")
+    else:
+        emitter.line(f"uni_task_file_slot {previous} = uni_task_file_single_enter();")
+    if scope and not emitter.file_read_deadlines:
         clock, limit = (emitter.env[name] for name in scope)
         emitter.line(f"uni_task_file_scope_deadline({clock}, {limit});")
     emitter.line("#endif")

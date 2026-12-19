@@ -49,8 +49,9 @@ compatibility: an old form is deleted when its replacement lands.
   of temporaries are E304; a task that can reach an `extern "C"` function is E305.
 - **Cancellation and deadlines** (SPEC.md "Cancellation tokens (slice C2)", "Clocks and
   deadlines"): `task.Cancel` tokens, `try task.check(cancel)`, `task.Policy.fail_fast`
-  and `join_all`, `time.cancel_after(scope, clock, span)`. A deadline is seen only at
-  a spawn or a `task.check`; nothing interrupts a host call.
+  and `join_all`, `time.cancel_after(scope, clock, span)`. The default checks a deadline
+  at a spawn or a `task.check`. The [file read deadlines](#file-read-deadlines)
+  option also checks during a wait for pipe input.
 - **`base:atomic`** (`base/atomic.crk`): `AtomicCell(T)` with load, store, swap,
   compare-exchange and add; natively `__atomic_*` builtins, on Wasm the plain body
   because no Wasm memory is shared.
@@ -435,6 +436,51 @@ A task sees only its arguments (no inheritance, concurrency-design section 3). S
   comes from the `Host` and needs the permission `network`.
 - To give a task less, pass less: `fs.read_only(files)`, `net.only_to(connector,
   address)`. Attenuation is a value operation; no task can widen what it got.
+
+### File read deadlines
+
+On hosted Linux or macOS, use `crank build --target native --file-read-deadlines`
+when the task has exclusive read access to a held FIFO. Keep other readers
+away from the FIFO for the duration of the call, including through duplicated
+descriptors and from other processes. If another reader takes the available
+bytes after the readiness check, the read can block past the deadline.
+
+```crk test no-run
+import "core:host"
+import "core:fs"
+
+error Error { include fs.Error, include task.Error }
+
+fn read(file: mut host.FileAccess, data: mut []u8) -> Error!usize {
+    return try fs.read(mut file, mut data)
+}
+
+fn main(system: Host) -> Error!void {
+    mut file = try fs.open_path(system.anywhere, "held")
+    defer fs.discard(move file)
+    mut data = [1]u8 { 0 }
+    try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
+        time.cancel_after(tasks, time.monotonic(system), time.from_millis(100))
+        let input = try spawn tasks, read(mut file, mut data)
+    }
+}
+```
+
+The forwarding function includes both error types so the implicit join can
+propagate a file error or `DeadlineExceeded`. Keep the scope to the deadline
+and one spawn, with simple mutable names for both arguments. An explicit
+`task.parallel(host)` executor also works, but this read stays on the caller.
+The option adds no permissions or workers. A sequential scope needs no
+thread grant. The build rejects programs with no eligible scope and rejects
+`--parallel-file-reads`, `--memory-limit` and `--emit c` in combination with
+this option. Build facts record `file_read_deadlines` when enabled.
+
+The deadline limits the wait for input after open. Each check uses the
+original deadline. No wake descriptor is opened. A test clock never advances
+while waiting. A ready read may win a race with expiry, and a regular-file
+syscall already in progress can still block. Device types other than regular
+files and FIFOs fail with `ReadFailed` on this path. Scopes with extra work,
+explicit joins and ordinary file calls retain their default behavior.
 
 ### 3.4 Cancelling I/O that is in flight (proposal)
 

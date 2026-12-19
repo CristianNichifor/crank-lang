@@ -1,10 +1,10 @@
-/* Private POSIX prototype for a cancellation-aware read. A wake descriptor
+/* POSIX cancellation-aware read. A wake descriptor
    belongs to a cancellation lifetime, not to the borrowed file descriptor.
    Readers and the signalling thread must finish before the wake is closed.
    The file descriptor must stay open with exclusive read access until the
    call returns. Readiness is dependable for a pipe with a single reader;
    a regular-file read may still block after poll and cannot be interrupted
-   by this prototype. Only private lowering experiments include this header. */
+   by this adapter. A deadline alone needs no wake descriptor. */
 #if (defined(__linux__) || defined(__APPLE__)) && !defined(__wasm__) && !defined(_WIN32)
 #define UNI_CANCEL_FILE_READ_SUPPORTED 1
 #include <errno.h>
@@ -107,6 +107,11 @@ static inline int uni_cancel_read_remaining(const struct timespec *deadline, int
    A signal that interrupts this zero-timeout poll cannot extend the deadline. */
 static inline int uni_cancel_read_check(const uni_cancel_read_wake *wake,
                                        const struct timespec *deadline) {
+    if (!wake) {
+        int timeout;
+        if (!deadline || uni_cancel_read_remaining(deadline, &timeout) < 0) return UNI_CANCEL_READ_FAILED;
+        return timeout ? 0 : UNI_CANCEL_READ_DEADLINE;
+    }
     struct pollfd cancellation = {wake->descriptor, POLLIN, 0};
     for (;;) {
         int ready = poll(&cancellation, 1, 0);
@@ -127,10 +132,10 @@ static inline int uni_cancel_read_check(const uni_cancel_read_wake *wake,
 static inline int uni_cancel_file_input_until(const uni_cancel_read_wake *wake, int file,
                                              uint8_t *into, uint32_t capacity, const uint64_t *at,
                                              const struct timespec *deadline) {
-    if (wake->descriptor < 0 || file < 0 || file == wake->descriptor)
+    if (file < 0 || (wake && (wake->descriptor < 0 || file == wake->descriptor)))
         return UNI_CANCEL_READ_FAILED;
 #ifdef UNI_CANCEL_PIPE_WAKE
-    if (file == wake->writer) return UNI_CANCEL_READ_FAILED;
+    if (wake && file == wake->writer) return UNI_CANCEL_READ_FAILED;
 #endif
     struct stat status;
     for (;;) {
@@ -147,7 +152,9 @@ static inline int uni_cancel_file_input_until(const uni_cancel_read_wake *wake, 
         if ((uint64_t)offset != *at) return UNI_CANCEL_READ_FAILED;
     } else if (!S_ISREG(status.st_mode) && !S_ISFIFO(status.st_mode)) return UNI_CANCEL_READ_FAILED;
     if (capacity > 0x40000000u) capacity = 0x40000000u;
-    struct pollfd waits[2] = {{wake->descriptor, POLLIN, 0}, {file, POLLIN, 0}};
+    /* POSIX poll ignores negative descriptors. A scope-only deadline
+       never opens an eventfd or a pipe and cannot signal another reader. */
+    struct pollfd waits[2] = {{wake ? wake->descriptor : -1, POLLIN, 0}, {file, POLLIN, 0}};
     for (;;) {
         int timeout;
         if (uni_cancel_read_remaining(deadline, &timeout) < 0) return UNI_CANCEL_READ_FAILED;
