@@ -66,7 +66,7 @@ class NativeTargetTests(unittest.TestCase):
 
     def test_program_name_linker_and_math_library(self):
         self.assertEqual([t.program_name for t in (ELF, MACHO, COFF)], ["program", "program", "program.exe"])
-        self.assertEqual([t.link_options() for t in (ELF, MACHO, COFF)], [[], [], ["-fuse-ld=lld", "-Wl,/timestamp:0"]])
+        self.assertEqual([t.link_options() for t in (ELF, MACHO, COFF)], [[], [], ["-fuse-ld=lld", "-Wl,/timestamp:0", "-Wl,/pdbaltpath:%_PDB%"]])
         self.assertEqual([t.math_library() for t in (ELF, MACHO, COFF)], [["-lm"], ["-lm"], []])
         self.assertEqual([t.system_linker for t in (ELF, MACHO, COFF)], ["ld", "ld", "lld-link"])
 

@@ -4409,7 +4409,7 @@ def _build_native(emitter, source, manifest, compiler, output, target, optimize,
     """Compile, cache and link the native objects; returns the native artifacts."""
     artifacts = []
     cfile = output/"module.c"
-    from crank_lang.backends.c.native_build import ELF, Hardening, build_objects, host_target, lto_link_options
+    from crank_lang.backends.c.native_build import COFF, ELF, Hardening, build_objects, host_target, lto_link_options
     if hardening is None: hardening = Hardening()
     native = host_target()
     native_common = common.copy()
@@ -4518,6 +4518,10 @@ def _build_native(emitter, source, manifest, compiler, output, target, optimize,
         else:
             for command in links:
                 link(command)
+    if native == COFF:
+        # Both -g and -gline-tables-only produce a PDB beside each image.
+        # Publish it with the image before the staging folder is removed.
+        artifacts.extend([image.with_suffix(".pdb") for image in artifacts])
     _record_native_facts(emitter, output, native_common, links, hardening, native_artifact, optimize, native_lto)
     if cache_options:
         added = len(thinlto_cache_entries(output) - cached_before)
@@ -4557,7 +4561,7 @@ def _link_reusing(command, output, *, reusable):
     edited or replaced output is linked again. Foreign inputs always relink.
     """
     import os
-    from crank_lang.backends.c.native_build import (COMPILER_SECONDS, TOOL_ENV, compiler_limit, content_key, digest_file,
+    from crank_lang.backends.c.native_build import (COFF, COMPILER_SECONDS, TOOL_ENV, compiler_limit, content_key, digest_file,
                                                     host_target, write_atomic)
     dest = Path(command[command.index("-o") + 1])
     def link():
@@ -4565,22 +4569,29 @@ def _link_reusing(command, output, *, reusable):
             compiler_process.run(command, check=True, capture_output=True, text=True, timeout=COMPILER_SECONDS)
     if not reusable: return link()
     compiler = Path(shutil.which(command[0]) or command[0]).resolve()
-    linker = shutil.which(host_target().system_linker)
+    native = host_target()
+    linker = shutil.which(native.system_linker)
     key = content_key({"format": "unified.native-link.v1", "command": command,
                        "compiler": [str(compiler), digest_file(compiler)],
                        "linker": [str(Path(linker).resolve()), digest_file(Path(linker).resolve())] if linker else None,
                        "environment": {name: os.environ.get(name) for name in TOOL_ENV}})
+    def receipt_for_outputs():
+        record = {"key": key, "output": digest_file(dest)}
+        if native == COFF:
+            record["pdb"] = digest_file(dest.with_suffix(".pdb"))
+        return record
+
     receipt_path = Path(output) / ".native-cache" / ("link-" + dest.name + ".json")
     try:
         receipt = json.loads(receipt_path.read_text())
-        if receipt["key"] == key and receipt["output"] == digest_file(dest):
+        if receipt["key"] == key and receipt == receipt_for_outputs():
             return None
     except (OSError, ValueError, KeyError, TypeError):
         pass
     receipt_path.unlink(missing_ok=True)
     link()
     receipt_path.parent.mkdir(parents=True, exist_ok=True)
-    write_atomic(receipt_path, json.dumps({"key": key, "output": digest_file(dest)}) + "\n")
+    write_atomic(receipt_path, json.dumps(receipt_for_outputs()) + "\n")
     return None
 
 

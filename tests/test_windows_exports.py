@@ -6,8 +6,9 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
-from crank_lang.backends.c.backend import CBackend, _shared_link_options, build
+from crank_lang.backends.c.backend import CBackend, _link_reusing, _shared_link_options, build
 from crank_lang.backends.c.native_build import COFF, ELF, MACHO
 from tools.checks.conformance import checked
 
@@ -89,11 +90,34 @@ test "digit" { assert_equal(try digit(2), 2) }
                         pe, = struct.unpack_from("<I", data, 0x3c)
                         self.assertEqual(data[pe:pe + 4], b"PE\0\0")
                         self.assertEqual(struct.unpack_from("<I", data, pe + 8)[0], 0)
-                        self.assertTrue(image.with_suffix(".pdb").is_file())
+                        symbols = image.with_suffix(".pdb")
+                        self.assertTrue(symbols.is_file())
+                        # CodeView carries RSDS, a GUID, age and the PDB name.
+                        # A staging path would be invalid after publication.
+                        start = data.index(b"RSDS") + 24
+                        self.assertEqual(data[start:].split(b"\0", 1)[0], symbols.name.encode())
                         return data
                     first = link()
                     image.unlink()
                     self.assertEqual(link(), first)
+
+                    command = [*clang, *COFF.link_options(), "-g", "-Wl,/nodefaultlib",
+                               *options, Path(folder) / "entry.o", "-o", image]
+                    with patch("crank_lang.backends.c.native_build.host_target", return_value=COFF):
+                        def reuse():
+                            _link_reusing(list(map(str, command)), folder, reusable=True)
+                        reuse()
+                        symbols = image.with_suffix(".pdb")
+                        expected = symbols.read_bytes()
+                        with patch("crank_lang.backends.c.compiler_process.run") as compiler_run:
+                            reuse()
+                            compiler_run.assert_not_called()
+                        symbols.unlink()
+                        reuse()
+                        self.assertEqual(symbols.read_bytes(), expected)
+                        symbols.write_bytes(b"replaced")
+                        reuse()
+                        self.assertEqual(symbols.read_bytes(), expected)
 
     @unittest.skipUnless(shutil.which("clang"), "requires Clang")
     def test_load_shared_library_and_call_export(self):
