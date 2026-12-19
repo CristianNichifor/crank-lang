@@ -845,8 +845,9 @@ def run_command(folders):
                 cmd=[str(folder/host_target().program_name)] if selected=="native" else ["node",str(ROOT/"runtime/js/wasm-call.mjs"),str(folder),"__run"]
                 status = subprocess.run([*cmd,*program_args],timeout=30,
                                         preexec_fn=no_core_dump if os.name == "posix" else None).returncode
-                # A native trap ends the program by a signal; the command answers 1, as for the interpreter and Wasm.
-                return 1 if status < 0 else status
+                # Windows returns a positive exception status for a native trap.
+                from crank_lang.tooling.run_tests import native_trap_status
+                return 1 if status < 0 or (selected == "native" and native_trap_status(status)) else status
             # Under --json the lines of the compiled backends join the interpreter's result instead of the terminal.
             as_json, heard = selected == "all" and args.json, []
             def show(text, end="\n"):
