@@ -775,6 +775,72 @@ fn main() {
             profile = run_main((path.parent / "direct/module.wasm").read_bytes())
         self.assert_dispatch_results(results, profile, ("\n".join(expected) + "\n").encode(), 5)
 
+    def test_record_adapter_rejects_empty_or_nested_array_storage(self):
+        for shape in ("[0]i32", "[3][2]i32"):
+            checker = self.checked(f"""
+type Item {{ data: {shape} }}
+trait Inspect {{ fn size(self: ref Self) -> usize }}
+impl Inspect for Item {{ fn size(self: ref Self) -> usize {{ return self.data.len }} }}
+""")
+            table = _Layouts(checker).table("Inspect", Ty("Item"))
+            with self.subTest(shape=shape), self.assertRaisesRegex(ValueError, "nonempty fixed array"):
+                _record_adapters(table)
+
+    @unittest.skipUnless(shutil.which("node") and shutil.which("clang"), "Node and Clang required")
+    def test_one_address_for_a_fixed_array_receiver(self):
+        source = """
+type History { entries: [3]i32 }
+trait Window {
+    fn push(self: mut Self, n: i32) -> i32
+    fn sum(self: ref Self) -> i32
+}
+impl Window for History {
+    fn push(self: mut Self, n: i32) -> i32 {
+        let oldest = self.entries[0]
+        self.entries[0] = self.entries[1]
+        self.entries[1] = self.entries[2]
+        self.entries[2] = n
+        return oldest
+    }
+    fn sum(self: ref Self) -> i32 {
+        return self.entries[0] + self.entries[1] + self.entries[2]
+    }
+}
+"""
+        table = _Layouts(self.checked(source)).table("Window", Ty("History"))
+        vm = _DispatchVM(table)
+        place = _Place(table.concrete, {"entries": [1, 2, 3]})
+        expected = []
+        with place.borrow(table, mutable=True) as view:
+            for n in (-5, 7, 11, 13):
+                oldest = view.call(vm, "Window", "push", n)
+                total = view.call(vm, "Window", "sum")
+                expected.append(f"{oldest} {total} {place.cell.get()['entries']}")
+        source = 'import "base:ptr"\n' + source + _record_adapters(table) + """
+fn main() {
+    let table = makeDispatch()
+    mut x = History { entries: [3]i32 { 1, 2, 3 } }
+    let changes = [4]i32 { -5, 7, 11, 13 }
+    for n in changes {
+        let oldest = dispatch0(ref table, mut x, n)
+        let total = dispatch1(ref table, ref x)
+        print(oldest, total, x.entries)
+    }
+    print(live_allocations())
+}
+"""
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "main.crk"
+            path.write_text(source)
+            ir = checked(path)
+            _bind_record_slots(ir)
+            for name, signature in [("thunk0", ["usize", "i32"]), ("thunk1", ["usize"])]:
+                params = ir.functions[name].attrs["params"]
+                self.assertEqual([p.attrs["type"].name for p in params], signature)
+            results = execute_checked(ir, path.parent, False)
+            profile = run_main((path.parent / "direct/module.wasm").read_bytes())
+        self.assert_dispatch_results(results, profile, ("\n".join(expected) + "\n0\n").encode(), 8)
+
     def assert_dispatch_output(self, source, output, calls):
         with tempfile.TemporaryDirectory() as directory:
             results = execute(source, directory)

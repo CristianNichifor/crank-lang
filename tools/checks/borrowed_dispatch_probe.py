@@ -189,17 +189,17 @@ def _scalar_adapters(table, *others):
 def _record_adapters(table):
     """Emit checked receiver shims and pointer thunks for one concrete layout.
 
-    Each scalar field travels by its own address. The thunk loads a local
-    record and writes back every field after a mutable call. No field pointer
-    outlives the checked receiver loan. This is not a one-address trait ABI.
+    Each field travels by its own address. A receiver backed by one fixed
+    array needs just the base address. Offsets stay inside that allocation,
+    never crossing between record fields. The thunk loads a local record and
+    writes it back after a mutable call inside the checked receiver loan.
     """
     checker, ty = table.checker, table.concrete
     if not table.slots or table != _Layouts(checker).table(table.trait, ty):
         raise ValueError("invalid dispatch layout")
     record = checker.records.get(ty.name)
-    if (ty.args or record is None or record.kind != "type" or not record.children
-            or any(f.attrs["type"].name not in _PLAIN_SCALARS for f in record.children)):
-        raise ValueError("record adapter requires plain scalar fields")
+    if ty.args or record is None or record.kind != "type" or not record.children:
+        raise ValueError("record adapter requires a nonempty concrete record")
     slots, entries, functions = [], [], []
     for i, slot in enumerate(table.slots):
         _validate_target(table, slot)
@@ -212,13 +212,27 @@ def _record_adapters(table):
         params = [f"arg{j}: {arg}" for j, arg in enumerate(args)]
         values = [f"arg{j}" for j in range(len(args))]
         mode, pointer, source = ("mut", "MutPtr", "of_mut") if slot.requires_mut else ("ref", "Ptr", "of")
-        pointers, addresses, loads, stores = [], [], [], []
+        pointers, addresses, setup, loads, stores = [], [], [], [], []
         for j, field in enumerate(record.children):
-            pointers.append(f'p{j}: {pointer}({field.attrs["type"]})')
+            shape = field.attrs["type"]
+            array = shape.name == "array"
+            scalar = shape.elem if array else shape
+            if scalar.name not in _PLAIN_SCALARS or (array and (type(shape.size) is not int or shape.size <= 0)):
+                raise ValueError("expected a scalar or nonempty fixed array of scalars")
+            pointers.append(f"p{j}: {pointer}({scalar})")
             addresses.append(f"ptr.address(ptr.{source}({mode} item.{field.value}))")
-            loads.append(f"{field.value}: ptr.read(p{j})")
-            if slot.requires_mut:
-                stores.append(f"        ptr.write(p{j}, local.{field.value})")
+            if array:
+                zero = {"bool": "false", "f32": "0.0", "f64": "0.0"}.get(scalar.name, "0")
+                setup.append(f"        mut data{j} = {shape} {{ repeat {zero} }}")
+                loop = f"        for k in 0..{shape.size}"
+                setup.append(f"{loop} {{ data{j}[k] = ptr.read(ptr.offset(p{j}, k)) }}")
+                loads.append(f"{field.value}: data{j}")
+                if slot.requires_mut:
+                    stores.append(f"{loop} {{ ptr.write(ptr.offset(p{j}, k), local.{field.value}[k]) }}")
+            else:
+                loads.append(f"{field.value}: ptr.read(p{j})")
+                if slot.requires_mut:
+                    stores.append(f"        ptr.write(p{j}, local.{field.value})")
         words = ["usize"] * len(pointers)
         signature = ", ".join([*words, *map(str, args)])
         slots.append(f"slot{i}: fn({signature}){suffix}")
@@ -231,6 +245,7 @@ def _record_adapters(table):
         functions.append(f"fn unbound{i}({', '.join(erased + params)}){suffix} {{ assert(false){tail} }}")
         functions.append(f"fn thunk{i}({', '.join(pointers + params)}){suffix} {{")
         functions.append("    unsafe {")
+        functions.extend(setup)
         binding = "mut" if slot.requires_mut else "let"
         functions.append(f"        {binding} local = {ty} {{ {', '.join(loads)} }}")
         call = f"{'.'.join(slot.method)}({', '.join([mode + ' local', *values])})"
