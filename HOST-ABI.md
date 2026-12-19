@@ -91,8 +91,14 @@ The `file_*` imports exist only in modules that call `core.fs`, each only when
 the program reaches the function that uses it. The handle is the one a
 `core.host.FileAccess` token carries (SPEC.md, "File handles"): `core.fs.read` is one
 `file_read` of at most 2^30 bytes, `write` one `file_write` of all its bytes and
-`close` one `file_close`. Native builds use POSIX file descriptors for the same
-handles.
+`close` one `file_close`. Native builds use POSIX or Windows CRT file descriptors.
+For `read_at`, POSIX uses `pread`. On Windows the interpreter and native
+runtime use [ReOpenFile](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-reopenfile)
+on the held disk object for a temporary read-only handle with its own cursor.
+Only this handle is positioned and closed. A non-disk handle, a sharing or
+access refusal, or an offset outside the signed 64-bit range fails with
+`ReadFailed`. No path lookup or seek on the caller's handle is attempted.
+
 | `args` | `(i32 pointer, i32 capacity) -> i32` | Program arguments after the program name, each followed by NUL; return the full length (negative for failure) and copy at most capacity bytes. |
 | `env` | `(i32 name, i32 name_length, i32 pointer, i32 capacity) -> i32` | Value of the named environment variable; return its full length, -1 when unset, -2 for failure, and copy at most capacity bytes. |
 

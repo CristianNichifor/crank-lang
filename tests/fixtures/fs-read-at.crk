@@ -1,0 +1,15 @@
+import "core:fs"
+import "core:host"
+
+fn main(system: host.Host) -> fs.Error!void {
+    mut file = try fs.open_path(system.anywhere, "held")
+    defer fs.discard(move file)
+    mut room = [5]u8 { repeat '.' }
+    assert_equal(try fs.read(mut file, mut room[0..1]), 1)
+    assert_equal(try fs.read_at(mut file, mut room[1..4], 2), 2)
+    assert_equal(try fs.read_at(mut file, mut room[3..4], 4294967296), 0)
+    assert_equal(try fs.read_at(mut file, mut room[0..0], 0), 0)
+    assert_equal(try fs.read(mut file, mut room[4..5]), 1)
+    assert(room == "acd.b")
+    print("ok")
+}
