@@ -114,3 +114,26 @@ Run the bounded fixtures with
 `python3 -m unittest discover -s tests -p test_loopback_probe.py`.
 The Python test harness owns the sockets and policies. There is no guest
 socket API, DNS lookup, new permission or production runtime import.
+
+## Private resolution probe
+
+[The offline resolver](../../tools/checks/resolver_probe.py) models a separate
+lookup grant for each exact host and service pair. The test harness injects
+the answer source. There is no system resolver, search suffix, service
+database or socket operation. For this probe, hosts use case-sensitive ASCII
+labels without a trailing dot, and services are numeric ports from 1 to 65535.
+These choices apply only to the experiment.
+
+The resolver checks the pair before invoking the provider and retains only
+the outbound part of the numeric policy. Restriction intersects both the
+query set and the outbound destinations. Every returned endpoint must pass
+the numeric connect check and have the requested port. A missing, malformed
+or denied endpoint, or an interrupted lookup, prevents a partial answer from
+escaping. The probe accepts at most 64 answers, counting duplicates, and
+rejects the entire response as soon as the provider yields a 65th answer.
+Success returns the ordered tuple of checked immutable endpoint
+bytes. A consumer uses those bytes directly. Each new lookup checks all
+answers again, including IPv4-mapped IPv6 destinations.
+
+Run the offline cases with
+`python3 -m unittest discover -s tests -p test_resolver_probe.py`.
