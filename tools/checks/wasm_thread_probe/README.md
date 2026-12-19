@@ -15,7 +15,7 @@ The Linux x64 and arm64 Wasmtime jobs also run these Node checks and
 archive their outputs with the correctness evidence. Live Chromium and
 legacy WASI runs require separate executables and remain local checks.
 
-The twenty-four Node handshake tests cover the following cases.
+The Node handshake tests cover the following cases.
 
 - A positive start result creates a real Node worker. Both instances use the
   same imported shared memory. Each performs 1,000 atomic additions and the
