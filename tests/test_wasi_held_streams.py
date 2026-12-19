@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from tools.checks.wasm_held_streams import HeldFilter, Progress, _STDIO, _call, build_filter
 from tools.checks.wasm_input_component import encode_filter, input_guest
@@ -62,6 +63,9 @@ class HeldStreamTests(unittest.TestCase):
                     for limit in (0, 4097, True):
                         with self.assertRaises(ValueError):
                             adapter.transfer(reader, writer, limit, 5000)
+                    for frames in (0, -1, True):
+                        with self.assertRaises(ValueError):
+                            adapter.transfer(reader, writer, 4096, 5000, frames=frames)
                     self.assertEqual(adapter.transfer(reader, writer, 4096, 5000), Progress(4096, 4096, 'complete'))
                     self.assertEqual(adapter.transfer(reader, writer, 16, 5000), Progress(3, 3, 'eof'))
                     self.assertEqual(adapter.transfer(reader, writer, 16, 5000), Progress(0, 0, 'eof'))
@@ -69,6 +73,146 @@ class HeldStreamTests(unittest.TestCase):
                     reader.drop(store)
                     writer.drop(store)
             self.assertEqual(dst.read_bytes(), data.upper())
+
+    def test_resume_short_input_partial_write_and_pending_flush(self):
+        import wasmtime
+        from wasmtime import component
+
+        # A controlled WASI provider makes each stall deterministic. The
+        # compiler, component adapters and resource table run in Wasmtime.
+        engine = wasmtime.Engine()
+        linker = component.Linker(engine)
+        input_type, output_type, pollable, error = 77, 78, 79, 80
+        reads = iter([b'ab', b'', b'cd', b'ef', None])
+        credits = iter([2, 0, 0, 2, 0, 0, 1, 4, 1])
+        operations, drops, timers = [], [], []
+
+        def drop(store, rep):
+            drops.append(rep)
+
+        def timer(store, delay):
+            timers.append(delay)
+            return component.ResourceHost.own(5, pollable)
+
+        def subscribe(store, resource):
+            rep = resource.to_host(store).rep
+            self.assertIn(rep, (1, 2))
+            return component.ResourceHost.own(rep + 2, pollable)
+
+        def poll(store, items):
+            self.assertIn([item.to_host(store).rep for item in items], ([3, 5], [4, 5]))
+            return [0]
+
+        def read(store, resource, limit):
+            self.assertEqual(resource.to_host(store).rep, 1)
+            operations.append(('read', limit))
+            return next(reads)
+
+        def check(store, resource):
+            self.assertEqual(resource.to_host(store).rep, 2)
+            return next(credits)
+
+        def write(store, resource, data):
+            self.assertEqual(resource.to_host(store).rep, 2)
+            operations.append(('write', data))
+            return component.Variant('ok')
+
+        def flush(store, resource):
+            self.assertEqual(resource.to_host(store).rep, 2)
+            operations.append('flush')
+            return component.Variant('ok')
+
+        with linker.root() as root:
+            with root.add_instance('wasi:io/poll@0.2.3') as interface:
+                interface.add_resource('pollable', component.ResourceType.host(pollable), drop)
+                interface.add_func('poll', poll)
+            with root.add_instance('wasi:io/error@0.2.3') as interface:
+                interface.add_resource('error', component.ResourceType.host(error), drop)
+            with root.add_instance('wasi:io/streams@0.2.3') as interface:
+                interface.add_resource('input-stream', component.ResourceType.host(input_type), drop)
+                interface.add_resource('output-stream', component.ResourceType.host(output_type), drop)
+                interface.add_func('[method]input-stream.subscribe', subscribe)
+                interface.add_func('[method]output-stream.subscribe', subscribe)
+                interface.add_func('[method]input-stream.read', read)
+                interface.add_func('[method]output-stream.check-write', check)
+                interface.add_func('[method]output-stream.write', write)
+                interface.add_func('[method]output-stream.flush', flush)
+            with root.add_instance('wasi:clocks/monotonic-clock@0.2.3') as interface:
+                interface.add_func('subscribe-duration', timer)
+
+        with wasmtime.Store(engine) as store:
+            adapter = HeldFilter(engine, linker, store, build_filter(FILTER))
+            reader = component.ResourceHost.own(1, input_type).to_any(store)
+            writer = component.ResourceHost.own(2, output_type).to_any(store)
+            try:
+                steps = adapter.steps(reader, writer, 4, 5000, frames=3)
+                self.assertEqual(next(steps), Progress(2, 0, 'would-block'))
+                self.assertEqual(next(steps), Progress(4, 2, 'would-block'))
+                self.assertEqual(next(steps), Progress(4, 4, 'would-block'))
+                self.assertEqual(operations, [('read', 4), ('read', 2), ('read', 2),
+                                              ('write', b'AB'), ('write', b'CD'), 'flush'])
+                self.assertEqual(list(steps), [Progress(6, 6, 'eof')])
+                self.assertEqual(operations[6:], [('read', 4), ('read', 2), ('write', b'EF'), 'flush'])
+                self.assertEqual(drops, [5, 3, 5, 3, 5, 4, 5, 4, 5, 4, 5, 3, 5, 4])
+                self.assertEqual(timers, sorted(timers, reverse=True))
+            finally:
+                reader.drop(store)
+                writer.drop(store)
+
+    def test_deadline_is_not_reset_between_frames(self):
+        import wasmtime
+        from wasmtime import component
+
+        engine = wasmtime.Engine()
+        linker = component.Linker(engine)
+        linker.add_wasip2()
+        with tempfile.TemporaryDirectory() as folder, wasmtime.Store(engine) as store:
+            src, dst = Path(folder) / 'in', Path(folder) / 'out'
+            src.write_bytes(b'abcdef')
+            config = wasmtime.WasiConfig()
+            config.stdin_file = str(src)
+            config.stdout_file = str(dst)
+            store.set_wasi(config)
+            adapter = HeldFilter(engine, linker, store, build_filter(FILTER))
+            streams = linker.instantiate(store, component.Component(engine, wasmtime.wat2wasm(_STDIO)))
+            reader = _call(store, streams, 'input')
+            writer = _call(store, streams, 'output')
+            try:
+                # The first frame has flushed when the session deadline
+                # expires. Its successor must still be in the same stream.
+                clock = [0, 0, 0, 5_000_000_000]
+                with patch('tools.checks.wasm_held_streams.monotonic_ns', side_effect=clock):
+                    progress = adapter.transfer(reader, writer, 3, 5000, frames=2)
+                self.assertEqual(progress, Progress(3, 3, 'deadline'))
+                self.assertEqual(adapter.transfer(reader, writer, 3, 5000), Progress(3, 3, 'complete'))
+            finally:
+                reader.drop(store)
+                writer.drop(store)
+            store.close()
+            self.assertEqual(dst.read_bytes(), b'ABCDEF')
+
+    @unittest.skipUnless(sys.platform == 'linux', 'uses a TCP descriptor as both stdin and stdout')
+    def test_cli_flushes_before_waiting_for_next_frame(self):
+        with socket.socket() as listener:
+            listener.bind(('127.0.0.1', 0))
+            listener.listen(1)
+            listener.settimeout(10)
+            with socket.create_connection(listener.getsockname(), timeout=10) as client:
+                with listener.accept()[0] as held:
+                    held.setblocking(True)
+                    command = [sys.executable, '-m', 'tools.checks.wasm_held_streams', str(FILTER),
+                               '--limit', '3', '--frames', '4', '--timeout-ms', '10000']
+                    with subprocess.Popen(command, cwd=ROOT, stdin=held, stdout=held,
+                                          stderr=subprocess.PIPE) as child, client.makefile('rb') as reply:
+                        # Withhold the next frame until the current response arrives.
+                        client.sendall(b'abc')
+                        self.assertEqual(reply.read(3), b'ABC')
+                        client.sendall(b'defghiJk')
+                        client.shutdown(socket.SHUT_WR)
+                        self.assertEqual(reply.read(8), b'DEFGHIJK')
+                        _, report = child.communicate(timeout=15)
+                        self.assertEqual(child.returncode, 0, report)
+                        self.assertEqual(json.loads(report), {'consumed': 11, 'accepted': 11, 'status': 'eof'})
 
     @unittest.skipUnless(sys.platform == 'linux', 'uses an open pipe with Wasmtime stdin')
     def test_partial_frame_timeout_does_not_send_a_reply(self):

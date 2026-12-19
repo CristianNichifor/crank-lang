@@ -6,7 +6,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
-from time import monotonic_ns
+from time import monotonic_ns, sleep
 
 from tools.checks.wasm_input_component import MAX_CHUNK, encode_filter
 from tools.checks.wasm_output_component import encode_borrowed_writer
@@ -73,26 +73,77 @@ class HeldFilter:
 
         self.store = store
         self.reader = linker.instantiate(store, component.Component(engine, binary))
-        self.writer = linker.instantiate(store, component.Component(engine, encode_borrowed_writer()))
+        self.writer = linker.instantiate(store, component.Component(engine, encode_borrowed_writer(resume_flush=True)))
 
-    def transfer(self, source, destination, limit, timeout_ms):
-        """Transfer one bounded frame. Preserve progress on timeout or output failure."""
+    def steps(self, source, destination, limit, timeout_ms, *, frames=1):
+        """Yield cumulative progress on backpressure and once on termination.
+
+        Resume the same iterator to preserve the pending bytes and deadline.
+        No guest borrow survives a yield. Keep both host owners available
+        exclusively until the iterator terminates or the caller closes it.
+        """
         if type(limit) is not int or not 1 <= limit <= MAX_CHUNK:
             raise ValueError(f'limit must be 1..{MAX_CHUNK}')
         if type(timeout_ms) is not int or not 1 <= timeout_ms <= 60_000:
             raise ValueError('timeout must be 1..60000 ms')
-        duration = timeout_ms * 1_000_000
-        deadline = monotonic_ns() + duration
-        read = _call(self.store, self.reader, 'run', duration, limit, source)
-        consumed = len(read.data)
-        status = 'eof' if read.status == 'closed' else read.status
-        if status not in ('complete', 'eof') or not consumed:
-            return Progress(consumed, 0, status)
-        remaining = deadline - monotonic_ns()
-        if remaining <= 0:
-            return Progress(consumed, 0, 'deadline')
-        sent = _call(self.store, self.writer, 'run', remaining, read.data, destination)
-        return Progress(consumed, sent.accepted, status if sent.status == 'complete' else sent.status)
+        if type(frames) is not int or frames < 1:
+            raise ValueError('frames must be a positive integer')
+        deadline = monotonic_ns() + timeout_ms * 1_000_000
+        consumed = accepted = 0
+        for _ in range(frames):
+            prefix = bytearray()
+            while True:
+                remaining = deadline - monotonic_ns()
+                if remaining <= 0:
+                    yield Progress(consumed, accepted, 'deadline')
+                    return
+                read = _call(self.store, self.reader, 'run', remaining, limit - len(prefix), source)
+                consumed += len(read.data)
+                if read.status == 'would-block':
+                    prefix.extend(read.data)
+                    yield Progress(consumed, accepted, 'would-block')
+                    continue
+                if read.status not in ('complete', 'closed'):
+                    yield Progress(consumed, accepted, read.status)
+                    return
+                eof = read.status == 'closed'
+                if prefix:
+                    prefix.extend(read.data)
+                    pending = bytes(prefix)
+                else:
+                    pending = read.data
+                break
+
+            if pending:
+                # A partially accepted frame must finish before another read.
+                # An empty suffix after backpressure checks only flush status.
+                offset = 0
+                while True:
+                    remaining = deadline - monotonic_ns()
+                    if remaining <= 0:
+                        yield Progress(consumed, accepted, 'deadline')
+                        return
+                    sent = _call(self.store, self.writer, 'run', remaining, pending[offset:], destination)
+                    offset += sent.accepted
+                    accepted += sent.accepted
+                    if sent.status == 'would-block':
+                        yield Progress(consumed, accepted, 'would-block')
+                        continue
+                    if sent.status != 'complete':
+                        yield Progress(consumed, accepted, sent.status)
+                        return
+                    break
+            if eof:
+                yield Progress(consumed, accepted, 'eof')
+                return
+        yield Progress(consumed, accepted, 'complete')
+
+    def transfer(self, source, destination, limit, timeout_ms, *, frames=1):
+        """Run synchronously, backing off when a ready stream cannot progress."""
+        for progress in self.steps(source, destination, limit, timeout_ms, frames=frames):
+            if progress.status != 'would-block':
+                return progress
+            sleep(0.001)
 
 
 def main():
@@ -102,9 +153,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('source', type=Path)
     parser.add_argument('--limit', type=int, required=True)
+    parser.add_argument('--frames', type=int, default=1, help='maximum number of frames to transfer')
     parser.add_argument('--timeout-ms', type=int, default=5000)
     parser.add_argument('--backend', choices=['direct', 'clang'], default='direct')
     args = parser.parse_args()
+    if args.frames < 1:
+        parser.error('--frames must be a positive integer')
     if not 1 <= args.limit <= MAX_CHUNK:
         parser.error(f'--limit must be 1..{MAX_CHUNK}')
     if not 1 <= args.timeout_ms <= 60_000:
@@ -130,7 +184,7 @@ def main():
         try:
             destination = _call(store, streams, 'output')
             try:
-                progress = adapter.transfer(source, destination, args.limit, args.timeout_ms)
+                progress = adapter.transfer(source, destination, args.limit, args.timeout_ms, frames=args.frames)
             finally:
                 destination.drop(store)
         finally:

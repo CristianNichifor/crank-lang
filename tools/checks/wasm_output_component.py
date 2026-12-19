@@ -25,7 +25,7 @@ class _OutputComponent(_StreamComponent):
         streams.function('[method]output-stream.write', params + [('contents', sleb(data, 33))], sleb(unit, 33))
         streams.function('[method]output-stream.flush', params, sleb(unit, 33))
 
-    def encode_writer(self, *, cancel=False, borrowed=False):
+    def encode_writer(self, *, cancel=False, borrowed=False, resume_flush=False):
         streams = self.streams('output-stream')
         if not borrowed:
             self.bind(self.stdio('stdout', 'output-stream'), 'get-stdout', 'open')
@@ -45,7 +45,7 @@ class _OutputComponent(_StreamComponent):
             borrow = self.define(b'\x68' + uleb(self.stream))
             params.append(('output', sleb(borrow, 33)))
         result = _CANCEL_RESULT if cancel else _RESULT
-        return self._lift(_guest(cancel, borrowed), 'host', 'run', params, result, names, prior_modules=1,
+        return self._lift(_guest(cancel, borrowed, resume_flush), 'host', 'run', params, result, names, prior_modules=1,
                           options=[b'\x03\0', b'\x04' + uleb(self.incoming_allocator)])
 
 
@@ -63,12 +63,12 @@ def encode_cancellable_writer():
     return _OutputComponent(blocking=False).encode_writer(cancel=True)
 
 
-def encode_borrowed_writer():
-    """Write to an existing stream without importing stdout."""
-    return _OutputComponent(blocking=False).encode_writer(borrowed=True)
+def encode_borrowed_writer(*, resume_flush=False):
+    """Use empty input to recheck a pending flush only when explicitly requested."""
+    return _OutputComponent(blocking=False).encode_writer(borrowed=True, resume_flush=resume_flush)
 
 
-def _guest(cancel, borrowed):
+def _guest(cancel, borrowed, resume_flush):
     module = Module()
 
     def host(name, params, result=None):
@@ -143,7 +143,9 @@ def _guest(cancel, borrowed):
         _i32(20) + _i32(status('invalid-length')) + store,
         local_get(2) + _i32(MAX_CHUNK) + OP['i32.gt_u'] + OP['br_if'] + b'\0',
         _i32(20) + _i32(status('complete')) + store,
-        local_get(2) + OP['i32.eqz'] + OP['br_if'] + b'\0',
+        # On resumption an empty suffix means all bytes were accepted
+        # and flush was issued. Poll for credit without writing or flushing.
+        b'' if resume_flush else local_get(2) + OP['i32.eqz'] + OP['br_if'] + b'\0',
         _i32(8) + local_get(3) + store if cancel else b'',
         _i32(0) + acquire + local_tee(stream) + subscribe + store,
         _i32(4) + local_get(0) + timer + store,

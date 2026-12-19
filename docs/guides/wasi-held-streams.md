@@ -1,6 +1,6 @@
 # Running a Crank byte filter on borrowed WASI streams
 
-This private integration probe runs one bounded request through an exported
+This private integration probe runs bounded frames through an exported
 Crank function. The caller supplies the input and output streams. Neither
 transfer component imports sockets, standard streams or filesystem access.
 
@@ -25,27 +25,42 @@ borrow and pollables. No handle or guest pointer crosses that boundary.
 
 The CLI inherits stdin and stdout. A parent can attach an already connected
 TCP descriptor to both, as in the [Linux test](../../tests/test_wasi_held_streams.py).
-The CLI cannot bind, resolve, accept or connect. Give the CLI only one
-request because the standard input provider can buffer unread data. Use the
-Python API to keep the same resource owners for repeated calls.
+The CLI cannot bind, resolve, accept or connect. Use `--frames N` to process
+up to N frames on the same connection. For example, `--frames 3 --limit 5`
+processes up to 15 bytes in three replies. Send exactly five bytes before
+waiting for each reply, or close the write side to end with a shorter frame.
+The host confirms each flush before reading the next frame. The standard
+input provider can buffer unread data, so keep the same host alive until the
+last frame.
 
 For an embedding, pass the bytes from `build_filter(source)` to
 `HeldFilter(engine, linker, store, binary)` with a configured WASI 0.2
-linker. Call `transfer(source, destination, limit, timeout_ms)` with live
+linker. Call `transfer(source, destination, limit, timeout_ms, frames=N)` with live
 input and output resources from the same store. The caller retains both
 owners and must keep them exclusively available for the call. The API
 assumes a trusted host and adapter. The CLI sets a 20-million-unit Wasmtime
-fuel budget. An embedding supplies its own execution limits.
+fuel budget for the entire session. An embedding supplies its own execution limits.
+
+For explicit backpressure handling, call `steps` with the same arguments
+and keep the returned iterator. It yields cumulative progress when a stream
+reports `would-block` and once on termination. Resume that iterator when
+ready. It retains a partially transformed frame, the unaccepted output suffix
+or a pending flush check. An empty suffix after backpressure checks the
+existing flush without replaying the write. Keep both stream owners alive
+and exclusive until the iterator terminates or is closed. Closing the
+iterator discards pending data. The synchronous `transfer` method backs
+off for one millisecond between stalls.
 
 ## Progress and bounds
 
-- The limit is 1 through 4096 bytes. Input stops at the limit or EOF. A short
-  final frame is transformed and sent. Other input errors suppress the reply.
-- The timeout is 1 through 60000 ms and defaults to 5000. The output stage
-  receives the remaining time after input and transformation. The timeout
-  governs polling and cannot interrupt a running host call or Crank function.
-- `consumed` counts input bytes and `accepted` counts bytes accepted by the
-  output provider. Only `complete` or `eof` with matching counts succeeds.
+- The per-frame limit is 1 through 4096 bytes. The frame count must be
+  positive and defaults to one. EOF ends the session after any short final
+  frame. Other input failures suppress the incomplete reply.
+- One timeout covers all frames and backpressure waits. It is 1 through
+  60000 ms and defaults to 5000. It governs polling and cannot interrupt
+  a running host call or Crank function.
+- `consumed` counts all input bytes and `accepted` counts all bytes accepted
+  by the output provider. Only `complete` or `eof` with matching counts succeeds.
   An output failure can follow a partial or unconfirmed write. The probe
   never retries the whole frame. A trap can terminate the call without
   returning progress.
