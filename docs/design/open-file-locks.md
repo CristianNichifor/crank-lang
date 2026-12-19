@@ -88,8 +88,8 @@ The private interpreter helper `_open_locked_update` and
 [native helper](../../runtime/c/c_file_update_runtime.h) model a trusted host
 holding a directory descriptor and both directory rights (read and write).
 The interpreter checks for integer rights and nonnegative signed 32-bit
-descriptors before making host calls. Missing rights fail before lookup. Neither helper accepts the implicit
-working directory. Both reuse the directory walk that rejects links and
+descriptors before making host calls. Missing rights fail before lookup.
+Neither helper accepts the implicit working directory. Both reuse the directory walk that rejects links and
 parent traversal, then open the final name for reading and writing without
 creation, truncation or append. They inspect and lock that same descriptor.
 
@@ -123,3 +123,23 @@ The caller must close the descriptor after writing. Truncation is visible
 immediately and a later write failure cannot restore the original contents.
 Use this experiment only with cooperating writers that can tolerate an
 empty or partially written file after interruption.
+
+## Node locked updates
+
+The private Node adapter offers `openLockedUpdate` and `openLockedEmpty`
+with a borrowed directory, read/write rights, a byte path and a synchronous
+lock provider. The provider borrows the candidate descriptor and must leave
+its position and ownership unchanged. Only a successful result contains a
+`handle`. Failure or contention closes the candidate, including when
+truncation fails after acquisition.
+
+The adapter uses the existing Linux directory walk through `/proc/self/fd`.
+Missing directory support or a missing provider returns unavailable. If
+opening the candidate fills a vacant standard stream, Node cannot relocate
+the descriptor with `F_DUPFD_CLOEXEC`, so the adapter closes it and returns
+unavailable. The experiment adds no host imports or `nodeFiles` methods.
+
+The [Node test](../../tests/support/file-lock-node.mjs) uses a native
+provider on an inherited descriptor. It exercises contention through a
+hard link, failures after locking, and replacement of both file and
+directory names while the original descriptors are held.

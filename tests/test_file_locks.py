@@ -235,6 +235,12 @@ closeSync(b);
                        cwd=self.root, check=True, timeout=20)
         self.assertEqual(self.probe(exe, self.path), [b'0', b'closed'])
 
+    def test_node_locked_update_and_empty(self):
+        if sys.platform == 'linux':
+            os.mkfifo(self.root / 'fifo')
+        subprocess.run(['node', ROOT / 'tests/support/file-lock-node.mjs', self.compile_probe()],
+                       cwd=self.root, check=True, timeout=30)
+
     def test_native_close_releases_before_process_exit(self):
         exe = self.compile_probe()
         if not SUPPORTED:
