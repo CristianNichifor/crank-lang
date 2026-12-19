@@ -268,6 +268,7 @@ class Module:
         self._places = {}
         # {function: [(offset in its body, file, line)]}, from define_function().
         self._lines = {}
+        self.emit_empty_lines = False
 
     def set_debug_data(self, function_names, local_names=None, places=None):
         """Names for the "name" section and places for "crank.places".
@@ -294,7 +295,7 @@ class Module:
         data = b''
         if self._places:
             data += custom('crank.places', name_map(self._places))
-        if self._lines:
+        if self._lines or self.emit_empty_lines:
             # Engines report a trap as an offset in the module. Each entry is
             # (offset minus the previous one, file + 1, line), in offset order;
             # the start of every body is an entry with file 0, "no line", so a
