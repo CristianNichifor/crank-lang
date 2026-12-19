@@ -141,7 +141,8 @@ class FileLockPrototypeTests(unittest.TestCase):
                           'int probe(int file) { return uni_file_try_lock(file); }\n'
                           'int update(int dir, int rights) { int fd=-1;\n'
                           '    int status=uni_open_locked_update(dir,rights,0,0,&fd);\n'
-                          '    return fd==-1 ? status : 0; }\n')
+                          '    int other=uni_open_locked_empty(dir,rights,0,0,&fd);\n'
+                          '    return fd==-1 && status==other ? status : 0; }\n')
         wasm = self.root / 'lock.wasm'
         subprocess.run(['clang', '--target=wasm32', '-nostdlib', '-Wl,--no-entry', '-Wl,--export=probe', '-Wl,--export=update',
                         '-I' + str(ROOT / 'runtime/c'), str(source), '-o', str(wasm)], check=True, timeout=30)
@@ -304,9 +305,11 @@ class LockedUpdateTests(unittest.TestCase):
         self.file = self.root / 'sub/file'
         self.file.write_bytes(b'abc')
 
-    def native(self, path=b'sub/file', rights=3):
-        result = subprocess.run([self.exe, str(self.directory), str(rights), path],
-                                pass_fds=(self.directory,), capture_output=True, timeout=10)
+    def native(self, path=b'sub/file', rights=3, *, mode=None):
+        command = [self.exe, str(self.directory), str(rights), path]
+        if mode:
+            command.append(mode)
+        result = subprocess.run(command, pass_fds=(self.directory,), capture_output=True, timeout=10)
         self.assertEqual(result.returncode, 0, result.stderr)
         return int(result.stdout)
 
@@ -368,3 +371,56 @@ class LockedUpdateTests(unittest.TestCase):
                 self.assertEqual(closed.exception.errno, errno.EBADF)
                 os.fstat(self.directory)
                 self.assertEqual(self.file.read_bytes(), b'abc')
+
+    def test_locked_empty_contends_through_alias_before_truncating(self):
+        alias = self.root / 'alias'
+        alias.hardlink_to(self.file)
+        with self.file.open('r+b') as owner:
+            self.assertEqual(locks.try_lock(owner.fileno()), locks.ACQUIRED)
+            self.assertEqual(self.native(b'alias', mode='empty'), locks.BUSY)
+            with mock.patch.object(os, 'ftruncate') as truncate:
+                self.assertEqual(locks._open_locked_empty(self.directory, 3, b'alias'), (locks.BUSY, None))
+                truncate.assert_not_called()
+            self.assertEqual(owner.read(), b'abc')
+        self.assertEqual(self.native(b'alias', mode='empty'), locks.ACQUIRED)
+        self.assertEqual(self.file.read_bytes(), b'X')
+        self.assertTrue(alias.samefile(self.file))
+
+    def test_locked_empty_follows_held_file_across_rename(self):
+        truncate = os.ftruncate
+        moved = self.root / 'moved'
+
+        def replace_before_truncate(fd, size):
+            self.file.rename(moved)
+            self.file.write_bytes(b'replacement')
+            self.assertEqual(self.native(b'moved', mode='empty'), locks.BUSY)
+            self.assertEqual(moved.read_bytes(), b'abc')
+            truncate(fd, size)
+
+        with mock.patch.object(os, 'ftruncate', side_effect=replace_before_truncate):
+            status, held = locks._open_locked_empty(self.directory, 3, b'sub/file')
+        self.assertEqual(status, locks.ACQUIRED)
+        with os.fdopen(held, 'r+b', buffering=0) as owner:
+            self.assertEqual(owner.tell(), 0)
+            self.assertEqual(owner.read(), b'')
+            owner.write(b'new')
+            self.assertEqual(self.native(b'moved', mode='empty'), locks.BUSY)
+            self.assertEqual(moved.read_bytes(), b'new')
+        self.assertEqual(self.native(b'moved', mode='empty'), locks.ACQUIRED)
+        self.assertEqual(self.file.read_bytes(), b'replacement')
+
+    def test_locked_empty_failure_transfers_nothing_and_releases_lock(self):
+        from crank_lang.interpreter import os_dirs
+        for path, rights, expected in ((b'sub/file', 1, locks.DENIED), (b'missing', 3, os_dirs.NOT_FOUND)):
+            with self.subTest(path=path):
+                self.assertEqual(self.native(path, rights, mode='empty'), expected)
+                self.assertEqual(locks._open_locked_empty(self.directory, rights, path), (expected, None))
+        self.assertFalse((self.root / 'missing').exists())
+        self.assertEqual(self.native(mode='deny'), locks.DENIED)
+        with mock.patch.object(os, 'ftruncate', side_effect=OSError(errno.EACCES, 'denied')) as attempt:
+            self.assertEqual(locks._open_locked_empty(self.directory, 3, b'sub/file'), (locks.DENIED, None))
+        with self.assertRaises(OSError) as closed:
+            os.fstat(attempt.call_args.args[0])
+        self.assertEqual(closed.exception.errno, errno.EBADF)
+        self.assertEqual(self.file.read_bytes(), b'abc')
+        self.assertEqual(self.native(mode='empty'), locks.ACQUIRED)

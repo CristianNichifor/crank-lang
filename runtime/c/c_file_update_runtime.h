@@ -25,3 +25,23 @@ static inline int uni_open_locked_update(int dir, unsigned rights, const unsigne
     return UNI_LOCK_UNAVAILABLE;
 #endif
 }
+
+/* Never pass O_TRUNC to open. Only empty the description we already locked. */
+static inline int uni_open_locked_empty(int dir, unsigned rights, const unsigned char *path,
+                                        unsigned long long length, int *out) {
+    int file;
+    int status=uni_open_locked_update(dir,rights,path,length,&file);
+    if (status) return status;
+#if !defined(__wasm__) && !defined(_WIN32) && (defined(__linux__) || defined(__APPLE__))
+    if (uni_file_truncate(file,0)) {
+        status=uni_lock_failure(errno);
+        uni_file_close(file);
+        return status;
+    }
+    *out=file;
+    return UNI_LOCK_ACQUIRED;
+#else
+    (void)out;
+    return UNI_LOCK_UNAVAILABLE;
+#endif
+}

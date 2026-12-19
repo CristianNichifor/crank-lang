@@ -88,3 +88,20 @@ The [tests](../../tests/test_file_locks.py) exercise cross-process contention,
 byte preservation, in-place updates, close, denial and unsupported Wasm
 behavior. Directory rights are supplied by the test harness. A public API
 would need to derive them from an actual capability and enforce consumption.
+
+## Emptying an existing file under lock
+
+The private `_open_locked_empty` and `uni_open_locked_empty` helpers acquire
+the same read/write descriptor as the update experiment. Only after the
+lock succeeds do they truncate that descriptor to zero bytes. A missing
+file stays missing. A denied or contended open leaves the contents intact.
+On truncation failure the helper closes the candidate, releasing its lock,
+and returns the error without transferring a handle.
+
+Success transfers the locked, empty file at offset zero. A rename between
+acquisition and truncation leaves the operation attached to the original
+file, including any hard links. A new file at the old name stays untouched.
+The caller must close the descriptor after writing. Truncation is visible
+immediately and a later write failure cannot restore the original contents.
+Use this experiment only with cooperating writers that can tolerate an
+empty or partially written file after interruption.

@@ -87,3 +87,20 @@ def _open_locked_update(directory, rights, path):
     finally:
         if handle is not None:
             os.close(handle)
+
+
+def _open_locked_empty(directory, rights, path):
+    """Empty an existing file only after acquiring its exclusive lock."""
+    status, handle = _open_locked_update(directory, rights, path)
+    if status != ACQUIRED:
+        return status, None
+    try:
+        # Keep the locked description even if the name is replaced.
+        os.ftruncate(handle, 0)
+        owned, handle = handle, None
+        return ACQUIRED, owned
+    except OSError as error:
+        return _failure(error), None
+    finally:
+        if handle is not None:
+            os.close(handle)
