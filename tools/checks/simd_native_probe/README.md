@@ -1,13 +1,16 @@
 # Integer native SIMD code-generation probe
 
-The probe compares three variants of `simd.wrapping_add` across eight
+The probe compares four variants of `simd.wrapping_add` across eight
 integer shapes. All compile the same Crank fixture and retain the 16-byte
 aligned aggregate ABI.
 
 - `scalar` uses normal compiler settings.
 - `narrow` uses the internal `CBackend(..., experimental_narrow_add=True)`
   option for 8- and 16-bit lanes. It requires uncached emission.
-- `vector` extends the experiment to 32- and 64-bit lanes in the probe.
+- `through32` combines the narrow option with `experimental_add32=True`.
+  This independent option selects i32 and u32 wrapping addition in both
+  `CBackend` and the internal hosted native build. It has its own cache flag.
+- `vector` extends the experiment to 64-bit lanes in the probe only.
 
 Clang uses unsigned `vector_size(16)` lanes and byte copies at the storage
 boundary. The generated C keeps the scalar path for Wasm and other compilers.
@@ -22,7 +25,7 @@ The command writes the emitted C sources, object files, disassemblies,
 sanitized host executables and `report.json` below
 `outputs/simd-native-probe`. It compiles at `-O2`, requires a width-correct
 hardware vector add in each explicitly vectorized function, and runs an independent
-unsigned arithmetic oracle for 256 runtime input cases per shape on all three
+unsigned arithmetic oracle for 256 runtime input cases per shape on all four
 variants with UBSan enabled. The aggregate ABI wrappers expose instruction
 counts independently of the scalar-slice host exports used for runtime tests.
 
@@ -38,16 +41,16 @@ Clang 22.1.8 on Linux x86-64 and cross-compilation for `aarch64-linux-gnu`
 produced these counts for both signed and unsigned lanes. The arm64 numbers
 cover disassembly only.
 
-| Target | Lane bits | Scalar | Narrow | Vector |
-| --- | ---: | ---: | ---: | ---: |
-| x86-64 | 8 | 55 | 11 | 11 |
-| x86-64 | 16 | 30 | 11 | 11 |
-| x86-64 | 32 | 14 | 14 | 11 |
-| x86-64 | 64 | 3 | 3 | 11 |
-| arm64 | 8 | 99 | 8 | 8 |
-| arm64 | 16 | 40 | 8 | 8 |
-| arm64 | 32 | 19 | 19 | 8 |
-| arm64 | 64 | 3 | 3 | 8 |
+| Target | Lane bits | Scalar | Narrow | Through 32 | Vector |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| x86-64 | 8 | 55 | 11 | 11 | 11 |
+| x86-64 | 16 | 30 | 11 | 11 | 11 |
+| x86-64 | 32 | 14 | 14 | 11 | 11 |
+| x86-64 | 64 | 3 | 3 | 3 | 11 |
+| arm64 | 8 | 99 | 8 | 8 | 8 |
+| arm64 | 16 | 40 | 8 | 8 | 8 |
+| arm64 | 32 | 19 | 19 | 8 | 8 |
+| arm64 | 64 | 3 | 3 | 3 | 8 |
 
 The recorded instruction counts are static function-body counts, including
 aggregate ABI register transfers and excluding nop padding. They are useful
