@@ -1,0 +1,517 @@
+"""Private Direct Wasm DWARF line-table probe against compiled Crank."""
+from pathlib import Path
+import re
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+import unittest
+
+from crank_lang.backends.direct_wasm.direct_wasm import build
+from crank_lang.backends.direct_wasm.wasm_binary import Module
+from tools.checks.conformance import checked
+from tools.checks.direct_wasm_dwarf import _slots, append_debug_line
+from tools.profiling.wasm_instruction_profile import Reader, sections
+
+DUMP = shutil.which('llvm-dwarfdump-22') or shutil.which('llvm-dwarfdump')
+SOURCE = '''import mathlib.{twice}
+
+export extern "C" fn add(x: i32) -> i32 {
+    let n = int.wrapping_add(x, 1)
+    let a = twice(n)
+    return int.wrapping_add(a, 1)
+}
+
+export extern "C" fn sub(x: i32) -> i32 {
+    let b = twice(x)
+    return int.wrapping_sub(b, 1)
+}
+'''
+LIBRARY = '''pub fn twice(x: i32) -> i32 {
+    return int.wrapping_add(x, x)
+}
+'''
+
+
+MUTABLE = """export extern "C" fn step(x: i32) -> i32 {
+    mut total = x
+    total = int.wrapping_add(total, 1)
+    let saved = total
+    total = int.wrapping_add(total, saved)
+    return total
+}
+
+export extern "C" fn count(x: usize) -> usize {
+    mut current = x
+    current = int.wrapping_add(current, 1)
+    return current
+}
+"""
+
+
+MEMORY = """fn read(x: ref i32) -> i32 { return x }
+
+export extern "C" fn step(x: i32) -> i32 {
+    let pinned = x
+    let data = [2]i32 { read(ref pinned), 2 }
+    mut total = int.wrapping_add(data[0], data[1])
+    total = int.wrapping_add(total, 2)
+    return total
+}
+
+export extern "C" fn doubled(x: i64) -> i64 {
+    let twice = int.wrapping_add(x, x)
+    return twice
+}
+"""
+
+
+class DirectWasmDwarfTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name).resolve()
+        source = self.root / 'main.crk'
+        source.write_text(SOURCE, encoding='utf-8')
+        (self.root / 'mathlib.crk').write_text(LIBRARY, encoding='utf-8')
+        build(checked(source), self.root / 'out', trap_reports=True, line_table=True)
+        self.original = self.root / 'out/module.wasm'
+        self.binary = self.original.read_bytes()
+        self.probe = self.root / 'lines.wasm'
+        self.probe.write_bytes(append_debug_line(self.binary))
+
+    def test_only_debug_sections_are_appended(self):
+        extended = self.probe.read_bytes()
+        self.assertTrue(extended.startswith(self.binary))
+        before, after = sections(self.binary), sections(extended)
+        self.assertEqual(after[:-3], before)
+        self.assertEqual([(kind, Reader(data).name()) for kind, data in after[-3:]],
+                         [(0, '.debug_line'), (0, '.debug_abbrev'), (0, '.debug_info')])
+        with self.assertRaisesRegex(ValueError, 'already has'):
+            append_debug_line(extended)
+        build(checked(self.root / 'main.crk'), self.root / 'release')
+        with self.assertRaisesRegex(ValueError, 'line-table'):
+            append_debug_line((self.root / 'release/module.wasm').read_bytes())
+
+    def test_imports_and_helpers_have_no_subprograms(self):
+        module = Module()
+        imported = module.import_function('host', 'read', (), None)
+        helper = module.declare_function((), None)
+        module.define_function(helper, (), b'')
+        body = module.declare_function((), None)
+        module.define_function(body, (), b'\x01', [(0, 'main.crk', 2)])
+        module.set_debug_data({imported: 'imported', helper: 'helper', body: 'entry'})
+        info = sections(append_debug_line(module.encode()))[-1][1]
+        self.assertIn(b'entry\0', info)
+        self.assertNotIn(b'imported', info)
+        self.assertNotIn(b'helper', info)
+        module.set_debug_data({body: 'bad\0name'})
+        with self.assertRaisesRegex(ValueError, 'invalid function name'):
+            append_debug_line(module.encode())
+
+    def test_only_unchanged_named_parameter_slots_have_whole_body_locations(self):
+        module = Module()
+        module.import_function('host', 'read', (), None)
+        body = module.declare_function(('i32',) * 129, None)
+        # Reassign parameters 1 and 2. The unnamed first parameter models a
+        # hidden return pointer. Slot 129 is a local with no lexical lifetime.
+        code = b'\x41\x00\x21\x01\x41\x01\x22\x02\x1a'
+        module.define_function(body, ('i32',), code, [(0, 'main.crk', 2)])
+        module.set_debug_data({body: 'entry'}, {body: {
+            1: 'overwritten', 2: 'reused', 128: 'stable', 129: 'temporary'}})
+        binary = append_debug_line(module.encode())
+        info = sections(binary)[-1][1]
+        self.assertIn(b'stable\0\x05\xed\x00\x80\x01\x9f', info)
+        self.assertNotIn(b'temporary', info)
+        # Each prefix starts after the three-byte local declarations. Stop
+        # before local.set and local.tee, at offsets 2 and 6 into the code.
+        self.assertIn(b'\x05overwritten\0' + struct.pack('<I', 0), info)
+        self.assertIn(b'\x05reused\0' + struct.pack('<I', 22), info)
+        loc = sections(binary)[-2][1]
+        self.assertEqual(loc, b'\x0a.debug_loc'
+                         + struct.pack('<IIH', 3, 5, 4) + b'\xed\0\x01\x9f' + bytes(8)
+                         + struct.pack('<IIH', 3, 9, 4) + b'\xed\0\x02\x9f' + bytes(8))
+        module.set_debug_data({body: 'entry'}, {body: {1: 'bad\0name'}})
+        with self.assertRaisesRegex(ValueError, 'invalid local name'):
+            append_debug_line(module.encode())
+
+    @unittest.skipUnless(DUMP, 'requires llvm-dwarfdump')
+    def test_location_stops_before_outer_loop_and_respects_cu_base(self):
+        module = Module()
+        first = module.declare_function(('i32',), None)
+        second = module.declare_function(('i32', 'i32'), None)
+        # A first-instruction loop leaves no safe prefix for this parameter.
+        loop = bytes.fromhex('03 40 41 00 21 00 0b')
+        module.define_function(first, (), loop, [(0, 'main.crk', 2)])
+        # nop, loop, block, nested loop writing slot 0, end block,
+        # br_if back to the outer loop, end loop, write slot 1.
+        code = b'\x01\x03\x40\x02\x40' + loop + bytes.fromhex('0b 20 01 0d 00 0b 41 00 21 01')
+        module.define_function(second, (), code, [(0, 'main.crk', 6)])
+        module.set_debug_data({first: 'first', second: 'second'},
+                              {first: {0: 'no_prefix'}, second: {0: 'inside', 1: 'after'}})
+        self.probe.write_bytes(append_debug_line(module.encode()))
+        subprocess.run([DUMP, '--verify', self.probe], capture_output=True, check=True, timeout=20)
+        info = subprocess.run([DUMP, '--debug-info', self.probe], capture_output=True,
+                              text=True, check=True, timeout=20).stdout
+        self.assertNotIn('no_prefix', info)
+        # Code payload starts with one count byte. The first body has a
+        # length byte, zero locals byte, loop and final end. The second body
+        # contributes a length byte and a zero locals byte before its code.
+        start = 1 + (1 + 1 + len(loop) + 1) + 2
+        locations = re.findall(r'\[(0x[0-9a-f]+), (0x[0-9a-f]+)\): '
+                               r'DW_OP_WASM_location 0x0 (0x[0-9a-f]+), DW_OP_stack_value', info)
+        self.assertEqual([tuple(int(v, 16) for v in loc) for loc in locations],
+                         [(start, start + 1, 0), (start, start + len(code) - 2, 1)])
+
+    def test_undecodable_body_keeps_lines_without_guessing_locations(self):
+        module = Module()
+        body = module.declare_function(('i32',), None)
+        # SIMD instructions are outside the scalar decoder.
+        code = b'\xfd\x0c' + bytes(16) + b'\x1a'  # v128.const, drop
+        module.define_function(body, (), code, [(0, 'main.crk', 2)])
+        module.set_debug_data({body: 'entry'}, {body: {0: 'argument'}})
+        info = sections(append_debug_line(module.encode()))[-1][1]
+        self.assertIn(b'entry\0', info)
+        self.assertNotIn(b'argument', info)
+
+    @unittest.skipUnless(DUMP, 'requires llvm-dwarfdump')
+    def test_llvm_reads_named_parameter_locations_in_compiled_crank(self):
+        info = subprocess.run([DUMP, '--debug-info', self.probe], capture_output=True,
+                              text=True, check=True, timeout=20).stdout
+        functions = info.split('DW_TAG_subprogram')[1:]
+        self.assertEqual(len(functions), 2)
+        for function in functions:
+            self.assertEqual(function.count('DW_TAG_formal_parameter'), 1)
+            parameter = function.split('DW_TAG_formal_parameter')[1]
+            self.assertRegex(parameter, r'DW_AT_name\s+\("x"\)')
+            self.assertRegex(parameter, r'DW_AT_location\s+\(DW_OP_WASM_location 0x0 0x0, DW_OP_stack_value\)')
+
+    def test_source_locals_require_a_matching_module(self):
+        source = self.root / 'main.crk'
+        extended = append_debug_line(self.binary, source=source)
+        self.assertTrue(extended.startswith(self.binary))
+        info = sections(extended)[-1][1]
+        for name in (b'n', b'a', b'b'):
+            self.assertIn(b'\x08' + name + b'\0', info)
+        self.assertNotIn(b'wasm.local[', extended)
+        source.write_text(SOURCE.replace('x, 1', 'x, 2'))
+        with self.assertRaisesRegex(ValueError, 'does not reproduce'):
+            append_debug_line(self.binary, source=source)
+
+    def test_source_locations_need_expected_unconditional_writes_and_matching_carrier(self):
+        # Slot 0 has one initializer, plus one store per source assignment.
+        def variables(code, ty='i32', writes=1):
+            body = bytes.fromhex('01 01 7f ' + code + ' 0b')
+            return _slots(body, 0, {}, False, {0: (b'value', ty, writes)})[2]
+
+        write = '41 07 21 00'
+        self.assertEqual(variables(write), {0: (b'value', (b'i32', 5, 4), (7, 8))})
+        self.assertEqual(variables(write, 'i64'), {})
+        self.assertEqual(variables('20 00 1a'), {})
+        self.assertEqual(variables(write + ' ' + write), {})
+        self.assertEqual(variables('41 01 04 40 ' + write + ' 0b'), {})
+        self.assertEqual(variables('03 40 ' + write + ' 0b'), {})
+        pair = write + ' ' + write
+        self.assertEqual(variables(pair, writes=2), {0: (b'value', (b'i32', 5, 4), (7, 12))})
+        self.assertEqual(variables(pair, writes=3), {})
+        self.assertEqual(variables(pair + ' ' + write, writes=2), {})
+        self.assertEqual(variables(write + ' 41 01 04 40 ' + write + ' 0b', writes=2), {})
+        self.assertEqual(variables('03 40 ' + write + ' 0b ' + write, writes=2), {})
+
+    def test_unmodified_mutable_is_visible_but_nested_bindings_are_omitted(self):
+        source = self.root / 'main.crk'
+        source.write_text("""export extern "C" fn pick(x: u64) -> u64 {
+    mut changed = x
+    let saved = int.wrapping_add(changed, 1)
+    return saved
+}
+
+export extern "C" fn branch(x: u64) -> u64 {
+    mut conditional = x
+    if x > 0 {
+        let nested = int.wrapping_add(x, 2)
+        conditional = nested
+    }
+    return conditional
+}
+""")
+        build(checked(source), self.root / 'out', trap_reports=True, line_table=True)
+        info = sections(append_debug_line(self.original.read_bytes(), source=source))[-1][1]
+        self.assertIn(b'\x08saved\0', info)
+        self.assertIn(b'\x07u64\0\x07\x08', info)
+        self.assertIn(b'\x08changed\0', info)
+        self.assertNotIn(b'nested', info)
+        self.assertNotIn(b'conditional', info)
+
+    def memory_probe(self):
+        source = self.root / 'main.crk'
+        source.write_text(MEMORY)
+        build(checked(source), self.root / 'out', trap_reports=True, line_table=True)
+        binary = self.original.read_bytes()
+        extended = append_debug_line(binary, source=source)
+        self.assertTrue(extended.startswith(binary))
+        self.probe.write_bytes(extended)
+        return binary, extended
+
+    def test_memory_module_omits_frame_storage_and_address_taken_scalars(self):
+        _, extended = self.memory_probe()
+        info = sections(extended)[-1][1]
+        for name in (b'total', b'twice'):
+            self.assertIn(b'\x08' + name + b'\0', info)
+        for name in (b'pinned', b'data', b'wasm.local['):
+            self.assertNotIn(name, info)
+
+    @unittest.skipUnless(DUMP, 'requires llvm-dwarfdump')
+    def test_llvm_reads_promoted_slots_with_and_without_a_frame(self):
+        binary, _ = self.memory_probe()
+        subprocess.run([DUMP, '--verify', self.probe], capture_output=True, check=True, timeout=20)
+        info = subprocess.run([DUMP, '--debug-info', self.probe], capture_output=True,
+                              text=True, check=True, timeout=20).stdout
+        code, = [bytes(payload) for kind, payload in sections(binary) if kind == 10]
+        functions = info.split('DW_TAG_subprogram')[1:]
+        self.assertEqual(len(functions), 2)
+        for function, (name, ty, count) in zip(functions, [('total', 'i32', 2), ('twice', 'i64', 1)]):
+            low = int(re.search(r'DW_AT_low_pc\s+\((0x[0-9a-f]+)\)', function)[1], 16)
+            high = int(re.search(r'DW_AT_high_pc\s+\((0x[0-9a-f]+)\)', function)[1], 16)
+            _, variable = function.split('DW_TAG_variable')
+            self.assertIn(f'"{name}"', variable)
+            self.assertIn(f'"{ty}"', variable)
+            # Slot 0 is x. Frame base and saved SP reserve 1 and 2 even
+            # when the frame prologue and epilogue have been optimized out.
+            self.assertEqual(code.count(b'\x22\x03', low, high), count)
+            start = code.index(b'\x22\x03', low, high) + 2
+            locations = re.findall(r'\[(0x[0-9a-f]+), (0x[0-9a-f]+)\): DW_OP_WASM_location 0x0 (0x[0-9a-f]+)', variable)
+            self.assertEqual([tuple(int(v, 16) for v in loc) for loc in locations], [(start, high, 3)])
+
+    @unittest.skipUnless(shutil.which('node'), 'requires Node')
+    def test_memory_module_runs_with_source_locations(self):
+        self.memory_probe()
+        script = """
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+for (const path of process.argv.slice(1)) {
+    const {instance} = await WebAssembly.instantiate(readFileSync(path));
+    for (const x of [0, -7, 42, -2147483648, 2147483647]) {
+        assert.equal(instance.exports.step(x), (x + 4) | 0);
+    }
+    for (const x of [0n, -7n, 42n, -(1n << 63n), (1n << 63n) - 1n]) {
+        assert.equal(instance.exports.doubled(x), BigInt.asIntN(64, x * 2n));
+    }
+}
+"""
+        subprocess.run(['node', '--input-type=module', '-e', script, self.original, self.probe],
+                       check=True, timeout=20)
+
+    def test_mutable_slots_and_usize_use_source_types(self):
+        source = self.root / 'main.crk'
+        source.write_text(MUTABLE)
+        build(checked(source), self.root / 'out', trap_reports=True, line_table=True)
+        extended = append_debug_line(self.original.read_bytes(), source=source)
+        info = sections(extended)[-1][1]
+        self.assertIn(b'\x07usize\0\x07\x08', info)
+        for name in (b'total', b'saved', b'current'):
+            self.assertEqual(info.count(b'\x08' + name + b'\0'), 1)
+        self.assertNotIn(b'wasm.local[', info)
+
+    @unittest.skipUnless(DUMP, 'requires llvm-dwarfdump')
+    def test_mutable_location_spans_updates_starting_after_first_tee(self):
+        source = self.root / 'main.crk'
+        source.write_text(MUTABLE)
+        build(checked(source), self.root / 'out', trap_reports=True, line_table=True)
+        binary = self.original.read_bytes()
+        self.probe.write_bytes(append_debug_line(binary, source=source))
+        subprocess.run([DUMP, '--verify', self.probe], capture_output=True, check=True, timeout=20)
+        info = subprocess.run([DUMP, '--debug-info', self.probe], capture_output=True,
+                              text=True, check=True, timeout=20).stdout
+        code, = [bytes(payload) for kind, payload in sections(binary) if kind == 10]
+        step = info.split('DW_TAG_subprogram')[1]
+        low = int(re.search(r'DW_AT_low_pc\s+\((0x[0-9a-f]+)\)', step)[1], 16)
+        high = int(re.search(r'DW_AT_high_pc\s+\((0x[0-9a-f]+)\)', step)[1], 16)
+        total = step.split('DW_TAG_variable')[1]
+        self.assertIn('"total"', total)
+        self.assertIn('"i32"', total)
+        # Each read of total directly follows a write. Optimization folds
+        # those pairs into three tees. All three target the same source slot.
+        self.assertEqual(code.count(b'\x22\x01', low, high), 3)
+        start = code.index(b'\x22\x01', low, high) + 2
+        locations = re.findall(r'\[(0x[0-9a-f]+), (0x[0-9a-f]+)\): DW_OP_WASM_location 0x0 (0x[0-9a-f]+)', total)
+        self.assertEqual([tuple(int(v, 16) for v in loc) for loc in locations], [(start, high, 1)])
+
+    @unittest.skipUnless(DUMP, 'requires llvm-dwarfdump')
+    def test_llvm_reads_immutable_let_locations_after_inlining_and_tee(self):
+        subprocess.run([sys.executable, '-m', 'tools.checks.direct_wasm_dwarf', self.original, self.probe,
+                        '--source', self.root / 'main.crk'], check=True, timeout=20)
+        subprocess.run([DUMP, '--verify', self.probe], capture_output=True, check=True, timeout=20)
+        info = subprocess.run([DUMP, '--debug-info', self.probe], capture_output=True,
+                              text=True, check=True, timeout=20).stdout
+        self.assertIn('DW_ATE_signed', info)
+        self.assertNotIn('DW_AT_artificial', info)
+        self.assertEqual(info.count('DW_TAG_variable'), 3)
+        # Each location starts immediately after its final local.tee. The
+        # optimizer can move the next statement's line row before that tee.
+        code, = [bytes(payload) for kind, payload in sections(self.binary) if kind == 10]
+        for function, values in zip(info.split('DW_TAG_subprogram')[1:], [[('n', 1), ('a', 2)], [('b', 1)]]):
+            low = int(re.search(r'DW_AT_low_pc\s+\((0x[0-9a-f]+)\)', function)[1], 16)
+            high = int(re.search(r'DW_AT_high_pc\s+\((0x[0-9a-f]+)\)', function)[1], 16)
+            variables = function.split('DW_TAG_variable')[1:]
+            self.assertEqual(len(variables), len(values))
+            for variable, (name, index) in zip(variables, values):
+                self.assertIn(f'"{name}"', variable)
+                self.assertIn('"i32"', variable)
+                match = re.search(r'\[(0x[0-9a-f]+), (0x[0-9a-f]+)\): DW_OP_WASM_location 0x0 (0x[0-9a-f]+)', variable)
+                start = code.index(bytes([0x22, index]), low, high) + 2
+                self.assertEqual(tuple(int(v, 16) for v in match.groups()), (start, high, index))
+
+    def test_artificial_slots_opt_in_and_keep_machine_indices(self):
+        module = Module()
+        fn = module.declare_function(('i32',), None)
+        # Reuse slot 1 and read zero-initialized slot 128. Other locals
+        # are unused, including a named temporary. Parameter 0 stays hidden.
+        code = bytes.fromhex('20 00 21 01 41 00 22 01 1a 20 80 01 1a')
+        module.define_function(fn, ('i32',) * 128, code, [(0, 'main.crk', 2)])
+        module.set_debug_data({fn: 'entry'}, {fn: {1: 'alias', 2: 'temporary'}})
+        binary = module.encode()
+        self.assertNotIn(b'wasm.local[', append_debug_line(binary))
+        info = sections(append_debug_line(binary, wasm_locals=True))[-1][1]
+        self.assertEqual(info.count(b'wasm.local['), 2)
+        self.assertIn(b'wasm.local[1]\0', info)
+        self.assertIn(b'wasm.local[128]\0', info)
+        self.assertIn(b'\x05\xed\0\x80\x01\x9f', info)
+        self.assertNotIn(b'alias', info)
+        self.assertNotIn(b'temporary', info)
+
+    def test_invalid_machine_slot_cannot_supply_a_location(self):
+        module = Module()
+        fn = module.declare_function((), None)
+        module.define_function(fn, ('i64',), b'\x20\x01\x1a', [(0, 'main.crk', 2)])
+        module.set_debug_data({fn: 'entry'})
+        with self.assertRaisesRegex(ValueError, 'invalid Wasm local index'):
+            append_debug_line(module.encode(), wasm_locals=True)
+
+    @unittest.skipUnless(DUMP, 'requires llvm-dwarfdump')
+    def test_llvm_reads_artificial_local_types_and_locations(self):
+        module = Module()
+        fn = module.declare_function((), None)
+        types = ('i32', 'i32', 'i64', 'f32', 'f64')
+        code = b''.join(bytes([0x20, i, 0x1a]) for i in range(len(types)))
+        module.define_function(fn, types, code, [(0, 'main.crk', 2)])
+        module.set_debug_data({fn: 'entry'})
+        self.probe.write_bytes(append_debug_line(module.encode(), wasm_locals=True))
+        subprocess.run([DUMP, '--verify', self.probe], capture_output=True, check=True, timeout=20)
+        info = subprocess.run([DUMP, '--debug-info', self.probe], capture_output=True,
+                              text=True, check=True, timeout=20).stdout
+        self.assertEqual(info.count('DW_TAG_base_type'), 4)
+        self.assertEqual(info.count('DW_ATE_unsigned'), 2)
+        self.assertEqual(info.count('DW_ATE_float'), 2)
+        variables = info.split('DW_TAG_variable')[1:]
+        self.assertEqual(len(variables), len(types))
+        for index, (ty, variable) in enumerate(zip(types, variables)):
+            self.assertIn(f'"wasm.local[{index}]"', variable)
+            self.assertRegex(variable, r'DW_AT_artificial\s+\(true\)')
+            self.assertIn(f'"wasm.{ty}"', variable)
+            self.assertIn(f'DW_OP_WASM_location 0x0 {hex(index)}, DW_OP_stack_value', variable)
+
+    @unittest.skipUnless(shutil.which('node'), 'requires Node')
+    def test_engine_results_are_unchanged(self):
+        script = """
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+for (const path of process.argv.slice(1)) {
+    const {instance} = await WebAssembly.instantiate(readFileSync(path));
+    for (const x of [0, -4, 17, -2147483648, 2147483647]) {
+        assert.equal(instance.exports.add(x), (2*x+3)|0);
+        assert.equal(instance.exports.sub(x), (2*x-1)|0);
+    }
+}
+"""
+        slots = self.root / 'slots.wasm'
+        slots.write_bytes(append_debug_line(self.binary, wasm_locals=True))
+        self.assertIn(b'wasm.local[', slots.read_bytes())
+        combined = self.root / 'combined.wasm'
+        combined.write_bytes(append_debug_line(self.binary, wasm_locals=True, source=self.root / 'main.crk'))
+        subprocess.run(['node', '--input-type=module', '-e', script, self.original, self.probe, slots, combined],
+                       check=True, timeout=20)
+
+    @unittest.skipUnless(DUMP, 'requires llvm-dwarfdump')
+    def test_llvm_reads_the_original_statement_rows_and_function_ends(self):
+        subprocess.run([DUMP, '--verify', self.probe], capture_output=True, check=True, timeout=20)
+        dump = subprocess.run([DUMP, '--debug-line', self.probe], capture_output=True,
+                              text=True, check=True, timeout=20).stdout
+        rows, ends = [], []
+        for address, line, file, flags in re.findall(
+                r'^0x([0-9a-f]+)\s+(\d+)\s+0\s+(\d+)(.*)$', dump, re.M):
+            if 'end_sequence' in flags:
+                ends.append(int(address, 16))
+            else:
+                rows.append((int(address, 16), int(file), int(line)))
+
+        # Independently decode the module offsets and the lengths of its
+        # bodies. A compiler helper without lines must have no sequence.
+        module = Reader(self.binary, 8)
+        while module.position < module.end:
+            kind, length = module.byte(), module.leb()
+            start = module.position
+            payload = Reader(module.take(length))
+            if kind == 10:
+                base, reader = start, payload
+            elif kind == 0 and payload.name() == 'crank.lines':
+                lines = payload
+        boundaries = {}
+        for _ in range(reader.leb()):
+            size = reader.leb()
+            start = reader.position
+            reader.take(size)
+            boundaries[start] = reader.position
+        files = [lines.name() for _ in range(lines.leb())]
+        names = re.findall(r'^\s*name: "([^"]+)"', dump, re.M)
+        self.assertEqual([Path(name).name for name in names], [Path(name).name for name in files])
+        expected, expected_ends = [], set()
+        offset = 0
+        for _ in range(lines.leb()):
+            offset += lines.leb()
+            file, line = lines.leb(), lines.leb()
+            if file:
+                expected.append((offset - base, file, line))
+                expected_ends.add(end)
+            else:
+                end = boundaries[offset - base]
+        self.assertEqual(rows, expected)
+        self.assertEqual(ends, sorted(expected_ends))
+        self.assertEqual({Path(files[f - 1]).name for _, f, _ in rows}, {'main.crk', 'mathlib.crk'})
+        self.assertGreaterEqual(len(ends), 2)
+
+        info = subprocess.run([DUMP, '--debug-info', self.probe], capture_output=True,
+                              text=True, check=True, timeout=20).stdout
+        self.assertEqual(info.count('DW_TAG_compile_unit'), 1)
+        self.assertIn('DW_AT_stmt_list', info)
+        functions = info.split('DW_TAG_subprogram')[1:]
+        self.assertEqual(len(functions), 2)
+        ranges = {}
+        for function in functions:
+            name = re.search(r'DW_AT_name\s+\("([^"]+)"\)', function)[1]
+            low = int(re.search(r'DW_AT_low_pc\s+\((0x[0-9a-f]+)\)', function)[1], 16)
+            high = int(re.search(r'DW_AT_high_pc\s+\((0x[0-9a-f]+)\)', function)[1], 16)
+            self.assertEqual(boundaries[low], high)
+            ranges[name] = (low, high)
+        self.assertEqual(set(ranges), {'add', 'sub'})
+        for address, file, line in rows:
+            if Path(files[file - 1]).name == 'main.crk':
+                low, high = ranges['add' if line < 9 else 'sub']
+                self.assertTrue(low <= address < high)
+
+        symbolizer = shutil.which('llvm-symbolizer-22') or shutil.which('llvm-symbolizer')
+        if symbolizer:
+            # DWARF PCs are relative to the code payload. LLVM 23 started
+            # using Wasm file offsets for llvm-symbolizer input addresses.
+            version = subprocess.run([symbolizer, '--version'], capture_output=True,
+                                     text=True, check=True, timeout=20).stdout
+            major = re.search(r'LLVM version (\d+)', version)
+            self.assertIsNotNone(major, version)
+            origin = base if int(major[1]) >= 23 else 0
+            for address, file, line in rows:
+                output = subprocess.run([symbolizer, '--obj=' + str(self.probe), hex(origin + address)],
+                                        capture_output=True, text=True, check=True, timeout=20).stdout
+                function = next(name for name, (low, high) in ranges.items() if low <= address < high)
+                self.assertEqual(output.splitlines()[0], function)
+                self.assertIn(f'{Path(files[file - 1]).name}:{line}:', output)

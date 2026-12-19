@@ -108,6 +108,94 @@ class PythonBinding(CExportTestCase):
         self.assertEqual(self.call(BORDER, BORDER_HOST), [
             "2.0 1.0 6.0 6 12 b'\\x00\\x00\\x00' True 0", 'a mut slice needs a writable buffer, such as a bytearray'])
 
+    def test_record_layout_is_checked_even_under_optimized_python(self):
+        from crank_lang.frontend.export_surface import python_binding
+        from tests.test_export_surface import emitter
+
+        self.build(BORDER)
+        surface = emitter({'main.crk': BORDER}, 'main.crk').surface
+        point, = surface.records
+        path = str(self.out / 'module_ctypes.py')
+
+        def load(record, optimization):
+            source = python_binding(surface._replace(records=(record,)))
+            namespace = {'__file__': path}
+            exec(compile(source, path, 'exec', optimize=optimization), namespace)
+            return namespace
+
+        for optimization in (0, 1, 2):
+            module = load(point, optimization)
+            self.assertEqual(module['flip'](module['Point'](1, 2)).x, 2)
+            for record, problem in (
+                    (point._replace(size=24), 'Point: size is 16, expected 24'),
+                    (point._replace(alignment=4), 'Point: alignment is 8, expected 4'),
+                    (point._replace(offsets=(0, 4)), r'Point\.y: offset is 8, expected 4')):
+                with self.subTest(optimization=optimization, problem=problem):
+                    with self.assertRaisesRegex(ImportError, problem):
+                        load(record, optimization)
+
+    def test_typed_slice_buffers_and_hidden_length_names(self):
+        library = """error Bad { Empty }
+export extern "C" fn write_first(data: mut []i32, data_len: i32, ctypes: i32) -> Bad!i32 {
+    if data.len == 0 { fail Bad.Empty }
+    data[0] = data_len
+    return ctypes
+}
+export extern "C" fn read_first(data_len: i32, data: []i32) -> i32 {
+    return data[0] + data_len
+}
+"""
+        host = """import ctypes, sys
+from array import array
+sys.path.insert(0, sys.argv[1])
+import module_ctypes as module
+values = array("i", [11, 12, 13, 14])
+print(module.write_first(memoryview(values)[1:3], data_len=72, ctypes_=99), list(values))
+raw = bytearray(9)
+view = memoryview(raw)[1:]
+print(module.read_first(42, view))
+for buf in (view, (ctypes.c_int32 * 2).from_buffer(raw, 1), memoryview(values)[::2]):
+    try: module.write_first(buf, 77, 99)
+    except (ValueError, TypeError) as error: print(type(error).__name__)
+print(list(values), any(raw))
+try: module.write_first(memoryview(values)[:0], 77, 99)
+except module.Bad as error: print(error.name)
+"""
+        self.assertEqual(self.call(library, host), [
+            "99 [11, 72, 13, 14]", "42", "ValueError", "ValueError", "TypeError",
+            "[11, 72, 13, 14] False", "Empty"])
+
+    def test_mutable_slice_ranges_are_exclusive_at_the_native_boundary(self):
+        library = """export extern "C" fn mark(a: mut []u8, b: mut []u8) {
+    for mut x in a { x = 1 }
+    for mut x in b { x = 2 }
+}
+export extern "C" fn copy_first(src: []i32, _check_slices: mut []u8) {
+    _check_slices[0] = src[0] as u8
+}
+export extern "C" fn twice(a: []i32, b: []i32) -> i32 { return a[0] + b[0] }
+"""
+        host = """import ctypes, sys
+sys.path.insert(0, sys.argv[1])
+import module_ctypes as module
+data = bytearray(6)
+view = memoryview(data)
+words = (ctypes.c_int32 * 2)(3, 5)
+tail = (ctypes.c_uint8 * 2).from_buffer(words, 6)
+for call, a, b in ((module.mark, data, data),
+                   (module.mark, view[3:], view[:4]),
+                   (module.copy_first, words, tail)):
+    try: call(a, b)
+    except ValueError as error: print(error)
+print(list(data), list(words), module.twice(words, words))
+module.mark(view[:3], view[3:])
+module.mark(view[1:1], view[4:])
+print(list(data))
+"""
+        self.assertEqual(self.call(library, host), [
+            "overlapping mutable slice arguments"] * 3 + [
+            "[0, 0, 0, 0, 0, 0] [3, 5] 6", "[1, 1, 1, 2, 2, 2]"])
+
     def test_a_failed_call_raises_the_class_of_its_error_enum(self):
         self.assertEqual(self.call(SOURCE, ERRORS_HOST), [
             '420 None True', '3 104 0.5',
@@ -117,6 +205,49 @@ class PythonBinding(CExportTestCase):
 
     def test_pointers_and_c_functions_have_their_types(self):
         self.assertEqual(self.call(POINTERS, POINTERS_HOST), ['3 7 5 None 0.5 False', '4 7 5 0.5 True'])
+
+    def test_returned_records_keep_python_pointer_and_callback_owners_alive(self):
+        library = POINTERS + """error Bad { Empty }
+extern "C" type Box { nodes: [1]Node, _crank_keepalive: i32 }
+export extern "C" fn checked(nodes: []Node) -> Bad!Box {
+    if nodes.len == 0 { fail Bad.Empty }
+    return Box { nodes: [1]Node { nodes[0] }, _crank_keepalive: 57 }
+}
+"""
+        host = """import ctypes, gc, sys, weakref
+sys.path.insert(0, sys.argv[1])
+import module_ctypes as module
+
+def call(mode):
+    leaf = module.Leaf(2.5)
+    callback = lambda n: n + 4
+    node = module.Node(value=1, last=ctypes.pointer(leaf))
+    node.visit = type(node.visit)(callback)
+    if mode == "direct":
+        result = module.bump(node)
+    elif mode == "list":
+        result = module.checked([node])
+    elif mode == "iterator":
+        result = module.checked(iter([module.bump(node)]))
+    else:
+        with memoryview(module.bump(node)) as view:
+            result = module.checked(view)
+    return result, weakref.ref(leaf), weakref.ref(callback)
+
+for mode in ("direct", "list", "iterator", "view"):
+    result, leaf, callback = call(mode)
+    gc.collect()
+    if leaf() is None or callback() is None:
+        raise RuntimeError("expired owner in " + mode)
+    if mode != "direct" and result._crank_keepalive != 57:
+        raise RuntimeError("record field overwritten")
+    node = result if mode == "direct" else result.nodes[0]
+    print(node.last.contents.weight, node.visit(3))
+    del node, result
+    gc.collect()
+    print(leaf() is None, callback() is None)
+"""
+        self.assertEqual(self.call(library, host), ['2.5 7', 'True True'] * 4)
 
     def test_text_pointers_and_array_fields(self):
         self.assertEqual(self.call(TEXT, TEXT_HOST), ["3 False b'h' b'hi' [1, 2, 3, 4] 32"])

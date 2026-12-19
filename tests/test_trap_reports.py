@@ -206,6 +206,7 @@ class TrapReportTests(unittest.TestCase):
         inner = module.declare_function((), None)
         step = const(1, "i32") + OP["drop"]
         module.define_function(index, (), step + call(inner), lines=[(0, "top.crk", 2), (len(step), "top.crk", 3)])
+        module.set_debug_data({index: "run", inner: "inner"}, {}, {inner: "inner.crk:5:1"})
         module.define_function(inner, (), step + step + OP["unreachable"],
                                lines=[(0, "inner.crk", 7), (len(step), "inner.crk", 8), (2 * len(step), "inner.crk", 9)])
         (self.directory / "module.wasm").write_bytes(module.encode())
@@ -221,6 +222,7 @@ class TrapReportTests(unittest.TestCase):
         inner = module.declare_function((), None)
         module.define_function(index, (), step + call(inner), lines=[(0, "top.crk", 2), (len(step), "top.crk", 3)])
         module.define_function(inner, (), OP["unreachable"])
+        module.set_debug_data({index: "run", inner: "inner"}, {}, {inner: "inner.crk:5:1"})
         (self.directory / "module.wasm").write_bytes(module.encode())
         run = command([*WASM_CALL, self.directory, "__run"])
         self.assertRegex(run.stderr.decode(), r"^Wasm execution failed: top\.crk:3: \S")
@@ -238,6 +240,12 @@ class TrapReportTests(unittest.TestCase):
         run = command([*WASM_CALL, output, "__run"])
         self.assertEqual((run.returncode, run.stdout), (1, b"start\n7\n"))
         self.assertRegex(run.stderr.decode(), rf"^Wasm execution failed: {re.escape(str(source))}:7: \S")
+        build_direct(checked(source), output, trap_reports=True)
+        run = command([*WASM_CALL, output, "__run"])
+        self.assertEqual((run.returncode, run.stdout), (1, b"start\n7\n"))
+        # peek may have been inlined into main. Either way this is the
+        # declaration of the executing function, never the missing statement.
+        self.assertRegex(run.stderr.decode(), rf"^Wasm execution failed: {re.escape(str(source))}:(3|12):1: \S")
         build_direct(checked(source), output)
         run = command([*WASM_CALL, output, "__run"])
         self.assertEqual((run.returncode, run.stdout), (1, b"start\n7\n"))

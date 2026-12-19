@@ -290,9 +290,10 @@ function reportedTrap(error, exports, module) {
     } catch { /* keep the engine's own error */ }
     if (report) error.message = error.trapReport = report;
     else {
-      // A trap without a check, such as a memory fault: the engine's message at its line.
-      const line = lineOf(error, module);
-      if (line) error.message = line + error.message;
+      // Prefer a statement over a declaration. A debug module without
+      // --line-table can still locate the function containing the fault.
+      const location = lineOf(error, module) || placeOf(error, module);
+      if (location) error.message = location + error.message;
     }
     return error;
   }
