@@ -432,3 +432,27 @@ export fn lookup(data: []u8, key: []u8) -> Error!option.Option(Value) {
     }
     return option.Option(Value).None
 }
+
+/// Borrow the zero-based immediate element of a complete array. Scan past
+/// the selected element to validate the suffix before returning a view.
+export fn array_at(data: []u8, index: usize) -> Error!option.Option(Value) {
+    try utf8.validate(data)
+    mut at = skip(data, try expect(data, skip(data, 0), '['))
+    mut selected = Span { start: 0, end: 0 }
+    if !at_byte(data, at, ']') {
+        mut position: usize = 0
+        while true {
+            // Reserve one level for the outer array, including empty children.
+            let end = try value_end(data, at, 63)
+            if position == index { selected = Span { start: at, end } }
+            at = skip(data, end)
+            if at_byte(data, at, ']') { break }
+            at = skip(data, try expect(data, at, ','))
+            position += 1
+        }
+    }
+    if skip(data, at + 1) != data.len { fail Error.InvalidSyntax }
+    if selected.end == 0 { return option.Option(Value).None }
+    let raw = data[selected.start..selected.end]
+    return option.Option(Value).Some(Value { kind: try classify(raw[0]), raw })
+}

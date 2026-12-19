@@ -3323,6 +3323,14 @@ float carry no float tables. Cases: `tests/pass/parse.crk`, `tests/test_parse.py
   returns false. The callback has type `ref fn([]u8, Value) -> bool`.
   Keys are borrowed quoted strings for objects and empty slices for arrays.
   Duplicate keys are visited individually. Scalars fail with `InvalidSyntax`.
+- `array_at(data: []u8, index: usize) -> json.Error!option.Option(json.Value)`
+  validates a complete array and borrows the immediate element at the
+  zero-based index. Its `raw` view preserves the original spelling, excluding
+  surrounding whitespace. An absent index yields `None`, and a JSON null
+  yields `Some`. Non-arrays fail with `InvalidSyntax`. The usual
+  UTF-8, syntax and depth checks also apply after the selected element.
+  The outer array counts toward the 64-container limit. Each call checks
+  the whole input, so use `visit` to traverse multiple elements.
 - `lookup(data, key) -> json.Error!option.Option(json.Value)` validates
   a complete object and a UTF-8 search key. It returns the first immediate
   member whose decoded name matches the key byte for byte, without Unicode
