@@ -1,7 +1,47 @@
 import "base:simd"
 import "core:simd_float" as vf
+import "core:simd_mask" as mask
+
+fn special_lanes() {
+    let n = f32_from_bits(0x7fc0002a)
+    let z = f32_from_bits(0x80000000)
+    let a = simd.from_array([4]f32 { n, z, 2.0, -1.0 })
+    let b = simd.from_array([4]f32 { 3.0, 0.0, -2.0, 0.0 })
+    assert(a != a)
+    assert(simd.splat(f32, 4, z) == simd.splat(f32, 4, 0.0))
+    assert_equal(mask.equal(a, b).bits, 2)
+    assert_equal(mask.less(a, b).bits, 8)
+    assert_equal(mask.less_equal(a, b).bits, 10)
+    let q = simd.to_array(vf.div(a, b))
+    assert(q[0] != q[0] and q[1] != q[1])
+    assert_equal(q[2], -1.0)
+    assert_equal(f32_to_bits(q[3]), 0xff800000)
+    // An intermediate f32 product rounds to one before subtraction.
+    let x = simd.splat(f32, 4, f32_from_bits(0x3f800001))
+    let y = simd.splat(f32, 4, f32_from_bits(0x3f7ffffe))
+    assert(vf.sub(vf.mul(x, y), simd.splat(f32, 4, 1.0)) == simd.splat(f32, 4, 0.0))
+
+    let zero = f64_from_bits(0x8000000000000000)
+    let left = simd.from_array([2]f64 { zero, f64_from_bits(0x7ff800000000002a) })
+    let right = simd.from_array([2]f64 { 0.0, 1.0 })
+    assert(left != left)
+    assert(simd.splat(f64, 2, zero) == simd.splat(f64, 2, 0.0))
+    assert_equal(mask.equal(left, right).bits, 1)
+    assert_equal(mask.less(left, right).bits, 0)
+    assert_equal(mask.less_equal(left, right).bits, 1)
+    let negative = simd.splat(f64, 2, -2.0)
+    let product = vf.mul(right, negative)
+    assert_equal(f64_to_bits(simd.extract(product, 0)), 0x8000000000000000)
+    let quotient = vf.div(negative, left)
+    assert_equal(f64_to_bits(simd.extract(quotient, 0)), 0x7ff0000000000000)
+    let unordered = simd.extract(quotient, 1)
+    assert(unordered != unordered)
+    assert_equal(simd.to_array(vf.add(negative, right)), [2]f64 { -2.0, -1.0 })
+    assert_equal(simd.to_array(vf.sub(negative, right)), [2]f64 { -2.0, -3.0 })
+}
 
 fn main() {
+    special_lanes()
     let a = simd.from_array([4]f32 { 4.0, -3.0, 0.5, 0.0 })
     let b = simd.splat(f32, 4, 2.0)
     assert_equal(simd.to_array(vf.add(a, b)), [4]f32 { 6.0, -1.0, 2.5, 2.0 })

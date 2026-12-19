@@ -61,7 +61,8 @@ the signedness of the lane type and pack lane zero into the low bit.
 The option preserves the aggregate ABI, lane order and overflow rules.
 Clang can scalarize operations. Whole-vector comparisons use scalar
 code when Clang lacks vector reduction support.
-Float operations are unchanged. Measure your workload before enabling it.
+The same flag selects [floating-point operations](simd-float.md#native-floating-point-simd).
+Measure your workload before enabling it.
 
 Omit the flag for the default scalar lowering. The option requires
 `--target native` and the hosted profile, and excludes `--emit c`.

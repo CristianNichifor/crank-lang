@@ -505,7 +505,7 @@ def run_command(folders):
     s.add_argument("--parallel-file-reads", action="store_true",
                    help="Allow independent regular-file read pairs on hosted native Linux or macOS with --threads N (N >= 2). Requires stable files and permits access-time reordering")
     s.add_argument("--native-simd", action="store_true",
-                   help="Use Clang vectors for 128-bit integer wrapping arithmetic and equality "
+                   help="Use Clang vectors for wrapping integer and floating-point arithmetic and comparisons "
                         "(hosted --target native on x86-64 or AArch64)")
     s.add_argument("--target-cpu", metavar="NAME",
                    help="Native release only: tune for a CPU (Clang -march/-mcpu, e.g. native, x86-64-v3); default portable")

@@ -49,6 +49,27 @@ class NativeSimdCliTests(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("clang") and platform.machine().lower() in
                          {"amd64", "x86_64", "aarch64", "arm64"}, "requires x86-64 or AArch64 Clang")
+    def test_float_vectors_keep_ieee_semantics(self):
+        source = ROOT / "tests/pass/simd-float.crk"
+        with tempfile.TemporaryDirectory() as folder:
+            output = Path(folder)
+            for options in ([], ["--native-simd"], ["--native-simd", "--release"]):
+                with self.subTest(options=options):
+                    subprocess.run([sys.executable, ROOT / "crank", "build", source, "-o", output,
+                                    "--target", "native", "--native-artifact", "exe", *options],
+                                   check=True, capture_output=True, timeout=60)
+                    subprocess.run([output / host_target().program_name], check=True, timeout=30)
+                    # Inspect unoptimized IR, where scalar loops have not yet
+                    # been auto-vectorized and constant inputs have not folded.
+                    ir = subprocess.check_output(["clang", "-S", "-emit-llvm", "-O0", "-std=c11",
+                                                  "-ffp-contract=off", "-fno-fast-math",
+                                                  output / "module.c", "-o", "-"], timeout=30)
+                    for shape in (b"<4 x float>", b"<2 x double>"):
+                        for op in (b"fadd", b"fsub", b"fmul", b"fdiv", b"fcmp oeq", b"fcmp olt", b"fcmp ole"):
+                            self.assertEqual(op + b" " + shape in ir, "--native-simd" in options, (op, shape))
+
+    @unittest.skipUnless(shutil.which("clang") and platform.machine().lower() in
+                         {"amd64", "x86_64", "aarch64", "arm64"}, "requires x86-64 or AArch64 Clang")
     def test_switch_in_place_preserves_results_and_separates_cache(self):
         with tempfile.TemporaryDirectory() as folder:
             output = Path(folder)

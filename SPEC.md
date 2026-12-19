@@ -269,8 +269,10 @@ or two `f64` lanes. The operations preserve lane precision. `min` and
 
 Default builds use scalar lane operations on all backends. Hosted native
 builds on x86-64 and AArch64 can select [`--native-simd`](docs/reference/simd-int.md#native-integer-simd)
-for integer vector wrapping addition, subtraction, multiplication,
-whole-vector equality and inequality, and the per-lane comparisons
+for integer vector wrapping addition, subtraction and multiplication,
+and for floating-point vector addition, subtraction, multiplication
+and division. Both integer and floating-point vectors support native
+whole-vector equality and inequality and the per-lane comparisons
 `simd_mask.equal`, `simd_mask.less` and `simd_mask.less_equal`.
 The option preserves the value representation and scalar lane semantics.
 Wasm SIMD emission remains experimental pending target coverage and

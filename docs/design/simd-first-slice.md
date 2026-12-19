@@ -166,7 +166,9 @@ the flat export manifest.
   when requested, records both the option and actual SIMD128 use.
 - [Hosted native Clang builds](../reference/simd-int.md#native-integer-simd)
   support `--target native --native-simd` on x86-64 and AArch64 for integer
-  wrapping addition, subtraction, multiplication and whole-vector comparison.
+  wrapping addition, subtraction and multiplication. They also support
+  [floating-point arithmetic](../reference/simd-float.md#native-floating-point-simd)
+  and whole-vector and mask comparisons on all ten shapes.
   The [CLI test](../../tests/test_simd_cli.py) checks execution and cache
   separation. The [archive tests](../../tests/test_simd_native.py) use
   individual internal switches to isolate the operations against C oracles.
