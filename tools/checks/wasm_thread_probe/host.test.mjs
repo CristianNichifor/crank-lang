@@ -660,21 +660,74 @@ test('compiler-emitted groups reuse one peer and join in order across refusals',
     }
 });
 
-test('generated group tickets retire before reusing a generation', () => {
+test('exhausted generated groups stay serial after either acceptance or refusal', async () => {
+    const module = new WebAssembly.Module(readFileSync(new URL('spawn-threaded.wasm', output)));
+    for (const refuse of [false, true]) {
+        const memory = sharedMemory();
+        const join = new Uint32Array(memory.buffer, stateAddress, 1);
+        Atomics.store(join, 0, 0xfffe0002);
+        const worker = startPeer(memory, 'spawn-group', undefined, module);
+        const replies = [];
+        worker.on('message', reply => replies.push(reply));
+        let lastTicket;
+        const guest = new WebAssembly.Instance(module, {env: {
+            memory,
+            start_worker(_, ticket) {
+                assert.equal(lastTicket, undefined);
+                assert.equal(ticket >>> 16, 65535);
+                lastTicket = ticket;
+                if (refuse) return -1;
+                worker.postMessage({ticket});
+                return worker.threadId;
+            },
+        }}).exports;
+        try {
+            // The final ticket is used once. All subsequent pairs, including
+            // those in the same entry, must finish both tasks on the caller.
+            assert.equal(guest.uni_run(), 0);
+            assert.notEqual(lastTicket, undefined);
+            assert.equal(Atomics.load(join, 0), 0xffff0002);
+            worker.postMessage({ticket: lastTicket});
+            worker.postMessage({ticket: (1 << 16) | (lastTicket & 65535)});
+            assert.equal(guest.uni_run(), 0);
+            const exited = once(worker, 'exit', {signal: AbortSignal.timeout(5000)});
+            worker.postMessage({shutdown: true});
+            assert.deepEqual(await exited, [0]);
+            assert.deepEqual(replies.map(r => r.completed), refuse ? [0, 0] : [1, 0, 0]);
+            assert(replies.every(r => r.duplicate === 0));
+            assert.equal(Atomics.load(join, 0), 0xffff0002);
+        } finally {
+            await worker.terminate();
+        }
+    }
+});
+
+test('the last generation cannot fall back while still claimed', () => {
     const module = new WebAssembly.Module(readFileSync(new URL('spawn-threaded.wasm', output)));
     const memory = sharedMemory();
     const join = new Uint32Array(memory.buffer, stateAddress, 1);
-    Atomics.store(join, 0, 0xfffe0002);
+    Atomics.store(join, 0, 0xffff0001);
+    const guest = new WebAssembly.Instance(module, {env: {
+        memory, start_worker() { assert.fail('Unexpected submission'); },
+    }}).exports;
+    assert.throws(() => guest.uni_run(), WebAssembly.RuntimeError);
+    assert.equal(Atomics.load(join, 0), 0xffff0001);
+});
+
+test('refused groups use every ticket once and continue beyond a full counter cycle', () => {
+    const module = new WebAssembly.Module(readFileSync(new URL('spawn-threaded.wasm', output)));
+    const memory = sharedMemory();
+    const join = new Uint32Array(memory.buffer, stateAddress, 1);
     let submissions = 0;
     const guest = new WebAssembly.Instance(module, {env: {
         memory,
         start_worker(_, ticket) {
-            ++submissions;
-            assert.equal(ticket >>> 16, 65535);
+            assert.equal(ticket >>> 16, ++submissions);
             return -1;
         },
     }}).exports;
-    assert.throws(() => guest.uni_run(), WebAssembly.RuntimeError);
-    assert.equal(submissions, 1);
+    // 16 groups per call, 65,535 refused submissions and 65,537 serial groups.
+    for (let call = 0; call < 8192; ++call) assert.equal(guest.uni_run(), 0);
+    assert.equal(submissions, 65535);
     assert.equal(Atomics.load(join, 0), 0xffff0002);
 });

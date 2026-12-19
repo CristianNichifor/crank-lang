@@ -38,14 +38,16 @@ int run_peer(unsigned ticket) {
 
 static void uni_task_group(uni_task **tasks, unsigned count, uni_u8 executor) {
     if (count != 2) __builtin_trap();
-    if (!executor) {
+    unsigned previous = executor ? __atomic_load_n(JOIN_WORD, __ATOMIC_SEQ_CST) : 0;
+    /* Only the completed final generation retires this slot. Leave that
+       word intact forever so delayed claims can never match again. */
+    if (!executor || previous == (~FRAME_MASK | 2u)) {
         tasks[0]->run(tasks[0]);
         tasks[1]->run(tasks[1]);
         return;
     }
     unsigned frame = (unsigned)tasks[1];
     if (!frame || frame > FRAME_MASK || (frame & 3)) __builtin_trap();
-    unsigned previous = __atomic_load_n(JOIN_WORD, __ATOMIC_SEQ_CST);
     if (previous && (previous & FRAME_MASK) != 2) __builtin_trap();
     unsigned generation = (previous & ~FRAME_MASK) + GENERATION_STEP;
     if (!generation) __builtin_trap();  /* Never recycle a stale ticket. */
