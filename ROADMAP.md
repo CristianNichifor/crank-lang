@@ -5,7 +5,7 @@ cases, checked runtime failures, and ownership/lifetime sanitizer coverage.
 The implementation history up to 2026-12-10 is in
 [docs/history/roadmap-history.md](docs/history/roadmap-history.md).
 
-## Status through #247 (2026-12-19)
+## Status through #248 (2026-12-19)
 
 The latest merged changes on `dev` include the following.
 
@@ -30,10 +30,13 @@ The latest merged changes on `dev` include the following.
   opt-in Direct Wasm floating-point vector lowering, module feature
   metadata and a checksum workload. Scalar builds remain the default.
   The 51 experimental instruction prices still require review.
+- [#248](https://github.com/CristianNichifor/crank-lang/pull/248) added
+  private tests for guarded native file reads, cancellation and deadlines.
+  The [Wasm worker probe](tools/checks/wasm_thread_probe/README.md) exercises
+  shared memory, worker startup, refusal and cancellation.
 
-The scheduler still runs host effects on the caller. Guarded parallel reads,
-Wasm worker startup, cancellable reads, file timestamps, locking and dynamic
-trait analysis have private experiments. Production vector lowering, reviewed
+The scheduler still runs host effects on the caller. File timestamps,
+locking and dynamic trait dispatch remain experimental. Production vector lowering, reviewed
 instruction prices and cross-platform evidence remain open. The
 [completeness checklist](docs/status/completeness.md) tracks these gates.
 
