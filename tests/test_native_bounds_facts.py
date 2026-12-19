@@ -2,12 +2,17 @@
 from pathlib import Path
 import re
 import shutil
+import signal
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from crank_lang.backends.c.native_build import host_target  # noqa: E402
+# __builtin_trap raises an illegal instruction or a breakpoint, depending on target.
+TRAP_CODES = (0xC000001D, 0x80000003) if sys.platform == 'win32' else (-signal.SIGILL, -signal.SIGTRAP)
 
 SOURCE = """module tests.native_bounds_facts
 
@@ -483,9 +488,9 @@ class NativeBoundsFactsTests(unittest.TestCase):
             # The first read is checked; the two later reads reuse its check.
             self.assertEqual(bodies['checked_once'].count('uni_index('), 1)
             self.assertEqual(bodies['checked_once'].count('.data[(uni_u64)'), 2)
-            run = subprocess.run([str(out / 'program')], capture_output=True, timeout=60)
+            run = subprocess.run([str(out / host_target().program_name)], capture_output=True, timeout=60)
             self.assertEqual(run.stdout, b'2 2 0 99 32\n49 50\n6 0\n99 50 0 50\n82 84 32\n52 0\n14 9 3\n52 52\n1 1 0 0\n')
-            self.assertNotEqual(run.returncode, 0)
+            self.assertIn(run.returncode, TRAP_CODES, run.stderr)
 
     STEPS = """
 fn guarded(source: []u8) -> usize {
@@ -550,9 +555,9 @@ fn main() {
             # count < len says nothing about pos, nor does a test that is over.
             self.assertEqual(checks('unguarded'), 1)
             self.assertEqual(checks('far_step'), 1)
-            run = subprocess.run([str(out / 'program')], capture_output=True, timeout=60)
+            run = subprocess.run([str(out / host_target().program_name)], capture_output=True, timeout=60)
             self.assertEqual(run.stdout, b'2\n2\n2\n')
-            self.assertNotEqual(run.returncode, 0)
+            self.assertIn(run.returncode, TRAP_CODES, run.stderr)
 
     RANGES = """module tests.native_bounds_ranges
 
@@ -627,9 +632,9 @@ fn main() {
                     built = subprocess.run([sys.executable, str(ROOT / 'crank'), 'build', str(source), '--target', 'native',
                                             *options, '-o', str(out)], capture_output=True, text=True, timeout=180)
                     self.assertEqual(built.returncode, 0, built.stdout + built.stderr)
-                    run = subprocess.run([str(out / 'program')], capture_output=True, timeout=60)
+                    run = subprocess.run([str(out / host_target().program_name)], capture_output=True, timeout=60)
                     self.assertEqual(run.stdout, b'')
-                    self.assertLess(run.returncode, 0)
+                    self.assertIn(run.returncode, TRAP_CODES, run.stderr)
                     if not options:
                         self.assertIn(b'error[R004]: Index 3 is outside', run.stderr)
 

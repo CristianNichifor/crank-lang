@@ -8,6 +8,8 @@ from tempfile import TemporaryDirectory
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from crank_lang.backends.c.native_build import host_target  # noqa: E402
 
 SOURCE = """module tests.repeated_index
 import "base:mem"
@@ -53,7 +55,7 @@ class RepeatedIndexTests(unittest.TestCase):
             body = re.search(r'u_function_\w+\([^;{]*\)\n\{(.*?)\n\}\n', emitted, re.S).group(1)
             self.assertEqual(body.count('uni_index('), 2)
             self.assertEqual(body.count('.data[(uni_u64)(uni_i64)'), 1)
-            run = subprocess.run([str(out / 'program')], capture_output=True, timeout=60)
+            run = subprocess.run([str(out / host_target().program_name)], capture_output=True, timeout=60)
             self.assertEqual(run.stdout, b'3 2\n')
             self.assertNotEqual(run.returncode, 0)
 

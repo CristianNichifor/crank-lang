@@ -59,7 +59,8 @@ def _export_outcome(code, output, errors):
     return {'exit': code}
 
 
-def _subprocess_outcomes(directory, cases, expected):
+def subprocess_outcomes(directory, cases, expected):
+    """Read each integer export in a fresh child and verify any trap report."""
     from crank_lang.backends.c.backend import PYCTYPES
     manifest = json.loads((directory / 'module.json').read_text())
     outcomes = []
@@ -79,7 +80,7 @@ def _subprocess_outcomes(directory, cases, expected):
 def native_outcomes(directory, cases, expected):
     """Call each export in an isolated child, so a trap ends only that child."""
     if sys.platform == 'win32':
-        return _subprocess_outcomes(directory, cases, expected)
+        return subprocess_outcomes(directory, cases, expected)
     from crank_lang.backends.c.backend import native_call
     from tools.checks.conformance import no_core_dump
     outcomes = []
@@ -203,7 +204,7 @@ class CheckedMul64DifferentialTests(unittest.TestCase):
             cls.native = native_outcomes(clang, CASES, cls.interpreter)
             if sys.platform != 'win32':
                 # Exercise the fork-free path against the same compiled exports.
-                cls.subprocess_native = _subprocess_outcomes(clang, CASES, cls.interpreter)
+                cls.subprocess_native = subprocess_outcomes(clang, CASES, cls.interpreter)
             runs = [subprocess.run(
                 [NODE, '--input-type=module', '-e', RUNNER,
                  (ROOT / 'runtime/js/wasm-runtime.mjs').as_uri(), str(directory)],

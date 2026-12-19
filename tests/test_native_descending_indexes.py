@@ -17,6 +17,7 @@ from crank_lang.ir.ir import lower
 from crank_lang.interpreter.runtime import Cell, Interpreter
 import test_direct_wasm as scalar
 from test_direct_descending_indexes import SOURCE
+from test_checked_mul64_differential import subprocess_outcomes
 
 FLOORS = (-1, 0, 1, 4, 5)
 PAIRS = [(at, count) for at in (0, 1, 4, 5) for count in (0, 3, 4)]
@@ -76,8 +77,13 @@ class NativeDescendingIndexTests(unittest.TestCase):
                                    *map(str, args)], capture_output=True, text=True, timeout=60)
             return {'value': proc.stdout.strip()} if proc.returncode == 0 else {'trap': True}
 
-        with ThreadPoolExecutor(4) as pool:
-            self.assertEqual(list(pool.map(native, CASES)), wanted)
+        if sys.platform == 'win32':
+            # ctypes can turn the exception into an ordinary Python error.
+            # Require both a recognized trap and the runtime report.
+            self.assertEqual(subprocess_outcomes(Path(self.temp.name), CASES, wanted), wanted)
+        else:
+            with ThreadPoolExecutor(4) as pool:
+                self.assertEqual(list(pool.map(native, CASES)), wanted)
         calls = [(name, [str(arg) for arg in args]) for name, args in CASES]
         self.assertEqual(self.execute(Path(self.temp.name), calls), wanted)
 
