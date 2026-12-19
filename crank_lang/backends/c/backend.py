@@ -4034,6 +4034,8 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
     output = Path(output).resolve()
     if build_facts is None: build_facts = optimize
     def with_build_facts(artifacts):
+        if target in {"wasm", "both"}:
+            (output / "module.features.json").unlink(missing_ok=True)  # Clang replaces any Direct SIMD module.
         if not build_facts:
             (output / "build.json").unlink(missing_ok=True)  # left by an earlier build that asked
             return artifacts
