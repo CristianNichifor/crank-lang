@@ -1,4 +1,4 @@
-/* Private Windows lowering of host_process_run after the process right check.
+/* Windows lowering of host_process_run after the process right check.
    Use seekable binary captures, preserving the ordinary two-descriptor ABI. */
 #include <wchar.h>
 
@@ -107,8 +107,7 @@ static uni_i32 uni_process_run(const uni_u8 *words, uni_u64 length, uni_u8 *hand
     if (!child) { status=uni_process_windows_error(GetLastError()); goto done; }
     DWORD code;
     BOOL finished=WaitForSingleObject(child,INFINITE)==WAIT_OBJECT_0 && GetExitCodeProcess(child,&code);
-    CloseHandle(child);
-    if (!finished || code>0x7fffffff || _lseeki64(out,0,SEEK_SET)<0 || _lseeki64(err,0,SEEK_SET)<0) goto done;
+    if (!CloseHandle(child) || !finished || code>0x7fffffff || _lseeki64(out,0,SEEK_SET)<0 || _lseeki64(err,0,SEEK_SET)<0) goto done;
     for (int i=0; i<4; ++i) {
         handles[i]=(uni_u8)((unsigned)out>>(8*i));
         handles[4+i]=(uni_u8)((unsigned)err>>(8*i));

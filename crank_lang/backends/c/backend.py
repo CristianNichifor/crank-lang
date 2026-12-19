@@ -258,18 +258,11 @@ class CBackend(NativeBoundsFacts):
     _native_vector_compare_widths = ()
     _native_simd_int = False
     _native_simd = False
-    _windows_process = False
 
     def __init__(self, checker, *, profile="hosted", _function_emission_reuse=None,
                  _owned_lowering=False, borrowed_dispatch=None, whole=False, experimental_narrow_add=False,
                  experimental_narrow_compare=False, experimental_wide_compare=False,
-                 experimental_add32=False, experimental_add64=False, experimental_simd_int=False,
-                 experimental_windows_process=False):
-        if type(experimental_windows_process) is not bool:
-            raise ValueError("experimental_windows_process must be a bool")
-        if experimental_windows_process and profile != "hosted":
-            raise ValueError("experimental_windows_process requires hosted emission")
-        self._windows_process = experimental_windows_process
+                 experimental_add32=False, experimental_add64=False, experimental_simd_int=False):
         if type(experimental_narrow_add) is not bool:
             raise ValueError("experimental_narrow_add must be a bool")
         if type(experimental_narrow_compare) is not bool:
@@ -3806,14 +3799,10 @@ class CBackend(NativeBoundsFacts):
         if self.uses_random:
             header += "\n" + self.runtime_text("c_random_runtime.h")
         if getattr(self, "uses_process", False):
-            if self._windows_process:
-                header += "\n#ifdef _WIN32\n" + self.runtime_text("c_process_windows_prelude.h")
-                for runtime in ("c_process_windows_args.h", "c_process_windows_spawn.h", "c_process_windows_runtime.h"):
-                    header += self.runtime_text(runtime) + "\n"
-                header += "#else\n"
-            header += "\n" + self.runtime_text("c_process_runtime.h")
-            if self._windows_process:
-                header += "\n#endif\n"
+            header += "\n#ifdef _WIN32\n" + self.runtime_text("c_process_windows_prelude.h")
+            for runtime in ("c_process_windows_args.h", "c_process_windows_spawn.h", "c_process_windows_runtime.h"):
+                header += self.runtime_text(runtime) + "\n"
+            header += "#else\n" + self.runtime_text("c_process_runtime.h") + "\n#endif\n"
         if any("uni_enlarge(" in body for body in bodies):
             header += ENLARGE_C.replace("ALLOCATE(", "uni_allocate_like(now.data, " if self.arena_enabled else "uni_allocate(")
         if uses_os_host(bodies):
@@ -4037,8 +4026,7 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
           trap_reports=None, link_libraries=(), emit=None, hardening=None, component=False, build_facts=None,
           native_simd=False, borrowed_dispatch=None, parallel_file_threads=None,
           experimental_simd=False, experimental_narrow_compare=False, experimental_wide_compare=False,
-          experimental_add32=False, experimental_add64=False, experimental_simd_int=False, experimental_file_threads=None,
-          experimental_windows_process=False):
+          experimental_add32=False, experimental_add64=False, experimental_simd_int=False, experimental_file_threads=None):
     """Compile a checked program into output; returns the files written and the export manifest.
 
     build_facts writes build.json; by default a release (optimize) build writes it and
@@ -4047,10 +4035,6 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
     emit="c" writes module.c, module.h and the dependency file module.d, and runs no C
     compiler: the build system that asked compiles them (docs/guides/calling-crank.md).
     """
-    if type(experimental_windows_process) is not bool:
-        raise ValueError("experimental_windows_process must be a bool")
-    if experimental_windows_process and (target != "native" or profile != "hosted"):
-        raise ValueError("experimental_windows_process requires a hosted native build")
     if parallel_file_threads is not None:
         if experimental_file_threads is not None:
             raise ValueError("--parallel-file-reads conflicts with experimental_file_threads")
@@ -4190,8 +4174,7 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
                      experimental_wide_compare=native_simd or experimental_wide_compare,
                      experimental_add32=native_simd or experimental_add32,
                      experimental_add64=native_simd or experimental_add64,
-                     experimental_simd_int=native_simd or experimental_simd_int,
-                     experimental_windows_process=experimental_windows_process)
+                     experimental_simd_int=native_simd or experimental_simd_int)
     emitter.borrowed_dispatch = borrowed_dispatch
     emitter._native_simd = native_simd
     emitter.input_roots = (getattr(checker, "source_folder", None), getattr(checker, "source_collections", ()))
@@ -4564,8 +4547,6 @@ def _build_native(emitter, source, manifest, compiler, output, target, optimize,
             native_common.append("-DUNI_EXPERIMENTAL_SIMD_WIDE_COMPARE=1")
         if emitter._native_simd_int:
             native_common.append("-DUNI_EXPERIMENTAL_SIMD_INT=1")
-    if emitter._windows_process and getattr(emitter, "uses_process", False):
-        native_common.append("-DUNI_EXPERIMENTAL_WINDOWS_PROCESS=1")
     native_common += hardening.compile_options(program_only=native_artifact == "exe")
     if NATIVE_ALLOC_PROFILE: native_common.append("-DUNI_ALLOC_PROFILE")
     threads = getattr(emitter, "file_threads", NATIVE_THREADS)

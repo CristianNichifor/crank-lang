@@ -304,10 +304,10 @@ The unit suite records its remaining exclusions in `PLATFORM_GAPS` in
 - Five test files import the POSIX `resource` module and one test sets
   `preexec_fn`. Tests specific to POSIX fork and signal handling still
   require a host with `os.fork`.
-- The C runtime has no Windows forms of `core:process` (`posix_spawn`,
-  `runtime/c/c_process_runtime.h`) or the stack watch (Linux only). The
-  native task pool has a Win32 branch, and its executable build can now
-  be tested on Windows.
+- The stack watch remains Linux-only. Windows runs native process and
+  interpreter tests with a real child executable, including binary capture,
+  path selection and explicit process permission. The POSIX process tests
+  still depend on Unix shells and file descriptors.
 - Most failures had one cause: the native back end passed ELF options
   (`-fPIC`, `-fPIE`, `-lm`, `ld.lld`) that Clang for
   `x86_64-pc-windows-msvc` rejects. `NativeTarget` in
