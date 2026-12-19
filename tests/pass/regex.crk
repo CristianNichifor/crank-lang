@@ -284,3 +284,48 @@ test "literal escaping preflights atom and output bounds" {
         assert_equal(out[i * 2 + 1], '|')
     }
 }
+
+fn replaced(raw: []u8, input: []u8, replacement: []u8, expected: []u8) -> regex.Error!void {
+    let pattern = try regex.compile(raw)
+    mut out = [32]u8 { repeat 42 }
+    let count = try regex.replace_all(ref pattern, input, replacement, mut out[0..expected.len])
+    assert_equal(count, expected.len)
+    for i in 0..count { assert_equal(out[i], expected[i]) }
+    assert_equal(out[count], 42)
+}
+
+test "replacement uses literal bytes and original input boundaries" {
+    try replaced("a|aa", "zaaab", "a", "zaab")
+    try replaced("^a|b$", "aabb", "X", "XabX")
+    try replaced("abc", "abcabc", "", "")
+    try replaced("x", "abc", "X", "abc")
+    try replaced("a", "aa", "$1\\", "$1\\$1\\")
+    try replaced(".", [2]u8 { 255, 0 }, [2]u8 { 0, 254 }, [4]u8 { 0, 254, 0, 254 })
+    assert_equal(live_allocations(), 0)
+}
+
+test "empty matches preserve skipped bytes and the final boundary" {
+    try replaced("", "", "X", "X")
+    try replaced("", "ab", "-", "-a-b-")
+    try replaced("a*", "ba", "-", "-b--")
+    try replaced("a*", "abc", "", "bc")
+    try replaced("^", "ab", "!", "!ab")
+    try replaced("$", "ab", "!", "ab!")
+}
+
+fn no_room(pattern: ref regex.Pattern, input: []u8, replacement: []u8, out: mut []u8) -> bool {
+    let count = regex.replace_all(ref pattern, input, replacement, mut out) catch |why| { return why == regex.Error.NoRoom }
+    return false
+}
+
+test "short buffers remain unchanged even when only the suffix fails" {
+    let pattern = try regex.compile("a")
+    mut out = [8]u8 { repeat 42 }
+    for i in 0..8 {
+        assert(no_room(ref pattern, "ababc", "XYZ", mut out[0..i]))
+        for byte in out { assert_equal(byte, 42) }
+    }
+    assert(no_room(ref pattern, "a12345678", "x", mut out))
+    assert(no_room(ref pattern, "123456789", "", mut out))
+    for byte in out { assert_equal(byte, 42) }
+}

@@ -13,6 +13,7 @@ allocator, host capability or mutable pattern.
 | `regex.find(ref pattern, input)` | `option.Option(regex.Match)` with half-open byte offsets |
 | `regex.cursor()` | a fresh `regex.Cursor` at byte zero |
 | `regex.next_match(ref pattern, input, mut position)` | the next non-overlapping `option.Option(regex.Match)` |
+| `regex.replace_all(ref pattern, input, replacement, mut out)` | `regex.Error!usize` giving the written byte count |
 | `regex.full_match(ref pattern, input)` | whether the entire input matches |
 
 `find` chooses the smallest start offset, then the longest match beginning
@@ -81,6 +82,37 @@ input limit (`TooLarge`) before output capacity (`NoRoom`). Either error
 leaves the entire output unchanged. A 128-byte buffer suffices for every
 accepted input. Empty input writes zero bytes and yields the empty pattern.
 
+## Replacing matches with literal bytes
+
+`replace_all` replaces each non-overlapping match in cursor order. Replacement
+bytes are copied verbatim, including dollar signs, backslashes and NUL.
+The matcher searches only the original input. Pass an empty replacement to
+delete matches. With no matches the function copies the input unchanged.
+
+Empty matches insert bytes, including at the final boundary. For example,
+replacing `a*` in `baa` with `-` gives `-b--`. The first empty match leaves
+the `b` in the output, the next match consumes both `a` bytes and the last
+empty match adds one more hyphen.
+
+```crk test
+import "core:regex"
+
+test "redact digit runs" {
+    let digits = try regex.compile("[0-9]+")
+    mut out = [8]u8 { repeat 0 }
+    let count = try regex.replace_all(ref digits, "a12b345", "#", mut out)
+    assert_equal(count, 4)
+    let expected = view("a#b#")
+    for i in 0..count { assert_equal(out[i], expected[i]) }
+}
+```
+
+Use a separate output buffer. A sizing pass checks capacity before writing.
+`NoRoom` leaves the entire output unchanged. Success returns the written
+prefix length, adds no terminator and leaves the unused suffix untouched.
+The function uses fixed working storage. It makes at most two cursor passes
+and spends additional time linear in the output length.
+
 ## Syntax
 
 Patterns are sequences of atoms, each optionally followed by one quantifier.
@@ -125,7 +157,7 @@ non-UTF-8 data.
 - `Unsupported` rejects grouping, counted repetition, nested
   classes and unknown escapes (including shorthand classes and backreferences).
 
-Capturing groups, replacement, Unicode character classes and flags are
+Capturing groups, replacement templates, Unicode character classes and flags are
 outside the current API. No syntax for these features is accepted implicitly.
 
 The matcher maintains one reachability state per atom boundary. Each input

@@ -335,3 +335,40 @@ pub fn next_match(pattern: ref Pattern, input: []u8, position: mut Cursor) -> op
     }
     return result
 }
+
+fn replace_pass(pattern: ref Pattern, input: []u8, replacement: []u8, out: mut []u8, write: bool) -> Error!usize {
+    mut position = cursor()
+    mut copied: usize = 0
+    mut used: usize = 0
+    while true {
+        match next_match(ref pattern, input, mut position) {
+            option.Option.None { break }
+            option.Option.Some(hit) {
+                // A zero-width hit advances the search, but consumes no input.
+                let gap = hit.start - copied
+                if gap > out.len - used { fail Error.NoRoom }
+                if replacement.len > out.len - used - gap { fail Error.NoRoom }
+                if write {
+                    for i in 0..gap { out[used + i] = input[copied + i] }
+                    for i in 0..replacement.len { out[used + gap + i] = replacement[i] }
+                }
+                used += gap + replacement.len
+                copied = hit.end
+            }
+        }
+    }
+    let tail = input.len - copied
+    if tail > out.len - used { fail Error.NoRoom }
+    if write {
+        for i in 0..tail { out[used + i] = input[copied + i] }
+    }
+    return used + tail
+}
+
+/// Replace each non-overlapping match with literal bytes. Check the entire
+/// output size before writing and return the byte count without a terminator.
+pub fn replace_all(pattern: ref Pattern, input: []u8, replacement: []u8, out: mut []u8) -> Error!usize {
+    let count = try replace_pass(ref pattern, input, replacement, mut out, false)
+    if count == 0 { return 0 }
+    return try replace_pass(ref pattern, input, replacement, mut out, true)
+}

@@ -3463,6 +3463,16 @@ or a failed search exhausts the cursor. Subsequent calls return `None`.
 A cursor stores no borrows. Repeated searches can take quadratic time
 in the input length for a fixed pattern.
 
+`regex.replace_all(ref pattern, input, replacement, mut out) -> regex.Error!usize`
+copies unmatched bytes and substitutes the literal bytes of `replacement` for
+each match that a fresh cursor would return. Empty matches insert the
+replacement without consuming the byte skipped by the cursor. The function
+only searches the original input. It returns the number of bytes written
+without a terminator. Bytes beyond the result remain unchanged. Insufficient
+space fails with `NoRoom` and leaves the entire output unchanged. Replacement
+uses fixed working storage and takes at most two cursor passes plus time
+linear in the bytes written.
+
 The grammar allows alternatives separated by `|`. Each concatenates literals,
 dot (any byte except LF), byte
 classes (inclusive ranges and leading-`^` negation), and escaped punctuation

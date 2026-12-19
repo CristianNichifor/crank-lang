@@ -71,6 +71,21 @@ def next_offset(oracle, data, previous):
     return 255 if offset > len(data) else leftmost_longest(oracle, data, offset)
 
 
+def replace_all(oracle, data, replacement):
+    # Python sub prefers the first alternative. Use the same independently
+    # enumerated leftmost-longest spans as the search oracle instead.
+    parts = []
+    previous = 0
+    hit = leftmost_longest(oracle, data)
+    while hit != 255:
+        start, end = divmod(hit, 16)
+        parts.extend((data[previous:start], replacement))
+        previous = end
+        hit = next_offset(oracle, data, hit)
+    parts.append(data[previous:])
+    return b''.join(parts)
+
+
 def literal_cases():
     # re.escape additionally quotes whitespace, #, & and ~. Crank accepts
     # those bytes verbatim and rejects backslashes before them.
@@ -120,7 +135,17 @@ def fixture():
         offsets = bytes(leftmost_longest(oracle, data) for data in inputs)
         following = bytes(next_offset(oracle, data, prev) for data, prev in zip(inputs, offsets))
         lines.append(f'    verify(ref pattern, {literal(expected)}, {literal(offsets)}, {literal(following)})')
-        lines.append('}')
+        data, replacement = b'abab\xff\n', b'$1\x00'
+        result = replace_all(oracle, data, replacement)
+        lines.extend([
+            f'    let expected = {literal(result)}',
+            '    mut out = [32]u8 { repeat 42 }',
+            f'    let count = try regex.replace_all(ref pattern, {literal(data)}, {literal(replacement)}, mut out)',
+            '    assert_equal(count, expected.len)',
+            '    for i in 0..count { assert_equal(out[i], expected[i]) }',
+            '    assert_equal(out[count], 42)',
+            '}',
+        ])
     for data, expected in literal_cases():
         lines.extend([
             f'test "literal bytes starting at {data[0]}" {{',
