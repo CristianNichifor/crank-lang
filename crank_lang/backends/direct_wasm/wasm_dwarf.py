@@ -9,7 +9,7 @@ import struct
 
 from crank_lang.backends.direct_wasm.wasm_binary import VALTYPE, sleb, uleb
 from crank_lang.backends.direct_wasm.wasm_code import (
-    BLOCK, ELSE, END, IF, LOCAL_GET, LOCAL_SET, LOCAL_TEE, LOOP, Unsupported, decode_structure,
+    BLOCK, BR_IF, ELSE, END, IF, LOCAL_GET, LOCAL_SET, LOCAL_TEE, LOOP, Unsupported, decode_structure,
 )
 from crank_lang.backends.shared.resource_profile import _Reader
 from crank_lang.integer_types import INTEGER_TYPES
@@ -69,7 +69,7 @@ def source_bindings(backend):
     bindings = {}
     for name in backend.functions:
         fn = backend.ir.functions[name]
-        found = _scope_bindings(fn.children, backend.dwarf_slots)
+        found = _scope_bindings(fn.children, backend.dwarf_slots, backend.memory)
         # A borrowed scalar parameter is an address even when both the
         # address and the source value would use an i32 carrier.
         parameters = {p.value.encode(): p.attrs['type'].name for p in fn.attrs['params']
@@ -79,21 +79,32 @@ def source_bindings(backend):
     return bindings
 
 
-def _scope_bindings(statements, allocated):
+def _scope_bindings(statements, allocated, memory):
     # Record the expected control path for each store in emission order.
     # A branch may skip an assignment, but every path reaching a visible
     # local must first execute its initializer in the declaring scope.
     declarations, paths = {}, {}
 
-    def visit(body, path):
+    def visit(body, path, *, elided=False):
         for node in body:
             if node.kind in ('return', 'continue', 'break'):
                 break
             if node.kind == 'expr':
                 continue
             if node.kind == 'if':
-                if node.attrs.get('range_scope') or node.attrs.get('match_scope'):
-                    return False
+                # The range wrapper has no instruction. A continue target
+                # adds a real block around the body, ending before the step.
+                if node.attrs.get('range_scope'):
+                    latched = node.attrs.get('latched')
+                    if not visit(node.attrs['body'], path + ((BLOCK,) if latched else ()), elided=not latched):
+                        return False
+                    continue
+                # MemoryEmitter drops the synthetic match wrapper, leaving
+                # the individual arms as ordinary if/else scopes.
+                if node.attrs.get('match_scope') and memory:
+                    if not visit(node.attrs['body'], path, elided=True):
+                        return False
+                    continue
                 if not visit(node.attrs['body'], path + (IF,)):
                     return False
                 if not visit(node.attrs['else'] or (), path + (ELSE,)):
@@ -112,12 +123,20 @@ def _scope_bindings(statements, allocated):
                 if id(node) not in allocated or 'binding' not in node.attrs:
                     continue
                 ty = node.attrs['resolved'].name
-                if ty in _SOURCE_TYPES and node.value == node.token.text and node.value != '_':
+                # A scope without an emitted end cannot bound its direct
+                # declarations. Range indices have a separate guard and step.
+                induction = bool(node.attrs.get('loop_index'))
+                if elided and not induction:
+                    continue
+                # A positional payload's token names the variant, while
+                # the binding itself carries the name from the pattern.
+                named = node.value == node.token.text or node.children[0].kind == 'enum_take'
+                if ty in _SOURCE_TYPES and named and node.value != '_' and not node.value.startswith('@'):
                     slot = allocated[id(node)]
                     if slot in declarations:
                         return False
                     stores = paths[node.attrs['binding']] = [path]
-                    declarations[slot] = (node.value.encode(), ty, stores)
+                    declarations[slot] = (node.value.encode(), ty, stores, induction)
             else:
                 return False
         return True
@@ -145,7 +164,8 @@ def _slots(body, arity, names, wasm_locals, bindings):
     # write's PC. Stop at the outermost enclosing loop in that case.
     pc = reader.pos
     limits, blocks, writes = {}, [], {}
-    scope_ends = {}
+    scope_ends, loop_entries, steps = {}, {}, {}
+    index_reads = {}
     try:
         for opcode, index, raw in decode_structure(body[reader.pos:]):
             if wasm_locals and opcode in (LOCAL_GET, LOCAL_SET, LOCAL_TEE) and index >= arity:
@@ -164,6 +184,14 @@ def _slots(body, arity, names, wasm_locals, bindings):
                         or tuple(blocks[:len(scope)]) != scope):
                     low = None
                 writes[index] = low, count + 1, scope
+                if bindings[index][3] and count == 1 and blocks and blocks[-1][0] == LOOP:
+                    steps[index] = blocks[-1], pc
+            if blocks and blocks[-1][0] == LOOP:
+                loop = blocks[-1]
+                if opcode == LOCAL_GET and index in bindings and bindings[index][3]:
+                    index_reads.setdefault((loop, index), pc)
+                elif opcode == BR_IF and index == 1:
+                    loop_entries.setdefault(loop, pc + len(raw))
             if opcode in (BLOCK, IF, LOOP):
                 blocks.append((opcode, pc))
             elif opcode in (ELSE, END) and blocks:
@@ -176,13 +204,28 @@ def _slots(body, arity, names, wasm_locals, bindings):
             pc += len(raw)
     except Unsupported:
         return {}, {}, {}
+    # An index is initialized outside its loop and updated at the end.
+    # Expose it only between the successful guard and the step store.
+    # End the body's other locals there too, before the next iteration.
+    ranges = {}
+    for index, (loop, step) in steps.items():
+        low, count, _ = writes[index]
+        entry = loop_entries.get(loop)
+        if (low is not None and count == len(bindings[index][2]) == 2 and entry is not None
+                and low <= loop[1] < index_reads.get((loop, index), 0) < entry < step < scope_ends.get(loop, 0)):
+            ranges[index] = entry, step
+            scope_ends[loop] = step
     variables = {}
     for index, (low, count, scope) in writes.items():
-        name, ty, expected = bindings[index]
+        name, ty, expected, induction = bindings[index]
         high = scope_ends.get(scope[-1], 0) if scope else pc
         # Missing or additional writes could indicate a rewrite or slot reuse.
         if low is None or count != len(expected):
             continue
+        if induction:
+            if index not in ranges:
+                continue
+            low, high = ranges[index]
         source_type = _source_type(ty, types[bisect_right(bounds, index)])
         if low < high and source_type:
             variables[index] = (name, source_type, (low, high))
