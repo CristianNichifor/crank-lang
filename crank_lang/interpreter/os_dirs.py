@@ -62,6 +62,53 @@ def modified_ns(handle):
     return 0, nanos
 
 
+def read_at(handle, capacity, position):
+    """Read from a fixed offset without changing the open file's cursor."""
+    if handle < 0:
+        raise OSError(errno.EBADF, "invalid file descriptor")
+    if position < 0 or position >= 1 << 63:
+        raise OSError(errno.EINVAL, "invalid file position")
+    capacity = min(capacity, 1 << 30)
+    if hasattr(os, "pread"):
+        return os.pread(handle, capacity, position)
+    if os.name != "nt":
+        raise OSError(errno.ENOSYS, "positioned reads unavailable")
+
+    try:
+        import ctypes
+        import msvcrt
+        from ctypes import wintypes
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        reopen = kernel.ReOpenFile
+    except (ImportError, AttributeError) as error:
+        raise OSError(errno.ENOSYS, "positioned reads unavailable") from error
+
+    # DuplicateHandle would share the cursor. Reopen the held disk object,
+    # never its path, with read access and all three sharing flags.
+    kernel.GetFileType.argtypes = [wintypes.HANDLE]
+    kernel.GetFileType.restype = wintypes.DWORD
+    reopen.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.DWORD, wintypes.DWORD]
+    reopen.restype = wintypes.HANDLE
+    kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel.CloseHandle.restype = wintypes.BOOL
+    original = msvcrt.get_osfhandle(handle)
+    if kernel.GetFileType(original) != 1:  # FILE_TYPE_DISK
+        raise OSError(errno.ESPIPE, "not a disk file")
+    reopened = reopen(original, 0x80000000, 7, 0)
+    if reopened == wintypes.HANDLE(-1).value:
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        temporary = msvcrt.open_osfhandle(reopened, os.O_RDONLY | os.O_BINARY)
+    except BaseException:
+        kernel.CloseHandle(reopened)
+        raise
+    try:
+        os.lseek(temporary, position, os.SEEK_SET)
+        return os.read(temporary, capacity)
+    finally:
+        os.close(temporary)
+
+
 def open_path(path, directory):
     """Open what a path of the host names for reading, links followed."""
     if 0 in path:

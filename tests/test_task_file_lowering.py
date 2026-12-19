@@ -34,36 +34,6 @@ EXPECTED = '''97 120
 Error.ReadFailed
 0 120
 '''
-# The native Windows host currently returns ReadFailed for every read_at.
-WINDOWS_EXPECTED = '''97 120
-Error.ReadFailed
-98 120
-99 121
-97 97
-Error.ReadFailed
-98 97
-99 98
-97 97
-Error.ReadFailed
-98 97
-99 98
-Error.ReadFailed
-0 120
-'''
-
-# Windows Python has no os.pread. Its interpreter still executes every pair
-# in the same fixture with sequential reads in both slots.
-READS_EXPECTED = '''97 120
-98 121
-99 122
-97 97
-98 98
-99 99
-97 97
-98 98
-99 99
-97 120
-'''
 RIGHTS_EXPECTED = '''Error.NoReadRight
 0 120
 Error.NoReadRight
@@ -170,12 +140,11 @@ class TaskFileLoweringTests(unittest.TestCase):
     def test_experimental_generated_c(self):
         source = self.generated(True)
         self.generated(False)
-        expected = WINDOWS_EXPECTED if sys.platform == 'win32' else EXPECTED
         variants = [(0, (), 0), (1, (), 0), (2, ('-DUNI_MEMORY_LIMIT=1048576ULL',), 0),
                     (2, (), 7 if sys.platform in ('linux', 'darwin') else 0)]
         for threads, extra, pairs in variants:
             with self.subTest(threads=threads, extra=extra):
-                self.run_generated(source, expected, threads, ('-O0', *extra), pairs)
+                self.run_generated(source, EXPECTED, threads, ('-O0', *extra), pairs)
 
     def test_guarded_reads_in_selected_branches(self):
         ir = checked(BRANCH_FIXTURE)
@@ -186,8 +155,6 @@ class TaskFileLoweringTests(unittest.TestCase):
         source = self.generated(True, BRANCH_FIXTURE)
         self.assertEqual(source.count('uni_task_file_pair('), 3)  # helper and one dispatch per arm
         expected = '98 121\n99 120\n97 120\n'
-        if sys.platform == 'win32':
-            expected = 'Error.ReadFailed\n0 0\nError.ReadFailed\n0 0\n97 120\n'
         self.run_generated(source, expected, 2, ('-O2',), 2 if sys.platform in ('linux', 'darwin') else 0)
 
     def test_read_pair_rechecks_held_identity_each_iteration(self):
@@ -235,7 +202,6 @@ class TaskFileLoweringTests(unittest.TestCase):
     def test_private_build_is_scoped_and_falls_back_in_same_cache(self):
         _, checker, diagnostics, _ = compile_path(FIXTURE, target='native')
         self.assertFalse(diagnostics)
-        expected = WINDOWS_EXPECTED if sys.platform == 'win32' else EXPECTED
         supported = sys.platform in ('linux', 'darwin')
         with tempfile.TemporaryDirectory() as temp, patch.object(backend, 'NATIVE_THREADS', 0):
             output = Path(temp) / 'build'
@@ -257,16 +223,15 @@ class TaskFileLoweringTests(unittest.TestCase):
                     self.assertEqual(commands, [f'-DUNI_THREADS={threads}'] if threads else [])
                     folder = Path(temp) / str(index)
                     folder.mkdir()
-                    self.run_program([str(output / host_target().program_name)], folder, expected)
+                    self.run_program([str(output / host_target().program_name)], folder, EXPECTED)
                     if enabled and index == 0:
                         # Recompile an instrumented copy of this exact module
                         # to require worker reads and same-file caller fallback.
-                        self.run_generated(source, expected, 2, ('-O2',), 7)
+                        self.run_generated(source, EXPECTED, 2, ('-O2',), 7)
 
     def test_native_build_modes(self):
-        expected = WINDOWS_EXPECTED if sys.platform == 'win32' else EXPECTED
-        variants = [(FIXTURE, (), expected), (FIXTURE, ('--release',), expected),
-                    (FIXTURE, ('--memory-limit', '1MiB'), expected)]
+        variants = [(FIXTURE, (), EXPECTED), (FIXTURE, ('--release',), EXPECTED),
+                    (FIXTURE, ('--memory-limit', '1MiB'), EXPECTED)]
         # The rights case needs core:dir, which is unsupported on Windows.
         if sys.platform in ('linux', 'darwin'):
             variants.append((RIGHTS_FIXTURE, (), RIGHTS_EXPECTED))
@@ -340,19 +305,11 @@ class TaskFileLoweringTests(unittest.TestCase):
     def test_ordinary_backends(self):
         for name in ('interpreter', 'native', 'wasm', 'direct-wasm'):
             with self.subTest(backend=name), tempfile.TemporaryDirectory() as temp:
-                expected = WINDOWS_EXPECTED if sys.platform == 'win32' and name == 'native' else EXPECTED
                 folder = Path(temp).resolve()
-                fixture = FIXTURE
-                if sys.platform == 'win32' and name == 'interpreter':
-                    fixture = folder / 'read-pairs.crk'
-                    fixture.write_text(FIXTURE.read_text().replace('fs.read_at(mut right, mut b, offset)',
-                                                                  'fs.read(mut right, mut b)').replace(
-                        'fs.read_at(mut left, mut a, offset)', 'fs.read(mut left, mut a)'), encoding='utf-8')
-                    expected = READS_EXPECTED
                 # Even with the experiment selected, the ordinary run path
                 # retains its existing scheduling and output on every backend.
-                self.run_program([sys.executable, '-c', OPT_IN, 'run', '--backend', name, str(fixture)],
-                                 folder, expected)
+                self.run_program([sys.executable, '-c', OPT_IN, 'run', '--backend', name, str(FIXTURE)],
+                                 folder, EXPECTED)
 
     def test_wasm_build_omits_the_private_runtime(self):
         with tempfile.TemporaryDirectory() as temp:

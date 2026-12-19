@@ -1532,7 +1532,9 @@ class Interpreter:
             handle = self.expr(args[0]); into = self.expr(args[1].children[0])
             try:
                 if name == "host_file_read": raw = os.read(handle, len(into)) if len(into) else b""
-                else: raw = os.pread(handle, len(into), self.expr(args[2]))
+                else:
+                    from crank_lang.interpreter import os_dirs
+                    raw = os_dirs.read_at(handle, len(into), self.expr(args[2]))
             except (OSError, OverflowError): return -1
             for index, byte in enumerate(raw): into[index] = byte
             return len(raw)
