@@ -115,3 +115,72 @@ class SingleFileCancelTests(unittest.TestCase):
                     run = subprocess.run([binary, mode], cwd=folder, capture_output=True, text=True, timeout=10)
                     self.assertEqual(run.returncode, 0, run.stderr)
                     self.assertEqual(run.stdout, 'Error.NoReadRight\n' + first + '\n90\n')
+
+    def test_deadline_requires_a_single_forwarded_read(self):
+        fixture = FIXTURE.with_name('task-file-deadline.crk')
+        self.assertNotIn('c_task_file_cancel.h', self.generate(fixture, cancel=False).runtime_headers)
+        with tempfile.TemporaryDirectory() as folder:
+            extra = Path(folder) / 'extra.crk'
+            extra.write_text(fixture.read_text().replace('return try fs.read', 'print(1)\n    return try fs.read'))
+            self.assertNotIn('c_task_file_cancel.h', self.generate(extra).runtime_headers)
+
+    @unittest.skipUnless(sys.platform in ('linux', 'darwin'), 'POSIX cancellable read')
+    def test_crank_scope_deadline_interrupts_a_held_fifo(self):
+        emitter = self.generate(FIXTURE.with_name('task-file-deadline.crk'))
+        # Record the actual timeout passed to the wait on an empty FIFO.
+        # The first permitted read uses a test clock, so only the second
+        # can get its timeout from a Crank monotonic deadline.
+        for marker, code in (
+                ('#define UNI_CANCEL_FILE_READ_SUPPORTED 1',
+                 'UNI_RUNTIME_STORAGE int timed_wait;\n'),
+                ('int ready = poll(waits, 2,',
+                 'if (timeout > 0) timed_wait = timeout;\n')):
+            self.assertEqual(emitter.native_header.count(marker), 1)
+            emitter.native_header = emitter.native_header.replace(marker, code + marker)
+        emitter.native_entry = emitter.native_entry.replace('int main(void)', 'int original(void)') + r'''
+#include <assert.h>
+int main(int argc, char **argv) {
+    assert(argc == 2);
+    char mode = argv[1][0];
+    int writer = open("held", O_RDWR | O_NONBLOCK);
+    assert(writer >= 0);
+    assert(write(writer, "A", 1) == 1);
+    uni_cancel_read_wake wake;
+    assert(uni_cancel_read_open(&wake) == 0);
+    struct timespec later;
+    assert(clock_gettime(CLOCK_MONOTONIC, &later) == 0);
+    later.tv_sec += 60;
+    struct timespec expired = {0, 0};
+    uni_task_file_control control = {.wake=&wake};
+    if (mode=='l') control.deadline = &later;
+    if (mode=='e') control.deadline = &expired;
+    const struct timespec *borrowed = control.deadline;
+    if (mode=='n') assert(write(writer, "B", 1) == 1);
+    else uni_task_file_single_requested = &control;
+    int result = uni_run();
+    assert(!uni_task_file_active.control && control.deadline == borrowed);
+    if (mode!='n') assert(control.results[0] == UNI_CANCEL_READ_DEADLINE);
+    if (mode=='l' || mode=='s') assert(timed_wait > 0 && timed_wait <= 100);
+    else assert(timed_wait == 0);
+    uni_task_file_single_requested = NULL;
+    uni_cancel_read_close(&wake);
+    close(writer);
+    return result;
+}
+'''
+        target = native_build.host_target()
+        flags = [shutil.which('clang'), '-std=c11', '-O2', *target.thread_options(1)]
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp)
+            objects = native_build.build_objects(emitter, folder, flags)
+            binary = folder / target.program_name
+            subprocess.run([*flags, *objects, '-o', binary, *target.link_options(), *target.math_library()],
+                           check=True, timeout=60)
+            os.mkfifo(folder / 'held')
+            stopped = 'Error.DeadlineExceeded\n'
+            for mode, rest in [('s', '65\n' + stopped + '65\n'), ('l', '65\n' + stopped + '65\n'),
+                               ('e', (stopped + '33\n') * 2), ('n', '65\n66\n')]:
+                with self.subTest(mode=mode):
+                    run = subprocess.run([binary, mode], cwd=folder, capture_output=True, text=True, timeout=10)
+                    self.assertEqual(run.returncode, 0, run.stderr)
+                    self.assertEqual(run.stdout, stopped + '33\n' + rest)

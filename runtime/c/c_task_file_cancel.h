@@ -13,6 +13,7 @@ typedef struct {
 typedef struct {
     uni_task_file_control *control;
     unsigned index;
+    uni_i64 scope_deadline; /* absolute monotonic nanoseconds, 0 when absent */
 } uni_task_file_slot;
 
 /* The caller selects the control. Each dispatched thunk installs its own
@@ -30,8 +31,8 @@ static inline uni_u8 uni_task_file_prepare(uni_task_file_slot *left, uni_task_fi
     control->results[0] = control->results[1] = INT_MIN;
     control->stopped = !control->wake || control->wake->descriptor < 0 ? UNI_CANCEL_READ_FAILED
         : uni_cancel_read_check(control->wake, control->deadline);
-    *left = (uni_task_file_slot){control, 0};
-    *right = (uni_task_file_slot){control, 1};
+    *left = (uni_task_file_slot){control, 0, 0};
+    *right = (uni_task_file_slot){control, 1, 0};
     return control->stopped ? 0 : executor;
 }
 
@@ -53,9 +54,26 @@ static inline int uni_task_file_input(uni_i32 file, uni_u8 *data, uni_u64 capaci
         return uni_file_read_some(file, data, capacity);
     }
     uint64_t offset = at ? *at : 0;
+    const struct timespec *deadline = slot.control->deadline;
+    struct timespec scope;
+    if (slot.scope_deadline > 0) {
+        /* Use the earlier valid limit without changing borrowed host storage.
+           Leave invalid host deadlines for the normal error path. */
+        uni_i64 seconds = slot.scope_deadline / 1000000000;
+        scope.tv_sec = (time_t)seconds;
+        scope.tv_nsec = (long)(slot.scope_deadline % 1000000000);
+        if ((uni_i64)scope.tv_sec != seconds) {
+            slot.control->results[slot.index] = UNI_CANCEL_READ_FAILED;
+            return UNI_CANCEL_READ_FAILED;
+        }
+        if (!deadline || (deadline->tv_nsec >= 0 && deadline->tv_nsec < 1000000000L &&
+            (deadline->tv_sec > scope.tv_sec ||
+             (deadline->tv_sec == scope.tv_sec && deadline->tv_nsec > scope.tv_nsec))))
+            deadline = &scope;
+    }
     int count = slot.control->stopped ? slot.control->stopped : uni_cancel_file_input_until(slot.control->wake, file, data,
         capacity > 0x40000000ULL ? 0x40000000u : (uint32_t)capacity,
-        at ? &offset : NULL, slot.control->deadline);
+        at ? &offset : NULL, deadline);
     if (count > 0 && (uni_u64)count > capacity) uni_trap();
     /* fs.Error has only ReadFailed here. Keep the specific private outcome
        in the caller's slot, published by the existing group join. */
@@ -85,8 +103,15 @@ static inline uni_task_file_slot uni_task_file_single_enter(void) {
         control->results[0] = INT_MIN; /* fs may deny the read without a syscall */
         control->stopped = !control->wake ? UNI_CANCEL_READ_FAILED : 0;
     }
-    uni_task_file_active = (uni_task_file_slot){control, 0};
+    uni_task_file_active = (uni_task_file_slot){control, 0, 0};
     return previous;
+}
+
+/* time.monotonic uses CLOCK_MONOTONIC on these targets. A test clock
+   never advances in poll. The ordinary generated gate already handles an
+   expired clock before it calls the task, including nonpositive limits. */
+static inline void uni_task_file_scope_deadline(uni_u8 clock, uni_i64 limit) {
+    if (clock == 1) uni_task_file_active.scope_deadline = limit;
 }
 
 static inline uni_u32 uni_task_file_single_leave(uni_task_file_slot previous,
