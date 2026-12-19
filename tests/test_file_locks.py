@@ -264,6 +264,28 @@ closeSync(b);
                 if held.poll() is None:
                     held.kill()
 
+    @unittest.skipUnless(SUPPORTED or os.name == 'nt', 'requires flock or Windows byte-range locks')
+    def test_native_lock_contract(self):
+        source = ROOT / 'tests/support/file-lock-contract.c'
+        exe = self.root / 'contract.exe'
+        subprocess.run(['clang', '-std=c11', '-Wall', '-Wextra', '-Werror',
+                        '-I', ROOT / 'runtime/c', source, '-o', exe], check=True, timeout=30)
+        subprocess.run([exe], cwd=self.root, check=True, timeout=10)
+        self.assertEqual(self.path.read_bytes(), b'abc')
+
+    def test_invalid_lock_inputs_fail_before_host_calls(self):
+        from crank_lang.interpreter import os_dirs
+        with mock.patch.object(os, 'fstat') as stat, mock.patch.object(os_dirs, 'beneath') as walk:
+            for handle in (None, True, 3.5, '3', -1, 1 << 31):
+                with self.subTest(handle=handle):
+                    self.assertEqual(locks.try_lock(handle), locks.FAILED)
+                    self.assertEqual(locks._open_locked_empty(handle, 3, b'file'), (locks.FAILED, None))
+            for rights in (3.0, '3'):
+                with self.subTest(rights=rights):
+                    self.assertEqual(locks._open_locked_empty(3, rights, b'file'), (locks.DENIED, None))
+            stat.assert_not_called()
+            walk.assert_not_called()
+
     def test_invalid_and_unavailable_never_acquire(self):
         self.assertEqual(locks.try_lock(-1), locks.FAILED)
         with self.path.open('r+b') as handle:

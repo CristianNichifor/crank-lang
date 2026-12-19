@@ -20,9 +20,14 @@ def _failure(error):
     return FAILED
 
 
+def _valid_descriptor(handle):
+    # Match the signed 32-bit descriptor accepted by the C and Node probes.
+    return type(handle) is int and 0 <= handle < 1 << 31
+
+
 def try_lock(handle):
     """Lock a regular file until the final close of its open description."""
-    if handle < 0:
+    if not _valid_descriptor(handle):
         return FAILED
     if fcntl is None or sys.platform not in ('linux', 'darwin'):
         return UNAVAILABLE
@@ -53,9 +58,9 @@ def _open_locked_update(directory, rights, path):
     """Borrow a held directory and transfer an existing file only after locking."""
     from . import os_dirs
 
-    if rights != 3:  # Both directory read and write authority.
+    if type(rights) is not int or rights != 3:  # Both directory read and write authority.
         return DENIED, None
-    if directory < 0:  # Never interpret a missing token as the working directory.
+    if not _valid_descriptor(directory):  # Never interpret a missing token as the working directory.
         return FAILED, None
     if fcntl is None or sys.platform not in ('linux', 'darwin'):
         return UNAVAILABLE, None

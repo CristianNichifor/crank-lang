@@ -65,12 +65,30 @@ The POSIX test passes a locked descriptor to a child, closes the parent's
 copy and removes the original name. A separate native process opening a
 hard link observes contention until the child exits.
 
+## Windows compatibility
+
+Microsoft's [LockFileEx documentation](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-lockfileex)
+describes three differences that affect this contract. Exclusive ranges
+cannot overlap, even on repeated acquisition. A separate open cannot read
+the locked bytes, even if the reader never attempts to take a lock. A child
+that inherits the handle also lacks access to the locked region. Choosing
+a range beyond the end of the file would still leave the repeated
+acquisition and inheritance rules unresolved.
+
+The [native comparison probe](../../tests/support/file-lock-contract.c)
+checks repeated acquisition and a read through a second open on the local
+filesystem. On Windows it calls `LockFileEx` directly for one byte with
+immediate refusal, then explicitly unlocks and checks that the reader
+regains access. The Windows adapter continues to return `Unavailable`.
+A byte-range API would need separate ownership and release rules.
+
 ## Existing-file update experiment
 
 The private interpreter helper `_open_locked_update` and
 [native helper](../../runtime/c/c_file_update_runtime.h) model a trusted host
 holding a directory descriptor and both directory rights (read and write).
-Missing rights fail before lookup. Neither helper accepts the implicit
+The interpreter checks for integer rights and nonnegative signed 32-bit
+descriptors before making host calls. Missing rights fail before lookup. Neither helper accepts the implicit
 working directory. Both reuse the directory walk that rejects links and
 parent traversal, then open the final name for reading and writing without
 creation, truncation or append. They inspect and lock that same descriptor.
