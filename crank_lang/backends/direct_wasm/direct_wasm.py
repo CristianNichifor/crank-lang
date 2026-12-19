@@ -1719,7 +1719,10 @@ def _build(checker, output, *, profile, wasm_memory_pages, fuse_try_push, _owned
     output = Path(output).resolve()
     output.mkdir(parents=True, exist_ok=True)
     roots = (getattr(checker, "source_folder", None), getattr(checker, "source_collections", ()))
-    if profile == "freestanding" or wasm_memory_pages is not None or has_wasm_evidence(output):
+    features = output / "module.features.json"
+    uses_simd = emitter.module.uses_simd128
+    if (profile == "freestanding" or wasm_memory_pages is not None or has_wasm_evidence(output)
+            or uses_simd or features.exists()):
         with TemporaryDirectory(dir=output, prefix=".wasm-build-") as staging:
             staging = Path(staging)
             artifacts = _write_artifacts(staging, binary, manifest, emitter.program, roots)
@@ -1727,9 +1730,19 @@ def _build(checker, output, *, profile, wasm_memory_pages, fuse_try_push, _owned
                 artifacts.append(write_profile_evidence(staging, "direct", emitter.reachability, binary, profile_verified))
             if wasm_memory_pages is not None:
                 artifacts.append(write_memory_evidence(staging, binary, memory_verified))
+            if uses_simd:
+                # Publish requirements before the binary. A failed sidecar write
+                # must never leave an unmarked SIMD module or follow a stale link.
+                staged_features = staging / features.name
+                staged_features.write_bytes(b'{"required": ["simd128"]}\n')
+                staged_features.replace(features)
             artifacts = [artifact.replace(output / artifact.name) for artifact in artifacts]
     else:
         artifacts = _write_artifacts(output, binary, manifest, emitter.program, roots)
+    if uses_simd:
+        artifacts.append(features)
+    else:
+        features.unlink(missing_ok=True)
     if component:
         from crank_lang.backends.shared.wasm_component import encode_component
         artifacts.append(output / "module.component.wasm")
