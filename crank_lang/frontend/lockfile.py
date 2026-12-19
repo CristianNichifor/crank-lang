@@ -151,10 +151,22 @@ def lock_text(project, roots, origins=None):
 
 def read_lock(path):
     """{root name: {"path", "tree", "origin", "files": {path: digest}}} of a crank.lock, or LockError."""
-    import tomllib
-    try: document = tomllib.loads(path.read_bytes().decode("utf-8"))
+    try: text = path.read_bytes().decode("utf-8")
     except OSError as error: raise LockError(f"{path} cannot be read: {error.strerror}") from None
-    except (UnicodeDecodeError, tomllib.TOMLDecodeError) as error: raise LockError(f"{path}: {error}") from None
+    except UnicodeDecodeError as error: raise LockError(f"{path}: {error}") from None
+    return _parse_lock(path, text)[1]
+
+
+def read_lock_text(text):
+    """Parse named roots from an in-memory lock."""
+    return _parse_lock(LOCK_FILE, text)[1]
+
+
+def _parse_lock(path, text):
+    """Compiler identity and named roots validated from the same lock snapshot."""
+    import tomllib
+    try: document = tomllib.loads(text)
+    except tomllib.TOMLDecodeError as error: raise LockError(f"{path}: {error}") from None
     version = document.get("lock")
     if type(version) is not int or version != LOCK_FORMAT:
         raise LockError(f"{path}: lock = {LOCK_FORMAT} is the only format this compiler reads")
@@ -179,7 +191,7 @@ def read_lock(path):
             digests[relative] = digest
         roots[entry["name"]] = {"path": entry.get("path"), "tree": entry.get("tree"), "origin": entry.get("origin"),
                                 "files": digests}
-    return roots
+    return document.get("compiler"), roots
 
 
 def lock_place(entry):
@@ -190,15 +202,22 @@ def lock_place(entry):
     return project, project / LOCK_FILE, config
 
 
-def lock_differences(old, new):
+def lock_differences(old, new, old_compiler=None, new_compiler=None):
     """One line per difference between two parsed locks."""
     lines = []
+    if old_compiler != new_compiler:
+        prior = "missing from lock" if old_compiler is None else f"lock has {old_compiler}"
+        lines.append(f"compiler: {prior}, current is {new_compiler}")
     for name in sorted({*old, *new}):
         if name not in new: lines.append(f"root {name}: in the lock, not a named root any more")
         elif name not in old: lines.append(f"root {name}: not in the lock")
         else:
             before, after = old[name]["files"], new[name]["files"]
             if old[name]["path"] != new[name]["path"]: lines.append(f"root {name}: path {old[name]['path']} is now {new[name]['path']}")
+            old_tree, new_tree = old[name]["tree"], new[name]["tree"]
+            if old_tree != new_tree:
+                prior = "tree missing from lock" if old_tree is None else f"lock has tree {old_tree}"
+                lines.append(f"root {name}: {prior}, disk has {new_tree}")
             for path in sorted({*before, *after}):
                 if path not in after: lines.append(f"{name}:{path}: in the lock, not on disk")
                 elif path not in before: lines.append(f"{name}:{path}: on disk, not in the lock")
@@ -216,9 +235,9 @@ def lock_command(path, *, check=False, out=print):
         roots = named_collections(entry)
         if config is not None: read_package(config, roots)
         old_text = lock.read_bytes().decode("utf-8") if lock.is_file() else None
-        old = None
+        old_compiler = old = None
         if old_text is not None:
-            try: old = read_lock(lock)
+            try: old_compiler, old = _parse_lock(lock, old_text)
             except LockError:
                 if check: raise
         new_text = lock_text(project, roots, {name: root["origin"] for name, root in (old or {}).items()})
@@ -232,7 +251,8 @@ def lock_command(path, *, check=False, out=print):
     if check:
         if old_text is None: out(f"{lock}: missing; run crank lock")
         else:
-            differences = lock_differences(old, read_lock_text(new_text)) or ["the header or the layout differs"]
+            new_compiler, new = _parse_lock(lock, new_text)
+            differences = lock_differences(old, new, old_compiler, new_compiler) or ["the header or the layout differs"]
             for line in differences: out(line)
             out(f"{lock}: stale; run crank lock")
         return 1
@@ -248,13 +268,6 @@ def lock_command(path, *, check=False, out=print):
         return 2
     out(f"{lock}: written, {len(pinned_roots(roots))} root(s)")
     return 0
-
-
-def read_lock_text(text):
-    """A lock this module wrote, parsed without a file."""
-    import tomllib
-    return {entry["name"]: {"path": entry.get("path"), "tree": entry.get("tree"), "origin": entry.get("origin"),
-                            "files": dict(map(tuple, entry["files"]))} for entry in tomllib.loads(text).get("root", ())}
 
 
 def read_package(config, roots=None, loaded=None):
