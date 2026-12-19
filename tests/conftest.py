@@ -509,12 +509,8 @@ PLATFORM_GAPS = {
         # AddressSanitizer on macOS prints a symbolizer warning on stderr: 2 tests
         "tests/test_task_scope.py::TaskScopeTest::test_a_task_with_its_own_scope_runs_beside_the_caller": "AddressSanitizer on macOS prints a symbolizer warning on stderr",
         "tests/test_task_scope.py::TaskScopeTest::test_the_code_beside_a_task_stays_out_of_its_arena": "AddressSanitizer on macOS prints a symbolizer warning on stderr",
-        # case arguments are split differently on macOS (not yet traced): 1 tests
-        "tests/test_kv_benchmark.py::CaseTests::test_a_case_with_arguments_and_files_runs_in_a_folder_of_its_own": "case arguments are split differently on macOS (not yet traced)",
         # tools/icount.c needs linux/perf_event.h: 1 tests
         "tests/test_native_instruction_profile.py::GateTests::test_tools_built_at_the_same_time_stay_executable": "tools/icount.c needs linux/perf_event.h",
-        # macOS make 3.81 reports the output up to date (not yet traced): 1 tests
-        "tests/test_recipes.py::EmitCTests::test_the_dependency_file_survives_odd_names_and_names_the_config": "macOS make 3.81 reports the output up to date (not yet traced)",
     },
 }
 GAPS = PLATFORM_GAPS.get(sys.platform, {})

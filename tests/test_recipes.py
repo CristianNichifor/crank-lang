@@ -1,4 +1,5 @@
 """The recipes of docs/guides/calling-crank.md, built and run as written, and what --emit c promises."""
+import os
 import re
 import shutil
 import subprocess
@@ -106,8 +107,20 @@ class EmitCTests(Workspace):
         self.assertIn('/a\\ b/$$x\\#.crk', text)
         if shutil.which('make'):
             self.assertIn('up to date', self.shell('make out/module.c'))
-            self.shell("sleep 0.02; touch 'a b/$x#.crk'")
-            self.assertIn('crank build', self.shell('make out/module.c'))
+            # Some make versions compare only whole seconds. Give each
+            # input a distinct timestamp in the past so each change alone
+            # must trigger the rule, even on a fast builder.
+            target = self.root / 'out/module.c'
+            inputs = (self.root / 'a b/$x#.crk', self.root / 'crank.toml')
+            stamp = int(target.stat().st_mtime)
+            for changed in inputs:
+                with self.subTest(changed=changed.name):
+                    os.utime(target, (stamp - 4, stamp - 4))
+                    for path in inputs:
+                        when = stamp - 2 if path == changed else stamp - 6
+                        os.utime(path, (when, when))
+                    self.assertIn('crank build', self.shell('make out/module.c'))
+                    self.assertIn('up to date', self.shell('make out/module.c'))
 
     def test_emitted_programs_compile_as_c11(self):
         for source in ('telemetry', 'format-float', 'numeric', 'packet-report'):
