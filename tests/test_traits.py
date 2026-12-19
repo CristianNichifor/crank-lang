@@ -339,6 +339,24 @@ fn main() {}
 """
         self.assertEqual(self.fault(source), "E229")
 
+    def test_slice_argument_still_proves_the_generic_impl_bound(self):
+        source = """
+trait Marker {}
+trait Source { fn tag(self: Self) -> i32 }
+type Packet(comptime U: Type) { value: U }
+impl(comptime U: Type) Source for Packet(U) where U: Marker {
+    fn tag(self: Self) -> i32 { return 7 }
+}
+fn main() {
+    let packet = Packet([]u8) { value: "hi" }
+    print(Source.tag(packet))
+}
+"""
+        with self.assertRaises(Fault) as raised:
+            compile_source(source)
+        self.assertEqual(raised.exception.diagnostic.code, "E223")
+        self.assertIn("[]u8 does not implement Marker", raised.exception.diagnostic.message)
+
     def test_associated_type_fixed_only_by_a_method_parameter(self):
         traits = """pub trait Sink {
     type Item
@@ -668,6 +686,7 @@ fn read_box(comptime T: Type, x: ref T) -> i32 where T: Child { return Child.rea
         from tools.checks import fuzz_differential as fuzz
         root = Path(__file__).resolve().parent / "pass"
         expected = {
+            "traits-slice-arguments.crk": ["2", "3", "true", "-7", "42"],
             "traits-defaults.crk": ["true", "false", "7", "true", "false", "true", "false", "42", "7", "1", "2", "42", "true", "1"],
             "traits-defaults-modules.crk": ["true", "false", "true", "true", "8", "9", "true", "false", "1", "13"],
         }
