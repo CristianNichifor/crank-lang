@@ -153,6 +153,37 @@ assert.equal(probe(4), -2);
 """
         subprocess.run(['node', '-e', script, wasm], check=True, timeout=15)
 
+    def test_node_provider_results_and_errors(self):
+        adapter = ROOT / 'runtime/js/wasm-node-locks.mjs'
+        script = """
+import assert from 'node:assert/strict';
+import {openSync, closeSync} from 'node:fs';
+const {tryFileLock} = await import(process.argv[1]);
+const fd = openSync('file.bin', 'r+');
+try {
+    assert.equal(tryFileLock(fd), -2);
+    for (const invalid of [-1, 1.5, 0x80000000]) {
+        assert.equal(tryFileLock(invalid, () => 0), -1);
+    }
+    for (const status of [0, 1, -1, -2, -5]) {
+        assert.equal(tryFileLock(fd, held => held === fd ? status : 17), status);
+    }
+    for (const invalid of [false, 17, '0', undefined]) {
+        assert.equal(tryFileLock(fd, () => invalid), -1);
+    }
+    for (const [code, expected] of [['EACCES', -5], ['EPERM', -5], ['EROFS', -5],
+                                  ['ENOSYS', -2], ['ENOTSUP', -2], ['EOPNOTSUPP', -2],
+                                  ['EIO', -1], ['EAGAIN', 1], ['EWOULDBLOCK', 1]]) {
+        assert.equal(tryFileLock(fd, () => { throw {code}; }), expected);
+    }
+} finally {
+    closeSync(fd);
+}
+assert.equal(tryFileLock(fd, () => 0), -1);
+"""
+        subprocess.run(['node', '--input-type=module', '-e', script, adapter.as_uri()],
+                       cwd=self.root, check=True, timeout=20)
+
     @unittest.skipUnless(SUPPORTED, 'requires POSIX descriptor inheritance')
     def test_node_provider_locks_the_inherited_description(self):
         exe = self.compile_probe()
@@ -171,13 +202,6 @@ const lock = fd => {
 const a = openSync('file.bin', 'r+'), b = openSync('file.bin', 'r+');
 const byte = Buffer.alloc(1);
 assert.equal(readSync(a, byte), 1);
-assert.equal(tryFileLock(a), -2);
-assert.equal(tryFileLock(-1, lock), -1);
-assert.equal(tryFileLock(a, () => false), -1);
-assert.equal(tryFileLock(a, () => 17), -1);
-for (const [code, expected] of [['EACCES', -5], ['ENOSYS', -2], ['EIO', -1], ['EAGAIN', 1]]) {
-    assert.equal(tryFileLock(a, () => { throw {code}; }), expected);
-}
 assert.equal(tryFileLock(a, lock), 0);
 assert.equal(tryFileLock(a, lock), 0);
 assert.equal(tryFileLock(b, lock), 1);

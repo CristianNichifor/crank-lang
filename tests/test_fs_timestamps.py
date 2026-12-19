@@ -75,6 +75,15 @@ class FileTimestampTests(unittest.TestCase):
             with self.subTest(value=value), patch('os.fstat', return_value=SimpleNamespace(st_mode=stat.S_IFREG, st_mtime_ns=value)):
                 self.assertEqual(os_dirs.modified_ns(3), (0, value))
 
+    def test_windows_descriptor_adapter_with_mock_crt_and_handles(self):
+        mock = PROBE.parent / 'win-time-mock'
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            exe = folder / 'check.exe'
+            self.run_ok(['clang', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror',
+                         '-I', mock, '-I', ROOT / 'runtime/c', mock / 'check.c', '-o', exe], folder)
+            self.run_ok([exe], folder)
+
     def test_native_conversion_and_held_file(self):
         with tempfile.TemporaryDirectory() as directory:
             folder = Path(directory)
