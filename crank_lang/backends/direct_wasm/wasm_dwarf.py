@@ -58,14 +58,24 @@ _SOURCE_TYPES = {
 _SOURCE_TYPES.update({'f32': (0x7d, 0x04), 'f64': (0x7c, 0x04)})
 
 
+def _source_type(ty, carrier):
+    source = _SOURCE_TYPES.get(ty)
+    if source and source[0] == carrier:
+        return ty.encode(), source[1], _SLOT_TYPES[carrier][2]
+
+
 def source_bindings(backend):
     """Match surviving function names to source slots recorded during emission."""
     bindings = {}
     for name in backend.functions:
         fn = backend.ir.functions[name]
         found = _scope_bindings(fn.children, backend.dwarf_slots)
-        if found:
-            bindings[name.encode()] = found
+        # A borrowed scalar parameter is an address even when both the
+        # address and the source value would use an i32 carrier.
+        parameters = {p.value.encode(): p.attrs['type'].name for p in fn.attrs['params']
+                      if not p.attrs['mutable'] and not p.attrs.get('readonly') and p.value != '_'}
+        if found or parameters:
+            bindings[name.encode()] = found, parameters
     return bindings
 
 
@@ -166,9 +176,8 @@ def _slots(body, arity, names, wasm_locals, bindings):
         # Missing or additional writes could indicate a rewrite or slot reuse.
         if low is None or count != expected:
             continue
-        carrier, encoding = _SOURCE_TYPES[ty]
-        if low < high and types[bisect_right(bounds, index)] == carrier:
-            source_type = (ty.encode(), encoding, _SLOT_TYPES[carrier][2])
+        source_type = _source_type(ty, types[bisect_right(bounds, index)])
+        if low < high and source_type:
             variables[index] = (name, source_type, (low, high))
     # Relative to the body start. None denotes a whole-body location.
     return {i: (name, (reader.pos, limits[i]) if i in limits else None)
@@ -181,7 +190,7 @@ def _sections(binary):
         raise ValueError('expected a core Wasm module')
     code = lines = None
     imports, names, locals_by_function = 0, {}, {}
-    arities, functions = [], []
+    signatures, functions = [], []
     while reader:
         kind, length = reader.byte(), reader.leb()
         start = reader.pos
@@ -193,7 +202,7 @@ def _sections(binary):
                 params, results = payload.take(payload.leb()), payload.take(payload.leb())
                 if any(t not in (0x7f, 0x7e, 0x7d, 0x7c) for group in (params, results) for t in group):
                     raise ValueError('expected scalar Direct Wasm signature')
-                arities.append(len(params))
+                signatures.append(bytes(params))
             if payload:
                 raise ValueError('unexpected trailing type data')
         elif kind == 2:
@@ -211,9 +220,9 @@ def _sections(binary):
         elif kind == 3:
             for _ in range(payload.leb()):
                 signature = payload.leb()
-                if signature >= len(arities):
+                if signature >= len(signatures):
                     raise ValueError('invalid function type index')
-                functions.append(arities[signature])
+                functions.append(signatures[signature])
             if payload:
                 raise ValueError('unexpected trailing function data')
         elif kind == 10:
@@ -233,8 +242,8 @@ def _sections(binary):
     if code is None or lines is None:
         raise ValueError('expected Direct Wasm code and crank.lines (build with --line-table)')
     # Join unified indices to the code section's defined-function order.
-    metadata = [(names.get(i), arity, locals_by_function.get(i, {}))
-                for i, arity in enumerate(functions, imports)]
+    metadata = [(names.get(i), params, locals_by_function.get(i, {}))
+                for i, params in enumerate(functions, imports)]
     return code[0], code[1], lines, metadata
 
 
@@ -325,12 +334,17 @@ def _debug_info(subprograms):
         0, 0,
     ])
     used_types = set()
-    for name, _, _, _, machine, variables in subprograms:
+    for name, _, _, slots, machine, variables in subprograms:
         if name:
+            used_types.update(ty for _, _, ty in slots.values() if ty)
             used_types.update(_SLOT_TYPES[ty] for ty in machine.values())
             used_types.update(ty for _, ty, _ in variables.values())
     if used_types:
         abbrev += bytes([
+            10, 0x05, 0,  # Typed parameter with a whole-body location
+            0x03, 0x08, 0x49, 0x13, 0x02, 0x18, 0, 0,
+            11, 0x05, 0,  # Typed parameter with a location list
+            0x03, 0x08, 0x49, 0x13, 0x02, 0x17, 0, 0,
             6, 0x34, 0,  # DW_TAG_variable
             0x03, 0x08,  # DW_AT_name, DW_FORM_string
             0x34, 0x19,  # DW_AT_artificial, DW_FORM_flag_present
@@ -373,12 +387,16 @@ def _debug_info(subprograms):
             continue
         info.append(3 if slots or machine or variables else 2)
         info += name + b'\0' + struct.pack('<II', start, end)
-        for index, (parameter, span) in sorted(slots.items()):
-            location = _local_value(index)
+        for index, (parameter, span, ty) in sorted(slots.items()):
+            info.append((10 if ty else 4) + (span is not None))
+            info += parameter + b'\0'
+            if ty:
+                info += struct.pack('<I', references[ty])
             if span is None:
-                info += b'\x04' + parameter + b'\0' + uleb(len(location)) + location
+                location = _local_value(index)
+                info += uleb(len(location)) + location
             else:
-                info += b'\x05' + parameter + b'\0' + location_list(start, index, span)
+                info += location_list(start, index, span)
         # A branch ends at its else/end opcode. Siblings have distinct
         # ends, so they can never acquire each other's locals.
         scopes = {}
@@ -427,9 +445,14 @@ def append_dwarf(binary, bindings, *, wasm_locals=False):
     subprograms = []
     for index, start, rows, end in _sequences(base, code, lines, count, metadata):
         unit += _program(rows, end)
-        name, arity, local_names = metadata[index]
-        slots, machine, variables = _slots(code.data[start:end], arity, local_names, wasm_locals,
-                                           bindings.get(name, {}))
+        name, params, local_names = metadata[index]
+        locals_by_slot, parameters = bindings.get(name, ({}, {}))
+        slots, machine, variables = _slots(code.data[start:end], len(params), local_names, wasm_locals,
+                                           locals_by_slot)
+        # Match by the emitted name and actual ABI slot, including any
+        # hidden result argument. A standalone probe has no source types.
+        slots = {i: (label, span, _source_type(parameters.get(label), params[i]))
+                 for i, (label, span) in slots.items()}
         subprograms.append((name, start, end, slots, machine, variables))
     result = binary + _custom(b'.debug_line', _unit(unit))
     return result + _debug_info(subprograms) if subprograms else result

@@ -14,7 +14,8 @@ variables show current storage, including zero initialization and slot reuse.
 Integer slots display unsigned bits because Wasm integer types lack signedness.
 
 Pass --source PATH.crk to recompile a matching debug module and show
-32/64-bit numeric bindings in straight-line code and first-level if/else arms.
+32/64-bit numeric parameter types for matching by-value slots. Source locals
+cover 32/64-bit numeric bindings in straight-line code and first-level if/else arms.
 A mutable local becomes visible after initialization and tracks updates in
 its dedicated slot only if all expected stores survive unconditionally
 within that scope.

@@ -12,7 +12,7 @@ import unittest
 
 from crank_lang.backends.direct_wasm.direct_wasm import build
 from crank_lang.backends.direct_wasm.wasm_binary import Module
-from crank_lang.backends.direct_wasm.wasm_dwarf import _slots
+from crank_lang.backends.direct_wasm.wasm_dwarf import _slots, append_dwarf
 from tools.checks.conformance import checked
 from tools.checks.direct_wasm_dwarf import append_debug_line
 from tools.profiling.wasm_instruction_profile import Reader, sections
@@ -185,6 +185,47 @@ class DirectWasmDwarfTests(unittest.TestCase):
         module.set_debug_data({body: 'bad\0name'})
         with self.assertRaisesRegex(ValueError, 'invalid function name'):
             append_debug_line(module.encode())
+
+    def test_parameter_type_needs_matching_carrier_and_preserves_live_prefix(self):
+        module = Module()
+        body = module.declare_function(('i32', 'i64', 'i32'), None)
+        module.define_function(body, (), b'\x42\x00\x21\x01', [(0, 'main.crk', 2)])
+        module.set_debug_data({body: 'entry'}, {body: {1: 'wide', 2: 'other'}})
+        binary = module.encode()
+        bindings = {b'entry': ({}, {b'wide': 'u64', b'other': 'f32'})}
+        typed = sections(append_dwarf(binary, bindings))
+        self.assertEqual(typed[-2], sections(append_debug_line(binary))[-2])
+        info = typed[-1][1]
+        self.assertIn(b'\x0bwide\0', info)
+        self.assertIn(b'\x07u64\0\x07\x08', info)
+        self.assertIn(b'\x04other\0', info)
+        self.assertNotIn(b'f32', info)
+
+    @unittest.skipUnless(DUMP, 'requires llvm-dwarfdump')
+    def test_llvm_reads_scalar_parameter_types_but_not_indirect_values(self):
+        source = self.root / 'main.crk'
+        source.write_text("""fn read(borrowed: ref i32) -> i32 {
+    mut n = borrowed
+    while n < 0 { n = 0 }
+    return n
+}
+
+export extern "C" fn pick(signed: i32, unsigned: u32, real: f64) -> i32 {
+    if real > 0.0 and unsigned > 0 { return read(ref signed) }
+    return 0
+}
+""")
+        build(checked(source), self.root / 'out', trap_reports=True, line_table=True, dwarf=True)
+        subprocess.run([DUMP, '--verify', self.original], capture_output=True, check=True, timeout=20)
+        info = subprocess.run([DUMP, '--debug-info', self.original], capture_output=True,
+                              text=True, check=True, timeout=20).stdout
+        params = {}
+        for entry in re.split(r'DW_TAG_', info):
+            if entry.startswith('formal_parameter'):
+                params[re.search(r'DW_AT_name\s+\("([^"]+)"\)', entry)[1]] = entry
+        for name, ty in [('signed', 'i32'), ('unsigned', 'u32'), ('real', 'f64')]:
+            self.assertRegex(params[name], rf'DW_AT_type\s+\(0x[0-9a-f]+ "{ty}"\)')
+        self.assertNotIn('DW_AT_type', params['borrowed'])
 
     def test_only_unchanged_named_parameter_slots_have_whole_body_locations(self):
         module = Module()
