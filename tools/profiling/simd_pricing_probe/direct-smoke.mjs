@@ -6,6 +6,9 @@ for (const path of process.argv.slice(2)) {
     const module = new WebAssembly.Module(readFileSync(path));
     assert.deepEqual(WebAssembly.Module.imports(module), []);
     const {exports: guest} = new WebAssembly.Instance(module);
+    for (const rounds of [0n, 1n, 17n, 1n, 0n]) {
+        assert.equal(guest.verify(rounds), rounds, path);
+    }
     for (const bits of [8, 16]) {
         const extract = guest[`extract_i${bits}`];
         for (const x of [-(2 ** (bits - 1)), -1, 0, 2 ** (bits - 1) - 1]) {
