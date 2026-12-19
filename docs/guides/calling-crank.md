@@ -47,7 +47,12 @@ where the tool is installed.
     keeping the pointee or callback alive.
   - A slice takes `bytes`, a `bytearray`, a `memoryview`, a ctypes array or a sequence of values. A
     `mut` slice is written in place, so it needs a writable, C-contiguous buffer.
-    Read-only or strided buffers raise `TypeError`. The start of a nonempty buffer
+    Read-only or strided buffers raise `TypeError`. Typed buffers passed to a `mut` slice and
+    typed memoryviews must match the native element representation, including width, sign
+    and byte order. For example, `array("l")` stores C longs, so use it with `i32` on Windows
+    and `i64` on 64-bit Linux and macOS. Mismatches raise `TypeError`. To pass raw bytes
+    explicitly, use a byte buffer or `memoryview(data).cast("B")`.
+    The start of a nonempty buffer
     passed directly to C must be aligned for the element type or the binding raises
     `ValueError`. For example, a one-byte offset into a bytearray can misalign an
     `i32` slice. The binding also raises `ValueError` before the call if two nonempty byte ranges

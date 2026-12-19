@@ -263,6 +263,24 @@ class CrankError(Exception):
         super().__init__(self.messages.get(code) or self.name or f"error code {{code}}")
 
 
+def _buffer_matches(view, element, size):
+    """Match native scalar formats by representation. C long can be 32 or 64 bits."""
+    from builtins import issubclass, len, memoryview
+    from sys import byteorder
+    code = view.format.lstrip("@=<>!")
+    if view.itemsize == 1 and code in ("b", "B", "c"): return True
+    if view.itemsize != size: return False
+    if issubclass(element, ctypes.Structure):
+        # Obtain the native field format without allocating an entire record.
+        return view.format == memoryview((element * 0)()).format
+    if view.format.startswith((">", "!") if byteorder == "little" else "<"): return False
+    if len(code) != 1: return False
+    target = element._type_
+    if target in "bhilqn": return code in "bhilqn"
+    if target in "BHILQN": return code in "BHILQN"
+    return code == target
+
+
 def _slice(element, value, mutable, keepalive=False):
     """The pointer and count of a slice parameter; a mutable one is written in place, so it needs a writable buffer."""
     if isinstance(value, ctypes.Array) and value._type_ is element:
@@ -273,6 +291,8 @@ def _slice(element, value, mutable, keepalive=False):
     if mutable or isinstance(value, (bytes, bytearray, memoryview)):
         view = memoryview(value)
         if mutable and view.readonly: raise TypeError("a mut slice needs a writable buffer, such as a bytearray")
+        if view.nbytes and not _buffer_matches(view, element, size):
+            raise TypeError(f"buffer format {{view.format}} does not match {{element.__name__}}")
         if view.nbytes % size: raise ValueError(f"{{view.nbytes}} bytes are not a whole number of {{element.__name__}}")
         count = view.nbytes // size
         if not count: return None, 0
@@ -334,7 +354,7 @@ def python_binding(surface):
     returns its value or raises the exception class of its error enum.
     """
     from crank_lang.frontend.c_interop import C_CHAR, is_c_function, is_c_pointer
-    own = {"ctypes", "Path", "CrankError", "_find", "_library", "_slice", "on_trap", "_TrapHook", "_on_trap", "_trap_hook"}
+    own = {"ctypes", "Path", "CrankError", "_find", "_library", "_slice", "_buffer_matches", "on_trap", "_TrapHook", "_on_trap", "_trap_hook"}
     def needs_slice_check(function):
         slices = [p for p in function.params if p.type.name == "slice"]
         return len(slices) > 1 and any(p.mutable for p in slices)
