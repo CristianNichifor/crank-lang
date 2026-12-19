@@ -154,6 +154,49 @@ class SbomTests(unittest.TestCase):
         self.assertEqual([p['name'] for p in document['properties']], ['crank:unsafe', 'crank:unsafe'])
         self.assertEqual(document['dependencies'], [{'ref': 'package:demo', 'dependsOn': ['root:lib']}])
 
+    def test_spdx_preserves_distinct_paths_and_root_names_after_normalization(self):
+        for name in ("extra_lib", "extra__lib"):
+            folder = self.root / name
+            (folder / "a").mkdir(parents=True)
+            for path in ("a/b.crk", "a_b.crk", "a-b.crk"):
+                (folder / path).write_bytes(b"")
+            with (self.root / "app/crank.toml").open("a") as config:
+                config.write(f'{name} = "../{name}"\n')
+        self.lock()
+        text = sbom_text(self.entry)
+        self.assertEqual(text, sbom_text(self.entry))
+        doc = json.loads(text)
+        ids = [row["SPDXID"] for row in doc["packages"] + doc["files"]]
+        self.assertEqual(len(ids), len(set(ids)))
+        packages = {p["SPDXID"]: p["name"] for p in doc["packages"]}
+        files = {f["SPDXID"]: f["fileName"] for f in doc["files"]}
+        contains = [r for r in doc["relationships"] if r["relationshipType"] == "CONTAINS"]
+        for name in ("extra_lib", "extra__lib"):
+            paths = [files[r["relatedSpdxElement"]] for r in contains if packages[r["spdxElementId"]] == name]
+            self.assertCountEqual(paths, [f"./{name}/{p}" for p in ("a/b.crk", "a_b.crk", "a-b.crk")])
+
+    def test_document_identity_includes_linked_inputs_and_dependency_metadata(self):
+        self.lock()
+        lock = self.root / "app/crank.lock"
+        original = lock.read_bytes()
+        for fmt, key in (("spdx", "documentNamespace"), ("cyclonedx", "serialNumber")):
+            with self.subTest(format=fmt):
+                lock.write_bytes(original)
+                plain = json.loads(sbom_text(self.entry, fmt))[key]
+                linked = json.loads(sbom_text(self.entry, fmt, linked=[("--foreign-object", "work.o")]))[key]
+                self.assertNotEqual(plain, linked)
+                lock.write_bytes(original.replace(b'path = "../lib"', b'path = "../lib"\norigin = "file:lib"'))
+                self.assertNotEqual(plain, json.loads(sbom_text(self.entry, fmt))[key])
+
+    def test_relocated_checkout_keeps_the_same_document_and_identity(self):
+        from shutil import copytree
+        self.lock()
+        with tempfile.TemporaryDirectory() as folder:
+            checkout = copytree(self.root, Path(folder) / "another checkout")
+            for fmt in ("spdx", "cyclonedx"):
+                with self.subTest(format=fmt):
+                    self.assertEqual(sbom_text(self.entry, fmt), sbom_text(checkout / "app/main.crk", fmt))
+
     def test_output_is_the_same_bytes_each_time(self):
         self.lock()
         for format in ('spdx', 'cyclonedx'):

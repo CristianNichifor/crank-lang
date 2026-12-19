@@ -118,27 +118,36 @@ def _hex(digest):
     return (digest or "").removeprefix("sha256:").removeprefix("crank sha256:")
 
 
-def _identity(name, compiler, roots, own):
-    """A digest of everything the document lists, for its namespace or serial number."""
-    lines = [name, compiler, *(f"{root}\t{entry['tree']}" for root, entry in sorted(roots.items())),
-             *(f"{path}\t{digests[1]}" for path, digests in sorted(own.items()))]
-    return hashlib.sha256("\n".join(lines).encode("utf-8")).hexdigest()
+def _identity(name, compiler, roots, places, own, bundled):
+    """Identify the material in the report, independently of its rendering and creation date."""
+    libraries = {root: (entry["tree"], entry["path"], entry["origin"]) for root, entry in roots.items()}
+    material = [name, compiler, libraries, [place_text(place) for place in places], own, bundled]
+    encoded = json.dumps(material, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
 
 
 def _date():
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(int(os.environ.get("SOURCE_DATE_EPOCH", "0"))))
 
 
-def _ref(*parts):
-    return "SPDXRef-" + re.sub(r"[^A-Za-z0-9.-]+", "-", "-".join(parts))
-
-
 NOT_LOCKED = "not locked: crank.lock does not pin the project; hashed when this document was written"
 
 
 def spdx(name, compiler, roots, places, own, bundled):
-    identity, date = _identity(name, compiler, roots, own), _date()
-    main, tool = _ref("Package", name), _ref("Compiler")
+    identity, date = _identity(name, compiler, roots, places, own, bundled), _date()
+    # Normalization maps a/b.crk and a_b.crk to the same spelling. Allocate
+    # once in sorted traversal order and reuse that ID in every relationship.
+    used = {}
+    def ref(*parts):
+        base = "SPDXRef-" + re.sub(r"[^A-Za-z0-9.-]+", "-", "-".join(parts))
+        candidate = base
+        while candidate in used:
+            used[base] += 1
+            candidate = f"{base}-{used[base]}"
+        used[candidate] = 1
+        return candidate
+
+    main, tool = ref("Package", name), ref("Compiler")
     packages = [{"SPDXID": main, "name": name, "downloadLocation": "NOASSERTION", "filesAnalyzed": True,
                  "packageVerificationCode": {"packageVerificationCodeValue": verification_code(sha1 for sha1, _ in own.values())},
                  "primaryPackagePurpose": "APPLICATION"},
@@ -149,22 +158,22 @@ def spdx(name, compiler, roots, places, own, bundled):
     files, relationships = [], [{"spdxElementId": "SPDXRef-DOCUMENT", "relationshipType": "DESCRIBES", "relatedSpdxElement": main},
                                 {"spdxElementId": tool, "relationshipType": "BUILD_TOOL_OF", "relatedSpdxElement": main}]
     for path, (sha1, digest) in sorted(own.items()):
-        file = _ref("File", "project", path)
+        file = ref("File", "project", path)
         files.append({"SPDXID": file, "fileName": f"./project/{path}", "checksums": _checksums(sha1, digest), "comment": NOT_LOCKED})
         relationships.append({"spdxElementId": main, "relationshipType": "CONTAINS", "relatedSpdxElement": file})
     for path, (sha1, digest) in sorted(bundled.items()):
-        file = _ref("File", "compiler", path)
+        file = ref("File", "compiler", path)
         files.append({"SPDXID": file, "fileName": f"./{path}", "checksums": _checksums(sha1, digest)})
         relationships.append({"spdxElementId": tool, "relationshipType": "CONTAINS", "relatedSpdxElement": file})
     for root, entry in sorted(roots.items()):
-        package = _ref("Root", root)
+        package = ref("Root", root)
         packages.append({"SPDXID": package, "name": root, "downloadLocation": entry["origin"] or "NOASSERTION", "filesAnalyzed": True,
                          "packageVerificationCode": {"packageVerificationCodeValue": verification_code(entry["sha1"].values())},
                          "sourceInfo": f"named root {root}" + (f" at {entry['path']}" if entry["path"] else ""),
                          "checksums": [{"algorithm": "SHA256", "checksumValue": _hex(entry["tree"])}]})
         relationships.append({"spdxElementId": main, "relationshipType": "DEPENDS_ON", "relatedSpdxElement": package})
         for path, digest in sorted(entry["files"].items()):
-            file = _ref("File", root, path)
+            file = ref("File", root, path)
             files.append({"SPDXID": file, "fileName": f"./{root}/{path}", "checksums": _checksums(entry["sha1"][path], digest)})
             relationships.append({"spdxElementId": package, "relationshipType": "CONTAINS", "relatedSpdxElement": file})
     return {"spdxVersion": "SPDX-2.3", "dataLicense": "CC0-1.0", "SPDXID": "SPDXRef-DOCUMENT", "name": name,
@@ -191,7 +200,7 @@ def cyclonedx(name, compiler, roots, places, own, bundled):
         if entry["origin"]: component["externalReferences"] = [{"type": "distribution", "url": entry["origin"]}]
         components.append(component)
     return {"bomFormat": "CycloneDX", "specVersion": "1.5", "version": 1,
-            "serialNumber": "urn:uuid:" + str(uuid.UUID(_identity(name, compiler, roots, own)[:32])),
+            "serialNumber": "urn:uuid:" + str(uuid.UUID(_identity(name, compiler, roots, places, own, bundled)[:32])),
             "metadata": {"tools": [{"name": TOOL, "hashes": [{"alg": "SHA-256", "content": _hex(compiler)}]}],
                          "component": {"type": "application", "bom-ref": main, "name": name, "components": [
                              {"type": "file", "bom-ref": f"project:{path}", "name": path,
