@@ -263,7 +263,7 @@ class CrankError(Exception):
         super().__init__(self.messages.get(code) or self.name or f"error code {{code}}")
 
 
-def _slice(element, value, mutable):
+def _slice(element, value, mutable, keepalive=False):
     """The pointer and count of a slice parameter; a mutable one is written in place, so it needs a writable buffer."""
     if isinstance(value, ctypes.Array) and value._type_ is element:
         if len(value) and ctypes.addressof(value) % ctypes.alignment(element):
@@ -276,14 +276,22 @@ def _slice(element, value, mutable):
         if view.nbytes % size: raise ValueError(f"{{view.nbytes}} bytes are not a whole number of {{element.__name__}}")
         count = view.nbytes // size
         if not count: return None, 0
-        if not mutable: return (element * count).from_buffer_copy(view.tobytes()), count
+        if not mutable:
+            array = (element * count).from_buffer_copy(view.tobytes())
+            # The caller can release its view immediately after the call.
+            if keepalive: array._crank_keepalive = view.obj
+            return array, count
         if not view.c_contiguous: raise TypeError("a mut slice needs a C-contiguous buffer")
         array = (element * count).from_buffer(view)
         if ctypes.addressof(array) % ctypes.alignment(element):
             raise ValueError(f"unaligned buffer for {{element.__name__}}")
         return array, count
     values = list(value)
-    return ((element * len(values))(*values) if values else None), len(values)
+    if not values: return None, 0
+    array = (element * len(values))(*values)
+    # Copying a record into an array drops its Python ownership attributes.
+    if keepalive: array._crank_keepalive = values
+    return array, len(values)
 '''
 
 
@@ -431,7 +439,8 @@ def python_binding(surface):
                 element = typed(param.type.elem)
                 argtypes += [f"ctypes.POINTER({element})", "ctypes.c_size_t"]
                 count = fresh(f"{name}_len")
-                prepare.append(f"    {name}, {count} = _slice({element}, {name}, {bool(param.mutable)})")
+                retain = ", keepalive=True" if not param.mutable and contains_pointer(param.type.elem) else ""
+                prepare.append(f"    {name}, {count} = _slice({element}, {name}, {bool(param.mutable)}{retain})")
                 arguments += [name, count]
                 slices.append(f"({name}, {count}, {bool(param.mutable)})")
             else:

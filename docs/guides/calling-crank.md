@@ -40,6 +40,11 @@ where the tool is installed.
     at import, including under `python -O` and `python -OO`. A mismatch raises `ImportError`
     with the actual and expected values.
     A pointer field is a `ctypes.POINTER` of its type and a C function field a `ctypes.CFUNCTYPE`.
+    A returned record containing pointers or callbacks keeps the call's slice storage and
+    pointer-bearing record arguments alive. This also covers a previous result passed through
+    an iterator or a `memoryview` as a read-only record slice. Keep the result alive while using
+    its fields. Copying raw bytes or assigning an address yourself leaves you responsible for
+    keeping the pointee or callback alive.
   - A slice takes `bytes`, a `bytearray`, a `memoryview`, a ctypes array or a sequence of values. A
     `mut` slice is written in place, so it needs a writable, C-contiguous buffer.
     Read-only or strided buffers raise `TypeError`. The start of a nonempty buffer

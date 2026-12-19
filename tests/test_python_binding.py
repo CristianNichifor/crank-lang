@@ -218,28 +218,36 @@ export extern "C" fn checked(nodes: []Node) -> Bad!Box {
 sys.path.insert(0, sys.argv[1])
 import module_ctypes as module
 
-def call(export):
+def call(mode):
     leaf = module.Leaf(2.5)
     callback = lambda n: n + 4
     node = module.Node(value=1, last=ctypes.pointer(leaf))
     node.visit = type(node.visit)(callback)
-    result = export(node) if export is module.bump else export([node])
+    if mode == "direct":
+        result = module.bump(node)
+    elif mode == "list":
+        result = module.checked([node])
+    elif mode == "iterator":
+        result = module.checked(iter([module.bump(node)]))
+    else:
+        with memoryview(module.bump(node)) as view:
+            result = module.checked(view)
     return result, weakref.ref(leaf), weakref.ref(callback)
 
-for export in (module.bump, module.checked):
-    result, leaf, callback = call(export)
+for mode in ("direct", "list", "iterator", "view"):
+    result, leaf, callback = call(mode)
     gc.collect()
     if leaf() is None or callback() is None:
-        raise RuntimeError("expired owner")
-    if export is module.checked and result._crank_keepalive != 57:
+        raise RuntimeError("expired owner in " + mode)
+    if mode != "direct" and result._crank_keepalive != 57:
         raise RuntimeError("record field overwritten")
-    node = result if export is module.bump else result.nodes[0]
+    node = result if mode == "direct" else result.nodes[0]
     print(node.last.contents.weight, node.visit(3))
     del node, result
     gc.collect()
     print(leaf() is None, callback() is None)
 """
-        self.assertEqual(self.call(library, host), ['2.5 7', 'True True'] * 2)
+        self.assertEqual(self.call(library, host), ['2.5 7', 'True True'] * 4)
 
     def test_text_pointers_and_array_fields(self):
         self.assertEqual(self.call(TEXT, TEXT_HOST), ["3 False b'h' b'hi' [1, 2, 3, 4] 32"])
