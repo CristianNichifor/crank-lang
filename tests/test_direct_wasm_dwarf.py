@@ -34,6 +34,22 @@ LIBRARY = '''pub fn twice(x: i32) -> i32 {
 '''
 
 
+MUTABLE = """export extern "C" fn step(x: i32) -> i32 {
+    mut total = x
+    total = int.wrapping_add(total, 1)
+    let saved = total
+    total = int.wrapping_add(total, saved)
+    return total
+}
+
+export extern "C" fn count(x: usize) -> usize {
+    mut current = x
+    current = int.wrapping_add(current, 1)
+    return current
+}
+"""
+
+
 class DirectWasmDwarfTests(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
@@ -166,11 +182,11 @@ class DirectWasmDwarfTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'does not reproduce'):
             append_debug_line(self.binary, source=source)
 
-    def test_source_locations_need_one_unconditional_write_and_matching_carrier(self):
-        # One i32 local, slot 0. Only a top-level single assignment qualifies.
-        def variables(code, ty='i32'):
+    def test_source_locations_need_expected_unconditional_writes_and_matching_carrier(self):
+        # Slot 0 has one initializer, plus one store per source assignment.
+        def variables(code, ty='i32', writes=1):
             body = bytes.fromhex('01 01 7f ' + code + ' 0b')
-            return _slots(body, 0, {}, False, {0: (b'value', ty)})[2]
+            return _slots(body, 0, {}, False, {0: (b'value', ty, writes)})[2]
 
         write = '41 07 21 00'
         self.assertEqual(variables(write), {0: (b'value', (b'i32', 5, 4), (7, 8))})
@@ -179,8 +195,14 @@ class DirectWasmDwarfTests(unittest.TestCase):
         self.assertEqual(variables(write + ' ' + write), {})
         self.assertEqual(variables('41 01 04 40 ' + write + ' 0b'), {})
         self.assertEqual(variables('03 40 ' + write + ' 0b'), {})
+        pair = write + ' ' + write
+        self.assertEqual(variables(pair, writes=2), {0: (b'value', (b'i32', 5, 4), (7, 12))})
+        self.assertEqual(variables(pair, writes=3), {})
+        self.assertEqual(variables(pair + ' ' + write, writes=2), {})
+        self.assertEqual(variables(write + ' 41 01 04 40 ' + write + ' 0b', writes=2), {})
+        self.assertEqual(variables('03 40 ' + write + ' 0b ' + write, writes=2), {})
 
-    def test_mutable_and_nested_bindings_are_not_whole_function_locals(self):
+    def test_unmodified_mutable_is_visible_but_nested_bindings_are_omitted(self):
         source = self.root / 'main.crk'
         source.write_text("""export extern "C" fn pick(x: u64) -> u64 {
     mut changed = x
@@ -189,19 +211,56 @@ class DirectWasmDwarfTests(unittest.TestCase):
 }
 
 export extern "C" fn branch(x: u64) -> u64 {
+    mut conditional = x
     if x > 0 {
         let nested = int.wrapping_add(x, 2)
-        return nested
+        conditional = nested
     }
-    return x
+    return conditional
 }
 """)
         build(checked(source), self.root / 'out', trap_reports=True, line_table=True)
         info = sections(append_debug_line(self.original.read_bytes(), source=source))[-1][1]
         self.assertIn(b'\x08saved\0', info)
         self.assertIn(b'\x07u64\0\x07\x08', info)
-        self.assertNotIn(b'changed', info)
+        self.assertIn(b'\x08changed\0', info)
         self.assertNotIn(b'nested', info)
+        self.assertNotIn(b'conditional', info)
+
+    def test_mutable_slots_and_usize_use_source_types(self):
+        source = self.root / 'main.crk'
+        source.write_text(MUTABLE)
+        build(checked(source), self.root / 'out', trap_reports=True, line_table=True)
+        extended = append_debug_line(self.original.read_bytes(), source=source)
+        info = sections(extended)[-1][1]
+        self.assertIn(b'\x07usize\0\x07\x08', info)
+        for name in (b'total', b'saved', b'current'):
+            self.assertEqual(info.count(b'\x08' + name + b'\0'), 1)
+        self.assertNotIn(b'wasm.local[', info)
+
+    @unittest.skipUnless(DUMP, 'requires llvm-dwarfdump')
+    def test_mutable_location_spans_updates_starting_after_first_tee(self):
+        source = self.root / 'main.crk'
+        source.write_text(MUTABLE)
+        build(checked(source), self.root / 'out', trap_reports=True, line_table=True)
+        binary = self.original.read_bytes()
+        self.probe.write_bytes(append_debug_line(binary, source=source))
+        subprocess.run([DUMP, '--verify', self.probe], capture_output=True, check=True, timeout=20)
+        info = subprocess.run([DUMP, '--debug-info', self.probe], capture_output=True,
+                              text=True, check=True, timeout=20).stdout
+        code, = [bytes(payload) for kind, payload in sections(binary) if kind == 10]
+        step = info.split('DW_TAG_subprogram')[1]
+        low = int(re.search(r'DW_AT_low_pc\s+\((0x[0-9a-f]+)\)', step)[1], 16)
+        high = int(re.search(r'DW_AT_high_pc\s+\((0x[0-9a-f]+)\)', step)[1], 16)
+        total = step.split('DW_TAG_variable')[1]
+        self.assertIn('"total"', total)
+        self.assertIn('"i32"', total)
+        # Each read of total directly follows a write. Optimization folds
+        # those pairs into three tees. All three target the same source slot.
+        self.assertEqual(code.count(b'\x22\x01', low, high), 3)
+        start = code.index(b'\x22\x01', low, high) + 2
+        locations = re.findall(r'\[(0x[0-9a-f]+), (0x[0-9a-f]+)\): DW_OP_WASM_location 0x0 (0x[0-9a-f]+)', total)
+        self.assertEqual([tuple(int(v, 16) for v in loc) for loc in locations], [(start, high, 1)])
 
     @unittest.skipUnless(DUMP, 'requires llvm-dwarfdump')
     def test_llvm_reads_immutable_let_locations_after_inlining_and_tee(self):

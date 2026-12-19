@@ -14,23 +14,26 @@ variables show current storage, including zero initialization and slot reuse.
 Integer slots display unsigned bits because Wasm integer types lack signedness.
 
 Pass --source PATH.crk to recompile a matching scalar debug module and show
-immutable 32/64-bit numeric bindings in straight-line function bodies.
+32/64-bit numeric bindings in straight-line function bodies. A mutable local
+becomes visible after initialization and tracks updates in its dedicated
+slot only if all expected stores survive as unconditional writes.
 The explicitly provided source supplies the local names and signedness.
 The rebuild must match byte for byte. Source-only changes such as renaming
-an immutable binding can leave the binary unchanged, so use the same revision.
+a binding can leave the binary unchanged, so use the same revision.
 Memory-backed modules and functions with nested statements omit source locals.
 """
 import argparse
 from bisect import bisect_right
+from collections import Counter
 from pathlib import Path
 import struct
 
-from crank_lang.backends.direct_wasm.wasm_binary import sleb, uleb
+from crank_lang.backends.direct_wasm.wasm_binary import VALTYPE, sleb, uleb
 from crank_lang.backends.direct_wasm.wasm_code import (
     BLOCK, END, IF, LOCAL_GET, LOCAL_SET, LOCAL_TEE, LOOP, Unsupported, decode,
 )
 from crank_lang.backends.shared.resource_profile import _Reader
-from crank_lang.integer_types import FIXED_WIDTH_INTEGERS, INTEGER_TYPES
+from crank_lang.integer_types import INTEGER_TYPES
 
 
 def _name_map(reader, names, kind):
@@ -69,9 +72,8 @@ _SLOT_TYPES = {
 
 # Source types whose values occupy the entire Wasm slot.
 _SOURCE_TYPES = {
-    name: (0x7f if INTEGER_TYPES[name].bits == 32 else 0x7e,
-           0x05 if INTEGER_TYPES[name].signed else 0x07)
-    for name in FIXED_WIDTH_INTEGERS if INTEGER_TYPES[name].bits in (32, 64)
+    name: (VALTYPE[row.wasm_value][0], 0x05 if row.signed else 0x07)
+    for name, row in INTEGER_TYPES.items() if row.bits in (32, 64)
 }
 _SOURCE_TYPES.update({'f32': (0x7d, 0x04), 'f64': (0x7c, 0x04)})
 
@@ -98,8 +100,13 @@ def _source_bindings(source, binary):
     bindings = {}
     for name in kept:
         fn = backend.ir.functions[name]
-        if any(n.kind not in ('bind', 'return') for n in fn.children):
+        if any(n.kind not in ('bind', 'assign', 'return') for n in fn.children):
             continue
+        targets = [n.children[0] for n in fn.children if n.kind == 'assign']
+        if any(n.kind != 'name' or 'binding' not in n.attrs for n in targets):
+            continue
+        # Count assignments by source binding identity, never just spelling.
+        updates = Counter(n.attrs['binding'] for n in targets)
         # Run the same scalar statement allocator before inlining. The
         # inliner and later rewrites append locals after the caller's slots.
         emitter = FunctionEmitter(backend, fn)
@@ -109,10 +116,13 @@ def _source_bindings(source, binary):
                 break
             emitter.statement(node)
             emitter.learn_range(node)
+            if node.kind != 'bind':
+                continue
             ty = node.attrs['resolved'].name
-            if (ty in _SOURCE_TYPES and not node.attrs.get('mutable')
+            if (ty in _SOURCE_TYPES and 'binding' in node.attrs
                     and node.value == node.token.text and node.value != '_'):
-                found[emitter.env[node.value]] = (node.value.encode(), ty)
+                count = updates[node.attrs['binding']] if node.attrs.get('mutable') else 0
+                found[emitter.env[node.value]] = (node.value.encode(), ty, 1 + count)
         if found:
             bindings[name.encode()] = found
     return bindings
@@ -147,12 +157,12 @@ def _slots(body, arity, names, wasm_locals, bindings):
                 if ty in _SLOT_TYPES:
                     machine[index] = ty
             if opcode in (LOCAL_SET, LOCAL_TEE) and index in bindings:
-                # A unique, top-level write dominates every later instruction.
-                # Conditional writes or reused slots are not source locations.
-                if blocks or index in writes or not arity <= index < total:
-                    writes[index] = None
-                else:
-                    writes[index] = pc + len(raw)
+                # The initializer must dominate later instructions. Reject the
+                # entire location if any write is conditional or inside a loop.
+                low, count = writes.get(index, (pc + len(raw), 0))
+                if blocks or not arity <= index < total:
+                    low = None
+                writes[index] = low, count + 1
             if opcode in (BLOCK, IF, LOOP):
                 outer = blocks[-1] if blocks else None
                 blocks.append(pc if opcode == LOOP and outer is None else outer)
@@ -165,10 +175,13 @@ def _slots(body, arity, names, wasm_locals, bindings):
     except Unsupported:
         return {}, {}, {}
     variables = {}
-    for index, low in writes.items():
-        name, ty = bindings[index]
+    for index, (low, count) in writes.items():
+        name, ty, expected = bindings[index]
+        # Missing or additional writes could indicate a rewrite or slot reuse.
+        if low is None or count != expected:
+            continue
         carrier, encoding = _SOURCE_TYPES[ty]
-        if low is not None and low < pc and types[bisect_right(bounds, index)] == carrier:
+        if low < pc and types[bisect_right(bounds, index)] == carrier:
             source_type = (ty.encode(), encoding, _SLOT_TYPES[carrier][2])
             variables[index] = (name, source_type, (low, pc))
     # Relative to the body start. None denotes a whole-body location.
@@ -427,7 +440,7 @@ if __name__ == '__main__':
     parser.add_argument('module', type=Path)
     parser.add_argument('output', type=Path)
     parser.add_argument('--wasm-locals', action='store_true', help='include artificial Wasm slot variables')
-    parser.add_argument('--source', type=Path, help='verify a Crank entry file and map scalar lets')
+    parser.add_argument('--source', type=Path, help='verify a Crank entry file and map scalar locals')
     args = parser.parse_args()
     if args.output.resolve() in (args.module.resolve(), args.source and args.source.resolve()):
         parser.error('choose a separate output path')
