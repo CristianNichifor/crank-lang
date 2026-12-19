@@ -220,6 +220,39 @@ or `CFn` in any field, E304); what two tasks hold by `ref` at once must be
 from the fields; you never write `impl` for them (E238). After
 `import "base:task"` they are bounds: `where T: task.Givable`.
 
+## Borrowed trait views
+
+A shared trait view can live in an explicitly typed local through its
+last use. An exclusive view lasts for one synchronous call. Use qualified
+method calls and pass a named record. See [borrowed dispatch](borrowed-dispatch.md).
+
+```crk test
+trait Value { fn get(self: ref Self) -> i32 }
+type Meter { reading: i32 }
+impl Value for Meter { fn get(self: ref Self) -> i32 { return self.reading } }
+
+test "finish the shared loan before writing" {
+    mut meter = Meter { reading: 4 }
+    let item: ref dyn Value = dyn(Value, ref meter)
+    assert_equal(Value.get(item), 4)
+    meter.reading += 1
+    assert_equal(meter.reading, 5)
+}
+```
+
+## Communication and I/O
+
+For messages, [`sync.channel_of`](sync.md) accepts integers and booleans.
+A full send or empty receive fails immediately. Either task may run first.
+Use [`base:atomic` with Wasm workers](wasm-workers.md#shared-counters-and-claims)
+for a fixed shared counter in the compute-only runner.
+
+For file I/O, `--threads` alone keeps reads on the caller. Hosted native
+Linux and macOS builds can request [guarded pairs](../design/threads-and-task-io.md#t3a-guarded-read-pairs)
+or [single-read deadlines](../design/threads-and-task-io.md#file-read-deadlines).
+Writes stay sequential. For TCP, [the launcher](../../tools/connected_stream/README.md)
+must grant a connection. The `network` permission by itself cannot supply one.
+
 ## Tests and traps
 
 ```crk test

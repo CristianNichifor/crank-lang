@@ -1,7 +1,7 @@
 # Wrapping arithmetic on integer vectors
 
 Import `core:simd_int` alongside `base:simd`. Both arguments must have the
-same [integer vector shape](../../SPEC.md#explicit-simd-experimental-first-slice).
+same [integer vector shape](../../SPEC.md#explicit-simd).
 The result has that shape too. Each lane wraps independently modulo
 2 raised to the lane width. Signed lanes interpret the low bits as a
 two's complement value.

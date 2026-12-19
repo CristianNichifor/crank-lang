@@ -1,57 +1,66 @@
 # Crank
 
-Crank is an experimental programming language with explicit ownership, inferred
-borrowing, deterministic cleanup, and native and WebAssembly compilation.
+Crank is an experimental systems language. You choose where storage comes
+from, lend data without copying it and handle recoverable failures with typed
+errors. The compiler checks loans and runs cleanup at last use. Native code
+builds through Clang. WebAssembly builds directly or through Clang. A Python
+interpreter runs the same checked program.
 
-**Status: an actively developed MVP, not a stable language release.** Syntax,
-APIs, artifact formats, and supported targets may change. The compiler is a
-Python bootstrap implementation; it is not self-hosted.
-Development snapshots are identified by their Git commit; specification milestone
-labels are not product versions. See the [versioning policy](docs/guides/versioning.md).
+[Try it](#try-it) · [Language specification](SPEC.md) · [Examples](examples/) · [Applications](applications/) · [Documentation](docs/README.md)
 
-The command is `crank` (`./crank` from the repository root) and sources end in
-`.crk`. Some historical documents still use the earlier name **Unified**.
+## A borrowed interface
 
-## What works
+A caller can lend different record types to one function without allocating
+a wrapper. The receiver stays with its owner.
 
-- Four execution paths: interpreter, native C/Clang, Direct Wasm, and Clang Wasm.
-- Modules, generic types and functions, tagged enums, explicit ownership,
-  deterministic last-use cleanup, scoped mutable aliases, borrowed lookup results,
-  and read-only views over owning collections.
-- Text, List, Map, Set and generational Pool libraries; hosted and fixed-region
-  arenas, checked allocation-domain lifetimes, and native allocator providers.
-- Native C imports for supported scalars and borrowed byte slices, lexical
-  `unsafe` call sites, and content-pinned foreign objects/static archives.
-- Persistent compiler sessions with checked function reuse, immutable snapshots,
-  eligible emitted-C body reuse, and native object reuse. This is selective reuse,
-  not a fully incremental frontend: source checking and global analyses still
-  run. Inspectable compilation and artifact-only emission have distinct costs;
-  neither currently provides sub-second large builds.
-- Informational function-effect reports, a bounded multi-module dependency-graph
-  application, and a bounded ASCII lexer/parser written in Crank as initial
-  self-hosting steps.
+```crk test
+trait Price { fn cents(self: ref Self) -> i32 }
 
-## Validation and current limits
+type Ticket { amount: i32 }
+impl Price for Ticket {
+    fn cents(self: ref Self) -> i32 { return self.amount }
+}
 
-GitHub Actions runs correctness checks on Linux x64 and ARM64, including unit
-and conformance shards, native sanitizers, Direct/Clang Wasm differential checks,
-and standalone Wasmtime checks. Both architectures passed for the merged
-[session-lifetime and aggregate-parity change](https://github.com/CristianNichifor/crank-lang/pull/40).
-See [CI](docs/guides/ci.md) for the matrix and recorded toolchain versions; a passing
-commit does not establish support for every platform or runtime.
+fn pair(item: ref dyn Price) -> i32 { return 2 * Price.cents(item) }
 
-Benchmarks cover parsing, borrowing and compiler iteration workloads. Reports
-separate process startup from guest execution where applicable and identify
-workloads, source revisions, toolchains and measurement limits. Warm compiler
-reuse is useful, but cold session compilation and cache memory remain active
-performance work. Results are workload-specific, not a claim of universal
-performance or complete memory safety.
+test "borrow a ticket for one call" {
+    mut ticket = Ticket { amount: 125 }
+    assert_equal(pair(dyn(Price, ref ticket)), 250)
+    ticket.amount += 25
+    assert_equal(pair(dyn(Price, ref ticket)), 300)
+}
+```
 
-The Python compiler remains authoritative. The self-hosting experiments are
-bounded subsets, not a replacement compiler. General raw-pointer/callback C
-interop, automatic header ingestion, concurrency, explicit SIMD, and broader
-hardware/freestanding support remain roadmap work. Runtime traps do not unwind
-owners or defers; recoverable error propagation does run cleanup.
+Save this as `ticket.crk` and run `./crank test ticket.crk --backend all`.
+[Borrowed dispatch](docs/reference/borrowed-dispatch.md) explains the
+receiver restrictions. [Ownership and cleanup](docs/reference/operational-contract.md)
+covers moves and loans. A recoverable error runs cleanup. A trap terminates
+execution without unwinding owners or defers.
+
+## Which checkout has what?
+
+This is a development snapshot. The [versioning policy](docs/guides/versioning.md)
+uses Git commits to identify builds. Syntax, APIs and artifact formats can
+change. The Python compiler remains authoritative.
+
+| Snapshot | Available at that point |
+| --- | --- |
+| `dev` at [#256](https://github.com/CristianNichifor/crank-lang/pull/256) (`a25ef89f`) | Shared trait parameters, structured tasks, guarded native file reads, integer and floating-point SIMD, WASI stream filters and a TCP host for standard streams |
+| [#257](https://github.com/CristianNichifor/crank-lang/pull/257) · nightly integration | Exclusive trait parameters and scoped shared trait locals, typed integer and boolean channels, up to eight Wasm workers with shared atomics, additional native SIMD operations, Direct Wasm debugger locals, single-read deadlines and a preconnected `core:net` stream |
+
+See the [production readiness matrix](docs/status/production-readiness.md)
+for backend coverage, opt-in features and remaining limits.
+
+## Choose a feature
+
+| Goal | Start here | Boundary |
+| --- | --- | --- |
+| Share data between tasks | [Typed channel](docs/reference/sync.md) · [Task example](tests/pass/sync-channel-typed.crk) | Fixed capacity, one sender and one receiver. Operations can return `Full` or `Empty` immediately. |
+| Read two files concurrently | [Guarded reads](docs/design/threads-and-task-io.md#t3a-guarded-read-pairs) | Opt in with `--parallel-file-reads --threads 2` on hosted Linux or macOS with stable files. Writes stay sequential. |
+| Limit a wait for input | [File read deadlines](docs/design/threads-and-task-io.md#file-read-deadlines) | `--file-read-deadlines` applies to eligible single reads on hosted Linux or macOS. It cannot interrupt an in-flight syscall. |
+| Work with C | [Imports, headers and callbacks](docs/reference/c-interop.md) · [Calling Crank](docs/guides/calling-crank.md) | Foreign code is trusted. Pointer operations and C calls require lexical `unsafe`. |
+| Build a kernel | [Freestanding profiles](docs/reference/freestanding.md) | Native relocatable objects or host-independent Wasm, subject to the profile checks. |
+| Control allocation | [Arenas](docs/reference/arenas.md) · [Native providers](docs/reference/native-provider-runtime.md) | The allocator is explicit. Each owner must fit within its storage lifetime. |
 
 ## Try it
 
@@ -81,7 +90,13 @@ For example, build the integer checksum workload with
 
 For compute-only programs with parallel task groups, the experimental
 [`crank run-wasm-workers`](docs/reference/wasm-workers.md) command runs
-Clang Wasm with a single Node worker.
+Clang Wasm with one to eight Node workers. Try a shared atomic counter
+and a single-winner claim. The JSON result should show `"result":0` and
+`"submissions":8`.
+
+```sh
+./crank run-wasm-workers tools/checks/wasm_thread_probe/spawn_atomic.crk --workers 3
+```
 
 For a streaming byte transform, [`crank run-wasi-filter`](docs/guides/wasi-held-streams.md)
 builds and runs a WASI 0.2 filter with explicit stdin and stdout grants.
@@ -105,6 +120,18 @@ passed by POSIX descriptor or Windows socket sharing. Crank programs
 read and write through `core:io` on all four backends. Run
 `./crank-stream --help` for options.
 
+For a separate application stream on the interpreter or hosted native
+backend, use [`--network`](tools/connected_stream/README.md) with
+[`core:net`](tests/fixtures/stream-net.crk). The host supplies one connected
+stream. A `network` permission alone never opens a socket.
+
+## Validation
+
+[CI](docs/guides/ci.md) describes the Linux, macOS and Windows jobs and
+their toolchain requirements. [Benchmark reports](docs/guides/bench-measurement.md)
+compare specific workloads. Target support varies by feature, and a passing
+workload does not establish general performance or safety.
+
 ## Repository map
 
 | Path | Contents |
@@ -124,7 +151,7 @@ read and write through `core:io` on all four backends. Run
 
 - [Index of all documents](docs/README.md)
 - [Language specification](SPEC.md)
-- [Implementation roadmap and evidence](docs/history/foundation-execution.md)
+- [Implementation roadmap](ROADMAP.md) and [readiness checks](docs/status/production-readiness.md)
 - [Ownership and cleanup contract](docs/reference/operational-contract.md)
 - [Native C imports and borrowed byte slices](docs/reference/c-interop.md)
 - [Native allocator providers](docs/reference/native-provider-runtime.md)
