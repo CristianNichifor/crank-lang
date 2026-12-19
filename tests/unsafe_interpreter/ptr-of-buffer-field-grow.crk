@@ -1,0 +1,37 @@
+// expect: 7 9 7 R032
+import "base:ptr"
+import "base:mem"
+
+type Item { value: i32 }
+type Row { items: [2]Item }
+
+fn borrow(x: ref i32) -> Ptr(i32) {
+    unsafe { return ptr.of(ref x) }
+}
+
+fn last(rows: []Row) -> Ptr(i32) {
+    return borrow(ref rows[0].items[1].value)
+}
+
+fn main() -> mem.Error!void {
+    mut heap = system_allocator()
+    mut rows = try buffer.reserve(Row, mut heap, 1)
+    mut other = try buffer.reserve(Row, mut heap, 1)
+    let row = Row { items: [2]Item { Item { value: 4 }, Item { value: 7 } } }
+    try buffer.push(mut rows, row)
+    try buffer.push(mut other, row)
+    let p = last(view(rows))
+    let q = last(view(other))
+    try buffer.grow(mut rows, 1)
+    unsafe { print(ptr.read(p)) }
+    try buffer.grow(mut rows, 4)
+    rows[0].items[1].value = 9
+    let fresh = last(view(rows))
+    unsafe {
+        print(ptr.read(fresh))
+        print(ptr.read(q))
+        print(ptr.read(p))
+    }
+    assert_equal(rows[0].items[1].value, 9)
+    assert_equal(other[0].items[1].value, 7)
+}

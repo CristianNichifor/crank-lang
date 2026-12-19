@@ -1,0 +1,25 @@
+// expect: 4 R035
+import "base:ptr"
+import "base:mem"
+
+type Row { values: [2]i32 }
+
+fn access(rows: mut []Row, other: Ptr(i32), held: Ptr(i32)) {
+    unsafe {
+        print(ptr.read(other))
+        print(ptr.read(held))
+    }
+    assert_equal(rows[0].values[1], 8)
+}
+
+fn main() -> mem.Error!void {
+    mut heap = system_allocator()
+    mut rows = try buffer.reserve(Row, mut heap, 2)
+    try buffer.push(mut rows, Row { values: [2]i32 { 3, 4 } })
+    try buffer.push(mut rows, Row { values: [2]i32 { 7, 8 } })
+    unsafe {
+        let other = ptr.of(ref rows[0].values[1])
+        let held = ptr.of(ref rows[1].values[1])
+        access(mut rows[1..2], other, held)
+    }
+}

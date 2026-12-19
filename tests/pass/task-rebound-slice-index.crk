@@ -1,0 +1,28 @@
+fn inspect(x: ref i32) -> i32 { return x }
+
+fn apply(xs: mut []i32) -> task.Error!void {
+    try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
+        let a = try spawn tasks, inspect(xs[1])
+        xs[0] = 7
+        xs = xs[1..]
+        assert_equal(try task.join(move a), 2)
+        xs[0] = 9
+        let b = try spawn tasks, inspect(xs[1])
+        xs[0] = 11
+        assert_equal(try task.join(move b), 3)
+    }
+}
+
+fn check_indices() -> task.Error!void {
+    mut xs = [3]i32 { 1, 2, 3 }
+    try apply(mut xs[0..3])
+    assert_equal(xs[0], 7)
+    assert_equal(xs[1], 11)
+    assert_equal(xs[2], 3)
+}
+
+fn main() -> task.Error!void { try check_indices() }
+
+test "constant indexes are disjoint until the descriptor shifts" {
+    try check_indices()
+}

@@ -1,0 +1,22 @@
+// expect: 5 R032
+import "base:ptr"
+import "base:mem"
+
+fn first(xs: []i32) -> Ptr(i32) {
+    unsafe { return ptr.of(ref xs[0]) }
+}
+
+fn escape() -> mem.Error!Ptr(i32) {
+    mut heap = system_allocator()
+    mut values = try buffer.reserve(i32, mut heap, 1)
+    try buffer.push(mut values, 5)
+    let p = first(view(values))
+    unsafe { print(ptr.read(p)) }
+    assert_equal(values[0], 5)
+    return p
+}
+
+fn main() -> mem.Error!void {
+    let expired = try escape()
+    unsafe { print(ptr.read(expired)) }
+}
