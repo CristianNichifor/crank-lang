@@ -8,7 +8,7 @@ import "core:option"
 pub error Error {
     include io.Error,
     Truncated = "stream ended inside a frame",
-    EmptyScratch = "skipping a nonempty frame needs scratch space",
+    EmptyScratch = "processing a nonempty frame needs scratch space",
     TooLarge = "frame exceeds the size limit",
 }
 
@@ -43,6 +43,15 @@ fn read_size(input: ref host.Stream) -> Error!option.Option(usize) {
     return option.Option(usize).Some(length(prefix) as usize)
 }
 
+// Both skip and forward stop at the current frame boundary.
+fn read_chunk(input: ref host.Stream, scratch: mut []u8, left: usize) -> Error!usize {
+    mut chunk = scratch.len
+    if chunk > left { chunk = left }
+    let used = try io.read(input, mut scratch[0..chunk])
+    if used == 0 { fail Error.Truncated }
+    return used
+}
+
 /// Consume one message in bounded chunks and return its payload length.
 /// TooLarge and EmptyScratch consume only the header. Clean EOF gives None.
 pub fn skip(input: ref host.Stream, scratch: mut []u8, limit: u32) -> Error!option.Option(usize) {
@@ -54,10 +63,7 @@ pub fn skip(input: ref host.Stream, scratch: mut []u8, limit: u32) -> Error!opti
             if n != 0 and scratch.len == 0 { fail Error.EmptyScratch }
             mut left = n
             while left != 0 {
-                mut chunk = scratch.len
-                if chunk > left { chunk = left }
-                let used = try io.read(input, mut scratch[0..chunk])
-                if used == 0 { fail Error.Truncated }
+                let used = try read_chunk(input, mut scratch, left)
                 left -= used
             }
             return option.Option(usize).Some(n)
@@ -87,4 +93,30 @@ pub fn write(output: ref host.Stream, payload: []u8) -> Error!void {
     let prefix = header(payload.len as u32)
     try io.write_stream(output, prefix)
     if payload.len != 0 { try io.write_stream(output, payload) }
+}
+
+/// Forward one complete wire frame using only scratch space. Check output
+/// rights before consuming input. None means clean EOF. TooLarge and
+/// EmptyScratch consume just the header and emit nothing. After the header
+/// is sent, a failed read or write can leave a partial frame on the output.
+/// Discard that connection instead of retrying.
+pub fn forward(input: ref host.Stream, output: ref host.Stream, scratch: mut []u8, limit: u32) -> Error!option.Option(usize) {
+    let handle = host.stream_handle(output)
+    if !host.can_write(output) or (handle != 1 and handle != 2) { fail Error.NoOutputRight }
+    match try read_size(input) {
+        option.Option.None { return option.Option(usize).None }
+        option.Option.Some(n) {
+            if n > limit as usize { fail Error.TooLarge }
+            if n != 0 and scratch.len == 0 { fail Error.EmptyScratch }
+            let prefix = header(n as u32)
+            try io.write_stream(output, prefix)
+            mut left = n
+            while left != 0 {
+                let used = try read_chunk(input, mut scratch, left)
+                try io.write_stream(output, scratch[0..used])
+                left -= used
+            }
+            return option.Option(usize).Some(n)
+        }
+    }
 }
