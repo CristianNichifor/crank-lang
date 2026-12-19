@@ -44,7 +44,7 @@ PROGRAM_ACTIONS = {"check", "test", "run"}
 
 
 def evaluate(source, action="run", name="playground.crk", steps=200_000, compiled=None, input_reader=None,
-             memory_limit=None, test_filter=None, program_args=(), coverage=False):
+             memory_limit=None, test_filter=None, program_args=(), coverage=False, *, live_stdio=False):
     # The interpreter is only needed to run code; builds skip its import.
     from crank_lang.interpreter.runtime import Interpreter, Result
     start = time.perf_counter()
@@ -63,20 +63,34 @@ def evaluate(source, action="run", name="playground.crk", steps=200_000, compile
     output = []
     chunks = []
     output_bytes = 0
+    def publish(data):
+        # A peer can wait for this message before it supplies more input.
+        # Keep JSON and embedded evaluations buffered, and never replay a
+        # prefix already sent to a live stream.
+        if not live_stdio:
+            chunks.append(data)
+            return
+        view = memoryview(data)
+        while view:
+            written = sys.stdout.buffer.write(view)
+            if not written: raise OSError("output write failed")
+            view = view[written:]
+        sys.stdout.buffer.flush()
+
     def emit(line):
         nonlocal output_bytes
         encoded=(line+"\n").encode("utf-8")
         output_bytes += len(encoded)
         if output_bytes > 65536:
             raise Fault("R001", "Output limit exceeded (64 KiB)", ast.token)
-        output.append(line)
-        chunks.append(encoded)
+        if not live_stdio: output.append(line)
+        publish(encoded)
     def emit_bytes(data):
         nonlocal output_bytes
         output_bytes += len(data)
         if output_bytes > 65536: raise Fault("R001","Output limit exceeded (64 KiB)",ast.token)
-        text=data.decode("utf-8",errors="replace")
-        output.append(text); chunks.append(data)
+        if not live_stdio: output.append(data.decode("utf-8", errors="replace"))
+        publish(data)
     result = {"ok": not diagnostics, "output": output, "diagnostics": [d.render(source, name) for d in diagnostics],
               "issues": [{"code": d.code, "message": d.message, "line": d.token.line, "column": d.token.col, "start": d.token.start, "end": d.token.end, "hint": d.hint} for d in diagnostics],
               "warnings": render_warnings(checker, source, name),
@@ -112,6 +126,10 @@ def evaluate(source, action="run", name="playground.crk", steps=200_000, compile
             else:
                 vm = None if action == "check" and checker.native_only else Interpreter(typed, emit, steps, input_reader, emit_bytes, native_evidence, memory_limit=memory_limit)
             if action == "run":
+                if live_stdio:
+                    # read1 returns available bytes. read_all still needs
+                    # the ordinary buffered reader to consume through EOF.
+                    vm.stream_reader = getattr(sys.stdin.buffer, "read1", input_reader)
                 vm.program_args = [os.fsencode(argument) for argument in program_args]
                 value = vm.run()
                 if isinstance(value, Result):
@@ -839,7 +857,7 @@ def run_command(folders):
             return also_doc_examples(args, 1 if failed or status else 0)
         result = evaluate(source, args.command, args.file, args.steps, (ast,checker,diagnostics), sys.stdin.buffer.read,
                           memory_limit=getattr(args, "memory_limit", None), test_filter=getattr(args, "filter", None), program_args=program_args,
-                          coverage=getattr(args, "coverage", False))
+                          coverage=getattr(args, "coverage", False), live_stdio=args.command == "run" and not args.json)
         if args.command == "check" and result["ok"] and target is None and checker.target_files:
             result = check_other_targets(args, source, checker, result)
         if cached is not None and any(cached[key] != result[key] for key in ("ok", "output", "diagnostics", "warnings")):

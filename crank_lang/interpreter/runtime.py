@@ -314,6 +314,7 @@ class Interpreter:
         self.layouts = BackendLayouts(checker.records)
         self.output = output
         self.input_reader = input_reader
+        self.stream_reader = None
         self.byte_writer = byte_writer
         import os as host_os
         # Host data for os.args / os.env; embedders may replace both before run().
@@ -1563,8 +1564,9 @@ class Interpreter:
             return 0
         if name == "host_stdin_read":
             into = self.expr(args[0].children[0])
-            if self.input_reader is None: return -1
-            try: raw = self.input_reader(min(len(into), 1 << 30)) if len(into) else b""
+            reader = self.stream_reader or self.input_reader
+            if reader is None: return -1
+            try: raw = reader(min(len(into), 1 << 30)) if len(into) else b""
             except OSError: return -1
             for index, byte in enumerate(raw): into[index] = byte
             return len(raw)

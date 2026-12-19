@@ -1,0 +1,59 @@
+module core.framing
+
+import "core:host"
+import "core:io"
+import "core:option"
+
+// Each message starts with a four-byte unsigned big-endian payload length.
+pub error Error {
+    include io.Error,
+    Truncated = "stream ended inside a frame",
+    TooLarge = "frame exceeds the size limit",
+}
+
+pub fn header(size: u32) -> [4]u8 {
+    return [4]u8 {
+        (size >> 24) as u8,
+        ((size >> 16) & 255) as u8,
+        ((size >> 8) & 255) as u8,
+        (size & 255) as u8,
+    }
+}
+
+pub fn length(bytes: [4]u8) -> u32 {
+    return (bytes[0] as u32) * 16777216 + (bytes[1] as u32) * 65536 + (bytes[2] as u32) * 256 + bytes[3] as u32
+}
+
+fn fill(input: ref host.Stream, into: mut []u8) -> io.Error!usize {
+    mut at: usize = 0
+    while at < into.len {
+        let n = try io.read(input, mut into[at..])
+        if n == 0 { break }
+        at += n
+    }
+    return at
+}
+
+/// Read one message without reading ahead. None is clean EOF between
+/// messages. Some(0) is an empty message. TooLarge consumes just the
+/// header. Truncated can leave a partial payload in the caller's storage.
+pub fn read(input: ref host.Stream, into: mut []u8) -> Error!option.Option(usize) {
+    mut prefix = [4]u8 { repeat 0 }
+    let got = try fill(input, mut prefix)
+    if got == 0 { return option.Option(usize).None }
+    if got != 4 { fail Error.Truncated }
+    let size = length(prefix) as usize
+    if size > into.len { fail Error.TooLarge }
+    let used = try fill(input, mut into[0..size])
+    if used != size { fail Error.Truncated }
+    return option.Option(usize).Some(used)
+}
+
+/// Send the header before the payload. On output failure a prefix may
+/// already have reached the peer. Do not retry on the same connection.
+pub fn write(output: ref host.Stream, payload: []u8) -> Error!void {
+    if payload.len as u64 > 4294967295 { fail Error.TooLarge }
+    let prefix = header(payload.len as u32)
+    try io.write_stream(output, prefix)
+    if payload.len != 0 { try io.write_stream(output, payload) }
+}

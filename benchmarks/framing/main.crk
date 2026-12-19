@@ -1,0 +1,20 @@
+import "core:framing"
+
+export extern "C" fn verify(rounds: u64) -> u64 {
+    mut sum: u64 = 0
+    for i in 0 as u32..rounds as u32 {
+        let wire = framing.header(i)
+        sum += framing.length(wire) as u64
+        sum += wire[3] as u64
+    }
+    return sum
+}
+
+fn main() { print(verify(256)) }
+
+test "network order and unsigned boundary lengths" {
+    assert(framing.header(16909060) == [4]u8 {1, 2, 3, 4})
+    assert_equal(framing.length([4]u8 { repeat 255 }), 4294967295 as u32)
+    assert_equal(framing.length(framing.header(2147483648)), 2147483648 as u32)
+    assert_equal(verify(256), 65280)
+}
