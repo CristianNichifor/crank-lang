@@ -32,6 +32,8 @@ def cases():
               for chars in itertools.product(b'ab', repeat=length)]
     inputs.extend((b'a\n', b'\na', b'\n', b'\x00', b'\xff', b'\x00\xff',
                    b'$\\', b']--]', b'c9', b'?', b'@', b'\x7f', b'\x80', b'\xbf', b'\xc0'))
+    for raw in (b'a|b', b'^a|b$', b'^a$|^b$', b'a*|b+c?', b'a|b|ab', b'[|]|a', b'a\\|b|c'):
+        yield raw, re.compile(raw.replace(b'$', b'\\Z')), inputs
     for body, start, end in patterns:
         raw = (b'^' if start else b'') + body + (b'$' if end else b'')
         # Python's $ can also match before a final LF; Crank always requires

@@ -173,3 +173,43 @@ test "decode scalar escapes atomically" {
     decode_failure("false", json.Error.InvalidSyntax)
     assert_equal(live_allocations(), 0)
 }
+
+fn bad_signed(data: []u8, expected: json.Error) {
+    let number = json.read_i64(data) catch |why| {
+        assert(why == expected)
+        return
+    }
+    assert(false)
+}
+
+test "JSON numeric extraction preserves grammar and exact integer limits" {
+    assert_equal(try json.read_i64(" \t-9223372036854775808\n"), int.min_value(i64))
+    assert_equal(try json.read_i64("9223372036854775807"), int.max_value(i64))
+    assert_equal(try json.read_u64("18446744073709551615"), int.max_value(u64))
+    assert_equal(try json.read_u64("-0"), 0)
+    assert_equal(try json.read_f64("1.125e2"), 112.5)
+    bad_signed("9223372036854775808", json.Error.OutOfRange)
+    bad_signed("-9223372036854775809", json.Error.OutOfRange)
+    for data in [9]str { "+1", "01", "1.0", "1e2", "1 2", "null", "true", "\"42\"", "[1]" } {
+        bad_signed(view(data), json.Error.InvalidSyntax)
+    }
+    assert_equal(json.read_u64("-1") catch 7, 7)
+    assert_equal(json.read_u64("18446744073709551616") catch 7, 7)
+    assert_equal(json.read_f64("1e9999") catch 7.0, 7.0)
+    assert_equal(json.read_f64("nan") catch 7.0, 7.0)
+}
+
+test "JSON integer serialization is atomic and round trips" {
+    mut out = [21]u8 { repeat 33 }
+    let signed = try json.write_i64(int.min_value(i64), mut out)
+    assert_equal(signed, 20)
+    assert_equal(try json.read_i64(view(out)[0..signed]), int.min_value(i64))
+    let unsigned = try json.write_u64(int.max_value(u64), mut out)
+    assert_equal(unsigned, 20)
+    assert_equal(try json.read_u64(view(out)[0..unsigned]), int.max_value(u64))
+    assert_equal(out[20], 33)
+    mut short = [2]u8 { repeat 33 }
+    assert_equal(json.write_i64(-10, mut short) catch 0, 0)
+    assert_equal(json.write_u64(100, mut short) catch 0, 0)
+    assert(view(short) == "!!")
+}
