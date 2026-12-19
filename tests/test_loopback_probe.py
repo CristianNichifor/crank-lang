@@ -34,7 +34,7 @@ class LoopbackProbeTests(unittest.TestCase):
 
     def test_ungranted_assignment_and_failed_connect_close_socket(self):
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as bound:
-            with patch.object(socket, 'socket', return_value=bound), patch.object(socket.socket, 'listen') as listen:
+            with patch.object(socket, 'socket', return_value=bound), patch.object(type(bound), 'listen') as listen:
                 with self.assertRaises(PermissionError), probe._bound(
                         _NetworkPolicy(local=[endpoint(0)]), endpoint(0), socket.SOCK_STREAM):
                     self.fail('assigned port was not granted')
@@ -42,10 +42,11 @@ class LoopbackProbeTests(unittest.TestCase):
             self.assertEqual(bound.fileno(), -1)
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as client:
             with (patch.object(socket, 'socket', return_value=client),
-                  patch.object(socket.socket, 'connect', side_effect=ConnectionRefusedError())):
+                  patch.object(type(client), 'connect', side_effect=ConnectionRefusedError()) as connect):
                 with self.assertRaises(ConnectionRefusedError), probe._connect(
                         _NetworkPolicy(outbound=[endpoint(80)]), endpoint(80)):
                     self.fail('unexpected connection')
+            connect.assert_called_once_with(('127.0.0.1', 80))
             self.assertEqual(client.fileno(), -1)
 
     def test_tcp_peer_check_transfer_eof_and_cleanup(self):
