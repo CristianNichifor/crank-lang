@@ -14,11 +14,12 @@ FIXTURE = Path(__file__).parent / "fixtures/profiles/base-views.crk"
 
 
 class SharedExports(unittest.TestCase):
-    def test_require_defined_only_adds_the_existing_unix_flag_on_unix(self):
-        for target in ELF, MACHO:
-            for required in False, True:
-                self.assertEqual(_shared_link_options(target, None, {}, require_defined=required),
-                                 ["-Wl,--no-undefined"] if required else [])
+    def test_shared_library_options_follow_the_object_format(self):
+        for required in False, True:
+            self.assertEqual(_shared_link_options(ELF, None, {}, require_defined=required),
+                             ["-Wl,--no-undefined"] if required else [])
+            self.assertEqual(_shared_link_options(MACHO, None, {}, require_defined=required),
+                             ["-Wl,-install_name,@rpath/module.so"] + (["-Wl,-undefined,error"] if required else []))
 
     def test_hosted_export_helpers_match_the_build(self):
         with tempfile.TemporaryDirectory() as folder:

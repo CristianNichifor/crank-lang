@@ -28,6 +28,10 @@ where the tool is installed.
   its `.crk` line in a comment; `module.h` holds no line numbers, so it changes only when the interface does.
   An older standard is refused with `#error`. If an export or record has the name of the library, the
   namespace gets a trailing underscore.
+- On macOS, a shared build gives `module.so` the install name `@rpath/module.so`.
+  When linking a client, add a run path to the folder where you ship the library.
+  For example, use `-Wl,-rpath,@loader_path` if the executable and library share a folder.
+  Loading `module.so` by its path with `ctypes` needs no run path.
 - **`module_ctypes.py` is the same interface for Python**, written beside `module.so` by a native build
   of a library with exports; `--emit c` does not write it, since it has no library to load. It needs only
   the standard library: put its folder on `sys.path` and `import module_ctypes`.

@@ -4204,8 +4204,15 @@ def _record_native_facts(emitter, output, command, links, hardening, native_arti
 
 
 def _shared_link_options(native, emitter, manifest, *, require_defined):
-    """COFF DLLs need explicit exports. Keep those names in the link cache key."""
-    from crank_lang.backends.c.native_build import COFF
+    """Keep target-specific shared library options in the link cache key."""
+    from crank_lang.backends.c.native_build import COFF, MACHO
+    if native == MACHO:
+        # ld64 otherwise records the temporary output path in LC_ID_DYLIB.
+        # Clients need a stable name after the build publishes module.so.
+        options = ["-Wl,-install_name,@rpath/module.so"]
+        if require_defined:
+            options.append("-Wl,-undefined,error")
+        return options
     if native != COFF:
         return ["-Wl,--no-undefined"] if require_defined else []
     # lld-link already rejects unresolved symbols. Publish just module.so,
