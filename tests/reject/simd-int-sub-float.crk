@@ -1,0 +1,8 @@
+// expect: E380
+import "base:simd"
+import "core:simd_int"
+
+fn main() {
+    let a = simd.splat(f32, 4, 1.0)
+    let result = simd_int.wrapping_sub(a, a)
+}
