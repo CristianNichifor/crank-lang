@@ -1,0 +1,123 @@
+"""Private Direct Wasm DWARF line-table probe against compiled Crank."""
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import tempfile
+import unittest
+
+from crank_lang.backends.direct_wasm.direct_wasm import build
+from tools.checks.conformance import checked
+from tools.checks.direct_wasm_dwarf import append_debug_line
+from tools.profiling.wasm_instruction_profile import Reader, sections
+
+DUMP = shutil.which('llvm-dwarfdump-22') or shutil.which('llvm-dwarfdump')
+SOURCE = '''import mathlib.{twice}
+
+export extern "C" fn add(x: i32) -> i32 {
+    let n = int.wrapping_add(x, 1)
+    let a = twice(n)
+    return int.wrapping_add(a, 1)
+}
+
+export extern "C" fn sub(x: i32) -> i32 {
+    let b = twice(x)
+    return int.wrapping_sub(b, 1)
+}
+'''
+LIBRARY = '''pub fn twice(x: i32) -> i32 {
+    return int.wrapping_add(x, x)
+}
+'''
+
+
+class DirectWasmDwarfTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name).resolve()
+        source = self.root / 'main.crk'
+        source.write_text(SOURCE, encoding='utf-8')
+        (self.root / 'mathlib.crk').write_text(LIBRARY, encoding='utf-8')
+        build(checked(source), self.root / 'out', trap_reports=True, line_table=True)
+        self.original = self.root / 'out/module.wasm'
+        self.binary = self.original.read_bytes()
+        self.probe = self.root / 'lines.wasm'
+        self.probe.write_bytes(append_debug_line(self.binary))
+
+    def test_only_one_section_is_appended(self):
+        extended = self.probe.read_bytes()
+        self.assertTrue(extended.startswith(self.binary))
+        before, after = sections(self.binary), sections(extended)
+        self.assertEqual(after[:-1], before)
+        self.assertEqual(after[-1][0], 0)
+        self.assertEqual(Reader(after[-1][1]).name(), '.debug_line')
+        with self.assertRaisesRegex(ValueError, 'already has'):
+            append_debug_line(extended)
+        build(checked(self.root / 'main.crk'), self.root / 'release')
+        with self.assertRaisesRegex(ValueError, 'line-table'):
+            append_debug_line((self.root / 'release/module.wasm').read_bytes())
+
+    @unittest.skipUnless(shutil.which('node'), 'requires Node')
+    def test_engine_results_are_unchanged(self):
+        script = """
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+for (const path of process.argv.slice(1)) {
+    const {instance} = await WebAssembly.instantiate(readFileSync(path));
+    for (const x of [0, -4, 17, -2147483648, 2147483647]) {
+        assert.equal(instance.exports.add(x), (2*x+3)|0);
+        assert.equal(instance.exports.sub(x), (2*x-1)|0);
+    }
+}
+"""
+        subprocess.run(['node', '--input-type=module', '-e', script, self.original, self.probe],
+                       check=True, timeout=20)
+
+    @unittest.skipUnless(DUMP, 'requires llvm-dwarfdump')
+    def test_llvm_reads_the_original_statement_rows_and_function_ends(self):
+        subprocess.run([DUMP, '--verify', self.probe], capture_output=True, check=True, timeout=20)
+        dump = subprocess.run([DUMP, '--debug-line', self.probe], capture_output=True,
+                              text=True, check=True, timeout=20).stdout
+        rows, ends = [], []
+        for address, line, file, flags in re.findall(
+                r'^0x([0-9a-f]+)\s+(\d+)\s+0\s+(\d+)(.*)$', dump, re.M):
+            if 'end_sequence' in flags:
+                ends.append(int(address, 16))
+            else:
+                rows.append((int(address, 16), int(file), int(line)))
+
+        # Independently decode the module offsets and the lengths of its
+        # bodies. A compiler helper without lines must have no sequence.
+        module = Reader(self.binary, 8)
+        while module.position < module.end:
+            kind, length = module.byte(), module.leb()
+            start = module.position
+            payload = Reader(module.take(length))
+            if kind == 10:
+                base, reader = start, payload
+            elif kind == 0 and payload.name() == 'crank.lines':
+                lines = payload
+        boundaries = {}
+        for _ in range(reader.leb()):
+            size = reader.leb()
+            start = reader.position
+            reader.take(size)
+            boundaries[start] = reader.position
+        files = [lines.name() for _ in range(lines.leb())]
+        names = re.findall(r'^\s*name: "([^"]+)"', dump, re.M)
+        self.assertEqual([Path(name).name for name in names], [Path(name).name for name in files])
+        expected, expected_ends = [], set()
+        offset = 0
+        for _ in range(lines.leb()):
+            offset += lines.leb()
+            file, line = lines.leb(), lines.leb()
+            if file:
+                expected.append((offset - base, file, line))
+                expected_ends.add(end)
+            else:
+                end = boundaries[offset - base]
+        self.assertEqual(rows, expected)
+        self.assertEqual(ends, sorted(expected_ends))
+        self.assertEqual({Path(files[f - 1]).name for _, f, _ in rows}, {'main.crk', 'mathlib.crk'})
+        self.assertGreaterEqual(len(ends), 2)
