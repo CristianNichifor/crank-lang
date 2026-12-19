@@ -210,7 +210,7 @@ class NativeFreestandingTests(unittest.TestCase):
             self.assertEqual(f(x), expected, (name, x))
 
     def test_guarded_slice_native(self):
-        from test_kernel_k0_integers import GUARDED_SLICE, SLICE_CASES
+        from test_kernel_k0_integers import COMBINE_CASES, GUARDED_SLICE, SLICE_CASES
         with tempfile.TemporaryDirectory() as directory:
             output = Path(directory)
             path = output / "guarded.crk"
@@ -223,12 +223,18 @@ class NativeFreestandingTests(unittest.TestCase):
             library = output / "module.so"
             subprocess.run(["clang", "-shared", str(output / "module.o"), "-o", str(library)], check=True)
             lib = ctypes.CDLL(str(library))
-            data = (ctypes.c_uint8 * 4)(11, 12, 13, 14)
+            data = (ctypes.c_uint8 * 5)(11, 12, 13, 14, 15)
             for name, length, x, expected in SLICE_CASES:
                 f = getattr(lib, name)
                 f.argtypes = [ctypes.POINTER(ctypes.c_uint8), ctypes.c_size_t, ctypes.c_int32]
                 f.restype = ctypes.c_uint8
                 self.assertEqual(f(data, length, x), expected, (name, length, x))
+            keys = (ctypes.c_uint8 * 5)(0, 1, 0, 1, 0)
+            table = (ctypes.c_uint8 * 6)(99, 8, 99, 15, 99, 99)
+            lib.combine.argtypes = [ctypes.POINTER(ctypes.c_uint8), ctypes.c_size_t] * 3
+            lib.combine.restype = ctypes.c_uint8
+            for a, b, c, expected in COMBINE_CASES:
+                self.assertEqual(lib.combine(data, a, keys, b, table, c), expected, (a, b, c))
 
     def test_range_loop_step_is_proven_on_every_no_trap_target(self):
         expected = [4, 1, 1, 1, 0, 1, 1, 0]
