@@ -4721,7 +4721,8 @@ def _build_native(emitter, source, manifest, compiler, output, target, optimize,
     driver_options = [] if link_options else native.link_options()
     link_options = [*link_options, *cache_options]
     # After the objects that need them, in command-line order.
-    library_options = [f"-l{item['name']}" for item in libraries]
+    library_options = [item["path"] if native == MACHO and item["name"] == "c" else f"-l{item['name']}"
+                       for item in libraries]
     if getattr(emitter, "uses_random", False):
         library_options += native.random_library()
     if native_artifact != "exe":

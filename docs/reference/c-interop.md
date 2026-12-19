@@ -230,7 +230,10 @@ extern "C" fn strlen(text: Ptr(c.Char)) -> usize;                    // string.h
 
 Functions of libc need `--link-library c`, so that no import goes unannounced.
 `module.native.json` lists each library under `link_libraries` with its path and
-SHA-256. The library is not copied: the program loads the system's own file.
+SHA-256. On macOS, `--link-library c` links the active SDK's
+`usr/lib/libSystem.tbd` and records the digest of that stub. Set `SDKROOT`
+to an absolute SDK path or let Crank query `xcrun`. At runtime the program
+loads the system library.
 Worked examples, with `qsort`: `tests/test_c_types.py`.
 
 ## Native objects and build evidence

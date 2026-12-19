@@ -621,6 +621,20 @@ def foreign_object_inputs(paths):
     return inputs
 
 
+def macos_sdk():
+    """Find the active macOS SDK, respecting an explicit Clang sysroot."""
+    root = os.environ.get("SDKROOT")
+    if not root or root == "/":
+        query = run(["xcrun", "--sdk", "macosx", "--show-sdk-path"], capture_output=True,
+                    text=True, timeout=60)
+        if query.returncode:
+            raise ValueError(f"cannot locate macOS SDK: {query.stderr.strip()}")
+        root = query.stdout.strip()
+    if not Path(root).is_absolute():
+        raise ValueError(f"expected an absolute macOS SDK path, got {root!r}")
+    return Path(root)
+
+
 def link_library_inputs(names, compiler):
     """The system library behind each --link-library NAME, as the linker driver finds it.
 
@@ -632,11 +646,18 @@ def link_library_inputs(names, compiler):
     for name in names:
         if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_+.-]*", name):
             raise ValueError(f"--link-library takes a name such as z, as in -lz: {name!r}")
-        for file in (f"lib{name}.so", f"lib{name}.a"):
-            found = Path(run([compiler, f"-print-file-name={file}"], check=True, capture_output=True,
-                             text=True, timeout=60).stdout.strip())
-            if found.is_absolute(): break
-        else: raise ValueError(f"--link-library {name}: the linker finds no lib{name}.so or lib{name}.a")
+        if host_target() == MACHO and name == "c":
+            # libc is part of libSystem. Record the SDK link stub and give
+            # that exact path to Clang rather than searching for a libc.so.
+            found = macos_sdk() / "usr/lib/libSystem.tbd"
+            if not found.is_file():
+                raise ValueError(f"--link-library c: missing macOS SDK stub {found}")
+        else:
+            for file in (f"lib{name}.so", f"lib{name}.a"):
+                found = Path(run([compiler, f"-print-file-name={file}"], check=True, capture_output=True,
+                                 text=True, timeout=60).stdout.strip())
+                if found.is_absolute(): break
+            else: raise ValueError(f"--link-library {name}: the linker finds no lib{name}.so or lib{name}.a")
         resolved = found.resolve(strict=True)
         inputs.append({"name": name, "path": str(found), "resolved_path": str(resolved),
                        "sha256": digest_file(resolved)})

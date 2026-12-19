@@ -215,7 +215,7 @@ PLATFORM_GAPS = {
         "tests/test_wasi_files.py": WINDOWS_POSIX,
     },
     "darwin": {
-        # foreign objects need a Linux ELF target: 61 tests
+        # foreign objects need a Linux ELF target: 62 tests
         "tests/test_c_bool_fields.py::CBoolFieldTests::test_bools_behind_a_c_pointer": "foreign objects need a Linux ELF target",
         "tests/test_c_buffer_interop.py::CBufferInteropTests::test_checksum_write_order_zero_length_and_owner_cleanup": "foreign objects need a Linux ELF target",
         "tests/test_c_export_errors.py::BorderTests::test_calling_back_during_a_foreign_call_traps": "foreign objects need a Linux ELF target",
@@ -238,6 +238,7 @@ PLATFORM_GAPS = {
         "tests/test_c_interop.py::NativeSliceFromTest::test_slice_from_views_c_memory_with_bounds": "foreign objects need a Linux ELF target",
         "tests/test_c_interop.py::NativeSliceTest::test_record_and_scalar_slices_cross_as_pointer_and_count": "foreign objects need a Linux ELF target",
         "tests/test_c_interop.py::NativeWriteTest::test_callback_writes_through_a_c_pointer_with_i64_arguments": "foreign objects need a Linux ELF target",
+        "tests/test_c_types.py::CTypesTests::test_adding_native_code_needs_extern": "foreign objects need a Linux ELF target",
         "tests/test_c_types.py::CTypesTests::test_char_pointers_cross_in_every_place": "foreign objects need a Linux ELF target",
         "tests/test_c_types.py::CTypesTests::test_edge_values_cross_in_both_directions": "foreign objects need a Linux ELF target",
         "tests/test_native_c_interop.py::NativeScalarCTests::test_all_scalar_abis_and_void_return_in_exe_and_shared": "foreign objects need a Linux ELF target",
@@ -308,13 +309,6 @@ PLATFORM_GAPS = {
         "tests/test_reproducible_builds.py::ReproducibleBuilds::test_one_unit": "native executables differ between two builds on macOS (ld64 output, not yet traced)",
         "tests/test_reproducible_builds.py::ReproducibleBuilds::test_units_without_reports": "native executables differ between two builds on macOS (ld64 output, not yet traced)",
         "tests/test_scalability_benchmark.py::ScalabilityBenchmarkTests::test_same_path_rebuild_matches_every_verified_executable": "native executables differ between two builds on macOS (ld64 output, not yet traced)",
-        # --link-library c looks for libc.so or libc.a; macOS has libSystem: 6 tests
-        "tests/test_c_types.py::CTypesTests::test_a_byte_pointer_is_not_a_char_pointer": "--link-library c looks for libc.so or libc.a; macOS has libSystem",
-        "tests/test_c_types.py::CTypesTests::test_adding_native_code_needs_extern": "--link-library c looks for libc.so or libc.a; macOS has libSystem",
-        "tests/test_c_types.py::CTypesTests::test_libc_functions_match_their_headers": "--link-library c looks for libc.so or libc.a; macOS has libSystem",
-        "tests/test_extern_pointer_address.py::ExternPointerAddressTests::test_native_build_with_pointer_extern_functions_reads_the_address": "--link-library c looks for libc.so or libc.a; macOS has libSystem",
-        "tests/test_extern_pointer_address.py::ExternPointerAddressTests::test_native_build_with_scalar_extern_functions_reads_the_address": "--link-library c looks for libc.so or libc.a; macOS has libSystem",
-        "tests/test_threaded_hosts.py::PlainPrograms::test_a_program_without_exports_keeps_the_plain_runtime": "--link-library c looks for libc.so or libc.a; macOS has libSystem",
         # clang -shared -nostdlib cannot link a Mach-O shared object: 3 tests
         "tests/test_kernel_k0.py::NativeFreestandingTests::test_no_trap_object_has_no_libc_symbol_and_no_trap": "clang -shared -nostdlib cannot link a Mach-O shared object",
         "tests/test_kernel_k0.py::NativeFreestandingTests::test_range_loop_step_is_proven_on_every_no_trap_target": "clang -shared -nostdlib cannot link a Mach-O shared object",
