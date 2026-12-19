@@ -33,7 +33,7 @@ from crank_lang.backends.shared.resource_profile import (MEMORY_ARTIFACT, PROFIL
 from crank_lang.backends.direct_wasm import wasm_numeric
 from crank_lang.backends.direct_wasm.wasm_frame import forward_frame_cells, merge_frames, promote_frame_cells
 from crank_lang.backends.direct_wasm.wasm_code import (drop_masked_range_checks, flatten_or, fold_offsets, forward_loads, mask_tests,
-                       reuse_checked_byte_loads, tee_pairs, thread_width_chains)
+                       remove_local_copies, reuse_checked_byte_loads, tee_pairs, thread_width_chains)
 from crank_lang.backends.direct_wasm import wasm_inline
 from crank_lang.backends.c.native_freestanding import (NO_TRAP_ARTIFACT, literal_count, masked_count, proven_floor_divisor,
                                                        no_trap_wasm_evidence, proven_no_trap_operator, proven_operator)
@@ -716,6 +716,10 @@ class DirectWasmBackend:
         for index, function in emitted.items():
             code, cells = _rewritten(function.code, len(function.params) + len(function.locals),
                                      self.module.function_arity)
+            # Debuggers can read source locals even when guest code never does.
+            # Keep line-table builds compatible with the standalone DWARF probe.
+            if not (self.trap_reports or self.line_table or self.dwarf_slots is not None):
+                code = remove_local_copies(code)
             locals_ = tuple(function.locals) + cells
             if self.line_ids:
                 code, lines = self.source_lines(code)

@@ -4,6 +4,7 @@ decode() covers the core instructions the Direct emitter and Clang produce.
 Anything else (SIMD, GC, exceptions) raises Unsupported, so a caller that
 rewrites code can leave the function unchanged instead of guessing.
 """
+from collections import Counter
 
 
 class Unsupported(ValueError):
@@ -190,6 +191,76 @@ def tee_pairs(code):
         out += raw
         index += 1
     return bytes(out)
+
+
+_LOCAL_WRITES = (LOCAL_SET, LOCAL_TEE)
+_COPY_BOUNDARIES = (BLOCK, LOOP, IF, ELSE, END, BR, BR_IF, BR_TABLE, RETURN, UNREACHABLE)
+
+
+def remove_local_copies(code):
+    """Replace straight-line reads of a copy with reads of its unchanged source.
+
+    Count all reads of the destination first, including across branches and
+    before the assignment. Remove a copy only when every read in the function
+    was covered by this particular assignment before any write to the source
+    or destination. Every control-flow boundary discards the proof. A plain
+    trap guard has no taken path that can reach its end, so its fallthrough
+    may retain the copy. A call cannot write the caller's Wasm locals, even
+    if it writes a Crank local stored in memory.
+    """
+    try:
+        instructions = decode(code)
+    except Unsupported:
+        return code
+    reads = Counter(local for op, local, _ in instructions if op == LOCAL_GET)
+    writes = {}
+    copies = {}
+    replacements = {}
+    index, count = 0, len(instructions)
+    while index < count:
+        op, local, raw = instructions[index]
+        if op == IF and raw == b'\x04\x40' and index + 2 < count and (
+                instructions[index + 1][0] == UNREACHABLE and instructions[index + 2][0] == END):
+            index += 3
+            continue
+        if op in _COPY_BOUNDARIES:
+            copies.clear()
+        elif op == LOCAL_GET:
+            following = instructions[index + 1] if index + 1 < count else None
+            if following is not None and following[0] in _LOCAL_WRITES:
+                destination = following[1]
+                if destination != local:
+                    writes[destination] = index + 1
+                    copies.pop(destination, None)
+                    if reads[destination]:
+                        copies[destination] = (local, writes.get(local), index, [])
+                    else:
+                        replacements[index + 1] = b''
+                        if following[0] == LOCAL_SET:
+                            replacements[index] = b''
+                    # Keep copy sources fixed. Substituting into a second copy
+                    # would need to extend the first source's live range.
+                    index += 2
+                    continue
+            copy = copies.get(local)
+            if copy is not None:
+                source, version, start, uses = copy
+                if writes.get(source) == version:
+                    uses.append(index)
+                    if len(uses) == reads[local]:
+                        replacements[start + 1] = b''
+                        if instructions[start + 1][0] == LOCAL_SET:
+                            replacements[start] = b''
+                        replacement = instructions[start][2]
+                        for use in uses:
+                            replacements[use] = replacement
+        elif op in _LOCAL_WRITES:
+            writes[local] = index
+            copies.pop(local, None)
+        index += 1
+    if not replacements:
+        return code
+    return b''.join(replacements.get(at, raw) for at, (_, _, raw) in enumerate(instructions))
 
 
 _I32_CONST, _I32_ADD = 0x41, 0x6a

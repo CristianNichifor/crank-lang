@@ -15,7 +15,7 @@ from crank_lang.frontend.frontend import Fault
 from crank_lang.ir.ir import lower
 from crank_lang.interpreter.runtime import Cell, Interpreter
 import test_direct_wasm as scalar
-from crank_lang.backends.direct_wasm.wasm_binary import OP
+from crank_lang.backends.direct_wasm.wasm_binary import OP, const, local_get
 from crank_lang.backends.direct_wasm.wasm_code import decode, LOCAL_SET, LOCAL_TEE
 
 PRELUDE = '''
@@ -296,7 +296,11 @@ class StackOperandShapeTests(unittest.TestCase):
             self.assertEqual(self.writes(instructions), [], name)
         locals_, instructions = bodies['step']
         self.assertEqual(locals_, ('i32',))
-        self.assertEqual(self.writes(instructions), [2, 2, 2])
+        # The first update reads a directly and places fold's arguments on
+        # the stack. The only writes are the two updates of x.
+        prefix = b''.join(raw for _, _, raw in instructions[:3])
+        self.assertEqual(prefix, local_get(0) + const(1, 'i64') + const(2, 'i64'))
+        self.assertEqual(self.writes(instructions), [2, 2])
 
     def test_aggregate_calls_and_fields_use_no_temporaries(self):
         bodies = self.bodies(PRELUDE + '''
