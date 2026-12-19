@@ -128,7 +128,7 @@ ordered completion report from the peer.
 
 The supported subset has `main(host: Host) -> i32`, a reachable
 `task.parallel(host)` and one or more group sites. Each site must have
-two adjacent spawns eligible for the compiler's pool. Groups may repeat
+at least two adjacent spawns eligible for the compiler's pool. Groups may repeat
 and alternate on one worker and shared memory. Each group must join before
 the next submission, so a spawned job cannot start another group, even
 through helper functions. Use direct,
@@ -136,7 +136,7 @@ nonrecursive functions on integers, booleans, fixed arrays and slices.
 The runner checks the lowered call graph and task report. It rejects
 host effects beyond thread selection, foreign code, user exports,
 unsupported instructions and types, and programs whose generated C
-does not contain one submission and two task thunks per site. Clang must
+does not match the reported group widths and task count. Clang must
 report static stack use totaling at most 16 KiB per build. The host checks
 that static storage and the caller stack fit below the join word.
 
@@ -183,13 +183,13 @@ threaded Crank scheduler and a shared allocator remain open.
 spawns. The runner compiles the same hosted C output twice. The scalar build
 keeps the usual Wasm runtime. In the threaded build, the probe includes
 [spawn_group.h](spawn_group.h) after the runtime to select the compiler's
-existing task frames and provide a private two-task implementation of
+existing task frames and provide a private two-thread implementation of
 `uni_task_group`. The compiler emits the capture, task thunks and join code.
-The probe checks for both thunks in generated C and indirect dispatch in
+The probe checks for one thunk per spawn in generated C and indirect dispatch in
 the threaded Wasm disassembly.
 
-The caller runs the first task. An atomic word at offset 65,536 publishes
-the second task's address in the low 16 bits and its generation in the
+The caller runs all but the last task in source order. An atomic word at
+offset 65,536 publishes the last task's address in the low 16 bits and its generation in the
 high 16 bits. The compiler-generated frame lies in the caller's first
 memory page. The peer must claim the exact address and generation before
 reading the frame. It publishes completion after its final frame access.
@@ -203,9 +203,17 @@ worker, and one interleaves worker execution with 11 refusals. The host
 queues earlier tickets ahead of valid requests for reused addresses,
 checks the order of every reply and drains the worker before teardown.
 
-The bridge permits one outstanding group with two tasks. After the 65,535th
-ticket completes, the join word stays at its terminal value. Both tasks in
-every subsequent pair run on the caller in source order, including across
+[spawn_three.crk](spawn_three.crk) joins four groups of three tasks on
+disjoint slices and checks the final values and guard elements. The host
+can cancel an unclaimed ticket by atomically replacing it with a cancelled
+state. Cancellation traps the owner and retires the memory. It cannot
+interrupt a running thunk. A Node test accepts the first group, cancels
+the second and delivers its ticket late. Neither that ticket nor a duplicate
+can claim the cancelled frame.
+
+The bridge permits one outstanding group. After the 65,535th ticket
+completes, the join word stays at its terminal value. Every later group
+runs on the caller in source order, including across
 later calls with the same memory. This holds whether the worker accepted
 the final ticket or the caller reclaimed it after refusal. A pending or
 claimed ticket cannot enable fallback. A failed join traps and the host
@@ -216,6 +224,7 @@ Production Wasm builds remain sequential.
 
 ```sh
 ./crank test tools/checks/wasm_thread_probe/spawn_pair.crk --backend all
+./crank test tools/checks/wasm_thread_probe/spawn_three.crk --backend all
 ```
 
 ## Node peer stacks and shutdown
