@@ -39,6 +39,8 @@ _SQRT_COST = 20
 # and the arena slot table are process-wide state, so they are absent.
 TASK_SAFE_INTRINSICS = having("task_safe")
 _ALLOCATING_INTRINSICS = having("task_allocates")
+# Match the full type. task.Cancel and task.Executor also have integer representations.
+_SCALAR_ELEMENTS = frozenset(Ty(name) for name in NUMBERS) | {BOOL}
 _PROBED = frozenset(NUMBERS - {"f32", "f64"} | {"bool"})  # a failure is the only way two catch fallbacks differ
 
 
@@ -78,6 +80,13 @@ def end_batch(node, pending, uses_of, conflict):
         node.attrs["task_wait"] = [handle for handle, _ in pending]
         pending = []
     return [*pending, (node.value, uses)] if node.attrs.get("task_parallel") else pending
+
+
+def _scalar_array(ty):
+    """Fixed arrays of primitive values need no owner transfer or backing loan."""
+    if ty.name != "array": return False
+    while ty.name == "array": ty = ty.elem
+    return ty in _SCALAR_ELEMENTS
 
 
 def _moved_name(argument):
@@ -863,15 +872,17 @@ class _Rewriter:
     def why_on_caller(self, callee, call):
         """Why this spawn may not run on a pool worker, or None when a worker gives the result of the sequential executor.
 
-        An argument is copied into the task frame: a scalar, a read-only view or ref, an owned
-        value given as `move name` (the frame becomes its only owner), the address of a mut
-        argument or capture (semantics/task_loans.py gives it to one task), or a ref fn argument.
+        An argument is copied into the task frame: a scalar or fixed array of scalars,
+        a read-only view or ref, an owned value given as `move name` (the frame becomes
+        its only owner), the address of a mut argument or capture (semantics/task_loans.py
+        gives it to one task), or a ref fn argument.
         Every such task runs, also after another one failed, so what it writes is the same on
         every schedule. A result of any type moves out of the frame when the batch is waited for.
         What the task does is decided on the lowered program (semantics/drop_calls.py)."""
         for param, argument in zip(callee.attrs["params"], call.children[1:]):
-            if param.attrs["mutable"]: continue
-            if not is_ref_fn_param(param) and _owned(param.attrs["type"]) and not param.attrs.get("readonly") and not _moved_name(argument):
+            if param.attrs["mutable"] or param.attrs.get("readonly") or is_ref_fn_param(param): continue
+            ty = param.attrs["type"]
+            if _owned(ty) and not _scalar_array(ty) and not _moved_name(argument):
                 return f"{param.value} is given a new value, not move of a local"
         return None
 

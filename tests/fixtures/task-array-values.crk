@@ -1,0 +1,34 @@
+error Error { include task.Error }
+
+fn sum(values: [3]i64) -> i64 {
+    mut total: i64 = 0
+    for value in values { total += value }
+    return total
+}
+
+fn show(values: [3]i64, original: mut [3]i64) -> i64 {
+    original[0] = 100
+    let result = sum(values)
+    print("inline", result)
+    return result
+}
+
+fn run(executor: task.Executor) -> Error!i64 {
+    mut values = [3]i64 { 1, 2, 3 }
+    mut result: i64 = 0
+    try task_scope tasks = task.scope(executor, task.Policy.join_all) {
+        let first = try spawn tasks, sum(values)
+        let second = try spawn tasks, sum([3]i64 { 4, 5, 6 })
+        let third = try spawn tasks, show([3]i64 { 7, 8, 9 }, mut values)
+        result = try task.join(move first) + try task.join(move second) + try task.join(move third)
+    }
+    return result
+}
+
+fn main(host: Host) {
+    print(run(task.parallel(host)) catch -1)
+}
+
+test "fixed array tasks preserve by-value arguments" {
+    assert_equal(try run(task.sequential()), 45)
+}

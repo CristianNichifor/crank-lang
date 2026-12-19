@@ -1,4 +1,5 @@
 """Slice C1 of docs/design/concurrency-design.md on the four backends."""
+import json
 from pathlib import Path
 import re
 import shutil
@@ -211,6 +212,61 @@ class TaskScopeTest(unittest.TestCase):
                 for executor in set(executors): self.assertRegex(text, rf"uni_u8 {executor} = u_\w+;")
                 self.assertEqual(run(native / "program").stdout.splitlines(),
                                  [line for line in uni("run", fixture).stdout.splitlines() if "interpreter steps" not in line])
+
+    def test_only_primitive_arrays_get_the_scalar_argument_rule(self):
+        from crank_lang.frontend.frontend import BOOL, TASK_CANCEL, TASK_EXECUTOR, Ty
+        from crank_lang.frontend.task_forms import _scalar_array
+
+        for elem in (BOOL, Ty("f64"), Ty("i64"), Ty("array", Ty("u8"), 4)):
+            self.assertTrue(_scalar_array(Ty("array", elem, 2)))
+        for elem in (TASK_CANCEL, TASK_EXECUTOR, Ty("slice", Ty("u8")), Ty("buffer", Ty("i64")), Ty("Item")):
+            self.assertFalse(_scalar_array(Ty("array", elem, 2)))
+
+    def test_fixed_array_tasks_copy_before_inline_effects(self):
+        fixture = ROOT / "tests" / "fixtures" / "task-array-values.crk"
+        tasks = json.loads(uni("effects", fixture).stdout)["tasks"]
+        self.assertEqual([(t["task"], t["runs"]) for t in tasks],
+                         [("first", "pool"), ("second", "pool"), ("third", "caller")])
+        self.assertIn("print", tasks[2]["because"])
+        # The third spawn changes the original array before the batch runs.
+        # The first frame holds the old elements, even in a threaded build.
+        with tempfile.TemporaryDirectory() as folder:
+            for name, options in (("pool", ()), ("limited", ("--memory-limit", "1MiB"))):
+                native = build(fixture, Path(folder) / name, "--target", "native", "--threads", "2", *options)
+                # UNI_MEMORY_LIMIT disables the pool at preprocessing time.
+                if shutil.which("nm"):
+                    symbols = run("nm", native / "program").stdout.splitlines()
+                    self.assertEqual(any(line.endswith((" uni_pool", " _uni_pool")) for line in symbols), name == "pool")
+                self.assertEqual(run(native / "program").stdout.splitlines(), ["inline 24", "45"])
+
+    def test_array_arguments_can_reach_a_worker(self):
+        # The caller runs the first task. Only a worker can release it.
+        source = """import "base:atomic"
+error Error { include task.Error }
+fn ready(flag: ref atomic.AtomicCell(i64), work: [2]i64) -> i64 {
+    if work[0] == 0 {
+        while atomic.load(i64, flag, atomic.MemoryOrder.relaxed) == 0 {}
+    } else {
+        atomic.store(i64, flag, 1, atomic.MemoryOrder.relaxed)
+    }
+    return work[1]
+}
+fn main(host: Host) -> Error!void {
+    let flag = atomic.cell(i64, 0)
+    try task_scope tasks = task.scope(task.parallel(host), task.Policy.join_all) {
+        let first = try spawn tasks, ready(flag, [2]i64 { 0, 17 })
+        let second = try spawn tasks, ready(flag, [2]i64 { 1, 25 })
+        print(try task.join(move first) + try task.join(move second))
+    }
+}
+"""
+        with tempfile.TemporaryDirectory() as folder:
+            fixture = Path(folder) / "array-worker.crk"
+            fixture.write_text(source)
+            native = build(fixture, Path(folder) / "threaded", "--target", "native", "--threads", "2")
+            done = subprocess.run([str(native / "program")], capture_output=True, text=True, timeout=15)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertEqual(done.stdout.splitlines(), ["42"])
 
     def test_small_callee_runs_inline_and_a_loop_goes_to_the_pool(self):
         source = """error Error { include task.Error }
