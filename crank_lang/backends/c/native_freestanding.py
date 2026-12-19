@@ -73,6 +73,11 @@ def proven_no_trap_operator(node, type_name):
     return False
 
 
+def masked_count(args, bits):
+    """The count still needs evaluation. Only the range check is redundant."""
+    return len(args) == 2 and _masked_below(args[1], bits)
+
+
 def literal_count(args, bits):
     """The count of a base:int shift or rotate when a literal proves it below the width.
 

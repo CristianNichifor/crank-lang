@@ -30,7 +30,13 @@ def operations(bits, signed, high, values):
         yield f"rotl{n}", f"int.rotate_left(x, {n})", left
         yield f"rotr{n}", f"int.rotate_right(x, {n})", right
     # The count and divisor depend on a runtime input, including MIN and -1.
-    yield "masked_shr", f"x >> (x & {bits - 1})", [x >> (x & (bits - 1)) for x in values]
+    counts = [x & (bits - 1) for x in values]
+    yield "masked_shr", f"x >> (x & {bits - 1})", [x >> n for x, n in zip(values, counts)]
+    yield "masked_shl", f"int.wrapping_shift_left(x, x & {bits - 1})", [x << n for x, n in zip(values, counts)]
+    yield "masked_rotl", f"int.rotate_left(x, {bits - 1} & x)", [
+        (x << n) | ((x & mask) >> (bits - n)) for x, n in zip(values, counts)]
+    yield "masked_rotr", f"int.rotate_right(x, x & {bits - 1})", [
+        ((x & mask) >> n) | (x << (bits - n)) for x, n in zip(values, counts)]
     divisor = f"({high} & x)" if signed else "x"
     divisors = [(x & high) | 1 for x in values]
     quotients = [(-1 if x < 0 else 1) * (abs(x) // d) for x, d in zip(values, divisors)]
@@ -119,6 +125,8 @@ class KernelIntegerTests(unittest.TestCase):
                     width = ctypes.sizeof(ctype) * 8
                     edges = (f"x >> {width}", f"x << {width}", f"x >> (y & {width})",
                              f"x << (y & {width - 1})", f"x >> ((y + 1) & {width - 1})",
+                             f"int.wrapping_shift_left(x, y & {width})", f"int.rotate_left(x, {width} & y)",
+                             f"int.rotate_right(x, y | {width - 1})", f"int.rotate_left(x, (y + 1) & {width - 1})",
                              "x / (y | 0)", "x % (y & 1)")
                     if ty.startswith("i"):
                         edges += ("x >> -1", "x << -1", "x / -1", "x % -1",

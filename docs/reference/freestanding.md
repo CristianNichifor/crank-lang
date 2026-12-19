@@ -60,7 +60,9 @@ compiler accepts these cases.
   to be clear, as in `x % ((d & 127) | 1)` for `i8`. Both masks must be
   literals, with a positive OR mask and a nonnegative AND mask.
 - An `int.wrapping_shift_left`, `int.rotate_left` or `int.rotate_right` count
-  given as a valid literal.
+  given as a valid literal or masked with one. For example,
+  `int.rotate_left(x, n & 15)` keeps the low four bits of the count for a
+  16-bit value. The count expression still runs exactly once.
 
 Masks prove only the outer operation. For example, the addition in
 `x >> ((n + 1) & 31)` can still overflow. A shift left that may lose bits

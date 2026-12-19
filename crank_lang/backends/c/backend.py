@@ -37,8 +37,8 @@ from crank_lang.backends.direct_wasm.wasm_abi import STACK_TOP
 from crank_lang.backends.shared.backend_ops import CheckKind, OperationKind, plan_arithmetic, plan_cast, report_path
 from crank_lang.ir.float_facts import never_negative, record_binding
 from crank_lang.tooling.compiler_profile import phase
-from crank_lang.backends.c.native_freestanding import (build_freestanding_native, literal_count, proven_no_trap_operator,
-                                 reject_trap_site, reject_kernel_atomics, reject_kernel_providers)
+from crank_lang.backends.c.native_freestanding import (build_freestanding_native, literal_count, masked_count,
+                                 proven_no_trap_operator, reject_trap_site, reject_kernel_atomics, reject_kernel_providers)
 from crank_lang.backends.shared.build_files import release_source_name
 from crank_lang.backends.c.c_memory_limit import apply_memory_limit
 from crank_lang.backends.c import c_concurrent, compiler_process
@@ -2010,7 +2010,8 @@ class CBackend(NativeBoundsFacts):
         count = literal_count(args, bits)
         if count is None and name in INT_COUNT_INTRINSICS:
             count = self.temporary(Ty(f"u{bits}"), b)
-            self.line(f"if ({count} >= {bits}) {self.trap('R007', f'Shift amount must be in 0..{bits - 1}')};")
+            if not (self.no_trap and masked_count(args, bits)):
+                self.line(f"if ({count} >= {bits}) {self.trap('R007', f'Shift amount must be in 0..{bits - 1}')};")
         if name == "int.wrapping_shift_left":
             return self.temporary(ty, f"({ctype})(({unsigned}){a} << {count})")
         if name in {"int.rotate_left", "int.rotate_right"}:

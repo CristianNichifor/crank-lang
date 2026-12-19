@@ -11,7 +11,7 @@ import math
 import struct
 from tempfile import TemporaryDirectory
 from crank_lang.frontend.builtin_registry import having
-from crank_lang.frontend.frontend import expression_children, BUFFER_TYPE_OPERANDS, Fault, Ty, VOID, BOOL, NUMERIC_INTRINSICS, INT_CHECKED_INTRINSICS, INT_WIDE_INTRINSICS, entry_result, error_messages
+from crank_lang.frontend.frontend import expression_children, BUFFER_TYPE_OPERANDS, Fault, Ty, VOID, BOOL, NUMERIC_INTRINSICS, INT_CHECKED_INTRINSICS, INT_COUNT_INTRINSICS, INT_WIDE_INTRINSICS, entry_result, error_messages
 from crank_lang.ir.ir import lower, _lower_owned_fresh
 from crank_lang.backends.shared.backend_ops import report_path
 from crank_lang.backends.shared.backend_cleanup import join_owners
@@ -35,8 +35,8 @@ from crank_lang.backends.direct_wasm.wasm_frame import forward_frame_cells, merg
 from crank_lang.backends.direct_wasm.wasm_code import (drop_masked_range_checks, flatten_or, fold_offsets, forward_loads, mask_tests,
                        reuse_checked_byte_loads, tee_pairs, thread_width_chains)
 from crank_lang.backends.direct_wasm import wasm_inline
-from crank_lang.backends.c.native_freestanding import (NO_TRAP_ARTIFACT, literal_count, no_trap_wasm_evidence,
-                                                       proven_no_trap_operator, proven_operator)
+from crank_lang.backends.c.native_freestanding import (NO_TRAP_ARTIFACT, literal_count, masked_count,
+                                                       no_trap_wasm_evidence, proven_no_trap_operator, proven_operator)
 from crank_lang.ir.call_count_sums import module_call_count_additions
 from crank_lang.ir.loop_accumulators import module_bounded_accumulator_operations
 from crank_lang.ir.monotone_offsets import module_monotone_offsets
@@ -1194,7 +1194,9 @@ class FunctionEmitter:
                 code += local_get(x) + c(shift) + op("shr_u") + c(mask) + op("and")
                 code += local_get(x) + c(mask) + op("and") + c(shift) + op("shl") + op("or") + local_set(x)
             return code + local_get(x) + c(bits // 2) + op("rotl")
-        if name == "int.wrapping_shift_left" and literal_count(args, bits) is not None:
+        count_proven = name in INT_COUNT_INTRINSICS and (
+            literal_count(args, bits) is not None or (self.backend.no_trap and masked_count(args, bits)))
+        if name == "int.wrapping_shift_left" and count_proven:
             return self.eager(args) + op("shl") + self.narrowed(ty)
         if name == "int.wrapping_shift_left":
             code, (value, count) = self.eager_slots(args)
@@ -1266,13 +1268,13 @@ class FunctionEmitter:
             return code + clamp + local_get(r) + overflow + OP["select"]
         if name in {"int.rotate_left", "int.rotate_right"} and bits < 32:
             code, (value, count) = self.eager_slots(args)
-            if literal_count(args, bits) is None:
+            if not count_proven:
                 code += local_get(count) + c(bits) + op("ge_u") + OP["if"] + BLOCK_VOID + self.shift_count_trap(node, bits) + OP["end"]
             if signed: code += local_get(value) + low_bits + local_set(value)
             out, back = ("shl", "shr_u") if name == "int.rotate_left" else ("shr_u", "shl")
             return (code + local_get(value) + local_get(count) + op(out) + local_get(value) + c(bits) + local_get(count)
                     + op("sub") + op(back) + op("or") + self.narrowed(ty))
-        if name in {"int.rotate_left", "int.rotate_right"} and literal_count(args, bits) is not None:
+        if name in {"int.rotate_left", "int.rotate_right"} and count_proven:
             return self.eager(args) + op("rotl" if name == "int.rotate_left" else "rotr")
         if name in {"int.rotate_left", "int.rotate_right"}:
             code, (value, count) = self.eager_slots(args)
