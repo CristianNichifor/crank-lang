@@ -29,6 +29,16 @@ def operations(bits, signed, high, values):
         right = [((x & mask) >> n) | (x << (bits - n)) for x in values]
         yield f"rotl{n}", f"int.rotate_left(x, {n})", left
         yield f"rotr{n}", f"int.rotate_right(x, {n})", right
+    # A packed table offset reaches the upper endpoint exactly.
+    yield "offset", f"(x & {high >> 2}) * 4 + 3", [(x & (high >> 2)) * 4 + 3 for x in values]
+    yield "reverse", f"{high} - ({high} & x)", [high - (high & x) for x in values]
+    yield "sum", f"(x & {high - 1}) + (1 & x)", [(x & (high - 1)) + (1 & x) for x in values]
+    if signed:
+        # A negative factor reverses the endpoints. Hit MIN without underflow.
+        yield "negative", f"-2 * (x & {(high + 1) // 2})", [-2 * (x & ((high + 1) // 2)) for x in values]
+        yield "mixed", "((x & 15) - 8) * (((x >> 4) & 15) - 8)", [
+            ((x & 15) - 8) * (((x >> 4) & 15) - 8) for x in values]
+        yield "delta", f"(x & 1) - (x & {high})", [(x & 1) - (x & high) for x in values]
     # Checked left shifts need bounds on both the count and the shifted value.
     n = bits // 2
     field = high >> n
@@ -140,7 +150,10 @@ class KernelIntegerTests(unittest.TestCase):
                     width = ctypes.sizeof(ctype) * 8
                     high = (1 << (width - 1 if ty.startswith("i") else width)) - 1
                     limit = (high >> 1) + 1
-                    edges = (f"(x & {limit}) << 1", f"({limit} & x) << (y & 1)",
+                    edges = (f"(x & {limit}) * 2", f"(x & {high}) + (y & 1)",
+                             f"(x & {high >> 2}) * 4 + 4", f"((x & {limit}) * 2) - 1",
+                             "(x + 1) * 0", "x * y", "x - y",
+                             f"(x & {limit}) << 1", f"({limit} & x) << (y & 1)",
                              f"(x & 1) << (y & {width})", "((x + 1) & 1) << 1",
                              "(x & 1) << ((y + 1) & 1)",
                              f"x >> {width}", f"x << {width}", f"x >> (y & {width})",
@@ -149,11 +162,16 @@ class KernelIntegerTests(unittest.TestCase):
                              f"int.rotate_right(x, y | {width - 1})", f"int.rotate_left(x, (y + 1) & {width - 1})",
                              "x / (y | 0)", "x % (y & 1)")
                     if ty.startswith("i"):
-                        edges += ("(x & -1) << 1", "(x & 1) << (y & -1)", "(x & 1) << -1",
+                        # Only one of the four endpoint products falls below MIN.
+                        edges += (f"((x & {high}) - {limit + 1}) * (y & 2)",
+                                  f"-2 * (x & {limit + 1})", f"{-high - 1} - (x & 1)",
+                                  "(x & -1) << 1", "(x & 1) << (y & -1)", "(x & 1) << -1",
                                   "x >> -1", "x << -1", "x / -1", "x % -1",
                                   "x / -0", "x % -0", "x / -y", "x % -y",
                                   "x / (y | 1)", "x % (1 | y)", "x / ((y & -1) | 1)",
                                   "int.floor_div(x, -1)", "int.floor_div(x, y | 1)")
+                    else:
+                        edges += ("(x & 1) - (y & 1)", f"{high - 1} - (x & {high})")
                     for expr in expressions + edges:
                         with self.subTest(target=target, ty=ty, expr=expr):
                             source = f'export extern "C" fn f(x: {ty}, y: {ty}) -> {ty} {{ return {expr} }}'

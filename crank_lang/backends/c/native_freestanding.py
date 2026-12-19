@@ -72,6 +72,33 @@ def _nonnegative_bound(node):
     return value if value >= 0 else None
 
 
+def _checked_range(node, integer):
+    """Inclusive bounds for arithmetic built from literal and masked operands.
+
+    Require each intermediate result to fit before using its bounds. The
+    emitter separately checks expressions evaluated inside the masks.
+    """
+    value = _integer_literal(node)
+    if value is not None:
+        return (value, value) if integer.low <= value <= integer.high else None
+    mask = _mask_bound(node)
+    if mask is not None:
+        return (0, mask) if mask <= integer.high else None
+    if node.kind != "binary" or node.value not in {"+", "-", "*"}:
+        return None
+    a, b = (_checked_range(child, integer) for child in node.children)
+    if a is None or b is None:
+        return None
+    if node.value == "+":
+        low, high = a[0] + b[0], a[1] + b[1]
+    elif node.value == "-":
+        low, high = a[0] - b[1], a[1] - b[0]
+    else:
+        products = [x * y for x in a for y in b]
+        low, high = min(products), max(products)
+    return (low, high) if integer.low <= low and high <= integer.high else None
+
+
 def proven_no_trap_operator(node, type_name):
     """Extend literal proofs to masks without changing ordinary debug checks."""
     if proven_operator(node, type_name):
@@ -79,6 +106,8 @@ def proven_no_trap_operator(node, type_name):
     if type_name not in INTEGER_TYPES:
         return False
     integer = INTEGER_TYPES[type_name]
+    if node.value in {"+", "-", "*"}:
+        return _checked_range(node, integer) is not None
     right = node.children[1]
     if node.value == ">>":
         return _masked_below(right, integer.bits)

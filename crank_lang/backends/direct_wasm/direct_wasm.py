@@ -1376,7 +1376,8 @@ class FunctionEmitter:
             if n.value == "+" and id(n) in self.backend.call_count_sums():
                 # Counts completed calls (SPEC "Additions bounded by call count").
                 return self.expr(left) + self.expr(right) + OP["i64.add"]
-            if n.value in {"+", "-", "*"} and (self.exact(n) or id(n) in self.backend.accumulator_operations()):
+            if n.value in self.EXACT_OPS and (self.exact(n) or id(n) in self.backend.accumulator_operations()
+                                              or (self.backend.no_trap and proven_no_trap_operator(n, ty.name))):
                 # The operand ranges keep the exact result inside the type,
                 # so the wrapping instruction cannot wrap.
                 width = self.backend.type(ty, n)

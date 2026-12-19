@@ -52,6 +52,10 @@ trap a compile error, E720, reported at the operator, unless the compiler
 proves it safe. In addition to operations emitted without a check, the
 compiler accepts these cases.
 
+- Checked `+`, `-` and `*` expressions built from integer literals and
+  operands masked with nonnegative literals. Every intermediate result must
+  fit the type. For example, for `x: u8`, `(x & 63) * 4 + 3` ranges from 3
+  to 255. Adding 4 instead can overflow, so the compiler rejects that form.
 - A right shift by a nonnegative literal below the width or by a count
   masked with such a literal, for example `x >> (n & 31)` for `i32`.
 - A checked left shift when both operands are nonnegative literals or
