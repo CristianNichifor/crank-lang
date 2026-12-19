@@ -78,7 +78,44 @@ fn select_and_unary() {
     assert_equal(f64_to_bits(tiny[1]), 0x3ff6a09e667f3bcd)
 }
 
+fn extrema_lanes() {
+    let n = f32_from_bits(0xff800031)
+    let z = f32_from_bits(0x80000000)
+    let a = simd.from_array([4]f32 { n, 2.0, z, 0.0 })
+    let b = simd.from_array([4]f32 { 3.0, n, 0.0, z })
+    let low = simd.to_array(vf.min(a, b))
+    let high = simd.to_array(vf.max(a, b))
+    for i in 0..2 {
+        assert_equal(f32_to_bits(low[i]) & 0x7fc00000, 0x7fc00000)
+        assert_equal(f32_to_bits(high[i]) & 0x7fc00000, 0x7fc00000)
+        assert_equal(f32_to_bits(low[i + 2]), 0x80000000)
+        assert_equal(f32_to_bits(high[i + 2]), 0)
+    }
+    let zeros = simd.from_array([2]f64 { f64_from_bits(0x8000000000000000), 0.0 })
+    let reverse = simd.from_array([2]f64 { 0.0, f64_from_bits(0x8000000000000000) })
+    let nan = f64_from_bits(0x7ff0000000000001)
+    let left = simd.from_array([2]f64 { nan, -1.0 })
+    let right = simd.from_array([2]f64 { 1.0, nan })
+    let lows = simd.to_array(vf.min(left, right))
+    let highs = simd.to_array(vf.max(left, right))
+    let minimum = simd.to_array(vf.min(zeros, reverse))
+    let maximum = simd.to_array(vf.max(zeros, reverse))
+    for i in 0..2 {
+        assert_equal(f64_to_bits(lows[i]) & 0x7ff8000000000000, 0x7ff8000000000000)
+        assert_equal(f64_to_bits(highs[i]) & 0x7ff8000000000000, 0x7ff8000000000000)
+        assert_equal(f64_to_bits(minimum[i]), 0x8000000000000000)
+        assert_equal(f64_to_bits(maximum[i]), 0)
+    }
+    let infinity = f64_from_bits(0x7ff0000000000000)
+    let tiny = f64_from_bits(1)
+    let ends = simd.from_array([2]f64 { -infinity, infinity })
+    let near = simd.from_array([2]f64 { tiny, -tiny })
+    assert_equal(simd.to_array(vf.min(near, ends)), [2]f64 { -infinity, -tiny })
+    assert_equal(simd.to_array(vf.max(near, ends)), [2]f64 { tiny, infinity })
+}
+
 fn main() {
+    extrema_lanes()
     special_lanes()
     select_and_unary()
     let a = simd.from_array([4]f32 { 4.0, -3.0, 0.5, 0.0 })

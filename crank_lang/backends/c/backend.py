@@ -1437,7 +1437,7 @@ class CBackend(NativeBoundsFacts):
             return False
         elif comparison:
             module = "simd_mask"
-        elif arithmetic or unary or name == "select_less":
+        elif arithmetic or unary or name in {"select_less", "min", "max"}:
             module = "simd_float"
         else:
             return False
@@ -1491,6 +1491,19 @@ class CBackend(NativeBoundsFacts):
                 # Preserve the left operand bits for unordered lanes and ties.
                 x, y = self.native_vector_inputs(self.ctype(shape.elem), *inputs, select_lanes=shape.size)
                 self.line(f"{x} = {y} < {x} ? {y} : {x};")
+            elif name in {"min", "max"}:
+                # A hardware min/max can choose the wrong zero, discard a NaN
+                # or pass a signaling NaN through. Resolve ties by the sign
+                # bit of the left operand, then quiet every unordered lane.
+                x, y = self.native_vector_inputs(self.ctype(shape.elem), *inputs, select_lanes=shape.size)
+                bits, ordered = self.fresh("bits"), self.fresh("ordered")
+                compare, sign = ("<", "<") if name == "min" else (">", ">=")
+                nan = "__builtin_nanf" if shape.elem.name == "f32" else "__builtin_nan"
+                self.line(f"__typeof__({x} == {y}) {bits};")
+                self.line(f"__builtin_memcpy(&{bits}, &{x}, sizeof {bits});")
+                take_left = f"({x} {compare} {y}) | (({x} == {y}) & ({bits} {sign} 0))"
+                self.line(f"__typeof__({x}) {ordered} = ({take_left}) ? {x} : {y};")
+                self.line(f'{x} = (({x} != {x}) | ({y} != {y})) ? {nan}("") : {ordered};')
             elif arithmetic:
                 # Clang applies the scalar IEEE operation at the original lane
                 # precision. Native builds disable contraction and fast math.

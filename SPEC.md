@@ -271,8 +271,9 @@ Default builds use scalar lane operations on all backends. Hosted native
 builds on x86-64 and AArch64 can select [`--native-simd`](docs/reference/simd-int.md#native-integer-simd)
 for integer vector wrapping addition, subtraction and multiplication,
 and for floating-point vector addition, subtraction, multiplication
-and division. The option also selects native floating-point `select_less`,
-`abs` and, on Clang with `__builtin_elementwise_sqrt`, `square_root`.
+and division. The option also selects native floating-point `min`, `max`,
+`select_less`, `abs` and, on Clang with `__builtin_elementwise_sqrt`,
+`square_root`.
 Both integer and floating-point vectors support native
 whole-vector equality and inequality and the per-lane comparisons
 `simd_mask.equal`, `simd_mask.less` and `simd_mask.less_equal`.

@@ -71,8 +71,12 @@ class NativeSimdCliTests(unittest.TestCase):
                     for shape in (b"<4 x float>", b"<2 x double>"):
                         for op in (b"fadd", b"fsub", b"fmul", b"fdiv", b"fcmp oeq", b"fcmp olt", b"fcmp ole"):
                             self.assertEqual(op + b" " + shape in ir, enabled, (op, shape))
+                        # Both extrema inspect each input for unordered lanes.
+                        self.assertEqual(ir.count(b"fcmp une " + shape), 4 if enabled else 0)
                     for lanes, width in ((4, 32), (2, 64)):
-                        self.assertEqual(f"select <{lanes} x i1>".encode() in ir, enabled)
+                        # select_less uses one blend. Each extremum uses two,
+                        # for the ordered choice and the final NaN override.
+                        self.assertEqual(ir.count(f"select <{lanes} x i1>".encode()), 5 if enabled else 0)
                         self.assertEqual(f"and <{lanes} x i{width}>".encode() in ir, enabled)
                         self.assertEqual(f"@llvm.sqrt.v{lanes}f{width}".encode() in ir, enabled and has_sqrt)
                     if options == ["--native-simd"]:
