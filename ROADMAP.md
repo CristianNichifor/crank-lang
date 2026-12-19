@@ -5,7 +5,7 @@ cases, checked runtime failures, and ownership/lifetime sanitizer coverage.
 The implementation history up to 2026-12-10 is in
 [docs/history/roadmap-history.md](docs/history/roadmap-history.md).
 
-## Status through #254 (2026-12-19)
+## Status through #256 (2026-12-19)
 
 The latest merged changes on `dev` include the following.
 
@@ -57,6 +57,13 @@ The latest merged changes on `dev` include the following.
   bounded frame forwarding, TCP idle timeouts and explicit macOS LTO.
   See [production readiness checks](docs/status/production-readiness.md)
   for runnable checks and remaining limits.
+- [#255](https://github.com/CristianNichifor/crank-lang/pull/255) added
+  application workloads, improved compiler and runtime paths and fixed
+  cancellation during queued builds.
+- [#256](https://github.com/CristianNichifor/crank-lang/pull/256) added
+  call-scoped shared trait views with multiple methods, guarded native
+  file reads, two Clang Wasm compute workers, Windows process capture and
+  TCP handoff, bounded WASI filters and opt-in native floating-point SIMD.
 
 ## Available in the integration tree
 
