@@ -41,6 +41,108 @@ fn main(host: Host) -> Error!void {
 }
 '''
 EXPECTED = "3 3 5 true true\n137\ntrue\n"
+WINDOWS = sys.platform == "win32"
+# The Windows run uses a real child and an ordinary DWORD exit code. Keep
+# the POSIX shell and its SIGKILL case on Unix.
+WINDOWS_PROGRAM = (PROGRAM.replace('"sh"', '"python"')
+                   .replace("printf out; printf error >&2; exit 3",
+                            "import sys; sys.stdout.write('out'); sys.stderr.write('error'); sys.exit(3)")
+                   .replace("kill -9 $$", "import sys; sys.exit(137)"))
+VALID_COMMAND = sys.executable.encode("utf-8") + b"\0" if WINDOWS else b"true\0"
+
+
+# Fault the second exclusive file creation and the second CRT conversion.
+# The same executable acts as the child so the probe needs no shell.
+WINDOWS_CAPTURE = r"""
+#include <assert.h>
+#include <direct.h>
+#include <fcntl.h>
+#include <io.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <windows.h>
+#include "c_process_windows_args.h"
+#include "c_process_windows_spawn.h"
+typedef uint8_t uni_u8;
+typedef uint64_t uni_u64;
+typedef int32_t uni_i32;
+static HANDLE files[2];
+static int attempts, fault;
+
+static HANDLE create_capture(LPCWSTR path, DWORD access, DWORD share, LPSECURITY_ATTRIBUTES security,
+                             DWORD creation, DWORD flags, HANDLE pattern) {
+    if (fault && creation==CREATE_NEW) {
+        assert(attempts<2 && !share && !security && (flags&FILE_FLAG_DELETE_ON_CLOSE));
+        ++attempts;
+        if (attempts==2 && fault==1) {
+            SetLastError(ERROR_ACCESS_DENIED);
+            return INVALID_HANDLE_VALUE;
+        }
+    }
+    HANDLE file=CreateFileW(path,access,share,security,creation,flags,pattern);
+    if (fault && creation==CREATE_NEW) {
+        assert(file!=INVALID_HANDLE_VALUE);
+        files[attempts-1]=file;
+    }
+    return file;
+}
+static int take(intptr_t file, int flags) {
+    if (fault==2 && attempts==2) return -1;
+    return _open_osfhandle(file,flags);
+}
+#define CreateFileW create_capture
+#define _open_osfhandle take
+#include "c_process_windows_runtime.h"
+#undef _open_osfhandle
+#undef CreateFileW
+
+int main(int argc, char **argv) {
+    if (argc==2) {
+        if (!strcmp(argv[1],"marker")) return _mkdir("marker");
+        DWORD n;
+        char byte;
+        assert(!ReadFile(GetStdHandle(STD_INPUT_HANDLE),&byte,1,&n,NULL) || n==0);
+        assert(WriteFile(GetStdHandle(STD_OUTPUT_HANDLE),"out",3,&n,NULL) && n==3);
+        assert(WriteFile(GetStdHandle(STD_ERROR_HANDLE),"err",3,&n,NULL) && n==3);
+        return 0;
+    }
+    const uni_u8 words[]=".\\capture.exe\0marker";
+    uni_u8 handles[8];
+    for (fault=1; fault<=2; ++fault) {
+        attempts=0;
+        memset(handles,'?',sizeof handles);
+        assert(uni_process_run(words,sizeof words,handles,sizeof handles)==-1);
+        assert(!memcmp(handles,"????????",8));
+        assert(attempts==2 && GetFileAttributesW(L"marker")==INVALID_FILE_ATTRIBUTES);
+        for (int i=0; i<fault; ++i) {
+            DWORD flags=0;
+            assert(!GetHandleInformation(files[i],&flags) && GetLastError()==ERROR_INVALID_HANDLE);
+        }
+    }
+    fault=0;
+    assert(_close(0)==0 && _close(1)==0 && _close(2)==0);
+    const uni_u8 emit[]=".\\capture.exe\0emit";
+    assert(uni_process_run(emit,sizeof emit,handles,sizeof handles)==0);
+    for (int i=0; i<2; ++i) {
+        unsigned fd=0;
+        for (int k=3; k>=0; --k) fd=(fd<<8)|handles[4*i+k];
+        DWORD flags=0;
+        assert(fd>2 && GetHandleInformation((HANDLE)_get_osfhandle(fd),&flags));
+        assert(!(flags&HANDLE_FLAG_INHERIT));
+        char text[8];
+        assert(_read(fd,text,sizeof text)==3 && !memcmp(text,i ? "err" : "out",3));
+        assert(_close(fd)==0);
+    }
+    DWORD streams[3]={STD_INPUT_HANDLE,STD_OUTPUT_HANDLE,STD_ERROR_HANDLE};
+    for (int i=0; i<3; ++i) {
+        HANDLE current=GetStdHandle(streams[i]);
+        assert(!current || current==INVALID_HANDLE_VALUE);
+    }
+    return 0;
+}
+"""
 
 
 class ProcessTest(unittest.TestCase):
@@ -48,7 +150,18 @@ class ProcessTest(unittest.TestCase):
         self.folder = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.folder)
         self.source = self.folder / "main.crk"
-        self.source.write_text(PROGRAM)
+        self.source.write_text(WINDOWS_PROGRAM if WINDOWS else PROGRAM)
+        if WINDOWS:
+            path = os.pathsep.join((str(self.folder), str(Path(sys.executable).parent), os.environ["PATH"]))
+            self.enterContext(patch.dict(os.environ, PATH=path))
+
+    def provide_true(self):
+        if WINDOWS:
+            # Keep the five-byte command (including its NUL) for the exact
+            # arena growth boundary. Reject any leaked argument as well.
+            source = self.folder / "true.c"
+            source.write_text("int main(int argc, char **argv) { return argc != 1; }\n")
+            subprocess.run(["clang", source, "-o", self.folder / "true.exe"], check=True, timeout=30)
 
     def crank(self, *arguments):
         return subprocess.run([sys.executable, str(ROOT / "crank.py"), *arguments], cwd=self.folder, capture_output=True, text=True, timeout=300)
@@ -61,7 +174,8 @@ class ProcessTest(unittest.TestCase):
                 self.assertTrue(done.stdout.startswith(EXPECTED), done.stdout)
 
     def test_rejected_argument_does_not_change_the_command(self):
-        self.source.write_text('''import "core:byte_builder"
+        self.provide_true()
+        program = '''import "core:byte_builder"
 import "core:process"
 import "base:mem"
 
@@ -105,7 +219,13 @@ fn main(host: Host) -> Error!void {
     }
     assert(false)
 }
-''')
+'''
+        if WINDOWS:
+            program = program.replace('"printf"', '"python"').replace(
+                '    try process.add(mut command, "%s")',
+                '    try process.add(mut command, "-c")\n'
+                '    try process.add(mut command, "import sys; assert sys.argv[1:] == [\'ok\']; sys.stdout.write(sys.argv[1])")')
+        self.source.write_text(program)
         for backend in ("interpreter", "native"):
             with self.subTest(backend=backend):
                 done = self.crank("run", "--backend", backend, str(self.source))
@@ -152,28 +272,32 @@ fn main(host: Host) -> Error!void {
     def test_capture_setup_failure_releases_handles(self):
         handles = bytearray(b"?" * 8)
         with patch.object(os_process.tempfile, "TemporaryFile", side_effect=OSError):
-            self.assertEqual(os_process.run(b"true\0", handles), os_process.FAILED)
-        with (patch.object(os_process.subprocess, "run"),
+            self.assertEqual(os_process.run(VALID_COMMAND, handles), os_process.FAILED)
+        with (patch.object(os_process.subprocess, "run", return_value=subprocess.CompletedProcess([], 0)),
               patch.object(os_process.os, "dup", side_effect=[123, OSError()]),
               patch.object(os_process.os, "close") as close):
-            self.assertEqual(os_process.run(b"true\0", handles), os_process.FAILED)
+            self.assertEqual(os_process.run(VALID_COMMAND, handles), os_process.FAILED)
             close.assert_called_once_with(123)
         self.assertEqual(handles, b"?" * 8)
 
     def test_capture_honors_unusable_tmpdir(self):
         handles = bytearray(b"?" * 8)
         with patch.dict(os.environ, {"TMPDIR": str(self.folder / "missing")}):
-            self.assertEqual(os_process.run(b"true\0", handles), os_process.FAILED)
+            self.assertEqual(os_process.run(VALID_COMMAND, handles), os_process.FAILED)
         self.assertEqual(handles, b"?" * 8)
 
     def test_interpreter_capture_with_closed_standard_streams(self):
         subprocess.run([sys.executable, "-c", r"""
-import os
+import os, sys
 from crank_lang.interpreter import os_process
 for fd in (0, 1, 2):
     os.close(fd)
 handles = bytearray(8)
-assert os_process.run(b"sh\0-c\0printf out; printf err >&2\0", handles) == 0
+command = b"sh\0-c\0printf out; printf err >&2\0"
+if os.name == "nt":
+    command = (sys.executable.encode("utf-8") + b"\0-c\0import sys; assert not sys.stdin.buffer.read(1); "
+               b"sys.stdout.write('out'); sys.stderr.write('err')\0")
+assert os_process.run(command, handles) == 0
 for offset, expected in ((0, b"out"), (4, b"err")):
     fd = int.from_bytes(handles[offset:offset+4], "little")
     assert os.read(fd, 10) == expected
@@ -185,7 +309,7 @@ for offset, expected in ((0, b"out"), (4, b"err")):
         # Fail either safety step on the second file. Both descriptors must
         # close, and a child must never write to a still-named output file.
         source = self.folder / "capture.c"
-        source.write_text(r"""
+        source.write_text(WINDOWS_CAPTURE if WINDOWS else r"""
 #define _DEFAULT_SOURCE 1
 #define _DARWIN_C_SOURCE 1
 #include <assert.h>
@@ -251,11 +375,14 @@ int main(void) {
     }
 }
 """)
-        binary = self.folder / "capture"
+        binary = self.folder / ("capture.exe" if WINDOWS else "capture")
         subprocess.run(["clang", "-std=c11", "-Wall", "-Werror", "-I", ROOT / "runtime/c",
                         source, "-o", binary], check=True, timeout=30)
         subprocess.run([binary], cwd=self.folder, env={**os.environ, "TMPDIR": str(self.folder)},
-                       stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, check=True, timeout=10)
+                       stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                       check=True, timeout=10)
+        if WINDOWS:
+            self.assertEqual(list(self.folder.glob("crank-*.tmp")), [])
 
     def test_wasm_backends_refuse_the_import(self):
         for backend in ("wasm", "direct-wasm"):
@@ -266,6 +393,7 @@ int main(void) {
                 self.assertIn("main.crk:2:1", done.stderr)
 
     def test_library_needs_the_process_permission(self):
+        self.provide_true()
         library = self.folder / "lib"
         library.mkdir()
         (library / "run.crk").write_text('import "core:byte_builder"\nimport "core:host"\nimport "core:process"\n'

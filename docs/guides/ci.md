@@ -306,8 +306,10 @@ The unit suite records its remaining exclusions in `PLATFORM_GAPS` in
   require a host with `os.fork`.
 - The stack watch remains Linux-only. Windows runs native process and
   interpreter tests with a real child executable, including binary capture,
-  path selection and explicit process permission. The POSIX process tests
-  still depend on Unix shells and file descriptors.
+  path selection and explicit process permission. `tests/test_process.py`
+  exercises argument rollback and closed standard streams on both platforms.
+  The Windows tests use Python children and inject Win32 capture failures.
+  POSIX keeps the shell signal and descriptor checks.
 - Most failures had one cause: the native back end passed ELF options
   (`-fPIC`, `-fPIE`, `-lm`, `ld.lld`) that Clang for
   `x86_64-pc-windows-msvc` rejects. `NativeTarget` in

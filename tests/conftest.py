@@ -252,7 +252,6 @@ PLATFORM_GAPS = {
         "tests/test_missing_checks.py": WINDOWS_NATIVE,
         "tests/test_monotone_offsets.py": WINDOWS_NATIVE,
         "tests/test_native_byte_equality.py": WINDOWS_NATIVE,
-        "tests/test_process.py": WINDOWS_NATIVE + "; also not yet traced",
         "tests/test_read_stdin_growth.py": WINDOWS_NATIVE,
         "tests/test_self_recursion.py::MutualRecursionTests::test_legal_cycle_runs_and_traps_alike_on_four_backends":
             WINDOWS_NATIVE,
