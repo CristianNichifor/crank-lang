@@ -1,0 +1,41 @@
+type Box(comptime T: Type) { value: T }
+enum Reply(comptime T: Type) { Empty, Value(T) }
+type Batch { entries: [2]Box(i32), status: Reply(bool) }
+enum Event { Stop, Data(Box(i32)), Done { result: Reply(Box(i32)) } }
+impl Equal for Batch from fields
+impl Equal for Event from fields
+
+fn same(comptime T: Type, a: ref T, b: ref T) -> bool where T: Equal {
+    return Equal.equal(a, b)
+}
+fn batch(n: i32, status: Reply(bool)) -> Batch {
+    return Batch { entries: [2]Box(i32) { Box(i32) { value: 1 }, Box(i32) { value: n } }, status: status }
+}
+fn done(n: i32) -> Event {
+    return Event.Done { result: Reply(Box(i32)).Value(Box(i32) { value: n }) }
+}
+fn main() {
+    let a = batch(2, Reply(bool).Value(true))
+    let b = batch(3, Reply(bool).Value(true))
+    let c = batch(2, Reply(bool).Empty)
+    print(Equal.equal(a, a), a == b, same(a, c))
+    let event = done(42)
+    print(same(event, event), event != done(42), Equal.equal(event, done(41)))
+}
+
+test "derived records compare arrays of generic records and generic enum tags" {
+    let a = batch(2, Reply(bool).Value(true))
+    assert(same(a, a))
+    assert(a != batch(3, Reply(bool).Value(true)))
+    assert(Equal.equal(a, batch(2, Reply(bool).Value(false))) == false)
+    assert(a != batch(2, Reply(bool).Empty))
+}
+test "derived enums compare positional and named generic payloads" {
+    let value = Box(i32) { value: 42 }
+    let event = Event.Data(value)
+    assert(same(event, Event.Data(value)))
+    assert(event != Event.Stop)
+    assert(event != done(42))
+    assert(done(42) == done(42))
+    assert(Equal.equal(done(42), done(43)) == false)
+}
