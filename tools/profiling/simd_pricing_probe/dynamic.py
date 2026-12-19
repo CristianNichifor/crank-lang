@@ -135,14 +135,46 @@ def measure(review, binary, *, checksum=False):
 
 
 def measure_checksum(review, binary, inventory, prices):
-    """Attribute dynamic SIMD work in a compiler-built narrow checksum.
+    """Attribute dynamic SIMD work in a compiler-built narrow checksum."""
+    return _attribute(review, inventory, prices, lambda profiler: measure(profiler, binary, checksum=True))
+
+
+def measure_matrix(review, binary, inventory, prices):
+    """Run the Crank operation matrix with zero, single and repeated iterations."""
+    def sample(profiler):
+        rounds = [0, 1, 17, 1, 0]
+        rows = []
+        for n, record in zip(rounds, profiler.run(binary, 'verify', rounds), strict=True):
+            totals = profiler.totals(profiler.whole_run(record))
+            if record['rounds'] != n or int(record['value']) != n:
+                raise ValueError(f'Incorrect Direct matrix result for {n} rounds')
+            rows.append(dict(rounds=n, value=n, raw=int(totals['total']),
+                             weighted=int(totals['total'] + totals['op_weight'])))
+        if rows[:2] != rows[-2:][::-1]:
+            raise ValueError('Repeated matrix calls changed counts')
+        return rows
+
+    rows = _attribute(review, inventory, prices, sample)
+    # The driver calls each compiled operation once per iteration. Compare each
+    # subopcode independently so two incorrect counts cannot cancel each other.
+    for row in rows:
+        for label, item in inventory['opcodes'].items():
+            expected = row['rounds'] * item['explicit']
+            observed = row['simd_executions'][label]
+            if observed != expected:
+                raise ValueError(f'Direct matrix {label}: {observed} executions, expected {expected}')
+    return rows
+
+
+def _attribute(review, inventory, prices, sample):
+    """Attribute SIMD cost in a compiler-built workload.
 
     Counter blocks aggregate instruction classes. To isolate one opcode even
     when several share a class, increase its weight by one in a private copy.
     The increase in total cost is its execution count. The binary, inputs,
     scalar weights and normal candidate profiler all remain unchanged.
     """
-    rows = measure(review, binary, checksum=True)
+    rows = sample(review)
     for row in rows:
         row.update(simd_executions={}, simd_raw=0, simd_weighted=0)
     isolated = candidate_profiler(prices)
@@ -151,11 +183,11 @@ def measure_checksum(review, binary, inventory, prices):
         key = (0xfd, opcode)
         weight = prices[opcode][2]
         isolated.OP_WEIGHTS[key] = weight + 1
-        replay = measure(isolated, binary, checksum=True)
+        replay = sample(isolated)
         isolated.OP_WEIGHTS[key] = weight
         for row, other in zip(rows, replay, strict=True):
             if any(row[k] != other[k] for k in ('rounds', 'value', 'raw')):
-                raise ValueError(f'Checksum execution changed while pricing {label}')
+                raise ValueError(f'Workload execution changed while pricing {label}')
             count = other['weighted'] - row['weighted']
             if count < 0:
                 raise ValueError(f'Negative execution count for {label}')
@@ -167,8 +199,8 @@ def measure_checksum(review, binary, inventory, prices):
     # This catches a missing executed opcode even when its review price is 1.
     for opcode in prices:
         isolated.OP_WEIGHTS[0xfd, opcode] = 2
-    for row, double in zip(rows, measure(isolated, binary, checksum=True), strict=True):
+    for row, double in zip(rows, sample(isolated), strict=True):
         if (row['simd_raw'] > row['raw']
                 or double['weighted'] != row['weighted'] - row['simd_weighted'] + 2 * row['simd_raw']):
-            raise ValueError('SIMD execution counts disagree with checksum total')
+            raise ValueError('SIMD execution counts disagree with workload total')
     return rows
