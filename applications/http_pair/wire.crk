@@ -1,0 +1,81 @@
+import "core:host"
+import "core:io"
+
+pub error Problem {
+    include io.Error,
+    Truncated = "short HTTP message",
+    Invalid = "unexpected HTTP message",
+    TooLarge = "payload exceeds 1024 bytes",
+}
+
+fn fill(input: ref host.Stream, into: mut []u8) -> Problem!void {
+    mut at: usize = 0
+    while at < into.len {
+        let n = try io.read(input, mut into[at..])
+        if n == 0 { fail Problem.Truncated }
+        at += n
+    }
+}
+
+// Read only the expected literal. Neither peer needs to close its write
+// side before the other can finish reading the message.
+fn expect_bytes(input: ref host.Stream, expected: []u8) -> Problem!void {
+    mut data = [128]u8 { repeat 0 }
+    if expected.len > data.len { fail Problem.Invalid }
+    try fill(input, mut data[0..expected.len])
+    if data[0..expected.len] != expected { fail Problem.Invalid }
+}
+
+fn length(digits: []u8) -> Problem!usize {
+    if digits.len == 0 or (digits.len > 1 and digits[0] == '0') { fail Problem.Invalid }
+    mut n: usize = 0
+    for byte in digits {
+        if byte < '0' or byte > '9' { fail Problem.Invalid }
+        n = n * 10 + (byte - '0') as usize
+        if n > 1024 { fail Problem.TooLarge }
+    }
+    return n
+}
+
+pub fn receive(input: ref host.Stream, prefix: []u8, body: mut []u8) -> Problem!usize {
+    try expect_bytes(input, prefix)
+    mut digits = [5]u8 { repeat 0 }
+    mut used: usize = 0
+    while used < digits.len {
+        try fill(input, mut digits[used..used + 1])
+        if digits[used] == 13 { break }
+        used += 1
+    }
+    if used == digits.len { fail Problem.TooLarge }
+    let size = try length(digits[0..used])
+    if size > body.len { fail Problem.TooLarge }
+    try expect_bytes(input, "\nConnection: close\r\n\r\n")
+    try fill(input, mut body[0..size])
+    return size
+}
+
+pub fn send(output: ref host.Stream, prefix: []u8, body: []u8) -> Problem!void {
+    if body.len > 1024 { fail Problem.TooLarge }
+    mut digits = [4]u8 { repeat 0 }
+    mut at: usize = digits.len
+    mut left = body.len
+    while true {
+        at -= 1
+        digits[at] = (48 + left % 10) as u8
+        left = left / 10
+        if left == 0 { break }
+    }
+    try io.write_stream(output, prefix)
+    try io.write_stream(output, digits[at..])
+    try io.write_stream(output, "\r\nConnection: close\r\n\r\n")
+    if body.len > 0 { try io.write_stream(output, body) }
+}
+
+test "only canonical decimal lengths up to 1024" {
+    assert_equal(try length(view("0")), 0)
+    assert_equal(try length(view("1024")), 1024)
+    assert_equal(length(view("")) catch 2000, 2000)
+    assert_equal(length(view("01")) catch 2000, 2000)
+    assert_equal(length(view("+1")) catch 2000, 2000)
+    assert_equal(length(view("1025")) catch 2000, 2000)
+}
