@@ -146,6 +146,8 @@ EMPTY, ONLY_NEW, APPEND, MODE = 0, 1, 2, 512
 def create(root, path, how):
     """A file for writing. EMPTY empties what is there, once it is open and known to be a regular file; APPEND writes
     at its end, ONLY_NEW refuses it, and MODE plus permission bits does too and gives the new file exactly those."""
+    if not SUPPORTED:
+        return UNAVAILABLE
     flags = os.O_WRONLY | os.O_CREAT
 
     def with_mode(folder, name):

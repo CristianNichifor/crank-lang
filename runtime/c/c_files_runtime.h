@@ -56,11 +56,17 @@ static int uni_file_truncate(uni_i32 file, uni_u64 size) { return uni_host_file_
 #include <fcntl.h>
 #ifdef _WIN32
 #include <io.h>
+#include <share.h>
 #include <stdint.h>
 #include <sys/stat.h>
 #define UNI_OPEN_READ (_O_RDONLY|_O_BINARY)
 #define UNI_OPEN_DIRECTORY UNI_OPEN_READ
-#define uni_sys_open _open
+static int uni_sys_open(const char *name, int flags) {
+    int handle;
+    int cause = _sopen_s(&handle, name, flags, _SH_DENYNO, 0);
+    if (cause) { errno = cause; return -1; }
+    return handle;
+}
 #define uni_sys_sync _commit
 #define uni_sys_read _read
 #define uni_sys_write _write
