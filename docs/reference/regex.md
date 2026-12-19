@@ -81,11 +81,14 @@ outside the current API. No syntax for these features is accepted implicitly.
 
 The matcher maintains one reachability state per atom boundary. Each input
 byte visits at most 64 atoms, keeping competing matches in the same state set.
-Anchored and whole-input matches stop when all states become unreachable.
+For `is_match` and `full_match`, an anchored alternative stops as soon as
+all its states become unreachable. The offset query `find` scans the full
+input for each alternative to select the leftmost-longest match.
 For `m` atoms and `n` input bytes, matching takes O((m + 1)(n + 1)) time and
 uses a fixed array of 65 boolean states for boolean queries. The offset
-query stores a live bit and the earliest start at each boundary instead. Compilation takes linear time in the
-raw pattern length (byte-range expansion is bounded by the 256-byte alphabet).
+query stores a live bit and the earliest start at each boundary instead.
+Compilation takes linear time in the raw pattern length. Byte-range expansion
+is bounded by the 256-byte alphabet.
 Neither operation allocates or recurses. The compiled pattern's size is bounded
 by the fixed 64-atom representation.
 
