@@ -68,11 +68,12 @@ fn opened_dir(root: ref core_host.DirectoryAccess, name: []u8) -> Failure!void {
 }
 
 // Reading back through a FileAccess that was opened for writing only.
-fn read_written(root: ref core_host.DirectoryAccess, name: []u8) -> Failure!usize {
+fn read_written(root: ref core_host.DirectoryAccess, name: []u8, bounded: bool) -> Failure!usize {
     let at = try path_of(name)
     mut file = try dir.create(root, at)
     defer fs.discard(move file)
     mut chunk = [1]u8 { 0 }
+    if bounded { return try fs.read_up_to(mut file, mut chunk[0..0]) }
     return try fs.read(mut file, mut chunk)
 }
 
@@ -156,7 +157,8 @@ fn main(host: core_host.Host) -> ProgramError!void {
     show("create new", created_new(files, view("new")))
     show("create new again", created_new(files, view("new")))
     show("create new over link", created_new(files, view("loop")))
-    show_count("read written", read_written(files, view("new")))
+    show_count("read written", read_written(files, view("new"), false))
+    show_count("empty bounded read written", read_written(files, view("new"), true))
     show("empty exact read written", read_exact_written(files, view("new")))
     show("write opened", write_opened(anywhere, view("new")))
     show_count("read failure", read_some(anywhere, view("/proc/self/mem")))

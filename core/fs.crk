@@ -82,6 +82,37 @@ export fn read(file: mut host.FileAccess, into: mut []u8) -> Error!usize {
     return count as usize
 }
 
+/// Read until the slice fills or EOF, returning the number of bytes read.
+/// Short reads continue, so on a pipe this can wait for more input.
+/// An empty slice checks the read right without asking the host for data.
+/// On failure the bytes already read remain in the slice and the cursor stays advanced.
+///
+/// ```crk test no-run
+/// import "core:fs"
+/// import "core:host"
+///
+/// fn main(system: host.Host) -> fs.Error!void {
+///     mut file = try fs.open_path(system.anywhere, "records.bin")
+///     defer fs.discard(move file)
+///     mut block = [256]u8 { repeat 0 }
+///     while true {
+///         let used = try fs.read_up_to(mut file, mut block)
+///         if used == 0 { break }
+///         print(used)
+///     }
+/// }
+/// ```
+export fn read_up_to(file: mut host.FileAccess, into: mut []u8) -> Error!usize {
+    if !host.file_can_read(file) { fail Error.NoReadRight }
+    mut filled: usize = 0
+    while filled < into.len {
+        let count = try read(mut file, mut into[filled..])
+        if count == 0 { break }
+        filled += count
+    }
+    return filled
+}
+
 /// Fill a fixed-size header without allocating a buffer.
 ///
 /// ```crk test no-run
@@ -99,13 +130,8 @@ export fn read(file: mut host.FileAccess, into: mut []u8) -> Error!usize {
 // Continue short reads until the slice is full. Early EOF fails with ReadFailed.
 // Bytes already read stay in the slice and the file position stays advanced.
 export fn read_exact(file: mut host.FileAccess, into: mut []u8) -> Error!void {
-    if !host.file_can_read(file) { fail Error.NoReadRight }
-    mut filled: usize = 0
-    while filled < into.len {
-        let count = try read(mut file, mut into[filled..])
-        if count == 0 { fail Error.ReadFailed }
-        filled += count
-    }
+    let filled = try read_up_to(mut file, mut into)
+    if filled != into.len { fail Error.ReadFailed }
 }
 
 // Read at most into.len bytes from a position, counted from the start; 0 means it
