@@ -37,3 +37,15 @@ def publish_completion(source, fast_join=False):
             raise AssertionError(f'Unexpected pool implementation at {old!r}')
         source = source.replace(old, new)
     return source
+
+
+def single_handoff(source):
+    """Replace the queue only in a standalone copy of the two-read program."""
+    from pathlib import Path
+
+    begin = 'static UNI_POOL_WORKER_RESULT uni_pool_worker('
+    end = '/* A debug build reports the first trap in source order'
+    if source.count(begin) != 1 or source.count(end) != 1:
+        raise AssertionError('Unexpected pool implementation')
+    replacement = Path(__file__).with_name('handoff.h').read_text(encoding='utf-8')
+    return source[:source.index(begin)] + replacement + source[source.index(end):]

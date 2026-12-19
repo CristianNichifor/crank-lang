@@ -149,6 +149,31 @@ static void fallback(int left, int right, int executor, unsigned queries, unsign
     assert(first.result==1 && first.byte==a && second.result==1 && second.byte==b);
 }
 
+#if defined(TEST_HANDOFF) && EXPECT_POOL
+typedef struct {
+    uni_task task;
+    int file, worker;
+    unsigned char byte;
+} trial_frame;
+
+static void trial_read(uni_task *task) {
+    trial_frame *frame=(trial_frame *)task;
+    frame->worker=!pthread_equal(pthread_self(),caller);
+    assert(pread(frame->file,&frame->byte,1,0)==1);
+}
+
+/* No worker barrier. Exercise caller reclamation and repeated stack reuse. */
+static void trial_pair(int left, int right, int caller_only) {
+    trial_frame a={.task.run=trial_read,.file=left};
+    trial_frame b={.task.run=trial_read,.file=right};
+    unsigned before=lookups;
+    uni_task_file_pair(&a.task,left,&b.task,right,1);
+    assert(lookups==before+2 && a.byte=='a' && b.byte=='x');
+    assert(!a.worker && (!caller_only || !b.worker));
+    assert(a.task.ended && b.task.ended && b.task.state==2);
+}
+#endif
+
 int main(void) {
     int left=file_open("left",OPEN_READ), right=file_open("right",OPEN_READ);
     assert(left>=0 && right>=0);
@@ -206,20 +231,26 @@ int main(void) {
     assert(c.result==-1 && d.result==-2 && c.task.ended && d.task.ended);
     assert(file_close(unreadable)==0);
 #ifdef PAUSE_PUBLICATION
-    /* With the worker paused before reacquiring the mutex, join must already
-       see its result. Reuse its frame before allowing the broadcast. */
+    /* Pause after publication and reuse the frame before worker teardown. */
     pause_worker=1;
     read_frame e={.file=left,.may_read=1}, f={.file=right,.may_read=1};
     dispatch(&e,&f,1,1);
     assert(e.result==1 && e.byte=='a' && f.result==1 && f.byte=='y');
     assert(f.task.ended && f.task.state==2);
     f.task.state=42;
+#ifdef TEST_HANDOFF
+    /* The worker is still parked after its previous completion. */
+    trial_pair(left,right,1);
+#endif
     __atomic_store_n(&pause_worker,0,__ATOMIC_RELEASE);
     wait_for(&resumed);
     assert(f.task.state==42);
     assert(file_seek(left,0,SEEK_SET)==0);
 #endif
 
+#ifdef TEST_HANDOFF
+    for (unsigned i=0; i<512; ++i) trial_pair(left,right,0);
+#endif
     /* An existing pool must not admit aliased or invalid descriptors either,
        or change how a disabled executor is handled. */
     fallback(left,shared,1,2,'a','b');
@@ -265,7 +296,23 @@ class TaskFileDispatchTests(unittest.TestCase):
             __atomic_store_n(&resumed, 1, __ATOMIC_RELEASE);""")
         self.check_dispatch(paused, pause=True)
 
-    def check_dispatch(self, runtime=None, pause=False):
+    @unittest.skipUnless(sys.platform == 'linux', 'Linux semaphore handoff experiment')
+    def test_single_handoff(self):
+        module = runpy.run_path(str(ROOT / 'benchmarks/paired-file-read/completion.py'))
+        source = (ROOT / 'runtime/c/c_runtime.h').read_text(encoding='utf-8')
+        runtime = module['single_handoff'](source)
+        self.check_dispatch(runtime, handoff=True)
+        publication = 'if (sem_post(&handoff.complete)) __builtin_trap();'
+        self.assertEqual(runtime.count(publication), 1)
+        paused = runtime.replace(publication, publication + """
+        if (pause_this_task) {
+            __atomic_store_n(&published, 1, __ATOMIC_RELEASE);
+            while (__atomic_load_n(&pause_worker, __ATOMIC_ACQUIRE)) UNI_POOL_YIELD();
+            __atomic_store_n(&resumed, 1, __ATOMIC_RELEASE);
+        }""")
+        self.check_dispatch(paused, pause=True, handoff=True)
+
+    def check_dispatch(self, runtime=None, pause=False, handoff=False):
         compiler = shutil.which('clang') or shutil.which('cc')
         if not compiler:
             self.skipTest('native C compiler unavailable')
@@ -277,6 +324,8 @@ class TaskFileDispatchTests(unittest.TestCase):
                              ('-DUNI_THREADS=2', '-DSIMULATE_UNSUPPORTED_IDENTITY')])
         if pause:
             variants = [('-DUNI_THREADS=2', '-DPAUSE_PUBLICATION')]
+        if handoff:
+            variants = [(*flags, '-DTEST_HANDOFF', '-O2') for flags in variants]
         for flags in variants:
             with self.subTest(flags=flags), tempfile.TemporaryDirectory() as temp:
                 folder = Path(temp)
