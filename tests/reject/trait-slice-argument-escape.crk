@@ -1,0 +1,15 @@
+// expect: E171
+trait Source {
+    type Item
+    fn read(self: Self) -> Item
+}
+type Packet(comptime U: Type) { value: U }
+impl(comptime U: Type) Source for Packet(U) {
+    fn read(self: Self) -> U { return self.value }
+}
+fn escape() -> []u8 {
+    let bytes = [2]u8 { 1, 2 }
+    let packet = Packet([]u8) { value: bytes[0..] }
+    return Source.read(packet)
+}
+fn main() { print(escape()) }

@@ -736,8 +736,9 @@ def check_bound(checker, fn, param, ty, site):
 def _type_node(ty, token, site):
     """Spell a type as the call-shaped operand a compile-time parameter takes."""
     if ty == Ty(ty.name): return Node("name", token, ty.name)
-    if ty.name == "buffer" and ty.size is None:
-        return Node("call", token, children=[Node("name", token, "Buffer"), _type_node(ty.elem, token, site)])
+    if ty.name in {"buffer", "slice"} and ty.size is None:
+        name = "Buffer" if ty.name == "buffer" else "[]"
+        return Node("call", token, children=[Node("name", token, name), _type_node(ty.elem, token, site)])
     if ty.args and ty.elem is None and ty.size is None:
         return Node("call", token, children=[Node("name", token, ty.name), *(_type_node(a, token, site) for a in ty.args)])
     raise Fault("E220", f"{source_name(ty)} cannot be the type argument of a generic impl yet", site.token)
