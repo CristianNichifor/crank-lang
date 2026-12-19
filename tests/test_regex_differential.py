@@ -72,13 +72,15 @@ def next_offset(oracle, data, previous):
     return 255 if offset > len(data) else leftmost_longest(oracle, data, offset)
 
 
-def split_fields(oracle, data):
+def split_fields(oracle, data, limit=None):
     # Python sub prefers the first alternative. Use the same independently
     # enumerated leftmost-longest spans as the search oracle instead.
+    if limit == 0:
+        return []
     parts = []
     previous = 0
     hit = leftmost_longest(oracle, data)
-    while hit != 255:
+    while hit != 255 and (limit is None or len(parts) + 1 < limit):
         start, end = divmod(hit, 16)
         parts.append(data[previous:start])
         previous = end
@@ -138,6 +140,8 @@ def fixture():
         lines.append(f'    verify(ref pattern, {literal(expected)}, {literal(offsets)}, {literal(following)})')
         data, replacement = b'abab\xff\n', b'$1\x00'
         fields = split_fields(oracle, data)
+        limit = 2 + index % 3
+        limited = split_fields(oracle, data, limit)
         result = replacement.join(fields)
         lengths = bytes(map(len, fields))
         lines.extend([
@@ -159,6 +163,18 @@ def fixture():
             '        field_index += 1',
             '    }',
             '    assert_equal(field_index, lengths.len)',
+            f'    let limited = regex.split_limit(ref pattern, input, {limit})',
+            f'    let sizes = {literal(bytes(map(len, limited)))}',
+            f'    let contents = {literal(b"".join(limited))}',
+            '    field_index = 0',
+            '    offset = 0',
+            '    for field in limited {',
+            '        assert_equal(field.len, sizes[field_index] as usize)',
+            '        assert(field == contents[offset..offset + field.len])',
+            '        offset += field.len',
+            '        field_index += 1',
+            '    }',
+            '    assert_equal(field_index, sizes.len)',
             '}',
         ])
     for data, expected in literal_cases():

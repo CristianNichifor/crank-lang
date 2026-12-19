@@ -1,0 +1,13 @@
+// expect: E713
+import "core:regex"
+
+fn escape(pattern: ref regex.Pattern) -> regex.LimitedSplit {
+    let input = [3]u8 { 'a', ',', 'b' }
+    return regex.split_limit(ref pattern, view(input), 2)
+}
+
+fn main() -> regex.Error!void {
+    let pattern = try regex.compile(",")
+    let fields = escape(ref pattern)
+    for field in fields { print(field.len) }
+}

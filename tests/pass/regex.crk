@@ -411,3 +411,55 @@ test "split owns its compiled pattern and borrows binary input" {
     }
     assert_equal(index, 3)
 }
+
+fn check_limited(raw: []u8, input: []u8, limit: usize, expected: []u8) -> regex.Error!void {
+    let pattern = try regex.compile(raw)
+    let fields = regex.split_limit(ref pattern, input, limit)
+    for pass in 0..2 {
+        mut index: usize = 0
+        for field in fields {
+            assert(field == expected[index..index + field.len])
+            index += field.len
+            assert_equal(expected[index], '|')
+            index += 1
+        }
+        assert_equal(index, expected.len)
+    }
+}
+
+test "split limit counts fields and leaves later separators intact" {
+    try check_limited("=", "key=a=b", 0, "")
+    try check_limited("=", "key=a=b", 1, "key=a=b|")
+    try check_limited("=", "key=a=b", 2, "key|a=b|")
+    try check_limited("=", "key=a=b", 3, "key|a|b|")
+    try check_limited("=", "key=a=b", 9, "key|a|b|")
+    try check_limited(",|,,", "ab,,cd,,ef", 2, "ab|cd,,ef|")
+    try check_limited("^a|b$", "aabb", 3, "|ab||")
+    assert_equal(live_allocations(), 0)
+}
+
+test "split limit preserves empty fields and bytes after empty matches" {
+    try check_limited("", "", 0, "")
+    try check_limited("", "", 1, "|")
+    try check_limited("", "", 2, "||")
+    try check_limited("", "ab", 2, "|ab|")
+    try check_limited("", "ab", 3, "|a|b|")
+    try check_limited("a*", "ba", 3, "|b||")
+    try check_limited(",", ",,", 2, "|,|")
+    try check_limited(",", ",,", 3, "|||")
+    try check_limited(",", "", 2, "|")
+}
+
+test "the final field needs no separator search" {
+    let pattern = try regex.compile("x")
+    mut input = [4096]u8 { repeat 'a' }
+    input[0] = 'x'
+    let fields = regex.split_limit(ref pattern, input, 2)
+    mut index: usize = 0
+    for field in fields {
+        if index == 0 { assert_equal(field.len, 0) }
+        else { assert_equal(field.len, 4095) }
+        index += 1
+    }
+    assert_equal(index, 2)
+}
