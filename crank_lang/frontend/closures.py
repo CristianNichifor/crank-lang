@@ -358,6 +358,10 @@ def _instantiate(checker, spec, mapping):
     """Replace comptime Type parameters by the call's concrete types, so the
     copy is an ordinary monomorphic function (one copy per literal and type)."""
     for node in list(_nodes([spec])):
+        # GenericData leaves the symbolic owner of Enum(T).Variant on its
+        # name node. Concrete constructors use the instance name directly.
+        if node.kind == "name" and "applied_type" in node.attrs:
+            node.value = checker.substitute(node.attrs.pop("applied_type"), mapping).name
         for key in _TYPE_KEYS:
             if isinstance(node.attrs.get(key), Ty):
                 node.attrs[key] = checker.substitute(node.attrs[key], mapping)
