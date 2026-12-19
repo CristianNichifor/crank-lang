@@ -355,15 +355,17 @@ class CBackend(NativeBoundsFacts):
             for name, fn in self.ir.functions.items()}
         if len(set(self.function_symbols.values())) != len(self.function_symbols):
             raise ValueError("Two functions map to one C symbol")
+        # Indirect targets must match the function pointer's typed return,
+        # even where direct calls use the packed Wasm result conventions.
         # An E!void result is its code alone.
         self.typed_void_results = {
             name for name, fn in self.ir.functions.items()
-            if name not in external and not fn.attrs.get("c_symbol")
+            if name not in external and not fn.attrs.get("c_symbol") and not fn.attrs.get("indirect_target")
             and fn.attrs["return"].name == "error" and fn.attrs["return"].elem == VOID}
         # An E!T result with a value of at most 32 bits; a wider one stays a struct.
         self.typed_word_results = {
             name for name, fn in self.ir.functions.items()
-            if name not in external and not fn.attrs.get("c_symbol")
+            if name not in external and not fn.attrs.get("c_symbol") and not fn.attrs.get("indirect_target")
             and fn.attrs["return"].name == "error"
             and fn.attrs["return"].elem.name in _HALF_WORD_RESULTS}
         self.layouts = BackendLayouts(self.ir.records)

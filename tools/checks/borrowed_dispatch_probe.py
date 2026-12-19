@@ -9,7 +9,7 @@ compile_borrowed tests an alternative to the copying _record_adapters baseline.
 One internal environment pointer and a typed function value travel together
 for the duration of a checked loan. Different record layouts share the same
 indirect caller per slot. This does not model storing a vtable or escaping
-the loan. The private fixture supports infallible methods on plain records.
+the loan. Plain record methods retain their original typed error results.
 """
 from contextlib import contextmanager
 

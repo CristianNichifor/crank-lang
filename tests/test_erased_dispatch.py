@@ -58,19 +58,23 @@ fn main() {
             self.assertEqual(interpret(ir, b""), {"status": "exit:0", "output": b"5 100 3\n"})
             self.assertEqual(len([n for n in ir.functions if n.startswith("__borrow_route_")]), 2)
 
-    def test_error_unions_need_an_indirect_result_abi(self):
-        src = """
-error Limit { Full }
-trait Track { fn add(self: mut Self) -> Limit!void }
-type Counter { value: i32 }
-impl Track for Counter { fn add(self: mut Self) -> Limit!void { fail Limit.Full } }
-fn main() {}
-"""
-        with tempfile.TemporaryDirectory() as work:
-            source = Path(work) / "main.crk"
-            source.write_text(src)
-            with self.assertRaisesRegex(ValueError, "infallible"):
-                compile_borrowed(source, "Track", "Counter")
+    @unittest.skipUnless(shutil.which("node") and shutil.which("clang"), "Node and Clang required")
+    def test_fallible_indirect_results(self):
+        # Both records mutate before failure. The default methods also cover
+        # inner failure, outer failure and success through the same slot.
+        output = (b"4294967299 108\nWrite.Negative\n0\n4294967292 108 2\n"
+                  b"2 0\n-1 11\n-2 -3 5\nWrite.Full\n0 0 0\n0\n")
+        for release in (False, True):
+            with self.subTest(release=release), tempfile.TemporaryDirectory() as work:
+                ir = program(SOURCE.with_name("borrowed-dispatch-errors.crk"))
+                for i, payload in enumerate(("i64", "f64", "void", "i32", "error")):
+                    route = ir.functions[f"__borrow_route_{i}"]
+                    result = route.attrs["return"]
+                    self.assertEqual((result.name, result.elem.name), ("error", payload))
+                    self.assertEqual(route.attrs["params"][0].attrs["type"].elem, result)
+                results = execute_checked(ir, Path(work), release)
+                profile = run_main((Path(work) / "direct/module.wasm").read_bytes())
+                self.assert_dispatch(results, profile, output, [2, 2, 2, 3, 4])
 
     @unittest.skipUnless(shutil.which("node") and shutil.which("clang"), "Node and Clang required")
     def test_one_address_per_receiver(self):
@@ -88,12 +92,15 @@ fn main() {}
                 for index, (data, output) in enumerate(cases.items()):
                     results = execute_checked(ir, Path(work), release, stdin=data, reuse_build=index > 0)
                     profile = run_main((Path(work) / "direct/module.wasm").read_bytes(), data)
-                    self.assertEqual(set(results), {"interpreter", "native", "clang-wasm", "direct-wasm"})
-                    for backend, result in results.items():
-                        self.assertEqual(result, {"status": "exit:0", "output": output}, backend)
-                    self.assertEqual(profile["stdout"], output)
-                    # Direct calls are recorded separately by callee. Each
-                    # slot has one common indirect site for both layouts.
-                    indirect = sorted(f["classes"]["call"] - sum(f["callees"].values())
-                                      for f in profile["functions"].values())
-                    self.assertEqual([n for n in indirect if n], [2, 2, 4])
+                    self.assert_dispatch(results, profile, output, [2, 2, 4])
+
+    def assert_dispatch(self, results, profile, output, calls):
+        self.assertEqual(set(results), {"interpreter", "native", "clang-wasm", "direct-wasm"})
+        for backend, result in results.items():
+            self.assertEqual(result, {"status": "exit:0", "output": output}, backend)
+        self.assertEqual(profile["stdout"], output)
+        # Direct calls are recorded separately by callee. Each slot has
+        # one common indirect site for both layouts.
+        indirect = sorted(f["classes"]["call"] - sum(f["callees"].values())
+                          for f in profile["functions"].values())
+        self.assertEqual([n for n in indirect if n], calls)

@@ -55,7 +55,11 @@ def _thunk(ir, i, target, concrete, mutable, signature):
         return Node("call", token, None, [Node("name", token, target), receiver, *args],
                     dict(resolved=signature.elem, callee=target))
 
-    return _forward(ir, f"__borrow_thunk_{concrete}_{i}", token, signature.args, signature.elem, invoke)
+    thunk = _forward(ir, f"__borrow_thunk_{concrete}_{i}", token, signature.args, signature.elem, invoke)
+    # A function value carries its full typed result ABI. Backends can still
+    # specialize direct calls to the implementation and to the route.
+    ir.functions[thunk].attrs["indirect_target"] = True
+    return thunk
 
 
 def lower_borrowed(checker, trait, *records):
@@ -73,8 +77,6 @@ def lower_borrowed(checker, trait, *records):
         table = layouts.table(trait, ty)
         for i, slot in enumerate(table.slots):
             params, result, _ = _validate_target(table, slot)
-            if result.name == "error":
-                raise ValueError("expected an infallible result")
             signature = function_type((_ENV, *(p[0] for p in params[1:])), result)
             key = lowerer.specialize(slot.function, dict(slot.bindings))
             selected[key] = i, ty, slot.requires_mut, signature
