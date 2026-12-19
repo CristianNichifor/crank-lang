@@ -4080,6 +4080,17 @@ descends from the `Host` token like `stdio`.
   with `deadline exceeded` once it is past. A token without a deadline
   returns before any clock read, and a program with no
   `time.cancel_after` keeps the check that only tests the state.
+- With `crank build --target native --file-read-deadlines` on hosted
+  Linux and macOS, a monotonic scope deadline can also end a wait for
+  input on an exclusively read FIFO. The caller must exclude competing
+  readers, including through other handles. The eligible scope sets
+  `time.cancel_after` and spawns one implicitly joined task whose entire
+  body forwards `fs.read` with `return try`. Both file and destination
+  are simple mutable loans. The read runs on the caller. Expiry before
+  reading propagates `task.Error.DeadlineExceeded` at the join and leaves
+  the destination untouched. The flag cannot interrupt a syscall already
+  in progress or bound an open. Other reads keep their usual behavior.
+  See [file read deadlines](docs/design/threads-and-task-io.md#file-read-deadlines).
 - The native clock is `CLOCK_MONOTONIC` on Linux, macOS, FreeBSD,
   OpenBSD and NetBSD and `QueryPerformanceCounter` on Windows; Wasm
   imports `env.monotonic_ns`.

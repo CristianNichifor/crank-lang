@@ -315,6 +315,7 @@ class CBackend(NativeBoundsFacts):
         self.provider_enabled = uses_native_providers(self.ir)
         self.profile = profile
         self.task_file_pair_experiment = TASK_FILE_PAIR_EXPERIMENT and profile == "hosted"
+        self.file_read_deadlines = False
         self.task_file_cancel_experiment = self.task_file_pair_experiment and TASK_FILE_CANCEL_EXPERIMENT
         self.reachability = None
         check_base_modules(self.ir)
@@ -3616,7 +3617,7 @@ class CBackend(NativeBoundsFacts):
                 self.arena_enabled, self.authority_enabled, self.provider_enabled,
                 tuple(self.function_symbols.items()), tuple(sorted(self.external_functions)), self.passed_positions(),
                 self.trap_reports, self.release_reports, self.source_folder, self.concurrent,
-                self.task_file_pair_experiment, self.task_file_cancel_experiment)
+                self.task_file_pair_experiment, self.task_file_cancel_experiment, self.file_read_deadlines)
             self._function_emission_reuse.set_environment(emission_environment)
         for index, fn in enumerate(self.ir.functions.values()):
             helper_accumulator = self.helpers
@@ -3850,7 +3851,14 @@ class CBackend(NativeBoundsFacts):
             re.search(r"(?m)^[ \t]*uni_task_file_pair\(", body) for body in bodies)
         has_single = self.task_file_cancel_experiment and any(
             re.search(r"(?m)^[ \t]*uni_task_file_slot \w+ = uni_task_file_single_enter\(\);", body) for body in bodies)
-        if has_pair or has_single:
+        if self.file_read_deadlines:
+            if not any(re.search(r"(?m)^[ \t]*uni_task_file_slot \w+ = uni_task_file_deadline_enter\(", body)
+                       for body in bodies):
+                raise ValueError("--file-read-deadlines requires a time.cancel_after scope with one implicitly joined "
+                                 "task forwarding fs.read")
+            header += "\n" + self.runtime_text("c_cancel_file_read.h")
+            header += "\n" + self.runtime_text("c_task_file_cancel.h")
+        elif has_pair or has_single:
             # Keep source without eligible reads unchanged, including on an emitted-body
             # cache hit. The alternate branch at each spawn is an immediate call.
             # A caller-only executor still needs the cancellation slots. The
@@ -4106,7 +4114,8 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
           foreign_objects=(), source_inputs=None, _owned_lowering=False, target_cpu=None,
           foreign_headers=(), foreign_bitcode=(), no_trap=False, memory_limit=None, wasi=False,
           trap_reports=None, link_libraries=(), emit=None, hardening=None, component=False, build_facts=None,
-          native_simd=False, borrowed_dispatch=None, parallel_file_threads=None, _network_pipes=None,
+          native_simd=False, borrowed_dispatch=None, parallel_file_threads=None, file_read_deadlines=False,
+          _network_pipes=None,
           experimental_simd=False, experimental_narrow_compare=False, experimental_wide_compare=False,
           experimental_add32=False, experimental_add64=False, experimental_simd_int=False, experimental_file_threads=None):
     """Compile a checked program into output; returns the files written and the export manifest.
@@ -4117,6 +4126,13 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
     emit="c" writes module.c, module.h and the dependency file module.d, and runs no C
     compiler: the build system that asked compiles them (docs/guides/calling-crank.md).
     """
+    if file_read_deadlines:
+        if target != "native" or emit is not None or profile != "hosted":
+            raise ValueError("--file-read-deadlines requires hosted --target native without --emit c")
+        if parallel_file_threads is not None or experimental_file_threads is not None:
+            raise ValueError("--file-read-deadlines cannot be combined with parallel file reads")
+        if memory_limit is not None:
+            raise ValueError("--file-read-deadlines cannot be combined with --memory-limit")
     if parallel_file_threads is not None:
         if experimental_file_threads is not None:
             raise ValueError("--parallel-file-reads conflicts with experimental_file_threads")
@@ -4273,7 +4289,13 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
     if profile == "freestanding" and target == "native" and no_trap:
         reject_kernel_atomics(emitter.ir)
     emitter.memory_limit = memory_limit
-    if parallel_file_threads is not None:
+    if file_read_deadlines:
+        if sys.platform not in ("linux", "darwin"):
+            raise ValueError("--file-read-deadlines requires Linux or macOS")
+        emitter.file_read_deadlines = True
+        emitter.task_file_cancel_experiment = True
+        emitter.task_file_pair_experiment = False
+    elif parallel_file_threads is not None:
         # Lowering checks manifest permissions first, including on unsupported hosts.
         if sys.platform not in ("linux", "darwin"):
             raise ValueError("--parallel-file-reads requires Linux or macOS")
@@ -4449,6 +4471,8 @@ def _with_build_facts(emitter, output, artifacts, sources):
     every runtime file held and every file written. sources maps a path to its text, or to None to read it."""
     facts, wasm = getattr(emitter, "build_facts", None), getattr(emitter, "wasm_facts", None)
     if facts is None and wasm is None: return artifacts
+    if facts is not None and getattr(emitter, "file_read_deadlines", False):
+        facts = {**facts, "file_read_deadlines": True}
     if facts is not None and "c_task_file_identity.h" in getattr(emitter, "runtime_headers", ()):
         reads = _guarded_file_read_facts(emitter, facts)
         if reads: facts = {**facts, "guarded_file_reads": reads}

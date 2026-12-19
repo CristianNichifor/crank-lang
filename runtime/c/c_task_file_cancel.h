@@ -133,6 +133,16 @@ static inline int uni_task_file_input_at(uni_i32 file, uni_u8 *data, uni_u64 cap
    ordinary reads in defers or after a caught error have normal semantics. */
 UNI_RUNTIME_STORAGE _Thread_local uni_task_file_control *uni_task_file_single_requested UNI_RUNTIME_INIT(= 0);
 
+/* The build opt-in lends stack storage to exactly one call. The test
+   clock never advances during a wait and keeps the ordinary read path. */
+static inline uni_task_file_slot uni_task_file_deadline_enter(uni_task_file_control *control,
+                                                              uni_u8 clock, uni_i64 limit) {
+    uni_task_file_slot previous = uni_task_file_active;
+    control->results[0] = INT_MIN;
+    uni_task_file_active = (uni_task_file_slot){clock == 1 ? control : NULL, 0, limit};
+    return previous;
+}
+
 static inline uni_task_file_slot uni_task_file_single_enter(void) {
     uni_task_file_slot previous = uni_task_file_active;
     uni_task_file_control *control = uni_task_file_single_requested;
