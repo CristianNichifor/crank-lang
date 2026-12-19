@@ -252,9 +252,17 @@ def without_unused_random(ir):
 class CBackend(NativeBoundsFacts):
     # --memory-limit in bytes; build() sets it before generate().
     memory_limit = None
+    # Session factories bypass __init__. They always use scalar SIMD emission.
+    _native_vector_add_widths = ()
 
     def __init__(self, checker, *, profile="hosted", _function_emission_reuse=None,
-                 _owned_lowering=False, whole=False):
+                 _owned_lowering=False, whole=False, experimental_narrow_add=False):
+        if type(experimental_narrow_add) is not bool:
+            raise ValueError("experimental_narrow_add must be a bool")
+        if experimental_narrow_add:
+            if _function_emission_reuse is not None:
+                raise ValueError("experimental_narrow_add requires uncached emission")
+            self._native_vector_add_widths = (8, 16)
         if _function_emission_reuse is not None:
             from crank_lang.backends.c.emitted_c import _EmissionTransaction
             if type(_function_emission_reuse) is not _EmissionTransaction:
@@ -1363,7 +1371,7 @@ class CBackend(NativeBoundsFacts):
                              construct=lambda values: self.temporary(ty, build(values)))[0]
 
     def simd(self, node):
-        """Scalar operations on the shared, aligned aggregate vector representation."""
+        """Operations on the shared, aligned aggregate vector representation."""
         shape = node.attrs["simd_shape"]
         element, length = shape.elem, shape.size
         operation = node.value
@@ -1395,8 +1403,23 @@ class CBackend(NativeBoundsFacts):
                 self.line(f"__builtin_memcpy(&{result}.f_lanes.data[{lane}], &{a}, sizeof {a});")
         elif operation == "wrapping_add":
             b = values[1]
-            unsigned = Ty(f"u{INTEGER_TYPES[element.name].bits}")
+            bits = INTEGER_TYPES[element.name].bits
+            unsigned = Ty(f"u{bits}")
             ctype = self.ctype(unsigned)
+            vector_add = bits in self._native_vector_add_widths
+            if vector_add:
+                # The C source can also be compiled for Wasm. Keep that path
+                # scalar, and never alias aggregate storage through a vector pointer.
+                vector = self.fresh("vector")
+                x, y = self.fresh("left"), self.fresh("right")
+                self.line("#if defined(__clang__) && !defined(__wasm__)")
+                self.line(f"typedef {ctype} {vector} __attribute__((vector_size(16)));")
+                self.line(f"{vector} {x}, {y};")
+                self.line(f"__builtin_memcpy(&{x}, &{a}.f_lanes, sizeof {x});")
+                self.line(f"__builtin_memcpy(&{y}, &{b}.f_lanes, sizeof {y});")
+                self.line(f"{x} += {y};")
+                self.line(f"__builtin_memcpy(&{result}.f_lanes, &{x}, sizeof {x});")
+                self.line("#else")
             # Unsigned arithmetic wraps; copying the lane bits avoids signed
             # overflow and implementation-defined unsigned-to-signed conversions.
             # C promotes the narrow lanes to int, which fits the sum of two u16s.
@@ -1404,6 +1427,7 @@ class CBackend(NativeBoundsFacts):
                 x, y = f"{a}.f_lanes.data[{lane}]", f"{b}.f_lanes.data[{lane}]"
                 value = self.temporary(unsigned, f"({ctype})(({ctype}){x} + ({ctype}){y})")
                 self.line(f"__builtin_memcpy(&{result}.f_lanes.data[{lane}], &{value}, sizeof {value});")
+            if vector_add: self.line("#endif")
         else:
             self.fail(node, f"Unsupported SIMD operation {operation}")
         return result
