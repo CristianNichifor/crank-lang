@@ -177,6 +177,13 @@ own listener.
   The guest timer starts at launch and includes interpreter loading.
   Ahead-of-time builds are excluded. A setup timeout starts no guest.
   A session timeout kills the guest.
+- Add `--idle-timeout SECONDS` to end a stalled guest session early.
+  The optional limit accepts positive values up to 86400 seconds and
+  starts at guest launch. Each successful TCP send or receive of at
+  least one byte restarts the idle timer. EOF, pipe activity and socket
+  readiness alone leave it unchanged. The earlier deadline wins, so
+  ongoing traffic cannot extend the overall `--timeout` budget. An idle
+  timeout also kills and reaps the guest and closes the host's socket.
 
 ## Exit status and cleanup
 
