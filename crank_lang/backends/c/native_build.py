@@ -94,8 +94,10 @@ class NativeTarget:
         return "lld-link" if self.format == "coff" else "ld"
 
     def link_options(self):
-        """Windows uses lld-link with a fixed PE timestamp on DLLs and executables."""
-        return ["-fuse-ld=lld", "-Wl,/timestamp:0"] if self.format == "coff" else []
+        """Keep the link time and temporary directory out of PE image metadata."""
+        # lld-link expands %_PDB% to the basename. A staged link's absolute
+        # PDB path stops existing when the image and symbols are published.
+        return ["-fuse-ld=lld", "-Wl,/timestamp:0", "-Wl,/pdbaltpath:%_PDB%"] if self.format == "coff" else []
 
     def math_library(self):
         return [] if self.format == "coff" else ["-lm"]

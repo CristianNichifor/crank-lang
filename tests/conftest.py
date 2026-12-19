@@ -131,7 +131,6 @@ PLATFORM_GAPS = {
         "tests/test_scalability_benchmark.py": WINDOWS_NATIVE,
         "tests/test_scalar_host_arguments.py": WINDOWS_NATIVE,
         "tests/test_selfhost_parser.py": WINDOWS_NATIVE,
-        "tests/test_session_native_build.py": WINDOWS_NATIVE,
         "tests/test_set.py": WINDOWS_NATIVE,
         "tests/test_slice_chunks.py": WINDOWS_NATIVE,
         "tests/test_small_integers.py": WINDOWS_NATIVE,
@@ -204,9 +203,8 @@ PLATFORM_GAPS = {
         "tests/test_edit_reuse.py": WINDOWS_SEP + "; also the native build, CRLF checkout digests",
         "tests/test_link_check.py": WINDOWS_SEP + "; also not yet traced, CRLF checkout digests",
         "tests/test_stable_c_names.py": WINDOWS_SEP + "; also the native build",
-        # 8.3 short temp path: 8 entries, 23 failing tests
+        # 8.3 short temp path
         "tests/test_bounded_memory.py": WINDOWS_SHORT,
-        "tests/test_build_artifact_reuse.py": WINDOWS_SHORT + "; also the native build",
         "tests/test_direct_wasm.py::DirectWasmTests::test_manifest_and_build_without_compiler": WINDOWS_SHORT,
         "tests/test_freestanding_profile.py": WINDOWS_SHORT,
         "tests/test_resolver_freshness.py::ResolverFreshnessTests::test_graph_ordinals_import_occurrences_and_decoded_spans_match_loader":
