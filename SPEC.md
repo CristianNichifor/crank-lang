@@ -3553,6 +3553,15 @@ or a failed search exhausts the cursor. Subsequent calls return `None`.
 A cursor stores no borrows. Repeated searches can take quadratic time
 in the input length for a fixed pattern.
 
+`regex.split(ref pattern, input) -> regex.Split` copies the bounded pattern
+and borrows the input. Each iteration starts a fresh match cursor and yields
+read-only `[]u8` views between successive separators, including the prefix
+and the final suffix. Each match adds one field to the initial one, even for
+empty input. Leading, adjacent and trailing separators preserve empty
+fields. A zero-width separator consumes no bytes, so the byte skipped by the
+search cursor belongs to the following field. Splitting uses fixed storage
+and requires no allocation.
+
 `regex.replace_all(ref pattern, input, replacement, mut out) -> regex.Error!usize`
 copies unmatched bytes and substitutes the literal bytes of `replacement` for
 each match that a fresh cursor would return. Empty matches insert the

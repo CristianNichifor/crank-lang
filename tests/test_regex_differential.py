@@ -72,7 +72,7 @@ def next_offset(oracle, data, previous):
     return 255 if offset > len(data) else leftmost_longest(oracle, data, offset)
 
 
-def replace_all(oracle, data, replacement):
+def split_fields(oracle, data):
     # Python sub prefers the first alternative. Use the same independently
     # enumerated leftmost-longest spans as the search oracle instead.
     parts = []
@@ -80,11 +80,11 @@ def replace_all(oracle, data, replacement):
     hit = leftmost_longest(oracle, data)
     while hit != 255:
         start, end = divmod(hit, 16)
-        parts.extend((data[previous:start], replacement))
+        parts.append(data[previous:start])
         previous = end
         hit = next_offset(oracle, data, hit)
     parts.append(data[previous:])
-    return b''.join(parts)
+    return parts
 
 
 def literal_cases():
@@ -137,7 +137,9 @@ def fixture():
         following = bytes(next_offset(oracle, data, prev) for data, prev in zip(inputs, offsets))
         lines.append(f'    verify(ref pattern, {literal(expected)}, {literal(offsets)}, {literal(following)})')
         data, replacement = b'abab\xff\n', b'$1\x00'
-        result = replace_all(oracle, data, replacement)
+        fields = split_fields(oracle, data)
+        result = replacement.join(fields)
+        lengths = bytes(map(len, fields))
         lines.extend([
             f'    let expected = {literal(result)}',
             '    mut out = [32]u8 { repeat 42 }',
@@ -145,6 +147,18 @@ def fixture():
             '    assert_equal(count, expected.len)',
             '    for i in 0..count { assert_equal(out[i], expected[i]) }',
             '    assert_equal(out[count], 42)',
+            f'    let lengths = {literal(lengths)}',
+            f'    let input = {literal(data)}',
+            '    let fields = regex.split(ref pattern, input)',
+            '    mut field_index: usize = 0',
+            '    mut offset: usize = 0',
+            '    for field in fields {',
+            '        assert_equal(field.len, lengths[field_index] as usize)',
+            '        assert(field == expected[offset..offset + field.len])',
+            f'        offset += field.len + {len(replacement)}',
+            '        field_index += 1',
+            '    }',
+            '    assert_equal(field_index, lengths.len)',
             '}',
         ])
     for data, expected in literal_cases():

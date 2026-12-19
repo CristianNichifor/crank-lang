@@ -357,3 +357,57 @@ test "last alternative has a distinct state at the atom limit" {
     raw[126] = 'b'
     try offsets(raw, "zba", 1, 2)
 }
+
+// A vertical bar after every expected field makes empty fields visible.
+fn check_fields(raw: []u8, input: []u8, expected: []u8) -> regex.Error!void {
+    let pattern = try regex.compile(raw)
+    let fields = regex.split(ref pattern, input)
+    for pass in 0..2 {
+        mut index: usize = 0
+        for field in fields {
+            assert(field == expected[index..index + field.len])
+            index += field.len
+            assert_equal(expected[index], '|')
+            index += 1
+        }
+        assert_equal(index, expected.len)
+    }
+}
+
+test "split keeps leading adjacent and trailing empty fields" {
+    try check_fields(",", ",x,,", "|x|||")
+    try check_fields(",", "", "|")
+    try check_fields(",", "x", "x|")
+    try check_fields("a|aa", "baacaaa", "b|c|||")
+    try check_fields("^a|b$", "aabb", "|ab||")
+    assert_equal(live_allocations(), 0)
+}
+
+test "split keeps bytes skipped after empty separators" {
+    try check_fields("", "ab", "|a|b||")
+    try check_fields("", "", "||")
+    try check_fields("a*", "ba", "|b|||")
+    try check_fields("^", "ab", "|ab|")
+    try check_fields("$", "ab", "ab||")
+}
+
+fn binary_fields(input: []u8) -> regex.Error!regex.Split {
+    let pattern = try regex.compile([1]u8 { 0 })
+    return regex.split(ref pattern, input)
+}
+
+test "split owns its compiled pattern and borrows binary input" {
+    let data = [4]u8 { 255, 0, 128, 0 }
+    let fields = try binary_fields(data)
+    mut index: usize = 0
+    for field in fields {
+        if index < 2 {
+            assert_equal(field.len, 1)
+            assert_equal(field[0], data[2 * index])
+        } else {
+            assert_equal(field.len, 0)
+        }
+        index += 1
+    }
+    assert_equal(index, 3)
+}

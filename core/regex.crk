@@ -1,5 +1,6 @@
 module core.regex
 
+import "base:iter"
 import "core:option"
 
 pub error Error {
@@ -373,4 +374,50 @@ pub fn replace_all(pattern: ref Pattern, input: []u8, replacement: []u8, out: mu
     let count = try replace_pass(ref pattern, input, replacement, mut out, false)
     if count == 0 { return 0 }
     return try replace_pass(ref pattern, input, replacement, mut out, true)
+}
+
+/// Reusable fields of input between non-overlapping matches of pattern.
+pub type Split { private pattern: Pattern, private input: []u8 }
+
+pub type SplitCursor {
+    private search: Cursor,
+    private start: usize,
+    private separator: option.Option(Match),
+    private done: bool,
+}
+
+/// Copy the bounded pattern once. Each field borrows its bytes from input.
+pub fn split(pattern: ref Pattern, input: []u8) -> Split {
+    return Split { pattern, input }
+}
+
+fn split_at(pattern: ref Pattern, input: []u8, position: Cursor, start: usize) -> SplitCursor {
+    mut search = position
+    let separator = next_match(ref pattern, input, mut search)
+    return SplitCursor { search, start, separator, done: false }
+}
+
+impl iter.Iterable for Split {
+    fn start(self: ref Split) -> SplitCursor { return split_at(ref self.pattern, self.input, cursor(), 0) }
+
+    fn has_item(self: ref Split, position: SplitCursor) -> bool { return !position.done }
+
+    fn item(self: ref Split, position: SplitCursor) -> []u8 {
+        match position.separator {
+            option.Option.Some(hit) { return self.input[position.start..hit.start] }
+            option.Option.None { return self.input[position.start..self.input.len] }
+        }
+    }
+
+    fn advance(self: ref Split, position: SplitCursor) -> SplitCursor {
+        match position.separator {
+            // An empty match advances the search but consumes no field byte.
+            option.Option.Some(hit) { return split_at(ref self.pattern, self.input, position.search, hit.end) }
+            option.Option.None {
+                mut end = position
+                end.done = true
+                return end
+            }
+        }
+    }
 }

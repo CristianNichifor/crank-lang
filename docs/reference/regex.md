@@ -13,6 +13,7 @@ allocator, host capability or mutable pattern.
 | `regex.find(ref pattern, input)` | `option.Option(regex.Match)` with half-open byte offsets |
 | `regex.cursor()` | a fresh `regex.Cursor` at byte zero |
 | `regex.next_match(ref pattern, input, mut position)` | the next non-overlapping `option.Option(regex.Match)` |
+| `regex.split(ref pattern, input)` | a reusable `regex.Split` yielding read-only `[]u8` fields |
 | `regex.replace_all(ref pattern, input, replacement, mut out)` | `regex.Error!usize` giving the written byte count |
 | `regex.full_match(ref pattern, input)` | whether the entire input matches |
 
@@ -81,6 +82,39 @@ Each input byte contributes one atom. The function checks the 64-byte
 input limit (`TooLarge`) before output capacity (`NoRoom`). Either error
 leaves the entire output unchanged. A 128-byte buffer suffices for every
 accepted input. Empty input writes zero bytes and yields the empty pattern.
+
+## Splitting into borrowed fields
+
+Bind the result of `split` to a name before using it in a loop. The split
+value holds a copy of the bounded pattern and borrows the input. Each loop
+starts a fresh search on the entire input, so anchors keep their original
+meaning. Fields are byte views and require no allocation.
+
+```crk test
+import "core:regex"
+
+test "preserve trailing fields" {
+    let separator = try regex.compile(",|,,")
+    let fields = regex.split(ref separator, "red,,blue,")
+    let lengths = [3]usize { 3, 4, 0 }
+    mut index: usize = 0
+    for field in fields {
+        assert_equal(field.len, lengths[index])
+        index += 1
+    }
+    assert_equal(index, 3)
+}
+```
+
+With `n` non-overlapping matches, the loop yields `n + 1` fields. The
+leftmost-longest rule makes the two consecutive commas in the example
+one separator. Leading, adjacent and trailing matches produce empty fields.
+If no separator matches, the only field is the entire input, even when empty.
+
+Empty matches consume no bytes. Splitting `ab` with the empty pattern yields
+`""`, `"a"`, `"b"`, `""`. Splitting an empty input with the same pattern yields
+two empty fields. Traversing the fields has the same search cost as walking
+a match cursor to exhaustion.
 
 ## Replacing matches with literal bytes
 
