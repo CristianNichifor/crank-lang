@@ -52,6 +52,16 @@ void _start(void) {
 
 static void conversions(void) {
     int64_t nanos=42;
+    const uint64_t epoch=UINT64_C(116444736000000000), span=INT64_MAX/100;
+    assert(uni_file_time_from_ticks(epoch,&nanos)==0 && nanos==0);
+    assert(uni_file_time_from_ticks(epoch-1,&nanos)==0 && nanos==-100);
+    assert(uni_file_time_from_ticks(epoch+span,&nanos)==0 && nanos==INT64_MAX-7);
+    assert(uni_file_time_from_ticks(epoch-span,&nanos)==0 && nanos==INT64_MIN+8);
+    nanos=42;
+    assert(uni_file_time_from_ticks(epoch+span+1,&nanos)==-2 && nanos==42);
+    assert(uni_file_time_from_ticks(epoch-span-1,&nanos)==-2 && nanos==42);
+    assert(uni_file_time_from_ticks(UINT64_MAX,&nanos)==-2 && nanos==42);
+    assert(uni_file_time_from_ticks(0,&nanos)==-2 && nanos==42);
     assert(uni_file_time_from_parts(-1,999999999,&nanos)==0 && nanos==-1);
     assert(uni_file_time_from_parts(-1,876543211,&nanos)==0 && nanos==-123456789);
     assert(uni_file_time_from_parts(-9223372037LL,145224192,&nanos)==0 && nanos==INT64_MIN);

@@ -105,6 +105,47 @@ class FileLockPrototypeTests(unittest.TestCase):
                 os.close(duplicate)
         self.assertEqual(self.probe(exe, self.path), [b'0', b'closed'])
 
+    @unittest.skipUnless(SUPPORTED, 'requires POSIX descriptor inheritance')
+    def test_inherited_lock_contends_through_hardlink_until_child_exits(self):
+        exe = self.compile_probe()
+        alias = self.root / 'alias.bin'
+        alias.hardlink_to(self.path)
+        with self.path.open('r+b') as handle:
+            fd = handle.fileno()
+            self.assertEqual(locks.try_lock(fd), locks.ACQUIRED)
+            child = 'import os, sys; os.fstat(int(sys.argv[1])); sys.stdin.buffer.read(1)'
+            with subprocess.Popen([sys.executable, '-c', child, str(fd)], pass_fds=(fd,),
+                                  stdin=subprocess.PIPE) as held:
+                try:
+                    handle.close()
+                    self.path.unlink()
+                    self.assertEqual(self.probe(exe, alias), [b'1', b'closed'])
+                    held.communicate(b'x', timeout=10)
+                    self.assertEqual(held.returncode, 0)
+                finally:
+                    if held.poll() is None:
+                        held.kill()
+        self.assertEqual(self.probe(exe, alias), [b'0', b'closed'])
+        self.assertEqual(alias.read_bytes(), b'abc')
+
+    def test_wasm_lock_unavailable_without_host_imports(self):
+        source = self.root / 'lock.c'
+        source.write_text('#include "c_file_locks_runtime.h"\n'
+                          'int probe(int file) { return uni_file_try_lock(file); }\n')
+        wasm = self.root / 'lock.wasm'
+        subprocess.run(['clang', '--target=wasm32', '-nostdlib', '-Wl,--no-entry', '-Wl,--export=probe',
+                        '-I' + str(ROOT / 'runtime/c'), str(source), '-o', str(wasm)], check=True, timeout=30)
+        script = """
+const assert = require('node:assert/strict');
+const mod = new WebAssembly.Module(require('node:fs').readFileSync(process.argv[1]));
+assert.deepEqual(WebAssembly.Module.imports(mod), []);
+const {probe} = new WebAssembly.Instance(mod).exports;
+assert.equal(probe(-1), -1);
+assert.equal(probe(0), -2);
+assert.equal(probe(4), -2);
+"""
+        subprocess.run(['node', '-e', script, wasm], check=True, timeout=15)
+
     def test_native_close_releases_before_process_exit(self):
         exe = self.compile_probe()
         if not SUPPORTED:
