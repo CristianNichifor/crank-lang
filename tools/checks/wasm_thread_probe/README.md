@@ -13,7 +13,7 @@ C fixture. It records compiler versions, disassemblies and test results in
 `outputs/wave2/wasm-thread-probe/`. The Node process has a 30-second watchdog.
 There are no language, runtime, CLI or build-default changes.
 
-The eight focused tests cover the following cases.
+The nine focused tests cover the following cases.
 
 - A positive start result creates a real Node worker. Both instances use the
   same imported shared memory. Each performs 1,000 atomic additions and the
@@ -23,6 +23,9 @@ The eight focused tests cover the following cases.
   The caller checks that the stack slots lie in separate reserved regions.
 - A negative start result means startup was refused. The guest runs both jobs
   on the caller, with the same sum and no worker participation.
+- A host that claims the pending job and then reports refusal cannot trigger
+  duplicate work. The caller joins a claimed job. A real refusal closes the
+  pending slot before running the second job locally.
 - An accepted worker deliberately stalls. The caller waits on the completion
   word for at most 200 ms and reports failure with only its own job in the
   shared counter. The host terminates the worker and verifies that it has
@@ -38,7 +41,8 @@ The eight focused tests cover the following cases.
   the cancelled state even though all additions have happened.
 - Duplicate entries cannot claim running or terminal jobs. A fresh worker
   reuses a cancelled slot in the same memory only after the previous worker
-  has exited. This relies on host teardown before resetting the slot.
+  has exited. Nested submission returns `-2` before writing job state.
+  Only the owning host restores the idle phase after teardown.
 - Import checks verify rejection of unshared memory and a shared memory with
   an incompatible maximum. The scalar module has no imports, a plain memory
   and the same result. LLVM disassembly confirms that atomics are emitted only
