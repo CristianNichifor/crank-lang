@@ -183,8 +183,30 @@ static void hold_worker(uni_task *task) {
     wait_for(&release_worker);
 }
 
+static unsigned observed[UNI_TASK_QUEUE+2], runs;
+static void record_index(uni_task *task) {
+    assert(pthread_equal(pthread_self(),caller));
+    assert(runs < UNI_TASK_QUEUE+2);
+    observed[runs++]=task->index;
+}
+
 static void repeated_pairs(uni_task *task) {
     wait_for(&parked);
+    /* One outer slot is occupied. Fill the rest across the end of the
+       ring, leaving two unqueued tasks to run before reclamation. */
+    uni_task frames[UNI_TASK_QUEUE+2]={0};
+    uni_task *batch[UNI_TASK_QUEUE+2];
+    for (unsigned i=0; i<UNI_TASK_QUEUE+2; ++i) {
+        frames[i].run=record_index;
+        batch[i]=&frames[i];
+    }
+    uni_task_group(batch,UNI_TASK_QUEUE+2,1);
+    assert(runs==UNI_TASK_QUEUE+2 && observed[0]==0);
+    assert(observed[1]==UNI_TASK_QUEUE && observed[2]==UNI_TASK_QUEUE+1);
+    for (unsigned i=1; i<UNI_TASK_QUEUE; ++i) {
+        assert(observed[i+2]==UNI_TASK_QUEUE-i);
+        assert(frames[i].state==2 && frames[i].ended);
+    }
     /* A third outer task must stay queued while the caller takes back
        every nested read. The ring starts near its end to exercise wrap. */
     for (unsigned i=0; i<=UNI_TASK_QUEUE; ++i) {
@@ -232,7 +254,7 @@ int main(void) {
     caller=pthread_self();
 #ifdef TEST_QUEUE_PRESSURE
     first_fd=left; second_fd=right;
-    uni_pool.head=UNI_TASK_QUEUE-2;
+    uni_pool.head=UNI_TASK_QUEUE-5;
     uni_task outer={.run=repeated_pairs}, busy={.run=hold_worker}, last={.run=finish_outer};
     uni_task *batch[]={&outer,&busy,&last};
     uni_task_group(batch,3,1);

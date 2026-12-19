@@ -388,13 +388,16 @@ UNI_RUNTIME_STORAGE struct uni_pool_state uni_pool UNI_RUNTIME_INIT(= UNI_POOL_I
 /* Under the pool lock, reclaim a queued task without moving any live
    entries. Callers usually reclaim from the tail. Release its empty slots
    immediately so a busy worker cannot leave the queue full of holes. */
+static void uni_pool_remove_at(unsigned slot) {
+    uni_pool.queue[slot] = 0;
+    while (uni_pool.count && !uni_pool.queue[(uni_pool.head + uni_pool.count - 1) % UNI_TASK_QUEUE])
+        uni_pool.count--;
+}
 static int uni_pool_take_back(uni_task *task) {
     for (unsigned j = uni_pool.count; j; j--) {
         unsigned slot = (uni_pool.head + j - 1) % UNI_TASK_QUEUE;
         if (uni_pool.queue[slot] != task) continue;
-        uni_pool.queue[slot] = 0;
-        while (uni_pool.count && !uni_pool.queue[(uni_pool.head + uni_pool.count - 1) % UNI_TASK_QUEUE])
-            uni_pool.count--;
+        uni_pool_remove_at(slot);
         return 1;
     }
     return 0;
@@ -471,8 +474,9 @@ static void uni_task_group(uni_task **tasks, unsigned n, uni_u8 executor) {
         for (unsigned i = 0; i < n; i++) uni_run_task(tasks[i]);
         return;
     }
+    unsigned start = uni_pool.head + uni_pool.count;
     for (unsigned i = 1; i < n && uni_pool.count < UNI_TASK_QUEUE; i++, queued++) {
-        uni_pool.queue[(uni_pool.head + uni_pool.count) % UNI_TASK_QUEUE] = tasks[i];
+        uni_pool.queue[(start + queued) % UNI_TASK_QUEUE] = tasks[i];
         uni_pool.count++;
     }
     if (queued == 1) UNI_POOL_WAKE_ONE(work);
@@ -483,15 +487,22 @@ static void uni_task_group(uni_task **tasks, unsigned n, uni_u8 executor) {
     if (!queued) return;
     /* Take back one unstarted task at a time, last queued first (workers pop from the head): a
        short first task must not let the caller claim the whole batch before a worker wakes. */
+    /* State only advances from queued to running to done, so no claimed
+       task needs a second look until the final wait for worker completion. */
+    unsigned remaining = queued;
     for (uni_task *finished = 0;;) {
         uni_task *mine = 0;
         UNI_POOL_LOCK();
         if (finished) finished->state = 2;
-        for (unsigned i = queued; i >= 1 && !mine; i--) {
+        while (remaining) {
+            unsigned i = remaining--;
             if (tasks[i]->state) continue;
-            uni_pool_take_back(tasks[i]);
+            /* A queued task cannot move. Popping or reclaiming its slot
+               changes its state under this same lock before any reuse. */
+            uni_pool_remove_at((start + i - 1) % UNI_TASK_QUEUE);
             tasks[i]->state = 1;
             mine = tasks[i];
+            break;
         }
         if (!mine) {
             for (unsigned i = 1; i <= queued; i++)
