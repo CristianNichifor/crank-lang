@@ -1,0 +1,30 @@
+module core.json_number
+
+import "core:json"
+import "core:parse"
+import "core:format_digits"
+
+// Keep the conversion tables out of programs that only need JSON syntax.
+// Validate the JSON grammar before core:parse accepts a wider spelling.
+fn numeric(comptime T: Type, data: []u8) -> json.Error!T where T: parse.Parse {
+    let value = try json.parse(data)
+    if value.kind != json.Kind.Number { fail json.Error.InvalidSyntax }
+    return parse.value(T, value.raw) catch |why| {
+        if why == parse.Error.OutOfRange { fail json.Error.OutOfRange }
+        fail json.Error.InvalidSyntax
+    }
+}
+
+export fn read_i64(data: []u8) -> json.Error!i64 { return numeric(i64, data) }
+
+export fn read_u64(data: []u8) -> json.Error!u64 { return numeric(u64, data) }
+
+export fn read_f64(data: []u8) -> json.Error!f64 { return numeric(f64, data) }
+
+export fn write_i64(value: i64, out: mut []u8) -> json.Error!usize {
+    return format_digits.decimal_i64(mut out, 0, value) catch |why| { fail json.Error.NoRoom }
+}
+
+export fn write_u64(value: u64, out: mut []u8) -> json.Error!usize {
+    return format_digits.decimal_u64(mut out, 0, value) catch |why| { fail json.Error.NoRoom }
+}

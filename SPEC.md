@@ -3301,14 +3301,6 @@ float carry no float tables. Cases: `tests/pass/parse.crk`, `tests/test_parse.py
   returns false. The callback has type `ref fn([]u8, Value) -> bool`.
   Keys are borrowed quoted strings for objects and empty slices for arrays.
   Duplicate keys are visited individually. Scalars fail with `InvalidSyntax`.
-- `read_i64(data)`, `read_u64(data)` and `read_f64(data)` validate a complete
-  JSON number and convert it with the corresponding `core:parse` conversion.
-  Integer reads reject fractions and exponents with `InvalidSyntax`. Negative
-  zero converts to zero for both integer types. Values outside the target
-  range fail with `OutOfRange`. Syntax validation alone imposes no such limit.
-- `write_i64(value, mut out)` and `write_u64(value, mut out)` write decimal
-  digits with a leading minus for negative values and return the byte count.
-  A short buffer fails with `NoRoom` without modifying any bytes.
 - `decode_string(data, mut out)` validates one JSON string and returns the
   count of decoded UTF-8 bytes written. Escaped surrogate pairs combine into
   a single scalar. Unpaired surrogates fail with `InvalidUtf8`, non-strings
@@ -3320,6 +3312,23 @@ float carry no float tables. Cases: `tests/pass/parse.crk`, `tests/test_parse.py
   hexadecimal `\u00xx` escapes). Invalid UTF-8 or insufficient space
   (`NoRoom`) leaves the output unchanged, and success leaves bytes beyond the
   returned count unchanged.
+
+### JSON numeric conversions (`core:json_number`)
+
+Import `core:json_number` for numeric conversions. These functions allocate
+nothing and return errors from `json.Error`. Importing `core:json` alone
+does not load the numeric parser or its floating-point tables.
+
+- `read_i64(data)`, `read_u64(data)` and `read_f64(data)` validate a complete
+  JSON number and convert it with the corresponding `core:parse` conversion.
+  Integer reads reject fractions and exponents with `InvalidSyntax`. Negative
+  zero converts to zero for both integer types. Integer overflow and binary64
+  overflow fail with `OutOfRange`. Floating-point underflow follows
+  `core:parse`, including signed zero. Syntax validation alone imposes no
+  numeric range limit.
+- `write_i64(value, mut out)` and `write_u64(value, mut out)` write decimal
+  digits with a leading minus for negative values and return the byte count.
+  A short buffer fails with `NoRoom` without modifying any bytes.
 
 ## Sorting library
 
