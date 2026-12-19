@@ -43,3 +43,25 @@ weighted sum uses weights one through eight in lane order.
 ./crank test benchmarks/simd-int/main.crk --backend all
 python3 tools/profiling/wasm_instruction_profile.py benchmarks/simd-int/main.crk --function verify --rounds 0 64 --engine direct
 ```
+
+## Native integer SIMD
+
+On an x86-64 or AArch64 host, select Clang vector operations for a hosted
+native build with `--native-simd`. For example, this program prints `1143174`.
+
+```sh
+./crank build benchmarks/simd-int/main.crk --target native --native-simd --release -o outputs/simd-int
+outputs/simd-int/program
+```
+
+The option covers the three wrapping operations above and whole-vector
+`==` and `!=` on all eight 128-bit integer shapes. It preserves the aggregate
+ABI, lane order and overflow rules. Clang can scalarize operations, and
+comparisons use scalar code when Clang lacks vector reduction support.
+Float operations are unchanged. Measure your workload before enabling it.
+
+Omit the flag for the default scalar lowering. The option requires
+`--target native` and the hosted profile, and excludes `--emit c`.
+It works in debug and release builds. The compile flags in `build.json`
+record `-DUNI_NATIVE_SIMD=1` when selected. Both modes can reuse the same
+output directory because their object cache keys are distinct.

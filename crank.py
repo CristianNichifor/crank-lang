@@ -491,6 +491,9 @@ def run_command(folders):
                    help="Write build.json, the facts of the build, also without --release (which writes it)")
     s.add_argument("--threads", type=int, metavar="N", default=0,
                    help="Native only: the threads of task.parallel(host), the caller's included; without it every task runs on the caller")
+    s.add_argument("--native-simd", action="store_true",
+                   help="Use Clang vectors for 128-bit integer wrapping arithmetic and equality "
+                        "(hosted --target native on x86-64 or AArch64)")
     s.add_argument("--target-cpu", metavar="NAME",
                    help="Native release only: tune for a CPU (Clang -march/-mcpu, e.g. native, x86-64-v3); default portable")
     s.add_argument("--native-lto", choices=["auto", "none", "thin", "full"], default="auto",
@@ -657,6 +660,8 @@ def run_command(folders):
             import gc
             gc.disable()
             from crank_lang.backends.shared.resource_profile import validate_memory_bound, validate_profile, validate_wasm_memory_pages
+            if args.native_simd and (args.target != "native" or args.wasm_backend == "direct" or platform):
+                raise ValueError("--native-simd requires --target native with the Clang backend")
             if platform is not None and not args.emit:
                 raise ValueError(f"--target {platform} needs --emit c: this compiler writes the C for it and builds nothing")
             validate_profile(args.profile, args.target)
@@ -782,6 +787,7 @@ def run_command(folders):
                 backend.NATIVE_THREADS = args.threads
                 artifacts, _ = build(checker, args.output, args.target, args.release,
                                      native_artifact=args.native_artifact, profile=args.profile,
+                                     native_simd=args.native_simd,
                                      wasm_memory_pages=args.wasm_memory_pages, native_lto=args.native_lto,
                                      foreign_objects=args.foreign_object, source_inputs=source_inputs,
                                      _owned_lowering=True, target_cpu=args.target_cpu, wasi=args.wasi,

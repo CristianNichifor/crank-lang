@@ -257,6 +257,7 @@ class CBackend(NativeBoundsFacts):
     _native_vector_add_widths = ()
     _native_vector_compare_widths = ()
     _native_simd_int = False
+    _native_simd = False
     _windows_process = False
 
     def __init__(self, checker, *, profile="hosted", _function_emission_reuse=None,
@@ -3972,6 +3973,7 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
           foreign_objects=(), source_inputs=None, _owned_lowering=False, target_cpu=None,
           foreign_headers=(), foreign_bitcode=(), no_trap=False, memory_limit=None, wasi=False,
           trap_reports=None, link_libraries=(), emit=None, hardening=None, component=False, build_facts=None,
+          native_simd=False,
           experimental_simd=False, experimental_narrow_compare=False, experimental_wide_compare=False,
           experimental_add32=False, experimental_add64=False, experimental_simd_int=False, experimental_file_threads=None):
     """Compile a checked program into output; returns the files written and the export manifest.
@@ -4001,9 +4003,19 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
         raise ValueError("experimental_add64 must be a bool")
     if type(experimental_simd_int) is not bool:
         raise ValueError("experimental_simd_int must be a bool")
-    if ((experimental_simd or experimental_narrow_compare or experimental_wide_compare
-         or experimental_add32 or experimental_add64 or experimental_simd_int)
-            and (target != "native" or emit is not None or profile != "hosted")):
+    if type(native_simd) is not bool:
+        raise ValueError("native_simd must be a bool")
+    experimental = (experimental_simd or experimental_narrow_compare or experimental_wide_compare
+                    or experimental_add32 or experimental_add64 or experimental_simd_int)
+    if native_simd:
+        if experimental:
+            raise ValueError("--native-simd cannot be combined with experimental SIMD options")
+        if target != "native" or emit is not None or profile != "hosted":
+            raise ValueError("--native-simd requires hosted --target native without --emit c")
+        machine = platform.machine().lower()
+        if machine not in {"x86_64", "amd64", "aarch64", "arm64"}:
+            raise ValueError(f"--native-simd is not supported on host architecture {machine}")
+    if experimental and (target != "native" or emit is not None or profile != "hosted"):
         raise ValueError("experimental SIMD requires hosted native compilation")
     if emit not in {None, "c"}: raise ValueError(f"Unknown output to emit: {emit}")
     outside = emit == "c" or native_artifact == "static"  # somebody else links the result
@@ -4094,11 +4106,13 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
         from crank_lang.backends.c.native_build import foreign_bitcode_inputs
         bitcode_inputs, bitcode_pin = foreign_bitcode_inputs(foreign_bitcode, compiler, native_lto)
     emitter=CBackend(checker, profile=profile, _owned_lowering=_owned_lowering,
-                     experimental_narrow_add=experimental_simd,
-                     experimental_narrow_compare=experimental_narrow_compare,
-                     experimental_wide_compare=experimental_wide_compare,
-                     experimental_add32=experimental_add32, experimental_add64=experimental_add64,
-                     experimental_simd_int=experimental_simd_int)
+                     experimental_narrow_add=native_simd or experimental_simd,
+                     experimental_narrow_compare=native_simd or experimental_narrow_compare,
+                     experimental_wide_compare=native_simd or experimental_wide_compare,
+                     experimental_add32=native_simd or experimental_add32,
+                     experimental_add64=native_simd or experimental_add64,
+                     experimental_simd_int=native_simd or experimental_simd_int)
+    emitter._native_simd = native_simd
     emitter.input_roots = (getattr(checker, "source_folder", None), getattr(checker, "source_collections", ()))
     emitter.no_trap = no_trap
     if component and target != "wasm": raise ValueError("--component requires --target wasm")
@@ -4446,20 +4460,23 @@ def _build_native(emitter, source, manifest, compiler, output, target, optimize,
     # The flag is part of every object's compile command, so it is part of
     # every object cache key; the default stays a portable build.
     native_common += target_cpu_option(target_cpu, target, optimize)
-    # Include the experiment in the compile receipt and in every object key,
-    # including units whose generated C happens to be identical.
-    if 8 in emitter._native_vector_add_widths:
-        native_common.append("-DUNI_EXPERIMENTAL_SIMD_NARROW_ADD=1")
-    if 32 in emitter._native_vector_add_widths:
-        native_common.append("-DUNI_EXPERIMENTAL_SIMD_ADD32=1")
-    if 64 in emitter._native_vector_add_widths:
-        native_common.append("-DUNI_EXPERIMENTAL_SIMD_ADD64=1")
-    if 8 in emitter._native_vector_compare_widths:
-        native_common.append("-DUNI_EXPERIMENTAL_SIMD_NARROW_COMPARE=1")
-    if 32 in emitter._native_vector_compare_widths:
-        native_common.append("-DUNI_EXPERIMENTAL_SIMD_WIDE_COMPARE=1")
-    if emitter._native_simd_int:
-        native_common.append("-DUNI_EXPERIMENTAL_SIMD_INT=1")
+    # Record the public mode or the individual probe switches in every
+    # object key, including units whose generated C happens to be identical.
+    if emitter._native_simd:
+        native_common.append("-DUNI_NATIVE_SIMD=1")
+    else:
+        if 8 in emitter._native_vector_add_widths:
+            native_common.append("-DUNI_EXPERIMENTAL_SIMD_NARROW_ADD=1")
+        if 32 in emitter._native_vector_add_widths:
+            native_common.append("-DUNI_EXPERIMENTAL_SIMD_ADD32=1")
+        if 64 in emitter._native_vector_add_widths:
+            native_common.append("-DUNI_EXPERIMENTAL_SIMD_ADD64=1")
+        if 8 in emitter._native_vector_compare_widths:
+            native_common.append("-DUNI_EXPERIMENTAL_SIMD_NARROW_COMPARE=1")
+        if 32 in emitter._native_vector_compare_widths:
+            native_common.append("-DUNI_EXPERIMENTAL_SIMD_WIDE_COMPARE=1")
+        if emitter._native_simd_int:
+            native_common.append("-DUNI_EXPERIMENTAL_SIMD_INT=1")
     native_common += hardening.compile_options(program_only=native_artifact == "exe")
     if NATIVE_ALLOC_PROFILE: native_common.append("-DUNI_ALLOC_PROFILE")
     threads = getattr(emitter, "experimental_file_threads", NATIVE_THREADS)
