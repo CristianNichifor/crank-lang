@@ -573,7 +573,8 @@ def associated_types(checker, fn):
     """Map T.Item to its declaring trait, method and signature position.
 
     A parameter index counts from the first source parameter. None denotes
-    the return type. The impl signature check requires all uses to agree.
+    the return type. Depth records how many element types to follow in the
+    impl, e.g. two for [2][3]Item. All occurrences must agree by conforms().
     """
     out = {}
     for param, traits in fn.attrs.get("bounds", {}).items():
@@ -581,39 +582,42 @@ def associated_types(checker, fn):
         for trait in implied(checker, traits):
             for (owner, method), dispatcher in checker.trait_dispatch.items():
                 if owner != trait: continue
-                for name in dispatcher.attrs.get("trait_types", ()):
-                    key = f"{param}.{name}"
-                    if key in out: continue
-                    if dispatcher.attrs["return"] == Ty(name):
-                        out[key] = (param, trait, method, None)
-                    else:
-                        for index, operand in enumerate(dispatcher.attrs["params"][1:]):
-                            if operand.attrs["type"] == Ty(name):
-                                out[key] = (param, trait, method, index)
-                                break
+                names = dispatcher.attrs.get("trait_types", ())
+                if not names: continue
+                positions = [(None, dispatcher.attrs["return"])]
+                positions.extend((i, p.attrs["type"]) for i, p in enumerate(dispatcher.attrs["params"][1:]))
+                for index, ty in positions:
+                    depth = 0
+                    while ty.elem is not None:
+                        ty = ty.elem
+                        depth += 1
+                    if ty.name in names and not ty.args:
+                        out.setdefault(f"{param}.{ty.name}", (param, trait, method, index, depth))
     return out
 
 
-def associated_binding(checker, ty, trait, method, index, token):
+def associated_binding(checker, ty, trait, method, index, depth, token):
     """The impl type and substitutions for one associated type occurrence."""
     impl, bindings = impl_for(checker, (trait, method), ty, token)
     fn = checker.functions[impl]
     if index is not None:
-        return fn.attrs["params"][len(bindings) + index].attrs["type"], bindings
-    returned = fn.attrs["return"]
-    # MutableIterable.item returns mut Item: a reference to the item type.
-    if fn.attrs.get("mut_result") and fn.attrs.get("mut_return"): returned = returned.elem
-    return returned, bindings
+        actual = fn.attrs["params"][len(bindings) + index].attrs["type"]
+    else:
+        actual = fn.attrs["return"]
+        # MutableIterable.item returns mut Item: a reference to the item type.
+        if fn.attrs.get("mut_result") and fn.attrs.get("mut_return"): actual = actual.elem
+    for _ in range(depth): actual = actual.elem
+    return actual, bindings
 
 
 def bind_associated(checker, fn, param, ty, mapping, site):
     """At a call, fix the callee's param.Item types from the type argument ty."""
-    for name, (owner, trait, method, index) in associated_types(checker, fn).items():
+    for name, (owner, trait, method, index, depth) in associated_types(checker, fn).items():
         if owner != param: continue
         if ty.name in checker.generics:
             mapping[name] = Ty(f"{ty.name}.{name.split('.', 1)[1]}")
         else:
-            actual, bindings = associated_binding(checker, ty, trait, method, index, site.token)
+            actual, bindings = associated_binding(checker, ty, trait, method, index, depth, site.token)
             mapping[name] = checker.substitute(actual, bindings)
 
 

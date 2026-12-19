@@ -366,6 +366,49 @@ fn main() {
                     self.assertEqual(self.fault(header + bad, library), "E103")
                 self.assertEqual(self.fault(header + source.replace("T.Item", "T.Missing"), library), "E392")
 
+    def test_nested_associated_types_in_parameters_and_results(self):
+        traits = """pub trait Sink {
+    type Item
+    fn put(self: ref Self, value: []Item)
+}
+pub trait Grid {
+    type Item
+    fn cells(self: ref Self) -> [2][2]Item
+}
+"""
+        source = """type Cell(comptime U: Type) { x: U }
+impl(comptime U: Type) Sink for Cell(U) {
+    fn put(self: ref Self, value: []U) { print(value[0]) }
+}
+fn send(comptime T: Type, s: ref T, x: []T.Item) where T: Sink { Sink.put(s, x) }
+type Data { x: i32 }
+impl Grid for Data {
+    fn cells(self: ref Self) -> [2][2]i32 {
+        return [2][2]i32 { [2]i32 { 3, 5 }, [2]i32 { 7, self.x } }
+    }
+}
+fn last(comptime T: Type, s: ref T) -> T.Item where T: Grid {
+    let matrix = Grid.cells(s)
+    return matrix[1][1]
+}
+fn main() {
+    let v = Cell(i32) { x: 2 }
+    let xs = [2]i32 { 4, 5 }
+    send(v, view(xs))
+    send(Cell(i32), v, view(xs))
+    let grid = Data { x: 17 }
+    print(last(grid))
+    print(last(Data, grid))
+}
+"""
+        for header, library in ((traits, None), ("import lib.{Sink,Grid}\n", {"lib.crk": traits})):
+            with self.subTest(header=header):
+                self.assertEqual(run_main(compile_source(header + source, library)), ["4", "4", "17", "17"])
+                wrong = source.replace("[2]i32 { 4, 5 }", "[2]u8 { 4, 5 }")
+                self.assertEqual(self.fault(header + wrong, library), "E103")
+                self.assertEqual(self.fault(header + source.replace("T.Item", "T.Missing"), library), "E392")
+        self.assertEqual(self.fault(traits.replace("[2][2]Item", "[2][3]Item") + source), "E221")
+
     def test_associated_function_keeps_method_arguments_after_dispatch(self):
         trait = """pub trait Get {
     fn get(comptime T: Type, x: T) -> T
