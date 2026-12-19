@@ -256,6 +256,19 @@ class DefaultAssociatedSupertraitTests(unittest.TestCase):
         with self.assertRaises(Fault) as raised: compile_source(source, extra)
         return raised.exception.diagnostic.code
 
+    def test_inline_trait_default_constructs_unit_error_once(self):
+        from crank_lang.frontend.frontend import compile_source as inline
+        source = """error Bad { Empty }
+trait T { fn read(self: ref Self) -> Bad!i32 { fail Bad.Empty } }
+impl T for i32 {}
+fn read(x: ref i32) -> Bad!i32 { return T.read(x) }
+fn main() {}
+"""
+        self.assertEqual(inline(source)[-1], [])
+        with self.assertRaises(Fault) as caught:
+            inline(source.replace("Bad.Empty", "Bad.Empty()"))
+        self.assertEqual(caught.exception.diagnostic.code, "E190")
+
     def test_default_method_is_specialised_only_where_it_is_called(self):
         unused = compile_source(DEFAULTS + "fn main() { print(1) }\n")
         self.assertFalse([name for name in unused.functions if name.startswith("Equal__ne") or name.endswith("__")])

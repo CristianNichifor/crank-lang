@@ -663,7 +663,10 @@ def construct_units(program):
         if node.kind == "member" and not callee or node.kind == "call" and len(node.children) == 1:
             construct_unit(node, enums.__contains__)
         pending.extend((child, node.kind == "call" and i == 0) for i, child in enumerate(node.children))
-        for value in node.attrs.values():
+        # Trait declarations share their bodies with the expanded dispatchers.
+        # Visit those bodies only through the executable program children.
+        for key, value in node.attrs.items():
+            if node is program and key == "traits": continue
             if isinstance(value, dict): value = list(value.values())
             elif isinstance(value, Node): value = [value]
             if isinstance(value, list): pending.extend((item, False) for item in value if isinstance(item, Node))
