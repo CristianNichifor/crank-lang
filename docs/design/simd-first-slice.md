@@ -175,7 +175,11 @@ variants in Node and checks the decoded inventory against LLVM disassembly.
 The [review table](../../tools/profiling/simd_pricing_probe/candidate-prices.tsv)
 covers the 41 C probe opcodes below plus `i8x16.extract_lane_s`,
 `i16x8.extract_lane_s`, `f32x4.extract_lane` and `f64x2.extract_lane`
-from Direct Wasm. All 45 prices remain experimental. The production
+from Direct Wasm. The [narrow checksum](../../benchmarks/simd-checksum/README.md)
+adds six more instructions from Clang Wasm. Run
+`python3 tools/profiling/simd_pricing_probe/run.py --include-narrow` on Linux
+to collect all three inventories together. All 51 prices remain experimental.
+The production
 profiler rejects unpriced SIMD instructions.
 
 An isolated C probe on Linux x86-64 with Clang and LLVM 22.1.8 and Node 25.1.0
