@@ -44,7 +44,7 @@ PROGRAM_ACTIONS = {"check", "test", "run"}
 
 
 def evaluate(source, action="run", name="playground.crk", steps=200_000, compiled=None, input_reader=None,
-             memory_limit=None, test_filter=None, program_args=(), coverage=False):
+             memory_limit=None, test_filter=None, program_args=(), coverage=False, *, live_stdio=False):
     # The interpreter is only needed to run code; builds skip its import.
     from crank_lang.interpreter.runtime import Interpreter, Result
     start = time.perf_counter()
@@ -63,20 +63,34 @@ def evaluate(source, action="run", name="playground.crk", steps=200_000, compile
     output = []
     chunks = []
     output_bytes = 0
+    def publish(data):
+        # A peer can wait for this message before it supplies more input.
+        # Keep JSON and embedded evaluations buffered, and never replay a
+        # prefix already sent to a live stream.
+        if not live_stdio:
+            chunks.append(data)
+            return
+        view = memoryview(data)
+        while view:
+            written = sys.stdout.buffer.write(view)
+            if not written: raise OSError("output write failed")
+            view = view[written:]
+        sys.stdout.buffer.flush()
+
     def emit(line):
         nonlocal output_bytes
         encoded=(line+"\n").encode("utf-8")
         output_bytes += len(encoded)
         if output_bytes > 65536:
             raise Fault("R001", "Output limit exceeded (64 KiB)", ast.token)
-        output.append(line)
-        chunks.append(encoded)
+        if not live_stdio: output.append(line)
+        publish(encoded)
     def emit_bytes(data):
         nonlocal output_bytes
         output_bytes += len(data)
         if output_bytes > 65536: raise Fault("R001","Output limit exceeded (64 KiB)",ast.token)
-        text=data.decode("utf-8",errors="replace")
-        output.append(text); chunks.append(data)
+        if not live_stdio: output.append(data.decode("utf-8", errors="replace"))
+        publish(data)
     result = {"ok": not diagnostics, "output": output, "diagnostics": [d.render(source, name) for d in diagnostics],
               "issues": [{"code": d.code, "message": d.message, "line": d.token.line, "column": d.token.col, "start": d.token.start, "end": d.token.end, "hint": d.hint} for d in diagnostics],
               "warnings": render_warnings(checker, source, name),
@@ -94,7 +108,7 @@ def evaluate(source, action="run", name="playground.crk", steps=200_000, compile
                     "scope": "Informational may-effects only; this report certifies neither purity nor optimization safety.",
                     "functions": {name: {**summary, "uses": uses[name]}
                                   for name, summary in compute_function_effects(typed).items()},
-                    "tasks": report_tasks(typed),
+                    "tasks": report_tasks(typed, explain_file_pairs=True),
                 }
                 if Path(name).is_file():
                     from crank_lang.frontend.modules import source_libraries
@@ -112,6 +126,10 @@ def evaluate(source, action="run", name="playground.crk", steps=200_000, compile
             else:
                 vm = None if action == "check" and checker.native_only else Interpreter(typed, emit, steps, input_reader, emit_bytes, native_evidence, memory_limit=memory_limit)
             if action == "run":
+                if live_stdio:
+                    # read1 returns available bytes. read_all still needs
+                    # the ordinary buffered reader to consume through EOF.
+                    vm.stream_reader = getattr(sys.stdin.buffer, "read1", input_reader)
                 vm.program_args = [os.fsencode(argument) for argument in program_args]
                 value = vm.run()
                 if isinstance(value, Result):
@@ -430,6 +448,13 @@ def run_command(folders):
                            help="Link a trusted native ELF .o or regular .a archive (repeatable, ordered, --backend native only)")
             s.add_argument("--link-library", action="append", default=[], metavar="NAME",
                            help="Link a system library, as -lNAME does; c is libc (repeatable, ordered, --backend native only)")
+    s = sub.add_parser("run-wasm-workers", help="Run a trusted compute-only program on a Wasm worker (experimental)",
+                       description="Run once with Clang Wasm and one Node worker. Requires task.parallel(host), groups of "
+                                   "at least two adjacent spawns and no I/O, allocation, recursion or nested groups. "
+                                   "Print JSON with the signed result, submission count and thread ID. See docs/reference/wasm-workers.md.",
+                       formatter_class=DeferredColorHelpFormatter)
+    s.add_argument("file", help="Trusted local Crank program with main(host: Host) -> i32")
+    collection_arguments(s)
     s = sub.add_parser("build", help="Compile a complete program and scalar exports through C/Clang", formatter_class=DeferredColorHelpFormatter)
     s.add_argument("file"); s.add_argument("-o", "--output", help="Folder for the result; without it, a folder for this source file in outputs/build")
     s.add_argument("--target", choices=["both", "native", "wasm", "windows-msvc"], default="both",
@@ -466,6 +491,9 @@ def run_command(folders):
                    help="Write build.json, the facts of the build, also without --release (which writes it)")
     s.add_argument("--threads", type=int, metavar="N", default=0,
                    help="Native only: the threads of task.parallel(host), the caller's included; without it every task runs on the caller")
+    s.add_argument("--native-simd", action="store_true",
+                   help="Use Clang vectors for 128-bit integer wrapping arithmetic and equality "
+                        "(hosted --target native on x86-64 or AArch64)")
     s.add_argument("--target-cpu", metavar="NAME",
                    help="Native release only: tune for a CPU (Clang -march/-mcpu, e.g. native, x86-64-v3); default portable")
     s.add_argument("--native-lto", choices=["auto", "none", "thin", "full"], default="auto",
@@ -481,6 +509,8 @@ def run_command(folders):
                    help="Wasm: exports follow the component model's canonical ABI; also writes module.wit and module.component.wasm; E217 for what WIT cannot state")
     s.add_argument("--wasm-backend", choices=["clang", "direct"], default="clang",
                    help="Experimental direct emitter requires --target wasm; --release leaves out trap reports")
+    s.add_argument("--dwarf", action="store_true",
+                   help="Direct Wasm hosted debug builds: include DWARF 4 source locations and eligible locals, implies --line-table")
     s.add_argument("--line-table", action="store_true",
                    help="Direct Wasm debug builds: add the crank.lines line table, so a trap without a check names its line")
     s = sub.add_parser("call", help="Call a compiled native export; run this in a separate process", formatter_class=DeferredColorHelpFormatter)
@@ -630,6 +660,8 @@ def run_command(folders):
             import gc
             gc.disable()
             from crank_lang.backends.shared.resource_profile import validate_memory_bound, validate_profile, validate_wasm_memory_pages
+            if args.native_simd and (args.target != "native" or args.wasm_backend == "direct" or platform):
+                raise ValueError("--native-simd requires --target native with the Clang backend")
             if platform is not None and not args.emit:
                 raise ValueError(f"--target {platform} needs --emit c: this compiler writes the C for it and builds nothing")
             validate_profile(args.profile, args.target)
@@ -642,6 +674,11 @@ def run_command(folders):
                       file=sys.stderr)
             if args.wasm_fuse_try_push is not None and (args.target != "wasm" or args.wasm_backend != "direct"):
                 raise ValueError("--wasm-fuse-try-push requires --target wasm --wasm-backend direct")
+            if args.dwarf:
+                if (args.target != "wasm" or args.wasm_backend != "direct" or args.release
+                        or args.no_trap or args.profile != "hosted" or args.component):
+                    raise ValueError("--dwarf requires a hosted debug build with --target wasm --wasm-backend direct without --component or --no-trap")
+                args.line_table = True
             if args.line_table and (args.target != "wasm" or args.wasm_backend != "direct" or args.release):
                 raise ValueError("--line-table requires --target wasm --wasm-backend direct without --release")
         if args.collection:
@@ -661,6 +698,15 @@ def run_command(folders):
                       for name in getattr(args, option[2:].replace("-", "_"))]
             return sbom_command(args.path, args.format, args.target, linked)
         source = Path(args.file).read_text()
+        if args.command == "run-wasm-workers":
+            from crank_lang.backends.c.wasm_tasks import run as run_wasm_workers
+            _, checker, diagnostics, _ = compile_path(args.file, target="wasm")
+            report_warnings(checker, source, args.file)
+            if diagnostics:
+                for d in diagnostics: print(d.render(source, args.file), file=sys.stderr)
+                return 1
+            print(run_wasm_workers(checker), end="")
+            return 0
         if args.command == "api":
             from crank_lang.tooling.module_api import api
             return api(args.file, as_json=args.json, declared=args.declared, check=args.check, target=args.target)
@@ -732,7 +778,7 @@ def run_command(folders):
                                      wasm_memory_pages=args.wasm_memory_pages, memory_limit=args.memory_limit,
                                      fuse_try_push=args.wasm_fuse_try_push is not False,
                                      _owned_lowering=True, no_trap=args.no_trap, wasi=args.wasi, recompile=recompile,
-                                     trap_reports=not args.release, component=args.component, line_table=args.line_table,
+                                     trap_reports=not args.release, component=args.component, line_table=args.line_table, dwarf=args.dwarf,
                                      build_facts=args.release or args.build_facts)
             else:
                 from crank_lang.backends.c import backend
@@ -741,6 +787,7 @@ def run_command(folders):
                 backend.NATIVE_THREADS = args.threads
                 artifacts, _ = build(checker, args.output, args.target, args.release,
                                      native_artifact=args.native_artifact, profile=args.profile,
+                                     native_simd=args.native_simd,
                                      wasm_memory_pages=args.wasm_memory_pages, native_lto=args.native_lto,
                                      foreign_objects=args.foreign_object, source_inputs=source_inputs,
                                      _owned_lowering=True, target_cpu=args.target_cpu, wasi=args.wasi,
@@ -776,7 +823,7 @@ def run_command(folders):
                 chosen, selection = select(cases([n for n in checker.program.children if n.kind=="test"], args.file),
                                            args.filter, args.file)
             from crank_lang.backends.c.backend import build
-            from tools.checks.conformance import no_core_dump
+            from crank_lang.tooling.child_process import no_core_dump
             checker.program_only = True
             checker.include_tests = args.command == "test"
             from crank_lang.tooling.run_folders import run_folder
@@ -804,8 +851,9 @@ def run_command(folders):
                 cmd=[str(folder/host_target().program_name)] if selected=="native" else ["node",str(ROOT/"runtime/js/wasm-call.mjs"),str(folder),"__run"]
                 status = subprocess.run([*cmd,*program_args],timeout=30,
                                         preexec_fn=no_core_dump if os.name == "posix" else None).returncode
-                # A native trap ends the program by a signal; the command answers 1, as for the interpreter and Wasm.
-                return 1 if status < 0 else status
+                # Windows returns a positive exception status for a native trap.
+                from crank_lang.tooling.run_tests import native_trap_status
+                return 1 if status < 0 or (selected == "native" and native_trap_status(status)) else status
             # Under --json the lines of the compiled backends join the interpreter's result instead of the terminal.
             as_json, heard = selected == "all" and args.json, []
             def show(text, end="\n"):
@@ -839,7 +887,7 @@ def run_command(folders):
             return also_doc_examples(args, 1 if failed or status else 0)
         result = evaluate(source, args.command, args.file, args.steps, (ast,checker,diagnostics), sys.stdin.buffer.read,
                           memory_limit=getattr(args, "memory_limit", None), test_filter=getattr(args, "filter", None), program_args=program_args,
-                          coverage=getattr(args, "coverage", False))
+                          coverage=getattr(args, "coverage", False), live_stdio=args.command == "run" and not args.json)
         if args.command == "check" and result["ok"] and target is None and checker.target_files:
             result = check_other_targets(args, source, checker, result)
         if cached is not None and any(cached[key] != result[key] for key in ("ok", "output", "diagnostics", "warnings")):

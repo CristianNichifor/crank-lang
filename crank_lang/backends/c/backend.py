@@ -257,11 +257,19 @@ class CBackend(NativeBoundsFacts):
     _native_vector_add_widths = ()
     _native_vector_compare_widths = ()
     _native_simd_int = False
+    _native_simd = False
+    _windows_process = False
 
     def __init__(self, checker, *, profile="hosted", _function_emission_reuse=None,
                  _owned_lowering=False, whole=False, experimental_narrow_add=False,
                  experimental_narrow_compare=False, experimental_wide_compare=False,
-                 experimental_add32=False, experimental_add64=False, experimental_simd_int=False):
+                 experimental_add32=False, experimental_add64=False, experimental_simd_int=False,
+                 experimental_windows_process=False):
+        if type(experimental_windows_process) is not bool:
+            raise ValueError("experimental_windows_process must be a bool")
+        if experimental_windows_process and profile != "hosted":
+            raise ValueError("experimental_windows_process requires hosted emission")
+        self._windows_process = experimental_windows_process
         if type(experimental_narrow_add) is not bool:
             raise ValueError("experimental_narrow_add must be a bool")
         if type(experimental_narrow_compare) is not bool:
@@ -348,15 +356,17 @@ class CBackend(NativeBoundsFacts):
             for name, fn in self.ir.functions.items()}
         if len(set(self.function_symbols.values())) != len(self.function_symbols):
             raise ValueError("Two functions map to one C symbol")
+        # Indirect targets must match the function pointer's typed return,
+        # even where direct calls use the packed Wasm result conventions.
         # An E!void result is its code alone.
         self.typed_void_results = {
             name for name, fn in self.ir.functions.items()
-            if name not in external and not fn.attrs.get("c_symbol")
+            if name not in external and not fn.attrs.get("c_symbol") and not fn.attrs.get("indirect_target")
             and fn.attrs["return"].name == "error" and fn.attrs["return"].elem == VOID}
         # An E!T result with a value of at most 32 bits; a wider one stays a struct.
         self.typed_word_results = {
             name for name, fn in self.ir.functions.items()
-            if name not in external and not fn.attrs.get("c_symbol")
+            if name not in external and not fn.attrs.get("c_symbol") and not fn.attrs.get("indirect_target")
             and fn.attrs["return"].name == "error"
             and fn.attrs["return"].elem.name in _HALF_WORD_RESULTS}
         self.layouts = BackendLayouts(self.ir.records)
@@ -400,8 +410,9 @@ class CBackend(NativeBoundsFacts):
         token = self.trap_site.token
         if not token.file or token.line < 1: return text
         if token.file not in self.line_files:
-            self.source_site()  # names the file as a trap report does
-            self.line_files[token.file] = len(self.line_files), c_string(self.report_files[token.file])
+            # A debugger needs the actual file name. Only a trap report
+            # has a byte budget that can require dropping the path prefix.
+            self.line_files[token.file] = len(self.line_files), c_string(token.file)
         mark = f"{LINE_MARK}{token.line}:{self.line_files[token.file][0]}"
         return text.replace("\n", mark + "\n") + mark
     def with_debug_lines(self, text):
@@ -2149,7 +2160,7 @@ class CBackend(NativeBoundsFacts):
             into=self.expr(args[0].children[0]); length=self.length(into,self.ty(args[0].children[0]))
             return self.temporary(ty, f"uni_random_fill({into}.data,{length})")
         if name == "host_process_run":
-            self.uses_files = self.uses_process = True
+            self.uses_files = self.uses_process = self._body_uses_process = True
             words=self.expr(args[0]); into=self.place(args[1].children[0])
             return self.temporary(ty, f"uni_process_run({words}.data,{self.length(words,self.ty(args[0]))},{into}.data,{self.length(into,self.ty(args[1].children[0]))})")
         # The captured output of a child is an open file (c_process_runtime.h); the chunk is a local array, read in place.
@@ -3514,7 +3525,13 @@ class CBackend(NativeBoundsFacts):
             if cached is not None:
                 body = cached.text
                 self.helpers.update(cached.helpers)
+                # The call ABI is identical. Select the correct process
+                # runtime for this request, even on a reused body.
+                if cached.uses_process:
+                    self.uses_files = self.uses_process = True
             else:
+                if self._function_emission_reuse is not None:
+                    self._body_uses_process = False
                 self.counter = 0
                 self.lines=[]; self.env={}; self.caps=[]; self.scopes=CleanupScheduler(); self.loops=[]; self.indent=0
                 self.raw_arrays = {}
@@ -3584,7 +3601,7 @@ class CBackend(NativeBoundsFacts):
                 body = mark_unused_names("\n".join(self.lines))
                 if self._function_emission_reuse is not None:
                     self._function_emission_reuse.capture(
-                        fn, signature, body, self.helpers,
+                        fn, signature, body, self.helpers, uses_process=self._body_uses_process,
                         disabled=(self.region_enabled or self.arena_enabled
                                   or self.authority_enabled or self.provider_enabled))
             if self._function_emission_reuse is not None:
@@ -3650,7 +3667,7 @@ class CBackend(NativeBoundsFacts):
                               f"uni_u64 {reader}(void) {{ return {value}; }}")
         if self.watch_stack and self.ir.tests:
             # A test runs inside its host, not under main, and crank test asks for the same watch.
-            bodies.append("#ifndef __wasm__\nvoid crank_watch_stack(void) { UNI_WATCH_MAIN(1); }\n#endif")
+            bodies.append("#if !defined(__wasm__) && !defined(UNI_MACOS_TEST_WATCH)\nvoid crank_watch_stack(void) { UNI_WATCH_MAIN(1); }\n#endif")
         header=self.runtime_text("c_runtime.h")
         if self.memory_limit is not None:
             header = apply_memory_limit("c_runtime.h", header)
@@ -3733,7 +3750,14 @@ class CBackend(NativeBoundsFacts):
         if self.uses_random:
             header += "\n" + self.runtime_text("c_random_runtime.h")
         if getattr(self, "uses_process", False):
+            if self._windows_process:
+                header += "\n#ifdef _WIN32\n" + self.runtime_text("c_process_windows_prelude.h")
+                for runtime in ("c_process_windows_args.h", "c_process_windows_spawn.h", "c_process_windows_runtime.h"):
+                    header += self.runtime_text(runtime) + "\n"
+                header += "#else\n"
             header += "\n" + self.runtime_text("c_process_runtime.h")
+            if self._windows_process:
+                header += "\n#endif\n"
         if any("uni_enlarge(" in body for body in bodies):
             header += ENLARGE_C.replace("ALLOCATE(", "uni_allocate_like(now.data, " if self.arena_enabled else "uni_allocate(")
         if uses_os_host(bodies):
@@ -3746,10 +3770,10 @@ class CBackend(NativeBoundsFacts):
         if self.foreign_functions:
             if not self.provider_enabled:
                 header += "\n#include <stdint.h>\n#include <errno.h>\n#if defined(__wasm__) && !defined(__wasm_atomics__)\n#define UNI_FOREIGN_DEPTH_STORAGE UNI_RUNTIME_STORAGE\n#else\n#define UNI_FOREIGN_DEPTH_STORAGE UNI_RUNTIME_STORAGE _Thread_local\n#endif\n/* Foreign calls this runtime is inside on this thread (INTEROP-DESIGN A.3). */\nUNI_FOREIGN_DEPTH_STORAGE unsigned uni_foreign_depth UNI_RUNTIME_INIT(= 0);\n"
-            from crank_lang.frontend.c_interop import import_declaration, import_name
-            prototypes = {import_name(fn): import_declaration(fn) for fn in self.foreign_functions.values()}
-            if any("size_t" in line for line in prototypes.values()): header += "#include <stddef.h>\n"
-            header += structs + "\n".join(prototypes.values()) + "\n"
+            from crank_lang.frontend.c_interop import import_declarations
+            prototypes = import_declarations(self.foreign_functions.values())
+            if "size_t" in prototypes: header += "#include <stddef.h>\n"
+            header += structs + prototypes
         elif structs and self.profile == "freestanding":
             header += "\n" + FREESTANDING_C_TYPES + structs.removeprefix("#include <stddef.h>")
         elif structs:
@@ -3955,8 +3979,10 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
           foreign_objects=(), source_inputs=None, _owned_lowering=False, target_cpu=None,
           foreign_headers=(), foreign_bitcode=(), no_trap=False, memory_limit=None, wasi=False,
           trap_reports=None, link_libraries=(), emit=None, hardening=None, component=False, build_facts=None,
+          native_simd=False,
           experimental_simd=False, experimental_narrow_compare=False, experimental_wide_compare=False,
-          experimental_add32=False, experimental_add64=False, experimental_simd_int=False, experimental_file_threads=None):
+          experimental_add32=False, experimental_add64=False, experimental_simd_int=False, experimental_file_threads=None,
+          experimental_windows_process=False):
     """Compile a checked program into output; returns the files written and the export manifest.
 
     build_facts writes build.json; by default a release (optimize) build writes it and
@@ -3965,6 +3991,10 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
     emit="c" writes module.c, module.h and the dependency file module.d, and runs no C
     compiler: the build system that asked compiles them (docs/guides/calling-crank.md).
     """
+    if type(experimental_windows_process) is not bool:
+        raise ValueError("experimental_windows_process must be a bool")
+    if experimental_windows_process and (target != "native" or profile != "hosted"):
+        raise ValueError("experimental_windows_process requires a hosted native build")
     # Private, build-local read-pair experiment. No change to CLI defaults or
     # to the thread budget of a later build in the same process.
     if experimental_file_threads is not None:
@@ -3984,9 +4014,19 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
         raise ValueError("experimental_add64 must be a bool")
     if type(experimental_simd_int) is not bool:
         raise ValueError("experimental_simd_int must be a bool")
-    if ((experimental_simd or experimental_narrow_compare or experimental_wide_compare
-         or experimental_add32 or experimental_add64 or experimental_simd_int)
-            and (target != "native" or emit is not None or profile != "hosted")):
+    if type(native_simd) is not bool:
+        raise ValueError("native_simd must be a bool")
+    experimental = (experimental_simd or experimental_narrow_compare or experimental_wide_compare
+                    or experimental_add32 or experimental_add64 or experimental_simd_int)
+    if native_simd:
+        if experimental:
+            raise ValueError("--native-simd cannot be combined with experimental SIMD options")
+        if target != "native" or emit is not None or profile != "hosted":
+            raise ValueError("--native-simd requires hosted --target native without --emit c")
+        machine = platform.machine().lower()
+        if machine not in {"x86_64", "amd64", "aarch64", "arm64"}:
+            raise ValueError(f"--native-simd is not supported on host architecture {machine}")
+    if experimental and (target != "native" or emit is not None or profile != "hosted"):
         raise ValueError("experimental SIMD requires hosted native compilation")
     if emit not in {None, "c"}: raise ValueError(f"Unknown output to emit: {emit}")
     outside = emit == "c" or native_artifact == "static"  # somebody else links the result
@@ -4077,11 +4117,14 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
         from crank_lang.backends.c.native_build import foreign_bitcode_inputs
         bitcode_inputs, bitcode_pin = foreign_bitcode_inputs(foreign_bitcode, compiler, native_lto)
     emitter=CBackend(checker, profile=profile, _owned_lowering=_owned_lowering,
-                     experimental_narrow_add=experimental_simd,
-                     experimental_narrow_compare=experimental_narrow_compare,
-                     experimental_wide_compare=experimental_wide_compare,
-                     experimental_add32=experimental_add32, experimental_add64=experimental_add64,
-                     experimental_simd_int=experimental_simd_int)
+                     experimental_narrow_add=native_simd or experimental_simd,
+                     experimental_narrow_compare=native_simd or experimental_narrow_compare,
+                     experimental_wide_compare=native_simd or experimental_wide_compare,
+                     experimental_add32=native_simd or experimental_add32,
+                     experimental_add64=native_simd or experimental_add64,
+                     experimental_simd_int=native_simd or experimental_simd_int,
+                     experimental_windows_process=experimental_windows_process)
+    emitter._native_simd = native_simd
     emitter.input_roots = (getattr(checker, "source_folder", None), getattr(checker, "source_collections", ()))
     emitter.no_trap = no_trap
     if component and target != "wasm": raise ValueError("--component requires --target wasm")
@@ -4356,13 +4399,68 @@ def _record_native_facts(emitter, output, command, links, hardening, native_arti
                                        optimize=optimize, native_lto=native_lto)
 
 
+def _shared_link_options(native, emitter, manifest, *, require_defined, published_dir):
+    """Keep target-specific shared library options in the link cache key."""
+    from crank_lang.backends.c.native_build import COFF, MACHO
+    if native == MACHO:
+        # ld64 otherwise records the temporary output path in LC_ID_DYLIB.
+        # Each published library needs its own identity, even when two
+        # module.so files are linked into one host without any run paths.
+        options = ["-install_name", str(published_dir / "module.so")]
+        if require_defined:
+            options.append("-Wl,-undefined,error")
+        return options
+    if native != COFF:
+        return ["-Wl,--no-undefined"] if require_defined else []
+    # lld-link already rejects unresolved symbols. Publish just module.so,
+    # without generating an untracked import library next to it.
+    names = [entry["symbol"] for entry in manifest.values()]
+    if emitter.c_exports:
+        names.extend(f"{error.c_name}_message" for error in emitter.surface.errors)
+        if emitter.surface.trap_hook:
+            names.append(f"{emitter.surface.library}_on_trap")
+    if emitter.ir.tests:
+        if emitter.profile != "freestanding":
+            names.append("crank_live_allocations")
+            if emitter.memory_limit is not None:
+                names.append("crank_live_bytes")
+        if emitter.watch_stack:
+            names.append("crank_watch_stack")
+    return ["-Wl,/noimplib", *(f"-Wl,/export:{name}" for name in names)]
+
+
+def _macho_staged_objects(objects, staging, published):
+    """Give ld64 the final object paths in its debug map before cache publication.
+
+    ld64 records the link inputs in N_OSO for LLDB and dsymutil. Mirror the
+    final paths under a disposable root and strip just that root at link
+    time. Reused objects already have their published names.
+    """
+    root = staging / ".debug-map"
+    mirror = root / published.relative_to("/") / ".native-cache"
+    inputs = []
+    for path in objects:
+        if path.parent == staging / ".native-cache":
+            mirror.mkdir(parents=True, exist_ok=True)
+            alias = mirror / path.name
+            try:
+                os.link(path, alias)
+            except OSError:
+                shutil.copy2(path, alias)
+            path = alias
+        inputs.append(path)
+    # Pass paths containing commas intact. Leave the leading slash on the
+    # published name so debug tools can open it from any working directory.
+    return inputs, ["-Xlinker", "-oso_prefix", "-Xlinker", str(root)]
+
+
 def _build_native(emitter, source, manifest, compiler, output, target, optimize, common, native_artifact,
                   debug_dir, native_lto, foreign_objects, foreign_inputs, target_cpu,
                   foreign_bitcode, bitcode_pin, libraries=(), hardening=None):
     """Compile, cache and link the native objects; returns the native artifacts."""
     artifacts = []
     cfile = output/"module.c"
-    from crank_lang.backends.c.native_build import ELF, Hardening, build_objects, host_target, lto_link_options
+    from crank_lang.backends.c.native_build import COFF, ELF, MACHO, Hardening, build_objects, host_target, lto_link_options
     if hardening is None: hardening = Hardening()
     native = host_target()
     native_common = common.copy()
@@ -4374,20 +4472,25 @@ def _build_native(emitter, source, manifest, compiler, output, target, optimize,
     # The flag is part of every object's compile command, so it is part of
     # every object cache key; the default stays a portable build.
     native_common += target_cpu_option(target_cpu, target, optimize)
-    # Include the experiment in the compile receipt and in every object key,
-    # including units whose generated C happens to be identical.
-    if 8 in emitter._native_vector_add_widths:
-        native_common.append("-DUNI_EXPERIMENTAL_SIMD_NARROW_ADD=1")
-    if 32 in emitter._native_vector_add_widths:
-        native_common.append("-DUNI_EXPERIMENTAL_SIMD_ADD32=1")
-    if 64 in emitter._native_vector_add_widths:
-        native_common.append("-DUNI_EXPERIMENTAL_SIMD_ADD64=1")
-    if 8 in emitter._native_vector_compare_widths:
-        native_common.append("-DUNI_EXPERIMENTAL_SIMD_NARROW_COMPARE=1")
-    if 32 in emitter._native_vector_compare_widths:
-        native_common.append("-DUNI_EXPERIMENTAL_SIMD_WIDE_COMPARE=1")
-    if emitter._native_simd_int:
-        native_common.append("-DUNI_EXPERIMENTAL_SIMD_INT=1")
+    # Record the public mode or the individual probe switches in every
+    # object key, including units whose generated C happens to be identical.
+    if emitter._native_simd:
+        native_common.append("-DUNI_NATIVE_SIMD=1")
+    else:
+        if 8 in emitter._native_vector_add_widths:
+            native_common.append("-DUNI_EXPERIMENTAL_SIMD_NARROW_ADD=1")
+        if 32 in emitter._native_vector_add_widths:
+            native_common.append("-DUNI_EXPERIMENTAL_SIMD_ADD32=1")
+        if 64 in emitter._native_vector_add_widths:
+            native_common.append("-DUNI_EXPERIMENTAL_SIMD_ADD64=1")
+        if 8 in emitter._native_vector_compare_widths:
+            native_common.append("-DUNI_EXPERIMENTAL_SIMD_NARROW_COMPARE=1")
+        if 32 in emitter._native_vector_compare_widths:
+            native_common.append("-DUNI_EXPERIMENTAL_SIMD_WIDE_COMPARE=1")
+        if emitter._native_simd_int:
+            native_common.append("-DUNI_EXPERIMENTAL_SIMD_INT=1")
+    if emitter._windows_process and getattr(emitter, "uses_process", False):
+        native_common.append("-DUNI_EXPERIMENTAL_WINDOWS_PROCESS=1")
     native_common += hardening.compile_options(program_only=native_artifact == "exe")
     if NATIVE_ALLOC_PROFILE: native_common.append("-DUNI_ALLOC_PROFILE")
     threads = getattr(emitter, "experimental_file_threads", NATIVE_THREADS)
@@ -4403,9 +4506,14 @@ def _build_native(emitter, source, manifest, compiler, output, target, optimize,
         # A static library is always one unit: only its exports are global then, so
         # two of them link into one program.
         whole = native_artifact == "static" or (optimize and native_lto == "none")
+        watch = stack_watch_source() if emitter.watch_stack and sys.platform == "linux" else None
+        if emitter.watch_stack and emitter.ir.tests and sys.platform == "darwin":
+            # The isolated child installs its own hook. No signal handlers in macOS programs.
+            native_common.append("-DUNI_MACOS_TEST_WATCH=1")
+            watch = emitter.runtime_text("c_macos_test_stack.h")
         objects = build_objects(emitter, debug_dir or output, native_common,
                                 whole_program=source if whole else None,
-                                stack_watch=stack_watch_source() if emitter.watch_stack and sys.platform == "linux" else None,
+                                stack_watch=watch,
                                 cache_output=output if debug_dir is not None else None,
                                 link_options=link_options)
     if native_artifact == "static":
@@ -4421,6 +4529,9 @@ def _build_native(emitter, source, manifest, compiler, output, target, optimize,
         _record_native_facts(emitter, output, native_common, [], hardening, native_artifact, optimize, native_lto)
         return [archive]
     links = []
+    if native == MACHO and debug_dir is not None:
+        objects, debug_options = _macho_staged_objects(objects, output, debug_dir)
+        link_options += debug_options
     objects = [*objects, *foreign_objects]
     # ThinLTO keeps per-module objects and still inlines across modules at
     # link time; LLD's persistent backend cache then skips optimizing and
@@ -4432,11 +4543,9 @@ def _build_native(emitter, source, manifest, compiler, output, target, optimize,
     if native_lto == "thin" and debug_dir is not None:
         seed_thinlto_cache(debug_dir, output)
     cache_options = thinlto_cache_options(native_lto, output)
-    if cache_options:
-        # Backend jobs honour the same bound as object compiles.
-        from crank_lang.backends.c.native_build import native_jobs
-        cache_options.append(f"-Wl,--thinlto-jobs={native_jobs()}")
     cached_before = thinlto_cache_entries(output) if cache_options else set()
+    # Explicit LTO already selects a linker, including lld-link for COFF.
+    driver_options = [] if link_options else native.link_options()
     link_options = [*link_options, *cache_options]
     # After the objects that need them, in command-line order.
     library_options = [f"-l{item['name']}" for item in libraries]
@@ -4446,17 +4555,20 @@ def _build_native(emitter, source, manifest, compiler, output, target, optimize,
         dest=output/"module.so"
         # The pool's workers never end, so dlclose must not unmap their code.
         resident = ["-Wl,-z,nodelete"] if threads and native == ELF else []
-        links.append([*native_common,*native.link_options(),*link_options,*map(str,objects),"-shared",*hardening.link_options(program=False),*resident,*library_options,*(["-Wl,--no-undefined"] if foreign_inputs or foreign_bitcode or libraries else []),*native.math_library(),"-o",str(dest)])
+        shared = _shared_link_options(native, emitter, manifest, published_dir=debug_dir or output,
+                                      require_defined=bool(foreign_inputs or foreign_bitcode or libraries))
+        links.append([*native_common,*driver_options,*link_options,*map(str,objects),"-shared",*hardening.link_options(program=False),*resident,*library_options,*shared,*native.math_library(),"-o",str(dest)])
         artifacts.append(dest)
     if native_artifact != "shared" and "__run" in manifest:
         dest=output/native.program_name
-        links.append([*native_common,*native.link_options(),*link_options,*map(str,objects),*hardening.link_options(program=True),*library_options,*native.math_library(),"-o",str(dest)])
+        links.append([*native_common,*driver_options,*link_options,*map(str,objects),*hardening.link_options(program=True),*library_options,*native.math_library(),"-o",str(dest)])
         artifacts.append(dest)
     # The shared and executable links read the same objects and write
     # distinct files, so they run concurrently; errors surface in order.
     with phase("link"):
         def link(command):
-            return _link_reusing(command, output, reusable=not foreign_objects and not libraries)
+            return _link_reusing(command, output, reusable=not foreign_objects and not libraries,
+                                 published=debug_dir if native == COFF else None)
         if len(links) > 1:
             from concurrent.futures import ThreadPoolExecutor
             with ThreadPoolExecutor(max_workers=len(links)) as pool:
@@ -4466,6 +4578,10 @@ def _build_native(emitter, source, manifest, compiler, output, target, optimize,
         else:
             for command in links:
                 link(command)
+    if native == COFF:
+        # Both -g and -gline-tables-only produce a PDB beside each image.
+        # Publish it with the image before the staging folder is removed.
+        artifacts.extend([image.with_suffix(".pdb") for image in artifacts])
     _record_native_facts(emitter, output, native_common, links, hardening, native_artifact, optimize, native_lto)
     if cache_options:
         added = len(thinlto_cache_entries(output) - cached_before)
@@ -4496,7 +4612,7 @@ def _build_native(emitter, source, manifest, compiler, output, target, optimize,
     return artifacts
 
 
-def _link_reusing(command, output, *, reusable):
+def _link_reusing(command, output, *, reusable, published=None):
     """Link once per content key; an unchanged link keeps its published output.
 
     Generated objects are content-addressed, so the command names their exact
@@ -4505,7 +4621,7 @@ def _link_reusing(command, output, *, reusable):
     edited or replaced output is linked again. Foreign inputs always relink.
     """
     import os
-    from crank_lang.backends.c.native_build import (COMPILER_SECONDS, TOOL_ENV, compiler_limit, content_key, digest_file,
+    from crank_lang.backends.c.native_build import (COFF, COMPILER_SECONDS, TOOL_ENV, compiler_limit, content_key, digest_file,
                                                     host_target, write_atomic)
     dest = Path(command[command.index("-o") + 1])
     def link():
@@ -4513,22 +4629,43 @@ def _link_reusing(command, output, *, reusable):
             compiler_process.run(command, check=True, capture_output=True, text=True, timeout=COMPILER_SECONDS)
     if not reusable: return link()
     compiler = Path(shutil.which(command[0]) or command[0]).resolve()
-    linker = shutil.which(host_target().system_linker)
-    key = content_key({"format": "unified.native-link.v1", "command": command,
+    native = host_target()
+    linker = shutil.which(native.system_linker)
+    keyed_command = command
+    if published is not None:
+        from crank_lang.backends.c.native_build import coff_published_command
+        keyed_command = coff_published_command(command, output, published)
+    key = content_key({"format": "unified.native-link.v1", "command": keyed_command,
                        "compiler": [str(compiler), digest_file(compiler)],
                        "linker": [str(Path(linker).resolve()), digest_file(Path(linker).resolve())] if linker else None,
                        "environment": {name: os.environ.get(name) for name in TOOL_ENV}})
+    def receipt_for_outputs():
+        record = {"key": key, "output": digest_file(dest)}
+        if native == COFF:
+            record["pdb"] = digest_file(dest.with_suffix(".pdb"))
+        return record
+
     receipt_path = Path(output) / ".native-cache" / ("link-" + dest.name + ".json")
+    previous = receipt_path if published is None else Path(published) / ".native-cache" / receipt_path.name
     try:
-        receipt = json.loads(receipt_path.read_text())
-        if receipt["key"] == key and receipt["output"] == digest_file(dest):
-            return None
+        receipt = json.loads(previous.read_text())
+        if receipt["key"] == key:
+            if published is not None:
+                # Check the copies that will be published, not the originals.
+                # A failed build must never modify the last good image or PDB.
+                for path in (dest, dest.with_suffix(".pdb")):
+                    shutil.copyfile(Path(published) / path.name, path)
+            if receipt == receipt_for_outputs():
+                return None
     except (OSError, ValueError, KeyError, TypeError):
         pass
+    if published is not None:
+        dest.unlink(missing_ok=True)
+        dest.with_suffix(".pdb").unlink(missing_ok=True)
     receipt_path.unlink(missing_ok=True)
     link()
     receipt_path.parent.mkdir(parents=True, exist_ok=True)
-    write_atomic(receipt_path, json.dumps({"key": key, "output": digest_file(dest)}) + "\n")
+    write_atomic(receipt_path, json.dumps(receipt_for_outputs()) + "\n")
     return None
 
 

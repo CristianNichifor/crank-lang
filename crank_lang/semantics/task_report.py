@@ -1,16 +1,18 @@
 """Which spawns of a program can run at the same time, and why the others cannot: the tasks of crank effects."""
 
 from crank_lang.frontend.frontend import core_module_path
-from crank_lang.semantics.task_file_candidates import bundled_read, mut_name_binding, native_file_read_pairs, read_parameters
+from crank_lang.semantics.task_file_candidates import (
+    bundled_read, file_pair_body_exclusion, mut_name_binding, native_file_read_pairs, read_parameters,
+)
 
 
-def report(ir, *, experimental_file_pairs=False):
+def report(ir, *, experimental_file_pairs=False, explain_file_pairs=False):
     """One entry per spawn, in source order: with the tasks it runs beside, or the reason that the caller runs it."""
     found = []
     for name in sorted(ir.task_functions):
         body = ir.functions[name].children
-        companions = _file_companions(body, ir) if experimental_file_pairs else None
-        _block(body, name, found, ir, companions)
+        companions = _file_companions(body, ir) if experimental_file_pairs or explain_file_pairs else None
+        _block(body, name, found, ir, companions, explain_file_pairs)
     return sorted(found, key=lambda entry: (entry["line"], entry["function"]))
 
 
@@ -23,7 +25,7 @@ def _file_companions(body, ir):
     return companions
 
 
-def _block(body, function, found, ir, companions):
+def _block(body, function, found, ir, companions, explain_file_pairs):
     pending = {}  # handle -> its entry
     for node in body:
         waited = [handle for handle in node.attrs.get("task_wait", ()) if handle in pending]
@@ -44,14 +46,32 @@ def _block(body, function, found, ir, companions):
                     "kind": "guarded_file_read_pair",
                     "companion": peer.value,
                     "companion_line": peer.token.line,
-                    "condition": "experimental opt-in, hosted Linux or macOS with at least two threads, "
+                    "condition": "private experimental opt-in, hosted Linux or macOS with at least two threads, "
                                  "enabled executor, no memory limit, read rights on both handles, "
                                  "distinct regular held files verified by device and inode, available worker",
                 }
+                if explain_file_pairs:
+                    entry["conditional"]["fallback"] = "caller in spawn order"
+            elif explain_file_pairs:
+                exclusion = _file_exclusion(node.children[0], reads, body, ir)
+                if exclusion: entry["file_pair_excluded"] = exclusion
             found.append(entry)
             if "task_parallel" in node.attrs: pending[node.value] = entry
             else: entry.update(runs="caller", because=node.attrs["on_caller"])
-        for key in ("body", "else"): _block(node.attrs.get(key, ()), function, found, ir, companions)
+        for key in ("body", "else"):
+            _block(node.attrs.get(key, ()), function, found, ir, companions, explain_file_pairs)
+
+
+def _file_exclusion(call, reads, body, ir):
+    """Diagnose only known reads, without inferring anything about live descriptors."""
+    if call.kind != "call" or "indirect" in call.attrs: return None
+    target, args = ir.call_parts(call)
+    function = ir.functions.get(target)
+    if function is None or not bundled_read(function, len(args)):
+        return "the spawn forwards a read instead of calling the bundled read directly" if reads else None
+    if not reads:
+        return "the read requires named mutable file and buffer arguments and a literal or named offset"
+    return file_pair_body_exclusion(body, ir) or "the enclosing control flow or file representation is unsupported"
 
 
 def _file_read(call, ir):

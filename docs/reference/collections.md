@@ -121,6 +121,9 @@ allow-unsafe = ["shared"]   # named roots that may contain unsafe or extern
   root name then path. `project:` is not pinned, and a digest of the bundled
   `base:` and `core:` sources stands in the header. An `origin` line of a
   root is a note for readers and is copied from the previous lock.
+  A root on another Windows drive or UNC share has no relative path.
+  Its lock entry omits the path hint and still pins every file by digest.
+  `crank sbom` uses the configured collection directory for such entries.
 - `crank lock --check` writes nothing, prints each file that differs and exits
   1 when the lock is missing or would change; 2 when it cannot be read.
 - A digest is the SHA-256 of the bytes of a file as they are on disk. A build

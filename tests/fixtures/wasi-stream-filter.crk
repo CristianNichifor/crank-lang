@@ -1,0 +1,11 @@
+export extern "C" fn transform(byte: u8) -> u8 {
+    if byte >= 'a' and byte <= 'z' { return byte - 32 }
+    return byte
+}
+
+test "uppercase only ASCII letters" {
+    assert_equal(transform('a'), 'A')
+    assert_equal(transform('z'), 'Z')
+    assert_equal(transform(0), 0)
+    assert_equal(transform(255), 255)
+}

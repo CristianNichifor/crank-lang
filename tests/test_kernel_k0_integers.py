@@ -31,11 +31,26 @@ export extern "C" fn reverse(xs: []u8, x: i32) -> u8 {
     if xs.len >= 4 { return xs[3 - (x & 3)] }
     return 0
 }
+
+export extern "C" fn combine(src: []u8, keys: []u8, table: []u8) -> u8 {
+    if src.len < 4 or keys.len < src.len or table.len < keys.len { return 0 }
+    mut total: u8 = 0
+    for i in 0..src.len {
+        let key = keys[i]
+        total = int.wrapping_add(total, src[i] ^ table[(key & 1) * 2 + 1])
+    }
+    return total
+}
 """
 SLICE_CASES = [(name, length, x, result if length >= 4 else 0)
                for name, results in (("pick", (12, 14, 12, 14, 12, 14)), ("reverse", (14, 11, 14, 13, 12, 11)))
                for length in (0, 3, 4)
                for x, result in zip((-2147483648, -1, 0, 1, 2, 3), results, strict=True)]
+
+
+# Lengths of src, keys and table. Each failed comparison must exit before the loop.
+COMBINE_CASES = [(0, 0, 0, 0), (3, 4, 4, 0), (4, 3, 4, 0), (4, 4, 3, 0),
+                 (4, 4, 4, 12), (4, 5, 6, 12), (5, 5, 5, 19)]
 
 
 def operations(bits, signed, high, values):
@@ -168,8 +183,13 @@ class KernelIntegerTests(unittest.TestCase):
         runner = """
 import fs from 'node:fs';
 const {instance: {exports: e}} = await WebAssembly.instantiate(fs.readFileSync(process.argv[1]), {});
-new Uint8Array(e.memory.buffer, 1024, 4).set([11, 12, 13, 14]);
+new Uint8Array(e.memory.buffer, 1024, 5).set([11, 12, 13, 14, 15]);
 const results = JSON.parse(process.argv[2]).map(([name, len, x]) => e[name](1024, len, x));
+new Uint8Array(e.memory.buffer, 1032, 5).set([0, 1, 0, 1, 0]);
+new Uint8Array(e.memory.buffer, 1040, 6).set([99, 8, 99, 15, 99, 99]);
+for (const [a, b, c] of JSON.parse(process.argv[3])) {
+    results.push(e.combine(1024, a, 1032, b, 1040, c));
+}
 console.log(JSON.stringify(results));
 """
         for target in ("clang", "direct"):
@@ -182,8 +202,9 @@ console.log(JSON.stringify(results));
                 counts = wasm_opcode_counts(binary)
                 self.assertEqual(counts.get(0, 0), counts.get("unreachable_after_return", 0))
                 result = subprocess.run(["node", "--input-type=module", "-e", runner, str(module),
-                                         json.dumps(SLICE_CASES)], check=True, capture_output=True, timeout=30)
-                self.assertEqual(json.loads(result.stdout), [case[-1] for case in SLICE_CASES])
+                                         json.dumps(SLICE_CASES), json.dumps(COMBINE_CASES)],
+                                        check=True, capture_output=True, timeout=30)
+                self.assertEqual(json.loads(result.stdout), [case[-1] for case in SLICE_CASES + COMBINE_CASES])
 
     def test_slice_guard_limits(self):
         bodies = (
@@ -202,6 +223,25 @@ console.log(JSON.stringify(results));
                         with self.assertRaises(Fault) as caught:
                             self.compile(source, Path(directory), target)
                         self.assertEqual(caught.exception.diagnostic.code, "E720")
+
+    def test_slice_length_chain_requires_every_link(self):
+        bodies = (
+            "if a.len < 4 or b.len < a.len or c.len > b.len { return 0 } return c[x & 3]",
+            "if a.len < 4 or c.len < b.len { return 0 } return c[x & 3]",
+            "if a.len < 3 or b.len < a.len or c.len < b.len { return 0 } return c[x & 3]",
+            "if a.len < 4 or b.len < a.len or c.len < b.len { return 0 } c = d return c[x & 3]",
+            "if a.len < 4 or b.len < a.len or c.len < b.len { return 0 } return c[(x & 3) + 1]",
+            "if a.len < 4 or b.len < a.len or c.len < b.len { return 0 } "
+            "mut i: usize = 0 if i < a.len { i = c.len return c[i] } return 0",
+        )
+        signature = 'export extern "C" fn pick(a: []u8, b: []u8, c: mut []u8, d: mut []u8, x: i32) -> u8'
+        for target in TARGETS:
+            for body in bodies:
+                with self.subTest(target=target, body=body), tempfile.TemporaryDirectory() as directory:
+                    with self.assertRaises(Fault) as caught:
+                        self.compile(f"{signature} {{ {body} }}", Path(directory), target)
+                    self.assertEqual(caught.exception.diagnostic.code, "E720")
+                    self.assertIn("index can trap", caught.exception.diagnostic.message)
 
     def test_slice_guard_does_not_survive_rebinding(self):
         source = """

@@ -1,0 +1,193 @@
+# Run Crank over TCP with crank-stream
+
+This standalone POSIX host can connect once to an explicitly granted
+numeric TCP endpoint, use an inherited connection or accept one peer on
+an inherited listener. The host checks the actual peer before reading or
+starting the guest. The guest sees two byte pipes through the existing
+`core:io` API. It never inherits a TCP descriptor or selects a destination.
+
+Use `./crank-stream` from the root of a checkout or unpacked source
+archive. Run `./crank-stream --help` for the supported options. The command
+requires Python 3 and a POSIX host with `poll` and `MSG_DONTWAIT`. Keep
+the source tree together. You can symlink the launcher into your PATH or
+invoke it by absolute path. Relative source paths resolve from your working
+directory.
+
+Choose one mode and replace the example source with your Crank entry file.
+
+| Mode | Required options |
+| --- | --- |
+| Connect once | `--connect DESTINATION --peer GRANT` |
+| Use an existing connection | `--fd FD --peer GRANT` |
+| Accept once | `--fd FD --accept-local LOCAL --peer GRANT` |
+
+## Connect once
+
+Use `--connect` for the requested destination and `--peer` for the exact
+endpoint allowed by the launcher. Take the grant from trusted configuration
+independently of the request. The two values must have identical numeric
+address bytes, address family and port. Equivalent IPv6 spellings match.
+
+```sh
+./crank-stream tools/connected_stream/reply.crk \
+  --connect 127.0.0.1:8080 --peer 127.0.0.1:8080 --backend native
+```
+
+This command expects a TCP service at the specified address. To try it
+with a local peer, run this Python example instead.
+
+```python
+import socket
+import subprocess
+
+with socket.socket() as listener:
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(1)
+    listener.settimeout(15)
+    target = f"127.0.0.1:{listener.getsockname()[1]}"
+    args = ["./crank-stream",
+            "tools/connected_stream/reply.crk",
+            "--connect", target, "--peer", target]
+    with subprocess.Popen(args) as child, listener.accept()[0] as peer:
+        with peer.makefile("rb") as responses:
+            assert responses.readline() == b"ready\n"
+            peer.sendall(b"hello\n")
+            assert responses.readline() == b"hello\n"
+            peer.shutdown(socket.SHUT_WR)
+            assert responses.readline() == b"done\n"
+        assert child.wait() == 0
+```
+
+A mismatched grant fails before compilation or socket creation. The
+host checks the program's allowed effects before connecting. It performs
+one numeric connection attempt without DNS, retries or fallback. A
+refusal, timeout or unexpected peer closes the socket and prevents guest
+startup. This is a plain TCP stream without TLS or peer authentication.
+
+## Use an inherited connection
+
+The launching process must pass an open descriptor numbered 3 or higher.
+Passing an integer without inheriting the socket fails. Use `--fd` for
+this mode and for listener mode. These modes never initiate a connection.
+
+```sh
+./crank-stream tools/connected_stream/reply.crk \
+  --fd 3 --peer 127.0.0.1:8080 --backend native --timeout 30
+```
+
+Here is a complete loopback example. The launcher supplies the grant
+from the listener it created. For an existing service, take the expected
+peer from trusted configuration independently of the socket being checked.
+
+```python
+import socket
+import subprocess
+
+with socket.socket() as listener:
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(1)
+    port = listener.getsockname()[1]
+    with socket.socket() as stream:
+        stream.connect(("127.0.0.1", port))
+        with listener.accept()[0] as peer:
+            fd = stream.fileno()
+            args = ["./crank-stream",
+                    "tools/connected_stream/reply.crk", "--fd", str(fd),
+                    "--peer", f"127.0.0.1:{port}", "--backend", "interpreter"]
+            with subprocess.Popen(args, pass_fds=(fd,)) as child:
+                stream.close()
+                with peer.makefile("rb") as responses:
+                    assert responses.readline() == b"ready\n"
+                    peer.sendall(b"hello\n")
+                    assert responses.readline() == b"hello\n"
+                    peer.shutdown(socket.SHUT_WR)
+                    assert responses.readline() == b"done\n"
+                assert child.wait() == 0
+```
+
+## Accept one connection
+
+Add `--accept-local` with the exact address and port of an already
+listening TCP socket. In this mode `--peer` is the allowed **source**
+address and port of the incoming connection. Both grants are required.
+The host checks the bound address before accepting. It checks both
+endpoints of the first accepted socket before compiling or starting
+the guest. A denied peer is closed and the command fails without taking
+a second connection.
+
+Here the trusted launcher allocates the client port before starting the
+host. Use a configured source port for a known peer. An address and port
+check alone cannot authenticate a remote user.
+
+```python
+import socket
+import subprocess
+
+with socket.socket() as listener, socket.socket() as client:
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(1)
+    client.bind(("127.0.0.1", 0))
+    fd = listener.fileno()
+    args = ["./crank-stream",
+            "tools/connected_stream/reply.crk", "--fd", str(fd),
+            "--accept-local", f"127.0.0.1:{listener.getsockname()[1]}",
+            "--peer", f"127.0.0.1:{client.getsockname()[1]}"]
+    with subprocess.Popen(args, pass_fds=(fd,)) as child:
+        client.connect(listener.getsockname())
+        with client.makefile("rb") as responses:
+            assert responses.readline() == b"ready\n"
+            client.sendall(b"hello\n")
+            assert responses.readline() == b"hello\n"
+            client.shutdown(socket.SHUT_WR)
+            assert responses.readline() == b"done\n"
+        assert child.wait() == 0
+```
+
+Give the host exclusive use of the listener while it waits. A timed
+accept temporarily changes the shared descriptor's blocking mode. The
+host restores the original mode on success, refusal or timeout and closes
+its inherited copy before launching the guest. The caller retains its
+own listener.
+
+## Operating limits
+
+- Select `interpreter` (default), `native`, `wasm` (Clang Wasm) or
+  `direct-wasm`. Native and Clang Wasm require Clang. Both Wasm paths
+  require Node. The interpreter allows 50 million steps.
+- Supply an exact peer such as `127.0.0.1:8080` or `[::1]:8080`. Use a
+  nonzero decimal port without leading zeroes. Unspecified addresses,
+  IPv4-mapped IPv6 addresses and zone identifiers are refused.
+- Supply trusted Crank source. The tool checks reachable host effects and
+  permits only input and output. It also rejects native-only features.
+  This check does not sandbox arbitrary code. The tool adds no guest
+  socket permissions or production runtime imports.
+- Use `io.read` and `io.write_stream` for interactive byte transfers.
+  Reads may be short. Native text output can be buffered. Guest stdout,
+  including printed text, goes to the peer. Stderr stays local. Use
+  explicit status returns for binary protocols because a fallible main
+  can write an error message to stdout.
+- Give the session exclusive access. The relay can read ahead and keeps
+  one pending chunk of at most 64 KiB in each direction, in addition to
+  kernel buffers. EOF from the peer closes guest input while output
+  continues. The host closes its descriptor on exit. Other copies held
+  by the launcher must also close before the peer can observe EOF.
+- `--timeout` sets a time limit in seconds (default 30, maximum 86400).
+  Connection setup (connect or accept) and the guest session each have
+  this budget.
+  The guest timer starts at launch and includes interpreter loading.
+  Ahead-of-time builds are excluded. A setup timeout starts no guest.
+  A session timeout kills the guest.
+
+## Exit status and cleanup
+
+A completed run returns the guest exit status. Usage errors return 2.
+A refused grant, compilation failure, socket error or timeout returns 1.
+Host diagnostics go to stderr. Guest programs may also return 1 or 2.
+
+Stopping the host with SIGINT or SIGTERM during transfer kills and reaps
+the guest, closes the host's descriptors and removes the temporary build
+directory. The host exits with 130 or 143 respectively. A guest terminated
+by a signal yields 128 plus the signal number.
+
+Run the integration tests with
+`python3 -m unittest discover -s tests -p test_connected_stream.py`.

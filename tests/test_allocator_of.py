@@ -7,6 +7,7 @@ import unittest
 from pathlib import Path
 
 from crank_lang.backends.c.backend import build
+from crank_lang.backends.c.native_build import host_target
 from crank_lang.backends.direct_wasm.direct_wasm import build as build_direct
 from crank_lang.frontend.frontend import Fault
 from crank_lang.semantics.function_effects import compute_function_effects
@@ -329,7 +330,7 @@ fn main()->Error!void {
             path.write_text(source)
             subprocess.run([sys.executable, ROOT / 'crank.py', 'build', path, '--output', Path(folder) / 'out', '--target', 'native', '--threads', '4'],
                            check=True, capture_output=True, text=True)
-            found = subprocess.run([Path(folder) / 'out' / 'program'], capture_output=True, text=True, timeout=60)
+            found = subprocess.run([Path(folder) / 'out' / host_target().program_name], capture_output=True, text=True, timeout=60)
         self.assertEqual((found.stdout, found.returncode), ('2800 5600 8400\n0\n', 0), found.stderr)
 
     def test_freestanding_code_may_use_it(self):

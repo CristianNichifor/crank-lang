@@ -22,19 +22,61 @@ class CrankError(Exception):
         super().__init__(self.messages.get(code) or self.name or f"error code {code}")
 
 
-def _slice(element, value, mutable):
+def _buffer_matches(view, element, size):
+    """Match native scalar formats by representation. C long can be 32 or 64 bits."""
+    from builtins import issubclass, len, memoryview
+    from sys import byteorder
+    code = view.format.lstrip("@=<>!")
+    if view.itemsize == 1 and code in ("b", "B", "c"): return True
+    if view.itemsize != size: return False
+    if issubclass(element, ctypes.Structure):
+        # Obtain the native field format without allocating an entire record.
+        return view.format == memoryview((element * 0)()).format
+    if view.format.startswith((">", "!") if byteorder == "little" else "<"): return False
+    if len(code) != 1: return False
+    target = element._type_
+    if target in "bhilqn": return code in "bhilqn"
+    if target in "BHILQN": return code in "BHILQN"
+    return code == target
+
+
+def _slice(element, value, mutable, keepalive=False):
     """The pointer and count of a slice parameter; a mutable one is written in place, so it needs a writable buffer."""
-    if isinstance(value, ctypes.Array) and value._type_ is element: return value, len(value)
+    if isinstance(value, ctypes.Array) and value._type_ is element:
+        if len(value) and ctypes.addressof(value) % ctypes.alignment(element):
+            raise ValueError(f"unaligned buffer for {element.__name__}")
+        return value, len(value)
     size = ctypes.sizeof(element)
     if mutable or isinstance(value, (bytes, bytearray, memoryview)):
         view = memoryview(value)
         if mutable and view.readonly: raise TypeError("a mut slice needs a writable buffer, such as a bytearray")
+        if view.nbytes and not _buffer_matches(view, element, size):
+            raise TypeError(f"buffer format {view.format} does not match {element.__name__}")
         if view.nbytes % size: raise ValueError(f"{view.nbytes} bytes are not a whole number of {element.__name__}")
         count = view.nbytes // size
         if not count: return None, 0
-        return ((element * count).from_buffer(value) if mutable else (element * count).from_buffer_copy(view.tobytes())), count
+        if not mutable:
+            array = (element * count).from_buffer_copy(view.tobytes())
+            # The caller can release its view immediately after the call.
+            if keepalive: array._crank_keepalive = view.obj
+            return array, count
+        if not view.c_contiguous: raise TypeError("a mut slice needs a C-contiguous buffer")
+        array = (element * count).from_buffer(view)
+        if ctypes.addressof(array) % ctypes.alignment(element):
+            raise ValueError(f"unaligned buffer for {element.__name__}")
+        return array, count
     values = list(value)
-    return ((element * len(values))(*values) if values else None), len(values)
+    if not values: return None, 0
+    array = (element * len(values))(*values)
+    # Copying a record into an array drops its Python ownership attributes.
+    if keepalive: array._crank_keepalive = values
+    return array, len(values)
+
+
+def _check_layout(item, actual, expected):
+    if actual != expected:
+        from builtins import ImportError
+        raise ImportError(f"{item} is {actual}, expected {expected}")
 
 
 class Span(ctypes.Structure):
@@ -43,11 +85,11 @@ class Span(ctypes.Structure):
 
 
 Span._fields_ = [("count", ctypes.c_size_t), ("first", ctypes.c_uint8), ("half", ctypes.c_float)]
-assert ctypes.sizeof(Span) == 16, "Span: size"
-assert ctypes.alignment(Span) == 8, "Span: alignment"
-assert getattr(Span, "count").offset == 0, "Span.count: offset"
-assert getattr(Span, "first").offset == 8, "Span.first: offset"
-assert getattr(Span, "half").offset == 12, "Span.half: offset"
+_check_layout("Span: size", ctypes.sizeof(Span), 16)
+_check_layout("Span: alignment", ctypes.alignment(Span), 8)
+_check_layout("Span.count: offset", getattr(Span, "count").offset, 0)
+_check_layout("Span.first: offset", getattr(Span, "first").offset, 8)
+_check_layout("Span.half: offset", getattr(Span, "half").offset, 12)
 
 
 class ParseError(CrankError):

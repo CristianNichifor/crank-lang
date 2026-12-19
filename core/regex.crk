@@ -1,11 +1,13 @@
 module core.regex
 
+import "base:iter"
 import "core:option"
 
 pub error Error {
     Malformed = "malformed regular expression",
     Unsupported = "unsupported regular expression syntax",
     TooLarge = "regular expression exceeds limits",
+    NoRoom = "regular expression output buffer full",
 }
 
 type Atom {
@@ -36,6 +38,34 @@ fn includes(atom: ref Atom, byte: u8) -> bool {
     return (atom.members[index] & ((1 as u64) << ((byte as u64) % 64))) != 0
 }
 
+fn escapable(byte: u8) -> bool {
+    for literal in view("\\.*+?[]^$()|{}-") {
+        if byte == literal { return true }
+    }
+    return false
+}
+
+/// Write a literal pattern to out and return the byte count.
+/// Each input byte costs one atom. Errors leave the entire output unchanged.
+pub fn escape_literal(input: []u8, out: mut []u8) -> Error!usize {
+    if input.len > 64 { fail Error.TooLarge }
+    mut needed = input.len
+    for byte in input {
+        if escapable(byte) { needed += 1 }
+    }
+    if needed > out.len { fail Error.NoRoom }
+    mut at: usize = 0
+    for byte in input {
+        if escapable(byte) {
+            out[at] = 92
+            at += 1
+        }
+        out[at] = byte
+        at += 1
+    }
+    return at
+}
+
 // Escapes represent individual bytes. Unknown escapes may have semantics
 // in other regex dialects and must not silently become literals here.
 fn escaped(raw: []u8, at: mut usize) -> Error!u8 {
@@ -45,9 +75,7 @@ fn escaped(raw: []u8, at: mut usize) -> Error!u8 {
     if byte == 'n' { return 10 }
     if byte == 'r' { return 13 }
     if byte == 't' { return 9 }
-    for literal in view("\\.*+?[]^$()|{}-") {
-        if byte == literal { return byte }
-    }
+    if escapable(byte) { return byte }
     fail Error.Unsupported
 }
 
@@ -216,64 +244,230 @@ export fn full_match(pattern: ref Pattern, input: []u8) -> bool {
 
 pub type Match { start: usize, end: usize }
 
-type Origin { live: bool, start: usize }
-
-fn earlier(a: Origin, b: Origin) -> Origin {
-    if !a.live or (b.live and b.start < a.start) { return b }
-    return a
-}
-
-// Competing paths at one boundary have identical futures. Keeping only
-// the earliest start at each state preserves the leftmost-longest match.
-fn locate(pattern: ref Pattern, input: []u8, first: usize, stop: usize, best: mut Match, found: mut bool) {
-    let dead = Origin { live: false, start: 0 }
-    mut states = [65]Origin { repeat dead }
-    states[first] = Origin { live: true, start: 0 }
-    for i in first..stop {
-        if pattern.atoms[i].optional { states[i + 1] = states[i] }
-    }
-    mut at: usize = 0
-    while true {
-        let last = states[stop]
-        if last.live and (at == input.len or !pattern.atoms[first].end_anchor) {
-            if !found or last.start < best.start or (last.start == best.start and at > best.end) {
-                best = Match { start: last.start, end: at }
-                found = true
-            }
-        }
-        if at == input.len { return }
-        let byte = input[at]
-        at += 1
-        mut previous = states[first]
-        states[first] = Origin { live: !pattern.atoms[first].start_anchor, start: at }
-        for i in first..stop {
-            let old = states[i + 1]
-            mut next = dead
-            if pattern.atoms[i].repeatable { previous = earlier(previous, old) }
-            if previous.live and includes(ref pattern.atoms[i], byte) { next = previous }
-            if pattern.atoms[i].optional { next = earlier(next, states[i]) }
-            states[i + 1] = next
-            previous = old
-        }
-    }
-}
-
 /// Return half-open byte offsets for the earliest match, preferring the
 /// longest match at that position regardless of alternative order.
 export fn find(pattern: ref Pattern, input: []u8) -> option.Option(Match) {
-    mut best = Match { start: 0, end: 0 }
+    return find_from(ref pattern, input, 0)
+}
+
+fn find_from(pattern: ref Pattern, input: []u8, offset: usize) -> option.Option(Match) {
+    if offset > input.len { return option.Option(Match).None }
+    mut best = Match { start: offset, end: offset }
     if pattern.len == 0 {
-        if pattern.empty_start and pattern.empty_end and input.len != 0 { return option.Option(Match).None }
+        if pattern.empty_start and (offset != 0 or (pattern.empty_end and input.len != 0)) { return option.Option(Match).None }
         if pattern.empty_end { best = Match { start: input.len, end: input.len } }
         return option.Option(Match).Some(best)
     }
+    // Each state holds the earliest start that can consume the next byte
+    // at this atom. Later starts there have exactly the same future.
+    mut live = [64]bool { repeat false }
+    mut starts = [64]usize { repeat 0 }
     mut found = false
-    mut first: usize = 0
-    while first < pattern.len {
-        let stop = pattern.atoms[first].stop as usize
-        locate(ref pattern, input, first, stop, mut best, mut found)
-        first = stop
+    mut at = offset
+    // No state can consume a byte at the initial boundary. Only optional
+    // transitions and new starts are possible on the first pass.
+    mut byte: u8 = 0
+    while true {
+        mut pending = false
+        mut earliest = at
+        mut first: usize = 0
+        while first < pattern.len {
+            let stop = pattern.atoms[first].stop as usize
+            mut path = at == 0 or !pattern.atoms[first].start_anchor
+            mut start = at
+            for i in first..stop {
+                // Consume from the old row and skip from the new row. Only
+                // a repeatable atom can consume again after a match.
+                let consumed = live[i] and includes(ref pattern.atoms[i], byte)
+                let old = starts[i]
+                let keep = consumed and (!path or old < start)
+                // Keep the old start for another repetition only when it
+                // beats the incoming path. Otherwise advance the new row.
+                if !keep or !pattern.atoms[i].repeatable {
+                    live[i] = path
+                    starts[i] = start
+                }
+                if live[i] {
+                    pending = true
+                    if starts[i] < earliest { earliest = starts[i] }
+                }
+                if keep or !pattern.atoms[i].optional {
+                    path = consumed
+                    start = old
+                }
+            }
+            if path and (at == input.len or !pattern.atoms[first].end_anchor) {
+                if !found or start <= best.start {
+                    best = Match { start: start, end: at }
+                    found = true
+                }
+            }
+            first = stop
+        }
+        // Every branch has reached this boundary. Only paths starting at
+        // or before the best start could still improve the match.
+        if at == input.len or !pending or (found and earliest > best.start) { break }
+        byte = input[at]
+        at += 1
     }
     if !found { return option.Option(Match).None }
     return option.Option(Match).Some(best)
+}
+
+/// Position in a non-overlapping search. Holds no references to the input.
+pub type Cursor { private offset: usize, private done: bool }
+
+pub fn cursor() -> Cursor {
+    return Cursor { offset: 0, done: false }
+}
+
+/// Use the same pattern and input on each call. Empty matches advance one
+/// byte unless already at the end, where the cursor becomes exhausted.
+pub fn next_match(pattern: ref Pattern, input: []u8, position: mut Cursor) -> option.Option(Match) {
+    if position.done { return option.Option(Match).None }
+    let result = find_from(ref pattern, input, position.offset)
+    match result {
+        option.Option.None { position.done = true }
+        option.Option.Some(hit) {
+            position.offset = hit.end
+            if hit.start == hit.end {
+                if hit.end == input.len { position.done = true }
+                else { position.offset += 1 }
+            }
+        }
+    }
+    return result
+}
+
+fn replace_pass(pattern: ref Pattern, input: []u8, replacement: []u8, out: mut []u8, write: bool) -> Error!usize {
+    mut position = cursor()
+    mut copied: usize = 0
+    mut used: usize = 0
+    while true {
+        match next_match(ref pattern, input, mut position) {
+            option.Option.None { break }
+            option.Option.Some(hit) {
+                // A zero-width hit advances the search, but consumes no input.
+                let gap = hit.start - copied
+                if gap > out.len - used { fail Error.NoRoom }
+                if replacement.len > out.len - used - gap { fail Error.NoRoom }
+                if write {
+                    for i in 0..gap { out[used + i] = input[copied + i] }
+                    for i in 0..replacement.len { out[used + gap + i] = replacement[i] }
+                }
+                used += gap + replacement.len
+                copied = hit.end
+            }
+        }
+    }
+    let tail = input.len - copied
+    if tail > out.len - used { fail Error.NoRoom }
+    if write {
+        for i in 0..tail { out[used + i] = input[copied + i] }
+    }
+    return used + tail
+}
+
+/// Replace each non-overlapping match with literal bytes. Check the entire
+/// output size before writing and return the byte count without a terminator.
+pub fn replace_all(pattern: ref Pattern, input: []u8, replacement: []u8, out: mut []u8) -> Error!usize {
+    let count = try replace_pass(ref pattern, input, replacement, mut out, false)
+    if count == 0 { return 0 }
+    return try replace_pass(ref pattern, input, replacement, mut out, true)
+}
+
+/// Reusable fields of input between non-overlapping matches of pattern.
+pub type Split { private pattern: Pattern, private input: []u8 }
+
+pub type SplitCursor {
+    private search: Cursor,
+    private start: usize,
+    private separator: option.Option(Match),
+    private done: bool,
+}
+
+/// Copy the bounded pattern once. Each field borrows its bytes from input.
+pub fn split(pattern: ref Pattern, input: []u8) -> Split {
+    return Split { pattern, input }
+}
+
+fn split_at(pattern: ref Pattern, input: []u8, position: Cursor, start: usize) -> SplitCursor {
+    mut search = position
+    let separator = next_match(ref pattern, input, mut search)
+    return SplitCursor { search, start, separator, done: false }
+}
+
+impl iter.Iterable for Split {
+    fn start(self: ref Split) -> SplitCursor { return split_at(ref self.pattern, self.input, cursor(), 0) }
+
+    fn has_item(self: ref Split, position: SplitCursor) -> bool { return !position.done }
+
+    fn item(self: ref Split, position: SplitCursor) -> []u8 {
+        match position.separator {
+            option.Option.Some(hit) { return self.input[position.start..hit.start] }
+            option.Option.None { return self.input[position.start..self.input.len] }
+        }
+    }
+
+    fn advance(self: ref Split, position: SplitCursor) -> SplitCursor {
+        match position.separator {
+            // An empty match advances the search but consumes no field byte.
+            option.Option.Some(hit) { return split_at(ref self.pattern, self.input, position.search, hit.end) }
+            option.Option.None {
+                mut end = position
+                end.done = true
+                return end
+            }
+        }
+    }
+}
+
+/// At most limit fields, with the final field holding the unsplit tail.
+pub type LimitedSplit { private pattern: Pattern, private input: []u8, private limit: usize }
+
+pub type LimitedSplitCursor {
+    private search: Cursor,
+    private start: usize,
+    private end: usize,
+    private next: usize,
+    private remaining: usize,
+}
+
+/// A zero limit yields no fields. One yields the complete input without searching.
+pub fn split_limit(pattern: ref Pattern, input: []u8, limit: usize) -> LimitedSplit {
+    return LimitedSplit { pattern, input, limit }
+}
+
+fn limited_at(pattern: ref Pattern, input: []u8, position: Cursor, start: usize, remaining: usize) -> LimitedSplitCursor {
+    mut search = position
+    if remaining > 1 {
+        match next_match(ref pattern, input, mut search) {
+            option.Option.Some(hit) {
+                // Even when an empty separator moves the search forward,
+                // the following field starts at the separator's actual end.
+                return LimitedSplitCursor { search, start, end: hit.start, next: hit.end, remaining }
+            }
+            option.Option.None {}
+        }
+    }
+    mut last: usize = 1
+    if remaining == 0 { last = 0 }
+    return LimitedSplitCursor { search, start, end: input.len, next: input.len, remaining: last }
+}
+
+impl iter.Iterable for LimitedSplit {
+    fn start(self: ref LimitedSplit) -> LimitedSplitCursor {
+        return limited_at(ref self.pattern, self.input, cursor(), 0, self.limit)
+    }
+
+    fn has_item(self: ref LimitedSplit, position: LimitedSplitCursor) -> bool { return position.remaining != 0 }
+
+    fn item(self: ref LimitedSplit, position: LimitedSplitCursor) -> []u8 {
+        return self.input[position.start..position.end]
+    }
+
+    fn advance(self: ref LimitedSplit, position: LimitedSplitCursor) -> LimitedSplitCursor {
+        if position.remaining == 0 { return position }
+        return limited_at(ref self.pattern, self.input, position.search, position.next, position.remaining - 1)
+    }
 }

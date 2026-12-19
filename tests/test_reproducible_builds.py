@@ -8,7 +8,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from crank_lang.backends.c.backend import build
+from crank_lang.backends.c.backend import CBackend, _macho_staged_objects, _shared_link_options, build
+from crank_lang.backends.c.native_build import MACHO
 from crank_lang.frontend.modules import compile_path
 from tests.test_stable_c_names import PROGRAM, write
 
@@ -53,6 +54,95 @@ class ReproducibleBuilds(unittest.TestCase):
         for name in first:
             self.assertEqual(first[name], second[name], name + " depends on a folder")
             self.assertNotIn(str(self.root).encode(), first[name])
+
+    def macho_driver(self):
+        # Cross-link without an Apple SDK or any system libraries.
+        driver = ["clang", "--target=arm64-apple-macos11"]
+        linker = subprocess.run([*driver, "-print-prog-name=ld64.lld"], check=True,
+                                capture_output=True, text=True, timeout=30).stdout.strip()
+        if not shutil.which(linker):
+            self.skipTest("Mach-O cross-linking requires ld64.lld")
+        return driver
+
+    def test_macho_debug_map_names_published_objects_even_on_the_first_link(self):
+        driver = self.macho_driver()
+        published = self.root / "published, library"
+        staging = self.root / "temporary, build"
+        cached = published / ".native-cache" / "cached.o"
+        fresh = staging / ".native-cache" / "fresh.o"
+        for path, code in ((cached, "int value(void) { return 7; }"),
+                           (fresh, "int value(void); int main(void) { return value(); }")):
+            path.parent.mkdir(parents=True)
+            subprocess.run([*driver, "-g", "-c", "-x", "c", "-", "-o", path],
+                           input=code, text=True, check=True, timeout=30)
+
+        dest = published / "program"
+        def link(objects):
+            inputs, options = _macho_staged_objects(objects, staging, published)
+            subprocess.run([*driver, "-fuse-ld=lld", "-nostdlib", *options, *inputs, "-o", dest],
+                           check=True, timeout=30)
+            return dest.read_bytes()
+
+        first = link([cached, fresh])
+        final = cached.parent / fresh.name
+        self.assertFalse(final.exists())
+        self.assertNotIn(os.fsencode(staging), first)
+        for obj in (cached, final):
+            self.assertIn(os.fsencode(obj) + b"\0", first)
+        fresh.replace(final)
+        shutil.rmtree(staging)
+        self.assertEqual(link([cached, final]), first)
+
+    @unittest.skipUnless(shutil.which("llvm-objdump"), "LLVM objdump required")
+    def test_macho_install_name_survives_staging(self):
+        driver = self.macho_driver()
+        fixture = Path(__file__).parent / "fixtures/profiles/base-views.crk"
+        _, checker, diagnostics, _ = compile_path(fixture)
+        self.assertEqual(diagnostics, [])
+        emitter = CBackend(checker, profile="freestanding")
+        source, manifest = emitter.generate()
+        published = self.root / "published, library"
+        options = _shared_link_options(MACHO, emitter, manifest, require_defined=True, published_dir=published)
+        command = [*driver, "-fuse-ld=lld", "-shared", "-ffreestanding", "-O2",
+                   "-nostdlib", *options, "-x", "c", "-", "-o"]
+        libraries = []
+        for name in FOLDERS:
+            folder = self.root / name
+            folder.mkdir(parents=True)
+            dest = folder / "module.so"
+            link = subprocess.run([*command, dest], input=source, cwd=folder,
+                                  capture_output=True, text=True, timeout=60)
+            self.assertEqual(link.returncode, 0, link.stderr)
+            info = subprocess.run(["llvm-objdump", "--macho", "--dylib-id", dest],
+                                  capture_output=True, text=True, check=True, timeout=30)
+            self.assertEqual(info.stdout.splitlines()[-1], str(published / "module.so"))
+            libraries.append(dest.read_bytes())
+            self.assertNotIn(str(folder).encode(), libraries[-1])
+        self.assertEqual(*libraries)
+        # dyld must see distinct identities even though both names end in
+        # module.so. Use data references so the host needs no SDK stubs.
+        shared = []
+        for symbol in ("one", "two"):
+            folder = self.root / symbol
+            folder.mkdir()
+            options = _shared_link_options(MACHO, emitter, manifest, require_defined=True, published_dir=folder)
+            shared.append(folder / "module.so")
+            subprocess.run([*driver, "-fuse-ld=lld", "-shared", "-nostdlib", *options,
+                            "-x", "c", "-", "-o", shared[-1]], input=f"int {symbol} = 1;",
+                           text=True, check=True, timeout=30)
+        client = self.root / "client"
+        subprocess.run([*driver, "-fuse-ld=lld", "-nostdlib", *shared, "-x", "c", "-", "-o", client],
+                       input="extern int one, two; int main(void) { return one + two; }",
+                       text=True, check=True, timeout=30)
+        dependencies = subprocess.run(["llvm-objdump", "--macho", "--dylibs-used", client],
+                                      capture_output=True, text=True, check=True, timeout=30).stdout
+        for library in shared:
+            self.assertIn(str(library), dependencies)
+        unresolved = subprocess.run([*command, self.root / "bad.so"],
+                                    input="extern int missing(void); int f(void) { return missing(); }",
+                                    capture_output=True, text=True, timeout=60)
+        self.assertNotEqual(unresolved.returncode, 0)
+        self.assertIn("missing", unresolved.stderr)
 
     def test_one_unit(self):
         self.assert_same(["program", "module.so"], PROGRAM, "app/main.crk", target="native", optimize=True,

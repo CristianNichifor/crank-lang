@@ -1,6 +1,7 @@
 module core.fs
 
 import "core:host"
+import "core:file_read"
 
 // What an open file can do. core:dir opens files beneath a directory; open_path
 // opens the one file that a path of the host names.
@@ -11,40 +12,7 @@ import "core:host"
 // Why a call of core.fs or core.dir failed, the same on every backend. The
 // names are kept apart from io.Error and parse.Error, so one error enum can
 // include all three; core.dir fails with this enum too.
-pub error Error {
-    NotFound = "no such file or directory",
-    PermissionDenied = "permission denied",
-    AlreadyExists = "file already exists",
-    IsDirectory = "path is a directory",
-    NotDirectory = "path is not a directory",
-    NotRegularFile = "path is not a regular file",
-    NotEmpty = "directory is not empty",
-    SymbolicLink = "path crosses a symbolic link",
-    InvalidPath = "invalid path",
-    // The token lacks the right; PermissionDenied is the system's answer.
-    NoReadRight = "file is not readable",
-    NoWriteRight = "file is not writable",
-    // The host has no file system or no directories; under --wasi, it gave the
-    // program no working directory. Also an unavailable file kind query.
-    Unavailable = "the host gives the program no file access",
-    // Under --wasi: the path is in no directory that the host gave.
-    NotGranted = "the host gives the program no access to this path",
-    // What was read does not fit the caller's allocator.
-    ReadTooLarge = "allocation failed",
-    // Any other failure, by the operation it stopped.
-    OpenFailed = "file open failed",
-    ReadFailed = "input read failed",
-    WriteFailed = "file write failed",
-    SyncFailed = "file sync failed",
-    SizeFailed = "file size read failed",
-    ResizeFailed = "file resize failed",
-    // Under --wasi: Wasmtime syncs files, but no directory.
-    SyncUnsupported = "the host cannot sync a directory",
-    CloseFailed = "file close failed",
-    CreateFailed = "directory create failed",
-    RenameFailed = "rename failed",
-    DeleteFailed = "delete failed",
-}
+pub error Error { include file_read.Error }
 
 // The cause behind a negative host status (HOST-ABI.md); otherwise for one that
 // names none.
@@ -76,10 +44,59 @@ export fn open_path(anywhere: ref host.AnywhereAccess, name: []u8) -> Error!host
 
 // Read at most into.len bytes; 0 means end of file.
 export fn read(file: mut host.FileAccess, into: mut []u8) -> Error!usize {
+    return try file_read.read(mut file, mut into)
+}
+
+/// Read until the slice fills or EOF, returning the number of bytes read.
+/// Short reads continue, so on a pipe this can wait for more input.
+/// An empty slice checks the read right without asking the host for data.
+/// On failure the bytes already read remain in the slice and the cursor stays advanced.
+///
+/// ```crk test no-run
+/// import "core:fs"
+/// import "core:host"
+///
+/// fn main(system: host.Host) -> fs.Error!void {
+///     mut file = try fs.open_path(system.anywhere, "records.bin")
+///     defer fs.discard(move file)
+///     mut block = [256]u8 { repeat 0 }
+///     while true {
+///         let used = try fs.read_up_to(mut file, mut block)
+///         if used == 0 { break }
+///         print(used)
+///     }
+/// }
+/// ```
+export fn read_up_to(file: mut host.FileAccess, into: mut []u8) -> Error!usize {
     if !host.file_can_read(file) { fail Error.NoReadRight }
-    let count = host_file_read(host.file_handle(file), mut into)
-    if count < 0 { fail Error.ReadFailed }
-    return count as usize
+    mut filled: usize = 0
+    while filled < into.len {
+        let count = try read(mut file, mut into[filled..])
+        if count == 0 { break }
+        filled += count
+    }
+    return filled
+}
+
+/// Fill a fixed-size header without allocating a buffer.
+///
+/// ```crk test no-run
+/// import "core:fs"
+/// import "core:host"
+///
+/// fn main(system: host.Host) -> fs.Error!void {
+///     mut file = try fs.open_path(system.anywhere, "packet.bin")
+///     defer fs.discard(move file)
+///     mut header = [4]u8 { 0, 0, 0, 0 }
+///     try fs.read_exact(mut file, mut header)
+///     print(header[0])
+/// }
+/// ```
+// Continue short reads until the slice is full. Early EOF fails with ReadFailed.
+// Bytes already read stay in the slice and the file position stays advanced.
+export fn read_exact(file: mut host.FileAccess, into: mut []u8) -> Error!void {
+    let filled = try read_up_to(mut file, mut into)
+    if filled != into.len { fail Error.ReadFailed }
 }
 
 // Read at most into.len bytes from a position, counted from the start; 0 means it
@@ -89,6 +106,20 @@ export fn read_at(file: mut host.FileAccess, into: mut []u8, position: u64) -> E
     let count = host_file_read_at(host.file_handle(file), mut into, position)
     if count < 0 { fail Error.ReadFailed }
     return count as usize
+}
+
+/// Fill caller storage from a byte offset without moving the read cursor.
+/// On early EOF or failure the prefix already read remains in the slice.
+export fn read_exact_at(file: mut host.FileAccess, into: mut []u8, position: u64) -> Error!void {
+    if !host.file_can_read(file) { fail Error.NoReadRight }
+    mut filled: usize = 0
+    while filled < into.len {
+        let offset = filled as u64
+        if offset > 18446744073709551615 - position { fail Error.ReadFailed }
+        let count = try read_at(mut file, mut into[filled..], position + offset)
+        if count == 0 { fail Error.ReadFailed }
+        filled += count
+    }
 }
 
 // Read the rest of the file into space, with no temporary copy

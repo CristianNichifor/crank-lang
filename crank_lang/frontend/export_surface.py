@@ -263,19 +263,79 @@ class CrankError(Exception):
         super().__init__(self.messages.get(code) or self.name or f"error code {{code}}")
 
 
-def _slice(element, value, mutable):
+def _buffer_matches(view, element, size):
+    """Match native scalar formats by representation. C long can be 32 or 64 bits."""
+    from builtins import issubclass, len, memoryview
+    from sys import byteorder
+    code = view.format.lstrip("@=<>!")
+    if view.itemsize == 1 and code in ("b", "B", "c"): return True
+    if view.itemsize != size: return False
+    if issubclass(element, ctypes.Structure):
+        # Obtain the native field format without allocating an entire record.
+        return view.format == memoryview((element * 0)()).format
+    if view.format.startswith((">", "!") if byteorder == "little" else "<"): return False
+    if len(code) != 1: return False
+    target = element._type_
+    if target in "bhilqn": return code in "bhilqn"
+    if target in "BHILQN": return code in "BHILQN"
+    return code == target
+
+
+def _slice(element, value, mutable, keepalive=False):
     """The pointer and count of a slice parameter; a mutable one is written in place, so it needs a writable buffer."""
-    if isinstance(value, ctypes.Array) and value._type_ is element: return value, len(value)
+    if isinstance(value, ctypes.Array) and value._type_ is element:
+        if len(value) and ctypes.addressof(value) % ctypes.alignment(element):
+            raise ValueError(f"unaligned buffer for {{element.__name__}}")
+        return value, len(value)
     size = ctypes.sizeof(element)
     if mutable or isinstance(value, (bytes, bytearray, memoryview)):
         view = memoryview(value)
         if mutable and view.readonly: raise TypeError("a mut slice needs a writable buffer, such as a bytearray")
+        if view.nbytes and not _buffer_matches(view, element, size):
+            raise TypeError(f"buffer format {{view.format}} does not match {{element.__name__}}")
         if view.nbytes % size: raise ValueError(f"{{view.nbytes}} bytes are not a whole number of {{element.__name__}}")
         count = view.nbytes // size
         if not count: return None, 0
-        return ((element * count).from_buffer(value) if mutable else (element * count).from_buffer_copy(view.tobytes())), count
+        if not mutable:
+            array = (element * count).from_buffer_copy(view.tobytes())
+            # The caller can release its view immediately after the call.
+            if keepalive: array._crank_keepalive = view.obj
+            return array, count
+        if not view.c_contiguous: raise TypeError("a mut slice needs a C-contiguous buffer")
+        array = (element * count).from_buffer(view)
+        if ctypes.addressof(array) % ctypes.alignment(element):
+            raise ValueError(f"unaligned buffer for {{element.__name__}}")
+        return array, count
     values = list(value)
-    return ((element * len(values))(*values) if values else None), len(values)
+    if not values: return None, 0
+    array = (element * len(values))(*values)
+    # Copying a record into an array drops its Python ownership attributes.
+    if keepalive: array._crank_keepalive = values
+    return array, len(values)
+'''
+
+
+_PY_LAYOUT_CHECK = '''
+def _check_layout(item, actual, expected):
+    if actual != expected:
+        from builtins import ImportError
+        raise ImportError(f"{item} is {actual}, expected {expected}")
+'''
+
+
+_PY_SLICE_CHECK = '''
+
+def _check_slices(*slices):
+    """Check the byte ranges actually borrowed by C after any input copies."""
+    ranges = []
+    for array, count, mutable in slices:
+        if not count: continue
+        start = ctypes.addressof(array)
+        end = start + count * ctypes.sizeof(array._type_)
+        for other, limit, writable in ranges:
+            if (mutable or writable) and start < limit and other < end:
+                raise ValueError("overlapping mutable slice arguments")
+        ranges.append((start, end, mutable))
 '''
 
 
@@ -294,7 +354,15 @@ def python_binding(surface):
     returns its value or raises the exception class of its error enum.
     """
     from crank_lang.frontend.c_interop import C_CHAR, is_c_function, is_c_pointer
-    own = {"ctypes", "Path", "CrankError", "_find", "_library", "_slice", "on_trap", "_TrapHook", "_on_trap", "_trap_hook"}
+    own = {"ctypes", "Path", "CrankError", "_find", "_library", "_slice", "_buffer_matches", "on_trap", "_TrapHook", "_on_trap", "_trap_hook"}
+    def needs_slice_check(function):
+        slices = [p for p in function.params if p.type.name == "slice"]
+        return len(slices) > 1 and any(p.mutable for p in slices)
+
+    layouts = any(not record.opaque and record.size is not None for record in surface.records)
+    if layouts: own.add("_check_layout")
+    checked = {f.symbol for f in surface.functions if needs_slice_check(f)}
+    if checked: own.add("_check_slices")
     taken = {}
     def claim(name, item, what):
         """One module holds the records, the error enums and the functions, which C keeps in separate name spaces.
@@ -313,6 +381,20 @@ def python_binding(surface):
             by_name[record.name] = claim(record.name, record, f"the type {record.name}")
             records.append(record)
         classes[record.tag] = by_name[record.name]
+    # ctypes copies the bits of a returned struct, but no references to
+    # Python-owned pointees or callback thunks. Records are in definition
+    # order, so a by-value nested record has already been classified.
+    pointer_records = {}
+    def contains_pointer(ty):
+        if ty.name == "array": return contains_pointer(ty.elem)
+        return is_c_pointer(ty) or is_c_function(ty) or ty.name in pointer_records
+
+    for record in surface.records:
+        if any(contains_pointer(field.c_type) for field in record.fields):
+            attr = "_crank_keepalive"
+            while any(field.name == attr for field in record.fields): attr += "_"
+            pointer_records[record.tag] = attr
+
     def typed(ty):
         if ty.name in _PY_SCALARS and not ty.args and ty.elem is None: return "ctypes." + _PY_SCALARS[ty.name]
         if ty.name == "array": return f"({typed(ty.elem)} * {ty.size})"
@@ -326,6 +408,8 @@ def python_binding(surface):
         if ty.name in classes: return classes[ty.name]
         raise ValueError(f"{ty} has no ctypes spelling")
     lines = [_PY_PRELUDE.format(library=surface.library)]
+    if layouts: lines.append(_PY_LAYOUT_CHECK)
+    if checked: lines.append(_PY_SLICE_CHECK)
     for record in records:  # every class before any field: a pointer may name a record that comes later
         lines += ["", f"class {classes[record.tag]}(ctypes.Structure):", f"    # {record.file}:{record.line}", "    pass", ""]
     for record in records:
@@ -333,10 +417,10 @@ def python_binding(surface):
         if record.opaque or record.size is None: continue
         fields = ", ".join(f'("{field.name}", {typed(field.c_type)})' for field in record.fields)
         lines += ["", f"{name}._fields_ = [{fields}]",
-                  f"assert ctypes.sizeof({name}) == {record.size}, \"{name}: size\"",
-                  f"assert ctypes.alignment({name}) == {record.alignment}, \"{name}: alignment\"",
-                  *(f"assert getattr({name}, \"{field.name}\").offset == {offset}, \"{name}.{field.name}: offset\""
-                    for field, offset in zip(record.fields, record.offsets)), ""]
+                  f'_check_layout("{name}: size", ctypes.sizeof({name}), {record.size})',
+                  f'_check_layout("{name}: alignment", ctypes.alignment({name}), {record.alignment})',
+                  *(f'_check_layout("{name}.{field.name}: offset", getattr({name}, "{field.name}").offset, {offset})'
+                    for field, offset in zip(record.fields, record.offsets, strict=True)), ""]
     def attribute(name):
         """The class attribute of a code: one that the exception class already has gives way."""
         name = _py_name(name)
@@ -354,33 +438,58 @@ def python_binding(surface):
         raw, value = f"_{function.symbol}", None if function.value == VOID else typed(function.value)
         while raw in own or raw in taken: raw += "_"  # private to the binding, so it gives way to every other name
         taken[raw] = f"the C function of the export {function.symbol}"
-        argtypes, parameters, prepare, arguments = [], [], [], []
-        local = {"out", "code"}
+        argtypes, prepare, arguments = [], [], []
+        local = {"out", "code", raw}
+        slices = []
+        if function.symbol in checked: local.add("_check_slices")
+        if function.fallible:
+            local.add(enums.get(function.error, "CrankError"))
+            if value: local.update(("ctypes", value))
         for param in function.params:
-            name = _py_name(param.name)
+            if param.type.name == "slice":
+                local.update(("_slice", "ctypes", typed(param.type.elem)))
+        def fresh(name):
             while name in local: name += "_"
             local.add(name)
-            parameters.append(name)
+            return name
+        # Reserve public parameters before choosing hidden slice counts.
+        parameters = [fresh(_py_name(param.name)) for param in function.params]
+        for param, name in zip(function.params, parameters):
             if param.type.name == "slice":
                 element = typed(param.type.elem)
                 argtypes += [f"ctypes.POINTER({element})", "ctypes.c_size_t"]
-                prepare.append(f"    {name}, {name}_len = _slice({element}, {name}, {bool(param.mutable)})")
-                arguments += [name, f"{name}_len"]
+                count = fresh(f"{name}_len")
+                retain = ", keepalive=True" if not param.mutable and contains_pointer(param.type.elem) else ""
+                prepare.append(f"    {name}, {count} = _slice({element}, {name}, {bool(param.mutable)}{retain})")
+                arguments += [name, count]
+                slices.append(f"({name}, {count}, {bool(param.mutable)})")
             else:
                 argtypes.append(typed(param.type))
                 arguments.append(name)
+        if function.symbol in checked:
+            prepare.append(f"    _check_slices({', '.join(slices)})")
         if function.fallible and value: argtypes.append(f"ctypes.POINTER({value})")
         restype = "ctypes.c_int32" if function.fallible else value
         lines += ["", f'{raw} = getattr(_library, "{function.symbol}")', f"{raw}.argtypes = [{', '.join(argtypes)}]", f"{raw}.restype = {restype}",
                   "", "", f"def {public}({', '.join(parameters)}):", f"    # {function.file}:{function.line}", *prepare]
-        if not function.fallible: lines.append(f"    return {raw}({', '.join(arguments)})")
+        keepalive = pointer_records.get(function.value.name)
+        owners = []
+        if keepalive:
+            owners = [name for param, name in zip(function.params, parameters, strict=True)
+                      if param.type.name == "slice" or contains_pointer(param.type)]
+        if not function.fallible:
+            call = f"{raw}({', '.join(arguments)})"
+            lines.append(f"    out = {call}" if owners else f"    return {call}")
         else:
             if value:
                 lines.append(f"    out = {value}()")
                 arguments.append("ctypes.byref(out)")
             scalar = function.value.name in _PY_SCALARS or value == "ctypes.c_void_p"
-            lines += [f"    code = {raw}({', '.join(arguments)})", f"    if code: raise {enums.get(function.error, 'CrankError')}(code)",
-                      *([f"    return out{'.value' if scalar else ''}"] if value else [])]
+            lines += [f"    code = {raw}({', '.join(arguments)})", f"    if code: raise {enums.get(function.error, 'CrankError')}(code)"]
+            if value and not owners: lines.append(f"    return out{'.value' if scalar else ''}")
+        if owners:
+            lines += ["    # Keep argument storage alive for pointers and callbacks copied into the result.",
+                      f"    out.{keepalive} = ({', '.join(owners)},)", "    return out"]
         lines.append("")
     if surface.trap_hook:
         lines += ["", "_TrapHook = ctypes.CFUNCTYPE(None, ctypes.c_char_p)", f'_on_trap = getattr(_library, "{surface.library}_on_trap")',

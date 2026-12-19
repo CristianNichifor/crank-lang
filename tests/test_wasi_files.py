@@ -139,6 +139,21 @@ class WasiFileTests(unittest.TestCase):
                     self.assertEqual(answers, test_dir_changes.shown(wanted))
                     self.assertEqual(outside(root), before)
 
+    def test_posix_delete_errors_keep_directory_and_permission_failures_distinct(self):
+        for backend in BACKENDS:
+            with self.subTest(backend=backend):
+                root = self.tree()
+                cases = {"xsub": "IsDirectory", "xmissing": "PermissionDenied", "xplain.txt": "PermissionDenied",
+                         "xout": "PermissionDenied", "xsub/inner": "IsDirectory",
+                         "zsub": "NotEmpty", "mempty>sub": "NotEmpty", "ksub": "AlreadyExists"}
+                output, seen = self.probe(backend, root, "posix-delete", *cases)
+                self.assertEqual(output, self.expect(cases))
+                self.assertEqual(seen["left"], 0)
+                self.assertIn(["inner", 0], seen["lookups"])
+                self.assertTrue(all(not follow for _, follow in seen["lookups"]))
+                self.assertTrue((root / "out").is_symlink())
+                self.assertEqual(outside(root), {"secret": b"secret\n"})
+
     def test_only_the_directory_given_as_the_working_one_is_used(self):
         plain, missing = "plain\n\n", "Failure.Unavailable\n"
         for backend in BACKENDS:

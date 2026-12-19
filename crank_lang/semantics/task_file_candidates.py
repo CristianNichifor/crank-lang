@@ -59,28 +59,40 @@ def file_read_pair(scope, ir):
             or scope.children[0].kind != "literal" or scope.children[0].value is not True):
         return None
     body = scope.attrs.get("body", ())
-    if len(body) != 5: return None
-    executor, first, second, first_join, second_join = body
-    if not _parallel_executor(executor, ir): return None
-    first_read = _read_spawn(first, first_join, ir)
-    second_read = _read_spawn(second, second_join, ir)
-    if first_read is None or second_read is None: return None
+    if file_pair_body_exclusion(body, ir) is not None: return None
+    return tuple(body[:3])
+
+
+def file_pair_body_exclusion(body, ir):
+    """First unmet requirement inside a scope. Placement and ABI are checked separately."""
+    if not body or not _parallel_executor(body[0], ir):
+        return "the scope requires an explicit task.parallel(host) executor"
+    if len(body) != 5:
+        return "the scope requires exactly two adjacent read spawns and only their implicit joins"
+    _, first, second, first_join, second_join = body
+    if (not _implicit_join(first_join, first.attrs.get("binding"))
+            or not _implicit_join(second_join, second.attrs.get("binding"))):
+        return "both reads require implicit joins in spawn order"
+    first_read = _read_spawn(first, ir)
+    second_read = _read_spawn(second, ir)
+    if first_read is None or second_read is None:
+        return "both spawns require direct bundled reads with simple arguments and complete loans"
     first_number, first_holds, first_position = first_read
     second_number, second_holds, second_position = second_read
-    locals_ = {node.attrs["binding"] for node in (executor, first, second)}
+    locals_ = {node.attrs["binding"] for node in body[:3]}
     if (len(locals_) != 3 or locals_ & (first_holds | second_holds | first_position | second_position)
             or second_number != first_number + 1 or first_holds & second_holds
             or first_position & second_holds or second_position & first_holds):
-        return None
-    return executor, first, second
+        return "the compiler could not prove independent read inputs and disjoint loans"
+    return None
 
 
 def native_file_read_pairs(body, ir):
     """Index complete guarded scopes without crossing an enclosing task scope.
 
     Each branch emits its own frames inside the selected arm, after evaluating
-    the condition. A by-value collection loop also creates fresh frames and
-    finishes both joins in each iteration before advancing to the next item.
+    the condition. By-value collection loops and checked ranges create fresh
+    frames and finish both joins before advancing to the next item.
     """
     pairs = {}
     def visit(statements):
@@ -90,7 +102,9 @@ def native_file_read_pairs(body, ir):
             if node.kind == "for" and not node.attrs.get("mutable") and not node.attrs.get("borrow_alias"):
                 visit(node.attrs.get("body", ()))
             if node.kind != "if": continue
-            if node.attrs.get("match_scope"):
+            if node.attrs.get("range_scope"):
+                visit(_range_iteration(node))
+            elif node.attrs.get("match_scope"):
                 pair = _native_file_read_pair(node, ir)
                 if pair is not None: pairs[id(node)] = pair
             else:
@@ -98,6 +112,40 @@ def native_file_read_pairs(body, ir):
                 visit(node.attrs.get("else", ()))
     visit(body)
     return pairs
+
+
+def _range_iteration(scope):
+    """Only descend through lower_range's index, while and matching step.
+
+    A defer can put the iteration in its own synthetic range scope. Do not
+    traverse an arbitrary while, a continue latch or a task wait to reach it.
+    """
+    outer = scope.attrs.get("body", ())
+    if not scope.attrs.get("match_scope") or scope.attrs.get("else") or len(outer) < 2: return ()
+    if any(n.attrs.get("task_wait") for n in outer): return ()
+    loop = outer[-1]
+    if loop.kind != "while" or len(loop.children) != 1 or any(n.kind != "bind" for n in outer[:-1]): return ()
+    indices = [n.attrs.get("binding") for n in outer[:-1] if n.attrs.get("loop_index")]
+    body = loop.attrs.get("body", ())
+    if len(indices) != 1 or indices[0] is None or not body: return ()
+    condition = loop.children[0]
+    if (condition.kind != "binary" or condition.value != "<" or len(condition.children) != 2
+            or condition.children[0].attrs.get("binding") != indices[0]):
+        return ()
+    step = body[-1]
+    if (step.kind != "assign" or step.value != "+=" or step.attrs.get("range_step")
+            or step.attrs.get("task_wait") or len(step.children) != 2
+            or step.children[1].kind != "literal" or step.children[1].value != 1
+            or not step.children[0].attrs.get("loop_step")
+            or step.children[0].attrs.get("binding") != indices[0]):
+        return ()
+    # A nested range has its own token. Leave its wrapper for visit().
+    if (len(body) == 2 and body[0].kind == "if" and body[0].attrs.get("range_scope")
+            and body[0].token == scope.token):
+        inner = body[0].attrs
+        if inner.get("latched") or inner.get("task_wait") or inner.get("else"): return ()
+        return inner.get("body", ())
+    return body[:-1]
 
 
 def _native_file_read_pair(scope, ir):
@@ -130,9 +178,9 @@ def _parallel_executor(node, ir):
             and args[0].children[0].attrs.get("binding") in ir.binding_info)
 
 
-def _read_spawn(node, join, ir):
+def _read_spawn(node, ir):
     if (node.kind != "bind" or len(node.children) != 1 or node.attrs.get("task_wait")
-            or "task_parallel" in node.attrs or not _implicit_join(join, node.attrs.get("binding"))):
+            or "task_parallel" in node.attrs):
         return None
     call = node.children[0]
     if call.kind != "call" or "indirect" in call.attrs: return None

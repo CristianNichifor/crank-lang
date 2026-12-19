@@ -281,6 +281,21 @@ class FakeCompilerTests(unittest.TestCase):
 
 @unittest.skipUnless(shutil.which("clang"), "Clang required")
 class RealCompilerTests(unittest.TestCase):
+    def test_coff_objects_are_independent_of_time_and_temporary_paths(self):
+        command = [shutil.which("clang"), "--target=x86_64-pc-windows-msvc", "-std=c11", "-g", "-Werror"]
+        with tempfile.TemporaryDirectory() as directory, patch.object(native_build, "host_target", return_value=native_build.COFF):
+            results = []
+            for folder in ("first", "a different folder"):
+                objects = native_build.build_objects(emitter({}), Path(directory) / folder, command)
+                results.append([path.read_bytes() for path in objects])
+            self.assertEqual(len(results[0]), 2)
+            for data in results[0]:
+                self.assertEqual(data[:2], b"\x64\x86")  # AMD64 COFF
+                self.assertEqual(data[4:8], bytes(4))  # back-to-back compiles could share a second
+                self.assertIn(b".debug$S", data)  # CodeView symbols are still present
+                self.assertNotIn(str(Path(directory).resolve()).encode(), data)
+            self.assertEqual(*results)
+
     def test_parallel_objects_match_sequential_objects(self):
         modules = {f"m{index}": f"int m{index}(int x) {{ return x * {index} + {index}; }}\n"
                    for index in range(6)}

@@ -35,6 +35,80 @@ class SbomTests(unittest.TestCase):
         self.assertEqual(lock_command(self.root / 'app', out=lambda line: None), 0)
         return read_lock(self.root / 'app/crank.lock')
 
+    def test_root_without_path_uses_configured_location_and_verifies_bytes(self):
+        from unittest.mock import patch
+        with patch("crank_lang.frontend.lockfile.relative_root", return_value=None):
+            self.lock()
+        with patch("os.path.relpath", side_effect=ValueError("different volume")):
+            text = sbom_text(self.entry)
+        self.assertIn("lib:lib.crk", text)
+        self.assertNotIn(str(self.root), text)
+        self.assertNotIn("at None", text)
+        (self.root / "lib/lib.crk").write_text(LIB + "// changed\n")
+        from crank_lang.frontend.lockfile import LockError
+        with self.assertRaises(LockError):
+            sbom_text(self.entry)
+
+    def test_moved_root_uses_current_location_and_avoids_project_duplicates(self):
+        self.lock()
+        original = (self.root / "app/crank.lock").read_bytes()
+        (self.root / "lib").rename(self.root / "app/moved")
+        config = self.root / "app/crank.toml"
+        config.write_text(config.read_text().replace("../lib", "moved"))
+        spdx = json.loads(sbom_text(self.entry))
+        self.assertEqual([f["fileName"] for f in spdx["files"]], ["./project/main.crk", "./lib/lib.crk"])
+        lib = next(p for p in spdx["packages"] if p["name"] == "lib")
+        self.assertEqual(lib["sourceInfo"], "named root lib at moved")
+        cyclone = json.loads(sbom_text(self.entry, "cyclonedx"))
+        self.assertEqual([f["name"] for f in cyclone["metadata"]["component"]["components"]], ["main.crk"])
+        self.assertEqual(cyclone["components"][1]["properties"], [{"name": "crank:root:path", "value": "moved"}])
+        self.assertEqual((self.root / "app/crank.lock").read_bytes(), original)
+
+    def test_moved_root_checks_even_unused_files_in_the_active_copy(self):
+        from shutil import copytree
+        unused = self.root / "lib/unused.crk"
+        unused.write_bytes((self.root / "lib/lib.crk").read_bytes())
+        self.lock()
+        copytree(self.root / "lib", self.root / "replacement")
+        (self.root / "replacement/unused.crk").write_bytes(b"")
+        config = self.root / "app/crank.toml"
+        config.write_text(config.read_text().replace("../lib", "../replacement"))
+        for fmt in ("spdx", "cyclonedx"):
+            with self.subTest(fmt=fmt), self.assertRaisesRegex(ValueError, "lib:unused.crk differs from crank.lock"):
+                sbom_text(self.entry, fmt)
+
+    def test_tree_digest_must_match_the_locked_files(self):
+        roots = self.lock()
+        lock = self.root / "app/crank.lock"
+        original = lock.read_text()
+        tree = roots["lib"]["tree"]
+        lock.write_text(original.replace(tree, "sha256:" + "0" * 64))
+        for fmt in ("spdx", "cyclonedx"):
+            with self.subTest(fmt=fmt), self.assertRaisesRegex(ValueError, "root lib tree"):
+                sbom_text(self.entry, fmt)
+
+    def test_omitted_tree_digest_is_derived_from_verified_files(self):
+        tree = self.lock()["lib"]["tree"]
+        lock = self.root / "app/crank.lock"
+        lock.write_text(lock.read_text().replace(f'tree = "{tree}"\n', ""))
+        self.assertIsNone(read_lock(lock)["lib"]["tree"])
+        spdx = json.loads(sbom_text(self.entry))
+        lib = next(p for p in spdx["packages"] if p["name"] == "lib")
+        self.assertEqual(lib["checksums"][0]["checksumValue"], tree.removeprefix("sha256:"))
+        cyclone = json.loads(sbom_text(self.entry, "cyclonedx"))
+        self.assertEqual(cyclone["components"][1]["hashes"][0]["content"], tree.removeprefix("sha256:"))
+        self.assertIsNone(read_lock(lock)["lib"]["tree"])
+
+    def test_stale_path_is_dropped_when_the_root_moves_across_volumes(self):
+        from unittest.mock import patch
+        self.assertEqual(self.lock()["lib"]["path"], "../lib")
+        with patch("os.path.relpath", side_effect=ValueError("different volume")):
+            for fmt in ("spdx", "cyclonedx"):
+                with self.subTest(fmt=fmt):
+                    text = sbom_text(self.entry, fmt)
+                    self.assertNotIn("../lib", text)
+                    self.assertIn("lib:lib.crk", text)
+
     def test_spdx_lists_roots_files_compiler_and_places(self):
         lock = self.lock()
         text = sbom_text(self.root / 'app')
@@ -79,6 +153,49 @@ class SbomTests(unittest.TestCase):
                          [('lib.crk', [{'alg': 'SHA-1', 'content': sha1(LIB)}, {'alg': 'SHA-256', 'content': bytes_digest(LIB.encode('utf-8')).removeprefix('sha256:')}])])
         self.assertEqual([p['name'] for p in document['properties']], ['crank:unsafe', 'crank:unsafe'])
         self.assertEqual(document['dependencies'], [{'ref': 'package:demo', 'dependsOn': ['root:lib']}])
+
+    def test_spdx_preserves_distinct_paths_and_root_names_after_normalization(self):
+        for name in ("extra_lib", "extra__lib"):
+            folder = self.root / name
+            (folder / "a").mkdir(parents=True)
+            for path in ("a/b.crk", "a_b.crk", "a-b.crk"):
+                (folder / path).write_bytes(b"")
+            with (self.root / "app/crank.toml").open("a") as config:
+                config.write(f'{name} = "../{name}"\n')
+        self.lock()
+        text = sbom_text(self.entry)
+        self.assertEqual(text, sbom_text(self.entry))
+        doc = json.loads(text)
+        ids = [row["SPDXID"] for row in doc["packages"] + doc["files"]]
+        self.assertEqual(len(ids), len(set(ids)))
+        packages = {p["SPDXID"]: p["name"] for p in doc["packages"]}
+        files = {f["SPDXID"]: f["fileName"] for f in doc["files"]}
+        contains = [r for r in doc["relationships"] if r["relationshipType"] == "CONTAINS"]
+        for name in ("extra_lib", "extra__lib"):
+            paths = [files[r["relatedSpdxElement"]] for r in contains if packages[r["spdxElementId"]] == name]
+            self.assertCountEqual(paths, [f"./{name}/{p}" for p in ("a/b.crk", "a_b.crk", "a-b.crk")])
+
+    def test_document_identity_includes_linked_inputs_and_dependency_metadata(self):
+        self.lock()
+        lock = self.root / "app/crank.lock"
+        original = lock.read_bytes()
+        for fmt, key in (("spdx", "documentNamespace"), ("cyclonedx", "serialNumber")):
+            with self.subTest(format=fmt):
+                lock.write_bytes(original)
+                plain = json.loads(sbom_text(self.entry, fmt))[key]
+                linked = json.loads(sbom_text(self.entry, fmt, linked=[("--foreign-object", "work.o")]))[key]
+                self.assertNotEqual(plain, linked)
+                lock.write_bytes(original.replace(b'path = "../lib"', b'path = "../lib"\norigin = "file:lib"'))
+                self.assertNotEqual(plain, json.loads(sbom_text(self.entry, fmt))[key])
+
+    def test_relocated_checkout_keeps_the_same_document_and_identity(self):
+        from shutil import copytree
+        self.lock()
+        with tempfile.TemporaryDirectory() as folder:
+            checkout = copytree(self.root, Path(folder) / "another checkout")
+            for fmt in ("spdx", "cyclonedx"):
+                with self.subTest(format=fmt):
+                    self.assertEqual(sbom_text(self.entry, fmt), sbom_text(checkout / "app/main.crk", fmt))
 
     def test_output_is_the_same_bytes_each_time(self):
         self.lock()

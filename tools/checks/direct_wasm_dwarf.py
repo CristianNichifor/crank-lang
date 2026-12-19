@@ -1,0 +1,62 @@
+"""Private DWARF 4 line-table and subprogram probe for a finished Direct Wasm debug module.
+
+Run from the root after a build with --target wasm --wasm-backend direct --line-table:
+    python -m tools.checks.direct_wasm_dwarf OUT/module.wasm OUT/lines.wasm
+    llvm-dwarfdump-22 --debug-line --debug-info --debug-loc OUT/lines.wasm
+
+Named bodies with statement rows get subprogram entries. Named parameters
+expose raw Wasm values until the first possible overwrite. An indirect argument
+therefore shows its address. No source types, lexical locals or inline stacks
+are inferred from the Wasm name section.
+
+Pass --wasm-locals to inspect referenced scalar machine slots. These artificial
+variables show current storage, including zero initialization and slot reuse.
+Integer slots display unsigned bits because Wasm integer types lack signedness.
+
+Pass --source PATH.crk to recompile a matching debug module and show
+32/64-bit numeric bindings in straight-line code and first-level if/else arms.
+A mutable local becomes visible after initialization and tracks updates in
+its dedicated slot only if all expected stores survive unconditionally
+within that scope.
+The explicitly provided source supplies the local names and signedness.
+The rebuild must match byte for byte. Source-only changes such as renaming
+a binding can leave the binary unchanged, so use the same revision.
+Memory-backed modules expose only promoted scalar slots. Frame addresses,
+aliases and functions with loops or deeper nesting omit source locals.
+"""
+import argparse
+from pathlib import Path
+
+from crank_lang.backends.direct_wasm.wasm_dwarf import append_dwarf, source_bindings
+
+
+def append_debug_line(binary, *, wasm_locals=False, source=None):
+    """Optionally verify a separate source build before using its local names."""
+    bindings = {}
+    if source is not None:
+        from crank_lang.backends.direct_wasm.direct_wasm import DirectWasmBackend
+        from tools.checks.conformance import checked
+
+        backend = DirectWasmBackend(checked(Path(source)))
+        backend.trap_reports = backend.line_table = True
+        backend.dwarf_slots = {}
+        if backend.generate()[0] != binary:
+            raise ValueError('source does not reproduce the Direct Wasm debug module')
+        bindings = source_bindings(backend)
+    return append_dwarf(binary, bindings, wasm_locals=wasm_locals)
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('module', type=Path)
+    parser.add_argument('output', type=Path)
+    parser.add_argument('--wasm-locals', action='store_true', help='include artificial Wasm slot variables')
+    parser.add_argument('--source', type=Path, help='verify a Crank entry file and map scalar locals')
+    args = parser.parse_args()
+    if args.output.resolve() in (args.module.resolve(), args.source and args.source.resolve()):
+        parser.error('choose a separate output path')
+    try:
+        extended = append_debug_line(args.module.read_bytes(), wasm_locals=args.wasm_locals, source=args.source)
+    except ValueError as error:
+        parser.error(str(error))
+    args.output.write_bytes(extended)

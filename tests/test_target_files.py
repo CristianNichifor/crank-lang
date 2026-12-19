@@ -8,6 +8,7 @@ import sys
 import tempfile
 import unittest
 
+from crank_lang.backends.c.native_build import host_target
 from crank_lang.frontend.frontend import Fault
 from crank_lang.frontend.modules import compile_path
 from crank_lang.frontend.target_files import TARGETS, file_target, module_stem
@@ -96,8 +97,33 @@ class SelectionTests(TargetFileCase):
         self.assertEqual(lock_command(self.root, out=lambda line: None), 0)
         self.refused(main, "E297", "os.wasm.crk")
         (library / "os.native.crk").write_text(named("n"))
+        self.refused(main, "E802", "os.native.crk", "not in", target="wasm")
         self.assertEqual(lock_command(self.root, out=lambda line: None), 0)
         self.assertEqual(self.chosen(main)[0], {"main.crk", "os.native.crk"})
+
+    def test_named_root_pins_other_target_files_read_for_interface_checks(self):
+        from crank_lang.frontend.lockfile import lock_command, set_unlocked
+        library = self.root / "library"
+        library.mkdir()
+        (self.root / "crank.toml").write_text('[collections]\nlib = "library"\n')
+        main = self.files(main='import "lib:os"\nfn main() { print(os.name()) }\n')
+        for target in TARGETS:
+            (library / f"os.{target}.crk").write_bytes(named(target).encode())
+        self.assertEqual(lock_command(self.root, out=lambda line: None), 0)
+        for target, sibling in (("native", "wasm"), ("wasm", "native")):
+            with self.subTest(target=target):
+                other = library / f"os.{sibling}.crk"
+                original = other.read_bytes()
+                other.write_bytes(original.replace(b"\n", b"\r\n"))
+                try:
+                    found = self.refused(main, "E802", other.name, "differs from", target=target)
+                    self.assertEqual((found.token.file, found.token.line), (str(main), 1))
+                    set_unlocked(True)
+                    self.assertEqual(self.chosen(main, target)[0], {"main.crk", f"os.{target}.crk"})
+                finally:
+                    set_unlocked(False)
+                    other.write_bytes(original)
+                self.assertIsNone(self.outcome(main, target))
 
     def test_the_entry_file_names_its_target(self):
         self.files(os_native=named("n"), os_wasm='import other.{name_of}\nexport fn name() -> str { return name_of() }\n',
@@ -214,7 +240,7 @@ class CommandTests(TargetFileCase):
                                 (("--target", "wasm", "--wasm-backend", "direct"), "wasm"), (("--target", "wasm", "--wasi"), "wasm")):
             built = crank("build", *arguments, "-o", out, FIXTURES / "main.crk")
             self.assertEqual(built.returncode, 0, built.stderr)
-            command = [out / "program"] if name == "native" else ["node", ROOT / "runtime/js/wasm-call.mjs", out]
+            command = [out / host_target().program_name] if name == "native" else ["node", ROOT / "runtime/js/wasm-call.mjs", out]
             if "--wasi" in arguments: continue
             self.assertEqual(subprocess.run(command, capture_output=True, text=True, timeout=30).stdout, f"{name} 7\n", arguments)
 

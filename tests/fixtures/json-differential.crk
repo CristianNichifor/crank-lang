@@ -3,6 +3,7 @@ import "core:host"
 import "core:io"
 import "core:json"
 import "core:json_number"
+import "core:option"
 
 // The input is a sequence of little-endian u32 lengths and raw JSON bytes.
 // Follow each valid raw spelling with its decoded string or direct children.
@@ -19,13 +20,33 @@ fn decoded(data: []u8, output: ref host.Stream) -> io.Error!void {
     try io.write_stream(output, "\n")
 }
 
-fn children(data: []u8, output: ref host.Stream) {
-    json.visit(data, fn [ref output](key, child) {
+fn children(data: []u8, array: bool, output: ref host.Stream) {
+    mut index: usize = 0
+    json.visit(data, fn [ref output, copy data, mut index](key, child) {
+            // The Python oracle checks each printed child against raw_decode.
+            if key.len == 0 {
+                let found = json.array_at(data, index) catch |why| { assert(false) return false }
+                match found {
+                    option.Option.Some(item) {
+                        assert_equal(item.kind, child.kind)
+                        assert(item.raw == child.raw)
+                    }
+                    option.Option.None { assert(false) }
+                }
+                index += 1
+            }
             print(child.kind, key.len, child.raw.len)
             io.write_stream(output, key) catch |why| { assert(false) }
             io.write_stream(output, child.raw) catch |why| { assert(false) }
             return true
     }) catch |why| { assert(false) }
+    if array {
+        let missing = json.array_at(data, index) catch |why| { assert(false) return }
+        match missing {
+            option.Option.None {}
+            option.Option.Some(_) { assert(false) }
+        }
+    }
     print("end")
 }
 
@@ -53,9 +74,15 @@ fn unsigned_number(data: []u8, output: ref host.Stream) -> io.Error!void {
     try io.write_stream(output, "\n")
 }
 
+fn reject_array(data: []u8) {
+    let unused = json.array_at(data, 0) catch |why| { return }
+    assert(false)
+}
+
 fn report(data: []u8, output: ref host.Stream) -> io.Error!void {
     let before = live_allocations()
     let value = json.parse(data) catch |why| {
+        reject_array(data)
         assert_equal(live_allocations(), before)
         print("invalid")
         return
@@ -69,7 +96,7 @@ fn report(data: []u8, output: ref host.Stream) -> io.Error!void {
         try unsigned_number(data, output)
     }
     if value.kind == json.Kind.String { try decoded(data, output) }
-    if value.kind == json.Kind.Array or value.kind == json.Kind.Object { children(data, output) }
+    if value.kind == json.Kind.Array or value.kind == json.Kind.Object { children(data, value.kind == json.Kind.Array, output) }
     assert_equal(live_allocations(), before)
 }
 

@@ -1,0 +1,98 @@
+error Input { Negative }
+error Limit { Full }
+error Write { include Limit, include Input }
+
+fn checked(value: i32) -> Input!i32 {
+    if value < 0 { fail Input.Negative }
+    return value
+}
+
+trait Track {
+    fn add(self: mut Self, delta: i64) -> Write!i64
+    fn inspect(self: ref Self, offset: i32) -> Write!f64
+    fn clear(self: mut Self) -> Write!void
+    fn narrow(self: ref Self, value: i32) -> Write!i32 {
+        return try checked(value)
+    }
+    fn nested(self: ref Self, value: i32) -> Write!Input!i32 {
+        if value > 10 { fail Write.Full }
+        return checked(value)
+    }
+}
+
+type Counter { value: i64 }
+type Ledger { value: i64, hits: u32 }
+
+impl Track for Counter {
+    fn add(self: mut Self, delta: i64) -> Write!i64 {
+        self.value += delta
+        if delta < 0 { fail Write.Negative }
+        return self.value
+    }
+    fn inspect(self: ref Self, offset: i32) -> Write!f64 {
+        if offset < 0 { fail Write.Negative }
+        return 2.5
+    }
+    fn clear(self: mut Self) -> Write!void { self.value = 0 }
+}
+
+impl Track for Ledger {
+    fn add(self: mut Self, delta: i64) -> Write!i64 {
+        self.hits += 1
+        if self.hits > 1 { fail Write.Full }
+        self.value += delta * 2
+        return self.value
+    }
+    fn inspect(self: ref Self, offset: i32) -> Write!f64 {
+        if offset > 1 { fail Write.Full }
+        return 3.5
+    }
+    fn clear(self: mut Self) -> Write!void {
+        self = Ledger { value: 0, hits: 0 }
+        fail Write.Full
+    }
+}
+
+fn update(item: mut Ledger, delta: i64) -> Write!i64 {
+    return try Track.add(mut item, delta)
+}
+
+fn decrease(item: mut Counter) -> Write!void {
+    let value = try Track.add(mut item, -7)
+    print(value)
+}
+
+fn nested_value(item: ref Counter, value: i32) -> Write!i32 {
+    let inner = try Track.nested(ref item, value)
+    return inner catch -2
+}
+
+fn main() {
+    mut x = Counter { value: 4294967296 }
+    mut y = Ledger { value: 100, hits: 0 }
+    print(Track.add(mut x, 3) catch 0, update(mut y, 4) catch 0)
+    decrease(mut x) catch |err| { print(error_name(err)) }
+    print(update(mut y, 2) catch 0)
+    print(x.value, y.value, y.hits)
+    print((Track.inspect(ref x, 0) catch 0.0) as i32, (Track.inspect(ref y, 2) catch 0.0) as i32)
+    print(Track.narrow(ref x, -3) catch -1, Track.narrow(ref y, 11) catch 0)
+    print(nested_value(ref x, -1) catch -3, nested_value(ref x, 12) catch -3, nested_value(ref x, 5) catch -3)
+    Track.clear(mut x) catch |err| { print(error_name(err)) }
+    Track.clear(mut y) catch |err| { print(error_name(err)) }
+    print(x.value, y.value, y.hits)
+    print(live_allocations())
+}
+
+test "receiver mutation and nested errors survive a failed call" {
+    mut y = Ledger { value: 100, hits: 0 }
+    assert_equal(try update(mut y, 4), 108)
+    assert_equal(update(mut y, 2) catch -1, -1)
+    assert_equal(y.hits, 2)
+    Track.clear(mut y) catch {}
+    assert_equal(y.value, 0)
+    assert_equal(y.hits, 0)
+    let x = Counter { value: 0 }
+    assert_equal(nested_value(ref x, -1) catch -3, -2)
+    assert_equal(nested_value(ref x, 12) catch -3, -3)
+    assert_equal(nested_value(ref x, 5) catch -3, 5)
+}

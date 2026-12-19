@@ -1,0 +1,26 @@
+import "base:simd"
+import "core:simd_int"
+
+fn limits(comptime T: Type, comptime N: usize, low: simd.Vector(T, N), high: simd.Vector(T, N)) {
+    let ones = simd.splat(T, N, 1 as T)
+    let zeros = simd.splat(T, N, 0 as T)
+    let last = simd.replace(high, N - 1, 0 as T)
+    assert(last != high)
+    assert(simd.wrapping_add(high, ones) == low)
+    assert(simd_int.wrapping_sub(low, ones) == high)
+    assert(simd_int.wrapping_mul(high, high) == ones)
+    assert(simd_int.wrapping_mul(low, simd_int.wrapping_sub(zeros, ones)) == low)
+    assert(simd_int.wrapping_mul(last, high) == simd.replace(ones, N - 1, 0 as T))
+    assert(simd_int.wrapping_sub(simd.wrapping_add(last, ones), ones) == last)
+}
+
+test "integer limits and mixed last lane" {
+    limits(simd.splat(i8, 16, -128), simd.splat(i8, 16, 127))
+    limits(simd.splat(u8, 16, 0), simd.splat(u8, 16, 255))
+    limits(simd.splat(i16, 8, -32768), simd.splat(i16, 8, 32767))
+    limits(simd.splat(u16, 8, 0), simd.splat(u16, 8, 65535))
+    limits(simd.splat(i32, 4, -2147483648), simd.splat(i32, 4, 2147483647))
+    limits(simd.splat(u32, 4, 0), simd.splat(u32, 4, 4294967295))
+    limits(simd.splat(i64, 2, -9223372036854775808), simd.splat(i64, 2, 9223372036854775807))
+    limits(simd.splat(u64, 2, 0), simd.splat(u64, 2, 18446744073709551615))
+}

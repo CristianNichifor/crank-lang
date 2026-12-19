@@ -1,0 +1,59 @@
+import "core:json"
+import "core:option"
+
+fn found(data: []u8, index: usize, expected: []u8, kind: json.Kind) -> json.Error!void {
+    match try json.array_at(data, index) {
+        option.Option.None { assert(false) }
+        option.Option.Some(child) {
+            assert_equal(child.kind, kind)
+            assert(child.raw == expected)
+        }
+    }
+}
+
+fn missing(data: []u8, index: usize) -> json.Error!void {
+    match try json.array_at(data, index) {
+        option.Option.None {}
+        option.Option.Some(_) { assert(false) }
+    }
+}
+
+fn bad(data: []u8, expected: json.Error) {
+    let unused = json.array_at(data, 0) catch |why| {
+        assert(why == expected)
+        return
+    }
+    assert(false)
+}
+
+fn main() -> json.Error!void {
+    let data = " \t[ null, [1, 2], {\"x\": true}, -0.5E+2 ]\n"
+    try found(view(data), 0, "null", json.Kind.Null)
+    try found(view(data), 1, "[1, 2]", json.Kind.Array)
+    try found(view(data), 2, "{\"x\": true}", json.Kind.Object)
+    try found(view(data), 3, "-0.5E+2", json.Kind.Number)
+    try missing(view(data), 4)
+}
+
+test "array lookup preserves immediate values and distinguishes absent from null" {
+    try main()
+    try missing("[ \n]", 0)
+    try missing("[true]", int.max_value(usize))
+    try found("[\"x,]\", \"\\ud800\"]", 1, "\"\\ud800\"", json.Kind.String)
+    assert_equal(live_allocations(), 0)
+}
+
+test "array lookup validates every byte even after finding the index" {
+    for data in [10]str { "", "null", "{}", "[", "[,]", "[0,", "[0,]", "[0 1]", "[0,{}x]", "[0]x" } {
+        bad(view(data), json.Error.InvalidSyntax)
+    }
+    bad([5]u8 { '[', '0', ',', 255, ']' }, json.Error.InvalidUtf8)
+    assert_equal(live_allocations(), 0)
+}
+
+test "array lookup counts the outer container in its nesting limit" {
+    mut deep = [130]u8 { repeat ']' }
+    for i in 0..65 { deep[i] = '[' }
+    bad(view(deep), json.Error.NestingLimit)
+    try found(deep[1..129], 0, deep[2..128], json.Kind.Array)
+}

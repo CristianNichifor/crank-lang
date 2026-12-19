@@ -1,0 +1,30 @@
+import "core:regex"
+import "core:option"
+
+export extern "C" fn verify(rounds: u64) -> u64 {
+    let pattern = regex.compile("[0-9]+|x*") catch |why| { return 0 }
+    mut sum: u64 = 0
+    for i in 0 as u32..rounds as u32 {
+        mut input = "12xx3"
+        if i % 2 == 1 { input = "a7" }
+        mut position = regex.cursor()
+        while true {
+            match regex.next_match(ref pattern, view(input), mut position) {
+                option.Option.Some(hit) {
+                    sum += 1 + (hit.start as u64) + (hit.end as u64)
+                }
+                option.Option.None { break }
+            }
+        }
+    }
+    return sum
+}
+
+fn main() { print(verify(16)) }
+
+test "absolute offsets and empty matches" {
+    assert_equal(verify(0), 0)
+    assert_equal(verify(1), 31)
+    assert_equal(verify(2), 41)
+    assert_equal(verify(16), 328)
+}

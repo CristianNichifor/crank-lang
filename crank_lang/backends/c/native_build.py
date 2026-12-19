@@ -94,8 +94,10 @@ class NativeTarget:
         return "lld-link" if self.format == "coff" else "ld"
 
     def link_options(self):
-        """Options every link starts with: LLVM's own linker on Windows."""
-        return ["-fuse-ld=lld"] if self.format == "coff" else []
+        """Keep the link time and temporary directory out of PE image metadata."""
+        # lld-link expands %_PDB% to the basename. A staged link's absolute
+        # PDB path stops existing when the image and symbols are published.
+        return ["-fuse-ld=lld", "-Wl,/timestamp:0", "-Wl,/pdbaltpath:%_PDB%"] if self.format == "coff" else []
 
     def math_library(self):
         return [] if self.format == "coff" else ["-lm"]
@@ -216,6 +218,9 @@ def _compile_object(name, compile_command, source_path, cache):
     with NamedTemporaryFile(dir=cache, suffix=".o", delete=False) as stream:
         temporary = Path(stream.name).absolute()
     try:
+        # CodeView otherwise records the private temporary's absolute name.
+        if host_target() == COFF:
+            compile_command = [*compile_command, "-Xclang", "-object-file-name=" + source_path.with_suffix(".o").name]
         with compiler_limit(unit_description(name)):
             run([*compile_command, "-c", source_path.name, "-o", str(temporary)],
                 check=True, capture_output=True, text=True, timeout=COMPILER_SECONDS, cwd=cache)
@@ -275,8 +280,11 @@ def lto_link_options(mode):
     if mode == "none":
         return []
     if host_target() == COFF:
-        # The link and cache options below are ld.lld's; lld-link spells them differently.
-        raise ValueError("Native LTO on Windows is not supported yet")
+        # The MSVC driver requires the literal spelling "lld" for LTO.
+        # An absolute executable path after -fuse-ld= is rejected.
+        if not shutil.which("lld-link"):
+            raise ValueError("Native LTO on Windows requires lld-link on PATH")
+        return COFF.link_options()
     linker = shutil.which("ld.lld")
     if linker is None:
         raise ValueError("Native LTO requires ld.lld on PATH")
@@ -296,6 +304,25 @@ def thinlto_cache_directory(cache_root):
     return Path(cache_root) / ".native-cache" / THINLTO_CACHE
 
 
+def coff_published_command(command, staging, published):
+    """Key a staged Windows link by the paths its outputs and objects will have.
+
+    The first link may read a mix of staged and previously published objects.
+    Only relocate generated paths, keeping flags, export names and tools intact.
+    """
+    prefix = str(Path(staging) / ".native-cache") + os.sep
+    thin = f"/lldltocache:{thinlto_cache_directory(staging)}"
+    result = list(command)
+    for index, arg in enumerate(command):
+        if arg.startswith(prefix):
+            result[index] = str(Path(published) / ".native-cache" / arg[len(prefix):])
+        elif arg == thin:
+            result[index] = f"/lldltocache:{thinlto_cache_directory(published)}"
+    dest = command.index("-o") + 1
+    result[dest] = str(Path(published) / Path(command[dest]).name)
+    return result
+
+
 def thinlto_cache_options(mode, cache_root):
     """Link options for LLD's persistent ThinLTO backend cache.
 
@@ -313,8 +340,15 @@ def thinlto_cache_options(mode, cache_root):
         return []
     directory = thinlto_cache_directory(cache_root)
     directory.mkdir(parents=True, exist_ok=True)
+    # Honour the same job bound as object compilation. Pass the COFF path
+    # separately so commas in a Windows output directory survive the driver.
+    if host_target() == COFF:
+        return ["-Xlinker", f"/lldltocache:{directory}",
+                f"-Wl,/lldltocachepolicy:{THINLTO_CACHE_POLICY}",
+                f"-Wl,/opt:lldltojobs={native_jobs()}"]
     return [f"-Wl,--thinlto-cache-dir={directory}",
-            f"-Wl,--thinlto-cache-policy={THINLTO_CACHE_POLICY}"]
+            f"-Wl,--thinlto-cache-policy={THINLTO_CACHE_POLICY}",
+            f"-Wl,--thinlto-jobs={native_jobs()}"]
 
 
 def thinlto_cache_entries(cache_root):
@@ -366,8 +400,13 @@ def build_objects(emitter, output, command, *, cache_output=None, link_options=(
     # The folder of the build stays out of objects, so equal sources give equal files anywhere.
     # A prefix map would also rewrite the source paths that a debug build names for debuggers.
     # The caller chose -fPIE for a build that links only a program (Hardening.compile_options).
-    position = "-fPIE" in command or "-fPIC" in command or host_target() == COFF
-    command = [*command, *([] if position else ["-fPIC"]), DEBUG_FOLDER]
+    if host_target() == COFF:
+        # lld-link does not incrementally link. Disable Clang's COFF timestamp
+        # and keep the working directory out of CodeView's recorded command.
+        command = [*command, "-mno-incremental-linker-compatible", "-ffile-compilation-dir=."]
+    else:
+        position = "-fPIE" in command or "-fPIC" in command
+        command = [*command, *([] if position else ["-fPIC"]), DEBUG_FOLDER]
     header_text = ("#ifdef UNI_NATIVE_RUNTIME\n"
                    '#define UNI_RUNTIME_STORAGE __attribute__((visibility("hidden")))\n'
                    '#else\n#define UNI_RUNTIME_STORAGE extern __attribute__((visibility("hidden")))\n'
@@ -386,7 +425,13 @@ def build_objects(emitter, output, command, *, cache_output=None, link_options=(
         link_identity = {"options": list(link_options)}
         for option in link_options:
             if option.startswith("-fuse-ld="):
-                linker = Path(option.split("=", 1)[1])
+                if option == "-fuse-ld=lld":
+                    # Clang may prefer lld-link beside the driver to PATH.
+                    selected = run([command[0], "-print-prog-name=lld-link"], check=True,
+                                   capture_output=True, text=True, timeout=60).stdout.strip()
+                    linker = Path(shutil.which(selected) or selected)
+                else:
+                    linker = Path(option.split("=", 1)[1])
                 link_identity["linker"] = {"path": str(linker), "resolved_path": str(linker.resolve()),
                                            "binary": digest_file(linker.resolve())}
         with phase("native tool identity"):

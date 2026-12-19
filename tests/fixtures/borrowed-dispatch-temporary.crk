@@ -1,0 +1,23 @@
+trait Read { fn get(self: ref Self) -> i32 }
+
+type Item { value: i32 }
+impl Read for Item {
+    fn get(self: ref Self) -> i32 { return self.value }
+}
+
+fn next(calls: mut i32) -> Item {
+    calls += 1
+    return Item { value: calls * 10 }
+}
+
+fn main() {
+    mut calls: i32 = 0
+    print(Read.get(next(mut calls)), Read.get(next(mut calls)), calls)
+    print(Read.get(Item { value: 7 }))
+}
+
+test "implicit shared temporary evaluated once" {
+    mut calls: i32 = 0
+    assert_equal(Read.get(next(mut calls)), 10)
+    assert_equal(calls, 1)
+}

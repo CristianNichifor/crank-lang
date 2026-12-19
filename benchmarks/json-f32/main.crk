@@ -1,0 +1,22 @@
+import "core:json_number"
+
+// Both texts round to the same binary64, but distinct binary32 values.
+export extern "C" fn verify(rounds: u64) -> u64 {
+    mut sum: u64 = 0
+    for i in 0 as u32..rounds as u32 {
+        mut data = "1.000000059604644775390625"
+        if i % 2 == 1 { data = "1.00000005960464477539062501" }
+        let number = json_number.read_f32(view(data)) catch |why| { return 0 }
+        sum += f32_to_bits(number) as u64
+    }
+    return sum
+}
+
+fn main() { print(verify(8)) }
+
+test "midpoint checksum" {
+    assert_equal(verify(0), 0)
+    assert_equal(verify(1), 1065353216)
+    assert_equal(verify(2), 2130706433)
+    assert_equal(verify(8), 8522825732)
+}

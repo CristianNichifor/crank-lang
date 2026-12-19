@@ -1,0 +1,270 @@
+"""Run a Crank program over one explicitly granted TCP stream."""
+import argparse
+from contextlib import ExitStack, contextmanager
+import ipaddress
+import math
+import os
+from pathlib import Path
+import select
+import signal
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parents[1]
+sys.path.insert(0, str(ROOT))
+
+from crank_lang.frontend.frontend import Fault
+from crank_lang.frontend.modules import compile_path
+from crank_lang.interpreter._network_policy import _NetworkPolicy
+from crank_lang.ir.ir import lower
+from crank_lang.semantics.host_uses import HostUses
+
+CHUNK = 65536
+
+
+def endpoint(text):
+    host, sep, port = text.rpartition(':')
+    if (not sep or not port.isascii() or not port.isdecimal() or port.startswith('0')
+            or len(port) > 5 or int(port) > 65535):
+        raise ValueError('expected a numeric endpoint with a port from 1 to 65535')
+    if '%' in host:
+        raise ValueError('scoped endpoints are unsupported')
+    if host.startswith('[') and host.endswith(']'):
+        address = ipaddress.IPv6Address(host[1:-1])
+        if address.ipv4_mapped is not None:
+            raise ValueError('mapped IPv6 endpoints require separate IPv4 authority')
+    else:
+        address = ipaddress.IPv4Address(host)
+    if address.is_unspecified:
+        raise ValueError('wildcard addresses are unsupported')
+    return address.packed + int(port).to_bytes(2, 'big')
+
+
+def peer_grant(text):
+    return _NetworkPolicy(outbound=[endpoint(text)])
+
+
+def check_tcp(stream):
+    if (stream.family not in (socket.AF_INET, socket.AF_INET6)
+            or stream.getsockopt(socket.SOL_SOCKET, socket.SO_TYPE) != socket.SOCK_STREAM):
+        raise ValueError('expected an Internet TCP socket')
+    # Also refuse non-TCP stream protocols on hosts with protocol introspection.
+    if (hasattr(socket, 'SO_PROTOCOL')
+            and stream.getsockopt(socket.SOL_SOCKET, socket.SO_PROTOCOL) != socket.IPPROTO_TCP):
+        raise ValueError('expected TCP')
+    stream.getsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY)
+
+
+def wire(stream, address):
+    host, port, *extra = address
+    if extra and extra != [0, 0]:
+        raise PermissionError('scoped or flow-labelled endpoint')
+    return socket.inet_pton(stream.family, host) + port.to_bytes(2, 'big')
+
+
+def check_peer(stream, policy):
+    check_tcp(stream)
+    return policy.connect(wire(stream, stream.getpeername()))
+
+
+@contextmanager
+def outbound_stream(destination, policy, timeout):
+    # Use the exact numeric bytes the policy checked. No DNS or fallback.
+    remote = policy.connect(destination)
+    family = socket.AF_INET if len(remote) == 6 else socket.AF_INET6
+    address = socket.inet_ntop(family, remote[:-2])
+    port = int.from_bytes(remote[-2:], 'big')
+    with socket.socket(family, socket.SOCK_STREAM, socket.IPPROTO_TCP) as stream:
+        stream.settimeout(timeout)
+        stream.connect((address, port))
+        stream.setblocking(False)
+        if check_peer(stream, policy) != remote:
+            raise PermissionError('connected peer differs from the requested address')
+        yield stream
+
+
+@contextmanager
+def granted_stream(fd, peer, accept_local, timeout):
+    with socket.socket(fileno=fd) as inherited:
+        inherited.set_inheritable(False)
+        if accept_local is None:
+            check_peer(inherited, peer_grant(peer))
+            yield inherited
+            return
+
+        local, remote = endpoint(accept_local), endpoint(peer)
+        if len(local) != len(remote):
+            raise ValueError('listener and peer must use the same address family')
+        check_tcp(inherited)
+        if not inherited.getsockopt(socket.SOL_SOCKET, socket.SO_ACCEPTCONN):
+            raise ValueError('expected a listening TCP socket')
+        policy = _NetworkPolicy(local=[local], peers=[remote])
+        listener = policy.listener(local, wire(inherited, inherited.getsockname()))
+        # Socket timeouts set O_NONBLOCK on the shared open file description.
+        # Restore the passing process's mode even when no peer arrived.
+        with ExitStack() as resources:
+            blocking = os.get_blocking(fd)
+            try:
+                inherited.settimeout(timeout)
+                accepted, address = inherited.accept()
+                resources.enter_context(accepted)
+            finally:
+                os.set_blocking(fd, blocking)
+            inherited.close()
+            if wire(accepted, accepted.getsockname()) != listener.local:
+                raise PermissionError('accepted local endpoint differs')
+            listener.accept(wire(accepted, address))
+            listener.accept(wire(accepted, accepted.getpeername()))
+            yield accepted
+
+
+def program(path, target):
+    _, checker, diagnostics, _ = compile_path(path, target=target)
+    if diagnostics:
+        raise ValueError(f'{diagnostics[0].code}: {diagnostics[0].message}')
+    checker.program_only = True
+    checker.include_tests = False
+    typed = lower(checker)
+    if 'main' not in typed.functions:
+        raise ValueError('a main function is required')
+    graph = HostUses(typed)
+    used = {effect for fn in graph.reachable(['main']) for effect in graph.direct(fn)[0]}
+    denied = used - {'input', 'output'}
+    if denied or typed.source_native_only_token is not None:
+        raise PermissionError('stream programs may only use input and output: ' +
+                              ', '.join(sorted(denied) or ['native-only feature']))
+    return typed
+
+
+def command(path, backend, folder):
+    if backend == 'interpreter':
+        return [sys.executable, '-I', HERE / 'interpret.py', path]
+    target = 'native' if backend == 'native' else 'wasm'
+    typed = program(path, target)
+    if backend == 'direct-wasm':
+        from crank_lang.backends.direct_wasm.direct_wasm import build
+        build(typed, folder)
+    else:
+        from crank_lang.backends.c.backend import build
+        if backend == 'native':
+            from crank_lang.backends.c.native_build import host_target
+            build(typed, folder, target='native')
+            return [folder / host_target().program_name]
+        build(typed, folder, target='wasm')
+    return ['node', HERE / 'stream.mjs', (ROOT / 'runtime/js/wasm-runtime.mjs').as_uri(), folder]
+
+
+def relay(stream, child, timeout):
+    """Two independent, bounded queues. Never change the caller's socket mode."""
+    end = time.monotonic() + timeout
+    source, sink = child.stdout.fileno(), child.stdin.fileno()
+    os.set_blocking(source, False)
+    os.set_blocking(sink, False)
+    incoming = outgoing = b''
+    while True:
+        remaining = end - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError('stream session timed out')
+        if child.stdout.closed and not outgoing:
+            return child.wait(timeout=remaining)
+        poll = select.poll()
+        events = 0
+        if not child.stdin.closed and not incoming:
+            events |= select.POLLIN
+        if outgoing:
+            events |= select.POLLOUT
+        if events:
+            poll.register(stream, events)
+        if not child.stdout.closed and not outgoing:
+            poll.register(source, select.POLLIN)
+        if incoming:
+            poll.register(sink, select.POLLOUT)
+        for fd, flags in poll.poll(min(1000, math.ceil(remaining * 1000))):
+            try:
+                if fd == source:
+                    outgoing = os.read(source, CHUNK)
+                    if not outgoing:
+                        child.stdout.close()
+                elif fd == sink:
+                    try:
+                        incoming = incoming[os.write(sink, incoming):]
+                    except BrokenPipeError:
+                        child.stdin.close()
+                        incoming = b''
+                else:
+                    if outgoing and flags & (select.POLLOUT | select.POLLERR | select.POLLHUP):
+                        sent = stream.send(outgoing, socket.MSG_DONTWAIT)
+                        if not sent:
+                            raise ConnectionError('no progress writing to peer')
+                        outgoing = outgoing[sent:]
+                    if events & select.POLLIN and flags & (select.POLLIN | select.POLLERR | select.POLLHUP):
+                        incoming = stream.recv(CHUNK, socket.MSG_DONTWAIT)
+                        if not incoming:
+                            child.stdin.close()
+            except BlockingIOError:
+                continue
+
+
+def stop(signum, frame):
+    # Unwind the active session so the pipes, guest, socket and build directory
+    # are released even when a supervisor stops only the host process.
+    raise SystemExit(128 + signum)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument('source', type=Path)
+    transport = parser.add_mutually_exclusive_group(required=True)
+    transport.add_argument('--fd', type=int, help='inherited TCP descriptor (3 or higher)')
+    transport.add_argument('--connect', help='connect once to this numeric IPv4:port or [IPv6]:port')
+    parser.add_argument('--peer', required=True, help='exact IPv4:port or [IPv6]:port')
+    parser.add_argument('--accept-local', help='accept once on a listener bound to this exact IP:port')
+    parser.add_argument('--backend', choices=['interpreter', 'native', 'wasm', 'direct-wasm'], default='interpreter')
+    parser.add_argument('--timeout', type=float, default=30, help='time limit in seconds for connection setup and again for the guest')
+    args = parser.parse_args()
+    if os.name != 'posix' or not hasattr(select, 'poll') or not hasattr(socket, 'MSG_DONTWAIT'):
+        parser.error('requires POSIX descriptor passing and poll')
+    if args.accept_local is not None and args.fd is None:
+        parser.error('--accept-local requires --fd')
+    # POSIX descriptors are signed C ints. Reject overflow before socket()
+    # can truncate a large argument to a different inherited descriptor.
+    if args.fd is not None and not 3 <= args.fd <= 2147483647:
+        parser.error('use an fd between 3 and 2147483647')
+    if not 0 < args.timeout <= 86400:
+        parser.error('use a timeout in (0, 86400]')
+    signal.signal(signal.SIGTERM, stop)
+    signal.signal(signal.SIGINT, stop)
+    try:
+        path = args.source.resolve()
+        with ExitStack() as session:
+            if args.connect is None:
+                stream = session.enter_context(granted_stream(args.fd, args.peer, args.accept_local, args.timeout))
+            else:
+                policy = peer_grant(args.peer)
+                destination = policy.connect(endpoint(args.connect))
+                # The interpreter normally checks the source in its child. Also
+                # check here so a rejected program never triggers a connection.
+                if args.backend == 'interpreter':
+                    program(path, 'native')
+            tmp = session.enter_context(tempfile.TemporaryDirectory(prefix='crank-stream-'))
+            argv = command(path, args.backend, Path(tmp))
+            if args.connect is not None:
+                stream = session.enter_context(outbound_stream(destination, policy, args.timeout))
+            with subprocess.Popen(argv, cwd=tmp, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                  bufsize=0, close_fds=True) as child:
+                try:
+                    status = relay(stream, child, args.timeout)
+                    return status if status >= 0 else 128 - status
+                finally:
+                    if child.poll() is None:
+                        child.kill()
+    except (OSError, ValueError, subprocess.SubprocessError, Fault) as exc:
+        parser.exit(1, f'connected stream: {exc}\n')
+
+
+if __name__ == '__main__':
+    sys.exit(main())

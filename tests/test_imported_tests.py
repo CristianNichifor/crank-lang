@@ -10,6 +10,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from crank_lang.backends.c.backend import build
+from crank_lang.backends.c.native_build import host_target
 from tools.checks.conformance import command
 from crank_lang.backends.direct_wasm.direct_wasm import build as build_direct
 from crank_lang.ir.ir import lower
@@ -170,7 +171,7 @@ class ImportedTestsTests(unittest.TestCase):
         self.addCleanup(shutil.rmtree, out, True)
         status, _, err = crank("build", "-o", out, project.main)
         self.assertEqual(status, 0, err)
-        self.assertNotIn(b"root only", (out / "program").read_bytes())
+        self.assertNotIn(b"root only", (out / host_target().program_name).read_bytes())
         self.assertNotIn(b"root only", (out / "module.wasm").read_bytes())
 
 

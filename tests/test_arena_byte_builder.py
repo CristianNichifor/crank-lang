@@ -3,12 +3,13 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from crank_lang.backends.c.backend import build, native_call
+from crank_lang.backends.c.backend import build
 from tools.checks.conformance import checked
 from crank_lang.backends.direct_wasm.direct_wasm import build as build_direct
 from crank_lang.frontend.frontend import Fault
 from crank_lang.interpreter.runtime import Interpreter
 import test_direct_wasm as scalar
+from test_arena_domains import native_probes
 
 
 class ArenaByteBuilderTests(unittest.TestCase):
@@ -28,8 +29,7 @@ class ArenaByteBuilderTests(unittest.TestCase):
             self.assertEqual(vm.live, 0)
         with tempfile.TemporaryDirectory() as directory:
             build(ir, directory, target='both', optimize=True)
-            for _ in range(3):
-                self.assertEqual(native_call(directory, 'probe', []), expected)
+            self.assertEqual(native_probes(directory), [expected] * 3)
             self.assertEqual(self.execute(Path(directory), [('probe', [])] * 3),
                              [{'value': str(expected)}] * 3)
         with tempfile.TemporaryDirectory() as directory:

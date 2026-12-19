@@ -196,7 +196,10 @@ class TaskFileReuseTests(unittest.TestCase):
                 branch = branch.replace(second, second + ' }')
                 loop = branch.replace('if offset == 0', 'while offset == 0')
                 values = branch.replace('if offset == 0', 'for pos in [2]u64 { 0, 1 }')
-                for text, expected in ((branch, True), (loop, False), (values, True), (loop, False), (branch, True)):
+                counted = branch.replace('if offset == 0', 'for pos in 0..offset')
+                latched = counted.replace('try task_scope', 'if pos == 1 { continue } try task_scope')
+                for text, expected in ((branch, True), (loop, False), (values, True), (counted, True),
+                                       (latched, False), (counted, True), (loop, False), (branch, True)):
                     entry.write_text(text, encoding='utf-8')
                     changed = session.emit(entry)
                     assert not changed.bundle_reused

@@ -1,0 +1,71 @@
+import "core:json"
+
+fn span(start: usize, end: usize) -> json.Span { return json.Span { start, end } }
+
+fn main() -> json.Error!void {
+    let values = [4]json.Span { span(0, 4), span(4, 4), span(4, 6), span(0, 4) }
+    mut out = [32]u8 { repeat 33 }
+    let size = try json.write_string_array("nullé", values, mut out)
+    assert(out[0..size] == "[\"null\",\"\",\"é\",\"null\"]")
+    assert_equal(out[size], 33)
+    let parsed = try json.parse(out[0..size])
+    assert(parsed.kind == json.Kind.Array)
+}
+
+test "strings preserve text even when it resembles a JSON token" {
+    try main()
+    let parts = [2]json.Span { span(0, 2), span(2, 4) }
+    mut out = [23]u8 { repeat 33 }
+    let raw = [4]u8 { 0, 10, '"', 92 }
+    let size = try json.write_string_array(raw, parts, mut out)
+    assert_equal(size, out.len)
+    assert(view(out) == "[\"\\u0000\\u000a\",\"\\\"\\\\\"]")
+    assert_equal(try json.write_string_array("", parts[0..0], mut out), 2)
+    assert(out[0..2] == "[]")
+    assert_equal(live_allocations(), 0)
+}
+
+test "string objects escape both sides and preserve duplicate names" {
+    let members = [2]json.Member {
+        json.Member { key: span(0, 2), value: span(2, 4) },
+        json.Member { key: span(0, 2), value: span(4, 4) }
+    }
+    mut out = [48]u8 { repeat 33 }
+    let size = try json.write_string_object("x\"\t\\", members, mut out)
+    assert(out[0..size] == "{\"x\\\"\":\"\\u0009\\\\\",\"x\\\"\":\"\"}")
+    assert_equal(out[size], 33)
+    let entries = try json.children(out[0..size])
+    mut count: usize = 0
+    for entry in entries {
+        assert(entry.value.kind == json.Kind.String)
+        count += 1
+    }
+    assert_equal(count, 2)
+    assert_equal(try json.write_string_object("", members[0..0], mut out), 2)
+    assert(out[0..2] == "{}")
+    assert_equal(live_allocations(), 0)
+}
+
+fn bad_object(data: []u8, last: json.Member, expected: json.Error) {
+    mut out = [24]u8 { repeat 33 }
+    let first = json.Member { key: span(0, 1), value: span(1, 2) }
+    let members = [2]json.Member { first, last }
+    let unused = json.write_string_object(data, members, mut out) catch |why| {
+        assert(why == expected)
+        assert_equal(out, [24]u8 { repeat 33 })
+        return
+    }
+    assert(false)
+}
+
+test "late failures preserve every output byte" {
+    bad_object("abé", json.Member { key: span(2, 3), value: span(0, 2) }, json.Error.InvalidUtf8)
+    bad_object("abé", json.Member { key: span(0, 2), value: span(3, 4) }, json.Error.InvalidUtf8)
+    bad_object("ab", json.Member { key: span(0, 2), value: span(2, 1) }, json.Error.InvalidSyntax)
+    bad_object("ab", json.Member { key: span(0, 3), value: span(0, 2) }, json.Error.InvalidSyntax)
+    bad_object("ab\n\n", json.Member { key: span(0, 2), value: span(2, 4) }, json.Error.NoRoom)
+    let parts = [2]json.Span { span(0, 1), span(1, 2) }
+    mut out = [8]u8 { repeat 33 }
+    assert_equal(json.write_string_array("ab", parts, mut out) catch 0, 0)
+    assert(view(out) == "!!!!!!!!")
+}

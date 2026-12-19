@@ -7,6 +7,8 @@ from tempfile import TemporaryDirectory
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from crank_lang.backends.c.native_build import host_target  # noqa: E402
 SOURCE = """error Error { Failed }
 
 fn main() -> Error!i32 {
@@ -33,7 +35,7 @@ class SqrtDomainCheckTests(unittest.TestCase):
             emitted = (out / 'module.c').read_text()
             self.assertEqual(emitted.count('__builtin_sqrt('), 2)
             self.assertEqual(emitted.count('< 0) uni_trap_at("R008"'), 1)
-            run = subprocess.run([str(out / 'program')], capture_output=True)
+            run = subprocess.run([str(out / host_target().program_name)], capture_output=True)
             self.assertNotEqual(run.returncode, 0)
             self.assertTrue(run.stdout.startswith(b'1.4142135623730951'), run.stdout)
 

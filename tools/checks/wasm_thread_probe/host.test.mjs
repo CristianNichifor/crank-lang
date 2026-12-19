@@ -731,3 +731,40 @@ test('refused groups use every ticket once and continue beyond a full counter cy
     assert.equal(submissions, 65535);
     assert.equal(Atomics.load(join, 0), 0xffff0002);
 });
+
+test('cancel a pending three-task group without replay or late claims', async () => {
+    const module = new WebAssembly.Module(readFileSync(new URL('triple/spawn-threaded.wasm', output)));
+    const memory = sharedMemory();
+    const join = new Uint32Array(memory.buffer, stateAddress, 1);
+    const worker = startPeer(memory, 'spawn-group', undefined, module);
+    const replies = [], tickets = [];
+    worker.on('message', reply => replies.push(reply));
+    const guest = new WebAssembly.Instance(module, {env: {
+        memory,
+        start_worker(_, ticket) {
+            tickets.push(ticket);
+            if (tickets.length === 2) {
+                // Both stale and malformed cancellation requests must leave
+                // the new submission intact. Cancel before peer delivery.
+                assert.equal(guest.cancel_peer(tickets[0]), 0);
+                assert.equal(guest.cancel_peer(0x20001), 0);
+                assert.equal(guest.cancel_peer(ticket), 1);
+                assert.equal(guest.cancel_peer(ticket), 0);
+            }
+            worker.postMessage({ticket});
+            return worker.threadId;
+        },
+    }}).exports;
+    try {
+        assert.throws(() => guest.uni_run(), WebAssembly.RuntimeError);
+        assert.equal(tickets.length, 2);
+        const exited = once(worker, 'exit', {signal: AbortSignal.timeout(5000)});
+        worker.postMessage({shutdown: true});
+        assert.deepEqual(await exited, [0]);
+        assert.deepEqual(replies.map(r => [r.ticket, r.completed, r.duplicate]),
+                         [[tickets[0], 1, 0], [tickets[1], 0, 0]]);
+        assert.equal(Atomics.load(join, 0), 0x20003);
+    } finally {
+        await worker.terminate();
+    }
+});

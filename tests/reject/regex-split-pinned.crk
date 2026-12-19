@@ -1,0 +1,10 @@
+// expect: E715
+import "core:regex"
+
+fn main() -> regex.Error!void {
+    let pattern = try regex.compile(",")
+    mut input = [3]u8 { 'a', ',', 'b' }
+    let fields = regex.split(ref pattern, view(input))
+    input[0] = 'x'
+    for field in fields { print(field.len) }
+}

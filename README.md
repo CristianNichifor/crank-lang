@@ -70,6 +70,18 @@ included Wasm runners use Node:
 ./crank verify
 ```
 
+Use [`--native-simd`](docs/reference/simd-int.md) with `--target native`
+to select integer vector arithmetic and comparisons on x86-64 or AArch64.
+For example, build the integer checksum workload with
+
+```sh
+./crank build benchmarks/simd-int/main.crk --target native --native-simd -o outputs/simd-int
+```
+
+For compute-only programs with parallel task groups, the experimental
+[`crank run-wasm-workers`](docs/reference/wasm-workers.md) command runs
+Clang Wasm with a single Node worker.
+
 Bound live heap bytes on any backend with `--memory-limit`; an allocation past
 it fails with `mem.Error.OutOfMemory`, and on Wasm it also sizes linear memory
 (see [SPEC.md](SPEC.md#memory-limit)):
@@ -80,6 +92,11 @@ it fails with `mem.Error.OutOfMemory`, and on Wasm it also sizes linear memory
 
 See the [quickstart](docs/guides/mvp-quickstart.md) and
 [compiler guide](docs/guides/compiler-guide.md) for toolchain details and more examples.
+
+For TCP programs on POSIX, use [`./crank-stream`](tools/connected_stream/README.md).
+It can connect once to an explicitly granted numeric endpoint or use an
+inherited connection or listener. Crank programs read and write through
+`core:io` on all four backends. Run `./crank-stream --help` for options.
 
 ## Repository map
 

@@ -60,10 +60,10 @@ aggregate ABI register transfers and excluding nop padding. They are useful
 for identifying lowering differences, but hardware latency, throughput and
 end-to-end application performance require separate measurements.
 
-This probe has no production build entry point, changes no Wasm compiler
-flags and requires no SIMD opcode prices. The normal compiler continues
-using scalar lowering. The experiment covers only native integer
-wrapping addition, with x86-64 and arm64 native instruction matchers.
+The [native build option](../../../docs/reference/simd-int.md#native-integer-simd)
+selects all the integer operations covered here. The probes keep separate
+controls to measure each group. Default builds retain scalar lowering.
+Wasm compiler flags and instruction prices are unchanged.
 
 ## Integer equality
 
@@ -128,3 +128,33 @@ Baseline x86-64 synthesizes several products with multiple packed
 multiplies. Arm64 uses two scalar multiplies for 64-bit lanes. The
 64-bit subtraction wrappers grow on both targets, and 32- and 64-bit
 multiplication wrappers grow on x86-64. The option stays off by default.
+
+## Arm64 execution under QEMU
+
+Run the following command on Linux with Clang, LLVM objdump, Zig, Node,
+and either `qemu-aarch64-static` or `qemu-aarch64` on `PATH`. Use
+`--qemu PATH` for a separate emulator binary.
+
+```sh
+python3 tools/checks/simd_native_probe/arm64.py
+```
+
+The runner first checks `corners.crk` on the four standard backends.
+It then runs the same test under emulation with scalar and opt-in
+AArch64 code. Cases include integer extrema, signed minimum times
+minus one, unsigned wrap and a mismatch in the last lane.
+
+The runner also cross-compiles all eight integer shapes in both modes
+for addition, subtraction, multiplication and comparison. It verifies
+the instructions in the slice exports called by the C oracles and
+links the inspected objects with Zig's static musl toolchain. Each
+arithmetic operation checks 256 runtime input pairs per shape.
+Comparisons check equality and each of 128 single-bit differences.
+A guest must exit successfully and print a completion marker.
+Results and disassemblies are under
+`outputs/simd-native-probe/arm64-execution/`.
+
+Clang 22.1.8, Zig 0.17.1 and QEMU 8.2.2 passed these checks on Linux
+x86-64. The opt-in 64-bit multiplication used scalar instructions.
+Emulation verifies functional behavior. Native arm64 timing, hardware
+execution and sanitizer coverage remain open.

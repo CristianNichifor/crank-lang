@@ -629,6 +629,12 @@ class ModuleLoader:
             public[name] = f"@constant_{index}_{name}"
         self.exported_constants[path] = exported_constants
         in_core = bundled_core(path)
+        # A bundled host module can itself be the entry (e.g. crank test).
+        # There is no import token then, so report at its module declaration.
+        if entry and path.parent == BUNDLED_CORE:
+            require_platform_module(f"core:{path.stem}", self.platform, program.token)
+            if path.stem in NATIVE_ONLY_MODULES:
+                self.native_only_imports[NATIVE_ONLY_MODULES[path.stem]] = program.token
         if in_core and Path(path).stem == "host":
             # Host tokens are affine without owning storage (ownership.affine).
             for n in decls.values():
@@ -900,7 +906,7 @@ class ModuleLoader:
             if operand.kind == "call":
                 head = operand.children[0]
                 if head.kind == "name" and mapping.get(head.value, head.value).startswith("@template_"):
-                    ty(type_operand(operand), operand, parameters)
+                    ty(type_operand(operand, parameters=parameters), operand, parameters)
         # Trait methods resolve on the receiver type in the checker.
         trait_methods = {method for trait in trait_ids for method in self.trait_table[trait]}
         # A method of a trait this module cannot see must not resolve here.
@@ -917,7 +923,7 @@ class ModuleLoader:
                 if index < len(arguments):
                     operand = arguments[index]
                     check_vector_operand(operand, parameters)
-                    ty(type_operand(operand), operand, parameters, argument=True)
+                    ty(type_operand(operand, parameters=parameters), operand, parameters, argument=True)
         certify_node = self._certify_source_node
         certify_call = self._certify_source_call
         certifying = has_calls = False
@@ -1146,7 +1152,18 @@ class ModuleLoader:
         if self._named_collections and self._entry not in self.inline_sources:
             # Only a program that imported from a named root pays for the lock and [package].
             from crank_lang.frontend.lockfile import check_pinned
-            try: check_pinned(self._entry, self.imports, self._named_collections, self.sources, self.byte_digests)
+            interfaces = None
+            if self.target_files:
+                interfaces = {}
+                # Charge each sibling interface read to the first import of its module.
+                tokens = {target: at for _, _, target, at in reversed(self.imports)}
+                for selected, others in self.target_files.items():
+                    at = tokens.get(self.real(selected), token)
+                    for file, text in others.items():
+                        interfaces[file] = (text, at)
+            try:
+                check_pinned(self._entry, self.imports, self._named_collections, self.sources,
+                             self.byte_digests, interfaces=interfaces)
             except ConfigError as error: raise error.fault(token) from None
         program=Node("program",token,children=self.units)
         if getattr(self, "has_simd", False): program.attrs["has_simd"] = True

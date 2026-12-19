@@ -77,6 +77,29 @@ that the analysis cannot recognize omit the field. The report does not establish
 that the handles name distinct regular files, and these spawns still run on the
 caller. The analysis changes neither scheduling nor permissions.
 
+### File read pairs
+
+For a complete pair of eligible direct reads the two entries also include
+`conditional`. Its `kind` is `guarded_file_read_pair`. The `companion` and
+`companion_line` identify the other spawn in the same scope, even when
+another branch reuses the handle names. Both entries keep `"runs": "caller"`
+and their ordinary `because` text. Normal builds run file reads on the caller,
+including with `--threads`.
+
+The `condition` describes a private native experiment. It requires two
+adjacent direct reads in a `join_all` scope with `task.parallel(host)`,
+independent loans and implicit joins in spawn order. Runtime checks include
+read rights and distinct regular files identified through the held descriptors.
+Aliases such as hard links, unknown identity or an unavailable worker lead to
+the stated `fallback` of caller execution in spawn order. The report examines
+no live files and gives no evidence that a worker ran.
+
+For a recognized read outside an eligible pair, `file_pair_excluded` gives
+one reason, such as a forwarding call or an intervening statement. A direct
+read with complex arguments may have this explanation even when it lacks
+`file_read`. Unknown calls and writes receive neither pair field. These
+optional fields leave the version 3 scheduling fields unchanged.
+
 ## Command
 
 Run `python crank effects FILE` to print a deterministic JSON report with

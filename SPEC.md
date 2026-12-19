@@ -267,9 +267,12 @@ or two `f64` lanes. The operations preserve lane precision. `min` and
 `reduce_min` and `reduce_max` follow the same extrema rules.
 `reduce_add` sums adjacent pairs before adding their sums.
 
-Default builds use scalar lane operations on all backends. Hardware SIMD
-emission remains experimental pending target coverage and review of
-Wasm instruction costs.
+Default builds use scalar lane operations on all backends. Hosted native
+builds on x86-64 and AArch64 can select [`--native-simd`](docs/reference/simd-int.md#native-integer-simd)
+for integer vector wrapping addition, subtraction, multiplication and
+whole-vector equality and inequality. The option preserves the value
+representation and scalar lane semantics. Wasm SIMD emission remains
+experimental pending target coverage and review of instruction costs.
 
 Array lengths and integer compile-time arguments accept literals, integer comptime
 parameters, addition, subtraction, and multiplication with a constant operand.
@@ -576,6 +579,95 @@ to open sockets, perform DNS lookup or access the host.
   `encode_ipv6_endpoint` and `decode_ipv6_endpoint` use exactly 18 bytes,
   the 16 octets followed by the big-endian port. Other lengths fail with
   `InvalidEncoding`.
+- `write_ipv4_endpoint(endpoint: IPv4Endpoint, out: mut []u8) -> Error!usize`
+  writes the dotted decimal address, a colon and the decimal port. The
+  longest result is 21 bytes.
+- `write_ipv6_endpoint(endpoint: IPv6Endpoint, out: mut []u8) -> Error!usize`
+  writes `[address]:port` in at most 47 bytes. Use lowercase hexadecimal
+  groups with no leading zeroes, compressing the first longest run of at
+  least two zero groups to `::`. Only IPv4-mapped addresses use a dotted
+  tail, as in `[::ffff:192.0.2.1]:443`.
+
+Both writers use ASCII, omit leading zeroes in decimal numbers and return
+the number of bytes written. They leave the remaining bytes unchanged and
+append no terminator. If the result would exceed `out.len`, they fail with
+`Error.NoRoom` and leave the entire buffer unchanged.
+
+`Address` is a copyable enum with variants `IPv4(IPv4Address)` and
+`IPv6(IPv6Address)`. It represents a numeric address without a port.
+
+- `parse_address(data: []u8) -> Error!Address` uses `parse_ipv6` when the
+  input contains a colon and `parse_ipv4` otherwise. It accepts a bare
+  address only. Brackets, endpoint syntax, hostnames and scope identifiers
+  fail with `Error.InvalidAddress`.
+- `write_ipv4(address: IPv4Address, out: mut []u8) -> Error!usize` and
+  `write_ipv6(address: IPv6Address, out: mut []u8) -> Error!usize` use the
+  canonical address spelling and buffer rules of the endpoint writers,
+  omitting brackets and port. The maximum lengths are 15 and 39 bytes,
+  respectively. `write_address(address: Address, out: mut []u8) -> Error!usize`
+  selects the writer by family.
+- `with_port(address: Address, port: u16) -> Endpoint` combines the address
+  and port without changing the address family. Port zero is valid.
+
+`Prefix` is a copyable record with fields `network: Address` and
+`length: u8`. Equality compares both fields. A network prefix describes
+a set of addresses and grants no network access.
+
+- `prefix(address: Address, length: u8) -> Error!Prefix` keeps the first
+  `length` bits in network byte order and clears all remaining bits.
+  IPv4 allows 0 through 32 bits and IPv6 allows 0 through 128 bits.
+  Larger lengths fail with `Error.InvalidPrefix`.
+- `parse_prefix(data: []u8) -> Error!Prefix` accepts a bare numeric address,
+  a slash and an ASCII decimal length without signs, whitespace or leading
+  zeroes except the single digit zero. It normalizes host bits as `prefix`
+  does. For example, `192.0.2.129/25` has network address `192.0.2.128`.
+  Malformed input fails with `Error.InvalidPrefix`.
+- `write_prefix(range: Prefix, out: mut []u8) -> Error!usize` writes the
+  canonical bare network address, a slash and the decimal bit count with
+  no leading zeroes. It returns the number of ASCII bytes written. For
+  example, parsing `192.0.2.129/25` and writing it yields `192.0.2.128/25`.
+  IPv4 needs at most 18 bytes and IPv6 at most 43. No terminator is
+  appended and the remaining bytes stay unchanged. An invalid length or
+  nonzero host bits fail with `Error.InvalidPrefix` before the capacity
+  check. A short buffer fails with `Error.NoRoom`. Neither failure modifies
+  the buffer.
+- `contains(range: Prefix, address: Address) -> bool` compares the family
+  and the specified leading bits. A zero-length prefix matches every
+  address of its own family. Full-width prefixes match one address.
+  IPv4-mapped addresses remain IPv6. A manually constructed prefix with
+  an invalid length or nonzero host bits matches nothing.
+
+`EndpointRange { addresses: Prefix, first: u16, last: u16 }` describes
+the numeric endpoints in that prefix whose ports lie in the inclusive
+interval from `first` to `last`. Port zero is an ordinary number.
+A reversed interval or invalid prefix describes the empty set.
+
+- `contains_endpoint(range, endpoint)` checks both the address and the port.
+- `intersection(a, b)` returns `option.Option(EndpointRange)`. For overlapping
+  ranges the value uses the more specific prefix and the shared port interval.
+  Disjoint families, prefixes or port intervals yield `None`.
+
+Both operations are pure. An endpoint range grants no network access.
+
+
+`Endpoint` is a copyable enum with variants `IPv4(IPv4Endpoint)` and
+`IPv6(IPv6Endpoint)`. All address and endpoint types implement `Equal`.
+Equality compares the family, address octets and, for endpoints, the port.
+An IPv4-mapped IPv6 address keeps its IPv6 family.
+
+- `parse_endpoint(data: []u8) -> Error!Endpoint` selects the IPv6 parser
+  when the first byte is `[` and the IPv4 parser otherwise. It propagates
+  the selected parser's errors without retrying another family.
+- `write_endpoint(endpoint: Endpoint, out: mut []u8) -> Error!usize` uses
+  the corresponding text writer and its buffer rules.
+- `encode_endpoint(endpoint: Endpoint, out: mut []u8) -> Error!usize`
+  writes the corresponding six or eighteen wire bytes and returns the
+  byte count. It leaves any suffix unchanged. A short buffer fails with
+  `Error.NoRoom` without modifying any bytes.
+- `decode_endpoint(data: []u8) -> Error!Endpoint` decodes exactly six
+  bytes as IPv4 or exactly eighteen as IPv6. Other lengths fail with
+  `Error.InvalidEncoding`. The caller supplies one complete wire value.
+  There is no family byte or length prefix.
 
 These functions allocate no storage, retain no view into their inputs and
 have the same behavior on every backend. Actual network I/O remains
@@ -1601,7 +1693,9 @@ around it, is proved to stay beneath its working directory. `core.host.take_anyw
 - `fs.open_path(ref AnywhereAccess, name: []u8) -> fs.Error!FileAccess`: an existing file,
   for reading. Links are followed, and FIFOs and devices open; a directory is
   refused. `fs.read_path(ref AnywhereAccess, space: mut Allocator, name: []u8) ->
-  fs.Error!Buffer(u8)` reads it whole.
+  fs.Error!Buffer(u8)` reads it whole. Native POSIX paths are raw bytes.
+  On Windows the native, interpreter and Node hosts decode the name as UTF-8,
+  preserving an initial U+FEFF. Malformed UTF-8 fails with `InvalidPath`.
 - `dir.open_path(ref AnywhereAccess, name: []u8) -> fs.Error!DirectoryAccess`: a directory, with
   the rights of the token. From there on no link is followed and nothing leads out.
 
@@ -1624,9 +1718,20 @@ right, and `core:fs` streams through it:
   of file. `read_all(mut FileAccess, space: mut Allocator) -> fs.Error!Buffer(u8)`
   reads the rest of the file into `space`, as below. Both fail with
   `NoReadRight` without the read right, then `ReadFailed`.
+- `read_exact(mut FileAccess, into: mut []u8) -> fs.Error!void` fills the caller's
+  slice without allocating. Each short read advances the position and the next
+  call reads into the remaining space. Early EOF or a host read error fails with
+  `ReadFailed`. Bytes already read remain in the slice and the position stays
+  advanced. The read right is required even for an empty slice, which otherwise
+  succeeds without a host read.
 - `read_at(mut FileAccess, into: mut []u8, position: u64) -> fs.Error!usize` is `read` from that
   byte of the file on; 0 means that the file ends there or before. It does not move the
   place where `read` goes on. A pipe or a device that has no positions fails with `ReadFailed`.
+- `read_exact_at(mut FileAccess, into: mut []u8, position: u64) -> fs.Error!void`
+  fills the slice by continuing short positioned reads. It leaves the sequential
+  read position unchanged even on failure. Early EOF, a failed read or overflow
+  of the next offset yields `ReadFailed` and preserves the prefix already read.
+  An empty slice checks the read right and performs no host call.
 - `write(mut FileAccess, data: []u8) -> fs.Error!void` writes every byte, continuing
   short writes, or fails with `NoWriteRight` or `WriteFailed`.
 - `sync(mut FileAccess) -> fs.Error!void` waits until the bytes are on the disk, or fails
@@ -1666,7 +1771,7 @@ the native calls. The `host_path_open`, `host_file_read`, `host_file_write`,
 modules (E204); `read_host_file` and `write_host_file` are removed (E204).
 Fixtures: `tests/fixtures/host-file-stream.crk`,
 `tests/fixtures/host-file-scope.crk`, `tests/fixtures/fs-metadata.crk`,
-`tests/fixtures/fs-kind.crk`, `tests/reject/host-file-*.crk`.
+`tests/fixtures/fs-kind.crk`, `tests/fixtures/fs-read-exact.crk`, `tests/reject/host-file-*.crk`.
 
 Why a file call failed. `core:fs` and `core:dir` fail with `fs.Error`, and the
 same cause gives the same variant on all four backends:
@@ -2234,8 +2339,9 @@ compilation inside a file.
   platform of the native target: the files read are those for native, and the import of
   a `core:` module whose runtime that platform lacks is **E208**, at the import in the program's own source; reached through other
   `core:` modules, the message names them in order. Today
-  that is `core:dir`. Without it the C of `--emit c` is not checked for any platform,
-  and such a module stops the C compiler there instead.
+  these modules are `core:dir` and `core:process`. If the bundled module itself is the
+  entry file, E208 and E209 point to its module declaration. Without a platform
+  target, `--emit c` leaves platform checks to the C compiler.
 
 Source identifiers beginning with `m` followed by digits and `__` are
 reserved for compiler-generated names (E207); this closes forged private-symbol
@@ -2337,7 +2443,7 @@ The interpreter traps with R011 when a call would be the 1001st one active, coun
 `main`. Compiled backends have no counter: they reach that depth on functions
 with small frames, and how far they go beyond it depends on frame size and on
 the host's stack. In a hosted Linux executable on x86-64 or AArch64, debug or
-release, and in a test that `crank test` runs natively, running out of stack on
+release, and in a native test on the same hosts, running out of stack on
 the main thread or on a pool worker writes `error[R011]: Stack overflow` and
 aborts like any other trap. A debug build puts the place of the function that
 overflowed in front (`main.crk:1:1: error[R011]: Stack overflow`); a release
@@ -2345,9 +2451,14 @@ build names no source. Programs with C imports report it too, except in C for
 another build system (`--emit c`). A `SIGSEGV` handler that a C library
 installed before `main` is kept, and then the program has no watch. Static,
 `--no-trap` and AddressSanitizer builds end with the plain segmentation fault,
-as does a frame large enough to step past the guard below its stack. Both Wasm
-backends give the same line when their stack in linear memory or the engine's
-call stack runs out; a release Clang Wasm module is told apart only in the
+as does a frame large enough to step past the guard below its stack.
+
+On macOS, `crank test` reports R011 without a source location when the main
+thread of an isolated native test exhausts its stack. This watch does not
+cover pool workers, standalone executables or AddressSanitizer builds.
+
+Both Wasm backends give the same line when their stack in linear memory or the
+engine's call stack runs out. A release Clang Wasm module is told apart only in the
 second case. A program that recurses deeper than 1000 calls is therefore
 not portable across backends.
 
@@ -3329,11 +3440,44 @@ float carry no float tables. Cases: `tests/pass/parse.crk`, `tests/test_parse.py
   counts toward the nesting limit. Reversed or out-of-bounds spans fail with
   `InvalidSyntax`. All errors leave the output unchanged. Success returns
   the byte count and leaves subsequent bytes unchanged.
+- `write_string_array(data, values, mut out)` and
+  `write_string_object(data, members, mut out)` accept the same span types
+  and treat each selected byte range as raw UTF-8. Both keys and values
+  are quoted and escaped as by `write_string`. Empty spans produce empty
+  strings. Each span must be valid UTF-8 on its own. Span bounds, order,
+  duplicate keys, byte counts and unchanged output on failure follow
+  `write_array` and `write_object`. See [string containers](docs/reference/json-string-containers.md).
+- `children(data) -> json.Error!json.Children` validates one entire array or
+  object before the loop starts. Bind the result to a name, then use
+  `for child in entries`. Each `json.Child` holds a `key` slice and a `value`
+  of type `json.Value`. Object keys retain their original quotes and escapes.
+  Array keys are empty slices. The view and its items borrow the input.
+  Each traversal scans forward in source order and preserves duplicate keys.
+  Empty containers yield no items. Scalars fail with `InvalidSyntax`.
+  `container_kind(ref entries)` returns `Kind.Array` or `Kind.Object` in
+  constant time, including for empty containers.
+  See [iterating JSON](docs/reference/json-children.md).
 - `visit(data, visitor)` validates a complete array or object, then calls
   `visitor(key, child)` for each immediate child in source order until it
   returns false. The callback has type `ref fn([]u8, Value) -> bool`.
   Keys are borrowed quoted strings for objects and empty slices for arrays.
   Duplicate keys are visited individually. Scalars fail with `InvalidSyntax`.
+- `array_at(data: []u8, index: usize) -> json.Error!option.Option(json.Value)`
+  validates a complete array and borrows the immediate element at the
+  zero-based index. Its `raw` view preserves the original spelling, excluding
+  surrounding whitespace. An absent index yields `None`, and a JSON null
+  yields `Some`. Non-arrays fail with `InvalidSyntax`. The usual
+  UTF-8, syntax and depth checks also apply after the selected element.
+  The outer array counts toward the 64-container limit. Each call checks
+  the whole input, so use `children` or `visit` for a full traversal.
+- `lookup(data, key) -> json.Error!option.Option(json.Value)` validates
+  a complete object and a UTF-8 search key. It returns the first immediate
+  member whose decoded name matches the key byte for byte, without Unicode
+  normalization. The value borrows its original spelling from `data`.
+  A missing key yields `None` and a JSON null yields `Some`. Non-objects
+  fail with `InvalidSyntax`. Unpaired surrogates in keys examined up to
+  the first match fail with `InvalidUtf8`. No key-sized scratch space is
+  required.
 - `decode_string(data, mut out)` validates one JSON string and returns the
   count of decoded UTF-8 bytes written. Escaped surrogate pairs combine into
   a single scalar. Unpaired surrogates fail with `InvalidUtf8`, non-strings
@@ -3352,16 +3496,24 @@ Import `core:json_number` for numeric conversions. These functions allocate
 nothing and return errors from `json.Error`. Importing `core:json` alone
 does not load the numeric parser or its floating-point tables.
 
-- `read_i64(data)`, `read_u64(data)` and `read_f64(data)` validate a complete
-  JSON number and convert it with the corresponding `core:parse` conversion.
-  Integer reads reject fractions and exponents with `InvalidSyntax`. Negative
-  zero converts to zero for both integer types. Integer overflow and binary64
-  overflow fail with `OutOfRange`. Floating-point underflow follows
-  `core:parse`, including signed zero. Syntax validation alone imposes no
-  numeric range limit.
+- `read_i64(data)`, `read_u64(data)`, `read_f32(data)` and `read_f64(data)`
+  validate a complete JSON number and convert it with the corresponding
+  `core:parse` conversion. Integer reads reject fractions and exponents with
+  `InvalidSyntax`. Negative zero converts to zero for both integer types.
+  Floating-point reads round once to the target precision, ties to even.
+  `read_f32` does not pass through `f64`. Underflow preserves the sign of
+  zero. Overflow of any target type fails with `OutOfRange`. Syntax
+  validation alone imposes no numeric range limit.
 - `write_i64(value, mut out)` and `write_u64(value, mut out)` write decimal
   digits with a leading minus for negative values and return the byte count.
   A short buffer fails with `NoRoom` without modifying any bytes.
+- `write_f32(value, mut out)` and `write_f64(value, mut out)` write a
+  finite JSON number that reads back with identical bits at the original
+  precision. Negative zero is written as `-0`. A 24-byte slice is sufficient
+  for either width. Success returns the number of bytes written and leaves
+  the remaining bytes unchanged. NaN and infinities fail with `OutOfRange`
+  and insufficient capacity fails with `NoRoom`. Errors leave the entire
+  output unchanged.
 
 ## Sorting library
 
@@ -3399,6 +3551,11 @@ as `mut`; the same seed gives the same sequence on every backend.
 a value in `0..bound` without modulo bias (R005 for a bound of 0), `next_f64` an
 `f64` in [0, 1) and `shuffle(T, mut rng, mut items)` a uniform permutation. It is
 not for cryptography.
+
+`random.next_bytes(rng: mut Random, into: mut []u8)` fills caller storage
+from successive `next_u64` words in little-endian order. Each call discards
+unused high bytes of the last word. An empty slice consumes no words.
+This deterministic operation needs no host capability.
 
 `random.access(system: ref Host) -> host.RandomAccess` derives a narrow,
 affine capability from the root without reaching the host. The token carries
@@ -3440,6 +3597,50 @@ allowed, including at the end of the input. `find(ref pattern, input)` returns
 offsets of the longest match at the earliest start position, independent of
 alternative order. No UTF-8 validation or decoding is performed.
 
+`regex.escape_literal(input, mut out) -> regex.Error!usize` writes a complete
+literal pattern for the input bytes. It prefixes each byte in `\.*+?[]^$()|{}-`
+with a backslash and copies every other byte unchanged. The result is the
+written prefix length. Bytes beyond that prefix remain unchanged. Each byte
+costs one atom, so inputs over 64 bytes fail with `TooLarge` before the
+output size check. Insufficient capacity fails with `NoRoom`. Both failures
+leave the entire output unchanged. Escaping takes linear time and fixed
+storage with no allocation or host effects.
+
+Start a non-overlapping search with `regex.cursor()`. Each call to
+`regex.next_match(ref pattern, input, mut position)` uses the same pattern
+and input and returns the same type as `find`. Anchors and byte offsets
+refer to the original input. The next search starts at the previous end,
+advancing one extra byte after an empty match. An empty match at the end
+or a failed search exhausts the cursor. Subsequent calls return `None`.
+A cursor stores no borrows. Repeated searches can take quadratic time
+in the input length for a fixed pattern.
+
+`regex.split(ref pattern, input) -> regex.Split` copies the bounded pattern
+and borrows the input. Each iteration starts a fresh match cursor and yields
+read-only `[]u8` views between successive separators, including the prefix
+and the final suffix. Each match adds one field to the initial one, even for
+empty input. Leading, adjacent and trailing separators preserve empty
+fields. A zero-width separator consumes no bytes, so the byte skipped by the
+search cursor belongs to the following field. Splitting uses fixed storage
+and requires no allocation.
+
+`regex.split_limit(ref pattern, input, limit: usize) -> regex.LimitedSplit`
+has the same borrowing and separator rules as `split` and returns at most
+`limit` fields per iteration. Zero yields no fields. One yields the entire
+input, even if empty. For a positive limit the iterator searches for at most
+`limit - 1` separators and yields the remaining suffix as the final field,
+including any later separators. Empty fields count toward the limit.
+
+`regex.replace_all(ref pattern, input, replacement, mut out) -> regex.Error!usize`
+copies unmatched bytes and substitutes the literal bytes of `replacement` for
+each match that a fresh cursor would return. Empty matches insert the
+replacement without consuming the byte skipped by the cursor. The function
+only searches the original input. It returns the number of bytes written
+without a terminator. Bytes beyond the result remain unchanged. Insufficient
+space fails with `NoRoom` and leaves the entire output unchanged. Replacement
+uses fixed working storage and takes at most two cursor passes plus time
+linear in the bytes written.
+
 The grammar allows alternatives separated by `|`. Each concatenates literals,
 dot (any byte except LF), byte
 classes (inclusive ranges and leading-`^` negation), and escaped punctuation
@@ -3453,8 +3654,11 @@ Grouping, counted repetition, shorthand classes and captures are
 outside this slice.
 
 For `m` atoms and `n` input bytes, matching visits at most `m` states per input
-byte, taking O((m + 1)(n + 1)) time with 65 fixed states. Offset queries also retain the earliest start per state. No backtracking,
-recursion, allocation or host effects occur in either compilation or matching.
+byte, taking O((m + 1)(n + 1)) time with fixed storage. Boolean queries use
+up to 65 boundary states. Offset queries track the earliest viable start for
+each of up to 64 atoms across all alternatives. They can stop once no path
+can extend the selected match or begin earlier. No backtracking, recursion,
+allocation or host effects occur in either compilation or matching.
 See [docs/reference/regex.md](docs/reference/regex.md) for precise byte syntax
 and errors. Cases: `tests/pass/regex.crk`.
 

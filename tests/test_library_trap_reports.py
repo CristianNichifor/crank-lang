@@ -28,22 +28,34 @@ int main(void) {
     return pick(bytes, 2, 7);
 }
 """
-THREADS = """#include "module.h"
+# macOS has pthread mutexes and condition variables but no pthread_barrier_t.
+# Each host needs only one rendezvous before the first trap ends the process.
+RENDEZVOUS = """#include "module.h"
 #include <pthread.h>
 #include <stdio.h>
 #include <unistd.h>
-static pthread_barrier_t start;
+static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t ready = PTHREAD_COND_INITIALIZER;
+static int arrived;
+static void wait_for_all(int count) {
+    if (pthread_mutex_lock(&lock)) _exit(4);
+    if (++arrived == count && pthread_cond_broadcast(&ready)) _exit(4);
+    while (arrived < count)
+        if (pthread_cond_wait(&ready, &lock)) _exit(4);
+    if (pthread_mutex_unlock(&lock)) _exit(4);
+}
+"""
+THREADS = RENDEZVOUS + """
 static void take(const char *report) {
     char line[200];
     int size = snprintf(line, sizeof line, "%s\\n", report);
     if (write(2, line, size) != size) _exit(3);
 }
-static void *run(void *unused) { (void)unused; pthread_barrier_wait(&start); both(200, 100); return 0; }
+static void *run(void *unused) { (void)unused; wait_for_all(8); both(200, 100); return 0; }
 int main(void) {
     pthread_t threads[8];
     bytes_on_trap(take);
-    pthread_barrier_init(&start, 0, 8);
-    for (int i = 0; i < 8; i++) pthread_create(&threads[i], 0, run, 0);
+    for (int i = 0; i < 8; i++) if (pthread_create(&threads[i], 0, run, 0)) return 4;
     for (int i = 0; i < 8; i++) pthread_join(threads[i], 0);
     return 0;
 }
@@ -103,7 +115,6 @@ class LibraryTrapReportTests(unittest.TestCase):
         self.assertIn(run.returncode, (-signal.SIGILL, -signal.SIGTRAP))
         self.assertRegex(run.stderr, r"\Apart\.crk:3:\d+: error\[R002\]: .+\n\Z")
 
-    @unittest.skipUnless(sys.platform == "linux", "macOS has no pthread_barrier_t")
     def test_threads_that_trap_together(self):
         self.library("--emit", "c", "--release")
         for _ in range(20):
@@ -114,26 +125,20 @@ class LibraryTrapReportTests(unittest.TestCase):
             self.assertTrue(1 <= len(lines) <= 8, run.stderr)
             for line in lines: self.assertRegex(line, r"\Apart\.crk:3:\d+: error\[R002\]: ")
 
-    @unittest.skipUnless(sys.platform == "linux", "The host spins on a lock of glibc")
     def test_report_waits_for_no_stdio_lock(self):
         self.library("--emit", "c", "--release")
-        held = """#include "module.h"
-#include <pthread.h>
-#include <stdio.h>
-#include <unistd.h>
-static pthread_barrier_t held;
+        held = RENDEZVOUS + """
 static void take(const char *report) { (void)report; if (write(2, "taken\\n", 6) != 6) _exit(3); }
 static void *hold(void *unused) {
-    flockfile(stdout); flockfile(stderr); pthread_barrier_wait(&held);
+    flockfile(stdout); flockfile(stderr); wait_for_all(2);
     for (;;) pause();
     return unused;
 }
 int main(void) {
     pthread_t thread;
     bytes_on_trap(HOOK);
-    pthread_barrier_init(&held, 0, 2);
-    pthread_create(&thread, 0, hold, 0);
-    pthread_barrier_wait(&held);
+    if (pthread_create(&thread, 0, hold, 0)) return 4;
+    wait_for_all(2);
     return both(200, 100);
 }
 """
@@ -188,15 +193,19 @@ int main(void) {
         self.assertNotIn(str(self.folder), text)
 
     def test_a_report_is_one_whole_line_for_any_path(self):
-        deep = self.folder / "a\nb"
-        for _ in range(5): deep /= "d" * 200
+        # Each control byte expands to four printable bytes. The uncut report
+        # still exceeds 1000 bytes while the real path fits macOS PATH_MAX.
+        deep = self.folder / "a\nb" / ("\x01" * 70)
+        for _ in range(4): deep /= "d" * 180
         deep.mkdir(parents=True)
         (deep / "bytes.crk").write_text(LIBRARY)
         (deep / "part.crk").write_text(PART)
         built = self.crank(str(deep / "bytes.crk"), "--emit", "c", "-o", "out")
         self.assertEqual(built.returncode, 0, built.stdout + built.stderr)
         run = self.run_host(HOST.replace("BEFORE", "bytes_on_trap(0);"))
-        self.assertRegex(run.stderr, r"\A\.\.\.d+/.*/bytes\.crk:2:72: error\[R004\]: Index 7 is outside 0\.\.1\n\Z")
+        tail = str(deep / "bytes.crk")[-697:]
+        self.assertEqual(len(tail.encode()), 697)
+        self.assertEqual(run.stderr, f"...{tail}:2:72: error[R004]: Index 7 is outside 0..1\n")
         short = self.folder / "a\nb"
         (short / "bytes.crk").write_text(LIBRARY)
         (short / "part.crk").write_text(PART)
@@ -205,11 +214,34 @@ int main(void) {
         run = self.run_host(HOST.replace("BEFORE", "bytes_on_trap(0);"))
         self.assertRegex(run.stderr, r"\A/.*/a\\nb/bytes\.crk:2:72: error\[R004\]: [^\n]*\n\Z")
 
-    def test_export_called_during_a_foreign_call(self):
+    def write_reentry_library(self):
         (self.folder / "bytes.crk").write_text(
             'extern "C" fn host_calls_back() -> i32;\n'
             'export extern "C" fn outer() -> i32 { unsafe { return host_calls_back() } }\n'
             'export extern "C" fn inner() -> i32 { return 1 }\n')
+
+    @unittest.skipUnless(shutil.which("llvm-objdump"), "LLVM objdump required")
+    def test_foreign_import_uses_target_symbol_prefix(self):
+        # Compile just the emitted declarations to avoid needing target SDKs.
+        from crank_lang.frontend.c_interop import import_declarations
+        from tools.checks.conformance import checked
+        self.write_reentry_library()
+        ir = checked(self.folder / "bytes.crk")
+        declarations = import_declarations(ir.foreign_functions.values())
+        source = ("#include <stdint.h>\n" + declarations
+                  + "int invoke(void) { return uni_import_host_calls_back(); }\n")
+        for target, prefix in (("arm64-apple-macos11", "_"), ("x86_64-apple-macos11", "_"),
+                               ("x86_64-unknown-linux-gnu", "")):
+            with self.subTest(target=target):
+                subprocess.run(["clang", "--target=" + target, "-ffreestanding", "-c", "-x", "c", "-",
+                                "-o", "import.o"], input=source, cwd=self.folder, text=True, check=True, timeout=30)
+                symbols = subprocess.run(["llvm-objdump", "--syms", "import.o"], cwd=self.folder, text=True,
+                                         capture_output=True, check=True, timeout=30).stdout
+                unresolved = {line.split()[-1] for line in symbols.splitlines() if "*UND*" in line}
+                self.assertEqual(unresolved, {prefix + "host_calls_back"})
+
+    def test_export_called_during_a_foreign_call(self):
+        self.write_reentry_library()
         self.library("--emit", "c", "--release")
         run = self.run_host('#include "module.h"\nint host_calls_back(void) { return inner(); }\nint main(void) { return outer(); }\n')
         self.assertIn(run.returncode, (-signal.SIGILL, -signal.SIGTRAP))

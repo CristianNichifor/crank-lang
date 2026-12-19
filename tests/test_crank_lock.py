@@ -46,6 +46,105 @@ class LockCase(unittest.TestCase):
 
 
 class LockFileTests(LockCase):
+    def test_cross_volume_roots_keep_pins_without_absolute_paths(self):
+        from pathlib import PureWindowsPath
+        from unittest.mock import patch
+        project = PureWindowsPath("C:/project")
+        for root in ("D:/shared", "//server/share/shared"):
+            self.assertIsNone(lockfile.relative_root(PureWindowsPath(root), project))
+        with patch("os.path.relpath", side_effect=ValueError("different mounts")):
+            self.assertIsNone(lockfile.relative_root(self.top / "shared", self.app))
+        with patch.object(lockfile, "relative_root", return_value=None):
+            self.assertEqual(self.run_lock()[0], 0)
+            self.assertEqual(self.run_lock(check=True)[0], 0)
+        self.assertNotIn("path =", self.lock.read_text())
+        compile_path(self.app / "main.crk")
+        self.write("shared/text/wrap.crk", WRAP + "// changed\n")
+        self.assertEqual(self.fault().code, "E802")
+
+    def test_incomplete_root_scan_preserves_existing_pins(self):
+        import os
+        from unittest.mock import patch
+        self.assertEqual(self.run_lock()[0], 0)
+        original = self.lock.read_bytes()
+        denied = self.top / "shared/text"
+        scandir = os.scandir
+
+        def scan(folder):
+            if Path(folder) == denied:
+                raise PermissionError(f"cannot scan {denied}")
+            return scandir(folder)
+
+        with patch("os.scandir", side_effect=scan):
+            for check in (True, False):
+                with self.subTest(check=check):
+                    status, message = self.run_lock(check=check)
+                    self.assertEqual(status, 2)
+                    self.assertIn(str(denied), message)
+                    self.assertEqual(self.lock.read_bytes(), original)
+
+    def test_scan_prunes_project_and_hidden_directories_before_descent(self):
+        import os
+        from unittest.mock import patch
+        hidden = self.top / ".metadata"
+        hidden.mkdir()
+        scandir = os.scandir
+
+        def scan(folder):
+            self.assertNotIn(Path(folder), (hidden, self.app))
+            return scandir(folder)
+
+        with patch("os.scandir", side_effect=scan):
+            files = lockfile.root_files(self.top, self.app)
+        self.assertEqual(sorted(files), ["other/idle.crk", "shared/text/wrap.crk"])
+
+    def test_lock_does_not_consume_a_preexisting_temporary_file(self):
+        other = self.write("app/crank.lock.tmp", "unrelated")
+        self.assertEqual(self.run_lock()[0], 0)
+        self.assertEqual(other.read_text(), "unrelated")
+        self.assertEqual(self.run_lock(check=True)[0], 0)
+
+    def test_failed_replace_reports_error_and_cleans_up(self):
+        from unittest.mock import patch
+        self.assertEqual(self.run_lock()[0], 0)
+        original = self.lock.read_bytes()
+        before = set(self.app.iterdir())
+        self.write("shared/text/wrap.crk", WRAP + "// changed\n")
+        with patch("os.replace", side_effect=PermissionError("destination busy")):
+            status, message = self.run_lock()
+        self.assertEqual(status, 2)
+        self.assertIn("destination busy", message)
+        self.assertEqual(self.lock.read_bytes(), original)
+        self.assertEqual(set(self.app.iterdir()), before)
+
+    def test_lock_round_trips_del_in_source_names_and_origin_notes(self):
+        self.assertEqual(self.run_lock()[0], 0)
+        self.lock.write_bytes(self.lock.read_bytes().replace(
+            b'path = "../shared"', b'path = "../shared"\norigin = "release\\u007farchive"'))
+        filename = "notes\x7f.crk"
+        self.write(f"shared/{filename}", "")
+        self.assertEqual(self.run_lock(check=True)[0], 1)
+        self.assertEqual(self.run_lock()[0], 0)
+        self.assertNotIn(b"\x7f", self.lock.read_bytes())
+        shared = lockfile.read_lock(self.lock)["shared"]
+        self.assertIn(filename, shared["files"])
+        self.assertEqual(shared["origin"], "release\x7farchive")
+        self.assertEqual(self.run_lock(check=True)[0], 0)
+        compile_path(self.app / "main.crk")
+
+    def test_unencodable_root_hint_keeps_pins_without_a_path(self):
+        from unittest.mock import patch
+        self.assertEqual(self.run_lock()[0], 0)
+        # Simulate a filesystem path decoded with surrogateescape on POSIX.
+        with patch("os.path.relpath", return_value="../bad\udcff"):
+            self.assertEqual(self.run_lock(check=True)[0], 1)
+            self.assertEqual(self.run_lock()[0], 0)
+            self.assertEqual(self.run_lock(check=True)[0], 0)
+        self.assertIsNone(lockfile.read_lock(self.lock)["shared"]["path"])
+        compile_path(self.app / "main.crk")
+        self.write("shared/text/wrap.crk", WRAP + "// changed\n")
+        self.assertEqual(self.fault().code, "E802")
+
     def test_lock_is_sorted_and_stable(self):
         self.write("shared/a.crk", "pub fn a() {}\n")
         self.assertEqual(self.run_lock()[0], 0)

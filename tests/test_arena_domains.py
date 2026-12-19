@@ -1,7 +1,9 @@
 """Independent static lifetime and four-engine hosted arena checks."""
+import json
 from pathlib import Path
 import re
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -9,10 +11,32 @@ from unittest.mock import patch
 from tools.checks.conformance import checked
 from crank_lang.frontend.frontend import Fault
 from crank_lang.backends.c.backend import CBackend, build, native_call
+from crank_lang.backends.c.native_build import host_target
 from crank_lang.backends.direct_wasm import wasm_arena
 from crank_lang.backends.direct_wasm.direct_wasm import build as build_direct
 from crank_lang.interpreter.runtime import Interpreter
 import test_direct_wasm as scalar
+
+
+def native_probes(directory):
+    """Repeat the probe in one process so leaked arena state stays visible."""
+    if sys.platform != 'win32':
+        return [native_call(directory, 'probe', []) for _ in range(3)]
+    # Windows locks a mapped DLL until the process exits. Run all three
+    # calls in one child that exits before the temporary directory closes.
+    # Probes can print to stdout, so keep the return values separate.
+    results = Path(directory) / "probe-values.json"
+    result = subprocess.run(
+        [sys.executable, '-c', """
+import json, sys
+from pathlib import Path
+from crank_lang.backends.c.backend import native_call
+values = [native_call(sys.argv[1], 'probe', []) for _ in range(3)]
+Path(sys.argv[2]).write_text(json.dumps(values))
+""", directory, results], cwd=scalar.ROOT, capture_output=True, text=True, timeout=30)
+    if result.returncode:
+        raise AssertionError(f"Native probe exited with {result.returncode}: {result.stderr}")
+    return json.loads(results.read_text())
 
 
 class ArenaDomainTests(unittest.TestCase):
@@ -37,8 +61,7 @@ class ArenaDomainTests(unittest.TestCase):
             self.assertEqual(vm.live, 0)
         with tempfile.TemporaryDirectory() as directory:
             build(ir, directory, target='native', optimize=True)
-            for _ in range(3):
-                self.assertEqual(native_call(directory, 'probe', []), native or expected)
+            self.assertEqual(native_probes(directory), [expected if native is None else native] * 3)
         for engine in ('direct', 'clang'):
             with tempfile.TemporaryDirectory() as directory:
                 if engine == 'direct':
@@ -332,7 +355,7 @@ fn independent()->Error!Buffer(u8) { mut heap = system_allocator() return try bu
             with tempfile.TemporaryDirectory() as directory:
                 build(self.compile(hosted), directory, target='native', native_artifact='exe')
                 self.assertIn('uni_arenas[8];', (Path(directory) / 'module.c').read_text())
-                self.assertEqual(subprocess.run([Path(directory) / 'program']).returncode, 0)
+                self.assertEqual(subprocess.run([Path(directory) / host_target().program_name]).returncode, 0)
             ir = self.compile(fixed)
             for engine in ('direct', 'clang'):
                 with tempfile.TemporaryDirectory() as directory:

@@ -86,6 +86,22 @@ class SemanticSessionBenchmarkTests(unittest.TestCase):
             self.assertEqual(value, 3)
             self.assertEqual(output.getvalue(), trace)
 
+    def test_worker_peak_rss_normalizes_known_platform_units(self):
+        import resource
+        with patch.object(resource, 'getrusage') as getrusage:
+            for platform, raw, expected in [('linux', 4096, 4096), ('darwin', 4096, 4),
+                                            ('darwin', 4097, 5), ('darwin', 0, 0)]:
+                with self.subTest(platform=platform, raw=raw), patch.object(bench.sys, 'platform', platform):
+                    getrusage.return_value.ru_maxrss = raw
+                    self.assertEqual(bench._worker_peak_rss(bench.RSS_SCOPE),
+                                     {'value': expected, 'unit': 'KiB', 'scope': bench.RSS_SCOPE})
+                    getrusage.assert_called_with(resource.RUSAGE_SELF)
+            with patch.object(bench.sys, 'platform', 'unknown'), self.assertRaisesRegex(ValueError, 'unit'):
+                bench._worker_peak_rss(bench.RSS_SCOPE)
+            getrusage.return_value.ru_maxrss = -1
+            with patch.object(bench.sys, 'platform', 'darwin'), self.assertRaisesRegex(ValueError, 'Invalid'):
+                bench._worker_peak_rss(bench.RSS_SCOPE)
+
     def test_statistics_refuse_empty_evidence(self):
         self.assertEqual(bench.stats([4, 1, 3, 2]), {'median': 2.5, 'min': 1, 'max': 4})
         with self.assertRaises((ValueError, TypeError)):

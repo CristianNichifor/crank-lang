@@ -58,3 +58,28 @@ test "JSON binary64 rounding and signed zero" {
 fn main() -> json.Error!void {
     assert_equal(try json_number.read_i64("-1"), -1)
 }
+
+fn bad_f32(data: []u8, expected: json.Error) {
+    let unused = json_number.read_f32(data) catch |why| {
+        assert(why == expected)
+        return
+    }
+    assert(false)
+}
+
+test "JSON binary32 validates syntax before conversion and rounds once" {
+    // At 1 + 2^-24 the nearer even significand is 1. A tiny decimal
+    // increment disappears in binary64, but must change the binary32 result.
+    assert_equal(f32_to_bits(try json_number.read_f32("1.000000059604644775390625")), 0x3f800000)
+    assert_equal(f32_to_bits(try json_number.read_f32("1.00000005960464477539062501")), 0x3f800001)
+    assert_equal(f32_to_bits(try json_number.read_f32(" \t-0e+99999\n")), 0x80000000)
+    assert_equal(f32_to_bits(try json_number.read_f32("-1e-46")), 0x80000000)
+    assert_equal(f32_to_bits(try json_number.read_f32("1e-45")), 1)
+    assert_equal(f32_to_bits(try json_number.read_f32("3.4028235e38")), 0x7f7fffff)
+    bad_f32("-3.4028236e38", json.Error.OutOfRange)
+    for data in [9]str { "nan", "-inf", "+1", "01", ".5", "1.", "0e", "1e9999x", "\"2\"" } {
+        bad_f32(view(data), json.Error.InvalidSyntax)
+    }
+    bad_f32([1]u8 { 255 }, json.Error.InvalidUtf8)
+    assert_equal(live_allocations(), 0)
+}

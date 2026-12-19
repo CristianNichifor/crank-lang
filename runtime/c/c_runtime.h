@@ -331,6 +331,7 @@ static __attribute__((unused)) uni_u64 uni_find(const uni_u8 *data, uni_u64 leng
    worker start are pthreads, or on Windows a slim reader-writer lock, condition
    variables and CreateThread. */
 #ifdef _WIN32
+#include <stddef.h>
 /* Declared by hand so the runtime does not pull in windows.h. An SRWLOCK and a
    CONDITION_VARIABLE are one pointer each, all zero when fresh. */
 typedef struct { void *opaque; } uni_pool_lock_t;
@@ -863,9 +864,31 @@ __attribute__((import_module("env"), import_name("write_error")))
 extern int uni_host_write_error(const uni_u8 *, uni_u32);
 static __attribute__((unused)) int uni_error_output(const uni_u8 *data, uni_u32 count) { return uni_host_write_error(data,count); }
 #else
+#include <errno.h>
+#ifndef _WIN32
+#include <unistd.h>
+/* Keep interrupted reads off the inlined read-all path. */
+static __attribute__((unused,cold)) int uni_input_retry(uni_u8 *data, uni_u32 capacity) {
+    while (errno==EINTR) {
+        ssize_t n=read(STDIN_FILENO,data,capacity);
+        if (n>=0) return (int)n;
+    }
+    return -1;
+}
+#endif
+/* One read may return a short chunk while the writer is still open. Keep
+   read-all on this same path so no bytes are stranded in a stdio buffer. */
 static __attribute__((unused)) int uni_input(uni_u8 *data, uni_u32 capacity) {
-    size_t n=fread(data,1,capacity,stdin);
-    if (ferror(stdin)) return -1;
+    if (!capacity) return 0;
+    if (capacity>0x40000000u) capacity=0x40000000u;
+#ifdef _WIN32
+    int fd=_fileno(stdin), n;
+    if (fd<0) return -1;
+    do n=_read(fd,data,capacity); while (n<0 && errno==EINTR);
+#else
+    ssize_t n=read(STDIN_FILENO,data,capacity);
+    if (n<0) return uni_input_retry(data,capacity);
+#endif
     return (int)n;
 }
 static __attribute__((unused)) int uni_output(const uni_u8 *data, uni_u32 count) {

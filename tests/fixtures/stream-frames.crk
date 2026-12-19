@@ -1,0 +1,22 @@
+import "core:framing"
+import "core:host"
+import "core:option"
+
+fn echo(system: ref host.Host) -> framing.Error!void {
+    mut space = [259]u8 { repeat 91 }
+    let before = live_allocations()
+    while true {
+        let size = try framing.read(system.stdin, mut space[1..258])
+        match size {
+            option.Option.None { break }
+            option.Option.Some(n) { try framing.write(system.stdout, space[1..n + 1]) }
+        }
+        assert_equal(space[0], 91)
+        assert_equal(space[258], 91)
+        assert_equal(live_allocations(), before)
+    }
+}
+
+fn main(system: host.Host) {
+    echo(system) catch |why| { print(error_name(why)) }
+}

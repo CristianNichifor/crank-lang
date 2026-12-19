@@ -1,0 +1,197 @@
+"""Private host adapter for a Crank byte filter over two borrowed WASI 0.2 streams."""
+import argparse
+from dataclasses import dataclass
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+from time import monotonic_ns, sleep
+
+from tools.checks.wasm_input_component import MAX_CHUNK, encode_filter
+from tools.checks.wasm_output_component import encode_borrowed_writer
+
+
+# Only the CLI host obtains standard streams. The two transfer components
+# require the host to pass explicit resource borrows for each call.
+_STDIO = """(component
+  (import "wasi:io/streams@0.2.3" (instance $streams
+    (export "input-stream" (type (sub resource)))
+    (export "output-stream" (type (sub resource)))))
+  (alias export $streams "input-stream" (type $input))
+  (alias export $streams "output-stream" (type $output))
+  (import "wasi:cli/stdin@0.2.3" (instance $stdin
+    (export "input-stream" (type $stream (eq $input)))
+    (export "get-stdin" (func (result (own $stream))))))
+  (import "wasi:cli/stdout@0.2.3" (instance $stdout
+    (export "output-stream" (type $stream (eq $output)))
+    (export "get-stdout" (func (result (own $stream))))))
+  (alias export $stdin "get-stdin" (func $get-in))
+  (alias export $stdout "get-stdout" (func $get-out))
+  (core func $in (canon lower (func $get-in)))
+  (core func $out (canon lower (func $get-out)))
+  (func (export "input") (result (own $input)) (canon lift (core func $in)))
+  (func (export "output") (result (own $output)) (canon lift (core func $out))))"""
+
+
+def build_filter(source, *, backend='direct'):
+    """Compile and wrap a Crank export without exposing any host import to it."""
+    if backend not in ('direct', 'clang'):
+        raise ValueError('expected direct or clang')
+    compiler = Path(__file__).resolve().parents[2] / 'crank'
+    with tempfile.TemporaryDirectory() as folder:
+        command = [sys.executable, str(compiler), 'build', str(Path(source).resolve()), '--target', 'wasm',
+                   '--wasm-backend', backend, '--component', '-o', folder]
+        result = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
+        if result.returncode:
+            raise ValueError(result.stderr or result.stdout)
+        output = Path(folder)
+        entry = json.loads((output / 'module.json').read_text(encoding='utf-8')).get('transform', {})
+        if not (entry.get('c_export') and entry.get('params') == ['u8'] and entry.get('return') == 'u8'):
+            raise ValueError('expected export extern "C" fn transform(byte: u8) -> u8')
+        return encode_filter((output / 'module.wasm').read_bytes())
+
+
+@dataclass(frozen=True)
+class Progress:
+    consumed: int
+    accepted: int
+    status: str
+
+
+def _call(store, instance, name, *args):
+    function = instance.get_func(store, name)
+    result = function(store, *args)
+    function.post_return(store)
+    return result
+
+
+class HeldFilter:
+    """The host owns the store, stream handles, deadline and execution budget."""
+    def __init__(self, engine, linker, store, binary):
+        from wasmtime import component
+
+        self.store = store
+        self.reader = linker.instantiate(store, component.Component(engine, binary))
+        self.writer = linker.instantiate(store, component.Component(engine, encode_borrowed_writer(resume_flush=True)))
+
+    def steps(self, source, destination, limit, timeout_ms, *, frames=1):
+        """Yield cumulative progress on backpressure and once on termination.
+
+        Resume the same iterator to preserve the pending bytes and deadline.
+        No guest borrow survives a yield. Keep both host owners available
+        exclusively until the iterator terminates or the caller closes it.
+        """
+        if type(limit) is not int or not 1 <= limit <= MAX_CHUNK:
+            raise ValueError(f'limit must be 1..{MAX_CHUNK}')
+        if type(timeout_ms) is not int or not 1 <= timeout_ms <= 60_000:
+            raise ValueError('timeout must be 1..60000 ms')
+        if type(frames) is not int or frames < 1:
+            raise ValueError('frames must be a positive integer')
+        deadline = monotonic_ns() + timeout_ms * 1_000_000
+        consumed = accepted = 0
+        for _ in range(frames):
+            prefix = bytearray()
+            while True:
+                remaining = deadline - monotonic_ns()
+                if remaining <= 0:
+                    yield Progress(consumed, accepted, 'deadline')
+                    return
+                read = _call(self.store, self.reader, 'run', remaining, limit - len(prefix), source)
+                consumed += len(read.data)
+                if read.status == 'would-block':
+                    prefix.extend(read.data)
+                    yield Progress(consumed, accepted, 'would-block')
+                    continue
+                if read.status not in ('complete', 'closed'):
+                    yield Progress(consumed, accepted, read.status)
+                    return
+                eof = read.status == 'closed'
+                if prefix:
+                    prefix.extend(read.data)
+                    pending = bytes(prefix)
+                else:
+                    pending = read.data
+                break
+
+            if pending:
+                # A partially accepted frame must finish before another read.
+                # An empty suffix after backpressure checks only flush status.
+                offset = 0
+                while True:
+                    remaining = deadline - monotonic_ns()
+                    if remaining <= 0:
+                        yield Progress(consumed, accepted, 'deadline')
+                        return
+                    sent = _call(self.store, self.writer, 'run', remaining, pending[offset:], destination)
+                    offset += sent.accepted
+                    accepted += sent.accepted
+                    if sent.status == 'would-block':
+                        yield Progress(consumed, accepted, 'would-block')
+                        continue
+                    if sent.status != 'complete':
+                        yield Progress(consumed, accepted, sent.status)
+                        return
+                    break
+            if eof:
+                yield Progress(consumed, accepted, 'eof')
+                return
+        yield Progress(consumed, accepted, 'complete')
+
+    def transfer(self, source, destination, limit, timeout_ms, *, frames=1):
+        """Run synchronously, backing off when a ready stream cannot progress."""
+        for progress in self.steps(source, destination, limit, timeout_ms, frames=frames):
+            if progress.status != 'would-block':
+                return progress
+            sleep(0.001)
+
+
+def main():
+    import wasmtime
+    from wasmtime import component
+
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('source', type=Path)
+    parser.add_argument('--limit', type=int, required=True)
+    parser.add_argument('--frames', type=int, default=1, help='maximum number of frames to transfer')
+    parser.add_argument('--timeout-ms', type=int, default=5000)
+    parser.add_argument('--backend', choices=['direct', 'clang'], default='direct')
+    args = parser.parse_args()
+    if args.frames < 1:
+        parser.error('--frames must be a positive integer')
+    if not 1 <= args.limit <= MAX_CHUNK:
+        parser.error(f'--limit must be 1..{MAX_CHUNK}')
+    if not 1 <= args.timeout_ms <= 60_000:
+        parser.error('--timeout-ms must be 1..60000')
+    try:
+        binary = build_filter(args.source, backend=args.backend)
+    except (ValueError, subprocess.TimeoutExpired) as error:
+        parser.error(str(error))
+    options = wasmtime.Config()
+    options.consume_fuel = True
+    engine = wasmtime.Engine(options)
+    linker = component.Linker(engine)
+    linker.add_wasip2()
+    with wasmtime.Store(engine) as store:
+        store.set_fuel(20_000_000)
+        config = wasmtime.WasiConfig()
+        config.inherit_stdin()
+        config.inherit_stdout()
+        store.set_wasi(config)
+        adapter = HeldFilter(engine, linker, store, binary)
+        streams = linker.instantiate(store, component.Component(engine, wasmtime.wat2wasm(_STDIO)))
+        source = _call(store, streams, 'input')
+        try:
+            destination = _call(store, streams, 'output')
+            try:
+                progress = adapter.transfer(source, destination, args.limit, args.timeout_ms, frames=args.frames)
+            finally:
+                destination.drop(store)
+        finally:
+            source.drop(store)
+    print(json.dumps(vars(progress)), file=sys.stderr)
+    return 0 if progress.status in ('complete', 'eof') and progress.consumed == progress.accepted else 1
+
+
+if __name__ == '__main__':
+    sys.exit(main())

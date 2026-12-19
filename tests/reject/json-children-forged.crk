@@ -1,0 +1,7 @@
+// expect: E206
+import "core:json"
+
+fn main() {
+    let source: []u8 = "[1,]"
+    let forged = json.Children { raw: source }
+}

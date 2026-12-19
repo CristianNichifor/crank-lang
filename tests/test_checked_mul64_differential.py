@@ -47,8 +47,40 @@ CASES = [
 ]
 
 
+def _export_outcome(code, output, errors):
+    from crank_lang.tooling.run_tests import TRAP_REPORT
+    if code == 0:
+        return {'value': output.strip()}
+    # A loader failure, access violation or bare signal must never count
+    # as a successful overflow or bounds trap.
+    signals = (86, 0xC000001D, 0x80000003) if sys.platform == 'win32' else (-signal.SIGILL, -signal.SIGTRAP)
+    if code in signals and TRAP_REPORT.fullmatch(errors.rstrip('\r\n').split('\n')[-1]):
+        return {'trap': True}
+    return {'exit': code}
+
+
+def subprocess_outcomes(directory, cases, expected):
+    """Read each integer export in a fresh child and verify any trap report."""
+    from crank_lang.backends.c.backend import PYCTYPES
+    manifest = json.loads((directory / 'module.json').read_text())
+    outcomes = []
+    for (name, args), want in zip(cases, expected, strict=True):
+        spec = manifest[name]
+        signature = [PYCTYPES[t].__name__ for t in (spec['return'], *spec['params'])]
+        run = subprocess.run([sys.executable, '-I', '-S', ROOT / 'tests/support/native-integer-export.py',
+                              directory / 'module.so', spec['symbol'], json.dumps(signature), *map(str, args)],
+                             capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=30)
+        outcome = _export_outcome(run.returncode, run.stdout, run.stderr)
+        if outcome != want:
+            sys.stderr.write(run.stderr)
+        outcomes.append(outcome)
+    return outcomes
+
+
 def native_outcomes(directory, cases, expected):
-    """Call each export in a forked child, so a trap ends only that child."""
+    """Call each export in an isolated child, so a trap ends only that child."""
+    if sys.platform == 'win32':
+        return subprocess_outcomes(directory, cases, expected)
     from crank_lang.backends.c.backend import native_call
     from tools.checks.conformance import no_core_dump
     outcomes = []
@@ -90,6 +122,17 @@ def native_outcomes(directory, cases, expected):
                 sys.stderr.write(faults.read())
             outcomes.append(outcome)
     return outcomes
+
+
+class SubprocessOutcomeTests(unittest.TestCase):
+    def test_windows_faults_require_a_trap_report(self):
+        report = "source.crk:1:7: error[R004]: Index out of bounds\r\n"
+        with patch.object(sys, 'platform', 'win32'):
+            for code in (86, 0xC000001D, 0x80000003):
+                self.assertEqual(_export_outcome(code, '', report), {'trap': True})
+                self.assertEqual(_export_outcome(code, '', ''), {'exit': code})
+            for code in (1, 0xC0000005):
+                self.assertEqual(_export_outcome(code, '', report), {'exit': code})
 
 
 @unittest.skipUnless(hasattr(os, 'fork'), 'Native outcomes require os.fork')
@@ -159,6 +202,9 @@ class CheckedMul64DifferentialTests(unittest.TestCase):
             direct_build(checker, direct)
             clang_build(checker, clang, target='both', optimize=True, native_artifact='shared')
             cls.native = native_outcomes(clang, CASES, cls.interpreter)
+            if sys.platform != 'win32':
+                # Exercise the fork-free path against the same compiled exports.
+                cls.subprocess_native = subprocess_outcomes(clang, CASES, cls.interpreter)
             runs = [subprocess.run(
                 [NODE, '--input-type=module', '-e', RUNNER,
                  (ROOT / 'runtime/js/wasm-runtime.mjs').as_uri(), str(directory)],
@@ -168,6 +214,8 @@ class CheckedMul64DifferentialTests(unittest.TestCase):
 
     def test_backends_agree(self):
         expected = self.interpreter
+        if sys.platform != 'win32':
+            self.assertEqual(self.subprocess_native, expected)
         self.assertEqual({'trap', 'value'}, {next(iter(o)) for o in expected})
         for label, actual in (('native', self.native), ('clang-wasm', self.clang),
                               ('direct-wasm', self.direct)):

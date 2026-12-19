@@ -49,6 +49,23 @@ def _validate_literals(function):
         pending.extend(reversed(node.children))
 
 
+@dataclass(frozen=True)
+class BorrowedDispatch:
+    """Select a trait and plain record names for indirect borrowed calls."""
+    trait: str
+    records: tuple[str, ...]
+
+    def __post_init__(self):
+        if not isinstance(self.trait, str):
+            raise TypeError("expected a trait name")
+        if not self.trait:
+            raise ValueError("expected a trait name")
+        if not isinstance(self.records, tuple) or not all(isinstance(n, str) and n for n in self.records):
+            raise TypeError("expected a tuple of record names")
+        if not self.records or len(set(self.records)) != len(self.records):
+            raise ValueError("expected distinct concrete record names")
+
+
 @dataclass
 class ProgramIR:
     functions: dict = field(default_factory=dict)
@@ -668,15 +685,31 @@ def _readable_faults(checker):
         raise
 
 
-def lower(checker, *, stable_bindings=False, _function_reuse=None, _observe=None):
-    """_observe is called once the bodies are analysed, before drops are inserted: with the program, its
+def lower(checker, *, stable_bindings=False, borrowed_dispatch=None, _function_reuse=None, _observe=None):
+    """Lower a checked program for the interpreter and compiled backends.
+
+    borrowed_dispatch selects indirect calls for one trait on the named
+    records. The default keeps ordinary static calls. An invalid selection
+    raises ValueError after the normal program checks.
+
+    _observe is called once the bodies are analysed, before drops are inserted: with the program, its
     ArenaProvenance, or None without allocators, and its Brands."""
     from crank_lang.tooling.compiler_profile import phase
     if getattr(checker, "__dict__", {}).get(_OWNED_LOWERING_CONSUMED):
         raise RuntimeError("Checker was already consumed by owned lowering")
+    if borrowed_dispatch is not None:
+        if not isinstance(borrowed_dispatch, BorrowedDispatch):
+            raise TypeError("borrowed_dispatch must be a BorrowedDispatch selection")
+        if _function_reuse is not None:
+            raise ValueError("borrowed dispatch cannot rewrite cached function bodies")
     with phase("lower"), _readable_faults(checker):
-        return Lowerer(checker, stable_bindings=stable_bindings,
-                       _function_reuse=_function_reuse, _observe=_observe).lower()
+        lowerer = Lowerer(checker, stable_bindings=stable_bindings,
+                          _function_reuse=_function_reuse, _observe=_observe)
+        ir = lowerer.lower()
+        if borrowed_dispatch is not None:
+            from crank_lang.ir.borrowed_dispatch import apply_borrowed_dispatch
+            apply_borrowed_dispatch(lowerer, borrowed_dispatch)
+        return ir
 
 
 class LoweredNativeEvidence:
@@ -710,13 +743,13 @@ class LoweredNativeEvidence:
 _LOWERED_EVIDENCE_TOKEN = object()
 
 
-def lower_with_native_evidence(checker):
+def lower_with_native_evidence(checker, *, borrowed_dispatch=None):
     """Lower once and return the source scan's negative evidence, if any.
 
     The evidence is None when the source has native-only features; the IR then
     carries the positive token, which every consumer reports unchanged.
     """
-    ir = lower(checker)
+    ir = lower(checker, borrowed_dispatch=borrowed_dispatch)
     if ir.source_native_only_token is not None:
         return ir, None
     return ir, LoweredNativeEvidence(ir, _token=_LOWERED_EVIDENCE_TOKEN)

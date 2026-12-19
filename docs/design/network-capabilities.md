@@ -99,3 +99,69 @@ or ambient socket operation is part of the proposal.
 The numeric slice does not establish socket availability, concurrency,
 TLS, address-family portability or networking speed. Those remain exits
 of the corresponding later implementation and measurement slices.
+
+## Private loopback probe
+
+[The host probe](../../tools/checks/loopback_probe.py) exercises the private
+numeric policy on TCP and UDP sockets. It accepts only `127.0.0.1` and `::1` and uses
+three-second socket timeouts. Its tests grant the full set of possible
+loopback port assignments before requesting an ephemeral bind. They keep
+the assigned sockets open and grant outbound access to the chosen port.
+A separate peer grant controls TCP acceptance and each UDP receive.
+The probe discards denied datagrams and rejects payloads over 1,024 bytes.
+
+IPv6 listeners accept IPv6 only. The probe rejects mapped addresses and
+nonzero flow or scope fields. UDP destinations must match the socket family.
+Both UDP operations check the socket type before transferring bytes because
+a connected stream can ignore the destination passed to `sendto`.
+
+After the destination or accepted peer passes its checks, the TCP probe
+returns a scoped connection. Each read takes a caller-owned bytearray and
+each write takes immutable bytes. Both require 1 to 1,024 bytes. One socket
+call reports the actual count, including short transfers. A zero read means
+peer EOF. The caller handles any unsent suffix. Timeouts and other socket
+errors propagate to the caller. Explicit close consumes the connection.
+The enclosing scope closes any remaining connection even on failure.
+This models lifetime rules in a trusted Python harness. Checker enforcement
+and native and Wasm resource handling remain open.
+
+The probe also lends a cancellable reader or writer with an optional absolute
+monotonic deadline. A transfer holds the connection exclusively until it
+restores the socket timeout. Overlapping transfers and explicit close fail
+while it is busy. Scope exit waits for the bounded operation. Cancellation
+takes priority at readiness checkpoints. A completed send or receive always
+reports its byte count, even when cancellation races with a partial transfer.
+The probe never resends a suffix or runs writes in parallel.
+
+The TCP probe can consume one response from the offline resolver below.
+It checks every answer against the caller's outbound grants and the loopback
+restriction before opening a socket. It connects to the first numeric answer
+once, without a second lookup or fallback to another destination.
+
+Run the bounded fixtures with
+`python3 -m unittest discover -s tests -p 'test_loopback_*.py'`.
+The Python test harness owns the sockets and policies. There is no guest
+socket API, DNS lookup, new permission or production runtime import.
+
+## Private resolution probe
+
+[The offline resolver](../../tools/checks/resolver_probe.py) models a separate
+lookup grant for each exact host and service pair. The test harness injects
+the answer source. There is no system resolver, search suffix, service
+database or socket operation. For this probe, hosts use case-sensitive ASCII
+labels without a trailing dot, and services are numeric ports from 1 to 65535.
+These choices apply only to the experiment.
+
+The resolver checks the pair before invoking the provider and retains only
+the outbound part of the numeric policy. Restriction intersects both the
+query set and the outbound destinations. Every returned endpoint must pass
+the numeric connect check and have the requested port. A missing, malformed
+or denied endpoint, or an interrupted lookup, prevents a partial answer from
+escaping. The probe accepts at most 64 answers, counting duplicates, and
+rejects the entire response as soon as the provider yields a 65th answer.
+Success returns the ordered tuple of checked immutable endpoint
+bytes. A consumer uses those bytes directly. Each new lookup checks all
+answers again, including IPv4-mapped IPv6 destinations.
+
+Run the offline cases with
+`python3 -m unittest discover -s tests -p test_resolver_probe.py`.

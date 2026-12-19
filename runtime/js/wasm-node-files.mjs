@@ -60,7 +60,15 @@ const regular = found => found.isFile() ? 0 : found.isDirectory() ? DIRECTORY : 
 export function fileModifiedNs(handle, stat = fstatSync, platform = process.platform) {
   if (!Number.isInteger(handle) || handle < 0 || handle > 0x7fffffff) return {status: FAILED};
   try {
-    const info = stat(handle, {bigint: true});
+    let info;
+    for (;;) {
+      try {
+        info = stat(handle, {bigint: true});
+        break;
+      } catch (error) {
+        if (error?.code !== 'EINTR') throw error;
+      }
+    }
     const nanos = info.mtimeNs;
     if (!info.isFile() || typeof nanos !== 'bigint' || nanos < -(1n << 63n) || nanos >= 1n << 63n)
       return {status: UNAVAILABLE};
@@ -70,17 +78,36 @@ export function fileModifiedNs(handle, stat = fstatSync, platform = process.plat
       return {status: UNAVAILABLE};
     return {status: 0, nanos};
   } catch (error) {
-    if (['ENOSYS', 'ENOTSUP', 'EOPNOTSUPP'].includes(error.code)) return {status: UNAVAILABLE};
+    if (!error?.code) return {status: FAILED};
+    if (['ENOSYS', 'ENOTSUP', 'EOPNOTSUPP', 'EOVERFLOW'].includes(error.code)) return {status: UNAVAILABLE};
     return {status: failure(error) === -5 ? -5 : FAILED};
   }
+}
+
+// Private helper for the lock probe. Keep the same component walk as core.dir,
+// without exposing a read/write open to the guest or truncating on open.
+export function openUpdateCandidate(directory, rights, path, lock, append) {
+  if (rights !== 3) return -5;
+  if (!Number.isInteger(directory) || directory < 0 || directory > 0x7fffffff) return FAILED;
+  if (typeof lock !== 'function') return UNAVAILABLE;
+  if (!(path instanceof Uint8Array)) return INVALID_PATH;
+  const access = append ? O_WRONLY | O_APPEND : constants.O_RDWR;
+  return beneath(directory, path, (folder, name) =>
+    openName(folder, name, access | O_NONBLOCK | constants.O_NOCTTY));
 }
 
 export const nodeFiles = {
   // What a path of the host names, links followed.
   openPath(path, directory) {
     if (path.includes(0)) return INVALID_PATH;
+    let name = Buffer.from(path);
+    if (process.platform === 'win32') {
+      // Preserve an initial U+FEFF and reject malformed paths before opening.
+      try { name = new TextDecoder('utf-8', {fatal: true, ignoreBOM: true}).decode(name); }
+      catch { return INVALID_PATH; }
+    }
     let opened;
-    try { opened = openSync(Buffer.from(path), directory ? O_RDONLY | O_DIRECTORY : O_RDONLY); } catch (error) { return failure(error); }
+    try { opened = openSync(name, directory ? O_RDONLY | O_DIRECTORY : O_RDONLY); } catch (error) { return failure(error); }
     // open(2) takes a directory for reading.
     return checked(opened, found => !directory && found.isDirectory() ? DIRECTORY : 0);
   },

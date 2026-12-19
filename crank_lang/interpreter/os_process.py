@@ -1,9 +1,48 @@
-"""core:process for the interpreter: what runtime/c/c_process_runtime.h does, statuses included."""
+"""core:process for the interpreter, including Windows executable selection."""
 import os
 import subprocess
 import tempfile
 
 NOT_FOUND, PERMISSION_DENIED, FAILED = -4, -5, -1
+_WINDOWS = os.name == "nt"
+
+
+def _windows_file(path):
+    import stat
+    try:
+        return stat.S_ISREG(os.stat(path).st_mode)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+
+
+def _windows_executable(program, path):
+    """Select a concrete executable before CreateProcess searches any directories."""
+    import ntpath
+    # A batch file can invoke the command processor even with shell=False.
+    # Avoid PATHEXT and alternate streams. Leave arguments to the CRT encoder.
+    if '"' in program or ":" in ntpath.splitdrive(program)[1]:
+        raise ValueError("invalid executable path")
+    suffix = ntpath.splitext(program)[1]
+    if not suffix:
+        program += ".exe"
+    elif suffix.lower() != ".exe":
+        raise ValueError("expected an executable")
+    if ntpath.dirname(program):
+        candidates = (program,)
+    else:
+        import csv
+        # A quoted directory may itself contain a semicolon. Never turn
+        # part of it into an extra search directory.
+        try:
+            folders = next(csv.reader([path], delimiter=";", strict=True))
+        except csv.Error as error:
+            raise ValueError("invalid Windows PATH") from error
+        candidates = (ntpath.join(folder, program) for folder in folders if folder)
+    for candidate in candidates:
+        absolute = ntpath.abspath(candidate)
+        if _windows_file(absolute):
+            return absolute
+    raise FileNotFoundError(program)
 
 
 def run(words, handles):
@@ -17,13 +56,30 @@ def run(words, handles):
     if not argv[0]: return NOT_FOUND
     captured = []
     try:
-        with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
-            try: done = subprocess.run(argv, stdout=out, stderr=err, check=False)
+        # Match the native capture directory even when tempfile has cached
+        # an earlier choice or would silently fall back to another directory.
+        folder = os.environ.get("TMPDIR") or (None if _WINDOWS else "/tmp")
+        if _WINDOWS:
+            argv = [word.decode("utf-8") for word in argv]
+        with tempfile.TemporaryFile(dir=folder) as out, tempfile.TemporaryFile(dir=folder) as err:
+            try:
+                executable = _windows_executable(argv[0], os.environ.get("PATH", "")) if _WINDOWS else None
+                done = subprocess.run(argv, executable=executable, stdout=out, stderr=err,
+                                      close_fds=True, shell=False, check=False)
             except (FileNotFoundError, NotADirectoryError): return NOT_FOUND
             except PermissionError: return PERMISSION_DENIED
+            # A Windows DWORD exit code is not a POSIX signal. Never confuse
+            # its high bit with a negative host error or transfer stale handles.
+            if _WINDOWS and not 0 <= done.returncode <= 0x7fffffff: return FAILED
             for stream in (out, err):
                 stream.seek(0)
-                captured.append(os.dup(stream.fileno()))
+                # If all three standard streams were closed, the temporary
+                # files can occupy 0 and 1, leaving 2 as the next free slot.
+                if os.name == "posix" and stream.fileno() <= 2:
+                    import fcntl
+                    captured.append(fcntl.fcntl(stream.fileno(), fcntl.F_DUPFD_CLOEXEC, 3))
+                else:
+                    captured.append(os.dup(stream.fileno()))
         for at, handle in zip((0, 4), captured):
             for index, byte in enumerate(handle.to_bytes(4, "little", signed=True)):
                 handles[at + index] = byte

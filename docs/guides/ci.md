@@ -221,8 +221,18 @@ tests than they list as individual cases. Until the runner supplies evidence
 reconciling those totals, the verifier requires fresh tests even for successful
 jobs. A future step must run the collector in the
 actual jobs, verify its provenance against GitHub and compare shadow results
-against fresh execution before any job-skipping decision. The diagnostic has
-no API collector and requires no workflow permission changes.
+against fresh execution before any job-skipping decision. The offline comparison never
+contacts the API.
+
+For a separate read-only audit, authenticate `gh` with Actions read access
+and run `python3 scripts/ci_windows_audit.py RUN_ID`. The default repository
+is `CristianNichifor/crank-lang`. Use `--repo OWNER/REPO` to select another.
+The audit checks the five jobs and downloads matching archives to memory.
+It verifies their API digests before inspecting the reports, so a missing
+fingerprint and a JUnit count mismatch can appear together. The JSON always
+sets `reuse_authorized` to false. Even a clean audit cannot establish which
+job produced an archive or independently verify its claimed checkout.
+No workflow permission changes are required.
 
 ## Runner and tool contract
 
@@ -273,24 +283,27 @@ when it fails:
   (`python -m pytest -n auto -rfEs tests`); pytest and its plugins come from
   `scripts/ci_platform_requirements.txt`, hash-pinned.
 - `corpus (OS)`: `scripts/ci_platform_corpus.py` runs `crank test FILE` over
-  every `tests/pass` file that has tests, with `--backend all` and
-  `--backend direct-wasm` (Linux: 350 runs, about 4 minutes on 14 cores).
+  every `tests/pass` file that has tests. Windows runs each backend
+  separately and requires four results per file. macOS runs `--backend all`
+  and `--backend direct-wasm`.
 
 Both use bash on Windows too. macOS takes LLVM and lld from Homebrew, since
 Apple Clang has no wasm32 target or wasm-ld; Windows uses the LLVM the image
 ships in `C:\Program Files\LLVM\bin`, whose Clang targets MSVC. These jobs
 are not required checks.
 
-What cannot run there yet is skipped by name, with its reason, and counted at
-the end of the run: `PLATFORM_GAPS` in `tests/conftest.py` for the unit
-suite and `GAPS` in `scripts/ci_platform_corpus.py` for the corpus. Known
-gaps on Windows:
+Windows runs each native test in a fresh Python subprocess that loads
+the DLL. A timeout or trap ends only that child. Checked multiplication
+and index aliasing tests also isolate each call to a native export. They
+require a runtime trap report before accepting a Windows exception as an
+expected trap. The corpus requires native results alongside interpreter,
+Clang Wasm and Direct Wasm results.
+The unit suite records its remaining exclusions in `PLATFORM_GAPS` in
+`tests/conftest.py`. Known Windows gaps include the following.
 
-- `crank test --backend native` runs each test in a forked child
-  (`crank_lang/tooling/run_tests.py` `run_native`) and loads `module.so`
-  with `ctypes.CDLL(None)`: no fork on Windows. The corpus skips native there.
-- Five test files import the POSIX `resource` module, one forks
-  (`test_checked_mul64_differential.py`) and one test sets `preexec_fn`.
+- Five test files import the POSIX `resource` module and one test sets
+  `preexec_fn`. Tests specific to POSIX fork and signal handling still
+  require a host with `os.fork`.
 - The C runtime has no Windows forms of `core:process` (`posix_spawn`,
   `runtime/c/c_process_runtime.h`) or the stack watch (Linux only). The
   native task pool has a Win32 branch, and its executable build can now
@@ -299,9 +312,10 @@ gaps on Windows:
   (`-fPIC`, `-fPIE`, `-lm`, `ld.lld`) that Clang for
   `x86_64-pc-windows-msvc` rejects. `NativeTarget` in
   `crank_lang/backends/c/native_build.py` now picks the options per object
-  format, and on Windows a build links `program.exe` with lld-link. Still
-  missing there: C exports from `module.so` (no `dllexport`), native
-  LTO, and tests that run `output/program` by that name. The entries stay
+  format, and on Windows a build links `program.exe` with lld-link. The DLL
+  link explicitly exports entry points. Explicit thin and full LTO builds
+  use `lld-link` on Windows. The default LTO selection is unchanged.
+  Tests that run `output/program` by that name still need attention. The entries stay
   until a Windows run shows which pass.
 - More test helpers import the POSIX `resource` module.
 - Host differences: the temporary folder is an 8.3 short path (`RUNNER~1`)
@@ -321,14 +335,16 @@ Known gaps on macOS, grouped by cause (reasons marked "not yet traced" or
   (looks for `libc.so`), `ld.lld` LTO, `clang -shared -nostdlib` and
   Mach-O symbol names all differ, and `bindgen` knows integer sizes only for
   64-bit Linux.
-- Native executables differ between two builds, and native compile-job counts
-  differ by one (not yet traced).
+- Native binaries built in different folders can still differ. Staged links
+  now record published object paths in Mach-O debug maps, so a first build
+  and a rebuild in the same folder can use the same debug information.
 - Both Wasm backends use the Node host, whose descriptor-relative directory
   operations require Linux's `/proc/self/fd`. Direct file reads remain available
   on macOS. Opening or creating a file beneath a directory capability is
   unavailable because Node has no `openat`.
-- Linux-only host tools: peak RSS in KiB, `linux/perf_event.h`,
-  `os.sched_getaffinity`, `gcc` (Apple Clang on macOS), `go` and `zig`.
+- Some tests require Linux interfaces such as `linux/perf_event.h` and
+  `os.sched_getaffinity`. Others need GNU GCC (the macOS `gcc` command runs
+  Apple Clang), Go or Zig.
 
 Remove an entry in the same change that makes it pass.
 

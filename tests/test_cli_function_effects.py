@@ -79,6 +79,45 @@ fn main(host: Host) { work(ref host) catch |e| print(error_message(e)) }
             'h': 'the scope has the executor task.sequential()'})
         self.assertEqual({tasks[name]['runs'] for name in 'cdefgh'}, {'caller'})
 
+    def test_read_candidates_identify_scoped_peers_and_keep_caller_scheduling(self):
+        # The program opens real files when run. Effects must only inspect it.
+        source = (ROOT / 'tests/fixtures/task-file-read-branches.crk').read_text()
+        result = self.run_cli(source)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, self.run_cli(source).stdout)
+        tasks = json.loads(result.stdout)['tasks']
+        self.assertEqual(len(tasks), 4)
+        for index, entry in enumerate(tasks):
+            peer = tasks[index ^ 1]
+            self.assertEqual(entry['runs'], 'caller')
+            self.assertIn('because', entry)
+            self.assertNotIn('beside', entry)
+            self.assertNotIn('file_pair_excluded', entry)
+            candidate = entry['conditional']
+            self.assertEqual(candidate['kind'], 'guarded_file_read_pair')
+            self.assertEqual(candidate['companion'], peer['task'])
+            self.assertEqual(candidate['companion_line'], peer['line'])
+            self.assertEqual(candidate['fallback'], 'caller in spawn order')
+            self.assertIn('private experimental opt-in', candidate['condition'])
+            self.assertIn('distinct regular held files', candidate['condition'])
+
+    def test_file_pair_exclusions_name_the_missing_requirement(self):
+        source = (ROOT / 'tests/fixtures/task-file-read-branches.crk').read_text()
+        for changed, reason in (
+                (source.replace('task.parallel(host)', 'task.sequential()'), 'explicit task.parallel'),
+                (source.replace('let second =', 'print("between") let second ='), 'adjacent'),
+                (source.replace('if offset == 1', 'while offset == 1').split('} else {')[0]
+                 + '} } fn main() {}', 'control flow')):
+            with self.subTest(reason=reason):
+                result = self.run_cli(changed)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                entries = json.loads(result.stdout)['tasks']
+                self.assertTrue(entries)
+                for entry in entries:
+                    self.assertEqual(entry['runs'], 'caller')
+                    self.assertNotIn('conditional', entry)
+                    self.assertIn(reason, entry['file_pair_excluded'])
+
     def test_file_read_resources_are_reported_without_changing_execution(self):
         result = self.run_cli('''import "core:host" as core_host
 import "core:fs" as files
@@ -133,6 +172,11 @@ fn main() {}
             name: {'operation': operation, 'file_argument': 0, 'buffer_argument': 1}
             for name, operation in [('a', 'read'), ('b', 'read'), ('c', 'read_at'), ('h', 'read_at')]})
         self.assertEqual({entry['runs'] for entry in tasks.values()}, {'caller'})
+        self.assertIn('forwards', tasks['b']['file_pair_excluded'])
+        self.assertIn('offset', tasks['g']['file_pair_excluded'])
+        for name in 'defi':
+            self.assertNotIn('file_pair_excluded', tasks[name])
+        self.assertFalse(any('conditional' in entry for entry in tasks.values()))
         self.assertIn('files', report['functions']['work']['uses'])
         self.assertIn('output', report['functions']['work']['uses'])
 

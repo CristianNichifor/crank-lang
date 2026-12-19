@@ -24,6 +24,20 @@ SEEDS = range(8)
 STREAM_PROGRAM = Path(__file__).parent / 'fixtures' / 'host-stream-read.crk'
 
 
+class NativeStatusTests(unittest.TestCase):
+    def test_windows_traps_and_unrelated_exceptions(self):
+        report = b"note\r\nmain.crk:2:5: error[R004]: Index out of bounds\r\n"
+        with patch.object(sys, 'platform', 'win32'):
+            for code in (0xC000001D, 0x80000003):
+                self.assertEqual(fuzz.native_status(code, report, False), 'trap')
+                self.assertEqual(fuzz.native_status(code, b'', False), f'exit:{code}')
+                self.assertEqual(fuzz.native_status(code, report + b'other error\n', False), f'exit:{code}')
+                self.assertEqual(fuzz.native_status(code, b'', True), 'trap')
+            for code in (0, 1, 0xC0000005, 0xC0000135):
+                for release in (False, True):
+                    self.assertEqual(fuzz.native_status(code, report, release), f'exit:{code}')
+
+
 class GeneratorTests(unittest.TestCase):
     def test_generation_is_deterministic(self):
         for seed in SEEDS:
@@ -410,10 +424,11 @@ class SeedSetDifferentialTests(unittest.TestCase):
 
     def test_native_keeps_output_printed_before_a_trap(self):
         source = 'fn main() {\n    print(375)\n    let x: i32 = 2147483647\n    print(x + 1)\n}\n'
-        with tempfile.TemporaryDirectory() as temp:
-            results = fuzz.execute(source, temp)
-        self.assertIsNone(fuzz.divergence(results), results)
-        self.assertEqual(results['native'], {'status': 'trap', 'output': b'375\n'})
+        for release in (False, True):
+            with self.subTest(release=release), tempfile.TemporaryDirectory() as temp:
+                results = fuzz.execute(source, temp, release)
+                self.assertIsNone(fuzz.divergence(results), results)
+                self.assertEqual(results['native'], {'status': 'trap', 'output': b'375\n'})
 
 
 if __name__ == '__main__':

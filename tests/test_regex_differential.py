@@ -32,7 +32,8 @@ def cases():
               for chars in itertools.product(b'ab', repeat=length)]
     inputs.extend((b'a\n', b'\na', b'\n', b'\x00', b'\xff', b'\x00\xff',
                    b'$\\', b']--]', b'c9', b'?', b'@', b'\x7f', b'\x80', b'\xbf', b'\xc0'))
-    for raw in (b'a|b', b'^a|b$', b'^a$|^b$', b'a*|b+c?', b'a|b|ab', b'[|]|a', b'a\\|b|c'):
+    for raw in (b'a|b', b'^a|b$', b'^a$|^b$', b'a*|b+c?', b'a|b|ab',
+                b'a|a*b', b'b|a+b+', b'a?|^b*a$', b'ba*|a?b?|^a+b$', b'[|]|a', b'a\\|b|c'):
         yield raw, re.compile(raw.replace(b'$', b'\\Z')), inputs
     for body, start, end in patterns:
         raw = (b'^' if start else b'') + body + (b'$' if end else b'')
@@ -47,13 +48,13 @@ def literal(data):
     return f'[{len(data)}]u8 {{ ' + ', '.join(map(str, data)) + ' }'
 
 
-def leftmost_longest(oracle, data):
+def leftmost_longest(oracle, data, offset=0):
     # Force each candidate end with a lookahead on the original input. Slicing
     # would move strict anchors and Python's search prefers earlier branches.
     candidates = []
     for end in range(len(data) + 1):
         suffix = rb'(?=[\s\S]{%d}\Z)' % (len(data) - end)
-        hit = re.search(b'(?:' + oracle.pattern + b')' + suffix, data)
+        hit = re.compile(b'(?:' + oracle.pattern + b')' + suffix).search(data, offset)
         if hit:
             candidates.append((hit.start(), -hit.end()))
     if not candidates:
@@ -61,6 +62,41 @@ def leftmost_longest(oracle, data):
     start, negative_end = min(candidates)
     assert len(data) < 15
     return 16 * start - negative_end
+
+
+def next_offset(oracle, data, previous):
+    if previous == 255:
+        return 255
+    start, end = divmod(previous, 16)
+    offset = end + (start == end)
+    return 255 if offset > len(data) else leftmost_longest(oracle, data, offset)
+
+
+def split_fields(oracle, data, limit=None):
+    # Python sub prefers the first alternative. Use the same independently
+    # enumerated leftmost-longest spans as the search oracle instead.
+    if limit == 0:
+        return []
+    parts = []
+    previous = 0
+    hit = leftmost_longest(oracle, data)
+    while hit != 255 and (limit is None or len(parts) + 1 < limit):
+        start, end = divmod(hit, 16)
+        parts.append(data[previous:start])
+        previous = end
+        hit = next_offset(oracle, data, hit)
+    parts.append(data[previous:])
+    return parts
+
+
+def literal_cases():
+    # re.escape additionally quotes whitespace, #, & and ~. Crank accepts
+    # those bytes verbatim and rejects backslashes before them.
+    for start in range(0, 256, 16):
+        data = bytes(range(start, start + 16))
+        expected = b''.join(bytes([b]) if b in b' \t\n\r\v\f#&~' else re.escape(bytes([b]))
+                            for b in data)
+        yield data, expected
 
 
 def fixture():
@@ -71,7 +107,7 @@ def fixture():
     samples = ', '.join(literal(data.ljust(width, b'\0')) for data in inputs)
     lengths = ', '.join(str(len(data)) for data in inputs)
     lines = ['import "core:regex"', 'import "core:option"',
-             f'fn verify(pattern: ref regex.Pattern, expected: [{count}]u8, offsets: [{count}]u8) {{',
+             f'fn verify(pattern: ref regex.Pattern, expected: [{count}]u8, offsets: [{count}]u8, following: [{count}]u8) {{',
              f'    let samples = [{count}][{width}]u8 {{ {samples} }}',
              f'    let lengths = [{count}]usize {{ {lengths} }}',
              f'    for i in 0..{count} {{',
@@ -80,6 +116,13 @@ def fixture():
              '        match regex.find(ref pattern, input) {',
              '            option.Option.None { assert_equal(offsets[i], 255) }',
              '            option.Option.Some(hit) { assert_equal(hit.start * 16 + hit.end, offsets[i] as usize) }',
+             '        }',
+             '        mut position = regex.cursor()',
+             '        for expected_hit in [2]u8 { offsets[i], following[i] } {',
+             '            match regex.next_match(ref pattern, input, mut position) {',
+             '                option.Option.None { assert_equal(expected_hit, 255) }',
+             '                option.Option.Some(hit) { assert_equal(hit.start * 16 + hit.end, expected_hit as usize) }',
+             '            }',
              '        }',
              '        let search = regex.is_match(ref pattern, input)',
              '        let full = regex.full_match(ref pattern, input)',
@@ -93,8 +136,60 @@ def fixture():
         lines.append(f'test "pattern {index}: {raw.hex()}" {{')
         lines.append(f'    let pattern = try regex.compile({literal(raw)})')
         offsets = bytes(leftmost_longest(oracle, data) for data in inputs)
-        lines.append(f'    verify(ref pattern, {literal(expected)}, {literal(offsets)})')
-        lines.append('}')
+        following = bytes(next_offset(oracle, data, prev) for data, prev in zip(inputs, offsets))
+        lines.append(f'    verify(ref pattern, {literal(expected)}, {literal(offsets)}, {literal(following)})')
+        data, replacement = b'abab\xff\n', b'$1\x00'
+        fields = split_fields(oracle, data)
+        limit = 2 + index % 3
+        limited = split_fields(oracle, data, limit)
+        result = replacement.join(fields)
+        lengths = bytes(map(len, fields))
+        lines.extend([
+            f'    let expected = {literal(result)}',
+            '    mut out = [32]u8 { repeat 42 }',
+            f'    let count = try regex.replace_all(ref pattern, {literal(data)}, {literal(replacement)}, mut out)',
+            '    assert_equal(count, expected.len)',
+            '    for i in 0..count { assert_equal(out[i], expected[i]) }',
+            '    assert_equal(out[count], 42)',
+            f'    let lengths = {literal(lengths)}',
+            f'    let input = {literal(data)}',
+            '    let fields = regex.split(ref pattern, input)',
+            '    mut field_index: usize = 0',
+            '    mut offset: usize = 0',
+            '    for field in fields {',
+            '        assert_equal(field.len, lengths[field_index] as usize)',
+            '        assert(field == expected[offset..offset + field.len])',
+            f'        offset += field.len + {len(replacement)}',
+            '        field_index += 1',
+            '    }',
+            '    assert_equal(field_index, lengths.len)',
+            f'    let limited = regex.split_limit(ref pattern, input, {limit})',
+            f'    let sizes = {literal(bytes(map(len, limited)))}',
+            f'    let contents = {literal(b"".join(limited))}',
+            '    field_index = 0',
+            '    offset = 0',
+            '    for field in limited {',
+            '        assert_equal(field.len, sizes[field_index] as usize)',
+            '        assert(field == contents[offset..offset + field.len])',
+            '        offset += field.len',
+            '        field_index += 1',
+            '    }',
+            '    assert_equal(field_index, sizes.len)',
+            '}',
+        ])
+    for data, expected in literal_cases():
+        lines.extend([
+            f'test "literal bytes starting at {data[0]}" {{',
+            f'    let data = {literal(data)}',
+            f'    let expected = {literal(expected)}',
+            '    mut out = [32]u8 { repeat 0 }',
+            '    let count = try regex.escape_literal(data, mut out)',
+            '    assert_equal(count, expected.len)',
+            '    for i in 0..count { assert_equal(out[i], expected[i]) }',
+            '    let pattern = try regex.compile(out[0..count])',
+            '    assert(regex.full_match(ref pattern, data))',
+            '}',
+        ])
     return '\n'.join(lines) + '\n'
 
 
@@ -107,7 +202,7 @@ class RegexDifferentialTests(unittest.TestCase):
                                      '--backend', backend], cwd=ROOT, capture_output=True,
                                     text=True, timeout=120)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        count = len(list(cases()))
+        count = len(list(cases())) + len(list(literal_cases()))
         self.assertIn(f'{count}/{count} tests passed', result.stdout)
 
     @unittest.skipUnless(shutil.which('clang'), 'Clang required')
@@ -116,7 +211,7 @@ class RegexDifferentialTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / 'regex-differential.crk'
             path.write_text(fixture(), encoding='utf-8')
-            run_passing_tests(path, len(list(cases())))
+            run_passing_tests(path, len(list(cases())) + len(list(literal_cases())))
 
     def test_interpreter(self):
         self.run_backend('interpreter')

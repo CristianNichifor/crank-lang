@@ -40,7 +40,8 @@ def _name(word):
 
 
 class Header:
-    def __init__(self, tree, main_file):
+    def __init__(self, tree, main_file, *, macos=False):
+        self.macos = macos
         self.records, self.typedefs, self.enums, self.order = {}, {}, {}, []
         self.emitted, self.lines, self.skipped, self.pending = {}, [], [], []
         current = [None]
@@ -67,7 +68,9 @@ class Header:
             elif kind == "TypedefDecl" and name:
                 self.typedefs[name] = decl
             elif kind == "EnumDecl":
-                self.enums[name or decl["id"]] = decl
+                key = name or decl["id"]
+                if key not in self.enums or any(item["kind"] == "EnumConstantDecl" for item in decl.get("inner", [])):
+                    self.enums[key] = decl
             self.order.append(decl)
         # typedef struct { ... } Name; gives the unnamed record the typedef's name.
         # Every name the header declares, so that an added alias takes none of them.
@@ -116,6 +119,11 @@ class Header:
             if by_pointer: return "c.Char"
             raise Unmapped("plain char is neither i8 nor u8; only a pointer to it maps")
         normal = self.normal(text)
+        if self.macos:
+            # Darwin uses long long for int64_t. Its unsigned long is
+            # size_t, but Crank has no C spelling for signed long there.
+            if normal == "long": raise Unmapped("macOS long is distinct from int64_t")
+            if normal == "unsigned long": return "usize"
         if normal in SCALARS: return SCALARS[normal]
         if normal in LONG_LONG: return LONG_LONG[normal][0 if position in ("parameter", "result") and not by_pointer else 1]
         if words[0] in ("struct", "union"):
@@ -199,7 +207,25 @@ class Header:
     def enum_type(self, decl):
         fixed = decl.get("fixedUnderlyingType", {}).get("qualType")
         if fixed: return self.type(fixed, "field")
-        return "i32" if any(v < 0 for _, v in self.constants(decl)) else "u32"
+        entries = decl.get("inner", [])
+        if any(item.get("kind") == "PackedAttr" for item in entries):
+            raise Unmapped("a packed enum has no verified integer representation")
+        values = [value for _, value in self.constants(decl)]
+        if not values: raise Unmapped("an incomplete enum has no verified integer representation")
+        signed = any(value < 0 for value in values)
+        narrow = INTEGER_TYPES[fixed_width(32, signed)]
+        if all(narrow.low <= value <= narrow.high for value in values): return narrow.name
+        # Clang gives every enumerator of a wide enum its chosen underlying
+        # type. Check that the entire range fits that LP64 type before using
+        # it in a record, a prototype or even a filtered set of constants.
+        wide = INTEGER_TYPES[fixed_width(64, signed)]
+        if not all(wide.low <= value <= wide.high for value in values):
+            raise Unmapped("enum values cannot be represented together in 64 bits")
+        spelling = "long" if signed else "unsigned long"
+        if self.macos or any(item["type"]["qualType"] != spelling for item in entries
+                             if item.get("kind") == "EnumConstantDecl"):
+            raise Unmapped(f"cannot verify {spelling} as the enum's underlying type")
+        return wide.name
 
     def enum(self, name):
         if name not in self.enums: raise Unmapped(f"enum {name} is not declared")
@@ -210,10 +236,18 @@ class Header:
         value, found = -1, []
         for item in decl.get("inner", []):
             if item.get("kind") != "EnumConstantDecl": continue
-            given = next((i["value"] for i in item.get("inner", []) if "value" in i), None)
-            if given is None and item.get("inner"):
-                raise Unmapped(f"the value of enum constant {item['name']} is not in Clang's tree")
-            value = int(given) if given is not None else value + 1
+            # A wide enum can wrap the folded expression in an implicit
+            # conversion. Read only Clang's result, never an operand literal.
+            nodes = [node for node in item.get("inner", []) if not node["kind"].endswith("Attr")]
+            if nodes:
+                expr = nodes[0]
+                while expr["kind"] == "ImplicitCastExpr" and expr.get("castKind") == "IntegralCast":
+                    expr = expr["inner"][0]
+                if "value" not in expr:
+                    raise Unmapped(f"the value of enum constant {item['name']} is not in Clang's tree")
+                value = int(expr["value"])
+            else:
+                value += 1
             found.append((item["name"], value))
         return found
 
@@ -259,6 +293,7 @@ class Header:
                     else: self.type(name, "field")
                     self.lines += self.pending
                 elif kind == "EnumDecl":
+                    if self.enums[name or decl["id"]] is not decl: continue
                     label = name or self.anonymous.get(decl["id"]) or ""
                     constants = [(n, v) for n, v in self.constants(decl) if wanted.search(n) or (label and wanted.search(label))]
                     crank = self.enum_type(decl)
@@ -318,14 +353,44 @@ def included(header, clang, flags):
     return sorted({Path(p).resolve() for p in paths} - {Path(header).resolve()})
 
 
-def generate(header, pattern=".", clang="clang", flags=(), base="."):
+def _target(clang, flags, experimental_macos):
+    """Check the target of the actual AST invocation, including --target and -m flags."""
+    done = subprocess.run([clang, *flags, "-print-target-triple"], capture_output=True, text=True)
+    if done.returncode:
+        raise Unmapped(f"clang cannot determine the target: {done.stderr.strip()}")
+    triple = done.stdout.strip()
+    macos = bool(re.match(r"(x86_64|arm64|aarch64)-apple-(darwin|macosx)", triple))
+    if not (experimental_macos and macos) and not re.match(r"(x86_64|aarch64)-[^-]+-linux", triple):
+        raise Unmapped(f"target {triple} is not a supported 64-bit Linux target")
+
+    # A triple alone does not establish LP64 (e.g. Linux x32). Ask
+    # Clang to verify the C spellings too, without needing a target SDK.
+    wide = "long long" if macos else "long"
+    probe = f"""
+typedef char check_widths[__CHAR_BIT__ == 8 && sizeof(short) == 2 && sizeof(int) == 4 &&
+    sizeof(long) == 8 && sizeof(long long) == 8 && sizeof(void *) == 8 &&
+    sizeof(float) == 4 && sizeof(double) == 8 && sizeof(_Bool) == 1 ? 1 : -1];
+struct bindgen_layout {{ char first; long long second; }};
+typedef char check_layout[__builtin_offsetof(struct bindgen_layout, second) == 8 ? 1 : -1];
+typedef char check_size[__builtin_types_compatible_p(__SIZE_TYPE__, unsigned long) ? 1 : -1];
+typedef char check_signed[__builtin_types_compatible_p(__INT64_TYPE__, {wide}) ? 1 : -1];
+typedef char check_unsigned[__builtin_types_compatible_p(__UINT64_TYPE__, unsigned {wide}) ? 1 : -1];
+enum bindgen_positive {{ bindgen_zero }};
+typedef char check_enum[__builtin_types_compatible_p(enum bindgen_positive, unsigned int) ? 1 : -1];
+"""
+    done = subprocess.run([clang, *flags, "-fsyntax-only", "-x", "c", "-"], input=probe,
+                          capture_output=True, text=True)
+    if done.returncode:
+        raise Unmapped(f"cannot verify the LP64 ABI for {triple}: {done.stderr.strip()}")
+    return triple, macos
+
+
+def generate(header, pattern=".", clang="clang", flags=(), base=".", *, experimental_macos=False):
     """The text of the binding file and the list of what was left out; base is the folder the file goes to."""
     header = Path(header)
     version = subprocess.run([clang, "--version"], capture_output=True, text=True).stdout.splitlines()
-    triple = subprocess.run([clang, "-print-target-triple"], capture_output=True, text=True).stdout.strip()
-    if not re.match(r"(x86_64|aarch64)-.*linux", triple):
-        raise Unmapped(f"target {triple} is not a 64-bit Linux target; the integer sizes are known only there")
-    bindings = Header(clang_tree(header, clang, list(flags)), str(header))
+    triple, macos = _target(clang, flags, experimental_macos)
+    bindings = Header(clang_tree(header, clang, list(flags)), str(header), macos=macos)
     lines = bindings.generate(pattern)
     macros, unbound = constants(header, pattern, clang, list(flags),
                                 {line.split()[1].rstrip(":") for line in lines if line.startswith(("const ", "type "))})

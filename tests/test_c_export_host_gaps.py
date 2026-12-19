@@ -139,7 +139,22 @@ class HostGapTests(unittest.TestCase):
             self.built(name, SHARED.replace('NAME', name))
             self.assertEqual(self.run_tool('clang', '-w', '-fPIC', '-c', f'{name}/module.c', '-o', f'{name}.o').returncode, 0)
             self.assertEqual(self.run_tool('ar', 'rcs', f'{name}/lib{name}.a', f'{name}.o').returncode, 0)
-            symbols = [line.split()[-2:] for line in self.run_tool('nm', '-g', '--defined-only', f'{name}.o').stdout.splitlines()]
+            darwin = sys.platform == 'darwin'
+            # BSD nm labels weak Mach-O data as D in its ordinary output.
+            # Request the section and linkage so weak definitions stay distinct.
+            flags = ('-U', '-m') if darwin else ('--defined-only',)
+            listed = self.run_tool('nm', '-g', *flags, f'{name}.o')
+            self.assertEqual(listed.returncode, 0, listed.stderr)
+            symbols = []
+            for line in listed.stdout.splitlines():
+                fields = line.split()
+                kind, symbol = fields[-2:]
+                if darwin:
+                    self.assertIn('external', fields)
+                    self.assertTrue(symbol.startswith('_'), line)
+                    kind = 'W' if 'weak' in fields else 'external'
+                    symbol = symbol[1:]
+                symbols.append((kind, symbol))
             self.assertEqual({symbol for kind, symbol in symbols if kind not in 'VW'}, {name, f'{name}_Bad_message', f'{name}_on_trap'})
             self.assertEqual({symbol for kind, symbol in symbols if kind in 'VW' and not symbol.startswith('uni_')}, set())
         for kind in ('module.so', 'module.c', 'lib%s.a'):

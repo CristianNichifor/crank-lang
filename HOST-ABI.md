@@ -91,8 +91,14 @@ The `file_*` imports exist only in modules that call `core.fs`, each only when
 the program reaches the function that uses it. The handle is the one a
 `core.host.FileAccess` token carries (SPEC.md, "File handles"): `core.fs.read` is one
 `file_read` of at most 2^30 bytes, `write` one `file_write` of all its bytes and
-`close` one `file_close`. Native builds use POSIX file descriptors for the same
-handles.
+`close` one `file_close`. Native builds use POSIX or Windows CRT file descriptors.
+The Windows native, interpreter and Node adapters require UTF-8 for
+`path_open`. They preserve a leading U+FEFF and reject malformed sequences
+with `InvalidPath`. The native adapter uses
+[MultiByteToWideChar](https://learn.microsoft.com/en-us/windows/win32/api/stringapiset/nf-stringapiset-multibytetowidechar)
+with strict UTF-8 validation and the
+[wide CRT open](https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/sopen-s-wsopen-s?view=msvc-170)
+so the current Windows code page cannot change which file opens.
 
 For `read_at`, POSIX uses `pread`. On Windows the interpreter and native
 runtime use [ReOpenFile](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-reopenfile)
@@ -322,20 +328,35 @@ the module does, and a host may ignore them.
   `file:line:col` of the function's declaration in UTF-8. Functions the
   compiler adds have no entry.
 
-- `crank.lines`, with `--line-table` only: a vector of file names, then a vector of
+- `crank.lines`, with `--line-table` or `--dwarf`: a vector of file names, then a vector of
   `(offset step, file, line)`, all unsigned LEB128. An entry is the first
   instruction of a statement; its offset in the module is the sum of the steps
   up to it, `file` is one more than the index of its file, and `line` its
   line. The start of every function body is an entry with file 0, which has no
   line. The line of an offset is that of the last entry at or before it.
 
+For a debugger, build with
+`./crank build main.crk --target wasm --wasm-backend direct --dwarf -o out`.
+This implies `--line-table` and adds DWARF 4 line and function information
+and locations for scalar locals with a verified slot and live range.
+For a scalar declared inside a first-level `if` or `else` arm, the location
+starts after the initializer writes its slot and ends at the arm boundary.
+Reused slots, aliases, frame storage and deeper scopes may be omitted.
+Source paths and names are visible in the output. Use
+`llvm-dwarfdump --verify out/module.wasm` to validate the sections.
+The option supports hosted debug core modules, including WASI, and rejects
+components, release builds and `--no-trap`. A build receipt records
+`wasm.dwarf` only when requested.
+
 `instantiate` reads `crank.places` when the engine's stack runs out: R011 gets
 the place of the innermost function on the engine's stack trace that has one.
 It reads `crank.lines`, where the module has it, for a trap that has no report, such as a memory fault:
 the engine names the offset of each frame (`wasm-function[n]:0x...`), and the
 `message` becomes `file:line: ` and the engine's own message, with the line of
-the innermost frame that has one. Such a trap still has no `trapReport` and no
-code.
+the innermost frame that has one. If no frame has a statement line,
+the host falls back to the innermost available function declaration in
+`crank.places`, prefixing the message with `file:line:col: `. Such a trap
+still has no `trapReport` and no code.
 
 Release, freestanding and `--no-trap` modules have none of the sections and no
 source name. Clang Wasm modules have none.
@@ -408,6 +429,12 @@ are imported only by a module with file calls:
 | `file_size`, `file_truncate` | the size field of `fd_filestat_get`, `fd_filestat_set_size` |
 | `file_kind` | filetype field of `fd_filestat_get` (4 regular, 0 unknown) |
 | `dir_list` | `fd_readdir` from the start into 4096 bytes, then 16 times as many while they fill; again from the start on `noent`, at most 16 times |
+
+If `path_unlink_file` returns `perm`, the guest calls `path_filestat_get`
+on the final name relative to the same parent without following links.
+A directory yields `IsDirectory`. A failed lookup or any other type keeps
+`PermissionDenied`. For `path_remove_directory` and `path_rename`, `exist`
+means `NotEmpty`, as on POSIX hosts.
 
 The guest refuses `..` and links itself, and a path that no given directory holds. `path_open` gets one name
 and no `symlink_follow`, and what it opened must have the device and inode of the

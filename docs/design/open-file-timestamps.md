@@ -16,7 +16,13 @@ covers September 1677 to April 2262. Out-of-range timestamps are unavailable.
 A pre-epoch value such as `-1` is legitimate. Keep status distinct from the
 value in the host ABI, with 0 for success, -1 for query failure, -2 for
 unavailable or out-of-range values and -5 for permission denial. Write the
-output only on success. A public API might return a `time.Duration` and
+output only on success. If a provider reports overflow while obtaining
+the metadata itself, the adapter also returns unavailable. This covers
+POSIX and Node `EOVERFLOW`, Windows `ERROR_ARITHMETIC_OVERFLOW` and
+[WASI preview 1 overflow](https://raw.githubusercontent.com/WebAssembly/wasi-libc/main/libc-bottom-half/headers/public/wasi/wasip1.h).
+An invalid descriptor still reports query failure.
+
+A public API might return a `time.Duration` and
 reuse `fs.Error` variants, as with the other metadata queries.
 
 This scope covers modification time. Access time can be changed by reading and
@@ -38,12 +44,25 @@ time records changes to metadata and needs its own meaning.
   The difference is exactly 2³² seconds. The adapter reports unavailable for
   Windows values in [2³¹, 2³²) seconds, including genuine dates in that range,
   because it cannot distinguish them from wrapped negative seconds.
-- Native Windows currently queries size using `_fstat64`, which does not
-  preserve fractional seconds for modification time. The private C conversion
-  helper checks unsigned FILETIME ticks against both signed nanosecond limits
-  before scaling. The remaining work is to test
-  `GetFileTime` on the held OS handle, error mapping and invalid CRT descriptors on an actual Windows runner
-  before completing that adapter.
+- The Microsoft CRT probe uses `_get_osfhandle` with a temporary thread-local
+  invalid-parameter handler for closed descriptors. On disk handles it reads
+  both attributes and the last-write FILETIME using `GetFileInformationByHandle`.
+  It rejects directories and devices and checks both signed nanosecond limits
+  before scaling. The test compares read-only and write-only queries to the
+  filesystem's actual timestamp, allowing metadata denial for a write-only
+  handle. This path still needs verification on a Windows machine.
+
+## Descriptor lifetime
+
+The interpreter and Node probe validate the descriptor as a nonnegative
+signed 32-bit integer before asking the host. An interrupted metadata call
+retries on the same descriptor, just as in the POSIX adapter. The caller
+must keep the descriptor open throughout the query, including retries.
+
+A descriptor number can refer to a different object after close or
+duplication into that slot. Each query obtains fresh metadata. The tests
+replace a live slot with a duplicate, then check the timestamp and cursor
+of the surviving description independently of its original descriptor.
 
 ## WASI preview 1 representation gap
 

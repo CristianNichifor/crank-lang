@@ -92,6 +92,32 @@ fn main() {{}}
                 preview = report(ir, experimental_file_pairs=True)
                 self.assertEqual(['conditional' in entry for entry in preview], [False, False, True, True])
 
+    def test_range_requires_checked_index_step_and_no_latches_or_waits(self):
+        nested = """for pos in 0..offset {
+            try task_scope other = task.scope(task.parallel(host), task.Policy.join_all) {
+                let first = try spawn other, fs.read(mut left, mut a)
+                let second = try spawn other, fs.read_at(mut right, mut b, pos)
+            }
+        }"""
+        def eligible(ir):
+            return ['conditional' in entry for entry in report(ir, experimental_file_pairs=True)]
+
+        ir, scope = self.program(FIRST + '\n' + SECOND, before=nested)
+        self.assertEqual(eligible(ir), [True] * 4)
+        loop = scope.attrs['body'][-1]
+        step = loop.attrs['body'][-1]
+        for boundary in (scope, loop, step):
+            boundary.attrs['task_wait'] = ['outer']
+            self.assertEqual(eligible(ir), [False, False, True, True])
+            del boundary.attrs['task_wait']
+        step.children[0].attrs['binding'] = -1
+        self.assertEqual(eligible(ir), [False, False, True, True])
+        ir, _ = self.program(FIRST + '\n' + SECOND, before='for row in 0..2 { ' + nested + ' }')
+        self.assertEqual(eligible(ir), [True] * 4)
+        latched = nested.replace('try task_scope', 'if pos == 0 { continue } try task_scope')
+        ir, _ = self.program(FIRST + '\n' + SECOND, before=latched)
+        self.assertEqual(eligible(ir), [False, False, True, True])
+
     def test_conditional_report_requires_native_eligibility(self):
         for body in (FIRST.replace('fs.read', 'relay') + '\n' + SECOND,
                      FIRST + '\nprint("inline")\n' + SECOND,
@@ -197,6 +223,12 @@ fn main() {{}}
         _, arguments = ir.call_parts(second_call)
         second_call.attrs['task_holds'] = [arg.children[0].attrs['binding'] for arg in arguments[:2]]
         self.assertIsNone(file_read_pair(scope, ir))
+        before = ir.dump()
+        for entry in report(ir, explain_file_pairs=True):
+            self.assertEqual(entry['runs'], 'caller')
+            self.assertIn('complete loans', entry['file_pair_excluded'])
+            self.assertNotIn('conditional', entry)
+        self.assertEqual(ir.dump(), before)
         second_call.attrs['task_holds'] = held
         del ir.binding_info[second.attrs['binding']]['origins']
         self.assertIsNone(file_read_pair(scope, ir))

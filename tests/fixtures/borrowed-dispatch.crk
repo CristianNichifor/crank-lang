@@ -1,0 +1,51 @@
+import "core:io"
+import "core:host" as core_host
+trait Track {
+    fn add(self: mut Self, delta: i32) -> i32
+    fn read(self: ref Self) -> i32
+    fn reset(self: mut Self)
+}
+type Counter { value: i32 }
+type Ledger { samples: [2]i32, hits: u32 }
+impl Track for Counter {
+    fn add(self: mut Self, delta: i32) -> i32 {
+        self.value += delta
+        return self.value
+    }
+    fn read(self: ref Self) -> i32 { return self.value }
+    fn reset(self: mut Self) { self.value = 0 }
+}
+impl Track for Ledger {
+    fn add(self: mut Self, delta: i32) -> i32 {
+        self.samples[1] += delta * 2
+        self.hits += 1
+        return self.samples[1]
+    }
+    fn read(self: ref Self) -> i32 { return self.samples[0] + self.samples[1] }
+    fn reset(self: mut Self) { self = Ledger { samples: [2]i32 { 0, 0 }, hits: 0 } }
+}
+
+fn main(host: core_host.Host) {
+    mut data = [1]u8 { 0 }
+    let n = io.read(host.stdin, mut data) catch 0
+    if n == 0 { return }
+    mut x = Counter { value: 3 }
+    mut y = Ledger { samples: [2]i32 { 7, 9 }, hits: 0 }
+    for i in 0..4 {
+        if i % 2 == (data[0] as usize) % 2 { print(Track.add(mut x, i as i32)) }
+        else { print(Track.add(mut y, i as i32)) }
+    }
+    print(Track.read(ref x), Track.read(ref y), y.hits)
+    Track.reset(mut x)
+    Track.reset(mut y)
+    print(x.value, y.samples[0], y.samples[1], y.hits)
+    print(live_allocations())
+}
+
+test "direct and borrowed dispatch share typed receivers" {
+    mut y = Ledger { samples: [2]i32 { 1, 2 }, hits: 0 }
+    assert_equal(Track.add(mut y, 4), 10)
+    assert_equal(Track.read(ref y), 11)
+    Track.reset(mut y)
+    assert_equal(Track.read(ref y), 0)
+}

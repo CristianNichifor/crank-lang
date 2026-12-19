@@ -172,3 +172,263 @@ test "invalid IPv6 and ambiguous endpoints" {
     }
     assert(false)
 }
+
+fn check_spelling(input: []u8, expected: []u8) -> net_address.Error!void {
+    let endpoint = try net_address.parse_ipv6_endpoint(input)
+    mut buf = [49]u8 { repeat 33 }
+    let count = try net_address.write_ipv6_endpoint(endpoint, mut buf[1..expected.len + 1])
+    assert_equal(count, expected.len)
+    assert_equal(buf[0], 33)
+    assert_equal(buf[count + 1], 33)
+    assert(buf[1..count + 1] == expected)
+    let back = try net_address.parse_ipv6_endpoint(buf[1..count + 1])
+    assert_equal(back.address.octets, endpoint.address.octets)
+    assert_equal(back.port, endpoint.port)
+    let saved = buf
+    let unused = net_address.write_ipv6_endpoint(endpoint, mut buf[0..count - 1]) catch |why| {
+        assert(why == net_address.Error.NoRoom)
+        assert_equal(buf, saved)
+        return
+    }
+    assert(false)
+}
+
+test "canonical IPv6 endpoint output and transactional writes" {
+    try check_spelling("[::]:0", "[::]:0")
+    try check_spelling("[0:0:0:0:0:0:0:1]:80", "[::1]:80")
+    try check_spelling("[2001:0DB8:0:0:1:0:0:1]:443", "[2001:db8::1:0:0:1]:443")
+    try check_spelling("[1:0:0:2:0:0:0:0]:5", "[1:0:0:2::]:5")
+    try check_spelling("[1::2:3:4:5:6:7]:1", "[1:0:2:3:4:5:6:7]:1")
+    try check_spelling("[::FFFF:C000:201]:65535", "[::ffff:192.0.2.1]:65535")
+    try check_spelling("[2001:db8::192.0.2.1]:1", "[2001:db8::c000:201]:1")
+    let longest = view("[ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff]:65535")
+    try check_spelling(longest, longest)
+    assert_equal(live_allocations(), 0)
+}
+
+test "decimal IPv4 endpoint output and transactional writes" {
+    mut buf = [21]u8 { repeat 33 }
+    let short = try net_address.parse_ipv4_endpoint("0.0.0.0:0")
+    let n = try net_address.write_ipv4_endpoint(short, mut buf)
+    assert(buf[0..n] == view("0.0.0.0:0"))
+    assert_equal(buf[n], 33)
+    let longest = view("255.255.255.255:65535")
+    let endpoint = try net_address.parse_ipv4_endpoint(longest)
+    assert_equal(try net_address.write_ipv4_endpoint(endpoint, mut buf), 21)
+    assert(view(buf) == longest)
+    let unused = net_address.write_ipv4_endpoint(short, mut buf[0..8]) catch |why| {
+        assert(why == net_address.Error.NoRoom)
+        assert(view(buf) == longest)
+        assert_equal(live_allocations(), 0)
+        return
+    }
+    assert(false)
+}
+
+fn check_endpoint(input: []u8, expected: []u8, wire: []u8) -> net_address.Error!void {
+    let endpoint = try net_address.parse_endpoint(input)
+    mut buf = [48]u8 { repeat 42 }
+    let count = try net_address.write_endpoint(endpoint, mut buf)
+    assert_equal(count, expected.len)
+    assert(buf[0..count] == expected)
+    assert_equal(buf[count], 42)
+    let suffix = buf[wire.len + 1]
+    let encoded = try net_address.encode_endpoint(endpoint, mut buf[1..48])
+    assert_equal(encoded, wire.len)
+    assert(buf[1..encoded + 1] == wire)
+    assert_equal(buf[encoded + 1], suffix)
+    let back = try net_address.decode_endpoint(buf[1..encoded + 1])
+    assert(endpoint == back)
+    let before = buf
+    let size = net_address.write_endpoint(endpoint, mut buf[0..count - 1]) catch 0
+    assert_equal(size, 0)
+    assert_equal(before, buf)
+    let unused = net_address.encode_endpoint(endpoint, mut buf[0..wire.len - 1]) catch |why| {
+        assert(why == net_address.Error.NoRoom)
+        assert_equal(before, buf)
+        return
+    }
+    assert(false)
+}
+
+test "numeric endpoints retain family across text and wire conversions" {
+    try check_endpoint("192.0.2.1:443", "192.0.2.1:443", [6]u8 { 192, 0, 2, 1, 1, 187 })
+    try check_endpoint("[::FFFF:C000:201]:443", "[::ffff:192.0.2.1]:443",
+        [18]u8 { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 255, 192, 0, 2, 1, 1, 187 })
+    let v4 = try net_address.parse_endpoint("192.0.2.1:443")
+    let mapped = try net_address.parse_endpoint("[::ffff:192.0.2.1]:443")
+    assert(v4 != mapped)
+    assert(mapped == try net_address.parse_endpoint("[::FFFF:C000:201]:443"))
+    assert(v4 != try net_address.parse_endpoint("192.0.2.1:444"))
+    assert(mapped != try net_address.parse_endpoint("[::ffff:192.0.2.2]:443"))
+    match v4 {
+        net_address.Endpoint.IPv4(value) { assert_equal(value.port, 443) }
+        net_address.Endpoint.IPv6(_) { assert(false) }
+    }
+    assert_equal(live_allocations(), 0)
+}
+
+fn reject_any_endpoint(input: []u8, expected: net_address.Error) {
+    let unused = net_address.parse_endpoint(input) catch |why| {
+        assert(why == expected)
+        return
+    }
+    assert(false)
+}
+
+fn reject_any_wire(input: []u8) {
+    let unused = net_address.decode_endpoint(input) catch |why| {
+        assert(why == net_address.Error.InvalidEncoding)
+        return
+    }
+    assert(false)
+}
+
+test "numeric endpoint refusals preserve the selected family's error" {
+    reject_any_endpoint("", net_address.Error.InvalidEndpoint)
+    reject_any_endpoint("localhost:80", net_address.Error.InvalidAddress)
+    reject_any_endpoint("::1:80", net_address.Error.InvalidAddress)
+    reject_any_endpoint("127.0.0.1:00", net_address.Error.InvalidPort)
+    reject_any_endpoint("[::1:80", net_address.Error.InvalidEndpoint)
+    reject_any_endpoint("[127.0.0.1]:80", net_address.Error.InvalidAddress)
+    reject_any_endpoint("[fe80::1%1]:80", net_address.Error.InvalidAddress)
+    reject_any_endpoint("[::1]:65536", net_address.Error.InvalidPort)
+    let wire = [19]u8 { repeat 0 }
+    for n in 0..20 {
+        if n != 6 and n != 18 { reject_any_wire(wire[0..n]) }
+    }
+}
+
+fn check_bare(input: []u8, expected: []u8, port: u16, endpoint: []u8) -> net_address.Error!void {
+    let address = try net_address.parse_address(input)
+    assert(address == try net_address.parse_address(expected))
+    assert(net_address.with_port(address, port) == try net_address.parse_endpoint(endpoint))
+    mut buf = [41]u8 { repeat 33 }
+    let count = try net_address.write_address(address, mut buf[1..expected.len + 1])
+    assert_equal(count, expected.len)
+    assert(buf[1..count + 1] == expected)
+    assert_equal(buf[0], 33)
+    assert_equal(buf[count + 1], 33)
+    let before = buf
+    let unused = net_address.write_address(address, mut buf[0..count - 1]) catch |why| {
+        assert(why == net_address.Error.NoRoom)
+        assert_equal(before, buf)
+        return
+    }
+    assert(false)
+}
+
+test "bare address formatting and separately supplied port" {
+    try check_bare("255.255.255.255", "255.255.255.255", 65535, "255.255.255.255:65535")
+    try check_bare("0.0.0.0", "0.0.0.0", 0, "0.0.0.0:0")
+    try check_bare("::", "::", 0, "[::]:0")
+    try check_bare("::FFFF:C000:201", "::ffff:192.0.2.1", 443, "[::ffff:192.0.2.1]:443")
+    try check_bare("2001:0DB8:0:0:1:0:0:1", "2001:db8::1:0:0:1", 80, "[2001:db8::1:0:0:1]:80")
+    let longest = view("ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff")
+    try check_bare(longest, longest, 1, "[ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff]:1")
+    let mapped = try net_address.parse_address("::ffff:192.0.2.1")
+    assert(mapped != try net_address.parse_address("192.0.2.1"))
+    assert_equal(live_allocations(), 0)
+}
+
+fn reject_bare(input: []u8) {
+    let unused = net_address.parse_address(input) catch |why| {
+        assert(why == net_address.Error.InvalidAddress)
+        return
+    }
+    assert(false)
+}
+
+test "bare address parsing rejects endpoints, zones and names" {
+    for input in [8]str { "", "127.0.0.1:80", "[::1]", "[::1]:80", "fe80::1%1", "localhost",
+        "01.2.3.4", "ffff:ffff:ffff:ffff:ffff:ffff:255.255.255.2555" } {
+        reject_bare(view(input))
+    }
+}
+
+fn check_prefix(input: []u8, network: []u8, member: []u8, outside: []u8) -> net_address.Error!void {
+    let range = try net_address.parse_prefix(input)
+    assert(range.network == try net_address.parse_address(network))
+    let address = try net_address.parse_address(member)
+    assert(net_address.contains(range, address))
+    assert(range == try net_address.prefix(address, range.length))
+    assert(!net_address.contains(range, try net_address.parse_address(outside)))
+}
+
+test "network prefixes normalize host bits and preserve the address family" {
+    try check_prefix("192.0.2.129/25", "192.0.2.128", "192.0.2.255", "192.0.2.127")
+    try check_prefix("192.0.2.1/32", "192.0.2.1", "192.0.2.1", "192.0.2.0")
+    try check_prefix("192.0.2.1/0", "0.0.0.0", "255.255.255.255", "::ffff:192.0.2.1")
+    try check_prefix("2001:db8::1/0", "::", "ffff::1", "0.0.0.0")
+    try check_prefix("2001:db8:0:0:ffff::/65", "2001:db8:0:0:8000::", "2001:db8:0:0:8000::1", "2001:db8::1")
+    try check_prefix("::1/128", "::1", "::1", "::")
+    try check_prefix("::ffff:192.0.2.77/120", "::ffff:192.0.2.0", "::ffff:192.0.2.1", "192.0.2.1")
+    assert_equal(live_allocations(), 0)
+}
+
+fn reject_prefix(input: []u8) {
+    let unused = net_address.parse_prefix(input) catch |why| {
+        assert(why == net_address.Error.InvalidPrefix)
+        return
+    }
+    assert(false)
+}
+
+test "invalid network prefixes" {
+    for input in [16]str { "", "/", "/0", "127.0.0.1", "192.0.2.1/", "192.0.2.1/33", "192.0.2.1/24/0",
+        "192.0.2.1/01", "192.0.2.1/255.255.255.0", "::1/-1", "::1/+1", "::1/129", "::1/64 ",
+        "[::1]/128", "fe80::1%1/64", "localhost/0" } {
+        reject_prefix(view(input))
+    }
+    let network = try net_address.parse_address("192.0.2.1")
+    assert(!net_address.contains(net_address.Prefix { network, length: 24 }, network))
+    assert(!net_address.contains(net_address.Prefix { network, length: 255 }, network))
+}
+
+fn check_prefix_text(input: []u8, expected: []u8) -> net_address.Error!void {
+    let range = try net_address.parse_prefix(input)
+    mut buf = [45]u8 { repeat 33 }
+    let count = try net_address.write_prefix(range, mut buf[1..expected.len + 1])
+    assert_equal(count, expected.len)
+    assert(buf[1..count + 1] == expected)
+    assert_equal(buf[0], 33)
+    assert_equal(buf[count + 1], 33)
+    assert(range == try net_address.parse_prefix(buf[1..count + 1]))
+    let saved = buf
+    let unused = net_address.write_prefix(range, mut buf[0..count - 1]) catch |why| {
+        assert(why == net_address.Error.NoRoom)
+        assert_equal(saved, buf)
+        return
+    }
+    assert(false)
+}
+
+test "canonical CIDR text with exact and short output buffers" {
+    try check_prefix_text("192.0.2.129/25", "192.0.2.128/25")
+    try check_prefix_text("255.255.255.255/32", "255.255.255.255/32")
+    try check_prefix_text("2001:DB8::1/0", "::/0")
+    try check_prefix_text("2001:0DB8:0:0:0001:0:0:FFFF/120", "2001:db8::1:0:0:ff00/120")
+    try check_prefix_text("::FFFF:C000:201/120", "::ffff:192.0.2.0/120")
+    let longest = view("ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff/128")
+    try check_prefix_text(longest, longest)
+    assert_equal(live_allocations(), 0)
+}
+
+fn reject_prefix_text(range: net_address.Prefix) {
+    mut buf = [43]u8 { repeat 33 }
+    let unused = net_address.write_prefix(range, mut buf) catch |why| {
+        assert(why == net_address.Error.InvalidPrefix)
+        assert_equal(buf, [43]u8 { repeat 33 })
+        return
+    }
+    assert(false)
+}
+
+test "malformed prefixes cannot acquire valid network spellings" {
+    let v4 = try net_address.parse_address("192.0.2.1")
+    let v6 = try net_address.parse_address("::1")
+    reject_prefix_text(net_address.Prefix { network: v4, length: 24 })
+    reject_prefix_text(net_address.Prefix { network: v4, length: 33 })
+    reject_prefix_text(net_address.Prefix { network: v6, length: 0 })
+    reject_prefix_text(net_address.Prefix { network: v6, length: 129 })
+}

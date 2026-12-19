@@ -1,0 +1,13 @@
+// expect: E713
+import "core:json"
+
+fn escape() -> json.Error!json.Child {
+    let source = [3]u8 { '[', '1', ']' }
+    let entries = try json.children(view(source))
+    for entry in entries { return entry }
+    fail json.Error.InvalidSyntax
+}
+
+fn main() {
+    let found = escape() catch |why| { return }
+}

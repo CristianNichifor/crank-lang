@@ -15,7 +15,9 @@ class SessionNativeBuildTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             script = Path(directory) / "client.py"
             script.write_text("from pathlib import Path\n"
-                              "root = Path(__file__).parent\n" + textwrap.dedent(body))
+                              "from crank_lang.backends.c.native_build import COFF, host_target\n"
+                              "program = host_target().program_name\n"
+                              "root = Path(__file__).resolve().parent\n" + textwrap.dedent(body))
             result = subprocess.run(
                 [sys.executable, "-I", "-S", str(ROOT / "crank_lang/incremental/semantic_session.py"), str(script)],
                 capture_output=True, text=True, timeout=180)
@@ -61,7 +63,7 @@ class SessionNativeBuildTests(unittest.TestCase):
             assert cold.eligible_bodies_emitted > 0
             assert cold.native_objects_reused == 0
             compare(cold)
-            assert subprocess.run([cached_out / 'program']).returncode == 41
+            assert subprocess.run([cached_out / program]).returncode == 41
 
             # The returned manifest is caller-owned; changing it cannot alter a
             # subsequent artifact, emission cache entry, or build result.
@@ -70,7 +72,7 @@ class SessionNativeBuildTests(unittest.TestCase):
             assert unchanged.body_hits > 0
             assert unchanged.native_objects_reused > 0
             compare(unchanged)
-            assert subprocess.run([cached_out / 'program']).returncode == 41
+            assert subprocess.run([cached_out / program]).returncode == 41
 
             source.write_text(original.replace('return x+1', 'return x+2'))
             edited = session.build(source, cached_out, native_artifact='exe')
@@ -78,7 +80,7 @@ class SessionNativeBuildTests(unittest.TestCase):
             assert edited.eligible_bodies_emitted > 0
             assert edited.native_objects_reused > 0
             compare(edited)
-            assert subprocess.run([cached_out / 'program']).returncode == 42
+            assert subprocess.run([cached_out / program]).returncode == 42
             session.close()
         ''')
 
@@ -98,8 +100,10 @@ class SessionNativeBuildTests(unittest.TestCase):
                 found = json.loads((output / 'build.json').read_text())
                 assert found['inputs']['main.crk'] == digest_file(source), found['inputs']
                 assert 'runtime:c_runtime.h' in found['inputs'], found['inputs']
-                for name in ('program', 'module.c', 'module.ir.json'):
+                for name in (program, 'module.c', 'module.ir.json'):
                     assert found['outputs'][name] == digest_file(output / name), name
+                if host_target() == COFF:
+                    assert found["outputs"]["program.pdb"] == digest_file(output / "program.pdb")
                 assert str(root) not in (output / 'build.json').read_text()
                 assert str(root) not in (output / 'module.ir.json').read_text()
                 return found
@@ -110,7 +114,7 @@ class SessionNativeBuildTests(unittest.TestCase):
             session.build(source, output, native_artifact='exe')
             assert not (output / 'build.json').exists()  # a debug build asks for none
             assert first['inputs']['main.crk'] != second['inputs']['main.crk']
-            assert first['outputs']['program'] != second['outputs']['program']
+            assert first['outputs'][program] != second['outputs'][program]
             assert first['compile'] == second['compile']
         ''')
 
@@ -166,7 +170,7 @@ class SessionNativeBuildTests(unittest.TestCase):
                     assert ((cached_out / name).read_bytes()
                             == (fresh_out / name).read_bytes()), (text, step, name)
                 assert units(fresh_out) and units(fresh_out) <= units(cached_out), (text, step)
-                ran = [subprocess.run([output / 'program'], capture_output=True, check=True).stdout
+                ran = [subprocess.run([output / program], capture_output=True, check=True).stdout
                        for output in (cached_out, fresh_out)]
                 assert ran[0] == ran[1] and ran[0].split()[0] == str(40 + step).encode(), ran
                 backend = CBackend(checked())
@@ -198,17 +202,22 @@ class SessionNativeBuildTests(unittest.TestCase):
                               'fn main()->i32 { return answer() }')
             session = CEmissionSession()
             exe = session.build(source, root / 'exe', native_artifact='exe')
-            assert (root / 'exe' / 'program').is_file()
+            assert (root / 'exe' / program).is_file()
             assert not (root / 'exe' / 'module.so').exists()
             shared = session.build(source, root / 'shared', native_artifact='shared')
             assert (root / 'shared' / 'module.so').is_file()
-            assert not (root / 'shared' / 'program').exists()
+            assert not (root / 'shared' / program).exists()
             both = session.build(source, root / 'both', native_artifact='both')
-            assert (root / 'both' / 'program').is_file()
+            assert (root / 'both' / program).is_file()
             assert (root / 'both' / 'module.so').is_file()
             for result, output in ((exe, root / 'exe'), (shared, root / 'shared'),
                                    (both, root / 'both')):
                 assert result.manifest == json.loads((output / 'module.json').read_text())
+                if host_target() == COFF:
+                    for image in (output / program, output / 'module.so'):
+                        pdb = image.with_suffix('.pdb')
+                        assert (pdb in result.artifacts) == image.exists()
+                        assert pdb.is_file() == image.exists()
 
             for options in ({}, {'native_artifact': None},
                             {'native_artifact': 'invalid'},
@@ -231,7 +240,7 @@ class SessionNativeBuildTests(unittest.TestCase):
             objects = [{p.name for p in (root / name / '.native-cache').glob('*.o')}
                        for name in ('portable', 'tuned')]
             assert all(objects) and not set.intersection(*objects), objects
-            assert (root / 'tuned' / 'program').is_file()
+            assert (root / 'tuned' / program).is_file()
             session.close()
         ''')
 
@@ -348,7 +357,7 @@ class SessionNativeBuildTests(unittest.TestCase):
             real_run = backend.compiler_process.run
             def fail_program_link(command, *args, **kwargs):
                 if '-o' in command and any(
-                        Path(arg).name == 'program' for arg in command):
+                        Path(arg).name == program for arg in command):
                     raise RuntimeError('link failed')
                 return real_run(command, *args, **kwargs)
             with patch.object(backend.compiler_process, 'run', side_effect=fail_program_link):

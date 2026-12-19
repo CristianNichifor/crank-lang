@@ -47,25 +47,11 @@ PLATFORM_GAPS = {
         "tests/test_must_consume.py": "imports the POSIX resource module to limit the child",
         "tests/test_native_provider_runtime.py": "imports the POSIX resource module to turn off core dumps",
         "tests/test_native_provider_integration.py": "imports the POSIX resource module to turn off core dumps",
-        "tests/test_checked_mul64_differential.py": "calls each native export in an os.fork child",
-        # the native build: 132 entries, 538 failing tests
-        "tests/test_allocators.py": WINDOWS_NATIVE,
-        "tests/test_arena_byte_builder.py": WINDOWS_NATIVE,
-        "tests/test_arena_domains.py": WINDOWS_NATIVE,
-        "tests/test_backend_cleanup.py::CleanupSchedulerTests::test_a_pending_buffer_is_released_before_defers_on_four_backends":
-            WINDOWS_NATIVE,
-        "tests/test_backend_cleanup.py::CleanupSchedulerTests::test_each_try_lowering_ends_pending_arguments_first_on_four_backends":
-            WINDOWS_NATIVE,
-        "tests/test_backend_cleanup.py::CleanupSchedulerTests::test_mixed_pending_arguments_end_in_one_reverse_order_on_four_backends":
-            WINDOWS_NATIVE,
-        "tests/test_backend_cleanup.py::CleanupSchedulerTests::test_pending_arguments_end_before_defers_on_four_backends":
-            WINDOWS_NATIVE,
-        "tests/test_backend_cleanup.py::ExitKindOrderTests::test_exit_kinds_agree_on_four_backends": WINDOWS_NATIVE,
+        # Remaining native build gaps
         "tests/test_backend_feature_walk.py::ReachedRuntimeTests::test_dropped_functions_change_no_result":
             WINDOWS_NATIVE,
         "tests/test_borrowed_access.py::BorrowedAccessTests::test_visitor_parser_fails_cleanly_after_committing_a_row":
             WINDOWS_NATIVE,
-        "tests/test_borrowed_results.py": WINDOWS_NATIVE,
         "tests/test_bounded_counters.py": WINDOWS_NATIVE,
         "tests/test_bounded_sums.py": WINDOWS_NATIVE,
         "tests/test_bounds_report.py": WINDOWS_NATIVE + "; also backslash paths",
@@ -98,24 +84,16 @@ PLATFORM_GAPS = {
         "tests/test_constants_aliases.py::ConstantAliasTests::test_fixtures_agree_on_four_backends": WINDOWS_NATIVE,
         "tests/test_debug_lines.py": WINDOWS_NATIVE,
         "tests/test_demo.py": WINDOWS_NATIVE,
-        "tests/test_direct_element_alias.py": WINDOWS_NATIVE,
-        "tests/test_direct_slab_places.py": WINDOWS_NATIVE,
-        "tests/test_direct_try_push_contract.py": WINDOWS_NATIVE,
-        "tests/test_drop_matrix.py": WINDOWS_NATIVE,
         "tests/test_extern_pointer_address.py": WINDOWS_NATIVE,
-        "tests/test_field_bounds_facts.py": WINDOWS_NATIVE,
-        "tests/test_fixed_region.py": WINDOWS_NATIVE,
         "tests/test_float_print_cost.py": WINDOWS_NATIVE,
         "tests/test_format_float.py::FormatFloat32Tests::test_native_and_direct_wasm_print_shortest_f32":
             WINDOWS_NATIVE,
-        "tests/test_fuzz_differential.py": WINDOWS_NATIVE,
         "tests/test_gcc_emitted_c.py": WINDOWS_NATIVE,
         "tests/test_generic_data.py::GenericDataTests::test_examples_have_exact_output_including_plain_type_names":
             WINDOWS_NATIVE,
         "tests/test_generic_data.py::GenericDataTests::test_module_identity_and_diamond_reuse": WINDOWS_NATIVE,
         "tests/test_generic_inference.py::GenericInferenceTests::test_four_backends_agree_with_the_explicit_form":
             WINDOWS_NATIVE,
-        "tests/test_index_subtract.py": WINDOWS_NATIVE,
         "tests/test_int_convert.py": WINDOWS_NATIVE,
         "tests/test_interop_gaps.py": WINDOWS_NATIVE,
         "tests/test_io_context.py": WINDOWS_NATIVE,
@@ -129,61 +107,42 @@ PLATFORM_GAPS = {
         "tests/test_map.py": WINDOWS_NATIVE,
         "tests/test_match_patterns.py::MatchPatternTests::test_fixtures_agree_on_four_backends": WINDOWS_NATIVE,
         "tests/test_msvc_emitted_c.py": WINDOWS_NATIVE,
-        "tests/test_native_artifacts.py": WINDOWS_NATIVE,
         "tests/test_native_c_interop.py": WINDOWS_NATIVE,
-        "tests/test_native_descending_indexes.py": WINDOWS_NATIVE,
-        "tests/test_native_incremental.py": WINDOWS_NATIVE,
-        "tests/test_native_index_proof_aliasing.py": WINDOWS_NATIVE,
-        "tests/test_native_lto.py": WINDOWS_NATIVE + "; also not yet traced",
-        "tests/test_native_parallel.py::RealCompilerTests::test_parallel_objects_match_sequential_objects":
-            WINDOWS_NATIVE,
-        "tests/test_nested_arena_domains.py": WINDOWS_NATIVE,
-        "tests/test_no_hidden_heap.py::NoHiddenHeap::test_a_program_on_the_system_heap_needs_no_arena_runtime":
-            WINDOWS_NATIVE,
+        "tests/test_native_incremental.py::NativeIncrementalTests::test_a_compiler_that_does_not_end_is_stopped_and_its_work_named":
+            "uses a shell compiler wrapper and /proc to check child lifetime",
+        "tests/test_native_incremental.py::NativeIncrementalTests::test_an_interrupted_build_ends_its_compilers":
+            "uses a shell compiler wrapper, SIGINT and /proc",
+        "tests/test_native_lto.py::NativeLTOTests::test_lld_symlink_preserves_invocation_flavor_and_hashes_resolved_binary":
+            "exercises the ELF ld.lld symlink and absolute -fuse-ld path",
+        "tests/test_native_lto.py::NativeLTOTests::test_thin_lto_objects_preserve_sanitized_owner_cleanup":
+            "links a sanitized ELF executable with libm",
+        "tests/test_native_lto.py::DefaultReleaseLTOTests::test_auto_release_links_thin_with_the_persistent_cache":
+            "automatic ThinLTO selection is ELF-only, Windows uses explicit thin or full",
         "tests/test_os_host.py": WINDOWS_NATIVE + "; also not yet traced",
-        "tests/test_owned_elements.py": WINDOWS_NATIVE,
         "tests/test_owned_list.py::OwnedListTests::test_owned_packet_wire_and_exit_status": WINDOWS_NATIVE,
         "tests/test_owning_buffer_construction.py": WINDOWS_NATIVE,
-        "tests/test_owning_key_policies.py": WINDOWS_NATIVE,
-        "tests/test_owning_slices.py": WINDOWS_NATIVE,
         "tests/test_provider_profile_integration.py": WINDOWS_NATIVE,
         "tests/test_ptr_allocation_model.py": WINDOWS_NATIVE,
-        "tests/test_range_loop_ends.py": WINDOWS_NATIVE,
-        "tests/test_readonly_owners.py": WINDOWS_NATIVE,
-        "tests/test_ref_plain_aggregates.py": WINDOWS_NATIVE,
-        "tests/test_ref_return_views.py": WINDOWS_NATIVE,
-        "tests/test_repeated_index.py": WINDOWS_NATIVE,
         "tests/test_reproducible_builds.py": WINDOWS_NATIVE,
         "tests/test_resident_parser_contract.py": WINDOWS_NATIVE,
         "tests/test_resource_profiles.py": WINDOWS_NATIVE,
         "tests/test_scalability_benchmark.py": WINDOWS_NATIVE,
         "tests/test_scalar_host_arguments.py": WINDOWS_NATIVE,
         "tests/test_selfhost_parser.py": WINDOWS_NATIVE,
-        "tests/test_session_native_build.py": WINDOWS_NATIVE,
         "tests/test_set.py": WINDOWS_NATIVE,
-        "tests/test_slab_ids.py": WINDOWS_NATIVE,
         "tests/test_slice_chunks.py": WINDOWS_NATIVE,
         "tests/test_small_integers.py": WINDOWS_NATIVE,
-        "tests/test_sqrt_domain_check.py": WINDOWS_NATIVE,
         "tests/test_syntax_control.py::LevelReportTests::test_both_versions_print_the_same_report": WINDOWS_NATIVE,
         "tests/test_syntax_literals.py": WINDOWS_NATIVE,
-        "tests/test_target_files.py::CommandTests::test_builds_for_both_targets_in_one_folder": WINDOWS_NATIVE,
-        "tests/test_target_files.py::CommandTests::test_four_backends": WINDOWS_NATIVE,
         "tests/test_task_scope.py": WINDOWS_NATIVE + "; also not yet traced",
         "tests/test_test_runner.py": WINDOWS_NATIVE + "; also not yet traced, CRLF output",
         "tests/test_text_intern.py": WINDOWS_NATIVE,
         "tests/test_threaded_hosts.py": WINDOWS_NATIVE,
         "tests/test_time_types.py": WINDOWS_NATIVE,
-        "tests/test_traits.py::CrossModuleTraitTests::test_cross_module_fixture_agrees_on_four_backends":
-            WINDOWS_NATIVE,
-        "tests/test_traits.py::DefaultAssociatedSupertraitTests::test_fixtures_agree_on_four_backends": WINDOWS_NATIVE,
         "tests/test_try_status_abi.py": WINDOWS_NATIVE,
         "tests/test_typed_errors.py": WINDOWS_NATIVE,
         "tests/test_uni_profile.py": WINDOWS_NATIVE + "; also backslash paths",
         "tests/test_variant_fields.py::VariantFieldTests::test_fixture_agrees_on_four_backends": WINDOWS_NATIVE,
-        "tests/test_wasm_slice_fields.py": WINDOWS_NATIVE,
-        "tests/test_wasm_stable_views.py::StableViewTests::test_forwarded_views_agree_across_backends": WINDOWS_NATIVE,
-        "tests/test_wasm_try_push.py": WINDOWS_NATIVE,
         "tests/test_wide_arithmetic.py": WINDOWS_NATIVE,
         # the resource module: 26 entries, 55 failing tests
         "tests/test_ast_copy.py::AstCopyTests::test_conservative_atomic_memo_mode_preserves_compiled_ir":
@@ -214,7 +173,7 @@ PLATFORM_GAPS = {
         "tests/test_session_parse_reuse.py": WINDOWS_RESOURCE,
         "tests/test_session_retention.py": WINDOWS_RESOURCE,
         "tests/test_source_check_reuse.py": WINDOWS_RESOURCE,
-        # not yet traced: 14 entries, 32 failing tests
+        # not yet traced
         "tests/test_backend_feature_walk.py::ReachedRuntimeTests::test_the_typed_program_lists_functions_left_out":
             WINDOWS_OTHER,
         "tests/test_ci_reference_archive_cache.py": WINDOWS_OTHER,
@@ -234,7 +193,6 @@ PLATFORM_GAPS = {
         "tests/test_permissions.py": WINDOWS_OTHER + "; also the native build, Linux-only os calls",
         "tests/test_resolver_freshness.py::ResolverFreshnessTests::test_deterministic_source_edit_between_discoveries_publishes_no_record":
             WINDOWS_OTHER,
-        "tests/test_trap_status.py": WINDOWS_OTHER + "; also the native build",
         "tests/test_module_cache.py::CacheTests::test_the_key_is_private_and_made_once":
             "Windows stat permission bits cannot verify the cache key's POSIX 0600 privacy",
         # backslash paths
@@ -243,10 +201,8 @@ PLATFORM_GAPS = {
         "tests/test_edit_reuse.py": WINDOWS_SEP + "; also the native build, CRLF checkout digests",
         "tests/test_link_check.py": WINDOWS_SEP + "; also not yet traced, CRLF checkout digests",
         "tests/test_stable_c_names.py": WINDOWS_SEP + "; also the native build",
-        "tests/test_test_coverage.py": WINDOWS_SEP + "; also not yet traced",
-        # 8.3 short temp path: 8 entries, 23 failing tests
+        # 8.3 short temp path
         "tests/test_bounded_memory.py": WINDOWS_SHORT,
-        "tests/test_build_artifact_reuse.py": WINDOWS_SHORT + "; also the native build",
         "tests/test_direct_wasm.py::DirectWasmTests::test_manifest_and_build_without_compiler": WINDOWS_SHORT,
         "tests/test_freestanding_profile.py": WINDOWS_SHORT,
         "tests/test_resolver_freshness.py::ResolverFreshnessTests::test_graph_ordinals_import_occurrences_and_decoded_spans_match_loader":
@@ -281,8 +237,7 @@ PLATFORM_GAPS = {
         # go and zig: 1 entries, 2 failing tests
         "tests/test_config_benchmarks.py": WINDOWS_TOOL,
         # shards 2 and 3 of run 50260339071
-        # the native build: 30 entries, 85 failing tests
-        "tests/test_allocator_of.py": WINDOWS_NATIVE,
+        # remaining native build gaps
         "tests/test_borrowing_benchmark.py": WINDOWS_NATIVE + "; also not yet traced",
         "tests/test_borrowing_workload.py": WINDOWS_NATIVE,
         "tests/test_c_buffer_interop.py::CBufferInteropTests::test_checksum_write_order_zero_length_and_owner_cleanup":
@@ -290,25 +245,18 @@ PLATFORM_GAPS = {
         "tests/test_c_types.py": WINDOWS_NATIVE,
         "tests/test_config_hashed.py": WINDOWS_NATIVE,
         "tests/test_core_float.py": WINDOWS_NATIVE,
-        "tests/test_direct_push_literal.py": WINDOWS_NATIVE,
         "tests/test_distinct_types.py::DistinctTypeTests::test_fixture_agrees_on_four_backends": WINDOWS_NATIVE,
-        "tests/test_drop.py": WINDOWS_NATIVE,
         "tests/test_field_alignment.py::HeaderTest::test_c_and_cxx_hosts_agree_on_the_layout": WINDOWS_NATIVE,
         "tests/test_hash_primitives.py": WINDOWS_NATIVE,
         "tests/test_identity_token.py": WINDOWS_NATIVE,
-        "tests/test_imported_tests.py": WINDOWS_NATIVE + "; also not yet traced",
         "tests/test_missing_checks.py": WINDOWS_NATIVE,
         "tests/test_monotone_offsets.py": WINDOWS_NATIVE,
-        "tests/test_named_allocators.py": WINDOWS_NATIVE,
-        "tests/test_native_bounds_facts.py": WINDOWS_NATIVE,
         "tests/test_native_byte_equality.py": WINDOWS_NATIVE,
         "tests/test_process.py": WINDOWS_NATIVE + "; also not yet traced",
         "tests/test_read_stdin_growth.py": WINDOWS_NATIVE,
         "tests/test_self_recursion.py::MutualRecursionTests::test_legal_cycle_runs_and_traps_alike_on_four_backends":
             WINDOWS_NATIVE,
-        "tests/test_source_fixes.py::CommandTests::test_every_backend_runs_the_result": WINDOWS_NATIVE,
         "tests/test_standard_programs.py": WINDOWS_NATIVE,
-        "tests/test_stored_views.py": WINDOWS_NATIVE,
         "tests/test_text.py::TextTests::test_strict_oracle_interpreter_and_native": WINDOWS_NATIVE,
         "tests/test_unsafe_scope.py": WINDOWS_NATIVE + "; also not yet traced",
         "tests/test_utf8.py": WINDOWS_NATIVE,
@@ -455,12 +403,6 @@ PLATFORM_GAPS = {
         "tests/test_search.py::SearchTests::test_a_tree_with_unreadable_and_odd_files": MACOS_NODE_DIR,
         "tests/test_search.py::SearchTests::test_output_larger_than_one_piece": MACOS_NODE_DIR,
         "tests/test_search.py::SearchTests::test_the_sample": MACOS_NODE_DIR,
-        # the benchmark needs Linux peak RSS in KiB (macOS ru_maxrss is in bytes): 14 tests
-        "tests/test_emitted_c_comparison.py::EmittedCComparisonTests::test_artifact_only_worker_matches_full_fresh_bundle_without_ir_claim": "the benchmark needs Linux peak RSS in KiB (macOS ru_maxrss is in bytes)",
-        "tests/test_emitted_c_comparison.py::EmittedCComparisonTests::test_exact_generator_worker_matches_full_ir_and_emitted_bundle": "the benchmark needs Linux peak RSS in KiB (macOS ru_maxrss is in bytes)",
-        "tests/test_emitted_c_comparison.py::EmittedCComparisonTests::test_exact_split_worker_cache_seeding_and_mock_clock_boundaries": "the benchmark needs Linux peak RSS in KiB (macOS ru_maxrss is in bytes)",
-        "tests/test_function_reuse_benchmark.py::FunctionReuseBenchmarkTests::test_real_untimed_workers_match_and_report_skipped_work": "the benchmark needs Linux peak RSS in KiB (macOS ru_maxrss is in bytes)",
-        "tests/test_semantic_session_benchmark.py::SemanticSessionWorkerTests": "the benchmark needs Linux peak RSS in KiB (macOS ru_maxrss is in bytes)",
         # bindgen knows integer sizes only for 64-bit Linux: 9 tests
         "tests/test_bindgen.py::BindgenTest": "bindgen knows integer sizes only for 64-bit Linux",
         # native executables differ between two builds on macOS (ld64 output, not yet traced): 8 tests
@@ -472,14 +414,6 @@ PLATFORM_GAPS = {
         "tests/test_reproducible_builds.py::ReproducibleBuilds::test_one_unit": "native executables differ between two builds on macOS (ld64 output, not yet traced)",
         "tests/test_reproducible_builds.py::ReproducibleBuilds::test_units_without_reports": "native executables differ between two builds on macOS (ld64 output, not yet traced)",
         "tests/test_scalability_benchmark.py::ScalabilityBenchmarkTests::test_same_path_rebuild_matches_every_verified_executable": "native executables differ between two builds on macOS (ld64 output, not yet traced)",
-        # native compile-job counts differ by one on macOS (not yet traced; likely the ld.lld detection): 7 tests
-        "tests/test_native_incremental.py::NativeIncrementalTests::test_real_included_header_content_is_part_of_each_object_key": "native compile-job counts differ by one on macOS (not yet traced; likely the ld.lld detection)",
-        "tests/test_native_incremental.py::NativeIncrementalTests::test_staged_mixed_target_builds_reuse_the_persistent_native_cache": "native compile-job counts differ by one on macOS (not yet traced; likely the ld.lld detection)",
-        "tests/test_native_incremental.py::NativeIncrementalTests::test_tool_identity_overlaps_dependency_scan": "native compile-job counts differ by one on macOS (not yet traced; likely the ld.lld detection)",
-        "tests/test_native_incremental.py::NativeIncrementalTests::test_unchanged_reuses_real_objects_body_edit_rebuilds_only_its_module": "native compile-job counts differ by one on macOS (not yet traced; likely the ld.lld detection)",
-        "tests/test_native_incremental.py::NativeIncrementalTests::test_abi_change_compiles_the_users_and_flags_compile_everything": "native compile-job counts differ by one on macOS (not yet traced; likely the ld.lld detection)",
-        "tests/test_native_incremental.py::NativeIncrementalTests::test_an_interrupted_build_ends_its_compilers": "native compile-job counts differ by one on macOS (not yet traced; likely the ld.lld detection)",
-        "tests/test_native_incremental.py::NativeIncrementalTests::test_compiler_identity_and_header_dependencies_invalidate": "native compile-job counts differ by one on macOS (not yet traced; likely the ld.lld detection)",
         # --link-library c looks for libc.so or libc.a; macOS has libSystem: 6 tests
         "tests/test_c_types.py::CTypesTests::test_a_byte_pointer_is_not_a_char_pointer": "--link-library c looks for libc.so or libc.a; macOS has libSystem",
         "tests/test_c_types.py::CTypesTests::test_adding_native_code_needs_extern": "--link-library c looks for libc.so or libc.a; macOS has libSystem",
@@ -491,12 +425,6 @@ PLATFORM_GAPS = {
         "tests/test_kernel_k0.py::NativeFreestandingTests::test_no_trap_object_has_no_libc_symbol_and_no_trap": "clang -shared -nostdlib cannot link a Mach-O shared object",
         "tests/test_kernel_k0.py::NativeFreestandingTests::test_range_loop_step_is_proven_on_every_no_trap_target": "clang -shared -nostdlib cannot link a Mach-O shared object",
         "tests/test_kernel_k0.py::NativeFreestandingTests::test_wrapping_shift_kernel_builds_without_traps": "clang -shared -nostdlib cannot link a Mach-O shared object",
-        # the C fixture fails -Werror (variable set but not used) under Homebrew clang 23: 3 tests
-        "tests/test_native_provider_runtime.py::NativeProviderRuntimeTests": "the C fixture fails -Werror (variable set but not used) under Homebrew clang 23",
-        # native stack overflow is a SIGSEGV without an R011 report on macOS: 3 tests
-        "tests/test_test_runner.py::CompiledRunnerTests::test_direct_wasm_gap_is_a_visible_skip": "native stack overflow is a SIGSEGV without an R011 report on macOS",
-        "tests/test_test_runner.py::CompiledRunnerTests::test_expected_traps_pass_on_four_backends": "native stack overflow is a SIGSEGV without an R011 report on macOS",
-        "tests/test_test_runner.py::CompiledRunnerTests::test_filter_on_compiled_backends": "native stack overflow is a SIGSEGV without an R011 report on macOS",
         # cross-compiling to aarch64-linux-gnu needs Linux headers: 2 tests
         "tests/test_atomics.py::AArch64LoweringTest": "cross-compiling to aarch64-linux-gnu needs Linux headers",
         # go and zig are not installed on the macOS runner: 2 tests
@@ -510,28 +438,8 @@ PLATFORM_GAPS = {
         # AddressSanitizer on macOS prints a symbolizer warning on stderr: 2 tests
         "tests/test_task_scope.py::TaskScopeTest::test_a_task_with_its_own_scope_runs_beside_the_caller": "AddressSanitizer on macOS prints a symbolizer warning on stderr",
         "tests/test_task_scope.py::TaskScopeTest::test_the_code_beside_a_task_stays_out_of_its_arena": "AddressSanitizer on macOS prints a symbolizer warning on stderr",
-        # os.sched_getaffinity is Linux only: 1 tests
-        "tests/test_borrowing_benchmark.py::BorrowingHarnessTests::test_host_snapshot_reads_policy_and_handles_unavailable_fields": "os.sched_getaffinity is Linux only",
-        # Mach-O symbol names carry a leading underscore: 1 tests
-        "tests/test_c_export_host_gaps.py::HostGapTests::test_two_libraries_may_have_an_error_enum_of_one_name": "Mach-O symbol names carry a leading underscore",
-        # case arguments are split differently on macOS (not yet traced): 1 tests
-        "tests/test_kv_benchmark.py::CaseTests::test_a_case_with_arguments_and_files_runs_in_a_folder_of_its_own": "case arguments are split differently on macOS (not yet traced)",
-        # macOS limits a path to 1024 bytes: 1 tests
-        "tests/test_library_trap_reports.py::LibraryTrapReportTests::test_a_report_is_one_whole_line_for_any_path": "macOS limits a path to 1024 bytes",
-        # the host C program fails -Werror under Apple clang (not yet traced): 1 tests
-        "tests/test_library_trap_reports.py::LibraryTrapReportTests::test_export_called_during_a_foreign_call": "the host C program fails -Werror under Apple clang (not yet traced)",
-        # macOS has no /bin/true: 1 tests
-        "tests/test_native_c_interop.py::NativeScalarCTests::test_invalid_or_missing_object_optin_does_not_create_output": "macOS has no /bin/true",
         # tools/icount.c needs linux/perf_event.h: 1 tests
         "tests/test_native_instruction_profile.py::GateTests::test_tools_built_at_the_same_time_stay_executable": "tools/icount.c needs linux/perf_event.h",
-        # ld64 refuses symbols left undefined at link time: 1 tests
-        "tests/test_recipes.py::EmitCTests::test_an_import_is_left_to_the_build_that_links": "ld64 refuses symbols left undefined at link time",
-        # macOS make 3.81 reports the output up to date (not yet traced): 1 tests
-        "tests/test_recipes.py::EmitCTests::test_the_dependency_file_survives_odd_names_and_names_the_config": "macOS make 3.81 reports the output up to date (not yet traced)",
-        # nm lists Mach-O symbols differently, so the weak pool is not found (not yet traced): 1 tests
-        "tests/test_task_scope.py::TaskScopeTest::test_threaded_native_matches_the_sequential_executor": "nm lists Mach-O symbols differently, so the weak pool is not found (not yet traced)",
-        # macOS reports EPERM where Linux reports EISDIR: 1 tests
-        "tests/test_wasi_files.py::WasiFileTests::test_changes_match_native": "macOS reports EPERM where Linux reports EISDIR",
     },
 }
 GAPS = PLATFORM_GAPS.get(sys.platform, {})

@@ -7,22 +7,49 @@ allocator, host capability or mutable pattern.
 
 | Call | Result |
 | --- | --- |
+| `regex.escape_literal(input, mut out)` | `regex.Error!usize` giving the written byte count |
 | `regex.compile(raw: []u8)` | `regex.Error!regex.Pattern` |
 | `regex.is_match(ref pattern, input)` | whether any contiguous substring matches |
 | `regex.find(ref pattern, input)` | `option.Option(regex.Match)` with half-open byte offsets |
+| `regex.cursor()` | a fresh `regex.Cursor` at byte zero |
+| `regex.next_match(ref pattern, input, mut position)` | the next non-overlapping `option.Option(regex.Match)` |
+| `regex.split(ref pattern, input)` | a reusable `regex.Split` yielding read-only `[]u8` fields |
+| `regex.split_limit(ref pattern, input, limit)` | a reusable `regex.LimitedSplit` yielding at most `limit` fields |
+| `regex.replace_all(ref pattern, input, replacement, mut out)` | `regex.Error!usize` giving the written byte count |
 | `regex.full_match(ref pattern, input)` | whether the entire input matches |
 
 `find` chooses the smallest start offset, then the longest match beginning
 there. For example, `a|aa` on `xaa` returns the range `1..3`. Use
 `input[hit.start..hit.end]` to borrow the selected bytes. An empty match has
-equal offsets. When iterating, advance at least one byte after an empty
-match and stop at the input end.
+equal offsets.
+
+For repeated searches, pass the same pattern and complete input to
+`next_match` each time. The cursor holds only a position and an exhaustion
+flag. Offsets and anchors always refer to the original input. The next search
+starts at the previous end, advancing one extra byte after an empty match.
+A match may end at the final byte boundary and be followed by one empty
+match there. After that empty match or a failed search the cursor always
+returns `None`.
 
 A substring can be empty, including at the end of the input. The empty pattern
 matches every input in `is_match` and only an empty input in `full_match`.
 
 ```crk test
 import "core:regex"
+import "core:option"
+
+test "count digit runs" {
+    let digits = try regex.compile("[0-9]+")
+    mut position = regex.cursor()
+    mut count = 0
+    while true {
+        match regex.next_match(ref digits, "one2three45", mut position) {
+            option.Option.Some(_) { count += 1 }
+            option.Option.None { break }
+        }
+    }
+    assert_equal(count, 2)
+}
 
 test "validate an identifier" {
     let identifier = try regex.compile("[A-Za-z_][A-Za-z0-9_]*")
@@ -31,6 +58,123 @@ test "validate an identifier" {
     assert(regex.is_match(ref identifier, "42value"))
 }
 ```
+
+## Matching literal bytes
+
+Use `escape_literal` to treat arbitrary bytes as a literal pattern. It
+prefixes each byte in `\.*+?[]^$()|{}-` with a backslash and copies all
+others unchanged, including NUL, line feed and non-UTF-8 bytes. Compile
+only the written prefix. There is no terminator and unused bytes are
+untouched.
+
+```crk test
+import "core:regex"
+
+test "literal alternatives" {
+    mut out = [128]u8 { repeat 0 }
+    let count = try regex.escape_literal("a|b", mut out)
+    let pattern = try regex.compile(out[0..count])
+    assert(regex.full_match(ref pattern, "a|b"))
+    assert(!regex.is_match(ref pattern, "a"))
+}
+```
+
+Each input byte contributes one atom. The function checks the 64-byte
+input limit (`TooLarge`) before output capacity (`NoRoom`). Either error
+leaves the entire output unchanged. A 128-byte buffer suffices for every
+accepted input. Empty input writes zero bytes and yields the empty pattern.
+
+## Splitting into borrowed fields
+
+Bind the result of `split` to a name before using it in a loop. The split
+value holds a copy of the bounded pattern and borrows the input. Each loop
+starts a fresh search on the entire input, so anchors keep their original
+meaning. Fields are byte views and require no allocation.
+
+```crk test
+import "core:regex"
+
+test "preserve trailing fields" {
+    let separator = try regex.compile(",|,,")
+    let fields = regex.split(ref separator, "red,,blue,")
+    let lengths = [3]usize { 3, 4, 0 }
+    mut index: usize = 0
+    for field in fields {
+        assert_equal(field.len, lengths[index])
+        index += 1
+    }
+    assert_equal(index, 3)
+}
+```
+
+With `n` non-overlapping matches, the loop yields `n + 1` fields. The
+leftmost-longest rule makes the two consecutive commas in the example
+one separator. Leading, adjacent and trailing matches produce empty fields.
+If no separator matches, the only field is the entire input, even when empty.
+
+Empty matches consume no bytes. Splitting `ab` with the empty pattern yields
+`""`, `"a"`, `"b"`, `""`. Splitting an empty input with the same pattern yields
+two empty fields. Traversing the fields has the same search cost as walking
+a match cursor to exhaustion.
+
+### Limiting the number of fields
+
+Use `split_limit` to separate a key from a value that can itself contain
+separators. The `usize` limit counts fields, including empty ones. The final
+field keeps the remaining input without searching it for more separators.
+A limit of zero yields no fields. A limit of one yields the complete input,
+even when empty. Each loop starts with the original limit.
+
+```crk test
+import "core:regex"
+
+test "keep the rest of the value" {
+    let separator = try regex.compile("=")
+    let fields = regex.split_limit(ref separator, "query=x=y", 2)
+    mut count = 0
+    for field in fields {
+        if count == 0 { assert(field == view("query")) }
+        else { assert(field == view("x=y")) }
+        count += 1
+    }
+    assert_equal(count, 2)
+}
+```
+
+The same cursor rules apply to empty matches. Splitting `ab` with the empty
+pattern and a limit of two yields `""` and `"ab"`. The first separator
+advances the search without consuming the `a`.
+
+## Replacing matches with literal bytes
+
+`replace_all` replaces each non-overlapping match in cursor order. Replacement
+bytes are copied verbatim, including dollar signs, backslashes and NUL.
+The matcher searches only the original input. Pass an empty replacement to
+delete matches. With no matches the function copies the input unchanged.
+
+Empty matches insert bytes, including at the final boundary. For example,
+replacing `a*` in `baa` with `-` gives `-b--`. The first empty match leaves
+the `b` in the output, the next match consumes both `a` bytes and the last
+empty match adds one more hyphen.
+
+```crk test
+import "core:regex"
+
+test "redact digit runs" {
+    let digits = try regex.compile("[0-9]+")
+    mut out = [8]u8 { repeat 0 }
+    let count = try regex.replace_all(ref digits, "a12b345", "#", mut out)
+    assert_equal(count, 4)
+    let expected = view("a#b#")
+    for i in 0..count { assert_equal(out[i], expected[i]) }
+}
+```
+
+Use a separate output buffer. A sizing pass checks capacity before writing.
+`NoRoom` leaves the entire output unchanged. Success returns the written
+prefix length, adds no terminator and leaves the unused suffix untouched.
+The function uses fixed working storage. It makes at most two cursor passes
+and spends additional time linear in the output length.
 
 ## Syntax
 
@@ -76,17 +220,24 @@ non-UTF-8 data.
 - `Unsupported` rejects grouping, counted repetition, nested
   classes and unknown escapes (including shorthand classes and backreferences).
 
-Capturing groups, replacement, Unicode character classes and flags are
+Capturing groups, replacement templates, Unicode character classes and flags are
 outside the current API. No syntax for these features is accepted implicitly.
 
 The matcher maintains one reachability state per atom boundary. Each input
 byte visits at most 64 atoms, keeping competing matches in the same state set.
 For `is_match` and `full_match`, an anchored alternative stops as soon as
-all its states become unreachable. The offset query `find` scans the full
-input for each alternative to select the leftmost-longest match.
-For `m` atoms and `n` input bytes, matching takes O((m + 1)(n + 1)) time and
-uses a fixed array of 65 boolean states for boolean queries. The offset
-query stores a live bit and the earliest start at each boundary instead.
+all its states become unreachable. Boolean queries use 65 boundary states.
+Offset queries advance all alternatives together. Each atom stores a live
+bit and the earliest start that can consume the next byte there. Once a
+match is found, the search stops when every remaining path starts later.
+For example, finding `z+|a|aa` in a run of `a` bytes only needs the first
+two bytes.
+
+For `m` atoms and `n` input bytes, one search takes O((m + 1)(n + 1)) time.
+Each call to `next_match` can still scan all remaining bytes. For example,
+`a|a*b` must rule out a longer match on every suffix of a run of `a` bytes.
+Iterating over every match may therefore take O((m + 1)(n + 1)²) time
+with fixed storage.
 Compilation takes linear time in the raw pattern length. Byte-range expansion
 is bounded by the 256-byte alphabet.
 Neither operation allocates or recurses. The compiled pattern's size is bounded

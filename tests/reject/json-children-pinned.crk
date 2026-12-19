@@ -1,0 +1,9 @@
+// expect: E715
+import "core:json"
+
+fn main() -> json.Error!void {
+    mut source = [3]u8 { '[', '1', ']' }
+    let entries = try json.children(view(source))
+    source[1] = '2'
+    for entry in entries { print(entry.value.raw) }
+}

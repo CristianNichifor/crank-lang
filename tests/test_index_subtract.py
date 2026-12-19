@@ -7,6 +7,8 @@ from tempfile import TemporaryDirectory
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from crank_lang.backends.c.native_build import host_target  # noqa: E402
 
 SOURCE = """module tests.index_subtract
 
@@ -40,7 +42,7 @@ class IndexSubtractTests(unittest.TestCase):
                             '--native-artifact', 'exe', *options, '-o', str(out), str(source)],
                            check=True, capture_output=True, timeout=120)
             emitted = (out / 'module.c').read_text()
-            run = subprocess.run([str(out / 'program')], capture_output=True, timeout=60)
+            run = subprocess.run([str(out / host_target().program_name)], capture_output=True, timeout=60)
             interpreted = subprocess.run([sys.executable, str(ROOT / 'crank'), 'run', str(source)],
                                          capture_output=True, timeout=120)
             return emitted, run, interpreted

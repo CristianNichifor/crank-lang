@@ -20,9 +20,14 @@ def _failure(error):
     return FAILED
 
 
+def _valid_descriptor(handle):
+    # Match the signed 32-bit descriptor accepted by the C and Node probes.
+    return type(handle) is int and 0 <= handle < 1 << 31
+
+
 def try_lock(handle):
     """Lock a regular file until the final close of its open description."""
-    if handle < 0:
+    if not _valid_descriptor(handle):
         return FAILED
     if fcntl is None or sys.platform not in ('linux', 'darwin'):
         return UNAVAILABLE
@@ -47,3 +52,80 @@ def try_lock(handle):
             if error.errno in (errno.EAGAIN, errno.EWOULDBLOCK):
                 return BUSY
             return _failure(error)
+
+
+def _discard_candidate(handle):
+    # Preserve the primary refusal. Never retry close on a possibly reused slot.
+    if handle is not None:
+        try:
+            os.close(handle)
+        except OSError:
+            pass
+
+
+def _open_locked_existing(directory, rights, path, *, append):
+    """Borrow a held directory and transfer an existing file only after locking."""
+    from . import os_dirs
+
+    if type(rights) is not int or rights != 3:  # Both directory read and write authority.
+        return DENIED, None
+    if not _valid_descriptor(directory):  # Never interpret a missing token as the working directory.
+        return FAILED, None
+    if fcntl is None or sys.platform not in ('linux', 'darwin'):
+        return UNAVAILABLE, None
+    if type(path) is not bytes:
+        return os_dirs.INVALID_PATH, None
+
+    def open_existing(folder, name):
+        access = os.O_WRONLY | os.O_APPEND if append else os.O_RDWR
+        return os_dirs.open_name(folder, name, access | os.O_NONBLOCK | os.O_NOCTTY)
+
+    handle = os_dirs.beneath(directory, path, open_existing)
+    if handle < 0:
+        return handle, None
+    try:
+        # Never leave a writable file in a vacant standard stream slot.
+        if handle <= 2:
+            if not hasattr(fcntl, 'F_DUPFD_CLOEXEC'):
+                return UNAVAILABLE, None
+            try:
+                moved = fcntl.fcntl(handle, fcntl.F_DUPFD_CLOEXEC, 3)
+            except OSError as error:
+                return _failure(error), None
+            original, handle = handle, moved
+            try:
+                os.close(original)
+            except OSError as error:
+                return _failure(error), None
+        status = try_lock(handle)
+        if status != ACQUIRED:
+            return status, None
+        owned, handle = handle, None
+        return ACQUIRED, owned
+    finally:
+        _discard_candidate(handle)
+
+
+def _open_locked_update(directory, rights, path):
+    return _open_locked_existing(directory, rights, path, append=False)
+
+
+def _open_locked_append(directory, rights, path):
+    """Lock an existing file for write-only append without creating it."""
+    return _open_locked_existing(directory, rights, path, append=True)
+
+
+def _open_locked_empty(directory, rights, path):
+    """Empty an existing file only after acquiring its exclusive lock."""
+    status, handle = _open_locked_update(directory, rights, path)
+    if status != ACQUIRED:
+        return status, None
+    try:
+        # Keep the locked description even if the name is replaced.
+        os.ftruncate(handle, 0)
+        owned, handle = handle, None
+        return ACQUIRED, owned
+    except OSError as error:
+        return _failure(error), None
+    finally:
+        _discard_candidate(handle)

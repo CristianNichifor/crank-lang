@@ -1,0 +1,22 @@
+import "core:regex"
+
+export extern "C" fn verify(rounds: u64) -> u64 {
+    mut out = [16]u8 { repeat 0 }
+    mut sum: u64 = 0
+    for i in 0 as u32..rounds as u32 {
+        mut input = "a|b"
+        if i % 2 == 1 { input = "x.+" }
+        let count = regex.escape_literal(view(input), mut out) catch |why| { return 0 }
+        for j in 0..count { sum += out[j] as u64 }
+    }
+    return sum
+}
+
+fn main() { print(verify(16)) }
+
+test "escaped literal checksum" {
+    assert_equal(verify(0), 0)
+    assert_equal(verify(1), 411)
+    assert_equal(verify(2), 804)
+    assert_equal(verify(16), 6432)
+}

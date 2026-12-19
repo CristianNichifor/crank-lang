@@ -691,6 +691,17 @@ def execute(source, workdir, release=False):
     return execute_checked(checked(path), workdir, release)
 
 
+def native_status(code, stderr, release):
+    """Recognize Clang's trap instruction without treating crashes as checked traps."""
+    from crank_lang.tooling.run_tests import TRAP_REPORT, native_trap_status
+    if native_trap_status(code):
+        # Only debug executables include the runtime's final trap report.
+        last = stderr.rstrip(b'\r\n').rpartition(b'\n')[2].decode('utf-8', errors='replace')
+        if release or TRAP_REPORT.fullmatch(last):
+            return 'trap'
+    return f'exit:{code}'
+
+
 def execute_checked(typed, workdir, release, stdin=b'', *, reuse_build=False):
     from crank_lang.backends.c.backend import build
     from crank_lang.backends.c.native_build import host_target
@@ -702,7 +713,7 @@ def execute_checked(typed, workdir, release, stdin=b'', *, reuse_build=False):
         build(typed, clang, optimize=release)
         build_direct(typed, workdir / 'direct')
     native = command([clang / host_target().program_name], input=stdin, timeout=30, cwd=workdir)
-    results['native'] = {'status': 'trap' if native.returncode < 0 else f'exit:{native.returncode}',
+    results['native'] = {'status': native_status(native.returncode, native.stderr, release),
                          'output': native.stdout}
     runner = workdir / 'runner.mjs'
     runner.write_text(NODE_RUNNER, encoding='utf-8')

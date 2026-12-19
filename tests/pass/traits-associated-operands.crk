@@ -1,0 +1,34 @@
+enum Reply(comptime U: Type) { Missing, Found(U) }
+trait Source {
+    type Item
+    fn read(self: ref Self) -> Item
+}
+trait Ready: Source {}
+type Packet(comptime U: Type) { value: U }
+impl(comptime U: Type) Source for Packet(U) {
+    fn read(self: ref Self) -> U { return self.value }
+}
+impl(comptime U: Type) Ready for Packet(U) {}
+fn identity(comptime U: Type, x: U) -> U { return x }
+fn forward(comptime T: Type, s: ref T) -> T.Item where T: Ready {
+    return identity(T.Item, Source.read(s))
+}
+fn lookup(comptime T: Type, s: ref T) -> Reply(T.Item) where T: Ready {
+    let reply = Reply(T.Item).Found(forward(s))
+    return identity(Reply(T.Item), reply)
+}
+fn main() {
+    let v = Packet(i32) { value: 42 }
+    let b = Packet(bool) { value: true }
+    print(forward(v), forward(b))
+    print(lookup(v) == Reply(i32).Found(42), lookup(b) == Reply(bool).Missing)
+}
+
+test "associated items are explicit arguments to functions and enum constructors" {
+    let v = Packet(i32) { value: 42 }
+    let b = Packet(bool) { value: true }
+    assert_equal(forward(v), 42)
+    assert(forward(b))
+    assert(lookup(v) == Reply(i32).Found(42))
+    assert(lookup(b) != Reply(bool).Missing)
+}
