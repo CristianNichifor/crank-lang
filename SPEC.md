@@ -3387,6 +3387,13 @@ does not load the numeric parser or its floating-point tables.
 - `write_i64(value, mut out)` and `write_u64(value, mut out)` write decimal
   digits with a leading minus for negative values and return the byte count.
   A short buffer fails with `NoRoom` without modifying any bytes.
+- `write_f32(value, mut out)` and `write_f64(value, mut out)` write a
+  finite JSON number that reads back with identical bits at the original
+  precision. Negative zero is written as `-0`. A 24-byte slice is sufficient
+  for either width. Success returns the number of bytes written and leaves
+  the remaining bytes unchanged. NaN and infinities fail with `OutOfRange`
+  and insufficient capacity fails with `NoRoom`. Errors leave the entire
+  output unchanged.
 
 ## Sorting library
 

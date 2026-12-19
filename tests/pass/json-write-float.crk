@@ -1,0 +1,75 @@
+import "core:json"
+import "core:json_number"
+
+fn round32(bits: u32, text: []u8) -> json.Error!void {
+    mut out = [25]u8 { repeat 33 }
+    let size = try json_number.write_f32(f32_from_bits(bits), mut out)
+    assert(out[0..size] == text)
+    assert_equal(out[size], 33)
+    assert_equal(f32_to_bits(try json_number.read_f32(out[0..size])), bits)
+}
+
+fn round64(bits: u64, text: []u8) -> json.Error!void {
+    mut out = [25]u8 { repeat 33 }
+    let size = try json_number.write_f64(f64_from_bits(bits), mut out)
+    assert(out[0..size] == text)
+    assert_equal(out[size], 33)
+    assert_equal(f64_to_bits(try json_number.read_f64(out[0..size])), bits)
+}
+
+fn main() -> json.Error!void {
+    try round32(0x3dcccccd, "0.1")
+    try round64(0x8000000000000000, "-0")
+}
+
+test "JSON binary32 finite spellings round trip at the original width" {
+    try round32(0, "0")
+    try round32(0x80000000, "-0")
+    try round32(0x3dcccccd, "0.1")
+    try round32(0x3f800001, "1.0000001")
+    try round32(1, "1e-45")
+    try round32(0xff7fffff, "-3.4028235e38")
+    assert_equal(live_allocations(), 0)
+}
+
+test "JSON binary64 handles a full 24-byte spelling including the sign" {
+    try round64(0x8000000000000000, "-0")
+    try round64(1, "5e-324")
+    try round64(0x8010000000000000, "-2.2250738585072014e-308")
+    try round64(0x7fefffffffffffff, "1.7976931348623157e308")
+    try round64(f64_to_bits(0.0001), "0.0001")
+    try round64(f64_to_bits(1e15), "1000000000000000")
+    try round64(f64_to_bits(1e16), "1e16")
+    assert_equal(live_allocations(), 0)
+}
+
+fn invalid32(bits: u32, expected: json.Error) {
+    mut out = [2]u8 { repeat 33 }
+    let unused = json_number.write_f32(f32_from_bits(bits), mut out) catch |why| {
+        assert(why == expected)
+        assert(view(out) == "!!")
+        return
+    }
+    assert(false)
+}
+
+fn invalid64(bits: u64, expected: json.Error) {
+    mut out = [23]u8 { repeat 33 }
+    let unused = json_number.write_f64(f64_from_bits(bits), mut out) catch |why| {
+        assert(why == expected)
+        assert_equal(out, [23]u8 { repeat 33 })
+        return
+    }
+    assert(false)
+}
+
+test "JSON float errors preserve caller storage" {
+    invalid32(0x7f800000, json.Error.OutOfRange)
+    invalid32(0xff800000, json.Error.OutOfRange)
+    invalid32(0x7fc00000, json.Error.OutOfRange)
+    invalid32(0x3dcccccd, json.Error.NoRoom)
+    invalid64(0x7ff0000000000000, json.Error.OutOfRange)
+    invalid64(0xfff0000000000000, json.Error.OutOfRange)
+    invalid64(0x7ff8000000000000, json.Error.OutOfRange)
+    invalid64(0x8010000000000000, json.Error.NoRoom)
+}

@@ -1,0 +1,21 @@
+import "core:bytes"
+import "core:io"
+import "core:json_number"
+
+fn main(host: Host) -> io.Error!void {
+    mut heap = system_allocator()
+    let data = try io.read_stream(host.stdin, mut heap)
+    mut at: usize = 0
+    mut text = [24]u8 { repeat 33 }
+    while at < data.len {
+        let single = f32_from_bits(bytes.read_le(u32, view(data), at))
+        let wide = f64_from_bits(bytes.read_le(u64, view(data), at + 4))
+        at += 12
+        let n = json_number.write_f32(single, mut text) catch 0
+        try io.write_stream(host.stdout, text[0..n])
+        try io.write_stream(host.stdout, "\n")
+        let m = json_number.write_f64(wide, mut text) catch 0
+        try io.write_stream(host.stdout, text[0..m])
+        try io.write_stream(host.stdout, "\n")
+    }
+}
