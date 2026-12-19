@@ -175,8 +175,9 @@ fn receive_is_busy(rx: ref Receiver) -> bool {
 }
 
 test "an occupied endpoint refuses use and close while its peer progresses" {
-    mut heap = system_allocator()
-    let ch = try channel(1, mut heap)
+    mut backing = [256]u8 { repeat 0 }
+    mut space = try arena_from_slice(mut backing)
+    let ch = try channel(1, mut space)
     let tx = try sender(ch)
     let rx = try receiver(ch)
     let cells = view(ch.control)
