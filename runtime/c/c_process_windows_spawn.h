@@ -1,4 +1,4 @@
-/* Private Windows probe, after windows.h. Only for a caller that has checked
+/* Windows launcher, after windows.h. Only for a caller that has checked
    process authority and resolved a trusted absolute executable. The encoded
    command line is mutable. Borrow the three handles, returning ownership of
    just the process handle on success. Never retry with unrestricted handles.

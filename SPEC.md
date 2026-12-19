@@ -1694,8 +1694,10 @@ nothing and needs no `close`; `core.host.take_files(move host)` takes it out of 
 `Host.process` is a `ProcessAccess`: the right to start another program of the host
 and wait for it, through `core:process` (docs/reference/process.md). It needs the
 permission `process` ("Permissions"); `core.host.take_process(move host)` takes it
-out of the `Host`. Only native builds have it: a Wasm build of a program that
-imports `core:process`, on either Wasm backend, is **E209** at that import.
+out of the `Host`. Hosted native builds and the interpreter support POSIX and
+Windows. On Windows, `core:process` accepts UTF-8 words and starts a
+`.exe` using Microsoft CRT argument quoting. A Wasm build of a program
+that imports `core:process`, on either Wasm backend, is **E209** at that import.
 
 `Host.anywhere` is an `AnywhereAccess`: the right to open what any path of the host
 names, such as an argument `/etc/hosts` or `../other/file`. It is the only way to
@@ -2358,9 +2360,9 @@ compilation inside a file.
 - `--target windows-msvc` on `check`, `ast`, `ir`, `effects` and `build --emit c` names a
   platform of the native target: the files read are those for native, and the import of
   a `core:` module whose runtime that platform lacks is **E208**, at the import in the program's own source; reached through other
-  `core:` modules, the message names them in order. Today
-  these modules are `core:dir` and `core:process`. If the bundled module itself is the
-  entry file, E208 and E209 point to its module declaration. Without a platform
+  `core:` modules, the message names them in order. Today this affects
+  `core:dir`. If the bundled module itself is the entry file, E208 and E209
+  point to its module declaration. Without a platform
   target, `--emit c` leaves platform checks to the C compiler.
 
 Source identifiers beginning with `m` followed by digits and `__` are
